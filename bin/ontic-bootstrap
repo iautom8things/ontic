@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# bin/ontic-bootstrap: outside-Phoenix preflight, migration, and one-time owner
+# claim code generator for fresh local installs (ontic.deploy.req.bootstrap_preflight).
+#
+# Runs before config/runtime.exs boots the release:
+#   1. Acquires an exclusive config-dir lock held across the entire workflow.
+#   2. Ensures ontic_prod and its roles exist in --release mode (unless
+#      --skip-db-setup), or ensures the target dev DB exists in Mix mode.
+#   3. Probes any existing self row id in instances fail-closed (never turning
+#      DB auth/connection errors into an empty DB).
+#   4. Runs Ontic.Bootstrap.preflight/1 under the lock, atomically writing
+#      mode-0600 files under a mode-0700 config directory and refusing on
+#      lost_config, lost_db, or identity_mismatch.
+#   5. Runs migrations + phase-1 starter seeds outside Phoenix, verifies the DB
+#      self UUID matches the instance file, and marks the journal completed.
+#   6. Prints a single-use 10-minute setup claim code to local stdout when no
+#      owner exists (never to logs, files, URLs, or agent tools).
+#
+# usage: bin/ontic-bootstrap [options]
+#   --release DIR        Run against a built release directory ($HOME/.config/ontic + ontic_prod)
+#   --config-dir DIR     Override config dir (Mix mode only; release mode uses $HOME/.config/ontic)
+#   --database NAME      Override Postgres database name (Mix mode only; default: ontic_dev)
+#   --domains CSV        Starter domains (default: personal)
+#   --harnesses CSV      Starter enabled harnesses (default: claude,codex,antigravity,grok)
+#   --pg-port PORT       Postgres port (default: $PGPORT or 5432)
+#   --browser-port PORT  Browser listener port (default: 4848 in --release, $PORT or 4000 in Mix)
+#   --agent-port PORT    Agent listener port (default: 4849 in --release, $AGENT_PORT or 4001 in Mix)
+#   --recover-config     Rewrite missing instance file using existing DB self id
+#   --skip-db-setup      Skip bin/ontic-db-setup in --release mode
+#   --no-claim           Skip issuing/printing the one-time owner claim code
+
+set -euo pipefail
+umask 077
+export ERL_CRASH_DUMP_BYTES=0
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+usage() {
+  sed -n '18,30p' "$0" >&2
+  exit 2
+}
+
+say() { printf 'ontic-bootstrap: %s\n' "$*"; }
+die() { printf 'ontic-bootstrap: %s\n' "$*" >&2; exit 1; }
+
+RELEASE_DIR=""
+CONFIG_DIR_EXPLICIT=""
+DATABASE_EXPLICIT=""
+DOMAINS="personal"
+HARNESSES="claude,codex,antigravity,grok"
+PG_PORT="${PGPORT:-5432}"
+BROWSER_PORT_EXPLICIT=""
+AGENT_PORT_EXPLICIT=""
+RECOVER_CONFIG=""
+SKIP_DB_SETUP=""
+NO_CLAIM=""
+
+need_value() {
+  [ "$#" -ge 2 ] && [ -n "$2" ] || usage
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --release) need_value "$@"; RELEASE_DIR="$2"; shift 2 ;;
+    --config-dir) need_value "$@"; CONFIG_DIR_EXPLICIT="$2"; shift 2 ;;
+    --database) need_value "$@"; DATABASE_EXPLICIT="$2"; shift 2 ;;
+    --domains) need_value "$@"; DOMAINS="$2"; shift 2 ;;
+    --harnesses) need_value "$@"; HARNESSES="$2"; shift 2 ;;
+    --pg-port) need_value "$@"; PG_PORT="$2"; shift 2 ;;
+    --browser-port) need_value "$@"; BROWSER_PORT_EXPLICIT="$2"; shift 2 ;;
+    --agent-port) need_value "$@"; AGENT_PORT_EXPLICIT="$2"; shift 2 ;;
+    --recover-config) RECOVER_CONFIG="1"; shift ;;
+    --skip-db-setup) SKIP_DB_SETUP="1"; shift ;;
+    --no-claim) NO_CLAIM="1"; shift ;;
+    -h|--help) usage ;;
+    *) echo "ontic-bootstrap: unknown argument: $1" >&2; usage ;;
+  esac
+done
+
+require_port() {
+  case "$2" in
+    ''|*[!0-9]*) die "$1 must be a port number, got: $2" ;;
+  esac
+  if [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then
+    die "$1 must be between 1 and 65535, got: $2"
+  fi
+}
+
+# Enforce one coherent target across preflight, migrate, and claim issuance.
+if [ -n "$RELEASE_DIR" ]; then
+  PROD_CONFIG_DIR="$HOME/.config/ontic"
+  if [[ "$OSTYPE" == linux* && -n "${ONTIC_LOCAL_DATABASE:-}" && "${XDG_CONFIG_HOME:-}" == /* ]]; then
+    PROD_CONFIG_DIR="${XDG_CONFIG_HOME%/}/ontic"
+  fi
+  if [ -n "$CONFIG_DIR_EXPLICIT" ] && [ "$CONFIG_DIR_EXPLICIT" != "$PROD_CONFIG_DIR" ]; then
+    echo "ontic-bootstrap: --release reads \$HOME/.config/ontic; set HOME instead of --config-dir" >&2
+    exit 2
+  fi
+  if [ -n "$DATABASE_EXPLICIT" ] && [ "$DATABASE_EXPLICIT" != "ontic_prod" ]; then
+    echo "ontic-bootstrap: --release targets ontic_prod only; --database cannot override it" >&2
+    exit 2
+  fi
+  CONFIG_DIR="$PROD_CONFIG_DIR"
+  DATABASE="ontic_prod"
+  if [ -n "${ONTIC_LOCAL_DATABASE:-}" ]; then
+    [ -n "$SKIP_DB_SETUP" ] && [[ "$ONTIC_LOCAL_DATABASE" =~ ^ontic_local(_[a-f0-9]{16})?$ ]] ||
+      die "invalid private database target"
+    DATABASE="$ONTIC_LOCAL_DATABASE"
+  fi
+  BROWSER_PORT="${BROWSER_PORT_EXPLICIT:-4848}"
+  AGENT_PORT="${AGENT_PORT_EXPLICIT:-4849}"
+else
+  DATABASE="${DATABASE_EXPLICIT:-${ONTIC_BOOTSTRAP_DATABASE:-ontic_dev}}"
+  if [ "$DATABASE" = "ontic_prod" ]; then
+    echo "ontic-bootstrap: refusing ontic_prod without --release; pass --release DIR for production installs" >&2
+    exit 2
+  fi
+  CONFIG_DIR="${CONFIG_DIR_EXPLICIT:-${ONTIC_CONFIG_DIR:-$REPO_ROOT/tmp/dev/config}}"
+  BROWSER_PORT="${BROWSER_PORT_EXPLICIT:-${PORT:-4000}}"
+  AGENT_PORT="${AGENT_PORT_EXPLICIT:-${AGENT_PORT:-4001}}"
+fi
+
+require_port "--pg-port" "$PG_PORT"
+require_port "--browser-port" "$BROWSER_PORT"
+require_port "--agent-port" "$AGENT_PORT"
+
+# Pin PGHOST (matching Postgrex's localhost default) and MIX_ENV=dev in Mix mode
+# so psql, ecto.create, migrations, and claim issuance always target one server.
+export PGHOST="${PGHOST:-localhost}"
+export PGPORT="$PG_PORT"
+if [ -z "$RELEASE_DIR" ]; then
+  export MIX_ENV=dev
+  export ONTIC_DEV_DATABASE="$DATABASE"
+fi
+
+# Runs Ontic.Bootstrap.cli/1 completely outside Phoenix (before config/runtime.exs).
+# Uses -extra on erl so OTP 28 passes all flag arguments intact to init:get_plain_arguments().
+run_bootstrap_cli() {
+  if [ -n "$RELEASE_DIR" ]; then
+    local erl_bin=""
+    local candidate
+    for candidate in "$RELEASE_DIR"/erts-*/bin/erl; do
+      if [ -x "$candidate" ]; then
+        erl_bin="$candidate"
+        break
+      fi
+    done
+    [ -n "$erl_bin" ] || die "cannot find erl inside release $RELEASE_DIR"
+    local boot=()
+    for candidate in "$RELEASE_DIR"/releases/*/start_clean.boot; do
+      if [ -f "$candidate" ]; then
+        boot=(-boot "${candidate%.boot}" -boot_var RELEASE_LIB "$RELEASE_DIR/lib")
+        break
+      fi
+    done
+    "$erl_bin" -noshell ${boot[@]+"${boot[@]}"} -pa "$RELEASE_DIR"/lib/*/ebin \
+      -eval "application:ensure_all_started(elixir), 'Elixir.Ontic.Bootstrap':cli(init:get_plain_arguments())." \
+      -extra "$@"
+  else
+    (cd "$REPO_ROOT" && mix run --no-start -e 'Ontic.Bootstrap.cli(System.argv())' -- "$@")
+  fi
+}
+
+LOCK_TOKEN=""
+TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/ontic-bootstrap.XXXXXX")"
+chmod 700 "$TMP_WORK"
+
+cleanup() {
+  if [ -n "$TMP_WORK" ] && [ -e "$TMP_WORK" ]; then
+    rm -rf "$TMP_WORK" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$LOCK_TOKEN" ]; then
+    run_bootstrap_cli unlock --config-dir "$CONFIG_DIR" --token "$LOCK_TOKEN" >/dev/null 2>&1 || true
+  fi
+}
+on_signal() { exit 130; }
+trap cleanup EXIT
+trap on_signal INT TERM
+
+# 1. Acquire exclusive config-dir lock for the entire bootstrap lifecycle.
+lock_out="$(run_bootstrap_cli lock --config-dir "$CONFIG_DIR" --owner-pid "$$")"
+LOCK_TOKEN="$(printf '%s\n' "$lock_out" | awk -F= '$1=="token"{print $2}')"
+[ -n "$LOCK_TOKEN" ] || die "failed to acquire config directory lock"
+
+# 2. Ensure target database and roles exist.
+if [ -n "$RELEASE_DIR" ]; then
+  if [ -z "$SKIP_DB_SETUP" ]; then
+    [ -x "$SCRIPT_DIR/ontic-db-setup" ] || die "missing $SCRIPT_DIR/ontic-db-setup"
+    "$SCRIPT_DIR/ontic-db-setup" --prod-only
+  fi
+else
+  (cd "$REPO_ROOT" && mix ecto.create --quiet)
+fi
+
+# 3. Probe existing DB self row id fail-closed (never swallowing DB or auth errors).
+run_psql_query() {
+  local sql="$1"
+  local owner_pw_file="$CONFIG_DIR/ontic_owner.password"
+
+  if [ -n "$RELEASE_DIR" ]; then
+    [ -s "$owner_pw_file" ] || die "missing $owner_pw_file; run bin/ontic-db-setup first"
+    local pgpass="$TMP_WORK/pgpass"
+    local pw
+    pw="$(tr -d '\r\n' < "$owner_pw_file" | sed 's/\\/\\\\/g; s/:/\\:/g')"
+    printf '*:*:%s:ontic_owner:%s\n' "$DATABASE" "$pw" > "$pgpass"
+    chmod 600 "$pgpass"
+    local out
+    if ! out="$(env -u PGPASSWORD PGPASSFILE="$pgpass" psql -X -q -At -w -v ON_ERROR_STOP=1 -U ontic_owner -d "$DATABASE" -c "$sql")"; then
+      rm -f "$pgpass"
+      die "failed to query database $DATABASE as ontic_owner"
+    fi
+    rm -f "$pgpass"
+    printf '%s' "$out"
+  else
+    local out
+    if ! out="$(env -u PGPASSWORD psql -X -q -At -w -v ON_ERROR_STOP=1 -d "$DATABASE" -c "$sql")"; then
+      die "failed to query database $DATABASE"
+    fi
+    printf '%s' "$out"
+  fi
+}
+
+query_db_self_id() {
+  local has_table
+  has_table="$(run_psql_query "SELECT to_regclass('public.instances') IS NOT NULL;" | tr -d '[:space:]')"
+  if [ "$has_table" = "t" ]; then
+    run_psql_query "SELECT COALESCE((SELECT id::text FROM instances WHERE self = true LIMIT 1), '');" | tr -d '[:space:]'
+  elif [ "$has_table" = "f" ]; then
+    printf ''
+  else
+    die "unexpected response checking instances table in $DATABASE: $has_table"
+  fi
+}
+
+db_self_id="$(query_db_self_id)"
+
+# 4. Run outside-Phoenix preflight under the held lock.
+preflight_args=(
+  preflight
+  --config-dir "$CONFIG_DIR"
+  --lock-token "$LOCK_TOKEN"
+  --domains "$DOMAINS"
+  --harnesses "$HARNESSES"
+  --pg-port "$PG_PORT"
+  --browser-port "$BROWSER_PORT"
+  --agent-port "$AGENT_PORT"
+)
+if [ -n "$db_self_id" ]; then
+  preflight_args+=(--db-self-id "$db_self_id")
+fi
+if [ -n "$RECOVER_CONFIG" ]; then
+  preflight_args+=(--recover-config)
+fi
+
+preflight_out="$(run_bootstrap_cli "${preflight_args[@]}")"
+instance_id="$(printf '%s\n' "$preflight_out" | awk -F= '$1=="id"{print $2}')"
+bootstrap_state="$(printf '%s\n' "$preflight_out" | awk -F= '$1=="state"{print $2}')"
+
+[ -n "$instance_id" ] || die "preflight returned no instance id"
+say "preflight ok (state=$bootstrap_state, id=$instance_id)"
+
+# 5. Run migrations + phase-1 seeds outside Phoenix (reconciles instances self row).
+if [ -n "$RELEASE_DIR" ]; then
+  [ -x "$RELEASE_DIR/bin/ontic" ] || die "missing $RELEASE_DIR/bin/ontic"
+  "$RELEASE_DIR/bin/ontic" eval "Ontic.Release.migrate()"
+else
+  (
+    cd "$REPO_ROOT" &&
+      mix run --no-start -e '
+        [cfg_dir] = System.argv()
+        Ontic.Release.bootstrap_migrate_dev(cfg_dir)
+      ' -- "$CONFIG_DIR"
+  )
+fi
+
+# Verify DB self row UUID matches instance_id before marking the journal completed.
+post_db_id="$(query_db_self_id)"
+if [ "$post_db_id" != "$instance_id" ]; then
+  die "post-migration self instance id ($post_db_id) does not match $CONFIG_DIR/instance ($instance_id)"
+fi
+
+run_bootstrap_cli mark-migrated --config-dir "$CONFIG_DIR" --lock-token "$LOCK_TOKEN" --id "$instance_id"
+
+# 6. Issue and print one-time claim code to local stdout only.
+if [ -z "$NO_CLAIM" ]; then
+  if [ -n "$RELEASE_DIR" ]; then
+    "$RELEASE_DIR/bin/ontic" eval "Ontic.Release.bootstrap_claim(browser_port: ${BROWSER_PORT})"
+  else
+    (
+      cd "$REPO_ROOT" &&
+        mix run --no-start -e '
+          [cfg_dir, port] = System.argv()
+          Ontic.Release.bootstrap_claim(config_dir: cfg_dir, browser_port: String.to_integer(port))
+        ' -- "$CONFIG_DIR" "$BROWSER_PORT"
+    )
+  fi
+fi

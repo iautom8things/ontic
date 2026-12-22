@@ -1,0 +1,169 @@
+defmodule Ontic.Application do
+  # See https://hexdocs.pm/elixir/Application.html
+  # for more information on OTP Applications
+  @moduledoc false
+
+  use Application
+
+  @boot_id_key {__MODULE__, :ontic_boot_id}
+
+  @doc "The identity of this Ontic boot."
+  def boot_id, do: :persistent_term.get(@boot_id_key)
+
+  @impl Application
+  def start(_type, _args) do
+    if path = Ontic.Env.get(:service_path), do: System.put_env("PATH", path)
+    :persistent_term.put(@boot_id_key, Ontic.Mcpd.Keys.nonce())
+    Ontic.Mcpd.Keys.init()
+
+    if Ontic.Secrets.impl() == Ontic.Secrets.Builtin do
+      :ok = Ontic.Secrets.Builtin.self_test()
+    end
+
+    # Ontic.Presence counts pages from LiveView's mount telemetry.
+    Ontic.Presence.attach()
+    # A backfill job Oban discards or cancels fails its open chunk, for Retry.
+    Ontic.Backfill.Reconcile.attach()
+    # The owner's domain focus lives as long as the app (OnticWeb.DomainFocus).
+    OnticWeb.DomainFocus.init()
+    # Lightweight activity hint for remote worker watches (Ontic.Fleet.RemoteNotify).
+    Ontic.Fleet.RemoteNotify.init()
+    # Lightweight activity hint for queued/starting workers (Ontic.Workers).
+    Ontic.Workers.init_pending_hint()
+
+    # See https://hexdocs.pm/elixir/Supervisor.html
+    # for other strategies and supported options
+    opts = [strategy: :one_for_one, name: Ontic.Supervisor]
+    Supervisor.start_link(children(Application.get_env(:ontic, :start_background, true)), opts)
+  end
+
+  @doc false
+  # The children in start order; they stop in reverse.
+  def children(mode) do
+    background? = mode == true
+
+    [
+      OnticWeb.Telemetry,
+      Ontic.Repo,
+      {Task.Supervisor, name: Ontic.Repo.ReadTasks},
+      {DNSCluster, query: Application.get_env(:ontic, :dns_cluster_query) || :ignore},
+      {Oban, Application.fetch_env!(:ontic, Oban)},
+      {Phoenix.PubSub, name: Ontic.PubSub},
+      # Turns committed changes into broadcasts and warms the look cache
+      # once it is listening.
+      Ontic.Ledger.Listener,
+      {Registry, keys: :duplicate, name: Ontic.Ops.Quiet},
+      {Registry, keys: :unique, name: Ontic.Runtime.Registry},
+      {Task.Supervisor, name: Ontic.Mcpd.SessionTasks},
+      # The gate's in-memory row per live session, which POST /gate answers
+      # from; it outlives the agent endpoint and every session.
+      Ontic.Runtime.Gate.Rows,
+      # Signed-in pages connected now, for Ontic.Presence.connected?/0.
+      Ontic.Presence,
+      # Home's last bw and Slack reads, in memory only (Ontic.Attention).
+      Ontic.Attention.Store,
+      # Shared ETS read cache for LiveView shell mount snapshots (OnticWeb.ShellCache).
+      OnticWeb.ShellCache,
+      # Per-account GitHub GraphQL rate-limit telemetry, in memory only (Ontic.PrWatcher).
+      Ontic.PrWatcher.RateLimit,
+      # The peers in peers.json and their state, in memory only
+      # (Ontic.Fleet.Store), loaded once at boot when background work runs.
+      {Ontic.Fleet.Store, load: background?},
+      # Requests to peers over their tunnels: short calls in one pool, the
+      # long-lived event streams in another (Ontic.Fleet.Transport.SshTunnel).
+      {Finch,
+       name: Ontic.Fleet.Finch, pools: %{default: [conn_opts: [transport_opts: [timeout: 2_000]]]}},
+      {Finch,
+       name: Ontic.Fleet.StreamFinch,
+       pools: %{default: [conn_opts: [transport_opts: [timeout: 2_000]]]}},
+      # One Ontic.Fleet.Peer per enabled peer, started by Ontic.Fleet.Manager.
+      {DynamicSupervisor, name: Ontic.Fleet.PeerSupervisor, strategy: :one_for_one},
+      # The outbox's mcpd calls: one task per live card, and the registry
+      # that says which holds have one in flight.
+      {Registry, keys: :unique, name: Ontic.Holds.Sender.Calls},
+      Ontic.Holds.Sender,
+      # Each /healthz report runs in a task here, linked to no request, so a
+      # report that hangs never holds the answer (Ontic.Ops.Health.report/1).
+      {Task.Supervisor, name: Ontic.Ops.Health.Tasks},
+      # Reads of paths macOS can hold (the vault, Downloads) run raw in a
+      # task here, with a deadline, and Ontic.Ops.Disk keeps the table of
+      # reads still stuck past theirs.
+      {Task.Supervisor, name: Ontic.Ops.Disk.Tasks},
+      Ontic.Ops.Disk,
+      {Task.Supervisor, name: Ontic.Usage.Tasks},
+      Ontic.Usage,
+      Ontic.Archive.IndexCache,
+      Ontic.Artifacts.Cache,
+      Ontic.Harness.History.OffsetIndex,
+      {Task.Supervisor, name: Ontic.Repos.Tasks},
+      Ontic.Repos.Catalog,
+      # Page tickets and snapshots on their way to a thread (Ontic.Snaps).
+      Ontic.Snaps,
+      # Widget and page captures in headless Chromium, two at a time (Ontic.Parts.Snap).
+      {Task.Supervisor, name: Ontic.Parts.Snaps, max_children: 2},
+      # The models each harness profile offers, filled by sessions and, where
+      # background work runs, by a model-free probe at boot, every 24 hours
+      # and when Ontic.Canary finds a harness's executable replaced.
+      {Task.Supervisor, name: Ontic.Harness.Models.Tasks},
+      {Ontic.Harness.Models.Catalog, refresh: background?},
+      # What this machine has for agents (profiles, shared skills, mcpd
+      # mounts), read in one task at a time apart from Ontic.Ops.Disk's
+      # turns, and scanned once at boot when background work runs.
+      {Task.Supervisor, name: Ontic.HostCatalog.Tasks, max_children: 1},
+      {Ontic.HostCatalog, warm: background?},
+      Ontic.Bw.Store,
+      {Registry, keys: :unique, name: Ontic.Bw.BoardRegistry},
+      {DynamicSupervisor, name: Ontic.Bw.BoardSupervisor, strategy: :one_for_one},
+      {Task.Supervisor, name: Ontic.Bw.BoardTasks},
+      # Holds logical launch keys while a self-hosted deploy verifies, started
+      # before endpoints and Recovery so no competing launch can bypass it.
+      {Ontic.Ops.ShipReceipt, preload: background?},
+      {Ontic.Holds.Delivery, enabled: background?},
+      {Task.Supervisor, name: Ontic.Updates.Tasks},
+      {Ontic.Updates, background: background?},
+      OnticWeb.Endpoint,
+      OnticWeb.AgentEndpoint,
+      # Live sessions, one key each, under the only supervisor that runs
+      # them (Ontic.Runtime.start_session/2 is the one launch path). Their
+      # harnesses call /mcp and /gate on the agent endpoint, so sessions
+      # start after it listens and stop before it closes.
+      {DynamicSupervisor, name: Ontic.Runtime.SessionSupervisor, strategy: :one_for_one},
+      # One watcher per live helper session, waiting for its answer
+      # (Ontic.Helpers.Watcher). They stop before the sessions they follow.
+      {DynamicSupervisor, name: Ontic.Helpers.Watchers, strategy: :one_for_one}
+    ] ++ background_children(mode)
+  end
+
+  # Children that reach outside systems on their own: the fleet manager,
+  # which opens a tunnel to each peer, the profiles watcher,
+  # the mcpd poller, Recovery and the Claude protocol canary's hourly
+  # refresher join this list in the stages that build them, and the file
+  # server watch, which stats a release file every 30 s. config/test.exs
+  # sets :start_background to false, so tests that jam the file server start
+  # their own watch. The poller reconciles holds with mcpd
+  # before anything else goes to it. The Workers supervisor follows the
+  # sessions Recovery resumed and, once Recovery has exited, starts queued
+  # workers into the slots it freed.
+  defp background_children(true),
+    do:
+      if(Ontic.Runtime.Profiles.native?(), do: [], else: [Ontic.Mcpd.Poller, Ontic.Canary]) ++
+        [
+          Ontic.Runtime.Recovery,
+          Ontic.Ops.FileServerWatch,
+          Ontic.Bw.Watcher,
+          Ontic.Fleet.Manager,
+          {Ontic.Workers.Supervisor, after: {Ontic.Supervisor, Ontic.Runtime.Recovery}}
+        ] ++ Ontic.Bw.Bridge.Poller.children()
+
+  defp background_children(:stage), do: [Ontic.Runtime.Recovery, Ontic.Ops.FileServerWatch]
+  defp background_children(false), do: []
+
+  # Tell Phoenix to update the endpoint configuration
+  # whenever the application is updated.
+  @impl Application
+  def config_change(changed, _new, removed) do
+    OnticWeb.Endpoint.config_change(changed, removed)
+    OnticWeb.AgentEndpoint.config_change(changed, removed)
+    :ok
+  end
+end

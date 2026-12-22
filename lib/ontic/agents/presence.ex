@@ -1,0 +1,1277 @@
+defmodule Ontic.Agents.Presence do
+  @moduledoc """
+  An agent's presence: one value with one word each, which every surface
+  that words agent state reads, and which the presence ring on a live row
+  draws (ontic.web.shell.req.presence_ring, ontic.web.shell.req.presence_words).
+
+    * `:working`, "Working": a turn runs, or a worker's first turn is on its
+      way (a worker's session always starts with its brief).
+    * `:waiting`, "Waiting on you": an ask, a tool hold or a draft of the
+      thread waits on the owner, from any of its sessions, or the live session
+      waits. A pending hold wins over every other state: holds outlive
+      their session, so a thread whose session ended, cleanly or not, still
+      waits on them while one is open.
+    * `:stuck`, "Stuck": the thread's newest session ended early (crashed,
+      hung, cut mid-turn by a host restart, out of quota or logged out), so
+      its thread shows a turn-end object, and nothing has started since.
+    * `:idle`, "Idle": a session is live with no turn, a chat session that
+      started with no prompt included.
+    * `:off`, "Off": no live session.
+
+  `threads/1` reads the chat agents' and workers' threads with each one's
+  presence, so the rail, /threads and home's Your agents agree by
+  construction. A chat agent's project threads (`Ontic.Threads`) each get a
+  row of their own, keyed `{:thread, id}`, apart from the agent's canonical
+  chat. Each thread also carries its live children: the sessions
+  started from one of its sessions that still run, and among them its live
+  helpers (`helpers.ask`, ontic.helpers), which the rail draws under it. A
+  thread whose helper still owes it an answer is Working while its own
+  session is idle or off, and a helper's holds count toward its parent's
+  thread.
+
+  A live session announces each change of its status on the threads topic
+  (`topic/0`, `announce/1`) once its record holds the new status, and the
+  Shell hook reads the rows again (ontic.web.shell.req.live_rail).
+  """
+  import Ecto.Query, only: [from: 2, recursive_ctes: 2, subquery: 1, union_all: 2, with_cte: 3]
+
+  alias Ontic.Agents.Icon
+  alias Ontic.Holds.Hold
+  alias Ontic.Projects.Project
+  alias Ontic.Repo
+  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Threads.Thread
+  alias Ontic.Workers.Worker
+
+  @type t :: :working | :waiting | :stuck | :idle | :off
+
+  @type key :: {:chat, String.t()} | {:thread, String.t()} | {:worker, String.t()}
+
+  @type thread :: %{
+          optional(:pinned?) => boolean(),
+          optional(:blank?) => boolean(),
+          optional(:project) => String.t() | nil,
+          optional(:standalone_profile) => Ontic.Domains.profile(),
+          optional(:turn_start) => DateTime.t() | nil,
+          optional(:pr) => pos_integer(),
+          optional(:checks) => :pending | :success | :failure,
+          optional(:delegated_workers) => [map()],
+          optional(:delegated_count) => non_neg_integer(),
+          optional(:delegated_waiting_count) => non_neg_integer(),
+          optional(:awaiting_workers?) => boolean(),
+          kind: :chat | :worker,
+          key: key(),
+          slug: String.t(),
+          name: String.t(),
+          ref: String.t() | nil,
+          thread_id: String.t() | nil,
+          agent: map() | nil,
+          session: Session.t() | nil,
+          tokens: non_neg_integer() | nil,
+          harness: atom() | nil,
+          waiting: non_neg_integer(),
+          children: non_neg_integer(),
+          helpers: [helper()],
+          presence: t(),
+          mark: Icon.mark(),
+          last_active_at: DateTime.t(),
+          finished_at: DateTime.t() | nil,
+          unread?: boolean(),
+          created_at: DateTime.t(),
+          repo_project?: boolean(),
+          rail_pinned?: boolean()
+        }
+
+  @type helper :: %{
+          id: String.t(),
+          title: String.t() | nil,
+          label: String.t(),
+          harness: atom(),
+          presence: t(),
+          answering: boolean(),
+          started_at: DateTime.t() | nil,
+          council: %{id: String.t(), topic: String.t() | nil, position: non_neg_integer()} | nil
+        }
+
+  @topic "threads"
+
+  @words [
+    working: "Working",
+    waiting: "Waiting on you",
+    stuck: "Stuck",
+    idle: "Idle",
+    off: "Off"
+  ]
+
+  @stuck_ends ~w(crashed hung host_restarted quota login_expired)a
+
+  @hold_kinds [:ask, :question, :tool, :draft, :decision_ask, :routine_proposal]
+
+  # How many off, unpinned repo project managers a list shows before it
+  # folds the older ones away.
+  @recent_pms 5
+  @token_floor 100_000
+
+  @doc "The pubsub topic where a live session announces a change of its status."
+  @spec topic() :: String.t()
+  def topic, do: Ontic.Env.test_topic(@topic)
+
+  @doc """
+  Announces on `topic/0` that `session`'s status changed, as
+  `{:thread_changed, key}` with its thread's key, for a chat or worker
+  session or one started from another session: the sessions a thread row
+  or its live children count reads. An extractor or eval session on its
+  own announces nothing.
+  """
+  @spec announce(map()) :: :ok
+  def announce(%{kind: kind, parent_session_id: parent} = session)
+      when kind in [:chat, :worker] or not is_nil(parent),
+      do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:thread_changed, key(session)})
+
+  def announce(_session), do: :ok
+
+  @doc "The presence values, in the order the words list them."
+  @spec values() :: [t()]
+  def values, do: Keyword.keys(@words)
+
+  @doc ~s(A presence's one word: "Working", "Waiting on you", "Stuck", "Idle" or "Off".)
+  @spec word(t()) :: String.t()
+  def word(presence), do: Keyword.fetch!(@words, presence)
+
+  @doc """
+  The chief of staff's presence on Home, where Home counts what waits on
+  the owner: with anything waiting (`waiting` above 0) and the chief at rest
+  (idle or off), Waiting on you. A working or stuck chief keeps its word,
+  since that is news about its own session. Home's header and its Your
+  agents row both read this, so one screen never shows two words.
+  """
+  @spec home(atom(), non_neg_integer() | nil) :: atom()
+  def home(presence, waiting)
+      when presence in [:idle, :off] and is_integer(waiting) and waiting > 0,
+      do: :waiting
+
+  def home(presence, _waiting), do: presence
+
+  @doc "The end reasons that leave a thread stuck, the ones a thread draws a turn-end object for."
+  @spec stuck_ends() :: [atom()]
+  def stuck_ends, do: @stuck_ends
+
+  @doc """
+  The hold kinds a thread shows and waits on the owner for: asks, an agent's
+  questions, tool holds and drafts. Presence counts these, and the thread page lists these.
+  """
+  @spec hold_kinds() :: [atom()]
+  def hold_kinds, do: @hold_kinds
+
+  @doc "Whether a live row draws a ring for this presence: working, waiting and stuck do."
+  @spec ring?(t() | nil) :: boolean()
+  def ring?(presence), do: presence in [:working, :waiting, :stuck]
+
+  @doc """
+  The presence of a thread from its session (the live one, or the newest
+  when none is live; nil with none) and the holds waiting on the owner. A
+  pending hold wins over the session's state, ended or not.
+  """
+  @spec of(map() | nil, non_neg_integer()) :: t()
+  def of(session, waiting \\ 0)
+  def of(_session, waiting) when waiting > 0, do: :waiting
+  def of(nil, _waiting), do: :off
+  def of(%{status: :ended, end_reason: reason}, _waiting) when reason in @stuck_ends, do: :stuck
+  def of(%{status: :ended}, _waiting), do: :off
+  def of(%{status: :waiting}, _waiting), do: :waiting
+  def of(%{status: :running}, _waiting), do: :working
+
+  def of(%{status: :starting, kind: kind}, _waiting) when kind in [:worker, :helper],
+    do: :working
+
+  def of(%{status: _starting_or_idle}, _waiting), do: :idle
+
+  @doc """
+  A worker's presence: `of/2`, but one whose session ended stuck reads Off
+  once its PR merged or it was stopped (`Ontic.Workers.stop/3`), since the
+  owner is done with it. The rail, status.threads and the worker's own page
+  all read this.
+  """
+  @spec of_worker(map() | nil, map() | nil, non_neg_integer()) :: t()
+  def of_worker(session, worker, waiting \\ 0) do
+    case of(session, waiting) do
+      :stuck -> if over?(worker), do: :off, else: :stuck
+      presence -> presence
+    end
+  end
+
+  defp over?(%{stopped_at: %DateTime{}}), do: true
+  defp over?(%{stage: :merged}), do: true
+  defp over?(_worker), do: false
+
+  @doc """
+  Every chat agent's thread among `agents`, each followed by the agent's
+  open project threads oldest first, then every worker thread whose newest
+  session is live, or stuck and neither merged nor stopped (`of_worker/3`), or that
+  has a pending hold, oldest first, each with its session (for a chat agent or a project thread, live or stuck,
+  else nil), harness, pending holds (`waiting/1`), live children
+  (`children/0`), presence and mark. A chat agent's own row reads only its
+  canonical chat, the sessions with no thread. A project thread's row is
+  keyed `{:thread, id}`, carries its `thread_id`, takes the thread's id as
+  its slug and its title as its name (the agent's name while it has none),
+  and draws its agent's mark. Each thread's newest session comes in the
+  same read of sessions as each canonical chat's. A worker's name is its
+  ticket's title, falling back to the ref, and its mark is its stored pick
+  (`Ontic.Agents.Icon.mark_for/1` on its workers row).
+
+  Each thread also carries `last_active_at`, when its newest session last
+  did something: its newest turn's end, or the start of a turn still
+  running, else that session's start, else the thread's or the agent's
+  own. One query on turns, grouped by session, reads it for every newest
+  session at once. `finished_at` is when that session's last turn ended
+  (nil with none), and `unread?` says a chat thread holds a reply the owner
+  has not seen: its last turn ended strictly after their last visit to that
+  thread (the newest `last_visit_at` on any of its sessions, nil when they
+  never visited), so a turn they watched end reads as seen. A worker is
+  never unread: its thread stamps no visit. A chat thread the owner marked
+  unread (`Ontic.Sessions.mark_unread/3`) reads unread until their next
+  visit. A project or standalone thread's row carries `pinned?`, which
+  `OnticWeb.Live.Shell.order/2` puts first in its section. `created_at` is when the
+  thread, the agent or the worker was made, an order no turn moves.
+  `project` names the project the thread belongs to (a lead's own, a
+  project thread's, a worker's), nil with none, read in the same queries.
+  `blank?` says a thread they opened has had no message yet: no title, no
+  session, no pin and no worktree, so the lists leave it out
+  (ontic.web.threads.req.blank_thread). `repo_project?` (the agent leads a
+  project tracked from a repo) and `rail_pinned?` (the agent leads a
+  project pinned to the rail) are read in one query on projects, which
+  `fold/2` reads. The open project threads come in one query on threads
+  inside the same savepoint.
+
+  Each row also carries `tokens`, what its live or stuck session has used
+  so far (`Ontic.Tokens.total/1`) once that reaches 100,000, else nil,
+  read from the session it already holds. It counts this session, not
+  the size of the harness's context.
+
+  A settled thread, or one snoozed until a time still ahead, gets no row
+  while its presence is neither waiting nor stuck (`Ontic.Threads.tucked?/3`):
+  holds and stuck ends always win, and a snooze that has run out shows the
+  row again on the next read (ontic.web.threads.req.settle_snooze).
+  """
+  @spec threads([map()]) :: [thread()]
+  def threads(agents) do
+    chat_agents = Enum.filter(agents, &(&1.kind == :chat))
+    chat_agent_ids = Enum.map(chat_agents, & &1.id)
+
+    {{held, hold_asks}, children, helpers, newest, {leads, open, asks, guards}} =
+      Repo.read_many([
+        &held_asks/0,
+        &children/0,
+        &helpers/0,
+        &newest_chat_sessions/0,
+        fn -> leads(chat_agent_ids) end
+      ])
+
+    chats = for s <- newest, is_nil(s.thread_id), into: %{}, do: {s.agent_id, s}
+    in_threads = for s <- newest, s.thread_id, into: %{}, do: {s.thread_id, s}
+
+    workers = held |> worker_sessions() |> Enum.sort_by(& &1.inserted_at, DateTime)
+
+    {{rows, local_delegated}, activity, remote_delegated} =
+      Repo.read_many([
+        fn -> worker_rows(workers, held) end,
+        fn -> activity(Enum.map(newest ++ workers, & &1.id)) end,
+        &remote_delegated_workers/0
+      ])
+
+    delegated_map = Enum.group_by(local_delegated ++ remote_delegated, &elem(&1, 0), &elem(&1, 1))
+
+    held = Map.merge(held, asks, fn _key, a, b -> a + b end)
+    delegated = decorate_delegated(delegated_map, held)
+
+    counts = %{
+      held: held,
+      children: children,
+      helpers: helpers,
+      delegated: delegated,
+      activity: activity,
+      guards: guards
+    }
+
+    now = DateTime.utc_now()
+
+    chat_rows =
+      for agent <- chat_agents,
+          row <- canonical(agent, chats, leads, counts) ++ (open[agent.id] || []),
+          shown <- [shown_row(agent, row, in_threads, counts, now)],
+          shown != nil,
+          do: shown
+
+    worker_rows =
+      for session <- workers do
+        key = {:worker, session.ticket_ref}
+        row = rows[session.ticket_ref]
+        worker = row && row.worker
+
+        session
+        |> thread(worker, Map.get(held, key, 0))
+        |> Map.merge(%{
+          children: Map.get(children, key, 0),
+          created_at: (worker && worker.inserted_at) || session.inserted_at,
+          project: row && row.project,
+          repo_project?: false,
+          rail_pinned?: false
+        })
+        |> Map.merge(%{active(session, session, activity) | unread?: false})
+        |> with_helpers(Map.get(helpers, key, []))
+        |> with_delegated(Map.get(delegated, key, []))
+        |> put_guard(row && row[:guard_count])
+        |> put_pr(row)
+      end
+
+    Enum.map(chat_rows ++ worker_rows, &put_ask(&1, hold_asks))
+  end
+
+  # What a waiting thread's newest hold asks, from the read that counted it.
+  defp put_ask(%{presence: :waiting, key: key} = thread, asks) when is_map_key(asks, key),
+    do: Map.put(thread, :ask, Map.fetch!(asks, key))
+
+  defp put_ask(thread, _asks), do: thread
+
+  defp put_pr(thread, %{worker: %Worker{pr_number: number}, checks: checks})
+       when is_integer(number) do
+    thread = Map.put(thread, :pr, number)
+    if checks, do: Map.put(thread, :checks, checks), else: thread
+  end
+
+  defp put_pr(thread, _worker), do: thread
+
+  @doc """
+  What a pending hold asks, for a row's second line: the word for its kind
+  and one line of what it wants, from the hold's kind, tool and target.
+  """
+  @spec ask_words(String.t() | atom(), String.t() | nil, String.t() | nil) ::
+          %{kind: String.t(), text: String.t()}
+  def ask_words(kind, tool, target) do
+    case to_string(kind) do
+      "tool" -> %{kind: "Tool hold", text: target || tool || "A held call"}
+      "draft" -> %{kind: "Draft", text: if(target, do: "to " <> target, else: "to send")}
+      "question" -> %{kind: "Asks", text: target || "A question"}
+      "decision_ask" -> %{kind: "Decision", text: target || "Needs your decision"}
+      "routine_proposal" -> %{kind: "Routine", text: target || "Proposes a routine"}
+      _ask -> %{kind: "Asks", text: target || if(tool, do: "to use " <> tool, else: "to go on")}
+    end
+  end
+
+  @doc ~s(Why a stuck session ended, in a few words: "quota ran out", "login expired".)
+  @spec why(atom() | nil) :: String.t() | nil
+  def why(:quota), do: "quota ran out"
+  def why(:login_expired), do: "login expired"
+  def why(:crashed), do: "crashed"
+  def why(:hung), do: "hung"
+  def why(:host_restarted), do: "host restarted"
+  def why(_reason), do: nil
+
+  defp chat_row(agent, chats, leads, counts) do
+    newest = chats[agent.id]
+    session = if shown?(newest), do: newest
+    {repo?, pinned?, project} = Map.get(leads, agent.id, {false, false, nil})
+    key = {:chat, agent.id}
+
+    :chat
+    |> thread(agent, session, Map.get(counts.held, key, 0))
+    |> Map.merge(%{
+      children: Map.get(counts.children, key, 0),
+      created_at: agent.inserted_at,
+      project: project,
+      repo_project?: repo?,
+      rail_pinned?: pinned?
+    })
+    |> Map.merge(active(newest, agent, counts.activity))
+    |> with_helpers(Map.get(counts.helpers, key, []))
+    |> with_delegated(Map.get(counts.delegated, key, []))
+    |> put_guard(Map.get(Map.get(counts, :guards, %{}), key, 0))
+  end
+
+  # A settled thread, or one snoozed until a time still ahead, leaves the
+  # lists while nothing needs the owner there: a read-time rule on the threads
+  # this read already holds, so it costs no query.
+  defp shown_row(agent, {%Thread{} = thread, project}, in_threads, counts, now) do
+    row =
+      agent
+      |> thread_row(thread, in_threads[thread.id], counts)
+      |> Map.put(:project, project)
+
+    cond do
+      Ontic.Threads.tucked?(thread, row.presence, now) -> nil
+      thread.project_id -> row
+      true -> Map.put(row, :standalone_profile, {thread.harness, thread.profile})
+    end
+  end
+
+  defp shown_row(_agent, row, _in_threads, _counts, _now), do: row
+
+  defp thread_row(agent, %Thread{id: id} = thread, newest, counts) do
+    session = if shown?(newest), do: newest
+    key = {:thread, id}
+    waiting = Map.get(counts.held, key, 0)
+
+    %{
+      kind: :chat,
+      key: key,
+      slug: id,
+      name: Ontic.Threads.label(thread, agent.name),
+      ref: nil,
+      thread_id: id,
+      agent: agent,
+      session: session,
+      tokens: tokens(session),
+      harness: (session && session.harness) || thread.harness,
+      waiting: waiting,
+      presence: of(session, waiting),
+      mark: Icon.mark_for(agent),
+      children: Map.get(counts.children, key, 0),
+      created_at: thread.inserted_at,
+      repo_project?: false,
+      rail_pinned?: false,
+      pinned?: thread.pinned_at != nil,
+      blank?:
+        is_nil(newest) and is_nil(thread.title) and is_nil(thread.pinned_at) and
+          is_nil(thread.worktree_state) and waiting == 0
+    }
+    |> Map.merge(active(newest, thread, counts.activity))
+    |> with_helpers(Map.get(counts.helpers, key, []))
+    |> with_delegated(Map.get(counts.delegated, key, []))
+    |> put_guard(Map.get(Map.get(counts, :guards, %{}), key, 0))
+  end
+
+  # The plain chat agent has no chat of its own: only its threads show.
+  defp canonical(%{slug: "plain"}, _chats, _leads, _counts), do: []
+  defp canonical(agent, chats, leads, counts), do: [chat_row(agent, chats, leads, counts)]
+
+  # When a thread's newest session last did something, when its last turn
+  # ended, and whether that end is newer than the owner's last visit there.
+  # `owner` (the thread, the agent or the worker's session) stands in for
+  # a thread with no session yet.
+  defp active(nil, owner, _activity),
+    do: %{last_active_at: owner.inserted_at, finished_at: nil, unread?: false}
+
+  defp active(%Session{} = session, _owner, activity) do
+    {last, finished, started} = Map.get(activity, session.id, {nil, nil, nil})
+
+    %{
+      last_active_at: last || session.inserted_at,
+      turn_start: started,
+      finished_at: finished,
+      unread?: session.unread_mark_at != nil or unread?(finished, session.last_visit_at)
+    }
+  end
+
+  defp unread?(nil, _visit), do: false
+  defp unread?(_finished, nil), do: true
+  defp unread?(finished, visit), do: DateTime.compare(finished, visit) == :gt
+
+  # Per session: its newest turn's end or, for a turn still running, its
+  # start, its newest turn's end and the open turn's start. One statement for every session.
+  defp activity([]), do: %{}
+
+  defp activity(ids) do
+    Repo.all(
+      from t in Turn,
+        where: t.session_id in ^ids,
+        group_by: t.session_id,
+        select:
+          {t.session_id,
+           {type(max(coalesce(t.ended_at, t.started_at)), :utc_datetime_usec),
+            type(max(t.ended_at), :utc_datetime_usec),
+            type(filter(max(t.started_at), is_nil(t.ended_at)), :utc_datetime_usec)}}
+    )
+    |> Map.new()
+  end
+
+  @doc """
+  The threads `threads/1` tucks away at `now` (`Ontic.Threads.tucked?/3`):
+  settled ones and those snoozed until a time still ahead, with nothing
+  waiting there, the latest change first. Each is a project thread's row
+  as `threads/1` builds it, with its `settled_at` and `snoozed_until`. The
+  rail reads them only when the owner opens its Settled group, so no page
+  pays for them on mount.
+  """
+  @spec tucked(DateTime.t()) :: [thread()]
+  def tucked(now \\ DateTime.utc_now()) do
+    threads =
+      Repo.all(
+        from t in Thread,
+          join: a in Ontic.Agents.Agent,
+          on: a.id == t.agent_id,
+          where:
+            is_nil(t.archived_at) and
+              (not is_nil(t.settled_at) or t.snoozed_until > ^now),
+          order_by: [desc: t.updated_at],
+          select: {t, a}
+      )
+
+    if threads == [], do: [], else: tucked_rows(threads, now)
+  end
+
+  defp tucked_rows(threads, now) do
+    ids = Enum.map(threads, fn {thread, _agent} -> thread.id end)
+
+    newest =
+      Repo.all(
+        from s in Session,
+          where: s.kind == :chat and s.thread_id in ^ids,
+          distinct: s.thread_id,
+          order_by: [desc: s.inserted_at]
+      )
+      |> Map.new(&{&1.thread_id, &1})
+
+    counts = %{held: held(), children: %{}, helpers: %{}, delegated: %{}, activity: %{}}
+
+    for {thread, agent} <- threads,
+        row = thread_row(agent, thread, newest[thread.id], counts),
+        Ontic.Threads.tucked?(thread, row.presence, now),
+        do: Map.merge(row, %{settled_at: thread.settled_at, snoozed_until: thread.snoozed_until})
+  end
+
+  @doc """
+  Splits thread rows (or any rows with a slug, a presence and the fields
+  `threads/1` adds) into the ones a list shows and the older project
+  managers it folds away. Every row shows, in its order, but the off
+  project managers of repo projects that are not pinned to the rail and
+  have no live helper, past the #{@recent_pms} most recently active. The
+  folded ones come newest first, by slug on a tie, so a list that reveals
+  them adds them below what it already shows. `keep`, the slug of the
+  open thread, shows wherever it falls, so the current row always lights.
+  """
+  @spec fold([map()], String.t() | nil) :: {shown :: [map()], older :: [map()]}
+  def fold(rows, keep \\ nil) do
+    older =
+      rows
+      |> Enum.filter(&foldable?/1)
+      |> Enum.sort(&newer?/2)
+      |> Enum.drop(@recent_pms)
+      |> Enum.reject(&(&1.slug == keep))
+
+    folded = MapSet.new(older, & &1.slug)
+    {Enum.reject(rows, &(&1.slug in folded)), older}
+  end
+
+  defp newer?(a, b) do
+    case DateTime.compare(a.last_active_at, b.last_active_at) do
+      :gt -> true
+      :lt -> false
+      :eq -> a.slug <= b.slug
+    end
+  end
+
+  # A live helper or active delegated worker keeps its thread's row in view.
+  defp foldable?(row) do
+    row[:presence] == :off and row[:repo_project?] == true and row[:rail_pinned?] != true and
+      Enum.empty?(row[:helpers] || []) and Enum.empty?(row[:delegated_workers] || [])
+  end
+
+  # Per lead agent: whether one of its projects is tracked from a repo,
+  # whether one is pinned to the rail and the oldest one's name, and its
+  # open project threads, each with its project's name, oldest first (on
+  # the threads (agent_id, archived_at) index). A failed read
+  # returns empty maps, so a broken projects or threads table never takes
+  # the rail down, and one savepoint around both reads keeps an enclosing
+  # transaction usable.
+  defp put_guard(thread, count) when is_integer(count) and count > 0,
+    do: Map.put(thread, :guard_count, count)
+
+  defp put_guard(thread, _count), do: thread
+
+  defp leads([]), do: {%{}, %{}, %{}, %{}}
+
+  defp leads(ids) do
+    project_leads =
+      from p in Project,
+        where: p.lead_agent_id in ^ids,
+        group_by: p.lead_agent_id,
+        select: %{
+          lead_agent_id: p.lead_agent_id,
+          repo?: fragment("bool_or(? IS NOT NULL)", p.repo_key),
+          pinned?: fragment("bool_or(?)", p.rail_pinned),
+          name: fragment("(array_agg(? ORDER BY ?))[1]", p.name, p.inserted_at)
+        }
+
+    agent_watches =
+      from w in Ontic.Watches.Watch,
+        where: w.status in [:active, :paused] and w.target_type == :agent and w.target_id in ^ids,
+        group_by: w.target_id,
+        select: %{target_id: w.target_id, cnt: count(w.id)}
+
+    agent_pr_watches =
+      from pw in Ontic.PrWatcher.Watch,
+        where: pw.status == :active and pw.target_kind == :agent and pw.target_ref in ^ids,
+        group_by: pw.target_ref,
+        select: %{target_ref: pw.target_ref, cnt: count(pw.id)}
+
+    agent_schedules =
+      from sc in Ontic.Schedules.Schedule,
+        where:
+          is_nil(sc.deleted_at) and sc.enabled == true and is_nil(sc.thread_id) and
+            sc.agent_id in ^ids,
+        group_by: sc.agent_id,
+        select: %{agent_id: sc.agent_id, cnt: count(sc.id)}
+
+    projects =
+      from pl in subquery(project_leads),
+        left_join: aw in subquery(agent_watches),
+        on: aw.target_id == fragment("?::text", pl.lead_agent_id),
+        left_join: apw in subquery(agent_pr_watches),
+        on: apw.target_ref == fragment("?::text", pl.lead_agent_id),
+        left_join: asc in subquery(agent_schedules),
+        on: asc.agent_id == pl.lead_agent_id,
+        select:
+          {pl.lead_agent_id, {pl.repo?, pl.pinned?, pl.name},
+           coalesce(aw.cnt, 0) + coalesce(apw.cnt, 0) + coalesce(asc.cnt, 0)}
+
+    # Pre-aggregate thread move asks and per-thread guards in one pass each so
+    # open threads join via hash/index scans rather than correlated subqueries.
+    thread_moves =
+      from i in Ontic.Pending.Item,
+        where:
+          i.kind == :thread_move and i.status == :open and
+            not is_nil(fragment("?->>'thread_id'", i.refs)),
+        group_by: fragment("?->>'thread_id'", i.refs),
+        select: %{thread_id: fragment("?->>'thread_id'", i.refs), cnt: count(i.id)}
+
+    thread_watches =
+      from w in Ontic.Watches.Watch,
+        where: w.status in [:active, :paused] and w.target_type == :thread,
+        group_by: w.target_id,
+        select: %{target_id: w.target_id, cnt: count(w.id)}
+
+    thread_pr_watches =
+      from pw in Ontic.PrWatcher.Watch,
+        where: pw.status == :active and pw.target_kind == :thread,
+        group_by: pw.target_ref,
+        select: %{target_ref: pw.target_ref, cnt: count(pw.id)}
+
+    thread_schedules =
+      from sc in Ontic.Schedules.Schedule,
+        where: is_nil(sc.deleted_at) and sc.enabled == true and not is_nil(sc.thread_id),
+        group_by: sc.thread_id,
+        select: %{thread_id: sc.thread_id, cnt: count(sc.id)}
+
+    threads =
+      from t in Thread,
+        left_join: p in Project,
+        on: p.id == t.project_id,
+        left_join: tm in subquery(thread_moves),
+        on: tm.thread_id == fragment("?::text", t.id),
+        left_join: tw in subquery(thread_watches),
+        on: tw.target_id == fragment("?::text", t.id),
+        left_join: tpw in subquery(thread_pr_watches),
+        on: tpw.target_ref == fragment("?::text", t.id),
+        left_join: tsc in subquery(thread_schedules),
+        on: tsc.thread_id == t.id,
+        where: t.agent_id in ^ids and is_nil(t.archived_at),
+        order_by: [asc: t.inserted_at, asc: t.title],
+        select:
+          {t, p.name, coalesce(tm.cnt, 0),
+           coalesce(tw.cnt, 0) + coalesce(tpw.cnt, 0) + coalesce(tsc.cnt, 0)}
+
+    case run_guarded(fn -> {Repo.all(projects), Repo.all(threads)} end) do
+      {:ok, {rows, open}} ->
+        asks = for {t, _project, n, _g} <- open, n > 0, into: %{}, do: {{:thread, t.id}, n}
+
+        agent_guards =
+          for {agent_id, _meta, g} <- rows, g > 0, into: %{}, do: {{:chat, agent_id}, g}
+
+        thread_guards =
+          for {t, _project, _n, g} <- open, g > 0, into: %{}, do: {{:thread, t.id}, g}
+
+        lead_meta = Map.new(rows, fn {agent_id, meta, _g} -> {agent_id, meta} end)
+
+        threads =
+          Enum.group_by(open, fn {t, _, _, _} -> t.agent_id end, fn {t, name, _, _} ->
+            {t, name}
+          end)
+
+        {lead_meta, threads, asks, Map.merge(agent_guards, thread_guards)}
+
+      {:error, _reason} ->
+        {%{}, %{}, %{}, %{}}
+    end
+  rescue
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> {%{}, %{}, %{}, %{}}
+  end
+
+  # The newest session of each canonical chat (no thread) and of each
+  # project thread, in one pass. Its last_visit_at is the newest visit on
+  # any chat session of that thread, computed by a window function before
+  # DISTINCT ON rather than a correlated subquery per row.
+  defp newest_chat_sessions do
+    Repo.all(
+      from s in Session,
+        where: s.kind == :chat,
+        distinct: [s.agent_id, s.thread_id],
+        order_by: [asc: s.agent_id, asc: s.thread_id, desc: s.inserted_at],
+        select_merge: %{
+          last_visit_at:
+            type(
+              fragment(
+                "max(?) OVER (PARTITION BY ?, ?)",
+                s.last_visit_at,
+                s.agent_id,
+                s.thread_id
+              ),
+              :utc_datetime_usec
+            )
+        }
+    )
+  end
+
+  # Only wrap in a savepoint when an enclosing transaction exists (such as
+  # the Ecto test sandbox); outside a transaction a bare read avoids two
+  # extra BEGIN/COMMIT round trips.
+  defp run_guarded(fun) do
+    if Repo.parallel_reads?() do
+      {:ok, fun.()}
+    else
+      Repo.transaction(fun)
+    end
+  end
+
+  # Each worker's newest session, kept when it is live, stuck and neither
+  # merged nor stopped (`of_worker/3`), or its thread has a pending hold. Only
+  # candidate refs with a live, stuck or held session enter the DISTINCT ON
+  # pass so historical finished workers are never scanned or transferred.
+  defp worker_sessions(held) do
+    held_refs = for {:worker, ref} <- Map.keys(held), do: ref
+
+    candidate_refs =
+      from s in Session,
+        where:
+          s.kind == :worker and not is_nil(s.ticket_ref) and
+            (s.status != :ended or s.end_reason in ^@stuck_ends or s.ticket_ref in ^held_refs),
+        distinct: s.ticket_ref,
+        select: s.ticket_ref
+
+    latest_ids =
+      from s in Session,
+        where: s.kind == :worker and s.ticket_ref in subquery(candidate_refs),
+        distinct: s.ticket_ref,
+        order_by: [asc: s.ticket_ref, desc: s.inserted_at],
+        select: %{id: s.id}
+
+    Repo.all(
+      from s in Session,
+        join: latest in subquery(latest_ids),
+        on: latest.id == s.id,
+        left_join: w in Worker,
+        on: w.ticket_ref == s.ticket_ref,
+        where:
+          s.status != :ended or s.ticket_ref in ^held_refs or
+            (s.end_reason in ^@stuck_ends and is_nil(w.stopped_at) and
+               (is_nil(w.stage) or w.stage != :merged)),
+        order_by: [asc: s.inserted_at]
+    )
+  end
+
+  defp shown?(nil), do: false
+  defp shown?(%Session{status: :ended, end_reason: reason}), do: reason in @stuck_ends
+  defp shown?(%Session{}), do: true
+
+  defp thread(:chat, agent, session, waiting) do
+    %{
+      kind: :chat,
+      key: {:chat, agent.id},
+      slug: agent.slug,
+      name: agent.name,
+      ref: nil,
+      thread_id: nil,
+      agent: agent,
+      session: session,
+      tokens: tokens(session),
+      harness: session && session.harness,
+      waiting: waiting,
+      presence: of(session, waiting),
+      mark: Icon.mark_for(agent)
+    }
+  end
+
+  defp thread(%Session{ticket_ref: ref} = session, worker, waiting) do
+    %{
+      kind: :worker,
+      key: {:worker, ref},
+      slug: ref,
+      name: (worker && worker.title) || ref,
+      ref: ref,
+      thread_id: nil,
+      agent: nil,
+      session: session,
+      tokens: tokens(session),
+      harness: session.harness,
+      waiting: waiting,
+      presence: of_worker(session, worker, waiting),
+      mark: Icon.mark_for(worker || session)
+    }
+  end
+
+  # The tokens the row's session has used (`Ontic.Tokens.total/1`, as
+  # /usage counts them), from the usage the session row already carries,
+  # so it costs no query. Nil under 100,000, so a short session's row
+  # draws nothing.
+  defp tokens(%Session{usage: usage}) do
+    case Ontic.Tokens.total(usage) do
+      n when n >= @token_floor -> round(n)
+      _small -> nil
+    end
+  end
+
+  defp tokens(nil), do: nil
+
+  # A thread waits on its helpers' answers as on a turn of its own.
+  defp with_helpers(%{presence: presence} = thread, helpers) when presence in [:idle, :off] do
+    thread = Map.put(thread, :helpers, helpers)
+    if Enum.any?(helpers, & &1.answering), do: %{thread | presence: :working}, else: thread
+  end
+
+  defp with_helpers(thread, helpers), do: Map.put(thread, :helpers, helpers)
+
+  # A thread with active `notify: true` delegated workers (local or remote)
+  # reports active delegation metadata and stays `:working` instead of bare idle.
+  # An idle worker finished its turn, so it neither counts nor keeps its
+  # starter working.
+  defp with_delegated(thread, []), do: thread
+
+  defp with_delegated(thread, workers) do
+    active = Enum.filter(workers, &(&1.presence in [:working, :waiting]))
+    waiting_count = Enum.count(workers, &(&1.waiting > 0 or &1.presence == :waiting))
+    awaiting? = Enum.any?(active, & &1.notify?)
+
+    thread =
+      Map.merge(thread, %{
+        delegated_workers: workers,
+        delegated_count: length(active),
+        delegated_waiting_count: waiting_count,
+        awaiting_workers?: awaiting?
+      })
+
+    if thread.presence in [:idle, :off] and awaiting?,
+      do: %{thread | presence: :working},
+      else: thread
+  end
+
+  defp remote_delegated_workers do
+    if Ontic.Fleet.RemoteNotify.maybe_active?() do
+      rows =
+        Repo.all(
+          from r in Ontic.Fleet.RemoteNotify,
+            where: r.status == :active,
+            order_by: [asc: r.inserted_at]
+        )
+
+      if rows == [], do: Ontic.Fleet.RemoteNotify.note_empty()
+
+      Enum.map(rows, fn r ->
+        owner_key =
+          if is_binary(r.starter_thread_id),
+            do: {:thread, r.starter_thread_id},
+            else: {:chat, r.starter_agent_id}
+
+        {owner_key,
+         %{
+           ticket_ref: r.ticket_ref,
+           title: "#{r.ticket_ref} (#{r.peer})",
+           status: :started,
+           stage: nil,
+           session: nil,
+           session_id: nil,
+           pr: nil,
+           notify?: true,
+           remote_peer: r.peer,
+           path: Ontic.Fleet.Remote.thread_path(r.peer, r.ticket_ref)
+         }}
+      end)
+    else
+      []
+    end
+  rescue
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> []
+  end
+
+  defp decorate_delegated(grouped, held) do
+    Map.new(grouped, fn {owner_key, workers} ->
+      entries =
+        Enum.map(workers, fn w ->
+          waiting =
+            if is_nil(w.remote_peer), do: Map.get(held, {:worker, w.ticket_ref}, 0), else: 0
+
+          presence =
+            cond do
+              waiting > 0 -> :waiting
+              w.remote_peer != nil -> :working
+              w.session != nil -> of(w.session, waiting)
+              w.status in [:queued, :starting] -> :working
+              true -> :idle
+            end
+
+          w
+          |> Map.delete(:session)
+          |> Map.merge(%{waiting: waiting, presence: presence})
+        end)
+
+      {owner_key, entries}
+    end)
+  end
+
+  @doc """
+  The live helpers of every thread that has any, by thread key, oldest
+  first: each one's id, label ("Gemini 4 Neon xhigh"), harness, presence,
+  whether it still owes its answer (`Ontic.Helpers.answering?/1`), start
+  and council seat (`%{id:, topic:, position:}`, nil for a lone helper).
+  The live members of one council sit together, in seat order, where its
+  first member would sit, so the rail draws them as one council row. A
+  helper belongs to the thread of the session that asked for it, a project
+  thread's own when that session ran in one, and stays under it until it
+  ends.
+  """
+  @spec helpers() :: %{key() => [helper()]}
+  def helpers do
+    Repo.all(
+      from h in Session,
+        join: p in Session,
+        on: p.id == h.parent_session_id,
+        where: h.kind == :helper and h.status != :ended,
+        order_by: [asc: h.inserted_at],
+        select:
+          {h,
+           %{kind: p.kind, agent_id: p.agent_id, ticket_ref: p.ticket_ref, thread_id: p.thread_id}}
+    )
+    |> Enum.group_by(
+      fn {_helper, parent} -> key(parent) end,
+      fn {helper, _parent} ->
+        %{
+          id: helper.id,
+          title: helper.title,
+          label: Ontic.Helpers.label(helper),
+          harness: helper.harness,
+          presence: of(helper),
+          answering: Ontic.Helpers.answering?(helper.id),
+          started_at: helper.started_at,
+          council:
+            helper.council_id &&
+              %{
+                id: helper.council_id,
+                topic: helper.council_topic,
+                position: helper.council_position
+              }
+        }
+      end
+    )
+    |> Map.new(fn {key, helpers} -> {key, seated(helpers)} end)
+  end
+
+  # A council's members together, in seat order, where its first one sat.
+  defp seated(helpers) do
+    seats =
+      helpers
+      |> Enum.filter(& &1.council)
+      |> Enum.group_by(& &1.council.id)
+      |> Map.new(fn {id, members} -> {id, Enum.sort_by(members, & &1.council.position)} end)
+
+    {seated, _placed} =
+      Enum.flat_map_reduce(helpers, MapSet.new(), fn
+        %{council: %{id: id}}, placed ->
+          if MapSet.member?(placed, id),
+            do: {[], placed},
+            else: {Map.fetch!(seats, id), MapSet.put(placed, id)}
+
+        helper, placed ->
+          {[helper], placed}
+      end)
+
+    seated
+  end
+
+  @doc """
+  The pending holds of the thread `key` (`{:chat, agent_id}`,
+  `{:thread, thread_id}` or `{:worker, ticket_ref}`) across all its sessions,
+  and a thread's open asks to move into a project: the count its row in
+  `threads/1` carries, which the thread's own page reads too.
+  """
+  @spec waiting(key()) :: non_neg_integer()
+  def waiting({:thread, id} = key) when is_binary(id),
+    do: Map.get(held(), key, 0) + length(Ontic.Threads.Move.open(id))
+
+  def waiting(key), do: Map.get(held(), key, 0)
+
+  @doc """
+  The live children of every thread that has any, by thread key: the
+  sessions not yet ended that one of the thread's sessions started. A
+  session that resumes its parent (`Ontic.Sessions.Session.resumed?/2`:
+  the same agent, kind, ticket and project thread) carries on its parent's
+  line, so a resumed worker still counts toward the thread that started the
+  first session of its line, and a resumed chat counts toward none. A child
+  that a project thread's session started counts toward that thread.
+  """
+  @spec children() :: %{key() => pos_integer()}
+  def children do
+    live =
+      from s in Session,
+        where: s.status != :ended and not is_nil(s.parent_session_id),
+        select: %{
+          id: s.id,
+          parent_id: s.parent_session_id,
+          agent_id: s.agent_id,
+          kind: s.kind,
+          ticket_ref: s.ticket_ref,
+          thread_id: s.thread_id
+        }
+
+    # Up past a resume to the session it carries on.
+    up =
+      from u in "lines",
+        join: p in Session,
+        on: p.id == u.parent_id,
+        where:
+          p.agent_id == u.agent_id and p.kind == u.kind and
+            fragment("? IS NOT DISTINCT FROM ?", p.ticket_ref, u.ticket_ref) and
+            fragment("? IS NOT DISTINCT FROM ?", p.thread_id, u.thread_id) and
+            not is_nil(p.parent_session_id),
+        select: %{
+          id: u.id,
+          parent_id: p.parent_session_id,
+          agent_id: u.agent_id,
+          kind: u.kind,
+          ticket_ref: u.ticket_ref,
+          thread_id: u.thread_id
+        }
+
+    from(u in "lines",
+      join: p in Session,
+      on: p.id == u.parent_id,
+      where:
+        not (p.agent_id == u.agent_id and p.kind == u.kind and
+               fragment("? IS NOT DISTINCT FROM ?", p.ticket_ref, u.ticket_ref) and
+               fragment("? IS NOT DISTINCT FROM ?", p.thread_id, u.thread_id)),
+      group_by: [p.agent_id, p.kind, p.ticket_ref, p.thread_id],
+      select: {p.agent_id, p.kind, p.ticket_ref, p.thread_id, count(u.id)}
+    )
+    |> recursive_ctes(true)
+    |> with_cte("lines", as: ^union_all(live, ^up))
+    |> Repo.all()
+    |> Enum.reduce(%{}, fn {agent, kind, ref, thread, n}, acc ->
+      owner = %{kind: kind, agent_id: agent, ticket_ref: ref, thread_id: thread}
+      Map.update(acc, key(owner), n, &(&1 + n))
+    end)
+  end
+
+  @doc """
+  The key of a session's thread: a worker's by its ticket, a chat in a
+  project thread by that thread (`{:thread, id}`), any other by its agent.
+  """
+  @spec key(map()) :: key()
+  def key(%{kind: :worker, ticket_ref: ref}), do: {:worker, ref}
+  def key(%{kind: :chat, thread_id: id}) when is_binary(id), do: {:thread, id}
+  def key(%{agent_id: agent}), do: {:chat, agent}
+
+  @doc """
+  The pending holds of every thread that has any, by thread key, in one
+  read: the counts `waiting/1` reads one thread at a time, for a caller
+  that words several threads at once.
+  """
+  @spec held_counts() :: %{key() => pos_integer()}
+  def held_counts, do: held()
+
+  # Pending holds of the kinds a thread shows, summed per thread across its
+  # sessions: a worker session's by its ticket, a helper's by its parent's
+  # thread, a project thread's session's by its thread, any other by its
+  # agent.
+  defp held, do: elem(held_asks(), 0)
+
+  # The counts, and with them what each thread's newest pending hold asks
+  # (`ask_words/3`): one more column on the same statement.
+  defp held_asks do
+    Repo.all(
+      from h in Hold,
+        left_join: s in Session,
+        on: s.id == h.session_id,
+        left_join: p in Session,
+        on: p.id == s.parent_session_id and s.kind == :helper,
+        where: ^Hold.waiting(),
+        where: h.kind in ^@hold_kinds,
+        group_by: [
+          h.agent_id,
+          s.kind,
+          s.ticket_ref,
+          s.thread_id,
+          p.agent_id,
+          p.kind,
+          p.ticket_ref,
+          p.thread_id
+        ],
+        select:
+          {%{
+             agent_id: h.agent_id,
+             kind: s.kind,
+             ticket_ref: s.ticket_ref,
+             thread_id: s.thread_id
+           },
+           %{
+             agent_id: p.agent_id,
+             kind: p.kind,
+             ticket_ref: p.ticket_ref,
+             thread_id: p.thread_id
+           }, count(h.id),
+           fragment(
+             "(array_agg(jsonb_build_array(?, ?, ?, ?) ORDER BY ? DESC))[1]",
+             h.inserted_at,
+             h.kind,
+             h.tool,
+             h.target,
+             h.inserted_at
+           )}
+    )
+    |> Enum.reduce({%{}, %{}}, fn {own, parent, n, [at | hold]}, {counts, newest} ->
+      key = key(if parent.agent_id, do: parent, else: own)
+
+      # A thread's own holds and its helpers' come as separate rows, so the
+      # newest of them wins here; the stamps are one format and sort as text.
+      {Map.update(counts, key, n, &(&1 + n)),
+       Map.update(newest, key, {at, hold}, &max(&1, {at, hold}))}
+    end)
+    |> then(fn {counts, newest} ->
+      {counts,
+       Map.new(newest, fn {key, {_at, [kind, tool, target]}} ->
+         {key, ask_words(kind, tool, target)}
+       end)}
+    end)
+  end
+
+  defp worker_rows([], _held) do
+    if Ontic.Workers.pending_starts_hint?() do
+      queued =
+        Repo.all(
+          from w in Worker,
+            join: starter in Session,
+            on: starter.id == w.started_by_session_id,
+            where: not is_nil(w.started_by_session_id) and w.status in [:queued, :starting],
+            order_by: [asc: w.inserted_at],
+            select:
+              {w,
+               %{
+                 kind: starter.kind,
+                 agent_id: starter.agent_id,
+                 ticket_ref: starter.ticket_ref,
+                 thread_id: starter.thread_id
+               }}
+        )
+        |> Enum.map(fn {w, starter} -> delegated_entry(w, nil, starter) end)
+
+      if queued == [], do: Ontic.Workers.note_no_pending_starts()
+      {%{}, queued}
+    else
+      {%{}, []}
+    end
+  rescue
+    _error in [Postgrex.Error, DBConnection.ConnectionError] -> {%{}, []}
+  end
+
+  # Quiet rows show no PR. Leave the watch table out when no row needs it.
+  defp worker_rows(workers, held) do
+    refs = Enum.map(workers, & &1.ticket_ref)
+    sessions_by_ref = Map.new(workers, &{&1.ticket_ref, &1})
+
+    worker_watches =
+      from wa in Ontic.Watches.Watch,
+        where: wa.status in [:active, :paused] and wa.target_type == :worker,
+        group_by: wa.target_id,
+        select: %{target_id: wa.target_id, cnt: count(wa.id)}
+
+    worker_pr_watches =
+      from pw in Ontic.PrWatcher.Watch,
+        where: pw.status == :active and pw.target_kind == :worker,
+        group_by: pw.target_ref,
+        select: %{target_ref: pw.target_ref, cnt: count(pw.id)}
+
+    query =
+      from w in Worker,
+        left_join: p in Project,
+        on: p.id == w.project_id,
+        left_join: starter in Session,
+        on: starter.id == w.started_by_session_id,
+        left_join: ww in subquery(worker_watches),
+        on: ww.target_id == w.ticket_ref,
+        left_join: wpw in subquery(worker_pr_watches),
+        on: wpw.target_ref == w.ticket_ref,
+        where:
+          w.ticket_ref in ^refs or
+            (not is_nil(w.started_by_session_id) and w.status in [:queued, :starting])
+
+    query =
+      if Enum.any?(workers, &(&1.status != :idle or Map.has_key?(held, key(&1)))) do
+        from [w, p, starter, ww, wpw] in query,
+          left_join: watch in Ontic.PrWatcher.Watch,
+          on:
+            watch.target_kind == :worker and watch.target_ref == w.ticket_ref and
+              watch.pr_number == w.pr_number and watch.status == :active,
+          distinct: w.ticket_ref,
+          order_by: [desc: watch.inserted_at, asc: watch.repo_slug],
+          select: {
+            w,
+            p.name,
+            watch.checks_state,
+            starter.id,
+            starter.kind,
+            starter.agent_id,
+            starter.ticket_ref,
+            starter.thread_id,
+            coalesce(ww.cnt, 0) + coalesce(wpw.cnt, 0)
+          }
+      else
+        from [w, p, starter, ww, wpw] in query,
+          select: {
+            w,
+            p.name,
+            nil,
+            starter.id,
+            starter.kind,
+            starter.agent_id,
+            starter.ticket_ref,
+            starter.thread_id,
+            coalesce(ww.cnt, 0) + coalesce(wpw.cnt, 0)
+          }
+      end
+
+    fetched = Repo.all(query)
+
+    rows =
+      for {worker, name, checks, _, _, _, _, _, guard_count} <- fetched,
+          Map.has_key?(sessions_by_ref, worker.ticket_ref),
+          into: %{} do
+        {worker.ticket_ref,
+         %{worker: worker, project: name, checks: checks, guard_count: guard_count}}
+      end
+
+    delegated =
+      for {w, _, _, sid, skind, said, stref, stid, _guard_count} <- fetched,
+          is_binary(sid),
+          ws = sessions_by_ref[w.ticket_ref],
+          w.status in [:queued, :starting] or
+            (w.status == :started and is_nil(w.stopped_at) and
+               (is_nil(ws) or ws.status != :ended)) do
+        starter = %{kind: skind, agent_id: said, ticket_ref: stref, thread_id: stid}
+        delegated_entry(w, ws, starter)
+      end
+
+    {rows, delegated}
+  end
+
+  defp delegated_entry(w, ws, starter) do
+    {key(starter),
+     %{
+       ticket_ref: w.ticket_ref,
+       title: w.title || w.ticket_ref,
+       status: w.status,
+       stage: w.stage,
+       session: ws,
+       session_id: w.session_id,
+       pr: w.pr_number,
+       notify?: w.notify_starter == true,
+       remote_peer: nil,
+       path: "/chat/" <> w.ticket_ref
+     }}
+  end
+end

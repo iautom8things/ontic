@@ -1,0 +1,2372 @@
+defmodule Ontic.Runtime do
+  @moduledoc """
+  Starts and drives sessions. `start_session/2` is the only launch path
+  (ontic.decision.one_launch_path): no other code starts a session process
+  under `Ontic.Runtime.SessionSupervisor`.
+
+  The rest of the API talks to a live session by id: `send_message/3`,
+  `send_system/2`, `stop_turn/1`, `send_now/2`, `answer/4`,
+  `answer_waiting/4`, `permission_mode/2`, `work/2`, `end_session/1`,
+  `close/1` and `switch_harness/1`.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  require Logger
+
+  alias Ontic.{Agents, Context, Domains, Harness, Instances, Repo}
+  alias Ontic.Agents.{Agent, Version}
+  alias Ontic.Harness.{Codex, Models}
+  alias Ontic.Mcpd.Keys
+  alias Ontic.Ontology.Impact
+  alias Ontic.Projects.Project
+  alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Recovery, Records}
+  alias Ontic.Runtime.Gate.{Normalize, RunFree}
+  alias Ontic.Runtime.Gate.Rows, as: GateRows
+  alias Ontic.Runtime.Session, as: SessionProcess
+  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Threads.Thread
+  alias Ontic.Tools.Tokens
+  alias Ontic.Workers.Worker
+
+  @registry Ontic.Runtime.Registry
+  @supervisor Ontic.Runtime.SessionSupervisor
+
+  # The ends the next session resumes after (ontic.runtime.session.req.handoff):
+  # the idle reap, the ends that leave a handoff, and a switch that kept the
+  # harness and profile (a model or effort pick). After restarted, ended_by_owner,
+  # finished or error the next session starts fresh; route/5 resumes after
+  # harness_switched only on the same harness, profile, agent and tier.
+  @resume_after ~w(idle crashed hung host_restarted quota login_expired harness_switched)a
+
+  @work_host_refusal "This host runs work only, so it starts nothing on a personal project or profile. " <>
+                       "Start it from a host that also runs personal."
+
+  @doc """
+  Starts a session of `agent` (a struct, id or slug), the only launch path
+  (ontic.decision.one_launch_path). Callers: a chat thread on composer
+  focus, on the chief's mount and on a first message (C4a, C4b), workers
+  (F), helpers (`Ontic.Helpers`), evals (V), backfill extractors (E1),
+  quota Retry (D2) and `Ontic.Runtime.Recovery`.
+
+  In order, it:
+
+    1. returns the live session's id when the key is live: `{:chat,
+       agent_id}`, `{:thread, thread_id}` or `{:worker, ticket_ref}`. Two racing calls take a lock
+       on the key, so one launches and the other gets its id. Resuming an
+       ended row while the key has a row still live in the record answers
+       `{:error, :live}` and writes nothing;
+    2. on a host that serves work only, refuses a personal project or a
+       personal profile with `{:error, {:refused, why}}`, having written
+       nothing (ontic.domains.req.work_host_refuses_personal); then asks
+       `Ontic.Domains.allowed?/2` about the project and profile, read
+       now, and on a refusal returns `{:error, {:refused, why}}` with
+       `Ontic.Domains.refusal/2`'s sentence for that project and profile,
+       having written nothing;
+    3. writes the `sessions` row (or reuses the one it resumes), issues the
+       MCP bearer and builds the launch (`Ontic.Runtime.Launch.build/3`);
+    4. starts the session process, which starts the harness.
+
+  A failure after the bearer is issued revokes it, ends the row as error,
+  frees the key and leaves no harness process.
+
+  A chat or worker session continues its previous one where it can: a row
+  that is still live in the record (an idle session Recovery left) resumes
+  in place when the harness module's `resumable?/1` says it can, and
+  otherwise ends as idle so a fresh session starts; after an idle end, a crash, hang, restart, quota or expired
+  login the new row resumes the old harness session by id when the harness
+  module's `resumable?/1` says it can. After End session, a close, a
+  harness switch or an error, and when the harness cannot resume, the
+  session starts fresh, and its first prompt carries the context block,
+  with the handoff after a crash, hang, restart, quota or expired login.
+
+  A helper asked for starts fresh with the context block, like an
+  extractor or an eval, and never continues another helper's session. Its
+  own session continues in its own row: Recovery's relaunch reopens it in
+  place as any row still live in the record, and the reader's Resume
+  reopens an ended one in place too, on the version, model and permission
+  it ran, so the helper keeps one id and its thread at /chat/<id> keeps its
+  link. Its key is `{:session, id}`, locked like a chat's on a resume. An Antigravity
+  chat or helper in an Ontic workdir gets its hidden skills merged into
+  `.agents/skills.json` before it starts.
+
+  A `/btw` side chat (`:side_chat`, `Ontic.Runtime.SideChat`) takes the
+  conversation it sits beside as `:side_of`: a project or standalone
+  thread, or a chat agent's canonical chat (the agent itself). It starts
+  fresh on Claude for that thread's project or the agent's own (none for
+  the chief of staff), on the thread's or the agent's current profile when
+  it runs on Claude, else on a Claude profile installed here in its
+  domain; with none it answers `{:error, :no_claude_profile}` having
+  written nothing. It runs with no harness tools and the reads that write
+  nothing, and its row carries neither `thread_id` nor
+  `parent_session_id`. Every lookup of a canonical chat's sessions reads
+  `kind: :chat` only, so a side chat beside it is never taken for it.
+
+  Options: `:kind` (`:chat`, `:worker`, `:helper`, `:extractor`, `:eval`
+  or `:side_chat`), `:effort` (the effort level to run at, stored on the row;
+  without it a project thread runs its own pick and any other session its
+  version's, and a level the harness does not take runs at its default),
+  `:ticket_ref`, `:worktree` and `:project` (the project whose board holds
+  the ticket, in place of the template's none) for a worker, and `:domain`
+  for a worker whose repo no project owns: the rule reads it where there is
+  no project, and a resume reads it from the worker's row,
+  `:parent_session_id` (the session that started it, for a session that
+  does not resume another by id), `:profile` and `:harness`
+  to run on another profile (quota Retry), `:model` for the model to run
+  there when the harness differs from the definition's, `:resume` (a
+  session row: one still live in the record resumes in place on the
+  version it ran, from Recovery; an ended one starts a new row on the
+  agent's current version that resumes its harness session by id whatever
+  its end reason, from the session reader's Resume; a helper's row reopens
+  in place either way, and one its harness can no longer resume starts
+  nothing and answers `{:error, :not_resumable}`), `:permission` (`:run_free` or `:ask`, in place
+  of the definition's, as a helper takes its parent's; the row keeps it as
+  its mode, and a helper resumed runs in the mode its row holds), `:limits` (per-session timer limits in ms) and
+  `:line_cap` (bytes), and `:thread_id` for a chat in one of its project's
+  threads (`Ontic.Threads`): it runs under `{:thread, thread_id}` in the
+  thread's own workdir, each pick resolving resume, then these options,
+  then the thread, then the definition, and its row keeps the mode it runs
+  in, and `:council` (`%{id:, topic:, role:, position:}`) for a helper that
+  sits on a council (`Ontic.Helpers.council/2`): its row records the seat
+  with outcome running. An archived thread answers `{:error, :archived}`
+  and one that is not the agent's `{:error, :no_thread}`, having written
+  nothing.
+  """
+  @spec start_session(Agent.t() | String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, {:refused, String.t()} | term()}
+  def start_session(agent, opts \\ []) do
+    agent = if is_struct(agent, Agent), do: agent, else: Agents.get(agent)
+    kind = (opts[:resume] && opts[:resume].kind) || Keyword.get(opts, :kind, :chat)
+
+    case key(kind, agent, opts) do
+      nil ->
+        launch(agent, kind, opts)
+
+      key ->
+        with_launch_lock(key, fn -> start_locked(agent, kind, key, opts) end)
+    end
+  end
+
+  defp start_locked(agent, kind, key, opts) do
+    with {:ok, opts} <- refresh_resume(opts) do
+      cond do
+        id = lookup(key) ->
+          if ended?(opts[:resume]) and opts[:resume].id != id,
+            do: {:error, :live},
+            else: {:ok, id}
+
+        Ontic.Ops.ShipReceipt.held?(key) ->
+          {:error, :deploy_verifying}
+
+        ended?(opts[:resume]) and Repo.exists?(live_rows(key)) ->
+          {:error, :live}
+
+        true ->
+          launch(agent, kind, Keyword.put(opts, :key, key))
+      end
+    end
+  end
+
+  # A restart can end the caller's snapshot while it waits for the launch lock.
+  defp refresh_resume(opts) do
+    if opts[:require_same_row] && opts[:resume] do
+      case Repo.get(Session, opts[:resume].id) do
+        %Session{status: status} = row when status != :ended ->
+          {:ok, Keyword.put(opts, :resume, row)}
+
+        _ ->
+          {:error, :not_live}
+      end
+    else
+      {:ok, opts}
+    end
+  end
+
+  @doc "Runs `fun` under the logical-key launch lock shared with `start_session/2`."
+  @spec with_launch_lock(term(), (-> result)) :: result when result: var
+  def with_launch_lock(key, fun) when is_function(fun, 0) do
+    reg_key = registry_key(key)
+    depth_key = {__MODULE__, :launch_lock_depth, reg_key}
+    depth = Process.get(depth_key, 0)
+
+    if depth > 0 do
+      Process.put(depth_key, depth + 1)
+
+      try do
+        fun.()
+      after
+        Process.put(depth_key, depth)
+      end
+    else
+      :global.trans(
+        {{__MODULE__, reg_key}, self()},
+        fn ->
+          Process.put(depth_key, 1)
+
+          try do
+            fun.()
+          after
+            Process.delete(depth_key)
+          end
+        end,
+        [node()],
+        :infinity
+      )
+    end
+  end
+
+  @doc """
+  Starts a `/btw` side chat process (`Ontic.Runtime.SideChat`) under the
+  sessions' supervisor, so a shutdown reaches it as it reaches its session.
+  It is no session: its session starts through `start_session/2`.
+  """
+  @spec supervise_side_chat(Supervisor.child_spec() | {module(), term()}) ::
+          DynamicSupervisor.on_start_child()
+  def supervise_side_chat(spec), do: DynamicSupervisor.start_child(@supervisor, spec)
+
+  @doc "The domain a message will reach on resume or recovery, or nil if resume is refused."
+  def message_resume_domain(%Session{kind: kind} = row, agent, thread)
+      when kind in [:chat, :worker] do
+    if kind != :chat or check_chat_thread(row.agent_id, row.thread_id, thread) == :ok do
+      resume_domain(row, agent, thread)
+    end
+  end
+
+  defp resume_domain(%Session{kind: kind} = row, agent, thread) do
+    profile = {row.harness, row.profile}
+
+    if row.status != :ended and (whereis(row.id) != nil or Records.open_turn(row.id) != nil) do
+      row.domain || Domains.domain_of(profile)
+    else
+      opts = [
+        resume: row,
+        require_resume: true,
+        # Previewing recovery must never end an idle row.
+        require_same_row: row.status != :ended,
+        thread_id: row.thread_id,
+        ticket_ref: row.ticket_ref,
+        service_tier: launch_tier(row.harness, thread)
+      ]
+
+      project = project(agent, kind, thread, opts)
+      target = launch_target(thread, project, kind, opts)
+
+      if not work_host_refuses?(target, profile) and Domains.allowed?(target, profile) do
+        case route(agent, kind, row, DateTime.utc_now(), Keyword.put(opts, :project, project)) do
+          %{row: nil, domain: domain} -> domain
+          %{row: %Session{}} -> row.domain || Domains.domain_of(profile)
+          # Wake replaces a lost idle conversation using its saved profile.
+          {:error, :not_resumable} when row.status != :ended -> Domains.domain_of(profile)
+          {:error, :not_resumable} -> nil
+        end
+      end
+    end
+  end
+
+  @doc "Resumes an ended chat or worker for a message, reporting an existing session separately."
+  def resume_for_message(%Session{} = row, options \\ []) do
+    agent = Agents.get(row.agent_id)
+    key = key(row.kind, agent, resume: row)
+
+    opts = [
+      resume: row,
+      require_resume: true,
+      check_quota: options[:check_quota],
+      ticket_ref: row.ticket_ref,
+      worktree: row.worktree,
+      thread_id: row.thread_id
+    ]
+
+    with_launch_lock(key, fn ->
+      if lookup(key),
+        do: {:error, :live},
+        else: start_session(agent, opts)
+    end)
+  end
+
+  @doc "Wakes only the original session and queues the notice before another wake can read its inbox."
+  def wake_for_system(%Session{kind: kind, id: id} = row, text, via)
+      when kind in [:chat, :worker] do
+    agent = Agents.get(row.agent_id)
+
+    opts = [
+      resume: row,
+      require_same_row: true,
+      thread_id: row.thread_id,
+      ticket_ref: row.ticket_ref,
+      worktree: row.worktree
+    ]
+
+    key = key(kind, agent, opts)
+
+    with_launch_lock(key, fn ->
+      with {:ok, ^id} <- start_session(agent, opts),
+           :ok <- send_system(id, text, via) do
+        :ok
+      else
+        _ -> queue_if_live(id, text, via)
+      end
+    end)
+  end
+
+  defp queue_if_live(id, text, via) do
+    case Repo.get(Session, id) do
+      %Session{status: status} when status != :ended ->
+        {:ok, _} = Inbox.system(id, text, via)
+        :ok
+
+      _ ->
+        :ok
+    end
+  end
+
+  @doc "Wakes a session that Recovery left idle or waiting for its first turn."
+  def wake_for_message(%Session{id: id} = row) do
+    agent = Agents.get(row.agent_id)
+    key = key(row.kind, agent, resume: row) || {:session, id}
+
+    with_launch_lock(key, fn ->
+      cond do
+        whereis(id) != nil ->
+          :unchanged
+
+        true ->
+          case Repo.get(Session, id) do
+            %Session{status: status} = current when status in [:idle, :starting] ->
+              if Records.open_turn(id) == nil do
+                start_session(agent,
+                  resume: current,
+                  ticket_ref: current.ticket_ref,
+                  worktree: current.worktree,
+                  thread_id: current.thread_id
+                )
+              else
+                reap_if_zombie(id, key)
+              end
+
+            %Session{status: :ended} ->
+              {:error, :not_live}
+
+            %Session{} ->
+              reap_if_zombie(id, key)
+
+            nil ->
+              {:error, :not_live}
+          end
+      end
+    end)
+  end
+
+  defp reap_if_zombie(id, key) do
+    if Recovery.ready?() and not Ontic.Ops.ShipReceipt.held?(key) do
+      reap_crashed_session(id, :crashed)
+      {:error, :not_live}
+    else
+      :unchanged
+    end
+  end
+
+  @doc """
+  Idempotently cleans up a session whose BEAM process disappeared unexpectedly
+  (or was left non-ended without a process after Recovery completed).
+  """
+  @spec reap_crashed_session(String.t(), atom()) :: :ok
+  def reap_crashed_session(session_id, reason \\ :crashed) when is_binary(session_id) do
+    case Repo.get(Session, session_id) do
+      %Session{} = row ->
+        agent = Agents.get(row.agent_id)
+        key = key(row.kind, agent, resume: row) || {:session, session_id}
+
+        with_launch_lock(key, fn ->
+          if whereis(session_id) != nil do
+            :ok
+          else
+            current = Repo.get(Session, session_id)
+
+            if current do
+              Tokens.revoke(session_id)
+              GateRows.close(session_id)
+              RunFree.clear_revocation(session_id)
+              Launch.delete_mcp_config(current)
+
+              if Session.ended?(current) do
+                Ontic.Env.unregister_session_callers(session_id)
+              else
+                Asks.settle([session_id])
+                Asks.withdraw_messages(session_id)
+                Reaper.reap(session_id, current.cwd)
+
+                try do
+                  Records.end_row!(current, reason, DateTime.utc_now())
+                rescue
+                  # Another caller may have concurrently ended or removed the row.
+                  MatchError -> :ok
+                  Ecto.NoResultsError -> :ok
+                end
+
+                Ontic.Env.unregister_session_callers(session_id)
+                Ontic.Agents.Presence.announce(Repo.get(Session, session_id) || current)
+
+                Phoenix.PubSub.broadcast(
+                  Ontic.PubSub,
+                  topic(session_id),
+                  {:session, session_id, {:status, :ended}}
+                )
+              end
+            end
+
+            :ok
+          end
+        end)
+
+      nil ->
+        :ok
+    end
+  end
+
+  @doc """
+  The id of the live session under `key`, or nil. A session process that
+  has died is not live, even before Registry drops its key.
+  """
+  @spec lookup(term()) :: String.t() | nil
+  def lookup({:worker, _} = key) do
+    case Registry.lookup(@registry, registry_key(key)) do
+      [{pid, id}] when is_binary(id) -> if Process.alive?(pid), do: id
+      _other -> nil
+    end
+  end
+
+  def lookup(key) do
+    case Registry.lookup(@registry, registry_key(key)) do
+      [{pid, {id, _jti}}] -> if Process.alive?(pid), do: id
+      _other -> nil
+    end
+  end
+
+  if Mix.env() == :test do
+    @doc false
+    def registry_key({:test, _, _} = key), do: key
+    def registry_key({:session, _} = key), do: key
+
+    def registry_key(key) do
+      case Ontic.Env.async_owner() do
+        nil -> key
+        owner -> {:test, owner, key}
+      end
+    end
+  else
+    @doc false
+    def registry_key(key), do: key
+  end
+
+  @doc """
+  Whether `key` has a live session: a running session process, or a row
+  still live in the record with none, as Recovery leaves an idle session
+  after a restart. Any key other than `{:chat, agent_id}`,
+  `{:thread, thread_id}`, `{:worker, ticket_ref}` or `{:session, id}` has
+  none. A project thread's rows never count for its PM's `{:chat, _}`.
+  """
+  @spec live?(term()) :: boolean()
+  def live?(key), do: lookup(key) != nil or live_row?(key)
+
+  defp live_row?({kind, value} = key)
+       when kind in [:chat, :thread, :worker, :session] and is_binary(value),
+       do: Repo.exists?(live_rows(key))
+
+  defp live_row?(_key), do: false
+
+  defp live_rows({:chat, agent_id}),
+    do:
+      from(s in Session,
+        where:
+          s.kind == :chat and s.agent_id == ^agent_id and is_nil(s.thread_id) and
+            s.status != :ended
+      )
+
+  defp live_rows({:thread, thread_id}) do
+    case Ecto.UUID.cast(thread_id) do
+      {:ok, id} -> from(s in Session, where: s.thread_id == ^id and s.status != :ended)
+      :error -> from(s in Session, where: false)
+    end
+  end
+
+  defp live_rows({:worker, ticket_ref}),
+    do:
+      from(s in Session,
+        where: s.kind == :worker and s.ticket_ref == ^ticket_ref and s.status != :ended
+      )
+
+  defp live_rows({:session, id}) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> from(s in Session, where: s.id == ^id and s.status != :ended)
+      :error -> from(s in Session, where: false)
+    end
+  end
+
+  defp ended?(row), do: match?(%Session{status: :ended}, row)
+
+  @doc "The pid of live session `session_id`, or nil."
+  @spec whereis(String.t()) :: pid() | nil
+  def whereis(session_id) do
+    @registry
+    |> Registry.select([
+      {{:_, :"$1", {session_id, :_}}, [], [:"$1"]},
+      {{:_, :"$1", session_id}, [], [:"$1"]}
+    ])
+    |> Enum.find(&Process.alive?/1)
+  end
+
+  @doc "The session ids and mcpd launch nonces for live, signed launches."
+  @spec active_mcpd_sessions() :: [{String.t(), String.t()}]
+  def active_mcpd_sessions do
+    sessions =
+      Registry.select(@registry, [
+        {{:_, :"$1", {:"$2", :"$3"}}, [{:is_binary, :"$3"}], [{{:"$1", :"$2", :"$3"}}]}
+      ])
+
+    for {pid, sid, jti} <- sessions, Process.alive?(pid), do: {sid, jti}
+  end
+
+  @doc "The pubsub topic of a session's events."
+  @spec topic(String.t()) :: String.t()
+  defdelegate topic(session_id), to: SessionProcess
+
+  @doc """
+  Sends the owner's message to a live session. A message during a running turn
+  waits in the inbox for the turn's end; a message id the session already
+  took is dropped and answers `:duplicate`.
+  """
+  @spec send_message(String.t(), String.t(), String.t()) ::
+          :ok | :duplicate | {:error, :not_live}
+  def send_message(session_id, message_id, text),
+    do: send_message(session_id, message_id, text, [])
+
+  @spec send_message(String.t(), String.t(), String.t(), [map()]) ::
+          :ok | :duplicate | {:error, :not_live | :attachment_thread}
+  def send_message(session_id, message_id, text, attachments) do
+    msg = %{
+      message_id: message_id,
+      by: :owner,
+      text: text,
+      attachments: attachments,
+      from: nil
+    }
+
+    result = call(session_id, {:message, msg})
+
+    # Ontic's own model may name or describe the thread (ontic.house.req.jobs).
+    if result == :ok, do: Ontic.House.message_sent(session_id, text, attachments)
+    result
+  end
+
+  @doc "Stop: cancels the running turn. The session stays live and idle."
+  @spec stop_turn(String.t()) :: :ok | {:error, :not_live}
+  def stop_turn(session_id), do: call(session_id, {:command, :stop})
+
+  @doc "Withdraw a queued owner message without interrupting the running turn."
+  @spec cancel_queued(String.t(), String.t()) :: {:ok, String.t()} | :gone | {:error, :not_live}
+  def cancel_queued(session_id, message_id), do: call(session_id, {:cancel_queued, message_id})
+
+  @doc "Send now: stops the running turn and makes the waiting message the next turn."
+  @spec send_now(String.t(), String.t()) :: :ok | {:error, :not_live}
+  def send_now(session_id, message_id), do: call(session_id, {:command, {:send_now, message_id}})
+
+  @doc "Send a queued owner message into the active turn without stopping it."
+  def steer(session_id, message_id, turn_seq),
+    do: call(session_id, {:steer, message_id, turn_seq})
+
+  @doc "Queues a message from Ontic for a live session's next turn."
+  @spec send_system(String.t(), String.t(), String.t()) :: :ok | {:error, :not_live}
+  def send_system(session_id, text, via),
+    do: send_system(session_id, text, via, "sys-" <> Ecto.UUID.generate(version: 7))
+
+  @doc false
+  def send_system(session_id, text, via, message_id) do
+    message = %{
+      message_id: message_id,
+      by: :system,
+      from: %{via: via},
+      text: text
+    }
+
+    case send_prompt(session_id, text, :system, message.from, message.message_id) do
+      {:error, :not_live} ->
+        case deliver_if_held(session_id, message) do
+          {:ok, :queued} -> :ok
+          :ok -> :ok
+          other -> other
+        end
+
+      other ->
+        other
+    end
+  end
+
+  @doc """
+  Queues a message from another agent's session. A caller can supply a stable
+  message id so retrying the same delivery only starts one turn. A repeating
+  watch distinguishes a timed out call from a recipient that is gone.
+  """
+  @spec send_peer(String.t(), String.t(), map(), keyword()) ::
+          :ok
+          | {:ok, :started | :queued}
+          | {:error, :not_live | :pending | :stopped | {:timeout, pid()}}
+  def send_peer(session_id, text, from, opts \\ []) do
+    message_id =
+      opts[:message_id] || from[:message_id] || "peer-" <> Ecto.UUID.generate(version: 7)
+
+    message = %{message_id: message_id, by: :peer, from: from, text: text}
+
+    if opts[:report_delivery] do
+      case call(session_id, {:peer_message, message}, opts[:before_dispatch]) do
+        {:error, :not_live} ->
+          deliver_during_recovery(session_id, message, opts[:before_dispatch])
+
+        result ->
+          result
+      end
+    else
+      case send_prompt(session_id, text, :peer, from, message_id) do
+        {:error, :not_live} ->
+          case deliver_if_held(session_id, message) do
+            {:ok, :queued} -> :ok
+            :ok -> :ok
+            other -> other
+          end
+
+        other ->
+          other
+      end
+    end
+  end
+
+  # Synchronizes helper answers and hold decisions with a pending deploy hold
+  # or active boot recovery under the same launch lock so messages cannot be
+  # inserted after a resumed session has already loaded its waiting inbox.
+  defp deliver_if_held(id, message) do
+    case Repo.get(Session, id) do
+      %Session{status: status} = row when status != :ended ->
+        agent = Agents.get(row.agent_id)
+        key = key(row.kind, agent, resume: row) || {:session, id}
+
+        with_launch_lock(key, fn ->
+          cond do
+            whereis(id) != nil ->
+              send_prompt(id, message.text, message.by, message.from, message.message_id)
+
+            Ontic.Ops.ShipReceipt.held?(key) ->
+              queue_if_still_open(id, message)
+
+            not Recovery.ready?() ->
+              case Repo.get(Session, id) do
+                %Session{status: st} when st in [:running, :waiting] ->
+                  _ = Inbox.put(id, message)
+                  {:ok, :queued}
+
+                %Session{status: st} when st != :ended ->
+                  if Records.open_turn(id) != nil do
+                    _ = Inbox.put(id, message)
+                    {:ok, :queued}
+                  else
+                    {:error, :not_live}
+                  end
+
+                _ended ->
+                  {:error, :not_live}
+              end
+
+            true ->
+              {:error, :not_live}
+          end
+        end)
+
+      _ended ->
+        {:error, :not_live}
+    end
+  end
+
+  defp queue_if_still_open(id, message, before_dispatch \\ nil) do
+    case Repo.get(Session, id) do
+      %Session{status: st} when st != :ended ->
+        case if(is_function(before_dispatch, 2), do: before_dispatch.(id, nil), else: :ok) do
+          :ok ->
+            _ = Inbox.put(id, message)
+            {:ok, :queued}
+
+          {:error, _} = error ->
+            error
+        end
+
+      _ended ->
+        {:error, :not_live}
+    end
+  end
+
+  # Use the launch lock so Recovery either starts with this row in its
+  # queue or receives the message in the session it just started. Once
+  # Recovery is ready and no deploy hold is active, never black-hole into a
+  # process-less session's inbox.
+  defp deliver_during_recovery(id, message, before_dispatch) do
+    case Repo.get(Session, id) do
+      %Session{status: status} = row when status != :ended ->
+        agent = Agents.get(row.agent_id)
+        key = key(row.kind, agent, resume: row) || {:session, id}
+
+        with_launch_lock(key, fn ->
+          cond do
+            whereis(id) != nil ->
+              call(id, {:peer_message, message}, before_dispatch)
+
+            Ontic.Ops.ShipReceipt.held?(key) ->
+              queue_if_still_open(id, message, before_dispatch)
+
+            not Recovery.ready?() ->
+              queue_if_still_open(id, message, before_dispatch)
+
+            true ->
+              reconcile_or_wake_delivery(id, agent, message, before_dispatch)
+          end
+        end)
+
+      _ended ->
+        {:error, :not_live}
+    end
+  end
+
+  defp reconcile_or_wake_delivery(id, agent, message, before_dispatch) do
+    case Repo.get(Session, id) do
+      %Session{status: status} = current when status in [:idle, :starting] ->
+        if Records.open_turn(id) == nil do
+          case start_session(agent,
+                 resume: current,
+                 ticket_ref: current.ticket_ref,
+                 worktree: current.worktree,
+                 thread_id: current.thread_id
+               ) do
+            {:ok, ^id} -> call(id, {:peer_message, message}, before_dispatch)
+            _other -> {:error, :not_live}
+          end
+        else
+          reap_crashed_session(id, :crashed)
+          {:error, :not_live}
+        end
+
+      %Session{status: status} when status != :ended ->
+        reap_crashed_session(id, :crashed)
+        {:error, :not_live}
+
+      _ended ->
+        {:error, :not_live}
+    end
+  end
+
+  defp send_prompt(session_id, text, by, from, message_id) do
+    case call(session_id, {:message, %{message_id: message_id, by: by, from: from, text: text}}) do
+      :duplicate -> :ok
+      other -> other
+    end
+  end
+
+  @doc """
+  The owner's answer to an approval request. A deny's note, when given, is what
+  the agent reads; without one it reads "the owner denied it."
+  """
+  @spec answer(String.t(), term(), :allow | :deny, String.t() | nil) :: :ok | {:error, :not_live}
+  def answer(session_id, request_id, decision, note \\ nil),
+    do: call(session_id, {:command, {:approval, request_id, decision, note}})
+
+  @doc """
+  An ask hold's decision or a question hold's answers (`Ontic.Holds`):
+  like `answer/4`, but it reaches the harness only while the session still
+  waits on `request_id`, and answers `{:error, :not_pending}` once the
+  request's turn ended or the harness withdrew it. A question's answers
+  come as `{:answers, %{question id => [answer]}}`.
+  """
+  @spec answer_waiting(String.t(), term(), :allow | :deny | {:answers, map()}, String.t() | nil) ::
+          :ok | {:error, :not_live | :not_pending | :draining}
+  def answer_waiting(session_id, request_id, decision, note \\ nil),
+    do: answer_waiting(session_id, request_id, decision, note, fn -> :ok end)
+
+  @doc false
+  def answer_waiting(session_id, request_id, decision, note, persist)
+      when is_function(persist, 0),
+      do: call(session_id, {:answer, request_id, decision, note, persist})
+
+  @doc """
+  Drops a live session from run free to ask-first (`:ask`) or gate-answered.
+  The harness changes mode mid-session where it can; the record keeps the
+  mode.
+  """
+  @spec permission_mode(String.t(), :ask | :gate_answered) ::
+          :ok | {:error, :not_live | :unsupported_native_policy}
+  def permission_mode(session_id, mode) when mode in [:ask, :gate_answered],
+    do: call(session_id, {:command, {:permission_mode, mode}})
+
+  @doc """
+  Ends a live session. End session on the page ends it as ended_by_owner,
+  the default, which also cancels the active watches of the session's
+  chat, thread or worker (`Ontic.Watches.cancel_for_session/2`); an owner
+  that gives up on its session names the real reason,
+  as the eval runner ends a hung turn's session as hung and an abandoned
+  run's as error.
+  """
+  @spec end_session(String.t(), atom() | String.t()) :: :ok | {:error, :not_live}
+  def end_session(session_id, reason \\ :ended_by_owner) do
+    reason = Ontic.Compat.LegacyOwner.end_reason(reason)
+    result = call(session_id, {:command, {:end, reason}})
+
+    if reason == :ended_by_owner do
+      Ontic.Watches.cancel_for_session(session_id, reason)
+    end
+
+    result
+  end
+
+  @doc """
+  Rotates a live (or dormant non-ended) session cleanly without losing world
+  memory, queued inbox deliveries, or active watches / PR watches:
+
+    1. Synchronously captures a structured `Ontic.Context.Checkpoint` from the
+       live session's `Ontic.Context.Snapshot` (stats, open loops, watch state,
+       and optional `:summary`).
+    2. Ends the session with reason `:handed_off`, **preserving all active
+       watches and PR watches** (never calling `Ontic.Watches.cancel_for_session/2`)
+       and keeping queued inbox rows for carry-over (`:handed_off` in
+       `Ontic.Runtime.Inbox.@carry_after`).
+    3. Enqueues `Ontic.Jobs.SessionDistill` to enrich the checkpoint from the
+       finished session's transcript asynchronously.
+    4. When `prewarm: true` is passed, starts the fresh replacement session
+       cleanly after the rotated session finishes shutting down.
+  """
+  @spec rotate_session(String.t(), keyword()) ::
+          {:ok,
+           %{
+             ended_session_id: String.t(),
+             checkpoint: Context.Checkpoint.t() | nil,
+             next_session_id: String.t() | nil
+           }}
+          | {:error, term()}
+  def rotate_session(session_id, opts \\ []) when is_binary(session_id) do
+    case Repo.get(Session, session_id) do
+      nil ->
+        {:error, :not_found}
+
+      %Session{status: :ended} ->
+        {:error, :not_live}
+
+      %Session{} = session ->
+        raw_trigger = Keyword.get(opts, :trigger, :rotate)
+        trigger = normalize_rotation_trigger(raw_trigger)
+        checkpoint = capture_rotation_checkpoint(session, raw_trigger, trigger, opts)
+
+        case end_for_rotation(session) do
+          :ok ->
+            _ =
+              Ontic.Jobs.SessionDistill.enqueue(session.id,
+                trigger: trigger,
+                checkpoint_id: checkpoint && checkpoint.id
+              )
+
+            case maybe_prewarm_after_rotation(session, opts) do
+              {:ok, next_id} ->
+                {:ok,
+                 %{
+                   ended_session_id: session.id,
+                   checkpoint: checkpoint,
+                   next_session_id: next_id
+                 }}
+
+              {:error, reason} ->
+                {:error, reason}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+    end
+  end
+
+  @doc "Bang variant of `rotate_session/2`."
+  @spec rotate_session!(String.t(), keyword()) :: %{
+          ended_session_id: String.t(),
+          checkpoint: Context.Checkpoint.t() | nil,
+          next_session_id: String.t() | nil
+        }
+  def rotate_session!(session_id, opts \\ []) do
+    case rotate_session(session_id, opts) do
+      {:ok, result} -> result
+      {:error, reason} -> raise "rotate_session failed for #{session_id}: #{inspect(reason)}"
+    end
+  end
+
+  defp normalize_rotation_trigger(t) when t in [:rotate, :idle, :ended, :pre_compact], do: t
+  defp normalize_rotation_trigger(:context_exhausted), do: :pre_compact
+  defp normalize_rotation_trigger("context_exhausted"), do: :pre_compact
+  defp normalize_rotation_trigger("rotate"), do: :rotate
+  defp normalize_rotation_trigger("idle"), do: :idle
+  defp normalize_rotation_trigger("ended"), do: :ended
+  defp normalize_rotation_trigger("pre_compact"), do: :pre_compact
+  defp normalize_rotation_trigger(_other), do: :rotate
+
+  defp capture_rotation_checkpoint(%Session{} = session, raw_trigger, trigger, opts) do
+    snapshot = Context.Snapshot.build(session)
+
+    carried_stats =
+      if raw_trigger in [:context_exhausted, "context_exhausted"] do
+        Map.put(snapshot.stats, :rotation_trigger, "context_exhausted")
+      else
+        snapshot.stats
+      end
+
+    open_loops =
+      Keyword.get_lazy(opts, :open_loops, fn ->
+        Enum.map(snapshot.commitments, fn
+          %{kind: :ticket, ref: ref, summary: summary, status: status} ->
+            "Commitment #{ref} (#{status}): #{summary}"
+
+          %{kind: :promise, summary: summary, status: status} ->
+            "Promise (#{status}): #{summary}"
+        end)
+      end)
+
+    watch_findings =
+      Keyword.get_lazy(opts, :watch_findings, fn ->
+        pr =
+          Enum.map(snapshot.pr_watches, fn w ->
+            parts =
+              [
+                w.checks_state && "checks #{w.checks_state}",
+                w.review_state && "review #{w.review_state}",
+                w.mergeable == :conflicting && "merge conflict"
+              ]
+              |> Enum.filter(&is_binary/1)
+
+            "PR #{w.repo_slug}##{w.pr_number}: #{if(parts == [], do: "active", else: Enum.join(parts, ", "))}"
+          end)
+
+        watches =
+          Enum.map(snapshot.watches, fn w ->
+            "#{w.label} [#{w.watch_kind}]#{if(w.last_finding, do: " (#{w.last_finding})", else: "")}"
+          end)
+
+        pr ++ watches
+      end)
+
+    case Context.Checkpoint.record(session,
+           trigger: trigger,
+           summary: opts[:summary],
+           open_loops: open_loops,
+           watch_findings: watch_findings,
+           carried_stats: carried_stats
+         ) do
+      {:ok, cp} ->
+        cp
+
+      {:error, reason} ->
+        Logger.warning(
+          "rotate_session could not persist checkpoint for #{session.id}: #{inspect(reason)}"
+        )
+
+        nil
+    end
+  end
+
+  defp end_for_rotation(%Session{id: id} = session) do
+    case whereis(id) do
+      pid when is_pid(pid) ->
+        mon = Process.monitor(pid)
+
+        case session_call(pid, {:command, {:end, :handed_off}}) do
+          :ok ->
+            receive do
+              {:DOWN, ^mon, :process, ^pid, _reason} -> :ok
+            after
+              5_000 ->
+                Process.demonitor(mon, [:flush])
+                :ok
+            end
+
+          {:error, :not_live} ->
+            Process.demonitor(mon, [:flush])
+            end_dormant_for_rotation(session)
+
+          {:error, reason} ->
+            Process.demonitor(mon, [:flush])
+            {:error, reason}
+        end
+
+      nil ->
+        end_dormant_for_rotation(session)
+    end
+  end
+
+  defp end_dormant_for_rotation(%Session{id: id} = session) do
+    agent = Agents.get(session.agent_id)
+    key = key(session.kind, agent, resume: session) || {:session, id}
+
+    with_launch_lock(key, fn ->
+      case {whereis(id), Repo.get(Session, id)} do
+        {pid, _} when is_pid(pid) ->
+          mon = Process.monitor(pid)
+
+          case session_call(pid, {:command, {:end, :handed_off}}) do
+            :ok ->
+              receive do
+                {:DOWN, ^mon, :process, ^pid, _reason} -> :ok
+              after
+                5_000 ->
+                  Process.demonitor(mon, [:flush])
+                  :ok
+              end
+
+            other ->
+              Process.demonitor(mon, [:flush])
+              other
+          end
+
+        {nil, %Session{status: :ended, end_reason: :handed_off}} ->
+          :ok
+
+        {nil, %Session{status: status} = current} when status != :ended ->
+          Tokens.revoke(id)
+          GateRows.close(id)
+          RunFree.clear_revocation(id)
+          Launch.delete_mcp_config(current)
+          Asks.settle([id])
+          Asks.withdraw_messages(id)
+          Records.end_row!(current, :handed_off, DateTime.utc_now())
+          Ontic.Agents.Presence.announce(Repo.get(Session, id) || current)
+
+          Phoenix.PubSub.broadcast(
+            Ontic.PubSub,
+            topic(id),
+            {:session, id, {:status, :ended}}
+          )
+
+          :ok
+
+        _ ->
+          {:error, :not_live}
+      end
+    end)
+  end
+
+  defp maybe_prewarm_after_rotation(%Session{} = session, opts) do
+    if Keyword.get(opts, :prewarm, false) do
+      start_opts =
+        [kind: session.kind]
+        |> then(
+          &if(session.thread_id, do: Keyword.put(&1, :thread_id, session.thread_id), else: &1)
+        )
+        |> then(
+          &if(session.ticket_ref, do: Keyword.put(&1, :ticket_ref, session.ticket_ref), else: &1)
+        )
+        |> then(&if(session.worktree, do: Keyword.put(&1, :worktree, session.worktree), else: &1))
+        |> then(
+          &if(session.kind == :worker and is_nil(session.project_id) and session.domain != nil,
+            do: Keyword.put(&1, :domain, session.domain),
+            else: &1
+          )
+        )
+        |> Keyword.merge(
+          Keyword.take(opts, [
+            :harness,
+            :profile,
+            :model,
+            :effort,
+            :permission,
+            :limits,
+            :line_cap
+          ])
+        )
+
+      start_session(session.agent_id, start_opts)
+    else
+      {:ok, nil}
+    end
+  end
+
+  @doc "The owner closes a worker, extractor or eval session after its last turn: finished."
+  @spec close(String.t()) :: :ok | {:error, :not_live}
+  def close(session_id), do: call(session_id, {:command, :close})
+
+  @doc """
+  Opens or closes a work item on a live session's core: `{:work_started,
+  info}` or `{:work_done, info}` with a `:work_id`. A helper's parent
+  carries one while the helper runs (`session:<helper id>`), so the idle
+  reap waits for the answer.
+  """
+  @spec work(String.t(), {:work_started | :work_done, map()}) :: :ok | {:error, :not_live}
+  def work(session_id, {kind, %{work_id: _}} = event) when kind in [:work_started, :work_done],
+    do: call(session_id, {:command, {:work, event}})
+
+  @doc "End a chat after its current turn. The next message starts it fresh."
+  def restart_session(id) do
+    case Repo.get(Session, id) do
+      %Session{kind: :chat, status: status} = row when status != :ended ->
+        key = if row.thread_id, do: {:thread, row.thread_id}, else: {:chat, row.agent_id}
+
+        with_launch_lock(key, fn ->
+          case {whereis(id), Repo.get(Session, id)} do
+            {nil, %Session{status: :idle} = idle} ->
+              # Recovery can leave an idle row without a process.
+              Records.end_row!(idle, :restarted, DateTime.utc_now())
+              :ok
+
+            {nil, _} ->
+              {:error, :not_live}
+
+            {pid, _} ->
+              session_call(pid, {:command, :restart})
+          end
+        end)
+
+      _ ->
+        {:error, :not_live}
+    end
+  end
+
+  @doc "Request a restart only for chats running an older saved version."
+  def restart_outdated(agent_id) do
+    from(s in Session,
+      join: v in Version,
+      on: v.id == s.agent_version_id and v.agent_id == s.agent_id,
+      join: a in Agent,
+      on: a.id == s.agent_id,
+      where:
+        s.agent_id == ^agent_id and s.kind == :chat and s.status != :ended and v.n < a.version,
+      select: s.id
+    )
+    |> Repo.all()
+    |> Enum.count(&(restart_session(&1) == :ok))
+  end
+
+  @doc "A harness switch on the agent page ends the live session as harness_switched."
+  @spec switch_harness(String.t()) :: :ok | {:error, :not_live}
+  def switch_harness(session_id), do: call(session_id, {:command, :switch_harness})
+
+  @doc "A live session's status, seq and ring, with the turn number in `:turn` and its details in `:current_turn`."
+  @spec info(String.t()) :: map() | {:error, :not_live}
+  def info(session_id), do: call(session_id, :info)
+
+  defp call(session_id, message, before_dispatch \\ nil) do
+    case whereis(session_id) do
+      nil -> {:error, :not_live}
+      pid when is_nil(before_dispatch) -> session_call(pid, message)
+      pid -> with :ok <- before_dispatch.(session_id, pid), do: session_call(pid, message)
+    end
+  end
+
+  @doc false
+  def watch_barrier(pid), do: session_call(pid, :watch_barrier, 250, :timeout)
+
+  defp session_call(
+         pid,
+         {:peer_message, %{from: %{via: "watches", watch_kind: :interval}}} = message
+       ) do
+    timeout = Ontic.Env.get(__MODULE__, [])[:watch_timeout] || to_timeout(second: 15)
+    session_call(pid, message, timeout, {:timeout, pid})
+  end
+
+  defp session_call(
+         pid,
+         {:peer_message, %{from: %{via: "pr.watch"}}} = message
+       ) do
+    timeout = Ontic.Env.get(__MODULE__, [])[:watch_timeout] || to_timeout(second: 15)
+    session_call(pid, message, timeout, {:timeout, pid})
+  end
+
+  defp session_call(pid, message),
+    do: session_call(pid, message, to_timeout(second: 15), :not_live)
+
+  defp session_call(pid, message, timeout, on_timeout) do
+    GenServer.call(pid, message, timeout)
+  catch
+    :exit, {:timeout, _} -> {:error, on_timeout}
+    :exit, _ -> {:error, :not_live}
+  end
+
+  ## Launch
+
+  defp key(:chat, %Agent{id: id}, opts) do
+    case thread_id(opts) do
+      nil -> {:chat, id}
+      thread_id -> {:thread, thread_id}
+    end
+  end
+
+  defp key(:worker, _agent, opts),
+    do: {:worker, opts[:ticket_ref] || (opts[:resume] && opts[:resume].ticket_ref)}
+
+  defp key(:helper, _agent, opts), do: opts[:resume] && {:session, opts[:resume].id}
+  defp key(_kind, _agent, _opts), do: nil
+
+  defp thread_id(opts), do: opts[:thread_id] || (opts[:resume] && opts[:resume].thread_id)
+
+  defp check_chat_thread(_, nil, nil), do: :ok
+
+  defp check_chat_thread(agent_id, id, %Thread{id: id, agent_id: agent_id} = thread) do
+    if thread.archived_at, do: {:error, :archived}, else: :ok
+  end
+
+  defp check_chat_thread(_, _, _), do: {:error, :no_thread}
+
+  # A project thread's chat runs on its thread's picks. Its launch lock is
+  # the one `Ontic.Threads.archive/1` takes, so an archived thread never
+  # starts again.
+  defp launch(%Agent{id: agent_id} = agent, :chat, opts) do
+    id = thread_id(opts)
+    thread = Ontic.Threads.get(id)
+
+    with :ok <- check_chat_thread(agent_id, id, thread) do
+      launch(agent, :chat, thread, Keyword.put(opts, :thread_id, id))
+    end
+  end
+
+  # A /btw side chat (ontic.runtime.session.req.side_chat) runs on Claude for
+  # the project of what it sits beside, a thread or the agent's canonical
+  # chat: on that one's own profile when it runs on Claude, else on the
+  # first Claude profile installed here in its domain, and with none it
+  # starts nothing. Its row carries neither the thread nor a parent
+  # session, so nothing that follows a thread's sessions ever finds it.
+  defp launch(%Agent{id: agent_id} = agent, :side_chat, opts) do
+    case opts[:side_of] do
+      %Thread{agent_id: ^agent_id} = thread ->
+        side_chat(agent, thread, thread.project_id, opts)
+
+      %Agent{id: ^agent_id, kind: :chat} ->
+        side_chat(agent, Agents.current_version(agent), agent.project_id, opts)
+
+      _other ->
+        {:error, :no_thread}
+    end
+  end
+
+  defp launch(agent, kind, opts), do: launch(agent, kind, nil, opts)
+
+  defp side_chat(agent, picks, project_id, opts) do
+    case side_chat_profile(picks) do
+      {:ok, profile, model} ->
+        project = project_id && Repo.get!(Project, project_id)
+
+        opts =
+          opts
+          |> Keyword.drop([:thread_id, :parent_session_id, :resume])
+          |> Keyword.merge(harness: :claude, profile: profile, model: model, project: project)
+
+        Impact.with_side_chat_policy(project, profile, fn ->
+          launch(agent, :side_chat, nil, opts)
+        end)
+
+      :error ->
+        {:error, :no_claude_profile}
+    end
+  end
+
+  # `picks` is a thread or an agent's current version: its harness, profile
+  # and model.
+  defp side_chat_profile(%{harness: :claude, profile: profile, model: model}),
+    do: {:ok, profile, model || Models.default_model(:claude)}
+
+  defp side_chat_profile(%{harness: harness, profile: profile}) do
+    domain = Domains.domain_of({harness, profile})
+
+    Domains.table()
+    |> Enum.find(fn {h, p, d} ->
+      h == :claude and d == domain and Domains.allowed?(domain, {h, p}) and
+        Ontic.Runtime.Profiles.installed?(:claude, p)
+    end)
+    |> case do
+      {:claude, profile, _domain} -> {:ok, profile, Models.default_model(:claude)}
+      nil -> :error
+    end
+  end
+
+  # Each pick resolves resume > opts > thread > version: a resumed row runs
+  # as it ran, a caller's pick (a helper's parent) beats the thread's, and
+  # the thread's beats its PM's definition, which stays as it is.
+  defp launch(agent, kind, thread, opts) do
+    Ontic.Ops.Quiet.admit(
+      fn -> launch_session(agent, kind, thread, opts) end,
+      fn ->
+        if opts[:pm_instruction_id],
+          do: {:error, :pm_defer},
+          else: {:error, {:refused, "Ontic is restarting for an update. Try again shortly."}}
+      end
+    )
+  end
+
+  defp launch_session(agent, kind, thread, opts) do
+    resume = opts[:resume]
+    version = version(agent, resume)
+    harness = (resume && resume.harness) || opts[:harness] || pick(thread, :harness, version)
+    profile = (resume && resume.profile) || opts[:profile] || pick(thread, :profile, version)
+
+    model =
+      model(resume, version, harness, opts, thread_model(thread, harness))
+      |> compatible_model(harness, profile)
+
+    # A thread's effort wins over its PM's, even when the thread runs at the
+    # harness's default, and a level the harness does not take drops to it.
+    effort =
+      ((resume && resume.effort) || opts[:effort] || pick(thread, :effort, version))
+      |> Ontic.Helpers.effort()
+      |> then(&Models.keep_effort(harness, &1))
+
+    # Only Codex takes a service tier, and only a thread picks one.
+    tier = launch_tier(harness, thread)
+
+    project = Keyword.get_lazy(opts, :project, fn -> project(agent, kind, thread, opts) end)
+
+    target = launch_target(thread, project, kind, opts)
+
+    cond do
+      work_host_refuses?(target, {harness, profile}) ->
+        {:error, {:refused, @work_host_refusal}}
+
+      Domains.allowed?(target, {harness, profile}) ->
+        now = DateTime.utc_now()
+
+        native_policy? = Ontic.Runtime.Profiles.native_policy?(harness)
+
+        permission =
+          cond do
+            native_policy? and kind == :chat and agent.slug == "diagnose" ->
+              :ask
+
+            native_policy? and kind == :helper and not is_nil(resume) ->
+              resume.mode || :ask
+
+            native_policy? and not is_nil(resume) ->
+              pick(thread, :permission) || Agents.current_version(Agents.get(agent.id)).permission
+
+            true ->
+              opts[:permission] || diagnose_permission(agent, kind) || pick(thread, :permission) ||
+                permission(resume, version)
+          end
+
+        # A thread's row keeps the mode it runs in, so a helper it asks for
+        # follows the thread's pick, never its PM's definition.
+        opts = if thread, do: Keyword.put(opts, :permission, permission), else: opts
+
+        version =
+          narrow(kind, %{
+            version
+            | harness: harness,
+              profile: profile,
+              model: model,
+              permission: permission
+          })
+          |> inherit_helper_mounts(kind, opts)
+
+        opts = opts |> Keyword.put(:effort, effort) |> Keyword.put(:service_tier, tier)
+
+        with :ok <- Impact.before_plan(kind, project, version),
+             :ok <- Launch.check_native(version),
+             {:ok, plan} <- plan(agent, kind, version, project, now, opts) do
+          version = Launch.with_exoterm(version, kind)
+
+          start(agent, kind, version, project, plan, now, opts)
+        end
+
+      true ->
+        {:error, {:refused, Domains.refusal(target, {harness, profile})}}
+    end
+  end
+
+  defp launch_target(nil, project, kind, opts), do: project || worker_domain(kind, opts)
+
+  defp launch_target(thread, project, _kind, _opts),
+    do: Ontic.Threads.domain_target(thread, project)
+
+  # A host that serves work only starts nothing personal
+  # (ontic.domains.req.work_host_refuses_personal): no personal project and
+  # no personal profile, whatever the domain rule would allow. It refuses
+  # before any row, bearer or harness.
+  defp work_host_refuses?(target, profile) do
+    Instances.local_domains() == [:work] and
+      (target_domain(target) == :personal or Domains.domain_of(profile) == :personal)
+  end
+
+  defp target_domain(%Project{domain: domain}), do: domain
+  defp target_domain(domain), do: domain
+
+  # A worker on a repo no project owns runs in its repo's domain, which its
+  # row holds (ontic.workers.prompt_workers): the start passes it, and a
+  # resume or a wake reads it from the row.
+  defp worker_domain(:worker, opts) do
+    ref = opts[:ticket_ref] || (opts[:resume] && opts[:resume].ticket_ref)
+
+    opts[:domain] ||
+      (ref && Repo.one(from w in Worker, where: w.ticket_ref == ^ref, select: w.domain))
+  end
+
+  defp worker_domain(_kind, _opts), do: nil
+
+  defp launch_tier(:codex, %Thread{service_tier: tier}), do: tier
+  defp launch_tier(_harness, _thread), do: nil
+
+  defp pick(nil, field, version), do: Map.fetch!(version, field)
+  defp pick(thread, field, _version), do: Map.fetch!(thread, field)
+
+  defp pick(nil, _field), do: nil
+  defp pick(thread, field), do: Map.fetch!(thread, field)
+
+  # A thread's model applies on the thread's own harness only.
+  defp thread_model(%Thread{harness: harness, model: model}, harness), do: model
+  defp thread_model(_thread, _harness), do: nil
+
+  # A helper or worker preserves the explicit model its row ran on, and any
+  # live row reopened in place keeps its model. Never leak another harness's
+  # version.model across harnesses (e.g. a Claude "opus" template into Codex).
+  defp model(%Session{kind: kind, model: model}, _version, _harness, _opts, _tm)
+       when kind in [:helper, :worker] and is_binary(model) and model != "",
+       do: model
+
+  defp model(%Session{status: status, model: model}, _version, _harness, _opts, _tm)
+       when status != :ended and is_binary(model) and model != "",
+       do: model
+
+  defp model(%Session{thread_id: id, model: model}, version, harness, _opts, thread_model)
+       when is_binary(id),
+       do: thread_model || same_harness_model(version, harness) || model
+
+  defp model(%Session{model: model}, version, harness, _opts, _tm),
+    do: same_harness_model(version, harness) || model
+
+  defp model(nil, version, harness, opts, thread_model),
+    do: opts[:model] || thread_model || same_harness_model(version, harness)
+
+  defp same_harness_model(%{harness: harness, model: model}, harness)
+       when is_binary(model) and model != "",
+       do: model
+
+  defp same_harness_model(_version, _harness), do: nil
+
+  defp compatible_model(model, harness, profile) when is_binary(model) and model != "" do
+    if belongs_to_other_harness?(model, harness, profile) do
+      fallback = default_harness_model(harness, profile)
+
+      Logger.warning(
+        "Runtime replaced incompatible model #{inspect(model)} for harness #{harness} with #{fallback}"
+      )
+
+      fallback
+    else
+      model
+    end
+  end
+
+  defp compatible_model(_model, harness, profile), do: default_harness_model(harness, profile)
+
+  defp default_harness_model(harness, profile) do
+    case Models.models(harness, profile) do
+      [first | _] -> first
+      [] -> Models.default_model(harness)
+    end
+  end
+
+  defp belongs_to_other_harness?(model, harness, profile) do
+    known = Models.models(harness, profile) ++ Models.models(harness)
+
+    if model in known do
+      false
+    else
+      other_static? =
+        Enum.any?(Models.harnesses() -- [harness], fn other ->
+          model in Models.models(other)
+        end)
+
+      other_static? or foreign_model_family?(model, harness)
+    end
+  end
+
+  defp foreign_model_family?(model, harness) do
+    down = String.downcase(model)
+
+    cond do
+      harness != :claude and
+          (down in ~w(opus sonnet haiku fable mythos) or String.starts_with?(down, "claude-")) ->
+        true
+
+      harness != :codex and String.starts_with?(down, "gpt-") ->
+        true
+
+      harness != :antigravity and String.starts_with?(down, "gemini-") ->
+        true
+
+      harness != :grok and String.starts_with?(down, "grok-") ->
+        true
+
+      true ->
+        false
+    end
+  end
+
+  # On legacy hosts Diagnose starts running free, whatever its definition or an
+  # earlier session's switch said (ontic.web.shell.req.diagnose_run_free);
+  # The owner's switch turns it off for the live session alone.
+  defp diagnose_permission(%Agent{slug: "diagnose"}, :chat),
+    do: :run_free
+
+  defp diagnose_permission(_agent, _kind), do: nil
+
+  # A helper resumed runs in the mode its row holds: the parent's it
+  # started in, or the owner's last pick on its switch.
+  defp permission(%Session{kind: :helper, mode: :ask}, _version), do: :ask
+
+  defp permission(%Session{kind: :helper, mode: mode}, _version)
+       when mode in [:run_free, :gate_answered],
+       do: :run_free
+
+  defp permission(_resume, version), do: version.permission
+
+  # An eval session runs the PM's definition read-only
+  # (ontic.visibility.eval_tools_read_only): the eval tool set, run free
+  # with nothing to ask the owner, and no mcpd mount.
+  defp narrow(:eval, version), do: Ontic.Evals.ToolSet.narrow(version)
+
+  # A /btw side chat runs Claude with none of its own tools and only the
+  # reads that write nothing (`Ontic.Tools.Context.side_chat/1`).
+  defp narrow(:side_chat, version),
+    do: Ontic.Tools.Context.side_chat(%{version | harness: :claude})
+
+  defp narrow(_kind, version), do: version
+
+  # A helper inherits its parent session's mcpd mounts when it runs in the
+  # parent's domain on a non-native harness whose profile mcpd serves those
+  # mounts to, so research helpers can read Slack, Jira, Datadog, or Sentry
+  # directly while Gate keeps write/outbox walls enforced.
+  defp inherit_helper_mounts(version, :helper, opts) do
+    parent_id = opts[:parent_session_id] || (opts[:resume] && opts[:resume].parent_session_id)
+
+    with id when is_binary(id) <- parent_id,
+         false <- Ontic.Runtime.Profiles.native_policy?(version.harness),
+         true <- Map.get(version, :builtin_tools, true) != false,
+         %Session{} = parent <- Repo.get(Session, id),
+         parent_domain = parent.domain || Domains.domain_of({parent.harness, parent.profile}),
+         true <- Domains.domain_of({version.harness, version.profile}) == parent_domain,
+         %Version{} = parent_version <-
+           parent.agent_version_id && Repo.get(Version, parent.agent_version_id),
+         [_ | _] = parent_mounts <- Version.normalize_mounts(parent_version.mcpd_mounts) do
+      host = Ontic.HostCatalog.snapshot()
+      allowed = Enum.filter(parent_mounts, &helper_mount_served?(host, &1, version))
+      own = Version.normalize_mounts(Map.get(version, :mcpd_mounts))
+      %{version | mcpd_mounts: Version.normalize_mounts(own ++ allowed)}
+    else
+      _ -> version
+    end
+  end
+
+  defp inherit_helper_mounts(version, _kind, _opts), do: version
+
+  defp helper_mount_served?(%{mcpd_off?: true}, _name, _version), do: false
+  defp helper_mount_served?(%{checked_at: nil}, _name, _version), do: true
+  defp helper_mount_served?(%{mounts_error: err}, _name, _version) when not is_nil(err), do: true
+
+  defp helper_mount_served?(%{mounts: mounts}, name, version) do
+    case Enum.find(mounts, &(&1.name == name)) do
+      nil -> false
+      %{profiles: nil} -> true
+      %{profiles: profiles} -> Keys.profile_header(version.harness, version.profile) in profiles
+    end
+  end
+
+  # A project thread runs for its thread's project; a standalone thread for
+  # none (ontic.runtime.session.req.standalone_threads).
+  defp project(_agent, :chat, %Thread{project_id: nil}, _opts), do: nil
+  defp project(_agent, :chat, %Thread{project_id: id}, _opts), do: Repo.get!(Project, id)
+  defp project(agent, kind, _thread, opts), do: project(agent, kind, opts)
+
+  # A worker's project is its ticket's (:project), else the one its ticket's
+  # last session ran for, so a hold's relaunch keeps it; any other
+  # session's is its agent's.
+  defp project(agent, :worker, opts) do
+    ticket = opts[:ticket_ref] || (opts[:resume] && opts[:resume].ticket_ref)
+
+    id =
+      ticket &&
+        Repo.one(
+          from s in Session,
+            where: s.kind == :worker and s.ticket_ref == ^ticket and not is_nil(s.project_id),
+            order_by: [desc: s.inserted_at],
+            limit: 1,
+            select: s.project_id
+        )
+
+    if id, do: Repo.get!(Project, id), else: project(agent, :chat, opts)
+  end
+
+  # A helper picked up again runs for the project it was asked on.
+  defp project(agent, :helper, opts) do
+    case opts[:resume] do
+      %Session{project_id: id} when is_binary(id) -> Repo.get!(Project, id)
+      _fresh -> project(agent, :chat, opts)
+    end
+  end
+
+  defp project(agent, _kind, _opts), do: agent.project_id && Repo.get!(Project, agent.project_id)
+
+  # The definition the session runs. A row still live in the record starts
+  # again in place on the version it ran. Anything else runs the agent's
+  # current version, an ended row the reader resumes included, so a
+  # permission, tool or mount taken away since stays away. The resumed
+  # harness session keeps its row's harness, and its row's model when the
+  # current version runs on another harness.
+  defp version(agent, nil), do: Agents.current_version(agent)
+
+  defp version(_agent, %Session{kind: :helper} = row),
+    do: Repo.get!(Version, row.agent_version_id)
+
+  defp version(_agent, %Session{status: status} = row) when status != :ended,
+    do: Repo.get!(Version, row.agent_version_id)
+
+  defp version(agent, %Session{harness: harness, model: model}) do
+    case Agents.current_version(agent) do
+      %Version{harness: ^harness} = current -> current
+      current -> %{current | model: model}
+    end
+  end
+
+  # An ended session's quota matters only if its harness can resume it.
+  defp check_quota(version, opts) do
+    if opts[:check_quota] && Ontic.Usage.constrained?(version.harness, version.profile),
+      do: {:error, :quota_hold},
+      else: :ok
+  end
+
+  # How the session continues: in place (a row still live in the record),
+  # by resuming the previous harness session in a new row, or fresh with the
+  # context block.
+  defp plan(agent, kind, version, project, now, opts) do
+    with %{} = plan <- route(agent, kind, version, now, Keyword.put(opts, :project, project)),
+         :ok <- check_quota(version, opts) do
+      bound = bound_thread(kind, opts)
+
+      # Only a fresh session gets the full handoff block: one that resumes by
+      # id already holds its conversation. When resuming an external CLI
+      # session that has not yet been primed (`source == "external"` and
+      # `context_primed_at == nil`), inject a one-time `:takeover`
+      # `<ontic-context>` block (project facts, agent/thread orientation, MCP
+      # primer) and stamp `context_primed_at` once sent.
+      takeover_source = external_takeover_source(plan)
+
+      {context, handoff} =
+        cond do
+          plan.resume_id != nil and takeover_source != nil ->
+            {takeover_context(agent, project, version, plan.domain, now, bound, opts), nil}
+
+          plan.resume_id != nil ->
+            {nil, nil}
+
+          true ->
+            Context.prepare(
+              agent,
+              project,
+              now,
+              [
+                domain: plan.domain,
+                previous: plan.previous,
+                thread_id: opts[:thread_id],
+                tools: version.tools
+              ] ++
+                if(bound && bound.worktree, do: [worktree: bound.worktree], else: [])
+            )
+        end
+
+      {:ok,
+       Map.merge(plan, %{
+         context: context,
+         handoff: handoff,
+         bound: bound,
+         takeover_source_id: takeover_source && takeover_source.id
+       })}
+    end
+  end
+
+  defp external_takeover_source(%{
+         row: %Session{source: "external", context_primed_at: nil} = row
+       }),
+       do: row
+
+  defp external_takeover_source(%{
+         previous: %Session{source: "external", context_primed_at: nil} = previous
+       }),
+       do: previous
+
+  defp external_takeover_source(_plan), do: nil
+
+  defp takeover_context(agent, project, version, domain, now, bound, opts) do
+    {base_render, _handoff} =
+      Context.prepare(
+        agent,
+        project,
+        now,
+        [
+          domain: domain,
+          previous: nil,
+          thread_id: opts[:thread_id],
+          tools: version.tools
+        ] ++ if(bound && bound.worktree, do: [worktree: bound.worktree], else: [])
+      )
+
+    header = takeover_orientation_lines(agent, project, version, opts[:thread_id])
+
+    fn current_domain, at ->
+      {base_block, pins} = base_render.(current_domain, at)
+      {inject_takeover_header(base_block, header), pins}
+    end
+  end
+
+  defp takeover_orientation_lines(agent, project, version, thread_id) do
+    project_line =
+      if project do
+        "Project: #{project.name} (domain: #{project.domain})."
+      else
+        "Standalone thread (no project assigned yet)."
+      end
+
+    thread_line =
+      if is_binary(thread_id), do: "Thread: #{thread_id}.", else: "Canonical agent chat."
+
+    mounts = Ontic.Agents.Version.normalize_mounts(Map.get(version, :mcpd_mounts))
+
+    mcp_line =
+      case mounts do
+        [] ->
+          "MCP servers available: ontic (ontology, threads, watches, and workspace tools)."
+
+        list ->
+          "MCP servers available: ontic, #{Enum.join(list, ", ")}."
+      end
+
+    [
+      "## Ontic session takeover",
+      "This conversation originated outside Ontic in a #{Harness.label(version.harness)} CLI session and is now resumed natively inside Ontic.",
+      "You are acting as #{agent.name}. #{project_line} #{thread_line}",
+      mcp_line,
+      "Continue naturally from the existing conversation using the Ontic project facts and tools below."
+    ]
+  end
+
+  defp inject_takeover_header(block, lines) do
+    section = Enum.join(lines, "\n")
+
+    case String.split(block, "<ontic-context>\n\n", parts: 2) do
+      ["", rest] -> "<ontic-context>\n\n" <> section <> "\n\n" <> rest
+      _ -> "<ontic-context>\n\n" <> section <> "\n\n" <> block <> "\n\n</ontic-context>"
+    end
+  end
+
+  # A chat in a thread bound to a worktree (ontic.worktrees.thread_binding).
+  defp bound_thread(:chat, opts) do
+    case opts[:thread_id] && Ontic.Threads.get(opts[:thread_id]) do
+      %Thread{worktree_state: state} = thread when state != nil -> thread
+      _ -> nil
+    end
+  end
+
+  defp bound_thread(_kind, _opts), do: nil
+
+  defp route(agent, kind, version, now, opts) do
+    domain = Domains.domain_of({version.harness, version.profile})
+    previous = if opts[:resume], do: opts[:resume], else: previous(agent, kind, opts)
+    module = Harness.module(version.harness)
+    same_scope? = domain != :work or same_work_scope?(previous, opts[:project])
+
+    # Claude's --resume is scoped to its cwd's store, so a thread that moved
+    # into a worktree starts fresh there, with the handoff. A thread handed
+    # to another agent (a move into a project with a PM) starts fresh with
+    # that agent's instructions, and a changed service tier starts fresh,
+    # since a resumed Codex thread keeps the tier it ran on.
+    same? =
+      same_scope? and previous != nil and previous.harness == version.harness and
+        previous.profile == version.profile and same_cwd?(previous, kind, opts) and
+        same_speaker?(previous, agent, kind) and
+        previous.service_tier == opts[:service_tier]
+
+    cond do
+      same? and opts[:require_same_row] == true and Ontic.Workers.Commitment.reserved?(previous) and
+          is_nil(previous.harness_session_id) ->
+        %{row: previous, resume_id: nil, previous: nil, domain: domain}
+
+      previous && previous.status != :ended && same? && resumes?(previous, module) ->
+        %{row: previous, resume_id: previous.harness_session_id, previous: nil, domain: domain}
+
+      # A helper's Resume reopens its own row, so its thread keeps its link.
+      kind == :helper && previous && same? && resumes?(previous, module) ->
+        %{row: previous, resume_id: previous.harness_session_id, previous: nil, domain: domain}
+
+      # A helper its harness can no longer resume starts nothing: a fresh
+      # session would take its key with none of its conversation. A row
+      # still live in the record ends as idle, as a chat's does.
+      kind == :helper && previous ->
+        if previous.status != :ended, do: Records.end_row!(previous, :idle, now)
+        {:error, :not_resumable}
+
+      # Deployment recovery requires reopening the exact original session row;
+      # never silently end it and spawn a fresh conversation on mismatch.
+      opts[:require_same_row] ->
+        {:error, :not_resumable}
+
+      # A row still live in the record whose harness session can no longer
+      # resume (its store is gone) ends as idle, and the session starts fresh
+      # with the context block.
+      previous && previous.status != :ended && same? ->
+        Records.end_row!(previous, :idle, now)
+        route(agent, kind, version, now, Keyword.delete(opts, :resume))
+
+      previous && previous.status != :ended ->
+        Records.end_row!(previous, :harness_switched, now)
+        route(agent, kind, version, now, Keyword.delete(opts, :resume))
+
+      same? and previous.end_reason != :restarted and
+        (opts[:resume] != nil or previous.end_reason in @resume_after) and
+          natively_resumable?(previous, module) ->
+        %{row: nil, resume_id: previous.harness_session_id, previous: previous, domain: domain}
+
+      opts[:require_resume] ->
+        {:error, :not_resumable}
+
+      true ->
+        %{row: nil, resume_id: nil, previous: if(same_scope?, do: previous), domain: domain}
+    end
+  end
+
+  # A resumed harness both reads and appends to the original transcript.
+  defp same_work_scope?(nil, _project), do: true
+  defp same_work_scope?(%{project_id: id}, %{id: id, domain: :work}), do: true
+  defp same_work_scope?(%{domain: domain}, _) when domain != :work, do: false
+  defp same_work_scope?(%{project_id: id}, %{id: id}), do: true
+  defp same_work_scope?(_, %{domain: :personal}), do: false
+  defp same_work_scope?(%{project_id: nil}, _), do: true
+
+  defp same_work_scope?(%{project_id: id}, _) do
+    not is_nil(Ontic.Projects.get(id, as: {:agent, :work}))
+  end
+
+  # A thread's new row that resumes its harness session by id runs where
+  # that session ran, so filing a standalone thread under a project later
+  # keeps its conversation (ontic.runtime.session.req.standalone_threads).
+  # For an externally attached session, fall back to the thread workdir if
+  # the original directory no longer exists on disk.
+  defp resumed_cwd(
+         %{resume_id: id, previous: %Session{source: "external", cwd: "/" <> _ = cwd}},
+         thread_id
+       )
+       when is_binary(id) and is_binary(thread_id) do
+    if File.dir?(cwd), do: cwd, else: nil
+  end
+
+  defp resumed_cwd(%{resume_id: id, previous: %Session{cwd: "/" <> _ = cwd}}, thread_id)
+       when is_binary(id) and is_binary(thread_id),
+       do: cwd
+
+  defp resumed_cwd(_plan, _thread_id), do: nil
+
+  defp same_cwd?(previous, kind, opts) do
+    case bound_thread(kind, opts) do
+      %Thread{worktree: "/" <> _ = path} -> previous.cwd == path
+      _ -> true
+    end
+  end
+
+  # A thread's chain follows the thread whoever spoke in it (previous/3),
+  # but only the same agent resumes it.
+  defp same_speaker?(previous, agent, :chat), do: previous.agent_id == agent.id
+  defp same_speaker?(_previous, _agent, _kind), do: true
+
+  defp resumes?(row, module), do: natively_resumable?(row, module)
+
+  # Standalone external files located outside any profile home (`pointer["home"]`
+  # absent) can be read zero-copy, but the CLI cannot natively `--resume` them by
+  # id; fall back to a fresh session carrying their transcript via Handoff.
+  defp natively_resumable?(%Session{harness_session_id: nil}, _module), do: false
+
+  defp natively_resumable?(%Session{source: "external", pointer: pointer}, module)
+       when is_map(pointer) do
+    is_binary(pointer["home"]) and pointer["home"] != "" and module.resumable?(pointer)
+  end
+
+  defp natively_resumable?(%Session{pointer: pointer}, module), do: module.resumable?(pointer)
+
+  defp previous(_agent, kind, _opts) when kind in [:extractor, :eval, :helper, :side_chat],
+    do: nil
+
+  # The session this one continues: the newest of the agent's kind, on the
+  # same ticket for a worker and in the same project thread for a chat (the
+  # canonical chat's thread is nil), so no thread takes a sibling's chain.
+  # A thread's chain follows the thread, whoever speaks in it, so a thread
+  # handed to a project's PM keeps its handoff.
+  defp previous(agent, kind, opts) do
+    ticket = opts[:ticket_ref]
+
+    Repo.one(
+      from s in Session,
+        where: s.kind == ^kind,
+        where: ^owner_filter(agent, kind, opts[:thread_id]),
+        where: ^ticket_filter(ticket),
+        where: ^thread_filter(opts[:thread_id]),
+        order_by: [desc: s.inserted_at],
+        limit: 1
+    )
+    |> restart_source()
+  end
+
+  # A failed replacement never ran a turn. Retry from the original session,
+  # including after consecutive failures.
+  defp restart_source(
+         %Session{kind: kind, end_reason: :error, last_seq: 0, handoff_from_id: id} = failed
+       )
+       when kind in [:chat, :worker] and is_binary(id) do
+    case Repo.get(Session, id) do
+      %Session{
+        end_reason: reason
+      } = source
+      when reason in [
+             :restarted,
+             :host_restarted,
+             :crashed,
+             :error,
+             :idle,
+             :quota,
+             :hung,
+             :harness_switched,
+             :login_expired,
+             :handed_off
+           ] ->
+        source
+
+      _ ->
+        failed
+    end
+  end
+
+  defp restart_source(row), do: row
+
+  defp owner_filter(_agent, :chat, thread_id) when is_binary(thread_id), do: true
+
+  defp owner_filter(agent, _kind, _thread_id),
+    do: Ecto.Query.dynamic([s], s.agent_id == ^agent.id)
+
+  defp ticket_filter(nil), do: true
+  defp ticket_filter(ticket), do: Ecto.Query.dynamic([s], s.ticket_ref == ^ticket)
+
+  defp thread_filter(nil), do: Ecto.Query.dynamic([s], is_nil(s.thread_id))
+  defp thread_filter(thread_id), do: Ecto.Query.dynamic([s], s.thread_id == ^thread_id)
+
+  # A session in a git worktree, a bound thread's or a worker's, starts
+  # under a lock on the path, so two keys never both take one worktree: a
+  # second live session there would let the Reaper's cwd scan kill the
+  # first one's orphans (ontic.worktrees.one_live_session).
+  defp start(agent, kind, version, project, plan, now, opts) do
+    case in_worktree(kind, plan, opts) do
+      nil ->
+        start_in(agent, kind, version, project, plan, now, opts)
+
+      {:error, _} = error ->
+        error
+
+      {path, owner} ->
+        :global.trans(
+          {{Ontic.Worktrees, path}, self()},
+          fn ->
+            if Ontic.Worktrees.live_in?(path, owner),
+              do: {:error, :worktree_busy},
+              else: start_in(agent, kind, version, project, plan, now, opts)
+          end,
+          [node()],
+          :infinity
+        )
+    end
+  end
+
+  # A bound thread runs in its worktree only while that is still a checkout
+  # of its project's repo: a folder that is gone or now holds something else
+  # is never made again, and the thread never falls back to another cwd.
+  defp in_worktree(:chat, %{bound: %Thread{} = thread}, _opts) do
+    case thread do
+      %Thread{worktree_state: :pending} ->
+        {:error, :worktree_pending}
+
+      %Thread{worktree_state: :failed} ->
+        {:error, :worktree_failed}
+
+      %Thread{worktree: path, id: id} ->
+        if gone?(path, thread), do: {:error, :worktree_gone}, else: {path, {:thread, id}}
+    end
+  end
+
+  defp in_worktree(:worker, plan, opts) do
+    case opts[:worktree] || (plan.row && plan.row.worktree) do
+      "/" <> _ = path -> {path, {:worker, worker_ref(plan, opts)}}
+      _ -> nil
+    end
+  end
+
+  defp in_worktree(_kind, _plan, _opts), do: nil
+
+  defp worker_ref(plan, opts),
+    do: opts[:ticket_ref] || (plan.row || opts[:resume] || %{ticket_ref: nil}).ticket_ref
+
+  defp gone?(path, %Thread{project_id: project_id}) do
+    with %Project{} = project <- project_id && Repo.get(Project, project_id),
+         "/" <> _ = repo <- Ontic.Worktrees.Inventory.repo(project),
+         {:ok, common} <- Ontic.Worktrees.common_dir(repo) do
+      not Ontic.Worktrees.checkout_of?(path, common)
+    else
+      _ -> true
+    end
+  end
+
+  defp start_in(agent, kind, version, project, plan, now, opts) do
+    worktree = opts[:worktree] || (plan.row && plan.row.worktree)
+    # The id comes first, so a new helper's cwd can carry it.
+    id = (plan.row && plan.row.id) || Ecto.UUID.generate(version: 7)
+    thread_id = opts[:thread_id]
+    seat = opts[:council]
+
+    # A bound thread's worktree is its cwd and never its `worktree`, which
+    # stays a worker's: the Gate then counts it among the session's roots
+    # without taking it for the session's own to force-remove.
+    where = %{
+      id: id,
+      kind: kind,
+      worktree: worktree,
+      cwd:
+        (plan.bound && plan.bound.worktree) || (plan.row && plan.row.cwd) ||
+          resumed_cwd(plan, thread_id),
+      thread_id: thread_id
+    }
+
+    with {:ok, cwd} <- Launch.cwd(where, project),
+         {:ok, {session, token}} <-
+           Impact.admit(project, version, kind, fn ->
+             case plan.row do
+               %Session{} = row ->
+                 reopen!(row, version.permission)
+
+               nil ->
+                 external_source? =
+                   plan.resume_id != nil and match?(%Session{source: "external"}, plan.previous)
+
+                 Records.create!(%{
+                   id: id,
+                   agent_id: agent.id,
+                   agent_version_id: version.id,
+                   kind: kind,
+                   harness: version.harness,
+                   model: version.model,
+                   effort: opts[:effort],
+                   service_tier: opts[:service_tier],
+                   profile: version.profile,
+                   domain: plan.domain,
+                   project_id: project && project.id,
+                   thread_id: thread_id,
+                   ticket_ref: opts[:ticket_ref],
+                   worktree: worktree,
+                   cwd: cwd,
+                   started_at: now,
+                   parent_session_id:
+                     if(plan.resume_id && plan.previous,
+                       do: plan.previous.id,
+                       else: opts[:parent_session_id]
+                     ),
+                   handoff_from_id: if(plan.handoff, do: plan.previous.id),
+                   source: if(external_source?, do: "external", else: "ontic"),
+                   context_primed_at:
+                     if(external_source?, do: plan.previous.context_primed_at, else: nil),
+                   external_path:
+                     if(external_source?, do: plan.previous.external_path, else: nil),
+                   mode:
+                     if(Ontic.Runtime.Profiles.native_policy?(version.harness),
+                       do: version.permission || :ask,
+                       else: opts[:permission]
+                     ),
+                   title: if(kind == :helper, do: opts[:title]),
+                   council_id: seat && seat.id,
+                   council_topic: seat && seat.topic,
+                   council_role: seat && seat.role,
+                   council_position: seat && seat.position,
+                   council_outcome: seat && :running
+                 })
+             end
+             |> Ontic.Workers.Commitment.admit!(opts)
+           end) do
+      {carried_source_rows, carried_staged_rows} =
+        if plan.row == nil do
+          skip_deploy_id =
+            case plan.handoff do
+              %{deploy_receipt: %{deploy_id: did}} when is_binary(did) -> did
+              _ -> nil
+            end
+
+          Ontic.Ops.ShipReceipt.stage_deploy_inbox_carry(session, skip_deploy_id: skip_deploy_id)
+        else
+          {[], []}
+        end
+
+      Ontic.Env.register_bearer_callers(token, Ontic.Env.test_callers())
+      key = opts[:key] || {:session, session.id}
+
+      launching = %{
+        id: session.id,
+        kind: kind,
+        token: token,
+        worktree: worktree,
+        cwd: cwd,
+        thread_id: thread_id,
+        resume_id: plan.resume_id,
+        effort: session.effort && Atom.to_string(session.effort),
+        service_tier: session.service_tier,
+        mcpd: mcpd_launch(version, session.id, cwd, project)
+      }
+
+      with {:ok, launch} <- Launch.build(version, launching, project),
+           launch = narrowed(launch, session, plan),
+           :ok <- File.mkdir_p(launch.cwd),
+           {:ok, launch} <- prepare_launch(launch),
+           :ok <- skills_json(launch),
+           {:ok, _pid} <- start_session_child(child(session, launch, key, plan, opts)) do
+        Ontic.Ops.ShipReceipt.confirm_deploy_inbox_carry(carried_source_rows)
+        follow_worker(session)
+        {:ok, session.id}
+      else
+        {:error, reason} ->
+          Ontic.Ops.ShipReceipt.abort_deploy_inbox_carry(carried_staged_rows)
+          Tokens.revoke(session.id)
+
+          {:ok, _} =
+            Repo.transaction(fn ->
+              Inbox.restore_after_restart(plan.previous, session)
+
+              if plan.row && plan.row.status in [:idle, :starting] do
+                # A failed wake must leave the original live row, inbox and pending holds intact.
+                Repo.update_all(
+                  from(s in Session, where: s.id == ^session.id and s.status == :starting),
+                  set: [
+                    status: plan.row.status,
+                    mode: plan.row.mode,
+                    updated_at: DateTime.utc_now()
+                  ]
+                )
+              else
+                Records.end_row!(Repo.reload!(session), :error, DateTime.utc_now())
+              end
+            end)
+
+          {:error, launch_error(reason)}
+      end
+    end
+  end
+
+  defp start_session_child(spec) do
+    DynamicSupervisor.start_child(@supervisor, spec)
+  catch
+    :exit, reason -> {:error, {:supervisor_unavailable, reason}}
+  end
+
+  defp mcpd_launch(%{harness: harness, mcpd_mounts: [_ | _]} = version, sid, cwd, project)
+       when harness in [:claude, :codex, :antigravity, :grok] do
+    jti = Keys.nonce()
+    iat = System.system_time(:second)
+
+    extra = Ontic.Mcpd.Sync.extra_claims(version, project)
+
+    claims =
+      Map.merge(
+        %{
+          "v" => 1,
+          "b" => Ontic.Application.boot_id(),
+          "sid" => sid,
+          "jti" => jti,
+          "c" => Atom.to_string(harness),
+          "p" => Keys.profile_header(harness, version.profile),
+          "cwd" => cwd,
+          "iat" => iat
+        },
+        if(is_map(extra), do: extra, else: %{})
+      )
+
+    %{
+      token: credential(Keys.client_token()),
+      session_token: credential(Keys.session_token(claims, [])),
+      jti: jti,
+      iat: iat
+    }
+  end
+
+  defp mcpd_launch(_version, _sid, _cwd, _project), do: %{}
+
+  defp credential({:ok, value}), do: value
+  defp credential({:error, _}), do: nil
+
+  defp prepare_launch(%Launch{native?: true, harness: :codex} = launch) do
+    env = Ontic.Runtime.ChildEnv.native(launch.profile_home)
+
+    with {:ok, flags} <- Ontic.Runtime.HookPlan.isolate(launch.executable, env, launch.cwd) do
+      {:ok, %{launch | argv: launch.argv ++ flags}}
+    end
+  end
+
+  defp prepare_launch(%Launch{harness: :codex} = launch) do
+    {:ok, %{launch | codex_mcp_plan: Codex.mcp_plan(launch.profile_home, launch.mcpd_mounts)}}
+  end
+
+  defp prepare_launch(launch), do: {:ok, launch}
+
+  # Worker repositories and links out of Ontic's state directory belong to
+  # their owners. Only Ontic's own workdirs get the global exclusions.
+  defp skills_json(%Launch{harness: :antigravity, kind: kind, cwd: cwd}) when kind != :worker do
+    path = Path.join([cwd, ".agents", "skills.json"])
+
+    with [_ | _] <- Launch.hidden_skills(),
+         root when is_binary(root) <- Normalize.resolve(Ontic.Paths.state_dir(), nil),
+         resolved = Normalize.resolve(path, nil),
+         true <- resolved != root and Normalize.inside?(resolved, root) do
+      with {:ok, settings} <- read_skills_json(path) do
+        case Launch.skills_json(settings) do
+          nil -> :ok
+          json -> Launch.write_skills_json(path, json)
+        end
+      end
+    else
+      _ -> :ok
+    end
+  end
+
+  defp skills_json(_launch), do: :ok
+
+  defp read_skills_json(path) do
+    case File.read(path) do
+      {:ok, json} ->
+        case Jason.decode(json) do
+          {:ok, settings} when is_map(settings) -> {:ok, settings}
+          _ -> {:error, :invalid_skills_json}
+        end
+
+      {:error, :enoent} ->
+        {:ok, %{}}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # Every worker session on a ticket is followed for its track and its
+  # slot, whoever starts it: Ontic.Workers, a hold's relaunch or Recovery.
+  defp follow_worker(%Session{kind: :worker, ticket_ref: ref} = session) when is_binary(ref) do
+    Ontic.Workers.resumed(session)
+    Ontic.Workers.Server.watch(session.id, ref)
+  end
+
+  defp follow_worker(_session), do: :ok
+
+  # A session reopened in place keeps the mode the floor narrowed it to, so
+  # its harness relaunches asking the owner or gate-answered, never running free
+  # with its floor off. The definition keeps its own permission.
+  defp narrowed(%Launch{native?: true} = launch, _, _), do: launch
+
+  defp narrowed(launch, %Session{mode: mode}, %{row: %Session{}})
+       when mode in [:ask, :gate_answered],
+       do: %{launch | permission: mode, env: RunFree.strip_env(launch.env)}
+
+  defp narrowed(launch, _session, _plan), do: launch
+
+  # A row still live in the record starts again in place, with a new bearer.
+  defp reopen!(row, permission) do
+    Tokens.revoke(row.id)
+
+    changes = [status: :starting, ended_at: nil, end_reason: nil, updated_at: DateTime.utc_now()]
+
+    changes =
+      if Ontic.Runtime.Profiles.native_policy?(row.harness),
+        do: [mode: permission || :ask] ++ changes,
+        else: changes
+
+    Repo.update_all(from(s in Session, where: s.id == ^row.id), set: changes)
+
+    Repo.reload!(row)
+  end
+
+  defp child(session, launch, key, plan, opts) do
+    Inbox.move_after_restart(plan.previous, session)
+    queue = session.id |> Inbox.waiting() |> Enum.map(&Inbox.Row.message/1)
+
+    last_turn =
+      Repo.one(from t in Turn, where: t.session_id == ^session.id, select: max(t.seq)) || 0
+
+    limits =
+      Ontic.Env.get(SessionProcess, [])
+      |> Keyword.take([
+        :idle_ms,
+        :idle_recheck_ms,
+        :hang_ms,
+        :tool_hang_ms,
+        :cancel_wait_ms,
+        :steer_wait_ms,
+        :pace,
+        :pace_ms,
+        :pace_idle_ms
+      ])
+      |> Map.new()
+      |> Map.merge(Map.new(Keyword.get(opts, :limits, %{})))
+      |> SessionProcess.Core.merge_limits(SessionProcess.Core.defaults())
+
+    context =
+      case {plan[:takeover_source_id], plan.context} do
+        {source_id, fun} when is_binary(source_id) and is_function(fun, 2) ->
+          ids = Enum.uniq([source_id, session.id])
+
+          fn current_domain, at ->
+            result = fun.(current_domain, at)
+            stamp_context_primed!(ids, at)
+            result
+          end
+
+        {_none, other} ->
+          other
+      end
+
+    {SessionProcess,
+     %{
+       session: session,
+       side_project: if(session.kind == :side_chat, do: opts[:project]),
+       launch: launch,
+       key: key,
+       registry_key: registry_key(key),
+       line_cap: opts[:line_cap],
+       test_callers: Ontic.Env.test_callers(),
+       core:
+         [
+           id: session.id,
+           kind: session.kind,
+           last_seq: session.last_seq,
+           last_turn: last_turn,
+           context: context,
+           queue: queue,
+           seen: Inbox.message_ids(session.id),
+           limits: limits
+         ] ++ floor(launch, plan)
+     }}
+  end
+
+  defp stamp_context_primed!(session_ids, at) do
+    Repo.update_all(
+      from(s in Session, where: s.id in ^session_ids and is_nil(s.context_primed_at)),
+      set: [context_primed_at: at, updated_at: DateTime.utc_now()]
+    )
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  # The floor's start (ontic.runtime.floor.hello_or_ask_him). No session
+  # waits for the gate hello: a run-free session sends its first prompt at
+  # once. A session reopened in place runs in the mode it had dropped to
+  # (`narrowed/3`).
+  defp floor(launch, _plan), do: [mode: launch.permission]
+
+  defp launch_error({:launch_failed, reason}), do: reason
+  defp launch_error(reason), do: reason
+end

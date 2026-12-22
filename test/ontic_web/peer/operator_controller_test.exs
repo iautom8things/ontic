@@ -1,0 +1,312 @@
+defmodule OnticWeb.Peer.OperatorControllerTest do
+  # The owner's decisions sent from another of their machines: only the
+  # operator key may send one, the ledger names the machine, and a repeated
+  # or late request never decides twice.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Agents, Attention, FleetStub, Holds, Ledger, NativeRestore, Repo}
+  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Holds.Hold
+  alias OnticWeb.Peer.{OperatorController, ReadController}
+
+  setup do
+    FleetStub.use_stub!()
+    FleetStub.write_key!("homebox", "operator-key")
+    FleetStub.write_key!("homebox", "work-key", :agent_work)
+    FleetStub.write_key!("homebox", "personal-key", :agent_personal)
+
+    session = Ontic.ToolsHelpers.session!(Agents.get("triage-pm"))
+    n = System.unique_integer([:positive]) + 900_000
+
+    {:ok, {_change, hold}} =
+      Ledger.transact({:system, :test}, "A held call", fn _change ->
+        {:ok,
+         Repo.insert!(%Hold{
+           n: n,
+           ref: Hold.ref(n),
+           kind: :tool,
+           tool: "Bash",
+           target: "rm -rf tmp/cache",
+           payload: %{"command" => "rm -rf tmp/cache"},
+           status: :pending,
+           agent_id: session.agent_id,
+           session_id: session.id
+         })}
+      end)
+
+    %{hold: hold}
+  end
+
+  defp send_decision(key, path, body) do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "homebox")
+    |> put_req_header("authorization", "Bearer " <> key)
+    |> put_req_header("content-type", "application/json")
+    |> dispatch(OnticWeb.AgentEndpoint, :post, path, Jason.encode!(body))
+  end
+
+  defp approve_path(hold), do: "/peer/v1/operator/approvals/tool_hold/hold-#{hold.ref}"
+
+  # The digest of the hold's detail, as this machine's snapshot sends it.
+  defp digest(hold) do
+    row = Attention.row(Attention.state(fleet: false), "hold-" <> hold.ref)
+    Remote.digest(OperatorController.detail(row))
+  end
+
+  defp restore_request(item) do
+    id = "item-#{item.id}"
+    row = Attention.row(Attention.state(fleet: false), id)
+    path = "/peer/v1/operator/approvals/agent_changed/#{id}"
+    body = %{"decision" => "restore", "digest" => Remote.digest(OperatorController.detail(row))}
+    {path, body}
+  end
+
+  @tag spec: ["ontic.attention.remote_home_actions", "ontic.agents.harness_confirm_mid_turn"]
+  test "peer requires explicit Run free consent and rechecks the opt-in before restoring once" do
+    item = NativeRestore.change!()
+    {path, body} = restore_request(item)
+
+    send_restore = fn extra ->
+      send_decision(
+        "operator-key",
+        path,
+        Map.merge(body, extra) |> Map.put_new("idempotency_key", Ecto.UUID.generate())
+      )
+    end
+
+    for extra <- [%{}, %{"confirm_run_free" => false}, %{"confirm_run_free" => "true"}] do
+      assert %{"error" => "confirm_run_free"} = json_response(send_restore.(extra), 422)
+    end
+
+    assert %{n: 2, permission: :ask} = NativeRestore.current()
+
+    NativeRestore.revoke!()
+    assert %{"error" => error} = json_response(send_restore.(%{"confirm_run_free" => true}), 409)
+    assert error =~ "opt-in"
+    assert Ontic.Pending.get(item.id).status == :open
+    assert %{n: 2, permission: :ask} = NativeRestore.current()
+
+    NativeRestore.opt_in!()
+    confirmed = %{"confirm_run_free" => true, "idempotency_key" => Ecto.UUID.generate()}
+    assert %{"outcome" => "decided"} = json_response(send_restore.(confirmed), 200)
+    assert %{"outcome" => "decided"} = json_response(send_restore.(confirmed), 200)
+    assert %{n: 3, harness: :claude, permission: :run_free} = NativeRestore.current()
+    assert Ontic.Pending.get(item.id).status == :settled
+  end
+
+  @tag spec: "ontic.attention.remote_approvals"
+  test "an agent's peer key gets 403 and decides nothing", %{hold: hold} do
+    body = %{"idempotency_key" => Ecto.UUID.generate(), "decision" => "approve"}
+
+    for key <- ["work-key", "personal-key"] do
+      assert send_decision(key, approve_path(hold), body).status == 403
+    end
+
+    assert %Hold{status: :pending} = Holds.get(hold.ref)
+  end
+
+  @tag spec: "ontic.attention.remote_approvals"
+  test "the operator key decides once as the owner on that machine, and a repeat answers the first outcome",
+       %{hold: hold} do
+    key = Ecto.UUID.generate()
+    body = %{"idempotency_key" => key, "decision" => "approve", "digest" => digest(hold)}
+
+    conn = send_decision("operator-key", approve_path(hold), body)
+    assert json_response(conn, 200) == %{"outcome" => "decided"}
+    assert %Hold{status: :approved} = Holds.get(hold.ref)
+
+    change =
+      Repo.one(
+        from c in Ledger.Change,
+          where: c.reason == ^"Approved #{hold.ref}",
+          select: %{kind: c.actor_kind, id: c.actor_id}
+      )
+
+    assert change == %{kind: :owner, id: "peer:homebox"}
+
+    # The same key answers from the cache and runs nothing again.
+    assert json_response(send_decision("operator-key", approve_path(hold), body), 200) ==
+             %{"outcome" => "decided"}
+
+    assert Store.idem_get({:operator, "homebox", key})
+
+    # A new key past the cache finds the hold decided and answers already.
+    retry = %{body | "idempotency_key" => Ecto.UUID.generate()}
+
+    assert json_response(send_decision("operator-key", approve_path(hold), retry), 200) ==
+             %{"outcome" => "already"}
+
+    assert Repo.aggregate(
+             from(c in Ledger.Change, where: c.reason == ^"Approved #{hold.ref}"),
+             :count
+           ) ==
+             1
+  end
+
+  @tag spec: "ontic.attention.remote_approvals"
+  test "the snapshot carries a hold's detail and digest, and an approval on another rendering runs nothing",
+       %{hold: hold} do
+    item =
+      Enum.find(ReadController.build_snapshot()["waiting"], &(&1["id"] == "hold-" <> hold.ref))
+
+    assert item["detail"]["hold"]["payload"]["command"] == "rm -rf tmp/cache"
+    assert item["digest"] == digest(hold)
+    # The other machine stands it in the thread of the session that raised it.
+    assert item["session_id"] == hold.session_id
+
+    stale = %{
+      "idempotency_key" => Ecto.UUID.generate(),
+      "decision" => "approve",
+      "digest" => "seen-before-it-changed"
+    }
+
+    assert %{"error" => "It changed since you saw it." <> _} =
+             json_response(send_decision("operator-key", approve_path(hold), stale), 409)
+
+    assert %Hold{status: :pending} = Holds.get(hold.ref)
+
+    # Deny needs no digest: it is safe on any rendering.
+    deny = %{"idempotency_key" => Ecto.UUID.generate(), "decision" => "deny"}
+    assert json_response(send_decision("operator-key", approve_path(hold), deny), 200)
+    assert %Hold{status: :denied} = Holds.get(hold.ref)
+  end
+
+  @tag spec: ["ontic.attention.remote_approvals", "ontic.web.shell.req.prs_federation"]
+  test "operator PR watch endpoints enforce operator auth, domain scope, and start/check_now/stop" do
+    alias Ontic.PrWatcher.Watch, as: PrWatch
+
+    Ontic.TestEnv.put(:github_accounts, %{work: "work-gh", personal: "personal-gh"})
+    FleetStub.write_key!("annex", "annex-op-key")
+    FleetStub.write_key!("annex", "annex-work-key", :agent_work)
+    FleetStub.write_key!("annex", "annex-personal-key", :agent_personal)
+
+    send_annex = fn key, path, body ->
+      build_conn()
+      |> put_req_header("x-ontic-peer", "annex")
+      |> put_req_header("authorization", "Bearer " <> key)
+      |> put_req_header("content-type", "application/json")
+      |> dispatch(OnticWeb.AgentEndpoint, :post, path, Jason.encode!(body))
+    end
+
+    pm = Agents.get("triage-pm")
+    u = System.unique_integer([:positive])
+
+    {:ok, tracked_project} =
+      Ontic.Projects.create(:owner, %{
+        name: "Cedar Tracked #{u}",
+        slug: "cedar-tracked-#{u}",
+        domain: :work
+      })
+
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "Bind repo key", fn _ ->
+        {:ok,
+         Repo.update_all(
+           from(p in Ontic.Projects.Project, where: p.id == ^tracked_project.id),
+           set: [repo_key: "northwind/cedar"]
+         )}
+      end)
+
+    now = DateTime.utc_now()
+
+    work_pr =
+      Repo.insert!(%PrWatch{
+        repo_slug: "northwind/cedar",
+        pr_number: 811,
+        domain: :work,
+        target_kind: :agent,
+        target_ref: pm.id,
+        status: :active,
+        checks_state: :pending,
+        wake_on: PrWatch.default_wake_on(),
+        expires_at: DateTime.add(now, 3600, :second)
+      })
+
+    personal_pr =
+      Repo.insert!(%PrWatch{
+        repo_slug: "octocat/ontic",
+        pr_number: 812,
+        domain: :personal,
+        target_kind: :agent,
+        target_ref: pm.id,
+        status: :active,
+        checks_state: :pending,
+        wake_on: PrWatch.default_wake_on(),
+        expires_at: DateTime.add(now, 3600, :second)
+      })
+
+    # Agent keys are rejected with 403.
+    for key <- ["annex-work-key", "annex-personal-key"] do
+      assert send_annex.(key, "/peer/v1/operator/pr_watches/stop", %{"watch_id" => work_pr.id}).status ==
+               403
+    end
+
+    # Restrict annex peer to work domain only -> personal PR watch is forbidden (403).
+    path = Ontic.Instances.peers_path()
+
+    File.write!(
+      path,
+      Jason.encode!([
+        %{name: "annex", ssh_target: "me@annex", ssh_key_path: "/k", allowed_domains: ["work"]}
+      ])
+    )
+
+    File.chmod!(path, 0o600)
+
+    assert send_annex.("annex-op-key", "/peer/v1/operator/pr_watches/stop", %{
+             "watch_id" => personal_pr.id
+           }).status == 403
+
+    assert Repo.get!(PrWatch, personal_pr.id).status == :active
+
+    # Starting a personal PR watch from a work-only peer is also forbidden (403).
+    assert send_annex.("annex-op-key", "/peer/v1/operator/pr_watches/watch", %{
+             "repo" => "octocat/ontic",
+             "number" => 814,
+             "target_kind" => "agent",
+             "target_ref" => pm.id
+           }).status == 403
+
+    # Operator key can check_now and stop work-domain PR watches.
+    check_resp =
+      send_annex.("annex-op-key", "/peer/v1/operator/pr_watches/check_now", %{
+        "watch_id" => work_pr.id
+      })
+
+    assert %{"status" => "queued", "watch_id" => id} = json_response(check_resp, 200)
+    assert id == work_pr.id
+
+    stop_resp =
+      send_annex.("annex-op-key", "/peer/v1/operator/pr_watches/stop", %{
+        "watch_id" => work_pr.id
+      })
+
+    assert %{"status" => "stopped", "watch_id" => ^id} = json_response(stop_resp, 200)
+    assert Repo.get!(PrWatch, work_pr.id).status == :stopped
+
+    # Operator key can start a PR watch on the peer.
+    watch_resp =
+      send_annex.("annex-op-key", "/peer/v1/operator/pr_watches/watch", %{
+        "repo" => "northwind/cedar",
+        "number" => 813,
+        "target_kind" => "agent",
+        "target_ref" => pm.id,
+        "wake_on" => ["checks_failed"]
+      })
+
+    assert %{"status" => "watching", "repo_slug" => "northwind/cedar", "pr_number" => 813} =
+             json_response(watch_resp, 200)
+
+    # Direct router pipeline check confirming :peer_operator rejects unauthenticated requests.
+    unauth_conn =
+      build_conn(:post, "/peer/v1/operator/pr_watches/stop")
+      |> OnticWeb.AgentRouter.require_peer_operator([])
+
+    assert unauth_conn.status == 401
+    assert unauth_conn.halted
+  end
+end

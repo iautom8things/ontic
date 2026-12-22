@@ -1,0 +1,266 @@
+defmodule OnticWeb.Peer.AgentController do
+  @moduledoc """
+  What an agent on another of the owner's machines may do with this one's
+  workers (ontic.workers.remote_callers), on the agent endpoint behind
+  `OnticWeb.Peer.PeerAuth` with the agent scopes only. The caller's domain
+  comes from the key that matched, `agent_work` or `agent_personal`, never
+  from the request. Each write runs as a
+  `{:remote_agent, peer, agent, session_id, domain}` ledger actor, whose
+  agent and session (`x-ontic-agent`, `x-ontic-session`) are kept as
+  provenance only.
+
+    * `POST /peer/v1/agent/workers/start` - a worker on `ticket_ref`, or
+      on an ad-hoc brief (`prompt` with `repo`, `project`, `title`, `name`,
+      `stack`), as `workers.start` takes them. A work key reads no
+      personal board or repo (`Ontic.Bw.scope/1`).
+    * `GET /peer/v1/agent/workers/status` - every worker, or `ticket_ref`'s;
+      a work key sees work workers only.
+    * `POST /peer/v1/agent/workers/stop` - a worker the key can see.
+    * `POST /peer/v1/agent/workers/message` - a running worker in the
+      key's own domain. A personal worker needs an approval ID. Without
+      one, a personal key gets 409 for either type of worker
+      with the worker's domain, so the sender's machine asks the owner first
+      (ontic.domains.req.cross_domain_notice) and sends again with the
+      matching key.
+    * `POST /peer/v1/agent/messages/deliver` - one agent message to an
+      agent here (ontic.tools.remote_messages), named bare: `message_id`,
+      `to`, `text`, `via`, `sender_session_id` and `sender_name`. Personal sends may include
+      `personal_sender_name` for recipients with personal read access. The
+      sender's machine and domain come from the key. It answers the
+      session it reached and its name there; a recipient in the other
+      domain answers 409 with that domain, and anything refused 422.
+    * `POST /peer/v1/agent/threads` - a project thread here, opened for
+      the calling agent (ontic.tools.thread_open) by
+      `Ontic.ThreadGroups.Open`: `title`, `brief`, `project`, and
+      optionally `harness`, `model` and `profile`, plus an
+      `idempotency_key`. A project in the other domain answers 409 with
+      that domain, so the caller's machine picks the other key or refuses.
+      The same `idempotency_key` from the same machine within 10 minutes
+      answers what the first request did and opens nothing more.
+    * `GET /peer/v1/agent/threads` - the threads here as `status.threads`
+      lists them (ontic.tools.status_threads), filtered by `q`, `status`,
+      `project`, `agent` and `limit`, as of now. A work key lists work
+      threads only. The caller's machine names each handle after this one.
+    * `GET /peer/v1/agent/sessions/:id` - one session's conversation as
+      `conversations.read` reads it here (ontic.tools.remote_conversations).
+      A work key reads only work sessions.
+  """
+  use OnticWeb, :controller
+
+  alias Ontic.ThreadGroups.Open
+  alias Ontic.Tools.Conversations
+  alias Ontic.Workers
+
+  @run ~w(harness model profile target board)
+  @brief ~w(repo project title name)
+  @label ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
+
+  def start(conn, params) do
+    caller = Workers.remote_caller(actor(conn))
+
+    run =
+      for(key <- @run, do: {String.to_existing_atom(key), text(params[key])}) ++
+        [stack: stack(params["stack"])]
+
+    case {params["mode"], text(params["ticket_ref"]), text(params["prompt"])} do
+      {mode, ref, nil} when mode in [nil, "ticket"] and is_binary(ref) ->
+        reply(conn, Workers.start(caller, ref, run))
+
+      {mode, nil, prompt} when mode in [nil, "prompt"] and is_binary(prompt) ->
+        brief = for key <- @brief, do: {String.to_existing_atom(key), text(params[key])}
+        reply(conn, Workers.start_brief(caller, prompt, run ++ brief))
+
+      _other ->
+        reply(conn, {:error, "Pass ticket_ref for a bw ticket, or prompt for an ad-hoc brief."})
+    end
+  end
+
+  def status(conn, params) do
+    workers =
+      Workers.status(text(params["ticket_ref"]), DateTime.utc_now(),
+        limit: Ontic.Tools.Schema.integer(params, "limit"),
+        work_only: domain(conn) == :work
+      )
+
+    json(conn, %{workers: workers})
+  end
+
+  def stop(conn, params) do
+    with {:ok, ref} <- visible(conn, params) do
+      reply(conn, Workers.stop(Workers.remote_caller(actor(conn)), ref))
+    end
+  end
+
+  def message(conn, params) do
+    with {:ok, ref} <- visible(conn, params) do
+      caller = Workers.remote_caller(actor(conn))
+
+      case {domain(conn), worker_domain(ref), Ontic.UUID.cast_text(params["project_approval"])} do
+        {:work, :work, _} ->
+          reply(conn, Workers.message(caller, ref, params["text"]))
+
+        {:personal, :personal, {:ok, approval}} ->
+          caller = Map.put(caller, :project_approval, approval)
+          reply(conn, Workers.message(caller, ref, params["text"]))
+
+        {_, target, _} ->
+          conn
+          |> put_status(:conflict)
+          |> json(%{error: "The #{ref} worker is in the #{target} domain.", domain: target})
+      end
+    end
+  end
+
+  # A worker a work key cannot see reads as missing, as workers.status
+  # leaves it out.
+  defp visible(conn, params) do
+    case text(params["ticket_ref"]) do
+      nil ->
+        reply(conn, {:error, "ticket_ref is required."})
+
+      ref ->
+        if domain(conn) == :personal or worker_domain(ref) == :work,
+          do: {:ok, ref},
+          else: reply(conn, {:error, "#{ref} has no worker."})
+    end
+  end
+
+  # A worker counts as work when a work session's workers.status lists it.
+  defp worker_domain(ref) do
+    if Workers.status(ref, DateTime.utc_now(), work_only: true) == [],
+      do: :personal,
+      else: :work
+  end
+
+  def deliver(conn, params) do
+    message = %{
+      instance: conn.assigns.peer_name,
+      domain: domain(conn),
+      message_id: params["message_id"],
+      to: params["to"],
+      text: params["text"],
+      via: params["via"],
+      sender_session_id: params["sender_session_id"],
+      sender_name: params["sender_name"],
+      personal_sender_name: params["personal_sender_name"],
+      project_approved: params["project_approved"]
+    }
+
+    case Ontic.Messages.receive_remote(message) do
+      {:ok, answer} ->
+        json(conn, answer)
+
+      {:cross_domain, other, target_name} ->
+        conn
+        |> put_status(:conflict)
+        |> json(%{
+          error: "#{target_name} is in the #{other} domain.",
+          domain: other,
+          target_name: target_name
+        })
+
+      {:error, message} ->
+        reply(conn, {:error, message})
+    end
+  end
+
+  def list_threads(conn, params) do
+    args = Map.take(params, ~w(q status project agent limit))
+
+    reply(
+      conn,
+      Ontic.Tools.Status.list_threads(args, DateTime.utc_now(), work_only: domain(conn) == :work)
+    )
+  end
+
+  def open_thread(
+        %{assigns: %{peer_scope: :agent_personal}} = conn,
+        %{"domain_only" => true} = params
+      ) do
+    case Open.project_domain(params["project"]) do
+      nil -> reply(conn, {:error, "No such project."})
+      domain -> opened(conn, nil, {:cross_domain, domain})
+    end
+  end
+
+  def open_thread(conn, params) do
+    with [session] when byte_size(session) == 36 <- get_req_header(conn, "x-ontic-session"),
+         {:ok, id} <- Ecto.UUID.cast(session) do
+      open_thread(conn, params, id)
+    else
+      _ -> reply(conn, {:error, "A valid sender session ID is required."})
+    end
+  end
+
+  defp open_thread(conn, params, id) do
+    idem = text(params["idempotency_key"])
+    key = idem && {:thread_open, conn.assigns.peer_name, idem}
+
+    case key && Ontic.Fleet.Store.idem_get(key) do
+      nil -> opened(conn, key, Open.open(caller(conn, id), params))
+      answer -> json(conn, answer)
+    end
+  end
+
+  defp opened(conn, key, {:ok, answer}) do
+    if key, do: Ontic.Fleet.Store.idem_put(key, answer)
+    json(conn, answer)
+  end
+
+  defp opened(conn, _key, {:cross_domain, domain}) do
+    conn
+    |> put_status(:conflict)
+    |> json(%{error: "That project is in the #{domain} domain.", domain: domain})
+  end
+
+  defp opened(conn, _key, {:error, message}), do: reply(conn, {:error, message})
+
+  # The calling agent, as the key and its headers say. Its session must be
+  # a session id, which the opened thread's inbox keeps as its sender.
+  defp caller(conn, id) do
+    %{
+      session_id: id,
+      name: label(conn, "x-ontic-agent", "agent"),
+      instance: conn.assigns.peer_name,
+      domain: domain(conn)
+    }
+  end
+
+  def session(conn, %{"id" => id}) do
+    reply(conn, Conversations.read_session(id, domain(conn) == :work))
+  end
+
+  defp actor(conn) do
+    {:remote_agent, conn.assigns.peer_name, label(conn, "x-ontic-agent", "agent"),
+     label(conn, "x-ontic-session", ""), domain(conn)}
+  end
+
+  defp domain(%{assigns: %{peer_scope: :agent_work}}), do: :work
+  defp domain(%{assigns: %{peer_scope: :agent_personal}}), do: :personal
+
+  defp label(conn, header, default) do
+    case get_req_header(conn, header) do
+      [value] -> if Regex.match?(@label, value), do: value, else: default
+      _none -> default
+    end
+  end
+
+  defp reply(conn, {:ok, answer}), do: json(conn, answer)
+
+  defp reply(conn, {:error, message}) do
+    conn
+    |> put_status(:unprocessable_entity)
+    |> json(%{error: message})
+  end
+
+  defp text(value) when is_binary(value) do
+    if String.trim(value) == "", do: nil, else: value
+  end
+
+  defp text(_value), do: nil
+
+  defp stack(value) when is_boolean(value), do: value
+  defp stack("true"), do: true
+  defp stack("false"), do: false
+  defp stack(_value), do: nil
+end

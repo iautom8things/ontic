@@ -1,0 +1,448 @@
+{
+  "datadog": {
+    "aggregate_logs": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "metric_summary": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "query_metrics": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "search_logs": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "validate_config": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    }
+  },
+  "sql-mcp": {
+    "pg_connect": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    },
+    "pg_connect_local": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    },
+    "pg_disconnect": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    },
+    "pg_query": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "pg_status": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "pg_submit_write": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "search_history": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "session_history": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    }
+  },
+  "shell-mcp": {
+    "connect": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    },
+    "disconnect": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    },
+    "eval": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "find_pods": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "search_history": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "session_history": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "set_session_id": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    }
+  },
+  "jira": {
+    "jira_add_comment": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "jira_create_issue": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "jira_create_meta": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "jira_get_issue": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "jira_list_transitions": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "jira_search": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "jira_transition_issue": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "jira_update_issue": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    }
+  },
+  "mcpd-questions": {
+    "ask": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    }
+  },
+  "mcpd-selftest": {
+    "gated_echo": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "hold": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    },
+    "hold_release": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    },
+    "hold_show": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "wait": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "whoami": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    }
+  },
+  "mcpwtr-cedar": {
+    "describe_config": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "list_backends": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "list_worktrees": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    }
+  },
+  "mcpwtr-maple": {
+    "describe_config": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "list_backends": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "list_worktrees": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    }
+  },
+  "relay": {
+    "ask": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    }
+  },
+  "rival-mcp": {
+    "chat": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    },
+    "list_models": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    }
+  },
+  "rival-mcp-openai": {
+    "chat": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    },
+    "list_models": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "login": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": false
+      }
+    }
+  },
+  "sentry": {
+    "get_event": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "get_issue": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "issue_events": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "list_projects": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "search_issues": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "validate_config": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    }
+  },
+  "slack": {
+    "slack_attachment_get": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "slack_channels_list": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "slack_conversations_history": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "slack_conversations_replies": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "slack_mark_read": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "slack_message_get": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "slack_post_message": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "slack_reaction_add": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "slack_reaction_remove": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "slack_search_messages": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "slack_unreads": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "slack_usergroups_create": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "slack_usergroups_list": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    },
+    "slack_usergroups_me": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "slack_usergroups_update": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "slack_usergroups_users_update": {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      }
+    },
+    "slack_users_search": {
+      "annotations": {
+        "destructiveHint": false,
+        "readOnlyHint": true
+      }
+    }
+  }
+}

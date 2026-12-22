@@ -1,0 +1,26 @@
+{
+  "request": {
+    "body": {
+      "actor": "ontic-session-1",
+      "decision": "approve",
+      "digest": "sha256:95111c1a3fa298f398fe7e33eca1c111e089f796ac828738b5f128c2bf9d1b5a",
+      "hold": "h-1"
+    },
+    "headers": {
+      "authorization": "Bearer {bearer}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/ontic/cards/decide"
+  },
+  "response": {
+    "body": {
+      "card": "ap_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "decision": "approve",
+      "hold": "h-1",
+      "ok": true
+    },
+    "content_type": "application/json; charset=utf-8",
+    "status": 200
+  }
+}

@@ -1,0 +1,355 @@
+defmodule Ontic.Fleet.AgentRpc do
+  @moduledoc """
+  An agent's call to another of the owner's machines (ontic.tools.remote_workers):
+  one request to its `/peer/v1/agent` routes, sent with this machine's
+  agent key for one domain, `peers/<peer>.agent_work.key` or
+  `peers/<peer>.agent_personal.key` under the config directory.
+
+  When a live persistent SSH tunnel socket for `peer` already exists under
+  `Ontic.Fleet.Transport.SshTunnel.socket_dir/0`, `AgentRpc` reuses that
+  forward directly with this machine's agent key (never the operator key,
+  and never touching the fleet store or live peer processes). If no live
+  socket is available or connecting fails before bytes are sent, it falls
+  back to opening an isolated ephemeral channel through `Ontic.Fleet.Transport`
+  for the single request and closing it afterward.
+
+  The request names this machine in `x-ontic-peer`, and the calling agent
+  and session in `x-ontic-agent` and `x-ontic-session`, which the other
+  machine keeps as provenance only. What the call may do there comes from
+  the key alone.
+  """
+
+  @scopes %{work: :agent_work, personal: :agent_personal}
+  @receive_ms to_timeout(minute: 2)
+  @probe_ms 200
+
+  @type domain :: :work | :personal
+
+  @doc """
+  The enabled peer `name` from peers.json, or why there is none.
+  """
+  @spec peer(String.t()) :: {:ok, map()} | {:error, String.t()}
+  def peer(name) do
+    case Ontic.Instances.read_peers() do
+      {:ok, %{peers: peers}} ->
+        case Enum.find(peers, &(&1.name == name)) do
+          %{enabled: true} = peer -> {:ok, peer}
+          %{} -> {:error, "#{name} is turned off in peers.json on this machine."}
+          nil -> {:error, no_peer(name, peers)}
+        end
+
+      {:error, why} ->
+        {:error, "This machine's peers.json #{why}."}
+    end
+  end
+
+  defp no_peer(name, []), do: "This machine has no peers, so it cannot reach #{name}."
+
+  defp no_peer(name, peers),
+    do:
+      "This machine has no peer named #{name}. Its peers: #{Enum.map_join(peers, ", ", & &1.name)}."
+
+  @doc """
+  Where this machine keeps its agent key for `peer` and `domain`; the same
+  path `Ontic.Fleet.Peer.key_path/2` gives for the agent scopes.
+  """
+  @spec key_path(String.t(), domain()) :: Path.t()
+  def key_path(peer, domain) when is_map_key(@scopes, domain),
+    do: Path.join([Ontic.Paths.config_dir(), "peers", "#{peer}.#{@scopes[domain]}.key"])
+
+  @doc """
+  Sends one request to `peer` with the `domain` agent key: `method` `:get`
+  or `:post`, `path` under `/peer/v1/agent`, and `params` as the query of a
+  GET or the JSON body of a POST. `from` holds the calling agent's ref and
+  session id.
+
+  Answers the decoded JSON of a 2xx answer, `{:cross_domain, domain}` when
+  the peer says the worker sits in the other domain, or `{:error, why}`,
+  which for a 404 says the peer runs an Ontic without that route yet.
+  """
+  @spec request(map(), domain(), :get | :post, String.t(), map(), %{
+          agent: String.t(),
+          session_id: String.t()
+        }) :: {:ok, map()} | {:cross_domain, domain()} | {:error, String.t()}
+  def request(peer, domain, method, path, params, from) do
+    with {:ok, response} <- call(peer, domain, method, path, params, from) do
+      answer(response, peer.name, domain)
+    end
+  end
+
+  @doc """
+  Hands one message to an agent on `peer` (ontic.tools.remote_messages):
+  `POST /peer/v1/agent/messages/deliver` with the `domain` agent key,
+  `message` as `Ontic.Fleet.Outbox.wire/1` writes it.
+
+  Answers the session it reached and its name there, `{:cross_domain,
+  domain, target_name}` when the recipient sits in the other domain,
+  `{:refused, why}` when the peer will never take it, or `{:error, why}`
+  when it could not be asked and a later try may reach it.
+  """
+  @spec deliver_message(map(), domain(), map(), %{agent: String.t(), session_id: String.t()}) ::
+          {:ok, map()}
+          | {:cross_domain, domain(), String.t() | nil}
+          | {:refused, String.t()}
+          | {:error, String.t()}
+  def deliver_message(peer, domain, message, from) do
+    with {:ok, response} <- call(peer, domain, :post, "/messages/deliver", message, from) do
+      case response do
+        {:ok, %Req.Response{status: 409, body: %{"domain" => d} = body}}
+        when d in ["work", "personal"] ->
+          {:cross_domain, String.to_existing_atom(d), body["target_name"]}
+
+        {:ok, %Req.Response{status: 422, body: %{"error" => why}}} when is_binary(why) ->
+          {:refused, why}
+
+        other ->
+          answer(other, peer.name, domain)
+      end
+    end
+  end
+
+  defp call(peer, domain, method, path, params, from) do
+    transport = Ontic.Fleet.Transport.impl()
+
+    with {:ok, key} <- read_key(peer.name, domain) do
+      case try_reuse_socket(transport, peer, key, method, path, params, from) do
+        {:ok, response} ->
+          {:ok, response}
+
+        :fallback ->
+          run_isolated(transport, peer, key, method, path, params, from)
+      end
+    end
+  end
+
+  # Reuse an already-open persistent SSH tunnel Unix socket for `peer` when
+  # available so agent RPCs don't spawn a new SSH handshake per call.
+  # Auth still uses only the caller's domain agent key. Falls back to an
+  # ephemeral tunnel if no live socket exists or connect fails before sending.
+  defp try_reuse_socket(transport, peer, key, method, path, params, from) do
+    case find_live_socket(transport, peer) do
+      {:ok, socket} ->
+        response =
+          transport
+          |> req(%{socket: socket}, key, from)
+          |> send_request(method, "/peer/v1/agent" <> path, params)
+
+        if connect_refused?(response), do: :fallback, else: {:ok, response}
+
+      :none ->
+        :fallback
+    end
+  end
+
+  defp find_live_socket(Ontic.Fleet.Transport.SshTunnel, %{name: name, ssh_target: target})
+       when is_binary(name) and is_binary(target) do
+    dir = socket_dir()
+    expected_uid = current_uid()
+
+    with {:ok, %File.Stat{type: :directory, uid: ^expected_uid}} <- File.lstat(dir),
+         {:ok, entries} <- File.ls(dir) do
+      prefix = "p-#{peer_hash(name, target)}-"
+
+      entries
+      |> Enum.filter(&(String.starts_with?(&1, prefix) and String.ends_with?(&1, ".sock")))
+      |> Enum.map(&Path.join(dir, &1))
+      |> Enum.flat_map(fn socket ->
+        case File.lstat(socket) do
+          {:ok, %File.Stat{type: :other, uid: ^expected_uid, mtime: mtime}} ->
+            [{mtime, socket}]
+
+          _other ->
+            []
+        end
+      end)
+      |> Enum.sort_by(fn {mtime, socket} -> {mtime, socket} end, :desc)
+      |> Enum.find_value(:none, fn {_mtime, socket} ->
+        if socket_listening?(socket), do: {:ok, socket}
+      end)
+    else
+      _unavailable -> :none
+    end
+  end
+
+  defp find_live_socket(_transport, _peer), do: :none
+
+  defp peer_hash(name, target) do
+    :crypto.hash(:sha256, name <> "\0" <> target)
+    |> Base.encode16(case: :lower)
+    |> binary_part(0, 8)
+  end
+
+  defp socket_dir do
+    Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :agent_rpc_socket_dir) ||
+      Ontic.Fleet.Transport.SshTunnel.socket_dir()
+  end
+
+  defp current_uid do
+    "/tmp/ontic-" <> uid = Ontic.Fleet.Transport.SshTunnel.socket_dir()
+    String.to_integer(uid)
+  end
+
+  defp socket_listening?(socket) do
+    case :gen_tcp.connect(
+           {:local, String.to_charlist(socket)},
+           0,
+           [:binary, active: false],
+           @probe_ms
+         ) do
+      {:ok, sock} ->
+        :gen_tcp.close(sock)
+        true
+
+      {:error, _reason} ->
+        false
+    end
+  end
+
+  defp connect_refused?({:error, %{reason: reason}}) when reason in [:econnrefused, :enoent],
+    do: true
+
+  defp connect_refused?(_other), do: false
+
+  # Run the ephemeral SSH tunnel and HTTP request inside an isolated process
+  # guarded against caller death, so killing the caller closes the tunnel and
+  # stray transport :stderr/:DOWN messages never pollute the caller's mailbox.
+  defp run_isolated(transport, peer, key, method, path, params, from) do
+    caller = self()
+    ref = make_ref()
+    test_callers = Ontic.Env.test_callers()
+    timeout = receive_ms() + 15_000
+
+    {runner, mon} =
+      spawn_monitor(fn ->
+        Ontic.Env.adopt_callers(test_callers)
+
+        result =
+          with {:ok, handle} <- open(transport, peer) do
+            guard = spawn_tunnel_guard(caller, self(), transport, handle, test_callers)
+
+            try do
+              response =
+                transport
+                |> req(handle, key, from)
+                |> send_request(method, "/peer/v1/agent" <> path, params)
+
+              {:ok, response}
+            after
+              send(guard, :done)
+              transport.close(handle)
+            end
+          end
+
+        send(caller, {:agent_rpc_result, ref, result})
+      end)
+
+    receive do
+      {:agent_rpc_result, ^ref, result} ->
+        Process.demonitor(mon, [:flush])
+        result
+
+      {:DOWN, ^mon, :process, ^runner, reason} ->
+        {:error, "Ontic could not reach #{peer.name}: #{inspect(reason)}"}
+    after
+      timeout ->
+        Process.demonitor(mon, [:flush])
+        Process.exit(runner, :kill)
+        {:error, "Ontic timed out reaching #{peer.name}."}
+    end
+  end
+
+  defp spawn_tunnel_guard(caller, runner, transport, handle, test_callers) do
+    spawn(fn ->
+      Ontic.Env.adopt_callers(test_callers)
+      caller_mon = Process.monitor(caller)
+      runner_mon = Process.monitor(runner)
+
+      receive do
+        :done ->
+          :ok
+
+        {:DOWN, ^caller_mon, :process, ^caller, _reason} ->
+          _ = safe_close(transport, handle)
+          Process.exit(runner, :kill)
+
+        {:DOWN, ^runner_mon, :process, ^runner, _reason} ->
+          _ = safe_close(transport, handle)
+      end
+
+      Process.demonitor(caller_mon, [:flush])
+      Process.demonitor(runner_mon, [:flush])
+    end)
+  end
+
+  defp safe_close(transport, handle) do
+    transport.close(handle)
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp receive_ms do
+    Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :rpc_receive_ms, @receive_ms)
+  end
+
+  defp read_key(name, domain) do
+    with {:ok, text} <- File.read(key_path(name, domain)),
+         key when key != "" <- String.trim(text) do
+      {:ok, key}
+    else
+      _missing -> {:error, "This machine has no #{domain} agent key for #{name} yet."}
+    end
+  end
+
+  defp open(transport, peer) do
+    case transport.open(peer, System.unique_integer([:positive])) do
+      {:ok, handle} -> {:ok, handle}
+      {:error, _kind, why} -> {:error, "Ontic could not reach #{peer.name}: #{why}"}
+    end
+  end
+
+  defp req(transport, handle, key, from) do
+    [
+      base_url: "http://127.0.0.1",
+      retry: false,
+      headers: [
+        {"authorization", "Bearer " <> key},
+        {"x-ontic-peer", Ontic.Instances.name()},
+        {"x-ontic-agent", from.agent},
+        {"x-ontic-session", from.session_id}
+      ]
+    ]
+    |> Keyword.merge(transport.req_options(handle, :rpc))
+    |> Keyword.put(:receive_timeout, receive_ms())
+    |> Keyword.merge(Ontic.Env.get(:req_options, []))
+    |> Req.new()
+  end
+
+  defp send_request(req, :get, url, params), do: Req.get(req, url: url, params: params)
+  defp send_request(req, :post, url, params), do: Req.post(req, url: url, json: params)
+
+  defp answer({:ok, %Req.Response{status: status, body: %{} = body}}, _name, _domain)
+       when status in 200..299,
+       do: {:ok, body}
+
+  defp answer({:ok, %Req.Response{status: 409, body: %{"domain" => d}}}, _name, _domain)
+       when d in ["work", "personal"],
+       do: {:cross_domain, String.to_existing_atom(d)}
+
+  defp answer({:ok, %Req.Response{status: status}}, name, domain) when status in [401, 403],
+    do: {:error, "#{name} refused this machine's #{domain} agent key."}
+
+  # Every agent route answers 409 or 422 when it refuses, so a 404 means
+  # the other machine runs an Ontic older than the route.
+  defp answer({:ok, %Req.Response{status: 404}}, name, _domain),
+    do: {:error, "#{name} runs an Ontic without that request yet. Update it there."}
+
+  defp answer({:ok, %Req.Response{body: %{"error" => why}}}, _name, _domain)
+       when is_binary(why),
+       do: {:error, why}
+
+  defp answer({:ok, %Req.Response{status: status}}, name, _domain),
+    do: {:error, "#{name} answered #{status}."}
+
+  defp answer({:error, exception}, name, _domain),
+    do: {:error, "Ontic could not reach #{name}: #{Exception.message(exception)}"}
+end

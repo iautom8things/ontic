@@ -1,0 +1,7 @@
+Ontic
+Copyright 2026 Ontic contributors
+Licensed under the Apache License, Version 2.0.
+
+Binary distributions include third-party notices in share/licenses/.
+They include the pinned upstream Beadwork CLI (github.com/jallum/beadwork)
+under the MIT License. See share/deps-manifest.json for versions and digests.

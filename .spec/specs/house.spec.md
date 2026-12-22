@@ -1,0 +1,92 @@
+# Ontic's own model: titles and descriptions
+
+On 2026-12-11 the owner asked for threads and projects that name and describe themselves. A new thread read "New thread" or its first line until they renamed it, a greeting became a title, and nothing said what a project was for. HOUSE_MODEL1 gives each host one small model that Ontic runs itself, with no tools, to name new threads and describe threads and projects, and gives them the controls to pick it, see what it did and undo it.
+
+Ontic's model never rewrites what the owner or an agent wrote, never reads text across the domain wall, and stops at a daily cap. Prose entity links and plain thread tool grants are ENTITY_LINKS1; Antigravity and Grok are not offered, since they cannot turn their tools off; the rail shows no descriptions.
+
+```spec-meta
+id: ontic.house
+kind: module
+status: draft
+summary: "Ontic.House keeps one pick per host in the audited singleton house_model (Claude Haiku on the default personal profile until the owner saves one), runs it through Ontic.House.Runner with no tools, and queues Ontic.Jobs.House on the :house queue to name threads from the owner's substantive messages and describe threads and projects. title_source and description_source say who wrote each text, so Ontic rewrites only its own and a first message's. house_runs records each run for the settings card and the daily cap."
+surface:
+  - lib/ontic/house.ex
+  - lib/ontic/house/pick.ex
+  - lib/ontic/house/run.ex
+  - lib/ontic/house/runner.ex
+  - lib/ontic/jobs/house.ex
+  - lib/ontic_web/components/instances_components.ex
+  - lib/ontic_web/live/instances_live.ex
+decisions:
+  - ontic.decision.house_model
+  - ontic.decision.test_tiers
+```
+
+```spec-requirements
+- id: ontic.house.req.pick
+  priority: must
+  statement: "Ontic's model is one pick per host: harness, model and profile in the singleton house_model row, whose boolean key the house_model_singleton check holds true. `Ontic.House.save_pick/3` writes it as one ledger change by the owner, and only for a Claude or Codex profile `Ontic.House.choices/0` offers with no refusal. With no row, `pick/0` answers Claude Haiku on the profile `Ontic.Domains.default_runtime/1` picks for a personal agent, or a work one on a host that serves work only, marked not saved. Saving a pick is one ledger change by the owner."
+- id: ontic.house.req.lean_runner
+  priority: must
+  statement: "`Ontic.House.Runner.run/3` starts the pick's harness through its agent shim under the profile's home, with an agent shell's variables unset (`Ontic.Runtime.Profiles.process_env/2`), HOME set, in an empty state/house folder, under erlexec with kill_group, and stops it after 60 seconds. Claude runs `--print --output-format json --max-turns 1 --no-session-persistence --tools \"\" --strict-mcp-config` with an empty MCP config, `--setting-sources \"\"`, hooks off and `--system-prompt`, the prompt on stdin, and answers in under 2,000 input tokens with its login intact, no session file and no hook. Codex runs `exec --ephemeral --skip-git-repo-check -s read-only` with approvals never, no MCP servers and `--output-last-message`. Restricted Scribe runs also disable shell tools, unified execution, hooks, plugins and search. Antigravity and Grok are refused."
+- id: ontic.house.req.domain_guard
+  priority: must
+  statement: "The pick serves a thread or project only when `Ontic.Domains.allowed?/2` lets its profile run that domain (a thread's is `Ontic.Threads.domain/1`). An enabled personal pick serves threads and projects in both domains. The default and picker skip disabled profiles. A disabled pin stays saved and runs no tasks. For helper and prompt worker briefs the pick must also match the domain of the originating project or, without one, the parent session or target repo. A work pick at home leaves personal threads and projects as they are, and `Ontic.House.note/1` says so on the settings card. A host that serves work only refuses a personal profile in `choices/0` with its reason and serves every input."
+- id: ontic.house.req.sources
+  priority: must
+  statement: "Threads keep title_source (manual, agent, first_message, ontic) and description_source, and projects description_source (manual, agent, ontic), set by whoever writes the text: the owner's rename, Rename sheet and project form are manual, an agent's write is agent, `Ontic.Threads.name_from_message/3` is first_message and Ontic's model is ontic. Ontic's model rewrites a title only while its source is nil or first_message, and a description only while its source is nil or ontic. The migration marks every thread that already had a title manual."
+- id: ontic.house.req.wall_clear
+  priority: must
+  statement: "`Ontic.Threads.update/3` that moves a thread with no project from a personal profile to a work one clears the title and description whose source is ontic, since they summarize personal text. The owner's and an agent's text stay."
+- id: ontic.house.req.substantive
+  priority: must
+  statement: "`Ontic.House.substantive?/2` passes a message that, with greetings and filler words dropped, keeps at least 4 words and 20 characters, or one with an attached file. \"hi\", \"hey\", \"thanks\", \"ok\" and \"test\" never pass, and `Ontic.Threads.name_from_message/3` names a thread from a message only when it passes."
+- id: ontic.house.req.jobs
+  priority: must
+  statement: "the owner's message to a thread's chat session (`Ontic.Runtime.send_message/4`) that passes `substantive?/2` counts in the thread's substantive_turns and queues `Ontic.Jobs.House`: name_thread for the first 3 such messages while the title's source is nil or first_message, and describe_thread after 2, then every 8 after the last description, 90 seconds out. Messages to workers, helpers and side chats queue nothing. Starting a helper without a topic or a prompt worker without a title queues name_session with up to 4,000 characters of encrypted brief. House screens a plain three to six word title, replaces only the original fallback and announces the change to the rail. The job is unique per task and id while it waits, and a new message moves its time back. A new project queues describe_project, and a nightly sweep queues it for up to 10 projects with no description. The input is the thread's prose, tool calls and output left out, capped at 4,000 characters for naming and 6,000 for describing, or a project's name, README head and up to 20 standing facts in its domain. The answer is JSON `{title, description}`, flattened to one line, cut to length and screened with `Ontic.Secrets.screen/2`; a failed run is recorded in words and not retried."
+- id: ontic.house.req.daily_cap
+  priority: must
+  statement: "Every run reserves a slot in house_runs before launch with its task, subject and pick. It records the outcome when the model returns. Scribe shares the daily budget, counts failed and successful calls and skips extraction at the cap. Once today's runs, counted from local midnight, reach the cap (workspace setting, default 100 or 10 on starter, overridden by `config :ontic, Ontic.House, daily_cap:`), `Ontic.Jobs.House` snoozes until the next local midnight without running. It also snoozes if another caller takes the last slot between the initial check and the reservation."
+- id: ontic.house.req.suggest_name
+  priority: must
+  statement: "Suggest a name, in a thread's Rename sheet and a rail row's menu, runs Ontic's model on the thread at once, off the page's process, even over the owner's title, and answers with a toast naming the new title whose Undo puts back the title and source it replaced (`Ontic.Threads.restore_title/3`). A pick that cannot read the thread, or a thread with nothing to read yet, says why in a toast."
+- id: ontic.house.req.descriptions_shown
+  priority: must
+  statement: "A thread's Rename sheet and a project's form carry a Description field. A description shows in Session info as About, in the project page's head and on its /projects row, and Cmd K matches a word of a thread's or a project's description. `status.threads` and `projects.list` return it when it is set. The rail shows none."
+- id: ontic.house.req.settings_card
+  priority: must
+  statement: "The first card on /instances?tab=profiles is Ontic's model: the harness's mark, the model, the profile's tag and Default until a pick is saved; \"Names new threads and describes projects.\" with today's count and the last run's time; the note when a work pick at home skips personal threads; and the last run's failure with Diagnose, as \"Last run failed.\" and the run's words as a sentence. Change opens a panel-width sheet that lists, as choices inside the sheet and never as menus over it, Runs on: each profile with its harness's mark and name and its tag, grouped by harness, a refused one disabled with its reason; then Model from that profile's catalog; and Save model saves the pick."
+- id: ontic.house.req.starter_defaults
+  priority: must
+  statement: "On a starter host (`Ontic.Instances.starter?/0`), `Ontic.House.default_pick/0` leaves `profile` nil (so auto-naming stays off until the owner saves a pick), `Ontic.House.cap/0` defaults to 10 runs per day unless overridden by config, `Ontic.House.choices/0` refuses unmapped profiles and profiles outside `Ontic.Instances.local_domains/0`, and thread prompts label user lines as Owner rather than the owner."
+```
+
+```spec-scenarios
+- id: ontic.house.scn.greeting_then_ask
+  covers:
+    - ontic.house.req.substantive
+    - ontic.house.req.jobs
+  given:
+    - "a new standalone thread on a personal profile"
+  when:
+    - "the owner sends \"hi\", then \"Plan the Lisbon trip in March with the kids\""
+  then:
+    - "the greeting queues nothing and names nothing, and the second message queues one name_thread job"
+```
+
+```spec-verification
+- kind: tagged_tests
+  covers:
+    - ontic.house.req.pick
+    - ontic.house.req.lean_runner
+    - ontic.house.req.domain_guard
+    - ontic.house.req.sources
+    - ontic.house.req.wall_clear
+    - ontic.house.req.substantive
+    - ontic.house.req.jobs
+    - ontic.house.req.daily_cap
+    - ontic.house.req.suggest_name
+    - ontic.house.req.descriptions_shown
+    - ontic.house.req.settings_card
+    - ontic.house.req.starter_defaults
+```

@@ -1,0 +1,29 @@
+{
+  "_meta": {
+    "ontic": {
+      "agent": "Triage PM",
+      "facts": [],
+      "hold": "h-13",
+      "item_url": "https://ontic.local/sign-off/h-13",
+      "unconfirmed": 0
+    }
+  },
+  "approved": "(Approved)\n\nApproved h-13.",
+  "arguments": {
+    "hold": "h-13",
+    "question": "gh pr view 2141 --comments",
+    "title": "Triage PM asks to run Bash"
+  },
+  "card": {
+    "hold": "h-13",
+    "target": "h-13",
+    "title": "Triage PM asks to run Bash"
+  },
+  "headers": {
+    "x-mcpd-client": "ontic",
+    "x-mcpd-ontic-auth": "{beam_auth}"
+  },
+  "mount": "relay",
+  "rejected": "Denied h-13.",
+  "tool": "ask"
+}

@@ -1,0 +1,18 @@
+#!/bin/sh
+# A fake bw-url for tests. Prints https://bw.example.test/ontic/<id>, or,
+# for an id listed in FAKE_BW_URL_BARE (space-separated), prints the bare id
+# and exits 3, as the real bw-url does for a ticket not pushed yet. Each run
+# appends "bw-url <id> <cwd>" to FAKE_BW_LOG, when set.
+
+id="$1"
+[ -n "${FAKE_BW_LOG:-}" ] && printf 'bw-url %s %s\n' "$id" "$(pwd -P)" >>"$FAKE_BW_LOG"
+
+for bare in ${FAKE_BW_URL_BARE:-}; do
+  if [ "$bare" = "$id" ]; then
+    echo "$id"
+    echo "bw-url: no link for $id yet" >&2
+    exit 3
+  fi
+done
+
+echo "https://bw.example.test/ontic/$id"

@@ -1,0 +1,1675 @@
+defmodule Ontic.Runtime.Session.Core do
+  @moduledoc """
+  The session logic as a pure reducer: `handle/2` maps a state and one
+  input to a new state and a list of effects (ontic.decision.one_launch_path).
+  It reads no clock and touches no process, file or database. The time
+  arrives in the input, and timer arming, harness writes, record writes and
+  broadcasts leave as effects that `Ontic.Runtime.Session` carries out. So
+  equal arguments give equal results, and every rule here is a table or a
+  property test.
+
+  The core owns:
+
+    * the status: `:starting` from launch to the first turn, `:running`
+      while a turn runs, `:waiting` while it waits on an approval request,
+      `:idle` between turns and `:ended` after the end. Each change emits
+      one `{:record, {:status, status, attrs}}`. Ended is final.
+    * exactly one end reason per session, with `ended_at` and, for a quota,
+      `reset_at`. No input after the end changes them or emits a record.
+    * seq stamps: every harness event gets the next `seq` and the input's
+      time before it is broadcast, continuing from `last_seq` after a resume.
+      Before it broadcasts a seq past the last one saved, it saves the next
+      block of seqs as the row's `last_seq` (`{:record, {:last_seq, n}}`),
+      so a resume after any stop, SIGKILL included, starts past every seq a
+      page saw. A resume can skip seqs; it never repeats one.
+    * the row before the broadcast: what the harness reports about its
+      session (`session_started`'s pointer and version, `foreign_servers`)
+      is recorded before its event is broadcast, so a reader that acts on
+      the event finds it on the row.
+    * the ring: the stamped events of the running turn, empty between turns.
+    * approval bookkeeping and the queue of waiting messages. A request
+      still open when its turn ends, or one the harness withdraws, leaves as
+      `{:withdraw_asks, request_ids}`, so its ask hold never waits for an
+      answer nothing would receive. A request from work outside the turn
+      (`work_id`) is the exception: it stays open past the turn's end and
+      is withdrawn when its work ends. A message that arrives during a turn
+      waits and starts the next turn when this one ends; a message id seen
+      before is dropped. Stop cancels the turn and leaves the session idle;
+      Send now does the same and puts that message first.
+    * the floor's mode (ontic.runtime.floor): a session runs as its
+      definition says (`:run_free` or `:ask`) until the floor narrows it. A
+      run-free session sends its first prompt at once and never waits for
+      the gate hello. An MCP tool that ran with
+      no gate check (`{:command, {:unguarded, tool}}`) ends a native run-free
+      session and takes a legacy run-free session to `:gate_answered`, where the harness asks before each call
+      and the gate answers, so it still runs free. Each change tells the harness
+      (`{:permission_mode, mode}`), records the mode, broadcasts it and says
+      why on the page.
+    * the first prompt's wait for the harness's MCP report
+      (ontic.runtime.session.req.mcp_before_first_turn). A harness that
+      reports its MCP servers in its handshake (`:mcp_wait_ms`, Claude's
+      3,000) holds the first prompt until its `mcp_status` arrives or the
+      wait runs out, whichever comes first.
+    * what the harness reports about itself
+      (ontic.runtime.session.req.live_catalogs): `commands` and
+      `mcp_status` events are neither stamped nor kept in the ring. They
+      leave as `{:publish, ...}` effects, the status with the input's
+      time, for the session to publish.
+    * leading commands (ontic.runtime.session.req.command_turns). A prompt
+      whose text starts with a command or skill (`Ontic.Commands.route/3`)
+      goes out as typed, with no context block, from the owner, a peer or
+      Ontic alike, and the block waits for the first prompt that is not a
+      command. One of Ontic's own commands expands into a plain prompt,
+      which takes the block. Either way the turn records the command's
+      name (`command_name`) and leaves it in a `{:publish, {:command,
+      %{turn, name}}}` effect, which the session keeps for its life.
+      Ontic refuses one command only: a `/btw` side question
+      (ontic.runtime.session.req.side_chat) starts no turn, whoever sent
+      it; the message is marked delivered and the page reads why.
+    * the owner's permission pick (`{:command, {:permission, permission}}`,
+      ontic.runtime.floor.live_permission). Ask me drops the session to
+      `:ask`. Run free takes an ask-first session to `:gate_answered`, never to
+      `:run_free`, so a session the floor narrowed never runs unchecked;
+      the requests still waiting leave as `{:answer_asks, request_ids}`
+      for the gate to answer, and its answers come back as
+      `{:command, {:gate_answers, answers}}`. Either pick reads one line on
+      the page.
+    * tool events as words (ontic.runtime.session.req.derived_tool_events):
+      before it stamps a `tool_started` or `tool_updated`, `Ontic.Activity`
+      turns the raw input and output the harness handed over into the
+      call's words (`call`) and its result's words (`result`), and the
+      raw payloads leave the event. So the ring, every broadcast and the
+      turn checks carry labels, hints, error lines, refs and times, never
+      tool output. A started event keeps a shell call's command or a file
+      call's path as its `summary`, else the call's target, and an updated one
+      the first URL its output names, for the turn checks and the worker
+      track. The harness's own summary of any other input, and of the
+      output, never rides an event.
+    * the call cache: the raw input and output (64 KB each at most) of the
+      last 50 calls, across turns, for `call_detail/2`, with `truncated?`
+      when the core or the harness cut the output. It lives as long as the
+      session.
+    * work outside the turn (ontic.runtime.session.req.work_outside_turn).
+      A subagent or workflow the harness reports (`work_started` to
+      `work_done`) is live until it ends, and events keep flowing after the
+      turn that started it ends. A `turn_started` with no turn running is a
+      turn the agent started on its own and runs like any other. A request
+      open between turns leaves the session waiting rather than idle. A
+      helper the session asked for (`helpers.ask`) opens a work item the
+      same way, through `{:command, {:work, event}}` from `Ontic.Helpers`,
+      so the idle reap waits for its answer; it adds no row to the page.
+      A subagent's item keeps its name, type, call, start, model and effort
+      and the latest model, tokens, tool count and last action
+      `work_updated` brings; its
+      `work_done` moves it, with its status, summary and usage, to the
+      newest 20 finished subagents. `live_subagents/1` and
+      `finished_subagents/1` read them, helpers left out.
+    * the pace of the turn's text (ontic.runtime.session.req.paced_text).
+      While a turn runs, `Ontic.Runtime.Session.Pace` holds each message's
+      deltas and stamps one finished Markdown block at a time, so the ring,
+      every broadcast and every page carry the same chunks: the first as
+      soon as the message has one, the next no sooner than `pace_ms` (60)
+      after it. Text held `pace_hold_ms` (250) while the agent keeps
+      writing goes out to its last line, and a long code block, once cut
+      into, grows a line at a time. A message that gets no new text for
+      `pace_idle_ms` (120) lets out all it holds, on its
+      `{:pace, message_id}` timer, re-armed by each delta it holds. An event
+      that adds a row lets out every message's held text first,
+      `message_done` its own, and every end of a turn or the session does
+      too before the turn checks read the ring. With no turn running, or
+      `pace: false`, each delta goes out as it came.
+    * timers as effects. Idle (1 hour) is armed at the start, at each
+      turn end and when the last live work or job ends between turns.
+      A turn start disarms it. A firing while work, approvals, jobs or
+      crons are live re-arms the hour. Live children or leftover processes
+      re-arm it for 5 minutes. Hang (20 minutes, 60 while a tool call is
+      open or work is live) is re-armed by each turn event except job
+      updates and paused while the turn waits on the owner. A hang firing
+      cancels the turn: a chat or worker turn the harness ends within the
+      cancel wait (30 seconds) stops as hung and the session stays live, and one it
+      does not end ends the session as hung. An extractor, eval or helper
+      session ends as hung at once. Each arming carries a token, so a
+      firing from an earlier arming does nothing.
+
+  Runtime passes the workspace idle and hang times at launch. Overrides
+  come from `config :ontic, Ontic.Runtime.Session` (`:idle_ms`,
+  `:idle_recheck_ms`, `:hang_ms`, `:tool_hang_ms`, `:cancel_wait_ms`, `:pace`,
+  `:pace_ms`, `:pace_idle_ms`, `:pace_hold_ms`), with the defaults above, and can
+  be set per session.
+  """
+
+  import Ontic.Runtime.Inbox.Row, only: [scheduled_wake?: 1]
+
+  alias Ontic.Activity
+  alias Ontic.Harness.Event
+  alias Ontic.Runtime.Session.Pace
+
+  @defaults %{
+    idle_ms: 60 * 60_000,
+    idle_recheck_ms: 5 * 60_000,
+    hang_ms: 20 * 60_000,
+    tool_hang_ms: 60 * 60_000,
+    cancel_wait_ms: 30_000,
+    steer_wait_ms: 10_000,
+    pace: true,
+    pace_ms: 60,
+    pace_idle_ms: 120,
+    pace_hold_ms: 250
+  }
+
+  # Events that add a row on the page: held text goes out before them.
+  @barriers [
+    :tool_started,
+    :approval_requested,
+    :work_started,
+    :notice,
+    :turn_started,
+    :turn_done,
+    :turn_failed,
+    :session_ended
+  ]
+
+  @seq_block 100
+  @calls 50
+  @finished_work 20
+  @seen_limit 256
+  @payload_cap 64 * 1024
+  @thought_budget {65_536, 2_048}
+  @thought_truncated "\n[thinking truncated]"
+
+  # The queue, the context block, the ring and the call cache hold prompt,
+  # reply and tool text, so inspect (a crash report's arguments included)
+  # shows only these fields.
+  @derive {Inspect, only: [:id, :kind, :status, :end_reason, :seq, :turn_seq]}
+  defstruct id: nil,
+            kind: :chat,
+            status: :starting,
+            end_reason: nil,
+            ended_at: nil,
+            reset_at: nil,
+            seq: 0,
+            seq_mark: 0,
+            turn_seq: 0,
+            turn: nil,
+            ring: [],
+            approvals: %{},
+            queue: [],
+            paused?: false,
+            steering: %{},
+            seen: MapSet.new(),
+            seen_order: :queue.new(),
+            context: nil,
+            native?: false,
+            mode: nil,
+            mcp_wait: nil,
+            mcp_wait_ms: nil,
+            handshake_wait: nil,
+            handshake_wait_ms: nil,
+            calls: %{},
+            call_order: [],
+            work: %{},
+            finished_work: [],
+            jobs: %{},
+            crons: %{recurring: 0, once: 0},
+            timers: %{},
+            next_token: 0,
+            restart?: false,
+            idle_rechecks: 0,
+            pace: %Pace{},
+            limits: @defaults
+
+  @type status :: :starting | :running | :waiting | :idle | :ended
+  @type timer ::
+          :idle
+          | :hang
+          | :cancel_wait
+          | :mcp_wait
+          | :handshake_wait
+          | :steer_wait
+          | {:pace, String.t()}
+  @type message :: %{
+          optional(:sender_session_id) => String.t() | nil,
+          optional(:sender_instance) => String.t() | nil,
+          optional(:sender_name) => String.t() | nil,
+          optional(:watch_domain) => :personal | :work | nil,
+          optional(:via) => String.t() | nil,
+          optional(:attachments) => [map()],
+          id: String.t(),
+          message_id: String.t(),
+          by: :owner | :agent | :system | :peer,
+          text: String.t()
+        }
+  @type command ::
+          :stop
+          | {:send_now, String.t()}
+          | {:approval, term(), :allow | :deny}
+          | {:approval, term(), :allow | :deny | {:answers, map()}, String.t() | nil}
+          | {:permission_mode, :ask | :gate_answered}
+          | {:permission, :run_free | :ask}
+          | {:gate_answers, [{term(), :allow | :deny, String.t() | nil}]}
+          | {:unguarded, String.t()}
+          | {:work, {:work_started | :work_done, map()}}
+          | :end
+          | :close
+          | :restart
+          | :switch_harness
+          | :arm_steer_wait
+          | :ensure_idle
+          | {:end, atom()}
+  @type input ::
+          {:started, DateTime.t()}
+          | {:patch_access, message(), boolean(), DateTime.t()}
+          | {:inbox_access, message(), boolean(), DateTime.t()}
+          | {:message, message(), DateTime.t()}
+          | {:event, Event.t(), DateTime.t()}
+          | {:steer_result, String.t(), boolean(), DateTime.t()}
+          | {:command, command(), DateTime.t()}
+          | {:exit, %{status: integer(), reason: Event.failure()}, DateTime.t()}
+          | {:timer, timer(), pos_integer(), DateTime.t()}
+          | {:timer, :idle, pos_integer(), DateTime.t(), boolean()}
+          | {:line_over_cap, DateTime.t()}
+          | {:line_over_cap, pos_integer() | nil, DateTime.t()}
+  @type record ::
+          {:status, status(), map()}
+          | {:turn_started, map()}
+          | {:turn_ended, map()}
+          | {:pointer, map()}
+          | {:tools, map()}
+          | {:last_seq, non_neg_integer()}
+          | {:mode, :run_free | :ask | :gate_answered}
+          | {:foreign_servers, [String.t()]}
+  @type effect ::
+          {:arm, timer(), non_neg_integer(), pos_integer()}
+          | {:disarm, timer()}
+          | {:harness, Ontic.Harness.Command.t()}
+          | {:authorize_patch, message(), String.t(), DateTime.t()}
+          | {:authorize_inbox, message(), DateTime.t()}
+          | {:deliver, String.t()}
+          | {:refuse_side_chat, String.t()}
+          | {:broadcast, term()}
+          | {:record, record()}
+          | {:turn_checks,
+             %{seq: pos_integer(), events: [Event.stamped()], calls: %{String.t() => map()}}}
+          | {:withdraw_asks, [term()]}
+          | {:answer_asks, [term()]}
+          | {:publish, {:commands | :models | :mcp_status | :command, map()}}
+          | {:rotate, atom()}
+          | :stop
+  @type t :: %__MODULE__{}
+
+  @doc """
+  The newest cached call still running whose name ends in `tool` (dots or
+  underscores) and whose input `match?` accepts, or nil.
+  """
+  @spec running_call(t(), String.t(), (map() -> boolean())) :: String.t() | nil
+  def running_call(%__MODULE__{} = s, tool, match?) do
+    suffixes = [tool, String.replace(tool, ".", "_")]
+
+    Enum.find(s.call_order, fn id ->
+      call = s.calls[id]
+
+      call && call.status == :running && is_binary(call.name) &&
+        String.ends_with?(call.name, suffixes) && is_map(call.input) && match?.(call.input)
+    end)
+  end
+
+  @doc "What the page reads when a /btw message reaches a session."
+  @spec side_chat_text() :: String.t()
+  def side_chat_text,
+    do: "/btw opens a side chat from the thread page, so this message did not go to the agent."
+
+  @doc "What the page reads when an MCP tool ran with no gate check."
+  @spec unguarded_text() :: String.t()
+  def unguarded_text,
+    do:
+      "A tool ran without the safety check, so Ontic now checks each tool before it runs. This session still runs free."
+
+  @doc "What the page reads when the owner picks Run free for a live session."
+  @spec run_free_text() :: String.t()
+  def run_free_text,
+    do:
+      "Switched to Run free. Tools run without asking you. Slack and Jira posts still come to you as drafts."
+
+  @doc "What the page reads when the owner picks Ask me for a live session."
+  @spec ask_text() :: String.t()
+  def ask_text,
+    do:
+      "Switched to Ask me. Tool calls now wait for you to allow them, apart from Ontic's own and ones you allowed for this session."
+
+  @doc "The default limits, in milliseconds."
+  @spec defaults() :: map()
+  def defaults do
+    hang_ms = to_timeout(minute: Ontic.Settings.limit(:session_hang_minutes))
+
+    %{
+      @defaults
+      | idle_ms: to_timeout(minute: Ontic.Settings.limit(:session_idle_minutes)),
+        hang_ms: hang_ms,
+        tool_hang_ms: max(@defaults.tool_hang_ms, hang_ms)
+    }
+  end
+
+  @doc "Keep the tool timeout at least as long as the hang timeout unless explicitly set."
+  @spec merge_limits(map(), map()) :: map()
+  def merge_limits(overrides, defaults) do
+    hang_ms = Map.get(overrides, :hang_ms, defaults.hang_ms)
+    tool_hang_ms = max(defaults.tool_hang_ms, hang_ms)
+    Map.merge(%{defaults | tool_hang_ms: tool_hang_ms}, overrides)
+  end
+
+  @doc """
+  A fresh core. Options: `:id`, `:kind`, `:last_seq` and `:last_turn`
+  (a resume continues from them), `:context` (the block for the first
+  prompt of a fresh session), `:queue` (waiting inbox messages), `:seen`
+  (message ids already taken), `:limits`, `:mode` (the definition's
+  permission, or the mode a session resumed in place had dropped to) and
+  `:mcp_wait_ms` (how long the first prompt waits for the harness's MCP
+  report).
+  """
+  @spec new(keyword()) :: t()
+  def new(opts \\ []) do
+    queue = Keyword.get(opts, :queue, [])
+    queued_ids = MapSet.new(queue, & &1.message_id)
+
+    recent_ids =
+      opts
+      |> Keyword.get(:seen, [])
+      |> Enum.uniq()
+      |> Enum.reject(&MapSet.member?(queued_ids, &1))
+      |> Enum.take(-@seen_limit)
+
+    %__MODULE__{
+      id: Keyword.get(opts, :id),
+      kind: Keyword.get(opts, :kind, :chat),
+      seq: Keyword.get(opts, :last_seq, 0),
+      seq_mark: Keyword.get(opts, :last_seq, 0),
+      turn_seq: Keyword.get(opts, :last_turn, 0),
+      context: Keyword.get(opts, :context),
+      native?: Keyword.get(opts, :native?, false),
+      mode: if(opts[:native?], do: opts[:native_mode] || :ask, else: Keyword.get(opts, :mode)),
+      mcp_wait_ms: Keyword.get(opts, :mcp_wait_ms),
+      handshake_wait_ms: Keyword.get(opts, :handshake_wait_ms),
+      queue: queue,
+      seen: Enum.into(recent_ids, queued_ids),
+      seen_order: :queue.from_list(recent_ids),
+      limits: merge_limits(Map.new(Keyword.get(opts, :limits, %{})), @defaults)
+    }
+  end
+
+  @doc """
+  The raw input and output of call `call_id` while it is among the last 50
+  calls: `%{name, input, output, status, started_at, ended_at, turn,
+  truncated?}`, or nil.
+  """
+  @spec call_detail(t(), String.t()) :: map() | nil
+  def call_detail(%__MODULE__{calls: calls}, call_id), do: Map.get(calls, call_id)
+
+  @doc "The running turn's stamped events, in seq order."
+  @spec ring(t()) :: [Event.stamped()]
+  def ring(%__MODULE__{ring: ring}), do: Enum.reverse(ring)
+
+  @doc "Take a waiting owner message and retire its ID as for a finished turn."
+  def withdraw(s, mid) when is_map_key(s.steering, mid), do: :gone
+
+  def withdraw(s, mid) do
+    case Enum.split_with(s.queue, &(&1.message_id == mid)) do
+      {[%{by: :owner} = msg], rest} ->
+        {msg, remember_finished(%{s | queue: rest}, mid)}
+
+      _ ->
+        :gone
+    end
+  end
+
+  @doc "Handles one input: `{state, effects}`, the effects in the order to carry out."
+  @spec handle(t(), input()) :: {t(), [effect()]}
+  def handle(%__MODULE__{status: :ended} = s, _input), do: {s, []}
+
+  def handle(s, {:resume_queue, now}), do: {s, []} |> next_turn(now) |> done()
+
+  def handle(s, {:started, now}) do
+    {s, []}
+    |> arm(:idle, s.limits.idle_ms)
+    |> await_handshake()
+    |> await_mcp()
+    |> next_turn(now)
+    |> done()
+  end
+
+  def handle(s, {access, msg, true, now}) when access in [:inbox_access, :patch_access],
+    do: dispatch({s, []}, msg, now) |> done()
+
+  def handle(s, {access, msg, false, now}) when access in [:inbox_access, :patch_access] do
+    {remember_finished(s, msg.message_id), []}
+    |> next_turn(now)
+    |> ensure_idle()
+    |> done()
+  end
+
+  def handle(s, {:steer_result, mid, accepted, now}) do
+    s = %{s | steering: Map.delete(s.steering, mid)}
+
+    s =
+      if accepted do
+        queue = Enum.reject(s.queue, &(&1.message_id == mid))
+        remember_finished(%{s | queue: queue}, mid)
+      else
+        s
+      end
+
+    {s, []}
+    |> then(fn {s, _} = acc -> if s.steering == %{}, do: disarm(acc, :steer_wait), else: acc end)
+    |> next_turn(now)
+    |> ensure_idle()
+    |> done()
+  end
+
+  def handle(s, {:message, msg, now}) do
+    if MapSet.member?(s.seen, msg.message_id) do
+      {s, []}
+    else
+      s = %{s | seen: MapSet.put(s.seen, msg.message_id), queue: s.queue ++ [msg]}
+      {s, []} |> next_turn(now) |> done()
+    end
+  end
+
+  def handle(s, {:event, {:turn_started, info} = event, now}) do
+    acc =
+      if s.turn do
+        {s, []}
+      else
+        s = %{s | crons: drop_once(s.crons)}
+        start_turn({s, []}, Map.get(info, :by, :agent), now)
+      end
+
+    acc |> stamp(event, now) |> rearm_hang() |> done()
+  end
+
+  # Bound both retained bytes and the number of patches for tiny token streams.
+  def handle(%{turn: nil} = s, {:event, {:thinking_delta, _}, _}), do: {s, []}
+
+  def handle(s, {:event, {:thinking_delta, info}, now}) do
+    {bytes, count} = s.turn.thought_budget
+
+    acc =
+      if bytes == 0 or count == 0 do
+        {s, []}
+      else
+        prefix = binary_part(info.text, 0, min(bytes, byte_size(info.text)))
+
+        {text, budget} =
+          case :unicode.characters_to_binary(prefix) do
+            {:incomplete, valid, _} ->
+              {valid <> @thought_truncated, {0, 0}}
+
+            {:error, valid, _} ->
+              {valid <> @thought_truncated, {0, 0}}
+
+            valid when byte_size(valid) == bytes or count == 1 ->
+              {valid <> @thought_truncated, {0, 0}}
+
+            valid ->
+              {:binary.copy(valid), {bytes - byte_size(valid), count - 1}}
+          end
+
+        s = put_in(s.turn.thought_budget, budget)
+        stamp({s, []}, {:thinking_delta, %{info | text: text}}, now)
+      end
+
+    acc |> rearm_hang() |> done()
+  end
+
+  # A delta of the running turn waits in the pace until its block is done.
+  def handle(
+        %__MODULE__{turn: turn, limits: %{pace: true}} = s,
+        {:event, {:text_delta, info}, now}
+      )
+      when turn != nil do
+    {pace, release} = Pace.put(s.pace, info, now, s.limits)
+
+    {%{s | pace: pace}, []}
+    |> let_out(release, now)
+    |> rearm_hang()
+    |> pace_timer(info.message_id)
+    |> done()
+  end
+
+  def handle(s, {:event, {:commands, info}, _now}), do: {s, [{:publish, {:commands, info}}]}
+  def handle(s, {:event, {:models, info}, _now}), do: {s, [{:publish, {:models, info}}]}
+
+  def handle(s, {:event, {:mcp_status, info}, now}) do
+    {s, [{:publish, {:mcp_status, Map.put(info, :updated_at, now)}}]}
+    |> mcp_arrived(now)
+    |> done()
+  end
+
+  def handle(s, {:event, {:job_started, %{job_id: id} = info}, _now}),
+    do: {%{s | jobs: Map.put(s.jobs, id, info)}, []}
+
+  def handle(s, {:event, {:job_done, %{job_id: id}}, now}),
+    do: {%{s | jobs: Map.delete(s.jobs, id)}, []} |> idle_after_work(now) |> done()
+
+  def handle(s, {:event, event, now}) do
+    {s, event} = derive(s, event, now)
+    {s, []} |> record_first(event) |> stamp(event, now) |> on_event(event, now) |> done()
+  end
+
+  def handle(s, {:command, command, now}), do: {s, []} |> on_command(command, now) |> done()
+
+  def handle(s, {:exit, %{reason: reason} = exit, now}),
+    do: {s, []} |> fail_turn(reason, exit, now) |> end_session(reason, now) |> done()
+
+  def handle(s, {:timer, :idle, token, now}),
+    do: handle(s, {:timer, :idle, token, now, false})
+
+  def handle(s, {:timer, :idle, token, now, busy?}),
+    do: fire_timer(s, :idle, token, now, {:idle, busy?})
+
+  def handle(s, {:timer, name, token, now}), do: fire_timer(s, name, token, now, name)
+
+  def handle(s, {:line_over_cap, now}), do: handle(s, {:line_over_cap, nil, now})
+
+  def handle(s, {:line_over_cap, cap_bytes, now}) do
+    {s, []}
+    |> stamp({:notice, %{text: line_over_cap_text(cap_bytes), severity: :error}}, now)
+    |> end_session(:error, now)
+    |> done()
+  end
+
+  defp line_over_cap_text(cap) when is_integer(cap) and cap > 0 do
+    mb = Float.round(cap / (1024 * 1024), 1)
+
+    "Session stopped: a single harness output line exceeded the #{mb} MB limit (likely an oversized tool output or screenshot)."
+  end
+
+  defp line_over_cap_text(_),
+    do:
+      "Session stopped: a single harness output line exceeded the output size limit (likely an oversized tool output or screenshot)."
+
+  defp fire_timer(s, name, token, now, timer) do
+    if Map.get(s.timers, name) == token do
+      s = %{s | timers: Map.delete(s.timers, name)}
+      {s, []} |> fire(timer, now) |> done()
+    else
+      {s, []}
+    end
+  end
+
+  ## Tool words
+
+  # A tool event leaves with Activity's words in place of its raw payloads,
+  # which go to the call cache.
+  defp derive(s, {:tool_started, %{call_id: id, name: name} = info}, now) do
+    input = Map.get(info, :input) || %{}
+    call = name |> Activity.call(input) |> Ontic.Helpers.call_words(input)
+
+    info =
+      info
+      |> Map.drop([:input])
+      |> Map.put(:call, call)
+      |> Map.put(:summary, started_summary(call, info))
+
+    raw = %{
+      name: name,
+      input: cap(input),
+      input_truncated?:
+        is_map(input) and is_binary(input["text"]) and byte_size(input["text"]) > @payload_cap,
+      output: nil,
+      status: :running,
+      started_at: now,
+      ended_at: nil,
+      turn: s.turn && s.turn.seq,
+      truncated?: false
+    }
+
+    {put_call(s, id, raw), {:tool_started, info}}
+  end
+
+  defp derive(s, {:tool_updated, %{call_id: id, status: status} = info}, now) do
+    output = Map.get(info, :output) || Map.get(info, :summary) || ""
+    {output, cut?} = cap_text(output)
+    # A harness that cut the output before it got here says so.
+    truncated? = cut? or info[:truncated?] == true
+    raw = Map.get(s.calls, id) || %{name: nil, input: %{}, started_at: nil, turn: nil}
+    call = raw.name |> Activity.call(raw.input) |> Ontic.Helpers.call_words(raw.input)
+
+    result =
+      call
+      |> Activity.result(raw.input, output, status, truncated?: truncated?)
+      |> then(&if(info[:declined], do: %{&1 | status: :denied}, else: &1))
+      |> Map.merge(Ontic.Attachments.shown_image(call.tool, output))
+
+    s =
+      if result.status == :completed and raw[:status] != :completed do
+        %{s | crons: count_cron(s.crons, raw.name, raw.input)}
+      else
+        s
+      end
+
+    done? = status in [:completed, :failed]
+
+    raw =
+      Map.merge(raw, %{
+        output: output,
+        status: result.status,
+        ended_at: if(done?, do: now),
+        truncated?: truncated?
+      })
+
+    info =
+      info
+      |> Map.drop([:output, :declined, :truncated?])
+      |> Map.merge(%{summary: url(output), result: result})
+
+    info =
+      if call.tool in ["messages.send", "messages.reply"],
+        do: Map.put(info, :sent_message_id, Ontic.Messages.result_id(output)),
+        else: info
+
+    {put_call(s, id, raw), {:tool_updated, info}}
+  end
+
+  # Harnesses can omit the turn number or start over on resume.
+  defp derive(%{kind: :helper} = s, {:turn_done, info}, _now),
+    do: {s, {:turn_done, Map.put(info, :turn, s.turn_seq)}}
+
+  defp derive(s, {:notice, info}, _now) when is_map(info),
+    do: {s, {:notice, normalize_notice(info)}}
+
+  defp derive(s, event, _now), do: {s, event}
+
+  defp normalize_notice(%{severity: sev} = info) when sev in [:info, :error], do: info
+
+  defp normalize_notice(%{text: text} = info) when is_binary(text) do
+    severity =
+      if String.contains?(text, "ended the turn with an error") or
+           String.contains?(text, "could not connect to Ontic's MCP server"),
+         do: :error,
+         else: :info
+
+    Map.put(info, :severity, severity)
+  end
+
+  defp normalize_notice(info), do: Map.put(info, :severity, :info)
+
+  defp count_cron(crons, "CronCreate", %{"recurring" => false}),
+    do: %{crons | once: crons.once + 1}
+
+  defp count_cron(crons, "CronCreate", _input),
+    do: %{crons | recurring: crons.recurring + 1}
+
+  defp count_cron(%{recurring: count} = crons, "CronDelete", _input) when count > 0,
+    do: %{crons | recurring: count - 1}
+
+  defp count_cron(crons, "CronDelete", _input), do: drop_once(crons)
+  defp count_cron(crons, "ScheduleWakeup", _input), do: %{crons | once: crons.once + 1}
+  defp count_cron(crons, _name, _input), do: crons
+
+  defp drop_once(crons), do: %{crons | once: max(0, crons.once - 1)}
+
+  # A shell call's command and a file call's path stay for the worker
+  # track's and the turn checks' reads. Any other summary is raw input (an
+  # MCP call's arguments as JSON), so the call's target takes its place.
+  defp started_summary(call, info) do
+    summary = Map.get(info, :summary)
+    target = Map.get(call, :target) || ""
+
+    cond do
+      not is_binary(summary) or summary == "" -> target
+      call.shell? -> summary
+      String.starts_with?(summary, ["{", "["]) -> target
+      Map.get(call, :family) in [:file, :edit] or path?(summary) -> summary
+      true -> target
+    end
+  end
+
+  defp path?(text), do: String.starts_with?(text, "/") and not String.contains?(text, "\n")
+
+  # The first URL in the output, which the worker track reads for a PR link
+  # and the turn checks for a published page.
+  defp url(output) do
+    case Regex.run(~r{https?://[^\s"'<>)\]]+}, output) do
+      [url] -> url |> String.split(["?", "#"], parts: 2) |> hd() |> String.slice(0, 300)
+      nil -> ""
+    end
+  end
+
+  # A call still running when its turn ends never reports again.
+  defp stop_running(calls) do
+    Map.new(calls, fn
+      {id, %{status: :running} = call} -> {id, %{call | status: :stopped}}
+      pair -> pair
+    end)
+  end
+
+  # Past the cap, the oldest settled call goes first; a long call still
+  # running stays until it reports.
+  defp put_call(s, id, raw) do
+    if Map.has_key?(s.calls, id) do
+      %{s | calls: Map.update!(s.calls, id, &Map.merge(&1, raw))}
+    else
+      order = [id | s.call_order]
+      calls = Map.put(s.calls, id, raw)
+      {order, calls} = evict(order, calls, length(order) - @calls)
+      %{s | calls: calls, call_order: order}
+    end
+  end
+
+  defp evict(order, calls, over) when over <= 0, do: {order, calls}
+
+  defp evict(order, calls, over) do
+    {settled, running} =
+      order |> Enum.reverse() |> Enum.split_with(&(calls[&1][:status] != :running))
+
+    drop = Enum.take(settled ++ running, over)
+    {order -- drop, Map.drop(calls, drop)}
+  end
+
+  # The cut copies its bytes, so the cache never keeps a large output's
+  # whole binary alive.
+  defp cap_text(text) when is_binary(text) and byte_size(text) > @payload_cap do
+    cut = text |> binary_part(0, @payload_cap) |> :binary.copy()
+    {String.replace_invalid(cut, ""), true}
+  end
+
+  defp cap_text(text) when is_binary(text), do: {text, false}
+  defp cap_text(_text), do: {"", false}
+
+  defp cap(input) when is_map(input), do: Map.new(input, fn {k, v} -> {k, cap(v)} end)
+  defp cap(input) when is_list(input), do: Enum.map(input, &cap/1)
+  defp cap(input) when is_binary(input), do: elem(cap_text(input), 0)
+  defp cap(input), do: input
+
+  ## Events
+
+  defp record_first(acc, {:session_started, info}), do: record(acc, {:pointer, info})
+
+  defp record_first(acc, {:foreign_servers, %{servers: servers}}),
+    do: record(acc, {:foreign_servers, servers})
+
+  defp record_first(acc, _event), do: acc
+
+  defp on_event({%{handshake_wait: :waiting} = s, effects}, {:session_started, _info}, now) do
+    {%{s | handshake_wait: :ready}, effects}
+    |> disarm(:handshake_wait)
+    |> next_turn(now)
+  end
+
+  defp on_event({%{turn: nil}, _} = acc, {:turn_failed, info}, now),
+    do: end_session(acc, info.reason, now, Map.get(info, :reset_at))
+
+  defp on_event({s, effects}, {:work_started, %{work_id: id} = info}, now),
+    do: {%{s | work: Map.put(s.work, id, work_item(s, info, now))}, effects} |> rearm_hang()
+
+  defp on_event({s, effects}, {:work_updated, %{work_id: id} = info}, _now) do
+    s =
+      case s.work do
+        %{^id => %{kind: :subagent} = item} ->
+          update =
+            info |> Map.take([:model, :effort, :tokens, :tool_uses, :last_action]) |> present()
+
+          %{s | work: Map.put(s.work, id, Map.merge(item, update))}
+
+        _ ->
+          s
+      end
+
+    rearm_hang({s, effects})
+  end
+
+  # Work that ends takes its open requests with it, and with no turn
+  # running the idle wait starts over from its end. A subagent's last state
+  # stays in finished_work, the newest @finished_work.
+  defp on_event({s, effects}, {:work_done, %{work_id: id} = info}, now) do
+    asks = for {request_id, %{work_id: ^id}} <- s.approvals, do: request_id
+    {item, work} = Map.pop(s.work, id)
+
+    s = %{
+      s
+      | work: work,
+        approvals: Map.drop(s.approvals, asks),
+        finished_work: finish_work(s.finished_work, item, info, now)
+    }
+
+    {s, effects}
+    |> withdraw_asks(asks)
+    |> unwait(now)
+    |> idle_after_work(now)
+    |> rearm_hang()
+  end
+
+  defp on_event({s, effects}, {:approval_requested, %{request_id: id} = info}, now) do
+    approval = %{
+      call_id: Map.get(info, :call_id),
+      tool: Map.get(info, :tool),
+      work_id: Map.get(info, :work_id)
+    }
+
+    {%{s | approvals: Map.put(s.approvals, id, approval)}, effects}
+    |> disarm(:hang)
+    |> status(:waiting, now)
+  end
+
+  # The harness resolved a request the owner had not answered (Claude's
+  # control_cancel_request), so its ask is withdrawn.
+  defp on_event({s, _} = acc, {:approval_resolved, %{request_id: id}}, now) do
+    acc
+    |> withdraw_asks(if Map.has_key?(s.approvals, id), do: [id], else: [])
+    |> resolve(id, now)
+  end
+
+  defp on_event({%{turn: nil}, _} = acc, _event, _now), do: acc
+
+  defp on_event({s, effects}, {:tool_started, %{call_id: id, name: name}}, _now) do
+    {put_turn(s, :tools, Map.put(s.turn.tools, id, name)), effects}
+    |> record_tools()
+    |> rearm_hang()
+  end
+
+  defp on_event({s, effects}, {:tool_updated, %{call_id: id, status: status}}, _now)
+       when status in [:completed, :failed] do
+    if Map.has_key?(s.turn.tools, id) do
+      {put_turn(s, :tools, Map.delete(s.turn.tools, id)), effects}
+      |> record_tools()
+      |> rearm_hang()
+    else
+      rearm_hang({s, effects})
+    end
+  end
+
+  defp on_event({s, effects}, {:usage, usage}, _now) do
+    {put_turn(s, :usage, add_usage(s.turn.usage, usage)), effects} |> rearm_hang()
+  end
+
+  defp on_event(acc, {:turn_done, info}, now), do: end_turn(acc, info, now)
+
+  defp on_event(acc, {:turn_failed, info}, now),
+    do: end_session(acc, info.reason, now, Map.get(info, :reset_at))
+
+  defp on_event(acc, _event, _now), do: rearm_hang(acc)
+
+  ## Commands
+
+  defp on_command({%{turn: nil}, _} = acc, :stop, _now), do: acc
+
+  defp on_command({s, effects} = acc, :stop, _now) do
+    if s.turn.cancel do
+      acc
+    else
+      {s, [{:harness, :cancel} | effects]}
+      |> update_turn(:cancel, :cancelled)
+      |> disarm(:hang)
+      |> arm(:cancel_wait, s.limits.cancel_wait_ms)
+    end
+  end
+
+  defp on_command({s, effects}, {:send_now, message_id}, now) do
+    case Enum.split_with(s.queue, &(&1.message_id == message_id)) do
+      {[msg], rest} -> on_command({%{s | queue: [msg | rest]}, effects}, :stop, now)
+      _ -> {s, effects}
+    end
+  end
+
+  defp on_command(acc, {:approval, request_id, decision}, now),
+    do: on_command(acc, {:approval, request_id, decision, nil}, now)
+
+  defp on_command(acc, {:approval, request_id, decision, note}, now),
+    do: answer(acc, request_id, decision, note, :owner, now)
+
+  defp on_command(acc, {:gate_answers, answers}, now) do
+    Enum.reduce(answers, acc, fn {request_id, decision, note}, acc ->
+      answer(acc, request_id, decision, note, :gate, now)
+    end)
+  end
+
+  defp on_command(acc, {:permission_mode, mode}, _now), do: drop(acc, mode)
+
+  defp on_command(acc, {:permission, :ask}, now) do
+    acc
+    |> drop(:ask)
+    |> stamp({:notice, %{text: ask_text(), severity: :info}}, now)
+  end
+
+  # Run free from ask-first is gate-answered: the gate answers each request,
+  # and the requests already waiting go to it too.
+  defp on_command({%{mode: :ask} = s, _} = acc, {:permission, :run_free}, now) do
+    acc
+    |> drop(:gate_answered)
+    |> stamp({:notice, %{text: run_free_text(), severity: :info}}, now)
+    |> answer_asks(Map.keys(s.approvals))
+  end
+
+  defp on_command(acc, {:permission, :run_free}, now),
+    do: stamp(acc, {:notice, %{text: run_free_text(), severity: :info}}, now)
+
+  # Cross-check misses emit telemetry warnings in Session rather than silently
+  # downgrading :run_free or terminating native sessions.
+  defp on_command(acc, {:unguarded, _tool}, _now), do: acc
+
+  # A helper's work item: tracked like a subagent's, never stamped.
+  defp on_command(acc, {:work, event}, now), do: on_event(acc, event, now)
+
+  defp on_command({s, _} = acc, :arm_steer_wait, _now) do
+    if map_size(s.steering) > 0 and not Map.has_key?(s.timers, :steer_wait),
+      do: arm(acc, :steer_wait, s.limits.steer_wait_ms),
+      else: acc
+  end
+
+  defp on_command(acc, :ensure_idle, _now), do: ensure_idle(acc)
+
+  defp on_command({s, effects}, :restart, now),
+    do: next_turn({%{s | restart?: true}, effects}, now)
+
+  defp on_command(acc, :end, now), do: end_session(acc, :ended_by_owner, now)
+  defp on_command(acc, :close, now), do: end_session(acc, :finished, now)
+  defp on_command(acc, :switch_harness, now), do: end_session(acc, :harness_switched, now)
+  defp on_command(acc, {:end, reason}, now), do: end_session(acc, reason, now)
+
+  ## Timers
+
+  defp fire({s, _} = acc, {:idle, busy?}, now) do
+    cond do
+      s.turn != nil ->
+        acc
+
+      s.queue != [] ->
+        arm(acc, :idle, s.limits.idle_ms)
+
+      idle_hold?(s) ->
+        arm(acc, :idle, s.limits.idle_ms)
+
+      busy? ->
+        rechecks = min(s.idle_rechecks + 1, 3)
+        {s, effects} = arm(acc, :idle, s.limits.idle_recheck_ms * rechecks)
+        {%{s | idle_rechecks: rechecks}, effects}
+
+      true ->
+        end_session(acc, :idle, now)
+    end
+  end
+
+  defp fire({%{turn: nil}, _} = acc, :hang, _now), do: acc
+
+  defp fire({s, effects}, :hang, now) do
+    acc = {s, [{:harness, :cancel} | effects]}
+
+    if s.kind in [:extractor, :eval, :helper],
+      do: end_session(acc, :hung, now),
+      else: acc |> update_turn(:cancel, :hung) |> arm(:cancel_wait, s.limits.cancel_wait_ms)
+  end
+
+  # Harness failed to complete its startup handshake within the bound.
+  defp fire({%{handshake_wait: :waiting}, _} = acc, :handshake_wait, now),
+    do: end_session(acc, :hung, now)
+
+  defp fire(acc, :handshake_wait, _now), do: acc
+
+  # No MCP report within the wait: the first prompt goes without it.
+  defp fire({%{native?: true, mcp_wait: :waiting}, _} = acc, :mcp_wait, now),
+    do: end_session(acc, :error, now)
+
+  defp fire({%{mcp_wait: :waiting} = s, effects}, :mcp_wait, now),
+    do: next_turn({%{s | mcp_wait: :missing}, effects}, now)
+
+  defp fire(acc, :mcp_wait, _now), do: acc
+
+  defp fire({%{steering: pending} = s, effects}, :steer_wait, now) when map_size(pending) > 0 do
+    refusals = for mid <- Map.keys(pending), do: {:broadcast, {:steer_refused, mid}}
+
+    {%{s | steering: %{}}, refusals ++ effects}
+    |> next_turn(now)
+    |> ensure_idle()
+  end
+
+  defp fire(acc, :steer_wait, _now), do: acc
+
+  defp fire({%{turn: nil}, _} = acc, :cancel_wait, _now), do: acc
+  defp fire(acc, :cancel_wait, now), do: end_session(acc, :hung, now)
+
+  # The message got no new text for the idle wait: all it holds goes out.
+  defp fire(acc, {:pace, id}, now), do: flush(acc, id, now)
+
+  ## Turns
+
+  defp next_turn({%{steering: pending}, _} = acc, _now) when map_size(pending) > 0, do: acc
+
+  defp next_turn({%{restart?: true, turn: nil} = s, _} = acc, now) do
+    if s.approvals == %{} and s.work == %{} and s.jobs == %{},
+      do: end_session(acc, :restarted, now),
+      else: acc
+  end
+
+  defp next_turn({%{paused?: true}, _} = acc, _now), do: acc
+
+  defp next_turn({%{handshake_wait: :waiting}, _} = acc, _now), do: acc
+
+  defp next_turn({%{mcp_wait: :waiting}, _} = acc, _now), do: acc
+
+  defp next_turn({%{turn: nil, queue: [_ | _] = queue, status: status} = s, effects} = acc, now)
+       when status != :ended do
+    {held, ready} =
+      if map_size(s.approvals) > 0,
+        do: Enum.split_while(queue, &(&1.by == :peer)),
+        else: {[], queue}
+
+    case ready do
+      [msg | rest] ->
+        acc = {%{s | queue: held ++ rest}, effects}
+
+        case msg do
+          %{by: :system, message_id: "patch-approval:" <> hold_id} ->
+            effect(acc, {:authorize_patch, msg, hold_id, now})
+
+          _ ->
+            if needs_claim?(msg),
+              do: effect(acc, {:authorize_inbox, msg, now}),
+              else: dispatch(acc, msg, now)
+        end
+
+      [] ->
+        acc
+    end
+  end
+
+  defp next_turn(acc, _now), do: acc
+
+  defp needs_claim?(%{by: :system, via: "Project policy"}), do: true
+  defp needs_claim?(%{via: via}) when scheduled_wake?(via), do: true
+  defp needs_claim?(%{watch_domain: :personal}), do: true
+
+  defp needs_claim?(%{by: :peer, sender_session_id: id} = msg) when is_binary(id),
+    do: !Ontic.Commands.side_chat(msg.text)
+
+  defp needs_claim?(_msg), do: false
+
+  defp dispatch(acc, msg, now) do
+    if Ontic.Commands.side_chat(msg.text),
+      do: acc |> refuse_side_chat(msg, now) |> next_turn(now),
+      else: start_turn(acc, msg.by, now, msg)
+  end
+
+  # A /btw from the inbox, a peer, another machine or the API starts no turn
+  # and never reaches the harness as a command: only the thread page opens
+  # a side chat.
+  defp refuse_side_chat(acc, msg, now),
+    do:
+      acc
+      |> effect({:refuse_side_chat, msg.id})
+      |> stamp({:notice, %{text: side_chat_text(), severity: :info}}, now)
+
+  defp start_turn({s, effects}, by, now, msg \\ nil) do
+    seq = s.turn_seq + 1
+
+    command_name = msg && Ontic.Commands.name(msg.text)
+
+    attribution =
+      %{
+        seq: seq,
+        by: by,
+        started_at: now,
+        sender_session_id: msg && Map.get(msg, :sender_session_id),
+        via: msg && Map.get(msg, :via)
+      }
+      |> then(&if(command_name, do: Map.put(&1, :command_name, command_name), else: &1))
+      |> peer_sender(msg)
+
+    turn =
+      Map.merge(attribution, %{
+        thought_budget: @thought_budget,
+        tools: %{},
+        usage: %{},
+        cancel: nil,
+        message_id: msg && msg.message_id
+      })
+
+    {%{s | turn: turn, turn_seq: seq, ring: []}, effects}
+    |> disarm(:idle)
+    |> prompt(msg)
+    |> status(if(s.approvals == %{}, do: :running, else: :waiting), now)
+    |> record({:turn_started, attribution})
+    |> command_sent(seq, command_name)
+    |> rearm_hang()
+  end
+
+  # Record the label authorized at dispatch. A remote reply also needs the machine.
+  defp peer_sender(attribution, %{sender_name: name} = msg) when is_binary(name),
+    do: Map.merge(attribution, %{sender_instance: msg[:sender_instance], sender_name: name})
+
+  defp peer_sender(attribution, _msg), do: attribution
+
+  defp command_sent(acc, _seq, nil), do: acc
+
+  defp command_sent(acc, seq, name),
+    do: effect(acc, {:publish, {:command, %{turn: seq, name: name}}})
+
+  defp prompt(acc, nil), do: acc
+
+  # A harness command goes out as typed and leaves the context block for
+  # the first prompt that is not one.
+  defp prompt({s, effects} = acc, msg) do
+    case Ontic.Commands.route(msg.text, nil) do
+      :prompt -> prompt_with_context(acc, msg, msg.text)
+      {:ontic_expand, text} -> prompt_with_context(acc, msg, text)
+      _harness -> prompt_with_context({%{s | context: nil}, effects}, msg, msg.text, s.context)
+    end
+  end
+
+  defp prompt_with_context({s, effects}, msg, text, keep \\ nil) do
+    prompt = %{message_id: msg.message_id, text: text, context: s.context}
+
+    prompt =
+      case msg[:attachments] do
+        [_ | _] = refs -> Map.put(prompt, :attachments, refs)
+        _ -> prompt
+      end
+
+    command = {:prompt, prompt}
+    deliver({%{s | context: keep}, [{:harness, command} | effects]}, msg)
+  end
+
+  # The session already committed this inbox row before authorizing the prompt.
+  defp deliver(acc, %{by: :system, message_id: "patch-approval:" <> _}), do: acc
+
+  defp deliver(acc, msg) do
+    if needs_claim?(msg), do: acc, else: effect(acc, {:deliver, msg.id})
+  end
+
+  @doc "The last error notice or progress event decides whether a turn ended in error."
+  @spec helper_signal(Event.t()) :: :notice | :progress | nil
+  def helper_signal({:notice, %{severity: :error}}), do: :notice
+  def helper_signal({:notice, _}), do: nil
+  def helper_signal({:text_delta, %{text: text}}) when is_binary(text), do: :progress
+  def helper_signal({:tool_started, _}), do: :progress
+  def helper_signal(_event), do: nil
+
+  defp recorded_stop(%{kind: :helper}, %{stop: :cancelled, prompt_sent?: false}),
+    do: :cancelled_before_send
+
+  defp recorded_stop(%{turn: %{cancel: reason}}, _) when not is_nil(reason), do: reason
+
+  defp recorded_stop(_s, %{stop: stop})
+       when stop in [:turn_error, :context_exhausted, :max_turn_requests],
+       do: stop
+
+  defp recorded_stop(%{kind: :helper, ring: ring}, %{stop: stop})
+       when stop in [:end_turn, :max_tokens, :refusal] do
+    # The ring is newest first and includes paced text in broadcast order.
+    cond do
+      Enum.find_value(ring, &helper_signal(&1.event)) == :notice -> :turn_error
+      Enum.any?(ring, &helper_text?/1) -> stop
+      true -> :no_text
+    end
+  end
+
+  defp recorded_stop(%{ring: ring}, %{stop: stop})
+       when stop in [:end_turn, :max_tokens, :refusal] do
+    if Enum.find_value(ring, &helper_signal(&1.event)) == :notice,
+      do: :turn_error,
+      else: stop
+  end
+
+  defp recorded_stop(_s, %{stop: stop}), do: stop
+
+  defp helper_text?(%{event: {:text_delta, %{text: text}}}) when is_binary(text),
+    do: String.trim(text) != ""
+
+  defp helper_text?(_event), do: false
+
+  defp end_turn({s, _} = acc, info, now) do
+    turn = s.turn
+    stop = recorded_stop(s, info)
+    calls = stop_running(s.calls)
+    {orphaned_work, live_work} = split_orphaned_work(s.work, turn.seq, stop, calls)
+    orphaned_ids = Map.keys(orphaned_work)
+
+    {work_asks, turn_asks} =
+      Map.split_with(s.approvals, fn {_id, a} ->
+        a.work_id != nil and a.work_id not in orphaned_ids
+      end)
+
+    finished_work =
+      Enum.reduce(Map.values(orphaned_work), s.finished_work, fn item, finished ->
+        finish_work(finished, item, %{status: :stopped}, now)
+      end)
+
+    acc
+    |> flush_all(now)
+    |> withdraw_asks(Map.keys(turn_asks))
+    |> turn_checks()
+    |> record(
+      {:turn_ended,
+       %{
+         seq: turn.seq,
+         stop_reason: to_string(stop),
+         ended_at: now,
+         usage: turn.usage
+       }}
+    )
+    |> then(fn {s, effects} ->
+      s = remember_finished(s, turn.message_id)
+
+      {%{
+         s
+         | turn: nil,
+           ring: [],
+           approvals: work_asks,
+           work: live_work,
+           finished_work: finished_work,
+           calls: calls,
+           pace: %Pace{}
+       }, effects}
+    end)
+    |> clear_tools(turn)
+    |> disarm(:hang)
+    |> disarm(:cancel_wait)
+    |> maybe_arm_steer_wait()
+    |> status(if(work_asks == %{}, do: :idle, else: :waiting), now)
+    |> arm(:idle, s.limits.idle_ms)
+    |> then(fn {next_s, _} = next_acc ->
+      if stop == :context_exhausted and next_s.kind in [:chat, :worker] and not next_s.restart? do
+        next_acc
+        |> then(fn {st, effs} -> {%{st | paused?: true}, effs} end)
+        |> effect({:rotate, :context_exhausted})
+      else
+        next_turn(next_acc, now)
+      end
+    end)
+  end
+
+  defp maybe_arm_steer_wait({%{steering: pending} = s, _} = acc) when map_size(pending) > 0 do
+    if Map.has_key?(s.timers, :steer_wait),
+      do: acc,
+      else: arm(acc, :steer_wait, s.limits.steer_wait_ms)
+  end
+
+  defp maybe_arm_steer_wait(acc), do: acc
+
+  defp split_orphaned_work(work, turn_seq, stop, calls) do
+    aborted? = stop in [:cancelled, :hung, :turn_error, :context_exhausted, :max_turn_requests]
+
+    Map.split_with(work, fn {_id, item} ->
+      orphaned_subagent?(item, turn_seq, aborted?, calls)
+    end)
+  end
+
+  defp orphaned_subagent?(
+         %{kind: :subagent, background?: false, turn: turn_seq, call_id: call_id},
+         turn_seq,
+         aborted?,
+         calls
+       ) do
+    aborted? or
+      (is_binary(call_id) and
+         match?(%{status: st} when st in [:completed, :failed, :stopped], calls[call_id]))
+  end
+
+  defp orphaned_subagent?(_item, _turn_seq, _aborted?, _calls), do: false
+
+  @doc "Keep each message in place until Codex confirms delivery."
+  def begin_steer(%{turn: %{seq: seq, cancel: nil}} = s, mid, seq)
+      when not is_map_key(s.steering, mid) do
+    case Enum.find(s.queue, &(&1.message_id == mid and &1.by == :owner)) do
+      nil -> nil
+      msg -> {msg, %{s | steering: Map.put(s.steering, mid, msg.id)}}
+    end
+  end
+
+  def begin_steer(_, _, _), do: nil
+
+  # Keep queued ids until they run. The inbox's unique index also rejects
+  # duplicates after a finished id drops out of this in-memory window.
+  defp remember_finished(s, nil), do: s
+
+  defp remember_finished(s, id) do
+    order = :queue.in(id, s.seen_order)
+
+    if :queue.len(order) > @seen_limit do
+      {{:value, oldest}, order} = :queue.out(order)
+      %{s | seen: MapSet.delete(s.seen, oldest), seen_order: order}
+    else
+      %{s | seen_order: order}
+    end
+  end
+
+  # An answer reaches the harness only while its request waits. A
+  # question's answers go to the harness alone: the stamped event reads
+  # allow, so a secret answer never reaches the page or storage.
+  defp answer({s, effects} = acc, request_id, decision, note, by, now) do
+    if Map.has_key?(s.approvals, request_id) do
+      shown = if match?({:answers, _}, decision), do: :allow, else: decision
+      event = {:approval_resolved, %{request_id: request_id, decision: shown, by: by}}
+
+      {s, [{:harness, {:approval, request_id, decision, note}} | effects]}
+      |> stamp(event, now)
+      |> resolve(request_id, now)
+    else
+      acc
+    end
+  end
+
+  defp resolve({s, effects} = acc, request_id, now) do
+    if Map.has_key?(s.approvals, request_id),
+      do: unwait({%{s | approvals: Map.delete(s.approvals, request_id)}, effects}, now),
+      else: acc
+  end
+
+  # With no request left open, a waiting session runs its turn on, or is
+  # idle between turns.
+  defp unwait({%{status: :waiting, approvals: approvals} = s, _} = acc, now)
+       when approvals == %{} do
+    if s.turn do
+      acc |> status(:running, now) |> rearm_hang()
+    else
+      acc |> status(:idle, now) |> arm(:idle, s.limits.idle_ms) |> next_turn(now)
+    end
+  end
+
+  defp unwait(acc, _now), do: acc
+
+  @doc """
+  The subagents running for this session, oldest first. A helper's work
+  item holds the session open too but is not a subagent.
+  """
+  @spec live_subagents(t()) :: [map()]
+  def live_subagents(%__MODULE__{work: work}) do
+    work
+    |> Map.values()
+    |> Enum.filter(&match?(%{kind: :subagent}, &1))
+    |> Enum.sort_by(& &1.started_at, DateTime)
+  end
+
+  @doc "The subagents that finished in this session, newest first, at most #{@finished_work}."
+  @spec finished_subagents(t()) :: [map()]
+  def finished_subagents(%__MODULE__{finished_work: finished}), do: finished
+
+  defp work_item(_s, %{kind: :helper} = info, _now), do: info
+
+  defp work_item(s, info, now) do
+    %{
+      work_id: info.work_id,
+      kind: :subagent,
+      name: info[:name],
+      agent_type: info[:agent_type],
+      call_id: info[:call_id],
+      background?: info[:background?] == true,
+      model: info[:model],
+      effort: info[:effort],
+      turn: s.turn && s.turn.seq,
+      started_at: now,
+      tokens: nil,
+      tool_uses: 0,
+      last_action: nil
+    }
+  end
+
+  defp finish_work(finished, %{kind: :subagent} = item, info, now) do
+    done =
+      info
+      |> Map.take([:status, :summary, :tokens, :tool_uses, :duration_ms])
+      |> present()
+
+    settled = item |> Map.merge(%{summary: nil, duration_ms: nil}) |> Map.merge(done)
+    Enum.take([Map.put(settled, :ended_at, now) | finished], @finished_work)
+  end
+
+  defp finish_work(finished, _item, _info, _now), do: finished
+
+  defp present(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
+
+  @doc "Whether work known to the reducer holds this session open."
+  def idle_hold?(s) do
+    s.work != %{} or s.approvals != %{} or s.jobs != %{} or
+      s.crons.recurring > 0 or s.crons.once > 0
+  end
+
+  defp idle_after_work({%{restart?: true}, _} = acc, now), do: next_turn(acc, now)
+
+  defp idle_after_work({%{turn: nil, work: work, jobs: jobs} = s, _} = acc, _now)
+       when work == %{} and jobs == %{},
+       do: arm(acc, :idle, s.limits.idle_ms)
+
+  defp idle_after_work(acc, _now), do: acc
+
+  ## The end
+
+  # A harness that dies mid-turn fails the turn on the page before the
+  # session ends: the running turn gets a turn_failed event with the exit's
+  # reason, as a harness's own quota or login line does.
+  defp fail_turn({%{turn: nil}, _} = acc, _reason, _exit, _now), do: acc
+
+  defp fail_turn({s, _} = acc, reason, exit, now) do
+    detail = if is_integer(exit[:status]), do: "Exit #{exit.status}", else: ""
+
+    stamp(
+      acc,
+      {:turn_failed, %{turn: s.turn.seq, reason: reason, reset_at: nil, detail: detail}},
+      now
+    )
+  end
+
+  defp end_session({%{status: :ended}, _} = acc, _reason, _now), do: acc
+  defp end_session(acc, reason, now), do: end_session(acc, reason, now, nil)
+
+  defp end_session({%{status: :ended}, _} = acc, _reason, _now, _reset_at), do: acc
+
+  defp end_session({s, _} = acc, reason, now, reset_at) do
+    acc =
+      if s.turn do
+        acc
+        |> flush_all(now)
+        |> turn_checks()
+        |> record(
+          {:turn_ended,
+           %{seq: s.turn.seq, stop_reason: to_string(reason), ended_at: now, usage: s.turn.usage}}
+        )
+      else
+        acc
+      end
+
+    acc
+    |> disarm(:idle)
+    |> disarm(:hang)
+    |> disarm(:cancel_wait)
+    |> disarm(:mcp_wait)
+    |> disarm(:handshake_wait)
+    |> disarm(:steer_wait)
+    |> then(fn {s, effects} ->
+      {%{
+         s
+         | end_reason: reason,
+           ended_at: now,
+           reset_at: reset_at,
+           ring: [],
+           steering: %{},
+           status: :ended,
+           pace: %Pace{}
+       }, effects}
+    end)
+    |> record(
+      {:status, :ended, %{end_reason: reason, ended_at: now, reset_at: reset_at, at: now}}
+    )
+    # Pages hear of the end once the cleanup has run: key freed, bearer revoked.
+    |> effect(:stop)
+    |> effect({:broadcast, {:status, :ended}})
+  end
+
+  ## Helpers
+
+  # A row's event lets out the text held before it, and a message's end
+  # all that message holds, so the page draws them in the order they came.
+  defp stamp(acc, {:message_done, %{message_id: id}} = event, now),
+    do: acc |> flush(id, now) |> forget(id) |> put_stamp(event, now)
+
+  defp stamp(acc, {kind, _info} = event, now) when kind in @barriers,
+    do: acc |> flush_all(now) |> put_stamp(event, now)
+
+  defp stamp(acc, event, now), do: put_stamp(acc, event, now)
+
+  defp put_stamp({s, effects}, event, now) do
+    seq = s.seq + 1
+    stamped = Event.stamp(event, seq, now)
+
+    stamped =
+      case event do
+        {kind, _}
+        when kind in [:turn_done, :turn_failed, :thinking_delta] and not is_nil(s.turn) ->
+          Map.merge(stamped, %{session_id: s.id, turn_seq: s.turn.seq})
+
+        _ ->
+          stamped
+      end
+
+    ring = if s.turn, do: [stamped | s.ring], else: s.ring
+
+    {%{s | seq: seq, ring: ring}, effects}
+    |> reserve_seq()
+    |> effect({:broadcast, {:event, stamped}})
+  end
+
+  # The row's last_seq stays at or past every seq broadcast, a block at a
+  # time, so streaming events cost one write per block.
+  defp reserve_seq({%{seq: seq, seq_mark: mark}, _} = acc) when seq <= mark, do: acc
+
+  defp reserve_seq({s, effects}) do
+    mark = s.seq + @seq_block - 1
+    {%{s | seq_mark: mark}, [{:record, {:last_seq, mark}} | effects]}
+  end
+
+  defp status(acc, new, now, attrs \\ %{})
+  defp status({%{status: new}, _} = acc, new, _now, _attrs), do: acc
+
+  defp status({s, effects}, new, now, attrs) do
+    {%{s | status: new},
+     [{:broadcast, {:status, new}}, {:record, {:status, new, Map.put(attrs, :at, now)}} | effects]}
+  end
+
+  # Re-arms the hang timer while a turn runs and is not waiting on the owner or
+  # already cancelled (whether by hang, stop, or send_now).
+  defp rearm_hang({%{turn: %{cancel: nil}, status: :running} = s, _} = acc) do
+    ms =
+      if s.turn.tools == %{} and s.work == %{},
+        do: s.limits.hang_ms,
+        else: s.limits.tool_hang_ms
+
+    arm(acc, :hang, ms)
+  end
+
+  defp rearm_hang(acc), do: acc
+
+  defp ensure_idle({%{turn: nil, status: status, timers: timers} = s, _} = acc)
+       when status != :ended do
+    if Map.has_key?(timers, :idle), do: acc, else: arm(acc, :idle, s.limits.idle_ms)
+  end
+
+  defp ensure_idle(acc), do: acc
+
+  defp arm({s, effects}, :idle, ms), do: arm_timer({%{s | idle_rechecks: 0}, effects}, :idle, ms)
+  defp arm(acc, name, ms), do: arm_timer(acc, name, ms)
+
+  defp arm_timer({s, effects}, name, ms) do
+    token = s.next_token + 1
+
+    {%{s | next_token: token, timers: Map.put(s.timers, name, token)},
+     [{:arm, name, ms, token} | effects]}
+  end
+
+  defp disarm({s, effects} = acc, name) do
+    if Map.has_key?(s.timers, name),
+      do: {%{s | timers: Map.delete(s.timers, name)}, [{:disarm, name} | effects]},
+      else: acc
+  end
+
+  defp record({s, effects}, record), do: {s, [{:record, record} | effects]}
+
+  defp withdraw_asks(acc, []), do: acc
+  defp withdraw_asks(acc, request_ids), do: effect(acc, {:withdraw_asks, request_ids})
+
+  defp answer_asks(acc, []), do: acc
+  defp answer_asks(acc, request_ids), do: effect(acc, {:answer_asks, request_ids})
+
+  # The turn's events go to Ontic.Turns at its end (cited refs, the uncited
+  # mark, artifact links), with the turn's raw calls, whose output the events
+  # no longer carry (an Exoterm publish's artifact is only in its output).
+  defp turn_checks({s, effects}) do
+    seq = s.turn.seq
+    calls = for {id, %{turn: ^seq} = call} <- s.calls, into: %{}, do: {id, call}
+    events = Enum.reject(ring(s), &match?(%{event: {:thinking_delta, _}}, &1))
+    {s, [{:turn_checks, %{seq: seq, events: events, calls: calls}} | effects]}
+  end
+
+  defp await_handshake({%{handshake_wait_ms: ms, handshake_wait: nil} = s, effects})
+       when is_integer(ms) and ms > 0,
+       do: arm({%{s | handshake_wait: :waiting}, effects}, :handshake_wait, ms)
+
+  defp await_handshake(acc), do: acc
+
+  defp await_mcp({%{mcp_wait_ms: ms, mcp_wait: nil} = s, effects}) when is_integer(ms),
+    do: arm({%{s | mcp_wait: :waiting}, effects}, :mcp_wait, ms)
+
+  defp await_mcp(acc), do: acc
+
+  defp mcp_arrived({%{mcp_wait: :waiting} = s, effects}, now) do
+    {%{s | mcp_wait: :arrived}, effects} |> disarm(:mcp_wait) |> next_turn(now)
+  end
+
+  defp mcp_arrived(acc, _now), do: acc
+
+  defp drop({%{mode: mode}, _} = acc, mode), do: acc
+
+  defp drop({s, effects}, mode) do
+    {%{s | mode: mode},
+     [
+       {:broadcast, {:mode, mode}},
+       {:record, {:mode, mode}},
+       {:harness, {:permission_mode, mode}} | effects
+     ]}
+  end
+
+  defp effect({s, effects}, effect), do: {s, [effect | effects]}
+
+  defp record_tools({s, _} = acc) do
+    names = s.turn.tools |> Map.values() |> Enum.uniq() |> Enum.sort()
+    record(acc, {:tools, %{turn_seq: s.turn.seq, tools: names}})
+  end
+
+  defp clear_tools(acc, %{tools: tools}) when tools == %{}, do: acc
+
+  defp clear_tools(acc, turn), do: record(acc, {:tools, %{turn_seq: turn.seq, tools: []}})
+
+  defp put_turn(s, key, value), do: %{s | turn: Map.put(s.turn, key, value)}
+  defp update_turn({s, effects}, key, value), do: {put_turn(s, key, value), effects}
+
+  defp add_usage(acc, usage) do
+    Enum.reduce(usage, acc, fn
+      {key, value}, acc when is_number(value) ->
+        Map.update(acc, to_string(key), value, &(&1 + value))
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  ## The pace
+
+  defp let_out(acc, nil, _now), do: acc
+  defp let_out(acc, {_id, info}, now), do: put_stamp(acc, {:text_delta, info}, now)
+
+  # A message that still holds text gets out within the idle wait.
+  defp pace_timer({s, _} = acc, id) do
+    if Pace.held(s.pace, id) > 0,
+      do: arm(acc, {:pace, id}, s.limits.pace_idle_ms),
+      else: disarm(acc, {:pace, id})
+  end
+
+  defp flush({s, effects}, id, now) do
+    {pace, release} = Pace.flush(s.pace, id, now)
+    {%{s | pace: pace}, effects} |> let_out(release, now) |> disarm({:pace, id})
+  end
+
+  defp flush_all({s, _} = acc, now),
+    do: s.pace |> Pace.held_ids() |> Enum.reduce(acc, &flush(&2, &1, now))
+
+  defp forget({s, effects}, id), do: {%{s | pace: Pace.forget(s.pace, id)}, effects}
+
+  defp done({s, effects}), do: {s, Enum.reverse(effects)}
+end

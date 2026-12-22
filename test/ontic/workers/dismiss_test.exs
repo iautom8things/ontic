@@ -1,0 +1,224 @@
+Code.require_file("helpers.exs", __DIR__)
+
+defmodule Ontic.Workers.DismissTest do
+  # Stop on a worker whose session already ended (ontic.workers.stop): it is
+  # marked stopped, leaves the lists that show stuck workers, and comes back
+  # when a session of it runs again.
+  use Ontic.RuntimeCase, async: true
+
+  @moduletag :workers
+
+  import Ontic.WorkersHelpers
+
+  alias Ontic.{Agents, Repo, Runtime, Tools, ToolsHelpers, Workers}
+  alias Ontic.Agents.Presence
+  alias Ontic.Ledger.Change
+  alias Ontic.Sessions.Session
+  alias Ontic.Watches.Watch
+
+  defp ref, do: "bw-ds#{System.unique_integer([:positive])}"
+
+  # A worker with a live session, which `ended!/2` ends as `reason`.
+  defp live!(s) do
+    ref = ref()
+    session = worker_session!(ref, %{project_id: s.triage.id})
+
+    insert_worker!(%{
+      ticket_ref: ref,
+      title: "Finished work",
+      repo: "/tmp/triage",
+      worktree: "/tmp/triage-#{ref}",
+      domain: :work,
+      project_id: s.triage.id,
+      status: :started,
+      session_id: session.id
+    })
+
+    {ref, session}
+  end
+
+  defp ended!(session, reason) do
+    session
+    |> Ecto.Changeset.change(status: :ended, end_reason: reason, ended_at: DateTime.utc_now())
+    |> Repo.update!()
+  end
+
+  defp change!(ref, attrs) do
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "A worker for the test", fn _change ->
+        {:ok, ref |> worker!() |> Ecto.Changeset.change(attrs) |> Repo.update!()}
+      end)
+  end
+
+  defp rail(ref), do: Enum.find(Presence.threads(Agents.list()), &(&1.ref == ref))
+
+  defp sidebar(ctx, ref) do
+    now = DateTime.add(DateTime.utc_now(), 1, :minute)
+
+    {:ok, %{threads: rows}} =
+      Tools.call(%{ctx | now: now}, "status.threads", %{"q" => ref, "status" => "all"})
+
+    Enum.map(rows, &{&1.to, &1.status})
+  end
+
+  @tag spec: "ontic.workers.stop"
+  @tag spec: "ontic.workers.scenario.dismiss_ended_worker"
+  test "a crashed or quota-ended worker leaves the sidebar once stopped, and keeps its history",
+       %{
+         seeded: s
+       } do
+    pm = ToolsHelpers.session!(s.pm)
+    ctx = ToolsHelpers.ctx(pm)
+
+    for reason <- [:crashed, :quota] do
+      {ref, session} = live!(s)
+
+      {:ok, %{watch: %{id: watch}}} =
+        Tools.call(ToolsHelpers.ctx(session), "watches.create", %{
+          "label" => "CI",
+          "interval_seconds" => 120
+        })
+
+      session = ended!(session, reason)
+      assert rail(ref).presence == :stuck
+      assert sidebar(ctx, ref) == [{ref, :stuck}]
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
+
+      assert {:ok, %{status: "dismissed", message: message}} =
+               Tools.call(ctx, "workers.stop", %{"ticket_ref" => ref})
+
+      assert message =~ "Its worktree /tmp/triage-#{ref}"
+      assert_received {:thread_changed, {:worker, ^ref}}
+
+      assert rail(ref) == nil
+      assert sidebar(ctx, ref) == []
+      assert %{state: :stopped, stopper: "Triage PM"} = Workers.for_thread(ref)
+      assert [%{state: "ended", stopped_by: "Triage PM"}] = Workers.status(ref)
+      assert Repo.reload!(session) == session
+      assert %Watch{status: :cancelled, end_reason: :worker_stopped} = Repo.get!(Watch, watch)
+
+      change = Repo.one!(from c in Change, where: c.reason == ^"Dismissed the worker on #{ref}")
+      assert {change.actor_kind, change.actor_id} == {:agent, s.pm.id}
+    end
+  end
+
+  @tag spec: "ontic.workers.stop"
+  test "a second stop changes nothing, and one that never started still answers an error", %{
+    seeded: s
+  } do
+    {ref, session} = live!(s)
+    ended!(session, :finished)
+    assert {:ok, %{status: "dismissed"}} = Workers.stop(Workers.owner(), ref)
+    stopped = worker!(ref)
+    assert stopped.stopped_at
+
+    assert {:ok, %{status: "dismissed", message: message}} = Workers.stop(Workers.owner(), ref)
+    assert message =~ "It was already stopped."
+    assert worker!(ref) == stopped
+
+    failed = ref()
+    insert_worker!(%{ticket_ref: failed, repo: "/tmp/triage", domain: :work, status: :failed})
+    assert {:error, "#{failed} is not running."} == Workers.stop(Workers.owner(), failed)
+    assert worker!(failed).status == :failed
+  end
+
+  @tag spec: "ontic.workers.stop"
+  @tag spec: "ontic.web.shell.req.presence_words"
+  test "a hold still waiting on them keeps a stopped worker in the sidebar", %{seeded: s} do
+    {ref, session} = live!(s)
+    ended!(session, :crashed)
+    ask_hold!(session, System.unique_integer([:positive]) + 700_000)
+
+    assert {:ok, _} = Workers.stop(Workers.owner(), ref)
+    assert rail(ref).presence == :waiting
+    assert sidebar(ToolsHelpers.ctx(ToolsHelpers.session!(s.pm)), ref) == [{ref, :waiting}]
+  end
+
+  @tag spec: "ontic.workers.stop"
+  @tag spec: "ontic.workers.scenario.dismissed_worker_runs_again"
+  test "a message that resumes a dismissed worker clears its stop, so a new crash shows", %{
+    seeded: s
+  } do
+    ref = ref()
+    boards!(%{"triage" => [project: "triage", tickets: [ref]]})
+    %{bearer: bearer} = caller!(s.pm)
+    first = follow_idle!(start_worker!(bearer, ref)["session_id"])
+    :ok = Runtime.close(first)
+    await_status(first, :ended)
+    crash!(first)
+    assert {:ok, _} = Workers.stop(Workers.owner(), ref)
+    assert rail(ref) == nil
+
+    {:ok, second} = Runtime.resume_for_message(Repo.get!(Session, first))
+    assert %{stopped_at: nil, stopped_by_agent_id: nil} = worker!(ref)
+    assert rail(ref)
+
+    follow!(second)
+    :ok = Runtime.end_session(second)
+    await_status(second, :ended)
+    crash!(second)
+    assert rail(ref).presence == :stuck
+    assert Workers.for_thread(ref).state == :ended
+  end
+
+  @tag spec: "ontic.workers.stop"
+  @tag spec: "ontic.web.shell.req.presence_words"
+  test "a merged worker whose session ended stuck leaves the sidebar on its own, unless a hold waits",
+       %{seeded: s} do
+    ctx = ToolsHelpers.ctx(ToolsHelpers.session!(s.pm))
+
+    for reason <- [:crashed, :quota] do
+      {ref, session} = live!(s)
+      session = ended!(session, reason)
+      assert rail(ref).presence == :stuck
+
+      change!(ref, stage: :merged)
+      assert rail(ref) == nil
+      assert sidebar(ctx, ref) == []
+      assert Workers.for_thread(ref).state == :merged
+
+      ask_hold!(session, System.unique_integer([:positive]) + 700_000)
+      assert rail(ref).presence == :waiting
+      assert sidebar(ctx, ref) == [{ref, :waiting}]
+    end
+  end
+
+  @tag spec: "ontic.workers.stop"
+  @tag spec: "ontic.workers.scenario.stale_dismiss"
+  test "a late Dismiss leaves a worker that runs or queued again alone", %{seeded: s} do
+    {ref, first} = live!(s)
+    ended!(first, :crashed)
+    second = worker_session!(ref, %{project_id: s.triage.id})
+
+    assert {:error, "#{ref} is running or queued again, so nothing was dismissed."} ==
+             Workers.dismiss(Workers.owner(), ref)
+
+    refute worker!(ref).stopped_at
+    assert Repo.reload!(second) == second
+
+    {queued, session} = live!(s)
+    ended!(session, :crashed)
+    change!(queued, status: :queued)
+
+    assert {:error, "#{queued} is running or queued again, so nothing was dismissed."} ==
+             Workers.dismiss(Workers.owner(), queued)
+
+    assert %{status: :queued, stopped_at: nil} = worker!(queued)
+  end
+
+  @tag spec: "ontic.workers.stop"
+  test "a stop made after a session began outlives that session's late start notice", %{seeded: s} do
+    {ref, session} = live!(s)
+    assert {:ok, %{status: "ended"}} = Workers.stop(Workers.owner(), ref)
+    stopped = worker!(ref)
+
+    :ok = Workers.resumed(session)
+    assert worker!(ref) == stopped
+    assert Session.ended?(Repo.reload!(session))
+
+    :ok = Workers.resumed(worker_session!(ref, %{project_id: s.triage.id}))
+    assert worker!(ref).stopped_at == nil
+  end
+
+  defp crash!(id), do: Repo.get!(Session, id) |> ended!(:crashed)
+end

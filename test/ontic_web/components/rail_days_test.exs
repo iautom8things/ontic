@@ -1,0 +1,105 @@
+defmodule OnticWeb.RailDaysTest do
+  # How the quiet threads split by day and what Show more may hold back
+  # (ontic.web.shell.req.rail_days), over plain rows at a fixed now.
+  use ExUnit.Case, async: true
+
+  @moduletag :web_threads
+
+  alias OnticWeb.RailDays
+
+  @now ~U[2026-12-11 18:00:00Z]
+
+  defp row(slug, days_ago, fields \\ %{}) do
+    Map.merge(
+      %{slug: slug, presence: :off, last_active_at: DateTime.add(@now, -days_ago, :day)},
+      fields
+    )
+  end
+
+  defp split(rows, opts \\ []) do
+    rows
+    |> Enum.map(&if(&1[:members], do: {:group, &1}, else: {:row, &1}))
+    |> RailDays.split([now: @now] ++ opts)
+  end
+
+  defp slugs(days) do
+    for day <- days do
+      {day.key,
+       Enum.map(day.entries, fn
+         {:row, row} -> row.slug
+         {:group, group} -> group.id
+       end)}
+    end
+  end
+
+  @tag spec: "ontic.web.shell.req.rail_days"
+  test "rows sit under Pinned, Today, Yesterday and Earlier, in the order they came" do
+    {days, more} =
+      split([
+        row("old", 4),
+        row("now", 0),
+        row("kept", 30, %{pinned?: true}),
+        row("day", 1),
+        row("also-now", 0)
+      ])
+
+    assert more == 0
+    assert Enum.map(days, & &1.label) == ~w(Pinned Today Yesterday Earlier)
+
+    assert slugs(days) == [
+             {"pinned", ["kept"]},
+             {"today", ["now", "also-now"]},
+             {"yesterday", ["day"]},
+             {"earlier", ["old"]}
+           ]
+  end
+
+  @tag spec: "ontic.web.shell.req.rail_days"
+  test "past eight rows wait behind Show more, and what needs the owner never does" do
+    quiet = for n <- 1..10, do: row("q#{n}", 3)
+
+    needs = [
+      row("waits", 9, %{presence: :waiting, count: 1}),
+      row("broke", 9, %{presence: :stuck}),
+      row("works", 9, %{presence: :working}),
+      row("unread", 9, %{unread?: true}),
+      row("asked", 9, %{helpers: [%{slug: "h"}]}),
+      row("open", 9)
+    ]
+
+    {[earlier], more} = split(quiet ++ needs, open: "open")
+    shown = for {:row, row} <- earlier.entries, do: row.slug
+
+    assert more == 10 - RailDays.shown()
+    assert Enum.take(shown, 8) == for(n <- 1..8, do: "q#{n}")
+    assert Enum.drop(shown, 8) == ~w(waits broke works unread asked open)
+
+    {[all], 0} = split(quiet ++ needs, all?: true)
+    assert length(all.entries) == 16
+  end
+
+  @tag spec: "ontic.web.shell.req.rail_days"
+  test "caps total visible rows at scale while keeping the open thread and urgent rows visible" do
+    today = for n <- 1..30, do: row("t#{n}", 0)
+    yesterday = for n <- 1..20, do: row("y#{n}", 1)
+    pinned = for n <- 1..10, do: row("p#{n}", 5, %{pinned?: true})
+    open_row = row("open-old", 12)
+    urgent = row("urgent-old", 12, %{presence: :waiting, count: 1})
+
+    {days, more} = split(pinned ++ today ++ yesterday ++ [open_row, urgent], open: "open-old")
+
+    shown =
+      for day <- days, {:row, row} <- day.entries, do: row.slug
+
+    assert length(shown) <= RailDays.max_visible()
+    assert "open-old" in shown
+    assert "urgent-old" in shown
+    assert more == 62 - length(shown)
+
+    {all_days, 0} =
+      split(pinned ++ today ++ yesterday ++ [open_row, urgent], open: "open-old", all?: true)
+
+    all_shown = for day <- all_days, {:row, row} <- day.entries, do: row.slug
+    assert length(all_shown) == 62
+  end
+end

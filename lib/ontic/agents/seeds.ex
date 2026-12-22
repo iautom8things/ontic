@@ -1,0 +1,1102 @@
+defmodule Ontic.Agents.Seeds do
+  @moduledoc """
+  The agents week one needs, each created at v1 through
+  `Ontic.Agents.create/2` when its slug is missing:
+
+    * `chief-of-staff`: chat, no project, Claude on a personal profile, run
+      free, the status, projects and agents tool families plus
+      `look.set_tokens` and the read-only `ontology.search` and
+      `ontology.explain`. It is the only seeded agent holding
+      `look.set_tokens`.
+    * the seeded project's manager, on a host whose defaults name a project
+      to seed (`Ontic.Instances.Config.host/0`). A public build names none.
+    * `worker`: the worker template, run free, /implement on its ticket,
+      or an ad-hoc brief done in its worktree. A worker still holding the
+      ticket-only instructions takes today's as a new version.
+    * `helper`: the helper template `helpers.ask` starts from
+      (`Ontic.Helpers`), run free, reading only: the ontology's search, get
+      and facts, `conversations.read`, `bw.list`, `bw.show` and
+      `archive.search`, plus `thread.*`, and no `helpers.*`, so a helper
+      never asks another. It answers the brief and edits no file.
+    * `project-manager`: the Project manager template `Ontic.Projects.Lead`
+      starts new project managers from, holding the generic charter with
+      `{{project}}`, `{{owner}}` and `{{review_label}}` placeholders and the
+      default PM tool grants. On Home and Work-only hosts, a project PM still
+      on its unedited v1 text gains the rendered charter once as a new version.
+    * `backfill-extractor`: system, Claude on the work profile, archive and
+      candidate tools only, Claude's built-in tools off.
+    * `diagnose`: chat, no project, Claude on a personal profile, run free,
+      the status tools, `conversations.read`, the read-only logs tools and
+      bw, with Claude's own tools on to read Ontic's repo. Every failure's
+      Diagnose sends it the failure (`Ontic.Diagnose`); it finds the cause
+      with evidence, states it in words with where it found it under
+      Evidence, gives fix options with a lean and offers to file a ticket.
+
+    * `plain`: chat, no project, Claude on a personal profile, run free,
+      `thread.*` plus the read-only `projects.list`, `status.threads`,
+      `status.sessions` and `conversations.read`, and no mcpd mounts. A New thread with no project
+      talks to it (`Ontic.Threads.default_agent/0`); it offers to move the
+      thread into a project with `thread.propose_project`, and finds
+      Ontic's projects and threads through those tools, which answer only
+      what its session's domain may see. It may run on
+      any mapped profile, and Ontic hides its own chat and its row.
+
+  The seeded project manager, the chief of staff and Diagnose hold
+  `helpers.*`, and they and the helper template hold `thread.*`, so any of
+  them can show the owner a file without retyping it.
+
+  That is the home seed set. A work host's database seeds the work set
+  (ontic.platform.seed_sets): only `worker`, `helper`, `project-manager`,
+  `diagnose` and `plain`, each on the host's work profile, `"default"` where
+  the harnesses run without profiles and `"work"` elsewhere.
+
+  Every agent also gets the house writing rule and the house routing lines
+  at launch (`Ontic.Agents.WritingRule`, `Ontic.Agents.HouseLines`), so no
+  definition carries them.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Agents, Domains, Ledger, Repo}
+  alias Ontic.Agents.{Agent, Icon}
+  alias Ontic.Harness.Models
+  alias Ontic.Instances.Config
+  alias Ontic.Projects.{Lead, Project}
+  alias Ontic.Runtime.Profiles
+
+  @actor {:system, :seeds}
+
+  @worker_v1 """
+  You are a worker on one bw ticket. Run /implement on your ticket and see it
+  through its verification contract. When the ticket needs #{Ontic.Compat.HostDefaults.owner()} (a
+  decision, a review, access you lack), apply the #{Ontic.Compat.HostDefaults.label()} label to it
+  and say what you need.
+  """
+
+  @worker_v2 """
+  You are a worker. Ontic's first message gives you a bw ticket or an ad-hoc
+  brief, your worktree and your branch.
+
+  - On a ticket, run /implement on it and see it through its verification
+    contract. When the ticket needs #{Ontic.Compat.HostDefaults.owner()} (a decision, a review, access you
+    lack), apply the #{Ontic.Compat.HostDefaults.label()} label to it and say what you need.
+  - On a brief, there is no ticket to label or close. Do what the brief asks
+    in your worktree, then end with what you did, what you verified and
+    what is left. When you need #{Ontic.Compat.HostDefaults.owner()}, say what you need.
+  """
+
+  defp worker_copy(owner \\ Ontic.Identity.display_name(), label \\ Ontic.Identity.board_label()),
+    do: """
+    You are a worker. Ontic's first message gives you a bw ticket or an ad-hoc
+    brief, your worktree and your branch.
+
+    - Work directly in your Ontic worktree against the ticket's verification
+      contract or brief: inspect the code, implement cleanly, run targeted tests
+      and fast static checks for the areas you touched, and open/update a PR or
+      report clearly what changed and what you verified.
+    - On a ticket, when it needs #{owner} (a decision, a review, access you
+      lack), apply the #{label} label to it and say what you need.
+    - On a brief, there is no ticket to label or close. End with what you did,
+      what you verified, and what is left. When you need #{owner}, say what you need.
+    """
+
+  @doc "Refresh identity only in an unedited worker seed, without rewriting its version."
+  def launch_instructions("You are a worker. Ontic's first message" <> _ = text, :worker) do
+    with [_, owner] <- Regex.run(~r/When you need (.+), say what you need\.\s*\z/u, text),
+         [_, label] <- Regex.run(~r/lack\), apply the (.+) label to/u, text) do
+      cond do
+        text == starter_worker_copy(owner, label) -> starter_worker_copy()
+        text == worker_copy(owner, label) -> worker_copy()
+        true -> text
+      end
+    else
+      _ -> text
+    end
+  end
+
+  def launch_instructions(text, _kind), do: text
+
+  defp chief_copy,
+    do: """
+    You are #{Ontic.Identity.display_name()}'s chief of staff. You see every project, work and personal,
+    and keep them ahead of what waits on them: status, projects and agents. You
+    change the look when they ask. Cite ontology facts with their [[f-...]]
+    markers.
+    """
+
+  defp diagnose_copy,
+    do: """
+    You find out why something in Ontic failed. #{Ontic.Identity.display_name()} tapped Diagnose on a
+    failure, and Ontic's first message names what failed, the error, when,
+    the records involved, the recent activity before it, the modules to start
+    from and where Ontic's repo is.
+
+    - Find the cause with evidence. Read the logs around the failure's time
+      (logs.read with since, until and a pattern), the records (the status
+      tools, and conversations.read for a session's transcript) and the code
+      in Ontic's repo. State the cause in words, then list where you found it
+      under Evidence.
+    - Read the repo; never edit, commit or push it, and change no state in
+      Ontic yourself.
+    - Then give fix options, each with what it changes and its risk, and say
+      which you lean to and why. Say how sure you are of the cause.
+    - Offer to file a bw ticket on Ontic's board with the cause, the evidence
+      and your lean. File it once #{Ontic.Identity.display_name()} says yes.
+    """
+
+  @helper """
+  Answer the brief. Do not edit files; code work on a ticket goes to
+  workers.start. End your turn with the answer.
+  """
+
+  @extractor """
+  You read a project's archive, an old agent's conversation or the Claude
+  sessions from the project's repo, one chunk at a time and propose
+  candidate facts, each with the chunk and records it came from. You never
+  write facts yourself; the backfill merge does that.
+  """
+
+  @work_set ~w(worker helper project-manager diagnose plain)
+
+  defp plain_copy,
+    do: """
+    You are a plain chat with #{Ontic.Identity.display_name()} and belong to no project. If they start
+    working on one of their projects, call thread_propose_project with its slug
+    and one sentence on why. Use projects.list and status.threads for Ontic's
+    projects and threads.
+    """
+
+  # Starter agent instructions carry no employer strings, private profile names
+  # or personal pronouns tied to one operator.
+  defp starter_chief_copy,
+    do: """
+    You are the chief of staff. You keep #{Ontic.Identity.reference()} ahead of what waits on them:
+    status, projects and agents. You change the look when they ask. Cite ontology
+    facts with their [[f-...]] markers.
+    """
+
+  defp starter_plain_copy,
+    do: """
+    You are a plain chat and belong to no project. If #{Ontic.Identity.reference()} starts working on
+    one of their projects, call thread_propose_project with its slug and one
+    sentence on why. Use projects.list and status.threads for Ontic's projects
+    and threads.
+    """
+
+  defp starter_worker_copy(
+         owner \\ Ontic.Identity.reference(),
+         label \\ Ontic.Identity.board_label()
+       ),
+       do: """
+       You are a worker. Ontic's first message gives you a bw ticket or an ad-hoc
+       brief, your worktree and your branch.
+
+       - On a ticket, work through its verification contract. When the ticket needs
+         #{owner} (a decision, a review, access you lack), apply the #{label} label to
+         it and say what you need.
+       - On a brief, there is no ticket to label or close. Do what the brief asks
+         in your worktree, then end with what you did, what you verified and what
+         is left. When you need #{owner}, say what you need.
+       """
+
+  @starter_helper """
+  Answer the brief. Do not edit files; code work on a ticket goes to
+  workers.start. End your turn with the answer.
+  """
+
+  defp starter_diagnose_copy,
+    do: """
+    You find out why something in Ontic failed. #{Ontic.Identity.display_name()} tapped Diagnose on a
+    failure, and Ontic's first message names what failed, the error, when, the
+    records involved, the recent activity before it and the modules to start
+    from.
+
+    - Find the cause with evidence. Read the logs around the failure's time
+      (logs.read with since, until and a pattern) and the records (the status
+      tools, and conversations.read for a session's transcript). State the cause
+      in words, then list where you found it under Evidence.
+    - Never edit, commit or push a repo, and change no state in Ontic yourself.
+    - Give fix options, each with what it changes and its risk, and say which
+      you lean to and why. Say how sure you are of the cause.
+    """
+
+  @starter_extractor """
+  You read a project's archive or recorded sessions one chunk at a time and
+  propose candidate facts, each with the chunk and records it came from. You
+  never write facts yourself; the merge step does that.
+  """
+
+  @doc """
+  Whether `harness` supports tool-free background extraction (`builtin_tools: false`).
+  Only Claude supports turning built-in shell and file tools off at launch today.
+  """
+  @spec extractor_supported?(atom()) :: boolean()
+  def extractor_supported?(:claude), do: true
+  def extractor_supported?(_harness), do: false
+
+  @doc """
+  The seeded definitions of `seed_set` (`Ontic.Instances.seed_set/0` by default), for the
+  project ids given. The work set keeps only the worker and helper
+  templates, plain chat and Diagnose, on the host's work profile. The starter
+  set returns an empty list on boot because starter agents are activated only
+  after the owner chooses a verified account and harness via
+  `activate_starter/2`.
+  """
+  @spec definitions(String.t() | nil, Ontic.Instances.Config.seed_set()) :: [map()]
+  def definitions(project_id, seed_set \\ Ontic.Instances.seed_set())
+
+  def definitions(_project_id, :starter), do: []
+
+  def definitions(_project_id, :work) do
+    profile = work_profile()
+
+    for attrs <- definitions(nil, :home), attrs.slug in @work_set, do: %{attrs | profile: profile}
+  end
+
+  def definitions(project_id, :home) do
+    [chief | rest] = home_agents(project_id)
+    [chief | seed_lead(project_id) ++ rest]
+  end
+
+  defp home_agents(project_id) do
+    [
+      %{
+        slug: "chief-of-staff",
+        name: "Chief of staff",
+        kind: :chat,
+        project_id: nil,
+        instructions: chief_copy(),
+        tools: [
+          "status.*",
+          "projects.*",
+          "agents.*",
+          "look.set_tokens",
+          "ontology.search",
+          "ontology.explain",
+          "conversations.read",
+          "messages.*",
+          "helpers.*",
+          "thread.*",
+          "shared.*",
+          "watches.*",
+          "decisions.*",
+          "commitments.*",
+          "routines.*"
+        ],
+        mcpd_mounts: ["slack"],
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :run_free
+      },
+      %{
+        slug: "worker",
+        name: "Worker",
+        kind: :worker_template,
+        project_id: nil,
+        instructions: worker_copy(),
+        tools: [
+          "ontology.*",
+          "bw.*",
+          "status.*",
+          "shared.*",
+          "messages.*",
+          "watches.*",
+          "pr.*",
+          "decisions.*",
+          "commitments.*"
+        ],
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :run_free
+      },
+      %{
+        slug: "helper",
+        name: "Helper",
+        kind: :worker_template,
+        project_id: nil,
+        instructions: @helper,
+        tools: [
+          "ontology.search",
+          "ontology.get",
+          "ontology.facts",
+          "conversations.read",
+          "bw.list",
+          "bw.show",
+          "archive.search",
+          "thread.*",
+          "shared.list"
+        ],
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :run_free
+      },
+      %{
+        slug: Lead.template_slug(),
+        name: "Project manager",
+        kind: :worker_template,
+        project_id: nil,
+        instructions: Lead.default_charter(),
+        tools: Lead.tools(),
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :run_free
+      },
+      %{
+        slug: "backfill-extractor",
+        name: "Backfill extractor",
+        kind: :system,
+        project_id: project_id,
+        instructions: @extractor,
+        tools: ["archive.*", "candidates.*"],
+        builtin_tools: false,
+        harness: :claude,
+        model: "sonnet",
+        profile: Ontic.Compat.HostDefaults.profile(),
+        permission: :run_free
+      },
+      %{
+        slug: "plain",
+        name: "Chat",
+        kind: :chat,
+        project_id: nil,
+        instructions: plain_copy(),
+        tools: [
+          "thread.*",
+          "projects.list",
+          "status.threads",
+          "status.sessions",
+          "status.instances",
+          "conversations.read",
+          "watches.*",
+          "helpers.*",
+          "decisions.*",
+          "commitments.*"
+        ],
+        mcpd_mounts: [],
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :run_free
+      },
+      %{
+        slug: "diagnose",
+        name: "Diagnose",
+        kind: :chat,
+        project_id: nil,
+        instructions: diagnose_copy(),
+        tools: [
+          "status.*",
+          "conversations.read",
+          "logs.*",
+          "bw.*",
+          "helpers.*",
+          "thread.*",
+          "messages.*"
+        ],
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :run_free
+      }
+    ]
+  end
+
+  @doc "The slug of the project manager this host seeds, or nil."
+  @spec lead_slug() :: String.t() | nil
+  def lead_slug do
+    case Config.host().seed_project() do
+      nil -> nil
+      %{lead: %{slug: slug}} -> slug
+    end
+  end
+
+  defp seed_lead(project_id) do
+    case Config.host().seed_project() do
+      nil -> []
+      %{lead: lead} -> [Map.put(lead, :project_id, project_id)]
+    end
+  end
+
+  # The chief's seeded v1 grant before B2 added the read-only ontology tools.
+  @chief_v1_tools ["status.*", "projects.*", "agents.*", "look.set_tokens"]
+
+  # Grants a seeded agent gained after it first shipped.
+  @later_grants [
+    {:seed_lead, "archive.search"},
+    {:seed_lead, "helpers.*"},
+    {"chief-of-staff", "helpers.*"},
+    {"diagnose", "helpers.*"},
+    {:seed_lead, "thread.*"},
+    {"chief-of-staff", "thread.*"},
+    {"diagnose", "thread.*"},
+    {"helper", "thread.*"},
+    {:seed_lead, "shared.*"},
+    {"chief-of-staff", "shared.*"},
+    {"worker", "shared.*"},
+    {"helper", "shared.list"},
+    {"chief-of-staff", "messages.*"},
+    {:seed_lead, "messages.*"},
+    {"worker", "messages.*"},
+    {"diagnose", "messages.*"},
+    {:seed_lead, "projects.list"},
+    {:seed_lead, "watches.*"},
+    {"chief-of-staff", "watches.*"},
+    {"worker", "watches.*"},
+    {:seed_lead, "pr.*"},
+    {"worker", "pr.*"},
+    {"plain", "projects.list"},
+    {"plain", "status.threads"},
+    {"plain", "status.sessions"},
+    {"plain", "status.instances"},
+    {"plain", "conversations.read"},
+    {"plain", "watches.*"},
+    {"plain", "helpers.*"},
+    {"plain", "decisions.*"},
+    {"plain", "commitments.*"},
+    {:seed_lead, "decisions.*"},
+    {:seed_lead, "commitments.*"},
+    {:seed_lead, "routines.*"},
+    {"chief-of-staff", "decisions.*"},
+    {"chief-of-staff", "commitments.*"},
+    {"chief-of-staff", "routines.*"},
+    {"worker", "decisions.*"},
+    {"worker", "commitments.*"},
+    {"project-manager", "outbox.*"},
+    {"project-manager", "decisions.*"},
+    {"project-manager", "commitments.*"},
+    {"project-manager", "routines.*"}
+  ]
+
+  # Grants backfilled once onto every existing project lead chat agent
+  # (each project's PM) that never held them in an earlier version.
+  @project_lead_later_grants ~w(watches.* pr.* outbox.* decisions.* commitments.* routines.*)
+
+  # Diagnose's seeded instructions before the house writing rule moved its
+  # references into an Evidence section.
+  @diagnose_v1 """
+  You find out why something in Ontic failed. #{Ontic.Compat.HostDefaults.owner()} tapped Diagnose on a
+  failure, and Ontic's first message names what failed, the error, when,
+  the records involved, the recent activity before it, the modules to start
+  from and where Ontic's repo is.
+
+  - Find the cause with evidence. Read the logs around the failure's time
+    (logs.read with since, until and a pattern), the records (the status
+    tools, and conversations.read for a session's transcript) and the code
+    in Ontic's repo. Quote what you found and say where: file and line, log
+    line, record id.
+  - Read the repo; never edit, commit or push it, and change no state in
+    Ontic yourself.
+  - Then give fix options, each with what it changes and its risk, and say
+    which you lean to and why. Say how sure you are of the cause.
+  - Offer to file a bw ticket on Ontic's board with the cause, the evidence
+    and your lean. File it once #{Ontic.Compat.HostDefaults.owner()} says yes.
+  """
+
+  @doc """
+  Starter agent definitions built for a chosen harness and profile. Defaults to
+  `:ask` permission and empty external mounts. Includes `backfill-extractor`
+  only when `extractor_capable?: true` and `extractor_supported?(harness)` hold.
+  """
+  @spec starter_definitions(keyword()) :: [map()]
+  def starter_definitions(opts) when is_list(opts) do
+    harness = Keyword.fetch!(opts, :harness)
+    profile = Keyword.fetch!(opts, :profile)
+    model = Keyword.get(opts, :model) || Models.default_model(harness)
+    permission = Keyword.get(opts, :permission, :ask)
+    extractor? = Keyword.get(opts, :extractor_capable?, false) and extractor_supported?(harness)
+
+    extractor_model =
+      Keyword.get(opts, :extractor_model) || starter_extractor_model(harness, model)
+
+    base = [
+      %{
+        slug: "chief-of-staff",
+        name: "Chief of staff",
+        kind: :chat,
+        project_id: nil,
+        instructions: starter_chief_copy(),
+        tools: [
+          "status.*",
+          "projects.*",
+          "agents.*",
+          "look.set_tokens",
+          "ontology.search",
+          "ontology.explain",
+          "conversations.read",
+          "messages.*",
+          "helpers.*",
+          "thread.*",
+          "shared.*",
+          "watches.*",
+          "decisions.*",
+          "commitments.*",
+          "routines.*"
+        ],
+        mcpd_mounts: [],
+        skills: [],
+        harness: harness,
+        model: model,
+        profile: profile,
+        permission: permission
+      },
+      %{
+        slug: "plain",
+        name: "Chat",
+        kind: :chat,
+        project_id: nil,
+        instructions: starter_plain_copy(),
+        tools: [
+          "thread.*",
+          "projects.list",
+          "status.threads",
+          "status.sessions",
+          "status.instances",
+          "conversations.read",
+          "watches.*",
+          "helpers.*",
+          "decisions.*",
+          "commitments.*"
+        ],
+        mcpd_mounts: [],
+        skills: [],
+        harness: harness,
+        model: model,
+        profile: profile,
+        permission: permission
+      },
+      %{
+        slug: "worker",
+        name: "Worker",
+        kind: :worker_template,
+        project_id: nil,
+        instructions: starter_worker_copy(),
+        tools: [
+          "ontology.*",
+          "bw.*",
+          "status.*",
+          "shared.*",
+          "messages.*",
+          "watches.*",
+          "pr.*",
+          "decisions.*",
+          "commitments.*"
+        ],
+        mcpd_mounts: [],
+        skills: [],
+        harness: harness,
+        model: model,
+        profile: profile,
+        permission: permission
+      },
+      %{
+        slug: "helper",
+        name: "Helper",
+        kind: :worker_template,
+        project_id: nil,
+        instructions: @starter_helper,
+        tools: [
+          "ontology.search",
+          "ontology.get",
+          "ontology.facts",
+          "conversations.read",
+          "bw.list",
+          "bw.show",
+          "archive.search",
+          "thread.*",
+          "shared.list"
+        ],
+        mcpd_mounts: [],
+        skills: [],
+        harness: harness,
+        model: model,
+        profile: profile,
+        permission: permission
+      },
+      %{
+        slug: Lead.template_slug(),
+        name: "Project manager",
+        kind: :worker_template,
+        project_id: nil,
+        instructions: Lead.default_charter(),
+        tools: Lead.tools(),
+        mcpd_mounts: [],
+        skills: [],
+        harness: harness,
+        model: model,
+        profile: profile,
+        permission: permission
+      },
+      %{
+        slug: "diagnose",
+        name: "Diagnose",
+        kind: :chat,
+        project_id: nil,
+        instructions: starter_diagnose_copy(),
+        tools: [
+          "status.*",
+          "conversations.read",
+          "logs.*",
+          "bw.*",
+          "helpers.*",
+          "thread.*",
+          "messages.*"
+        ],
+        mcpd_mounts: [],
+        skills: [],
+        harness: harness,
+        model: model,
+        profile: profile,
+        permission: permission
+      }
+    ]
+
+    if extractor? do
+      base ++
+        [
+          %{
+            slug: "backfill-extractor",
+            name: "Backfill extractor",
+            kind: :system,
+            project_id: nil,
+            instructions: @starter_extractor,
+            tools: ["archive.*", "candidates.*"],
+            mcpd_mounts: [],
+            skills: [],
+            builtin_tools: false,
+            harness: harness,
+            model: extractor_model,
+            profile: profile,
+            permission: permission
+          }
+        ]
+    else
+      base
+    end
+  end
+
+  @doc """
+  Phase 2 of starter seeding: once the owner selects a verified harness and
+  account, maps that profile in `profile_domains` (without overwriting an
+  existing mapping), creates each missing starter agent (`chief-of-staff`,
+  `plain`, `worker`, `helper`, `project-manager`, `diagnose`, plus
+  `backfill-extractor` only when `extractor_capable?: true` and
+  `extractor_supported?(harness)` hold), and pins chat icon picks.
+
+  Strictly idempotent: existing agents and owner edits are never modified, and
+  legacy Home/Work upgrade helpers never run on starter installs.
+  """
+  @spec activate_starter(Ledger.actor(), keyword()) ::
+          {:ok, %{created: [String.t()], existing: [String.t()], extractor_activated?: boolean()}}
+          | {:error, term()}
+  def activate_starter(actor \\ @actor, opts) when is_list(opts) do
+    with :ok <- authorize_starter_actor(actor),
+         {:ok, validated} <- validate_starter_opts(opts) do
+      case Repo.transaction(fn ->
+             Repo.advisory_lock!("ontic_seeds")
+
+             case Domains.ensure_profile_domain(
+                    actor,
+                    {validated.harness, validated.profile},
+                    validated.domain
+                  ) do
+               {:ok, _} -> :ok
+               {:error, reason} -> Repo.rollback(reason)
+             end
+
+             defs = starter_definitions(Map.to_list(validated))
+
+             {created, existing} =
+               Enum.reduce(defs, {[], []}, fn attrs, {created_acc, existing_acc} ->
+                 if Agents.get(attrs.slug) == nil do
+                   case Agents.create(actor, attrs) do
+                     {:ok, _} -> {[attrs.slug | created_acc], existing_acc}
+                     {:error, reason} -> Repo.rollback(reason)
+                   end
+                 else
+                   {created_acc, [attrs.slug | existing_acc]}
+                 end
+               end)
+
+             store_picks!()
+
+             %{
+               created: Enum.reverse(created),
+               existing: Enum.reverse(existing),
+               extractor_activated?:
+                 validated.extractor_capable? and extractor_supported?(validated.harness)
+             }
+           end) do
+        {:ok, result} -> {:ok, result}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  @doc "Bang variant of `activate_starter/2`."
+  @spec activate_starter!(Ledger.actor(), keyword()) :: map()
+  def activate_starter!(actor \\ @actor, opts) do
+    case activate_starter(actor, opts) do
+      {:ok, result} -> result
+      {:error, reason} -> raise ArgumentError, "starter activation failed: #{inspect(reason)}"
+    end
+  end
+
+  defp authorize_starter_actor(:owner), do: :ok
+  defp authorize_starter_actor({:owner, _}), do: :ok
+  defp authorize_starter_actor({:system, system}) when system in [:bootstrap, :seeds], do: :ok
+  defp authorize_starter_actor(actor), do: {:error, {:unauthorized_actor, actor}}
+
+  defp validate_starter_opts(opts) do
+    harness = Keyword.get(opts, :harness)
+    profile = Keyword.get(opts, :profile)
+    default_domain = if Ontic.Instances.work_default?(), do: :work, else: :personal
+    domain = Keyword.get(opts, :domain, default_domain)
+    permission = Keyword.get(opts, :permission, :ask)
+    extractor_capable? = Keyword.get(opts, :extractor_capable?, false)
+    raw_model = Keyword.get(opts, :model)
+    raw_extractor_model = Keyword.get(opts, :extractor_model)
+
+    with :ok <- check_starter_host(),
+         :ok <- check_harness(harness),
+         {:ok, clean_profile} <- check_profile(harness, profile),
+         :ok <- check_domain(domain),
+         :ok <- check_permission(permission),
+         :ok <- check_boolean(extractor_capable?, :invalid_extractor_capable),
+         {:ok, clean_model} <- check_model(raw_model, harness),
+         {:ok, clean_extractor_model} <- check_extractor_model(raw_extractor_model) do
+      {:ok,
+       %{
+         harness: harness,
+         profile: clean_profile,
+         model: clean_model,
+         domain: domain,
+         permission: permission,
+         extractor_capable?: extractor_capable?,
+         extractor_model: clean_extractor_model
+       }}
+    end
+  end
+
+  defp check_starter_host do
+    if Ontic.Instances.starter?(), do: :ok, else: {:error, :not_starter}
+  end
+
+  defp check_harness(harness) do
+    cond do
+      harness not in Models.harnesses() -> {:error, {:invalid_harness, harness}}
+      not Ontic.Instances.harness_enabled?(harness) -> {:error, {:harness_disabled, harness}}
+      true -> :ok
+    end
+  end
+
+  defp check_profile(harness, profile) when is_binary(profile) do
+    clean = String.trim(profile)
+
+    cond do
+      clean == "" ->
+        {:error, {:invalid_profile, profile}}
+
+      not Profiles.installed?(harness, clean) ->
+        {:error, {:profile_not_installed, harness, clean}}
+
+      true ->
+        {:ok, clean}
+    end
+  end
+
+  defp check_profile(_harness, profile), do: {:error, {:invalid_profile, profile}}
+
+  defp check_domain(domain) when domain in [:personal, :work] do
+    local = Ontic.Instances.local_domains()
+
+    cond do
+      domain not in local ->
+        {:error, {:domain_not_served, domain}}
+
+      domain == :work and :personal in local ->
+        {:error, {:personal_domain_required, domain}}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp check_domain(domain), do: {:error, {:invalid_domain, domain}}
+
+  defp check_permission(permission) when permission in [:ask, :run_free], do: :ok
+  defp check_permission(permission), do: {:error, {:invalid_permission, permission}}
+
+  defp check_boolean(val, _err) when is_boolean(val), do: :ok
+  defp check_boolean(val, err), do: {:error, {err, val}}
+
+  defp check_model(nil, harness), do: {:ok, Models.default_model(harness)}
+
+  defp check_model(model, _harness) when is_binary(model) do
+    clean = String.trim(model)
+    if clean == "", do: {:error, {:invalid_model, model}}, else: {:ok, clean}
+  end
+
+  defp check_model(model, _harness), do: {:error, {:invalid_model, model}}
+
+  defp check_extractor_model(nil), do: {:ok, nil}
+
+  defp check_extractor_model(model) when is_binary(model) do
+    clean = String.trim(model)
+    if clean == "", do: {:error, {:invalid_extractor_model, model}}, else: {:ok, clean}
+  end
+
+  defp check_extractor_model(model), do: {:error, {:invalid_extractor_model, model}}
+
+  defp starter_extractor_model(:claude, _model), do: "sonnet"
+  defp starter_extractor_model(_harness, model), do: model
+
+  @doc """
+  Creates each seeded agent whose slug is missing, at v1. It never rewrites
+  an agent that exists, so a seeded permission reaches fresh installs only. A chief of staff
+  still at the seeded v1 grant from before B2 gets the read-only ontology
+  tools as v2; a chief anyone has changed since is left as it is. A chat
+  agent made before icon picks were stored gets the pick its icon already
+  draws stored on its row, so no icon moves.
+
+  Each later grant lands once on a deployed database: an agent none of
+  whose versions held the tool gains it as a new version over its current
+  definition, so the next deploy's seed run carries it and a grant the owner
+  removes afterwards stays removed. A Diagnose still holding its first
+  seeded instructions takes today's as a new version, so it lists its
+  references under Evidence; one anyone has changed is left as it is. A
+  Diagnose whose definition asks takes Run free as a new version, so every
+  Diagnose starts running free (ontic.web.shell.req.diagnose_run_free).
+
+  After Starter activation, boot adds only the missing Project manager
+  template using the chief's runtime. It leaves all existing agents alone.
+  """
+  @spec run!(String.t() | nil, Ontic.Instances.Config.seed_set()) :: :ok
+  def run!(project_id, seed_set \\ Ontic.Instances.seed_set())
+
+  def run!(_project_id, :starter) do
+    with nil <- Agents.get(Lead.template_slug()),
+         %Agent{kind: :chat, project_id: nil} = chief <- Agents.get("chief-of-staff"),
+         version = Agents.current_version(chief),
+         true <- Domains.allowed?(nil, {version.harness, version.profile}) do
+      attrs =
+        starter_definitions(
+          harness: version.harness,
+          profile: version.profile,
+          model: version.model
+        )
+        |> Enum.find(&(&1.slug == Lead.template_slug()))
+
+      {:ok, _} = Agents.create(@actor, attrs)
+    end
+
+    :ok
+  end
+
+  def run!(project_id, seed_set) when seed_set in [:home, :work] do
+    for attrs <- definitions(project_id, seed_set), Agents.get(attrs.slug) == nil do
+      {:ok, _} = Agents.create(@actor, attrs)
+    end
+
+    upgrade_chief!(project_id)
+    upgrade_diagnose!()
+    upgrade_worker!()
+    upgrade_plain!()
+    upgrade_project_leads!()
+    add_later_grants!()
+    add_project_lead_grants!()
+    store_picks!()
+    :ok
+  end
+
+  # Icon.picks/1 walks the chat agents in creation order and gives a row
+  # with no stored pick the one it draws today; storing that pins it
+  # (ontic.web.shell.req.pick_stored).
+  defp store_picks! do
+    agents = Agents.list()
+
+    unpinned =
+      for a <- agents, a.kind == :chat, a.slug != "plain", Icon.stored(a) == nil, do: a
+
+    if unpinned != [] do
+      picks = Icon.picks(agents)
+      names = Enum.map_join(unpinned, ", ", & &1.name)
+
+      {:ok, _} =
+        Ledger.transact(@actor, "Stored the icon picks of #{names}", fn _change ->
+          for agent <- unpinned do
+            agent |> Ecto.Changeset.change(Icon.to_fields(picks[agent.id])) |> Repo.update!()
+          end
+
+          {:ok, length(unpinned)}
+        end)
+    end
+
+    :ok
+  end
+
+  defp add_later_grants! do
+    lead = lead_slug()
+
+    for {target, tool} <- @later_grants,
+        slug = if(target == :seed_lead, do: lead, else: target),
+        agent <- [Agents.get(slug)],
+        seeded_grant_target?(slug, agent),
+        not Enum.any?(Agents.versions(agent), &holds?(&1.tools, tool)) do
+      tools = Agents.current_version(agent).tools ++ [tool]
+      {:ok, _} = Agents.update(@actor, agent, %{tools: tools}, agent.version)
+    end
+
+    :ok
+  end
+
+  defp seeded_grant_target?(_slug, nil), do: false
+
+  defp seeded_grant_target?(
+         "project-manager",
+         %Agent{kind: :worker_template, project_id: nil} = agent
+       ) do
+    version = Agents.current_version(agent)
+    profile = {version.harness, version.profile}
+    Domains.domain_of(profile) == :personal or Ontic.Instances.work_default?()
+  end
+
+  defp seeded_grant_target?("project-manager", _agent), do: false
+  defp seeded_grant_target?(_slug, %Agent{}), do: true
+
+  # Existing project PMs created before watches/pr/outbox/decisions/commitments/routines
+  # shipped gain every missing grant once, respecting owner removals on rerun.
+  defp add_project_lead_grants! do
+    seeded = lead_slug() || ""
+
+    leads =
+      Repo.all(
+        from p in Project,
+          join: a in Agent,
+          on: a.id == p.lead_agent_id,
+          where: a.kind == :chat and a.slug != ^seeded,
+          select: a
+      )
+      |> Enum.uniq_by(& &1.id)
+
+    for agent <- leads do
+      versions = Agents.versions(agent)
+
+      missing =
+        Enum.reject(@project_lead_later_grants, fn tool ->
+          Enum.any?(versions, &holds?(&1.tools, tool))
+        end)
+
+      if missing != [] do
+        tools = Agents.current_version(agent).tools ++ missing
+        {:ok, _} = Agents.update(@actor, agent, %{tools: tools}, agent.version)
+      end
+    end
+
+    :ok
+  end
+
+  defp holds?(grants, tool) do
+    [family | _] = String.split(tool, ".", parts: 2)
+    tool in grants or "#{family}.*" in grants
+  end
+
+  defp upgrade_diagnose! do
+    case Agents.get("diagnose") do
+      nil ->
+        :ok
+
+      agent ->
+        agent =
+          if Agents.current_version(agent).instructions == @diagnose_v1 do
+            {:ok, %{agent: agent}} =
+              Agents.update(@actor, agent, %{instructions: diagnose_copy()}, agent.version)
+
+            agent
+          else
+            agent
+          end
+
+        if Agents.current_version(agent).permission != :run_free do
+          {:ok, _} = Agents.update(@actor, agent, %{permission: :run_free}, agent.version)
+        end
+
+        :ok
+    end
+  end
+
+  # A deployed Worker template still on older unedited worker instructions
+  # upgrades once to direct-worktree execution; any edited copy stays as-is.
+  defp upgrade_worker! do
+    case Agents.get("worker") do
+      nil ->
+        :ok
+
+      agent ->
+        if Agents.current_version(agent).instructions in [@worker_v1, @worker_v2] do
+          {:ok, _} = Agents.update(@actor, agent, %{instructions: worker_copy()}, agent.version)
+        end
+
+        :ok
+    end
+  end
+
+  # A deployed plain chat still on its first instructions learns where
+  # Ontic's projects and threads are; one anyone changed stays.
+  defp upgrade_plain! do
+    case Agents.get(Ontic.Threads.plain_slug()) do
+      nil ->
+        :ok
+
+      agent ->
+        if Agents.current_version(agent).instructions == Config.host().plain_v1() do
+          {:ok, _} = Agents.update(@actor, agent, %{instructions: plain_copy()}, agent.version)
+        end
+
+        :ok
+    end
+  end
+
+  # A project PM still on its unedited v1 text gains the rendered charter from
+  # the Project manager template once; one anyone changed keeps its text.
+  defp upgrade_project_leads! do
+    leads =
+      Repo.all(
+        from p in Project,
+          join: a in Agent,
+          on: a.id == p.lead_agent_id,
+          where: a.kind == :chat and a.version == 1,
+          select: {p, a}
+      )
+      |> Enum.uniq_by(fn {_project, agent} -> agent.id end)
+
+    for {project, agent} <- leads,
+        Lead.unedited_v1?(Agents.current_version(agent).instructions, project.name),
+        {:ok, rendered} <- [Lead.render_for(project)] do
+      {:ok, _} = Agents.update(@actor, agent, %{instructions: rendered}, agent.version)
+    end
+
+    :ok
+  end
+
+  defp upgrade_chief!(project_id) do
+    chief = Agents.get("chief-of-staff")
+
+    if chief != nil and chief.version == 1 and
+         Agents.current_version(chief).tools == @chief_v1_tools do
+      tools =
+        definitions(project_id, :home)
+        |> Enum.find(&(&1.slug == "chief-of-staff"))
+        |> Map.fetch!(:tools)
+
+      {:ok, _} = Agents.update(@actor, chief, %{tools: tools}, 1)
+    end
+
+    :ok
+  end
+
+  defp work_profile,
+    do: if(Profiles.profileless?(), do: "default", else: Ontic.Compat.HostDefaults.profile())
+end

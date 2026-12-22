@@ -1,0 +1,71 @@
+#!/bin/sh
+# A fake bw for tests. Put this directory first on the PATH given to
+# Ontic.Bw.CLI. Each run appends its argv to FAKE_BW_LOG, when set, as one
+# line with the arguments separated by the unit separator (0x1f).
+#
+#   create   prints a ticket with the id FAKE_BW_ID (default app-9z1)
+#   show     prints the ticket named by the argument after "show"
+#   list     prints one ticket, app-3k2
+#   update   prints the ticket named by the argument after "update"
+#   label    prints the ticket named by the argument after "label"
+#
+# FAKE_BW_FAIL=1 makes every command print an error and exit 1.
+# FAKE_BW_SLEEP=<seconds> makes every command sleep that long first, in a
+# child process whose pid goes to FAKE_BW_CHILD_PID, when set.
+
+if [ -n "${FAKE_BW_LOG:-}" ]; then
+  first=1
+  for arg in "$@"; do
+    if [ "$first" = 1 ]; then first=0; else printf '\037' >>"$FAKE_BW_LOG"; fi
+    printf '%s' "$arg" >>"$FAKE_BW_LOG"
+  done
+  printf '\n' >>"$FAKE_BW_LOG"
+fi
+
+if [ -n "${FAKE_BW_SLEEP:-}" ]; then
+  sleep "$FAKE_BW_SLEEP" &
+  [ -n "${FAKE_BW_CHILD_PID:-}" ] && echo $! >"$FAKE_BW_CHILD_PID"
+  wait $!
+fi
+
+if [ "${FAKE_BW_FAIL:-}" = 1 ]; then
+  echo "error: the fake bw was told to fail" >&2
+  exit 1
+fi
+
+if [ "${FAKE_BW_FAIL_ONCE:-}" ] && [ ! -f "$FAKE_BW_FAIL_ONCE" ]; then
+  touch "$FAKE_BW_FAIL_ONCE"
+  printf 'error: could not write the board\n%s\n' "$FAKE_BW_TRANSIENT" >&2
+  exit 1
+fi
+
+[ "$1" = "-C" ] && shift 2
+command="$1"
+shift
+
+ticket() {
+  printf '{"id": "%s", "title": "A ticket from the fake bw", "status": "open", "labels": [], "priority": 2, "type": "task"}\n' "$1"
+}
+
+case "$command" in
+  create) ticket "${FAKE_BW_ID:-app-9z1}" ;;
+  show)
+    if [ -n "${FAKE_BW_SHOW:-}" ]; then printf '%s\n' "$FAKE_BW_SHOW"; else ticket "$1"; fi
+    ;;
+  update | label | comment) ticket "$1" ;;
+  list)
+    if [ -n "${FAKE_BW_LIST:-}" ]; then
+      printf '%s\n' "$FAKE_BW_LIST"
+    else
+      printf '['; ticket app-3k2 | tr -d '\n'; printf ']\n'
+    fi
+    ;;
+  sync)
+    if [ "$#" -ne 0 ] || [ "${GIT_DIR+x}${GIT_WORK_TREE+x}${GIT_COMMON_DIR+x}${GIT_NAMESPACE+x}" ]; then
+      echo "sync received extra arguments or git overrides" >&2
+      exit 1
+    fi
+    echo "Synced"
+    ;;
+  *) echo "error: the fake bw does not know $command" >&2; exit 1 ;;
+esac

@@ -1,0 +1,8 @@
+{
+  "_comment": "Modeled, not recorded: S0a and later probes saw no Grok quota error. The shape follows the API error text Grok recorded for a 503 in retry_state_503.jsonl, with status 429 and no reset time in its text.",
+  "error": {
+    "code": -32603,
+    "message": "Internal error",
+    "data": "API error (status 429 Too Many Requests): resource_exhausted: You have run out of credits for this billing period."
+  }
+}

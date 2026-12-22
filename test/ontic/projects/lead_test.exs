@@ -1,0 +1,185 @@
+defmodule Ontic.Projects.LeadTest do
+  # Projects.Lead.ensure/3 makes a project's manager once, on a profile the
+  # domain rule allows and this host has, and adds the repo's board off
+  # Home only when the catalog vouches for it. Domains.default_runtime/1
+  # picks that profile.
+  use Ontic.DataCase, async: true
+
+  @moduletag :projects
+
+  import Ecto.Query, only: [from: 2]
+  import Ontic.ToolsHelpers, only: [put_env: 2]
+
+  alias Ontic.{Agents, Domains, HostCatalog, Projects}
+  alias Ontic.Agents.Agent
+  alias Ontic.Pending.Item
+  alias Ontic.Projects.{Lead, Project}
+  alias Ontic.Repos.Catalog
+
+  setup do
+    on_exit(&Catalog.reset!/0)
+    Catalog.reset!()
+    :ok
+  end
+
+  defp project!(domain, attrs \\ %{}) do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(
+        :owner,
+        Map.merge(%{name: "Repo #{u}", slug: "repo-#{u}", domain: domain}, attrs)
+      )
+
+    project
+  end
+
+  defp waiting,
+    do: Repo.aggregate(from(i in Item, where: i.kind in [:report, :agent_changed]), :count)
+
+  @tag spec: "ontic.agents.project_lead"
+  test "makes one standard PM once, even when two taps race, and nothing waits on Home" do
+    project = project!(:work)
+    before = waiting()
+
+    results =
+      for _ <- 1..2,
+          do: Task.async(fn -> Lead.ensure(:owner, project) end)
+
+    [{:ok, a}, {:ok, b}] = Task.await_many(results, 10_000)
+    assert a.id == b.id
+    assert {:ok, %Agent{id: id}} = Lead.ensure(:owner, project.id)
+    assert id == a.id
+
+    assert Repo.aggregate(from(g in Agent, where: g.project_id == ^project.id), :count) == 1
+    assert Repo.get!(Project, project.id).lead_agent_id == a.id
+
+    assert %Agent{kind: :chat, slug: slug, name: name} = a
+    assert slug == project.slug <> "-pm"
+    assert name == project.name <> " PM"
+
+    version = Agents.current_version(a)
+
+    assert %{
+             builtin_tools: true,
+             permission: :run_free,
+             mcpd_mounts: mounts,
+             skills: skills,
+             harness: :claude,
+             profile: "work"
+           } = version
+
+    assert mounts == Lead.work_mounts()
+    assert skills == Lead.work_skills()
+    assert "projects.list" in version.tools
+    assert "bw.*" in version.tools
+    assert "outbox.*" in version.tools
+    assert "watches.*" in version.tools
+    assert "pr.*" in version.tools
+    assert "decisions.*" in version.tools
+    assert "commitments.*" in version.tools
+    assert "routines.*" in version.tools
+    assert waiting() == before
+  end
+
+  @tag spec: "ontic.agents.project_lead"
+  test "filters default work mounts and skills against the host catalog and keeps personal PMs clear of work mounts" do
+    HostCatalog.put_for_test(%{
+      checked_at: DateTime.utc_now(),
+      mounts: [
+        %{name: "slack", profiles: nil},
+        %{name: "jira", profiles: ["claude-work"]},
+        %{name: "sentry", profiles: ["codex-work"]},
+        %{name: "sql-mcp", profiles: nil}
+      ],
+      skills: [
+        %{name: "sql-query", description: "DB", link: :ok},
+        %{name: "remote-shell", description: "EKS", link: :broken}
+      ],
+      mounts_error: nil,
+      skills_error: nil
+    })
+
+    work = project!(:work)
+    {:ok, work_pm} = Lead.ensure(:owner, work)
+    work_v = Agents.current_version(work_pm)
+
+    assert work_v.mcpd_mounts == ["slack", "jira", "sql-mcp"]
+    assert work_v.skills == ["sql-query"]
+
+    personal = project!(:personal)
+    {:ok, personal_pm} = Lead.ensure(:owner, personal)
+    personal_v = Agents.current_version(personal_pm)
+
+    assert personal_v.mcpd_mounts == []
+    assert personal_v.skills == []
+  end
+
+  @tag spec: "ontic.domains.req.default_runtime"
+  test "the default runtime follows the domain, and a host without the profile falls back or refuses" do
+    assert {:ok, %{harness: :claude, model: "opus", profile: "work"}} =
+             Domains.default_runtime(:work)
+
+    assert {:ok, %{harness: :claude, profile: "personal"}} = Domains.default_runtime(:personal)
+    assert {:ok, %{profile: "personal"}} = Domains.default_runtime(nil)
+
+    # A host whose registry holds only the work profile, with no agy shim.
+    root = Ontic.TestTmp.dir!("profiles")
+    home = Path.join(root, "work-home")
+    File.mkdir_p!(Path.join(root, "claude-profiles"))
+
+    File.write!(
+      Path.join([root, "claude-profiles", "config.json"]),
+      Jason.encode!(%{"profiles" => %{"work" => %{"config_dir" => home}}})
+    )
+
+    put_env(Ontic.Runtime.Profiles, root: root, check_installed: true)
+    put_env(Ontic.Ops.Health, shims: [])
+
+    assert {:ok, %{profile: "work"}} = Domains.default_runtime(:work)
+    assert {:error, {:no_allowed_profile, :personal}} = Domains.default_runtime(:personal)
+
+    project = project!(:personal)
+    assert {:error, {:no_allowed_profile, :personal}} = Lead.ensure(:owner, project)
+    assert Repo.get!(Project, project.id).lead_agent_id == nil
+    refute Repo.exists?(from(g in Agent, where: g.project_id == ^project.id))
+
+    # An agy shim on disk makes Antigravity's one account available.
+    agy = Path.join(root, "agy")
+    File.write!(agy, "")
+    put_env(Ontic.Ops.Health, shims: [agy])
+
+    assert {:ok, %{harness: :antigravity, profile: "personal", model: "gemini-4-neon"}} =
+             Domains.default_runtime(:personal)
+
+    # A configured default the host lacks falls back to the table.
+    put_env(Ontic.Domains, defaults: %{work: {:codex, "gpt-6.2-sol", "work"}})
+    assert {:ok, %{harness: :claude, profile: "work"}} = Domains.default_runtime(:work)
+  end
+
+  @tag spec: "ontic.agents.seed_project_manager_template"
+  test "default charter is generic and unknown placeholders are refused instead of rendered blank" do
+    charter = Lead.default_charter()
+    assert Lead.unknown_placeholders(charter) == []
+
+    for forbidden <- [
+          "needs-owner",
+          "support triage",
+          "project manager for ontic"
+        ] do
+      refute String.contains?(String.downcase(charter), forbidden),
+             "default charter contained #{inspect(forbidden)}"
+    end
+
+    project = project!(:personal, %{name: "Solo App"})
+
+    assert Lead.unknown_placeholders("Hi {{project}} on {{host}} for {{team}} and {{host}}") ==
+             ["host", "team"]
+
+    assert {:error, {:unknown_placeholders, ["host"]}} =
+             Lead.render_charter("Deploy {{project}} to {{host}}.", project)
+
+    assert {:error, {:unknown_placeholders, [""]}} =
+             Lead.render_charter("Blank {{}} placeholder.", project)
+  end
+end

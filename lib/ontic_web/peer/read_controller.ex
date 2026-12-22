@@ -1,0 +1,932 @@
+defmodule OnticWeb.Peer.ReadController do
+  @moduledoc """
+  What this machine tells a peer about itself, on the agent endpoint
+  behind `OnticWeb.Peer.PeerAuth` with the operator scope only
+  (ontic.access.req.peer_read_api). Every route reads; none writes.
+
+    * `GET /peer/v1/snapshot` - what waits on the owner here, the agents'
+      states, the workers and what this machine can do, from local rows
+      only, at most 256 KiB. Waiting items are never cut; when the rest
+      runs over, the oldest finished workers go first, and `truncated`
+      counts what was cut. Each agent and worker carries a stable `key`
+      (`chat:<agent id>`, `thread:<thread id>` or `worker:<ticket ref>`)
+      and each row its `domain` (`work`, `personal` or null when it has
+      none). `?domains=work` or `?domains=personal` leaves out the other
+      domain's rows, so a machine under that focus holds none of them
+      (ontic.domains.req.peer_domains). Its capabilities name the shared
+      skills and the mcpd mounts, leaving out the mounts that serve only
+      the other domain when the reading machine's key serves one, and
+      `home_actions` says it takes Mark handled, Settle and Restore on
+      the rows Home settles (ontic.attention.remote_home_actions).
+    * `GET /peer/v1/events` - server-sent events: `ready` when the stream
+      opens, then `invalidate` at most every 200 ms after a local change
+      on attention, threads, workers or the host catalog, `outbox` at once when an agent
+      here queues a message for the reading machine
+      (`Ontic.Fleet.Outbox`), and a comment heartbeat every 15 s. It
+      never listens on `fleet`, so a peer's own updates never come back
+      to it.
+    * `GET /peer/v1/projects/:slug`, `GET /peer/v1/sessions/:id` (turns
+      a page at a time) and `GET /peer/v1/tickets/:ref` (a lookup on the
+      listed boards that opens nothing).
+  """
+  use OnticWeb, :controller
+
+  import Ecto.Query, only: [from: 1, from: 2]
+
+  alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers}
+  alias Ontic.Agents.{Agent, Icon, Presence}
+  alias Ontic.Fleet.{Outbox, Peer, Remote}
+  alias Ontic.Flows.{Run, Step}
+  alias Ontic.Mcpd.Poller
+  alias Ontic.Projects.Project
+  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Threads.Thread
+  alias Ontic.Workers.Worker
+  alias OnticWeb.DomainFocus
+
+  @coalesce_ms 200
+  @heartbeat_ms to_timeout(second: 15)
+  @turns_page 50
+  @turns_max 200
+  @finished ~w(merged stopped ended ended_early failed)
+  @ended_pr_window_seconds 7 * 86_400
+  @safe_merge_states ~w(clean dirty blocked behind unstable has_hooks unknown draft)
+
+  ## Snapshot
+
+  def snapshot(conn, params) do
+    snapshot =
+      build_snapshot(
+        DateTime.utc_now(),
+        focus(params["domains"]),
+        key_focus(conn.assigns[:peer_domains])
+      )
+
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(200, Jason.encode!(fit(snapshot, Peer.snapshot_max())))
+  end
+
+  # The focus a `domains` parameter asks for: one domain, else everything.
+  defp focus(domains) when is_binary(domains) do
+    case String.split(domains, ",", trim: true) do
+      ["work"] -> :work
+      ["personal"] -> :personal
+      _both_or_neither -> :all
+    end
+  end
+
+  defp focus(_none), do: :all
+
+  # The domains the reading machine's key serves: both, one, or none when
+  # peers.json does not list it or cannot be read. A work-only machine never
+  # learns the names of personal mounts, whatever it asks for, and a machine
+  # Ontic cannot place learns none.
+  defp key_focus(domains) when is_list(domains) do
+    case {:work in domains, :personal in domains} do
+      {true, true} -> :all
+      {true, false} -> :work
+      {false, true} -> :personal
+      {false, false} -> :none
+    end
+  end
+
+  defp key_focus(_unknown), do: :none
+
+  @doc """
+  This machine's snapshot before it is fitted to the size cap, its rows
+  under `focus`: everything under All, else the rows of the focused
+  domain and the rows with none. Its capabilities name the shared skills
+  and the mcpd mounts from the host catalog's last scan, the mounts only
+  those that serve `key_focus`, the one domain the reading machine's key
+  serves (`Ontic.Fleet.Remote.serves?/3`). Each list is null until the
+  catalog has scanned it cleanly, and the mounts are null for a key that
+  serves no domain (`:none`), so the reading machine marks nothing missing
+  from a list it never got.
+  """
+  @spec build_snapshot(DateTime.t(), DomainFocus.focus(), DomainFocus.focus() | :none) ::
+          map()
+  def build_snapshot(now \\ DateTime.utc_now(), focus \\ :all, key_focus \\ :all) do
+    attention = Attention.state(now: now, fleet: false)
+    rows = for row <- attention.rows, local?(row), do: row
+    views = Workers.list(nil, now)
+
+    lookup =
+      DomainFocus.lookup(
+        sessions: DomainFocus.row_sessions(rows),
+        boards: Enum.any?(rows, &(&1.kind == :bw))
+      )
+
+    workers = workers_json(views)
+    by_ref = Map.new(workers, &{&1["ref"], &1["domain"]})
+    threads = project_threads(attention.agents)
+
+    keep = fn json -> DomainFocus.matches?(domain_atom(json["domain"]), focus) end
+    pr_filter = effective_domain_filter(focus, key_focus)
+    pr_keep = fn json -> matches_domain_filter?(domain_atom(json["domain"]), pr_filter) end
+    host = HostCatalog.snapshot()
+    domains = Ontic.Domains.snapshot(nil)
+
+    profiles =
+      Map.new(host.profiles, fn {harness, names} ->
+        {harness, Enum.reject(names, &Ontic.Domains.disabled?(domains, {harness, &1}))}
+      end)
+
+    pr_watches = pr_watches_json(now) |> Enum.filter(pr_keep)
+    flows = flows_json() |> Enum.filter(pr_keep)
+    outbox_summary = outbox_summary_json(pr_filter)
+
+    %{
+      "instance" => Instances.name(),
+      "at" => now,
+      "build" => build_json(),
+      "waiting" =>
+        rows |> Enum.map(&row_json(&1, DomainFocus.domain_of(&1, lookup))) |> Enum.filter(keep),
+      "agents" =>
+        attention.agents
+        |> Enum.map(&agent_json(&1, lookup, by_ref, threads))
+        |> Enum.filter(keep),
+      "workers" => workers |> Enum.filter(keep) |> newest_first(),
+      "flows" => flows,
+      "pr_watches" => pr_watches,
+      "outbox_summary" => outbox_summary,
+      "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0},
+      "follower" => follower(),
+      "capabilities" => %{
+        "harnesses" => Instances.enabled_harnesses(),
+        "profiles" => profiles,
+        "skills" => if(scanned?(host, :skills_error), do: Enum.map(host.skills, & &1.name)),
+        "mounts" => if(scanned?(host, :mounts_error), do: mount_names(host.mounts, key_focus)),
+        "boards" => Ontic.Bw.boards(),
+        "mcpd_cards" => match?(:ok, Poller.status()),
+        "worker_cap" => Workers.cap(),
+        "backfill_sessions" => true,
+        "backfill_harnesses" => Enum.map(Ontic.Archive.harnesses(), &Atom.to_string/1),
+        "backfill_tail" => true,
+        "home_actions" => true,
+        "pr_watches" => true,
+        "flows" => true
+      }
+    }
+  end
+
+  defp scanned?(host, error_key), do: host.checked_at != nil and Map.get(host, error_key) == nil
+
+  defp mount_names(_mounts, :none), do: nil
+  defp mount_names(mounts, :all), do: Enum.map(mounts, & &1.name)
+
+  defp mount_names(mounts, domain) do
+    domains = Ontic.Domains.snapshot(nil)
+    for mount <- mounts, Remote.serves?(mount.profiles, domain, domains), do: mount.name
+  end
+
+  @doc """
+  Fits `snapshot` under `max` bytes of JSON. Waiting items always stay.
+  Finished workers go first, oldest first, then the other workers, then
+  agents, each counted under `truncated`.
+  """
+  @spec fit(map(), pos_integer()) :: map()
+  def fit(snapshot, max) do
+    {finished, active} = Enum.split_with(snapshot["workers"], &(&1["state"] in @finished))
+
+    snapshot
+    |> Map.put("workers", active ++ finished)
+    |> shrink("workers", max)
+    |> shrink("pr_watches", max)
+    |> shrink("flows", max)
+    |> shrink("agents", max)
+  end
+
+  defp shrink(snapshot, field, max) do
+    list = Map.get(snapshot, field)
+
+    if not is_list(list) or list == [] or byte_size(Jason.encode!(snapshot)) <= max do
+      snapshot
+    else
+      # The list is newest first within each part, so the last entry is the
+      # one to cut.
+      snapshot
+      |> Map.update!(field, &Enum.drop(&1, -1))
+      |> update_in(["truncated", Access.key(field, 0)], &(&1 + 1))
+      |> shrink(field, max)
+    end
+  end
+
+  # FC2b merges peers' rows into the attention state; a snapshot carries
+  # only what started here.
+  defp local?(row), do: Map.get(row.data, :instance) in [nil]
+
+  defp domain_atom(domain) when domain in [:work, :personal], do: domain
+  defp domain_atom("work"), do: :work
+  defp domain_atom("personal"), do: :personal
+  defp domain_atom(_none), do: nil
+
+  # The ids of the project threads among the agents' rows, whose slug is
+  # the thread's id, in one query.
+  defp project_threads(agents) do
+    ids = for %{slug: slug} <- agents, match?({:ok, _}, Ontic.UUID.cast_text(slug)), do: slug
+
+    if ids == [],
+      do: MapSet.new(),
+      else:
+        MapSet.new(Repo.all(from t in Ontic.Threads.Thread, where: t.id in ^ids, select: t.id))
+  end
+
+  # Each waiting item carries what its object shows and the digest of it,
+  # which a decision sent back must match (ontic.attention.remote_approvals).
+  defp row_json(row, domain) do
+    detail = OnticWeb.Peer.OperatorController.detail(row)
+
+    %{
+      "domain" => domain,
+      "id" => row.id,
+      "group" => row.group,
+      "kind" => row.kind,
+      "source" => row.source,
+      "title" => row.title,
+      "action" => row.action,
+      "at" => row.at,
+      "who" => row.who[:name],
+      "session_id" => row_session(row),
+      "mark" => pick_json(row.who[:pick]),
+      "detail" => detail,
+      "digest" => detail && Remote.digest(detail)
+    }
+  end
+
+  # The session a hold or an item came from, so the other machine stands
+  # it in that session's thread whatever the thread is named.
+  defp row_session(%{data: %{hold: %{session_id: id}}}), do: id
+  defp row_session(%{data: %{item: %{refs: %{"session_id" => id}}}}), do: id
+  defp row_session(_row), do: nil
+
+  # An agent's stable key and its domain: a worker's agent takes its
+  # worker's, the others their lookup's.
+  defp agent_json(agent, lookup, workers, threads) do
+    {key, domain} =
+      cond do
+        MapSet.member?(threads, agent.slug) ->
+          {"thread:" <> agent.slug, DomainFocus.domain_of(agent, lookup)}
+
+        Map.has_key?(workers, agent.slug) ->
+          {"worker:" <> agent.slug, workers[agent.slug]}
+
+        true ->
+          {"chat:" <> (agent.agent_id || agent.slug), DomainFocus.domain_of(agent, lookup)}
+      end
+
+    %{
+      "key" => key,
+      "domain" => domain,
+      "slug" => agent.slug,
+      "name" => agent.name,
+      "presence" => agent.presence,
+      "harness" => agent.harness,
+      "last_active_at" => agent.last_active_at,
+      "session_id" => agent.session_id,
+      "mark" => pick_json(agent.mark)
+    }
+  end
+
+  # An agent's or a worker's stored pick, so a peer draws the same mark.
+  defp pick_json(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
+  defp pick_json(_tile), do: nil
+
+  defp workers_json(views) do
+    ids = for %{worker: %{ticket_key_id: id}} <- views, not is_nil(id), do: id
+    keys = Ontic.Bw.TicketKey.peer_keys(ids)
+    Enum.map(views, &worker_json(&1, keys))
+  end
+
+  defp worker_json(view, keys) do
+    worker = view.worker
+
+    %{
+      "key" => "worker:" <> view.id,
+      "domain" => (view.project && view.project.domain) || worker.domain,
+      "ref" => view.id,
+      "ticket_id" => worker.ticket_id || view.id,
+      "board_key" => keys[worker.ticket_key_id],
+      "title" => worker.title,
+      "state" => to_string(view.state),
+      "stage" => worker.stage && to_string(worker.stage),
+      "last_action" => last_action(view.last),
+      "project" => view.project && view.project.slug,
+      "session_id" => view.session && view.session.id,
+      "harness" => view.session && view.session.harness,
+      "mark" => pick_json(Ontic.Agents.Icon.mark_for(worker)),
+      "at" => worker.stopped_at || worker.merged_at || worker.started_at || worker.inserted_at
+    }
+  end
+
+  defp last_action({verb, object, _at}), do: String.trim("#{verb} #{object}")
+  defp last_action(_none), do: nil
+
+  defp newest_first(workers), do: Enum.sort_by(workers, & &1["at"], {:desc, DateTime})
+
+  defp effective_domain_filter(focus, :all), do: focus
+  defp effective_domain_filter(focus, :none), do: focus
+  defp effective_domain_filter(:all, key_focus), do: key_focus
+  defp effective_domain_filter(focus, key_focus) when focus == key_focus, do: focus
+  defp effective_domain_filter(_focus, _key_focus), do: :none
+
+  defp matches_domain_filter?(_domain, :none), do: false
+  defp matches_domain_filter?(domain, filter), do: DomainFocus.matches?(domain, filter)
+
+  # Domain-filtered PR watches for peer snapshots: strict safe enums/counts/metadata
+  # only (never GitHub-authored title, head_ref, or check names/URLs) so the
+  # cross-machine prompt-injection wall stays intact.
+  defp pr_watches_json(now) do
+    watches =
+      PrWatcher.list()
+      |> Enum.filter(fn w ->
+        if w.status in [:merged, :closed, :stopped] do
+          ended_at = w.state_changed_at || w.updated_at || w.inserted_at
+          is_nil(ended_at) or DateTime.diff(now, ended_at, :second) <= @ended_pr_window_seconds
+        else
+          true
+        end
+      end)
+
+    if watches == [] do
+      []
+    else
+      target_ctx = load_pr_target_context(watches)
+
+      watches
+      |> Enum.map(&pr_watch_json(&1, target_ctx))
+      |> Enum.sort_by(fn row ->
+        {if(row["status"] in ["active", "paused", "errored"], do: 0, else: 1), row["repo_slug"],
+         row["pr_number"], row["id"]}
+      end)
+    end
+  end
+
+  defp load_pr_target_context(watches) do
+    agent_ids = for w <- watches, w.target_kind == :agent, uniq: true, do: w.target_ref
+    thread_ids = for w <- watches, w.target_kind == :thread, uniq: true, do: w.target_ref
+    worker_refs = for w <- watches, w.target_kind == :worker, uniq: true, do: w.target_ref
+
+    threads =
+      if thread_ids == [],
+        do: [],
+        else:
+          Repo.all(
+            from t in Thread,
+              where: t.id in ^thread_ids,
+              select: %{id: t.id, title: t.title, agent_id: t.agent_id, project_id: t.project_id}
+          )
+
+    all_agent_ids = Enum.uniq(agent_ids ++ Enum.map(threads, & &1.agent_id))
+
+    agents =
+      if all_agent_ids == [],
+        do: [],
+        else:
+          Repo.all(
+            from a in Agent,
+              where: a.id in ^all_agent_ids,
+              select: %{
+                id: a.id,
+                slug: a.slug,
+                name: a.name,
+                project_id: a.project_id,
+                icon_shape: a.icon_shape,
+                icon_hue: a.icon_hue
+              }
+          )
+
+    workers =
+      if worker_refs == [],
+        do: [],
+        else:
+          Repo.all(
+            from w in Worker,
+              where: w.ticket_ref in ^worker_refs,
+              select: %{
+                ticket_ref: w.ticket_ref,
+                title: w.title,
+                project_id: w.project_id,
+                icon_shape: w.icon_shape,
+                icon_hue: w.icon_hue
+              }
+          )
+
+    projects =
+      Repo.all(
+        from p in Project,
+          select: %{id: p.id, slug: p.slug, repo_key: p.repo_key, lead_agent_id: p.lead_agent_id}
+      )
+
+    %{
+      agents: Map.new(agents, &{&1.id, &1}),
+      threads: Map.new(threads, &{&1.id, &1}),
+      workers: Map.new(workers, &{&1.ticket_ref, &1}),
+      projects_by_id: Map.new(projects, &{&1.id, &1}),
+      projects_by_repo:
+        for(
+          p <- projects,
+          is_binary(p.repo_key),
+          slug = p.repo_key |> String.trim() |> String.downcase(),
+          slug != "",
+          into: %{},
+          do: {slug, p.slug}
+        ),
+      projects_by_lead:
+        for(p <- projects, is_binary(p.lead_agent_id), into: %{}, do: {p.lead_agent_id, p.slug})
+    }
+  end
+
+  defp pr_watch_json(w, ctx) do
+    d = if is_map(w.details), do: w.details, else: %{}
+    {target_name, target_mark, target_project} = resolve_pr_target(w, ctx)
+    repo_project = ctx.projects_by_repo[String.downcase(w.repo_slug)]
+
+    merge_state =
+      case d["merge_state"] do
+        ms when ms in @safe_merge_states -> ms
+        _ -> nil
+      end
+
+    %{
+      "id" => w.id,
+      "repo_slug" => w.repo_slug,
+      "pr_number" => w.pr_number,
+      "domain" => w.domain && Atom.to_string(w.domain),
+      "project" => repo_project || target_project,
+      "target_kind" => w.target_kind && Atom.to_string(w.target_kind),
+      "target_ref" => w.target_ref,
+      "target_name" => target_name,
+      "target_mark" => pick_json(target_mark),
+      "status" => w.status && Atom.to_string(w.status),
+      "checks_state" => w.checks_state && Atom.to_string(w.checks_state),
+      "review_state" => w.review_state && Atom.to_string(w.review_state),
+      "mergeable" => w.mergeable && Atom.to_string(w.mergeable),
+      "wake_on" => w.wake_on || [],
+      "is_draft" => d["is_draft"] == true,
+      "merge_state" => merge_state,
+      "required_failed" => safe_count(d["required_failed"]),
+      "required_pending" => safe_count(d["required_pending"]),
+      "required_passed" => safe_count(d["required_passed"]),
+      "advisory_total" => safe_count(d["advisory_total"]),
+      "advisory_failed" => safe_count(d["advisory_failed"]),
+      "unresolved_threads" => safe_count(d["unresolved_threads"]),
+      "checks_total" => safe_count(d["checks_total"]),
+      "checks_shown" => safe_count(d["checks_shown"]),
+      "checks_truncated" => d["checks_truncated"] == true,
+      "checks_capped" => d["checks_capped"] == true,
+      "review_threads_truncated" => d["review_threads_truncated"] == true,
+      "has_error" => is_binary(w.error) and w.error != "",
+      "last_checked_at" => w.last_checked_at,
+      "last_succeeded_at" => w.last_succeeded_at,
+      "state_changed_at" => w.state_changed_at,
+      "next_check_at" => w.next_check_at,
+      "expires_at" => w.expires_at,
+      "inserted_at" => w.inserted_at,
+      "updated_at" => w.updated_at
+    }
+  end
+
+  defp resolve_pr_target(%{target_kind: :agent, target_ref: id}, ctx) do
+    case ctx.agents[id] do
+      %{} = a ->
+        proj =
+          (a.project_id && ctx.projects_by_id[a.project_id] &&
+             ctx.projects_by_id[a.project_id].slug) ||
+            ctx.projects_by_lead[a.id]
+
+        {a.name, Icon.mark_for(a), proj}
+
+      nil ->
+        {"Agent", nil, nil}
+    end
+  end
+
+  defp resolve_pr_target(%{target_kind: :thread, target_ref: id}, ctx) do
+    case ctx.threads[id] do
+      %{} = t ->
+        agent = ctx.agents[t.agent_id]
+
+        proj =
+          t.project_id && ctx.projects_by_id[t.project_id] &&
+            ctx.projects_by_id[t.project_id].slug
+
+        name = Thread.display_title(t.title) || (agent && agent.name) || "Thread"
+        {name, agent && Icon.mark_for(agent), proj}
+
+      nil ->
+        {"Thread", nil, nil}
+    end
+  end
+
+  defp resolve_pr_target(%{target_kind: :worker, target_ref: ref}, ctx) do
+    case ctx.workers[ref] do
+      %{} = w ->
+        proj =
+          w.project_id && ctx.projects_by_id[w.project_id] &&
+            ctx.projects_by_id[w.project_id].slug
+
+        {w.title || Workers.subject(ref), Icon.mark_for(w), proj}
+
+      nil ->
+        {Workers.subject(ref), nil, nil}
+    end
+  end
+
+  defp resolve_pr_target(_watch, _ctx), do: {"Watcher", nil, nil}
+
+  defp safe_count(n) when is_integer(n) and n >= 0, do: n
+  defp safe_count(_), do: 0
+
+  # Safe running build metadata for peer parity checks (never host checkout paths).
+  defp build_json do
+    current = Remote.local_build()
+    %{"sha" => current[:sha] || "unknown", "version" => current[:version]}
+  end
+
+  # Domain-filtered active orchestration flows for peer snapshots: safe metadata
+  # and step counts only (never definition, context, prompts, outputs, or raw error text).
+  defp flows_json do
+    runs =
+      Repo.all(
+        from r in Run,
+          where: r.status in [:queued, :running],
+          order_by: [desc: r.inserted_at]
+      )
+
+    if runs == [] do
+      []
+    else
+      run_ids = Enum.map(runs, & &1.id)
+
+      steps_by_run =
+        Repo.all(
+          from s in Step,
+            where: s.flow_run_id in ^run_ids,
+            select: %{
+              flow_run_id: s.flow_run_id,
+              stage_index: s.stage_index,
+              status: s.status
+            }
+        )
+        |> Enum.group_by(& &1.flow_run_id)
+
+      project_ids =
+        runs
+        |> Enum.map(& &1.project_id)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.uniq()
+
+      projects =
+        if project_ids == [] do
+          %{}
+        else
+          Repo.all(
+            from p in Project,
+              where: p.id in ^project_ids,
+              select: {p.id, %{slug: p.slug, domain: p.domain}}
+          )
+          |> Map.new()
+        end
+
+      Enum.map(runs, fn run ->
+        steps = Map.get(steps_by_run, run.id, [])
+        proj = run.project_id && projects[run.project_id]
+        domain = run.domain || (proj && proj.domain)
+
+        stages_total =
+          case steps do
+            [] -> max((run.current_stage || 0) + 1, 1)
+            list -> list |> Enum.map(& &1.stage_index) |> Enum.max() |> Kernel.+(1)
+          end
+
+        %{
+          "id" => run.id,
+          "key" => "flow:" <> run.id,
+          "title" => run.title,
+          "domain" => domain && Atom.to_string(domain),
+          "project" => proj && proj.slug,
+          "mode" => run.mode && Atom.to_string(run.mode),
+          "status" => run.status && Atom.to_string(run.status),
+          "current_stage" => run.current_stage || 0,
+          "stages_total" => stages_total,
+          "steps_total" => length(steps),
+          "steps_completed" => Enum.count(steps, &(&1.status == :completed)),
+          "steps_running" => Enum.count(steps, &(&1.status == :running)),
+          "steps_failed" => Enum.count(steps, &(&1.status == :failed)),
+          "started_at" => run.started_at,
+          "inserted_at" => run.inserted_at,
+          "updated_at" => run.updated_at
+        }
+      end)
+    end
+  end
+
+  defp outbox_summary_json(:none) do
+    %{"queued" => 0, "parked" => 0, "failed" => 0, "expired" => 0, "oldest_queued_at" => nil}
+  end
+
+  defp outbox_summary_json(filter) do
+    base =
+      from(o in Outbox)
+      |> then(fn q ->
+        case filter do
+          dom when dom in [:work, :personal] -> from(o in q, where: o.sender_domain == ^dom)
+          _ -> q
+        end
+      end)
+
+    counts =
+      Repo.all(
+        from o in base,
+          group_by: o.status,
+          select: {o.status, count(o.id)}
+      )
+      |> Map.new()
+
+    parked =
+      Repo.aggregate(
+        from(o in base, where: o.status == :queued and is_nil(o.next_attempt_at)),
+        :count
+      )
+
+    oldest_queued_at =
+      Repo.one(
+        from o in base,
+          where: o.status == :queued,
+          select: min(o.inserted_at)
+      )
+
+    %{
+      "queued" => Map.get(counts, :queued, 0),
+      "parked" => parked,
+      "failed" => Map.get(counts, :failed, 0),
+      "expired" => Map.get(counts, :expired, 0),
+      "oldest_queued_at" => oldest_queued_at
+    }
+  end
+
+  # The follower's state from bin/ontic-ship --poll-live, without its shas.
+  defp follower do
+    path = Path.join(Ontic.Paths.state_dir(), "follow-state.json")
+
+    with {:ok, json} <- File.read(path),
+         {:ok, %{"state" => state} = data} <- Jason.decode(json) do
+      %{
+        "state" => state,
+        "updated_at" => data["updated_at"],
+        "pause_until" => data["pause_until"]
+      }
+    else
+      _none -> nil
+    end
+  end
+
+  ## Events
+
+  def events(conn, _params) do
+    Enum.each(local_topics(), &Phoenix.PubSub.subscribe(Ontic.PubSub, &1))
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Outbox.topic())
+
+    conn =
+      conn
+      |> put_resp_header("cache-control", "no-cache")
+      |> put_resp_content_type("text/event-stream")
+      |> send_chunked(200)
+
+    case chunk(conn, "event: ready\ndata: {}\n\n") do
+      {:ok, conn} ->
+        peer = conn.assigns.peer_name
+        heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
+        retry = schedule_outbox_retry(nil, Ontic.Fleet.Outbox.next_retry_at(peer))
+
+        stream(conn, %{
+          flush: nil,
+          heartbeat: heartbeat,
+          outbox_retry: retry,
+          peer: peer
+        })
+
+      {:error, _closed} ->
+        conn
+    end
+  end
+
+  @doc """
+  The local topics a peer's event stream follows: attention, threads,
+  workers, flows, pull request watches and the host catalog's scans, never `fleet`.
+  """
+  @spec local_topics() :: [String.t()]
+  def local_topics,
+    do: [
+      Attention.topic(),
+      Presence.topic(),
+      Ontic.Env.test_topic(Workers.Server.topic()),
+      HostCatalog.topic(),
+      PrWatcher.topic(),
+      Ontic.Env.test_topic("flows")
+    ]
+
+  defp stream(conn, timers) do
+    receive do
+      :peer_flush ->
+        send_event(conn, "event: invalidate\ndata: {}\n\n", %{timers | flush: nil})
+
+      :peer_heartbeat ->
+        heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
+        send_event(conn, ": heartbeat\n\n", %{timers | heartbeat: heartbeat})
+
+      :peer_outbox_retry ->
+        send_event(conn, "event: outbox\ndata: {}\n\n", %{timers | outbox_retry: nil})
+
+      # A message an agent here queued for the reading machine: it takes
+      # it now (ontic.tools.remote_messages).
+      {:outbox_queued, peer} when peer == timers.peer ->
+        cancel_outbox_retry(timers.outbox_retry)
+        send_event(conn, "event: outbox\ndata: {}\n\n", %{timers | outbox_retry: nil})
+
+      {:outbox_retry, peer, %DateTime{} = at} when peer == timers.peer ->
+        retry = schedule_outbox_retry(timers.outbox_retry, at)
+        stream(conn, %{timers | outbox_retry: retry})
+
+      message ->
+        if local_change?(message) and timers.flush == nil,
+          do: stream(conn, %{timers | flush: schedule_flush()}),
+          else: stream(conn, timers)
+    end
+  end
+
+  defp schedule_outbox_retry(current, nil), do: current
+
+  defp schedule_outbox_retry({ref, current_at} = current, %DateTime{} = at) do
+    if DateTime.compare(at, current_at) == :lt do
+      Process.cancel_timer(ref)
+      arm_outbox_retry(at)
+    else
+      current
+    end
+  end
+
+  defp schedule_outbox_retry(nil, %DateTime{} = at), do: arm_outbox_retry(at)
+
+  defp arm_outbox_retry(at) do
+    wait = max(DateTime.diff(at, DateTime.utc_now(), :millisecond), 1_000)
+    {Process.send_after(self(), :peer_outbox_retry, wait), at}
+  end
+
+  defp cancel_outbox_retry(nil), do: :ok
+  defp cancel_outbox_retry({ref, _at}), do: Process.cancel_timer(ref)
+
+  defp send_event(conn, text, timers) do
+    case chunk(conn, text) do
+      {:ok, conn} -> stream(conn, timers)
+      {:error, _closed} -> conn
+    end
+  end
+
+  defp local_change?({:attention, _}), do: true
+  defp local_change?({:thread_changed, _}), do: true
+  defp local_change?({:workers, :activity, _}), do: true
+  defp local_change?({:host_catalog, :updated}), do: true
+  defp local_change?({:pr_watch, _}), do: true
+  defp local_change?({:pr_watch_polled, _, _}), do: true
+  defp local_change?({:flow_changed, _}), do: true
+  defp local_change?({:flows, _}), do: true
+  defp local_change?(_other), do: false
+
+  defp schedule_flush do
+    opts = Ontic.Env.get(Ontic.Fleet, [])
+    schedule = Keyword.get(opts, :schedule_flush, &Process.send_after/3)
+    schedule.(self(), :peer_flush, Keyword.get(opts, :coalesce_ms, @coalesce_ms))
+  end
+
+  @doc "How often the event stream writes its heartbeat, in milliseconds: 15 s."
+  @spec heartbeat_ms() :: pos_integer()
+  def heartbeat_ms, do: Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :heartbeat_ms, @heartbeat_ms)
+
+  ## Reads
+
+  def truth(conn, %{"slug" => slug}) do
+    with %{} = project <- Projects.get_by_slug(slug, as: :owner),
+         true <- project.domain in conn.assigns.peer_domains,
+         {:ok, bytes} <- Ontic.Ontology.TruthSnapshot.for_peer(conn.assigns.peer_name, project) do
+      conn |> put_resp_content_type("application/x-ndjson") |> send_resp(200, bytes)
+    else
+      _ -> not_found(conn, "No shared snapshot")
+    end
+  end
+
+  def ack(conn, %{"slug" => slug} = params) do
+    with %{} = project <- Projects.get_by_slug(slug, as: :owner),
+         true <- project.domain in conn.assigns.peer_domains,
+         {:ok, _} <-
+           Ontic.Ontology.TruthRevision.acknowledge(
+             project,
+             conn.assigns.peer_name,
+             params["receipt"]
+           ) do
+      send_resp(conn, 204, "")
+    else
+      _ -> not_found(conn, "No matching revision")
+    end
+  end
+
+  def project(conn, %{"slug" => slug}) do
+    case Projects.get_by_slug(slug) do
+      nil ->
+        not_found(conn, "no project #{slug}")
+
+      project ->
+        json(conn, %{
+          "slug" => project.slug,
+          "name" => project.name,
+          "kind" => project.kind,
+          "domain" => project.domain,
+          "workers" => project.id |> Workers.list() |> workers_json() |> newest_first()
+        })
+    end
+  end
+
+  def session(conn, %{"id" => id} = params) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %Session{} = session <- Repo.get(Session, id) do
+      after_seq = int(params["after"], 0)
+      limit = params["limit"] |> int(@turns_page) |> max(1) |> min(@turns_max)
+
+      turns =
+        Repo.all(
+          from t in Turn,
+            where: t.session_id == ^session.id and t.seq > ^after_seq,
+            order_by: [asc: t.seq],
+            limit: ^(limit + 1)
+        )
+
+      {page, more} = Enum.split(turns, limit)
+
+      json(conn, %{
+        "id" => session.id,
+        "kind" => session.kind,
+        "harness" => session.harness,
+        "model" => session.model,
+        "status" => session.status,
+        "ticket_ref" => session.ticket_ref,
+        "started_at" => session.started_at,
+        "ended_at" => session.ended_at,
+        "turns" => Enum.map(page, &turn_json/1),
+        "next" => if(more != [], do: List.last(page).seq)
+      })
+    else
+      _missing -> not_found(conn, "no session #{id}")
+    end
+  end
+
+  def ticket(conn, %{"ref" => ref} = params) do
+    case Workers.Tickets.lookup_result(:owner, ref, nil, board_key: params["board_key"]) do
+      {:ok, ticket} ->
+        key = Ontic.Bw.Identity.peer_key(ticket.board)
+
+        if is_nil(key) or (params["board_key"] != nil and params["board_key"] != key) do
+          conn |> put_status(503) |> json(%{error: "Could not verify the selected board."})
+        else
+          json(conn, %{
+            "ref" => ticket.ref,
+            "title" => ticket.title,
+            "description" => ticket.description,
+            "board" => ticket.board,
+            "board_key" => key,
+            "project" => ticket.project && ticket.project.slug
+          })
+        end
+
+      {:error, :ambiguous, message} ->
+        conn |> put_status(409) |> json(%{error: message})
+
+      {:error, :unreadable, message} ->
+        conn |> put_status(503) |> json(%{error: message})
+
+      :none ->
+        not_found(conn, "no ticket #{ref} on this machine's boards")
+    end
+  end
+
+  defp turn_json(turn) do
+    %{
+      "seq" => turn.seq,
+      "by" => turn.by,
+      "started_at" => turn.started_at,
+      "ended_at" => turn.ended_at,
+      "stop_reason" => turn.stop_reason
+    }
+  end
+
+  defp int(nil, default), do: default
+
+  defp int(text, default) do
+    case Integer.parse(text) do
+      {n, ""} -> n
+      _other -> default
+    end
+  end
+
+  defp not_found(conn, reason), do: conn |> put_status(404) |> json(%{error: reason})
+end

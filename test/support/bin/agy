@@ -1,0 +1,8 @@
+#!/bin/sh
+# Shadow the host's agy wherever tests install the agent-usage fixture.
+[ "$*" = "usage --json" ] || exit 1
+if [ -n "${FAKE_AGY_USAGE_OUT:-}" ]; then
+  /bin/cat "$FAKE_AGY_USAGE_OUT" || exit 1
+  exit "${FAKE_AGY_USAGE_EXIT:-0}"
+fi
+exit "${FAKE_AGY_USAGE_EXIT:-1}"

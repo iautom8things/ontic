@@ -1,0 +1,8 @@
+{
+  "bearer": "-NJi96jMVu9AKylgwZr1FoMIpP3x0PeYHLz2d_Wk8_s",
+  "derivation": "base64url without padding of HMAC-SHA256 keyed with the key file's trimmed contents, over the label",
+  "header": "Authorization: Bearer <bearer>",
+  "key": "test-ontic-key-not-a-secret",
+  "key_file": "ontic.key in mcpd's config dir",
+  "label": "mcpd ontic bearer v1"
+}

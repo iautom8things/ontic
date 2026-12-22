@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+"""Rootless starter install. The Mix release's bin/ontic stays inside its release."""
+import argparse
+import fcntl
+import http.client
+import json
+import os
+import plistlib
+import pwd
+import secrets
+import shutil
+import signal
+import socket
+import stat
+import subprocess as sp
+import sys
+import tempfile
+import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from ontic_db import (Database, Error, installation_paths, private, read, require, roots,
+                      run, save, unit_file, write)
+from ontic_bundle import archive, compatible, platform_id, restore, unpack, verify
+
+# A Homebrew wrapper invokes the stable opt path through every upgrade.
+CLI = Path(__file__).absolute()
+if CLI.is_symlink():
+    CLI = CLI.resolve()
+DEFAULT_RELEASE = Path(os.getenv("ONTIC_RELEASE", CLI.parent.parent / "release")).absolute()
+HOME = Path.home().resolve()
+CONFIG, STATE, DATA = roots(HOME)
+ROOT = STATE / "local"
+RELEASES = (DATA / "local" if sys.platform == "linux" else ROOT) / "releases"
+INSTALL = ROOT / "install.json"
+PENDING = ROOT / "pending.json"
+JOURNAL = CONFIG / ".bootstrap-journal.json"
+MAC = sys.platform == "darwin"
+LABEL = "io.ontic.server"
+DOMAIN = f"gui/{os.getuid()}"
+UNIT = unit_file(HOME, CONFIG)
+SYSTEM = ["systemctl", "--user"]
+
+
+def ports(settings):
+    browser, agent = settings["browser"], settings["agent"]
+    require(browser != agent, "Choose distinct browser and agent ports")
+    for port in (browser, agent):
+        require(1 <= port <= 65535, "Port must be between 1 and 65535")
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", port))
+                sock.listen()
+            except OSError:
+                raise Error(f"Port {port} unavailable. Set --browser-port and --agent-port")
+
+
+def staging_settings(candidate):
+    # Keep both leases until the pair is distinct from every normal listener.
+    excluded = {candidate["browser"], candidate["agent"]}
+    with ExitStack() as leases:
+        selected = []
+        while len(selected) < 2:
+            sock = leases.enter_context(socket.socket())
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            if port not in excluded:
+                selected.append(port)
+    return dict(candidate, browser=selected[0], agent=selected[1])
+
+
+def response(port, path, headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", path, headers=headers or {})
+        result = conn.getresponse()
+        require(result.status == 200, "Check the local server")
+        return result.read(65536)
+    finally:
+        conn.close()
+
+
+def probe(settings, pid):
+    report = json.loads(response(settings["agent"], "/healthz"))
+    require(report["pid"] == pid and report["status"] == "ok" and
+            report["pending_migrations"] == "ok", "Check running release and migrations")
+    response(settings["browser"], "/login")
+    return report
+
+
+def setup_code(settings, db):
+    hint = "Run ontic start before requesting a setup code"
+    require((CONFIG / "instance").is_file() and (ROOT / "pid").is_file(), hint)
+    try:
+        probe(settings, read(ROOT / "pid"))
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+        raise Error(hint) from None
+    require(db.sql("SELECT id FROM instances WHERE self") == settings["instance_id"],
+            "Installation identity changed")
+    output = run(Path(settings["release"]) / "bin/ontic", "eval",
+                 'Ontic.Release.bootstrap_claim(browser_port: String.to_integer(System.fetch_env!("BROWSER_PORT")))',
+                 env=db.env)
+    if "Ontic already has an owner" in output:
+        raise Error("Ontic already has an owner. Sign in instead")
+    prefix = "Ontic setup code"
+    require(prefix in output, "Could not issue a setup code")
+    print(prefix + output.split(prefix, 1)[1])
+
+
+def doctor(settings, db):
+    checks = {}
+
+    def check(name, hint, test):
+        try:
+            checks[name] = bool(test())
+        except Exception:
+            checks[name] = False
+        print(name, "OK" if checks[name] else "FAIL. " + hint)
+
+    report = {}
+
+    def live():
+        report.update(probe(settings, read(ROOT / "pid")))
+        return True
+
+    check("Liveness", "Run ontic start and check both ports", live)
+    if sys.argv[1] == "doctor":
+        rows = report.get("readiness", {}).get("harnesses", {}).values()
+        check("CLI", "Install an enabled provider CLI", lambda: any(r.get("installed") for r in rows))
+        check("Profile", "Sign in or configure a registry profile",
+              lambda: any(r.get("account") in ("Signed in", "Configured") for r in rows))
+        check("Gate", "Check provider hooks and sandbox support",
+              lambda: any(r.get("ready") and r.get("modes") for r in rows))
+        check("Scanner", "Repair the built-in scanner", lambda: report.get("secret_scan") == "ok")
+
+        def board():
+            bw = next(Path(settings["release"]).glob("lib/ontic-*/priv/beadwork/bw"))
+            run(bw, "-C", Path.cwd(), "list", "--json", timeout=10)
+            return True
+
+        check("Beadwork", "Run doctor inside a readable board with bundled bw", board)
+        check("Database", "Check role permissions, pg_trgm and pg_dump", lambda: db.check() is None)
+        check("Backup", "Check owner read access and pg_dump", lambda: db.dump(os.devnull) is None)
+    return 0 if all(checks.values()) else 1
+
+
+def prepare(settings, db, recover=False, claim=False, *, stage_log=None, first=False):
+    db.check()
+    if first and db.mode == "external":
+        save(PENDING, settings)
+    if recover and not first and not (db.config / "instance").exists():
+        require(db.sql("SELECT id FROM instances WHERE self") == settings["instance_id"],
+                "Installation identity changed. Check the database before recovery")
+    meta = settings["metadata"]
+    schema = db.schema()
+    pending = db.config / ".bootstrap-journal.json"
+    resuming = pending.exists() and read(pending).get("status") == "pending_migrate"
+    compatible(meta, schema, settings["floor"],
+               before_migration=not schema or resuming or stage_log is not None)
+    args = [CLI.with_name("ontic-bootstrap"), "--release", settings["release"], "--skip-db-setup",
+            "--browser-port", str(settings["browser"]), "--agent-port", str(settings["agent"])]
+    if recover:
+        args.append("--recover-config")
+    if not claim:
+        args.append("--no-claim")
+    try:
+        output = run(*args, env=db.env, timeout=900, stderr=stage_log or sp.DEVNULL)
+    except sp.CalledProcessError as exc:
+        if stage_log:
+            stage_log.write(exc.stdout.encode())
+        raise Error("Bootstrap failed. Check release and database identity. "
+                    "For a missing instance file use start --recover-config")
+    db.check()
+    compatible(meta, db.schema(), settings["floor"])
+    if claim and "Ontic setup code" in output:
+        print("Ontic setup code" + output.split("Ontic setup code", 1)[1], flush=True)
+
+
+def unit(settings):
+    command = [os.getenv("ONTIC_PYTHON", sys.executable), str(CLI), "_serve"]
+    env = dict(PATH=os.environ.get("PATH") or os.defpath, HOME=str(HOME), BROWSER_PORT=str(settings["browser"]),
+               AGENT_PORT=str(settings["agent"]))
+    overrides = ["ONTIC_PROFILES_ROOT", "ONTIC_SHIM_DIR", "ONTIC_BW_BOARDS"]
+    if os.environ.get("ONTIC_SHIM_DIR") or os.environ.get("ONTIC_PROFILES_ROOT"):
+        overrides.extend(("ONTIC_CLAUDE_BIN", "ONTIC_CODEX_BIN", "ONTIC_AGY_BIN",
+                          "ONTIC_ANTIGRAVITY_BIN", "ONTIC_GROK_BIN"))
+    for key in overrides:
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    if MAC:
+        return plistlib.dumps(dict(Label=LABEL, ProgramArguments=command, RunAtLoad=True,
+                                   EnvironmentVariables=env, KeepAlive=dict(SuccessfulExit=False)))
+
+    env.update(XDG_CONFIG_HOME=str(CONFIG.parent), XDG_STATE_HOME=str(STATE.parent),
+               XDG_DATA_HOME=str(DATA.parent))
+
+    def quote(value):
+        return json.dumps(value, ensure_ascii=False).replace("%", "%%")
+
+    variables = "\n".join("Environment=" + quote(k + "=" + v) for k, v in env.items())
+    start = " ".join(map(quote, command))
+    return f"""[Unit]
+Description=Ontic local server
+[Service]
+{variables}
+ExecStart=:{start}
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=default.target
+""".encode()
+
+
+def user_manager():
+    # A restored home or test sandbox must never replace the login user's service.
+    if HOME != Path(pwd.getpwuid(os.getuid()).pw_dir).resolve():
+        return False
+    try:
+        run(*(["launchctl", "print", DOMAIN] if MAC else SYSTEM + ["show-environment"]))
+        return True
+    except (OSError, sp.SubprocessError):
+        return False
+
+
+def enable(settings):
+    disable()
+    require(not os.path.lexists(UNIT), "Existing user unit. Check installation")
+    content = unit(settings)
+    write(UNIT, content)
+    write(ROOT / "unit", content)
+    if MAC:
+        run("launchctl", "bootstrap", DOMAIN, UNIT)
+    else:
+        run(*SYSTEM, "daemon-reload")
+        run(*SYSTEM, "enable", "--now", UNIT.name)
+
+
+def wait_for_service(settings):
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        try:
+            probe(settings, read(ROOT / "pid"))
+            print(f"Open http://127.0.0.1:{settings['browser']}")
+            return
+        except (OSError, ValueError, KeyError, Error, http.client.HTTPException):
+            time.sleep(.5)
+    raise Error("User service did not become healthy. Check the private server log")
+
+
+def disable():
+    marker = ROOT / "unit"
+    if not marker.exists():
+        return
+    if os.path.lexists(UNIT):
+        info = UNIT.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                UNIT.read_bytes() == marker.read_bytes(), "User unit changed. Check ownership")
+    if MAC:
+        try:
+            run("launchctl", "bootout", f"{DOMAIN}/{LABEL}")
+        except sp.CalledProcessError:
+            services = run("launchctl", "print", DOMAIN)
+            require(LABEL not in services, "Could not unload the user service")
+    else:
+        try:
+            run(*SYSTEM, "disable", "--now", UNIT.name)
+        except sp.CalledProcessError:
+            if UNIT.exists():
+                raise
+        if not UNIT.exists():
+            # The manager may still have the deleted unit loaded.
+            try:
+                run(*SYSTEM, "stop", UNIT.name)
+            except sp.CalledProcessError:
+                pass
+            try:
+                run(*SYSTEM, "is-active", "--quiet", UNIT.name)
+            except sp.CalledProcessError as exc:
+                if exc.returncode not in (3, 4):
+                    raise
+            else:
+                raise Error("Could not stop the user service")
+    UNIT.unlink(missing_ok=True)
+    marker.unlink(missing_ok=True)
+
+
+@contextmanager
+def server(settings, db, stage=False):
+    env = dict(db.env, PHX_SERVER="1")
+    if stage:
+        env["ONTIC_STAGE_MODE"] = "1"
+    else:
+        env["ONTIC_STARTER_ROOT"] = str(ROOT)
+        env["ONTIC_UPDATE_KEY"] = str(CLI.parent.parent / "share/update.pem")
+    logfile = ROOT / "stage.log" if stage else db.root / "server.log"
+    with logfile.open("ab") as log:
+        proc = sp.Popen([Path(settings["release"]) / "bin/ontic", "start"], cwd=env["HOME"],
+                        env=env, stdin=sp.DEVNULL, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 60
+            while True:
+                require(proc.poll() is None and time.monotonic() < deadline,
+                        f"Server failed to start. Check {logfile.name}")
+                try:
+                    probe(settings, proc.pid)
+                    break
+                except (Error, OSError, http.client.HTTPException, ValueError):
+                    time.sleep(.25)
+            yield proc
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except sp.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def result(status, receipt):
+    save(ROOT / "update-result", dict(receipt, status=status))
+
+
+def requested_update(settings, db, pid, cleanup, stopping):
+    request = ROOT / "update-request"
+    if not request.exists():
+        return None
+    receipt = dict(previous_reader=settings["metadata"]["reader"], target_reader=None, target_sha256=None)
+    drain = STATE / f"update-drain-{pid}"
+    try:
+        data = read(request)
+        receipt.update(target_sha256=data["sha256"], target_reader=data["reader"])
+        require(data["pid"] == str(pid), "Stale request")
+        key = (CONFIG / "ops.key").read_text().strip()
+        with ExitStack() as pending:
+            candidate = prepare_candidate(settings, db, ROOT / "update", pending, data["sha256"])
+            require(candidate["metadata"]["reader"] == data["reader"], "Update changed")
+            write(drain, str(pid))
+            pending.callback(drain.unlink, missing_ok=True)
+            deadline = time.monotonic() + 1200
+            while True:
+                require(not stopping() and not (ROOT / "stop").exists(), "Server stopping")
+                report = json.loads(response(settings["agent"], "/ops/quiet?drain=1",
+                                             {"Authorization": "Bearer " + key}))
+                require(report.get("draining") is True, "Server did not drain")
+                if report.get("quiet") is True:
+                    break
+                require(time.monotonic() < deadline, "Timed out waiting for quiet")
+                time.sleep(.5)
+            result("restarting", dict(receipt, started_at=int(time.time()), launcher_pid=os.getpid()))
+            request.unlink()
+            cleanup.enter_context(pending.pop_all())
+            return candidate, receipt
+    except Exception:
+        result("refused", receipt)
+        request.unlink(missing_ok=True)
+        return None
+
+
+def serve(settings, db, stopping):
+    # We hold the install lock. Only a previous supervisor could have started this switch.
+    result_file = ROOT / "update-result"
+    if result_file.exists():
+        try:
+            stale = read(result_file)
+        except ValueError:
+            stale = None
+        if isinstance(stale, dict) and stale.get("status") == "restarting":
+            (ROOT / "update-request").unlink(missing_ok=True)
+            result("interrupted", stale)
+    previous = receipt = None
+    while True:
+        with ExitStack() as cleanup:
+            try:
+                update = serve_until_update(settings, db, stopping, receipt, cleanup)
+            except (Error, OSError):
+                if previous is None or read(ROOT / "update-result")["status"] == "updated":
+                    raise
+                save(INSTALL, previous)
+                settings, db = previous, Database(HOME, previous)
+                result("failed", receipt)
+                previous = receipt = None
+                continue
+            if not update:
+                return
+            candidate, receipt = update
+            previous = settings
+            try:
+                stage_candidate(db, candidate, cleanup, True)
+                settings = read(INSTALL)
+                db = Database(HOME, settings)
+                cleanup.pop_all()
+            except Exception:
+                save(INSTALL, previous)
+                settings, db = previous, Database(HOME, previous)
+                result("failed", receipt)
+                previous = receipt = None
+
+
+def serve_until_update(settings, db, stopping, receipt, cleanup):
+    proc = None
+    try:
+        with server(settings, db) as proc:
+            save(ROOT / "pid", proc.pid)
+            if receipt:
+                result("updated", receipt)
+            print(f"Open http://127.0.0.1:{settings['browser']}", flush=True)
+            while not stopping() and not (ROOT / "stop").exists():
+                try:
+                    proc.wait(timeout=.5)
+                    raise Error("Server exited. Check the private server log")
+                except sp.TimeoutExpired:
+                    update = requested_update(settings, db, proc.pid, cleanup, stopping)
+                    if update:
+                        return update
+    finally:
+        (ROOT / "pid").unlink(missing_ok=True)
+        if proc is not None:
+            (STATE / f"update-drain-{proc.pid}").unlink(missing_ok=True)
+
+
+def check_install(settings, *, erase=False):
+    require(settings.get("roots") == installation_paths(HOME),
+            "Installation paths changed. Restore the original home and XDG settings")
+    instance = CONFIG / "instance"
+    if erase or instance.exists():
+        require(instance.is_file() and not instance.is_symlink(), "Recover the instance before erasing")
+        record = read(instance)
+        require(record.get("seed_set") == "starter" and record.get("id") == settings.get("instance_id"),
+                "Installation identity changed")
+    if erase:
+        require(JOURNAL.is_file() and read(JOURNAL)["id"] == settings["instance_id"],
+                "Bootstrap identity changed")
+
+
+def initial(args):
+    release = DEFAULT_RELEASE
+    require((release / "bin/ontic").is_file() and release / "bin/ontic" != CLI,
+            "Set ONTIC_RELEASE to the assembled Mix release")
+    retry = read(PENDING) if PENDING.exists() else None
+    journal = read(JOURNAL) if JOURNAL.exists() else {}
+    if retry:
+        require(retry["roots"] == installation_paths(HOME), "Restore the original install paths")
+    if (CONFIG / "instance").exists() or journal:
+        require(retry or (args.database == "external" and journal.get("status") == "pending_migrate"),
+                "Existing installation. Restore its local settings before starting")
+        if (CONFIG / "instance").exists():
+            require(read(CONFIG / "instance")["id"] == journal["id"], "Bootstrap identity changed")
+    if retry is None:
+        mode = args.database or "managed"
+        if mode != "external":
+            require(not any(CONFIG.glob("*.password")), "Existing credentials. Check database mode")
+        host = (os.getenv("ONTIC_DB_HOST") if mode == "external" else None) or "127.0.0.1"
+        port = int(os.getenv("ONTIC_DB_PORT", "55432" if mode == "compose" else "5432"))
+        require(0 < port < 65536 and "," not in host, "Choose one dedicated database host and port")
+        retry = dict(mode=mode, host=host, port=port, project=secrets.token_hex(12),
+                     database="ontic_local", roots=installation_paths(HOME), browser=4848, agent=4849)
+    meta = release_reader(release)
+    return dict(retry, release=str(release), metadata=meta,
+                floor=max(retry.get("floor", 0), meta["min_reader"]))
+
+
+def release_reader(release):
+    metadata = release / "share/reader.json"
+    if metadata.exists():
+        meta = read(metadata)
+    else:
+        migrations = release.glob("lib/ontic-*/priv/repo/migrations/[0-9]*_*.exs")
+        latest = max((int(file.name.split("_", 1)[0]) for file in migrations), default=0)
+        meta = dict(reader=1, min_reader=1, platform=platform_id(), schema_min=0, schema_max=latest)
+    return meta
+
+
+def refresh_reader(settings):
+    # Offline releases keep their signed metadata. Homebrew can replace
+    # the release behind a stable opt path between starts.
+    release = Path(settings["release"])
+    if not release.is_relative_to(RELEASES):
+        settings["metadata"] = release_reader(release)
+
+
+def switch(settings, db, bundle):
+    with ExitStack() as cleanup:
+        stage_release(settings, db, bundle, cleanup)
+        cleanup.pop_all()
+
+
+def copy_stage_config(destination):
+    # With shared XDG roots, local contains both Postgres and this staging home.
+    def exclude_local(directory, names):
+        return {ROOT.name} if Path(directory).resolve() == ROOT.parent.resolve() else set()
+
+    shutil.copytree(CONFIG, destination, ignore=exclude_local)
+
+
+def stage_release(settings, db, bundle, cleanup):
+    candidate = prepare_candidate(settings, db, bundle, cleanup)
+    stage_candidate(db, candidate, cleanup, bool(bundle))
+
+
+def prepare_candidate(settings, db, bundle, cleanup, expected=None):
+    schema = db.schema()
+    candidate = dict(settings)
+    if bundle:
+        dest = RELEASES / db.project / secrets.token_hex(12)
+        private(dest.parent)
+        key = CLI.parent.parent / "share/update.pem"
+        require(key.is_file(), "Install the trusted update public key from the distributor")
+        cleanup.callback(shutil.rmtree, dest, ignore_errors=True)
+        meta = unpack(bundle, dest, key, schema, settings["floor"])
+        require(expected is None or meta["sha256"] == expected, "Update changed")
+        require(meta["reader"] > settings["metadata"]["reader"], "Update requires a newer release")
+        candidate.update(database="ontic_local_" + secrets.token_hex(8), release=str(dest),
+                         metadata=meta, floor=max(settings["floor"], meta["min_reader"]))
+    else:
+        require(settings.get("previous"), "No previous release")
+        candidate.update(settings["previous"])
+        refresh_reader(candidate)
+        compatible(candidate["metadata"], schema, settings["floor"])
+        candidate["floor"] = max(settings["floor"], candidate["metadata"]["min_reader"])
+    candidate["previous"] = dict(release=settings["release"], metadata=settings["metadata"])
+
+    return candidate
+
+
+def stage_candidate(db, candidate, cleanup, bundle):
+    # The application is stopped. Stage against a clone before committing
+    # both pointers in one rename. A rollback keeps the current database.
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+        home = Path(tmp)
+        probe_settings = staging_settings(candidate)
+        stage = Database(home, probe_settings, isolated=True, cluster=db.root)
+        write(ROOT / "stage.log", "")
+        copy_stage_config(stage.config)
+        if bundle:
+            db.dump(home / "copy.dump")
+            target = Database(HOME, candidate)
+            target.create()
+            cleanup.callback(target.discard_clone)
+            target.restore(home / "copy.dump")
+            with (ROOT / "stage.log").open("ab") as log:
+                prepare(probe_settings, stage, stage_log=log)
+        else:
+            stage.check()
+        with server(probe_settings, stage, stage=True):
+            pass
+    save(INSTALL, candidate)
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("stop", "status", "doctor", "_serve", "rollback"):
+        commands.add_parser(name)
+    commands.add_parser("setup-code", help="Print a fresh owner setup code for the running installation")
+    start = commands.add_parser("start")
+    start.add_argument("--database", choices=("managed", "compose", "external"))
+    start.add_argument("--foreground", action="store_true")
+    start.add_argument("--recover-config", action="store_true")
+    start.add_argument("--browser-port", type=int)
+    start.add_argument("--agent-port", type=int)
+    commands.add_parser("uninstall").add_argument("--erase-data", action="store_true")
+    commands.add_parser("update").add_argument("bundle", type=Path, nargs="?", default=ROOT / "update")
+    backup = commands.add_parser("backup")
+    backup.add_argument("action", choices=("create", "verify", "restore"), nargs="?", default="create")
+    backup.add_argument("directory", type=Path, nargs="?", default=ROOT / "backup")
+    backup.add_argument("destination", type=Path, nargs="?")
+    return parser.parse_args()
+
+
+def main():
+    os.umask(0o077)
+    args = arguments()
+    cmd = args.command
+    for name in list(os.environ):
+        if name.startswith("PG") or name in ("PHX_SERVER", "ONTIC_STAGE_MODE", "RELEASE_ROOT",
+                                             "RELEASE_SYS_CONFIG", "DATABASE_URL"):
+            del os.environ[name]
+    if cmd == "backup" and args.action != "create":
+        if args.action == "verify":
+            verify(args.directory, DEFAULT_RELEASE)
+            print("Backup verified")
+        else:
+            require(args.destination, "Supply a new home directory")
+            restore(args.directory, args.destination.resolve(), DEFAULT_RELEASE)
+        return
+    require(INSTALL.exists() or cmd == "start", "No local installation. Run ontic start")
+    erase = cmd == "uninstall" and args.erase_data
+    if INSTALL.exists():
+        settings = read(INSTALL)
+        check_install(settings, erase=erase)
+    private(ROOT)
+    # The running service holds the installation lock. Claim rotation uses the owner transaction.
+    if cmd in ("status", "doctor", "setup-code"):
+        action = setup_code if cmd == "setup-code" else doctor
+        return action(settings, Database(HOME, settings))
+    if cmd in ("stop", "uninstall"):
+        disable()
+        write(ROOT / "stop", "stop")
+
+    with (ROOT / "lock").open("a") as lock:
+        try:
+            if cmd in ("stop", "uninstall", "_serve"):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Error("Installation busy. Stop Ontic before maintenance")
+        first = not INSTALL.exists()
+        if first:
+            require(cmd == "start", "Installation disappeared")
+            settings = initial(args)
+        else:
+            settings = read(INSTALL)
+            check_install(settings, erase=erase)
+        if (CONFIG / "instance").exists():
+            require(read(CONFIG / "instance").get("seed_set") == "starter", "Refusing non-starter host")
+        if cmd == "start":
+            require(args.database in (None, settings["mode"]), "Restore to a new home to change mode")
+            for key in ("browser", "agent"):
+                value = getattr(args, key + "_port")
+                if value is not None:
+                    settings[key] = value
+        db = Database(HOME, settings)
+        if cmd in ("stop", "uninstall"):
+            db.stop(erase)
+            if erase:
+                for directory in (RELEASES / db.project, CONFIG, STATE):
+                    if directory.exists():
+                        shutil.rmtree(directory)
+            return
+
+        if cmd in ("start", "_serve"):
+            recover = getattr(args, "recover_config", False)
+            require(first or recover or (CONFIG / "instance").is_file(),
+                    "Missing instance file. Run ontic start --recover-config")
+            if not first:
+                refresh_reader(settings)
+            ports(settings)
+            (ROOT / "stop").unlink(missing_ok=True)
+            (ROOT / "pid").unlink(missing_ok=True)
+            private(CONFIG)
+            stopping = False
+            handed_off = False
+
+            def stop(*_):
+                nonlocal stopping
+                stopping = True
+
+            # Let pg_ctl finish before stopping a cluster that may still be starting.
+            signal.signal(signal.SIGTERM, stop)
+            signal.signal(signal.SIGINT, stop)
+            had_pending = PENDING.exists()
+            try:
+                if first and db.mode != "external":
+                    save(PENDING, settings)
+                db.start()
+                if stopping:
+                    return
+                prepare(settings, db, recover,
+                        cmd == "start" and sys.stdout.isatty(), first=first)
+                identity = read(CONFIG / "instance")["id"]
+                require(first or settings["instance_id"] == identity, "Installation identity changed")
+                settings["floor"] = max(settings["floor"], settings["metadata"]["min_reader"])
+                settings["instance_id"] = identity
+                save(INSTALL, settings)
+                PENDING.unlink(missing_ok=True)
+                if stopping:
+                    return
+                if cmd == "start" and not args.foreground and user_manager():
+                    enable(settings)
+                    handed_off = True
+                else:
+                    serve(settings, db, lambda: stopping)
+            except BaseException:
+                # External settings are written only after preflight succeeds.
+                # Only discard a new provisional record if provisioning never started.
+                if first and db.mode != "external" and not had_pending and not db.provisioned():
+                    PENDING.unlink(missing_ok=True)
+                raise
+            finally:
+                if not handed_off:
+                    db.stop()
+            if handed_off:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                wait_for_service(settings)
+            return
+
+        try:
+            db.start()
+            if cmd != "rollback":
+                db.check()
+            require(read(CONFIG / "instance")["id"] == db.sql("SELECT id FROM instances WHERE self"),
+                    "Check the instance identity before maintenance")
+            if cmd == "backup":
+                archive(HOME, settings, args.directory.resolve())
+                print("Backup verified")
+            else:
+                switch(settings, db, getattr(args, "bundle", None))
+                print("Release selected. Run ontic start")
+        finally:
+            db.stop()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Error as exc:
+        sys.exit(f"ontic: {exc}")
+    except sp.CalledProcessError as exc:
+        action = Path(exc.cmd[0]).name
+        hints = {"openssl": "Update signature rejected", "pg_restore": "Check backup and restore rights",
+                 "pg_dump": "Check backup privileges", "psql": "Check database roles, grants and passwords",
+                 "docker": "Check Docker Compose and the loopback database port"}
+        sys.exit("ontic: " + hints.get(action, "Check the user service and Postgres tools"))
+    except Exception:
+        sys.exit("ontic: Operation failed. Check private files, release metadata and Postgres tools")

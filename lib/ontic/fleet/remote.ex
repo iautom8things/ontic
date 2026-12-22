@@ -1,0 +1,1485 @@
+defmodule Ontic.Fleet.Remote do
+  @moduledoc """
+  What this machine shows and does on the owner's other machines
+  (ontic.attention.federated_home, ontic.workers.federated_list,
+  ontic.web.shell.req.federated_views).
+
+  The reads come from the snapshots `Ontic.Fleet.Peer` keeps in
+  `Ontic.Fleet.Store`, so a page that shows a peer's rows sends nothing
+  over the network: its waiting items as `Ontic.Attention.Row`s, its live
+  agents, its workers, the projects those workers run in, and search hits
+  over all of them. A peer that is not online keeps the rows of its last
+  snapshot, each marked down, so its buttons stay off until it is back.
+
+  Every id a page draws for a peer's thing is `<instance>--<id>`
+  (`key/2`). A peer name never holds `--` (`OnticWeb.Peer.PeerAuth`), so
+  the same slug or ref on two machines never makes two equal DOM ids.
+
+  The calls go over the peer's open channel (`Ontic.Fleet.Peer.rpc/1`),
+  with `retry: false`: `get_project/2`, `get_session/3` and
+  `get_ticket/2` read, `decide_approval/3` sends one of the owner's
+  decisions to `POST /peer/v1/operator/approvals/:kind/:id` with an
+  idempotency key, within 5 seconds, and `operate_worker/3` starts, stops,
+  starts now or retries a worker there (`POST
+  /peer/v1/operator/workers/:action`), within 5 seconds too.
+
+  `get_thread/3`, `thread_action/4` and `stream_thread/3` carry a live
+  thread on the peer (ontic.web.threads.req.remote_thread): a page of it,
+  the owner's sends, stops and permission picks, and its stream of events.
+
+  `live_worker/2` reads the snapshots alone for a reachable peer's live
+  or queued worker on a ref, the advisory cross-host check
+  `Ontic.Workers.start/3` runs (ontic.workers.cross_host_duplicate).
+  """
+
+  alias Ontic.Agents.{Icon, Presence}
+  alias Ontic.Attention.Row
+  alias Ontic.Fleet.{Peer, Store}
+  alias Ontic.Holds.Hold
+  alias Ontic.Runtime.Gate.Normalize
+
+  @decide_ms to_timeout(second: 5)
+  @worker_operate_ms to_timeout(second: 35)
+
+  @kinds ~w(draft tool_hold ask question field_change cross_domain card report digest
+            conflict proposal agent_changed note handover bw slack quota)a
+  @groups Keyword.keys(Row.groups())
+  @presences Presence.values()
+  @harnesses [:claude, :codex, :antigravity, :grok]
+  @stages [:started, :working, :checks, :pr_open, :merged]
+  @pr_statuses [:active, :merged, :closed, :paused, :errored, :stopped]
+  @pr_checks_states [:pending, :success, :failure]
+  @pr_review_states [:approved, :changes_requested, :review_required]
+  @pr_mergeables [:mergeable, :conflicting, :unknown]
+  @pr_target_kinds [:worker, :thread, :agent]
+  @pr_merge_states ~w(clean dirty blocked behind unstable has_hooks unknown draft)
+  @hold_kinds Ecto.Enum.values(Hold, :kind)
+  @fact_marks [:unreviewed, :conflict, :gone, :replaced, :changed]
+  @hold_classes Ecto.Enum.values(Hold, :class)
+  @flow_modes [:sequential, :parallel, :fan_out_join]
+  @flow_statuses [:queued, :running, :completed, :failed, :cancelled]
+
+  # The kinds whose object draws the peer's detail; without it their
+  # decisions stay off.
+  @detailed ~w(ask cross_domain tool_hold field_change draft card question)a
+
+  # The decisions a peer takes for each kind of row.
+  @decisions %{
+    ask: ~w(allow_once allow_session deny),
+    cross_domain: ~w(allow_once allow_session deny),
+    tool_hold: ~w(approve deny),
+    field_change: ~w(approve deny),
+    draft: ~w(approve deny),
+    card: ~w(approve deny),
+    question: ~w(answer dismiss),
+    report: ~w(thumbs_up),
+    digest: ~w(thumbs_up),
+    proposal: ~w(approve),
+    bw: ~w(mark_handled),
+    slack: ~w(mark_handled),
+    quota: ~w(mark_handled),
+    note: ~w(settle),
+    conflict: ~w(settle),
+    agent_changed: ~w(settle restore)
+  }
+
+  # The kinds Home settles or opens rather than decides, whose detail says
+  # where each opens on its machine.
+  @home_kinds ~w(bw slack question quota conflict agent_changed note handover)a
+
+  # The decisions only a peer that says `home_actions` takes; an older
+  # one answers them 422.
+  @home_decisions ~w(mark_handled settle restore)
+
+  @typedoc "A peer's thing as a page draws it."
+  @type item :: map()
+
+  @doc "The DOM-safe key of a peer's thing: `<instance>--<id>`."
+  @spec key(String.t(), String.t()) :: String.t()
+  def key(instance, id), do: instance <> "--" <> Row.dom_id([id])
+
+  @doc "Whether the peer is out of reach, so its cached rows show down."
+  @spec down?(map()) :: boolean()
+  def down?(%{status: :online}), do: false
+  def down?(_peer), do: true
+
+  @doc """
+  The domain a peer's things read under a domain focus: its one allowed
+  domain, else none, so they show under every focus.
+  """
+  @spec domain(map()) :: :work | :personal | nil
+  def domain(%{allowed_domains: [domain]}), do: domain
+  def domain(_peer), do: nil
+
+  @doc """
+  The domain of one of a peer's things: the `domain` its snapshot row
+  names (ontic.domains.req.peer_domains), else the peer's one allowed
+  domain, else none.
+  """
+  @spec domain(map(), map()) :: :work | :personal | nil
+  def domain(peer, item), do: atom(item["domain"], [:work, :personal]) || domain(peer)
+
+  @doc """
+  Whether something in `domain` shows under `focus`. Spaces are this
+  machine's own, so under a space another machine's rows with a domain
+  hide, and only those with none show.
+  """
+  @spec in_focus?(:work | :personal | nil, atom() | {:space, String.t()}) :: boolean()
+  def in_focus?(_domain, :all), do: true
+  def in_focus?(nil, _focus), do: true
+  def in_focus?(_domain, {:space, _slug}), do: false
+  def in_focus?(domain, focus), do: domain == focus
+
+  @doc "The kinds of waiting row a peer's snapshot may carry; any other is skipped."
+  @spec kinds() :: [atom()]
+  def kinds, do: @kinds
+
+  @doc "The decisions the owner can send for a row of `kind`."
+  @spec decisions(atom()) :: [String.t()]
+  def decisions(kind), do: Map.get(@decisions, kind, [])
+
+  @doc """
+  The decisions a peer's row offers now: none of Mark handled, Settle and
+  Restore from a peer whose snapshot does not say `home_actions`, Restore
+  only on a change it undoes, and only Deny on a row that came without
+  the detail its decisions need.
+  """
+  @spec offered(Row.t()) :: [String.t()]
+  def offered(%Row{kind: kind, data: data}) do
+    for decision <- decisions(kind),
+        not data.blind? or decision == "deny",
+        kind != :cross_domain or decision != "allow_session" or
+          data.hold.payload["crosses_project"] == false,
+        kind != :ask or decision != "allow_session" or
+          "allow_session" in (data.hold.payload["offers"] || []),
+        decision not in @home_decisions or data.home_actions?,
+        decision != "restore" or data.meta[:restore?] == true,
+        do: decision
+  end
+
+  @doc "Whether `decision` is one only a peer that says `home_actions` takes."
+  @spec home_decision?(String.t()) :: boolean()
+  def home_decision?(decision), do: decision in @home_decisions
+
+  @doc """
+  The digest of a waiting item's detail, as its machine computes it for
+  the snapshot and again when a decision arrives: SHA-256 over the
+  canonical JSON. Nil for an item with no detail.
+  """
+  @spec digest(map() | nil) :: String.t() | nil
+  def digest(nil), do: nil
+
+  def digest(detail),
+    do: :sha256 |> :crypto.hash(Normalize.canonical(detail)) |> Base.url_encode64(padding: false)
+
+  @doc "Whether the peer's mcpd takes card decisions now (its snapshot says so)."
+  @spec mcpd_cards?(map()) :: boolean()
+  def mcpd_cards?(%{snapshot: %{"capabilities" => %{"mcpd_cards" => true}}}), do: true
+  def mcpd_cards?(_peer), do: false
+
+  defp home_actions?(%{snapshot: %{"capabilities" => %{"home_actions" => true}}}), do: true
+  defp home_actions?(_peer), do: false
+
+  defp with_snapshot(peers),
+    do: for(%{enabled: true, snapshot: %{} = snapshot} = peer <- peers, do: {peer, snapshot})
+
+  ## Waiting on you
+
+  @doc """
+  The waiting items of every peer with a snapshot, as Waiting on you rows
+  (`source: :peer`). Each row's `data` names its `instance`, its id there
+  (`remote_id`), whether it is `down`, its `domain` under a focus,
+  `mcpd?`, whether the peer's mcpd takes card decisions,
+  `home_actions?`, whether it takes Mark handled, Settle and Restore, and
+  what its object draws from the peer's detail: the `hold`, a draft's
+  `signoff` view or the `card`, with the `digest` a decision sends back,
+  and for a row Home settles its `meta` (`ref`, `board`, `link`,
+  `project_slug`, `chat_slug`, `slack_kind`, `path`, `restore?`), empty
+  from an older snapshot (ontic.attention.remote_home_actions). Only a
+  row whose decision a peer takes keeps its one-tap action, and a row of
+  a kind that needs its detail but came without it (`blind?`) takes none.
+  """
+  @spec rows([map()]) :: [Row.t()]
+  def rows(peers \\ Store.list()) do
+    for {peer, snapshot} <- with_snapshot(peers),
+        marks = agent_marks(snapshot),
+        item <- List.wrap(snapshot["waiting"]),
+        row = row(peer, item, marks),
+        do: row
+  end
+
+  defp row(peer, %{"id" => id, "kind" => kind, "group" => group} = item, marks)
+       when is_binary(id) do
+    with kind when kind != nil <- atom(kind, @kinds),
+         group when group != nil <- atom(group, @groups) do
+      action = atom(item["action"], [:approve, :thumbs_up])
+      detail = detail(kind, item["detail"])
+
+      blind? =
+        (kind in @detailed and detail == %{}) or
+          (kind == :proposal and match?(%{"local_only" => true}, item["detail"]))
+
+      %Row{
+        id: "peer-" <> key(peer.name, id),
+        group: group,
+        kind: kind,
+        source: :peer,
+        title: item["title"] || "Waiting on " <> peer.name,
+        action:
+          if(action != nil and not blind? and action_decision(action) in decisions(kind),
+            do: action
+          ),
+        at: time(item["at"]),
+        who: who(item, item["source"], marks),
+        data:
+          Map.merge(detail, %{
+            instance: peer.name,
+            remote_id: id,
+            session_id: string(item["session_id"]),
+            down: down?(peer),
+            domain: domain(peer, item),
+            mcpd?: mcpd_cards?(peer),
+            home_actions?: home_actions?(peer),
+            meta: meta(kind, item["detail"]),
+            high?: kind == :card and action == nil,
+            blind?: blind?,
+            digest: if(is_binary(item["digest"]), do: item["digest"])
+          })
+      }
+    end
+  end
+
+  defp row(_peer, _item, _marks), do: nil
+
+  # The peer's detail as the objects read it: a %Hold{} for a hold, plus a
+  # sign-off view for a draft, or the card map. Anything malformed reads
+  # as no detail.
+  defp detail(:draft, %{"hold" => hold, "signoff" => %{} = signoff}) do
+    with %Hold{} = hold <- hold(hold) do
+      %{hold: hold, signoff: signoff(hold, signoff)}
+    else
+      _bad -> %{}
+    end
+  end
+
+  defp detail(kind, %{"hold" => hold})
+       when kind in [:ask, :cross_domain, :tool_hold, :field_change, :question] do
+    case hold(hold) do
+      %Hold{} = hold -> %{hold: hold}
+      nil -> %{}
+    end
+  end
+
+  defp detail(:card, %{"card" => %{"digest" => digest} = card}) when is_binary(digest),
+    do: %{card: card}
+
+  defp detail(_kind, _detail), do: %{}
+
+  # Where a row Home settles opens on its machine, from its detail: a
+  # ticket's ref, board and link and its project, a Slack link, a chat
+  # slug, a project and a path. Anything missing or malformed is left out,
+  # so an older snapshot reads as an empty map.
+  defp meta(kind, %{} = detail) when kind in @home_kinds do
+    %{
+      ref: present(detail["ref"]),
+      board: present(detail["board"]),
+      link: url(detail["link"]),
+      project_slug: present(detail["project_slug"]),
+      chat_slug: present(detail["chat_slug"]),
+      slack_kind: atom(detail["kind"], [:dm, :mention]),
+      path: present(detail["path"]),
+      restore?: detail["restore"] == true
+    }
+    |> Map.reject(fn {_key, value} -> value in [nil, false] end)
+  end
+
+  defp meta(_kind, _detail), do: %{}
+
+  # Only a web address opens in a new tab.
+  defp url("https://" <> _rest = url), do: url
+  defp url("http://" <> _rest = url), do: url
+  defp url(_other), do: nil
+
+  defp hold(%{"ref" => ref} = hold) when is_binary(ref) do
+    kind = atom(hold["kind"], @hold_kinds)
+    payload = hold["payload"]
+
+    if kind && is_map(payload) do
+      %Hold{
+        ref: ref,
+        kind: kind,
+        tool: string(hold["tool"]),
+        target: string(hold["target"]),
+        class: atom(hold["class"], @hold_classes),
+        payload: payload,
+        status: :pending,
+        cites: [],
+        inserted_at: time(hold["inserted_at"])
+      }
+    end
+  end
+
+  defp hold(_hold), do: nil
+
+  # A draft's sign-off as `OnticWeb.ObjectComponents.signoff_object/1`
+  # reads it, its facts as plain maps from the peer.
+  defp signoff(hold, view) do
+    facts =
+      for %{"ref" => ref} = fact <- List.wrap(view["facts"]), is_binary(ref) do
+        %{
+          ref: ref,
+          statement: string(fact["statement"]) || "",
+          label: string(fact["label"]) || "",
+          unreviewed?: fact["unreviewed"] == true,
+          marks: for(mark <- List.wrap(fact["marks"]), m = atom(mark, @fact_marks), do: m)
+        }
+      end
+
+    %{
+      hold: hold,
+      card: nil,
+      facts: facts,
+      unreviewed: Enum.count(facts, & &1.unreviewed?),
+      pending?: true,
+      high?: view["high"] == true,
+      short_name: string(view["short_name"]),
+      notices: Enum.filter(List.wrap(view["notices"]), &is_binary/1),
+      approve: string(view["approve"]) || "Approve",
+      if_approve: string(view["if_approve"]) || "",
+      if_deny: string(view["if_deny"]) || "",
+      line: string(view["line"])
+    }
+  end
+
+  defp string(text) when is_binary(text), do: text
+  defp string(_other), do: nil
+
+  defp present(text) when is_binary(text) and text != "", do: text
+  defp present(_other), do: nil
+
+  defp action_decision(:approve), do: "approve"
+  defp action_decision(:thumbs_up), do: "thumbs_up"
+
+  # An item names its agent; a row from an older release, or one whose
+  # agent the peer sent no pick for, takes the pick the snapshot's agents
+  # list stores for that name.
+  defp who(%{"who" => name} = item, _source, marks) when is_binary(name),
+    do: %{name: name, pick: mark(item["mark"]) || marks[name]}
+
+  defp who(_item, "mcpd", _marks), do: %{tile: :mcpd}
+  defp who(_item, "bw", _marks), do: %{tile: :ticket}
+  defp who(_item, "slack", _marks), do: %{tile: :slack}
+  defp who(_item, _source, _marks), do: %{tile: :person}
+
+  # Each stored pick in a snapshot's agents list, by the agent's slug and
+  # by its name, so a worker or a waiting row the peer sent bare still
+  # wears its agent's mark.
+  defp agent_marks(snapshot) do
+    for %{"slug" => slug} = agent <- List.wrap(snapshot["agents"]),
+        is_binary(slug),
+        mark = mark(agent["mark"]),
+        key <- Enum.uniq([slug, agent["name"] || slug]),
+        into: %{},
+        do: {key, mark}
+  end
+
+  ## Agents, workers and projects
+
+  @doc """
+  The agents each peer's snapshot lists, for Home's Your agents, the rail
+  and /threads: `%{key, peer_key, instance, slug, name, label, ref,
+  presence, harness, mark, session_id, last_active_at, waiting, down,
+  domain}`, where `peer_key` is the stable key the machine gave it
+  (`chat:<agent id>`, `thread:<thread id>` or `worker:<ticket ref>`), which
+  a thread group holds it by.
+
+  Each reads the way that machine's own rail reads it, from the same
+  snapshot: an agent that runs one of the snapshot's workers shows the
+  ticket's title as its `label` with the ref after it, and every page
+  gives it one presence. An agent with items waiting on the owner waits
+  (`waiting` counts them), since a pending hold wins over its session's
+  state; else a worker's agent takes its worker's state, so the rail and
+  /workers agree; else the presence the machine sent.
+  """
+  @spec agents([map()]) :: [item()]
+  def agents(peers \\ Store.list()) do
+    for {peer, snapshot} <- with_snapshot(peers),
+        waiting = waiting_by_who(snapshot),
+        workers = workers_by_ref(snapshot),
+        %{"slug" => slug} = agent <- List.wrap(snapshot["agents"]),
+        is_binary(slug) do
+      name = agent["name"] || slug
+      worker = workers[slug]
+      n = Map.get(waiting, name, 0)
+
+      %{
+        key: key(peer.name, slug),
+        peer_key: string(agent["key"]),
+        instance: peer.name,
+        slug: slug,
+        name: name,
+        label: (worker && worker["title"]) || name,
+        ref: worker && slug,
+        presence: presence(n, worker, agent["presence"]),
+        harness: atom(agent["harness"], @harnesses),
+        mark: mark(agent["mark"]),
+        session_id: agent["session_id"],
+        last_active_at: time(agent["last_active_at"]),
+        waiting: n,
+        down: down?(peer),
+        domain: domain(peer, agent),
+        path: thread_path(peer.name, slug)
+      }
+    end
+  end
+
+  defp waiting_by_who(snapshot) do
+    for %{"who" => who} <- List.wrap(snapshot["waiting"]),
+        is_binary(who),
+        reduce: %{},
+        do: (acc -> Map.update(acc, who, 1, &(&1 + 1)))
+  end
+
+  defp workers_by_ref(snapshot),
+    do: for(%{"ref" => ref} = w <- List.wrap(snapshot["workers"]), into: %{}, do: {ref, w})
+
+  defp presence(waiting, _worker, _sent) when waiting > 0, do: :waiting
+
+  defp presence(_waiting, %{"state" => state}, sent) do
+    case state do
+      state when state in ["running", "starting"] -> :working
+      "waiting" -> :waiting
+      "idle" -> :idle
+      state when state in ["failed", "ended_early"] -> :stuck
+      _other -> atom(sent, @presences) || :off
+    end
+  end
+
+  defp presence(_waiting, _worker, sent), do: atom(sent, @presences) || :off
+
+  @doc "The peers' agents that are not off: the ones the rail and /threads list."
+  @spec live_agents([map()]) :: [item()]
+  def live_agents(peers \\ Store.list()),
+    do: peers |> agents() |> Enum.reject(&(&1.presence == :off))
+
+  @doc """
+  The workers each peer's snapshot lists, for /workers: `%{key, instance,
+  ref, title, state, stage, cap, last_action, project, session_id,
+  harness, mark, at, down, domain}`, newest first per peer. A live
+  worker whose agent has items waiting on the owner reads `"waiting"`, as
+  the rail reads it (`agents/1`). A worker the peer sent no pick for
+  wears the one its agent carries in the same snapshot, so its card
+  matches its rail row, and a neutral tile only when neither has one.
+  """
+  @spec workers([map()]) :: [item()]
+  def workers(peers \\ Store.list()) do
+    for {peer, snapshot} <- with_snapshot(peers),
+        waiting = waiting_refs(snapshot),
+        marks = agent_marks(snapshot),
+        %{"ref" => ref} = worker <- List.wrap(snapshot["workers"]),
+        is_binary(ref) do
+      %{
+        key: key(peer.name, ref),
+        instance: peer.name,
+        ref: ref,
+        ticket_id: worker["ticket_id"] || ref,
+        board_key: worker["board_key"],
+        title: worker["title"] || ref,
+        state: worker_state(worker["state"] || "queued", MapSet.member?(waiting, ref)),
+        stage: atom(worker["stage"], @stages),
+        cap: get_in(snapshot, ["capabilities", "worker_cap"]),
+        last_action: worker["last_action"],
+        project: worker["project"],
+        session_id: worker["session_id"],
+        harness: atom(worker["harness"], @harnesses),
+        mark: mark(worker["mark"]) || marks[ref] || :template,
+        at: time(worker["at"]),
+        down: down?(peer),
+        domain: domain(peer, worker)
+      }
+    end
+  end
+
+  @doc "Only the named worker on this peer, from its cached snapshot."
+  def worker(instance, ref) when is_binary(ref) do
+    with %{snapshot: %{"workers" => rows} = snapshot} = peer when is_list(rows) <-
+           Store.get(instance),
+         %{} = row <- Enum.find(rows, &match?(%{"ref" => ^ref}, &1)) do
+      workers([%{peer | snapshot: %{snapshot | "workers" => [row]}}]) |> List.first()
+    else
+      _ -> nil
+    end
+  end
+
+  # The refs of the workers whose agent has items waiting on the owner.
+  defp waiting_refs(snapshot) do
+    waiting = waiting_by_who(snapshot)
+
+    for %{"slug" => slug} = agent <- List.wrap(snapshot["agents"]),
+        Map.get(waiting, agent["name"] || slug, 0) > 0,
+        into: MapSet.new(),
+        do: slug
+  end
+
+  # A live worker whose agent waits on the owner reads waiting, as the rail
+  # reads it.
+  defp worker_state(state, true) when state in ["running", "starting", "idle"], do: "waiting"
+  defp worker_state(state, _waiting?), do: state
+
+  @live_states ~w(starting running idle waiting queued)
+
+  @doc """
+  The live or queued worker on `ref` that a reachable peer's last snapshot
+  lists, or nil (ontic.workers.cross_host_duplicate). It checks the cached snapshot.
+  The result is advisory: a peer out of reach, or a start inside a snapshot's
+  200 ms coalesce window, goes unseen. `:except` skips one machine and
+  `:peers` reads a given list instead of the store.
+  """
+  @spec live_worker(String.t(), keyword()) :: item() | nil
+  def live_worker(ref, opts \\ []) do
+    except = opts[:except]
+    board_key = opts[:board_key] || Ontic.Bw.Identity.peer_key(opts[:board])
+
+    (opts[:peers] || Store.list())
+    |> workers()
+    |> Enum.find(fn worker ->
+      (worker.ref == ref or worker.ticket_id == ref) and
+        (is_nil(opts[:board]) or is_binary(board_key)) and
+        (is_nil(board_key) or is_nil(worker.board_key) or worker.board_key == board_key) and
+        worker.instance != except and not worker.down and worker.state in @live_states
+    end)
+  end
+
+  @doc """
+  The harness rows the worker setup offers for the peer: each harness its
+  snapshot runs with the profiles installed there, as a map of harness to
+  profile names. Nil when its snapshot names none, as an older release's
+  does.
+  """
+  @spec capabilities(map()) :: %{atom() => [String.t()]} | nil
+  def capabilities(%{snapshot: %{"capabilities" => %{"harnesses" => [_ | _] = names} = caps}}) do
+    profiles = if is_map(caps["profiles"]), do: caps["profiles"], else: %{}
+
+    for name <- names, harness = atom(name, @harnesses), into: %{} do
+      {harness, Enum.filter(List.wrap(profiles[name]), &is_binary/1)}
+    end
+  end
+
+  def capabilities(_peer), do: nil
+
+  ## Skills and mounts across machines
+
+  @catalog_kinds %{skills: "skills", mounts: "mounts"}
+
+  @doc """
+  What a peer reports of its shared skills or mcpd mounts (`kind`), for
+  drift on /instances:
+
+    * `{:reporting, names}` from an online peer's snapshot;
+    * `:older` for an online peer whose snapshot has no such list, as an
+      older release's has none, so nothing of it reads missing;
+    * `{:offline, at}` for a peer out of reach, with when Ontic last
+      reached it (nil when it never did), so nothing of it reads missing
+      either;
+    * `:off` for a peer the owner switched off.
+  """
+  @spec catalog(map(), :skills | :mounts) ::
+          {:reporting, [String.t()]} | :older | {:offline, DateTime.t() | nil} | :off
+  def catalog(%{enabled: false}, _kind), do: :off
+
+  def catalog(%{status: :online} = peer, kind) do
+    case get_in(peer, [:snapshot, "capabilities", Map.fetch!(@catalog_kinds, kind)]) do
+      names when is_list(names) -> {:reporting, Enum.filter(names, &is_binary/1)}
+      _older -> :older
+    end
+  end
+
+  def catalog(peer, _kind), do: {:offline, peer[:last_seen_at]}
+
+  @doc """
+  The names of this machine's `items` (skills or mounts) that a reporting
+  peer lacks, each with the peers that lack it, in peer order. Peers that
+  are older, offline or switched off never count. A mount counts only for
+  a peer that serves the domains it serves (`serves?/3`), since a peer
+  restricted to one domain never reports the other's mounts.
+  """
+  @spec missing([map()], :skills | :mounts, [map()], Ontic.Domains.snapshot()) ::
+          %{String.t() => [String.t()]}
+  def missing(peers, kind, items, domains) do
+    reporting =
+      for peer <- peers, {:reporting, names} <- [catalog(peer, kind)], do: {peer, names}
+
+    for item <- items,
+        lacking =
+          for(
+            {peer, names} <- reporting,
+            item.name not in names,
+            kind == :skills or serves?(item.profiles, domain(peer), domains),
+            do: peer.name
+          ),
+        lacking != [],
+        into: %{},
+        do: {item.name, lacking}
+  end
+
+  @doc """
+  Whether a mount whose fence is `fence` serves `domain`: a mount with no
+  fence serves every profile, and a fenced one serves the domains of the
+  profiles it names (`<harness>-<profile>`; Ontic's own sessions, and an
+  entry with no harness, take the first harness that maps the profile). A
+  profile with no domain counts as work. Every mount serves nil, which
+  stands for both domains.
+  """
+  @spec serves?([String.t()] | nil, :work | :personal | nil, Ontic.Domains.snapshot()) ::
+          boolean()
+  def serves?(_fence, nil, _domains), do: true
+  def serves?(nil, _domain, _domains), do: true
+
+  def serves?(fence, domain, domains) when is_list(fence),
+    do: Enum.any?(fence, &(fence_domain(&1, domains) == domain))
+
+  defp fence_domain(entry, domains) do
+    {harness, profile} =
+      case String.split(entry, "-", parts: 2) do
+        [harness, profile] -> {atom(harness, @harnesses), profile}
+        [profile] -> {nil, profile}
+      end
+
+    mapped =
+      if harness,
+        do: Ontic.Domains.mapped_domain(domains, {harness, profile}),
+        else: Enum.find_value(@harnesses, &Ontic.Domains.mapped_domain(domains, {&1, profile}))
+
+    mapped || :work
+  end
+
+  @doc """
+  The pull request watches each peer's snapshot lists, normalized and grouped
+  by `{instance, repo_slug, pr_number}` with `instance`, `down`, and `domain`.
+  Only safe enums, counts, timestamps, and Ontic watcher metadata are read
+  (never untrusted GitHub free-text).
+  """
+  @spec pr_watches([map()]) :: [item()]
+  def pr_watches(peers \\ Store.list()) do
+    for {peer, snapshot} <- with_snapshot(peers),
+        raw = parse_peer_pr_watches(peer, snapshot),
+        {_key, watches} <- Enum.group_by(raw, &{String.downcase(&1.repo_slug), &1.pr_number}) do
+      down = down?(peer)
+      {ended_ws, live_ws} = Enum.split_with(watches, &(&1.status in [:merged, :closed, :stopped]))
+      selected = if live_ws != [], do: live_ws, else: ended_ws
+      primary = pick_pr_watch_primary(selected)
+
+      %{
+        key: key(peer.name, "#{String.downcase(primary.repo_slug)}-#{primary.pr_number}"),
+        instance: peer.name,
+        down: down,
+        domain: primary.domain,
+        repo_slug: primary.repo_slug,
+        pr_number: primary.pr_number,
+        project: primary.project || Enum.find_value(selected, & &1.project),
+        status: primary.status,
+        checks_state: primary.checks_state,
+        review_state: primary.review_state,
+        mergeable: primary.mergeable,
+        is_draft: primary.is_draft,
+        merge_state: primary.merge_state,
+        required_failed: primary.required_failed,
+        required_pending: primary.required_pending,
+        required_passed: primary.required_passed,
+        advisory_total: primary.advisory_total,
+        advisory_failed: primary.advisory_failed,
+        unresolved_threads: primary.unresolved_threads,
+        checks_total: primary.checks_total,
+        checks_shown: primary.checks_shown,
+        checks_truncated: primary.checks_truncated,
+        checks_capped: primary.checks_capped,
+        review_threads_truncated: primary.review_threads_truncated,
+        has_error: Enum.any?(selected, & &1.has_error),
+        last_checked_at: primary.last_checked_at,
+        last_succeeded_at: primary.last_succeeded_at,
+        state_changed_at: primary.state_changed_at,
+        next_check_at: primary.next_check_at,
+        expires_at: primary.expires_at,
+        inserted_at: primary.inserted_at,
+        updated_at: primary.updated_at,
+        watches: selected
+      }
+    end
+  end
+
+  defp parse_peer_pr_watches(peer, snapshot) do
+    for %{"id" => id, "repo_slug" => repo_slug, "pr_number" => pr_number} = item <-
+          List.wrap(snapshot["pr_watches"]),
+        is_binary(id) and id != "",
+        is_binary(repo_slug) and repo_slug != "",
+        is_integer(pr_number) and pr_number > 0 do
+      merge_state =
+        case item["merge_state"] do
+          ms when ms in @pr_merge_states -> ms
+          _ -> nil
+        end
+
+      %{
+        id: key(peer.name, id),
+        remote_id: id,
+        instance: peer.name,
+        down: down?(peer),
+        domain: domain(peer, item),
+        repo_slug: repo_slug,
+        pr_number: pr_number,
+        project: present(item["project"]),
+        target_kind: atom(item["target_kind"], @pr_target_kinds) || :agent,
+        target_ref: string(item["target_ref"]) || id,
+        target_name: present(item["target_name"]) || "Watcher",
+        target_mark: mark(item["target_mark"]) || :unknown,
+        status: atom(item["status"], @pr_statuses) || :active,
+        checks_state: atom(item["checks_state"], @pr_checks_states),
+        review_state: atom(item["review_state"], @pr_review_states),
+        mergeable: atom(item["mergeable"], @pr_mergeables),
+        wake_on: Enum.filter(List.wrap(item["wake_on"]), &is_binary/1),
+        is_draft: item["is_draft"] == true,
+        merge_state: merge_state,
+        required_failed: non_neg(item["required_failed"]),
+        required_pending: non_neg(item["required_pending"]),
+        required_passed: non_neg(item["required_passed"]),
+        advisory_total: non_neg(item["advisory_total"]),
+        advisory_failed: non_neg(item["advisory_failed"]),
+        unresolved_threads: non_neg(item["unresolved_threads"]),
+        checks_total: non_neg(item["checks_total"]),
+        checks_shown: non_neg(item["checks_shown"]),
+        checks_truncated: item["checks_truncated"] == true,
+        checks_capped: item["checks_capped"] == true,
+        review_threads_truncated: item["review_threads_truncated"] == true,
+        has_error: item["has_error"] == true,
+        last_checked_at: time(item["last_checked_at"]),
+        last_succeeded_at: time(item["last_succeeded_at"]),
+        state_changed_at: time(item["state_changed_at"]),
+        next_check_at: time(item["next_check_at"]),
+        expires_at: time(item["expires_at"]),
+        inserted_at: time(item["inserted_at"]),
+        updated_at: time(item["updated_at"])
+      }
+    end
+  end
+
+  defp pick_pr_watch_primary(watches) do
+    succeeded = Enum.filter(watches, &(not is_nil(&1.last_succeeded_at)))
+
+    case succeeded do
+      [] ->
+        Enum.max_by(
+          watches,
+          &((&1.last_checked_at || &1.inserted_at || ~U[1970-01-01 00:00:00Z])
+            |> DateTime.to_unix(:microsecond))
+        )
+
+      list ->
+        Enum.max_by(list, &DateTime.to_unix(&1.last_succeeded_at, :microsecond))
+    end
+  end
+
+  defp non_neg(n) when is_integer(n) and n >= 0, do: n
+  defp non_neg(_), do: 0
+
+  @doc """
+  This machine's running build metadata (`%{sha, version}`), read from
+  `Ontic.Updates.Host.current/0` (or the `:local_build` option under `Ontic.Fleet`
+  in tests).
+  """
+  @spec local_build() :: %{sha: String.t(), version: String.t() | nil}
+  def local_build do
+    case Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :local_build) do
+      %{sha: sha} = build when is_binary(sha) ->
+        %{sha: sha, version: Map.get(build, :version)}
+
+      _ ->
+        current = Ontic.Updates.Host.current()
+        %{sha: current.sha, version: current.version}
+    end
+  end
+
+  @doc """
+  The running build a peer's snapshot reports (`%{sha, version}`), or `nil`
+  when the peer has no snapshot or an older release omitted `"build"`.
+  """
+  @spec peer_build(map() | nil) :: %{sha: String.t(), version: String.t() | nil} | nil
+  def peer_build(%{snapshot: %{"build" => %{"sha" => sha} = build}})
+      when is_binary(sha) and sha != "" do
+    %{sha: sha, version: present(build["version"])}
+  end
+
+  def peer_build(_peer), do: nil
+
+  @doc """
+  Build parity between a peer (or build SHA/map) and the local build (or SHA/map):
+
+    * `:current` — both report valid SHAs that match (exact or prefix of >= 7 chars);
+    * `:behind` — both report valid SHAs that differ;
+    * `:unknown` — either build is missing, `"dev"`, `"unknown"`, or the peer is
+      disabled or not online.
+  """
+  @spec parity(map() | String.t() | nil, map() | String.t() | nil) ::
+          :current | :behind | :unknown
+  def parity(left, right) do
+    with {:ok, a} <- parity_sha(left),
+         {:ok, b} <- parity_sha(right) do
+      if shas_match?(a, b), do: :current, else: :behind
+    else
+      :unknown -> :unknown
+    end
+  end
+
+  defp parity_sha(%{enabled: false}), do: :unknown
+  defp parity_sha(%{status: status}) when status != :online, do: :unknown
+
+  defp parity_sha(%{snapshot: _} = peer) do
+    case peer_build(peer) do
+      %{sha: sha} -> normalize_sha(sha)
+      nil -> :unknown
+    end
+  end
+
+  defp parity_sha(%{sha: sha}), do: normalize_sha(sha)
+  defp parity_sha(%{"sha" => sha}), do: normalize_sha(sha)
+  defp parity_sha(sha) when is_binary(sha), do: normalize_sha(sha)
+  defp parity_sha(_other), do: :unknown
+
+  defp normalize_sha(sha) when is_binary(sha) do
+    trimmed = sha |> String.trim() |> String.downcase()
+
+    if trimmed in ["", "dev", "unknown"] do
+      :unknown
+    else
+      {:ok, trimmed}
+    end
+  end
+
+  defp normalize_sha(_other), do: :unknown
+
+  defp shas_match?(a, a), do: true
+
+  defp shas_match?(a, b) do
+    min(byte_size(a), byte_size(b)) >= 7 and
+      (String.starts_with?(a, b) or String.starts_with?(b, a))
+  end
+
+  @doc """
+  The active orchestration flows each peer's snapshot lists, normalized with
+  `instance`, `down`, and `domain`. Returns `[]` for older peers whose
+  snapshots omit `"flows"`.
+  """
+  @spec flows([map()] | map()) :: [item()]
+  def flows(peers \\ Store.list())
+  def flows(%{} = peer), do: flows([peer])
+
+  def flows(peers) when is_list(peers) do
+    for {peer, snapshot} <- with_snapshot(peers),
+        %{"id" => id} = flow <- List.wrap(snapshot["flows"]),
+        is_binary(id) and id != "" do
+      %{
+        id: id,
+        key: key(peer.name, id),
+        instance: peer.name,
+        title: present(flow["title"]) || "Flow",
+        mode: atom(flow["mode"], @flow_modes) || :sequential,
+        status: atom(flow["status"], @flow_statuses) || :running,
+        current_stage: non_neg(flow["current_stage"]),
+        stages_total: non_neg(flow["stages_total"]),
+        steps_total: non_neg(flow["steps_total"]),
+        steps_completed: non_neg(flow["steps_completed"]),
+        steps_running: non_neg(flow["steps_running"]),
+        steps_failed: non_neg(flow["steps_failed"]),
+        project: present(flow["project"]),
+        domain: domain(peer, flow),
+        started_at: time(flow["started_at"]),
+        inserted_at: time(flow["inserted_at"]),
+        updated_at: time(flow["updated_at"]),
+        down: down?(peer)
+      }
+    end
+  end
+
+  @doc """
+  Peer outbox queue summaries reported in each peer's snapshot (counts only,
+  never message bodies), keyed by peer name.
+  """
+  @spec outbox_summaries([map()]) :: %{String.t() => map()}
+  def outbox_summaries(peers \\ Store.list()) do
+    for {peer, %{"outbox_summary" => %{} = summary}} <- with_snapshot(peers), into: %{} do
+      {peer.name,
+       %{
+         queued: non_neg(summary["queued"]),
+         parked: non_neg(summary["parked"]),
+         failed: non_neg(summary["failed"]),
+         expired: non_neg(summary["expired"]),
+         oldest_queued_at: time(summary["oldest_queued_at"])
+       }}
+    end
+  end
+
+  @doc "How many workers each peer left out of its snapshot to fit it, by peer name."
+  @spec truncated([map()]) :: %{String.t() => non_neg_integer()}
+  def truncated(peers \\ Store.list()) do
+    for {peer, snapshot} <- with_snapshot(peers),
+        n = get_in(snapshot, ["truncated", "workers"]),
+        is_integer(n) and n > 0,
+        into: %{},
+        do: {peer.name, n}
+  end
+
+  @doc """
+  The projects a peer's snapshot names — from its workers, explicit `projects`
+  list, agents, and waiting items — one each, for the rail and /projects:
+  `%{key, instance, slug, path, down, domain}`.
+  """
+  @spec projects([map()]) :: [item()]
+  def projects(peers \\ Store.list()) do
+    from_workers =
+      for worker <- workers(peers), is_binary(worker.project) and worker.project != "" do
+        project_item(worker.instance, worker.project, worker.down, worker.domain)
+      end
+
+    from_snapshots =
+      for {peer, snapshot} <- with_snapshot(peers),
+          item <- snapshot_projects(peer, snapshot),
+          do: item
+
+    (from_workers ++ from_snapshots)
+    |> Enum.uniq_by(&{&1.instance, &1.slug})
+  end
+
+  defp snapshot_projects(peer, snapshot) do
+    down = down?(peer)
+
+    explicit =
+      for entry <- List.wrap(snapshot["projects"]),
+          {slug, dom} <- [project_entry(peer, entry)],
+          is_binary(slug) and slug != "" do
+        project_item(peer.name, slug, down, dom)
+      end
+
+    from_agents =
+      for %{"project" => slug} = agent <- List.wrap(snapshot["agents"]),
+          is_binary(slug) and slug != "" do
+        project_item(peer.name, slug, down, domain(peer, agent))
+      end
+
+    from_waiting =
+      for %{"detail" => %{"project_slug" => slug}} = item <- List.wrap(snapshot["waiting"]),
+          is_binary(slug) and slug != "" do
+        project_item(peer.name, slug, down, domain(peer, item))
+      end
+
+    explicit ++ from_agents ++ from_waiting
+  end
+
+  defp project_entry(peer, %{"slug" => slug} = entry) when is_binary(slug),
+    do: {slug, domain(peer, entry)}
+
+  defp project_entry(peer, slug) when is_binary(slug), do: {slug, domain(peer)}
+  defp project_entry(_peer, _other), do: {nil, nil}
+
+  defp project_item(instance, slug, down, domain) do
+    %{
+      key: key(instance, slug),
+      instance: instance,
+      slug: slug,
+      path: project_path(instance, slug),
+      down: down,
+      domain: domain
+    }
+  end
+
+  @doc "The read-only page of a peer's project."
+  @spec project_path(String.t(), String.t()) :: String.t()
+  def project_path(instance, slug),
+    do: "/instances/#{URI.encode(instance)}/projects/#{URI.encode(slug)}"
+
+  @doc "The read-only page of a peer's session."
+  @spec session_path(String.t(), String.t()) :: String.t()
+  def session_path(instance, id),
+    do: "/instances/#{URI.encode(instance)}/sessions/#{URI.encode(id)}"
+
+  @doc "A peer's machine on /instances, where an agent with no thread of its own opens."
+  @spec thread_path(String.t()) :: String.t()
+  def thread_path(instance),
+    do: "/instances?" <> URI.encode_query(tab: "machines", item: instance)
+
+  @doc "The live thread of a peer's agent or worker (ontic.web.threads.req.remote_thread)."
+  @spec thread_path(String.t(), String.t()) :: String.t()
+  def thread_path(instance, slug),
+    do: "/instances/#{URI.encode(instance)}/chat/#{URI.encode(slug)}"
+
+  ## Search
+
+  @doc """
+  The peers' agents, workers and projects whose name, title, ref or slug
+  holds `text`, at most `limit` in each group, from the snapshots alone.
+  """
+  @spec search(String.t(), pos_integer(), [map()]) :: %{
+          threads: [item()],
+          workers: [item()],
+          projects: [item()]
+        }
+  def search(text, limit \\ 5, peers \\ Store.list()) do
+    q = text |> String.trim() |> String.downcase()
+
+    hit? = fn fields ->
+      Enum.any?(fields, &(is_binary(&1) and String.contains?(String.downcase(&1), q)))
+    end
+
+    %{
+      threads: peers |> agents() |> Enum.filter(&hit?.([&1.name, &1.slug])) |> Enum.take(limit),
+      workers: peers |> workers() |> Enum.filter(&hit?.([&1.title, &1.ref])) |> Enum.take(limit),
+      projects: peers |> projects() |> Enum.filter(&hit?.([&1.slug])) |> Enum.take(limit)
+    }
+  end
+
+  ## Calls
+
+  @doc "Reads a peer's project: `GET /peer/v1/projects/:slug`."
+  @spec get_project(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_project(instance, slug), do: get(instance, "/peer/v1/projects/" <> URI.encode(slug))
+
+  @doc "Reads a page of a peer's session: `GET /peer/v1/sessions/:id`, turns after `after`."
+  @spec get_session(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def get_session(instance, id, opts \\ []) do
+    query = URI.encode_query(Keyword.take(opts, [:after, :limit]))
+    path = "/peer/v1/sessions/" <> URI.encode(id)
+    get(instance, if(query == "", do: path, else: path <> "?" <> query))
+  end
+
+  @doc "Looks up a ticket on a peer's boards: `GET /peer/v1/tickets/:ref`."
+  @spec get_ticket(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_ticket(instance, ref), do: get_ticket(instance, ref, nil)
+
+  def get_ticket(instance, ref, board_key) do
+    path = "/peer/v1/tickets/" <> URI.encode(ref, &URI.char_unreserved?/1)
+
+    get(
+      instance,
+      if(board_key, do: path <> "?" <> URI.encode_query(board_key: board_key), else: path)
+    )
+  end
+
+  defp get(instance, path) do
+    with {:ok, req} <- Peer.rpc(instance) do
+      req |> Req.get(url: path) |> answer()
+    end
+  end
+
+  @doc """
+  Sends the owner's `decision` on the row `remote_id` of `kind` to the peer
+  `instance`: `POST /peer/v1/operator/approvals/:kind/:id` with a fresh
+  idempotency key, within 5 seconds and never retried. `opts`: `:scope`,
+  `:note`, `:confirm` (the short name a high-risk card asks for),
+  `:confirm_run_free` (true only after explicit consent to restore Run free),
+  `:digest` (of the detail the owner saw, which the peer checks) and
+  `:domain` (a board proposal's).
+
+  Answers `{:ok, outcome}` (`"decided"`, or `"already"` when the peer had
+  settled it), or `{:error, reason}`: `:offline`, `:timeout`, `:updating`
+  when the peer has no such route yet, `:gone`, `:short_name`,
+  `:no_mcpd`, or `{:refused, text}`. A Restore from Ask to Run free on a
+  native host answers `{:error, :confirm_run_free}` until confirmed.
+  """
+  @spec decide_approval(String.t(), {atom(), String.t()}, keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def decide_approval(instance, {kind, remote_id}, opts) do
+    body =
+      %{
+        "idempotency_key" => Ecto.UUID.generate(),
+        "decision" => Keyword.fetch!(opts, :decision),
+        "scope" => opts[:scope],
+        "note" => opts[:note],
+        "confirm" => opts[:confirm],
+        "confirm_run_free" => opts[:confirm_run_free],
+        "digest" => opts[:digest],
+        "domain" => opts[:domain] && to_string(opts[:domain]),
+        "answers" => opts[:answers]
+      }
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
+
+    path = "/peer/v1/operator/approvals/#{kind}/#{URI.encode(remote_id)}"
+
+    with {:ok, req} <- Peer.rpc(instance),
+         {:ok, %{"outcome" => outcome}} <-
+           req
+           |> Req.post(url: path, json: body, receive_timeout: @decide_ms)
+           |> answer() do
+      {:ok, outcome}
+    else
+      {:ok, _other} -> {:error, {:refused, "It answered in a way Ontic could not read."}}
+      error -> error
+    end
+  end
+
+  @doc "Answers a remote `:question` hold (`AskUserQuestion`) on `instance`."
+  @spec answer_question(String.t(), String.t(), map(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def answer_question(instance, remote_id, answers, opts \\ []) when is_map(answers) do
+    decide_approval(
+      instance,
+      {:question, remote_id},
+      Keyword.merge(opts, decision: "answer", answers: answers)
+    )
+  end
+
+  @doc "Dismisses a remote `:question` hold on `instance`."
+  @spec dismiss_question(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def dismiss_question(instance, remote_id, opts \\ []) do
+    decide_approval(
+      instance,
+      {:question, remote_id},
+      Keyword.put(opts, :decision, "dismiss")
+    )
+  end
+
+  @worker_actions %{start: "start", stop: "stop", start_now: "start_now", retry: "retry"}
+
+  @doc """
+  Runs one of the owner's worker actions on the peer `instance`: `:start`,
+  `:stop`, `:start_now` or `:retry`, as `POST
+  /peer/v1/operator/workers/<action>` with `body` (`ticket_ref`, or a
+  brief's `mode`, `prompt`, `repo`, `project`, `title` and `name`, and
+  `harness`, `model`, `profile`, `target`, `stack` and `anyway`), within 5
+  seconds and never retried. Nil values stay out of the body.
+
+  Answers `{:ok, answer}`, the peer's `Ontic.Workers` answer with string
+  keys, or `{:error, reason}` as `decide_approval/3` does: `:offline`,
+  `:timeout`, `:updating` or `{:refused, text}` with the peer's words.
+  """
+  @spec operate_worker(String.t(), :start | :stop | :start_now | :retry, map()) ::
+          {:ok, map()} | {:error, term()}
+  def operate_worker(instance, action, body) do
+    path = "/peer/v1/operator/workers/" <> Map.fetch!(@worker_actions, action)
+    body = Map.reject(body, fn {_key, value} -> is_nil(value) end)
+    timeout = if action == :stop, do: @decide_ms, else: worker_operate_timeout()
+
+    with {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.post(url: path, json: body, receive_timeout: timeout)
+      |> answer()
+    end
+  end
+
+  defp worker_operate_timeout do
+    Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :worker_operate_ms, @worker_operate_ms)
+  end
+
+  @pr_watch_actions %{check_now: "check_now", stop: "stop", watch: "watch"}
+
+  @doc """
+  Runs an operator pull request watch action on peer `instance`: `:check_now`,
+  `:stop`, or `:watch`, as `POST /peer/v1/operator/pr_watches/<action>` within
+  5 seconds and never retried.
+  """
+  @spec operate_pr_watch(String.t(), :check_now | :stop | :watch, map()) ::
+          {:ok, map()} | {:error, term()}
+  def operate_pr_watch(instance, action, body \\ %{}) do
+    path = "/peer/v1/operator/pr_watches/" <> Map.fetch!(@pr_watch_actions, action)
+    body = Map.reject(body, fn {_key, value} -> is_nil(value) end)
+
+    with {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.post(url: path, json: body, receive_timeout: @decide_ms)
+      |> answer()
+    end
+  end
+
+  @thread_actions %{
+    send: "send",
+    cancel: "cancel",
+    stop: "stop",
+    permission: "permission",
+    end: "end"
+  }
+
+  @threads "/peer/v1/operator/threads"
+
+  @doc "Online machines that share a domain with the current focus."
+  def thread_machines(focus) do
+    for peer <- Store.list(), thread_domains(peer, focus) != [], do: peer.name
+  end
+
+  defp thread_domains(%{enabled: true, status: :online, allowed_domains: domains}, focus),
+    do: Enum.filter(domains, &in_focus?(&1, focus))
+
+  defp thread_domains(_, _), do: []
+
+  defp thread_access(instance, focus) do
+    case Store.get(instance) do
+      %{enabled: true, status: :online} = peer ->
+        case thread_domains(peer, focus) do
+          [] -> domain_refusal()
+          domains -> {:ok, domains}
+        end
+
+      _ ->
+        {:error, :offline}
+    end
+  end
+
+  defp domain_refusal, do: {:error, {:refused, "Check the machine and domain focus."}}
+
+  defp invalid_thread_reply,
+    do: {:error, {:refused, "Ontic could not read the machine's reply. Check its version."}}
+
+  @doc "Read the peer's available standalone and project threads on demand."
+  def thread_choices(instance, focus) do
+    with {:ok, domains} <- thread_access(instance, focus),
+         {:ok, req} <- Peer.rpc(instance),
+         {:ok, %{"choices" => choices}} when is_list(choices) <-
+           answer(
+             Req.get(req,
+               url: @threads,
+               params: [domains: Enum.join(domains, ",")],
+               redirect: false,
+               receive_timeout: @decide_ms
+             )
+           ) do
+      parsed =
+        for %{"project" => project, "name" => name, "domain" => d} <- choices,
+            is_binary(name) and name != "" and
+              (is_nil(project) or (is_binary(project) and project != "")),
+            domain = atom(d, [:work, :personal]),
+            do: %{project: project, name: name, domain: domain}
+
+      if length(parsed) == length(choices),
+        do: {:ok, Enum.filter(parsed, &(&1.domain in domains))},
+        else: invalid_thread_reply()
+    else
+      {:error, _} = error -> error
+      _ -> invalid_thread_reply()
+    end
+  end
+
+  @doc "Create once on the selected machine, checking the current focus and grant again."
+  def create_thread(instance, focus, choice) do
+    with {:ok, domains} <- thread_access(instance, focus),
+         true <- choice.domain in domains,
+         {:ok, req} <- Peer.rpc(instance),
+         {:ok, %{"slug" => slug}} <-
+           answer(
+             Req.post(req,
+               url: @threads,
+               json: %{project: choice.project, domains: to_string(choice.domain)},
+               redirect: false,
+               receive_timeout: @decide_ms
+             )
+           ),
+         {:ok, id} <- Ontic.UUID.cast_text(slug) do
+      {:ok, thread_path(instance, id)}
+    else
+      false -> domain_refusal()
+      {:error, _} = error -> error
+      _ -> invalid_thread_reply()
+    end
+  end
+
+  @doc """
+  Reads a page of a peer's thread (ontic.web.threads.req.remote_thread):
+  `GET /peer/v1/operator/threads/:slug` with `limit` (50 unless given)
+  and `before`, the cursor an earlier page answered. Answers the page
+  (`thread`, `entries`, `cursor`, `status`, `mode`) or an error as
+  `decide_approval/3` does.
+  """
+  @spec get_thread(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def get_thread(instance, slug, opts \\ []) do
+    query =
+      [limit: Keyword.get(opts, :limit, 50), before: opts[:before]]
+      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+      |> URI.encode_query()
+
+    get(instance, thread_url(slug) <> "?" <> query)
+  end
+
+  @doc """
+  Sends one of the owner's thread actions to the peer `instance`: `:send`
+  (`text`, `message_id`), `:cancel` (`message_id`), `:stop`, `:permission` (`permission`, run_free
+  or ask) or `:end`, as `POST /peer/v1/operator/threads/:slug/<action>`,
+  within 5 seconds and never retried.
+  """
+  @spec thread_action(String.t(), String.t(), :send | :cancel | :stop | :permission | :end, map()) ::
+          {:ok, map()} | {:error, term()}
+  def thread_action(instance, slug, action, body \\ %{}) do
+    path = thread_url(slug) <> "/" <> Map.fetch!(@thread_actions, action)
+
+    with {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.post(url: path, json: body, receive_timeout: @decide_ms)
+      |> answer()
+    end
+  end
+
+  @doc """
+  Opens the live stream of a peer's thread, `GET
+  /peer/v1/operator/threads/:slug/stream?limit=50`, on the peer's stream
+  channel (45 s between chunks). Its first event is the newest page of at
+  most 50 entries, so a reconnect catches up on a bounded page. A process linked to `owner` reads it and sends
+  `{:remote_thread, ref, {:data, chunk}}` for each chunk, then
+  `{:remote_thread, ref, {:closed, why}}` when it ends; it always exits
+  normally, so its end never takes the owner down. Answers `{:ok, ref,
+  pid}`, or `{:error, :offline}` while the peer has no open channel.
+  """
+  @spec stream_thread(String.t(), String.t(), pid()) ::
+          {:ok, reference(), pid()} | {:error, :offline}
+  def stream_thread(instance, slug, owner \\ self()) do
+    with {:ok, req} <- Peer.stream(instance) do
+      ref = make_ref()
+      req = Req.Request.put_private(req, :ontic_thread, {owner, ref})
+      url = thread_url(slug) <> "/stream?limit=50"
+      callers = [owner | Process.get(:"$callers", [])]
+
+      pid =
+        spawn_link(fn ->
+          Process.put(:"$callers", callers)
+          send(owner, {:remote_thread, ref, {:closed, read_stream(req, url, owner, ref)}})
+        end)
+
+      {:ok, ref, pid}
+    end
+  end
+
+  defp read_stream(req, url, owner, ref) do
+    into = fn {:data, data}, acc ->
+      send(owner, {:remote_thread, ref, {:data, data}})
+      {:cont, acc}
+    end
+
+    case Req.get(req, url: url, into: into) do
+      {:ok, %Req.Response{status: 200}} -> :ended
+      {:ok, %Req.Response{status: status}} -> {:status, status}
+      {:error, exception} -> {:error, Exception.message(exception)}
+    end
+  rescue
+    error -> {:error, Exception.message(error)}
+  catch
+    :exit, why -> {:error, inspect(why)}
+  end
+
+  @doc """
+  Splits server-sent events out of `buffer`: each complete event as
+  `{name, data}`, its data decoded from JSON (an empty map when it holds
+  none), and the text after the last one. Comments, the heartbeat among
+  them, name no event.
+  """
+  @spec parse_events(String.t()) :: {[{String.t(), map()}], String.t()}
+  def parse_events(buffer) do
+    blocks = String.split(buffer, ~r/\r?\n\r?\n/)
+    {complete, [rest]} = Enum.split(blocks, -1)
+
+    events =
+      for block <- complete,
+          lines = String.split(block, ~r/\r?\n/),
+          name = Enum.find_value(lines, &event_name/1),
+          name != nil,
+          do: {name, event_data(lines)}
+
+    {events, rest}
+  end
+
+  defp event_name("event:" <> name), do: String.trim(name)
+  defp event_name(_line), do: nil
+
+  defp event_data(lines) do
+    text = Enum.map_join(for("data:" <> data <- lines, do: String.trim_leading(data)), "\n", & &1)
+
+    case Jason.decode(text) do
+      {:ok, %{} = data} -> data
+      _other -> %{}
+    end
+  end
+
+  defp thread_url(slug),
+    do: "/peer/v1/operator/threads/" <> URI.encode(slug, &URI.char_unreserved?/1)
+
+  defp answer({:ok, %Req.Response{status: 200, body: body}}) do
+    case decode(body) do
+      %{} = map -> {:ok, map}
+      _other -> {:error, {:refused, "It answered in a way Ontic could not read."}}
+    end
+  end
+
+  defp answer({:ok, %Req.Response{status: status, body: body}}) do
+    error = decode(body)["error"]
+
+    case {status, error} do
+      {404, nil} ->
+        {:error, :updating}
+
+      {404, _missing} ->
+        {:error, :not_found}
+
+      {410, _gone} ->
+        {:error, :gone}
+
+      {422, "confirm_run_free"} ->
+        {:error, :confirm_run_free}
+
+      {status, "short_name"} when status in [409, 422] ->
+        {:error, :short_name}
+
+      {status, "no_mcpd"} when status in [409, 422] ->
+        {:error, :no_mcpd}
+
+      {status, text} when status in [401, 403] ->
+        {:error, {:refused, text || "It refused this machine's key."}}
+
+      {_status, text} when is_binary(text) ->
+        {:error, {:refused, text}}
+
+      {status, _none} ->
+        {:error, {:refused, "It answered #{status}."}}
+    end
+  end
+
+  defp answer({:error, %Req.TransportError{reason: :timeout}}), do: {:error, :timeout}
+  defp answer({:error, %{reason: :timeout}}), do: {:error, :timeout}
+  defp answer({:error, _exception}), do: {:error, :offline}
+
+  defp decode(body) when is_map(body), do: body
+
+  defp decode(body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, %{} = map} -> map
+      _other -> %{}
+    end
+  end
+
+  defp decode(_body), do: %{}
+
+  ## Reading snapshot values
+
+  defp atom(value, allowed) when is_binary(value),
+    do: Enum.find(allowed, &(Atom.to_string(&1) == value))
+
+  defp atom(value, allowed) when is_atom(value), do: if(value in allowed, do: value)
+  defp atom(_value, _allowed), do: nil
+
+  @shapes length(Icon.shape_ids())
+  @hues length(Icon.hue_names())
+
+  @doc "A peer's stored pick (`shape` and `hue`) as the mark helper draws it, or nil."
+  @spec mark_of(term()) :: term()
+  def mark_of(pick), do: mark(pick)
+
+  # A peer's stored pick as the mark helper takes it; nil when it sent none.
+  defp mark(%{"shape" => shape, "hue" => hue})
+       when is_integer(shape) and shape >= 0 and shape < @shapes and is_integer(hue) and
+              hue >= 0 and hue < @hues,
+       do: Icon.mark_for(%{shape: shape, hue: hue})
+
+  defp mark(_none), do: nil
+
+  defp time(text) when is_binary(text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _offset} -> at
+      _other -> nil
+    end
+  end
+
+  defp time(%DateTime{} = at), do: at
+  defp time(_none), do: nil
+end

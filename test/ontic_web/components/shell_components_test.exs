@@ -1,0 +1,430 @@
+defmodule OnticWeb.ShellComponentsTest do
+  # The rail's entries and the phone's places in each state
+  # (ontic.web.shell.req.current_state): current carries aria-current and
+  # its mark, a parent reads ink with no mark, and the rest take hover.
+  use ExUnit.Case, async: true
+
+  @moduletag :web_pages
+
+  import Phoenix.Component, only: [sigil_H: 2]
+  import Phoenix.LiveViewTest
+
+  alias Ontic.Agents.Presence
+  alias OnticWeb.ShellComponents
+
+  defp doc(rendered), do: rendered |> rendered_to_string() |> LazyHTML.from_fragment()
+  defp has?(html, selector), do: LazyHTML.query(html, selector) |> Enum.any?()
+
+  defp has?(html, selector, text),
+    do: html |> LazyHTML.query(selector) |> Enum.any?(&(LazyHTML.text(&1) =~ text))
+
+  defp classes(html, selector) do
+    html
+    |> LazyHTML.query(selector)
+    |> LazyHTML.attribute("class")
+    |> Enum.flat_map(&String.split/1)
+  end
+
+  @bar ~w(current:before:w-0.75 current:before:bg-ink)
+
+  @tag spec: "ontic.web.shell.req.current_state"
+  test "a nav row is current with the ink bar, a parent with ink text alone, the rest with hover" do
+    assigns = %{}
+
+    html =
+      doc(~H"""
+      <ShellComponents.nav_row id="cur" navigate="/a" current>A</ShellComponents.nav_row>
+      <ShellComponents.nav_row id="par" navigate="/b" parent>B</ShellComponents.nav_row>
+      <ShellComponents.nav_row id="rest" navigate="/c">C</ShellComponents.nav_row>
+      <ShellComponents.nav_row id="row" patch="/d" size="thread" data-presence="idle">
+        D
+      </ShellComponents.nav_row>
+      """)
+
+    assert has?(html, "a#cur[href='/a'][aria-current=page][data-state=current].text-ink")
+    assert @bar -- classes(html, "#cur") == []
+    refute "hover:bg-hover" in classes(html, "#cur")
+
+    # A parent carries no aria-current, so app.css's current variant draws
+    # no bar on it, and hover never draws one either.
+    assert has?(html, "a#par[data-state=parent]:not([aria-current]).text-ink")
+    assert "hover:bg-hover" in classes(html, "#par")
+
+    assert has?(html, "a#rest[data-state=rest]:not([aria-current]).text-ink-2")
+    assert "hover:bg-hover" in classes(html, "#rest")
+
+    refute Enum.any?(
+             classes(html, "a"),
+             &(&1 in ~w(bg-canvas bg-well ring-line ring-line-strong))
+           )
+
+    assert has?(
+             html,
+             "a#row[data-phx-link=patch][data-presence=idle][data-state=rest].min-h-\\(--o-row-lg\\)"
+           )
+  end
+
+  @tag spec: [
+         "ontic.web.shell.req.current_state",
+         "ontic.web.shell.req.more_sheet",
+         "ontic.web.shell.req.places_dock"
+       ]
+  test "a phone tab, or a More entry, puts its icon in an ink pill when current" do
+    assigns = %{}
+
+    html =
+      doc(~H"""
+      <ShellComponents.tab_item
+        id="t1"
+        navigate="/threads"
+        icon="hero-chat-bubble-left-right"
+        label="Threads"
+        current
+      >
+        <:badge><span id="t1-badge">3</span></:badge>
+      </ShellComponents.tab_item>
+      <ShellComponents.tab_item id="t2" icon="hero-ellipsis-horizontal" label="More" phx-click="more" />
+      <ShellComponents.tab_item
+        id="r1"
+        layout={:row}
+        navigate="/look"
+        icon="hero-swatch"
+        label="Look"
+        current
+      />
+      <ShellComponents.tab_item
+        id="r2"
+        layout={:row}
+        href="/logout"
+        method="delete"
+        icon="hero-arrow-right-start-on-rectangle"
+        label="Log out"
+      />
+      """)
+
+    assert has?(
+             html,
+             "a#t1[href='/threads'][aria-current=page][data-state=current] span.bg-ink.text-canvas .hero-chat-bubble-left-right"
+           )
+
+    assert has?(html, "#t1 span.bg-ink #t1-badge")
+    # The count sits inside the tab bar's top hairline at 390 px, clear of
+    # the icon, ringed in canvas so orange never touches the ink pill.
+    badge = classes(html, "#t1 span.bg-ink > span.absolute")
+    assert "top-0" in badge
+    assert "ring-canvas" in badge
+    assert has?(html, "#t1 span.font-semibold", "Threads")
+
+    assert has?(
+             html,
+             "button#t2[type=button][phx-click=more][data-state=rest]:not([aria-current]).text-graphite"
+           )
+
+    refute has?(html, "#t2 .bg-ink")
+
+    assert has?(html, "a#r1[aria-current=page][data-state=current] span.bg-ink .hero-swatch")
+    assert has?(html, "a#r2[data-method=delete]:not([aria-current]) span.text-icon")
+    refute has?(html, "#r2 .bg-ink")
+  end
+
+  @tag spec: "ontic.web.shell.req.lamps"
+  test "a lamp draws each kind as a pill or as colored text, and quiet never draws a box" do
+    assigns = %{}
+
+    html =
+      doc(~H"""
+      <ShellComponents.lamp :for={kind <- ~w(turn live stuck done quiet)} id={"p-" <> kind} kind={kind}>
+        {kind}
+      </ShellComponents.lamp>
+      <ShellComponents.lamp
+        :for={kind <- ~w(turn live stuck done quiet)}
+        id={"t-" <> kind}
+        kind={kind}
+        variant={:text}
+      >
+        {kind}
+      </ShellComponents.lamp>
+      <ShellComponents.lamp id="t-body" kind="turn" variant={:text} size="body">
+        Waiting
+      </ShellComponents.lamp>
+      """)
+
+    # Pills: the orange call, the washes, the well; quiet keeps no ring,
+    # no fill and no padding, so it never reads as an outlined button.
+    assert has?(html, "#p-turn[data-lamp=turn][data-variant=pill].bg-turn.text-on-turn")
+    assert has?(html, "#p-live.bg-live-wash.text-live-ink")
+    assert has?(html, "#p-stuck.bg-stuck-wash.text-stuck-ink")
+    assert has?(html, "#p-done.bg-well .hero-check-micro")
+
+    for kind <- ~w(turn live stuck done quiet) do
+      refute Enum.any?(classes(html, "#p-#{kind}, #t-#{kind}"), &String.starts_with?(&1, "ring-"))
+    end
+
+    refute Enum.any?(classes(html, "#p-quiet"), &(&1 =~ ~r/^(bg-|px-|pl-|pr-|rounded)/))
+    assert has?(html, "#p-quiet.text-graphite i.border-current")
+
+    # Text: no pill at all, the glyph and the words in the kind's ink; turn
+    # is an outlined turn-ink diamond, never a filled orange.
+    for kind <- ~w(turn live stuck done quiet) do
+      assert has?(html, "#t-#{kind}[data-lamp=#{kind}][data-variant=text]")
+      refute Enum.any?(classes(html, "#t-#{kind}"), &(&1 =~ ~r/^(bg-|h-6|rounded|px-|pl-|pr-)/))
+    end
+
+    assert has?(html, "#t-turn.text-turn-ink.text-meta i.rotate-45.border-current")
+    refute Enum.any?(classes(html, "#t-turn i"), &(&1 in ~w(bg-turn bg-current)))
+    assert has?(html, "#t-live.text-live-ink i.bg-live")
+    assert has?(html, "#t-stuck.text-stuck-ink i.bg-stuck")
+    assert has?(html, "#t-done.text-live-ink .hero-check-micro")
+    assert has?(html, "#t-quiet.text-graphite")
+    assert has?(html, "#t-body.text-body-sm", "Waiting")
+  end
+
+  @tag spec: ["ontic.web.shell.req.presence_words", "ontic.web.shell.scn.working_says_it_once"]
+  test "a working row leaves its word to the heading and puts a worker's ref under its title" do
+    row = fn presence ->
+      %{
+        slug: "bw-7q2",
+        label: "Retry the router when Cedar times out",
+        ref: "bw-7q2",
+        sub: Presence.word(presence),
+        path: "/chat/bw-7q2",
+        mark: :template,
+        presence: presence,
+        harness: :claude,
+        count: 0
+      }
+    end
+
+    assigns = %{working: row.(:working), idle: row.(:idle)}
+
+    html =
+      doc(~H"""
+      <ShellComponents.thread_row id="working" row={@working} link={[navigate: "/chat/bw-7q2"]} />
+      <ShellComponents.thread_row id="idle" row={@idle} link={[navigate: "/chat/bw-7q2"]} />
+      """)
+
+    text = fn selector -> html |> LazyHTML.query(selector) |> LazyHTML.text() |> String.trim() end
+
+    assert text.("#working [data-name]") == "Retry the router when Cedar times out"
+    assert text.("#working") =~ "bw-7q2"
+    assert classes(html, "#working [data-word]") == ["sr-only"]
+    assert text.("#working [data-word]") == "Working"
+
+    assert text.("#idle [data-name]") =~ ~r/^Retry the router when Cedar times out\s+bw-7q2$/
+    # The time says Idle's part, so the word is for screen readers.
+    assert "sr-only" in classes(html, "#idle [data-word]")
+    assert text.("#idle [data-word]") == "Idle"
+  end
+
+  defp live_row(presence, attrs) do
+    Map.merge(
+      %{
+        slug: "weekly",
+        label: "Weekly check-in",
+        ref: nil,
+        sub: Presence.word(presence),
+        path: "/chat/weekly",
+        mark: :template,
+        presence: presence,
+        harness: :codex,
+        count: 0,
+        last_active_at: ~U[2026-12-15 12:00:00Z]
+      },
+      Map.new(attrs)
+    )
+  end
+
+  @tag spec: [
+         "ontic.web.shell.req.replied_rows",
+         "ontic.web.shell.req.harness_column",
+         "ontic.web.shell.req.row_meta"
+       ]
+  test "a quiet row is one line, and a reply they have not read keeps it tall as Replied" do
+    ended = ~U[2026-12-15 11:58:00Z]
+
+    assigns = %{
+      quiet: live_row(:idle, project: "Garden"),
+      replied: live_row(:idle, unread?: true, finished_at: ended, project: "Garden"),
+      marked: live_row(:idle, unread?: true, finished_at: nil)
+    }
+
+    html =
+      doc(~H"""
+      <ShellComponents.thread_row id="quiet" row={@quiet} link={[navigate: "/chat/a"]} size={32} />
+      <ShellComponents.thread_row id="replied" row={@replied} link={[navigate: "/chat/b"]} size={32} />
+      <ShellComponents.thread_row id="marked" row={@marked} link={[navigate: "/chat/c"]} size={32} />
+      """)
+
+    text = fn selector -> html |> LazyHTML.query(selector) |> LazyHTML.text() |> String.trim() end
+
+    # One line: the name, then the time at the row's end.
+    assert has?(html, "#quiet[data-compact] > [data-meta]")
+    assert "sr-only" in classes(html, "#quiet [data-word]")
+
+    refute has?(html, "#replied[data-compact]")
+    assert text.("#replied [data-word]") == "Replied"
+    refute "sr-only" in classes(html, "#replied [data-word]")
+    assert text.("#replied [data-stamp]") == Ontic.Stamp.stamp(ended)
+    assert has?(html, "#replied-unread")
+
+    # Marked unread with no turn ended: tall, and it keeps its own word.
+    refute has?(html, "#marked[data-compact]")
+    assert text.("#marked [data-word]") == "Idle"
+  end
+
+  @tag spec: ["ontic.web.shell.req.live_fields", "ontic.web.shell.req.rail"]
+  test "a live row says its model, Run free, why it is stuck, what it asks and its PR" do
+    assigns = %{
+      working: live_row(:working, model: "Astra", run_free?: true, say_working?: true),
+      stuck: live_row(:stuck, why: "quota ran out", model: "Opus"),
+      waiting:
+        live_row(:waiting,
+          count: 1,
+          model: "Neon",
+          run_free?: true,
+          project: "Cedar",
+          ask: %{kind: "Tool hold", text: "git push origin main"}
+        ),
+      worker: live_row(:working, ref: "app-o92", pr: 361, model: "Opus", say_working?: true),
+      held: live_row(:waiting, count: 1, pr: 358, ask: %{kind: "Asks", text: "to use Edit"})
+    }
+
+    html =
+      doc(~H"""
+      <ShellComponents.thread_row id="working" row={@working} link={[navigate: "/chat/a"]} size={32} />
+      <ShellComponents.thread_row id="stuck" row={@stuck} link={[navigate: "/chat/b"]} size={32} />
+      <ShellComponents.thread_row id="waiting" row={@waiting} link={[navigate: "/chat/c"]} size={32} />
+      <ShellComponents.thread_row id="worker" row={@worker} link={[navigate: "/chat/d"]} size={32} />
+      <ShellComponents.thread_row id="held" row={@held} link={[navigate: "/chat/e"]} size={32} />
+      """)
+
+    part = fn id, data ->
+      html
+      |> LazyHTML.query("##{id} [data-meta] > span:has([#{data}])")
+      |> LazyHTML.attribute("class")
+      |> Enum.flat_map(&String.split/1)
+    end
+
+    text = fn selector -> html |> LazyHTML.query(selector) |> LazyHTML.text() |> String.trim() end
+
+    assert text.("#working [data-model]") == "Astra"
+    assert has?(html, "#working [data-run-free]", "Run free")
+
+    assert text.("#stuck [data-word]") == "Stuck"
+    assert text.("#stuck [data-why]") == ", quota ran out"
+
+    # What it asks takes the word's and the time's place, and the rest
+    # waits for a wider rail.
+    assert text.("#waiting [data-ask]") == "Tool hold git push origin main"
+    assert "sr-only" in classes(html, "#waiting [data-word]")
+    refute has?(html, "#waiting [data-stamp]")
+    assert "@max-sm:hidden" in classes(html, "#waiting [data-run-free]")
+    refute has?(html, "#waiting [data-model]")
+    refute has?(html, "#waiting [data-project]")
+    refute "@max-sm:hidden" in classes(html, "#working [data-run-free]")
+
+    # A PR takes the line first: beside it the model waits for a wider
+    # rail, and on a row that asks, so does the PR.
+    assert text.("#worker [data-pr]") == "PR #361"
+    assert "@max-sm:hidden" in part.("worker", "data-model")
+    refute "@max-sm:hidden" in part.("worker", "data-pr")
+    refute "@max-sm:hidden" in part.("working", "data-model")
+    assert "@max-sm:hidden" in part.("held", "data-pr")
+  end
+
+  @tag spec: "ontic.web.shell.req.page_frame"
+  test "a page takes one of three widths and owns the padding, the top offset and the head's gap" do
+    assigns = %{}
+
+    html =
+      doc(~H"""
+      <ShellComponents.page id="r">
+        <ShellComponents.page_head title="Agents" />
+      </ShellComponents.page>
+      <ShellComponents.page id="w" width={:work}>Tickets</ShellComponents.page>
+      <ShellComponents.page id="d" width={:wide} flush>Look</ShellComponents.page>
+      """)
+
+    assert "max-w-(--o-layout-narrow)" in classes(html, "#r[data-page=read]")
+    assert "max-w-(--o-layout-page)" in classes(html, "#w[data-page=work]")
+    assert "max-w-(--o-layout-wide)" in classes(html, "#d[data-page=wide]")
+
+    for id <- ~w(r w d) do
+      assert ~w(mx-auto w-full px-4 pt-5 desk:px-8 desk:pt-8 [&>#page-head]:mb-5) --
+               classes(html, "#" <> id) == []
+    end
+
+    assert "pb-10" in classes(html, "#r")
+    refute "pb-10" in classes(html, "#d")
+
+    # The head keeps no margin of its own, so every page sets the same gap.
+    refute Enum.any?(classes(html, "#r > #page-head"), &String.starts_with?(&1, "mb-"))
+  end
+
+  @tag spec: "ontic.web.shell.req.phone_rows"
+  test "on the phone a page's add action sits in its bar and its buttons stay on the desk" do
+    assigns = %{}
+
+    html =
+      doc(~H"""
+      <div id="with-bar">
+        <ShellComponents.page_head title="Tickets">
+          <:actions><button id="desk-add">New ticket</button></:actions>
+          <:bar><button id="bar-add">New ticket</button></:bar>
+        </ShellComponents.page_head>
+      </div>
+      <div id="no-bar">
+        <ShellComponents.page_head title="Ticket" object_title>
+          <:actions><button id="only-action">Edit</button></:actions>
+        </ShellComponents.page_head>
+      </div>
+      """)
+
+    assert has?(html, "#with-bar #page-bar #bar-add")
+    assert "max-desk:hidden" in classes(html, "#with-bar #page-head > [data-page-actions]")
+    # Nothing left for the phone, so the head leaves the flow there.
+    assert "max-desk:absolute" in classes(html, "#with-bar #page-head")
+
+    # A page with no bar action keeps its actions on the phone.
+    refute "max-desk:hidden" in classes(html, "#no-bar #page-head > [data-page-actions]")
+    refute "max-desk:absolute" in classes(html, "#no-bar #page-head")
+    # A long title reads in full on the phone too, at title size.
+    refute "max-desk:sr-only" in classes(html, "#no-bar #page-head h1")
+    assert "max-desk:text-title" in classes(html, "#no-bar #page-head h1")
+  end
+
+  @tag spec: ["ontic.web.shell.req.chords_and_shortcuts", "ontic.web.shell.req.row_slide"]
+  test "thread rows carry shift-guard/jump hooks and shell scripts enforce guarded FLIP and power shortcuts" do
+    assigns = %{
+      quiet: live_row(:idle, project: "Garden"),
+      active: live_row(:working, project: "Garden")
+    }
+
+    html =
+      doc(~H"""
+      <ShellComponents.thread_row id="q" row={@quiet} link={[navigate: "/chat/q"]} size={32} />
+      <ShellComponents.thread_row id="a" row={@active} link={[navigate: "/chat/a"]} size={32} />
+      <ShellComponents.harness_slot harness={:claude} jump_hint="⌘1" />
+      """)
+
+    assert has?(html, "a#q[data-thread-row][data-compact] .o-jump-slot[data-harness-slot]")
+    assert has?(html, "a#a[data-thread-row] .o-jump-slot[data-harness-slot]")
+    assert has?(html, ".o-jump-slot .o-jump-hint", "⌘1")
+
+    reorder =
+      OnticWeb.HookSource.read!("lib/ontic_web/components/shell_components.ex", ".Reorder")
+
+    assert reorder =~ "const MAX_FLIP_ROWS = 30"
+    assert reorder =~ "rows.length > MAX_FLIP_ROWS"
+    assert reorder =~ "rect.bottom <= navRect.top || rect.top >= navRect.bottom"
+
+    keys = OnticWeb.HookSource.read!("lib/ontic_web/components/shell_components.ex", ".Keys")
+    assert keys =~ ~s|document.documentElement.dataset.cmdHeld = "true"|
+    assert keys =~ ~s|window.dispatchEvent(new CustomEvent("ontic:toggle-diff"))|
+    assert keys =~ ~s|window.dispatchEvent(new CustomEvent("ontic:toggle-inspector"))|
+    assert keys =~ ~s|new CustomEvent("ontic:composer-action"|
+    assert keys =~ ~s|new CustomEvent("ontic:open-import-cli", {cancelable: true})|
+    assert keys =~ "nextWaiting()"
+    assert keys =~ "#palette-local-threads [data-palette-row]"
+  end
+end

@@ -1,0 +1,24 @@
+{
+  "request": {
+    "body": {
+      "actor": "ontic-session-1",
+      "decision": "approve",
+      "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "hold": "h-1"
+    },
+    "headers": {
+      "authorization": "Bearer {bearer}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/ontic/cards/decide"
+  },
+  "response": {
+    "body": {
+      "error": "The card changed since Ontic rendered it. Nothing was decided.",
+      "refusal": "digest"
+    },
+    "content_type": "application/json; charset=utf-8",
+    "status": 409
+  }
+}

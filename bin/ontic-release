@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Package an assembled native Mix release. Run from the checkout root."""
+import argparse
+from datetime import datetime, timezone
+import gzip
+import json
+import os
+import re
+import shutil
+import subprocess as sp
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, "packaging")
+import postgres
+import build_paths
+from ontic_bundle import digest, platform_id, verify_helpers
+from ontic_db import read, require
+
+TARGETS = ("darwin-arm64", "darwin-x86_64", "linux-arm64", "linux-x86_64")
+
+
+
+def version_reader(version):
+    # Reserve successive blocks for previews and the stable version.
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?", version)
+    require(match, "Use --reader for custom versions")
+    major, minor, patch = map(int, match.groups()[:3])
+    stage, serial = match.groups()[3:]
+    number = int(serial or 0)
+    require(max(minor, patch, number) < 1000, "Use --reader for large versions")
+    base = major * 1_000_000 + minor * 1000 + patch
+    return base * 4000 + ("alpha", "beta", "rc", None).index(stage) * 1000 + number
+
+
+def write(path, obj):
+    path.write_text(json.dumps(obj, sort_keys=True, indent=2) + "\n")
+
+
+def archive(root, dest, epoch):
+    def normalize(info):
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.mtime = epoch
+        info.mode = 0o755 if info.isdir() or info.mode & 0o111 else 0o644
+        return info
+
+    postgres.internal_links(root)
+    with dest.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb",
+                                               mtime=0, compresslevel=6) as gz:
+        with tarfile.open(fileobj=gz, mode="w", dereference=False) as tar:
+            for path in sorted(root.rglob("*"), key=lambda p: p.as_posix()):
+                tar.add(path, path.relative_to(root), recursive=False, filter=normalize)
+
+
+def sign(key, file):
+    sp.run(["openssl", "dgst", "-sha256", "-sign", key, "-out",
+            file.with_suffix(".sig"), file], check=True)
+
+
+def inventory(root, release, priv, versions, pins, native_texts):
+    share = root / "share"
+    licenses = share / "licenses"
+    licenses.mkdir()
+    for name, entry in versions.items():
+        require(entry["license"].strip(), f"Missing license for {name}")
+        dep = Path("deps") / name
+        notice = f'{name} {entry["version"]}\n{entry["license"]}\n'.encode()
+        if name == "heroicons":
+            notice += sp.check_output(["git", "-C", dep, "show", entry["version"] + ":LICENSE"])
+        elif name == "bw":
+            notice += (priv / "beadwork/LICENSE").read_bytes()
+        elif name == "postgres":
+            notice += (release / "postgres/COPYRIGHT").read_bytes()
+        elif name in native_texts:
+            notice += native_texts[name]
+        elif dep.is_dir():
+            for file in sorted(dep.iterdir()):
+                if file.is_file() and file.name.upper().startswith(("LICENSE", "NOTICE", "COPYING")):
+                    notice += file.read_bytes() + b"\n"
+        if entry["license"] == "Apache-2.0" and b"TERMS AND CONDITIONS" not in notice:
+            notice += Path("packaging/licenses/Apache-2.0.txt").read_bytes()
+        if name == "phoenix_live_reload":
+            notice += Path("packaging/licenses/phoenix_live_reload.txt").read_bytes()
+        require(len(notice) > 900, f"Missing full license for {name}")
+        (licenses / name).write_bytes(notice)
+        entry["license_sha256"] = digest(licenses / name)
+
+    helpers = {}
+    for name, pin in pins.items():
+        package = {"bw": "bw", "ontic-gate": "ontic"}.get(name, "postgres")
+        helpers[name] = dict(pin, package=package, license=versions[package]["license"])
+    write(share / "deps-manifest.json", dict(packages=versions, helpers=helpers))
+
+
+def package(args, root):
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    require(not any(out.iterdir()), "Use an empty output directory")
+    target = platform_id()
+    require(target in TARGETS and target == args.platform, "Build on the requested platform")
+    if target.startswith("linux"):
+        require(os.confstr("CS_GNU_LIBC_VERSION").startswith("glibc "), "Requires glibc")
+    release = root / "release"
+    shutil.copytree(args.release, release, symlinks=True)
+    postgres.internal_links(release)
+    build_paths.normalize(release)
+    require(Path("LICENSE").read_bytes() == Path("packaging/licenses/Apache-2.0.txt").read_bytes(),
+            "Apache license mismatch")
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copy(name, root)
+        shutil.copy(name, release)
+    (root / "share").mkdir()
+    (root / "bin").mkdir()
+    for name in ("ontic", "ontic_db.py", "ontic_bundle.py", "ontic-bootstrap"):
+        shutil.copy(Path("bin") / name, root / "bin")
+    shutil.copy("docker-compose.db.yml", root)
+    sp.run(["openssl", "pkey", "-in", args.key, "-pubout", "-out", root / "share/update.pem"],
+           check=True)
+    if args.public_key:
+        shutil.copyfile(args.public_key, root / "share/update.pem")
+    _, version = (release / "releases/start_erl.data").read_text().split()
+    priv = release / f"lib/ontic-{version}/priv"
+    for pattern in ("erts-*/bin/beam.smp", "lib/erlexec-*/priv/exec-port",
+                    "lib/bcrypt_elixir-*/priv/bcrypt_nif.so", "lib/mdex_native-*/priv/native/*.so",
+                    "lib/ontic-*/priv/static/cache_manifest.json", "lib/ontic-*/priv/static/assets/*/app.js",
+                    "lib/ontic-*/priv/static/assets/*/app.css"):
+        require(any(release.glob(pattern)), f"Missing {pattern}")
+
+    metadata = root.parent / "locked.json"
+    sp.run(["elixir", "-pa", priv.parent / "ebin", "packaging/inventory.exs", release, metadata],
+           check=True)
+    packages = read(metadata)
+    packages["ontic"] = dict(version=version, license="Apache-2.0")
+    pins = {}
+
+    def pin(name, executable, rev):
+        pins[name] = dict(path=str(executable.relative_to(release)), version=rev,
+                          sha256=digest(executable))
+
+    pin("bw", priv / "beadwork/bw", packages["bw"]["version"])
+    gate = priv / "bin/ontic-gate"
+    require(digest(gate) == digest(Path("priv/bin/ontic-gate")), "Stale gate")
+    pin("ontic-gate", gate, version)
+    native_texts = {}
+    if args.postgres:
+        native, native_texts = postgres.stage(args.postgres, release / "postgres")
+        packages.update(native)
+        for tool in postgres.TOOLS:
+            exe = release / "postgres/bin" / tool
+            reported = sp.check_output([exe, "--version"], text=True, timeout=10)
+            match = re.search(r"PostgreSQL\)? (17\.\d+)", reported)
+            require(match, f"Expected PostgreSQL 17 for {tool}")
+            rev = match[1]
+            pin(tool, exe, rev)
+        packages["postgres"].update(version=rev, license="PostgreSQL")
+    inventory(root, release, priv, packages, pins, native_texts)
+    schema = max(int(p.name.split("_")[0]) for p in (priv / "repo/migrations").glob("[0-9]*_*.exs"))
+    if args.reader is None:
+        args.reader = version_reader(version)
+    require(args.reader >= args.min_reader >= 1, "Invalid reader range")
+    require(0 <= args.schema_min <= schema, "Invalid schema range")
+    reader = dict(platform=target, reader=args.reader, min_reader=args.min_reader,
+                  schema_min=args.schema_min, schema_max=schema)
+    share = release / "share"
+    share.mkdir(exist_ok=True)
+    revision = sp.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
+    sha = revision.stdout.strip() if revision.returncode == 0 else ""
+    write(share / "release.json", dict(mode="starter", sha=sha[:8] or "unknown",
+          full_sha=sha or None, built_at=(datetime.fromtimestamp(args.epoch, timezone.utc) if args.epoch else datetime.now(timezone.utc)).isoformat()))
+    write(share / "reader.json", reader)
+    write(share / "helpers.json", pins)
+    verify_helpers(release, dict(helpers=pins))
+    shutil.copytree(root / "share/licenses", share / "licenses")
+    shutil.copy(root / "share/deps-manifest.json", share)
+    dist = out / f"ontic-{version}-{target}.tar.gz"
+    update = out / "release.tar.gz"
+    archive(release, update, args.epoch)
+    archive(root, dist, args.epoch)
+    write(out / "update.json", dict(reader, version=version, helpers=pins, sha256=digest(update), notes=args.note))
+    sign(args.key, out / "update.json")
+    sums = out / "SHA256SUMS"
+    sums.write_text("".join(f"{digest(p)}  {p.name}\n" for p in sorted(out.iterdir())))
+    sign(args.key, sums)
+    print(sums.read_text(), end="")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", type=Path, default="_build/prod/rel/ontic")
+    parser.add_argument("--platform", default=platform_id(), choices=TARGETS)
+    parser.add_argument("--postgres", type=Path, help="Homebrew or PGDG PostgreSQL 17 prefix")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--key", type=Path, required=True)
+    parser.add_argument("--public-key", type=Path, help="Distribution key when testing with a disposable signer")
+    parser.add_argument("--note", action="append", default=[])
+    parser.add_argument("--reader", type=int)
+    parser.add_argument("--schema-min", type=int, default=0)
+    parser.add_argument("--min-reader", type=int, default=1)
+    options = parser.parse_args()
+    options.epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
+    with tempfile.TemporaryDirectory() as tmp:
+        package(options, Path(tmp) / "dist")

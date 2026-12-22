@@ -1,0 +1,22 @@
+{
+  "request": {
+    "body": {
+      "boot_id": "onticboot001",
+      "jti": "launchjti001"
+    },
+    "headers": {
+      "authorization": "Bearer {bearer}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/ontic/sessions/not-a-uuid/close"
+  },
+  "response": {
+    "body": {
+      "error": "sid must be a UUID",
+      "refusal": "bad_request"
+    },
+    "content_type": "application/json; charset=utf-8",
+    "status": 400
+  }
+}

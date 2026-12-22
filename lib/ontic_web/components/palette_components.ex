@@ -1,0 +1,1383 @@
+defmodule OnticWeb.PaletteComponents do
+  @moduledoc false
+  use OnticWeb, :live_component
+
+  require Logger
+
+  alias Ontic.{Attention, HostCatalog, Holds, Repos, Search, Workers}
+  alias Ontic.Search.Transcripts
+  alias Ontic.Agents.{Agent, Icon}
+  alias Ontic.Fleet.Store
+  alias Ontic.Projects.Project
+  alias Ontic.Workers.Worker
+
+  alias OnticWeb.{
+    AgentComponents,
+    DomainFocus,
+    Glyphs,
+    InstancesComponents,
+    Nav,
+    TicketComponents
+  }
+
+  alias OnticWeb.ProjectLive.Facts
+
+  # Matches per group, Ontic.Search's default.
+  @limit 12
+  @fleet_limit 5
+
+  # Groups that show this many rows, then Show all: sessions repeat one
+  # agent's name many times over, so they never push threads off screen.
+  @capped %{"Sessions" => 5}
+
+  # Each task runs on its own and its groups show as it lands. The order
+  # here is the order on screen, so a late group only ever appends:
+  # Transcripts, the slowest, comes last (ontic.web.shell.req.palette_streaming).
+  @tasks [
+    threads: [threads: "Threads"],
+    facts: [facts: "Facts"],
+    tickets: [tickets: "Tickets"],
+    records: [
+      projects: "Projects",
+      agents: "Agents",
+      sessions: "Sessions",
+      fleet: "On other machines"
+    ],
+    host: [machines: "Machines", skills: "Skills", mcp: "MCP servers"],
+    transcripts: [transcripts: "Transcripts"]
+  ]
+
+  def on_mount(:default, _params, session, socket) do
+    search = Map.get(session, "palette_search", Search)
+
+    {:cont,
+     socket
+     |> attach_hook(:palette, :handle_event, &handle_palette(&1, &2, &3, search))
+     |> attach_hook(:palette_setup, :handle_params, &palette_params/3)
+     |> attach_hook(:palette_setup, :handle_info, &palette_info/2)
+     |> attach_hook(:palette_search, :handle_async, &palette_async/3)}
+  end
+
+  defp palette_params(params, uri, socket) do
+    worker_params(params, uri, update_signoff(socket))
+  end
+
+  defp worker_params(
+         %{"start" => "worker"} = params,
+         _uri,
+         %{view: OnticWeb.WorkersLive} = socket
+       ) do
+    if connected?(socket),
+      do: send(self(), {:palette_open_worker_setup, Map.take(params, ["ticket", "board"])})
+
+    {:cont, socket}
+  end
+
+  defp worker_params(_params, _uri, socket), do: {:cont, socket}
+
+  defp palette_info({:palette_open_worker_setup, params}, socket) do
+    {:noreply, socket} = OnticWeb.WorkersLive.handle_event("open_setup", params, socket)
+    {:halt, socket}
+  end
+
+  defp palette_info(_message, socket), do: {:cont, socket}
+
+  @doc false
+  def update_signoff(socket) do
+    if connected?(socket) do
+      signoff = Enum.find(socket.assigns.attention.rows, &(&1.group == :sign_off))
+
+      if signoff != socket.private[:palette_signoff] do
+        send_update(__MODULE__, id: "palette-content", signoff: signoff)
+        put_private(socket, :palette_signoff, signoff)
+      else
+        socket
+      end
+    else
+      socket
+    end
+  end
+
+  @doc false
+  def refocus(socket) do
+    case socket.private[:palette_query] do
+      {query, search} ->
+        {:halt, socket} = handle_palette("palette-search", %{"q" => query}, socket, search)
+        socket
+
+      nil ->
+        socket
+    end
+  end
+
+  # A new query cancels every task of the last one, then starts one task
+  # per group, each on its own connection, so a fast group shows while a
+  # slow one still reads.
+  defp handle_palette("palette-search", %{"q" => query}, socket, search) do
+    query = String.trim(query)
+    socket = put_private(socket, :palette_query, if(query != "", do: {query, search}))
+
+    socket =
+      Enum.reduce(Keyword.keys(@tasks), socket, &cancel_async(&2, {:palette_search, &1}))
+
+    if query == "" do
+      send_update(__MODULE__, id: "palette-content", search: :places)
+      {:halt, socket}
+    else
+      # A cast: a stale catalog rescans in the background, never on this keystroke.
+      Repos.ensure_fresh(60_000)
+      # Cmd+K follows the domain focus (OnticWeb.DomainFocus) like the lists.
+      focus = Map.get(socket.assigns, :domain_focus, :all)
+      tasks = tasks(query)
+
+      send_update(__MODULE__,
+        id: "palette-content",
+        provider: search,
+        search: {:start, query, focus, [:host | tasks]},
+        group: {query, :host, {host_groups(query), []}}
+      )
+
+      {:halt,
+       Enum.reduce(tasks, socket, fn task, socket ->
+         start_async(socket, {:palette_search, task}, fn ->
+           {query, run(task, search, query, focus)}
+         end)
+       end)}
+    end
+  end
+
+  defp handle_palette("palette-approve", %{"row" => id}, socket, _search) do
+    signoff = Attention.row(socket.assigns.attention, id)
+
+    socket =
+      case signoff do
+        row when row == nil or row.group != :sign_off ->
+          put_flash(socket, :info, "That sign-off is no longer waiting.")
+
+        %{source: :peer, id: id, data: %{down: down, high?: high}} when down or high ->
+          path = Nav.place(:home).path <> "#object-" <> id
+
+          if socket.assigns.nav_active == :home,
+            do: push_patch(socket, to: path),
+            else: push_navigate(socket, to: path)
+
+        %{source: :peer, data: data} = row ->
+          remote_approve(socket, row, data.instance)
+
+        %{id: id, data: %{card: %{"risk" => "high"}} = data} ->
+          path =
+            case data[:hold] do
+              %{ref: ref} -> Nav.place(:home).path <> "?" <> URI.encode_query(item: ref)
+              nil -> Nav.place(:home).path <> "#object-" <> id
+            end
+
+          if socket.assigns.nav_active == :home,
+            do: push_patch(socket, to: path),
+            else: push_navigate(socket, to: path)
+
+        row ->
+          id = socket.assigns.current_scope.user.id
+
+          case approve(row, "ontic-user-#{id}") do
+            {:ok, _result} ->
+              Attention.broadcast()
+              put_flash(socket, :info, "Approved.")
+
+            {:error, reason} ->
+              Logger.warning("Palette approval failed: #{inspect(reason)}")
+
+              put_flash(
+                socket,
+                :error,
+                "Could not approve the sign-off. Open it on Home to try again."
+              )
+          end
+      end
+
+    {:halt, socket}
+  end
+
+  defp handle_palette(_event, _params, socket, _search), do: {:cont, socket}
+
+  # A sign-off on another machine goes there; a machine that does not
+  # answer leaves it as it was.
+  defp remote_approve(%{assigns: %{home_on: true}} = socket, row, _instance),
+    do: OnticWeb.ThreadLive.Home.approve_remote(socket, row)
+
+  defp remote_approve(socket, row, instance) do
+    case Ontic.Fleet.Remote.decide_approval(
+           instance,
+           {row.kind, row.data.remote_id},
+           decision: "approve",
+           digest: row.data.digest
+         ) do
+      {:ok, "already"} ->
+        put_flash(socket, :info, "Already settled on #{instance}. Nothing changed.")
+
+      {:ok, _decided} ->
+        put_flash(socket, :info, "Approved on #{instance}.")
+
+      {:error, :updating} ->
+        put_flash(
+          socket,
+          :error,
+          "#{instance} is updating to a newer release. Try again in a minute."
+        )
+
+      {:error, reason} ->
+        Logger.warning("Palette approval on #{instance} failed: #{inspect(reason)}")
+
+        put_flash(
+          socket,
+          :error,
+          "#{instance} did not take the approval, so nothing changed. Open it on Home to try again."
+        )
+    end
+  end
+
+  defp approve(%{kind: :draft, data: %{hold: hold, card: card}}, actor),
+    do: Attention.approve_draft(hold.ref, actor, card)
+
+  defp approve(%{kind: :card, data: %{card: card}}, actor),
+    do: Attention.approve_card(card, actor)
+
+  defp approve(%{kind: :tool_hold, data: %{hold: hold}}, _actor),
+    do: Holds.approve(:owner, hold.ref)
+
+  defp palette_async({:palette_search, task}, {:ok, {query, result}}, socket) do
+    send_update(__MODULE__, id: "palette-content", group: {query, task, result})
+    {:halt, socket}
+  end
+
+  defp palette_async({:palette_search, _task}, {:exit, {:shutdown, :cancel}}, socket),
+    do: {:halt, socket}
+
+  defp palette_async({:palette_search, task}, {:exit, _reason}, socket) do
+    send_update(__MODULE__, id: "palette-content", group: {:current, task, :error})
+    {:halt, socket}
+  end
+
+  defp palette_async(_name, _result, socket), do: {:cont, socket}
+
+  defp tasks(query) do
+    base = [:threads, :facts, :tickets, :records]
+
+    if String.length(query) >= Transcripts.min_chars(),
+      do: base ++ [:transcripts],
+      else: base
+  end
+
+  # One task's groups as `{[{key, rows}], ticket errors}`, or :error.
+  defp run(:transcripts, _search, query, focus) do
+    hits = query |> Transcripts.search(transcript_domain(focus)) |> transcripts_in_focus(focus)
+
+    {[{"Transcripts", Enum.map(hits, &transcript_row(&1, query))}], []}
+  rescue
+    error ->
+      Logger.warning("Palette transcript search failed: #{inspect(error.__struct__)}")
+      :error
+  end
+
+  defp run(task, search, query, focus) do
+    search_groups(@tasks[task], search, query, focus, @limit)
+  end
+
+  defp search_groups(groups, search, query, focus, size) do
+    fleet_size = size - @limit + @fleet_limit
+    visible = focused_matches(search, query, Keyword.keys(groups), focus, size, fleet_size, 1)
+
+    found =
+      for {key, label} <- groups do
+        {page, more?} = page(key, visible, query, focus, size, fleet_size)
+        {label, with_more(page, label, size, more?)}
+      end
+
+    {found, Map.get(visible, :ticket_errors, [])}
+  rescue
+    error ->
+      Logger.warning("Palette search failed: #{inspect(error.__struct__)}")
+      :error
+  end
+
+  # A full raw page can hide every match in the current domain. Widen
+  # the read until we see a visible next row or exhaust that source.
+  defp focused_matches(search, query, keys, focus, size, fleet_size, factor) do
+    limit = size * factor + 1
+    fleet_limit = fleet_size * factor + 1
+    raw = search.search(query, only: keys, limit: limit, fleet_limit: fleet_limit)
+    visible = in_focus(raw, focus)
+
+    incomplete? =
+      Enum.any?(raw, fn
+        {:fleet, fleet} ->
+          Enum.any?(fleet, fn {key, items} ->
+            length(items) == fleet_limit and length(visible.fleet[key]) <= fleet_size
+          end)
+
+        {:ticket_errors, _} ->
+          false
+
+        {key, items} ->
+          length(items) == limit and length(visible[key]) <= size
+      end)
+
+    if incomplete? do
+      focused_matches(search, query, keys, focus, size, fleet_size, factor * 2)
+    else
+      visible
+    end
+  end
+
+  defp page(:fleet, visible, _, _, _, limit) do
+    fleet = visible[:fleet] || %{threads: [], workers: [], projects: []}
+    more? = Enum.any?(fleet, fn {_, entries} -> length(entries) > limit end)
+    shown = Map.new(fleet, fn {key, entries} -> {key, Enum.take(entries, limit)} end)
+    {fleet_rows(shown), more?}
+  end
+
+  defp page(key, visible, query, focus, size, _) do
+    entries = kind_results(visible, key)
+    {rows(key, %{key => Enum.take(entries, size)}, query, focus), length(entries) > size}
+  end
+
+  defp with_more([], _, _, _), do: []
+  defp with_more(rows, _, _, false), do: rows
+
+  defp with_more(rows, label, size, true) do
+    rows ++
+      [
+        %{
+          label: "Show more",
+          icon: "hero-chevron-down-mini",
+          action: "more",
+          group: label,
+          size: size
+        }
+      ]
+  end
+
+  defp rows(:facts, matches, query, focus) do
+    glyphs = Facts.glyphs()
+    labels = Facts.labels()
+    Enum.map(Map.get(matches, :facts, []), &fact_result(&1, labels, glyphs, query, focus))
+  end
+
+  defp rows(key, matches, _query, focus) do
+    matches
+    |> kind_results(key)
+    |> Enum.map(&(key |> result(&1) |> unfocused(focus)))
+  end
+
+  # A domain tag says which domain a row is in; under a focus every row
+  # shares one, so the tag goes.
+  defp unfocused(row, :all), do: row
+  defp unfocused(row, _focus), do: Map.delete(row, :domain)
+
+  defp transcript_domain(:all), do: nil
+
+  defp transcript_domain(focus),
+    do: DomainFocus.wall(focus) |> then(&if(&1 == :all, do: nil, else: &1))
+
+  # SQL already kept the focus's domain; a space narrows further by project.
+  defp transcripts_in_focus(hits, :all), do: hits
+
+  defp transcripts_in_focus(hits, focus) do
+    lookup = DomainFocus.lookup(focus: focus)
+    Enum.filter(hits, &DomainFocus.matches?(DomainFocus.domain_of(&1, lookup), focus))
+  end
+
+  defp transcript_row(hit, query) do
+    name = (hit.worker && hit.worker.title) || (hit.agent && hit.agent.name) || "Unknown agent"
+
+    %{
+      label: name,
+      path: hit.path,
+      mark: transcript_mark(hit),
+      snippet: hit.snippet |> String.replace(~r/\*\*|`/, "") |> Search.snippet(query),
+      time: hit.at && Ontic.Stamp.stamp(hit.at)
+    }
+  end
+
+  defp transcript_mark(%{worker: %Worker{} = worker}), do: Icon.mark_for(worker)
+  defp transcript_mark(%{agent: %Agent{} = agent}), do: Icon.mark_for(agent)
+  defp transcript_mark(_hit), do: :unknown
+
+  # The other machines' matches, read from their snapshots: their agents
+  # and workers open the machine, their projects the project's read-only
+  # page. Each row wears the machine's tag.
+  defp fleet_rows(fleet) do
+    Enum.map(
+      fleet.threads,
+      &fleet_row(&1, "thread", %{label: &1.name, mark: &1.mark || :unknown})
+    ) ++
+      Enum.map(fleet.workers, &fleet_row(&1, "worker", %{label: &1.title, mark: &1.mark})) ++
+      Enum.map(fleet.projects, &fleet_row(&1, "project", %{label: &1.slug, glyph: :project}))
+  end
+
+  defp fleet_row(item, kind, row) do
+    Map.merge(row, %{
+      remote_id: kind <> "-" <> item.key,
+      instance: item.instance,
+      path: item[:path] || Ontic.Fleet.Remote.thread_path(item.instance)
+    })
+  end
+
+  defp in_focus(matches, :all), do: matches
+
+  defp in_focus(matches, focus) do
+    lookup = DomainFocus.lookup(focus: focus, boards: Map.get(matches, :tickets, []) != [])
+
+    Map.new(matches, fn
+      {:fleet, fleet} ->
+        {:fleet,
+         Map.new(fleet, fn {kind, items} ->
+           {kind, Enum.filter(items, &Ontic.Fleet.Remote.in_focus?(&1.domain, focus))}
+         end)}
+
+      {:ticket_errors, errors} ->
+        {:ticket_errors, errors}
+
+      {kind, results} when is_list(results) ->
+        {kind,
+         results
+         |> Enum.filter(&DomainFocus.matches?(DomainFocus.domain_of(&1, lookup), focus))}
+
+      other ->
+        other
+    end)
+  end
+
+  # Tracked projects lead, then the local repos no project tracks yet.
+  defp kind_results(matches, :projects),
+    do: Map.get(matches, :projects, []) ++ Map.get(matches, :repos, [])
+
+  defp kind_results(matches, kind), do: Map.get(matches, kind, [])
+
+  @doc """
+  The Machines, Skills and MCP servers groups for `query`: up to 5 each of
+  the peers in `Ontic.Fleet.Store` and of this machine's shared skills and
+  mcpd mounts, read from their tables in the page's process, names that
+  start with the query first. A machine opens its drawer on /instances'
+  Machines tab, a skill or a mount its drawer on its own tab.
+  """
+  @spec host_groups(String.t()) :: [{String.t(), [map()]}]
+  def host_groups(query), do: host_groups(query, 5)
+
+  defp host_groups(query, limit) do
+    host = HostCatalog.snapshot()
+    q = String.downcase(query)
+
+    [
+      {"Machines", Store.list(), "machines", "hero-computer-desktop-mini"},
+      {"Skills", host.skills, "skills", "hero-puzzle-piece-mini"},
+      {"MCP servers", host.mounts, "mcp", "hero-server-stack-mini"}
+    ]
+    |> Enum.map(fn {label, entries, tab, icon} ->
+      rows =
+        entries
+        |> Enum.filter(&String.contains?(String.downcase(&1.name), q))
+        |> Enum.sort_by(&{not String.starts_with?(String.downcase(&1.name), q), &1.name})
+        |> Enum.take(limit + 1)
+        |> Enum.map(&host_row(&1, tab, icon))
+
+      {label, with_more(Enum.take(rows, limit), label, limit, length(rows) > limit)}
+    end)
+    |> Enum.reject(fn {_label, rows} -> rows == [] end)
+  end
+
+  defp host_row(entry, tab, icon) do
+    row = %{label: entry.name, icon: icon, path: InstancesComponents.tab_path(tab, entry.name)}
+
+    case entry do
+      %{enabled: false} -> Map.put(row, :tag, "Switched off")
+      %{status: :offline} -> Map.put(row, :tag, "Offline")
+      _skill_or_mount -> row
+    end
+  end
+
+  # A fact wears its subject's kind glyph and its statement with the
+  # query marked. The statement leads with the subject, so line 2 names
+  # only the project.
+  defp fact_result({fact, project}, labels, glyphs, query, focus) do
+    subject = if match?(%Ontic.Ontology.Node{}, fact.subject), do: fact.subject
+    label = Facts.statement(fact, labels)
+
+    %{
+      label: label,
+      marked: Search.snippet(label, query),
+      path: ~p"/projects/#{project.slug}?#{[fact: fact.ref]}",
+      glyph: (subject && glyphs[subject.kind_key]) || :note,
+      snippet: Search.snippet(project.name, query),
+      domain: focus == :all && project.domain
+    }
+  end
+
+  defp result(kind, %Agent{} = agent) when kind in [:threads, :agents] do
+    path = if kind == :threads, do: ~p"/chat/#{agent.slug}", else: ~p"/agents/#{agent.slug}"
+    %{label: agent.name, path: path, mark: Icon.mark_for(agent)}
+  end
+
+  # A thread reads as the rail names it; a plain or standalone thread has
+  # no project to tag, and a plain one wears its harness's mark alone, as
+  # its rail row does.
+  defp result(:threads, %{thread: thread, agent: agent, project: project}) do
+    %{
+      label: Ontic.Threads.label(thread, agent.name),
+      path: ~p"/chat/#{thread.id}",
+      mark: if(agent.slug != Ontic.Threads.plain_slug(), do: Icon.mark_for(agent)),
+      harness: thread.harness,
+      tag: project && project.name,
+      worktree: thread.worktree_branch
+    }
+  end
+
+  defp result(:threads, %Worker{} = worker) do
+    %{
+      label: worker.title || worker.ticket_ref,
+      path: ~p"/chat/#{worker.ticket_ref}",
+      mark: Icon.mark_for(worker),
+      tag: worker.stage == :merged && Workers.stage_label(:merged),
+      worktree: worker_branch(worker)
+    }
+  end
+
+  defp result(:projects, %Project{} = project),
+    do: %{label: project.name, path: ~p"/projects/#{project.slug}", glyph: :project}
+
+  defp result(:projects, %{repo_key: key} = repo) do
+    %{
+      label: repo.display_name,
+      path: ~p"/projects?#{[repo: key]}",
+      # The repo mark /projects and the repo sheet draw, so it reads apart from a tracked project.
+      glyph: :ticket,
+      domain: repo.domain,
+      tag: "Repo"
+    }
+  end
+
+  defp result(:tickets, {board, ticket}) do
+    %{
+      label: TicketComponents.ticket_title(ticket),
+      ref: ticket["id"],
+      board: board,
+      path: TicketComponents.ticket_index_path(%{}, {board.slug, ticket["id"]}),
+      glyph: :ticket
+    }
+  end
+
+  defp result(:sessions, %{session: session, agent: agent, worker: worker}) do
+    name = (worker && worker.title) || (agent && agent.name)
+    time = Ontic.Stamp.stamp(session.started_at || session.inserted_at)
+
+    %{
+      label: if(name, do: "#{name}, #{time}", else: time),
+      path: ~p"/sessions/#{session.id}",
+      harness: session.harness
+    }
+  end
+
+  # A worker's branch is its ticket ref (`Ontic.Workers` makes it with that
+  # name), shown only while its worktree is there and its title is not the
+  # ref already.
+  defp worker_branch(%Worker{worktree: "/" <> _, worktree_removed_at: nil, title: "" <> _} = w),
+    do: w.ticket_ref
+
+  defp worker_branch(_worker), do: nil
+
+  @impl Phoenix.LiveComponent
+  def mount(socket),
+    do:
+      {:ok,
+       assign(socket,
+         query: nil,
+         focus: :all,
+         pending: [],
+         results: %{},
+         signoff: nil,
+         ctx: nil,
+         expanded: MapSet.new()
+       )}
+
+  # `search` starts or clears a query; `group` is one task's result, kept
+  # only while its query is still the one in the field.
+  @impl Phoenix.LiveComponent
+  def update(assigns, socket) do
+    socket =
+      socket
+      |> assign(Map.drop(assigns, [:search, :group]))
+      |> start(assigns[:search])
+      |> landed(assigns[:group])
+
+    {:ok, socket}
+  end
+
+  defp start(socket, nil), do: socket
+
+  defp start(socket, :places), do: start(socket, {:start, nil, :all, []})
+
+  defp start(socket, {:start, query, focus, tasks}) do
+    socket =
+      Enum.reduce(socket.assigns.pending, socket, fn
+        {:more, _} = task, acc -> cancel_async(acc, task)
+        _, acc -> acc
+      end)
+
+    assign(socket,
+      query: query,
+      focus: focus,
+      pending: tasks,
+      results: %{},
+      expanded: MapSet.new(),
+      ctx: nil,
+      more_failed: false
+    )
+  end
+
+  defp landed(socket, {query, task, result}) when query in [:current, socket.assigns.query] do
+    socket
+    |> update(:results, &Map.put(&1, task, result))
+    |> update(:pending, &List.delete(&1, task))
+  end
+
+  defp landed(socket, _stale), do: socket
+
+  # Show all opens a capped group in place; the palette stays open.
+  @impl Phoenix.LiveComponent
+  def handle_event("show_all", %{"group" => group}, socket),
+    do: {:noreply, update(socket, :expanded, &MapSet.put(&1, group))}
+
+  def handle_event("more", %{"group" => label}, socket) do
+    %{query: query, results: results, focus: focus} = socket.assigns
+    provider = socket.assigns[:provider] || Search
+
+    next =
+      for {task, keys} <- @tasks,
+          {groups, _} <- [results[task]],
+          {^label, rows} <- groups,
+          %{action: "more", size: size} <- rows,
+          {key, ^label} <- keys,
+          do: {task, key, size + @limit}
+
+    case next do
+      [{task, key, size}] ->
+        {:noreply,
+         socket
+         |> assign(:more_failed, false)
+         |> update(:expanded, &MapSet.put(&1, label))
+         |> update(:pending, &Enum.uniq([{:more, label} | &1]))
+         |> start_async({:more, label}, fn ->
+           result =
+             if task == :host do
+               {host_groups(query, size), []}
+             else
+               search_groups([{key, label}], provider, query, focus, size)
+             end
+
+           {query, focus, task, result}
+         end)}
+
+      [] ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("ctx_open", %{"row" => id} = params, socket) do
+    assigns = socket.assigns
+    chief = assigns[:chief_pick] || AgentComponents.chief_pick()
+
+    sections =
+      [{"Places", places(chief)}] ++
+        palette_groups(assigns) ++
+        [{"Actions", actions(assigns[:signoff], assigns[:path])}]
+
+    row =
+      Enum.find_value(sections, fn {group, rows} ->
+        rows
+        |> Enum.with_index()
+        |> Enum.find_value(fn {row, index} -> if palette_id(group, row, index) == id, do: row end)
+      end)
+
+    ctx =
+      case row do
+        %{path: path, label: label} ->
+          row_context(params, label, [
+            %{
+              label: "Open " <> label,
+              icon: "hero-arrow-right-mini",
+              navigate: path,
+              shortcut: "↵"
+            },
+            %{label: "Copy link", icon: "hero-link-mini", copy: OnticWeb.Endpoint.url() <> path}
+          ])
+
+        %{action: action, label: label} when action != "snap" ->
+          row_context(params, label, [
+            %{
+              label: label,
+              icon: row[:icon],
+              on_pick: palette_command(row, assigns.myself),
+              shortcut: "↵"
+            }
+          ])
+
+        %{action: "snap", label: label} ->
+          row_context(params, label, [
+            %{label: "Copy title", icon: "hero-document-duplicate-mini", copy: label}
+          ])
+
+        _ ->
+          nil
+      end
+
+    {:noreply, assign(socket, :ctx, ctx)}
+  end
+
+  def handle_event("ctx_close", _params, socket), do: {:noreply, assign(socket, :ctx, nil)}
+
+  @impl Phoenix.LiveComponent
+  def handle_async({:more, label} = request, {:ok, {query, focus, task, {found, errors}}}, socket)
+      when query == socket.assigns.query and focus == socket.assigns.focus and
+             is_map_key(socket.assigns.results, task) do
+    {groups, _} = socket.assigns.results[task]
+    rows = List.keyfind(found, label, 0, {label, []})
+    socket = update(socket, :pending, &List.delete(&1, request))
+    {:noreply, landed(socket, {query, task, {List.keyreplace(groups, label, 0, rows), errors}})}
+  end
+
+  def handle_async({:more, _} = request, _, socket) do
+    if request in socket.assigns.pending do
+      {:noreply,
+       socket |> assign(:more_failed, true) |> update(:pending, &List.delete(&1, request))}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  defp palette_groups(assigns) do
+    for {task, _groups} <- @tasks,
+        {found, _errors} <- [assigns.results[task]],
+        {label, rows} <- found,
+        rows != [],
+        do: {label, capped(label, rows, assigns.expanded)}
+  end
+
+  @impl Phoenix.LiveComponent
+  def render(assigns) do
+    chief = assigns[:chief_pick] || AgentComponents.chief_pick()
+    places = places(chief)
+    results = assigns.results
+
+    groups = palette_groups(assigns)
+    labels = for {_, rows} <- groups, row <- rows, do: row.label
+    frequencies = Enum.frequencies(labels)
+
+    failed? =
+      assigns[:more_failed] == true or
+        Enum.any?(results, fn {_task, result} -> result == :error end)
+
+    assigns =
+      assign(assigns,
+        places: places,
+        groups: groups,
+        frequencies: frequencies,
+        actions: actions(assigns[:signoff], assigns[:path]),
+        errors:
+          for({_task, {_found, errors}} <- results, board <- errors, do: board)
+          |> Enum.uniq_by(& &1.slug),
+        failed?: failed?,
+        empty?:
+          assigns.query != nil and assigns.pending == [] and groups == [] and not failed? and
+            not Enum.any?(places ++ actions(nil, assigns[:path]), &label_hit?(&1, assigns.query)),
+        searching: searching(assigns.pending)
+      )
+
+    ~H"""
+    <div id={@id} class="contents" data-query={@query || ""} phx-hook=".Palette">
+      <.form
+        for={to_form(%{}, as: nil)}
+        id="palette-form"
+        phx-change="palette-search"
+        class="flex items-center gap-2 px-4 py-3"
+      >
+        <.input
+          id="palette-query"
+          bare
+          role="combobox"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-controls="palette-options"
+          name="q"
+          value={@query || ""}
+          type="search"
+          aria-label="Search"
+          autocomplete="off"
+          placeholder="Search Ontic"
+          phx-debounce="150"
+          class="min-w-0 flex-1 min-h-(--o-hit) rounded-lg border border-edge bg-canvas px-3 text-body text-ink"
+        />
+        <.button
+          id="palette-cancel"
+          type="button"
+          intent={:tertiary}
+          phx-click={close_sheet("palette")}
+        >
+          Cancel
+        </.button>
+      </.form>
+      <div id="palette-results" class="min-h-0 overflow-auto overscroll-contain px-4 pb-4">
+        <p
+          :if={@empty?}
+          id="palette-no-results"
+          role="status"
+          class="px-2 py-3 text-body-sm text-graphite"
+        >
+          No matches. Try another search.
+        </p>
+        <.failure
+          :if={@failed?}
+          id="palette-error"
+          failure={%{what: "Search", error: "Search failed."}}
+          class="px-2 py-3"
+        >
+          Search failed. Try another search.
+        </.failure>
+        <.failure
+          :for={board <- @errors}
+          id={"palette-board-" <> board.slug}
+          failure={%{what: board.name, error: "Could not read tickets.", modules: ["Ontic.Bw"]}}
+          class="px-2 py-3"
+        >
+          Could not read tickets from {board.name}.
+        </.failure>
+        <.row_menus
+          id="palette-options"
+          rows="[data-palette-row]"
+          role="listbox"
+          aria-label="Search results"
+        >
+          <%!-- Places never come from the server after the first paint:
+               the .Palette hook filters them as they type, so no patch
+               fights the filter. --%>
+          <section
+            id="palette-places"
+            phx-update="ignore"
+            role="group"
+            aria-labelledby="palette-group-places"
+            class="mb-3 last:mb-0"
+          >
+            <h3 id="palette-group-places" class="px-2 py-1 text-meta font-semibold text-graphite">
+              Places
+            </h3>
+            <.palette_row
+              :for={{row, index} <- Enum.with_index(@places)}
+              id={palette_id("Places", row, index)}
+              row={row}
+            />
+          </section>
+          <section
+            id="palette-local-threads"
+            phx-update="ignore"
+            role="group"
+            aria-label="Threads"
+            class="mb-3 last:mb-0"
+            hidden
+          >
+          </section>
+          <section
+            :for={{{group, rows}, group_index} <- Enum.with_index(@groups)}
+            id={"palette-group-" <> group_key(group)}
+            role="group"
+            aria-labelledby={"palette-group-#{group_index}"}
+            class="mb-3 last:mb-0"
+          >
+            <h3
+              id={"palette-group-#{group_index}"}
+              class="px-2 py-1 text-meta font-semibold text-graphite"
+            >
+              {group}
+            </h3>
+            <.palette_row
+              :for={{row, index} <- Enum.with_index(rows)}
+              id={palette_id(group, row, index)}
+              context={if @frequencies[row.label] > 1, do: String.trim_trailing(group, "s")}
+              row={row}
+              target={assigns[:myself]}
+            />
+          </section>
+          <section
+            id="palette-actions"
+            role="group"
+            aria-labelledby="palette-group-actions"
+            class="mb-3 last:mb-0"
+          >
+            <h3 id="palette-group-actions" class="px-2 py-1 text-meta font-semibold text-graphite">
+              Actions
+            </h3>
+            <.palette_row
+              :for={{row, index} <- Enum.with_index(@actions)}
+              id={palette_id("Actions", row, index)}
+              row={row}
+            />
+          </section>
+        </.row_menus>
+        <p
+          :if={@searching}
+          id="palette-searching"
+          role="status"
+          class="flex items-center gap-2 px-2 py-2 text-meta text-graphite"
+        >
+          <.spinner size="sm" /> {@searching}
+        </p>
+      </div>
+      <.portal :if={@ctx} id="palette-ctx-portal" target="#palette-context-layer">
+        <.row_context
+          id="palette-ctx"
+          ctx={@ctx}
+          layer={:top}
+          close={JS.push("ctx_close", target: @myself)}
+        />
+      </.portal>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".Palette">
+        // Places, matching actions and visible rail threads filter here on
+        // frame 0 so Cmd+K -> type -> Enter activates local hits without
+        // waiting for the server query echo; a row they selected keeps its
+        // place while server groups land.
+        const shown = el => el.getClientRects().length > 0
+        const railRowSelector = "[data-thread-row], a[id^='thread-row-'], a[id^='peer-thread-']"
+
+        export default {
+          mounted() {
+            this.query = this.el.querySelector("#palette-query")
+            this.typed = () => { this.auto = null; this.filter(); this.select() }
+            this.focused = () => this.select(this.selected())
+            this.query.addEventListener("input", this.typed)
+            this.query.addEventListener("focus", this.focused)
+            this.activate = event => {
+              const localBtn = event.target.closest("[data-rail-target]")
+              if (localBtn) {
+                event.preventDefault()
+                const palette = document.getElementById("palette")
+                if (palette) this.js().setAttribute(palette, "data-state", "closed")
+                document.getElementById(localBtn.dataset.railTarget)?.click()
+                return
+              }
+              const action = event.target.closest("[data-expand]")
+              if (action) this.select(action.id)
+            }
+            this.el.addEventListener("click", this.activate, true)
+            this.filter()
+          },
+          beforeUpdate() {
+            this.keep = this.selected()
+            const action = this.el.querySelector("[data-expand][aria-selected=true]")
+            const group = action?.closest("section")
+            this.expansion = group && {
+              group: group.id,
+              seen: new Set([...group.querySelectorAll("[data-palette-row]:not([data-expand])")]
+                .filter(shown).map(row => row.id))
+            }
+          },
+          updated() {
+            this.filter()
+            this.select(this.keep, this.expansion)
+          },
+          destroyed() {
+            this.el.removeEventListener("click", this.activate, true)
+            this.query.removeEventListener("input", this.typed)
+            this.query.removeEventListener("focus", this.focused)
+          },
+          selected() {
+            return this.el.querySelector("[data-palette-row][aria-selected=true]")?.id
+          },
+          filter() {
+            const raw = this.query.value.trim()
+            const q = raw.toLowerCase()
+            const synced = raw === (this.el.dataset.query || "")
+            const places = this.el.querySelector("#palette-places")
+            if (places) {
+              let any = false
+              for (const row of places.querySelectorAll("[data-palette-row]")) {
+                row.hidden = q !== "" && !(row.dataset.label || "").toLowerCase().includes(q)
+                any = any || !row.hidden
+              }
+              places.hidden = !any
+            }
+            const actions = this.el.querySelector("#palette-actions")
+            if (actions) {
+              for (const row of actions.querySelectorAll("[data-palette-row]")) {
+                const hit = q !== "" && row.id !== "palette-approve" &&
+                  (row.dataset.label || "").toLowerCase().includes(q)
+                if (hit) row.dataset.localHit = "true"
+                else row.removeAttribute("data-local-hit")
+              }
+            }
+            this.filterRailThreads(q, synced)
+          },
+          filterRailThreads(q, synced) {
+            const section = this.el.querySelector("#palette-local-threads")
+            if (!section) return
+            if (synced || !q) {
+              section.textContent = ""
+              section.hidden = true
+              return
+            }
+            const seen = new Set()
+            const matches = []
+            for (const rootId of ["rail-scroll", "rail-fleet"]) {
+              const root = document.getElementById(rootId)
+              if (!root) continue
+              for (const row of root.querySelectorAll(railRowSelector)) {
+                if (!row.id || seen.has(row.id)) continue
+                const nameEl = row.querySelector("[data-name]")
+                const label = (nameEl ? nameEl.textContent : row.textContent || "").replace(/\s+/g, " ").trim()
+                if (!label) continue
+                const lower = label.toLowerCase()
+                if (!lower.includes(q)) continue
+                seen.add(row.id)
+                matches.push({id: row.id, label, prefix: lower.startsWith(q)})
+              }
+            }
+            matches.sort((a, b) => Number(b.prefix) - Number(a.prefix) || a.label.localeCompare(b.label))
+            const top = matches.slice(0, 5)
+            section.textContent = ""
+            if (top.length === 0) {
+              section.hidden = true
+              return
+            }
+            const heading = document.createElement("h3")
+            heading.id = "palette-group-local-threads"
+            heading.className = "px-2 py-1 text-meta font-semibold text-graphite"
+            heading.textContent = "Threads"
+            section.append(heading)
+            top.forEach((match, index) => {
+              const row = document.createElement("div")
+              row.id = "palette-local-thread-" + index
+              row.dataset.paletteRow = ""
+              row.dataset.localMatch = "true"
+              row.dataset.label = match.label
+              row.setAttribute("role", "option")
+              row.setAttribute("aria-selected", "false")
+              row.className = "relative current:before:absolute current:before:inset-y-1 current:before:left-0 current:before:w-0.5 current:before:rounded-full current:before:bg-ink group"
+              const btn = document.createElement("button")
+              btn.type = "button"
+              btn.tabIndex = -1
+              btn.dataset.railTarget = match.id
+              btn.className = "menu-item"
+              const labelSpan = document.createElement("span")
+              labelSpan.className = "min-w-0 flex-1 truncate"
+              labelSpan.textContent = match.label
+              btn.append(labelSpan)
+              row.append(btn)
+              section.append(row)
+            })
+            section.hidden = false
+          },
+          // A row they moved to with the arrows stays selected while groups
+          // land; a row picked for them follows the first row. Before the server
+          // echoes a typed query, select matching local places/threads/actions
+          // on frame 0 so Enter activates immediately.
+          select(keep, expansion) {
+            const raw = this.query.value.trim()
+            const q = raw.toLowerCase()
+            const synced = raw === (this.el.dataset.query || "")
+            let pick = null
+            let kept = null
+            if (synced) {
+              const rows = [...this.el.querySelectorAll("[data-palette-row]")].filter(shown)
+              const first = rows.find(row => !row.closest("#palette-actions")) ||
+                (q && rows.find(row => row.id !== "palette-approve" && (row.dataset.label || "").toLowerCase().includes(q)))
+              kept = keep && keep !== this.auto && rows.find(row => row.id === keep)
+              if (expansion) {
+                const results = rows.filter(row => !row.hasAttribute("data-expand") &&
+                  row.closest("section")?.id === expansion.group)
+                // An intermediate patch may still show the action while the page loads.
+                kept = results.find(row => !expansion.seen.has(row.id)) || kept || results.at(-1)
+              }
+              pick = kept || first || null
+            } else {
+              const localRows = [...this.el.querySelectorAll(
+                "#palette-places [data-palette-row], #palette-local-threads [data-palette-row], #palette-actions [data-palette-row][data-local-hit]"
+              )].filter(shown)
+              kept = keep && keep !== this.auto && localRows.find(row => row.id === keep)
+              pick = kept || localRows[0] || null
+            }
+            this.auto = kept ? null : pick?.id
+            for (const row of this.el.querySelectorAll("[data-palette-row]")) {
+              row.setAttribute("aria-selected", String(row === pick))
+            }
+            if (pick) this.query.setAttribute("aria-activedescendant", pick.id)
+            else this.query.removeAttribute("aria-activedescendant")
+          }
+        }
+      </script>
+    </div>
+    """
+  end
+
+  defp searching([]), do: nil
+
+  defp searching(pending),
+    do: if(:transcripts in pending, do: "Searching transcripts", else: "Searching")
+
+  # The .Palette hook's filter, so No matches waits for a place or an
+  # action too.
+  defp label_hit?(row, query),
+    do: String.contains?(String.downcase(row.label), String.downcase(query))
+
+  defp group_key(group), do: group |> String.downcase() |> String.replace(" ", "-")
+
+  # A capped group shows its first rows and a Show all row, until opened.
+  defp capped(label, rows, expanded) do
+    more? = List.last(rows)[:action] == "more"
+    count = if more?, do: length(rows) - 1, else: length(rows)
+
+    case @capped[label] do
+      cap when is_integer(cap) and count > cap ->
+        if MapSet.member?(expanded, label),
+          do: rows,
+          else:
+            Enum.take(rows, cap) ++
+              [
+                %{
+                  label:
+                    if(more?,
+                      do: "Show more sessions",
+                      else: "Show all #{length(rows)} #{String.downcase(label)}"
+                    ),
+                  icon: "hero-chevron-down-mini",
+                  action: "show_all",
+                  group: label
+                }
+              ]
+
+      _uncapped ->
+        rows
+    end
+  end
+
+  defp palette_id(group, %{action: "more"}, _index), do: "palette-more-" <> group_key(group)
+
+  defp palette_id(group, %{action: "show_all"}, _index),
+    do: "palette-show-all-" <> group_key(group)
+
+  defp palette_id("Actions", %{signoff_id: id}, _index) when is_binary(id), do: "palette-approve"
+
+  # Each remote kind pages independently, so new threads can move existing projects.
+  defp palette_id(group, %{remote_id: id}, _index),
+    do: "palette-" <> group_key(group) <> "-" <> id
+
+  defp palette_id(group, _row, index),
+    do: "palette-" <> group_key(group) <> "-" <> Integer.to_string(index)
+
+  defp places(chief) do
+    Enum.map(Nav.places(), fn place ->
+      %{
+        label: place.label,
+        path: place.path,
+        icon: place.icon,
+        tag: place[:tag],
+        mark: place.key == :home && chief
+      }
+    end)
+  end
+
+  defp actions(signoff, path) do
+    approval(signoff) ++
+      artifacts(path) ++
+      [
+        %{label: "New thread", icon: "hero-pencil-square-mini", action: "new_thread"},
+        %{
+          label: "Import CLI Session...",
+          icon: "hero-arrow-down-tray-mini",
+          action: "import_cli"
+        },
+        %{label: "New ticket", icon: "hero-plus-mini", path: ~p"/tickets/new"},
+        %{label: "Start a worker", icon: "hero-play-mini", path: ~p"/workers?start=worker"},
+        %{label: "Annotate page", icon: "hero-camera-mini", action: "snap"},
+        %{
+          label: "Comment on a part",
+          icon: "hero-cursor-arrow-rays-mini",
+          action: "snap_part"
+        },
+        %{label: "Flip the theme", icon: "hero-moon", action: "theme"}
+      ]
+  end
+
+  # A thread, an agent and a project each keep what was made there
+  # (OnticWeb.ArtifactsDrawer); no other page has the pane.
+  defp artifacts(path) do
+    if is_binary(path) and path =~ ~r{^/$|^/(chat|agents|projects)/(?!new$)[^/]+$},
+      do: [%{label: "Open Artifacts", icon: "hero-window-mini", action: "artifacts"}],
+      else: []
+  end
+
+  defp approval(nil), do: []
+
+  defp approval(row) do
+    {verb, icon} =
+      case row.data do
+        %{card: %{"risk" => "high"}} -> {"Review", "hero-eye"}
+        %{high?: true} -> {"Review", "hero-eye"}
+        _ -> {"Approve", "hero-check"}
+      end
+
+    {label, detail} = signoff_label(row)
+
+    [
+      %{
+        label: "#{verb} #{label}",
+        detail: detail,
+        icon: icon,
+        action: "approve",
+        signoff_id: row.id,
+        mark: row.who[:pick]
+      }
+    ]
+  end
+
+  defp signoff_label(%{kind: :tool_hold, data: %{hold: hold}, who: who, title: title}) do
+    target = hold.target || hold.payload["command"] || title
+    name = who[:name] || "Unknown agent"
+    {"request from #{name}", target}
+  end
+
+  defp signoff_label(%{source: :peer, data: %{instance: instance}} = row),
+    do: {row.title, "On " <> instance}
+
+  defp signoff_label(row), do: {row.title, nil}
+
+  attr :id, :string, required: true
+  attr :row, :map, required: true
+  attr :context, :string, default: nil
+  attr :target, :any, default: nil, doc: "the palette, which a Show all row opens its group in"
+
+  defp palette_row(assigns) do
+    assigns = assign(assigns, :command, palette_command(assigns.row, assigns.target))
+
+    ~H"""
+    <div
+      id={@id}
+      data-palette-row
+      data-expand={@row[:action] in ["more", "show_all"]}
+      data-label={@row.label}
+      role="option"
+      aria-selected="false"
+      class={[current_bar(:row), "group"]}
+    >
+      <.button
+        navigate={@row[:path]}
+        phx-click={@command}
+        intent={:tertiary}
+        tabindex="-1"
+        class={[
+          "w-full justify-start px-2 text-left",
+          @row[:snippet] not in [nil, []] && "py-1.5"
+        ]}
+      >
+        <.agent_mark :if={@row[:mark]} mark={@row.mark} size={24} />
+        <Glyphs.kind_glyph :if={@row[:glyph]} kind={@row.glyph} class="size-5" />
+        <.harness_mark :if={@row[:harness]} harness={@row.harness} />
+        <.icon :if={@row[:icon]} name={@row.icon} class="size-5 text-icon" />
+        <span class={[
+          "min-w-0 flex-1",
+          if(@row[:signoff_id], do: "wrap-break-word", else: "truncate")
+        ]}>
+          <%= cond do %>
+            <% @row[:time] -> %>
+              <span class="flex items-baseline gap-2">
+                <span class="min-w-0 truncate">{@row.label}</span>
+                <span class="ml-auto shrink-0 text-meta text-graphite">{@row.time}</span>
+              </span>
+            <% @row[:marked] not in [nil, []] -> %>
+              <.marked parts={@row.marked} />
+            <% true -> %>
+              {@row.label}
+          <% end %>
+          <span
+            :if={@context}
+            data-palette-context
+            class="hidden text-caption leading-caption font-regular text-graphite pointer-coarse:block"
+          >
+            {@context}
+          </span>
+          <span :if={@row[:board]} class="flex flex-wrap items-center gap-x-2 text-meta text-graphite">
+            {@row.board.name}
+            <.domain_tag :if={@row.board[:domain]} domain={@row.board.domain} />
+            <OnticWeb.ObjectComponents.ref_after ref={@row.ref} />
+          </span>
+          <span :if={@row[:detail]} class="block text-meta text-graphite">{@row.detail}</span>
+          <.snippet :if={@row[:snippet] not in [nil, []]} parts={@row.snippet} />
+          <span :if={@row[:worktree]} class="block">
+            <OnticWeb.WorktreeComponents.badge name={@row.worktree} />
+          </span>
+        </span>
+        <.domain_tag :if={@row[:domain]} domain={@row.domain} class="shrink-0" />
+        <.instance_tag :if={@row[:instance]} name={@row.instance} class="shrink-0" />
+        <span :if={@row[:tag]} class="shrink-0 text-meta text-graphite">{@row.tag}</span>
+        <kbd
+          data-palette-key
+          class="hidden rounded bg-well px-1.5 text-meta text-ink-2 pointer-fine:group-current:inline"
+        >
+          ↵
+        </kbd>
+      </.button>
+    </div>
+    """
+  end
+
+  defp palette_command(row, target) do
+    case row[:action] do
+      "approve" ->
+        close_sheet("palette")
+        |> JS.push("palette-approve", value: %{row: row.signoff_id})
+
+      "theme" ->
+        close_sheet("palette") |> JS.dispatch("ontic:flip-theme")
+
+      "snap" ->
+        close_sheet("palette") |> snap_page()
+
+      "snap_part" ->
+        close_sheet("palette") |> snap_page(:part)
+
+      "artifacts" ->
+        close_sheet("palette") |> JS.push("open", target: "#artifacts-drawer")
+
+      "new_thread" ->
+        close_sheet("palette") |> JS.push(OnticWeb.Live.Shell.new_thread_event())
+
+      "import_cli" ->
+        close_sheet("palette") |> JS.dispatch("ontic:import-cli-request", to: "#shell-keys")
+
+      action when action in ["more", "show_all"] ->
+        JS.push(action, value: %{group: row.group}, target: target)
+
+      nil ->
+        close_sheet("palette")
+    end
+  end
+
+  # Line 2 of a row: the text with the query's words marked.
+  attr :parts, :list, required: true
+
+  defp snippet(assigns) do
+    ~H"""
+    <span class="mt-0.5 block min-w-0 text-meta whitespace-normal text-graphite">
+      <.marked parts={@parts} class="max-desk:line-clamp-2 desk:truncate" />
+    </span>
+    """
+  end
+
+  # Text with the query's words canvas on ink, tight as Find in this
+  # thread marks them: no padding or radius, so a mark never grows the
+  # line or splits a word. No whitespace between the segments, or the
+  # browser would add spaces inside words.
+  attr :parts, :list, required: true
+  attr :class, :any, default: "truncate"
+
+  defp marked(assigns) do
+    ~H"""
+    <span class={["block min-w-0", @class]} phx-no-format><%= for {text, hit?} <- @parts do %><%= if hit? do %><mark class="bg-ink text-canvas">{text}</mark><% else %>{text}<% end %><% end %></span>
+    """
+  end
+end

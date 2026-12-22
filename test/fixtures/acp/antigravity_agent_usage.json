@@ -1,0 +1,34 @@
+[
+  {
+    "cache_expires_at": "2026-12-04T21:32:10Z",
+    "cache_fetched_at": "2026-12-04T21:17:10Z",
+    "cached": false,
+    "detail": "",
+    "elapsed_percent": 95.22175856666667,
+    "ends_at": "2026-12-04T21:41:17Z",
+    "ends_in": "14m",
+    "left_percent": 96.91764,
+    "limit": "default",
+    "profile": "",
+    "state": "ok",
+    "tool": "antigravity",
+    "used_percent": 3.082359999999995,
+    "window": "5h"
+  },
+  {
+    "cache_expires_at": "2026-12-04T21:32:10Z",
+    "cache_fetched_at": "2026-12-04T21:17:10Z",
+    "cached": false,
+    "detail": "",
+    "elapsed_percent": 52.013544401785715,
+    "ends_at": "2026-12-08T06:03:59Z",
+    "ends_in": "3d8h",
+    "left_percent": 86.599475,
+    "limit": "default",
+    "profile": "",
+    "state": "ok",
+    "tool": "antigravity",
+    "used_percent": 13.400524999999996,
+    "window": "7d"
+  }
+]

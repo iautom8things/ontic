@@ -1,0 +1,94 @@
+#!/usr/bin/python3
+"""A fake claude for the Claude harness and canary tests. No model call.
+
+It replays a recording in the fixture format of test/fixtures/claude: one
+JSON object per line with "dir" "out" (a line Ontic writes), "in" (a line
+Claude prints), "note" (skipped) or "exit" (exit with "status", after
+writing "stderr" to stderr). For each "out" record it reads one line from
+stdin; for each "in" record it prints the recorded message. A recorded
+control_response answers the request Ontic actually sent: its request_id is
+rewritten to the id of the control_request read in the matching "out" slot.
+When the recording ends it waits for stdin to close and exits 0.
+
+An mcp_status control_request the recording does not expect at that slot,
+the one the Claude harness sends after initialize, gets a reply listing
+ontic as connected, so recordings made before it still line up.
+
+  FAKE_CLAUDE_SCRIPT  the recording to replay
+  FAKE_CLAUDE_MODE    "silent": read stdin and never answer
+  FAKE_CLAUDE_LOG     one JSON line per start ({"argv": [...], "pid": n})
+                      and per stdin line ({"stdin": <the decoded line>})
+"""
+import json
+import os
+import sys
+
+LOG = os.environ.get("FAKE_CLAUDE_LOG")
+
+
+def log(entry):
+    if LOG:
+        with open(LOG, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def mcp_status(msg):
+    return (
+        isinstance(msg, dict)
+        and msg.get("type") == "control_request"
+        and (msg.get("request") or {}).get("subtype") == "mcp_status"
+    )
+
+
+def read(want=None):
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            sys.exit(0)
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            msg = line.rstrip("\n")
+        log({"stdin": msg})
+        if mcp_status(msg) and not mcp_status(want):
+            reply = {"type": "control_response", "response": {
+                "subtype": "success", "request_id": msg.get("request_id"),
+                "response": {"mcpServers": [{"name": "ontic", "status": "connected", "tools": []}]}}}
+            sys.stdout.write(json.dumps(reply) + "\n")
+            sys.stdout.flush()
+            continue
+        return msg
+
+
+log({"argv": sys.argv[1:], "pid": os.getpid()})
+
+if os.environ.get("FAKE_CLAUDE_MODE") == "silent":
+    while True:
+        read()
+
+ids = {}
+script = os.environ.get("FAKE_CLAUDE_SCRIPT")
+records = [json.loads(l) for l in open(script) if l.strip()] if script else []
+
+for record in records:
+    d = record.get("dir")
+    if d == "out":
+        want = record.get("msg") or {}
+        got = read(want)
+        if isinstance(got, dict) and got.get("type") == "control_request" and want.get("type") == "control_request":
+            ids[want.get("request_id")] = got.get("request_id")
+    elif d == "in":
+        msg = record["msg"]
+        if msg.get("type") == "control_response":
+            rid = msg.get("response", {}).get("request_id")
+            if rid in ids:
+                msg["response"]["request_id"] = ids[rid]
+        sys.stdout.write(json.dumps(msg) + "\n")
+        sys.stdout.flush()
+    elif d == "exit":
+        sys.stderr.write(record.get("stderr", ""))
+        sys.stderr.flush()
+        sys.exit(record.get("status", 1))
+
+while True:
+    read()

@@ -1,0 +1,3384 @@
+defmodule OnticWeb.ThreadLive.Home do
+  @moduledoc """
+  Home, the chief of staff's thread at / (ontic.attention): the morning
+  lead line, the Waiting on you index (`#waiting-index`), each row's object
+  grouped by what it needs, and Your agents, all from the
+  `@attention` state the Shell hook keeps (`Ontic.Attention`).
+
+  `attach/1`, called from `OnticWeb.ThreadLive.mount/3`, hooks home into the
+  thread LiveView:
+
+    * entering home on a connected page runs `Ontic.Attention.refresh_stale/1`
+      off the page's process, so bw and Slack are fresh on page open
+      (ontic.attention.refresh_cadence), and loads what the objects need:
+      cited facts, conflict sides, proposals, the Retry lists and the lead
+      line's tripwires from `status.waiting`;
+    * attention changes reload the objects. The minute tick checks for
+      newly ended turns while the browser keeps the age labels current. Each enter
+      starts the tick under a fresh token and leaving cancels it, so after
+      any number of trips away and back one tick a minute runs;
+    * every `att_` event is one of the owner's taps, on home or on a sign-off
+      object in a thread. Restoring Run free from Ask requires confirmation on native hosts.
+      Thumbs up and a conflict resolution raise a toast with Undo; Approve,
+      Deny, Retry and the rest raise an info toast with none
+      (ontic.attention.undo_rule).
+
+  Under a domain focus other than All (`OnticWeb.DomainFocus`), Home hides
+  the other domain's Waiting on you rows and Your agents rows, and a quiet
+  line says how many waiting items it hides, with Show all
+  (ontic.attention.domain_focus). The title, the rail, the dock and the
+  Threads tab count the rows the focus shows (`Shell.waiting/2`), as the
+  lead line does, and the line counts the rest, so nothing that waits is
+  lost. The chief of staff's and Diagnose's rows always show.
+
+  The owner's other machines join Home from their last snapshots
+  (ontic.attention.federated_home): their waiting items as rows that
+  carry the machine's `<.instance_tag>`, and their live agents under Your
+  agents. A decision on one goes to its machine through
+  `Ontic.Fleet.Remote.decide_approval/3` (`att_remote`,
+  ontic.attention.remote_approvals). While it runs, only that row locks.
+  Home keeps refusals and timeouts on the object for retry.
+  A machine that drops out of reach
+  shows one calm "<machine> offline" toggle beside the source lamps, whose
+  popover says what that means with Retry and Diagnose; its rows stay,
+  with their buttons off, while this machine's rows stay enabled.
+  """
+  use OnticWeb, :html
+
+  import Ecto.Query, only: [from: 2]
+
+  import Phoenix.LiveView,
+    only: [
+      attach_hook: 4,
+      connected?: 1,
+      push_event: 3,
+      push_navigate: 2,
+      put_flash: 3,
+      start_async: 3,
+      stream: 4,
+      stream_configure: 3
+    ]
+
+  import OnticWeb.ObjectComponents, only: [home_object: 1, ref_after: 1, row_who: 1]
+  import OnticWeb.ShellComponents, only: [focus_note: 1, lamp: 1]
+
+  alias Ontic.{Agents, Attention, Holds, Projects, PrWatcher, Runtime, Stamp, Watches}
+  alias Ontic.Fleet.{Peer, Remote, Store}
+  alias Ontic.Agents.Presence
+  alias Ontic.Attention.Row
+  alias Ontic.Mcpd.Poller
+  alias Ontic.Ontology.{Conflict, Kind, LinkKind}
+  alias Ontic.Projects.Project
+  alias Ontic.Repo
+  alias Ontic.Sessions.Session
+  alias Ontic.Tools.Status
+  alias OnticWeb.AgentLive.Grid
+  alias OnticWeb.Components.HomeOpsComponents
+  alias OnticWeb.{DomainFocus, ObjectComponents, ThreadComponents, ThreadLive}
+  alias OnticWeb.Live.Shell
+  alias OnticWeb.ThreadLive.Thread
+  alias Phoenix.LiveView.AsyncResult
+
+  require Logger
+
+  @page_size 25
+  @handover_link_kinds [:handover, :digest]
+  @tick to_timeout(minute: 1)
+  @toast_for to_timeout(second: 8)
+  @default_coalesce_ms if Mix.env() == :test, do: 0, else: 150
+
+  @doc "Hooks home into a thread page. See the moduledoc."
+  @spec attach(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def attach(socket) do
+    socket
+    |> stream_configure(:home_waiting, dom_id: &"waiting-row-#{&1.id}")
+    |> reset()
+    |> attach_hook(:home_params, :handle_params, &handle_params/3)
+    |> attach_hook(:home_events, :handle_event, &handle_event/3)
+    |> attach_hook(:home_info, :handle_info, &handle_info/2)
+    |> attach_hook(:home_async, :handle_async, &handle_async/3)
+    |> attach_hook(:home_agents, :after_render, &refresh_agents_after_render/1)
+  end
+
+  defp reset(socket) do
+    socket
+    |> cancel_home_coalesce()
+    |> stream(:home_waiting, [], reset: true)
+    |> assign(
+      home_on: false,
+      home_open: MapSet.new(),
+      home_ctx: nil,
+      home_names: %{},
+      home_restore: nil,
+      home_combine: %{},
+      home_toast: nil,
+      home_retries: %{},
+      home_details: %{},
+      home_lead: nil,
+      home_feed: AsyncResult.ok(false),
+      home_now: DateTime.utc_now(),
+      home_checks: %{},
+      home_quota_ids: MapSet.new(),
+      home_backlog_at: nil,
+      home_sheet: nil,
+      home_approving: [],
+      home_retrying: MapSet.new(),
+      home_tick: nil,
+      home_waiting_limit: @page_size,
+      home_agents_limit: @page_size,
+      home_group_by: :action,
+      home_visit: nil,
+      home_coalesce_timer: nil,
+      home_coalesce_dirty: nil
+    )
+  end
+
+  ## Entering and leaving home
+
+  defp handle_params(_params, _uri, socket) do
+    home? = socket.assigns.live_action == :home
+
+    socket =
+      cond do
+        home? and not socket.assigns.home_on -> enter(socket)
+        not home? and socket.assigns.home_on -> socket |> stop_tick() |> reset()
+        true -> socket
+      end
+
+    {:cont, socket}
+  end
+
+  defp enter(socket) do
+    socket = assign(socket, home_on: true, home_visit: make_ref())
+
+    if connected?(socket) do
+      subscribe_live_ops()
+
+      socket
+      |> load(async_feed?: true)
+      |> tick(make_ref())
+      |> start_async(:att_refresh, fn -> Attention.refresh_stale(DateTime.utc_now()) end)
+    else
+      socket
+    end
+  end
+
+  defp subscribe_live_ops do
+    for topic <- [
+          Ontic.Env.test_topic("flows"),
+          "workers",
+          PrWatcher.topic(),
+          Watches.topic()
+        ] do
+      unless topic in Registry.keys(Ontic.PubSub, self()) do
+        Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
+      end
+    end
+  end
+
+  # Home's one tick: the token names the chain that may run, and a tick
+  # that carries any other token is a stale chain's and ends it.
+  defp tick(socket, token) do
+    timer = Process.send_after(self(), {:att_tick, token}, @tick)
+    assign(socket, home_tick: {token, timer})
+  end
+
+  defp stop_tick(%{assigns: %{home_tick: {_token, timer}}} = socket) do
+    Process.cancel_timer(timer)
+    assign(socket, home_tick: nil)
+  end
+
+  defp stop_tick(socket), do: socket
+
+  defp cancel_home_coalesce(%{assigns: %{home_coalesce_timer: timer}} = socket)
+       when is_reference(timer) do
+    Process.cancel_timer(timer)
+    assign(socket, home_coalesce_timer: nil, home_coalesce_dirty: nil)
+  end
+
+  defp cancel_home_coalesce(socket), do: socket
+
+  defp home_coalesce_ms,
+    do: Ontic.Env.get(:home_pubsub_coalesce_ms, @default_coalesce_ms)
+
+  # Leading-edge immediate refresh plus 150 ms trailing-edge burst coalescing so
+  # single updates stay instant while PubSub storms run at most twice.
+  defp coalesce_refresh(socket, mode) do
+    ms = home_coalesce_ms()
+
+    cond do
+      ms <= 0 ->
+        apply_home_refresh(socket, mode)
+
+      socket.assigns.home_coalesce_timer == nil ->
+        timer = Process.send_after(self(), :flush_home_refresh, ms)
+        socket = assign(socket, home_coalesce_timer: timer, home_coalesce_dirty: nil)
+        apply_home_refresh(socket, mode)
+
+      true ->
+        dirty =
+          case {socket.assigns.home_coalesce_dirty, mode} do
+            {:full, _} -> :full
+            {_, :full} -> :full
+            _ -> :ops
+          end
+
+        assign(socket, home_coalesce_dirty: dirty)
+    end
+  end
+
+  defp apply_home_refresh(socket, :full), do: load(socket)
+
+  defp apply_home_refresh(socket, :ops) do
+    socket
+    |> refresh_live_ops()
+    |> sync_waiting_stream()
+  end
+
+  # Shell coalesces presence announcements and consumes them before Home's
+  # info hook. Read Your agents only when the thread list actually changed,
+  # avoiding a spurious second-pass bottom shift when Chief of Staff's initial
+  # history load settles `:status`.
+  defp refresh_agents_after_render(%{assigns: %{home_on: true} = assigns} = socket) do
+    if not changed?(assigns, :attention) and changed?(assigns, :threads) do
+      send(self(), :home_agents_changed)
+    end
+
+    socket
+  end
+
+  defp refresh_agents_after_render(socket), do: socket
+
+  defp handle_info(:flush_home_refresh, %{assigns: %{home_on: true}} = socket) do
+    dirty = socket.assigns.home_coalesce_dirty
+    socket = assign(socket, home_coalesce_timer: nil, home_coalesce_dirty: nil)
+
+    socket =
+      if dirty, do: apply_home_refresh(socket, dirty), else: socket
+
+    {:halt, socket}
+  end
+
+  defp handle_info(:flush_home_refresh, socket),
+    do: {:halt, assign(socket, home_coalesce_timer: nil, home_coalesce_dirty: nil)}
+
+  defp handle_info(:home_agents_changed, %{assigns: %{home_on: true}} = socket) do
+    socket = update(socket, :attention, &%{&1 | agents: Attention.agent_states()})
+    {:halt, socket |> put_focus() |> coalesce_refresh(:ops)}
+  end
+
+  defp handle_info(:home_agents_changed, socket), do: {:halt, socket}
+
+  defp handle_info(
+         {:att_tick, token},
+         %{assigns: %{home_on: true, home_tick: {token, _}}} = socket
+       ) do
+    {:halt, socket |> tick(token) |> refresh_home_clock()}
+  end
+
+  defp handle_info({:att_tick, _stale}, socket), do: {:halt, socket}
+
+  defp handle_info({:att_toast_expired, change_id}, socket) do
+    case socket.assigns.home_toast do
+      %{change_id: ^change_id} -> {:halt, assign(socket, home_toast: nil)}
+      _other -> {:halt, socket}
+    end
+  end
+
+  defp handle_info({:shell_attention, _token}, %{assigns: %{home_on: true}} = socket),
+    do: {:halt, coalesce_refresh(socket, :full)}
+
+  defp handle_info(:fleet_refreshed, %{assigns: %{home_on: true}} = socket),
+    do: {:halt, coalesce_refresh(socket, :full)}
+
+  defp handle_info({:domain_focus_changed, _value}, %{assigns: %{home_on: true}} = socket),
+    do: {:cont, load(socket)}
+
+  defp handle_info({kind, _value}, %{assigns: %{home_on: true}} = socket)
+       when kind in [:attention, :mcpd_cards],
+       do: {:cont, coalesce_refresh(socket, :full)}
+
+  defp handle_info({:flow_changed, _run_id}, %{assigns: %{home_on: true}} = socket),
+    do: {:cont, coalesce_refresh(socket, :ops)}
+
+  defp handle_info({kind, _payload}, %{assigns: %{home_on: true}} = socket)
+       when kind in [:watches, :pr_watch, :schedules],
+       do: {:cont, coalesce_refresh(socket, :ops)}
+
+  defp handle_info({:pr_watch_polled, _account, _at}, %{assigns: %{home_on: true}} = socket),
+    do: {:cont, coalesce_refresh(socket, :ops)}
+
+  defp handle_info({:workers, _event, _ref}, %{assigns: %{home_on: true}} = socket),
+    do: {:cont, coalesce_refresh(socket, :ops)}
+
+  defp handle_info(
+         {:ledger_changed, %{tables: tables}},
+         %{assigns: %{home_on: true}} = socket
+       )
+       when is_list(tables) do
+    if Enum.any?(tables, &(&1 in ["workers", "sessions", "flow_runs", "pr_watches", "watches"])) do
+      {:cont, coalesce_refresh(socket, :ops)}
+    else
+      {:cont, socket}
+    end
+  end
+
+  defp handle_info(_message, socket), do: {:cont, socket}
+
+  defp handle_async(:att_refresh, _result, socket), do: {:halt, socket}
+
+  defp handle_async({:home_feed, visit}, {:ok, feed}, socket) do
+    socket =
+      if socket.assigns.home_on and socket.assigns.home_visit == visit do
+        lead =
+          socket.assigns.home_lead
+          |> Map.merge(%{
+            live_ops: feed.live_ops,
+            row_projects: feed.row_projects,
+            uncited: feed.uncited,
+            handover: feed.handover
+          })
+
+        socket
+        |> assign(
+          home_lead: lead,
+          home_details: Map.merge(socket.assigns.home_details, feed.details),
+          home_feed: AsyncResult.ok(true)
+        )
+        |> start_quota_retries(feed.visible_rows)
+        |> sync_waiting_stream()
+      else
+        socket
+      end
+
+    {:halt, socket}
+  end
+
+  defp handle_async({:home_feed, _visit}, _failed, socket) do
+    {:halt, assign(socket, home_feed: AsyncResult.ok(false))}
+  end
+
+  # load/1 closes the sheet only if its own source answered, so a retry
+  # that ends on one source leaves another source's open sheet alone.
+  defp handle_async({:att_source, source}, _result, socket) do
+    state = Attention.state()
+
+    socket =
+      socket
+      |> update(:home_retrying, &MapSet.delete(&1, source))
+      |> Shell.put_attention(state)
+      |> load()
+
+    cond do
+      Attention.partial?(state, source) ->
+        {:halt,
+         put_flash(socket, :error, "A #{source_name(source)} board is still not answering.")}
+
+      Keyword.has_key?(Attention.failing(state), source) ->
+        {:halt, put_flash(socket, :error, "#{source_name(source)} is still not answering.")}
+
+      true ->
+        {:halt, put_flash(socket, :info, "#{source_name(source)} is answering again.")}
+    end
+  end
+
+  defp handle_async({:att_retry, visit, session_id}, result, socket) do
+    socket =
+      if socket.assigns.home_visit == visit do
+        retry =
+          case result do
+            {:ok, retry} -> retry
+            _failed -> %{allowed: [], refused: []}
+          end
+
+        update(socket, :home_retries, &Map.put(&1, session_id, retry))
+        |> sync_waiting_stream()
+      else
+        socket
+      end
+
+    {:halt, socket}
+  end
+
+  defp handle_async({:scribe, visit, id}, result, socket) do
+    if socket.assigns.home_visit == visit do
+      socket = update(socket, :home_approving, &List.delete(&1, id))
+
+      case result do
+        {:ok, {:ok, %{change_id: change_id}}} ->
+          {:halt, socket |> settled() |> sync_waiting_stream() |> toast("Approved.", change_id)}
+
+        {:ok, {:error, reason}} ->
+          {:halt, socket |> sync_waiting_stream() |> put_flash(:error, message(reason))}
+
+        {:exit, _} ->
+          {:halt,
+           socket
+           |> sync_waiting_stream()
+           |> put_flash(:error, "Could not check the proposal. Try again.")}
+      end
+    else
+      {:halt, socket}
+    end
+  end
+
+  defp handle_async({:decision, ref, id, digest, instance, decision}, result, socket) do
+    # The row id includes the peer. A new digest changes what can be confirmed,
+    # but the reply still belongs to this request until the row disappears.
+    socket =
+      with %{^id => ^ref} <- decisions(socket),
+           %Row{source: :peer, data: data} <- Attention.row(socket.assigns.attention, id) do
+        case result do
+          {:ok, {:error, :confirm_run_free}} when data.digest != digest ->
+            decision_state(socket, id, "The request changed. Review it again.")
+
+          {:ok, reply} ->
+            decision_reply(socket, id, digest, instance, decision, reply)
+
+          {:exit, _} ->
+            decision_state(socket, id, "#{instance} did not answer. Try again.")
+        end
+      else
+        _ -> socket
+      end
+
+    {:halt, sync_waiting_stream(socket)}
+  end
+
+  defp handle_async(_name, _result, socket), do: {:cont, socket}
+
+  defp refresh_home_clock(socket) do
+    now = DateTime.utc_now()
+
+    %{home_now: loaded_at, home_quota_ids: quota_ids, home_backlog_at: backlog_at} =
+      socket.assigns
+
+    cond do
+      Attention.chat_outcomes_changed?(quota_ids, loaded_at) ->
+        socket |> Shell.put_attention(Attention.state(now: now)) |> load()
+
+      backlog_at && DateTime.after?(now, backlog_at) ->
+        rows = socket.assigns.attention.rows
+
+        socket
+        |> update(:home_lead, &%{&1 | greeting: greeting(now), backlog: backlog(rows, now)})
+        |> assign(home_backlog_at: next_backlog_check(rows, now))
+        |> update_check_times(now)
+
+      true ->
+        socket
+        |> update(:home_lead, &%{&1 | greeting: greeting(now)})
+        |> update_check_times(now)
+    end
+  end
+
+  defp update_check_times(socket, now) do
+    checks = Attention.check_times(now)
+
+    if checks == socket.assigns.home_checks do
+      socket
+    else
+      socket
+      |> assign(home_checks: checks)
+      |> push_event("home_checked", Map.new(checks, fn {source, at} -> {source, iso(at)} end))
+    end
+  end
+
+  defp iso(nil), do: nil
+  defp iso(at), do: DateTime.to_iso8601(at)
+
+  defp next_backlog_check(rows, now) do
+    for %Row{source: :ontic, at: %DateTime{} = at} <- rows,
+        boundary = DateTime.add(at, 3, :day),
+        not DateTime.before?(boundary, now),
+        reduce: nil do
+      nil -> boundary
+      first -> if DateTime.before?(boundary, first), do: boundary, else: first
+    end
+  end
+
+  # What the objects and the lead line need beyond the rows themselves.
+  defp load(socket, opts \\ [])
+
+  defp load(%{assigns: %{home_on: true, attention: %Attention{} = state}} = socket, opts) do
+    now = DateTime.utc_now()
+    focus = Map.get(socket.assigns, :domain_focus, :all)
+    async_feed? = Keyword.get(opts, :async_feed?, false)
+    guard = OnticWeb.ThreadGuard.home_guard_summary(focus)
+
+    if async_feed? do
+      visit = socket.assigns.home_visit
+      open = socket.assigns.home_open
+      combine = socket.assigns.home_combine
+      limit = socket.assigns.home_waiting_limit
+      group_by = socket.assigns.home_group_by
+
+      base_lead =
+        %{
+          greeting: greeting(now),
+          backlog: backlog(state.rows, now),
+          uncited: [],
+          handover: nil,
+          count: state.count
+        }
+        |> put_peers(socket.assigns.home_lead, state.rows)
+        |> Map.merge(%{
+          guard: guard,
+          live_ops: nil,
+          group_by: group_by,
+          row_projects: %{}
+        })
+
+      socket
+      |> assign(
+        home_now: now,
+        home_checks: Map.new(state.sources, fn {source, check} -> {source, check.checked_at} end),
+        home_backlog_at: next_backlog_check(state.rows, now),
+        home_quota_ids:
+          MapSet.new(for %Row{kind: :quota, data: %{session: s}} <- state.rows, do: s.id),
+        home_lead: base_lead,
+        home_feed: AsyncResult.loading(),
+        home_sheet: failing_sheet(socket.assigns.home_sheet, state)
+      )
+      |> put_focus()
+      |> sync_waiting_stream()
+      |> start_async({:home_feed, visit}, fn ->
+        {live_ops, projects_map, uncited_map} =
+          Repo.read_many([
+            fn -> Attention.live_operations(focus: focus, now: now) end,
+            fn -> row_projects(state.rows) end,
+            fn -> Status.uncited(Status.owner(now)) end
+          ])
+
+        rows =
+          state.rows
+          |> visible_rows(limit, group_by, projects_map)
+          |> Enum.reject(&(&1.source == :peer))
+
+        {linked, cards} = Enum.split_with(rows, &(&1.kind in @handover_link_kinds))
+        expanded = Enum.filter(cards, &open?(&1, open))
+
+        details_map = Map.merge(handover_paths(linked), details(expanded, combine))
+
+        %{
+          live_ops: live_ops,
+          row_projects: projects_map,
+          uncited: Enum.sort_by(uncited_map, &(-elem(&1, 1))),
+          handover: if(map_size(uncited_map) > 0, do: handover_path()),
+          details: details_map,
+          visible_rows: rows
+        }
+      end)
+    else
+      socket
+      |> assign(
+        home_now: now,
+        home_checks: Map.new(state.sources, fn {source, check} -> {source, check.checked_at} end),
+        home_backlog_at: next_backlog_check(state.rows, now),
+        home_quota_ids:
+          MapSet.new(for %Row{kind: :quota, data: %{session: s}} <- state.rows, do: s.id),
+        home_lead:
+          lead(state, now)
+          |> put_peers(socket.assigns.home_lead, state.rows)
+          |> Map.merge(%{
+            guard: guard,
+            live_ops: Attention.live_operations(focus: focus, now: now),
+            group_by: socket.assigns.home_group_by,
+            row_projects: row_projects(state.rows)
+          }),
+        home_feed: AsyncResult.ok(true),
+        home_sheet: failing_sheet(socket.assigns.home_sheet, state)
+      )
+      |> put_focus()
+      |> load_details()
+      |> sync_waiting_stream()
+    end
+  end
+
+  defp load(socket, _opts), do: socket
+
+  defp refresh_live_ops(%{assigns: %{home_on: true, home_lead: %{} = lead}} = socket) do
+    now = DateTime.utc_now()
+    focus = Map.get(socket.assigns, :domain_focus, :all)
+
+    socket
+    |> assign(:home_now, now)
+    |> assign(
+      :home_lead,
+      Map.merge(lead, %{
+        guard: OnticWeb.ThreadGuard.home_guard_summary(focus),
+        live_ops: Attention.live_operations(focus: focus, now: now)
+      })
+    )
+  end
+
+  defp refresh_live_ops(socket), do: socket
+
+  # Resolves each Waiting on you row to its project (`%{key, name}`) in two
+  # batched queries (projects + sessions/agents) for By project grouping and
+  # clean project attribution on open approval cards.
+  defp row_projects([]), do: %{}
+
+  defp row_projects(rows) do
+    projects = Projects.list(as: :owner)
+    by_id = Map.new(projects, &{&1.id, &1})
+    by_slug = Map.new(projects, &{&1.slug, &1})
+
+    by_board =
+      for %{workdir: workdir} = p <- projects,
+          is_binary(workdir),
+          into: %{},
+          do: {Path.expand(workdir), p}
+
+    session_ids =
+      rows
+      |> Enum.flat_map(fn row ->
+        [
+          row.data[:hold] && row.data.hold.session_id,
+          row.data[:item] && row.data.item.refs["session_id"],
+          row.data[:session] && row.data.session.id
+        ]
+      end)
+      |> Enum.flat_map(fn id ->
+        case id && Ecto.UUID.cast(id) do
+          {:ok, uuid} -> [uuid]
+          _ -> []
+        end
+      end)
+      |> Enum.uniq()
+
+    session_projects =
+      if session_ids == [] do
+        %{}
+      else
+        Repo.all(
+          from s in Session,
+            left_join: a in Agents.Agent,
+            on: a.id == s.agent_id,
+            where: s.id in ^session_ids,
+            select: {s.id, coalesce(s.project_id, a.project_id)}
+        )
+        |> Map.new()
+      end
+
+    for row <- rows,
+        project = resolve_row_project(row, by_id, by_slug, by_board, session_projects),
+        into: %{} do
+      {row.id, project}
+    end
+  end
+
+  defp resolve_row_project(%Row{source: :peer, data: data}, _by_id, by_slug, _by_board, _sessions) do
+    case get_in(data, [:meta, :project_slug]) do
+      slug when is_binary(slug) and slug != "" ->
+        case by_slug[slug] do
+          %Project{} = p -> %{key: p.slug, name: p.name}
+          nil -> %{key: Row.dom_id([slug]), name: slug}
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp resolve_row_project(%Row{data: data}, by_id, _by_slug, by_board, session_projects) do
+    project =
+      cond do
+        match?(%Project{}, data[:project]) ->
+          data.project
+
+        data[:item] && is_binary(data.item.project_id) ->
+          by_id[data.item.project_id]
+
+        data[:watch] && is_binary(data.watch.project_id) ->
+          by_id[data.watch.project_id]
+
+        data[:session] && is_binary(data.session.project_id) ->
+          by_id[data.session.project_id]
+
+        data[:hold] && is_binary(data.hold.session_id) ->
+          by_id[session_projects[data.hold.session_id]]
+
+        data[:item] && is_binary(data.item.refs["session_id"]) ->
+          by_id[session_projects[data.item.refs["session_id"]]]
+
+        data[:session] && is_binary(data.session.id) ->
+          by_id[session_projects[data.session.id]]
+
+        data[:ticket] && is_binary(data.ticket.board) ->
+          by_board[Path.expand(data.ticket.board)]
+
+        true ->
+          nil
+      end
+
+    case project do
+      %Project{slug: slug, name: name} -> %{key: slug, name: name}
+      _ -> nil
+    end
+  end
+
+  # The machines that dropped out of reach and whose rows Home still shows,
+  # the one whose popover is open, and the agents the others run. Kept on
+  # the lead, which Home's body already takes.
+  defp put_peers(lead, previous, rows) do
+    down =
+      for peer <- Store.list(),
+          peer.enabled and peer[:snapshot] != nil and Remote.down?(peer),
+          do: Map.take(peer, [:name, :status, :error, :last_seen_at])
+
+    open = previous && previous[:peer_sheet]
+
+    Map.merge(lead, %{
+      peers_down: down,
+      peer_sheet: if(Enum.any?(down, &(&1.name == open)), do: open),
+      decisions: Map.take((previous && previous[:decisions]) || %{}, Enum.map(rows, & &1.id)),
+      remote_agents: Attention.remote_agents()
+    })
+  end
+
+  # What the focus hides on Home, kept on the lead: the ids of the rows and
+  # the slugs of Your agents of the other domain. Nil under All, which
+  # reads nothing.
+  defp put_focus(%{assigns: %{home_lead: %{} = lead, attention: state}} = socket) do
+    focus = Map.get(socket.assigns, :domain_focus, :all)
+    assign(socket, :home_lead, Map.put(lead, :focus, focus_view(state, focus)))
+  end
+
+  defp put_focus(socket), do: socket
+
+  defp focus_view(_state, :all), do: nil
+
+  defp focus_view(%Attention{rows: rows, agents: agents}, focus) do
+    sessions = DomainFocus.row_sessions(rows) ++ Enum.map(agents, & &1.session_id)
+
+    lookup =
+      DomainFocus.lookup(
+        sessions: sessions,
+        boards: Enum.any?(rows, &(&1.kind == :bw)),
+        focus: focus
+      )
+
+    hidden? = &(not DomainFocus.matches?(DomainFocus.domain_of(&1, lookup), focus))
+
+    remote_hidden? = &(not Remote.in_focus?(&1, focus))
+
+    %{
+      focus: focus,
+      rows:
+        for(
+          row <- rows,
+          if(row.source == :peer, do: remote_hidden?.(row.data.domain), else: hidden?.(row)),
+          into: MapSet.new(),
+          do: row.id
+        ),
+      agents:
+        for(a <- agents, a.slug != "chief-of-staff", hidden?.(a), into: MapSet.new(), do: a.slug)
+    }
+  end
+
+  # A sheet stays open only while its source fails, so a source that
+  # answers and later fails again never reopens it on its own.
+  defp failing_sheet(source, %Attention{} = state) do
+    if source && Keyword.has_key?(Attention.failing(state), source), do: source
+  end
+
+  defp failing_sheet(_source, _state), do: nil
+
+  defp retry_list(agent, session) do
+    case Thread.load(agent.slug) do
+      %Thread{} = thread -> Thread.retry(thread, session, limit: :all)
+      nil -> %{allowed: [], refused: []}
+    end
+  end
+
+  defp load_details(socket) do
+    %{
+      attention: state,
+      home_open: open,
+      home_combine: combine,
+      home_lead: lead
+    } = socket.assigns
+
+    group_by = (lead && lead[:group_by]) || socket.assigns.home_group_by
+    row_projects = (lead && lead[:row_projects]) || %{}
+
+    rows =
+      state.rows
+      |> visible_rows(socket.assigns.home_waiting_limit, group_by, row_projects)
+      |> Enum.reject(&(&1.source == :peer))
+
+    {linked, cards} = Enum.split_with(rows, &(&1.kind in @handover_link_kinds))
+    expanded = Enum.filter(cards, &open?(&1, open))
+
+    socket =
+      assign(socket, home_details: Map.merge(handover_paths(linked), details(expanded, combine)))
+
+    start_quota_retries(socket, rows)
+  end
+
+  defp start_quota_retries(socket, rows) do
+    visit = socket.assigns.home_visit
+
+    for %Row{kind: :quota, data: %{session: s, agent: agent}} <- rows,
+        not Map.has_key?(socket.assigns.home_retries, s.id),
+        reduce: socket do
+      socket ->
+        socket
+        |> update(:home_retries, &Map.put(&1, s.id, nil))
+        |> start_async({:att_retry, visit, s.id}, fn -> retry_list(agent, s) end)
+    end
+  end
+
+  defp sync_waiting_stream(
+         %{assigns: %{home_on: true, attention: %Attention{} = state, home_lead: %{} = lead}} =
+           socket
+       ) do
+    focus = lead[:focus]
+
+    rows =
+      if focus, do: Enum.reject(state.rows, &MapSet.member?(focus.rows, &1.id)), else: state.rows
+
+    group_by = lead[:group_by] || :action
+    row_projects = lead[:row_projects] || %{}
+
+    groups =
+      rows
+      |> visible_rows(socket.assigns.home_waiting_limit, group_by, row_projects)
+      |> grouped_rows(group_by, row_projects)
+
+    items =
+      for {{group_key, group_label, group_rows}, g} <- Enum.with_index(groups),
+          {row, i} <- Enum.with_index(group_rows) do
+        %{
+          id: row.id,
+          row: row,
+          group_key: group_key,
+          group_label: group_label,
+          group_index: g,
+          row_index: i
+        }
+      end
+
+    stream(socket, :home_waiting, items, reset: true)
+  end
+
+  defp sync_waiting_stream(socket), do: socket
+
+  defp visible_rows(rows, limit, group_by, row_projects) do
+    rows
+    |> grouped_rows(group_by, row_projects)
+    |> Enum.flat_map(&elem(&1, 2))
+    |> Enum.take(limit)
+  end
+
+  defp detail_rows(:draft, rows) do
+    rows
+    |> Enum.map(fn %Row{id: id, data: %{hold: hold, card: card}, who: who} ->
+      %{id: id, hold: hold, card: card, who: who[:name] || "An agent"}
+    end)
+    |> ObjectComponents.prepare_signoffs(nil)
+    |> Map.new(&{&1.id, %{signoff: &1.signoff}})
+  end
+
+  defp detail_rows(:report, rows) do
+    ids = Map.new(rows, &{&1.id, uuid_list(&1.data.item.refs["fact_ids"])})
+    facts = ids |> Map.values() |> List.flatten() |> Enum.uniq() |> fact_index()
+
+    Map.new(ids, fn {id, listed} ->
+      {id, %{facts: Enum.flat_map(listed, &List.wrap(facts[&1]))}}
+    end)
+  end
+
+  defp detail_rows(:conflict, rows) do
+    conflicts =
+      rows
+      |> Enum.flat_map(&uuid_list(&1.data.item.refs["conflict_id"]))
+      |> fetch_by(Conflict, :id, :id)
+
+    facts =
+      conflicts
+      |> Map.values()
+      |> Enum.flat_map(&Conflict.fact_ids/1)
+      |> Enum.uniq()
+      |> fact_index()
+
+    labels =
+      facts
+      |> Map.values()
+      |> Enum.map(& &1.predicate)
+      |> fetch_by(LinkKind, :key, :label)
+
+    Map.new(rows, fn row ->
+      conflict =
+        with %{fact_a_id: a, fact_b_id: b} = conflict <-
+               conflicts[row.data.item.refs["conflict_id"]],
+             %{} = fact <- facts[a],
+             %{} = peer <- facts[b] do
+          Attention.conflict(conflict, {fact, peer, labels})
+        else
+          _ -> nil
+        end
+
+      {row.id, %{conflict: conflict}}
+    end)
+  end
+
+  defp detail_rows(:proposal, rows) do
+    keys = fn key -> for row <- rows, value = row.data.item.refs[key], do: value end
+    kinds = fetch_by(keys.("kind_key"), Kind, :key, :key)
+    links = fetch_by(keys.("link_kind_key"), LinkKind, :key, :key)
+
+    Map.new(rows, &{&1.id, %{proposed: proposed(&1.data.item.refs, kinds, links)}})
+  end
+
+  defp detail_rows(_kind, _rows), do: %{}
+
+  defp handover_paths(rows) do
+    projects = rows |> Enum.map(& &1.data.item.project_id) |> Enum.reject(&is_nil/1)
+    slugs = fetch_by(projects, Project, :id, :slug)
+
+    Map.new(rows, fn row ->
+      item = row.data.item
+      slug = slugs[item.project_id]
+
+      {row.id,
+       Map.merge(
+         %{path: if(slug, do: ObjectComponents.handover_href(item, slug))},
+         routine(row, slug)
+       )}
+    end)
+  end
+
+  # A digest's routine facts and where Review facts in the project goes
+  # (ontic.attention.routine_confirm).
+  defp routine(%Row{kind: :digest, source: source, data: %{item: item}}, slug)
+       when source != :peer do
+    %{
+      routine: Attention.routine_facts(item),
+      review_path: if(slug, do: "/projects/#{slug}?review=unreviewed")
+    }
+  end
+
+  defp routine(_row, _slug), do: %{}
+
+  defp uuid_list(ids) do
+    for id <- List.wrap(ids), {:ok, id} <- [Ecto.UUID.cast(id)], do: id
+  end
+
+  defp fact_index(ids), do: Map.new(Attention.facts(ids), &{&1.id, &1})
+
+  defp fetch_by([], _schema, _key, _value), do: %{}
+
+  defp fetch_by(keys, schema, key, value) do
+    from(row in schema, where: field(row, ^key) in ^Enum.uniq(keys))
+    |> Repo.all()
+    |> Map.new(fn row ->
+      {Map.fetch!(row, key), if(key == value, do: row, else: Map.fetch!(row, value))}
+    end)
+  end
+
+  defp proposed(%{"kind_key" => key}, kinds, _links) do
+    case kinds[key] do
+      %Kind{} = kind -> [{"Key", kind.key}, {"Label", kind.label}, {"Family", kind.family}]
+      nil -> [{"Key", key}]
+    end
+  end
+
+  defp proposed(%{"link_kind_key" => key}, _kinds, links) do
+    case links[key] do
+      %LinkKind{} = kind ->
+        [
+          {"Key", kind.key},
+          {"Label", kind.label},
+          {"From", kinds(kind.from_kinds)},
+          {"To", kinds(kind.to_kinds)},
+          {"Points to", if(kind.object == :value, do: "a value", else: "a node")},
+          {"Per subject", to_string(kind.cardinality)}
+        ]
+
+      nil ->
+        [{"Key", key}]
+    end
+  end
+
+  defp proposed(%{"board" => board}, _kinds, _links), do: [{"Board", board}]
+  defp proposed(_refs, _kinds, _links), do: nil
+
+  defp kinds([]), do: "any kind"
+  defp kinds(keys), do: Enum.join(keys, ", ")
+
+  ## The lead line
+
+  defp lead(state, now) do
+    uncited = Status.uncited(Status.owner(now))
+
+    %{
+      greeting: greeting(now),
+      backlog: backlog(state.rows, now),
+      uncited: Enum.sort_by(uncited, &(-elem(&1, 1))),
+      handover: if(map_size(uncited) > 0, do: handover_path()),
+      count: state.count
+    }
+  end
+
+  defp backlog(rows, now) do
+    cutoff = DateTime.add(now, -3, :day)
+
+    old =
+      for %Row{source: :ontic, at: %DateTime{} = at, data: data} <- rows,
+          DateTime.before?(at, cutoff),
+          do: if(data[:item], do: to_string(data.item.kind), else: "hold")
+
+    if length(old) > 20 do
+      %{n: length(old), by_kind: old |> Enum.frequencies() |> Enum.sort_by(&(-elem(&1, 1)))}
+    end
+  end
+
+  @doc """
+  The lead line's greeting for `now` on this machine's clock, which is
+  the owner's: Morning before noon, Afternoon before 18:00, then Evening. The
+  local hour comes from the OS, not the file server, so a busy file server
+  never holds up home. `now` may carry any offset.
+  """
+  @spec greeting(DateTime.t()) :: String.t()
+  def greeting(%DateTime{} = now) do
+    {_date, {hour, _minute, _second}} =
+      now
+      |> DateTime.shift_zone!("Etc/UTC")
+      |> DateTime.to_naive()
+      |> NaiveDateTime.to_erl()
+      |> :calendar.universal_time_to_local_time()
+
+    cond do
+      hour < 12 -> "Morning"
+      hour < 18 -> "Afternoon"
+      true -> "Evening"
+    end
+  end
+
+  # The triage project's Acceptance row, where "Re-run acceptance" lands. The
+  # link stays for a page without its hook; the tap itself is att_rerun.
+  defp handover_path do
+    case triage() do
+      %{slug: slug} -> "/projects/#{slug}?tab=handover#acceptance"
+      nil -> "/projects"
+    end
+  end
+
+  defp triage do
+    with %{project_id: id} when is_binary(id) <- Agents.get("triage-pm"),
+         %{} = project <- Projects.get(id, as: :owner) do
+      project
+    else
+      _ -> nil
+    end
+  end
+
+  ## Taps
+
+  defp handle_event("ctx_open", %{"row" => "waiting-row-" <> id} = params, socket) do
+    %{attention: attention, home_details: details} = socket.assigns
+
+    ctx =
+      case Attention.row(attention, id) do
+        %Row{} = row ->
+          open =
+            case row_path(row, details) do
+              nil ->
+                %{
+                  label: "Open item",
+                  icon: "hero-arrow-right-mini",
+                  group: :open,
+                  on_pick: JS.push("att_open", value: %{row: id})
+                }
+
+              path ->
+                %{label: "Open item", icon: "hero-arrow-right-mini", navigate: path}
+            end
+
+          actions = if Attention.down?(attention, row), do: [], else: waiting_actions(row)
+
+          row_context(
+            params,
+            "Waiting item actions",
+            [open | actions] ++
+              [
+                %{
+                  label: "Copy title",
+                  icon: "hero-document-duplicate-mini",
+                  copy: index_title(row)
+                }
+              ]
+          )
+
+        nil ->
+          nil
+      end
+
+    {:halt, assign(socket, :home_ctx, ctx)}
+  end
+
+  defp handle_event("home_ctx_close", _params, socket),
+    do: {:halt, assign(socket, :home_ctx, nil)}
+
+  defp handle_event("home_more", %{"list" => "waiting"}, socket),
+    do:
+      {:halt,
+       socket
+       |> update(:home_waiting_limit, &(&1 + @page_size))
+       |> load_details()
+       |> sync_waiting_stream()}
+
+  defp handle_event("home_more", %{"list" => "agents"}, socket),
+    do: {:halt, update(socket, :home_agents_limit, &(&1 + @page_size))}
+
+  defp handle_event("att_" <> _ = event, params, socket) do
+    before = Attention.row(socket.assigns.attention, params["row"] || "")
+    {:halt, event |> tap(params, socket) |> refocus(before) |> sync_waiting_stream()}
+  end
+
+  defp handle_event(_event, _params, socket), do: {:cont, socket}
+
+  defp waiting_actions(%Row{action: :answer} = row) do
+    case ObjectComponents.question_link(row) do
+      nil ->
+        []
+
+      path ->
+        [
+          %{
+            label: "Answer in thread",
+            group: :act,
+            icon: "hero-chat-bubble-left-mini",
+            navigate: path
+          }
+        ]
+    end
+  end
+
+  defp waiting_actions(%Row{action: :thumbs_up, id: id}),
+    do: [
+      %{
+        label: "Thumbs up",
+        icon: "hero-hand-thumb-up-mini",
+        on_pick: JS.push("att_thumbs", value: %{row: id})
+      }
+    ]
+
+  defp waiting_actions(%Row{action: :mark_handled, id: id}),
+    do: [
+      %{
+        label: "Mark handled",
+        icon: "hero-check-mini",
+        on_pick: JS.push("att_ack", value: %{row: id, how: "mark"})
+      }
+    ]
+
+  defp waiting_actions(_row), do: []
+
+  # A tap that settled a row tells the .Keys hook which one left, so focus
+  # moves to the row that took its place instead of dropping to the page.
+  defp refocus(%{assigns: %{home_on: true, attention: state}} = socket, %Row{id: id}) do
+    if Attention.row(state, id), do: socket, else: push_event(socket, "att_settled", %{id: id})
+  end
+
+  defp refocus(socket, _before), do: socket
+
+  defp tap("att_noop", _params, socket), do: socket
+  defp tap("att_dismiss", _params, socket), do: assign(socket, home_toast: nil)
+  defp tap("att_toggle", %{"row" => id}, socket), do: toggle_detail(socket, id)
+
+  # The reveal goes out with the patch that opens the object, so the shared
+  # Reveal hook (Surfaces.reveal/1) measures it open, not folded.
+  defp tap("att_open", %{"row" => id}, socket) do
+    case Attention.row(socket.assigns.attention, id) do
+      %Row{} = row ->
+        socket =
+          if open?(row, socket.assigns.home_open),
+            do: socket,
+            else: toggle_detail(socket, id)
+
+        push_event(socket, "att_reveal", %{id: "object-" <> id})
+
+      nil ->
+        socket
+    end
+  end
+
+  # A lamp opens its sheet only while its source still fails, so a tap that
+  # lands after the source answered leaves nothing to reopen later.
+  defp tap("att_source", %{"source" => source}, socket) do
+    source = source_key(source)
+
+    sheet =
+      if socket.assigns.home_sheet == source,
+        do: nil,
+        else: failing_sheet(source, socket.assigns.attention)
+
+    assign(socket, home_sheet: sheet)
+  end
+
+  defp tap("att_source_close", _params, socket), do: assign(socket, home_sheet: nil)
+
+  defp tap("att_peer", %{"peer" => name}, socket) do
+    update(socket, :home_lead, fn lead ->
+      open = if lead[:peer_sheet] == name, do: nil, else: name
+      %{lead | peer_sheet: if(Enum.any?(lead.peers_down, &(&1.name == open)), do: open)}
+    end)
+  end
+
+  defp tap("att_peer_close", _params, socket),
+    do: update(socket, :home_lead, &%{&1 | peer_sheet: nil})
+
+  defp tap("att_peer_retry", %{"peer" => name}, socket) do
+    case Peer.retry(name) do
+      :ok -> put_flash(socket, :info, "Reaching #{name} again.")
+      :not_running -> put_flash(socket, :error, "#{name} is switched off on this machine.")
+    end
+  end
+
+  # Retry reads only the source they tapped, off the page's process. Each
+  # source retries on its own, so one slow source never blocks another's.
+  defp tap("att_source_retry", %{"source" => source}, socket) do
+    source = source_key(source)
+
+    if source && not MapSet.member?(socket.assigns.home_retrying, source) do
+      socket
+      |> update(:home_retrying, &MapSet.put(&1, source))
+      |> start_async({:att_source, source}, fn -> Attention.refresh(only: source) end)
+    else
+      socket
+    end
+  end
+
+  defp tap("att_name", %{"row" => id} = params, socket),
+    do: update(socket, :home_names, &Map.put(&1, id, params["name"] || ""))
+
+  defp tap("att_signoff", %{"hold" => ref} = params, socket) do
+    row = Attention.row(socket.assigns.attention, params["row"] || "")
+    card = (row && row.data[:card]) || Poller.card_for(ref)
+    name = socket.assigns.home_names[params["row"]]
+
+    case Attention.approve_draft(ref, actor(socket), card, name) do
+      {:ok, _decided} ->
+        socket
+        |> poll()
+        |> settled()
+        |> redraw(ref)
+        |> put_flash(:info, "Approved.")
+
+      {:error, reason} ->
+        socket |> redraw(ref) |> put_flash(:error, message(reason))
+    end
+  end
+
+  defp tap("att_deny", %{"hold" => ref}, socket) do
+    case Attention.deny_draft(ref, actor(socket)) do
+      {:ok, _hold} ->
+        socket
+        |> poll()
+        |> settled()
+        |> redraw(ref)
+        |> put_flash(:info, "Denied. Nothing was sent.")
+
+      {:error, reason} ->
+        socket |> redraw(ref) |> put_flash(:error, message(reason))
+    end
+  end
+
+  defp tap(event, %{"row" => id} = params, socket) do
+    case Attention.row(socket.assigns.attention, id) do
+      %Row{} = row -> act(event, row, params, socket)
+      nil -> put_flash(socket, :info, "Already settled. Nothing changed.")
+    end
+  end
+
+  # "Re-run acceptance on <harness>" (ontic.evals.chief_rerun): a new
+  # acceptance run through Ontic.Evals.run/3, with the Run button's
+  # refusals, then the harness's row on the Handover tab.
+  defp tap("att_rerun", %{"harness" => name}, socket) do
+    with harness when not is_nil(harness) <- Grid.harness(name),
+         %{} = project <- triage() do
+      socket =
+        case Ontic.Evals.run(project, harness) do
+          {:ok, _run} ->
+            put_flash(socket, :info, "Running acceptance on #{harness_text(harness)}.")
+
+          {:error, {:refused, why}} ->
+            put_flash(socket, :error, String.trim_trailing(why, ".") <> ".")
+
+          {:error, reason} ->
+            Logger.warning("home: re-running acceptance did not start: #{inspect(reason)}")
+            put_flash(socket, :error, "The acceptance run did not start. Try again.")
+        end
+
+      push_navigate(socket, to: "/projects/#{project.slug}?tab=handover#acceptance")
+    else
+      _ -> socket
+    end
+  end
+
+  defp tap("att_group_by", %{"by" => by}, socket) do
+    mode = if by == "project", do: :project, else: :action
+
+    socket
+    |> assign(home_group_by: mode)
+    |> update(:home_lead, fn
+      %{} = lead -> Map.put(lead, :group_by, mode)
+      other -> other
+    end)
+    |> load_details()
+  end
+
+  defp tap("att_batch_thumbs", _params, socket) do
+    candidates = visible_batch_candidates(socket)
+
+    case Attention.batch_thumbs_up(candidates.thumbs_up) do
+      {:ok, %{change_id: change_id, count: n, confirmed: confirmed}} ->
+        socket
+        |> settled()
+        |> toast(batch_thumbs_text(n, confirmed), change_id)
+
+      {:error, reason} ->
+        socket |> settled() |> put_flash(:info, message(reason))
+    end
+  end
+
+  defp tap("att_batch_ack", _params, socket) do
+    candidates = visible_batch_candidates(socket)
+
+    case Attention.batch_ack(candidates.ack) do
+      {:ok, %{change_id: change_id, count: n, undoable?: true}} ->
+        socket
+        |> settled()
+        |> toast(batch_ack_text(n), change_id)
+
+      {:ok, %{count: n}} ->
+        socket
+        |> settled()
+        |> put_flash(:info, batch_ack_text(n))
+
+      {:error, reason} ->
+        socket |> settled() |> put_flash(:info, message(reason))
+    end
+  end
+
+  defp tap("att_batch_stale", _params, socket) do
+    now = socket.assigns.home_now
+    candidates = visible_batch_candidates(socket)
+
+    case Attention.batch_clear_stale(candidates.stale, now: now) do
+      {:ok, %{change_id: change_id, count: n}} ->
+        socket
+        |> settled()
+        |> toast(batch_stale_text(n), change_id)
+
+      {:error, reason} ->
+        socket |> settled() |> put_flash(:info, message(reason))
+    end
+  end
+
+  defp tap("att_undo", %{"change" => change_id}, socket) do
+    case Attention.undo(change_id) do
+      :ok ->
+        socket
+        |> assign(home_toast: nil)
+        |> settled()
+        |> put_flash(:info, "Undone. It's back under Waiting on you.")
+
+      {:error, reason} ->
+        socket |> assign(home_toast: nil) |> put_flash(:error, message(reason))
+    end
+  end
+
+  defp tap(_event, _params, socket), do: socket
+
+  defp visible_batch_candidates(socket) do
+    state = socket.assigns.attention
+    focus = socket.assigns.home_lead && socket.assigns.home_lead[:focus]
+
+    rows =
+      if focus, do: Enum.reject(state.rows, &MapSet.member?(focus.rows, &1.id)), else: state.rows
+
+    Attention.batch_candidates(rows, now: socket.assigns.home_now, state: state)
+  end
+
+  defp act("att_cancel_restore", _row, _params, socket), do: assign(socket, :home_restore, nil)
+
+  defp act("att_confirm_restore", %Row{kind: :agent_changed} = row, _params, socket) do
+    pending = socket.assigns.home_restore
+    socket = assign(socket, :home_restore, nil)
+
+    cond do
+      pending != {row.id, row.data[:digest]} -> socket
+      row.source == :peer -> remote(socket, row, "restore", true)
+      true -> change(socket, row, "restore", true)
+    end
+  end
+
+  defp act("att_remote", %Row{source: :peer} = row, %{"decision" => decision}, socket),
+    do: remote(socket, row, decision)
+
+  defp act("att_approve", %Row{source: :peer} = row, _params, socket),
+    do: remote(socket, row, "approve")
+
+  defp act("att_deny", %Row{source: :peer} = row, _params, socket),
+    do: remote(socket, row, "deny")
+
+  defp act("att_thumbs", %Row{source: :peer} = row, _params, socket),
+    do: remote(socket, row, "thumbs_up")
+
+  defp act(_event, %Row{source: :peer}, _params, socket), do: socket
+
+  defp act("att_approve", %Row{kind: :card, data: %{card: card}} = row, _params, socket) do
+    case Attention.approve_card(card, actor(socket), socket.assigns.home_names[row.id]) do
+      {:ok, _answer} -> socket |> poll() |> put_flash(:info, "Approved. mcpd runs it once.")
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp act("att_deny", %Row{kind: :card, data: %{card: card}}, _params, socket) do
+    case Attention.deny_card(card, actor(socket)) do
+      {:ok, _answer} -> socket |> poll() |> put_flash(:info, "Denied. Nothing runs.")
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp act("att_thumbs", %Row{data: %{item: item}} = row, _params, socket) do
+    case Attention.thumbs_up(item.id) do
+      {:ok, %{change_id: change_id, confirmed: n}} ->
+        socket
+        |> settled()
+        |> toast(thumbs_text(row.kind, n), change_id)
+
+      {:error, reason} ->
+        socket |> settled() |> put_flash(:info, message(reason))
+    end
+  end
+
+  defp act("att_routine", %Row{kind: :digest, data: %{item: item}}, _params, socket) do
+    case Attention.confirm_routine(item.id) do
+      {:ok, %{change_id: change_id, confirmed: n}} ->
+        socket
+        |> settled()
+        |> toast("Confirmed #{n} #{if n == 1, do: "fact", else: "facts"}.", change_id)
+
+      {:error, reason} ->
+        socket |> settled() |> put_flash(:info, message(reason))
+    end
+  end
+
+  defp act("att_keep", %Row{data: %{item: item}}, %{"keep" => keep}, socket)
+       when keep in ~w(a b both) do
+    case Attention.resolve_conflict(item.id, String.to_existing_atom(keep)) do
+      {:ok, %{change_id: change_id}} ->
+        socket
+        |> settled()
+        |> toast("Conflict resolved.", change_id)
+
+      {:error, reason} ->
+        put_flash(socket, :error, message(reason))
+    end
+  end
+
+  # Combine opens the editor in place with the card's draft; Save writes
+  # the one value through Ontic.Ontology.combine/3.
+  defp act("att_combine", %Row{id: id}, _params, socket) do
+    case socket.assigns.home_details[id] do
+      %{conflict: %{draft: draft}} when is_binary(draft) -> put_combine(socket, id, draft)
+      _ -> socket
+    end
+  end
+
+  defp act("att_combine_edit", %Row{id: id}, %{"text" => text}, socket),
+    do: put_combine(socket, id, text)
+
+  defp act("att_combine_cancel", %Row{id: id}, _params, socket), do: put_combine(socket, id, nil)
+
+  defp act("att_combine_save", %Row{id: id, data: %{item: item}}, %{"text" => text}, socket) do
+    case Attention.combine_conflict(item.id, text) do
+      {:ok, %{change_id: change_id}} ->
+        label = get_in(socket.assigns.home_details, [id, :conflict, :label]) || "value"
+
+        socket
+        |> put_combine(id, nil)
+        |> settled()
+        |> toast("Combined into one #{label}.", change_id)
+
+      {:error, reason} ->
+        socket |> put_combine(id, text) |> put_flash(:error, message(reason))
+    end
+  end
+
+  defp act(
+         "att_proposal",
+         %Row{id: id, data: %{item: %{id: item_id, refs: %{"scribe_proposal" => _}}}},
+         _,
+         socket
+       ) do
+    if id in socket.assigns.home_approving do
+      socket
+    else
+      socket
+      |> update(:home_approving, &[id | &1])
+      |> start_async({:scribe, socket.assigns.home_visit, id}, fn ->
+        Attention.approve_proposal(item_id)
+      end)
+    end
+  end
+
+  defp act("att_proposal", %Row{data: %{item: item}}, params, socket) do
+    domain = if params["domain"] == "work", do: :work, else: :personal
+
+    case Attention.approve_proposal(item.id, domain) do
+      {:ok, %{change_id: change_id}} -> socket |> settled() |> toast("Approved.", change_id)
+      {:ok, _board} -> socket |> settled() |> put_flash(:info, "Board added.")
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp act(
+         "att_change",
+         %Row{kind: :agent_changed, data: %{item: %{refs: %{"agent_id" => id}}}},
+         %{"do" => "restart"},
+         socket
+       ) do
+    case Runtime.restart_outdated(id) do
+      0 -> put_flash(socket, :info, "No sessions need a restart.")
+      1 -> put_flash(socket, :info, "Restart requested for one session.")
+      n -> put_flash(socket, :info, "Restart requested for #{n} sessions.")
+    end
+  end
+
+  defp act("att_change", %Row{data: %{item: _}} = row, %{"do" => what}, socket)
+       when what in ~w(restore confirm override), do: change(socket, row, what, false)
+
+  defp act("att_settle", %Row{data: %{item: item}}, _params, socket) do
+    case Attention.settle(item.id) do
+      {:ok, _} -> settled(socket)
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp act("att_ack", %Row{} = row, %{"how" => how}, socket) when how in ~w(open hand mark) do
+    with {:ok, pm} <- hand(row, how),
+         {:ok, _ack} <- Attention.ack(row) do
+      socket = settled(socket)
+
+      case how do
+        "hand" -> put_flash(socket, :info, "Handed to #{pm.name}.")
+        "mark" -> put_flash(socket, :info, "Marked handled.")
+        "open" -> open_ticket(socket, row)
+      end
+    else
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp act("att_approve", %Row{kind: :routine_proposal, data: %{hold: hold}}, _params, socket) do
+    case Holds.approve(:owner, hold) do
+      {:ok, _} -> socket |> settled() |> put_flash(:info, "Routine approved.")
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp act("att_deny", %Row{kind: :routine_proposal, data: %{hold: hold}}, _params, socket) do
+    case Holds.deny(:owner, hold) do
+      {:ok, _} -> socket |> settled() |> put_flash(:info, "Routine dismissed.")
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp act(
+         "att_approve",
+         %Row{kind: :pm_proposal, data: %{proposal: prop, project: project}},
+         _params,
+         socket
+       ) do
+    case Ontic.Workers.Proposal.decide(project, prop.id, :accept) do
+      {:ok, _} ->
+        Ontic.Workers.Server.reconcile(project.id)
+        socket |> settled() |> put_flash(:info, "Accepted #{prop.ticket}.")
+
+      {:error, reason} ->
+        put_flash(socket, :error, if(is_binary(reason), do: reason, else: message(reason)))
+    end
+  end
+
+  defp act(
+         "att_deny",
+         %Row{kind: :pm_proposal, data: %{proposal: prop, project: project}},
+         _params,
+         socket
+       ) do
+    _ = Ontic.Workers.Proposal.decide(project, prop.id, :dismiss)
+    socket |> settled() |> put_flash(:info, "Dismissed #{prop.ticket}.")
+  end
+
+  defp act(
+         "att_decide",
+         %Row{kind: :decision_ask, data: %{hold: hold}},
+         %{"choice" => choice} = params,
+         socket
+       ) do
+    case OnticWeb.ThreadGuard.answer_decision(hold.id, choice, params["note"]) do
+      {:ok, _} -> socket |> settled() |> put_flash(:info, "Decision recorded: #{choice}.")
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp act("att_keep_watch", %Row{kind: :paused_watch, data: %{watch: w}}, _params, socket) do
+    _ = Ontic.Jobs.WatchReaper.keep(w.id)
+    socket |> settled() |> put_flash(:info, "Watch resumed.")
+  end
+
+  defp act("att_stop_watch", %Row{kind: :paused_watch, data: %{watch: w}}, _params, socket) do
+    _ = Ontic.Watches.cancel_by_owner(w.id)
+    socket |> settled() |> put_flash(:info, "Watch stopped.")
+  end
+
+  defp act(
+         "att_stop_pr_watch",
+         %Row{kind: :errored_pr_watch, data: %{pr_watch: w}},
+         _params,
+         socket
+       ) do
+    case Ontic.PrWatcher.stop(w.id) do
+      {:ok, _watch} ->
+        socket |> settled() |> put_flash(:info, "Stopped watching pull request.")
+
+      {:error, :not_found} ->
+        socket |> settled() |> put_flash(:info, "That pull request watch was already stopped.")
+
+      {:error, reason} ->
+        put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp act("att_retry", %Row{kind: :failed_commitment, data: %{commitment: c}}, _params, socket) do
+    _ = OnticWeb.ThreadGuard.retry_commitment(c.id)
+    socket |> settled() |> put_flash(:info, "Retrying commitment.")
+  end
+
+  defp act("att_retry", %Row{kind: :failed_routine, data: %{schedule: s}}, _params, socket) do
+    _ = Ontic.Schedules.run_now(s)
+    socket |> settled() |> put_flash(:info, "Running #{s.name} now.")
+  end
+
+  defp act("att_retry", %Row{kind: :stuck_session, data: %{path: path}}, _params, socket)
+       when is_binary(path) do
+    push_navigate(socket, to: path)
+  end
+
+  defp act("att_retry", %Row{kind: :quota} = row, %{"pair" => pair}, socket) do
+    case retry(row, pair) do
+      {:ok, label} ->
+        socket |> settled() |> put_flash(:info, "Running it again on #{label}.")
+
+      {:error, reason} ->
+        put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp act(_event, _row, _params, socket), do: socket
+
+  defp change(socket, row, what, confirmed?) do
+    case Attention.agent_change(row.data.item.id, String.to_existing_atom(what),
+           confirm_run_free: confirmed?
+         ) do
+      {:ok, _} -> socket |> settled() |> put_flash(:info, change_text(what))
+      {:error, :confirm_run_free} -> assign(socket, :home_restore, {row.id, nil})
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  # What a machine answers a decision its release does not take
+  # (OnticWeb.Peer.OperatorController's wrong_decision).
+  @older_refusal "That decision does not fit this item."
+
+  @doc false
+  def approve_remote(socket, row), do: remote(socket, row, "approve")
+
+  defp locked?(state), do: is_reference(state) or state == :settled
+
+  defp decisions(%{assigns: %{home_on: true, home_lead: lead}}), do: lead.decisions
+  defp decisions(%{assigns: %{remote: %{decisions: decisions}}}), do: decisions
+  defp decisions(_socket), do: %{}
+
+  defp in_scope?(%{home_on: true}, _row), do: true
+
+  defp in_scope?(%{remote: %{offline: false} = remote, attention: attention}, row),
+    do: row in OnticWeb.ThreadLive.Remote.holds(attention, remote)
+
+  defp in_scope?(_assigns, _row), do: false
+
+  defp remote(
+         %{assigns: %{attention: state}} = socket,
+         %Row{data: data} = row,
+         decision,
+         confirmed? \\ nil
+       ) do
+    instance = data.instance
+
+    cond do
+      not in_scope?(socket.assigns, row) or locked?(decisions(socket)[row.id]) ->
+        socket
+
+      Attention.down?(state, row) ->
+        put_flash(socket, :error, "#{instance} is out of reach. This waits until it is back.")
+
+      true ->
+        opts = [
+          decision: decision,
+          confirm_run_free: confirmed?,
+          confirm: socket.assigns.home_names[row.id],
+          digest: data.digest
+        ]
+
+        ref = make_ref()
+        key = {:decision, ref, row.id, data.digest, instance, decision}
+        target = {row.kind, data.remote_id}
+
+        socket
+        |> update(:home_open, fn open ->
+          if not socket.assigns.home_on or open?(row, open), do: open, else: toggle(open, row.id)
+        end)
+        |> decision_state(row.id, ref)
+        |> start_async(key, fn -> Remote.decide_approval(instance, target, opts) end)
+    end
+  end
+
+  defp decision_state(socket, id, state) do
+    owner = if socket.assigns.home_on, do: :home_lead, else: :remote
+
+    update(socket, owner, fn lead ->
+      decisions =
+        if state, do: Map.put(lead.decisions, id, state), else: Map.delete(lead.decisions, id)
+
+      %{lead | decisions: decisions}
+    end)
+  end
+
+  defp decision_reply(socket, id, digest, instance, decision, reply) do
+    case reply do
+      {:ok, "already"} ->
+        socket
+        |> decision_state(id, :settled)
+        |> put_flash(:info, "Already settled on #{instance}. Nothing changed.")
+
+      {:ok, _decided} ->
+        socket
+        |> update(:home_names, &Map.delete(&1, id))
+        |> decision_state(id, :settled)
+        |> put_flash(:info, remote_text(decision, instance))
+
+      {:error, :confirm_run_free} ->
+        socket |> decision_state(id, nil) |> assign(:home_restore, {id, digest})
+
+      {:error, :short_name} ->
+        socket
+        |> update(:home_names, &Map.put_new(&1, id, ""))
+        |> decision_state(id, "Type the target's short name first.")
+
+      {:error, :timeout} ->
+        decision_state(socket, id, "#{instance} did not answer. Check the item and try again.")
+
+      {:error, :offline} ->
+        socket
+        |> mark_down(instance)
+        |> decision_state(id, "#{instance} is out of reach. Try again once it is back.")
+
+      {:error, :updating} ->
+        decision_state(
+          socket,
+          id,
+          "#{instance} is updating to a newer release. Try again in a minute."
+        )
+
+      {:error, :no_mcpd} ->
+        decision_state(
+          socket,
+          id,
+          "mcpd on #{instance} is not connected. Decide this on #{instance}."
+        )
+
+      {:error, reason} when reason in [:gone, :not_found] ->
+        socket
+        |> decision_state(id, :settled)
+        |> put_flash(:info, "Already settled on #{instance}. Nothing changed.")
+
+      # A machine on an older Ontic refuses a decision it does not know.
+      {:error, {:refused, @older_refusal}} ->
+        if Remote.home_decision?(decision),
+          do:
+            decision_state(
+              socket,
+              id,
+              "#{instance} can't clear this from here yet. Open it on #{instance}."
+            ),
+          else: decision_state(socket, id, @older_refusal)
+
+      {:error, {:refused, text}} ->
+        decision_state(socket, id, text)
+    end
+  end
+
+  defp remote_text("deny", instance), do: "Denied on #{instance}."
+  defp remote_text("allow_once", instance), do: "Allowed once on #{instance}."
+  defp remote_text("allow_session", instance), do: "Allowed for this session on #{instance}."
+  defp remote_text("thumbs_up", instance), do: "Thumbs up on #{instance}."
+  defp remote_text("mark_handled", instance), do: "Marked handled on #{instance}."
+  defp remote_text("settle", instance), do: "Settled on #{instance}."
+  defp remote_text("restore", instance), do: "Restored on #{instance}."
+  defp remote_text(_approve, instance), do: "Approved on #{instance}."
+
+  # Keeps the machine's rows on screen with their buttons off.
+  defp mark_down(socket, instance) do
+    update(socket, :attention, fn state ->
+      rows =
+        Enum.map(state.rows, fn
+          %Row{source: :peer, data: %{instance: ^instance} = data} = row ->
+            %{row | data: %{data | down: true}}
+
+          row ->
+            row
+        end)
+
+      %{state | rows: rows}
+    end)
+  end
+
+  defp open_ticket(socket, %Row{kind: :bw, data: %{ticket: ticket}}) do
+    case Ontic.Bw.Store.board(ticket.board) do
+      %{slug: slug} ->
+        push_navigate(socket, to: ~p"/tickets/#{slug}/#{ticket.id}")
+
+      nil ->
+        put_flash(
+          socket,
+          :info,
+          "This board is unavailable. Browse tickets to choose another board."
+        )
+    end
+  end
+
+  defp open_ticket(socket, _row), do: socket
+
+  defp hand(row, "hand") do
+    case Attention.hand_to_pm(row) do
+      {:ok, %{agent: pm}} -> {:ok, pm}
+      error -> error
+    end
+  end
+
+  defp hand(_row, _how), do: {:ok, nil}
+
+  # Retry on a quota-ended turn saves the pair they tapped as the thread's
+  # pick and runs the turn again there, as the thread page's Retry does
+  # (Thread.retry_on/3), so the domain rule refuses a forbidden profile and
+  # nothing starts (ontic.domains.req.retry_list).
+  defp retry(%Row{data: %{session: session, agent: agent}}, pair) do
+    with {harness, profile} <- parse_pair(pair) || {:error, :unknown_pair},
+         true <- {harness, profile} != {session.harness, session.profile} || {:error, :same_pair},
+         {:ok, _id} <- Thread.retry_on(agent, session.thread_id, {harness, profile}) do
+      {:ok, Thread.pair_label(harness, profile)}
+    end
+  end
+
+  defp parse_pair(pair) when is_binary(pair) do
+    with [h, profile] <- String.split(pair, ":", parts: 2),
+         harness when not is_nil(harness) <- Grid.harness(h) do
+      {harness, profile}
+    else
+      _ -> nil
+    end
+  end
+
+  defp parse_pair(_pair), do: nil
+
+  # A tap that settled something: the page reads the state again at once
+  # and hands it to every other page, ahead of the ledger's notice.
+  defp settled(socket) do
+    :ok = Attention.broadcast(from: self())
+    socket |> Shell.put_attention(Attention.state()) |> load()
+  end
+
+  # A thread page shows a draft's sign-off in its stream and pinned under
+  # its header; ThreadLive redraws both from the hold as it reads now.
+  defp redraw(%{assigns: %{thread: %Thread{}}} = socket, ref),
+    do: ThreadLive.put_hold(socket, Holds.get(ref))
+
+  defp redraw(socket, _ref), do: socket
+
+  # A card mcpd decided leaves the next poll; run that poll now.
+  defp poll(socket) do
+    Poller.poll()
+    socket
+  catch
+    :exit, _ -> socket
+  end
+
+  # Who mcpd records as deciding: their signed-in user on Ontic.
+  defp actor(socket) do
+    case socket.assigns[:current_scope] do
+      %{user: %{id: id}} -> "ontic-user-#{id}"
+      _ -> "ontic-user"
+    end
+  end
+
+  # The Undo toast stays 8 seconds, as the fact toast does.
+  defp toast(socket, text, change_id) do
+    Process.send_after(self(), {:att_toast_expired, change_id}, @toast_for)
+    assign(socket, home_toast: %{text: text, change_id: change_id})
+  end
+
+  defp thumbs_text(:digest, _n), do: "Thumbs up on the digest."
+  defp thumbs_text(_report, 0), do: "Thumbs up. Its facts were already reviewed."
+  defp thumbs_text(_report, 1), do: "Thumbs up. 1 fact confirmed."
+  defp thumbs_text(_report, n), do: "Thumbs up. #{n} facts confirmed."
+
+  defp batch_thumbs_text(n, 0), do: "Thumbs up on #{items_word(n)}."
+  defp batch_thumbs_text(n, 1), do: "Thumbs up on #{items_word(n)}. 1 fact confirmed."
+
+  defp batch_thumbs_text(n, confirmed),
+    do: "Thumbs up on #{items_word(n)}. #{confirmed} facts confirmed."
+
+  defp batch_ack_text(n), do: "Marked #{items_word(n)} handled."
+  defp batch_stale_text(n), do: "Cleared #{stale_items_word(n)}."
+
+  defp items_word(1), do: "1 item"
+  defp items_word(n), do: "#{n} items"
+
+  defp stale_items_word(1), do: "1 stale item"
+  defp stale_items_word(n), do: "#{n} stale items"
+
+  defp change_text("restore"), do: "Restored."
+  defp change_text("confirm"), do: "Confirmed."
+  defp change_text("override"), do: "Overridden. Your value is current again."
+
+  defp message({:refused, text}) when is_binary(text), do: text
+  defp message({:refused, _code, text}), do: "mcpd refused it: #{text}"
+  defp message({:failing, text}), do: "mcpd did not answer: #{text}"
+  defp message(:unavailable), do: "The original delivery server is unavailable."
+  defp message(:short_name), do: "Type the target's short name first."
+  defp message(:not_ready), do: "mcpd is not ready yet. Try again in a moment."
+  defp message({:decided, status}), do: "Already #{status}. Nothing changed."
+  defp message(:settled), do: "Already settled. Nothing changed."
+  defp message(:changed_since), do: "It changed after you acted, so Undo did nothing."
+  defp message(:stale_evidence), do: "The source changed or is unavailable. Nothing was added."
+  defp message(:already_recorded), do: "This note already exists. You can skip this proposal."
+  defp message(:nothing_to_undo), do: "Nothing to undo."
+  defp message(:no_pm), do: "There is no project manager to hand it to."
+
+  defp message({:no_allowed_profile, _domain}),
+    do: "No profile on this machine can run this project's manager, so nothing was handed off."
+
+  defp message(:same_pair), do: "That is the profile the turn ended on."
+
+  defp message(:permission_unsupported),
+    do: "That harness cannot use this agent's permission on this machine."
+
+  defp message(:live), do: "That agent has a live session already. Send it a message instead."
+  defp message(:not_a_conflict), do: "That item names no conflict. Nothing changed."
+  defp message(:resolved), do: "That conflict is already resolved. Nothing changed."
+  defp message(:blank), do: "Write the combined value first, or Cancel."
+  defp message(:nothing_routine), do: "Those facts were already reviewed. Nothing changed."
+  defp message(:empty), do: "Nothing left to settle."
+  defp message(:nothing_to_settle), do: "Already settled. Nothing changed."
+  defp message(:unsafe_item), do: "That item needs its own decision."
+
+  defp message(reason) do
+    Logger.warning("home: a tap changed nothing: #{inspect(reason)}")
+    "Nothing changed. Open it in its project to see why."
+  end
+
+  # The details each object reads, with the Combine editor's text on a
+  # conflict whose editor is open.
+  defp details(rows, combine) do
+    rows
+    |> Enum.group_by(& &1.kind)
+    |> Enum.reduce(%{}, fn {kind, rows}, details ->
+      Map.merge(details, detail_rows(kind, rows))
+    end)
+    |> Map.new(fn {id, detail} ->
+      {id, if(text = combine[id], do: Map.put(detail, :combine, text), else: detail)}
+    end)
+  end
+
+  defp toggle_detail(socket, id) do
+    case Attention.row(socket.assigns.attention, id) do
+      %Row{source: :peer} ->
+        update(socket, :home_open, &toggle(&1, id))
+
+      %Row{kind: kind} when kind in @handover_link_kinds ->
+        update(socket, :home_open, &toggle(&1, id))
+
+      %Row{} = row ->
+        open = toggle(socket.assigns.home_open, id)
+        socket = assign(socket, home_open: open)
+
+        if open?(row, open) do
+          update(
+            socket,
+            :home_details,
+            &Map.merge(&1, details([row], socket.assigns.home_combine))
+          )
+        else
+          update(socket, :home_details, &Map.delete(&1, id))
+        end
+
+      nil ->
+        socket
+    end
+  end
+
+  defp put_combine(socket, id, text) do
+    socket
+    |> update(:home_combine, &if(text, do: Map.put(&1, id, text), else: Map.delete(&1, id)))
+    |> update(:home_details, fn details ->
+      Map.update(details, id, %{combine: text}, &Map.put(&1, :combine, text))
+    end)
+  end
+
+  defp toggle(set, id),
+    do: if(MapSet.member?(set, id), do: MapSet.delete(set, id), else: MapSet.put(set, id))
+
+  # Objects with a one-tap action on their index row start folded; the
+  # rest start open, so their own primary button is one tap away.
+  defp open?(%Row{} = row, toggled) do
+    folded? = row.action != nil or row.kind == :slack
+    folded? == MapSet.member?(toggled, row.id)
+  end
+
+  # An open row draws its object in its own place in the index. A row whose
+  # title opens its project's Handover tab never opens here; a peer's
+  # handover row has no local path, so it opens in place like the rest.
+  defp in_place?(row, toggled, details),
+    do: row_path(row, details) == nil and open?(row, toggled)
+
+  ## Render
+
+  @doc "Home's body: the lead line, the index, the objects and Your agents."
+  attr :attention, Attention, required: true
+  attr :lead, :map, default: nil
+  attr :ctx, :map, default: nil
+  attr :details, :map, default: %{}
+  attr :approving, :list, default: []
+  attr :open, :any, required: true
+  attr :restore, :any, default: nil
+  attr :names, :map, default: %{}
+  attr :now, :any, required: true
+  attr :chief, :map, required: true
+  attr :sheet, :atom, default: nil, doc: "the failing source whose sheet is open"
+  attr :retrying, :any, default: MapSet.new(), doc: "the sources a Retry is reading now"
+  attr :retries, :map, required: true
+  attr :waiting_limit, :integer, required: true
+  attr :agents_limit, :integer, required: true
+  attr :waiting_stream, :any, default: nil
+
+  attr :waiting, :integer,
+    default: 0,
+    doc: "what waits on the owner, which the header and the chief's Your agents row both read"
+
+  def home(%{lead: nil} = assigns) do
+    ~H"""
+    <section id="home" class="grid min-w-0 grid-cols-1 gap-4 pb-4"></section>
+    """
+  end
+
+  def home(assigns) do
+    state = assigns.attention
+    focus = assigns.lead[:focus]
+
+    rows =
+      if focus, do: Enum.reject(state.rows, &MapSet.member?(focus.rows, &1.id)), else: state.rows
+
+    group_by = assigns.lead[:group_by] || :action
+    row_projects = assigns.lead[:row_projects] || %{}
+    batch = Attention.batch_candidates(rows, now: assigns.now, state: state)
+
+    assigns =
+      assign(assigns,
+        focus: focus,
+        hidden: length(state.rows) - length(rows),
+        agents:
+          if(focus,
+            do: Enum.reject(state.agents, &MapSet.member?(focus.agents, &1.slug)),
+            else: state.agents
+          ) ++
+            Enum.filter(
+              assigns.lead[:remote_agents] || [],
+              &Remote.in_focus?(&1.domain, (focus && focus.focus) || :all)
+            ),
+        peers_down: assigns.lead[:peers_down] || [],
+        peer_sheet: assigns.lead[:peer_sheet],
+        rows: rows,
+        group_by: group_by,
+        row_projects: row_projects,
+        batch_thumbs_count: length(batch.thumbs_up),
+        batch_ack_count: length(batch.ack),
+        batch_stale_count: length(batch.stale),
+        check_labels:
+          Map.new(state.sources, fn {source, check} ->
+            label = Attention.checked_ago(check.checked_at, assigns.now)
+            {source, label && String.capitalize(label)}
+          end),
+        groups:
+          rows
+          |> visible_rows(assigns.waiting_limit, group_by, row_projects)
+          |> grouped_rows(group_by, row_projects),
+        failing: Attention.failing(state)
+      )
+
+    ~H"""
+    <%!-- The feed starts at the thread's text edge, where the composer's
+         field starts too, and from the hang breakpoint the chief's mark
+         hangs in the margin as a thread's agent mark does. --%>
+    <section id="home" class="grid min-w-0 grid-cols-1 gap-4 pb-4">
+      <ThreadComponents.clock
+        id="home-check-clocks"
+        targets={check_clocks(@attention, @sheet)}
+        clock_event="home_checked"
+      />
+      <%!-- An index row's tap opens its object on the server, whose patch
+           carries att_reveal, so the object is measured open and lands in
+           the band between the header and the composer. --%>
+      <.reveal id="home-reveal" on="att_reveal" />
+      <div :if={@focus} class="flex min-w-0 items-start gap-3">
+        <span class="hidden w-8 desk:block hang:hidden" aria-hidden="true"></span>
+        <.focus_note
+          id="home-focus"
+          focus={@focus.focus}
+          hidden={@hidden}
+          class="min-w-0 flex-1"
+        />
+      </div>
+      <%!-- Live Operations Strip sits above #home-lead so #home-lead + #waiting-on-you
+           keeps its adjacent hero-over-index geometry and shares the lane's left text edge. --%>
+      <div :if={@lead && @lead[:live_ops]} class="flex min-w-0 items-start gap-3">
+        <span class="hidden w-8 desk:block hang:hidden" aria-hidden="true"></span>
+        <HomeOpsComponents.live_ops_strip
+          ops={@lead.live_ops}
+          now={@now}
+          class="min-w-0 flex-1"
+        />
+      </div>
+      <section
+        :if={@lead && @rows == [] && @hidden == 0}
+        id="home-empty"
+        class="flex flex-col items-center gap-3 px-6 pt-10 pb-4 text-center"
+      >
+        <.agent_mark mark={@chief} size={56} />
+        <.lamp kind="done" id="home-lamp">{ThreadLive.all_clear().lamp}</.lamp>
+        <p id="home-line" class="text-lead font-medium text-ink-2">{ThreadLive.all_clear().line}</p>
+        <.home_guard_line :if={@lead[:guard] && @lead.guard.total > 0} guard={@lead.guard} now={@now} />
+      </section>
+
+      <div
+        :if={
+          @lead &&
+            (@rows != [] or @failing != [] or @peers_down != [] or is_map(@lead.backlog) or
+               @lead.uncited != [])
+        }
+        class="relative flex min-w-0 items-start gap-3"
+      >
+        <span class="hidden pt-0.5 desk:block hang:absolute hang:top-0 hang:right-full hang:mr-3">
+          <.agent_mark mark={@chief} size={32} />
+        </span>
+        <div class="grid min-w-0 flex-1 grid-cols-1 gap-3">
+          <%!-- The one bold line in Ontic: the greeting and what waits on
+               them, the count in turn ink, right above the one box. --%>
+          <p :if={@rows != []} id="home-lead" class="text-large font-bold tracking-tight text-ink">
+            {@lead.greeting}. <span id="home-count" class="text-turn-ink">{length(@rows)}</span>
+            <span class="text-ink-2">{things(length(@rows))}.</span>
+          </p>
+          <.index
+            :if={@rows != []}
+            decisions={@lead[:decisions] || %{}}
+            approving={@approving}
+            groups={@groups}
+            waiting_stream={@waiting_stream}
+            group_by={@group_by}
+            row_projects={@row_projects}
+            batch_thumbs_count={@batch_thumbs_count}
+            batch_ack_count={@batch_ack_count}
+            batch_stale_count={@batch_stale_count}
+            show_stale_in_index?={is_nil(@lead.backlog)}
+            attention={@attention}
+            details={@details}
+            retries={@retries}
+            open={@open}
+            names={@names}
+            restore={@restore}
+            check_labels={@check_labels}
+            remaining={length(@rows) - @waiting_limit}
+          />
+          <.row_context id="waiting-ctx" ctx={@ctx} close="home_ctx_close" />
+          <div :if={@lead.backlog} id="home-backlog-row" class="flex flex-wrap items-center gap-3">
+            <p id="home-backlog" class="text-body text-ink">
+              {@lead.backlog.n} items have waited more than 3 days: {ThreadComponents.kinds_line(
+                @lead.backlog.by_kind
+              )}.
+            </p>
+            <.button
+              :if={@batch_stale_count > 1}
+              id="att-batch-stale"
+              type="button"
+              size="sm"
+              intent={:secondary}
+              phx-click="att_batch_stale"
+            >
+              Clear {@batch_stale_count} stale
+            </.button>
+          </div>
+          <div :for={{harness, n} <- @lead.uncited} id={"home-uncited-" <> harness} class="grid gap-2">
+            <p class="text-body text-ink">
+              In {turns(n)}, <.harness_name harness={harness_key(harness)} />
+              answered without citing the facts Ontic gave it.
+            </p>
+            <div>
+              <.button
+                id={"rerun-" <> harness}
+                navigate={@lead.handover}
+                phx-hook=".Rerun"
+                data-harness={harness}
+                size="sm"
+              >
+                Re-run acceptance on <.harness_name harness={harness_key(harness)} />
+              </.button>
+              <script :type={Phoenix.LiveView.ColocatedHook} name=".Rerun">
+                // The tap starts the run on the server, which then opens the
+                // harness's row; a click that opens a new tab follows the link.
+                export default {
+                  mounted() {
+                    this.el.addEventListener("click", (e) => {
+                      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+                      e.preventDefault()
+                      e.stopPropagation()
+                      this.pushEvent("att_rerun", {harness: this.el.dataset.harness})
+                    })
+                  }
+                }
+              </script>
+            </div>
+          </div>
+          <%!-- A lamp opens its source's sheet: a popover under the lamp on the
+               desk, a bottom sheet on the phone, over the page and never in
+               its flow (Surfaces.sheet/1). --%>
+          <div :if={@failing != [] or @peers_down != []} class="relative">
+            <div id="source-lamps" class="flex flex-wrap gap-2">
+              <.peer_lamp :for={peer <- @peers_down} peer={peer} open={@peer_sheet == peer.name} />
+              <button
+                :for={{source, _message} <- @failing}
+                id={"lamp-#{source}"}
+                type="button"
+                phx-click="att_source"
+                phx-value-source={source}
+                aria-haspopup="dialog"
+                aria-expanded={to_string(@sheet == source)}
+                aria-controls="source-sheet"
+                class={[
+                  "group inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-2.5 text-caption font-semibold whitespace-nowrap text-ink-2 ring-1 ring-line-strong ring-inset",
+                  "transition-colors duration-(--o-dur-fast) not-aria-expanded:hover:bg-hover max-desk:h-(--o-hit) max-desk:px-3",
+                  "aria-expanded:bg-ink aria-expanded:text-canvas aria-expanded:ring-ink"
+                ]}
+              >
+                <%!-- Open, the dot goes canvas with the text: stuck on ink is under 3:1 at night. --%>
+                <i
+                  aria-hidden="true"
+                  class="size-1.75 shrink-0 rounded-round bg-stuck group-aria-expanded:bg-canvas"
+                >
+                </i>
+                {not_answering(source, Attention.partial?(@attention, source))}
+                <.icon
+                  name="hero-chevron-down-micro"
+                  class={[
+                    "size-3.5 transition-transform duration-(--o-dur-fast)",
+                    if(@sheet == source, do: "rotate-180", else: "text-icon")
+                  ]}
+                />
+              </button>
+            </div>
+
+            <.source_sheet
+              :if={@sheet && Keyword.has_key?(@failing, @sheet)}
+              source={@sheet}
+              message={Keyword.fetch!(@failing, @sheet)}
+              answered={@attention.sources[@sheet][:checked_at]}
+              partial={Attention.partial?(@attention, @sheet)}
+              now={@now}
+              retrying={MapSet.member?(@retrying, @sheet)}
+            />
+            <.peer_sheet
+              :if={peer = @peer_sheet && Enum.find(@peers_down, &(&1.name == @peer_sheet))}
+              peer={peer}
+              now={@now}
+            />
+          </div>
+        </div>
+      </div>
+
+      <div :if={@agents != []} class="flex min-w-0 items-start gap-3">
+        <span class="hidden w-8 desk:block hang:hidden" aria-hidden="true"></span>
+        <div class="grid min-w-0 flex-1 grid-cols-1 gap-2">
+          <.your_agents agents={@agents} limit={@agents_limit} waiting={@waiting} />
+          <.home_guard_line
+            :if={@rows != [] && @lead[:guard] && @lead.guard.total > 0}
+            guard={@lead.guard}
+            now={@now}
+          />
+        </div>
+      </div>
+    </section>
+    """
+  end
+
+  attr :groups, :list, required: true
+  attr :waiting_stream, :any, default: nil
+  attr :group_by, :atom, default: :action
+  attr :row_projects, :map, default: %{}
+  attr :batch_thumbs_count, :integer, default: 0
+  attr :batch_ack_count, :integer, default: 0
+  attr :batch_stale_count, :integer, default: 0
+  attr :show_stale_in_index?, :boolean, default: false
+  attr :attention, Attention, required: true
+  attr :details, :map, required: true
+  attr :retries, :map, required: true
+  attr :approving, :list, default: []
+  attr :open, :any, required: true
+  attr :restore, :any, default: nil
+  attr :names, :map, required: true
+  attr :check_labels, :map, required: true
+  attr :remaining, :integer, required: true
+  attr :decisions, :map, required: true
+
+  # Each row lines up in columns: the verb (or project), the mark and title,
+  # the machine's tag, then one end slot for the row's action or its chevron.
+  # While any row has an action, every end slot is as wide as one, so the
+  # tags stay in one column beside a Thumbs up. An open row draws its
+  # object in its place, after the verb, and the object's title folds it
+  # back: each item shows once on Home.
+  defp index(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :wide_end,
+        Enum.any?(assigns.groups, fn {_key, _label, rows} -> Enum.any?(rows, & &1.action) end)
+      )
+
+    ~H"""
+    <section
+      id="waiting-on-you"
+      data-group-by={@group_by}
+      class="mt-1 max-w-(--o-layout-object) overflow-hidden rounded-obj border border-line-strong bg-raised shadow-raise max-desk:overflow-visible max-desk:rounded-none max-desk:border-0 max-desk:bg-transparent max-desk:shadow-none"
+    >
+      <%!-- On the phone the index sits on the canvas, so an open object is
+           the only card (docs/design/STYLE.md, Phone rows). --%>
+      <header class="flex flex-wrap items-center gap-2 border-b border-line bg-tray px-4 py-2.5 max-desk:bg-transparent max-desk:px-0">
+        <.icon name="hero-queue-list-micro" class="size-4 text-icon" />
+        <b class="flex-1 text-meta font-semibold">Waiting on you</b>
+        <.segmented
+          id="waiting-group-by"
+          size="sm"
+          label="Group waiting items"
+          value={@group_by}
+          name="by"
+          on_pick="att_group_by"
+          options={[
+            %{value: :action, label: "By action"},
+            %{value: :project, label: "By project"}
+          ]}
+        />
+      </header>
+      <HomeOpsComponents.batch_triage_controls
+        thumbs_up_count={@batch_thumbs_count}
+        ack_count={@batch_ack_count}
+        stale_count={@batch_stale_count}
+        show_stale?={@show_stale_in_index?}
+      />
+      <.row_menus id="waiting-menus" rows="#waiting-index > [id^=waiting-row-]">
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".RemoteDecision">
+          export default {
+            mounted() {
+              this.el.addEventListener("phx:push", ({target, detail}) => {
+                if (!["att_remote", "att_approve", "att_deny", "att_thumbs"].includes(detail.event)) return
+                const row = target.closest("[data-peer-row]")
+                if (!row) return
+                // Cover the round trip until Home renders the pending state.
+                row.querySelectorAll("button[phx-value-row]:enabled").forEach(button => {
+                  if (button.matches('[phx-click="att_toggle"], [phx-click="att_open"]')) return
+                  button.disabled = true
+                })
+              })
+            }
+          }
+        </script>
+        <%!-- Waiting rows open their object cards in place; they carry no row context menu. --%>
+        <ul
+          :if={@waiting_stream}
+          id="waiting-index"
+          phx-update="stream"
+          data-no-menu
+          phx-hook=".RemoteDecision"
+          class="grid grid-cols-1 px-2 py-1.5 max-desk:px-0 desk:px-3"
+        >
+          <li
+            :for={{dom_id, item} <- @waiting_stream}
+            id={dom_id}
+            data-peer-row={item.row.source == :peer}
+            data-group={item.group_key}
+            data-kind={item.row.kind}
+            data-open={to_string(in_place?(item.row, @open, @details))}
+            class={[
+              "flex min-w-0 scroll-mt-24 flex-col rounded-md px-2 max-desk:px-0",
+              item.group_index > 0 && item.row_index == 0 && "mt-1 border-t border-line pt-2"
+            ]}
+          >
+            <span
+              :if={item.row_index == 0}
+              class="pb-1 text-caption font-semibold tracking-snug text-graphite desk:hidden"
+            >
+              {item.group_label}
+            </span>
+            <div class={[
+              "flex min-w-0 gap-2.5",
+              if(in_place?(item.row, @open, @details),
+                do: "items-start py-1.5",
+                else: "min-h-(--o-row) items-center py-1"
+              )
+            ]}>
+              <span class={[
+                "w-24 shrink-0 truncate text-meta font-semibold text-graphite max-desk:hidden",
+                item.row_index > 0 && "invisible",
+                in_place?(item.row, @open, @details) && "pt-3"
+              ]}>
+                {item.group_label}
+              </span>
+              <%= if in_place?(item.row, @open, @details) do %>
+                <div class="min-w-0 flex-1">
+                  <.home_object
+                    row={item.row}
+                    decision={
+                      if is_reference(@decisions[item.row.id]),
+                        do: :sending,
+                        else: @decisions[item.row.id]
+                    }
+                    detail={row_detail(item.row, @details, @retries)}
+                    project={
+                      if(@group_by == :action, do: row_project_name(@row_projects, item.row.id))
+                    }
+                    fold
+                    name={@names[item.row.id]}
+                    confirm_restore={@restore == {item.row.id, item.row.data[:digest]}}
+                    down={Attention.down?(@attention, item.row) or item.row.id in @approving}
+                    checked={@check_labels[item.row.source]}
+                    now={nil}
+                  />
+                </div>
+              <% else %>
+                <.row_who who={item.row.who} />
+                <.row_open row={item.row} path={row_path(item.row, @details)} wide_end={@wide_end} />
+                <.row_action
+                  :if={item.row.action}
+                  row={item.row}
+                  down={Attention.down?(@attention, item.row) or locked?(@decisions[item.row.id])}
+                  detail={row_detail(item.row, @details, @retries)}
+                  class={@wide_end && "min-w-11 sm:min-w-32"}
+                />
+              <% end %>
+              <.row_menu_button id={"waiting-more-" <> item.row.id} class="desk:hidden" />
+            </div>
+          </li>
+        </ul>
+        <ul
+          :if={!@waiting_stream}
+          id="waiting-index"
+          phx-hook=".RemoteDecision"
+          class="grid grid-cols-1 px-2 py-1.5 max-desk:px-0 desk:px-3"
+        >
+          <%= for {{group_key, group_label, rows}, g} <- Enum.with_index(@groups) do %>
+            <li
+              :if={g > 0}
+              role="presentation"
+              aria-hidden="true"
+              class="mx-2 my-1 border-t border-line"
+            >
+            </li>
+            <li
+              role="presentation"
+              class="px-2 pt-1 text-caption font-semibold tracking-snug text-graphite desk:hidden"
+            >
+              {group_label}
+            </li>
+            <li
+              :for={{row, i} <- Enum.with_index(rows)}
+              id={"waiting-row-" <> row.id}
+              data-peer-row={row.source == :peer}
+              data-group={group_key}
+              data-kind={row.kind}
+              data-open={to_string(in_place?(row, @open, @details))}
+              class={[
+                "flex min-w-0 scroll-mt-24 gap-2.5 rounded-md px-2 max-desk:px-0",
+                if(in_place?(row, @open, @details),
+                  do: "items-start py-1.5",
+                  else: "min-h-(--o-row) items-center py-1"
+                )
+              ]}
+            >
+              <span class={[
+                "w-24 shrink-0 truncate text-meta font-semibold text-graphite max-desk:hidden",
+                i > 0 && "invisible",
+                in_place?(row, @open, @details) && "pt-3"
+              ]}>
+                {group_label}
+              </span>
+              <%= if in_place?(row, @open, @details) do %>
+                <div class="min-w-0 flex-1">
+                  <.home_object
+                    row={row}
+                    decision={
+                      if is_reference(@decisions[row.id]), do: :sending, else: @decisions[row.id]
+                    }
+                    detail={row_detail(row, @details, @retries)}
+                    project={if(@group_by == :action, do: row_project_name(@row_projects, row.id))}
+                    fold
+                    name={@names[row.id]}
+                    confirm_restore={@restore == {row.id, row.data[:digest]}}
+                    down={Attention.down?(@attention, row) or row.id in @approving}
+                    checked={@check_labels[row.source]}
+                    now={nil}
+                  />
+                </div>
+              <% else %>
+                <.row_who who={row.who} />
+                <.row_open row={row} path={row_path(row, @details)} wide_end={@wide_end} />
+                <.row_action
+                  :if={row.action}
+                  row={row}
+                  down={Attention.down?(@attention, row) or locked?(@decisions[row.id])}
+                  detail={row_detail(row, @details, @retries)}
+                  class={@wide_end && "min-w-11 sm:min-w-32"}
+                />
+              <% end %>
+              <.row_menu_button id={"waiting-more-" <> row.id} class="desk:hidden" />
+            </li>
+          <% end %>
+        </ul>
+      </.row_menus>
+      <.page_more list="waiting" noun="item" remaining={@remaining} />
+    </section>
+    """
+  end
+
+  defp row_detail(%Row{kind: :quota, data: %{session: session}}, _details, retries),
+    do: %{retry: retries[session.id]}
+
+  defp row_detail(row, details, _retries), do: Map.get(details, row.id, %{})
+
+  # A row's title. A handover step or grade run opens its project's
+  # Handover tab at the item; every other row opens its object here, scrolled
+  # into view with a brief highlight. A folded row with an action shows a
+  # down chevron after its title, the one its open object turns up.
+  attr :row, Row, required: true
+  attr :path, :string, default: nil
+  attr :wide_end, :boolean, default: false
+
+  defp row_open(%{path: path} = assigns) when is_binary(path) do
+    ~H"""
+    <.link
+      id={"waiting-row-" <> @row.id <> "-open"}
+      navigate={@path}
+      class={row_open_class()}
+    >
+      <span class={title_class(@row)}>
+        {index_title(@row)} <.ref_after :if={ref = row_ref(@row)} ref={ref} />
+      </span>
+      <.icon name="hero-chevron-right-mini" class={chevron_class(@wide_end)} />
+    </.link>
+    """
+  end
+
+  defp row_open(assigns) do
+    ~H"""
+    <button
+      id={"waiting-row-" <> @row.id <> "-open"}
+      type="button"
+      phx-click="att_open"
+      phx-value-row={@row.id}
+      class={row_open_class()}
+    >
+      <span class={title_class(@row)}>
+        {index_title(@row)} <.ref_after :if={ref = row_ref(@row)} ref={ref} />
+        <.icon
+          :if={@row.action}
+          name="hero-chevron-down-micro"
+          class="inline-block size-3.5 align-middle text-icon group-hover:text-ink"
+        />
+      </span>
+      <.instance_tag :if={@row.source == :peer} name={@row.data.instance} class="shrink-0" />
+      <.icon
+        :if={@row.action == nil}
+        name="hero-chevron-right-mini"
+        class={chevron_class(@wide_end)}
+      />
+    </button>
+    """
+  end
+
+  defp row_open_class,
+    do:
+      "group flex min-h-(--o-control) min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left max-desk:min-h-(--o-hit)"
+
+  # A held call with no class is titled by its raw command, which reads in
+  # mono like any command.
+  defp title_class(row) do
+    [
+      "line-clamp-2 min-w-0 flex-1 break-words wrap-anywhere text-ink",
+      if(command_title?(row), do: "font-mono text-code", else: "text-body-sm")
+    ]
+  end
+
+  defp command_title?(%Row{kind: :tool_hold, data: %{hold: %{class: nil}}}), do: true
+  defp command_title?(_row), do: false
+
+  # Index rows read as labels, as Sign off and Allow rows do, so a Write
+  # or Import title stored as a sentence drops its closing period. A
+  # trailing period immediately before an ellipsis collapses cleanly into "…".
+  defp index_title(%Row{group: group, title: title}) when group in [:write, :import] do
+    title
+    |> normalize_ellipsis()
+    |> String.replace(~r/(?<!\.)\.$/, "")
+  end
+
+  defp index_title(%Row{title: title}), do: normalize_ellipsis(title)
+
+  defp normalize_ellipsis(title) when is_binary(title) do
+    title
+    |> String.replace(~r/\.+…$/, "…")
+    |> String.replace(~r/\.{4,}$/, "…")
+  end
+
+  defp normalize_ellipsis(other), do: other
+
+  # The chevron ends the row, as far from the title or the machine's tag
+  # as an action would. While any row has an action, each action is at
+  # least 44 px wide on the phone (an icon button) and 128 px from sm up,
+  # and the chevron sits at the right end of that span: its margin plus
+  # the 6 px gap and its own 16 px make the span and the row's 10 px gap.
+  defp chevron_class(wide?) do
+    [
+      "size-4 shrink-0 text-icon transition-transform duration-(--o-dur-fast) group-hover:translate-x-0.5",
+      if(wide?, do: "ml-8 sm:ml-29", else: "ml-1")
+    ]
+  end
+
+  # Draw a ticket's ref muted after the words that name it. A hold's h- ref
+  # stays on its object right below the index, so its row leaves it out.
+  defp row_ref(%Row{kind: :bw, data: %{ticket: %{id: ref}}}), do: ref
+  defp row_ref(_row), do: nil
+
+  defp row_path(%Row{kind: :handover, id: id}, details), do: details[id][:path]
+  defp row_path(_row, _details), do: nil
+
+  # A machine out of reach: a calm toggle beside the source lamps, its dot a
+  # hollow ring, since nothing here broke. It opens the machine's popover.
+  attr :peer, :map, required: true
+  attr :open, :boolean, default: false
+
+  defp peer_lamp(assigns) do
+    ~H"""
+    <button
+      id={"lamp-peer-" <> @peer.name}
+      type="button"
+      phx-click="att_peer"
+      phx-value-peer={@peer.name}
+      aria-haspopup="dialog"
+      aria-expanded={to_string(@open)}
+      aria-controls="peer-sheet"
+      class={[
+        "group inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-2.5 text-caption font-semibold whitespace-nowrap text-ink-2 ring-1 ring-line-strong ring-inset",
+        "transition-colors duration-(--o-dur-fast) not-aria-expanded:hover:bg-hover max-desk:h-(--o-hit) max-desk:px-3",
+        "aria-expanded:bg-ink aria-expanded:text-canvas aria-expanded:ring-ink"
+      ]}
+    >
+      <i
+        aria-hidden="true"
+        class="size-1.75 shrink-0 rounded-round ring-1 ring-graphite ring-inset group-aria-expanded:ring-canvas"
+      >
+      </i>
+      {@peer.name} offline
+      <.icon
+        name="hero-chevron-down-micro"
+        class={[
+          "size-3.5 transition-transform duration-(--o-dur-fast)",
+          if(@open, do: "rotate-180", else: "text-icon")
+        ]}
+      />
+    </button>
+    """
+  end
+
+  attr :peer, :map, required: true
+  attr :now, :any, required: true
+
+  defp peer_sheet(assigns) do
+    ~H"""
+    <.sheet
+      id="peer-sheet"
+      close="att_peer_close"
+      keep="#source-lamps button"
+      anchor={"#lamp-peer-" <> @peer.name}
+      align={:start}
+      pad={false}
+      data-peer={@peer.name}
+      role="dialog"
+      aria-label={@peer.name <> " is offline"}
+    >
+      <header class="flex items-center gap-2 border-b border-line bg-tray py-1.5 pr-1.5 pl-4">
+        <.instance_tag name={@peer.name} />
+        <b class="flex-1 text-meta font-semibold">Offline</b>
+        <.icon_button
+          id="peer-sheet-close"
+          icon="hero-x-mark-mini"
+          label="Close"
+          size="sm"
+          phx-click="att_peer_close"
+        />
+      </header>
+      <div class="grid gap-2 px-4 py-3.5">
+        <p id="peer-sheet-words" class="text-body-sm text-ink">
+          {@peer.name}'s items stay here. You can act on them once {@peer.name} answers.
+        </p>
+        <p
+          :if={@peer[:error]}
+          id="peer-sheet-error"
+          class="font-mono text-caption break-words text-graphite"
+        >
+          {@peer.error}
+        </p>
+        <p id="peer-sheet-seen" class="text-meta text-graphite">
+          <%= if @peer.last_seen_at do %>
+            Last seen {Stamp.at(@peer.last_seen_at, @now)}.
+          <% else %>
+            Not reached since Ontic started.
+          <% end %>
+        </p>
+      </div>
+      <div class="flex items-center justify-end gap-2 border-t border-line px-4 py-3">
+        <.button
+          id="peer-sheet-retry"
+          type="button"
+          size="sm"
+          phx-click="att_peer_retry"
+          phx-value-peer={@peer.name}
+        >
+          <.icon name="hero-arrow-path-mini" class="size-4" /> Retry {@peer.name}
+        </.button>
+        <.diagnose
+          id="peer-sheet-diagnose"
+          failure={
+            %{
+              what: "Reaching #{@peer.name}",
+              error: @peer[:error] || "#{@peer.name} is offline.",
+              host: @peer.name,
+              modules: ["Ontic.Fleet.Peer", "Ontic.Fleet.Transport"]
+            }
+          }
+        />
+      </div>
+    </.sheet>
+    """
+  end
+
+  attr :source, :atom, required: true
+  attr :message, :string, required: true
+  attr :answered, :any, default: nil
+  attr :partial, :boolean, default: false, doc: "some of the source's boards answered"
+  attr :now, :any, required: true
+  attr :retrying, :boolean, default: false
+
+  defp source_sheet(assigns) do
+    assigns =
+      assign(assigns,
+        name: source_name(assigns.source),
+        headline: headline(assigns.source, assigns.partial),
+        words: words(assigns)
+      )
+
+    ~H"""
+    <.sheet
+      id="source-sheet"
+      close="att_source_close"
+      keep="#source-lamps button"
+      anchor={"#lamp-#{@source}"}
+      align={:start}
+      pad={false}
+      data-source={@source}
+      role="dialog"
+      aria-label={@headline}
+    >
+      <header class="flex items-center gap-2 border-b border-line bg-tray py-1.5 pr-1.5 pl-4">
+        <i aria-hidden="true" class="size-1.75 shrink-0 rounded-round bg-stuck"></i>
+        <b class="flex-1 text-meta font-semibold">{@headline}</b>
+        <.icon_button
+          id="source-sheet-close"
+          icon="hero-x-mark-mini"
+          label="Close"
+          size="sm"
+          phx-click="att_source_close"
+        />
+      </header>
+      <div class="grid gap-2 px-4 py-3.5">
+        <p id="source-sheet-words" class="text-body-sm text-ink">{@words}</p>
+        <p
+          :if={@words != @message}
+          id="source-sheet-error"
+          class="font-mono text-caption break-words text-graphite"
+        >
+          {@message}
+        </p>
+        <p id="source-sheet-answered" class="text-meta text-graphite">
+          <%= if @answered do %>
+            Last answered {Stamp.at(@answered, @now)}, <span id="source-sheet-age">{Attention.age(@answered, @now)}</span>.
+          <% else %>
+            It has not answered since Ontic started.
+          <% end %>
+        </p>
+      </div>
+      <div class="flex items-center justify-end gap-2 border-t border-line px-4 py-3">
+        <.button
+          id="source-sheet-retry"
+          type="button"
+          size="sm"
+          phx-click="att_source_retry"
+          phx-value-source={@source}
+          disabled={@retrying}
+        >
+          <.spinner :if={@retrying} size="md" />
+          <.icon :if={!@retrying} name="hero-arrow-path-mini" class="size-4" />
+          {if(@retrying, do: "Asking #{@name}", else: "Retry #{@name}")}
+        </.button>
+        <.diagnose id="source-sheet-diagnose" failure={source_failure(assigns)} />
+      </div>
+    </.sheet>
+    """
+  end
+
+  # What the sheet's Diagnose sends.
+  defp source_failure(assigns) do
+    %{
+      what: "Home's #{assigns.name} refresh",
+      error: "#{assigns.words} #{assigns.message}",
+      at: assigns.now,
+      records: [{"source", to_string(assigns.source)}],
+      modules: ["Ontic.Attention", source_module(assigns.source), "Ontic.Jobs.AttentionRefresh"]
+    }
+  end
+
+  defp source_module(:slack), do: "Ontic.Attention.Slack"
+  defp source_module(:bw), do: "Ontic.Attention.Bw"
+  defp source_module(_mcpd), do: "Ontic.Mcpd.Poller"
+
+  # The error in words: what broke and what to do, with mcpd's or bw's own
+  # message under it when that says more.
+  defp words(%{source: :slack, message: message}) do
+    cond do
+      message =~ "1Password" or message =~ "op://" ->
+        "mcpd could not read Slack's token from 1Password. Approve mcpd in 1Password on #{Ontic.Instances.name()}, then Retry."
+
+      message =~ ~r/timeout|did not answer within/i ->
+        "mcpd took too long to read Slack, so Ontic stopped waiting."
+
+      message =~ "could not be reached" ->
+        "Ontic could not reach mcpd on this machine."
+
+      true ->
+        "mcpd hit an error reading Slack."
+    end
+  end
+
+  defp words(%{source: :bw, partial: true}),
+    do:
+      "That board's tickets are missing until bw can read it. Tickets from the other boards still show."
+
+  defp words(%{source: :bw, message: message}) do
+    cond do
+      message =~ ~r/did not (finish|answer)/ ->
+        "bw took too long on a board, so Ontic stopped it."
+
+      message =~ "not on PATH" ->
+        "Ontic cannot find the bw command."
+
+      true ->
+        "bw failed with an error."
+    end
+  end
+
+  defp words(%{source: :mcpd}), do: "Ontic cannot read mcpd's approval cards."
+
+  attr :row, Row, required: true
+  attr :down, :boolean, default: false
+  attr :detail, :map, default: %{}
+  attr :class, :any, default: nil
+
+  # An index row's one-tap action draws bordered: the item's object below
+  # carries its one orange action, so the screen shows one per item
+  # (ontic.web.shell.req.one_orange).
+  defp row_action(%{row: %Row{action: :approve}} = assigns) do
+    ~H"""
+    <.button
+      id={"waiting-row-" <> @row.id <> "-approve"}
+      type="button"
+      size="sm"
+      phx-click="att_approve"
+      phx-value-row={@row.id}
+      disabled={@down}
+      class={@class}
+    >
+      Approve
+    </.button>
+    """
+  end
+
+  # An agent's question is answered in its thread, never on Home
+  # (ontic.web.threads.req.question_card): the row links there.
+  defp row_action(%{row: %Row{action: :answer}} = assigns) do
+    assigns = assign(assigns, link: OnticWeb.ObjectComponents.question_link(assigns.row))
+
+    ~H"""
+    <.button
+      :if={@link}
+      id={"waiting-row-" <> @row.id <> "-answer"}
+      navigate={@link}
+      size="sm"
+      class={@class}
+    >
+      Answer
+    </.button>
+    """
+  end
+
+  defp row_action(%{row: %Row{action: :thumbs_up}} = assigns) do
+    ~H"""
+    <.button
+      id={"waiting-row-" <> @row.id <> "-thumbs"}
+      type="button"
+      size="sm"
+      phx-click="att_thumbs"
+      phx-value-row={@row.id}
+      disabled={@down}
+      class={@class}
+      aria-label="Thumbs up"
+    >
+      <.icon name="hero-hand-thumb-up-mini" class="size-4" />
+      <span class="max-sm:hidden">Thumbs up</span>
+    </.button>
+    """
+  end
+
+  defp row_action(%{row: %Row{action: :mark_handled}} = assigns) do
+    ~H"""
+    <.button
+      id={"waiting-row-" <> @row.id <> "-mark"}
+      type="button"
+      size="sm"
+      phx-click="att_ack"
+      phx-value-row={@row.id}
+      phx-value-how="mark"
+      disabled={@down}
+      class={@class}
+      aria-label="Mark handled"
+    >
+      <.icon name="hero-check-mini" class="size-4" />
+      <span class="max-sm:hidden">Mark handled</span>
+    </.button>
+    """
+  end
+
+  defp row_action(%{row: %Row{kind: :failed_commitment, action: :retry}} = assigns) do
+    ~H"""
+    <.button
+      id={"waiting-row-" <> @row.id <> "-retry"}
+      type="button"
+      size="sm"
+      phx-click="att_retry"
+      phx-value-row={@row.id}
+      disabled={@down}
+      class={@class}
+    >
+      Retry
+    </.button>
+    """
+  end
+
+  defp row_action(%{row: %Row{kind: :failed_routine, action: :retry}} = assigns) do
+    ~H"""
+    <.button
+      id={"waiting-row-" <> @row.id <> "-retry"}
+      type="button"
+      size="sm"
+      phx-click="att_retry"
+      phx-value-row={@row.id}
+      disabled={@down}
+      class={@class}
+    >
+      Run now
+    </.button>
+    """
+  end
+
+  defp row_action(%{row: %Row{kind: :stuck_session, action: :retry}} = assigns) do
+    ~H"""
+    <.button
+      :if={@row.data[:path]}
+      id={"waiting-row-" <> @row.id <> "-retry"}
+      navigate={@row.data.path}
+      size="sm"
+      class={@class}
+    >
+      Open thread
+    </.button>
+    """
+  end
+
+  defp row_action(%{row: %Row{action: :retry}} = assigns) do
+    best =
+      case assigns.detail[:retry] do
+        %{allowed: [best | _]} -> best
+        _ -> nil
+      end
+
+    assigns = assign(assigns, best: best)
+
+    ~H"""
+    <.button
+      :if={@best}
+      id={"waiting-row-" <> @row.id <> "-retry"}
+      type="button"
+      size="sm"
+      phx-click="att_retry"
+      phx-value-row={@row.id}
+      phx-value-pair={"#{@best.harness}:#{@best.profile}"}
+      disabled={@down}
+      class={@class}
+    >
+      <.icon name="hero-arrow-path-mini" class="size-4" /> Retry on {@best.label}
+    </.button>
+    """
+  end
+
+  attr :agents, :list, required: true
+  attr :limit, :integer, required: true
+  attr :waiting, :integer, default: 0
+
+  # Your agents: each live row draws the mark with its presence ring and
+  # harness badge, and the presence word the rail and the thread header
+  # read (ontic.web.shell.req.presence_words). The chief's row reads
+  # Presence.home/2 with what Home counts, as the header does, so the two
+  # agree. Older project managers fold away as in Quiet, and All agents
+  # opens the full list on /agents.
+  defp your_agents(assigns) do
+    {agents, older} =
+      assigns.agents
+      |> Enum.map(fn
+        %{slug: "chief-of-staff"} = chief ->
+          %{chief | presence: Presence.home(chief.presence, assigns.waiting)}
+
+        agent ->
+          agent
+      end)
+      |> Presence.fold()
+
+    assigns =
+      assign(assigns,
+        agents: agents,
+        folded?: older != [],
+        working: Enum.count(agents, &(&1.presence == :working))
+      )
+
+    ~H"""
+    <section
+      id="your-agents"
+      class="max-w-(--o-layout-object) overflow-hidden rounded-obj border border-line bg-raised"
+    >
+      <header class="flex items-center gap-2 border-b border-line bg-tray px-4 py-2.5">
+        <.icon name="hero-user-group-micro" class="size-4 text-icon" />
+        <b class="flex-1 text-meta font-semibold">Your agents</b>
+        <.lamp :if={@working > 0} kind="live">
+          {@working} {Presence.word(:working) |> String.downcase()}
+        </.lamp>
+      </header>
+      <ul class="grid px-2 py-1.5">
+        <li
+          :for={agent <- Enum.take(@agents, @limit)}
+          id={"agent-state-" <> Row.dom_id([agent.slug])}
+          data-presence={agent.presence}
+          class="flex min-h-(--o-row) items-center gap-3 rounded-md px-2 py-1.5"
+        >
+          <.agent_mark
+            mark={agent.mark}
+            size={32}
+            presence={agent.presence}
+            harness={agent.harness}
+            label={agent.name}
+          />
+          <span class="grid min-w-0 flex-1">
+            <span class="flex min-w-0 items-baseline gap-1.5">
+              <b class="truncate text-body-sm font-semibold text-ink">{agent.name}</b>
+              <.instance_tag :if={agent[:instance]} name={agent.instance} class="shrink-0" />
+              <span
+                :if={agent.ref && agent.ref != agent.name}
+                class="shrink-0 font-mono text-caption text-graphite"
+              >
+                {agent.ref}
+              </span>
+            </span>
+            <span class="truncate text-meta text-graphite" data-word>
+              {Presence.word(agent.presence)}{agent_extra(agent)}
+            </span>
+          </span>
+          <.button
+            :if={!agent[:instance]}
+            navigate={agent.path}
+            intent={:tertiary}
+            size="sm"
+            aria-label={"Open #{agent.name}'s thread"}
+          >
+            Open thread
+          </.button>
+          <.button
+            :if={agent[:instance]}
+            navigate={agent.path}
+            intent={:tertiary}
+            size="sm"
+            aria-label={"Open #{agent.instance}"}
+          >
+            Open {agent.instance}
+          </.button>
+        </li>
+      </ul>
+      <.page_more list="agents" noun="agent" remaining={length(@agents) - @limit} />
+      <div :if={@folded?} class="px-4 pb-3">
+        <.button id="your-agents-all" navigate={~p"/agents"} intent={:tertiary}>
+          All agents
+        </.button>
+      </div>
+    </section>
+    """
+  end
+
+  attr :list, :string, required: true
+
+  attr :noun, :string, required: true
+  attr :remaining, :integer, required: true
+
+  defp page_more(assigns) do
+    assigns = assign(assigns, :label, page_label(assigns.remaining, assigns.noun))
+
+    ~H"""
+    <div :if={@remaining > 0} class="px-4 pb-3">
+      <.button
+        id={"home-more-" <> @list}
+        type="button"
+        intent={:secondary}
+        phx-click="home_more"
+        phx-value-list={@list}
+        class="w-full desk:w-auto"
+      >
+        {@label}
+      </.button>
+    </div>
+    """
+  end
+
+  defp page_label(1, noun), do: "Show 1 more #{noun}"
+  defp page_label(n, noun) when n > @page_size, do: "Show #{@page_size} of #{n} more #{noun}s"
+  defp page_label(n, noun), do: "Show #{n} more #{noun}s"
+
+  @doc """
+  The toast a thumbs up, a conflict resolution or a kind approval raises,
+  with Undo on the safe tokens.
+  """
+  attr :toast, :map, default: nil
+
+  def att_toast(assigns) do
+    ~H"""
+    <.toast
+      :if={@toast}
+      id="att-toast"
+      undo={@toast[:change_id] && "att_undo"}
+      undo_value={%{change: @toast[:change_id]}}
+      dismiss="att_dismiss"
+    >
+      {@toast.text}
+    </.toast>
+    """
+  end
+
+  defp agent_extra(agent) do
+    workers = agent[:delegated_count] || 0
+    helpers = agent[:helpers_count] || 0
+
+    parts =
+      [
+        if(workers > 0, do: "#{workers} #{if workers == 1, do: "worker", else: "workers"}"),
+        if(helpers > 0, do: "#{helpers} #{if helpers == 1, do: "helper", else: "helpers"}")
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    if parts == [], do: "", else: " · " <> Enum.join(parts, ", ")
+  end
+
+  attr :guard, :map, required: true
+  attr :now, :any, required: true
+
+  defp home_guard_line(assigns) do
+    g = assigns.guard
+
+    other_parts =
+      [
+        if(g.watches > 0, do: "#{g.watches} #{if g.watches == 1, do: "watch", else: "watches"}"),
+        if(g.routines > 0,
+          do: "#{g.routines} #{if g.routines == 1, do: "routine", else: "routines"}"
+        ),
+        if(g.workers > 0, do: "#{g.workers} #{if g.workers == 1, do: "worker", else: "workers"}")
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(", ")
+
+    pr_label =
+      if g.pr_watches > 0,
+        do: "#{g.pr_watches} #{if g.pr_watches == 1, do: "PR", else: "PRs"}"
+
+    assigns = assign(assigns, other_parts: other_parts, pr_label: pr_label)
+
+    ~H"""
+    <p id="home-guard" class="flex flex-wrap items-center gap-1.5 px-1 text-meta text-graphite">
+      <.icon name="hero-clock-micro" class="size-3.5 shrink-0 text-icon" />
+      <span>Guarded ·</span>
+      <.link
+        :if={@other_parts != ""}
+        navigate="/schedules"
+        class="hover:text-ink hover:underline"
+      >
+        {@other_parts}
+      </.link>
+      <span :if={@other_parts != "" && @pr_label} aria-hidden="true">·</span>
+      <.link
+        :if={@pr_label}
+        id="home-guard-prs"
+        navigate="/prs"
+        class="hover:text-ink hover:underline"
+      >
+        {@pr_label}
+      </.link>
+      <span :if={@guard.next_run_at}>
+        · next {Stamp.at(@guard.next_run_at, @now)} (<ThreadComponents.clock
+          id="home-guard-countdown"
+          until={@guard.next_run_at}
+        />)
+      </span>
+    </p>
+    """
+  end
+
+  defp grouped_rows(rows, :project, row_projects) do
+    rows
+    |> Enum.group_by(fn row ->
+      case Map.get(row_projects, row.id) do
+        %{key: key, name: name} -> {key, name}
+        _ -> {"general", "General"}
+      end
+    end)
+    |> Enum.sort_by(fn {{key, name}, _rows} ->
+      {if(key == "general", do: 1, else: 0), String.downcase(name)}
+    end)
+    |> Enum.map(fn {{key, name}, matched} -> {key, name, matched} end)
+  end
+
+  defp grouped_rows(rows, _action, _row_projects) do
+    for {group, matched} <- grouped(rows), do: {group, verb(group), matched}
+  end
+
+  defp row_project_name(row_projects, id) do
+    case Map.get(row_projects, id) do
+      %{name: name} -> name
+      _ -> nil
+    end
+  end
+
+  defp grouped(rows) do
+    known = Row.groups() |> Enum.map(&elem(&1, 0))
+    extras = rows |> Enum.map(& &1.group) |> Enum.uniq() |> Kernel.--(known)
+
+    for group <- known ++ extras,
+        matched = Enum.filter(rows, &(&1.group == group)),
+        matched != [],
+        do: {group, matched}
+  end
+
+  defp verb(group) do
+    Keyword.get(Row.groups(), group) ||
+      group |> to_string() |> String.replace("_", " ") |> String.capitalize()
+  end
+
+  defp check_clocks(attention, sheet) do
+    clocks =
+      for row <- attention.rows, at = checked(attention, row) do
+        id = "object-" <> row.id
+        base = %{since: iso(at), source: row.source}
+
+        [
+          Map.merge(base, %{id: id <> "-checked", format: "checked"}),
+          Map.merge(base, %{
+            id: id <> "-body",
+            selector: ":scope > p.sm\\:hidden",
+            format: "checked_phone"
+          })
+        ]
+      end
+
+    with source when not is_nil(source) <- sheet,
+         %{checked_at: %DateTime{} = at} <- attention.sources[source] do
+      [
+        %{id: "source-sheet-age", since: iso(at), source: source, format: "age"}
+        | List.flatten(clocks)
+      ]
+    else
+      _ -> List.flatten(clocks)
+    end
+  end
+
+  defp checked(%Attention{sources: sources}, %Row{source: source})
+       when source in [:mcpd, :bw, :slack],
+       do: sources[source] && sources[source].checked_at
+
+  defp checked(_state, _row), do: nil
+
+  # The words after the hero's count: "6 things need you".
+  defp things(1), do: "thing needs you"
+  defp things(_n), do: "things need you"
+
+  defp turns(1), do: "1 turn"
+  defp turns(n), do: "#{n} turns"
+
+  defp harness_key(harness) when is_binary(harness), do: String.to_existing_atom(harness)
+  defp harness_key(harness), do: harness
+
+  defp source_key("bw"), do: :bw
+  defp source_key("slack"), do: :slack
+  defp source_key("mcpd"), do: :mcpd
+  defp source_key(_source), do: nil
+
+  # A bw check where some boards answered names the board, not all of bw.
+  defp not_answering(source, true), do: "#{source_name(source)} board not answering"
+  defp not_answering(source, false), do: "#{source_name(source)} not answering"
+
+  defp headline(source, true), do: "A #{source_name(source)} board is not answering"
+  defp headline(source, false), do: "#{source_name(source)} is not answering"
+
+  defp source_name(:mcpd), do: "mcpd"
+  defp source_name(:bw), do: "bw"
+  defp source_name(:slack), do: "Slack"
+end

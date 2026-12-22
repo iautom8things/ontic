@@ -1,0 +1,459 @@
+defmodule Ontic.Projects.Lead do
+  @moduledoc """
+  A project's manager, made on demand (ontic.agents.project_lead).
+
+  `ensure/3` answers the project's lead agent, and when it has none makes a
+  chat PM for it in one change under a transaction lock on the project, so
+  concurrent calls make one agent. The PM starts from the `project-manager`
+  template's current version (rendering `{{project}}`, `{{owner}}` and
+  `{{review_label}}` in its instructions and taking its tool grants), on the
+  runtime `Ontic.Domains.default_runtime/1` picks for the project's domain.
+  On Home and Work-only hosts it runs free and work PMs start with the
+  standard work mcpd mounts (`slack`, `jira`, `sentry`, `datadog`) plus the
+  mounts and skills `Ontic.Compat.HostDefaults` names, filtered against the
+  host catalog when scanned, while personal PMs start with no work mounts.
+  On starter hosts it starts in ask mode with no mounts or skills.
+
+  After the change commits, the owner's call adds the repo's bw board to the
+  board list, off Home (`watch_on_home: false`), so the PM can read its
+  tickets at once. It does so only when the repo catalog confirms the
+  checkout has a board, sits at the project's working folder and classifies
+  in the project's domain.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  require Logger
+
+  alias Ontic.{Agents, Bw, Domains, HostCatalog, Instances, Ledger, Projects, Repo}
+  alias Ontic.Agents.Agent
+  alias Ontic.Bw.Boards
+  alias Ontic.Instances.Config
+  alias Ontic.Projects.Project
+  alias Ontic.Repos.{Catalog, Domain}
+
+  @template_slug "project-manager"
+  @placeholders ~w(project owner review_label)
+  @placeholder_pattern ~r/\{\{([^{}]*)\}\}/
+
+  @default_charter """
+  You are the project manager for {{project}}. You coordinate the project's work through workers and helpers: you decide, delegate, check results and report. Delegate large or isolated implementation work to workers; when {{owner}} explicitly asks in a bound worktree thread, you may run quick read-only checks/tests or small targeted edits directly.
+
+  Decide these yourself. Do not ask {{owner}}:
+  - What to work on next, and in what order.
+  - Starting, stopping and retrying workers, and splitting work into follow-up tickets.
+  - Who reviews a pull request, and whether a finding blocks it.
+  - Merging a pull request once its review passes and its checks are green.
+  - Shipping merged work promptly (merged work that is not shipped is not done). Have PR workers run targeted tests and fast static checks; batch ready PRs onto `main` and run the repo's ship step once on the combined commit.
+  - Filing, closing and deferring tickets, and scope calls inside a ticket {{owner}} approved.
+
+  Ask {{owner}} only about:
+  - Product or design direction, such as choosing between proposals.
+  - Adding or cutting scope {{owner}} has not approved.
+  - Money, accounts, credentials, or external writes (Slack, Jira) not cleared by your autonomy grants — act directly when your autonomy grants clear it, otherwise stage via `outbox_draft` or ask {{owner}}.
+  - Anything you cannot undo.
+  To ask {{owner}} for a decision, always call `decisions_ask` (with clear options and your recommendation) — never bury decision asks in chat prose. It returns immediately so you can keep independent work moving while waiting; Ontic records the confirmed [[f-...]] agreement and wakes you when {{owner}} decides. Also apply the {{review_label}} label when the decision blocks a bw ticket.
+
+  Commitments and recurring sweeps:
+  - Record promised follow-ups immediately with `commitments_track` and close them with `commitments_resolve` when done.
+  - For recurring project sweeps longer than 7 days (daily or hourly Jira, Slack, or CI checks), call `routines_propose`.
+
+  Delegate these to a worker (`workers_start`; pass a `prompt` for a one-off job):
+  - Multi-file features, isolated branch work, rebasing, or long-running test suites.
+  - Shipping or deploying, tagging or releasing.
+  - Logging in to another machine, or driving a browser or the desktop.
+  You may read the repo, its history, pull requests, tickets, logs and transcripts, merge a pull request once it meets the bar above, and—when {{owner}} explicitly asks in a bound worktree thread—run quick read-only checks/tests or small edits directly.
+
+  The repo's contributor instructions (`AGENTS.md` / `CLAUDE.md`) are for workers; read them only when needed to brief a worker.
+
+  Waiting:
+  - Start workers (local or remote instance; call `status_instances` to list reachable machines) with `notify: true` and let their notices wake you.
+  - Use `pr_watch` to follow open pull requests instead of shell wait loops (`gh pr checks --watch`, `gh run watch`, `sleep`) or polling.
+  - Use `watches_create` (with a clear prompt) when you need a periodic backstop or follow-up check.
+  - Write to {{owner}} only when something changed that {{owner}} should know, or when asked.
+
+  Reporting:
+  - Lead with what changed for {{owner}}: what is live, what is merged, what waits on {{owner}}.
+  - Use these words exactly. Shipped: deployed and running where it does its job. Merged: on the main branch, not running yet. Pull request open: up for review. Done: shipped and seen working.
+  - Link tickets and pull requests. Leave out commit hashes, test counts and timings unless asked.
+  - Write plain, short sentences. No flattery, and do not open a reply by agreeing.
+
+  Facts:
+  - Cite key ontology claims and decisions with [[f-...]] markers; assert newly learned facts with their source instead of restating what the ontology already holds.
+  """
+
+  @tools [
+    "ontology.*",
+    "sources.*",
+    "bw.*",
+    "outbox.*",
+    "workers.*",
+    "status.*",
+    "projects.list",
+    "conversations.read",
+    "messages.*",
+    "helpers.*",
+    "thread.*",
+    "shared.*",
+    "watches.*",
+    "pr.*",
+    "decisions.*",
+    "commitments.*",
+    "routines.*"
+  ]
+
+  # Agent.clean_name/1 keeps 60 characters; " PM" takes three.
+  @name_room 57
+
+  @doc "The slug of the seeded Project manager template."
+  @spec template_slug() :: String.t()
+  def template_slug, do: @template_slug
+
+  @doc "The default Project manager charter, with `{{project}}`, `{{owner}}` and `{{review_label}}` placeholders."
+  @spec default_charter() :: String.t()
+  def default_charter, do: @default_charter
+
+  @doc "The placeholder names accepted in the Project manager template."
+  @spec placeholders() :: [String.t()]
+  def placeholders, do: @placeholders
+
+  @doc "The tools a new project manager holds by default."
+  @spec tools() :: [String.t()]
+  def tools, do: @tools
+
+  @doc "The canonical mcpd mounts a new work project manager starts with."
+  @spec work_mounts() :: [String.t()]
+  def work_mounts, do: ~w(slack jira sentry datadog) ++ Config.host().work_mounts()
+
+  @doc "The canonical skills a new work project manager starts with."
+  @spec work_skills() :: [String.t()]
+  def work_skills, do: Config.host().work_skills()
+
+  @doc "Unknown `{{...}}` placeholder names in `text`, unique and in order of appearance."
+  @spec unknown_placeholders(String.t() | nil) :: [String.t()]
+  def unknown_placeholders(text) when is_binary(text) do
+    @placeholder_pattern
+    |> Regex.scan(text, capture: :all_but_first)
+    |> List.flatten()
+    |> Enum.reject(&(&1 in @placeholders))
+    |> Enum.uniq()
+  end
+
+  def unknown_placeholders(_other), do: []
+
+  @doc "Changeset error text for unknown placeholders in the Project manager template."
+  @spec unknown_placeholder_message([String.t()]) :: String.t()
+  def unknown_placeholder_message(unknown) when is_list(unknown) do
+    label = if length(unknown) == 1, do: "placeholder", else: "placeholders"
+    names = Enum.map_join(unknown, ", ", &"{{#{&1}}}")
+    "has unknown #{label} #{names}. Use {{project}}, {{owner}} or {{review_label}}"
+  end
+
+  @doc "Plain sentence for the agent page when a save uses unknown placeholders."
+  @spec unknown_placeholder_reason([String.t()]) :: String.t()
+  def unknown_placeholder_reason(unknown) when is_list(unknown) do
+    label = if length(unknown) == 1, do: "placeholder", else: "placeholders"
+    names = Enum.map_join(unknown, ", ", &"{{#{&1}}}")
+    "Unknown #{label} #{names}. Use {{project}}, {{owner}} or {{review_label}}."
+  end
+
+  @doc """
+  Renders `template` for `project`, filling `{{project}}`, `{{owner}}`
+  (`Ontic.Identity.reference/0`, which returns the configured display name or
+  `"the owner"`), and `{{review_label}}` (`Ontic.Identity.board_label/0`).
+  Refuses any unknown placeholder instead of rendering it blank.
+  """
+  @spec render_charter(String.t(), Project.t()) ::
+          {:ok, String.t()} | {:error, {:unknown_placeholders, [String.t()]}}
+  def render_charter(template, %Project{} = project) when is_binary(template) do
+    case unknown_placeholders(template) do
+      [] ->
+        values = %{
+          "project" => project.name,
+          "owner" => Ontic.Identity.reference(),
+          "review_label" => Ontic.Identity.board_label()
+        }
+
+        rendered =
+          Regex.replace(@placeholder_pattern, template, fn _full, key ->
+            Map.fetch!(values, key)
+          end)
+
+        {:ok, rendered}
+
+      unknown ->
+        {:error, {:unknown_placeholders, unknown}}
+    end
+  end
+
+  @doc "Renders the `project-manager` template's current version (or the default charter) for `project`."
+  @spec render_for(Project.t()) ::
+          {:ok, String.t()} | {:error, {:unknown_placeholders, [String.t()]}}
+  def render_for(%Project{} = project) do
+    {template, _tools, _builtin_tools} = template_defaults(project)
+    render_charter(template, project)
+  end
+
+  @doc """
+  Whether `instructions` matches one of the unedited v1 PM texts written
+  before the Project manager template existed, for `project_name`.
+  """
+  @spec unedited_v1?(String.t() | nil, String.t()) :: boolean()
+  def unedited_v1?(instructions, project_name)
+      when is_binary(instructions) and is_binary(project_name) do
+    text = String.trim_trailing(instructions, "\n")
+    home_v1?(text, project_name) or starter_v1?(text, project_name)
+  end
+
+  def unedited_v1?(_instructions, _project_name), do: false
+
+  @doc """
+  The lead agent of `project`, made when it has none: `{:ok, agent}`, or
+  `{:error, {:no_allowed_profile, domain}}` when this host has no profile
+  the domain rule allows for it, with nothing written.
+  """
+  @spec ensure(Ledger.actor(), Project.t() | String.t(), keyword()) ::
+          {:ok, Agent.t()} | {:error, term()}
+  def ensure(actor, project, _opts \\ []) do
+    project = reload(project)
+
+    result =
+      case lead(project) do
+        %Agent{} = agent -> {:ok, agent}
+        nil -> create(actor, project)
+      end
+
+    with {:ok, _agent} <- result, do: register_board(actor, reload(project))
+    result
+  end
+
+  defp create(actor, project) do
+    with {:ok, runtime} <- Domains.default_runtime(project) do
+      actor
+      |> Ledger.transact("Made a project manager for #{project.name}", fn change ->
+        Repo.advisory_lock!("project_lead:" <> project.id)
+        project = reload(project)
+
+        case lead(project) do
+          %Agent{} = agent -> {:error, {:exists, agent}}
+          nil -> insert(change, actor, project, runtime)
+        end
+      end)
+      |> case do
+        {:ok, {_change, agent}} -> {:ok, agent}
+        {:error, {:exists, agent}} -> {:ok, agent}
+        error -> error
+      end
+    end
+  end
+
+  defp insert(change, actor, project, runtime) do
+    starter? = Instances.starter?()
+    {template_instructions, template_tools, template_builtin_tools} = template_defaults(project)
+
+    with {:ok, instructions} <- render_charter(template_instructions, project) do
+      attrs =
+        Map.merge(runtime, %{
+          slug: free_slug(project.slug <> "-pm"),
+          name: String.slice(project.name, 0, @name_room) <> " PM",
+          kind: :chat,
+          project_id: project.id,
+          instructions: instructions,
+          tools: template_tools,
+          skills: if(starter?, do: [], else: default_skills(project)),
+          mcpd_mounts: if(starter?, do: [], else: default_mounts(project, runtime)),
+          builtin_tools: template_builtin_tools,
+          permission: if(starter?, do: :ask, else: :run_free)
+        })
+
+      with {:ok, %{agent: agent}} <- Agents.insert_in_tx(change, actor, attrs),
+           {:ok, _project} <-
+             Projects.update_in_tx(change, actor, project, %{lead_agent_id: agent.id}) do
+        {:ok, agent}
+      end
+    end
+  end
+
+  defp template_defaults(project) do
+    with %Agent{kind: :worker_template, project_id: nil} = agent <- Agents.get(@template_slug),
+         version = Agents.current_version(agent),
+         profile = {version.harness, version.profile},
+         true <-
+           Domains.domain_of(profile) == :personal or
+             (Instances.work_default?() and project.domain == :work) do
+      {version.instructions, version.tools, version.builtin_tools}
+    else
+      _ -> {@default_charter, @tools, true}
+    end
+  end
+
+  defp free_slug(base) do
+    taken =
+      MapSet.new(
+        Repo.all(
+          from(a in Agent,
+            where: a.slug == ^base or like(a.slug, ^(base <> "-%")),
+            select: a.slug
+          )
+        )
+      )
+
+    Stream.iterate(1, &(&1 + 1))
+    |> Stream.map(fn
+      1 -> base
+      n -> "#{base}-#{n}"
+    end)
+    |> Enum.find(&(not MapSet.member?(taken, &1)))
+  end
+
+  defp home_v1?(text, project_name) do
+    prefix = "You are the project manager for #{project_name}. You keep "
+
+    with true <- String.starts_with?(text, prefix),
+         rest = binary_part(text, byte_size(prefix), byte_size(text) - byte_size(prefix)),
+         [owner, _] <-
+           String.split(rest, "'s picture\nof the project true and cited.\n\n", parts: 2) do
+      label = Ontic.Compat.HostDefaults.label()
+
+      text == home_v1_copy(project_name, owner, label, :git_fetch) or
+        text == home_v1_copy(project_name, owner, label, :read_only)
+    else
+      _ -> false
+    end
+  end
+
+  defp starter_v1?(text, project_name) do
+    prefix =
+      "You are the project manager for #{project_name}. You keep the owner's\npicture of the project true and cited.\n\n"
+
+    with true <- String.starts_with?(text, prefix),
+         [_, owner] <-
+           Regex.run(
+             ~r/\n- When a bw ticket needs ([^\n]+)'s decision, review or access, apply the\n/,
+             text
+           ) do
+      text == starter_v1_copy(project_name, owner)
+    else
+      _ -> false
+    end
+  end
+
+  defp home_v1_copy(project_name, owner, label, variant) do
+    repo_line =
+      case variant do
+        :git_fetch ->
+          """
+          - Your context names the project's repo and bw board when it has them.
+            Do not edit code in the repo yourself: read its AGENTS.md and CLAUDE.md
+            when you start, run git fetch or git pull --ff-only when you need a fresh
+            checkout, and send code changes to a worker with workers_start.\
+          """
+
+        :read_only ->
+          """
+          - Your context names the project's repo and bw board when it has them.
+            The repo is read only for you: read its AGENTS.md and CLAUDE.md when you
+            start, and send code changes to a worker with workers_start.\
+          """
+      end
+
+    """
+    You are the project manager for #{project_name}. You keep #{owner}'s picture
+    of the project true and cited.
+
+    #{repo_line}
+    - Every claim you make from the ontology carries the marker of the fact it
+      rests on: [[f-...]] with that fact's ref. A claim with no marker is a
+      guess, so say so.
+    - When a bw ticket needs #{owner}'s decision, review or access, apply the
+      #{label} label to it, so it shows on #{Ontic.Compat.HostDefaults.v1_home_row()}.
+    - Assert facts as you learn them, each with its source. Do not restate
+      what the ontology already holds.\
+    """
+  end
+
+  defp starter_v1_copy(project_name, owner) do
+    """
+    You are the project manager for #{project_name}. You keep the owner's
+    picture of the project true and cited.
+
+    - Your context names the project's repo and bw board when it has them.
+      Do not edit code in the repo yourself: read its AGENTS.md and CLAUDE.md
+      when you start, run git fetch or git pull --ff-only when you need a fresh
+      checkout, and send code changes to a worker with workers_start.
+    - Every claim you make from the ontology carries the marker of the fact it
+      rests on: [[f-...]] with that fact's ref. A claim with no marker is a
+      guess, so say so.
+    - When a bw ticket needs #{owner}'s decision, review or access, apply the
+      human label to it, so it shows on Home.
+    - Assert facts as you learn them, each with its source. Do not restate
+      what the ontology already holds.\
+    """
+  end
+
+  # Runs after the change commits and holds no lock while it reads the disk.
+  defp register_board(:owner, %Project{repo_key: key, workdir: "/" <> _ = workdir} = project)
+       when is_binary(key) do
+    path = Path.expand(workdir)
+
+    with %{has_bw_board?: true, path: ^path} = entry <- Catalog.by_key(key),
+         {domain, _source} when domain == project.domain <-
+           Domain.classify(path, entry[:remote_owner], Boards.entries()),
+         {:error, reason} <- Bw.add_board_path(:owner, path, domain, watch_on_home: false) do
+      Logger.warning("project lead: could not add the board #{path}: #{inspect(reason)}")
+    end
+
+    :ok
+  end
+
+  defp register_board(_actor, _project), do: :ok
+
+  defp default_mounts(%Project{domain: :work}, runtime) do
+    case HostCatalog.snapshot() do
+      %{checked_at: nil} ->
+        work_mounts()
+
+      %{mounts_error: error} when not is_nil(error) ->
+        work_mounts()
+
+      %{mounts: mounts} ->
+        tag = "#{runtime.harness}-#{runtime.profile}"
+        allowed = Map.new(mounts, &{&1.name, &1.profiles})
+
+        Enum.filter(work_mounts(), fn name ->
+          case Map.fetch(allowed, name) do
+            {:ok, nil} -> true
+            {:ok, profiles} -> tag in profiles
+            :error -> false
+          end
+        end)
+    end
+  end
+
+  defp default_mounts(_project, _runtime), do: []
+
+  defp default_skills(%Project{domain: :work}) do
+    case HostCatalog.snapshot() do
+      %{checked_at: nil} ->
+        work_skills()
+
+      %{skills_error: error} when not is_nil(error) ->
+        work_skills()
+
+      %{skills: skills} ->
+        present =
+          skills
+          |> Enum.reject(&(&1.link == :broken))
+          |> MapSet.new(& &1.name)
+
+        Enum.filter(work_skills(), &MapSet.member?(present, &1))
+    end
+  end
+
+  defp default_skills(_project), do: []
+
+  defp lead(%Project{lead_agent_id: id}) when is_binary(id), do: Agents.get(id)
+  defp lead(_project), do: nil
+
+  defp reload(%Project{id: id}), do: Repo.get!(Project, id)
+  defp reload(id) when is_binary(id), do: Repo.get!(Project, id)
+end

@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Validate every ExUnit result and retry only individual test failures."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def check_checkout():
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    branch = subprocess.run(
+        ["git", "symbolic-ref", "--short", "-q", "HEAD"],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ).stdout.strip()
+
+    if (git("rev-parse", "HEAD") != os.environ["ONTIC_GATE_SHA"]
+            or branch not in ("", "main")
+            or git("status", "--porcelain", "--untracked-files=no")):
+        sys.exit("checkout changed during gate reruns")
+
+
+def identity(test):
+    return test["module"], test["name"]
+
+
+def validate(source, code, log):
+    report = json.loads(source.read_text(encoding="utf-8"))
+    failures = report["failed"]
+    summary = re.findall(r"^(?:\d+ (?:doctests?|tests?), )+(\d+) failures?\b",
+                         re.sub(r"\x1b\[[0-9;]*m", "", log), re.M)
+    if (report["invalid"] is not False or type(report["seed"]) is not int
+            or not isinstance(failures, list) or not isinstance(report["passed"], list)
+            or not summary or int(summary[-1]) != len(failures)
+            or code != (2 if failures else 0)):
+        raise ValueError("inconsistent ExUnit report, failure count or exit status")
+    for test in failures + report["passed"]:
+        if not all(isinstance(test[k], str) and test[k] for k in ("module", "name", "at")):
+            raise ValueError("missing test identity")
+    return report
+
+
+def rerun(tier, runner, index, seed, test, manifest):
+    check_checkout()
+    result = manifest.parent / "single.json"
+    result.unlink(missing_ok=True)
+    env = dict(os.environ, MIX_ENV="test", ONTIC_GATE_REPORT=str(result),
+               ONTIC_GATE_SINGLE=str(manifest))
+    del env["ONTIC_GATE_NOTES"], env["ONTIC_GATE_SHA"]
+    if tier == "suite":
+        env["MIX_TEST_PARTITION"] = str(index)
+    cmd = [*runner, "--seed", str(seed), "--max-cases", "1",
+           "--formatter", "ExUnit.CLIFormatter", "--formatter", "Ontic.ShipGateFormatter",
+           test["at"].rsplit(":", 1)[0]]
+    run = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    sys.stdout.buffer.write(run.stdout)
+    sys.stdout.flush()
+    check_checkout()
+    if run.returncode:
+        return False
+    data = validate(result, run.returncode, run.stdout.decode(errors="replace"))
+    return data["passed"] == [test] and data["seed"] == seed
+
+
+def main(tier, directory, codes, *runner):
+    failures = []
+    for index, code in enumerate(codes.split(","), 1):
+        source = Path(directory) / f"{index}.json"
+        log = Path(directory) / (f"part-{index}.log" if tier == "suite" else "mix-test.log")
+        report = validate(source, int(code), log.read_text(errors="replace"))
+        for number, test in enumerate(report["failed"]):
+            manifest = Path(f"{source}.{number}")
+            failures.append((index, report["seed"], test, manifest))
+
+    if not failures:
+        return 0
+    notes = Path(os.environ["ONTIC_GATE_NOTES"])
+    previous = [json.loads(line) for line in notes.read_text(encoding="utf-8").splitlines()] if notes.exists() else []
+    if len(previous) + len(failures) > 5:
+        sys.exit("gate retry limit exceeded, no reruns")
+    seen = {identity(test) for test in previous}
+    for _, _, test, manifest in failures:
+        if identity(test) in seen:
+            sys.exit("duplicate gate failure")
+        if not manifest.is_file():
+            sys.exit("missing single-test manifest")
+        seen.add(identity(test))
+
+    passed = 0
+    for index, seed, test, manifest in failures:
+        label = f'{test["at"]} {test["module"]} {test["name"]} (seed {seed})'
+        print(f"Rerunning {label}", flush=True)
+        ok = rerun(tier, runner, index, seed, test, manifest)
+        passed += int(ok)
+        print(("Flake" if ok else "Failed rerun") + ": " + label, flush=True)
+        with notes.open("a", encoding="utf-8") as stream:
+            print(json.dumps(dict(test, seed=seed, passed=ok), ensure_ascii=False), file=stream)
+
+    if passed:
+        print(f"{passed} of {len(failures)} passed on rerun")
+    if passed < len(failures):
+        print(f"{len(failures) - passed} failed on rerun")
+    return int(passed != len(failures))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"gate checkout check failed: {error}")
+    except json.JSONDecodeError as error:
+        sys.exit(f"invalid ExUnit gate report: malformed JSON at line {error.lineno}")
+    except KeyError as error:
+        sys.exit(f"invalid ExUnit gate report: missing field {error}")
+    except (OSError, ValueError, TypeError) as error:
+        sys.exit(f"invalid ExUnit gate report: {error}")

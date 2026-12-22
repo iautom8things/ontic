@@ -1,0 +1,50 @@
+# Wait out a ship gate on this checkout and hold the next one off until this
+# run ends (Ontic.TestLock).
+Ontic.TestLock.hold!()
+
+# Refuse to run beside live systems: no Ontic.Paths root under the real home
+# and no configured URL on mcpd's port 7425 (Ontic.TestTripwire).
+Ontic.TestTripwire.check!()
+
+# Process-scoped config overrides for async tests (Ontic.Env reads this table).
+Ontic.TestEnv.init()
+
+# Runtime sessions use the fixture even on hosts with mcpd installed.
+Application.put_env(:ontic, Ontic.Mcpd.Policy,
+  tools_path: Path.expand("fixtures/mcpd-policy/tools.json", __DIR__)
+)
+
+# The CI tier (mix precommit) runs the untagged tests. make gates-host runs
+# :host and :concurrency, make e2e runs e2e: true, and make e2e-agy runs the
+# Antigravity tests, tagged e2e: :agy.
+#
+# assert_receive waits up to 5 s by default, not ExUnit's 100 ms: a message
+# that comes ends the wait at once, and under 4-way partitioned runs cold
+# module loading or a stub's reply can take longer than 2 s to arrive.
+ExUnit.start(exclude: [:host, :concurrency, :e2e], assert_receive_timeout: 5_000)
+
+# Generated tests and doctests can share a line. Use the exact ExUnit test id.
+if manifest = System.get_env("ONTIC_GATE_SINGLE") do
+  System.delete_env("ONTIC_GATE_SINGLE")
+
+  with {_files, ids} <- ExUnit.Filters.failure_info(manifest),
+       [{mod, name}] when is_atom(mod) and is_atom(name) <- MapSet.to_list(ids) do
+    ExUnit.configure(only_test_ids: ids, exclude: [])
+  else
+    _ -> Mix.raise("Cannot rerun the failed test. Expected exactly one test ID in #{manifest}.")
+  end
+end
+
+Ecto.Adapters.SQL.Sandbox.mode(Ontic.Repo, :manual)
+
+# Commit the immutable baseline seeds and default owner once per test DB
+# before any sandbox opens. Every async test that calls Ontology.Seeds.run!/0
+# or AccountsFixtures.owner_fixture/0 then finds the rows already committed
+# and does zero writes or unique-index locks on users_single_owner_index.
+Ecto.Adapters.SQL.Sandbox.unboxed_run(Ontic.Repo, fn ->
+  Ontic.Ontology.Seeds.run!()
+  Ontic.AccountsFixtures.seed_owner!()
+end)
+
+test_root = Ontic.TestTmp.run_root()
+ExUnit.after_suite(fn _ -> File.rm_rf(test_root) end)

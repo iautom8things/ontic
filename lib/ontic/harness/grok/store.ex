@@ -1,0 +1,521 @@
+defmodule Ontic.Harness.Grok.Store do
+  @moduledoc """
+  Reads a Grok session from Grok's own store
+  (ontic.harness.acp.req.history_from_store):
+  `$GROK_HOME/sessions/<cwd, URL-encoded>/<session id>/updates.jsonl` under the
+  pointer's profile home (S0a). Each line is one update as Grok sent it to
+  its client, wrapped as `{timestamp, method, params}`. This module reads the
+  file and starts nothing, so no second Grok ever loads a session a live
+  one holds (04a T21, 04e M7). Under the Grok home it reads only that
+  file and the pictures a finished `image_gen` or `image_edit` call
+  saved, which `read/1` and `window/3` keep in the thread's attachments
+  through `thread.show_image`'s path rule, and never `auth.json`.
+
+  The lines read: `user_message_chunk` (the owner's prompt, one per
+  `promptIndex`), `agent_thought_chunk`, `agent_message_chunk`, `tool_call`
+  and `tool_call_update`, and the `turn_completed` that ends each turn.
+  Thoughts' text and Grok's own notices are left out. A message opens on
+  its first thought or text and ends where a tool call starts, and the call
+  joins it, as the live client (`Ontic.Harness.Grok`) opens and ends
+  messages. Grok's chunks carry no message id, but each names its model
+  stream, so a message is named after the stream it opens in
+  (`message_id/1`), the name the live client gives it, and a page that
+  reattaches mid-turn matches the two. A message that opens on a line
+  naming no stream is named `<session id>:b<byte offset>`.
+  """
+
+  alias Ontic.Attachments
+  alias Ontic.Harness.Grok
+  alias Ontic.Harness.History.Backward
+
+  @window_limit 16 * 1024 * 1024
+  @forbidden_external_segments [
+    "/.config/ontic/",
+    "/.config/mcpd/",
+    "/.ssh/",
+    "/.aws/",
+    "/.gnupg/"
+  ]
+
+  @doc """
+  The id of a message that opens on an update whose `_meta` is `meta`:
+  the model stream it names, `<promptId>:<streamStartMs>`, or nil when it
+  names none. Grok 1.0.70 puts both on every thought, text and tool call
+  update, live and in `updates.jsonl`; one stream is one model reply, whose
+  text comes before its tool calls.
+  """
+  @spec message_id(term()) :: String.t() | nil
+  def message_id(%{"promptId" => prompt, "streamStartMs" => ms})
+      when is_binary(prompt) and prompt != "" and is_integer(ms),
+      do: "#{prompt}:#{ms}"
+
+  def message_id(_meta), do: nil
+
+  @doc "The store file of session `id` started in `cwd` under Grok home `home`."
+  @spec path(Path.t(), Path.t(), String.t()) :: Path.t()
+  def path(home, cwd, id),
+    do:
+      Path.join([home, "sessions", URI.encode(cwd, &URI.char_unreserved?/1), id, "updates.jsonl"])
+
+  @doc """
+  The store file a pointer names: its `store` when that file is there, else
+  the one session directory with its id under the home's sessions.
+  `{:ok, path}`, `{:error, :gone}` or `{:error, {:bad_pointer, why}}`. It
+  opens nothing.
+  """
+  @spec locate(map() | nil) :: {:ok, Path.t()} | {:error, :gone | {:bad_pointer, String.t()}}
+  def locate(%Ontic.Sessions.Session{pointer: pointer, external_path: ext}) do
+    pointer =
+      if is_binary(ext) and is_map(pointer),
+        do: Map.put_new(pointer, "external_path", ext),
+        else: pointer || (is_binary(ext) && %{"external_path" => ext})
+
+    locate(pointer)
+  end
+
+  def locate(%{"home" => "/" <> _ = home, "id" => id} = pointer) when is_binary(id) do
+    if Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9-]*\z/, id) do
+      sessions = Path.expand(Path.join(home, "sessions"))
+
+      stored =
+        case pointer["store"] do
+          "/" <> _ = store -> Path.expand(store)
+          _ -> nil
+        end
+
+      found =
+        if valid_store?(stored, sessions, id) do
+          stored
+        else
+          [sessions, "*", id, "updates.jsonl"]
+          |> Path.join()
+          |> Path.wildcard()
+          |> Enum.find(&valid_store?(&1, sessions, id))
+        end
+
+      cond do
+        found != nil -> {:ok, found}
+        ext = valid_external_path(pointer["external_path"]) -> {:ok, ext}
+        true -> {:error, :gone}
+      end
+    else
+      {:error, {:bad_pointer, "the session id is not a plain id"}}
+    end
+  end
+
+  def locate(%{"external_path" => ext} = pointer)
+      when is_binary(ext) and not is_map_key(pointer, "home") do
+    case valid_external_path(ext) do
+      nil -> {:error, :gone}
+      path -> {:ok, path}
+    end
+  end
+
+  def locate(%{"home" => "/" <> _}),
+    do: {:error, {:bad_pointer, "the pointer names no session id"}}
+
+  def locate(_pointer), do: {:error, {:bad_pointer, "the pointer names no Grok home"}}
+
+  defp valid_store?(file, sessions, id) do
+    is_binary(file) and String.starts_with?(file, sessions <> "/") and
+      Path.basename(file) == "updates.jsonl" and Path.basename(Path.dirname(file)) == id and
+      File.regular?(file)
+  end
+
+  defp valid_external_path("/" <> _ = path) do
+    expanded = Path.expand(path)
+
+    if not String.contains?(path, <<0>>) and
+         Path.extname(expanded) == ".jsonl" and
+         Path.basename(expanded) != "auth.json" and
+         not Enum.any?(@forbidden_external_segments, &String.contains?(expanded, &1)) and
+         File.regular?(expanded) do
+      expanded
+    end
+  end
+
+  defp valid_external_path(_), do: nil
+
+  @doc """
+  The messages of the session a pointer names, in order: `{:ok, messages}` or
+  the error `locate/1` gives. A line that does not decode, such as the
+  last line while Grok writes it, is skipped.
+  """
+  @spec read(map() | nil) :: {:ok, [Ontic.Harness.message()]} | {:error, term()}
+  def read(pointer) do
+    with {:ok, file} <- locate(pointer) do
+      records =
+        file
+        |> File.stream!([], 64 * 1024)
+        |> Stream.transform(
+          fn -> {0, []} end,
+          &forward_lines/2,
+          fn {offset, carry} -> {[{IO.iodata_to_binary(Enum.reverse(carry)), offset}], nil} end,
+          fn _ -> :ok end
+        )
+        |> Stream.map(fn {line, offset} -> decode(line, offset) end)
+        |> Stream.reject(&is_nil/1)
+
+      {:ok, records |> messages(pointer["id"]) |> restore_images(pointer)}
+    end
+  rescue
+    File.Error -> {:error, :gone}
+  end
+
+  defp forward_lines(chunk, {offset, carry}) do
+    case :binary.split(chunk, "\n", [:global]) do
+      [partial] ->
+        {[], {offset, [partial | carry]}}
+
+      [first | rest] ->
+        {complete, [partial]} = Enum.split(rest, -1)
+        first = IO.iodata_to_binary(Enum.reverse(carry, [first]))
+
+        {lines, offset} =
+          Enum.map_reduce([first | complete], offset, fn line, offset ->
+            {{line, offset}, offset + byte_size(line) + 1}
+          end)
+
+        {lines, {offset, [partial]}}
+    end
+  end
+
+  @doc "Read complete turns up to the given byte cursor."
+  def window(pointer, before, from) do
+    with {:ok, path} <- locate(pointer),
+         {:ok, records, page} <-
+           Backward.window(path, before, from, &window_record/2, @window_limit) do
+      {:ok,
+       Map.put(page, :messages, records |> messages(pointer["id"]) |> restore_images(pointer))}
+    end
+  end
+
+  @doc false
+  def read_slice(pointer, start_byte, end_byte)
+      when is_integer(start_byte) and is_integer(end_byte) and end_byte >= start_byte do
+    with {:ok, path} <- locate(pointer),
+         {:ok, bytes} <- read_span(path, start_byte, end_byte - start_byte) do
+      {records, _pos} =
+        bytes
+        |> :binary.split("\n", [:global])
+        |> Enum.reduce({[], start_byte}, fn line, {acc, off} ->
+          next_off = off + byte_size(line) + 1
+
+          case decode(line, off) do
+            nil -> {acc, next_off}
+            record -> {[record | acc], next_off}
+          end
+        end)
+
+      {:ok, records |> Enum.reverse() |> messages(pointer["id"]) |> restore_images(pointer)}
+    end
+  end
+
+  defp read_span(_path, _offset, 0), do: {:ok, ""}
+
+  defp read_span(path, offset, len) do
+    with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
+      try do
+        case :file.pread(file, offset, len) do
+          {:ok, bytes} -> {:ok, bytes}
+          :eof -> {:ok, ""}
+          {:error, reason} -> {:error, reason}
+        end
+      after
+        :file.close(file)
+      end
+    end
+  end
+
+  defp window_record(line, offset) do
+    case decode(line, offset) do
+      {"user_message_chunk", update, _, at, _} = record ->
+        key =
+          case get_in(update, ["_meta", "promptIndex"]) do
+            nil -> offset
+            index -> {:chunks, index}
+          end
+
+        {:prompt, key, at, record}
+
+      nil ->
+        nil
+
+      record ->
+        {:record, record}
+    end
+  end
+
+  @variants ~w(user_message_chunk agent_message_chunk agent_thought_chunk tool_call tool_call_update turn_completed)
+  @variant_bytes Enum.map(@variants, &<<34, &1::binary, 34>>)
+
+  defp decode(line, offset) do
+    if Backward.matches?(line, @variant_bytes) do
+      case Jason.decode(line) do
+        {:ok,
+         %{"params" => %{"update" => %{"sessionUpdate" => variant} = update} = params} = record}
+        when variant in @variants ->
+          {variant, update, message_id(params["_meta"]), at(record, params), offset}
+
+        _ ->
+          nil
+      end
+    end
+  end
+
+  @doc """
+  One `updates.jsonl` line as the fold reads it, or nil for a line it
+  skips; `offset` names a message that opens on a line naming no stream.
+  Lines decode independently, so a caller may decode them in parallel and
+  fold them in order with `fold/2`.
+  """
+  @spec decode_line(String.t(), non_neg_integer()) :: tuple() | nil
+  def decode_line(line, offset), do: decode(line, offset)
+
+  @doc "The messages of session `id`'s decoded lines (`decode_line/2`), in order."
+  @spec fold(Enumerable.t(), String.t()) :: [map()]
+  def fold(records, id), do: messages(records, id)
+
+  defp messages(records, id) do
+    records
+    |> Enum.reduce(
+      %{messages: [], open?: false, tools: %{}, prompt: nil},
+      fn {variant, update, message_id, at, offset}, acc ->
+        step(variant, update, message_id || "#{id}:b#{offset}", at, acc)
+      end
+    )
+    |> finish()
+  end
+
+  @doc "Find a call by scanning backward and folding only its own updates."
+  def call(pointer, id) when is_binary(id) and id != "" do
+    with {:ok, file} <- locate(pointer) do
+      encoded = Jason.encode!(id)
+      init = %{seen_call?: false, events: []}
+
+      case Backward.fold(file, nil, init, fn line, offset, _stop, acc ->
+             cond do
+               Backward.matches?(line, encoded) ->
+                 case decode(line, 0) do
+                   {"tool_call", %{"toolCallId" => ^id} = update, _, _, _} ->
+                     {:cont, %{seen_call?: true, events: [{:call, update} | acc.events]}}
+
+                   {"tool_call_update", %{"toolCallId" => ^id} = update, _, _, _} ->
+                     {:cont, %{acc | events: [{:update, update} | acc.events]}}
+
+                   _ ->
+                     {:cont, acc}
+                 end
+
+               acc.seen_call? and Backward.matches?(line, ~s("user_message_chunk")) ->
+                 {:halt, acc, offset}
+
+               true ->
+                 {:cont, acc}
+             end
+           end) do
+        {:ok, %{seen_call?: true, events: events}, _cursor, _bytes} ->
+          Enum.reduce(events, nil, fn
+            {:call, update}, acc -> tool(update, acc || new_tool(id))
+            {:update, update}, acc when acc != nil -> tool(update, acc)
+            _other, acc -> acc
+          end)
+
+        _ ->
+          nil
+      end
+    else
+      _ -> nil
+    end
+  rescue
+    File.Error -> nil
+  end
+
+  def call(_pointer, _id), do: nil
+
+  @doc "The text a finished call's rawOutput carries: a shell's output, an MCP tool's result."
+  @spec output(map()) :: String.t()
+  def output(%{"output_for_prompt" => text}) when is_binary(text), do: text
+  def output(%{"output" => %{"OkayOutput" => text}}) when is_binary(text), do: text
+  def output(%{"output" => text}) when is_binary(text), do: text
+  def output(%{"output" => %{} = output}), do: Jason.encode!(output)
+  def output(_raw), do: ""
+
+  ## Folding the lines
+
+  defp step("user_message_chunk", %{"content" => %{"text" => text}} = update, id, at, acc)
+       when is_binary(text),
+       do: user_chunk(update, id, at, acc, text)
+
+  defp step("user_message_chunk", %{"content" => %{"type" => "image"}} = update, id, at, acc),
+    do: user_chunk(update, id, at, acc, "")
+
+  defp step("agent_message_chunk", %{"content" => %{"text" => text}}, id, at, acc)
+       when is_binary(text) do
+    case acc.messages do
+      [%{role: :assistant} = last | rest] when acc.open? ->
+        %{acc | messages: [%{last | text: [text | last.text]} | rest]}
+
+      messages ->
+        %{acc | messages: [message(id, :assistant, text, at) | messages], open?: true}
+    end
+  end
+
+  defp step("agent_thought_chunk", _update, id, at, %{open?: false} = acc),
+    do: %{acc | messages: [message(id, :assistant, "", at) | acc.messages], open?: true}
+
+  defp step("tool_call", %{"toolCallId" => call_id} = update, id, at, acc)
+       when is_binary(call_id) do
+    if Map.has_key?(acc.tools, call_id) do
+      step("tool_call_update", update, id, at, acc)
+    else
+      tool = tool(update, new_tool(call_id))
+
+      messages =
+        case acc.messages do
+          [%{role: :assistant} = last | rest] -> [%{last | tools: [call_id | last.tools]} | rest]
+          messages -> [%{message(id, :assistant, "", at) | tools: [call_id]} | messages]
+        end
+
+      %{acc | messages: messages, open?: false, tools: Map.put(acc.tools, call_id, tool)}
+    end
+  end
+
+  defp step("tool_call_update", %{"toolCallId" => call_id} = update, _id, _at, acc)
+       when is_map_key(acc.tools, call_id),
+       do: %{acc | tools: Map.update!(acc.tools, call_id, &tool(update, &1))}
+
+  defp step("turn_completed", _update, _id, _at, acc), do: %{acc | open?: false}
+  defp step(_variant, _update, _id, _at, acc), do: acc
+
+  defp user_chunk(update, id, at, acc, text) do
+    index = get_in(update, ["_meta", "promptIndex"])
+
+    case acc.messages do
+      [%{role: :user} = last | rest] when index != nil and index == acc.prompt ->
+        %{acc | messages: [%{last | text: [text | last.text]} | rest]}
+
+      messages ->
+        %{acc | messages: [message(id, :user, text, at) | messages], open?: false, prompt: index}
+    end
+  end
+
+  # Each update adds what it carries: the name and input once, the output
+  # when the call finishes.
+  defp new_tool(id), do: %{call_id: id, name: "", input: %{}, output: nil, error: false}
+
+  defp tool(update, tool) do
+    meta = get_in(update, ["_meta", "x.ai/tool"]) || %{}
+    raw = if is_map(update["rawInput"]), do: Map.delete(update["rawInput"], "variant"), else: nil
+
+    tool
+    |> name(meta["name"], raw)
+    |> then(fn t -> if raw && t.input == %{}, do: %{t | input: input(raw)}, else: t end)
+    |> finished(update)
+  end
+
+  defp name(tool, "use_tool", %{"tool_name" => name}) when is_binary(name),
+    do: %{tool | name: name}
+
+  defp name(%{name: ""} = tool, name, _raw) when is_binary(name), do: %{tool | name: name}
+  defp name(tool, _name, _raw), do: tool
+
+  defp input(%{"tool_input" => %{} = args}), do: args
+  defp input(raw), do: raw
+
+  defp finished(tool, %{"status" => "completed"} = update),
+    do: %{tool | output: text(update), error: false} |> saved(update)
+
+  defp finished(tool, %{"status" => "failed"} = update),
+    do: %{tool | output: text(update), error: true}
+
+  defp finished(tool, _update), do: tool
+
+  # Grok's image_gen and image_edit name the picture they saved, which
+  # shows inline on reload as it did live (`Grok.saved_images/1`).
+  defp saved(tool, update) do
+    if Grok.image_tool?(tool.name),
+      do: Map.put(tool, :image_sources, Grok.saved_images(update)),
+      else: tool
+  end
+
+  # The saved pictures land in the thread's attachments, as Codex's
+  # history stores its image tool's.
+  defp restore_images(messages, pointer) do
+    session =
+      if Enum.any?(messages, fn m ->
+           Enum.any?(m.tools, &(&1[:image_sources] not in [nil, []]))
+         end),
+         do: Attachments.history_session(pointer, :grok)
+
+    Enum.map(messages, fn message ->
+      Map.update!(message, :tools, fn tools ->
+        Enum.map(tools, fn tool ->
+          case Map.pop(tool, :image_sources) do
+            {[_ | _] = sources, tool} ->
+              Map.put(
+                tool,
+                :images,
+                Attachments.store_sources(session, sources, "Image from agent")
+              )
+
+            {_none, tool} ->
+              tool
+          end
+        end)
+      end)
+    end)
+  end
+
+  defp text(%{"rawOutput" => %{} = raw} = update) do
+    case output(raw) do
+      "" -> content(update)
+      text -> text
+    end
+  end
+
+  defp text(update), do: content(update)
+
+  defp content(%{"content" => content}) when is_list(content) do
+    content
+    |> Enum.map(fn
+      %{"type" => "content", "content" => %{"type" => "text", "text" => text}} -> text
+      _block -> ""
+    end)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n")
+  end
+
+  defp content(_update), do: ""
+
+  defp message(id, role, text, at),
+    do: %{message_id: id, role: role, text: [text], tools: [], at: at}
+
+  defp finish(acc) do
+    acc.messages
+    |> Enum.reverse()
+    |> Enum.map(fn m ->
+      %{
+        m
+        | text: m.text |> Enum.reverse() |> IO.iodata_to_binary(),
+          tools: m.tools |> Enum.reverse() |> Enum.map(&Map.fetch!(acc.tools, &1))
+      }
+    end)
+    |> Enum.reject(&(&1.role == :assistant and &1.text == "" and &1.tools == []))
+  end
+
+  defp at(record, params) do
+    ms = get_in(params, ["_meta", "agentTimestampMs"])
+
+    cond do
+      is_integer(ms) ->
+        ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+
+      is_integer(record["timestamp"]) ->
+        record["timestamp"] |> DateTime.from_unix!() |> DateTime.to_iso8601()
+
+      true ->
+        nil
+    end
+  end
+end

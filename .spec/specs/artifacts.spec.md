@@ -1,0 +1,123 @@
+# Artifacts: everything agents made, in one pane
+
+Agents publish pages to Exoterm, claude.ai and Codex Sites, show widgets and charts in their replies, and write HTML pages and field notes to disk. Each stood only where its call ran, so finding last week's report meant scrolling a thread or remembering which service held it. Only Claude and Codex host pages themselves, and the other harnesses had no line telling them where a page for the owner goes.
+
+ARTIFACTS1 records every publish on its artifact node with where it lives and the turn that made it, and opens them in one searchable pane from a thread, an agent or a project, with a live preview. It also sends the harnesses that host nothing to the owner's own Exoterm service.
+
+Out of scope: deleting or editing an Exoterm, Claude or Codex page from the pane.
+
+```spec-meta
+id: ontic.artifacts
+kind: module
+status: draft
+summary: "Ontic.Artifacts.Capture reads what a completed tool call made (Exoterm through MCP or its CLI, a claude.ai Artifact, a Codex Site, a shown widget or chart, a written page or field note), and Ontic.Turns stores it on the artifact's one node at the turn's end. Ontic.Artifacts lists a thread's, an agent's or a project's artifacts from those nodes and from the parts older sessions showed, searches and filters them, and reads a row's preview: an Exoterm page through Ontic.Artifacts.Exoterm, a local file through the parts' path guard, a widget from its session's storage. OnticWeb.ArtifactsDrawer is the pane: one counted button until opened, then a wide drawer or a tall phone sheet with the list beside the preview, every HTML page in PartComponents' one sandboxed frame. Ontic.Agents.HouseLines tells each harness where a page goes, and Ontic.Runtime.Launch.with_exoterm/3 mounts exoterm-artifacts for Codex, Antigravity and Grok when mcpd serves it."
+surface:
+  - lib/ontic/artifacts.ex
+  - lib/ontic/artifacts/membership.ex
+  - lib/ontic/artifacts/cache.ex
+  - lib/ontic/artifacts/capture.ex
+  - lib/ontic/artifacts/exoterm.ex
+  - lib/ontic_web/live/artifacts_drawer.ex
+decisions:
+  - ontic.decision.artifact_facts_on_node
+  - ontic.decision.one_launch_path
+  - ontic.decision.pointers_not_copies
+  - ontic.decision.mcpd_mount_policy
+  - ontic.decision.test_tiers
+```
+
+```spec-requirements
+- id: ontic.artifacts.capture
+  priority: must
+  statement: "`Ontic.Artifacts.Capture.from_call/3` reads the artifacts a completed call made from its events and its raw input and output, under any harness's name for the tool: an Exoterm `artifact_publish` or `artifact_update` (its JSON answer's id, title, version and URL, made absolute on Exoterm's host), `exoterm artifacts publish` or `update` in a shell (the page URLs it printed), a claude.ai `Artifact` publish or update (its URL with the share token when the output gave one), a Codex Sites `save_site_version`, `save_version_and_deploy_private` or `deploy_site_version` (its site's URL, id, title and version or sha, wherever the answer nests them), a `thread.show_part` widget or chart with its call id and part reference, an .html, .htm or vault .md file written whole by the harness's own tool (Claude's `Write`, Grok's `write`, Antigravity's `write_to_file` or `write_file`) or added by a patch (Codex's `apply_patch`, each added path of its changes) with up to 280 characters of its words, and an image `media.generate_image` made (storing content_type image for raster image extensions .png, .jpg, .jpeg, .gif and .webp, and file otherwise). A read, a list, a draft, an edit of a page that stands, a failed publish and a command that only names a page make none. `Ontic.Turns.artifacts/2` keeps an artifact made twice in a turn once, with the last call's facts."
+- id: ontic.artifacts.linked_facts
+  priority: must
+  statement: "At a turn's end `Ontic.Turns` stores an artifact's facts in its node's props: provider (exoterm, claude_artifact, codex_site, widget, chart, file or field_note), content_type, path, url, external_id, title, version, summary, call_id, part_ref and source for a part, and the thread_id, session_id, turn_seq and last_published_at of the call. One made again keeps its one node, found by its URL, its id at its host, its part or its path, and takes the new call's facts through `Ontic.Ontology.put_props/3`, a change of its own; a version the new call does not name is cleared. One a later turn made again also holds updated. A plain write or a widget of a file that is already published keeps the publish as it was, and a widget's file that is published becomes the page, keeping its part reference and dropping the call it was drawn from. One file published at two URLs is two artifacts, and at any number of URLs as many: a new artifact takes its title as its name only when no standing artifact answers to it by name or alias, else the title with its part reference or its id at its host, so no publish ever lands on another artifact's node."
+- id: ontic.artifacts.scopes
+  priority: must
+  statement: "`Ontic.Artifacts.list/1` answers a scope's artifacts newest first: a thread's are those made in its own sessions' conversations, an agent's those made in any session it ever ran or credited to it, and a project's those that belong to it or were made in its sessions. `count/1` counts the same rows in one query. Each row carries its thread's page and name, and `turn_path/1` opens its turn at `/chat/<thread>?turn=<n>&session=<id>`. A file or URL keeps separate nodes in each domain. Only matching domains contribute to membership. Publishing sessions and migrated credits determine membership independently of graph links. Drafts never appear."
+- id: ontic.artifacts.backfill
+  priority: must
+  statement: "Work from before this stage lists too. A node that holds a path or a URL alone reads its provider from where it lives and its session and turn from its migrated publishing session. `past_parts/2` reads the widgets and charts the scope's 16 newest sessions showed from the harness's own storage, at most 4 seconds each, leaving out drafts and any part a node already holds."
+- id: ontic.artifacts.search
+  priority: must
+  statement: "`Ontic.Artifacts.filter/3` keeps the rows where every word of the query is in the title, URL, path, summary, kind or thread name, in any letter case, within one provider filter: All, Exoterm, Claude, Codex sites, Widgets (widgets and charts) or Files (pages and field notes on disk)."
+- id: ontic.artifacts.exoterm_preview
+  priority: must
+  statement: "`Ontic.Artifacts.Exoterm.read/2` reads a page's source, type and version from Exoterm's API with the harness token, else through mcpd's `artifact_read` where mcpd serves `exoterm-artifacts`, with a 10 second limit, and only reads. An answer is kept in memory for two minutes; an error never is. A refused token, a missing page, no answer, a page too large and a machine with neither way each read as words with what to do, and no error names the token. An id that is not letters, digits and dashes sends no request."
+- id: ontic.artifacts.file_preview
+  priority: must
+  statement: "A local page or Markdown file previews from its own text through `Ontic.Parts.Source.read/3` with bounded reads, so a path that can hold credentials is refused as given and through a link, and at most 2 MB is read. A local raster image (.png, .jpg, .jpeg, .gif or .webp) reads through `Ontic.Parts.Source.read/3` up to 8 MB (`Ontic.Attachments.max_bytes/0`), validates its magic bytes, dimensions and complete container framing through `Ontic.Attachments.inspect_image/1` and format checks against its extension (refusing SVG, truncated, corrupt, mismatched and oversized files), and previews through the authenticated read-only `GET /files/artifacts/:id` route keyed strictly by the active, non-held artifact node id with a `?v=` content digest, `Content-Security-Policy: sandbox; frame-ancestors 'self'`, `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-cache`; raw .svg files never render inline and fall back to facts alone with no local-file notice. A missing file says so. A Claude or Codex page whose file still lies beside it shows that file and says the published page may differ; when the file is gone or has no preview it shows its facts alone, with no failure."
+- id: ontic.artifacts.part_preview
+  priority: must
+  statement: "A row whose provider is widget or chart previews from its call's input, read from the live session or from the harness's own storage, and its file source through the same check the thread uses. When the session no longer holds the call it says so. A widget whose file was published since previews as the published page, whatever session published it."
+- id: ontic.artifacts.page_frame
+  priority: must
+  statement: "Every HTML page the pane shows, from Exoterm or from disk, runs in the widget's frame (`OnticWeb.PartComponents.page/3`): an iframe with sandbox allow-scripts alone over `Ontic.Parts.Html.document/2`, whose policy comes first and loads nothing from the network, with Light and Dark, Desktop and Phone, and Expand. The preview uses the artifact node’s domain or the historical session’s domain, with the same exemption for projectless own agents as the thread. Switching or clearing a preview revokes its registration without affecting the thread. Claude and Codex pages are never framed."
+- id: ontic.artifacts.button
+  priority: must
+  statement: "Closed, the pane is one button with a quiet count when something was made, read in one query off the page and again when a turn makes something, and it holds no row. It sits in a thread's header on the desk and in Session info as Open Artifacts on the phone."
+- id: ontic.artifacts.drawer
+  priority: must
+  statement: "Open, `OnticWeb.ArtifactsDrawer` is a wide sheet from the right on the desk, the list beside the preview, and a 92 percent sheet on the phone, where a picked row takes the list's place under a head that goes back to Artifacts and closes the pane. In a thread it picks This thread, All for <agent>, and Project for a project thread; it searches as they type and filters by provider, with a strip of toggles that scrolls sideways on the phone. A set search carries its own clear control and Clear filters shows while a search or a provider is set. A pick the search or a filter hides clears its pick and preview. A row shows its title, its provider's mark and word, its time on the 24-hour clock, its turn as a link, Copy and Open in the browser, and opens its own right-click menu. A picked HTML page or widget runs in the frame, Markdown reads as prose, a raster image loads asynchronously from `/files/artifacts/:id` inside a bordered well with its dimensions (with browser decode failures turning into `<.failure>` with Try again and Diagnose, and no raw image bytes held in LiveView assigns), and a Claude or Codex page shows its facts with Open and Copy. The facts say its kind, when it was made, or updated once a later turn or version made it again, and the turn it came from, and never a version number. Claude and Codex sites wear their harness's mark and color in the filter, the rows and the facts. A read that fails draws `<.failure>` with Try again and Diagnose, and an empty list `<.empty_state>`. A move to another thread closes it. On thread, project and agent pages the shell hosts the sheet and scrim outside the scrolling main column so they cover the rail."
+- id: ontic.artifacts.entries
+  priority: must
+  statement: "An agent's page and a project's page carry an Artifacts button that opens the pane on all of theirs. Cmd K lists Open Artifacts under Actions on a thread, an agent's page and a project's page, and on no other. An agent's menu on /agents and a thread opened with `?artifacts=1` land with the pane open."
+- id: ontic.artifacts.house_lines
+  priority: must
+  statement: "`Ontic.Agents.HouseLines.text/2` with a `harness:` says where a page, report, dashboard or mockup for the owner goes, and that Ontic collects it in the Artifacts pane by itself: Antigravity and Grok publish it to their Exoterm service, Codex does too for one HTML or Markdown page and uses Codex Sites only for a whole app, and Claude uses its own Artifact tool, or Exoterm when they ask for it. With `exoterm?: true` the line names `mcp__exoterm_artifacts__artifact_publish` before the CLI. A launch passes the harness unless the definition's built-in tools are off or the session is an eval or an extractor."
+- id: ontic.artifacts.exoterm_mount
+  priority: must
+  statement: "`Ontic.Runtime.Launch.with_exoterm/3` skips automatic mounts under native harness policy, including starter Codex with a named profile. Otherwise it adds `exoterm-artifacts` to the mounts a Codex, Antigravity or Grok session launches with when the last look at this machine shows mcpd serving it to the profile Ontic signs for the session (`Ontic.Mcpd.Keys.profile_header/2`), so the session's credentials, gate and MCP check all count it. It never changes the stored definition, adds nothing on a machine without the mount or with mcpd off, nothing twice, and nothing to Claude, to a definition with its built-in tools off, or to an eval or an extractor."
+```
+
+```spec-scenarios
+- id: ontic.artifacts.scenario.published_again
+  covers:
+    - ontic.artifacts.linked_facts
+  given:
+    - "a turn that writes report.html, a later turn that publishes it to Exoterm as Poller report at version 1"
+  when:
+    - "a third turn updates the page to version 2 with a new title, and a fourth writes report.html again"
+  then:
+    - "one artifact node exists, with the file's path and the page's URL, the new title, version 2 and the third turn as its turn"
+- id: ontic.artifacts.scenario.every_session
+  covers:
+    - ontic.artifacts.scopes
+    - ontic.artifacts.drawer
+  given:
+    - "the Triage PM published a page in each of two threads of Support triage, and the chief of staff one in the same project"
+  when:
+    - "the owner opens Artifacts in the first thread, then picks All for Triage PM, then Project"
+  then:
+    - "they see one page, then both of the PM's, each with a link to its turn, then all three"
+- id: ontic.artifacts.scenario.image_preview
+  covers:
+    - ontic.artifacts.file_preview
+    - ontic.artifacts.drawer
+  given:
+    - "an agent generated or linked a local PNG image in a thread, alongside an SVG file and a truncated PNG"
+  when:
+    - "the owner opens Artifacts and picks the PNG, then picks the SVG and the truncated PNG"
+  then:
+    - "the PNG renders inline from the authenticated `/files/artifacts/:id` route with its dimensions and no elsewhere fallback, the SVG stays unrendered and shows its facts alone, and the truncated PNG shows a failure with Try again and Diagnose"
+```
+
+```spec-verification
+- kind: tagged_tests
+  covers:
+    - ontic.artifacts.capture
+    - ontic.artifacts.linked_facts
+    - ontic.artifacts.scopes
+    - ontic.artifacts.backfill
+    - ontic.artifacts.search
+    - ontic.artifacts.exoterm_preview
+    - ontic.artifacts.file_preview
+    - ontic.artifacts.part_preview
+    - ontic.artifacts.page_frame
+    - ontic.artifacts.button
+    - ontic.artifacts.drawer
+    - ontic.artifacts.entries
+    - ontic.artifacts.house_lines
+    - ontic.artifacts.exoterm_mount
+```

@@ -1,0 +1,172 @@
+defmodule Ontic.Turns.EvidenceTest do
+  use Ontic.RuntimeCase, async: true
+  @moduletag :context
+
+  alias Ontic.{FakeHarness, Ontology, Repo, Tools, ToolsHelpers, Turns}
+  alias Ontic.Turns.Evidence
+
+  setup %{seeded: s} do
+    {:ok, node} =
+      Ontology.create_node(:owner, %{
+        kind: :decision,
+        name: "Backup cadence",
+        project_id: s.triage.id
+      })
+
+    {:ok, %{fact: fact}} =
+      Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "status",
+        value: "Weekly",
+        valid_from: DateTime.utc_now(),
+        project_id: s.triage.id
+      })
+
+    %{fact: fact}
+  end
+
+  @tag spec: "ontic.ontology.req.turn_truth"
+  @tag spec: "ontic.runtime.session.req.context_block"
+  test "reset and profile changes rebuild even when the authorized claim is unchanged", %{
+    seeded: s,
+    fact: fact
+  } do
+    session = %{project_id: s.triage.id, harness: :claude, profile: "work"}
+    prompt = %{text: "continue", context: nil}
+    {_, first} = Ontic.Context.TruthSet.prompt(session, prompt, nil)
+
+    assert {%{context: nil}, %{sent: []}} =
+             Ontic.Context.TruthSet.prompt(session, prompt, first.snapshot)
+
+    {reset, _} = Ontic.Context.TruthSet.prompt(session, prompt, nil)
+    assert reset.context =~ fact.ref
+
+    {changed, delivery} =
+      Ontic.Context.TruthSet.prompt(
+        %{session | harness: :codex, profile: "team"},
+        prompt,
+        first.snapshot
+      )
+
+    assert changed.context =~ "Access changed"
+    assert changed.context =~ fact.ref
+    assert delivery.retained == []
+  end
+
+  @tag spec: "ontic.ontology.req.turn_truth"
+  @tag spec: "ontic.runtime.session.req.context_block"
+  test "unchanged turns retain citations until the brief withdraws the claim", %{
+    seeded: s,
+    log: log,
+    fact: fact
+  } do
+    id = start!(s.pm, harness: :claude, profile: "work", model: "sonnet")
+    say!(id, "first", "first")
+    await_status(id, :idle)
+    assert List.last(FakeHarness.prompts(log))["text"] =~ "Weekly"
+    say!(id, "again", "!reply [[#{fact.ref}]]")
+    await_status(id, :idle)
+    refute List.last(FakeHarness.prompts(log))["text"] =~ "Weekly"
+    ref = fact.ref
+
+    assert %{brief: 0, retained: n, cited: 1, cited_refs: [^ref]} =
+             Evidence.receipts([{id, 2}])[{id, 2}]
+
+    assert n > 0
+    {:ok, _} = Ontology.correct(:owner, fact.id, %{value: "Daily"})
+    say!(id, "changed", "!reply [[#{fact.ref}]]")
+    await_status(id, :idle)
+    text = List.last(FakeHarness.prompts(log))["text"]
+    assert text =~ "Withdrawn"
+    assert text =~ "Daily"
+    assert Repo.get_by!(Ontic.Sessions.Turn, session_id: id, seq: 3).cited_refs == []
+  end
+
+  @tag spec: "ontic.ontology.req.turn_truth"
+  test "a work turn credits neither personal facts nor a real ref supplied only by the user", %{
+    seeded: s,
+    log: log,
+    fact: fact
+  } do
+    {:ok, home} = Ontic.Projects.create(:owner, %{name: "Private", domain: :personal})
+
+    {:ok, secret} =
+      Ontology.create_node(:owner, %{
+        kind: :decision,
+        name: "Private cadence",
+        project_id: home.id
+      })
+
+    {:ok, %{fact: hidden}} =
+      Ontology.assert(:owner, %{
+        subject_id: secret.id,
+        predicate: "status",
+        value: "Private value",
+        project_id: home.id,
+        valid_from: DateTime.utc_now()
+      })
+
+    id = start!(s.pm, harness: :claude, profile: "work", model: "sonnet")
+    {:ok, %{fact: corrected}} = Ontology.correct(:owner, fact.id, %{value: "Daily"})
+    say!(id, "user-ref", "!reply [[#{hidden.ref}]] [[#{fact.ref}]]")
+    await_status(id, :idle)
+    [brief, _] = String.split(List.last(FakeHarness.prompts(log))["text"], "</ontic-context>")
+    assert brief =~ corrected.ref
+    refute brief =~ hidden.ref
+    refute brief =~ fact.ref
+    assert Repo.get_by!(Ontic.Sessions.Turn, session_id: id, seq: 1).cited_refs == []
+
+    refute Repo.exists?(
+             from e in Evidence, where: e.session_id == ^id and e.ref in ^[hidden.ref, fact.ref]
+           )
+
+    # Even a saved pin from before a domain change must not reveal this fact.
+    Evidence.record(id, 1, :tool, [Ontic.Context.TruthSet.pin(hidden, "decision")])
+    assert %{read: 0} = Evidence.receipts([{id, 1}], :all)[{id, 1}]
+    assert %{} == Evidence.receipts([{id, 1}], :personal)
+  end
+
+  @tag spec: "ontic.ontology.req.turn_truth"
+  @tag spec: "ontic.tools.served_refs_recorded"
+  test "a failed served-ref write rolls back tool evidence", %{seeded: s, fact: fact} do
+    session = ToolsHelpers.session!(s.pm)
+    ctx = ToolsHelpers.ctx(session)
+
+    # Shadow only this sandbox connection's table, leaving other tests alone.
+    Repo.query!(
+      "CREATE TEMP TABLE served_refs (LIKE public.served_refs INCLUDING ALL, CHECK (false)) ON COMMIT DROP"
+    )
+
+    assert_raise Postgrex.Error, ~r/check_violation/, fn ->
+      Tools.call(ctx, "ontology_get", %{"id" => fact.ref})
+    end
+
+    assert [] == Evidence.credited(session.id, 1, [fact.ref])
+    assert [] == Tools.served_refs(session.id, 1)
+  end
+
+  @tag spec: "ontic.ontology.req.turn_truth"
+  @tag spec: "ontic.tools.uncited_turn_marked"
+  test "a repeated tool read counts once and an invented marker earns nothing", %{
+    seeded: s,
+    fact: fact
+  } do
+    session = ToolsHelpers.session!(s.pm)
+    ctx = ToolsHelpers.ctx(session)
+
+    for _ <- 1..2 do
+      assert {:ok, _} = Tools.call(ctx, "ontology_get", %{"id" => fact.ref})
+    end
+
+    assert %{cited: [], uncited: true} =
+             Turns.check(session, 1, [{:text_delta, %{text: "[[f-7k2q9mx]]"}}])
+
+    key = {session.id, 1}
+    assert %{brief: 0, read: 1, cited: 0, changed: 0} = Evidence.receipts([key])[key]
+
+    assert Repo.get_by!(Evidence, session_id: session.id).digest ==
+             Ontic.Context.TruthSet.digest(fact)
+
+    assert [] == Ontic.Context.TruthSet.returned(%{text: "[[#{fact.ref}]]"})
+  end
+end

@@ -1,0 +1,455 @@
+defmodule OnticWeb.Inspector do
+  @moduledoc "The thread inspector's navigation and usage windows."
+  use OnticWeb, :html
+
+  alias Ontic.Usage.Pace
+
+  attr :tab, :string, required: true
+
+  attr :close, :any, default: "close_inspector"
+  attr :close_id, :string, default: "inspector-close"
+
+  attr :phone_tabs_only, :boolean,
+    default: false,
+    doc: "on the phone the tabs head the sheet and the title row is for screen readers"
+
+  attr :back, :map,
+    default: nil,
+    doc:
+      "a detail pushed inside the sheet, %{label, event}: on the phone its Back takes the tabs' place"
+
+  def tabs(assigns) do
+    # Four tabs (Activity | Ledger | Context | Usage) staying within STYLE.md's
+    # 2-5 segmented cap. Activity uses value "evidence" so existing evidence
+    # links and shortcuts land on the Activity tab seamlessly.
+    selected =
+      case assigns.tab do
+        tab when tab in ~w(work evidence artifacts) -> "evidence"
+        "ledger" -> "ledger"
+        "context" -> "context"
+        _ -> "usage"
+      end
+
+    assigns = assign(assigns, :selected, selected)
+
+    ~H"""
+    <%!-- On the phone the sheet's head is its grab bar and tabs
+         (docs/design/STYLE.md, Phone sheets); its Close shows when focus
+         reaches it, and a drag down, a tap outside or Back closes it. --%>
+    <div class={[
+      "flex shrink-0 items-center justify-between px-3",
+      @phone_tabs_only && "max-desk:not-focus-within:sr-only"
+    ]}>
+      <h2 id="inspector-title" class="text-body font-semibold">Inspector</h2>
+      <span :if={@tab in ~w(evidence work)} id="evidence-jump" class="ml-auto" />
+      <.icon_button id={@close_id} label="Close" icon="hero-x-mark" phx-click={@close} />
+    </div>
+    <div
+      :if={@back}
+      id="inspector-back-row"
+      data-sheet-step
+      class="flex shrink-0 items-center px-1 desk:hidden"
+    >
+      <.button
+        id="inspector-back"
+        intent={:tertiary}
+        size="sm"
+        phx-click={@back.event}
+        data-sheet-back
+      >
+        <.icon name="hero-chevron-left" class="size-4" /> {@back.label}
+      </.button>
+    </div>
+    <div class={["shrink-0 p-2", @back && "max-desk:hidden"]}>
+      <.segmented
+        id="inspector-tabs"
+        label="Inspector"
+        size="sm"
+        value={@selected}
+        name="tab"
+        on_pick="inspect_tab"
+        options={tab_options()}
+      />
+    </div>
+    """
+  end
+
+  @doc """
+  Inspector's stand-in on the phone (docs/design/STYLE.md, Phone sheets):
+  the tabs with none current over Loading, which shows from the tap until
+  the server renders Inspector in its place. It reads no assigns.
+  """
+  def opening(assigns) do
+    ~H"""
+    <div class="shrink-0 p-2" inert>
+      <.segmented
+        id="inspector-opening-tabs"
+        label="Inspector"
+        size="sm"
+        value={nil}
+        name="tab"
+        options={for o <- tab_options(), do: %{o | value: String.downcase(o.label)}}
+      />
+    </div>
+    <div
+      id="inspector-opening-loading"
+      role="status"
+      class="flex items-center gap-2 border-b border-line px-4 py-2 text-meta text-graphite"
+    >
+      <.spinner size="sm" /> Loading
+    </div>
+    """
+  end
+
+  defp tab_options,
+    do: [
+      %{label: "Activity", value: "evidence"},
+      %{label: "Ledger", value: "ledger"},
+      %{label: "Context", value: "context"},
+      %{label: "Usage", value: "usage"}
+    ]
+
+  defp options(labels), do: Enum.map(labels, &%{label: &1, value: String.downcase(&1)})
+
+  attr :profiles, :list, required: true
+  attr :pin, :string, default: nil
+  attr :selected, :string, default: nil
+  attr :reveal, :integer, default: 0
+
+  attr :now, :any, required: true
+
+  def usage(assigns) do
+    ~H"""
+    <div data-reveal-scope class="grid min-w-0 content-start gap-3 overflow-y-auto px-3 pb-safe-sheet">
+      <.segmented
+        :if={@pin}
+        id="usage-domain"
+        label="Usage domain"
+        size="sm"
+        value={@pin}
+        name="pin"
+        on_pick="usage_domain"
+        options={[%{value: "auto", label: "Follow thread"} | options(~w(Personal Work All))]}
+      />
+      <.empty_state :if={@profiles == []} id="usage-empty" icon="hero-chart-pie">
+        No limits reported for this domain.
+      </.empty_state>
+      <section
+        :for={profile <- @profiles}
+        id={"profile-" <> key(profile)}
+        aria-current={key(profile) == @selected && "true"}
+        class={[current_bar(:row), "grid min-w-0 gap-2 px-2 py-1 text-meta text-graphite"]}
+      >
+        <.reveal
+          :if={key(profile) == @selected}
+          id="usage-reveal"
+          target={"profile-" <> key(profile)}
+          key={"#{@selected}-#{@reveal}"}
+        />
+        <h3 class="flex items-center gap-2 text-body font-semibold text-ink">
+          <.harness_mark harness={profile.harness} class="size-4" />
+          <span class="min-w-0 truncate" title={name(profile)}>{name(profile)}</span>
+          <.domain_tag
+            :if={profile.domain}
+            domain={profile.domain}
+            class="ml-auto shrink-0 text-caption"
+          />
+        </h3>
+        <% limits = Ontic.Usage.visible_limits(profile) %>
+        <% credits = Ontic.Usage.credits(profile) %>
+        <p :if={profile.error}>Unavailable</p>
+        <p :if={is_nil(profile.error) and limits == [] and credits == []}>
+          {Ontic.Agents.Presence.word(:idle)}
+        </p>
+        <.usage_window
+          :for={{w, i} <- Enum.with_index(limits)}
+          id={"usage-#{key(profile)}-#{i}"}
+          w={w}
+          now={@now}
+          divider={i > 0 and i == length(profile.windows)}
+        />
+        <p :for={credit <- credits} class="wrap-anywhere tabular-nums">
+          Extra credits{if credit.state == :blocked, do: " · Blocked"}{if credit.detail != "",
+            do: " · " <> credit.detail}
+        </p>
+      </section>
+      <.button navigate="/usage" id="inspector-usage-link">Open Usage</.button>
+    </div>
+    """
+  end
+
+  defp usage_window(%{w: w} = assigns) do
+    label =
+      cond do
+        w.limit == "default" -> w.window
+        String.downcase(to_string(w.limit)) == String.downcase(to_string(w.window)) -> w.window
+        true -> w.limit <> " · " <> w.window
+      end
+
+    assigns = assign(assigns, label: label, status: Pace.status_words(w))
+
+    ~H"""
+    <div
+      class={["grid min-w-0 gap-1 tabular-nums", @divider && "border-t border-line pt-2"]}
+      data-state={@w.state}
+    >
+      <%= if @w.state in [:inactive, :error] or (is_nil(@w.used) and @w.state != :blocked) do %>
+        <p>{@label} · {if @w.state == :inactive, do: state(@w), else: "Unavailable"}</p>
+      <% else %>
+        <div
+          class="flex flex-wrap items-baseline justify-between gap-x-1 text-caption"
+          data-level={Pace.level(@w)}
+        >
+          <span class={[
+            "wrap-anywhere font-semibold",
+            if(Pace.tone(@w) == :stuck, do: "text-stuck-ink", else: "text-ink")
+          ]}>
+            {@label} {round(@w.used || 100)}%{if @status, do: " · " <> @status}
+          </span>
+          <span :if={@w.ends_at} class="ml-auto">{Ontic.Stamp.deadline(@w.ends_at, @now)}</span>
+        </div>
+        <.meter
+          id={@id}
+          label={@label <> " used"}
+          value={@w.used || 100}
+          mark={@w.elapsed}
+          tone={Pace.tone(@w)}
+        />
+      <% end %>
+    </div>
+    """
+  end
+
+  defp state(%{state: :inactive}), do: Ontic.Agents.Presence.word(:idle)
+  defp state(%{state: :error}), do: "Unavailable"
+  defp state(w), do: Pace.status_words(w) || "Room"
+
+  def key(p), do: "#{p.harness}-" <> Base.url_encode64(p.profile, padding: false)
+  defp name(p), do: harness_text(p.harness) <> " · " <> p.profile
+
+  attr :profiles, :list, required: true
+  attr :placement, :atom, values: [:thread, :link, :more], default: :thread
+
+  attr :active, :any, default: nil
+
+  def rings(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :profiles,
+        Enum.sort_by(assigns.profiles, &({&1.harness, &1.profile} != assigns.active))
+      )
+
+    ~H"""
+    <.button
+      :for={p <- @profiles}
+      id={if @placement == :more, do: "more-ring-" <> key(p), else: "toolbar-ring-" <> key(p)}
+      intent={:tertiary}
+      class={[current_bar(:row), "size-(--o-hit) shrink-0 p-0!"]}
+      aria-current={@active == {p.harness, p.profile} && "true"}
+      {ring_action(@placement, p)}
+      title={summary(p)}
+      aria-label={summary(p)}
+    >
+      <.ring profile={p} />
+    </.button>
+    """
+  end
+
+  defp ring_action(:thread, p),
+    do: %{"phx-click" => "inspect_tab", "phx-value-tab" => "usage", "phx-value-profile" => key(p)}
+
+  defp ring_action(:more, p),
+    do: %{navigate: usage_path(key(p)), "phx-click": close_sheet("more-sheet")}
+
+  defp ring_action(:link, p), do: %{navigate: usage_path(key(p))}
+
+  defp usage_path(key), do: ~p"/usage?profile=#{key}"
+
+  def ring_profiles(profiles),
+    do: Enum.filter(profiles, &(is_nil(&1[:error]) and slots(&1) != []))
+
+  attr :profiles, :list, required: true
+  attr :runs, :map, required: true
+
+  attr :label, :string,
+    default: nil,
+    doc: "words after the ring, which make it a full-width row, as in thread More"
+
+  attr :sheet, :string,
+    default: nil,
+    doc: "the sheet the ring sits in, which closes before the Inspector opens"
+
+  def smart_ring(assigns) do
+    assigns = assign(assigns, :profiles, ring_profiles(assigns.profiles))
+
+    ~H"""
+    <.phone_ring
+      :if={@profiles != []}
+      profiles={@profiles}
+      runs={@runs}
+      label={@label}
+      sheet={@sheet}
+    />
+    """
+  end
+
+  defp phone_ring(%{profiles: profiles, runs: runs} = assigns) do
+    own = Enum.find(profiles, &(&1.harness == runs[:harness] and &1.profile == runs[:profile]))
+
+    ranked =
+      for p <- profiles, {w, _} <- slots(p), w.state != :inactive, do: Map.put(w, :owner, p)
+
+    ranked = Pace.closest_first(ranked)
+    shown = own || List.first(ranked, %{owner: hd(profiles)}).owner
+    alert = Enum.any?(ranked, &(&1.owner != shown and Pace.level(&1) in [:near, :used_up]))
+
+    summary =
+      summary(shown) <> if(alert, do: ", another profile near or at its limit", else: "")
+
+    assigns =
+      assign(assigns,
+        shown: shown,
+        alert: alert,
+        summary: if(assigns.label, do: assigns.label <> ": " <> summary, else: summary),
+        click:
+          JS.push(if(assigns.sheet, do: close_sheet(assigns.sheet), else: %JS{}), "inspect_tab")
+      )
+
+    ~H"""
+    <div id="usage-rings" class="shrink-0 desk:hidden">
+      <.button
+        id={"usage-ring-" <> key(@shown)}
+        intent={:tertiary}
+        class={
+          if @label,
+            do: "relative w-full justify-start! gap-2 pl-0!",
+            else: "relative size-(--o-hit) p-0!"
+        }
+        phx-click={@click}
+        phx-value-tab="usage"
+        phx-value-profile={key(@shown)}
+        aria-label={@summary}
+        title={@summary}
+      >
+        <.ring profile={@shown} />
+        <span :if={@label}>{@label}</span>
+        <span
+          :if={@alert}
+          id="usage-alert"
+          aria-hidden="true"
+          class={[
+            "absolute top-0 size-2 rounded-full bg-turn-ink",
+            if(@label, do: "left-9", else: "right-0")
+          ]}
+        />
+      </.button>
+    </div>
+    """
+  end
+
+  defp summary(p) do
+    windows =
+      for {w, _} <- slots(p) do
+        used =
+          if is_number(w.used) and w.state != :inactive, do: "#{round(w.used)}% used · ", else: ""
+
+        "#{w.window} #{used}#{state(w)}"
+      end
+
+    Enum.join([name(p) | windows], ", ")
+  end
+
+  defp slots(p) do
+    windows =
+      p.windows
+      |> Enum.filter(&(Map.get(&1, :limit, "default") in [nil, "default"]))
+      |> Enum.reject(&(&1.state == :error or (&1.state == :ok and is_nil(&1.used))))
+      |> Pace.closest_first()
+
+    for {names, radius} <- [{["7d", "30d"], 40}, {["5h"], 25}],
+        w = Enum.find(windows, &(&1.window in names)),
+        do: {w, radius}
+  end
+
+  defp ring(assigns) do
+    ~H"""
+    <span class="relative grid size-11 shrink-0 place-items-center" aria-hidden="true">
+      <svg viewBox="-5 -5 110 110" fill="none" class="absolute inset-0 size-full">
+        <.track :for={{w, r} <- slots(@profile)} w={w} r={r} />
+      </svg>
+      <.harness_mark harness={@profile.harness} class="size-3 translate-y-1" />
+    </span>
+    """
+  end
+
+  defp track(%{w: w, r: r} = assigns) do
+    level = if w.state == :inactive, do: :idle, else: Pace.level(w) || :room
+    gap = if r == 25, do: 64, else: 44
+    sweep = 360 - 2 * gap
+    used = if level == :used_up, do: 100, else: clamp(w.used)
+    stop = gap + sweep * used / 100
+    tick = if level != :idle && is_number(w.elapsed), do: gap + sweep * clamp(w.elapsed) / 100
+    assigns = assign(assigns, level: level, gap: gap, stop: stop, tick: tick)
+
+    ~H"""
+    <g data-window={@w.window} data-level={@level} stroke="currentColor" class="text-edge">
+      <path
+        d={arc(@r, @gap, 360 - @gap)}
+        stroke-width="3"
+        stroke-dasharray={@level == :idle && "1 7"}
+        stroke-linecap="round"
+      />
+      <path
+        :if={@level != :idle && @stop > @gap}
+        class={if @level == :used_up, do: "text-stuck-ink", else: "text-graphite"}
+        d={arc(@r, @gap, @stop)}
+        stroke-width="6"
+        stroke-dasharray={@level == :ahead && "8 4"}
+      />
+      <path
+        :if={@level == :near}
+        class="text-graphite"
+        fill="currentColor"
+        d={teeth(@r, @gap, @stop)}
+      />
+      <g :if={@tick} transform={"rotate(#{@tick} 50 50)"}>
+        <path
+          :for={{color, width} <- [{"text-canvas", 7}, {"text-ink", 3}]}
+          class={color}
+          d={"M50 #{50-@r-6}v12"}
+          stroke-width={width}
+        />
+      </g>
+      <text
+        x="50"
+        y={if @r == 40, do: 21, else: 46}
+        text-anchor="middle"
+        fill="currentColor"
+        stroke="none"
+        class="text-ink"
+        font-size="23"
+        font-weight="bold"
+      >
+        {@w.window}
+      </text>
+    </g>
+    """
+  end
+
+  defp clamp(n), do: min(100, max(0, n || 0))
+
+  defp point(r, degrees) do
+    a = degrees * :math.pi() / 180
+    "#{Float.round(50 + r * :math.sin(a), 2)} #{Float.round(50 - r * :math.cos(a), 2)}"
+  end
+
+  defp arc(r, a, b),
+    do: "M#{point(r, a)} A#{r} #{r} 0 #{if b - a > 180, do: 1, else: 0} 1 #{point(r, b)}"
+
+  defp teeth(r, a, b) do
+    for angle <- (a + 6)..(trunc(b) - 6)//14, into: "" do
+      "M#{point(r + 2, angle - 5)} L#{point(r + 8, angle)} L#{point(r + 2, angle + 5)}Z"
+    end
+  end
+end

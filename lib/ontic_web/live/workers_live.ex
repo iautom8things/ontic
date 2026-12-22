@@ -1,0 +1,2118 @@
+defmodule OnticWeb.WorkersLive do
+  @moduledoc """
+  /workers (ontic.workers.page_lists_workers): one `#worker-<ticket_ref>`
+  object per worker (`OnticWeb.WorkerComponents`), and with
+  `?project=<slug>` only that project's. The worker that needs the owner comes
+  first (an open hold or an unanswered report), then running, starting and
+  queued ones, then merged and stopped ones. A stats line counts running,
+  stuck, and merged or stopped workers. Workers whose turn ended on a quota
+  or an expired login sit under "Turns that ended early" with Retry through
+  the workers.start path.
+
+  `#start-worker` opens the setup object `#worker-setup`, whose picker
+  applies the domain rule. It starts from a bw ticket or, with Ad-hoc brief
+  picked, from a brief on a listed repo (ontic.workers.prompt_workers).
+  On a Mac with the devbox, a Local or Devbox choice says where the code
+  lives (ontic.workers.devbox_target), read from config with no command
+  run; Devbox is disabled with its reason for a repo outside its domain.
+  Retry runs a worker again the way it first ran (`Workers.retry/3`).
+  Stop, Dismiss (a stop on a worker whose turn ended early), Start now
+  anyway, Start worker and Retry go through `Ontic.Workers` with the owner
+  as the actor; a stop's toast has no Undo. Watch PR and Stop watching PR in a card's More details go
+  through `Ontic.PrWatcher` (ontic.workers.pr_watch). The page subscribes
+  to the workers table's changes, the workers' live activity, PR watch
+  changes and the attention topic (holds and items), and never polls;
+  the running and waiting times advance on the page.
+
+  Under a domain focus other than All (`OnticWeb.DomainFocus`) the page
+  hides the other domain's workers, by their project's domain, else their
+  session's or their own, and says how many with Show all. A worker's
+  thread opens from its link under any focus.
+
+  The owner's other machines' workers show here too, read only, from their
+  last snapshots (ontic.workers.federated_list): each as
+  `#worker-<instance>--<ref>` with the machine's `<.instance_tag>`, its live
+  Last action, its track stage and that machine's slot count, and "N more
+  on <machine>" when its snapshot left some out. A Machine filter
+  (`<.segmented>`: All, this machine, then up to three peers) narrows the
+  page to one machine and keeps its pick in `?instance=<name>`.
+
+  A peer's card carries Stop, Start now anyway (Try again on one that did
+  not start) and Retry on a turn that ended early, each sent to that
+  machine through `Ontic.Fleet.Remote.operate_worker/3` within 5 seconds
+  and never retried, and off while the machine is out of reach
+  (ontic.workers.remote_operator). The setup's Machine choice
+  (ontic.workers.setup_machine), this machine by default, says where a new
+  worker runs: a peer's harnesses and profiles come from its snapshot,
+  its ticket lookup asks that machine, and its start goes there. A ticket
+  no board on the picked machine holds, but another machine's does, offers
+  one tap, "Switch to <machine>", which picks that machine; nothing picks
+  it on its own. A ticket another machine already runs a worker on says
+  so, and Start worker becomes "Start another on <machine>"
+  (ontic.workers.cross_host_duplicate).
+  """
+  use OnticWeb, :live_view
+
+  import OnticWeb.ShellComponents, only: [focus_note: 1, page: 1, page_head: 1]
+  import OnticWeb.WorkerComponents
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Agents, Flows, Holds, Projects, Repo, Workers}
+  alias Ontic.Agents.Presence
+  alias Ontic.Agents.Version
+  alias Ontic.Bw.Store
+  alias OnticWeb.WorkerCards
+  import OnticWeb.WorkerCards, only: [prepare_cards: 2, clock_targets: 1]
+  alias Ontic.Fleet.Remote
+  alias Ontic.Repos.Catalog
+  alias Ontic.Workers.Tickets
+
+  alias OnticWeb.{
+    AgentLive.Grid,
+    DomainFocus,
+    FlowView,
+    PrWatchView,
+    ThreadComponents,
+    ThreadGuard
+  }
+
+  alias OnticWeb.ThreadLive.Thread
+
+  @finished_limit 20
+  @finished_states [:merged, :stopped, :ended]
+  @coalesce 150
+  @worker_tables ~w(workers sessions holds pending_items agents agent_versions projects profile_domains)
+  @elsewhere_ms 1_500
+  @lookup_failed {:failed, "The ticket lookup did not finish."}
+  @wrong_board "This machine could not confirm the selected board for this ticket."
+  @expired_board "This board is no longer available. Open the ticket from its current board."
+
+  @impl Phoenix.LiveView
+  def mount(_params, _session, socket) do
+    if connected?(socket) do
+      for topic <- ["workers", Workers.Server.topic(), "attention", "bw:tickets", Flows.topic()],
+          do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
+
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.PrWatcher.topic())
+    end
+
+    {:ok,
+     socket
+     |> assign(
+       setup: nil,
+       retries: %{},
+       picks: %{},
+       reload?: false,
+       page_ready?: false,
+       cap: Workers.cap(),
+       cards: %{},
+       early: [],
+       local_flows: [],
+       remote_flows: [],
+       shown_flows: [],
+       expanded_flows: MapSet.new(),
+       hidden: 0,
+       clock_targets: [],
+       stats: nil,
+       finished_cursor: nil,
+       finished_count: 0,
+       more_finished: 0,
+       instance: nil,
+       local: Ontic.Instances.name(),
+       ctx: nil,
+       pr_detail_group: nil
+     )
+     |> put_remote()
+     |> put_private(:flow_refresh_timer, nil)
+     |> stream_configure(:workers, dom_id: &("worker-" <> &1.id))
+     |> stream(:workers, [])}
+  end
+
+  @impl Phoenix.LiveView
+  def handle_params(params, _uri, socket) do
+    project =
+      case params["project"] do
+        slug when is_binary(slug) and slug != "" -> Projects.get_by_slug(slug, as: :owner)
+        _ -> nil
+      end
+
+    {:noreply,
+     socket
+     |> assign(:instance, instance_param(params["instance"], socket))
+     |> assign(:status, OnticWeb.WorkerComponents.status_key(params["status"]))
+     |> reset_index(project)
+     |> scope_remote()
+     |> then(&if(connected?(&1), do: load_async(&1), else: &1))}
+  end
+
+  # ?instance= names this machine or a peer; anything else reads All.
+  defp instance_param(name, socket) when is_binary(name) do
+    if name == socket.assigns.local or Enum.any?(socket.assigns.peers, &(&1 == name)),
+      do: name
+  end
+
+  defp instance_param(_name, _socket), do: nil
+
+  # The peers' workers from their last snapshots, read from memory.
+  defp put_remote(socket) do
+    peers = Ontic.Fleet.Store.list()
+
+    enabled = Enum.filter(peers, & &1.enabled)
+
+    assign(socket,
+      peers: Enum.map(enabled, & &1.name),
+      machines: machine_options(socket.assigns.local, enabled),
+      remote: Remote.workers(peers),
+      remote_flows: FlowView.remote_flows(peers),
+      truncated: Remote.truncated(peers)
+    )
+  end
+
+  # The setup's Machine choice: this machine, then up to four peers, each
+  # off while it is out of reach.
+  defp machine_options(local, peers) do
+    [%{value: local, label: local}] ++
+      for peer <- Enum.take(peers, 4) do
+        %{
+          value: peer.name,
+          label: peer.name,
+          disabled: Remote.down?(peer),
+          reason: "#{peer.name} is out of reach."
+        }
+      end
+  end
+
+  defp up_machines(socket),
+    do: for(%{value: name} = m <- socket.assigns.machines, !m[:disabled], do: name)
+
+  # The Machine filter's options: All, this machine, then up to three peers.
+  defp instance_options(local, peers) do
+    [%{value: "all", label: "All"}, %{value: local, label: local}] ++
+      Enum.map(Enum.take(peers, 3), &%{value: &1, label: &1})
+  end
+
+  defp local?(instance, local), do: instance in [nil, local]
+
+  # The stats line counts the workers the page shows: this machine's when
+  # the filter includes it, plus the other machines' it lists.
+  defp shown_counts(stats, local?, remote) do
+    zero = %{running: 0, idle: 0, waiting: 0, broken: 0, over: 0, finished: 0, total: 0}
+    base = if local?, do: stats, else: zero
+
+    Enum.reduce(remote, base, fn worker, counts ->
+      counts = Map.update!(counts, :total, &(&1 + 1))
+
+      case Workers.index_status(worker.state) do
+        nil -> counts
+        key -> Map.update!(counts, key, &(&1 + 1))
+      end
+    end)
+  end
+
+  defp more_text(1, name), do: "1 more worker on #{name} isn't shown here."
+  defp more_text(n, name), do: "#{n} more workers on #{name} aren't shown here."
+
+  defp lead(%{lead_agent_id: id}) when is_binary(id) do
+    case Agents.get(id) do
+      %{name: name} -> name
+      nil -> "The project's PM"
+    end
+  end
+
+  defp lead(%{}), do: "The project's PM"
+  defp lead(nil), do: "Each project's PM"
+
+  defp reset_index(socket, project) do
+    socket =
+      assign(socket,
+        project: project,
+        lead: lead(project),
+        finished_cursor: nil,
+        finished_count: 0
+      )
+
+    if socket.assigns.setup && socket.assigns.setup.draft_key != draft_key(socket),
+      do: dismiss_setup(socket),
+      else: socket
+  end
+
+  defp dismiss_setup(socket), do: socket |> cancel_async(:ticket_lookup) |> assign(setup: nil)
+
+  defp draft_key(socket) do
+    domain = DomainFocus.wall(socket.assigns.domain_focus)
+    "ontic:worker:#{domain}:#{project_id(socket) || "all"}"
+  end
+
+  defp load_async(socket) do
+    project_id = project_id(socket)
+    cursor = socket.assigns.finished_cursor
+    mode = if cursor, do: :refresh, else: :initial
+    domain = DomainFocus.wall(socket.assigns.domain_focus)
+    status = socket.assigns.status
+
+    start_async(socket, :load_workers, fn ->
+      {views, raw_counts, local_flows} =
+        Repo.read_many([
+          fn -> Workers.index(project_id, cursor, @finished_limit, mode, domain, status) end,
+          fn -> Workers.index_counts(project_id) end,
+          fn -> fetch_local_flows(project_id, domain) end
+        ])
+
+      {views, raw_counts, local_flows, cursor, domain, status}
+    end)
+  end
+
+  defp load(socket) do
+    project_id = project_id(socket)
+    cursor = socket.assigns.finished_cursor
+    mode = if cursor, do: :refresh, else: :initial
+
+    domain = DomainFocus.wall(socket.assigns.domain_focus)
+    status = socket.assigns.status
+
+    {views, raw_counts, local_flows} =
+      Repo.read_many([
+        fn -> Workers.index(project_id, cursor, @finished_limit, mode, domain, status) end,
+        fn -> Workers.index_counts(project_id) end,
+        fn -> fetch_local_flows(project_id, domain) end
+      ])
+
+    apply_loaded(socket, views, raw_counts, local_flows, cursor, domain, status)
+  end
+
+  defp apply_loaded(socket, views, raw_counts, local_flows, cursor, domain, status) do
+    finished = views |> Enum.filter(&finished?/1) |> Enum.sort_by(&order/1)
+    {early, cards} = Enum.split_with(views, &(&1.state == :ended_early))
+    cards = cards |> prepare_cards(socket.assigns.domain_focus) |> Enum.sort_by(&order/1)
+    {stats, hidden} = counts(raw_counts, domain, status)
+
+    socket =
+      Enum.reduce(early, socket, fn view, socket ->
+        if Map.has_key?(socket.assigns.retries, view.id),
+          do: socket,
+          else: retry_list(socket, view)
+      end)
+
+    socket
+    |> assign(
+      page_ready?: true,
+      stats: stats,
+      hidden: hidden,
+      clock_targets: Enum.flat_map(cards, &clock_targets/1),
+      early: early,
+      finished_cursor: cursor || finished_cursor(List.last(finished)),
+      finished_count: length(finished),
+      more_finished: stats.finished - length(finished),
+      reload?: false,
+      local_flows: local_flows
+    )
+    |> put_cards(cards)
+    |> scope_flows()
+  end
+
+  defp fetch_local_flows(project_id, domain) do
+    runs = Flows.list_runs(project_id: project_id, domain: domain, limit: 20)
+
+    pids =
+      runs
+      |> Enum.map(& &1.project_id)
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    projects_map =
+      if pids == [] do
+        %{}
+      else
+        Repo.all(
+          from p in Projects.Project,
+            where: p.id in ^pids,
+            select: {p.id, %{id: p.id, slug: p.slug, name: p.name}}
+        )
+        |> Map.new()
+      end
+
+    FlowView.present_list(runs, projects: projects_map)
+  end
+
+  defp load_flows(socket) do
+    domain = DomainFocus.wall(socket.assigns.domain_focus)
+    local_flows = fetch_local_flows(project_id(socket), domain)
+
+    socket
+    |> assign(local_flows: local_flows)
+    |> scope_flows()
+  end
+
+  defp scope_flows(%{assigns: assigns} = socket) do
+    local_part =
+      if local?(assigns.instance, assigns.local), do: assigns.local_flows || [], else: []
+
+    remote_part =
+      Enum.filter(assigns.remote_flows || [], fn flow ->
+        assigns.instance in [nil, flow.instance] and
+          (is_nil(assigns.project) or flow.project_slug == assigns.project.slug) and
+          Remote.in_focus?(flow.domain, assigns.domain_focus)
+      end)
+
+    shown =
+      (local_part ++ remote_part)
+      |> Enum.sort_by(fn f ->
+        rank = if f.active?, do: 0, else: 1
+
+        ts =
+          case f.inserted_at || f.started_at do
+            %DateTime{} = dt -> -DateTime.to_unix(dt, :microsecond)
+            _ -> 0
+          end
+
+        {rank, ts, f.title}
+      end)
+
+    assign(socket, shown_flows: shown)
+  end
+
+  defp project_id(socket), do: socket.assigns.project && socket.assigns.project.id
+
+  # What a worker's menu offers, read once as it opens: its thread, its
+  # diff while it has a session and its worktree is here, its PR when a
+  # watch names the repo, Try again or Retry while it is stuck, Stop while
+  # it runs or waits in the queue, and Dismiss once its turn ended early. A
+  # worker's branch is its ticket ref, so one Copy covers both.
+  defp worker_ctx(worker) do
+    session =
+      Repo.one(
+        from s in Ontic.Sessions.Session,
+          where: s.kind == :worker and s.ticket_ref == ^worker.ticket_ref,
+          order_by: [desc: s.inserted_at],
+          limit: 1
+      )
+
+    state = Workers.state(worker, session, [])
+    ref = worker.ticket_ref
+
+    %{
+      ref: ref,
+      thread?: session != nil,
+      diff?: session != nil and OnticWeb.DiffDrawer.available?(%{kind: :worker, ref: ref}),
+      pr: pr_link(worker),
+      retry:
+        cond do
+          state == :failed ->
+            "start_now"
+
+          state == :ended and session != nil and session.end_reason in Presence.stuck_ends() ->
+            "ctx_retry"
+
+          true ->
+            nil
+        end,
+      stop?: state in [:running, :idle, :starting, :waiting, :queued],
+      dismiss?: dismissable?(%{state: state, session: session})
+    }
+  end
+
+  defp pr_link(%{pr_number: n, ticket_ref: ref}) when is_integer(n) do
+    case Ontic.PrWatcher.for_workers([ref]) do
+      %{^ref => %{repo_slug: "" <> slug}} -> "https://github.com/#{slug}/pull/#{n}"
+      _none -> nil
+    end
+  end
+
+  defp pr_link(_worker), do: nil
+
+  defp point(n) when is_integer(n), do: n
+  defp point(n) when is_float(n), do: round(n)
+  defp point(_n), do: 0
+
+  attr :ctx, :map, required: true
+
+  defp worker_menu(assigns) do
+    ~H"""
+    <.context_menu
+      id="workers-ctx-menu"
+      label="Worker actions"
+      x={@ctx.x}
+      y={@ctx.y}
+      close="ctx_close"
+      opener={@ctx.dom}
+    >
+      <:item
+        :if={@ctx.thread?}
+        id="workers-ctx-open"
+        icon="hero-chat-bubble-left-mini"
+        navigate={"/chat/" <> @ctx.ref}
+      >
+        Open thread
+      </:item>
+      <:item
+        :if={@ctx.diff?}
+        id="workers-ctx-diff"
+        icon="hero-document-text-mini"
+        navigate={"/chat/" <> @ctx.ref <> "?diff=1"}
+      >
+        Open diff
+      </:item>
+      <:item
+        :if={@ctx.pr}
+        id="workers-ctx-pr"
+        icon="hero-arrow-top-right-on-square-mini"
+        href={@ctx.pr}
+      >
+        Open PR
+      </:item>
+      <:item
+        :if={@ctx.retry}
+        id="workers-ctx-retry"
+        icon="hero-arrow-path-mini"
+        on_pick={JS.push(@ctx.retry, value: %{ticket: @ctx.ref})}
+      >
+        {if(@ctx.retry == "start_now", do: "Try again", else: "Retry")}
+      </:item>
+      <:item
+        id="workers-ctx-copy-ref"
+        icon="hero-hashtag-mini"
+        copy={@ctx.ref}
+        on_pick={JS.push("shell_copied", value: %{what: "ref"})}
+      >
+        Copy ticket ref
+      </:item>
+      <:item
+        :if={@ctx.stop?}
+        id="workers-ctx-stop"
+        group={:danger}
+        icon="hero-stop-mini"
+        on_pick={JS.push("stop", value: %{ticket: @ctx.ref})}
+      >
+        Stop
+      </:item>
+      <:item
+        :if={@ctx.dismiss?}
+        id="workers-ctx-dismiss"
+        separated
+        icon="hero-x-mark-mini"
+        on_pick={JS.push("dismiss", value: %{ticket: @ctx.ref})}
+      >
+        Dismiss
+      </:item>
+    </.context_menu>
+    """
+  end
+
+  defp finished?(view), do: view.state in @finished_states and not view.report?
+
+  defp finished_cursor(nil), do: nil
+
+  defp finished_cursor(view),
+    do: {finished_timestamp(view), view.id}
+
+  defp finished_at(view), do: DateTime.to_unix(finished_timestamp(view), :microsecond)
+
+  defp finished_timestamp(view) do
+    worker = view.worker
+
+    worker.merged_at || worker.stopped_at || (view.session && view.session.ended_at) ||
+      worker.updated_at
+  end
+
+  defp order(view), do: {need(view), view.id}
+
+  defp put_cards(socket, cards) do
+    previous = socket.assigns.cards
+    ranks = Map.new(cards, &{&1.id, order(&1)})
+
+    socket =
+      Enum.reduce(previous, socket, fn {id, {rank, _fingerprint, _ticket}}, socket ->
+        if ranks[id] == rank,
+          do: socket,
+          else: stream_delete_by_dom_id(socket, :workers, "worker-" <> id)
+      end)
+
+    {cards, socket} =
+      cards
+      |> Enum.with_index()
+      |> Enum.map_reduce(socket, fn {card, index}, socket ->
+        key = card_key(card)
+
+        socket =
+          if previous[card.id] == key,
+            do: socket,
+            else: stream_insert(socket, :workers, card, at: index)
+
+        {{card.id, key}, socket}
+      end)
+
+    assign(socket, :cards, Map.new(cards))
+  end
+
+  defp card_key(view) do
+    fields = [
+      :id,
+      :status,
+      :harness,
+      :model,
+      :profile,
+      :domain,
+      :started_at,
+      :ended_at,
+      :end_reason,
+      :reset_at,
+      :harness_session_id
+    ]
+
+    fields =
+      if view.state == :waiting and view.holds == [], do: [:updated_at | fields], else: fields
+
+    content = %{
+      view
+      | now: nil,
+        session: view.session && Map.take(view.session, fields),
+        holds: Enum.map(view.holds, &Map.delete(&1, :minutes))
+    }
+
+    {order(view), :crypto.hash(:sha256, :erlang.term_to_binary(content)),
+     {view.worker.board, view.worker.ticket_id || view.id}}
+  end
+
+  defp counts(rows, domain, status) do
+    zero = %{running: 0, idle: 0, waiting: 0, broken: 0, over: 0, finished: 0, total: 0}
+
+    {shown, hidden} =
+      Enum.split_with(rows, fn {wall, _, _, _} ->
+        domain == :all or is_nil(wall) or wall == to_string(domain)
+      end)
+
+    stats =
+      Enum.reduce(shown, zero, fn {_, state, report?, n}, counts ->
+        displayed = Workers.index_status(state)
+        counts = if displayed, do: Map.update!(counts, displayed, &(&1 + n)), else: counts
+
+        counts =
+          if state in ~w(merged stopped ended crashed) and not report? and
+               status in [nil, displayed],
+             do: Map.update!(counts, :finished, &(&1 + n)),
+             else: counts
+
+        Map.update!(counts, :total, &(&1 + n))
+      end)
+
+    {stats, Enum.sum_by(hidden, &elem(&1, 3))}
+  end
+
+  defp retry_list(socket, view) do
+    thread = %Thread{project: view.project, kind: :worker, slug: view.id}
+    session = view.session
+
+    socket
+    |> assign(retries: Map.put(socket.assigns.retries, view.id, nil))
+    |> start_async({:retry, view.id}, fn -> Thread.retry(thread, session) end)
+  end
+
+  # Need first: a hold or an unanswered report, then running and starting,
+  # then idle, then queued in line, then the ones that could not start, then merged,
+  # stopped and ended.
+  @doc """
+  The sort key of a worker's view: a worker waiting on the owner (an open hold
+  or an unanswered report) first, then running and starting, then idle, then
+  queued ones in line, then failed ones, then merged, stopped and ended ones.
+  Finished workers go newest first. Other groups go oldest first.
+  """
+  @spec need(map()) :: {non_neg_integer(), non_neg_integer(), integer()}
+  def need(view) do
+    rank =
+      cond do
+        view.state == :waiting or view.report? -> 0
+        view.state in [:running, :starting] -> 1
+        view.state == :idle -> 2
+        view.state == :queued -> 3
+        view.state == :failed -> 4
+        true -> 5
+      end
+
+    if view.state in @finished_states and not view.report? do
+      {rank, 0, -finished_at(view)}
+    else
+      at = view.worker.started_at || view.worker.queued_at || view.worker.inserted_at
+      {rank, view.position || 0, DateTime.to_unix(at, :microsecond)}
+    end
+  end
+
+  ## Events
+
+  @impl Phoenix.LiveView
+  # A worker card's context menu (ontic.web.shell.req.row_menus): the
+  # stream keeps no card in the assigns, so the menu reads the worker
+  # again when it opens, and only then.
+  def handle_event("ctx_open", %{"row" => "worker-" <> ref = dom} = params, socket) do
+    ctx =
+      case Workers.get(ref) do
+        nil ->
+          nil
+
+        worker ->
+          worker
+          |> worker_ctx()
+          |> Map.merge(%{dom: dom, x: point(params["x"]), y: point(params["y"])})
+      end
+
+    {:noreply, assign(socket, :ctx, ctx)}
+  end
+
+  def handle_event("ctx_open", _params, socket), do: {:noreply, socket}
+  def handle_event("ctx_close", _params, socket), do: {:noreply, assign(socket, :ctx, nil)}
+
+  # Retry on a worker whose session crashed, hung or met a restart runs it
+  # again where it ran, as the Turns that ended early list's Retry does.
+  def handle_event("ctx_retry", %{"ticket" => ref}, socket) do
+    case Workers.get(ref) do
+      nil ->
+        {:noreply, socket}
+
+      worker ->
+        caller = Workers.owner(socket.assigns.project)
+        run = [harness: worker.harness, profile: worker.profile]
+
+        {:noreply,
+         socket
+         |> put_flash(:info, "Running #{ref} again.")
+         |> start_async({:start, ref}, fn -> Workers.retry(caller, ref, run) end)}
+    end
+  end
+
+  def handle_event(event, %{"ticket" => ref} = params, socket)
+      when event in ~w(stop dismiss watch_pr unwatch_pr) do
+    {:noreply,
+     socket
+     |> WorkerCards.act(event, ref, socket.assigns.project, params["watch-id"])
+     |> load()
+     |> refresh_pr_detail()}
+  end
+
+  def handle_event("approve_hold", %{"id" => id}, socket) do
+    case Holds.approve(:owner, id) do
+      {:ok, _hold} ->
+        {:noreply, socket |> load() |> put_flash(:info, "Approved.")}
+
+      {:error, :decided} ->
+        {:noreply,
+         socket |> load() |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+
+      {:error, :not_live} ->
+        {:noreply,
+         socket |> load() |> put_flash(:error, "The session did not answer in time. Try again.")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not approve. Try again.")}
+    end
+  end
+
+  def handle_event("allow_session_hold", %{"id" => id}, socket) do
+    case Holds.approve(:owner, id, scope: :session) do
+      {:ok, _hold} ->
+        {:noreply, socket |> load() |> put_flash(:info, "Allowed for this session.")}
+
+      {:error, :decided} ->
+        {:noreply,
+         socket |> load() |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+
+      {:error, :not_live} ->
+        {:noreply,
+         socket |> load() |> put_flash(:error, "The session did not answer in time. Try again.")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not approve. Try again.")}
+    end
+  end
+
+  def handle_event("deny_hold", %{"id" => id}, socket) do
+    case Holds.deny(:owner, id) do
+      {:ok, hold} ->
+        flash =
+          if hold.kind in [:tool, :ask, :cross_domain, :field_change],
+            do: "Denied.",
+            else: "Dismissed."
+
+        {:noreply, socket |> load() |> put_flash(:info, flash)}
+
+      {:error, :decided} ->
+        {:noreply,
+         socket |> load() |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+
+      {:error, :not_live} ->
+        {:noreply,
+         socket |> load() |> put_flash(:error, "The session did not answer in time. Try again.")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not dismiss. Try again.")}
+    end
+  end
+
+  def handle_event("answer_decision_ask", %{"id" => id, "choice" => choice} = params, socket) do
+    case ThreadGuard.answer_decision(id, choice, params["note"]) do
+      {:ok, _} ->
+        {:noreply, socket |> load() |> put_flash(:info, "Decision recorded: #{choice}.")}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Could not save that decision. Try again.")}
+    end
+  end
+
+  def handle_event("open_pr_details", %{"id" => id}, socket) do
+    {:noreply, assign(socket, pr_detail_group: load_pr_detail_group(id))}
+  end
+
+  def handle_event("close_pr_details", _params, socket) do
+    {:noreply, assign(socket, pr_detail_group: nil)}
+  end
+
+  def handle_event("toggle_flow", %{"id" => id}, socket) do
+    expanded = socket.assigns.expanded_flows
+
+    next =
+      if MapSet.member?(expanded, id),
+        do: MapSet.delete(expanded, id),
+        else: MapSet.put(expanded, id)
+
+    {:noreply, assign(socket, expanded_flows: next)}
+  end
+
+  def handle_event("cancel_flow", %{"id" => run_id}, socket) do
+    case Flows.cancel_run(run_id, "Cancelled by owner") do
+      {:ok, _run} ->
+        {:noreply, socket |> load_flows() |> put_flash(:info, "Flow cancelled.")}
+
+      {:error, {:already_finished, _status}} ->
+        {:noreply, socket |> load_flows() |> put_flash(:info, "That flow already finished.")}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Could not cancel that flow.")}
+    end
+  end
+
+  def handle_event("check_now_pr_watch", %{"id" => id}, socket) do
+    case Ontic.PrWatcher.check_now_watch(id) do
+      :ok ->
+        {:noreply, put_flash(socket, :info, "Check queued.")}
+
+      {:error, :not_active} ->
+        {:noreply,
+         socket
+         |> load()
+         |> refresh_pr_detail()
+         |> put_flash(:error, "That pull request watch is no longer active.")}
+
+      {:error, :no_account} ->
+        {:noreply, put_flash(socket, :error, "No GitHub account is set for that domain.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Could not queue check: #{inspect(reason)}")}
+    end
+  end
+
+  def handle_event("stop_pr_watch", %{"id" => id}, socket) do
+    case Ontic.PrWatcher.stop(id) do
+      {:ok, _watch} ->
+        {:noreply,
+         socket
+         |> load()
+         |> refresh_pr_detail()
+         |> put_flash(:info, "Stopped watching.")}
+
+      {:error, :not_found} ->
+        {:noreply,
+         socket
+         |> load()
+         |> refresh_pr_detail()
+         |> put_flash(:info, "That pull request watch was already stopped.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Could not stop watching: #{inspect(reason)}")}
+    end
+  end
+
+  def handle_event(event, params, socket) when event in ["pick_instance", "pick_status"] do
+    status = socket.assigns.status
+    current = if status == :broken, do: "stuck", else: status && Atom.to_string(status)
+    next = Map.get(params, "status", current)
+    instance = Map.get(params, "instance", socket.assigns.instance)
+
+    query =
+      [
+        project: socket.assigns.project && socket.assigns.project.slug,
+        instance: if(instance != "all", do: instance),
+        status: if(event != "pick_status" or next != current, do: next)
+      ]
+      |> Enum.reject(&is_nil(elem(&1, 1)))
+
+    path = if query == [], do: ~p"/workers", else: "/workers?" <> URI.encode_query(query)
+    {:noreply, push_patch(socket, to: path)}
+  end
+
+  def handle_event("remote_" <> action, %{"instance" => name, "ticket" => ref}, socket)
+      when action in ~w(stop start_now retry) do
+    if name in socket.assigns.peers do
+      {:noreply, WorkerCards.operate(socket, name, action, ref)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  # A focus change may dismiss the sheet while its events are in flight.
+  def handle_event(event, _, %{assigns: %{setup: nil}} = socket)
+      when event in ~w(setup_change setup_start setup_target setup_mode clear_setup retry_ticket_lookup),
+      do: {:noreply, socket}
+
+  def handle_event("setup_machine", %{"machine" => name}, socket) do
+    setup = socket.assigns.setup
+
+    if setup && name in up_machines(socket) do
+      setup = %{setup | machine: name, found: nil, suggest: nil, duplicate: nil, target: :local}
+      {:noreply, refresh_setup(socket, setup)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("start_now", %{"ticket" => ref}, socket) do
+    {:noreply,
+     socket
+     |> put_flash(:info, "Starting #{ref} now.")
+     |> start_async({:start, ref}, fn -> Workers.start_now(:owner, ref) end)}
+  end
+
+  def handle_event("open_setup", params, socket) do
+    socket = open_setup(socket, params)
+    {:noreply, if(socket.assigns.setup.ref == "", do: socket, else: lookup_ticket(socket))}
+  end
+
+  def handle_event("clear_setup", _, socket) do
+    {:noreply, socket |> cancel_async(:ticket_lookup) |> open_setup(%{})}
+  end
+
+  def handle_event(
+        "restore_setup",
+        %{"key" => key, "draft" => draft},
+        %{assigns: %{setup: %{draft_key: key, ref: ""} = setup}} = socket
+      )
+      when is_map(draft) do
+    repo = Map.get(draft, "repo", setup.repo)
+
+    setup = %{
+      setup
+      | mode: if(draft["mode"] == "prompt", do: :prompt, else: :ticket),
+        title: if(is_binary(draft["title"]), do: draft["title"], else: ""),
+        brief: if(is_binary(draft["brief"]), do: draft["brief"], else: ""),
+        repo: if(List.keymember?(setup.repos, repo, 1), do: repo)
+    }
+
+    {:noreply, refresh_setup(socket, setup)}
+  end
+
+  def handle_event("restore_setup", _, socket), do: {:noreply, socket}
+
+  def handle_event("close_setup", _params, socket),
+    do: {:noreply, dismiss_setup(socket)}
+
+  def handle_event("show_workers", _params, %{assigns: %{more_finished: count}} = socket)
+      when count <= 0,
+      do: {:noreply, socket}
+
+  def handle_event("show_workers", _params, socket) do
+    %{finished_cursor: cursor, finished_count: count, cards: previous, stats: stats} =
+      socket.assigns
+
+    page =
+      project_id(socket)
+      |> Workers.index(
+        cursor,
+        @finished_limit,
+        :next,
+        DomainFocus.wall(socket.assigns.domain_focus),
+        socket.assigns.status
+      )
+      |> Enum.sort_by(&order/1)
+
+    cards =
+      page
+      |> Enum.reject(&Map.has_key?(previous, &1.id))
+      |> prepare_cards(socket.assigns.domain_focus)
+
+    count = count + length(page)
+
+    {:noreply,
+     socket
+     |> assign(
+       cards: Map.merge(previous, Map.new(cards, &{&1.id, card_key(&1)})),
+       finished_cursor: finished_cursor(List.last(page)) || cursor,
+       finished_count: count,
+       more_finished: if(page == [], do: 0, else: max(stats.finished - count, 0))
+     )
+     |> stream(:workers, cards)}
+  end
+
+  def handle_event("setup_mode", %{"mode" => mode}, socket) when mode in ~w(ticket prompt) do
+    setup = %{socket.assigns.setup | mode: String.to_existing_atom(mode)}
+    {:noreply, refresh_setup(socket, setup)}
+  end
+
+  def handle_event("setup_target", %{"target" => target}, socket)
+      when target in ~w(local devbox) do
+    setup = %{socket.assigns.setup | target: String.to_existing_atom(target)}
+    {:noreply, assign(socket, :setup, setup_picker(setup, socket.assigns.project))}
+  end
+
+  def handle_event(
+        "setup_change",
+        %{"brief" => _},
+        %{assigns: %{setup: %{mode: :ticket}}} = socket
+      ),
+      do: {:noreply, socket}
+
+  def handle_event("setup_change", params, %{assigns: %{setup: %{mode: :prompt}}} = socket) do
+    setup = socket.assigns.setup
+    repo = params["repo"] || setup.repo
+
+    setup = %{
+      setup
+      | pick: params["pair"] || setup.pick,
+        title: params["title"] || setup.title,
+        brief: params["brief"] || setup.brief,
+        repo: repo
+    }
+
+    {:noreply,
+     assign(
+       socket,
+       :setup,
+       if(repo == socket.assigns.setup.repo,
+         do: setup_form(setup),
+         else: setup_picker(setup, socket.assigns.project)
+       )
+     )}
+  end
+
+  def handle_event("setup_change", params, socket) do
+    ref = String.trim(params["ticket_ref"] || "")
+    setup = socket.assigns.setup
+
+    setup = %{setup | pick: params["pair"] || setup.pick}
+
+    socket =
+      if ref == setup.ref do
+        assign(socket, :setup, setup_form(setup))
+      else
+        socket
+        |> assign(:setup, %{setup | ref: ref})
+        |> lookup_ticket()
+      end
+
+    {:noreply, socket}
+  end
+
+  def handle_event("retry_ticket_lookup", _params, socket),
+    do: {:noreply, lookup_ticket(socket)}
+
+  def handle_event("setup_start", params, %{assigns: %{setup: %{mode: :prompt}}} = socket) do
+    setup = socket.assigns.setup
+    brief = String.trim(params["brief"] || setup.brief)
+    repo = params["repo"] || setup.repo
+    title = params["title"] || setup.title
+
+    case parse_pair(params["pair"] || setup.pick) do
+      _pair when brief == "" ->
+        {:noreply, put_flash(socket, :error, "Write the brief first.")}
+
+      _pair when repo in [nil, ""] ->
+        {:noreply, put_flash(socket, :error, "Pick the repo it works in.")}
+
+      nil ->
+        {:noreply, put_flash(socket, :error, "Pick where it runs.")}
+
+      {harness, profile} when setup.machine != setup.local ->
+        body = %{
+          "mode" => "prompt",
+          "prompt" => brief,
+          "repo" => repo,
+          "title" => title,
+          "harness" => to_string(harness),
+          "profile" => profile
+        }
+
+        {:noreply,
+         start_async(socket, {:start, {:brief, setup.draft_key}}, fn ->
+           remote_start(setup.machine, body)
+         end)}
+
+      {harness, profile} ->
+        caller = Workers.owner(socket.assigns.project)
+
+        opts = [
+          repo: repo,
+          title: title,
+          harness: harness,
+          profile: profile,
+          target: setup.target
+        ]
+
+        {:noreply,
+         start_async(socket, {:start, {:brief, setup.draft_key}}, fn ->
+           Workers.start_brief(caller, brief, opts)
+         end)}
+    end
+  end
+
+  def handle_event("setup_start", params, socket) do
+    ref = String.trim(params["ticket_ref"] || "")
+
+    # Submitting cancels the browser's pending debounced change.
+    setup = socket.assigns.setup
+    changed? = ref != setup.ref
+
+    socket =
+      if changed? do
+        setup = %{
+          setup
+          | ref: ref,
+            pick: params["pair"] || setup.pick,
+            lookup_id: make_ref(),
+            found: nil,
+            duplicate: nil,
+            suggest: nil
+        }
+
+        socket
+        |> cancel_async(:ticket_lookup)
+        |> assign(:setup, setup_picker(setup, socket.assigns.project))
+      else
+        socket
+      end
+
+    setup = socket.assigns.setup
+    expired? = expired_board?(setup)
+    board = start_board(setup, ref)
+
+    case parse_pair(params["pair"] || setup.pick) do
+      _pair when expired? ->
+        socket = assign(socket, :setup, %{setup | lookup_id: make_ref()})
+        {:noreply, put_flash(socket, :error, @expired_board)}
+
+      _pair when ref == "" ->
+        {:noreply, put_flash(socket, :error, "Name a bw ticket first.")}
+
+      _pair when changed? and setup.machine != setup.local ->
+        {:noreply, lookup_ticket(socket)}
+
+      _pair when board == :unverified ->
+        {:noreply, put_flash(socket, :error, @wrong_board)}
+
+      nil ->
+        {:noreply, put_flash(socket, :error, "Pick where it runs.")}
+
+      {harness, profile} ->
+        key = start_key(setup, ref)
+        anyway? = setup.duplicate != nil and verified_preview?(setup.found)
+
+        if setup.machine != setup.local do
+          body = %{
+            "ticket_ref" => ref,
+            "board" => board && board.path,
+            "board_key" => board && board.key,
+            "harness" => to_string(harness),
+            "profile" => profile,
+            "anyway" => anyway? || nil
+          }
+
+          {:noreply,
+           start_async(socket, {:start, key}, fn -> remote_start(setup.machine, body) end)}
+        else
+          caller = Workers.owner(ticket_project(setup, socket.assigns.project))
+
+          opts = [
+            board: setup.board && setup.board.path,
+            preview_board: board && board.path,
+            board_key: board && board.key,
+            harness: harness,
+            profile: profile,
+            target: setup.target,
+            anyway: anyway?
+          ]
+
+          {:noreply,
+           start_async(socket, {:start, key}, fn -> Workers.start(caller, ref, opts) end)}
+        end
+    end
+  end
+
+  def handle_event("retry_pick", %{"ticket" => ref, "pair" => pair}, socket) do
+    {:noreply, assign(socket, picks: Map.put(socket.assigns.picks, ref, pair))}
+  end
+
+  def handle_event("retry", %{"ticket" => ref, "pair" => pair}, socket) do
+    with {harness, profile} <- parse_pair(pair),
+         %{} = view <- Enum.find(socket.assigns.early, &(&1.id == ref)) do
+      caller = Workers.owner(view.project)
+
+      {:noreply,
+       socket
+       |> put_flash(:info, "Running #{ref} again on #{Thread.pair_label(harness, profile)}.")
+       |> start_async({:start, ref}, fn ->
+         Workers.retry(caller, ref, harness: harness, profile: profile)
+       end)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  @impl Phoenix.LiveView
+  def handle_async(
+        :load_workers,
+        {:ok, {views, raw_counts, local_flows, cursor, domain, status}},
+        socket
+      ) do
+    {:noreply, apply_loaded(socket, views, raw_counts, local_flows, cursor, domain, status)}
+  end
+
+  def handle_async(:load_workers, {:exit, _reason}, socket) do
+    {:noreply, assign(socket, page_ready?: true, reload?: false)}
+  end
+
+  # A bare retry can discover a duplicate without identifying its board.
+  # Only a fresh preview can authorize an override in that case.
+  def handle_async({:start, key}, {:ok, {:ok, %{instance: other} = answer}}, socket) do
+    setup = socket.assigns.setup
+    ref = start_ref(key)
+
+    cond do
+      current_start?(setup, key) ->
+        socket =
+          if verified_preview?(setup.found),
+            do: assign(socket, :setup, %{setup | duplicate: %{instance: other}}),
+            else: lookup_ticket(socket)
+
+        {:noreply, socket |> put_flash(:info, answer.message) |> load()}
+
+      match?(%{mode: :ticket, ref: ^ref}, setup) ->
+        {:noreply, socket}
+
+      true ->
+        {:noreply, socket |> put_flash(:info, answer.message) |> load()}
+    end
+  end
+
+  def handle_async({:start, key}, {:ok, {:ok, answer}}, socket) do
+    ref = if match?({:brief, _}, key), do: answer.ticket, else: start_ref(key)
+    on = if answer[:on], do: " on #{answer.on}", else: ""
+
+    socket =
+      case answer do
+        %{status: "queued", position: n} ->
+          put_flash(
+            socket,
+            :info,
+            "Queued #{ref}#{on}, #{WorkerCards.ordinal(n)} in line. #{answer.message}"
+          )
+
+        %{session_id: _id} ->
+          put_flash(socket, :info, "Started a worker on #{ref}#{on}.")
+
+        %{message: message} ->
+          put_flash(socket, :info, message)
+      end
+
+    {:noreply,
+     socket
+     |> close_setup(key)
+     |> assign(retries: Map.delete(socket.assigns.retries, ref))
+     |> load()}
+  end
+
+  def handle_async({:start, _ref}, {:ok, {:error, message}}, socket),
+    do: {:noreply, socket |> put_flash(:error, message) |> load()}
+
+  def handle_async({:start, {:brief, _}}, {:exit, _reason}, socket),
+    do: {:noreply, socket |> put_flash(:error, "The worker did not start.") |> load()}
+
+  def handle_async({:start, ref}, {:exit, _reason}, socket),
+    do: {:noreply, socket |> put_flash(:error, "#{start_ref(ref)} did not start.") |> load()}
+
+  def handle_async({:remote, _, _, _} = key, result, socket),
+    do: OnticWeb.WorkerCards.result(key, result, socket)
+
+  def handle_async({:retry, ref}, {:ok, retry}, socket) do
+    pick = Map.get(socket.assigns.picks, ref) || first_pick(retry)
+
+    {:noreply,
+     assign(socket,
+       retries: Map.put(socket.assigns.retries, ref, retry),
+       picks: Map.put(socket.assigns.picks, ref, pick)
+     )}
+  end
+
+  def handle_async({:retry, ref}, {:exit, _reason}, socket) do
+    {:noreply,
+     assign(socket, retries: Map.put(socket.assigns.retries, ref, %{allowed: [], refused: []}))}
+  end
+
+  def handle_async(:ticket_lookup, {:ok, {ref, machine, result, suggest}}, socket) do
+    case socket.assigns.setup do
+      %{ref: ^ref, machine: ^machine} = setup ->
+        duplicate = if verified_preview?(result), do: duplicate(ref, machine, setup.local, result)
+        setup = %{setup | found: result, suggest: suggest, duplicate: duplicate}
+        {:noreply, assign(socket, :setup, setup_picker(setup, socket.assigns.project))}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async(:ticket_lookup, {:exit, _reason}, socket) do
+    socket =
+      if socket.assigns.setup && socket.assigns.setup.found == :loading do
+        update(socket, :setup, &%{&1 | found: @lookup_failed})
+      else
+        socket
+      end
+
+    {:noreply, socket}
+  end
+
+  defp first_pick(%{allowed: [p | _]}), do: "#{p.harness}:#{p.profile}"
+  defp first_pick(_retry), do: nil
+
+  defp close_setup(socket, {:brief, key}) do
+    socket = push_event(socket, "worker-started", %{key: key})
+
+    case socket.assigns.setup do
+      %{draft_key: ^key, mode: :prompt} -> assign(socket, setup: nil)
+      _ -> socket
+    end
+  end
+
+  # A local start can finish after its pending preview has resolved the board.
+  defp close_setup(
+         %{assigns: %{setup: %{mode: :ticket, ref: ref, machine: machine, lookup_id: id}}} =
+           socket,
+         {ref, machine, id, :loading}
+       ),
+       do: finish_setup(socket)
+
+  defp close_setup(socket, key) do
+    if current_start?(socket.assigns.setup, key),
+      do: finish_setup(socket),
+      else: socket
+  end
+
+  defp finish_setup(socket) do
+    socket
+    |> push_event("worker-started", %{key: socket.assigns.setup.draft_key})
+    |> cancel_async(:ticket_lookup)
+    |> assign(setup: nil)
+  end
+
+  defp start_ref({ref, _machine, _lookup_id, _board}), do: ref
+  defp start_ref(ref), do: ref
+
+  defp start_key(%{machine: machine, found: :loading, lookup_id: id}, ref),
+    do: {ref, machine, id, :loading}
+
+  defp start_key(%{machine: machine, lookup_id: id, found: %{board: path, board_key: key}}, ref),
+    do: {ref, machine, id, {path, key}}
+
+  defp start_key(setup, ref),
+    do: {ref, setup.machine, setup.lookup_id, setup.board && setup.board.path}
+
+  defp current_start?(%{mode: :ticket, ref: ref} = setup, {ref, _, _, _} = key),
+    do: start_key(setup, ref) == key
+
+  defp current_start?(_setup, _key), do: false
+
+  @impl Phoenix.LiveView
+  def handle_info({:ledger_changed, %{tables: tables}}, socket) do
+    cond do
+      "profile_domains" in tables ->
+        setup = socket.assigns.setup
+        setup = setup && setup_picker(setup, socket.assigns.project)
+        {:noreply, socket |> assign(setup: setup, retries: %{}, picks: %{}) |> load()}
+
+      Enum.any?(tables, &(&1 in @worker_tables)) ->
+        {:noreply, reload_soon(socket)}
+
+      true ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_info({:workers, :activity, _ref}, socket), do: {:noreply, reload_soon(socket)}
+
+  def handle_info({:flow_changed, _run_id}, socket), do: {:noreply, coalesce_flows(socket)}
+
+  def handle_info({:flush_flows, token}, socket) do
+    case socket.private[:flow_refresh_timer] do
+      {^token, _timer, true} ->
+        {:noreply, socket |> put_private(:flow_refresh_timer, nil) |> load_flows()}
+
+      {^token, _timer, false} ->
+        {:noreply, put_private(socket, :flow_refresh_timer, nil)}
+
+      _stale ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_info({:pr_watch, {:worker, ref}}, socket) do
+    {:noreply, if(Map.has_key?(socket.assigns.cards, ref), do: reload_soon(socket), else: socket)}
+  end
+
+  def handle_info({:bw_tickets_changed, path, ids, _sha}, socket) do
+    changed? =
+      Enum.any?(socket.assigns.cards, fn
+        {_, {_, _, {^path, id}}} -> id in ids
+        _ -> false
+      end)
+
+    {:noreply, if(changed?, do: reload_soon(socket), else: socket)}
+  end
+
+  def handle_info({:bw_board_state, _path, _state}, socket), do: {:noreply, reload_soon(socket)}
+
+  def handle_info(:reload, socket),
+    do: {:noreply, socket |> load_async() |> refresh_pr_detail()}
+
+  def handle_info(:fleet_refreshed, socket),
+    do: {:noreply, socket |> put_remote() |> scope_remote()}
+
+  def handle_info({:domain_focus_changed, _focus}, socket),
+    do:
+      {:noreply, socket |> reset_index(socket.assigns.project) |> scope_remote() |> load_async()}
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  # Bursts of changes redraw once.
+  defp reload_soon(%{assigns: %{reload?: true}} = socket), do: socket
+
+  defp reload_soon(socket) do
+    Process.send_after(self(), :reload, @coalesce)
+    assign(socket, reload?: true)
+  end
+
+  defp coalesce_flows(socket) do
+    case socket.private[:flow_refresh_timer] do
+      nil ->
+        token = make_ref()
+        timer = Process.send_after(self(), {:flush_flows, token}, @coalesce)
+
+        socket
+        |> put_private(:flow_refresh_timer, {token, timer, false})
+        |> load_flows()
+
+      {token, timer, _dirty?} ->
+        put_private(socket, :flow_refresh_timer, {token, timer, true})
+    end
+  end
+
+  # A start on a peer, answered as a local start is, with the machine it
+  # went to as `on`.
+  defp remote_start(machine, body) do
+    case Remote.operate_worker(machine, :start, body) do
+      {:ok, answer} ->
+        {:ok,
+         %{
+           ticket: answer["ticket"],
+           status: answer["status"],
+           position: answer["position"],
+           session_id: answer["session_id"],
+           message: answer["message"],
+           instance: answer["instance"],
+           on: machine
+         }
+         |> Map.reject(fn {_key, value} -> is_nil(value) end)}
+
+      {:error, reason} ->
+        {:error, peer_error(reason, machine)}
+    end
+  end
+
+  defdelegate peer_error(reason, name), to: WorkerCards
+
+  ## Setup
+
+  defp start_board(
+         %{machine: machine, local: machine, found: %{ref: ref, board: path, board_key: key}},
+         ref
+       ),
+       do: %{path: path, key: key}
+
+  defp start_board(%{machine: machine, local: machine, board: board}, _ref),
+    do: board && %{path: board.path, key: nil}
+
+  defp start_board(%{board: nil, found: %{ref: ref, board_key: nil}}, ref), do: nil
+
+  defp start_board(%{board: nil, found: %{ref: ref, board: path, board_key: key}}, ref) do
+    if valid_peer_board?(key, path), do: %{path: path, key: key}, else: :unverified
+  end
+
+  defp start_board(%{board: nil, ref: ref, found: :none}, ref), do: nil
+
+  defp start_board(%{board: board, found: %{ref: ref, board: path, board_key: key}}, ref) do
+    if verified_peer_board?(Ontic.Bw.Identity.peer_key(board.path), key, path),
+      do: %{path: path, key: key},
+      else: :unverified
+  end
+
+  defp start_board(_setup, _ref), do: :unverified
+
+  defp verified_preview?(%{board: path, board_key: key}), do: valid_peer_board?(key, path)
+  defp verified_preview?(_), do: false
+
+  defp verified_peer_board?(expected, key, path) do
+    expected == key and valid_peer_board?(key, path)
+  end
+
+  defp valid_peer_board?(key, path) do
+    is_binary(key) and String.trim(key) != "" and is_binary(path) and Path.type(path) == :absolute
+  end
+
+  defp selected_board(nil), do: nil
+  defp selected_board(slug), do: Enum.find(Store.boards(), &(&1.slug == slug))
+
+  defp open_setup(socket, params) do
+    template = Agents.current_version(Agents.get("worker"))
+    ref = if is_binary(params["ticket"]), do: String.trim(params["ticket"]), else: ""
+    slug = params["board"]
+
+    repos = Catalog.list()
+
+    setup = %{
+      draft_key: draft_key(socket),
+      mode: :ticket,
+      ref: ref,
+      board_slug: slug,
+      lookup_id: nil,
+      board: selected_board(slug),
+      found: nil,
+      pick: "#{template.harness}:#{template.profile}",
+      template: template,
+      rows: [],
+      form: nil,
+      repos: Enum.map(repos, &{&1.display_name, &1.repo_key}),
+      repo: project_repo(socket.assigns.project, repos),
+      title: "",
+      brief: "",
+      devbox: Workers.devbox?(),
+      devbox_refusal: nil,
+      target: :local,
+      local: socket.assigns.local,
+      machine: socket.assigns.local,
+      suggest: nil,
+      duplicate: nil
+    }
+
+    assign(socket, setup: setup_picker(setup, socket.assigns.project))
+  end
+
+  defp expired_board?(%{board_slug: nil}), do: false
+  defp expired_board?(%{board: nil}), do: true
+
+  defp expired_board?(%{board: %{path: path}, board_slug: slug}),
+    do: not match?(%{path: ^path}, selected_board(slug))
+
+  defp refresh_setup(socket, %{mode: :ticket, ref: ref, found: nil} = setup) when ref != "",
+    do: socket |> assign(:setup, setup) |> lookup_ticket()
+
+  defp refresh_setup(socket, setup),
+    do: assign(socket, :setup, setup_picker(setup, socket.assigns.project))
+
+  defp lookup_ticket(socket) do
+    socket = cancel_async(socket, :ticket_lookup)
+    %{setup: setup, project: project} = socket.assigns
+
+    setup = %{
+      setup
+      | board: setup.board || selected_board(setup.board_slug),
+        lookup_id: make_ref(),
+        duplicate: nil,
+        suggest: nil
+    }
+
+    cond do
+      expired_board?(setup) ->
+        assign(
+          socket,
+          :setup,
+          setup_picker(
+            %{setup | found: {:failed, @expired_board}},
+            project
+          )
+        )
+
+      setup.ref == "" ->
+        assign(socket, :setup, setup_picker(%{setup | found: nil}, project))
+
+      true ->
+        %{ref: ref, machine: machine, local: local} = setup
+        others = Enum.reject([local | socket.assigns.peers], &(&1 == machine))
+        others = Enum.filter(others, &(&1 in up_machines(socket)))
+
+        socket
+        |> assign(:setup, setup_form(%{setup | found: :loading}))
+        |> start_async(:ticket_lookup, fn ->
+          board = setup.board && setup.board.path
+          result = find_on(machine, local, ref, project, to_timeout(second: 5), board)
+
+          suggest = if result == :none, do: find_elsewhere(others, local, ref, project, board)
+          {ref, machine, result, suggest}
+        end)
+    end
+  end
+
+  # The ticket on one machine's boards: this machine's through
+  # Tickets.find_timed/4, a peer's through GET /peer/v1/tickets/:ref.
+  defp find_on(local, local, ref, project, timeout, board) do
+    case Tickets.find_timed(:owner, ref, project, timeout, board: board) do
+      {:ok, ticket} ->
+        case Ontic.Bw.Identity.peer_key(ticket.board) do
+          nil -> @lookup_failed
+          key -> Map.put(ticket, :board_key, key)
+        end
+
+      {:error, _reason} ->
+        @lookup_failed
+
+      :none ->
+        :none
+    end
+  end
+
+  defp find_on(machine, _local, ref, _project, _timeout, board) do
+    key = Ontic.Bw.Identity.peer_key(board)
+
+    if board && is_nil(key), do: {:failed, @wrong_board}, else: find_on_peer(machine, ref, key)
+  end
+
+  defp find_on_peer(machine, ref, key) do
+    case Remote.get_ticket(machine, ref, key) do
+      {:ok, %{"title" => title} = ticket} ->
+        if is_nil(key) or verified_peer_board?(key, ticket["board_key"], ticket["board"]) do
+          %{
+            ref: ref,
+            title: title,
+            project: nil,
+            project_slug: ticket["project"],
+            board_key: ticket["board_key"],
+            board: ticket["board"]
+          }
+        else
+          {:failed, @wrong_board}
+        end
+
+      {:error, :not_found} ->
+        :none
+
+      {:error, {:refused, message}} when is_binary(message) ->
+        {:failed, message}
+
+      {:error, _reason} ->
+        @lookup_failed
+    end
+  end
+
+  # The first other machine whose boards hold the ticket, asked at once and
+  # each given 1.5 seconds; nil when none does.
+  defp find_elsewhere([], _local, _ref, _project, _board), do: nil
+
+  defp find_elsewhere(machines, local, ref, project, board) do
+    machines
+    |> Task.async_stream(&{&1, find_on(&1, local, ref, project, @elsewhere_ms, board)},
+      timeout: @elsewhere_ms + 500,
+      on_timeout: :kill_task
+    )
+    |> Enum.find_value(fn
+      {:ok, {machine, found}} when is_map(found) -> machine
+      _miss -> nil
+    end)
+  end
+
+  # Another machine that runs or queues a worker on the ticket: this one,
+  # when a peer is picked, else a reachable peer other than the pick.
+  defp duplicate(ref, machine, local, %{board_key: board_key}) do
+    cond do
+      machine != local and Workers.local_ticket_active?(ref, board_key) ->
+        %{instance: local}
+
+      worker = Remote.live_worker(ref, except: machine, board_key: board_key) ->
+        %{instance: worker.instance}
+
+      true ->
+        nil
+    end
+  end
+
+  defp ticket_project(%{found: %{project: project}}, _filter), do: project
+  defp ticket_project(_setup, filter), do: filter
+
+  # The listed repo a filtered page's project works in, for a brief.
+  defp project_repo(nil, _repos), do: nil
+
+  defp project_repo(project, repos) do
+    Enum.find_value(repos, fn entry ->
+      (entry.repo_key == project.repo_key or entry.path == project.workdir) && entry.repo_key
+    end)
+  end
+
+  # What the picker's domain rule reads: a brief's repo's project or
+  # domain, a found ticket's project, else the page's filter.
+  defp setup_project(%{mode: :prompt, repo: key}, filter) when key not in [nil, ""] do
+    case Workers.brief_target(Workers.owner(), repo: key) do
+      {:ok, target} -> target.project || target.domain
+      {:error, _message} -> filter
+    end
+  end
+
+  # A ticket on no project answers to its board's domain.
+  defp setup_project(%{mode: :ticket, found: %{project: nil, board: _} = ticket}, _filter),
+    do: Workers.ticket_domain(ticket)
+
+  defp setup_project(%{mode: :ticket, found: %{project: project}}, _filter), do: project
+  defp setup_project(_setup, filter), do: filter
+
+  defp setup_picker(%{machine: machine, local: local} = setup, _filter) when machine != local do
+    setup_form(%{setup | rows: remote_rows(setup), devbox_refusal: nil, target: :local})
+    |> then(fn setup ->
+      allowed = for row <- setup.rows, p <- row.profiles, p.allowed?, do: "#{row.key}:#{p.name}"
+      pick = if setup.pick in allowed, do: setup.pick, else: List.first(allowed)
+      setup_form(%{setup | pick: pick})
+    end)
+  end
+
+  defp setup_picker(setup, filter) do
+    project = setup_project(setup, filter)
+    in_use = Repo.all(from v in Version, distinct: true, select: {v.harness, v.profile})
+
+    rows =
+      for row <- Grid.rows(project, in_use) do
+        Map.put(row, :model, model(row.key, setup.template))
+      end
+
+    allowed = for row <- rows, p <- row.profiles, p.allowed?, do: "#{row.key}:#{p.name}"
+    pick = if setup.pick in allowed, do: setup.pick, else: List.first(allowed)
+    refusal = devbox_refusal(setup, project)
+    target = if refusal, do: :local, else: setup.target
+
+    setup_form(%{setup | rows: rows, pick: pick, devbox_refusal: refusal, target: target})
+  end
+
+  # Devbox takes only its domain's repos. With nothing picked yet it stays
+  # open, and the start checks again.
+  defp devbox_refusal(%{devbox: false}, _where), do: nil
+
+  defp devbox_refusal(setup, where) do
+    domain =
+      case {setup, where} do
+        {%{mode: :ticket, found: %{board: _} = ticket}, _where} -> Workers.ticket_domain(ticket)
+        {_setup, %Projects.Project{domain: domain}} -> domain
+        {_setup, domain} when domain in [:work, :personal] -> domain
+        _none -> nil
+      end
+
+    if domain in [nil, Workers.devbox_domain()],
+      do: nil,
+      else: "Devbox runs #{Workers.devbox_domain()} repos only."
+  end
+
+  defp setup_form(setup) do
+    params = %{
+      "ticket_ref" => setup.ref,
+      "pair" => setup.pick,
+      "repo" => setup.repo,
+      "title" => setup.title,
+      "brief" => setup.brief
+    }
+
+    %{setup | form: to_form(params, as: nil)}
+  end
+
+  # A peer's harnesses and installed profiles from its snapshot, under the
+  # rule its one domain sets; a profile it lacks stays out of its rows. A peer that serves work only refuses a
+  # personal profile, as its launch would; a peer that serves both checks
+  # its project's domain when the start arrives.
+  defp remote_rows(%{machine: machine} = setup) do
+    peer = Ontic.Fleet.Store.get(machine)
+    caps = peer && Remote.capabilities(peer)
+    domain = peer && Remote.domain(peer)
+
+    rows =
+      if caps, do: Grid.peer_rows(domain || :work, caps), else: Grid.rows(domain || :work, [])
+
+    for row <- rows do
+      profiles =
+        for p <- row.profiles, caps == nil or p.installed?, do: remote_profile(p, machine, domain)
+
+      Map.merge(row, %{profiles: profiles, model: model(row.key, setup.template)})
+    end
+  end
+
+  defp remote_profile(%{installed?: false} = p, machine, _domain),
+    do: %{p | allowed?: false, reason: "Not installed on #{machine}."}
+
+  defp remote_profile(%{domain_key: :personal} = p, machine, :work),
+    do: %{p | allowed?: false, reason: "#{machine} runs work only."}
+
+  defp remote_profile(p, _machine, _domain), do: p
+
+  defp model(harness, %{harness: harness, model: model}), do: model
+  defp model(harness, template), do: Grid.model_for(harness, template.model)
+
+  defp parse_pair(pair) when is_binary(pair) do
+    with [h, profile] <- String.split(pair, ":", parts: 2),
+         harness when not is_nil(harness) <- Grid.harness(h) do
+      {harness, profile}
+    else
+      _ -> nil
+    end
+  end
+
+  defp parse_pair(_pair), do: nil
+
+  ## Page
+
+  # Keep the scope stable across card updates, so a title change does not
+  # resend every status button.
+  defp scope_remote(%{assigns: assigns} = socket) do
+    shown =
+      Enum.filter(
+        assigns.remote,
+        &(assigns.instance in [nil, &1.instance] and
+            (is_nil(assigns.project) or &1.project == assigns.project.slug) and
+            Remote.in_focus?(&1.domain, assigns.domain_focus))
+      )
+
+    filtered = Enum.filter(shown, &(assigns.status in [nil, Workers.index_status(&1.state)]))
+
+    socket
+    |> assign(shown_remote: shown, filtered_remote: filtered)
+    |> scope_flows()
+  end
+
+  @impl Phoenix.LiveView
+  def render(assigns) do
+    ~H"""
+    <Layouts.app
+      chief_pick={@chief_pick}
+      chords={@chords}
+      flash={@flash}
+      look={@look}
+      nav_active={@nav_active}
+      current_path={@current_path}
+      waiting={@waiting}
+    >
+      <.page id="workers-page" phx-hook=".WorkerDraft" class="max-desk:[&_#page-head_h1]:text-title">
+        <.page_head
+          crumbs={@crumbs}
+          title={if @project, do: "Workers on #{@project.name}"}
+          back={@project && %{label: @project.name, path: ~p"/projects/#{@project.slug}"}}
+        >
+          <:actions>
+            <.button
+              id="start-worker"
+              phx-click="open_setup"
+              aria-expanded={to_string(@setup != nil)}
+              aria-controls="worker-setup-sheet"
+              class="max-desk:w-full"
+            >
+              <.icon name="hero-plus-mini" class="size-4" /> Start a worker
+            </.button>
+          </:actions>
+          <:bar>
+            <.icon_button
+              id="start-worker-bar"
+              icon="hero-plus"
+              label="Start a worker"
+              phx-click="open_setup"
+              aria-expanded={to_string(@setup != nil)}
+              aria-controls="worker-setup-sheet"
+            />
+          </:bar>
+        </.page_head>
+
+        <%!-- On the phone the filters share one row (docs/design/STYLE.md,
+             Phone rows). --%>
+        <div class="o-edge-fade max-desk:mb-4 max-desk:flex max-desk:items-center max-desk:gap-2 max-desk:overflow-x-auto max-desk:overscroll-contain max-desk:*:mb-0 max-desk:*:shrink-0">
+          <.segmented
+            :if={@peers != []}
+            id="workers-instance"
+            label="Machine"
+            name="instance"
+            value={@instance || "all"}
+            on_pick="pick_instance"
+            options={instance_options(@local, @peers)}
+            class="mb-4 w-fit max-w-full"
+          />
+          <.stats
+            :if={@stats}
+            selected={@status}
+            counts={shown_counts(@stats, local?(@instance, @local), @shown_remote)}
+          />
+        </div>
+
+        <p
+          :if={!@page_ready?}
+          id="workers-loading"
+          class="mb-4 flex items-center gap-2 px-1 text-body-sm text-graphite"
+        >
+          <.spinner /> Reading workers
+        </p>
+        <.focus_note
+          id="workers-focus"
+          focus={@domain_focus}
+          hidden={@hidden}
+          noun="worker"
+          class="mb-4"
+        />
+
+        <.flows_section
+          flows={@shown_flows}
+          expanded={@expanded_flows}
+          show_domain={@domain_focus == :all}
+        />
+
+        <.sheet
+          :if={@setup}
+          id="worker-setup-sheet"
+          desk={:drawer}
+          close="close_setup"
+          trigger="#start-worker, #start-worker-bar"
+          detents={[:large]}
+          pad={false}
+          aria-label="New worker"
+        >
+          <.setup_object
+            draft_key={@setup.draft_key}
+            mode={@setup.mode}
+            board={@setup.board}
+            form={@setup.form}
+            rows={@setup.rows}
+            found={@setup.found}
+            pick={@setup.pick}
+            repos={@setup.repos}
+            devbox={@setup.devbox && @setup.machine == @setup.local}
+            devbox_refusal={@setup.devbox_refusal}
+            target={@setup.target}
+            machine={@setup.machine}
+            machines={if(@peers != [], do: @machines, else: [])}
+            suggest={@setup.suggest}
+            duplicate={@setup.duplicate}
+            ticket_ref={@setup.ref}
+          />
+        </.sheet>
+
+        <.empty_state
+          :if={!@status && @stats && @stats.total == 0 && local?(@instance, @local) && @remote == []}
+          id="workers-empty"
+          icon="hero-wrench"
+        >
+          No workers yet. {@lead} starts workers on tickets and briefs, and you can start one too.
+        </.empty_state>
+
+        <.empty_state
+          :if={
+            !@status && !local?(@instance, @local) && @filtered_remote == [] &&
+              not Map.has_key?(@truncated, @instance)
+          }
+          id="workers-remote-empty"
+          icon="hero-wrench"
+        >
+          No workers on {@instance}.
+        </.empty_state>
+
+        <.empty_state
+          :if={
+            @status && @stats && @filtered_remote == [] &&
+              (!local?(@instance, @local) || (@cards == %{} && @early == []))
+          }
+          id="workers-no-match"
+          icon="hero-wrench"
+        >
+          No matching workers here. Tap the selected status to clear it.
+        </.empty_state>
+
+        <ThreadComponents.clock id="workers-clocks" targets={@clock_targets} />
+
+        <.row_menus id="workers-menus" rows="#workers > [id^=worker-]">
+          <div
+            id="workers"
+            phx-update="stream"
+            data-rows
+            class={[
+              "grid gap-3.5 max-desk:gap-0 [&_a[id$=-title]]:block [&_a[id$=-title]]:wrap-anywhere [&_a[id$=-title]>span:first-child]:inline",
+              !local?(@instance, @local) && "hidden"
+            ]}
+          >
+            <.worker_object
+              :for={{_id, view} <- @streams.workers}
+              view={view}
+              cap={@cap}
+              machine={if(@peers != [], do: @local)}
+            />
+          </div>
+        </.row_menus>
+        <.worker_menu :if={@ctx} ctx={@ctx} />
+
+        <.remote_workers
+          workers={@filtered_remote}
+          truncated={@truncated}
+          instance={@instance}
+        />
+
+        <.button
+          :if={@status in [nil, :broken, :over] && @more_finished > 0 && local?(@instance, @local)}
+          id="workers-more-finished"
+          intent={:secondary}
+          phx-click="show_workers"
+          class="mt-3 w-full desk:w-auto"
+        >
+          Show 20 more
+        </.button>
+
+        <section
+          :if={@early != [] && local?(@instance, @local)}
+          id="workers-early"
+          class="mt-9"
+          aria-labelledby="workers-early-title"
+        >
+          <h2 id="workers-early-title" class="mb-3 text-title font-bold tracking-tight">
+            Turns that ended early
+          </h2>
+          <div class="grid gap-3.5">
+            <.quota_object
+              :for={view <- @early}
+              view={view}
+              retry={@retries[view.id]}
+              pick={@picks[view.id]}
+            />
+          </div>
+        </section>
+      </.page>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".WorkerDraft">
+        export default {
+          mounted() {
+            this.handleEvent("worker-started", ({key}) => {
+              try {
+                if (sessionStorage.getItem(key) === this.submitted) sessionStorage.removeItem(key)
+              } catch {}
+            })
+            this.updated()
+          },
+          updated() {
+            const form = this.el.querySelector("#worker-setup-form")
+            const key = form?.closest("[data-draft-key]").dataset.draftKey
+            if (this.form === form && this.key === key) return
+            this.listeners?.abort()
+            this.form = form
+            this.key = key
+            if (!form) return
+            this.listeners = new AbortController()
+            const {signal} = this.listeners
+            let draft = {}
+            try {
+              const saved = JSON.parse(sessionStorage.getItem(key))
+              if (saved && !form.elements.ticket_ref?.value) {
+                draft = saved
+                this.pushEvent("restore_setup", {key, draft})
+              }
+            } catch {}
+            const save = mode => {
+              const fields = form.elements
+              if (fields.brief) {
+                draft = {repo: fields.repo.value, title: fields.title.value, brief: fields.brief.value}
+              }
+              draft.mode = mode
+              try { sessionStorage.setItem(key, JSON.stringify(draft)) } catch {}
+            }
+            form.addEventListener("input", e => {
+              if (["brief", "title", "repo"].includes(e.target.name)) save("prompt")
+            }, {signal})
+            form.parentElement.addEventListener("click", e => {
+              const mode = e.target.closest("#worker-setup-mode button")?.dataset.value
+              if (mode) save(mode)
+              if (e.target.closest("#worker-setup-clear")) {
+                draft = {}
+                try { sessionStorage.removeItem(key) } catch {}
+              }
+            }, {signal})
+            form.addEventListener("submit", () => {
+              try { this.submitted = sessionStorage.getItem(key) } catch {}
+            }, {signal})
+          }
+        }
+      </script>
+      <OnticWeb.Components.PrComponents.pr_details_drawer
+        :if={@pr_detail_group}
+        group={@pr_detail_group}
+        now={DateTime.utc_now()}
+        close="close_pr_details"
+        on_check_now="check_now_pr_watch"
+        on_edit_wake={nil}
+        on_stop="stop_pr_watch"
+        page="/workers"
+      />
+    </Layouts.app>
+    """
+  end
+
+  defp load_pr_detail_group(id) when is_binary(id) do
+    case PrWatchView.load_detail(id) do
+      {:ok, %{group: group}} -> group
+      _ -> nil
+    end
+  end
+
+  defp load_pr_detail_group(_), do: nil
+
+  defp refresh_pr_detail(%{assigns: %{pr_detail_group: %{id: id}}} = socket) do
+    assign(socket, pr_detail_group: load_pr_detail_group(id))
+  end
+
+  defp refresh_pr_detail(socket), do: socket
+
+  attr :workers, :list, required: true
+  attr :truncated, :map, required: true
+  attr :instance, :string, default: nil
+
+  defp remote_workers(assigns) do
+    assigns =
+      assign(assigns,
+        more:
+          for(
+            {name, n} <- assigns.truncated,
+            assigns.instance in [nil, name],
+            do: {name, n}
+          )
+      )
+
+    ~H"""
+    <section
+      :if={@workers != [] or @more != []}
+      id="workers-remote"
+      class="mt-3.5 grid gap-3.5 max-desk:mt-0 max-desk:gap-0"
+      aria-label="Workers on other machines"
+    >
+      <.remote_worker_object :for={worker <- @workers} worker={worker} />
+      <p
+        :for={{name, n} <- @more}
+        id={"workers-more-" <> name}
+        class="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-graphite"
+      >
+        {more_text(n, name)}
+        <.button
+          id={"workers-more-" <> name <> "-open"}
+          navigate={Remote.thread_path(name)}
+          intent={:tertiary}
+          size="sm"
+        >
+          Open {name} <.icon name="hero-chevron-right-mini" class="size-4" />
+        </.button>
+      </p>
+    </section>
+    """
+  end
+end

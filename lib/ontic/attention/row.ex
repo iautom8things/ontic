@@ -1,0 +1,69 @@
+defmodule Ontic.Attention.Row do
+  @moduledoc """
+  One row of the Waiting on you index: one waiting thing, whichever
+  sources it shows in. A draft hold, its hold pending item and the mcpd
+  card raised for it are one row (ontic.attention.six_sources).
+
+    * `id` - its DOM-safe id: `#waiting-row-<id>` in the index and
+      `#object-<id>` for its object.
+    * `group` - the verb it waits under: `:sign_off`, `:allow`,
+      `:thumbs_up`, `:decide`, `:write`, `:import`, `:grade`,
+      `:slack` or `:retry`.
+    * `kind` - what it is: `:draft`, `:tool_hold`, `:ask`,
+      `:field_change`, `:cross_domain`, `:question`, `:decision_ask`,
+      `:routine_proposal`, `:pm_proposal`, `:failed_commitment`,
+      `:paused_watch`, `:failed_routine`, `:errored_pr_watch`,
+      `:stuck_session`, `:card`, `:report`, `:digest`, `:conflict`,
+      `:proposal`, `:agent_changed`, `:note`, `:handover`, `:bw`,
+      `:slack` or `:quota`.
+    * `source` - where it comes from: `:ontic` (pending items and holds),
+      `:mcpd`, `:bw`, `:slack` or `:sessions`. A failing source disables
+      its rows' buttons (ontic.attention.failing_source_lamp).
+    * `action` - the one-tap action its index row carries, or nil
+      (ontic.attention.index_primary_actions): `:approve`, `:thumbs_up`,
+      `:retry` or `:mark_handled`.
+    * `who` - the agent it comes from (`%{name:, pick:}`), or a neutral
+      tile (`%{tile: :ticket | :person | :mention | :quota | :mcpd}`).
+    * `at` - when it started waiting; rows sort by it within a group.
+    * `data` - what its object needs: the hold and card, the item, the
+      ticket, the conversation or the ended session.
+  """
+  @enforce_keys [:id, :group, :kind, :source, :title]
+  defstruct [:id, :group, :kind, :source, :title, :action, :at, who: %{}, data: %{}]
+
+  @type t :: %__MODULE__{
+          id: String.t(),
+          group: atom(),
+          kind: atom(),
+          source: :ontic | :mcpd | :bw | :slack | :sessions,
+          title: String.t(),
+          action: :approve | :thumbs_up | :retry | :mark_handled | nil,
+          at: DateTime.t() | nil,
+          who: map(),
+          data: map()
+        }
+
+  @groups [
+    sign_off: "Sign off",
+    allow: "Allow",
+    thumbs_up: "Thumbs up",
+    decide: "Decide",
+    write: "Write",
+    import: "Import",
+    grade: "Grade",
+    slack: "Slack",
+    retry: "Retry"
+  ]
+
+  @doc "The groups in index order, each with its verb."
+  @spec groups() :: [{atom(), String.t()}]
+  def groups, do: @groups
+
+  @doc "A DOM-safe id from parts: letters, digits, dashes and underscores only."
+  @spec dom_id([String.t() | atom()]) :: String.t()
+  def dom_id(parts) do
+    parts
+    |> Enum.map_join("-", &to_string/1)
+    |> String.replace(~r/[^A-Za-z0-9_-]+/, "-")
+  end
+end

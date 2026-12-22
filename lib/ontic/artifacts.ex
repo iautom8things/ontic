@@ -1,0 +1,900 @@
+defmodule Ontic.Artifacts do
+  @moduledoc """
+  Everything agents made that the owner can open again (ontic.artifacts): the
+  rows of the Artifacts pane (`OnticWeb.ArtifactsDrawer`) and what each one
+  previews as.
+
+  A row comes from an `artifact` node of the ontology, which `Ontic.Turns`
+  links at a turn's end with its provider, place, version and turn in its
+  props, or from a part an older session showed with `thread.show_part`
+  before parts were linked (`past_parts/2`), read from the harness's own
+  storage. A node linked before artifacts kept their facts reads them from
+  its path or URL (`facts/1`), and its turn from the publishing session.
+  Old draft nodes stay out of the pane.
+
+  A scope names whose artifacts: `{:thread, key}` with the thread's key
+  (`{:chat, agent_id}`, `{:thread, id}`, `{:worker, ref}` or
+  `{:session, id}`), `{:agent, agent}` for every session the agent ran, or
+  `{:project, project}`.
+  """
+
+  import Ecto.Query
+
+  alias Ontic.{Activity, Attachments, Harness, Repo}
+  alias Ontic.Agents.Agent
+  alias Ontic.Artifacts.{Cache, Capture, Exoterm}
+  alias Ontic.Ontology.Node
+  alias Ontic.Artifacts.Membership
+  alias Ontic.Projects.Project
+  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Threads.Thread
+
+  @limit 2_000
+  @max_bytes 2 * 1024 * 1024
+  @image_formats %{
+    ".png" => "png",
+    ".jpg" => "jpg",
+    ".jpeg" => "jpg",
+    ".gif" => "gif",
+    ".webp" => "webp"
+  }
+  @image_exts Map.keys(@image_formats)
+  @image_mimes %{
+    "png" => "image/png",
+    "jpg" => "image/jpeg",
+    "gif" => "image/gif",
+    "webp" => "image/webp"
+  }
+  @jpeg_sof [0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF]
+  # Older sessions read for parts, the newest first, and what each may take.
+  @past_sessions 16
+  @past_timeout to_timeout(second: 4)
+
+  @keys ~w(provider content_type path url external_id title version summary
+           thread_id session_id turn_seq call_id part_ref source last_published_at updated)a
+
+  @filters [
+    {"all", "All", nil},
+    {"exoterm", "Exoterm", ["exoterm"]},
+    {"claude", "Claude", ["claude_artifact"]},
+    {"codex", "Codex sites", ["codex_site"]},
+    {"widgets", "Widgets", ["widget", "chart"]},
+    {"files", "Files", ["file", "field_note"]}
+  ]
+
+  @type scope ::
+          {:thread, {:chat | :thread | :worker | :session, String.t()}}
+          | {:agent, Agent.t()}
+          | {:project, Project.t()}
+
+  @type row :: %{
+          required(:key) => String.t(),
+          required(:name) => String.t(),
+          required(:provider) => String.t(),
+          required(:content_type) => String.t(),
+          required(:at) => DateTime.t(),
+          optional(atom()) => term()
+        }
+
+  @doc "The props an artifact's facts sit under, as a node stores them."
+  @spec keys() :: [String.t()]
+  def keys, do: Enum.map(@keys, &Atom.to_string/1)
+
+  @doc "The provider filters: `{value, label}`, All first."
+  @spec filters() :: [{String.t(), String.t()}]
+  def filters, do: for({value, label, _providers} <- @filters, do: {value, label})
+
+  @doc "How a provider reads on its row."
+  @spec label(String.t()) :: String.t()
+  def label("exoterm"), do: "Exoterm"
+  def label("claude_artifact"), do: "Claude"
+  def label("codex_site"), do: "Codex site"
+  def label("widget"), do: "Widget"
+  def label("chart"), do: "Chart"
+  def label("field_note"), do: "Field note"
+  def label("link"), do: "Link"
+  def label(_file), do: "File"
+
+  @doc "An artifact node's facts from its props, the provider told from where it lives when it names none."
+  @spec facts(map()) :: map()
+  def facts(props) do
+    facts = for key <- @keys, value = props[Atom.to_string(key)], into: %{}, do: {key, value}
+    {provider, content_type} = told(facts)
+
+    facts
+    |> Map.put_new(:provider, provider)
+    |> Map.put_new(:content_type, content_type)
+    |> with_id()
+  end
+
+  defp told(%{url: url} = facts) when is_binary(url) do
+    uri = URI.parse(url)
+    host = uri.host || ""
+
+    cond do
+      host == "claude.ai" -> {"claude_artifact", "html"}
+      host =~ "exoterm" -> {"exoterm", "html"}
+      true -> facts |> Map.delete(:url) |> told() |> elsewhere(facts)
+    end
+  end
+
+  defp told(%{path: path}) when is_binary(path) do
+    case String.downcase(Path.extname(path)) do
+      ".md" -> {"field_note", "markdown"}
+      ext when ext in [".html", ".htm"] -> {"file", "html"}
+      ext when ext in @image_exts -> {"file", "image"}
+      _other -> {"file", "file"}
+    end
+  end
+
+  defp told(_facts), do: {"link", "file"}
+
+  defp elsewhere(told, %{path: "/" <> _}), do: told
+  defp elsewhere(_told, _facts), do: {"link", "file"}
+
+  defp with_id(%{external_id: _} = facts), do: facts
+
+  defp with_id(%{provider: provider, url: url} = facts)
+       when provider in ["exoterm", "claude_artifact"] and is_binary(url) do
+    case URI.parse(url).path do
+      "/" <> _ = path when path != "/" -> Map.put(facts, :external_id, Path.basename(path))
+      _none -> facts
+    end
+  end
+
+  defp with_id(facts), do: facts
+
+  ## Rows
+
+  @doc "The scope's linked artifacts, the newest first."
+  @spec list(scope()) :: [row()]
+  def list(scope) do
+    nodes =
+      Repo.all(
+        from n in scoped(scope),
+          order_by: [
+            desc: fragment("coalesce(?->>'last_published_at', '')", n.props),
+            desc: n.inserted_at
+          ],
+          limit: @limit
+      )
+
+    places = places(for n <- nodes, not is_map_key(n.props, "session_id"), do: n.id)
+
+    nodes
+    |> Enum.map(fn node ->
+      facts = Map.merge(Map.get(places, node.id, %{}), facts(node.props))
+
+      Map.merge(facts, %{
+        key: "n-" <> node.id,
+        domain: node.domain,
+        name: facts[:title] || node.name,
+        at: time(facts[:last_published_at]) || node.inserted_at
+      })
+    end)
+    |> with_threads()
+    |> newest()
+  end
+
+  @doc "How many artifacts the scope's linked rows hold, in one query."
+  @spec count(scope()) :: non_neg_integer()
+  def count(scope), do: Repo.aggregate(scoped(scope), :count)
+
+  defp newest(rows), do: Enum.sort_by(rows, & &1.at, {:desc, DateTime})
+
+  defp scoped(scope) do
+    from n in Node,
+      where: n.kind_key == "artifact" and is_nil(n.retired_at),
+      where: not fragment("jsonb_exists(?, 'hold')", n.props),
+      where: ^member(scope)
+  end
+
+  defp member(scope) do
+    recorded =
+      from s in sessions(scope),
+        join: m in Membership,
+        on: m.session_id == s.id,
+        join: n in Node,
+        on: n.id == m.artifact_id and n.domain == s.domain,
+        select: m.artifact_id
+
+    known = dynamic([n], n.id in subquery(recorded))
+
+    case scope do
+      {:project, project} ->
+        credits =
+          from m in Membership,
+            where: is_nil(m.session_id) and m.project_id == ^project.id,
+            select: m.artifact_id
+
+        dynamic(
+          [n],
+          n.domain == ^project.domain and
+            (n.project_id == ^project.id or n.id in subquery(credits) or ^known)
+        )
+
+      {:agent, agent} ->
+        credits =
+          from m in Membership,
+            where: is_nil(m.session_id) and m.agent_id == ^agent.id,
+            select: m.artifact_id
+
+        agent_scope(agent, dynamic([n], n.id in subquery(credits) or ^known))
+
+      {:thread, _} ->
+        known
+    end
+  end
+
+  defp agent_scope(%Agent{project_id: nil}, known), do: known
+
+  defp agent_scope(agent, known) do
+    domains = from p in Project, where: p.id == ^agent.project_id, select: p.domain
+    dynamic([n], n.domain in subquery(domains) and ^known)
+  end
+
+  defp sessions({:thread, {:thread, id}}), do: from(s in Session, where: s.thread_id == ^id)
+
+  defp sessions({:thread, {:chat, id}}),
+    do: from(s in Session, where: s.agent_id == ^id and is_nil(s.thread_id) and s.kind == :chat)
+
+  defp sessions({:thread, {:worker, ref}}),
+    do: from(s in Session, where: s.kind == :worker and s.ticket_ref == ^ref)
+
+  defp sessions({:thread, {:session, id}}), do: from(s in Session, where: s.id == ^id)
+  defp sessions({:agent, %Agent{id: id}}), do: from(s in Session, where: s.agent_id == ^id)
+  defp sessions({:project, %Project{id: id}}), do: from(s in Session, where: s.project_id == ^id)
+
+  defp places([]), do: %{}
+
+  defp places(ids) do
+    Repo.all(
+      from m in Membership,
+        join: n in Node,
+        on: n.id == m.artifact_id,
+        join: s in Session,
+        on: s.id == m.session_id and s.domain == n.domain,
+        where: m.artifact_id in ^ids,
+        order_by: [asc: s.inserted_at, asc_nulls_first: m.turn],
+        select: {m.artifact_id, %{session_id: m.session_id, turn_seq: m.turn}}
+    )
+    |> Map.new()
+  end
+
+  # Each row's thread: its page and the name the owner knows it by.
+  defp with_threads(rows) do
+    ids = rows |> Enum.map(& &1[:session_id]) |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
+    threads =
+      Repo.all(
+        from s in Session,
+          join: a in Agent,
+          on: a.id == s.agent_id,
+          left_join: t in Thread,
+          on: t.id == s.thread_id,
+          where: s.id in ^ids,
+          select:
+            {s.id,
+             %{
+               kind: s.kind,
+               thread_id: s.thread_id,
+               ref: s.ticket_ref,
+               slug: a.slug,
+               project_id: s.project_id,
+               agent: a.name,
+               title: t.title
+             }}
+      )
+      |> Map.new(fn {id, session} ->
+        {id,
+         %{
+           path: thread_path(id, session),
+           name: thread_name(session),
+           slug: session.slug,
+           project_id: session.project_id
+         }}
+      end)
+
+    Enum.map(rows, &Map.put(&1, :thread, threads[&1[:session_id]]))
+  end
+
+  defp thread_path(id, %{kind: :helper}), do: "/chat/" <> id
+  defp thread_path(_id, %{kind: :worker, ref: "" <> ref}), do: "/chat/" <> ref
+  defp thread_path(_id, %{thread_id: "" <> id}), do: "/chat/" <> id
+  defp thread_path(_id, %{kind: :chat, slug: "chief-of-staff"}), do: "/"
+  defp thread_path(_id, %{kind: :chat, slug: slug}), do: "/chat/" <> slug
+  defp thread_path(id, _session), do: "/sessions/" <> id
+
+  defp thread_name(%{kind: :worker, ref: "" <> ref}), do: ref
+  defp thread_name(%{title: "" <> title}), do: title
+  defp thread_name(%{agent: agent}), do: agent
+
+  @doc "Where a row's turn opens in its thread, or nil when no thread made it."
+  @spec turn_path(row()) :: String.t() | nil
+  def turn_path(%{thread: %{path: path}, session_id: id, turn_seq: seq}) when is_integer(seq) do
+    if String.starts_with?(path, "/sessions/"),
+      do: "#{path}#t-#{seq}",
+      else: "#{path}?turn=#{seq}&session=#{id}"
+  end
+
+  def turn_path(%{thread: %{path: path}}), do: path
+  def turn_path(_row), do: nil
+
+  @doc "Whether a later turn made the row's artifact again, or its host counts more than one version."
+  @spec updated?(row()) :: boolean()
+  def updated?(%{updated: true}), do: true
+  def updated?(%{version: n}) when is_integer(n), do: n > 1
+  def updated?(_row), do: false
+
+  ## Parts shown before they were linked
+
+  @doc """
+  The widgets and charts the scope's newest sessions showed that no row in
+  `rows` holds yet. It reads each session's own storage, with a few
+  seconds for each, so the pane asks for it off the page.
+  """
+  @spec past_parts(scope(), [row()]) :: [row()]
+  def past_parts(scope, rows \\ []) do
+    known = MapSet.new(rows, & &1[:part_ref])
+
+    sessions =
+      Repo.all(
+        from s in sessions(scope),
+          where: not is_nil(s.pointer) and s.kind != :eval,
+          order_by: [desc: s.inserted_at],
+          limit: @past_sessions
+      )
+
+    sessions
+    |> Task.async_stream(&session_parts/1,
+      max_concurrency: 3,
+      timeout: @past_timeout,
+      on_timeout: :kill_task
+    )
+    |> Enum.flat_map(fn
+      {:ok, {:ok, parts}} -> parts
+      _missed -> []
+    end)
+    |> Enum.reject(&MapSet.member?(known, &1.part_ref))
+    |> Enum.uniq_by(& &1.part_ref)
+    |> with_threads()
+    |> newest()
+  end
+
+  defp session_parts(session) do
+    Cache.fetch({:parts, session.id, session.last_seq}, fn ->
+      with {:ok, messages} <- Harness.module(session.harness).history(session.pointer) do
+        parts =
+          for m <- messages,
+              tool <- Map.get(m, :tools, []),
+              part <- part(tool),
+              do: {m, tool, part}
+
+        {:ok, if(parts == [], do: [], else: part_rows(parts, session))}
+      end
+    end)
+  end
+
+  defp part(%{name: name, call_id: id} = tool) do
+    if String.ends_with?(name, ["show_part"]) do
+      output = Map.get(tool, :output)
+      input = Map.get(tool, :input) || %{}
+      result = name |> Activity.call(input) |> Activity.result(input, output, :completed)
+
+      Capture.from_call(%{name: name, call_id: id}, %{result: result}, %{
+        input: input,
+        output: output
+      })
+    else
+      []
+    end
+  end
+
+  defp part_rows(parts, session) do
+    turns =
+      Repo.all(
+        from t in Turn,
+          where: t.session_id == ^session.id and not is_nil(t.started_at),
+          order_by: [desc: t.started_at],
+          select: {t.seq, t.started_at}
+      )
+
+    for {message, tool, part} <- parts do
+      at = time(tool[:ended_at]) || time(message[:at]) || session.inserted_at
+
+      Map.merge(part, %{
+        key: "p-" <> part.call_id,
+        domain: session.domain,
+        name: part[:title] || label(part.provider),
+        session_id: session.id,
+        at: at,
+        turn_seq:
+          Enum.find_value(turns, fn {seq, started} ->
+            DateTime.compare(started, at) != :gt && seq
+          end)
+      })
+    end
+  end
+
+  defp time(%DateTime{} = at), do: at
+
+  defp time("" <> text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _offset} -> at
+      _ -> nil
+    end
+  end
+
+  defp time(_none), do: nil
+
+  ## Search
+
+  @doc """
+  The rows every word of `query` finds in their title, place, summary,
+  kind or thread, of one provider filter (`filters/0`).
+  """
+  @spec filter([row()], String.t(), String.t()) :: [row()]
+  def filter(rows, query, filter \\ "all") do
+    words = query |> String.downcase() |> String.split()
+    {_value, _label, providers} = List.keyfind(@filters, filter, 0, hd(@filters))
+
+    Enum.filter(rows, fn row ->
+      (providers == nil or row.provider in providers) and
+        (words == [] or
+           (
+             text = haystack(row)
+             Enum.all?(words, &String.contains?(text, &1))
+           ))
+    end)
+  end
+
+  defp haystack(row) do
+    [row.name, row[:url], row[:path], row[:summary], label(row.provider), row[:thread][:name]]
+    |> Enum.filter(&is_binary/1)
+    |> Enum.join("\n")
+    |> String.downcase()
+  end
+
+  ## Previews
+
+  @doc """
+  What a row shows in the pane: `{:ok, preview}`, or `{:error, words}` for
+  the owner.
+
+    * `%{kind: :part, entry: entry}`: a widget or chart, as the thread's
+      own entry, its content read through `stored_call`, a function of the
+      session and the call id;
+    * `%{kind: :html | :markdown, source: text}`: an Exoterm page, or a file
+      on this machine that can hold no credentials (`Ontic.Parts.Source`),
+      with `:version` when Exoterm named one and `local?: true` for the
+      file beside a page published elsewhere;
+    * `%{kind: :image, src: path, width: w, height: h}`: a raster image on
+      this machine (PNG, JPEG, GIF or WebP), validated through
+      `Ontic.Parts.Source` and `Ontic.Attachments.inspect_image/1` and
+      served by `GET /files/artifacts/:id`;
+    * `%{kind: :none}`: nothing to draw, so the facts stand alone.
+  """
+  @spec preview(row(), (Session.t(), String.t() -> map() | nil)) ::
+          {:ok, map()} | {:error, String.t()}
+  def preview(
+        %{provider: provider, part_ref: ref, call_id: call_id, session_id: id} = row,
+        stored_call
+      )
+      when provider in ["widget", "chart"] do
+    with %Session{} = session <- Repo.get(Session, id),
+         %{input: %{} = input} when input != %{} <-
+           live_call(session, call_id) || stored_call.(session, call_id) do
+      source =
+        with %{"path" => path, "sha256" => sha} <- row[:source], do: %{path: path, sha256: sha}
+
+      {:ok, %{kind: :part, entry: %{ref: %{id: ref, source: source}, input: input}}}
+    else
+      _gone -> {:error, "The session that drew this no longer holds it."}
+    end
+  end
+
+  def preview(%{provider: "exoterm", external_id: id} = row, _stored_call) do
+    case Exoterm.read(id, row[:version]) do
+      {:ok, page} ->
+        sized(page.source, fn ->
+          {:ok,
+           %{kind: String.to_existing_atom(page.type), source: page.source, version: page.version}}
+        end)
+
+      {:error, words} ->
+        {:error, words}
+    end
+  end
+
+  def preview(%{provider: provider, path: "/" <> _ = path} = row, _stored_call) do
+    hosted? = provider in Capture.hosted()
+
+    case file(path, artifact_id(row)) do
+      {:ok, %{kind: :none} = preview} -> {:ok, preview}
+      {:ok, preview} -> {:ok, Map.put(preview, :local?, hosted?)}
+      # The page lives on at its host, so its missing file is no failure.
+      {:error, _words} when hosted? -> {:ok, %{kind: :none}}
+      other -> other
+    end
+  end
+
+  def preview(_row, _stored_call), do: {:ok, %{kind: :none}}
+
+  @doc """
+  The validated raster image bytes and MIME type for an active, non-held
+  artifact node id (`GET /files/artifacts/:id`). Any unknown, retired,
+  held, non-artifact, missing, secret, invalid or oversized file returns
+  `{:error, :not_found}`.
+  """
+  @spec read_image(String.t()) ::
+          {:ok,
+           %{
+             bytes: binary(),
+             mime: String.t(),
+             width: pos_integer(),
+             height: pos_integer(),
+             sha256: String.t()
+           }}
+          | {:error, :not_found}
+  def read_image(id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(id),
+         %{"path" => "/" <> _ = path} <- active_artifact_props(uuid),
+         {:ok, image} <- read_image_file(path) do
+      {:ok, image}
+    else
+      _other -> {:error, :not_found}
+    end
+  end
+
+  defp active_artifact_props(uuid) do
+    Repo.one(
+      from n in Node,
+        where: n.id == ^uuid and n.kind_key == "artifact" and is_nil(n.retired_at),
+        where: not fragment("jsonb_exists(?, 'hold')", n.props),
+        select: n.props
+    )
+  end
+
+  defp artifact_id(%{id: "" <> id}), do: valid_uuid(id)
+  defp artifact_id(%{key: "n-" <> id}), do: valid_uuid(id)
+  defp artifact_id(_row), do: nil
+
+  defp valid_uuid(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} -> uuid
+      :error -> nil
+    end
+  end
+
+  defp image_href(id, sha256), do: "/files/artifacts/#{id}?v=#{String.slice(sha256, 0, 12)}"
+
+  # A live session still holds the call; one that cut its content does not
+  # hold all of it.
+  defp live_call(session, call_id) do
+    case Ontic.Runtime.Session.call_detail(session.id, call_id) do
+      %{input: input} = call -> if(cut?(input), do: nil, else: call)
+      _none -> nil
+    end
+  end
+
+  # The call cache keeps 64 KB of each text.
+  defp cut?(%{"spec" => %{"html" => "" <> html}}), do: byte_size(html) >= 64 * 1024 - 4
+  defp cut?(_input), do: false
+
+  defp file(path, node_id) do
+    ext = String.downcase(Path.extname(path))
+
+    case file_spec(ext) do
+      nil ->
+        {:ok, %{kind: :none}}
+
+      {:image, _spec} when is_nil(node_id) ->
+        {:ok, %{kind: :none}}
+
+      {:image, _spec} ->
+        with {:ok, %{width: width, height: height, sha256: sha256}} <- read_image_file(path) do
+          {:ok, %{kind: :image, src: image_href(node_id, sha256), width: width, height: height}}
+        end
+
+      {kind, spec} ->
+        with {:ok, bytes, _source} <- read_source(path, ext, spec) do
+          text(bytes, kind)
+        end
+    end
+  end
+
+  defp read_image_file(path) do
+    ext = String.downcase(Path.extname(path))
+
+    case file_spec(ext) do
+      {:image, spec} ->
+        with {:ok, bytes, %{sha256: sha256}} <- read_source(path, ext, spec),
+             {:ok, %{mime: mime, width: width, height: height}} <- validate_image(bytes, ext) do
+          {:ok, %{bytes: bytes, mime: mime, width: width, height: height, sha256: sha256}}
+        end
+
+      _other ->
+        {:error, "This file is not a supported image, so it can't be shown here."}
+    end
+  end
+
+  defp read_source(path, ext, spec) do
+    case Ontic.Parts.Source.read(path, [],
+           exts: [ext],
+           kind: spec.kind,
+           max: spec.max,
+           field: "/path",
+           too_large: spec.too_large
+         ) do
+      {:ok, bytes, source} ->
+        {:ok, bytes, source}
+
+      {:error, %{code: "secret_path"}} ->
+        {:error, "This file may hold credentials, so it stays closed."}
+
+      {:error, %{code: "too_large", message: words}} ->
+        {:error, words}
+
+      {:error, _gone} ->
+        {:error, "This file is no longer where the agent wrote it."}
+    end
+  end
+
+  defp file_spec(ext) when ext in [".html", ".htm"],
+    do:
+      {:html,
+       %{kind: "a page", max: @max_bytes, too_large: "This file is too large to show here."}}
+
+  defp file_spec(ext) when ext in [".md", ".markdown"],
+    do:
+      {:markdown,
+       %{kind: "a page", max: @max_bytes, too_large: "This file is too large to show here."}}
+
+  defp file_spec(ext) when ext in @image_exts,
+    do:
+      {:image,
+       %{
+         kind: "an image",
+         max: Attachments.max_bytes(),
+         too_large: "This image is too large to show here."
+       }}
+
+  defp file_spec(_other), do: nil
+
+  defp text(text, kind) do
+    if String.valid?(text) and not String.contains?(text, <<0>>),
+      do: {:ok, %{kind: kind, source: text}},
+      else: {:error, "This file is not text, so it can't be shown here."}
+  end
+
+  defp validate_image(bytes, ext) do
+    expected = Map.fetch!(@image_formats, ext)
+
+    case Attachments.inspect_image(bytes) do
+      {:ok, ^expected, width, height} when is_map_key(@image_mimes, expected) ->
+        if complete_image?(expected, bytes) do
+          {:ok, %{mime: Map.fetch!(@image_mimes, expected), width: width, height: height}}
+        else
+          {:error, "This file is not a supported image, so it can't be shown here."}
+        end
+
+      {:error, :dimensions} ->
+        {:error, "This image is too wide or tall to show here."}
+
+      _other ->
+        {:error, "This file is not a supported image, so it can't be shown here."}
+    end
+  end
+
+  defp complete_image?("png", <<137, "PNG\r\n", 26, 10, rest::binary>>),
+    do: png_chunks(rest, false)
+
+  defp complete_image?("jpg", <<0xFF, 0xD8, rest::binary>>),
+    do: jpeg_segments(rest, false, false)
+
+  defp complete_image?(
+         "gif",
+         <<"GIF", ver::binary-size(3), _w::little-16, _h::little-16, packed, _bg, _aspect,
+           rest::binary>>
+       )
+       when ver in ["87a", "89a"] do
+    case gif_skip_table(rest, packed) do
+      {:ok, rest} -> gif_blocks(rest, false)
+      :error -> false
+    end
+  end
+
+  defp complete_image?("webp", <<"RIFF", size::little-32, "WEBP", rest::binary>>)
+       when size == byte_size(rest) + 4,
+       do: webp_chunks(rest, false, true)
+
+  defp complete_image?(_format, _bytes), do: false
+
+  defp png_chunks(<<0::32, "IEND", crc::32>>, true),
+    do: :erlang.crc32("IEND") == crc
+
+  defp png_chunks(
+         <<len::32, type::binary-size(4), data::binary-size(len), crc::32, rest::binary>>,
+         has_idat?
+       )
+       when type != "IEND" do
+    if :erlang.crc32([type, data]) == crc do
+      png_chunks(rest, has_idat? or (type == "IDAT" and len > 0))
+    else
+      false
+    end
+  end
+
+  defp png_chunks(_other, _has_idat?), do: false
+
+  defp jpeg_segments(<<0xFF, rest::binary>>, sof?, sos?),
+    do: jpeg_marker(rest, sof?, sos?)
+
+  defp jpeg_segments(_other, _sof?, _sos?), do: false
+
+  defp jpeg_marker(<<0xFF, rest::binary>>, sof?, sos?),
+    do: jpeg_marker(rest, sof?, sos?)
+
+  defp jpeg_marker(<<marker, rest::binary>>, sof?, sos?),
+    do: jpeg_marker_body(marker, rest, sof?, sos?)
+
+  defp jpeg_marker(<<>>, _sof?, _sos?), do: false
+
+  # Accept trailing MPF/HDR gain-map bytes after the primary image's EOI once SOF and SOS ran.
+  defp jpeg_marker_body(0xD9, _trailing, sof?, sos?), do: sof? and sos?
+
+  defp jpeg_marker_body(marker, rest, sof?, sos?)
+       when marker in 0xD0..0xD7 or marker == 0x01,
+       do: jpeg_segments(rest, sof?, sos?)
+
+  # Require a valid SOS header (1..4 distinct component selectors, length == 6 + 2 * ns)
+  # and at least 1 byte of scan data (ITU-T T.81 §B.2.3).
+  defp jpeg_marker_body(
+         0xDA,
+         <<size::16, ns, comps::binary-size(2 * ns), _spectral::binary-size(3), rest::binary>>,
+         sof?,
+         _sos?
+       )
+       when ns in 1..4 and size == 6 + 2 * ns do
+    if jpeg_distinct_selectors?(comps), do: jpeg_scan(rest, sof?, false), else: false
+  end
+
+  defp jpeg_marker_body(
+         marker,
+         <<size::16, _payload::binary-size(size - 2), rest::binary>>,
+         sof?,
+         sos?
+       )
+       when marker not in [0x00, 0xD8, 0xD9, 0xDA] and size >= 2 do
+    jpeg_segments(rest, sof? or marker in @jpeg_sof, sos?)
+  end
+
+  defp jpeg_marker_body(_marker, _rest, _sof?, _sos?), do: false
+
+  defp jpeg_distinct_selectors?(comps) do
+    selectors = for <<cs, _tables <- comps>>, do: cs
+    length(selectors) == length(Enum.uniq(selectors))
+  end
+
+  defp jpeg_scan(rest, sof?, scan_data?) do
+    case :binary.match(rest, <<0xFF>>) do
+      {at, 1} ->
+        after_ff = binary_part(rest, at + 1, byte_size(rest) - at - 1)
+        jpeg_after_ff(after_ff, sof?, scan_data? or at > 0)
+
+      :nomatch ->
+        false
+    end
+  end
+
+  defp jpeg_after_ff(<<0x00, rest::binary>>, sof?, _scan_data?),
+    do: jpeg_scan(rest, sof?, true)
+
+  defp jpeg_after_ff(<<0xFF, rest::binary>>, sof?, scan_data?),
+    do: jpeg_after_ff(rest, sof?, scan_data?)
+
+  defp jpeg_after_ff(<<marker, rest::binary>>, sof?, scan_data?) when marker in 0xD0..0xD7,
+    do: jpeg_scan(rest, sof?, scan_data?)
+
+  defp jpeg_after_ff(<<marker, rest::binary>>, sof?, true),
+    do: jpeg_marker_body(marker, rest, sof?, true)
+
+  defp jpeg_after_ff(_other, _sof?, _scan_data?), do: false
+
+  defp gif_skip_table(rest, packed) do
+    if Bitwise.band(packed, 0x80) != 0 do
+      size = 3 * Bitwise.bsl(1, Bitwise.band(packed, 0x07) + 1)
+
+      if byte_size(rest) >= size,
+        do: {:ok, binary_part(rest, size, byte_size(rest) - size)},
+        else: :error
+    else
+      {:ok, rest}
+    end
+  end
+
+  defp gif_blocks(<<0x3B>>, has_frame?), do: has_frame?
+
+  defp gif_blocks(
+         <<0x2C, _left::little-16, _top::little-16, w::little-16, h::little-16, packed,
+           rest::binary>>,
+         _has_frame?
+       )
+       when w > 0 and h > 0 do
+    with {:ok, rest} <- gif_skip_table(rest, packed),
+         <<lzw_min, sub::binary>> when lzw_min in 2..12 <- rest,
+         {:ok, next} <- gif_sub_blocks(sub, false) do
+      gif_blocks(next, true)
+    else
+      _other -> false
+    end
+  end
+
+  defp gif_blocks(<<0x21, _label, sub::binary>>, has_frame?) do
+    case gif_sub_blocks(sub, true) do
+      {:ok, next} -> gif_blocks(next, has_frame?)
+      :error -> false
+    end
+  end
+
+  defp gif_blocks(_other, _has_frame?), do: false
+
+  defp gif_sub_blocks(<<0, rest::binary>>, allow_empty?) do
+    if allow_empty?, do: {:ok, rest}, else: :error
+  end
+
+  defp gif_sub_blocks(<<len, _data::binary-size(len), rest::binary>>, _allow_empty?) when len > 0,
+    do: gif_sub_blocks(rest, true)
+
+  defp gif_sub_blocks(_other, _allow_empty?), do: :error
+
+  defp webp_chunks(<<>>, has_image?, _allow_anmf?), do: has_image?
+
+  defp webp_chunks(
+         <<fourcc::binary-size(4), len::little-32, payload::binary-size(len), rest::binary>>,
+         has_image?,
+         allow_anmf?
+       ) do
+    with {:ok, next} <- webp_pad(rest, len),
+         {:ok, chunk_has_image?} <- webp_chunk(fourcc, payload, allow_anmf?) do
+      webp_chunks(next, has_image? or chunk_has_image?, allow_anmf?)
+    else
+      :error -> false
+    end
+  end
+
+  defp webp_chunks(_other, _has_image?, _allow_anmf?), do: false
+
+  defp webp_pad(rest, len) when rem(len, 2) == 0, do: {:ok, rest}
+  defp webp_pad(<<_pad, rest::binary>>, _len), do: {:ok, rest}
+  defp webp_pad(<<>>, _len), do: :error
+
+  defp webp_chunk(
+         "VP8 ",
+         <<_tag::24, 0x9D, 0x01, 0x2A, _w::little-16, _h::little-16, data::binary>>,
+         _allow_anmf?
+       )
+       when byte_size(data) > 0,
+       do: {:ok, true}
+
+  defp webp_chunk("VP8 ", _bad, _allow_anmf?), do: :error
+
+  defp webp_chunk("VP8L", <<0x2F, _header::32, data::binary>>, _allow_anmf?)
+       when byte_size(data) > 0,
+       do: {:ok, true}
+
+  defp webp_chunk("VP8L", _bad, _allow_anmf?), do: :error
+
+  defp webp_chunk("ANMF", <<_frame_header::binary-size(16), sub::binary>>, true) do
+    if webp_chunks(sub, false, false), do: {:ok, true}, else: :error
+  end
+
+  defp webp_chunk("ANMF", _bad, _allow_anmf?), do: :error
+  defp webp_chunk(_fourcc, _payload, _allow_anmf?), do: {:ok, false}
+
+  defp sized(source, fun) do
+    if byte_size(source) <= @max_bytes,
+      do: fun.(),
+      else: {:error, "This page is too large to show here. Open it instead."}
+  end
+end

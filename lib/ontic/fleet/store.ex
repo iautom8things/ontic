@@ -1,0 +1,200 @@
+defmodule Ontic.Fleet.Store do
+  @moduledoc """
+  What Ontic knows about the other machines in the owner's fleet, in memory
+  (ontic.platform.fleet_store). It owns two ETS tables:
+
+    * `:ontic_fleet`, one entry per configured peer: its config from
+      peers.json (`Ontic.Instances.load_peers/0`), its instances row id,
+      `last_seen_at` and `status`, `:offline` until a transport reaches it.
+      Its `Ontic.Fleet.Peer` keeps the live part current: the status, the
+      last snapshot, the failure and when it began.
+    * `:ontic_fleet_idem`, idempotency keys for requests sent to a peer,
+      each kept 10 minutes and then swept.
+
+  Both tables are public, so any process reads and writes them without a
+  call; this process only owns them and sweeps expired keys. In `:test`
+  every entry sits under the async test that wrote it
+  (`Ontic.Env.async_owner/0`), so async tests each see their own fleet.
+  Started with `load: true`, it loads peers.json once after boot.
+  """
+  use GenServer
+
+  require Logger
+
+  @fleet :ontic_fleet
+  @idem :ontic_fleet_idem
+  @idem_ttl_ms to_timeout(minute: 10)
+  @sweep_ms to_timeout(minute: 1)
+
+  @typedoc "One configured peer as the pages read it."
+  @type peer :: %{
+          required(:name) => String.t(),
+          required(:ssh_target) => String.t(),
+          required(:remote_port) => pos_integer(),
+          required(:ssh_key_path) => String.t() | nil,
+          required(:allowed_domains) => [:work | :personal],
+          required(:enabled) => boolean(),
+          required(:status) => status(),
+          required(:last_seen_at) => DateTime.t() | nil,
+          optional(:instance_id) => Ecto.UUID.t() | nil,
+          optional(:snapshot) => map() | nil,
+          optional(:error) => String.t() | nil,
+          optional(:failed_at) => DateTime.t() | nil
+        }
+
+  @typedoc "Whether Ontic reaches a peer now, and if not, why."
+  @type status :: :online | :offline | :auth_error | :degraded
+
+  # What a peer's process learns while it runs. Reloading peers.json keeps it.
+  @live [:status, :snapshot, :error, :failed_at]
+
+  @doc false
+  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  @doc "Every peer, by name."
+  @spec list() :: [peer()]
+  def list do
+    scope = scope()
+
+    @fleet
+    |> safe_match({{scope, :_}, :"$1"})
+    |> Enum.map(fn [peer] -> peer end)
+    |> Enum.sort_by(& &1.name)
+  end
+
+  @doc "The peer named `name`, or nil."
+  @spec get(String.t()) :: peer() | nil
+  def get(name) do
+    case safe_lookup(@fleet, {scope(), name}) do
+      [{_key, peer}] -> peer
+      [] -> nil
+    end
+  end
+
+  @doc "Writes one peer, keyed by its name."
+  @spec put(peer()) :: :ok
+  def put(%{name: name} = peer) do
+    :ets.insert(@fleet, {{scope(), name}, peer})
+    :ok
+  end
+
+  @doc """
+  Applies `fun` to the peer named `name` and writes the result. A peer
+  no longer configured stays gone.
+  """
+  @spec update(String.t(), (peer() -> peer())) :: :ok
+  def update(name, fun) do
+    case get(name) do
+      nil -> :ok
+      peer -> put(fun.(peer))
+    end
+  end
+
+  @doc """
+  Makes the fleet exactly `peers`: writes each and drops the rest. A peer
+  already in the fleet keeps what its process learned (status, snapshot,
+  failure) and the later of the two `last_seen_at`.
+  """
+  @spec replace([peer()]) :: :ok
+  def replace(peers) do
+    scope = scope()
+    keep = MapSet.new(peers, & &1.name)
+
+    for [name] <- :ets.match(@fleet, {{scope, :"$1"}, :_}),
+        name not in keep,
+        do: :ets.delete(@fleet, {scope, name})
+
+    Enum.each(peers, &(&1 |> keep_live(get(&1.name)) |> put()))
+  end
+
+  defp keep_live(peer, nil), do: peer
+
+  defp keep_live(peer, old) do
+    peer
+    |> Map.merge(Map.take(old, @live))
+    |> Map.put(:last_seen_at, latest(peer.last_seen_at, old[:last_seen_at]))
+  end
+
+  defp latest(nil, b), do: b
+  defp latest(a, nil), do: a
+  defp latest(a, b), do: if(DateTime.compare(a, b) == :lt, do: b, else: a)
+
+  @doc """
+  Remembers `value` under the idempotency `key` for 10 minutes, so a
+  repeated request answers what the first one did.
+  """
+  @spec idem_put(term(), term()) :: :ok
+  def idem_put(key, value) do
+    :ets.insert(@idem, {{scope(), key}, value, now_ms() + @idem_ttl_ms})
+    :ok
+  end
+
+  @doc """
+  The value kept under `key`, or nil once 10 minutes have passed by
+  `now_ms`, monotonic milliseconds.
+  """
+  @spec idem_get(term(), integer()) :: term() | nil
+  def idem_get(key, now \\ now_ms()) do
+    case safe_lookup(@idem, {scope(), key}) do
+      [{_key, value, expires}] when expires > now -> value
+      _missing_or_expired -> nil
+    end
+  end
+
+  @doc false
+  # Drops every idempotency key whose 10 minutes have passed by `now_ms`.
+  @spec sweep(integer()) :: non_neg_integer()
+  def sweep(now_ms \\ now_ms()),
+    do: :ets.select_delete(@idem, [{{:_, :_, :"$1"}, [{:"=<", :"$1", now_ms}], [true]}])
+
+  @impl GenServer
+  def init(opts) do
+    :ets.new(@fleet, [:named_table, :public, :set, read_concurrency: true])
+    :ets.new(@idem, [:named_table, :public, :set])
+    schedule_sweep()
+
+    if Keyword.get(opts, :load, false),
+      do: {:ok, nil, {:continue, :load}},
+      else: {:ok, nil}
+  end
+
+  @impl GenServer
+  def handle_continue(:load, state) do
+    case Ontic.Instances.load_peers() do
+      {:ok, _peers} -> :ok
+      {:error, reason} -> Logger.warning("Could not load peers.json: #{reason}")
+    end
+
+    {:noreply, state}
+  rescue
+    error ->
+      Logger.warning("Could not load peers.json: #{Exception.message(error)}")
+      {:noreply, state}
+  end
+
+  @impl GenServer
+  def handle_info(:sweep, state) do
+    sweep()
+    schedule_sweep()
+    {:noreply, state}
+  end
+
+  defp schedule_sweep, do: Process.send_after(self(), :sweep, @sweep_ms)
+
+  # Outside tests async_owner/0 is always nil, so every entry sits under :global.
+  defp scope, do: Ontic.Env.async_owner() || :global
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
+
+  defp safe_lookup(table, key) do
+    :ets.lookup(table, key)
+  rescue
+    ArgumentError -> []
+  end
+
+  defp safe_match(table, pattern) do
+    :ets.match(table, pattern)
+  rescue
+    ArgumentError -> []
+  end
+end

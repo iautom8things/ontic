@@ -1,0 +1,16 @@
+{
+  "request": {
+    "body": null,
+    "headers": {
+      "authorization": "Bearer not-the-bearer-from-ontic-key",
+      "content-type": null
+    },
+    "method": "GET",
+    "path": "/ontic/cards"
+  },
+  "response": {
+    "body": "mcpd refused this request: the Ontic bearer is missing or wrong, or mcpd has no ontic.key. Tell Owner.\n",
+    "content_type": "text/plain; charset=utf-8",
+    "status": 403
+  }
+}

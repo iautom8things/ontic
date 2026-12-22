@@ -1,0 +1,34 @@
+#!/bin/sh
+# Codex treats exit 2 as a blocking decision. Never echo the tool input.
+deny() {
+  msg=${1:-"Ontic blocked the call. Check the thread for a hold."}
+  printf '%s\n' "$msg" >&2
+  exit 2
+}
+unset ONTIC_MCP_TOKEN
+port=${ONTIC_GATE_URL#http://127.0.0.1:}
+port=${port%/gate}
+case "$port" in ''|*[!0-9]*) deny ;; esac
+[ "$ONTIC_GATE_URL" = "http://127.0.0.1:$port/gate" ] || deny
+payload=$(/usr/bin/jq -ce '
+  select(.hook_event_name=="PreToolUse" and (.tool_name|type)=="string" and (.tool_name|length)>0) |
+  select(.cwd|type=="string" and startswith("/")) |
+  select(.tool_use_id|type=="string" and length>0) |
+  {session:env.ONTIC_SESSION,tool:.tool_name,input:(.tool_input // {}),
+   cwd:.cwd,tool_use_id:.tool_use_id} |
+  if .tool=="Bash" then select(.input.command|type=="string")
+  elif .tool=="apply_patch" then
+    .command=(if (.input|type)=="string" then .input else .input.command // .input.patch // .input.input end) |
+    select(.command|type=="string")
+  else . end
+') || deny
+reply=$(printf '%s' "$payload" | /usr/bin/curl -qfsS --max-time 8 --noproxy '*' \
+  -H 'Content-Type: application/json' -H @/dev/fd/3 --data-binary @- "$ONTIC_GATE_URL" 3<<END
+Authorization: Bearer $ONTIC_GATE_TOKEN
+END
+) || deny
+if printf '%s' "$reply" | /usr/bin/jq -e '.decision=="allow"' >/dev/null 2>&1; then
+  exit 0
+fi
+reason=$(printf '%s' "$reply" | /usr/bin/jq -r '.reason // empty' 2>/dev/null)
+deny "$reason"

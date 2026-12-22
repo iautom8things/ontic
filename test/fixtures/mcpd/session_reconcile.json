@@ -1,0 +1,30 @@
+{
+  "request": {
+    "body": {
+      "active": [
+        {
+          "jti": "launchjti003",
+          "sid": "01945000-0000-7000-8000-000000000003"
+        }
+      ],
+      "boot_id": "onticboot002",
+      "instance": "local",
+      "snapshot_at": 1796767500
+    },
+    "headers": {
+      "authorization": "Bearer {bearer}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/ontic/sessions/reconcile"
+  },
+  "response": {
+    "body": {
+      "closed": 1,
+      "ok": true,
+      "reaped_principals": 1
+    },
+    "content_type": "application/json; charset=utf-8",
+    "status": 200
+  }
+}

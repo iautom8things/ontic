@@ -1,0 +1,20 @@
+{
+  "request": {
+    "body": null,
+    "headers": {
+      "authorization": "Bearer {bearer}",
+      "content-type": null
+    },
+    "method": "GET",
+    "path": "/ontic/holds/h-1"
+  },
+  "response": {
+    "body": {
+      "card": "ap_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hold": "h-1",
+      "state": "pending"
+    },
+    "content_type": "application/json; charset=utf-8",
+    "status": 200
+  }
+}

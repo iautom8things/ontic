@@ -1,0 +1,354 @@
+#!/usr/bin/python3
+"""A fake `grok agent stdio` for the Grok harness tests. No model call.
+
+It speaks ACP v1 as grok 1.0.70 does in the S0a and later probes recordings
+beside it: the initialize reply of initialize_reply.json, the x.ai/hooks
+pre_tool_use requests of xai_hooks_pre_tool_use.jsonl (a tool_call update,
+then _x.ai/hooks/run, then the call), session/request_permission with the
+options of request_permission.jsonl, and a store under
+$GROK_HOME/sessions/<cwd, URL-encoded>/<id>/updates.jsonl in the shape of
+session_updates.jsonl. Like grok, it runs always-approve when argv carries
+--always-approve before stdio (or FAKE_GROK_YOLO is set, as a profile whose
+config approves every tool), and otherwise asks through
+session/request_permission after its hook allows a call.
+
+A prompt's lines that start with "!" are directives, run in order; with none
+the turn replies "ok" and ends:
+
+  !reply TEXT           one agent_message_chunk
+  !shell CMD            a run_terminal_command call: hook, then permission
+                        unless always-approve, then completed or failed
+  !mcp SERVER TOOL      the same for use_tool with tool_name SERVER__TOOL
+  !hook JSON            one _x.ai/hooks/run whose params are JSON, as sent
+  !usage IN OUT         a usage_update carrying token counts
+  !error CODE MESSAGE   answers the prompt with that JSON-RPC error
+  !quota                answers the prompt with the error of quota_error.json
+  !hang                 the prompt stays open until session/cancel
+  !exit N               exits with status N at once
+
+Environment:
+
+  FAKE_GROK_LOG         one JSON line per start ({"start": {...}}) and per line
+                        read ({"stdin": <the decoded line>})
+  FAKE_GROK_INIT        a JSON file holding the initialize result to answer
+  FAKE_GROK_SESSION     the session id session/new answers
+  FAKE_GROK_NEW_ERROR   answer session/new, load and resume with -32000
+  FAKE_GROK_SERVERS     comma-separated MCP servers "the profile" configures,
+                        reported in _x.ai/mcp/servers_updated
+  FAKE_GROK_YOLO        the profile always approves
+  FAKE_GROK_WATCH       comma-separated env names; the start entry lists the
+                        ones set
+"""
+import json
+import os
+import sys
+import time
+import urllib.parse
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FIXTURES = os.path.dirname(HERE)
+LOG = os.environ.get("FAKE_GROK_LOG")
+ARGV = sys.argv[1:]
+
+
+def log(entry):
+    if LOG:
+        with open(LOG, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def out(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+
+def fixture(name):
+    with open(os.path.join(FIXTURES, name)) as f:
+        return f.read()
+
+
+def init_result():
+    path = os.environ.get("FAKE_GROK_INIT")
+    if path:
+        with open(path) as f:
+            return json.load(f)
+    return json.loads(fixture("initialize_reply.json"))["msg"]["result"]
+
+
+def permission_options():
+    for line in fixture("request_permission.jsonl").splitlines():
+        msg = (json.loads(line).get("msg") or {}) if line.strip() else {}
+        if msg.get("method") == "session/request_permission":
+            return msg["params"]["options"]
+    return []
+
+
+def yolo():
+    if os.environ.get("FAKE_GROK_YOLO"):
+        return True
+    return "--always-approve" in ARGV and ARGV.index("--always-approve") < ARGV.index("stdio")
+
+
+class Grok:
+    def __init__(self):
+        self.session = None
+        self.store = None
+        self.hooks = []
+        self.prompt = None
+        self.prompt_index = 0
+        self.pending = []
+        self.waiting = None
+        self.next_request = 0
+        self.tool = 0
+        self.event = 0
+        self.tokens = None
+
+    # Every update goes to the client and, as Grok keeps it, to the store.
+    def update(self, update, method="session/update"):
+        self.event += 1
+        params = {"sessionId": self.session, "update": update,
+                  "_meta": {"eventId": "%s-%d" % (self.session, self.event),
+                            "agentTimestampMs": int(time.time() * 1000)}}
+        out({"jsonrpc": "2.0", "method": method, "params": params})
+        if self.store:
+            with open(self.store, "a") as f:
+                f.write(json.dumps({"timestamp": int(time.time()), "method": method,
+                                    "params": params}) + "\n")
+
+    def open_store(self, cwd):
+        home = os.environ.get("GROK_HOME") or os.path.expanduser("~/.grok")
+        found = None
+        sessions = os.path.join(home, "sessions")
+        if os.path.isdir(sessions):
+            for d in os.listdir(sessions):
+                p = os.path.join(sessions, d, self.session, "updates.jsonl")
+                if os.path.exists(p):
+                    found = p
+        if not found:
+            found = os.path.join(sessions, urllib.parse.quote(cwd, safe=""), self.session,
+                                 "updates.jsonl")
+            os.makedirs(os.path.dirname(found), exist_ok=True)
+        self.store = found
+
+    def request(self, method, params, kind, call):
+        rid = self.next_request
+        self.next_request += 1
+        out({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        self.waiting = {"id": rid, "kind": kind, "call": call}
+
+    def handle(self, msg):
+        method = msg.get("method")
+        if method is None:
+            if self.waiting and msg.get("id") == self.waiting["id"]:
+                self.answered(msg)
+            return
+        params = msg.get("params") or {}
+        rid = msg.get("id")
+        if method == "initialize":
+            out({"jsonrpc": "2.0", "id": rid, "result": init_result()})
+        elif method in ("session/new", "session/load", "session/resume"):
+            if os.environ.get("FAKE_GROK_NEW_ERROR"):
+                out({"jsonrpc": "2.0", "id": rid, "error": {
+                    "code": -32000, "message": "Authentication required",
+                    "data": "no auth method id provided"}})
+                return
+            hooks = ((params.get("_meta") or {}).get("x.ai/hooks") or {}).get("pre_tool_use")
+            self.hooks = [h for h in hooks or [] if h.get("hookCallbackIds")]
+            servers = [s for s in os.environ.get("FAKE_GROK_SERVERS", "").split(",") if s]
+            if servers:
+                out({"jsonrpc": "2.0", "method": "_x.ai/mcp/servers_updated", "params": {
+                    "mcpServers": [{"name": s, "source": "local", "type": "http"} for s in servers]}})
+            if method == "session/new":
+                self.session = os.environ.get("FAKE_GROK_SESSION") or str(uuid.uuid4())
+            else:
+                self.session = params.get("sessionId")
+            self.open_store(params.get("cwd") or os.getcwd())
+            if method == "session/load":
+                with open(self.store) as f:
+                    for line in f:
+                        rec = json.loads(line)
+                        if rec.get("method") == "session/update":
+                            out({"jsonrpc": "2.0", "method": "session/update", "params": rec["params"]})
+            for s in params.get("mcpServers") or []:
+                out({"jsonrpc": "2.0", "method": "_x.ai/mcp/server_status", "params": {
+                    "sessionId": self.session, "name": s.get("name"), "source": "local",
+                    "status": "ready", "reason": "initialized", "tools": None}})
+            out({"jsonrpc": "2.0", "method": "_x.ai/sessions/changed", "params": {
+                "upserted": [{"sessionId": self.session, "yolo": yolo(), "activity": "idle"}],
+                "removed": []}})
+            out({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": self.session}})
+        elif method == "session/set_config_option":
+            out({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": []}})
+        elif method == "session/prompt":
+            self.prompt = rid
+            self.tokens = None
+            text = "".join(b.get("text", "") for b in params.get("prompt") or [])
+            self.update({"sessionUpdate": "user_message_chunk",
+                         "content": {"type": "text", "text": text},
+                         "_meta": {"promptIndex": self.prompt_index}})
+            self.prompt_index += 1
+            self.pending = [l.strip() for l in text.splitlines() if l.strip().startswith("!")]
+            if not self.pending:
+                self.pending = ["!reply ok"]
+            self.run()
+        elif method == "session/cancel":
+            if self.waiting:
+                if self.waiting.get("call"):
+                    self.finish(self.waiting["call"], "failed", "cancelled")
+                self.waiting = None
+            if self.prompt is not None:
+                self.pending = []
+                self.end("cancelled")
+        elif method == "session/close":
+            out({"jsonrpc": "2.0", "id": rid, "result": {}})
+        elif rid is not None:
+            out({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown"}})
+
+    def end(self, stop):
+        usage = {"inputTokens": 22255, "outputTokens": 114, "totalTokens": 22369,
+                 "cachedReadTokens": 22144, "cacheCreationTokens": 0, "reasoningTokens": 52}
+        self.update({"sessionUpdate": "turn_completed", "stop_reason": stop, "usage": usage},
+                    method="_x.ai/session/update")
+        out({"jsonrpc": "2.0", "id": self.prompt, "result": {
+            "stopReason": stop, "_meta": {"sessionId": self.session, "usage": usage}}})
+        self.prompt = None
+
+    def run(self):
+        while self.pending and not self.waiting and self.prompt is not None:
+            name, _, arg = self.pending.pop(0)[1:].partition(" ")
+            getattr(self, "d_" + name, lambda a: None)(arg.strip())
+        if not self.pending and not self.waiting and self.prompt is not None:
+            self.end("end_turn")
+
+    # A tool call, as Grok sends one: the tool_call update, then its hook.
+    def call(self, name, raw, hook_name, hook_input):
+        call_id = "call-%s-%d" % (uuid.uuid4(), self.tool)
+        self.tool += 1
+        meta = {"x.ai/tool": {"version": 1, "name": name, "kind": "execute" if name == "run_terminal_command" else name,
+                              "namespace": "grok_build", "read_only": False}}
+        call = {"toolCallId": call_id, "title": name, "rawInput": raw, "_meta": meta}
+        self.update(dict(call, sessionUpdate="tool_call"))
+        call["hook"] = (hook_name, hook_input)
+        if self.hooks:
+            self.request("_x.ai/hooks/run", {
+                "hookCallbackId": self.hooks[0]["hookCallbackIds"][0], "hookEventName": "pre_tool_use",
+                "sessionId": self.session, "cwd": os.getcwd(), "workspaceRoot": os.getcwd(),
+                "permissionMode": "bypassPermissions" if yolo() else "default",
+                "toolName": hook_name, "toolUseId": call_id, "toolInput": hook_input,
+                "toolInputTruncated": False}, "hook", call)
+        else:
+            self.allowed(call)
+
+    def allowed(self, call):
+        if yolo():
+            self.finish(call, "completed")
+            return
+        tool_call = {k: v for k, v in call.items() if k != "hook"}
+        self.request("session/request_permission", {
+            "sessionId": self.session, "toolCall": dict(tool_call, kind="execute"),
+            "options": permission_options()}, "perm", call)
+
+    def answered(self, msg):
+        waiting = self.waiting
+        self.waiting = None
+        call = waiting["call"]
+        result = msg.get("result") or {}
+        if waiting["kind"] == "hook":
+            if call is None:
+                pass
+            elif result.get("decision") == "deny":
+                self.finish(call, "failed", "Hook denied: " + str(result.get("reason")))
+            else:
+                self.allowed(call)
+        else:
+            outcome = result.get("outcome") or {}
+            allowed = outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow-once"
+            self.finish(call, "completed" if allowed else "failed", "" if allowed else "rejected")
+        self.run()
+
+    def finish(self, call, status, text=""):
+        update = {"sessionUpdate": "tool_call_update", "toolCallId": call["toolCallId"], "status": status,
+                  "content": [{"type": "content", "content": {"type": "text", "text": text}}]}
+        if status == "completed":
+            if call["title"] == "use_tool":
+                server, _, tool = call["rawInput"]["tool_name"].partition("__")
+                update["rawOutput"] = {"type": "MCP", "tool_name": tool, "server_name": server,
+                                       "output": {"OkayOutput": "ran " + tool}}
+            else:
+                update["rawOutput"] = {"type": "Bash", "output": [], "output_for_prompt": "exit: 0\n",
+                                       "exit_code": 0, "command": call["rawInput"].get("command")}
+        self.update(update)
+
+    def d_reply(self, arg):
+        self.update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": arg}})
+
+    def d_shell(self, arg):
+        raw = {"command": arg, "description": "Run it"}
+        self.call("run_terminal_command", raw, "run_terminal_command", raw)
+
+    def d_mcp(self, arg):
+        server, _, tool = arg.partition(" ")
+        raw = {"tool_name": "%s__%s" % (server, tool), "tool_input": {"text": "hi"}}
+        self.call("use_tool", raw, raw["tool_name"], raw)
+
+    def d_hook(self, arg):
+        params = json.loads(arg)
+        params.setdefault("sessionId", self.session)
+        self.request("_x.ai/hooks/run", params, "hook", None)
+
+    def d_usage(self, arg):
+        parts = (arg.split() + ["0", "0"])[:2]
+        self.update({"sessionUpdate": "usage_update", "used": 100, "size": 256000,
+                     "inputTokens": int(parts[0]), "outputTokens": int(parts[1])})
+
+    def d_error(self, arg):
+        code, _, message = arg.partition(" ")
+        self.fail({"code": int(code), "message": message})
+
+    def d_quota(self, arg):
+        self.fail(json.loads(fixture("quota_error.json"))["error"])
+
+    def fail(self, error):
+        out({"jsonrpc": "2.0", "id": self.prompt, "error": error})
+        self.prompt = None
+        self.pending = []
+
+    def d_hang(self, arg):
+        self.pending = []
+        self.waiting = {"id": None, "kind": "hang", "call": None}
+
+    def d_exit(self, arg):
+        sys.stdout.flush()
+        os._exit(int(arg or 1))
+
+
+def start():
+    watch = [n for n in os.environ.get("FAKE_GROK_WATCH", "").split(",") if n]
+    log({"start": {"argv": ARGV, "cwd": os.getcwd(), "pid": os.getpid(),
+                   "env": {k: os.environ.get(k) for k in
+                           ("GROK_HOME", "ONTIC_SESSION", "ONTIC_MCP_URL", "ONTIC_GATE_URL")},
+                   "watched_set": sorted(n for n in watch if n in os.environ)}})
+
+
+def main():
+    if "stdio" not in ARGV or ARGV[-1] != "stdio":
+        sys.stderr.write("error: unexpected argument\n")
+        sys.exit(2)
+    start()
+    grok = Grok()
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            log({"stdin": raw})
+            continue
+        log({"stdin": msg})
+        grok.handle(msg)
+
+
+if __name__ == "__main__":
+    main()

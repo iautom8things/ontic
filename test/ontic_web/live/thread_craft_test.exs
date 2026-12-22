@@ -1,0 +1,223 @@
+defmodule OnticWeb.ThreadCraftTest do
+  # Stage UX4a: the thread's quiet chrome. The empty thread centered over the
+  # composer, Copy reply as a quiet icon, switch dividers as history, the
+  # grouped model menu, and the phone composer's two rows. The browser proof
+  # covers how they look; these hold what the server sends and app.css.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+
+  import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 2]
+
+  alias Ontic.{FakeHarness, Stamp, Threads}
+  alias OnticWeb.ThreadComponents
+
+  setup :register_and_log_in_owner
+
+  setup do
+    owner = self()
+    Ontic.ToolsHelpers.clean_secrets(%{})
+    seeded = Ontic.ToolsHelpers.seed!()
+    FakeHarness.setup()
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+    %{s: seeded}
+  end
+
+  defp page(conn, path) do
+    {:ok, view, _html} = live(conn, path)
+
+    assert eventually(
+             fn -> :sys.get_state(view.pid).socket.assigns[:loading_history] == nil end,
+             5_000
+           )
+
+    view
+  end
+
+  defp doc(html), do: LazyHTML.from_fragment(html)
+  defp text(doc, selector), do: doc |> LazyHTML.query(selector) |> LazyHTML.text()
+
+  defp classes(doc, selector) do
+    doc |> LazyHTML.query(selector) |> LazyHTML.attribute("class") |> Enum.join(" ")
+  end
+
+  @tag spec: [
+         "ontic.web.threads.req.empty_thread",
+         "ontic.web.threads.req.phone_nav",
+         "ontic.web.threads.req.composer_switch"
+       ]
+  test "empty thread clears on first message, dock stays opaque in flow, and model menu groups harnesses",
+       %{conn: conn} do
+    {:ok, standalone} = Threads.create_standalone(%{}, by: :owner)
+    alone = page(conn, "/chat/" <> standalone.id)
+    assert has_element?(alone, "#thread-body > #thread-empty")
+    refute has_element?(alone, "#since-card")
+
+    empty = alone |> render() |> doc()
+    assert classes(empty, "#thread-empty") =~ "justify-center"
+    refute classes(empty, "#thread-empty") =~ "border"
+    assert LazyHTML.query(empty, "#thread-empty [data-mark]") |> Enum.count() == 1
+    refute text(empty, "#thread-empty") =~ "session"
+
+    alone
+    |> element("#composer")
+    |> render_hook("send", %{"text" => "Plan the week", "message_id" => "m-empty"})
+
+    assert eventually(fn -> has_element?(alone, "#entries", "Plan the week") end, 5_000)
+
+    assert eventually(
+             fn -> :sys.get_state(alone.pid).socket.assigns.loading_history == nil end,
+             5_000
+           )
+
+    refute has_element?(alone, "#thread-empty")
+
+    view = page(conn, ~p"/chat/triage-pm")
+    d = view |> render() |> doc()
+
+    refute has_element?(view, "#composer-threads")
+    assert classes(d, "#composer-dock") =~ "bg-canvas"
+    refute classes(d, "#dock-band") =~ "absolute"
+    assert has_element?(view, "#composer-dock > #dock-band > #ask-pill")
+    assert has_element?(view, "#turn-index-toggle .hero-queue-list-mini")
+
+    heading = "#composer-model-picker-menu p[role=presentation]"
+    assert text(d, heading) =~ "Other harnesses"
+    assert LazyHTML.query(d, heading <> " + [role=menuitem] [data-harness]") |> Enum.count() == 1
+
+    assert text(d, "#composer-effort-picker-menu p:last-child") =~
+             "Default runs at the model's own level."
+
+    assert text(d, "#composer-model-picker-button > span.max-desk\\:hidden:not([data-profile])") ==
+             "Claude Opus"
+
+    assert text(d, "#composer-model-picker-button > span.desk\\:hidden:not([data-domain])")
+           |> String.trim() == "Opus"
+
+    css = File.read!("assets/css/app.css")
+    refute css =~ ~r/#composer-effort-picker \.o-menu \{\s*left: auto;/
+
+    assert css =~
+             ~r/#composer-card:has\(> #composer-tools > :not\(input\)\) #composer-field \{\s*order: -2;/
+  end
+
+  @tag spec: [
+         "ontic.web.threads.req.composer_switch",
+         "ontic.web.threads.req.composer_keys_and_draft",
+         "ontic.web.threads.req.turn_jump",
+         "ontic.web.shell.req.keyboard_viewport"
+       ]
+  test "the phone composer is two rows with nothing beside it and no key hints on touch",
+       %{conn: conn} do
+    view = page(conn, ~p"/chat/triage-pm")
+    d = view |> render() |> doc()
+
+    # Field and Send, then one tools row; Send stays outside the tools.
+    assert has_element?(view, "#composer-card > #composer-field + #composer-tools")
+    assert classes(d, "#composer-tools") == "contents"
+
+    for tool <- ~w(#composer-switch #composer-slash #composer-add-image) do
+      assert has_element?(view, "#composer-card > #composer-tools > " <> tool), tool
+    end
+
+    assert has_element?(view, "#composer-card > #composer-send")
+    refute has_element?(view, "#composer-switch.max-desk\\:flex-wrap")
+    assert classes(d, "#composer-model-picker-button > span.desk\\:hidden") =~ "truncate"
+
+    # Jump to a turn and Session info live in More, not beside the card.
+    refute has_element?(view, "#turn-index-dock")
+    refute has_element?(view, "#composer-context")
+    assert has_element?(view, "#thread-more #turn-index-toggle")
+    assert has_element?(view, "#thread-more #thread-info")
+
+    # The workers lead the dock on the phone, so chips sit on the card.
+    assert classes(d, "#composer > #composer-above") =~ "max-desk:-order-1"
+    # Key hints follow the test that makes Return add a line (app.js).
+    assert classes(d, "#composer-hint") =~ "phone-keys:hidden"
+
+    view
+    |> element("#composer")
+    |> render_hook("send", %{"text" => "!hang", "message_id" => "m-phone-rows"})
+
+    assert eventually(fn -> has_element?(view, "#composer-running-hint") end, 5_000)
+    running = view |> render() |> doc()
+    assert classes(running, "#composer-running-hint") =~ "phone-keys:hidden"
+    refute render(view) =~ "pointer-coarse:hidden"
+
+    css = File.read!("assets/css/app.css")
+    assert css =~ "@custom-variant phone-keys (&:where(:root[data-phone-keys] *));"
+    refute css =~ "#composer-context"
+    assert css =~ ~r/#composer-tools:has\(> :not\(input\)\) \{\s*display: flex;\s*flex: 1 0 100%;/
+    assert css =~ ~r/#composer-tools > #composer-switch \{\s*flex: 1 1 0;\s*min-width: 0;/
+    refute css =~ ~r/#composer-quota-slot \{\s*order: 1;/
+
+    # A narrow tools row draws the effort's barbell alone, so nothing overlaps.
+    assert has_element?(view, "#composer-effort-picker-button [data-effort-word]")
+    assert css =~ ~r/container: composer-tools \/ inline-size;/
+
+    assert css =~
+             ~r/@container composer-tools \(width < 19rem\) \{\s*#composer-effort-picker-button > \[data-effort-glyph\] \{\s*display: block;/
+
+    # Beside Fast at 320 px the model's name, the gauge's window and Fast's
+    # padding give way, so no trigger spills its chevron.
+    assert has_element?(view, "#composer-model-picker-button > [data-model-word]")
+
+    assert css =~
+             ~r/#composer-tools:has\(#composer-fast\)\s*:is\(#composer-quota \[data-quota-meter\] > :last-child, #composer-model-picker-button > \[data-model-word\]\) \{\s*display: none;/
+
+    # A thread with no switch keeps its commands and Attach under Send.
+    assert css =~
+             ~r/#composer-tools:not\(:has\(> #composer-switch\)\) \{\s*justify-content: flex-end;/
+
+    # The strips step aside on any touch keyboard, landscape included.
+    assert css =~
+             ~r/^:root\[data-keyboard-open\] :is\(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above\),$/m
+  end
+
+  @tag spec: ["ontic.web.threads.req.switch_dividers", "ontic.web.threads.req.copy_reply"]
+  test "switch dividers read as quiet history and Copy reply stays a quiet icon shown on hover" do
+    at = ~U[2026-12-09 10:26:00.000000Z]
+
+    d =
+      render_component(&ThreadComponents.entry/1,
+        entry: %{type: :switch, harness: :codex, model: "gpt-6.2-sol", effort: :high, at: at}
+      )
+      |> doc()
+
+    divider = "[data-entry=switch-divider][data-harness=codex][role=separator]"
+    assert LazyHTML.query(d, divider) |> Enum.count() == 1
+    assert LazyHTML.query(d, divider <> " > .o-switch-line") |> Enum.count() == 2
+    refute classes(d, divider <> " *") =~ "shadow-xs"
+    assert text(d, divider) =~ ~r/·\s+#{Stamp.stamp(at)}/
+    assert [label] = d |> LazyHTML.query(divider) |> LazyHTML.attribute("aria-label")
+    assert label =~ "Switched to Codex"
+
+    reply = %{
+      type: :agent,
+      id: "msg-m-2",
+      text: "Here is the result.",
+      at: nil,
+      done: true,
+      head?: true,
+      reply_run: "run-m-2"
+    }
+
+    r = render_component(&ThreadComponents.entry/1, entry: reply) |> doc()
+    button = "#msg-m-2-copy[aria-label='Copy reply'][phx-hook$=CopyReply][data-run=run-m-2]"
+    assert LazyHTML.query(r, "#msg-m-2-head .o-copy-row > " <> button) |> Enum.count() == 1
+    assert LazyHTML.query(r, "#msg-m-2-head [data-msg-more=run-m-2]") |> Enum.count() == 1
+    assert classes(r, "#msg-m-2-copy") =~ "size-6"
+    refute text(r, ".o-copy-row") =~ "Copy reply"
+
+    css = File.read!("assets/css/app.css")
+
+    assert css =~
+             ~r/\.o-switch-line \{[^}]*color-mix\(in srgb, currentColor var\(--o-mix-[a-z-]+\), var\(--o-line\)\)/
+
+    [_, rule] = String.split(css, "@media (hover: hover) and (pointer: fine) {", parts: 2)
+
+    assert rule =~
+             "#entries > :has(.o-copy-row):has(~ * .o-copy-row) .o-copy-row {\n    opacity: 0;"
+  end
+end

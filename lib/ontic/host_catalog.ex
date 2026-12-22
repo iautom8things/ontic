@@ -1,0 +1,479 @@
+defmodule Ontic.HostCatalog do
+  @moduledoc """
+  What this machine has that an agent can use, read lazily and never
+  written (ontic.decision.host_config_read_only, ontic.platform.host_catalog):
+  the active harness profiles, the shared skills in the profile manager and the
+  mcpd mounts with their profile fences.
+
+  Readers take the snapshot from the `:ontic_host_catalog` table and never
+  wait on this process. `ensure_fresh/0` asks for a scan in the background
+  when the last one finished more than 5 minutes ago; nothing scans on a
+  timer. `refresh/0` is Check now: it starts a scan unless one is running or
+  one started in the last 5 s, so repeated taps share one scan. With
+  `:start_background` the app scans once at boot.
+
+  A scan runs in one task under `Ontic.HostCatalog.Tasks`, which holds one
+  child at most, so one raw read of host files is in flight at a time. It
+  reads raw, past the VM's file server, and never takes one of
+  `Ontic.Ops.Disk`'s turns. Before each read it names the file to this
+  process, which gives that read 2,000 ms. A read past that marks the
+  snapshot stalled with the file's path and keeps the last scan's answer.
+  The task is left to finish, since a kill frees neither its system call
+  nor its dirty I/O thread, and no other scan starts until it does.
+
+  A scan reads only these:
+
+    * the active profiles, through `Ontic.Runtime.Profiles.list/1` and
+      `profileless?/0`;
+    * the shared skills, each `<name>/SKILL.md`'s first 4 KiB under
+      the profile manager's llms/skills (`Ontic.HostCatalog.Skills`);
+    * mcpd's released mounts.json, its disabled switch and the per-mount
+      profile fences in its config.json (`Ontic.HostCatalog.Mcp`).
+
+  It never reads a harness's .claude.json or mcpd's token.
+
+  Config, `config :ontic, Ontic.HostCatalog`: `:skills_root` (default: the
+  skills folder beside the folder the Claude profile registry links to),
+  `:mounts_path` and `:mcpd_dir` (default: mcpd's release and config
+  folders under the home).
+  """
+  use GenServer
+
+  alias Ontic.HostCatalog.{Mcp, Skills}
+  alias Ontic.Runtime.{Executables, Profiles}
+
+  require Logger
+
+  @table :ontic_host_catalog
+  @tasks Ontic.HostCatalog.Tasks
+  @topic "host_catalog"
+  @ttl to_timeout(minute: 5)
+  @cooldown to_timeout(second: 5)
+  @deadline 2_000
+  @head 4_096
+  @harnesses [:claude, :codex, :antigravity, :grok]
+
+  @empty %{
+    readiness: nil,
+    checked_at: nil,
+    profileless?: false,
+    profiles: %{},
+    skills: [],
+    skills_root: nil,
+    skills_error: nil,
+    mounts: [],
+    mounts_error: nil,
+    mcpd_off?: false,
+    scanning?: false,
+    stalled: nil
+  }
+
+  @type skill :: Skills.skill()
+  @type mount :: Mcp.mount()
+  @type snapshot :: %{
+          checked_at: DateTime.t() | nil,
+          profileless?: boolean(),
+          profiles: %{atom() => [String.t()]},
+          skills: [skill()],
+          skills_root: Path.t() | nil,
+          skills_error: term(),
+          mounts: [mount()],
+          mounts_error: term(),
+          mcpd_off?: boolean(),
+          scanning?: boolean(),
+          stalled: Path.t() | nil
+        }
+
+  @typedoc "Runs one raw read after naming its path to the catalog."
+  @type io :: (Path.t(), (-> term()) -> term())
+
+  @doc """
+  Starts the catalog. Options: `:warm` scans once at start; `:name`, `:tasks`,
+  `:config`, `:clock`, `:ttl`, `:cooldown` and `:deadline` let a test run its
+  own catalog on its own table.
+  """
+  def start_link(opts \\ []) do
+    name = Keyword.get(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, Keyword.put(opts, :name, name), name: name)
+  end
+
+  @doc "The last scan's answer, from the table. Never waits on the catalog."
+  @spec snapshot(GenServer.server()) :: snapshot()
+  def snapshot(server \\ __MODULE__) do
+    table = table(server)
+
+    case :ets.whereis(table) do
+      :undefined ->
+        @empty
+
+      _tid ->
+        case :ets.lookup(table, key(table)) do
+          [{_key, snapshot}] -> snapshot
+          [] -> @empty
+        end
+    end
+  end
+
+  @doc """
+  Asks for a scan in the background when the last one finished over 5
+  minutes ago, or none has. Returns at once.
+  """
+  @spec ensure_fresh(GenServer.server()) :: :ok
+  def ensure_fresh(server \\ __MODULE__) do
+    if isolated?(server), do: :ok, else: GenServer.cast(server, :ensure_fresh)
+  end
+
+  @doc """
+  Check now: starts a scan unless one is running (`:running`) or one started
+  within the last 5 s (`:cooldown`).
+  """
+  @spec refresh(GenServer.server()) :: :started | :running | :cooldown
+  def refresh(server \\ __MODULE__) do
+    if isolated?(server), do: :running, else: GenServer.call(server, :refresh)
+  end
+
+  @doc "The topic a finished, failed or stalled scan is broadcast on."
+  @spec topic() :: String.t()
+  def topic, do: Ontic.Env.test_topic(@topic)
+
+  @doc """
+  Whether `profile` of `harness` is active on this machine, or nil before
+  the first scan has answered.
+  """
+  @spec installed?(snapshot(), atom(), String.t()) :: boolean() | nil
+  def installed?(%{checked_at: nil}, _harness, _profile), do: nil
+
+  def installed?(%{profiles: profiles}, harness, profile),
+    do: profile in Map.get(profiles, harness, [])
+
+  @doc """
+  At most `limit` bytes (4 KiB by default) from the start of the file at
+  `path`, read raw, past the file server, through `io`.
+  """
+  @spec read_head(Path.t(), pos_integer(), io()) :: {:ok, binary()} | {:error, term()}
+  def read_head(path, limit \\ @head, io \\ fn _path, read -> read.() end)
+      when is_integer(limit) and limit > 0 do
+    io.(path, fn ->
+      with {:ok, file} <- :prim_file.open(path, [:read, :raw, :binary]) do
+        try do
+          case :prim_file.read(file, limit) do
+            :eof -> {:ok, <<>>}
+            other -> other
+          end
+        after
+          :prim_file.close(file)
+        end
+      end
+    end)
+  end
+
+  @doc "Probe the starter CLI or scan a selected legacy registry."
+  def discover(config, notify \\ fn _ -> :ok end) do
+    if Profiles.native?() do
+      matrix = Map.new(@harnesses, &{&1, Profiles.Native.probe(&1)})
+      report = Map.put(matrix.codex, :harnesses, matrix)
+      profiles = Map.new(matrix, fn {h, row} -> {h, if(row.ready, do: ["default"], else: [])} end)
+
+      %{readiness: report, profiles: profiles, profileless?: true, mcpd_off?: true}
+    else
+      snapshot = scan(config, notify)
+
+      if Ontic.Instances.starter?() do
+        rows =
+          Map.new(Ontic.Instances.enabled_harnesses(), fn harness ->
+            notify.("registry readiness for #{harness}")
+            {harness, registry_status(harness, snapshot.profiles[harness])}
+          end)
+
+        Map.put(snapshot, :registry_readiness, %{harnesses: rows})
+      else
+        snapshot
+      end
+    end
+  end
+
+  defp registry_status(harness, names) do
+    installed =
+      if harness == :antigravity, do: names != [], else: Executables.catalog_installed?(harness)
+
+    configured = Enum.any?(names, &match?({:ok, _}, Profiles.fetch(harness, &1)))
+    ready = installed and configured
+    modes = if Profiles.native_policy?(harness), do: [:ask], else: [:ask, :run_free]
+
+    %{
+      installed: installed,
+      account: if(configured, do: "Configured", else: "Missing"),
+      ready: ready,
+      modes: if(ready, do: modes, else: [])
+    }
+  end
+
+  @doc """
+  One scan, as the catalog's task runs it: `notify` gets each path before
+  it is read. Returns the snapshot's fields.
+  """
+  @spec scan(keyword(), (Path.t() -> any())) :: map()
+  def scan(config, notify \\ fn _path -> :ok end) do
+    io = fn path, read ->
+      notify.(path)
+      read.()
+    end
+
+    profileless? = io.("profileless switch", &Profiles.profileless?/0)
+    profiles = Map.new(@harnesses, &{&1, profiles(&1, io)})
+    skills_root = skills_root(config, io)
+    skills = Skills.scan(skills_root, io)
+    mcp = Mcp.scan(mcpd_paths(config), io)
+
+    %{
+      profileless?: profileless?,
+      profiles: profiles,
+      skills: ok_or(skills, []),
+      skills_root: skills_root,
+      skills_error: error_of(skills),
+      mounts: ok_or(mcp, %{mounts: []}).mounts,
+      mounts_error: error_of(mcp),
+      mcpd_off?: ok_or(mcp, %{off?: false}).off?
+    }
+  end
+
+  defp profiles(:antigravity, io) do
+    if Ontic.Instances.starter?() and not Profiles.native?() do
+      io.("Antigravity executable", fn ->
+        if Executables.catalog_installed?(:antigravity), do: ["default"], else: []
+      end)
+    else
+      Profiles.list(:antigravity)
+    end
+  end
+
+  defp profiles(harness, io),
+    do: io.(Profiles.registry_path(harness), fn -> Profiles.list(harness) end)
+
+  defp ok_or({:ok, value}, _default), do: value
+  defp ok_or(_error, default), do: default
+
+  defp error_of({:error, reason}), do: reason
+  defp error_of(_ok), do: nil
+
+  # The skills folder sits beside the folder the Claude profile registry
+  # links to (the profile manager's llms/claude-profiles), unless config names it.
+  defp skills_root(config, io) do
+    case Keyword.fetch(config, :skills_root) do
+      {:ok, root} ->
+        root
+
+      :error ->
+        registry = Path.join(Profiles.root(), "claude-profiles")
+
+        case io.(registry, fn -> :prim_file.read_link(registry) end) do
+          {:ok, target} ->
+            target |> IO.chardata_to_string() |> Path.expand(Path.dirname(registry)) |> beside()
+
+          {:error, _} ->
+            beside(registry)
+        end
+    end
+  end
+
+  defp beside(registry), do: Path.join(Path.dirname(registry), "skills")
+
+  defp mcpd_paths(config) do
+    home = Ontic.Paths.home()
+    dir = Keyword.get(config, :mcpd_dir, Path.join(home, ".config/mcpd"))
+
+    %{
+      mounts:
+        Keyword.get(
+          config,
+          :mounts_path,
+          Path.join(home, ".local/lib/mcpd/current/share/mounts.json")
+        ),
+      disabled: Path.join(dir, "disabled"),
+      config: Path.join(dir, "config.json")
+    }
+  end
+
+  ## Test isolation
+
+  if Mix.env() == :test do
+    @doc false
+    def put_for_test(fields) do
+      table = @table
+
+      :ets.insert(
+        table,
+        {key(table), Map.merge(%{@empty | checked_at: DateTime.utc_now()}, fields)}
+      )
+
+      Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:host_catalog, :updated})
+      :ok
+    end
+
+    @doc false
+    def reset_owner!(owner) when is_pid(owner) do
+      :ets.delete(@table, {:snapshot, owner})
+      :ok
+    end
+
+    # A sync test's rows go back to no answer, so the next sync test starts
+    # from the same empty catalog.
+    @doc false
+    def reset! do
+      :ets.insert(@table, {:snapshot, @empty})
+      :ok
+    end
+
+    defp key(@table) do
+      case Ontic.Env.async_owner() do
+        nil -> :snapshot
+        owner -> {:snapshot, owner}
+      end
+    end
+
+    defp key(_table), do: :snapshot
+
+    # In tests the app's own catalog never scans: a scan would read the test
+    # machine's profiles into the row every sync test shares. A test that
+    # scans starts its own catalog on its own table.
+    defp isolated?(server), do: server == __MODULE__
+  else
+    defp key(_table), do: :snapshot
+    defp isolated?(_server), do: false
+  end
+
+  defp table(__MODULE__), do: @table
+  defp table(name) when is_atom(name), do: name
+
+  ## Server
+
+  @impl GenServer
+  def init(opts) do
+    name = Keyword.fetch!(opts, :name)
+    table = table(name)
+    # Public so a test owner's rows can be written from the test process.
+    :ets.new(table, [:named_table, :public, :set, read_concurrency: true])
+    :ets.insert(table, {:snapshot, @empty})
+
+    state = %{
+      table: table,
+      tasks: Keyword.get(opts, :tasks, @tasks),
+      config: Keyword.get(opts, :config),
+      clock: Keyword.get(opts, :clock, fn -> System.monotonic_time(:millisecond) end),
+      ttl: Keyword.get(opts, :ttl, @ttl),
+      cooldown: Keyword.get(opts, :cooldown, @cooldown),
+      deadline: Keyword.get(opts, :deadline, @deadline),
+      task: nil,
+      started_at: nil,
+      scanned_at: nil,
+      reading: nil,
+      seq: 0
+    }
+
+    if Keyword.get(opts, :warm, false),
+      do: {:ok, state, {:continue, :warm}},
+      else: {:ok, state}
+  end
+
+  @impl GenServer
+  def handle_continue(:warm, state), do: {:noreply, start_scan(state)}
+
+  @impl GenServer
+  def handle_cast(:ensure_fresh, state) do
+    if state.task == nil and stale?(state) and not cooling?(state),
+      do: {:noreply, start_scan(state)},
+      else: {:noreply, state}
+  end
+
+  @impl GenServer
+  def handle_call(:refresh, _from, state) do
+    cond do
+      state.task != nil -> {:reply, :running, state}
+      cooling?(state) -> {:reply, :cooldown, state}
+      true -> {:reply, :started, start_scan(state)}
+    end
+  end
+
+  @impl GenServer
+  def handle_info({:reading, pid, path}, %{task: %Task{pid: pid}} = state) do
+    seq = state.seq + 1
+    Process.send_after(self(), {:deadline, seq}, state.deadline)
+    {:noreply, %{state | reading: path, seq: seq}}
+  end
+
+  def handle_info({:deadline, seq}, %{task: %Task{}, seq: seq, reading: path} = state) do
+    Logger.warning(
+      "Ontic.HostCatalog: reading #{path} took over #{state.deadline} ms; " <>
+        "keeping the last scan until the read finishes"
+    )
+
+    publish(state, %{current(state) | stalled: path})
+    {:noreply, state}
+  end
+
+  # The answer comes before the task exits, so the task stays the one in
+  # flight until its :DOWN: Tasks holds one child, and the next scan must
+  # find that slot free.
+  def handle_info({ref, fields}, %{task: %Task{ref: ref}} = state) when is_map(fields) do
+    snapshot =
+      @empty
+      |> Map.merge(fields)
+      |> Map.merge(%{checked_at: DateTime.utc_now(), scanning?: false, stalled: nil})
+
+    publish(state, snapshot)
+
+    if snapshot.readiness, do: Ontic.Harness.Models.Catalog.refresh_native(snapshot.profiles)
+
+    {:noreply, %{state | reading: nil, seq: state.seq + 1, scanned_at: state.clock.()}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, :normal}, %{task: %Task{ref: ref}} = state),
+    do: {:noreply, %{state | task: nil}}
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: %Task{ref: ref}} = state) do
+    Logger.warning("Ontic.HostCatalog: a scan failed: #{why(reason)}")
+    publish(state, %{current(state) | scanning?: false, stalled: nil})
+    {:noreply, %{state | task: nil, reading: nil, seq: state.seq + 1}}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # Only the error's kind: a stack's top frame can hold a file's bytes, and
+  # mcpd's config holds credentials.
+  defp why({%{__exception__: true} = error, _stack}), do: inspect(error.__struct__)
+  defp why({reason, _stack}) when is_atom(reason), do: inspect(reason)
+  defp why(reason) when is_atom(reason), do: inspect(reason)
+  defp why(_reason), do: "an exit"
+
+  defp start_scan(state) do
+    parent = self()
+    config = state.config || Ontic.Env.get(__MODULE__, [])
+
+    task =
+      Task.Supervisor.async_nolink(state.tasks, fn ->
+        me = self()
+        discover(config, &send(parent, {:reading, me, &1}))
+      end)
+
+    publish(state, %{current(state) | scanning?: true})
+    %{state | task: task, started_at: state.clock.()}
+  end
+
+  defp stale?(%{scanned_at: nil}), do: true
+  defp stale?(state), do: state.clock.() - state.scanned_at >= state.ttl
+
+  defp cooling?(%{started_at: nil}), do: false
+  defp cooling?(state), do: state.clock.() - state.started_at < state.cooldown
+
+  defp current(state) do
+    case :ets.lookup(state.table, :snapshot) do
+      [{_key, snapshot}] -> snapshot
+      [] -> @empty
+    end
+  end
+
+  defp publish(state, snapshot) do
+    :ets.insert(state.table, {:snapshot, snapshot})
+    Phoenix.PubSub.broadcast(Ontic.PubSub, @topic, {:host_catalog, :updated})
+  end
+end

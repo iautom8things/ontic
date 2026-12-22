@@ -1,0 +1,165 @@
+defmodule Ontic.RuntimeCase do
+  @moduledoc """
+  The case for tests that run sessions on the fake harness: the seeded
+  agents, the fake wired in (`Ontic.FakeHarness.setup/1`), secret-scan
+  answering clean, and every session process stopped at the test's exit
+  (`Ontic.DataCase.stop_sessions/0`), before the fake's and the sandbox's
+  teardown. A key a stopped session leaves in Registry is harmless:
+  lookups and new registrations skip a dead pid. Tests using it run
+  async: false.
+  """
+  use ExUnit.CaseTemplate
+
+  using do
+    quote do
+      import Ecto.Query
+      import Ontic.RuntimeCase
+      import Ontic.ToolsHelpers, only: [seed!: 0, count: 1, put_env: 2, mcp: 2]
+    end
+  end
+
+  setup tags do
+    owner = self()
+    Ontic.DataCase.setup_sandbox(tags)
+    Ontic.ToolsHelpers.clean_secrets(tags)
+    seeded = Ontic.ToolsHelpers.seed!()
+    fake = Ontic.FakeHarness.setup(Map.get(tags, :fake_opts, []))
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if tags[:async] do
+        Ontic.DataCase.stop_sessions_for(owner)
+      else
+        Ontic.DataCase.stop_sessions()
+      end
+    end)
+
+    {:ok, seeded: seeded, fake: fake, log: fake.log}
+  end
+
+  @doc "Starts a session and subscribes the test to its topic."
+  def start!(agent, opts \\ []) do
+    {:ok, id} = Ontic.Runtime.start_session(agent, opts)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Runtime.topic(id))
+    id
+  end
+
+  @doc "Waits for a session's status broadcast."
+  defmacro await_status(id, status, timeout \\ 5_000) do
+    quote do
+      id = unquote(id)
+
+      ExUnit.Assertions.assert_receive(
+        {:session, ^id, {:status, unquote(status)}},
+        unquote(timeout)
+      )
+    end
+  end
+
+  @doc "Waits for an event broadcast matching `pattern`; returns the stamped event."
+  defmacro await_event(id, pattern, timeout \\ 5_000) do
+    quote do
+      id = unquote(id)
+
+      ExUnit.Assertions.assert_receive(
+        {:session, ^id, {:event, %{event: unquote(pattern)} = stamped}},
+        unquote(timeout)
+      )
+
+      stamped
+    end
+  end
+
+  @doc "Sends Owner's message to a live session."
+  def say!(id, message_id, text), do: :ok = Ontic.Runtime.send_message(id, message_id, text)
+
+  @doc "Monitors the live session's process."
+  def monitor!(id) do
+    pid = Ontic.Runtime.whereis(id) || raise "session #{id} is not live"
+    {pid, Process.monitor(pid)}
+  end
+
+  @doc "An open ask hold h-<n> on `session`, with its pending item offering Allow once and Deny."
+  def ask_hold!(session, n) do
+    {:ok, {_change, hold}} =
+      Ontic.Ledger.transact({:system, :test}, "Asked Owner", fn _change ->
+        hold =
+          Ontic.Repo.insert!(%Ontic.Holds.Hold{
+            n: n,
+            ref: Ontic.Holds.Hold.ref(n),
+            kind: :ask,
+            agent_id: session.agent_id,
+            session_id: session.id,
+            project_id: session.project_id,
+            tool: "Bash",
+            target: "Bash"
+          })
+
+        Ontic.Pending.open!({:system, :test}, %{
+          kind: :hold,
+          summary: "Bash waits for you",
+          refs: %{"hold_id" => hold.id, "hold" => hold.ref},
+          offers: ["allow_once", "deny"],
+          project_id: session.project_id
+        })
+
+        {:ok, hold}
+      end)
+
+    hold
+  end
+
+  @doc "The pending item of a hold."
+  def hold_item(hold) do
+    import Ecto.Query, only: [from: 2]
+
+    Ontic.Repo.one(
+      from(i in Ontic.Pending.Item,
+        where: i.kind == :hold and fragment("?->>'hold_id' = ?", i.refs, ^hold.id)
+      )
+    )
+  end
+
+  @doc "Creates Env PM on the personal project agent-env, on Claude personal."
+  def env_pm! do
+    {:ok, env} =
+      Ontic.Projects.create(:owner, %{
+        name: "Agent environment",
+        slug: "agent-env",
+        domain: :personal
+      })
+
+    {:ok, %{agent: env_pm}} =
+      Ontic.Agents.create(:owner, %{
+        slug: "env-pm",
+        name: "Env PM",
+        kind: :chat,
+        project_id: env.id,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask
+      })
+
+    %{project: env, agent: env_pm}
+  end
+
+  @doc "Whether an OS process is alive."
+  def os_alive?(pid) do
+    {_, status} = System.cmd("kill", ["-0", to_string(pid)], stderr_to_stdout: true)
+    status == 0
+  end
+
+  @doc "Polls `fun` until it returns true, for at most `ms`."
+  def eventually(fun, ms \\ 5_000) do
+    deadline = System.monotonic_time(:millisecond) + ms
+    poll(fun, deadline)
+  end
+
+  defp poll(fun, deadline) do
+    cond do
+      fun.() -> true
+      System.monotonic_time(:millisecond) > deadline -> false
+      true -> receive(after: (50 -> poll(fun, deadline)))
+    end
+  end
+end

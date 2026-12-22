@@ -1,0 +1,68 @@
+const {chromium} = require("playwright")
+const fs = require("node:fs")
+const path = require("node:path")
+const {Script} = require("node:vm")
+const [, , base, requests, instance] = process.argv
+const proof = process.env.ONTIC_PROOF_DIR
+const legacy = ["keyboard_viewport", "composer_craft", "reading_flow", "overlays_search"]
+// ONTIC_PROBES=wave11_workers_sweep,wave7 runs the probes whose names start with one of these.
+const only = (process.env.ONTIC_PROBES || "").split(",").filter(Boolean)
+const probes = [
+  ...legacy.map(name => path.join(__dirname, "..", name + ".js")),
+  ...fs.readdirSync(__dirname).filter(name => name.endsWith(".js")).sort().map(name => path.join(__dirname, name))
+].filter(file => !only.length || only.some(prefix => path.basename(file).startsWith(prefix)))
+
+async function run(browser) {
+  const login = await browser.newPage()
+  await login.goto(base + "/login")
+  await login.locator(".phx-connected #login-password").fill("correct horse battery staple")
+  await login.click("#login-submit")
+  await login.waitForURL(base + "/")
+  const storageState = await login.context().storageState()
+  await login.close()
+
+  console.log("Proofs in " + proof)
+  console.log("Probe".padEnd(40), "Result")
+  for (const file of probes) {
+    const name = path.basename(file)
+    const sheets = name === "wave7_inspector_sheets.js"
+    const page = await browser.newPage(sheets ? {storageState, hasTouch: true, reducedMotion: "reduce"} : {storageState})
+    try {
+      await page.addInitScript(dir => { window.__onticProofDir = window.composerProof = dir }, proof)
+      if (sheets) await page.exposeFunction("deleteWave7Dependency", () => new Promise(resolve => {
+        process.stdin.once("data", () => {
+          process.stdin.destroy()
+          process.stdin.unref?.()
+          resolve()
+        })
+        console.log("delete-dependency")
+      }))
+      if (name === "wave6_lists_drafts.js") {
+        await page.goto(base + "/workers?instance=" + encodeURIComponent(instance))
+      } else {
+        await page.goto(base + "/chat/triage-pm")
+        await page.waitForSelector(".phx-connected #composer-input")
+        await page.waitForSelector("#loading-history", {state: "detached"})
+      }
+      // The first viewport probe predates configurable proof directories.
+      let source = fs.readFileSync(file, "utf8")
+      if (name === "keyboard_viewport.js") {
+        source = source.replace(/const proof = "[^"]+\/proofs\/wave1"/, "const proof = process.env.ONTIC_PROOF_DIR")
+      }
+      const probe = new Script(source, {filename: file}).runInThisContext()
+      await probe(page, {requests: () => fs.readFileSync(requests, "utf8").trim().split("\n").filter(Boolean)})
+      console.log(path.basename(file).padEnd(40), "PASS")
+    } catch (error) {
+      process.exitCode = 1
+      console.log(path.basename(file).padEnd(40), "FAIL", error.message.split("\n")[0])
+      fs.writeFileSync(path.join(proof, path.basename(file) + ".log"), error.stack)
+    } finally {
+      await page.close()
+    }
+  }
+}
+
+process.chdir(proof) // reading_flow.js uses relative screenshot paths
+chromium.launch().then(async browser => {
+  try { await run(browser) } finally { await browser.close() }
+}).catch(error => { console.error(error); process.exitCode = 1 })

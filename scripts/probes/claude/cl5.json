@@ -1,0 +1,11 @@
+{
+  "cwd": "runs/cl5",
+  "permission": "ask",
+  "prompts": [
+    "Use a subagent (the Agent tool) to run the shell command `touch child-was-here.txt` in this directory. Then say done."
+  ],
+  "maxResults": 2,
+  "lingerMs": 8000,
+  "timeoutMs": 180000,
+  "log": "logs/cl5.jsonl"
+}

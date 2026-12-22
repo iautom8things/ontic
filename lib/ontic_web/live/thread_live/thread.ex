@@ -1,0 +1,1874 @@
+defmodule OnticWeb.ThreadLive.Thread do
+  @moduledoc """
+  What a thread is about, read from Ontic's records: the agent or worker a
+  slug names, its live session key, the since card, the harness and
+  profile pairs its select offers, the Retry list of a turn that ended
+  early, and the items a deep link or an approval object loads. It reads
+  only; `OnticWeb.ThreadLive` acts.
+
+  A chat agent's thread is `/chat/<slug>` (the chief of staff's is /),
+  keyed `{:chat, agent_id}`. A worker's thread is `/chat/<ticket ref>`,
+  keyed `{:worker, ticket_ref}`. A helper's thread is `/chat/<session id>`,
+  keyed `{:session, id}`, as the helper's session registers: it wears its
+  parent agent's mark, reads its title or model label and links
+  back to its parent's thread (`parent`).
+
+  A project thread (`Ontic.Threads`) is `/chat/<thread id>`, keyed
+  `{:thread, id}` (`thread_id/1`): a chat with its project's PM that
+  carries its record (`record`) and runs on the thread's own picks over
+  the PM's definition. Its `name` is the PM's, who speaks in it; its header
+  reads its title (`title/1`) and links to its project. A standalone thread
+  is the same with no project (`project` nil) and the general chat agent
+  speaking, titled "New thread" until it has one. Every other thread's
+  `record` is nil.
+  """
+  import Ecto.Query,
+    only: [dynamic: 2, from: 2, recursive_ctes: 2, select: 3, union: 2, with_cte: 3]
+
+  import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
+
+  alias Ontic.{Agents, Context, Domains, Harness, Holds, Repo, Runtime, Usage}
+  alias Ontic.Agents.{Agent, Icon, Presence, Version}
+  alias Ontic.Harness.ACP.AgyStore
+  alias Ontic.Harness.Grok.Store, as: GrokStore
+  alias Ontic.Harness.History.{OffsetIndex, Search}
+  alias Ontic.Harness.History.Claude, as: ClaudeHistory
+  alias Ontic.Harness.History.Codex, as: CodexHistory
+  alias Ontic.Domains.ProfileDomain
+  alias Ontic.Holds.Hold
+  alias Ontic.Ontology.Fact
+  alias Ontic.Projects.Project
+  alias Ontic.Runtime.Launch
+  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Workers.Worker
+  alias OnticWeb.AgentLive.Grid
+  alias OnticWeb.Components.Marks
+  alias OnticWeb.ShellCache
+
+  # mark: what Ontic.Agents.Icon.mark_for/1 draws for it. ref: a worker's
+  # ticket ref, which reads muted after its title. runs: the facts
+  # <.runs_on> draws, from the agent's definition or the worker's session.
+  defstruct [
+    :slug,
+    :kind,
+    :agent,
+    :version,
+    :project,
+    :mark,
+    :ref,
+    :runs,
+    :key,
+    :name,
+    :helper_title,
+    :parent,
+    :record,
+    :cwd
+  ]
+
+  @type t :: %__MODULE__{}
+
+  @doc """
+  The end reasons a turn-end object renders for, after which it says what
+  the next message does: the ones that leave a thread stuck.
+  """
+  @spec turn_ends() :: [atom()]
+  defdelegate turn_ends, to: Ontic.Agents.Presence, as: :stuck_ends
+
+  @doc """
+  The thread `slug` names, or nil: a chat agent first, then a worker's
+  ticket, then a helper's session, then a project thread, so opening a
+  helper reads no thread.
+  """
+  @spec load(String.t()) :: t() | nil
+  def load(slug) when is_binary(slug) do
+    case chat_record(slug) do
+      {agent, version, project, domain} -> chat(agent, version, project, domain)
+      nil -> worker(slug) || helper(slug) || project_thread(slug)
+    end
+  end
+
+  def load(_slug), do: nil
+
+  defp chat_record(slug) do
+    {key, value} =
+      case Ontic.UUID.cast_text(slug) do
+        {:ok, id} -> {:id, id}
+        :error -> {:slug, slug}
+      end
+
+    Repo.one(
+      from a in Agent,
+        where: a.kind == :chat and field(a, ^key) == ^value,
+        join: v in Version,
+        on: v.agent_id == a.id and v.n == a.version,
+        left_join: p in Project,
+        on: p.id == a.project_id,
+        left_join: d in ProfileDomain,
+        on: d.harness == v.harness and d.profile == v.profile,
+        select: {a, v, p, d.domain}
+    )
+  end
+
+  defp chat(agent, version, project, domain) do
+    runs =
+      version
+      |> Map.take([:harness, :model, :profile, :permission])
+      |> Map.put(:domain, domain || :work)
+
+    %__MODULE__{
+      slug: agent.slug,
+      kind: :chat,
+      agent: agent,
+      version: version,
+      project: project,
+      mark: Icon.mark_for(agent),
+      runs: runs,
+      key: {:chat, agent.id},
+      name: agent.name
+    }
+  end
+
+  defp project_thread(id) do
+    with %Ontic.Threads.Thread{} = record <- Ontic.Threads.get(id),
+         %Agent{} = agent <- Agents.get(record.agent_id) do
+      project = record.project_id && Repo.get(Project, record.project_id)
+      version = picks(Agents.current_version(agent), record)
+      domain = Domains.domain_of({record.harness, record.profile})
+
+      runs =
+        version
+        |> Map.take([:harness, :model, :profile, :permission])
+        |> Map.put(:domain, domain)
+
+      %__MODULE__{
+        slug: record.id,
+        kind: :chat,
+        agent: agent,
+        version: version,
+        project: project,
+        mark: Icon.mark_for(agent),
+        runs: runs,
+        key: {:thread, record.id},
+        name: speaker(agent, project, record),
+        record: record
+      }
+    end
+  end
+
+  # A plain thread speaks as its harness ("Claude"), since the plain chat
+  # agent is no one the owner named.
+  defp speaker(%Agent{slug: "plain"}, _project, record), do: Marks.harness_text(record.harness)
+  defp speaker(agent, _project, _record), do: agent.name
+
+  # A project thread runs its own picks over its PM's definition.
+  defp picks(version, record) do
+    %{
+      version
+      | harness: record.harness,
+        profile: record.profile,
+        model: record.model,
+        permission: record.permission
+    }
+  end
+
+  defp worker(ref) do
+    session =
+      Repo.one(
+        from s in Session,
+          where: s.kind == :worker and s.ticket_ref == ^ref,
+          order_by: [desc: s.inserted_at],
+          limit: 1
+      )
+
+    if session do
+      agent = Agents.get(session.agent_id)
+      version = agent && Agents.current_version(agent)
+      worker = Repo.get_by(Worker, ticket_ref: ref)
+
+      # A worker runs where its own session runs; the template only says
+      # how it asks.
+      runs =
+        session
+        |> Marks.runs()
+        |> Map.put(:permission, version && version.permission)
+
+      %__MODULE__{
+        slug: ref,
+        kind: :worker,
+        agent: agent,
+        version: version,
+        project: session.project_id && Repo.get(Project, session.project_id),
+        mark: Icon.mark_for(worker || session),
+        ref: ref,
+        runs: runs,
+        key: {:worker, ref},
+        cwd: cwd(nil, session),
+        name: (worker && worker.title) || ref
+      }
+    end
+  end
+
+  defp helper(id) do
+    with {:ok, uuid} <- Ontic.UUID.cast_text(id),
+         %Session{kind: :helper} = session <- Repo.get(Session, uuid) do
+      parent = session.parent_session_id && Repo.get(Session, session.parent_session_id)
+      owner = parent && parent.agent_id && Agents.get(parent.agent_id)
+      version = Repo.get(Ontic.Agents.Version, session.agent_version_id)
+
+      %__MODULE__{
+        slug: session.id,
+        kind: :helper,
+        agent: Agents.get(session.agent_id),
+        version: version && runs_as(version, session),
+        project: session.project_id && Repo.get(Project, session.project_id),
+        mark: Icon.mark_for(owner || session),
+        runs: Marks.runs(session),
+        key: {:session, session.id},
+        cwd: cwd(nil, session),
+        helper_title: session.title,
+        name: Ontic.Helpers.label(session),
+        parent: owner && %{name: owner.name, path: parent_path(parent, owner)}
+      }
+    else
+      _ -> nil
+    end
+  end
+
+  # A helper runs the template on its own harness, profile and model, in
+  # the mode its row holds, which its Run free switch reads with no live
+  # session.
+  defp runs_as(version, session) do
+    %{
+      version
+      | harness: session.harness,
+        profile: session.profile,
+        model: session.model,
+        permission: Ontic.Helpers.follow(session.mode || version.permission)
+    }
+  end
+
+  defp parent_path(_parent, %Agent{slug: "chief-of-staff"}), do: "/"
+
+  defp parent_path(%Session{thread_id: id}, _owner) when is_binary(id), do: "/chat/" <> id
+
+  defp parent_path(%Session{kind: :worker, ticket_ref: ref}, _owner) when is_binary(ref),
+    do: "/chat/" <> ref
+
+  defp parent_path(_parent, %Agent{slug: slug}), do: "/chat/" <> slug
+
+  @doc "How the thread names its agent in a sentence: \"the Triage PM\", \"the chief of staff\"."
+  @spec the(t()) :: String.t()
+  def the(%__MODULE__{slug: "chief-of-staff"}), do: "the chief of staff"
+  def the(%__MODULE__{kind: :worker, ref: ref}), do: ref
+  def the(%__MODULE__{name: name}), do: "the " <> name
+
+  @doc """
+  The topic the thread's pages share, from its key: thread:chat:<agent
+  id>, thread:project:<thread id>, thread:worker:<ref> or
+  thread:helper:<session id>.
+  """
+  @spec topic(t()) :: String.t()
+  def topic(%__MODULE__{key: key}), do: Ontic.Env.test_topic(topic_name(key))
+
+  def cancel_queued(thread, session_id, mid) do
+    with id when is_binary(id) <- session_id,
+         {:ok, text} <- Runtime.cancel_queued(id, mid) do
+      topic = topic(thread)
+      Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:unsaid, mid}})
+      {:ok, text}
+    end
+  end
+
+  defp topic_name({:chat, id}), do: "thread:chat:" <> id
+  defp topic_name({:thread, id}), do: "thread:project:" <> id
+  defp topic_name({:worker, ref}), do: "thread:worker:" <> ref
+  defp topic_name({:session, id}), do: "thread:helper:" <> id
+
+  @doc "What the header calls the thread: a helper or project thread's title, else its name."
+  @spec title(t()) :: String.t()
+  def title(%__MODULE__{record: %Ontic.Threads.Thread{} = record, name: name}),
+    do: Ontic.Threads.label(record, name)
+
+  def title(%__MODULE__{helper_title: title}) when is_binary(title), do: title
+  def title(%__MODULE__{name: name}), do: name
+
+  @doc "A project thread's id, from its key; nil for every other thread."
+  @spec thread_id(t()) :: String.t() | nil
+  def thread_id(%__MODULE__{key: {:thread, id}}), do: id
+  def thread_id(_thread), do: nil
+
+  @doc ~s(The plain name of the harness the thread runs on, for a brief or a flash: Claude.)
+  @spec harness(t()) :: String.t()
+  def harness(%__MODULE__{runs: %{harness: harness}}), do: Marks.harness_text(harness)
+  def harness(_thread), do: "its harness"
+
+  @doc """
+  Whether the thread's harness is installed: its agent shim exists. The
+  chief's thread starts its session on mount only then, so a page with no
+  harness on the machine launches nothing.
+  """
+  @spec installed?(t()) :: boolean()
+  def installed?(%__MODULE__{version: %{harness: harness}}) do
+    case Launch.executable(harness) do
+      {:ok, path} -> File.exists?(path)
+      _error -> false
+    end
+  end
+
+  def installed?(_thread), do: false
+
+  @doc "The domain of the thread's current profile."
+  @spec domain(t()) :: :work | :personal
+  def domain(%__MODULE__{version: %{harness: h, profile: p}}), do: Domains.domain_of({h, p})
+
+  @doc """
+  The `{domain, thread}` scope an attachment of this thread's composer is
+  stored in: its live session's, else the thread's own.
+  """
+  @spec image_scope(t(), String.t() | nil) :: {atom() | String.t(), String.t()}
+  def image_scope(%__MODULE__{kind: :chat, agent: agent} = thread, session_id) do
+    case session(session_id) do
+      %Session{} = session -> Ontic.Attachments.scope(session)
+      nil -> {domain(thread), thread_id(thread) || agent.id}
+    end
+  end
+
+  def image_scope(%__MODULE__{kind: :helper, slug: slug}, session_id),
+    do: Ontic.Attachments.scope(session(session_id || slug))
+
+  def image_scope(thread, session_id),
+    do:
+      Ontic.Attachments.scope(if(session_id, do: session(session_id), else: last_session(thread)))
+
+  @doc """
+  The since card's data: `Ontic.Context`'s since list at `now`, the
+  agent's last chat session (for its reader link) and the project's name.
+  Reading it starts nothing and writes nothing.
+  """
+  @spec since(t(), DateTime.t(), String.t() | nil, keyword()) :: map() | nil
+  def since(thread, now, live_id \\ nil, opts \\ [])
+
+  def since(%__MODULE__{kind: :chat} = t, now, live_id, opts) do
+    %{
+      list: Context.Since.build(t.agent, now, domain(t), thread_id(t), opts),
+      last: last_session(t, live_id),
+      project: t.project && t.project.name
+    }
+  end
+
+  def since(_thread, _now, _live_id, _opts), do: nil
+
+  @doc """
+  The folder the thread works in: a bound thread's worktree, nil while that
+  worktree is not made yet, whatever folder its sessions ran in before the
+  thread was bound. Any other thread's is where `session`, its live or newest
+  one, runs, else where its first session will (`Launch.cwd/2`).
+  """
+  @spec cwd(t() | nil, Session.t() | nil) :: Path.t() | nil
+  def cwd(%__MODULE__{record: %{worktree: "/" <> _ = worktree}}, _session), do: worktree
+
+  def cwd(%__MODULE__{record: %{worktree_state: state}}, _session)
+      when state in [:pending, :failed],
+      do: nil
+
+  def cwd(_thread, %Session{cwd: "/" <> _ = cwd}), do: cwd
+  def cwd(_thread, %Session{worktree: "/" <> _ = worktree}), do: worktree
+
+  def cwd(%__MODULE__{kind: :chat} = thread, _session) do
+    {:ok, cwd} = Launch.cwd(%{kind: :chat, thread_id: thread_id(thread)}, thread.project)
+    cwd
+  end
+
+  def cwd(%__MODULE__{cwd: cwd}, _session), do: cwd
+  def cwd(nil, _session), do: nil
+
+  @doc "The thread's newest session record other than `except`, live or ended, or nil."
+  @spec last_session(t(), String.t() | nil) :: Session.t() | nil
+  def last_session(thread, except \\ nil)
+
+  def last_session(%__MODULE__{kind: :chat, agent: agent} = thread, except) do
+    from(s in Session,
+      where: s.agent_id == ^agent.id and s.kind == :chat,
+      where: ^Ontic.Sessions.thread_filter(thread_id(thread)),
+      order_by: [desc: s.inserted_at],
+      limit: 1
+    )
+    |> without(except)
+    |> Repo.one()
+  end
+
+  def last_session(%__MODULE__{kind: :worker, slug: ref}, except) do
+    from(s in Session,
+      where: s.kind == :worker and s.ticket_ref == ^ref,
+      order_by: [desc: s.inserted_at],
+      limit: 1
+    )
+    |> without(except)
+    |> Repo.one()
+  end
+
+  defp without(query, nil), do: query
+  defp without(query, id), do: from(s in query, where: s.id != ^id)
+
+  # The ends of a start that failed before the harness answered, when the
+  # session holds no harness id and no pointer.
+  @failed_starts [:crashed, :error, :hung, :quota, :login_expired]
+
+  @doc """
+  The session whose conversation the thread shows when none is live: its
+  newest session, passing over starts that failed before the harness
+  answered (ended with no harness id or pointer, crashed or in error), so
+  a failed start never hides the history of the session before it. With
+  nothing else, the newest.
+  """
+  @spec history_session(t()) :: Session.t() | nil
+  def history_session(thread), do: thread |> history_sessions() |> elem(0)
+
+  @doc """
+  `history_session/1` with the newer failed start it passed over, or nil,
+  so the thread can still draw that start's turn end under the history.
+  The last value tells the caller whether to look for citation receipts.
+  """
+  @spec history_sessions(t()) :: {Session.t() | nil, Session.t() | nil, boolean()}
+  def history_sessions(%__MODULE__{kind: kind} = thread) when kind in [:chat, :worker] do
+    {newest, receipts?} = history_with_receipts(sessions(thread))
+
+    if newest && failed_start?(newest) do
+      held =
+        from(s in sessions(thread),
+          where:
+            not (s.status == :ended and is_nil(s.pointer) and is_nil(s.harness_session_id) and
+                   s.end_reason in ^@failed_starts)
+        )
+
+      case history_with_receipts(held) do
+        {nil, _} -> {newest, nil, receipts?}
+        {session, held_receipts?} -> {session, newest, held_receipts?}
+      end
+    else
+      {newest, nil, receipts?}
+    end
+  end
+
+  def history_sessions(thread), do: {last_session(thread), nil, true}
+
+  # A stored conversation can predate receipts. Check the index in the
+  # session read so opening it needs no extra turn lookup.
+  defp history_with_receipts(query) do
+    refs = from e in Ontic.Turns.Evidence, where: e.session_id == parent_as(:history).id
+
+    Repo.one(
+      from s in query,
+        as: :history,
+        order_by: [desc: s.inserted_at],
+        limit: 1,
+        select: {s, exists(refs)}
+    ) || {nil, false}
+  end
+
+  defp failed_start?(%Session{status: :ended, pointer: nil, harness_session_id: nil} = s),
+    do: s.end_reason in @failed_starts
+
+  defp failed_start?(_session), do: false
+
+  def council_seats(%__MODULE__{kind: kind} = thread, id) when kind in [:chat, :worker] do
+    from s in Session,
+      join: parent in subquery(sessions(thread)),
+      on: s.parent_session_id == parent.id,
+      where:
+        s.domain == parent.domain and
+          (s.project_id == parent.project_id or
+             (is_nil(s.project_id) and is_nil(parent.project_id))),
+      where: s.kind == :helper and s.council_id == ^id,
+      order_by: s.council_position
+  end
+
+  def council_seats(_, _), do: from(s in Session, where: false)
+
+  defp sessions(%__MODULE__{kind: :chat, agent: agent} = thread),
+    do:
+      from(s in Session,
+        where: s.agent_id == ^agent.id and s.kind == :chat,
+        where: ^Ontic.Sessions.thread_filter(thread_id(thread))
+      )
+
+  defp sessions(%__MODULE__{kind: :worker, slug: ref}),
+    do: from(s in Session, where: s.kind == :worker and s.ticket_ref == ^ref)
+
+  @doc """
+  The harness and profile pairs the thread's select offers: every pair the
+  Runs on grid knows that `Domains.allowed?/2` permits for the agent's
+  project, with the current pair first in its harness's place.
+  """
+  @spec pairs(t()) :: [%{harness: atom(), profile: String.t(), label: String.t()}]
+  def pairs(thread), do: elem(picker(thread), 0)
+
+  def picker(%__MODULE__{kind: :chat} = thread) do
+    {pairs, _refused, domains} = choices(thread)
+    {pairs, domains}
+  end
+
+  def picker(_thread), do: {[], %{}}
+
+  @doc """
+  The pairs the thread may run on, the pairs the domain rule refuses with
+  the reason in words (`{harness, profile, reason}`), and the profile
+  domains read for them. A plain thread (`plain?/1`) may run on every
+  mapped profile (ontic.domains.req.plain_thread_any_profile).
+  """
+  @spec choices(t()) :: {[map()], [{atom(), String.t(), String.t()}], map()}
+  def choices(%__MODULE__{kind: :chat} = thread) do
+    {snapshot, used} =
+      Repo.read_many([fn -> Domains.snapshot_loaded(thread.project) end, &in_use/0])
+
+    host = Ontic.HostCatalog.snapshot()
+    known = used ++ Map.keys(snapshot.profiles)
+    plain? = plain?(thread)
+
+    {pairs, refused} =
+      for %{key: harness} <- Grid.harnesses(),
+          profile <- Grid.profiles(harness, known),
+          not Domains.disabled?(snapshot, {harness, profile}),
+          Ontic.HostCatalog.installed?(host, harness, profile) != false,
+          reduce: {[], []} do
+        {pairs, refused} ->
+          reason =
+            if plain?,
+              do: Domains.refusal(:plain, {harness, profile}),
+              else: Domains.snapshot_refusal(snapshot, {harness, profile})
+
+          case reason do
+            nil ->
+              pair = %{harness: harness, profile: profile, label: pair_label(harness, profile)}
+              {[pair | pairs], refused}
+
+            reason ->
+              {pairs, [{harness, profile, reason} | refused]}
+          end
+      end
+
+    {Enum.reverse(pairs), Enum.reverse(refused), snapshot.profiles}
+  end
+
+  def choices(_thread), do: {[], [], %{}}
+
+  @doc """
+  Whether the thread is a plain one: a standalone thread on the plain chat
+  agent, which belongs to no project and may run on any mapped profile.
+  """
+  @spec plain?(t()) :: boolean()
+  def plain?(%__MODULE__{agent: %Agent{slug: "plain"}, project: nil}), do: true
+  def plain?(_thread), do: false
+
+  defp in_use do
+    Repo.all(from v in Ontic.Agents.Version, distinct: true, select: {v.harness, v.profile})
+  end
+
+  @doc ~s(How a pair reads: "Claude, personal"; Antigravity's one account reads "Antigravity".)
+  @spec pair_label(atom(), String.t()) :: String.t()
+  def pair_label(:antigravity, "personal"), do: "Antigravity"
+  def pair_label(harness, profile), do: "#{Marks.harness_text(harness)}, #{profile}"
+
+  @doc ~s(The profile tag beside a harness's name in the picker: "personal"; none for Antigravity's one account.)
+  @spec pair_tag(atom(), String.t()) :: String.t() | nil
+  def pair_tag(:antigravity, "personal"), do: nil
+  def pair_tag(_harness, profile), do: profile
+
+  @doc """
+  Retry on `pair` after a turn ended early, from the thread page and from
+  Home alike (ontic.web.threads.req.retry_allowed_profiles). It saves the
+  pair as the thread's pick the way a composer switch does: a project
+  thread's picks through `Ontic.Threads.update/3`, a chat agent's as a new
+  version through `Agents.update/4`, which refuse a pair the domain rule
+  forbids. The model is the one the harness select maps the saved model
+  to, and the effort carries over when that model's catalog takes it. A
+  harness that cannot use the thread's permission on this machine is
+  refused before anything saves, as the composer's switch refuses it. A
+  session live on another pair ends as harness_switched and the thread's
+  pages reload. Then the thread's session starts on the saved pick, runs
+  the interrupted turn again from its handoff, and the thread's pages and
+  remote streams attach to it.
+  """
+  @spec retry_on(Agent.t(), String.t() | nil, {atom(), String.t()}) ::
+          {:ok, String.t()} | {:error, term()}
+  def retry_on(%Agent{} = agent, thread_id, {harness, profile}) do
+    key = if thread_id, do: {:thread, thread_id}, else: {:chat, agent.id}
+
+    with :ok <- save_retry_pick(agent, thread_id, harness, profile),
+         :ok <- end_elsewhere(key, {harness, profile}),
+         :ok <- broadcast(key, :switched),
+         {:ok, id} <- Runtime.start_session(agent.id, kind: :chat, thread_id: thread_id) do
+      _ = Runtime.send_system(id, OnticWeb.ThreadLive.retry_text(), "retry")
+      _ = broadcast(key, {:session, id})
+      {:ok, id}
+    end
+  end
+
+  defp save_retry_pick(agent, nil, harness, profile) do
+    agent = Agents.get(agent.id)
+    saved = Agents.current_version(agent)
+
+    with :ok <- permitted(nil, harness, saved.permission) do
+      case Agents.update(:owner, agent, retry_pick(saved, harness, profile), agent.version) do
+        {:ok, _result} -> :ok
+        {:error, :no_change} -> :ok
+        {:error, {:domain_rule, reason}} -> {:error, {:refused, reason}}
+        error -> error
+      end
+    end
+  end
+
+  # A project thread's own update drops a tier the new model does not offer.
+  defp save_retry_pick(_agent, thread_id, harness, profile) do
+    with %Ontic.Threads.Thread{} = record <- Ontic.Threads.get(thread_id) || {:error, :no_thread},
+         :ok <- permitted(record, harness, record.permission),
+         {:ok, _record} <-
+           Ontic.Threads.update(record, retry_pick(record, harness, profile), by: :owner) do
+      :ok
+    end
+  end
+
+  # The model the harness select maps the saved one to, and the saved
+  # effort when that model's catalog takes it, as a composer pick keeps it.
+  defp retry_pick(saved, harness, profile) do
+    model = Grid.model_for(harness, saved.model)
+
+    effort =
+      if to_string(saved.effort) in Harness.Models.efforts(harness, profile, model),
+        do: saved.effort
+
+    %{harness: harness, profile: profile, model: model, effort: effort}
+  end
+
+  defp permitted(record, harness, permission) do
+    permission = Ontic.Threads.permission_for_harness(record, harness, permission)
+
+    if Runtime.Profiles.supports?(harness, permission),
+      do: :ok,
+      else: {:error, :permission_unsupported}
+  end
+
+  defp end_elsewhere(key, pair) do
+    with id when is_binary(id) <- Runtime.lookup(key),
+         %Session{harness: harness, profile: profile} when {harness, profile} != pair <-
+           session(id) do
+      Runtime.switch_harness(id)
+    end
+
+    :ok
+  end
+
+  defp broadcast(key, message) do
+    topic = topic(%__MODULE__{key: key})
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, message})
+  end
+
+  @doc """
+  The "Run it again on" list for a session that ended early: up to three
+  pairs `Domains.allowed?/2` permits for the project, leaving out the pair
+  that ended, most headroom first (`Ontic.Usage.headroom/2`), each with its
+  domain and headroom; and every pair the rule refuses, with its reason.
+  `limit: :all` keeps every allowed pair, as home's quota object lists
+  them (ontic.domains.req.retry_list).
+  """
+  @spec retry(t(), Session.t(), keyword()) :: %{allowed: [map()], refused: [map()]}
+  def retry(%__MODULE__{} = t, %Session{} = ended, opts \\ []) do
+    rows = Grid.rows(t.project, in_use())
+
+    candidates =
+      for row <- rows, p <- row.profiles, {row.key, p.name} != {ended.harness, ended.profile} do
+        %{
+          harness: row.key,
+          profile: p.name,
+          label: pair_label(row.key, p.name),
+          domain: Ontic.Domains.domain_of({row.key, p.name}),
+          allowed?: p.allowed?,
+          reason: p.reason
+        }
+      end
+
+    {allowed, refused} = Enum.split_with(candidates, & &1.allowed?)
+    headroom = headroom(allowed |> Enum.map(& &1.harness) |> Enum.uniq())
+
+    allowed =
+      allowed
+      |> Enum.map(&Map.put(&1, :headroom, get_in(headroom, [&1.harness, &1.profile])))
+      |> Enum.sort_by(&(&1.headroom || -1), :desc)
+      |> then(fn allowed ->
+        case Keyword.get(opts, :limit, 3) do
+          :all -> allowed
+          n -> Enum.take(allowed, n)
+        end
+      end)
+
+    %{allowed: allowed, refused: refused}
+  end
+
+  defp headroom(harnesses) do
+    Map.new(harnesses, fn harness ->
+      case Usage.headroom(harness) do
+        {:ok, map} -> {harness, map}
+        {:error, _reason} -> {harness, %{}}
+      end
+    end)
+  end
+
+  @doc "Whether the next session can resume `session`'s harness session by id."
+  @spec resumable?(Session.t()) :: boolean()
+  def resumable?(%Session{harness_session_id: nil}), do: false
+
+  def resumable?(%Session{harness: harness, pointer: pointer}),
+    do: Harness.module(harness).resumable?(pointer)
+
+  @doc "The messages storage holds for a live session's pointer, or none."
+  @spec history(Session.t() | nil) :: [map()]
+  def history(%Session{pointer: pointer, harness: harness}) when is_map(pointer) do
+    case Harness.module(harness).history(pointer) do
+      {:ok, messages} -> messages
+      _error -> []
+    end
+  rescue
+    _error -> []
+  end
+
+  def history(_session), do: []
+
+  @doc "The visit mark used to extend the latest history page."
+  def last_visit(%__MODULE__{kind: :chat, agent: agent} = thread),
+    do: Context.Since.last_visit(agent, thread_id(thread))
+
+  def last_visit(_thread), do: nil
+
+  @doc "One complete page of stored turns and the cursor for the previous page."
+  def window(session, cursor, from) do
+    case history_reader(session) do
+      :history ->
+        message_window(session, cursor, from)
+
+      {:ok, reader} ->
+        case reader.window(session.pointer, cursor, from) do
+          {:ok, page} -> page
+          {:error, _reason} -> empty_window()
+        end
+    end
+  end
+
+  @doc """
+  Loads a bounded bidirectional window centered on `target` (`{:turn, n}`,
+  `{:cursor, c}`, or a `Search.run/3` match map) via `Search.centered_window/3`.
+  """
+  def centered_window(session, target, opts \\ [])
+  def centered_window(nil, _target, _opts), do: empty_centered_window()
+
+  def centered_window(%Session{} = session, target, opts) do
+    case history_reader(session) do
+      {:ok, _reader} ->
+        Search.centered_window(session, target, opts)
+
+      :history ->
+        Search.centered_window(&window(session, &1, nil), target, opts)
+    end
+  end
+
+  @doc """
+  Loads the next forward page of turns after `newer_cursor` toward the live tail
+  via `Search.window_after/3`.
+  """
+  def window_after(session, newer_cursor, opts \\ [])
+  def window_after(nil, _newer_cursor, _opts), do: empty_centered_window()
+  def window_after(_session, nil, _opts), do: empty_centered_window()
+
+  def window_after(%Session{} = session, newer_cursor, opts) do
+    case history_reader(session) do
+      {:ok, _reader} ->
+        Search.window_after(session, newer_cursor, opts)
+
+      :history ->
+        history_window_after(session, newer_cursor, Keyword.get(opts, :count, 10))
+    end
+  end
+
+  defp history_window_after(session, newer_cursor, count) when is_integer(newer_cursor) do
+    messages = history(session)
+    indexed = Enum.with_index(messages)
+
+    prompts =
+      for {%{role: :user}, idx} <- indexed, idx >= newer_cursor do
+        idx
+      end
+
+    case prompts do
+      [] ->
+        empty_centered_window()
+
+      _ ->
+        taken = Enum.take(prompts, count)
+        rest = Enum.drop(prompts, count)
+        start_idx = hd(taken)
+        stop_idx = if rest == [], do: length(messages), else: hd(rest)
+        visible = Enum.slice(messages, start_idx, stop_idx - start_idx)
+        before_count = Enum.count(indexed, fn {m, idx} -> m.role == :user and idx < start_idx end)
+
+        %{
+          messages: visible,
+          cursor: if(start_idx > 0, do: start_idx),
+          newer_cursor: if(rest != [], do: hd(rest)),
+          has_newer?: rest != [],
+          prompts: length(taken),
+          before: before_count,
+          after: length(rest),
+          total_prompts: before_count + length(prompts)
+        }
+    end
+  end
+
+  defp history_window_after(_session, _newer_cursor, _count), do: empty_centered_window()
+
+  defp empty_centered_window do
+    %{
+      messages: [],
+      cursor: nil,
+      newer_cursor: nil,
+      has_newer?: false,
+      prompts: 0,
+      before: 0,
+      after: 0,
+      total_prompts: 0
+    }
+  end
+
+  @doc """
+  Counts prompts strictly before `cursor` using `OffsetIndex` when Postgres
+  holds zero `turns` rows (for example, attached external CLI sessions).
+  """
+  @spec prompt_count_before(Session.t() | nil, term()) :: non_neg_integer() | nil
+  def prompt_count_before(%Session{harness: harness} = session, cursor)
+      when is_integer(cursor) do
+    with {:ok, path} <- locate_transcript(session),
+         {:ok, _size, offsets} <- OffsetIndex.prompts(harness, path),
+         total when total > 0 <- tuple_size(offsets) do
+      count_before_cursor(offsets, total, cursor)
+    else
+      _ -> nil
+    end
+  end
+
+  def prompt_count_before(_session, _cursor), do: nil
+
+  defp count_before_cursor(offsets, total, cursor) do
+    # Binary search for the first offset >= cursor.
+    do_count_before(offsets, 0, total, cursor)
+  end
+
+  defp do_count_before(_offsets, low, high, _cursor) when low >= high, do: low
+
+  defp do_count_before(offsets, low, high, cursor) do
+    mid = div(low + high, 2)
+
+    if offset_pos(elem(offsets, mid)) < cursor do
+      do_count_before(offsets, mid + 1, high, cursor)
+    else
+      do_count_before(offsets, low, mid, cursor)
+    end
+  end
+
+  defp offset_pos({pos, _len}) when is_integer(pos), do: pos
+  defp offset_pos(pos) when is_integer(pos), do: pos
+
+  defp locate_transcript(%Session{external_path: path})
+       when is_binary(path) and path != "" do
+    if File.regular?(path), do: {:ok, path}, else: :error
+  end
+
+  defp locate_transcript(%Session{pointer: %{} = pointer} = session) do
+    case history_reader(session) do
+      {:ok, ClaudeHistory} -> ClaudeHistory.locate(pointer)
+      {:ok, CodexHistory} -> CodexHistory.locate(pointer)
+      {:ok, GrokStore} -> GrokStore.locate(pointer)
+      {:ok, AgyStore} -> AgyStore.locate(pointer)
+      _ -> :error
+    end
+  end
+
+  defp locate_transcript(_session), do: :error
+
+  @doc """
+  Reads a single assistant message's text on demand for Copy Reply when the
+  message has aged out of the socket's bounded in-memory reply cache.
+  """
+  @spec stored_reply_text(Session.t() | nil, String.t() | nil) :: String.t() | nil
+  def stored_reply_text(nil, _msg_id), do: nil
+  def stored_reply_text(_session, nil), do: nil
+
+  def stored_reply_text(%Session{} = session, "msg-" <> raw_id) do
+    stored_reply_text(session, raw_id)
+  end
+
+  def stored_reply_text(%Session{} = session, message_id) when is_binary(message_id) do
+    history(session)
+    |> Enum.find_value(fn
+      %{role: :assistant, message_id: ^message_id, text: text} when is_binary(text) -> text
+      _ -> nil
+    end)
+  end
+
+  defp message_window(session, cursor, from) do
+    messages = history(session)
+    indexed = Enum.with_index(messages)
+
+    prompts =
+      for {%{role: :user} = message, index} <- indexed, cursor == nil or index < cursor do
+        {index, message.at}
+      end
+
+    latest = Enum.take(prompts, -10)
+    older = Enum.drop(prompts, -10)
+
+    page =
+      Enum.reduce_while(Enum.reverse(Enum.take(older, -30)), latest, fn prompt, page ->
+        case page do
+          [{_, at} | _] ->
+            if newer?(at, from), do: {:cont, [prompt | page]}, else: {:halt, page}
+
+          [] ->
+            {:halt, page}
+        end
+      end)
+
+    count = length(page)
+    start = if length(prompts) > count, do: page |> hd() |> elem(0)
+    visible = Enum.slice(messages, start || 0, (cursor || length(messages)) - (start || 0))
+
+    %{messages: visible, cursor: start, prompts: count, before: length(prompts) - count}
+  end
+
+  defp empty_window, do: %{messages: [], cursor: nil, prompts: 0, before: 0}
+
+  defp newer?(at, %DateTime{} = from) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, time, _} -> newer?(time, from)
+      _ -> false
+    end
+  end
+
+  defp newer?(%DateTime{} = at, %DateTime{} = from), do: DateTime.compare(at, from) == :gt
+  defp newer?(_at, _from), do: false
+
+  @doc "The offset of the first displayed prompt in stored history."
+  def window_offset(_session, %{cursor: nil}), do: 0
+  def window_offset(_session, %{before: before}), do: before
+
+  def window_offset(%Session{} = session, page) do
+    others = if session.kind == :helper, do: [:system, :peer], else: [:system]
+
+    last = Enum.find(Enum.reverse(page.messages), &(&1.role == :user))
+
+    count =
+      Repo.aggregate(
+        from(t in Turn,
+          where: by_owner?(t.by) or t.by in ^others,
+          where: t.session_id in ^resumed(session, []) or t.session_id == ^session.id,
+          where: t.started_at <= ^prompt_at(last)
+        ),
+        :count
+      )
+
+    if count == 0 do
+      prompt_count_before(session, page.cursor) || 0
+    else
+      max(0, count - page.prompts)
+    end
+  end
+
+  defp prompt_at(%{at: at}) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, time, _} -> time
+      _ -> DateTime.utc_now()
+    end
+  end
+
+  defp prompt_at(%{at: %DateTime{} = at}), do: at
+  defp prompt_at(_message), do: DateTime.utc_now()
+
+  @doc "Find a call without building the rest of the conversation."
+  def stored_call(session, id) do
+    case history_reader(session) do
+      :history ->
+        Enum.find_value(history(session), fn message ->
+          Enum.find(Map.get(message, :tools, []), &(&1.call_id == id))
+        end)
+
+      {:ok, reader} ->
+        reader.call(session.pointer, id)
+    end
+  end
+
+  @doc """
+  One subagent's transcript, read lazily from the harness's storage for the
+  thread's subagent drawer (ontic.web.threads.req.subagent_transcript).
+  It reads the disk only and never the database.
+  """
+  @spec subagent_transcript(Session.t() | nil, String.t()) ::
+          {:ok, Ontic.Harness.Subagent.transcript()} | {:error, term()}
+  def subagent_transcript(session, work_id), do: Ontic.Harness.Subagent.read(session, work_id)
+
+  @doc """
+  The summary the harness wrote at compaction `id`
+  (ontic.web.threads.req.compact_divider), read on demand from the
+  session's own storage: `{:ok, %{trigger:, pre_tokens:, summary:}}`, or
+  `{:error, :gone}` when the session keeps none.
+  """
+  @spec compaction(Session.t() | nil, String.t()) :: {:ok, map()} | {:error, term()}
+  def compaction(session, id) do
+    case history_reader(session) do
+      {:ok, ClaudeHistory} -> ClaudeHistory.compaction(session.pointer, id)
+      _other -> {:error, :gone}
+    end
+  end
+
+  defp history_reader(%Session{harness: harness, pointer: pointer}) when is_map(pointer) do
+    case Harness.module(harness) do
+      Ontic.Harness.Claude -> {:ok, ClaudeHistory}
+      Ontic.Harness.Codex -> {:ok, CodexHistory}
+      Ontic.Harness.Grok -> {:ok, GrokStore}
+      Ontic.Harness.Antigravity -> {:ok, AgyStore}
+      _override -> :history
+    end
+  end
+
+  defp history_reader(_session), do: :history
+
+  @doc """
+  A refusal's reason for the server log in a word or two, never its terms:
+  a launch that raised can carry the session's bearer in its arguments.
+  """
+  @spec reason_word(term()) :: String.t()
+  def reason_word(reason) when is_atom(reason), do: Atom.to_string(reason)
+  def reason_word({tag, _detail}) when is_atom(tag), do: Atom.to_string(tag)
+  def reason_word({%{__exception__: true} = e, _stack}), do: inspect(e.__struct__)
+  def reason_word(%{__exception__: true} = e), do: inspect(e.__struct__)
+  def reason_word(_reason), do: "unexpected"
+
+  @doc "A session record by id, or nil."
+  @spec session(String.t() | nil) :: Session.t() | nil
+  def session(nil), do: nil
+  def session(id), do: Repo.get(Session, id)
+
+  @doc """
+  The place of turn `seq` of `session` among the prompts its harness
+  session stores: one past the prompted turns before it, in this session
+  and in the sessions it resumed by id (a harness stores one prompt per
+  turn the owner or Ontic started, and none for a turn the agent started).
+  """
+  @spec prompt_number(Session.t(), pos_integer()) :: pos_integer()
+  def prompt_number(%Session{} = session, seq) do
+    resumed = resumed(session, [])
+
+    before =
+      Repo.aggregate(
+        from(t in Turn,
+          where: by_owner?(t.by) or t.by == :system,
+          where: t.session_id in ^resumed or (t.session_id == ^session.id and t.seq < ^seq)
+        ),
+        :count
+      )
+
+    before + 1
+  end
+
+  # The sessions a session resumed by id, back to the one that started
+  # fresh. A worker's parent can be the session that started it, which it
+  # did not resume.
+  defp resumed(%Session{parent_session_id: nil}, ids), do: ids
+
+  defp resumed(%Session{parent_session_id: id} = session, ids) do
+    with false <- id in ids,
+         %Session{} = parent <- Repo.get(Session, id),
+         true <- Session.resumed?(parent, session) do
+      resumed(parent, [id | ids])
+    else
+      _ -> ids
+    end
+  end
+
+  @doc "The newest turn of a session that has ended, or nil."
+  @spec ended_turn(String.t()) :: Turn.t() | nil
+  def ended_turn(session_id) do
+    Repo.one(
+      from t in Turn,
+        where: t.session_id == ^session_id and not is_nil(t.ended_at),
+        order_by: [desc: t.seq],
+        limit: 1
+    )
+  end
+
+  @doc "The turns of a session that Recovery resumed by id after a restart."
+  @spec restarts(String.t()) :: [map()]
+  def restarts(session_id) do
+    Repo.all(
+      from t in Turn,
+        where: t.session_id == ^session_id and t.stop_reason == "host_restarted",
+        order_by: [asc: t.seq],
+        select: %{seq: t.seq, ended_at: t.ended_at}
+    )
+  end
+
+  @doc """
+  Deploy receipt lines for `session_id` (both live and ended sessions),
+  keyed by deploy id so ThreadLive renders one deploy outcome instead of a
+  generic restart line for the same turn.
+  """
+  @spec ship_receipts(String.t() | [String.t()]) :: [map()]
+  def ship_receipts(session_id) when is_binary(session_id), do: ship_receipts([session_id])
+
+  def ship_receipts(session_ids) when is_list(session_ids) do
+    ids = session_ids |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
+    if ids == [] do
+      []
+    else
+      hold = Enum.find_value(ids, &Ontic.Ops.ShipReceipt.hold_for_session/1)
+
+      terminal =
+        ids
+        |> Ontic.Ops.ShipReceipt.receipts_for_session()
+        |> Enum.map(fn attempt ->
+          line = Ontic.Ops.ShipReceipt.thread_line(attempt)
+
+          if match?(%{deploy_id: did} when did == attempt.deploy_id, hold),
+            do: Map.put(line, :verifying_session, hold[:session_id]),
+            else: line
+        end)
+
+      verifying =
+        case hold do
+          %{deploy_id: deploy_id} = meta ->
+            if Enum.any?(terminal, &(&1.deploy_id == deploy_id)),
+              do: [],
+              else: [Ontic.Ops.ShipReceipt.verifying_line(meta)]
+
+          nil ->
+            []
+        end
+
+      terminal ++ verifying
+    end
+  end
+
+  def ship_receipts(_), do: []
+
+  ## Items
+
+  @doc """
+  The open ask, tool and draft holds of a session (`Ontic.Agents.Presence.hold_kinds/0`,
+  the kinds its presence counts), and of the helpers it has live
+  (ontic.helpers), oldest first. A draft shows in its thread as the same
+  sign-off object home shows (ontic.attention.signoff_lists_facts).
+  """
+  @spec open_holds(String.t()) :: [Hold.t()]
+  def open_holds(session_id) do
+    ids = with_helpers(session_id)
+
+    Repo.all(
+      from h in Hold,
+        where: ^Hold.waiting(),
+        where: h.session_id in ^ids and h.kind in ^Presence.hold_kinds(),
+        order_by: [asc: h.n]
+    )
+    |> Enum.map(&Hold.current/1)
+  end
+
+  # The session and the helpers it has live, whose holds show in its thread.
+  defp with_helpers(session_id),
+    do: [session_id | Enum.map(Ontic.Helpers.live(session_id), & &1.id)]
+
+  @doc "Whether `session_id` is a live helper of session `parent_id`."
+  @spec helper_of?(String.t() | nil, String.t() | nil) :: boolean()
+  def helper_of?(session_id, parent_id) when is_binary(session_id) and is_binary(parent_id),
+    do: Enum.any?(Ontic.Helpers.live(parent_id), &(&1.id == session_id))
+
+  def helper_of?(_session_id, _parent_id), do: false
+
+  @doc """
+  The helper sessions that `session` and the sessions it continues asked
+  for (`helpers.ask` and `helpers.council`), oldest first, for the
+  thread's tool lines and links. `chain` adds the thread's earlier
+  sessions (`resume_chain/1`), so an ended thread keeps its helpers' links.
+  """
+  @spec helpers(Session.t() | nil, [String.t()]) :: [Session.t()]
+  def helpers(session, chain \\ [])
+
+  def helpers(nil, _chain), do: []
+
+  def helpers(%Session{} = session, chain) do
+    ids =
+      case session.harness_session_id do
+        nil ->
+          [session.id]
+
+        hid ->
+          Repo.all(
+            from s in Session,
+              where: s.agent_id == ^session.agent_id and s.harness_session_id == ^hid,
+              select: s.id
+          )
+      end
+
+    Repo.all(
+      from s in Session,
+        where:
+          s.kind == :helper and s.parent_session_id in ^Enum.uniq([session.id | ids] ++ chain),
+        order_by: [asc: s.inserted_at]
+    )
+  end
+
+  @doc """
+  Every ask, tool and draft hold of a session, pending and settled, oldest
+  first: a reattached page places each under its call's owner line, so a
+  settled hold keeps its receipt where it showed live.
+  """
+  @spec holds(String.t()) :: [Hold.t()]
+  def holds(session_id) do
+    ids = with_helpers(session_id)
+
+    Repo.all(
+      from h in Hold,
+        where: h.session_id in ^ids and h.kind in ^Presence.hold_kinds(),
+        order_by: [asc: h.n]
+    )
+    |> Enum.map(&Hold.current/1)
+  end
+
+  @doc false
+  def holds([id | _] = chain, messages, ring, opts \\ []) do
+    chain = Enum.uniq(chain ++ with_helpers(id))
+    tools = for message <- messages, tool <- Map.get(message, :tools, []), do: tool
+    calls = Enum.map(tools, & &1.call_id)
+
+    refs =
+      for tool <- tools,
+          Ontic.Activity.call(tool.name, nil).tool == "outbox.draft",
+          ref =
+            OnticWeb.ThreadLive.Entries.raw_words(OnticWeb.ThreadLive.Entries.stored_raw(tool))[
+              :hold_ref
+            ],
+          do: ref
+
+    calls =
+      calls ++
+        for %{event: {_, %{call_id: call_id}}} <- ring, is_binary(call_id), do: call_id
+
+    pending = Keyword.get(opts, :pending, true)
+
+    if pending or calls != [] or refs != [] do
+      match =
+        Enum.reduce(
+          [
+            pending && Hold.waiting(),
+            refs != [] && dynamic([h], h.ref in ^refs),
+            calls != [] && dynamic([h], fragment("?->>'tool_use_id'", h.payload) in ^calls)
+          ]
+          |> Enum.filter(& &1),
+          fn cond_dyn, acc -> dynamic([h], ^acc or ^cond_dyn) end
+        )
+
+      own = dynamic([h], h.session_id in ^chain and ^match)
+
+      Repo.all(
+        from h in Hold,
+          where: h.kind in ^Presence.hold_kinds(),
+          where: ^elsewhere(own, opts[:thread], pending),
+          order_by: [asc: h.n]
+      )
+      |> Enum.map(&Hold.current/1)
+    else
+      []
+    end
+  end
+
+  # With `thread:`, the pending holds of all the thread's sessions and of
+  # the helpers they started join the chain's, in the same read: what
+  # `Ontic.Agents.Presence` counts for the thread, so an ask an earlier
+  # session opened stays in the thread while the rail counts it.
+  defp elsewhere(own, %__MODULE__{kind: kind} = thread, true) when kind in [:chat, :worker] do
+    ids = from(s in sessions(thread), select: s.id)
+
+    helpers =
+      from(s in Session,
+        where: s.kind == :helper and s.parent_session_id in subquery(ids),
+        select: s.id
+      )
+
+    dynamic(
+      [h],
+      ^own or
+        (^Hold.waiting() and
+           (h.session_id in subquery(ids) or h.session_id in subquery(helpers)))
+    )
+  end
+
+  defp elsewhere(own, _thread, _pending), do: own
+
+  @doc false
+  def time_bounds([]), do: nil
+
+  def time_bounds(times) do
+    {first, last} = Enum.min_max_by(times, &DateTime.to_unix(&1, :microsecond))
+
+    {DateTime.truncate(first, :second),
+     DateTime.add(DateTime.truncate(DateTime.shift_zone!(last, "Etc/UTC"), :second), 1)}
+  end
+
+  @doc false
+  def message_turns(ids, bounds) do
+    turns =
+      from t in Turn,
+        where: t.session_id in ^ids,
+        order_by: [asc: t.started_at],
+        select: map(t, [:session_id, :seq, :by, :started_at, :ended_at])
+
+    turns =
+      case bounds do
+        {first, last} ->
+          from t in turns,
+            where: t.started_at < ^last and (is_nil(t.ended_at) or t.ended_at >= ^first)
+
+        nil ->
+          turns
+      end
+
+    Repo.all(turns)
+  end
+
+  @doc "Whether live session `session_id` has taken message id `message_id` already."
+  @spec taken?(String.t(), String.t()) :: boolean()
+  def taken?(session_id, message_id) do
+    Repo.exists?(
+      from r in Ontic.Runtime.Inbox.Row,
+        where: r.session_id == ^session_id and r.message_id == ^message_id
+    )
+  end
+
+  @doc """
+  The turn a message belongs to, as `%{session: id, turn: seq}`: the session
+  that actually ran it, among `session_id` and the sessions it resumed, and
+  that turn's seq there, the number the session reader shows
+  (ontic.web.threads.req.message_reference).
+
+    * `:reply`, `at` its turn's end: the newest turn started by then.
+    * `:prompt`, `at` the time the harness stored it: the newest turn they or
+      a sender started by then, which took it.
+    * `{:sent, message_id}`, a prompt sent on this page: the turn its inbox
+      row went out in, nil while it waits.
+  """
+  @spec turn_ref(String.t() | nil, DateTime.t() | nil, :prompt | :reply | {:sent, String.t()}) ::
+          %{session: String.t(), turn: pos_integer()} | nil
+  def turn_ref(session_id, _at, {:sent, message_id})
+      when is_binary(session_id) and is_binary(message_id) do
+    chain = resume_chain(session(session_id))
+
+    case Repo.one(
+           from r in Ontic.Runtime.Inbox.Row,
+             where: r.session_id in ^chain and r.message_id == ^message_id,
+             where: not is_nil(r.delivered_at),
+             limit: 1
+         ) do
+      nil ->
+        nil
+
+      row ->
+        delivered_turn_ref(row)
+    end
+  end
+
+  def turn_ref(session_id, %DateTime{} = at, side)
+      when is_binary(session_id) and side in [:prompt, :reply] do
+    case resume_chain(session(session_id)) do
+      [] ->
+        nil
+
+      chain ->
+        query =
+          from t in Turn,
+            where: t.session_id in ^chain,
+            order_by: [desc: t.started_at],
+            limit: 1
+
+        query =
+          case side do
+            :reply ->
+              from t in query, where: t.started_at <= ^at
+
+            :prompt ->
+              # The harness stores a prompt after Ontic started its turn,
+              # stamped to the millisecond.
+              from t in query,
+                where: t.by != :agent,
+                where: t.started_at < ^DateTime.add(at, 1, :millisecond)
+          end
+
+        query
+        |> select([t], %{session: t.session_id, turn: t.seq})
+        |> Repo.one()
+    end
+  end
+
+  def turn_ref(_session_id, _at, _side), do: nil
+
+  @doc "Find the turn for a delivered inbox row, including rows read from older sessions."
+  def delivered_turn_ref(%Ontic.Runtime.Inbox.Row{} = row) do
+    by =
+      if row.by == :owner, do: dynamic([t], by_owner?(t.by)), else: dynamic([t], t.by == ^row.by)
+
+    Repo.one(
+      from t in Turn,
+        where: t.session_id == ^row.session_id,
+        where: ^by,
+        where: t.started_at <= ^row.delivered_at,
+        order_by: [desc: t.started_at],
+        limit: 1,
+        select: %{session: t.session_id, turn: t.seq}
+    )
+  end
+
+  @doc "The current session and the ancestors whose prompts share its history or handoff chain."
+  def resume_chain(session), do: Enum.map(resume_sessions(session), & &1.id)
+
+  @doc """
+  Sessions in a thread's continuity chain, newest first, walking BOTH
+  `parent_session_id` (resumed transcripts) AND `handoff_from_id` (rotated or
+  handed-off sessions).
+  """
+  def resume_sessions(nil), do: []
+
+  def resume_sessions(%Session{parent_session_id: nil, handoff_from_id: nil} = session),
+    do: [Map.take(session, [:id, :domain, :started_at, :handoff_from_id, :parent_session_id])]
+
+  def resume_sessions(%Session{id: id}) do
+    seed = from s in Session, where: s.id == ^id, select: s
+
+    parent =
+      from p in Session,
+        join: c in "resume_chain",
+        on:
+          p.id == c.handoff_from_id or
+            (p.id == c.parent_session_id and p.agent_id == c.agent_id and p.kind == c.kind and
+               fragment("? IS NOT DISTINCT FROM ?", p.ticket_ref, c.ticket_ref)),
+        select: p
+
+    chain = union(seed, ^parent)
+
+    {current, ancestors} =
+      from(c in {"resume_chain", Session},
+        order_by: [desc: c.started_at],
+        select: map(c, [:id, :domain, :started_at, :handoff_from_id, :parent_session_id])
+      )
+      |> recursive_ctes(true)
+      |> with_cte("resume_chain", as: ^chain)
+      |> Repo.all()
+      |> Enum.split_with(&(&1.id == id))
+
+    current ++ ancestors
+  end
+
+  @doc """
+  Ordered list of prior handed-off session ids (`handoff_from_id` boundaries,
+  newest first) that hold separate transcripts before `session`. Used by
+  `show_earlier` to page seamlessly across rotated/handed-off sessions with an
+  inline `<.continuity_divider>`.
+  """
+  @spec earlier_handoff_sessions([map()], Session.t() | nil) :: [String.t()]
+  def earlier_handoff_sessions(_sessions, nil), do: []
+
+  def earlier_handoff_sessions(sessions, %Session{id: current_id}) when is_list(sessions) do
+    by_id = Map.new(sessions, &{&1.id, &1})
+    walk_handoffs(by_id, current_id, MapSet.new([current_id]), [])
+  end
+
+  defp walk_handoffs(by_id, id, visited, acc) do
+    case Map.get(by_id, id) do
+      %{handoff_from_id: from_id} when is_binary(from_id) ->
+        if MapSet.member?(visited, from_id) do
+          Enum.reverse(acc)
+        else
+          walk_handoffs(by_id, from_id, MapSet.put(visited, from_id), [from_id | acc])
+        end
+
+      %{parent_session_id: parent_id} when is_binary(parent_id) ->
+        if MapSet.member?(visited, parent_id) do
+          Enum.reverse(acc)
+        else
+          walk_handoffs(by_id, parent_id, MapSet.put(visited, parent_id), acc)
+        end
+
+      _ ->
+        Enum.reverse(acc)
+    end
+  end
+
+  ## Hot-window ETS Prefetch Cache (15 s TTL, bypassed/owner-scoped in tests)
+
+  @prefetch_table :ontic_shell_cache
+  @prefetch_ttl_ms 45_000
+  @prefetch_max 24
+
+  @doc """
+  Whether hot-window thread prefetch caching is enabled for the current caller.
+  Bypassed in `:test` unless opted in via `Ontic.TestEnv.put(:thread_prefetch_cache_enabled, true)`
+  or `Ontic.TestEnv.put(:shell_cache_enabled, true)`.
+  """
+  @spec prefetch_enabled?() :: boolean()
+  def prefetch_enabled? do
+    (ShellCache.enabled?() or Ontic.Env.get(:thread_prefetch_cache_enabled, false) == true) and
+      :ets.whereis(@prefetch_table) != :undefined
+  end
+
+  @doc """
+  Warms the short-TTL ETS hot-window cache for `slug` (called on rail hover
+  dwell or pointerdown) so switching threads paints synchronously with zero
+  `#loading-history` flash.
+  """
+  @spec prefetch(String.t(), keyword()) :: {:ok, map()} | :skip
+  def prefetch(slug, opts \\ []) when is_binary(slug) and slug != "" do
+    if prefetch_enabled?() do
+      case load(slug) do
+        %__MODULE__{} = thread ->
+          live_id = live_session_id(thread)
+          payload = build_prefetch_payload(thread, live_id, opts)
+          put_prefetch(slug, payload)
+          {:ok, payload}
+
+        nil ->
+          :skip
+      end
+    else
+      :skip
+    end
+  end
+
+  @doc "Reads a fresh (<15 s) prefetched hot-window payload for `slug`, or `:miss`."
+  @spec get_prefetched(String.t(), String.t() | nil) :: {:ok, map()} | :miss
+  def get_prefetched(slug, expected_live_id \\ nil) when is_binary(slug) do
+    if prefetch_enabled?() do
+      scope = Ontic.Env.async_owner()
+      now = System.monotonic_time(:millisecond)
+
+      case :ets.lookup(@prefetch_table, {:thread_prefetch, scope, slug}) do
+        [{{:thread_prefetch, ^scope, ^slug}, payload, stored_at}]
+        when now - stored_at < @prefetch_ttl_ms ->
+          if expected_live_id == nil or payload.live_id == expected_live_id do
+            {:ok, payload}
+          else
+            :miss
+          end
+
+        _ ->
+          :miss
+      end
+    else
+      :miss
+    end
+  end
+
+  @doc "Stores a prepared hot-window payload in ETS for fast revisits."
+  @spec put_prefetch(String.t(), map()) :: :ok
+  def put_prefetch(slug, payload) when is_binary(slug) and is_map(payload) do
+    if prefetch_enabled?() do
+      scope = Ontic.Env.async_owner()
+      now = System.monotonic_time(:millisecond)
+      evict_stale_prefetches(scope, now)
+      :ets.insert(@prefetch_table, {{:thread_prefetch, scope, slug}, payload, now})
+    end
+
+    :ok
+  end
+
+  @doc "Removes any cached hot-window entry for `slug`."
+  @spec invalidate_prefetch(String.t() | nil) :: :ok
+  def invalidate_prefetch(nil), do: :ok
+
+  def invalidate_prefetch(slug) when is_binary(slug) do
+    if :ets.whereis(@prefetch_table) != :undefined do
+      scope = Ontic.Env.async_owner()
+      :ets.delete(@prefetch_table, {:thread_prefetch, scope, slug})
+    end
+
+    :ok
+  end
+
+  defp live_session_id(%__MODULE__{kind: :helper, slug: id}),
+    do: if(Runtime.whereis(id), do: id)
+
+  defp live_session_id(%__MODULE__{key: key}), do: Runtime.lookup(key)
+
+  defp build_prefetch_payload(thread, live_id, _opts) do
+    {{session, failed_start, receipts?}, from} =
+      Repo.read_many([
+        fn ->
+          cond do
+            is_binary(live_id) -> {session(live_id), nil, true}
+            thread.kind == :helper -> {session(thread.slug), nil, true}
+            true -> history_sessions(thread)
+          end
+        end,
+        fn -> last_visit(thread) end
+      ])
+
+    sessions = resume_sessions(session)
+    page = window(session, nil, from)
+
+    %{
+      thread: thread,
+      live_id: live_id,
+      session: session,
+      failed_start: failed_start,
+      receipts?: receipts?,
+      from: from,
+      sessions: sessions,
+      page: page
+    }
+  end
+
+  defp evict_stale_prefetches(scope, now) do
+    entries = :ets.match(@prefetch_table, {{:thread_prefetch, scope, :"$1"}, :_, :"$2"})
+
+    Enum.each(entries, fn [s, ts] ->
+      if now - ts >= @prefetch_ttl_ms do
+        :ets.delete(@prefetch_table, {:thread_prefetch, scope, s})
+      end
+    end)
+
+    live = Enum.reject(entries, fn [_s, ts] -> now - ts >= @prefetch_ttl_ms end)
+
+    if length(live) >= @prefetch_max do
+      live
+      |> Enum.sort_by(&Enum.at(&1, 1))
+      |> Enum.take(length(live) - @prefetch_max + 1)
+      |> Enum.each(fn [s, _ts] ->
+        :ets.delete(@prefetch_table, {:thread_prefetch, scope, s})
+      end)
+    end
+  end
+
+  @doc """
+  The usage of the whole thread up to `session` (ontic.web.threads.req.session_info_usage):
+  `session` and every session it continued, through handoffs
+  (`handoff_from_id`) and resumes (`parent_session_id` on the same agent
+  and kind), summed in one statement. Returns the summed usage map, the
+  same keys a session's own `usage` holds, and how many sessions it spans.
+  """
+  @spec whole_usage(Session.t()) :: %{usage: map(), sessions: pos_integer()}
+  def whole_usage(%Session{id: id}) do
+    seed = from s in Session, where: s.id == ^id, select: s
+
+    earlier =
+      from p in Session,
+        join: c in "usage_chain",
+        on:
+          p.id == c.handoff_from_id or
+            (p.id == c.parent_session_id and p.agent_id == c.agent_id and p.kind == c.kind),
+        select: p
+
+    usages =
+      from(c in {"usage_chain", Session}, select: c.usage)
+      |> recursive_ctes(true)
+      |> with_cte("usage_chain", as: ^union(seed, ^earlier))
+      |> Repo.all()
+
+    keys = ~w(input cache_read cache_write output cost_usd)
+
+    usage =
+      for key <- keys,
+          values = for(u <- usages, is_map(u), is_number(u[key]), do: u[key]),
+          values != [],
+          into: %{},
+          do: {key, Enum.sum(values)}
+
+    %{usage: usage, sessions: max(length(usages), 1)}
+  end
+
+  @doc "The ask hold a harness request opened in a session, or nil."
+  @spec ask(String.t(), term()) :: Hold.t() | nil
+  def ask(session_id, request_id) do
+    Repo.one(
+      from h in Hold,
+        where:
+          h.session_id == ^session_id and h.kind == :ask and
+            fragment("?->>'request_id'", h.payload) == ^to_string(request_id),
+        order_by: [desc: h.n],
+        limit: 1
+    )
+  end
+
+  @doc """
+  The item a deep link names (?item=<id>): a hold by ref (h-42) or id, or
+  the hold a pending item refers to. nil when none matches.
+  """
+  @spec item(String.t()) :: Hold.t() | nil
+  def item(id) when is_binary(id) do
+    Holds.get(id) || pending_hold(id)
+  rescue
+    _error -> nil
+  end
+
+  def item(_id), do: nil
+
+  defp pending_hold(id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(id),
+         %{refs: %{"hold_id" => hold_id}} <- Ontic.Pending.get(uuid) do
+      Holds.get(hold_id)
+    else
+      _ -> nil
+    end
+  end
+
+  ## Facts
+
+  @doc """
+  The facts named by ref or ID, as key => %{fact: fact, href: link to its panel,
+  source: its first outside source's label and time, or nil, agent: the
+  agent whose turn asserted it, or nil}. The fact comes with its subject
+  and object nodes, so a chip reads "{subject}: {value}". A fact's panel
+  opens on its project's page; a fact with no project opens on
+  `fallback`'s.
+  """
+  @spec facts([String.t()], Project.t() | nil) :: %{String.t() => map()}
+  @spec facts([String.t()], Project.t() | nil, OnticWeb.DomainFocus.focus()) :: %{
+          String.t() => map()
+        }
+  def facts(refs, fallback, focus \\ :all)
+  def facts([], _fallback, _focus), do: %{}
+
+  def facts(refs, fallback, focus) do
+    query = if focus == :all, do: Fact, else: Ontic.Turns.Evidence.focused_facts(focus)
+
+    load_facts(refs, fallback, query, :source)
+  end
+
+  def thread_facts(refs, thread, focus), do: facts(refs, thread && thread.project, focus)
+
+  def session_facts(refs, session, agent, focus) do
+    id = session.project_id || (agent && agent.project_id)
+    facts(refs, id && Repo.get(Project, id), focus)
+  end
+
+  @doc "Load answer chips from facts and citations visible in the project domain."
+  def project_facts([], _project), do: %{}
+
+  def project_facts(refs, project) do
+    sources = OnticWeb.ProjectLive.Facts.visible_sources(project)
+
+    citations =
+      from fs in Ontic.Ontology.FactSource,
+        join: s in subquery(sources),
+        on: s.id == fs.source_id,
+        preload: [source: s]
+
+    load_facts(refs, project, Ontic.Ontology.project_history_query(project.domain), citations)
+  end
+
+  defp fact_ids(refs), do: for(ref <- refs, {:ok, id} <- [Ontic.UUID.cast_text(ref)], do: id)
+
+  defp load_facts(refs, fallback, query, citations) do
+    rows =
+      Repo.all(
+        from f in query,
+          where: f.ref in ^refs or f.id in ^fact_ids(refs),
+          select: {f.id, f.ref, f},
+          preload: [:subject, :object_node, fact_sources: ^citations]
+      )
+
+    chips(refs, fallback, query, rows)
+  end
+
+  defp chips(refs, fallback, query, rows) do
+    facts = Enum.map(rows, &elem(&1, 2))
+    ids = facts |> Enum.map(& &1.project_id) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+    slugs = Map.new(Repo.all(from p in Project, where: p.id in ^ids, select: {p.id, p.slug}))
+    agents = turn_agents(facts)
+    replacements = replacements(facts, query)
+
+    keys = MapSet.new(refs)
+
+    for {id, ref, fact} <- rows, key <- [ref, id], MapSet.member?(keys, key), into: %{} do
+      slug = slugs[fact.project_id] || (fallback && fallback.slug)
+      href = if slug, do: "/projects/#{slug}?fact=#{fact.ref}"
+
+      sources = Enum.map(fact.fact_sources, & &1.source)
+      outside = Enum.find(sources, &(&1.kind != :harness_turn))
+      turn = Enum.find(sources, &(&1.kind == :harness_turn))
+
+      {key,
+       %{
+         fact: fact,
+         replacement: replacements[fact.id],
+         href: href,
+         source:
+           outside &&
+             %{
+               label: OnticWeb.ProjectLive.Facts.source_label(outside),
+               at: outside.observed_at || outside.inserted_at
+             },
+         agent: turn && agents[turn.locator["session_id"]],
+         at: fact.inserted_at
+       }}
+    end
+  end
+
+  # Corrections point back to the retired fact. Timeline replacements point forward.
+  defp replacements(facts, query) do
+    retired = Enum.filter(facts, & &1.retired_at)
+    ids = Enum.map(retired, & &1.id)
+    successors = Enum.flat_map(retired, &List.wrap(&1.replaced_by_id))
+
+    if ids == [] do
+      %{}
+    else
+      rows =
+        Repo.all(
+          from f in query,
+            left_join: object in assoc(f, :object_node),
+            where: f.corrected_from_id in ^ids or f.id in ^successors,
+            select: {f.id, f.corrected_from_id, coalesce(f.value_text, object.name)}
+        )
+
+      corrections = for {_, id, value} <- rows, id, into: %{}, do: {id, value}
+      timeline = Map.new(rows, fn {id, _, value} -> {id, value} end)
+
+      Map.new(retired, fn fact ->
+        {fact.id, corrections[fact.id] || timeline[fact.replaced_by_id]}
+      end)
+    end
+  end
+
+  # The agent of each session whose turns asserted these facts.
+  defp turn_agents(facts) do
+    ids =
+      for fact <- facts,
+          %{source: %{kind: :harness_turn, locator: %{"session_id" => id}}} <- fact.fact_sources,
+          uniq: true,
+          do: id
+
+    case Enum.flat_map(ids, &List.wrap(cast_uuid(&1))) do
+      [] ->
+        %{}
+
+      ids ->
+        query =
+          from s in Session,
+            join: a in Agent,
+            on: a.id == s.agent_id,
+            where: s.id in ^ids,
+            select: {s.id, a.name}
+
+        Map.new(Repo.all(query))
+    end
+  end
+
+  defp cast_uuid(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} -> uuid
+      :error -> nil
+    end
+  end
+end

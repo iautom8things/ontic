@@ -1,0 +1,300 @@
+defmodule Ontic.Attention.LoudExceptionsAndGuardsTest do
+  use Ontic.DataCase, async: true
+
+  @moduletag :attention
+
+  alias Ontic.{Agents, Attention, Projects, Repo, Schedules, Tools}
+  alias Ontic.Agents.Presence
+  alias Ontic.Fleet.{RemoteNotify, Store}
+  alias Ontic.PrWatcher.Watch, as: PrWatch
+  alias Ontic.Schedules.Run
+  alias Ontic.ToolsHelpers
+  alias Ontic.Watches.Watch
+  alias Ontic.Workers.{Commitment, Proposal, Worker}
+
+  defp fresh_pm! do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{
+        name: "Guard #{u}",
+        slug: "guard-#{u}",
+        domain: :work
+      })
+
+    {:ok, pm} = Ontic.Projects.Lead.ensure(:owner, project)
+    {Repo.reload!(project), pm}
+  end
+
+  test "Attention.state/1 surfaces all loud exceptions and ack handles stuck_session" do
+    {project, pm} = fresh_pm!()
+    now = DateTime.utc_now()
+
+    # 1. Non-quota stuck chat session (crashed)
+    crashed =
+      ToolsHelpers.session!(pm, %{
+        status: :ended,
+        end_reason: :crashed,
+        ended_at: now
+      })
+
+    # 2. Paused / quota-held watch
+    quota_watch =
+      Repo.insert!(%Watch{
+        project_id: project.id,
+        domain: :work,
+        kind: :interval,
+        status: :active,
+        held: :quota,
+        target_type: :agent,
+        target_id: pm.id,
+        created_by_agent_id: pm.id,
+        label: "Check Jira queue",
+        interval_seconds: 300,
+        next_run_at: DateTime.add(now, 300)
+      })
+
+    # 3. Failed routine (enabled schedule whose latest run failed)
+    {:ok, schedule} =
+      Schedules.create(%{
+        "name" => "Morning Cedar sweep",
+        "prompt" => "Check Jira",
+        "agent_id" => pm.id,
+        "cron" => "0 9 * * *"
+      })
+
+    Repo.insert!(%Run{
+      schedule_id: schedule.id,
+      scheduled_for: now,
+      trigger: :scheduled,
+      status: :failed,
+      message_id: "sched-run-fail-1",
+      started_at: now,
+      finished_at: now,
+      error: "Profile rate limited"
+    })
+
+    # 4. Errored PR watch
+    errored_pr =
+      Repo.insert!(%PrWatch{
+        repo_slug: "northwind/cedar",
+        pr_number: 512,
+        domain: :work,
+        target_kind: :agent,
+        target_ref: pm.id,
+        status: :errored,
+        error: "SSO authorization required",
+        expires_at: DateTime.add(now, 3600)
+      })
+
+    # 5. Open PM proposal
+    proposal =
+      Repo.insert!(%Proposal{
+        project_id: project.id,
+        lead_id: pm.id,
+        session_id: crashed.id,
+        turn: 1,
+        source: "/chat/#{pm.slug}",
+        board: "/tmp/board",
+        ticket: "atl-99",
+        fingerprint: <<1, 2, 3>>,
+        revision: 0,
+        title: "Repair webhook retry",
+        outcome: "Ship webhook retry fix"
+      })
+
+    # 6. Failed ticket commitment
+    failed_commit =
+      Repo.insert!(%Commitment{
+        project_id: project.id,
+        owner_id: pm.id,
+        board: "/tmp/board",
+        ticket: "atl-88",
+        revision: 1,
+        instruction: "accept",
+        outcome: "Fix flaky spec",
+        source: "/chat/#{pm.slug}",
+        request_id: "req-#{System.unique_integer([:positive])}",
+        quote: "Start atl-88",
+        approved: true,
+        failure: "PM delivery failed"
+      })
+
+    state = Attention.state(cards: [], agents: false, fleet: false)
+
+    assert Enum.any?(state.stuck_sessions, &(&1.data.session.id == crashed.id))
+
+    assert Enum.any?(
+             state.paused_watches,
+             &(&1.data.watch.id == quota_watch.id and &1.data.quota_held?)
+           )
+
+    assert Enum.any?(state.failed_routines, &(&1.data.schedule.id == schedule.id))
+    assert Enum.any?(state.errored_pr_watches, &(&1.data.pr_watch.id == errored_pr.id))
+    assert Enum.any?(state.pm_proposals, &(&1.data.proposal.id == proposal.id))
+    assert Enum.any?(state.failed_commitments, &(&1.data.commitment.id == failed_commit.id))
+
+    # Each also appears in unified state.rows.
+    row_kinds = MapSet.new(state.rows, & &1.kind)
+
+    for kind <- [
+          :stuck_session,
+          :paused_watch,
+          :failed_routine,
+          :errored_pr_watch,
+          :pm_proposal,
+          :failed_commitment
+        ] do
+      assert MapSet.member?(row_kinds, kind), "expected #{kind} in state.rows"
+    end
+
+    # Ack settles stuck_session cleanly.
+    stuck_row = Enum.find(state.stuck_sessions, &(&1.data.session.id == crashed.id))
+    assert {:ok, _} = Attention.ack(stuck_row)
+    after_state = Attention.state(cards: [], agents: false, fleet: false)
+    refute Enum.any?(after_state.stuck_sessions, &(&1.data.session.id == crashed.id))
+  end
+
+  test "Presence keeps idle PM working with delegation metadata when notify: true local or remote workers are active" do
+    {project, pm} = fresh_pm!()
+    pm_session = ToolsHelpers.session!(pm, %{status: :idle})
+    worker_agent = Agents.get("worker")
+
+    ws =
+      ToolsHelpers.session!(worker_agent, %{
+        kind: :worker,
+        ticket_ref: "atl-77",
+        project_id: project.id,
+        parent_session_id: pm_session.id,
+        status: :running
+      })
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Insert delegated worker", fn _ ->
+        {:ok,
+         Repo.insert!(%Worker{
+           ticket_ref: "atl-77",
+           title: "Fix GraphQL timeout",
+           board: "/tmp/board",
+           repo: "/tmp/board",
+           project_id: project.id,
+           status: :started,
+           stage: :working,
+           session_id: ws.id,
+           started_by_agent_id: pm.id,
+           started_by_session_id: pm_session.id,
+           notify_starter: true
+         })}
+      end)
+
+    {:ok, _} = RemoteNotify.register("annex", "work-11", pm_session, "running")
+
+    threads = Presence.threads(Agents.list())
+    pm_row = Enum.find(threads, &(&1.key == {:chat, pm.id}))
+    assert pm_row.presence == :working
+    assert pm_row.awaiting_workers? == true
+    assert pm_row.delegated_count == 2
+
+    assert Enum.any?(
+             pm_row.delegated_workers,
+             &(&1.ticket_ref == "atl-77" and is_nil(&1.remote_peer))
+           )
+
+    assert Enum.any?(
+             pm_row.delegated_workers,
+             &(&1.ticket_ref == "work-11" and &1.remote_peer == "annex")
+           )
+
+    # Home presence_rows carries delegation counts too.
+    home_row = Attention.presence_rows(threads) |> Enum.find(&(&1.slug == pm.slug))
+    assert home_row.delegated_count == 2
+    assert home_row.awaiting_workers? == true
+  end
+
+  test "status.instances returns domain-filtered Fleet peers without exposing personal machines or ssh targets to work sessions" do
+    {_project, work_pm} = fresh_pm!()
+    work_session = ToolsHelpers.session!(work_pm, %{status: :idle, domain: :work})
+    chief = Agents.get("chief-of-staff")
+    personal_session = ToolsHelpers.session!(chief, %{status: :idle, domain: :personal})
+
+    now = DateTime.utc_now()
+
+    Store.replace([
+      %{
+        name: "annex",
+        ssh_target: "me@annex",
+        remote_port: 4849,
+        ssh_key_path: "/secret/key",
+        allowed_domains: [:work],
+        enabled: true,
+        status: :online,
+        last_seen_at: now
+      },
+      %{
+        name: "sparebox",
+        ssh_target: "me@sparebox",
+        remote_port: 4849,
+        ssh_key_path: nil,
+        allowed_domains: [:personal],
+        enabled: true,
+        status: :online,
+        last_seen_at: now
+      },
+      %{
+        name: "minibox",
+        ssh_target: "me@mini",
+        remote_port: 4849,
+        ssh_key_path: nil,
+        allowed_domains: [:work, :personal],
+        enabled: true,
+        status: :offline,
+        last_seen_at: nil
+      },
+      %{
+        name: "disabled-box",
+        ssh_target: "me@disabled",
+        remote_port: 4849,
+        ssh_key_path: nil,
+        allowed_domains: [:work],
+        enabled: false,
+        status: :offline,
+        last_seen_at: nil
+      }
+    ])
+
+    # Work PM sees self (work only), annex (online), minibox (masked to ["work"]), NEVER sparebox or disabled-box.
+    assert {:ok, %{self: self_name, instances: work_rows}} =
+             Tools.call(ToolsHelpers.ctx(work_session), "status.instances", %{})
+
+    work_names = Enum.map(work_rows, & &1.name)
+    assert self_name in work_names
+    assert "annex" in work_names
+    assert "minibox" in work_names
+    refute "sparebox" in work_names
+    refute "disabled-box" in work_names
+
+    annex = Enum.find(work_rows, &(&1.name == "annex"))
+    assert annex.online == true
+    assert annex.status == "online"
+    assert annex.allowed_domains == ["work"]
+    refute Map.has_key?(annex, :ssh_target)
+    refute Map.has_key?(annex, :ssh_key_path)
+
+    mini = Enum.find(work_rows, &(&1.name == "minibox"))
+    assert mini.online == false
+    assert mini.allowed_domains == ["work"]
+
+    # Personal caller sees sparebox and full allowed_domains on minibox.
+    assert {:ok, %{instances: personal_rows}} =
+             Tools.call(ToolsHelpers.ctx(personal_session), "status.instances", %{})
+
+    personal_names = Enum.map(personal_rows, & &1.name)
+    assert "annex" in personal_names
+    assert "sparebox" in personal_names
+    assert "minibox" in personal_names
+    refute "disabled-box" in personal_names
+
+    mini_personal = Enum.find(personal_rows, &(&1.name == "minibox"))
+    assert Enum.sort(mini_personal.allowed_domains) == ["personal", "work"]
+  end
+end

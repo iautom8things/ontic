@@ -1,0 +1,19 @@
+{
+  "request": {
+    "body": null,
+    "headers": {
+      "authorization": "Bearer {bearer}",
+      "content-type": null
+    },
+    "method": "GET",
+    "path": "/ontic/holds/h-404"
+  },
+  "response": {
+    "body": {
+      "hold": "h-404",
+      "state": "unknown"
+    },
+    "content_type": "application/json; charset=utf-8",
+    "status": 200
+  }
+}

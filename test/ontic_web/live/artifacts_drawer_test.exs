@@ -1,0 +1,505 @@
+defmodule OnticWeb.ArtifactsDrawerTest do
+  # The Artifacts pane (ontic.artifacts.drawer) on a thread, an agent and a
+  # project, over nodes the turn check linked and a stubbed Exoterm reader.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{Agents, Projects, Repo, Threads, Turns}
+  alias Ontic.Artifacts.Exoterm
+  alias Ontic.Sessions.Session
+  alias OnticWeb.ArtifactsDrawer
+
+  defmodule Reader do
+    @behaviour Exoterm
+    @impl Exoterm
+    def read("ex-gone"), do: {:error, "Exoterm has no such page for you."}
+    def read("ex-md"), do: {:ok, %{source: "# Week two\n\nGood.", type: "markdown", version: 2}}
+
+    def read(_id),
+      do: {:ok, %{source: "<h1>Retries by hour</h1>", type: "html", version: 3}}
+  end
+
+  defmodule Stored do
+    # The harness storage a widget's HTML is read back from.
+    def history(%{"id" => "gated"}) do
+      case Ontic.Env.get(:artifacts_older_gate) do
+        pid when is_pid(pid) ->
+          older_task = List.first(Process.get(:"$callers", []))
+          send(pid, {:older_entered, self(), older_task})
+
+          receive do
+            {:release, :widget} -> history(%{"id" => "old"})
+            {:release, :empty} -> {:ok, []}
+          end
+
+        _none ->
+          history(%{"id" => "old"})
+      end
+    end
+
+    def history(_pointer) do
+      spec = %{"title" => "Queue layout", "html" => "<p>queue</p>"}
+
+      tools = [
+        %{
+          call_id: "c-widget",
+          name: "mcp__ontic__thread_show_part",
+          input: %{"kind" => "html", "spec" => spec},
+          output: ~s({"part_ref":"p-aaaaaaaaaaaaaaaa"})
+        }
+      ]
+
+      {:ok,
+       [
+         %{
+           role: :assistant,
+           message_id: "m-1",
+           text: "",
+           at: DateTime.to_iso8601(DateTime.utc_now()),
+           tools: tools
+         }
+       ]}
+    end
+  end
+
+  setup :register_and_log_in_owner
+
+  setup do
+    Ontic.TestEnv.put(Exoterm, reader: Reader)
+    Ontic.TestEnv.put(Ontic.Harness, modules: %{claude: Stored})
+    project = Projects.get_by_slug("triage")
+    pm = Agents.get("triage-pm")
+    {:ok, thread} = Threads.create(project, %{title: "Poller retries"}, by: :owner)
+    {:ok, other} = Threads.create(project, %{title: "Week two"}, by: :owner)
+
+    %{project: project, pm: pm, thread: thread, other: other}
+  end
+
+  defp session!(agent, thread, attrs \\ %{}) do
+    Repo.insert!(
+      struct!(
+        %Session{
+          agent_id: agent.id,
+          agent_version_id: Agents.current_version(agent).id,
+          kind: :chat,
+          harness: :claude,
+          model: "opus",
+          profile: "work",
+          domain: :work,
+          project_id: agent.project_id,
+          thread_id: thread && thread.id,
+          status: :ended,
+          started_at: DateTime.utc_now(),
+          ended_at: DateTime.utc_now()
+        },
+        attrs
+      )
+    )
+  end
+
+  defp made!(session, seq, name, input, output) do
+    id = "c-#{System.unique_integer([:positive])}"
+
+    events = [
+      {:tool_started, %{call_id: id, name: name, kind: :tool}},
+      {:tool_updated, %{call_id: id, status: :completed, summary: ""}}
+    ]
+
+    output = if is_binary(output), do: output, else: Jason.encode!(output)
+
+    %{artifacts: [%{id: node}]} =
+      Turns.check(session, seq, events, %{id => %{input: input, output: output}})
+
+    "n-" <> node
+  end
+
+  defp exoterm!(session, seq, id, title) do
+    made!(session, seq, "mcp__exoterm-artifacts__artifact_publish", %{"type" => "html"}, %{
+      id: id,
+      url: "/artifacts/#{id}",
+      title: title,
+      version: 1
+    })
+  end
+
+  defp open!(conn, path) do
+    {:ok, view, _html} = live(conn, path)
+    render_async(view)
+    view |> element("#artifacts-toggle") |> render_click()
+    assert has_element?(view, "#page-overlays #artifacts-sheet-scrim + #artifacts-sheet")
+    refute has_element?(view, "#main #artifacts-sheet")
+    # The list, then the widgets older sessions showed.
+    render_async(view)
+    render_async(view)
+    view
+  end
+
+  defp pick!(view, key) do
+    view |> element("#artifact-pick-" <> key) |> render_click()
+    render_async(view)
+  end
+
+  defp has_row?(view, key), do: has_element?(view, "#artifact-row-" <> key)
+
+  describe "closed and empty" do
+    @tag spec: "ontic.artifacts.button"
+    test "closed it is one button with its count, and no row until they open it", ctx do
+      exoterm!(session!(ctx.pm, ctx.thread), 1, "ex-1", "Retry report")
+      {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
+      render_async(view)
+
+      assert has_element?(view, "#thread-more #artifacts-toggle[aria-expanded=false]")
+      assert has_element?(view, "#artifacts-count", "1")
+      refute has_element?(view, "#artifacts-sheet")
+      refute render(view) =~ "Retry report"
+      assert view |> element("#artifacts-drawer") |> render() |> byte_size() < 1_500
+    end
+
+    @tag spec: "ontic.artifacts.button"
+    test "a turn that makes something moves the count on an open page", ctx do
+      Ontic.FakeHarness.setup()
+      owner = self()
+      on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+      {:ok, id} = Ontic.Runtime.start_session(ctx.pm, thread_id: ctx.thread.id)
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Runtime.topic(id))
+
+      {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
+      render_async(view)
+      refute has_element?(view, "#artifacts-count")
+
+      file = Path.join(Ontic.TestTmp.dir!("drawer"), "made.html")
+      :ok = Ontic.Runtime.send_message(id, "m-1", "!tool Write #{file}\n!tool_done\n!reply done")
+      assert_receive {:session, ^id, {:turn_report, %{artifacts: [%{path: ^file}]}}}, 5_000
+
+      # The page gets the same broadcast, then reads the count off itself.
+      assert Ontic.RuntimeCase.eventually(fn ->
+               render_async(view)
+               has_element?(view, "#artifacts-count", "1")
+             end)
+    end
+  end
+
+  describe "the list" do
+    @tag spec: ["ontic.artifacts.drawer", "ontic.artifacts.scenario.every_session"]
+    test "the scope moves from this thread to all of its agent's and the project's", ctx do
+      mine = exoterm!(session!(ctx.pm, ctx.thread), 1, "ex-1", "Retry report")
+      theirs = exoterm!(session!(ctx.pm, ctx.other), 4, "ex-2", "Week one")
+      chief = session!(Agents.get("chief-of-staff"), nil, %{project_id: ctx.project.id})
+      brief = exoterm!(chief, 1, "ex-3", "Chief brief")
+
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+      assert has_element?(view, "#artifacts-scope-thread[aria-checked=true]", "This thread")
+      assert has_element?(view, "#artifacts-scope-agent", "All for #{ctx.pm.name}")
+      assert has_row?(view, mine)
+      refute has_row?(view, theirs)
+
+      view |> element("#artifacts-scope-agent") |> render_click()
+      render_async(view)
+      assert has_row?(view, mine)
+      assert has_row?(view, theirs)
+      refute has_row?(view, brief)
+      assert has_element?(view, "#artifact-turn-#{theirs}", "Turn 4 in Week two")
+
+      view |> element("#artifacts-scope-project") |> render_click()
+      render_async(view)
+      assert has_row?(view, brief)
+    end
+
+    @tag spec: "ontic.artifacts.drawer"
+    test "search and the provider filter narrow it as they type", ctx do
+      session = session!(ctx.pm, ctx.thread)
+      report = exoterm!(session, 1, "ex-1", "Retry report")
+
+      chart =
+        made!(session, 2, "Artifact", %{"title" => "Retry chart"}, "https://claude.ai/artifact/r")
+
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+      assert has_row?(view, report) and has_row?(view, chart)
+
+      view |> form("#artifacts-search", %{q: "chart"}) |> render_change()
+      refute has_row?(view, report)
+      assert has_row?(view, chart)
+
+      view |> element("#artifacts-filter-exoterm") |> render_click()
+      assert has_element?(view, "#artifacts-empty", "Nothing matches.")
+
+      view |> form("#artifacts-search", %{q: ""}) |> render_change()
+      assert has_row?(view, report)
+      refute has_row?(view, chart)
+      assert has_element?(view, "#artifacts-filter-exoterm[aria-pressed=true]")
+      assert has_element?(view, "#artifacts-filter-all[aria-pressed=false]")
+    end
+
+    @tag spec: "ontic.artifacts.drawer"
+    test "a row jumps to its turn, copies its link and opens its menu", ctx do
+      session = session!(ctx.pm, ctx.thread)
+      key = exoterm!(session, 7, "ex-1", "Retry report")
+      url = "https://exoterm.dev/artifacts/ex-1"
+      turn = "/chat/#{ctx.thread.id}?turn=7&session=#{session.id}"
+
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+      assert view |> element("#artifact-turn-#{key}") |> render() =~ Plug.HTML.html_escape(turn)
+      assert has_element?(view, "#artifact-open-#{key}[href='#{url}'][target=_blank]")
+      assert has_element?(view, "#artifact-copy-#{key}[data-copy-menu='#{url}']")
+
+      refute has_element?(view, "#artifacts-ctx-menu")
+
+      view
+      |> element("#artifacts-menus")
+      |> render_hook("ctx_open", %{row: "artifact-row-" <> key, x: 10, y: 20})
+
+      assert has_element?(view, "#artifacts-ctx-menu #artifacts-ctx-open[href='#{url}']")
+      assert has_element?(view, "#artifacts-ctx-turn", "Go to its turn")
+      view |> element("#artifacts-ctx-copy[data-copy-menu='#{url}']") |> render_click()
+      refute has_element?(view, "#artifacts-ctx-menu")
+    end
+  end
+
+  defp frame_src(view, selector \\ "#artifacts-preview iframe") do
+    [src] =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(selector)
+      |> LazyHTML.attribute("src")
+
+    src
+  end
+
+  defp frame_document(conn, view) do
+    conn |> get(frame_src(view)) |> html_response(200)
+  end
+
+  describe "previews" do
+    @tag spec: ["ontic.artifacts.drawer", "ontic.artifacts.page_frame"]
+    test "an Exoterm page runs in the one sandboxed frame, and Markdown reads as prose", ctx do
+      session = session!(ctx.pm, ctx.thread)
+      html = exoterm!(session, 1, "ex-1", "Retry report")
+      prose = exoterm!(session, 2, "ex-md", "Week two notes")
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+
+      pick!(view, html)
+      assert has_element?(view, "#artifact-row-#{html}[aria-current=true]")
+      frame = view |> element("#artifacts-preview iframe") |> render()
+      assert frame =~ ~s(sandbox="allow-scripts")
+      document = frame_document(ctx.conn, view)
+      assert document =~ "Content-Security-Policy"
+      assert document =~ "Retries by hour"
+      assert has_element?(view, "#artifact-facts dt", "Made")
+      refute has_element?(view, "#artifact-facts dt", "Updated")
+
+      pick!(view, prose)
+      refute has_element?(view, "#artifacts-preview iframe")
+      assert has_element?(view, "#artifacts-preview .md-prose h1", "Week two")
+
+      view |> element("#artifacts-back", "Artifacts") |> render_click()
+      refute has_element?(view, "#artifact-name")
+
+      # Made again, it says when it last changed.
+      exoterm!(session, 3, "ex-1", "Retry report")
+      view |> element("#artifacts-scope-agent") |> render_click()
+      render_async(view)
+      pick!(view, html)
+      assert has_element?(view, "#artifact-facts dt", "Updated")
+      view |> element("#artifacts-close-phone") |> render_click()
+      refute has_element?(view, "#artifacts-sheet")
+    end
+
+    @tag spec: ["ontic.artifacts.part_preview", "ontic.artifacts.file_preview"]
+    test "a widget an older session showed and a local page both run in the frame", ctx do
+      dir = Ontic.TestTmp.dir!("drawer")
+      file = Path.join(dir, "poller.html")
+      File.write!(file, "<p>from disk</p>")
+      session = session!(ctx.pm, ctx.thread, %{pointer: %{"id" => "old"}})
+      page = made!(session, 1, "Write", %{"file_path" => file}, "")
+
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+      assert has_element?(view, "#artifact-row-p-c-widget[data-provider=widget]", "Queue layout")
+
+      pick!(view, "p-c-widget")
+      assert frame_document(ctx.conn, view) =~ "queue"
+
+      # Refreshing the drawer while a historical past_parts widget is picked keeps it selected once :older finishes.
+      Phoenix.LiveView.send_update(view.pid, ArtifactsDrawer,
+        id: "artifacts-drawer",
+        refresh: true
+      )
+
+      render_async(view)
+      render_async(view)
+      assert has_element?(view, "#artifact-row-p-c-widget[aria-current=true]")
+      assert frame_document(ctx.conn, view) =~ "queue"
+
+      widget_src = frame_src(view)
+      thread_src = frame_src(view, "#part-c-widget iframe")
+      pick!(view, page)
+      assert ctx.conn |> get(widget_src) |> response(404) == ""
+      assert frame_document(ctx.conn, view) =~ "from disk"
+      page_src = frame_src(view)
+      OnticWeb.DomainFocus.set(:personal)
+      assert ctx.conn |> get(page_src) |> response(404) == ""
+      OnticWeb.DomainFocus.set(:all)
+      assert frame_document(ctx.conn, view) =~ "from disk"
+      view |> element("#artifacts-close") |> render_click()
+      render_async(view)
+      assert ctx.conn |> get(page_src) |> response(404) == ""
+      assert ctx.conn |> get(thread_src) |> html_response(200) =~ "queue"
+    end
+
+    @tag spec: [
+           "ontic.artifacts.file_preview",
+           "ontic.artifacts.drawer",
+           "ontic.artifacts.scenario.image_preview"
+         ]
+    test "a raster image loads via /files/artifacts/:id, while SVG falls back and truncated or broken images fail",
+         ctx do
+      png =
+        Base.decode64!(
+          "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP8z8Dwn4GBgYEJRIAwAB8XAgICR7MUAAAAAElFTkSuQmCC"
+        )
+
+      gif =
+        Base.decode64!(
+          "R0lGODlhAwACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAwACAAAIBgABCBwYEAAh+QQBCgABACwAAAAAAwACAIEAAP8AAAAAAAAAAAAIBgABCBwYEAA7"
+        )
+
+      webp =
+        Base.decode64!(
+          "UklGRsoAAABXRUJQVlA4WAoAAAACAAAABQAABAAAQU5JTQYAAAAAAAAAAABBTk1GSgAAAAAAAAAAAAUAAAQAAGQAAAJWUDggMgAAADABAJ0BKgYABQABQCYloAADcAD+8ut///mwP/bz/wR6Af//0uD//pcH//S4P/SkAAAAQU5NRkwAAAAAAAAAAAAFAAAEAABkAAAAVlA4IDQAAAA0AQCdASoGAAUAAAAmJaAAA3AA/ukiH//3nz//ufP/+58/6M///yn7//I4//8jj/5QIAAA"
+        )
+
+      dir = Ontic.TestTmp.dir!("drawer-images")
+      png_path = Path.join(dir, "poller.png")
+      gif_path = Path.join(dir, "spinner.gif")
+      webp_path = Path.join(dir, "motion.webp")
+      svg_path = Path.join(dir, "diagram.svg")
+      truncated_path = Path.join(dir, "truncated.png")
+
+      File.write!(png_path, png)
+      File.write!(gif_path, gif)
+      File.write!(webp_path, webp)
+      File.write!(svg_path, ~s(<svg xmlns="http://www.w3.org/2000/svg"></svg>))
+      # Valid 24-byte PNG signature + IHDR, truncated before IDAT/IEND.
+      File.write!(truncated_path, binary_part(png, 0, 24))
+
+      session = session!(ctx.pm, ctx.thread)
+
+      "n-" <> png_id =
+        png_key =
+        made!(session, 1, "mcp__ontic__media_generate_image", %{"prompt" => "chart"}, %{
+          path: png_path,
+          caption: "Poller chart"
+        })
+
+      gif_key =
+        made!(session, 2, "mcp__ontic__media_generate_image", %{"prompt" => "gif"}, %{
+          path: gif_path,
+          caption: "Animated gif"
+        })
+
+      webp_key =
+        made!(session, 3, "mcp__ontic__media_generate_image", %{"prompt" => "webp"}, %{
+          path: webp_path,
+          caption: "Animated webp"
+        })
+
+      svg_key =
+        made!(session, 4, "mcp__ontic__media_generate_image", %{"prompt" => "diagram"}, %{
+          path: svg_path,
+          caption: "Vector diagram"
+        })
+
+      truncated_key =
+        made!(session, 5, "mcp__ontic__media_generate_image", %{"prompt" => "broken"}, %{
+          path: truncated_path,
+          caption: "Truncated shot"
+        })
+
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+
+      pick!(view, png_key)
+      digest = :crypto.hash(:sha256, png) |> Base.encode16(case: :lower) |> String.slice(0, 12)
+      expected_src = "/files/artifacts/#{png_id}?v=#{digest}"
+
+      assert has_element?(
+               view,
+               "#artifact-image-#{png_key}[src='#{expected_src}'][decoding='async'][phx-hook='OnticWeb.ArtifactsDrawer.ArtifactImage'][alt='Poller chart']"
+             )
+
+      assert has_element?(view, "#artifact-image-size-#{png_key}", "2 × 2 px")
+      refute render(view) =~ "data:image/"
+      refute has_element?(view, "#artifact-elsewhere")
+      refute has_element?(view, "#artifacts-preview iframe")
+
+      # The rendered URL serves the exact PNG bytes behind authentication.
+      served = get(ctx.conn, expected_src)
+      assert response(served, 200) == png
+      assert get_resp_header(served, "content-type") == ["image/png"]
+
+      # A stale image_error for an older digest is ignored; a matching src transitions into <.failure>.
+      view
+      |> element("#artifact-image-#{png_key}")
+      |> render_hook("image_error", %{
+        key: png_key,
+        src: "/files/artifacts/#{png_id}?v=stale0000000"
+      })
+
+      assert has_element?(view, "#artifact-image-#{png_key}")
+      refute has_element?(view, "#artifact-failed")
+
+      view
+      |> element("#artifact-image-#{png_key}")
+      |> render_hook("image_error", %{key: png_key, src: expected_src})
+
+      assert has_element?(view, "#artifact-failed[data-failure]", "could not be displayed")
+      assert has_element?(view, "#artifact-retry")
+      assert has_element?(view, "#artifact-failed-diagnose")
+
+      pick!(view, gif_key)
+      assert has_element?(view, "#artifact-image-size-#{gif_key}", "3 × 2 px")
+
+      pick!(view, webp_key)
+      assert has_element?(view, "#artifact-image-size-#{webp_key}", "6 × 5 px")
+
+      pick!(view, svg_key)
+
+      assert has_element?(
+               view,
+               "#artifact-elsewhere",
+               "There is no preview for this kind of file."
+             )
+
+      refute has_element?(view, "#artifact-local")
+      refute has_element?(view, "#artifact-image-#{svg_key}")
+      refute has_element?(view, "#artifacts-preview img")
+
+      pick!(view, truncated_key)
+      assert has_element?(view, "#artifact-failed[data-failure]", "not a supported image")
+      assert has_element?(view, "#artifact-retry")
+      assert has_element?(view, "#artifact-failed-diagnose")
+      refute has_element?(view, "#artifact-image-#{truncated_key}")
+    end
+  end
+
+  describe "other pages" do
+    @tag spec: "ontic.artifacts.entries"
+    test "an agent's page and a project's page open theirs, and a menu's link opens it at once",
+         ctx do
+      key = exoterm!(session!(ctx.pm, ctx.other), 1, "ex-1", "Retry report")
+
+      view = open!(ctx.conn, "/projects/triage")
+      assert has_row?(view, key)
+      refute has_element?(view, "#artifacts-scope")
+
+      {:ok, view, _html} = live(ctx.conn, "/agents/triage-pm?artifacts=1")
+      render_async(view)
+      assert has_row?(view, key)
+
+      {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.other.id}?artifacts=1")
+      assert has_element?(view, "#artifacts-sheet")
+    end
+  end
+end

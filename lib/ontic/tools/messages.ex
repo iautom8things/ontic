@@ -1,0 +1,40 @@
+defmodule Ontic.Tools.Messages do
+  @moduledoc """
+  Send an Ontic agent a message or reply to the agent who started this
+  turn, here or on another of the owner's machines (ontic.tools.remote_messages).
+  """
+
+  @behaviour Ontic.Tools
+  import Ontic.Tools.Schema
+  alias Ontic.Messages
+
+  @impl Ontic.Tools
+  def tools do
+    [
+      tool(
+        "messages.send",
+        "Send another agent a message: by agent name, session id, bw ticket, thread id or an open thread's exact title. Call status.threads to find a thread and its handle. It wakes an idle session, waits behind a running turn, and resumes an ended one. A message that starts with a /command runs as that command. For an agent on another of #{Ontic.Identity.display_name()}'s machines, put the machine first: laptop/project-pm. The message waits up to 24 hours for that machine; a bare name always means this machine.",
+        %{
+          "to" =>
+            str(
+              "Agent name, session id, bw ticket, thread id or thread title, or <machine>/<one of those but a title>."
+            ),
+          "text" => str("Your message.")
+        },
+        ["to", "text"]
+      ),
+      tool(
+        "messages.reply",
+        "Answer the agent whose message started this turn, on this machine or the one it wrote from.",
+        %{"text" => str("Your reply.")},
+        ["text"]
+      )
+    ]
+  end
+
+  @impl Ontic.Tools
+  def call("messages.send", args, caller),
+    do: Messages.send(caller, args["to"], args["text"], "messages.send")
+
+  def call("messages.reply", args, caller), do: Messages.reply(caller, args["text"])
+end

@@ -1,0 +1,486 @@
+defmodule OnticWeb.ThreadComponentsTest do
+  # Thread layout C's lane (docs/design/STYLE.md, Threads and prose): one
+  # text edge with the agent's mark hung outside it, the bubble at the prose
+  # size, and the rhythm between entries read from the gap tokens.
+  use ExUnit.Case, async: true
+
+  @moduletag :web_pages
+
+  import Phoenix.LiveViewTest, only: [render_component: 2]
+
+  alias OnticWeb.{HookSource, ThreadComponents}
+
+  @thread %{name: "Diagnose", mark: %{shape: 2, hue: 3, dup: false}}
+  @at ~U[2026-12-07 06:26:34Z]
+
+  @tag spec: "ontic.web.threads.req.evidence_fold"
+  test "a work thread cannot read personal uploads, remote paths or out-of-root paths" do
+    state = Ontic.TestTmp.dir!("project-uploads")
+    Ontic.TestEnv.put(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, state))
+    project = %{slug: "work", domain: :work, space_id: nil, workdir: state}
+
+    local = %{
+      remote: nil,
+      thread: %{project: project},
+      domain_focus: :work,
+      links: nil,
+      facts: %{},
+      tickets: %{}
+    }
+
+    own = Path.join(Ontic.Paths.uploads_dir("work"), "notes.md")
+    other = Path.join(Ontic.Paths.uploads_dir("personal"), "notes.md")
+    assert %{path: ^own} = OnticWeb.EvidenceSource.preview(local, %{ref: own})
+    refute OnticWeb.EvidenceSource.preview(local, %{ref: other})
+    refute OnticWeb.EvidenceSource.preview(%{local | domain_focus: :all}, %{ref: other})
+
+    remote = %{local | remote: %{instance: "peer"}}
+    refute OnticWeb.EvidenceSource.preview(remote, %{ref: "lib/app.ex:45", what: "Entry"})
+
+    refs = ~w[/repo2/file.ex ../secret.ex .env.local javascript:alert(1) https:///foo]
+    items = for ref <- refs, do: %{ref: ref, what: "Ref"}
+    assert {[], copies} = OnticWeb.EvidenceSource.rows(items, local)
+    assert Enum.map(copies, & &1.ref) == refs
+
+    File.mkdir_p!(Path.dirname(own))
+    File.mkdir_p!(Path.dirname(other))
+    File.write!(other, "personal")
+    File.ln_s!(other, own)
+
+    assert {:error, "Preview unavailable."} =
+             OnticWeb.EvidenceSource.excerpt(%{path: own, from: 1}, project)
+  end
+
+  @tag spec: "ontic.web.threads.req.council_reader"
+  test "twenty members scroll separately from the selected answer" do
+    members =
+      for seat <- 1..20 do
+        %{
+          id: "seat-#{seat}",
+          role: "Reviewer #{seat}",
+          harness: :codex,
+          model: "gpt-5",
+          effort: nil,
+          profile: "team",
+          domain: :work
+        }
+      end
+
+    council = %{topic: "Review", members: members, member: List.last(members)}
+
+    doc =
+      (&ThreadComponents.council_drawer/1)
+      |> render_component(council: council, close: "/chat", answer: %{text: "Ready", parts: []})
+      |> LazyHTML.from_fragment()
+
+    selector = "#council-members.max-h-32.overflow-y-auto"
+    assert Enum.count(LazyHTML.query(doc, selector <> " [role=radio]")) == 20
+    assert Enum.count(LazyHTML.query(doc, "#council-members-seat-20[aria-checked=true]")) == 1
+
+    assert Enum.count(
+             LazyHTML.query(doc, "#council-drawer-body.overflow-y-auto #council-answer-seat-20")
+           ) == 1
+  end
+
+  @tag spec: ["ontic.web.shell.req.usage_pace", "ontic.web.threads.req.composer_quota"]
+  test "primary rings ignore blocked third-party weeks and an idle inner ring has no tick" do
+    idle = %{window: "5h", limit: "default", state: :inactive, used: 0, elapsed: 40}
+    week = %{window: "7d", limit: "default", state: :ok, used: 26, elapsed: 40}
+    blocked_3p = Map.merge(week, %{state: :blocked, used: 100, limit: "Third-party"})
+
+    antigravity = %{
+      harness: :antigravity,
+      profile: "personal",
+      windows: [idle, week],
+      extra: [blocked_3p]
+    }
+
+    blocked_default = %{
+      harness: :claude,
+      profile: "work",
+      windows: [%{window: "7d", limit: "default", state: :blocked, used: 100, elapsed: 40}],
+      extra: []
+    }
+
+    doc =
+      (&OnticWeb.UsageStrip.render/1)
+      |> render_component(
+        id: "toolbar-rings",
+        placement: :thread,
+        current: false,
+        profiles: [antigravity, blocked_default]
+      )
+      |> LazyHTML.from_fragment()
+
+    assert Enum.count(
+             LazyHTML.query(doc, "#toolbar-rings.overflow-y-auto.scrollbar-hidden button")
+           ) == 2
+
+    agy_ring = LazyHTML.query(doc, "#toolbar-ring-antigravity-cGVyc29uYWw")
+
+    assert LazyHTML.query(agy_ring, "[data-window='7d'][data-level=room] text")
+           |> LazyHTML.text()
+           |> String.trim() == "7d"
+
+    assert Enum.empty?(LazyHTML.query(agy_ring, "[data-level=used_up]"))
+    assert Enum.empty?(LazyHTML.query(agy_ring, "path.text-stuck-ink"))
+    assert Enum.count(LazyHTML.query(agy_ring, "[data-level=idle] path")) == 1
+    assert Enum.count(LazyHTML.query(agy_ring, "[data-level=idle] path[stroke-dasharray]")) == 1
+    assert Enum.empty?(LazyHTML.query(agy_ring, "[data-level=idle] g[transform]"))
+
+    claude_ring = LazyHTML.query(doc, "#toolbar-ring-claude-d29yaw")
+
+    assert [track, fill] =
+             LazyHTML.query(claude_ring, "[data-level=used_up] > path")
+             |> LazyHTML.attribute("d")
+
+    assert track == fill
+
+    assert Enum.count(LazyHTML.query(claude_ring, "[data-level=used_up] path.text-stuck-ink")) ==
+             1
+
+    assert Enum.count(LazyHTML.query(claude_ring, "[data-level=used_up] g[transform]")) == 1
+  end
+
+  defp doc(entry) do
+    (&ThreadComponents.entry/1)
+    |> render_component(entry: entry, thread: @thread)
+    |> LazyHTML.from_fragment()
+  end
+
+  @tag spec: [
+         "ontic.web.threads.req.composer_keys_and_draft",
+         "ontic.web.threads.req.side_chat",
+         "ontic.web.threads.req.typing_off_layout"
+       ]
+  test "both composers reserve Enter for composition, Alt, and unmodified phone input, and never measure layout" do
+    for name <- [".Composer", ".CompactComposer"] do
+      hook = HookSource.read!("lib/ontic_web/components/thread_components.ex", name)
+
+      assert hook =~
+               ~s|const phoneKeys = () => document.documentElement.hasAttribute("data-phone-keys")|
+
+      normalized = String.replace(hook, ~r/\n +/, "\n")
+      assert normalized =~ "if (e.isComposing || e.keyCode === 229) return\n"
+      assert normalized =~ "if (e.key !== \"Enter\" || e.altKey) return\n"
+
+      assert normalized =~
+               "if (!e.metaKey && !e.ctrlKey && (e.shiftKey || phoneKeys())) return\ne.preventDefault()\n" or
+               (normalized =~ "const mod = e.metaKey || e.ctrlKey\n" and
+                  normalized =~
+                    "if (!mod && (e.shiftKey || phoneKeys())) return\ne.preventDefault()\n")
+    end
+
+    typing = HookSource.read!("lib/ontic_web/components/thread_components.ex", ".Composer")
+    assert typing =~ "grow() { this.grower.dataset.value = this.input.value }"
+
+    refute typing =~
+             ~r/scrollHeight|offsetHeight|clientHeight|getBoundingClientRect|getComputedStyle|style\.height/
+  end
+
+  @tag spec: ["ontic.web.threads.req.call_detail", "ontic.web.threads.req.image_attachments"]
+  test "short output stays whole, escaped previews end on an entity boundary, and image lightboxes use selector-safe ids" do
+    summarize = fn output, words ->
+      ThreadComponents.summarize_output(%{output: output, status: :completed}, words)
+    end
+
+    refute summarize.("ok\n", %{shell?: true}).truncated?
+    refute summarize.("1→example\n", %{tool: "Read"}).truncated?
+    assert summarize.(String.duplicate("ok\n", 13), %{shell?: true}).truncated?
+
+    output = "a" <> String.duplicate("<", 64 * 1024)
+    assert {:safe, preview} = summarize.(output, %{}).preview
+    assert byte_size(preview) <= 64 * 1024
+    assert String.ends_with?(preview, "&lt;")
+
+    image = %{id: "test-image", name: "Test image", mime: "image/png", width: 1, height: 1}
+
+    ids =
+      for id <- ["prompt:1", "prompt-1"] do
+        html =
+          (&ThreadComponents.image_list/1)
+          |> render_component(id: id, images: [image])
+          |> LazyHTML.from_fragment()
+
+        [dialog_id] = html |> LazyHTML.query("[role=dialog]") |> LazyHTML.attribute("id")
+        assert dialog_id =~ ~r/\A[A-Za-z][A-Za-z0-9_-]*\z/
+        dialog_id
+      end
+
+    assert Enum.uniq(ids) == ids
+  end
+
+  @tag spec: ["ontic.web.threads.req.thread_lane", "ontic.web.threads.req.paced_page"]
+  test "entries share one text edge, hang marks on desk, and keep open details while streaming" do
+    agent =
+      doc(%{
+        id: "msg-1",
+        type: :agent,
+        text: "The cause, in words.",
+        head?: true,
+        reply?: true,
+        at: @at
+      })
+
+    [article] = agent |> LazyHTML.query("article[data-entry=agent][data-head]") |> Enum.to_list()
+    refute article |> LazyHTML.attribute("class") |> hd() =~ "pl-"
+    head = LazyHTML.query(article, "#msg-1-head")
+    assert head |> LazyHTML.query("span.hang\\:block svg") |> Enum.count() == 1
+    assert head |> LazyHTML.query("span.hang\\:hidden svg") |> Enum.count() == 1
+    assert head |> LazyHTML.attribute("class") |> hd() =~ "mb-(--o-gap-head-after)"
+    assert LazyHTML.text(head) =~ "Diagnose"
+    assert article |> LazyHTML.query(".md-prose") |> LazyHTML.text() =~ "The cause, in words."
+
+    you = doc(%{id: "you-1", type: :you, text: "Why did it fail?", queued: false, at: @at})
+    [bubble, time] = you |> LazyHTML.query("[data-entry=you] > p") |> Enum.to_list()
+    assert LazyHTML.text(time) =~ ~r/\d\d:\d\d/
+    assert bubble |> LazyHTML.attribute("class") |> hd() =~ "text-prose"
+
+    streaming =
+      (&ThreadComponents.message_text/1)
+      |> render_component(id: "msg-1", text: "One.\n\nTwo.", streaming: true)
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#msg-1-text")
+
+    assert streaming |> LazyHTML.attribute("phx-hook") == ["OnticWeb.ThreadComponents.KeepOpen"]
+  end
+
+  describe "subagents" do
+    defp subagent(id, status, extra \\ %{}) do
+      Map.merge(
+        %{
+          work_id: id,
+          name: "Read the sources",
+          agent_type: "Explore",
+          call_id: "c-" <> id,
+          background?: true,
+          status: status,
+          last_action: nil,
+          tool_uses: nil,
+          tokens: nil,
+          duration_ms: nil,
+          summary: nil,
+          started_at: @at,
+          ended_at: nil
+        },
+        extra
+      )
+    end
+
+    @tag spec: "ontic.web.threads.req.subagent_strip"
+    test "the strip draws one row per running subagent, with what it does in words and no tool's wire name" do
+      assert render_component(&ThreadComponents.subagent_strip/1, subagents: []) == ""
+
+      item =
+        subagent("w1", :running, %{
+          last_action: "mcp__slack__slack_search_messages",
+          tool_uses: 3,
+          tokens: 17_187
+        })
+
+      html =
+        render_component(&ThreadComponents.subagent_strip/1,
+          subagents: [item, subagent("w2", :running, %{name: nil, agent_type: nil})]
+        )
+
+      doc = LazyHTML.from_fragment(html)
+      assert LazyHTML.attribute(doc["#subagent-strip"], "role") == ["status"]
+      assert LazyHTML.attribute(doc["#subagent-strip"], "class") |> hd() =~ "offline:hidden"
+
+      assert LazyHTML.attribute(doc["#subagent-strip .o-row"], "id") == [
+               "subagent-w1",
+               "subagent-w2"
+             ]
+
+      row = doc["#subagent-w1"] |> LazyHTML.text() |> String.replace(~r/\s+/, " ")
+      assert row =~ "Read the sources"
+      assert row =~ "3 tools"
+      assert row =~ "17k tokens"
+      refute row =~ "mcp__"
+      assert doc["#subagent-w1 .o-live-dot"] |> Enum.count() == 1
+      assert doc["#subagent-w1-clock"] |> Enum.count() == 1
+      assert doc["#subagent-w2"] |> LazyHTML.text() =~ "Subagent"
+    end
+
+    defp call(id, name, input) do
+      name
+      |> Ontic.Activity.call(input)
+      |> Map.merge(%{
+        call_id: id,
+        name: name,
+        status: :completed,
+        owner?: false,
+        started_at: @at,
+        ended_at: @at
+      })
+    end
+
+    @tag spec: "ontic.web.threads.req.subagent_evidence"
+    test "the evidence row counts subagents, and the drawer lists each with its state in words" do
+      assert ThreadComponents.evidence_label(%{refs: 2, commands: 3, facts: 1, subagents: 1}) ==
+               "Evidence · 2 refs · 1 subagent · 3 commands · 1 fact"
+
+      assert ThreadComponents.evidence_label(%{refs: 0, commands: 0, facts: 0, subagents: 2}) ==
+               "Evidence · 2 subagents"
+
+      run = %{
+        id: "run-c-a",
+        type: :run,
+        at: @at,
+        since: @at,
+        evidence: [],
+        calls: [
+          call("c-w1", "Agent", %{"description" => "Read the sources"}),
+          call("c-9", "Bash", %{"command" => "mix test"})
+        ],
+        subagents: [
+          subagent("w1", :completed, %{
+            summary: "Three sources read.",
+            duration_ms: 42_000,
+            tool_uses: 1,
+            tokens: 9_400
+          }),
+          subagent("w2", :running),
+          subagent("w3", :failed),
+          subagent("w4", :stopped)
+        ]
+      }
+
+      html =
+        render_component(&ThreadComponents.evidence_drawer/1,
+          run: run,
+          thread: @thread,
+          href: fn id -> "/t?call=" <> id end,
+          back: "/t?evidence=run-c-a",
+          close: "/t"
+        )
+
+      doc = LazyHTML.from_fragment(html)
+      assert doc["#evidence-subagents h3"] |> LazyHTML.text() =~ "Subagents · 4"
+
+      words =
+        for id <- ~w(w1 w2 w3 w4) do
+          doc["#evidence-subagent-#{id} [data-lamp]"] |> LazyHTML.text() |> String.trim()
+        end
+
+      assert words == ["Done", "Running", "Failed", "Stopped"]
+
+      assert LazyHTML.attribute(doc["#evidence-subagent-w3 [data-lamp]"], "data-lamp") == [
+               "stuck"
+             ]
+
+      done = doc["#evidence-subagent-w1"] |> LazyHTML.text() |> String.replace(~r/\s+/, " ")
+      assert done =~ "Explore · 42s · 1 tool · 9.4k tokens"
+      assert done =~ "Three sources read."
+      assert doc["#evidence-subagent-w2-clock"] |> Enum.count() == 1
+
+      # The Agent call that started w1 is listed as w1, not again under Work.
+      refute doc["#evidence-work"] |> LazyHTML.text() =~ "Read the sources"
+      assert doc["#evidence-work"] |> Enum.count() == 1
+    end
+
+    @tag spec: "ontic.web.threads.req.subagent_model"
+    test "a subagent names its model and effort on the desk in the strip and Evidence, and in its drawer on every width" do
+      assert Ontic.Harness.Models.label("claude-haiku-5-5") == "Claude Haiku 5.5"
+      assert Ontic.Harness.Models.label("claude-opus-4-1-20250805") == "Claude Opus 4.1"
+
+      claude = subagent("w1", :running, %{model: "claude-haiku-5-5"})
+
+      codex =
+        subagent("w2", :completed, %{model: "gpt-6.2-sol", effort: "high", duration_ms: 9_000})
+
+      strip =
+        (&ThreadComponents.subagent_strip/1)
+        |> render_component(subagents: [claude])
+        |> LazyHTML.from_fragment()
+
+      model = strip["#subagent-w1 [data-model]"]
+      assert LazyHTML.text(model) == " · Haiku 5.5"
+      assert LazyHTML.attribute(model, "class") == ["max-desk:hidden"]
+
+      run = %{
+        id: "run-m",
+        type: :run,
+        at: @at,
+        since: @at,
+        evidence: [],
+        calls: [],
+        subagents: [codex]
+      }
+
+      evidence =
+        (&ThreadComponents.evidence_drawer/1)
+        |> render_component(
+          run: run,
+          thread: @thread,
+          href: fn id -> "/t?call=" <> id end,
+          back: "/t?evidence=run-m",
+          close: "/t"
+        )
+        |> LazyHTML.from_fragment()
+
+      row = evidence["#evidence-subagent-w2"] |> LazyHTML.text() |> String.replace(~r/\s+/, " ")
+      assert row =~ "Explore · GPT-6.2 Sol, High · 9.0s"
+
+      assert LazyHTML.attribute(evidence["#evidence-subagent-w2 [data-model]"], "class") == [
+               "max-desk:hidden"
+             ]
+
+      head =
+        (&ThreadComponents.subagent_parts/1)
+        |> render_component(
+          drawer: %{
+            work_id: "w1",
+            state: :loading,
+            messages: [],
+            truncated?: false,
+            error: nil,
+            meta: claude,
+            parent: %{mark: :template}
+          },
+          close: "/t"
+        )
+        |> LazyHTML.from_fragment()
+
+      assert head["#subagent-drawer-caption"] |> LazyHTML.text() =~ "Haiku 5.5"
+      assert Enum.count(head["#subagent-drawer-head [data-mark]"]) == 1
+    end
+  end
+
+  describe "compaction" do
+    defp compaction(extra) do
+      Map.merge(
+        %{
+          id: "compact-cb-1",
+          type: :compact,
+          compact_id: "cb-1",
+          trigger: :auto,
+          pre_tokens: 182_400,
+          post_tokens: 24_000,
+          summary?: true,
+          at: @at
+        },
+        extra
+      )
+    end
+
+    defp compact_doc(entry) do
+      (&ThreadComponents.entry/1)
+      |> render_component(entry: entry, thread: @thread, compact: &("/t?compact=" <> &1))
+      |> LazyHTML.from_fragment()
+    end
+
+    @tag spec: "ontic.web.threads.req.compact_divider"
+    test "a compaction with a summary is a divider whose words open the summary drawer" do
+      doc = compact_doc(compaction(%{}))
+      divider = doc["[data-entry=compact-divider]"]
+
+      assert LazyHTML.attribute(divider, "role") == []
+      assert LazyHTML.attribute(doc["#compact-open-cb-1"], "href") == ["/t?compact=cb-1"]
+
+      words = doc["#compact-open-cb-1"] |> LazyHTML.text() |> String.replace(~r/\s+/, " ")
+      assert words =~ "Context compacted · 182k → 24k · "
+      assert Enum.count(doc["#compact-open-cb-1 .hero-chevron-right-micro"]) == 1
+    end
+  end
+end

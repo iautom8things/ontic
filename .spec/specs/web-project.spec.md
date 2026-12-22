@@ -1,0 +1,667 @@
+# Project page and fact panel
+
+`OnticWeb.ProjectLive` serves /projects, /projects/new, /projects/:slug and
+/projects/:slug/edit. A project page has three tabs: Overview, Timeline and
+Handover, and Handover shows only when the project takes over from another
+agent. Overview lists what is linked to the project in six sections, under a
+stats row whose counts open review filters. The fact panel opens from a fact
+row, a `?fact=` link or any citation chip. It shows each source with its
+excerpt and an Open link, offers Confirm, Correct and Override, and keeps
+History and Links. On the phone it is a medium-detent sheet. Uploads take Teams
+transcripts, and `/files/:source_id` opens uploads and artifact files where they
+live, read only, behind the login. Stage P adds the Timeline tab and the
+one-hop map under Links.
+
+Intent: The owner corrects a stale fact in the project view and sees the change in
+History with their name (operator job step 4, spec Scenario 2). They review the
+backfill through filters instead of scrolling 412 facts, and they open the
+meeting transcript a fact came from (04d H3, H4). The spec asks that the project
+view show everything linked to a project, and that every fact show its source
+with confirm and correct controls. A thumbs up never confirms facts they did not
+look at (reading 5), while a filtered review list they are looking at confirms in
+one tap with one Undo (the owner's friction ruling, 2026-12-04), and no view draws
+the whole graph (design.graph). Stages
+B3a and P advance it; P runs off the acceptance path.
+
+```spec-meta
+id: ontic.web.project
+kind: module
+status: draft
+summary: "The project page lives at /projects, /projects/new, /projects/:slug and /projects/:slug/edit, with tabs Overview, Timeline and Handover. Overview shows stats whose counts link to ?review=unreviewed|conflict|changed|gone and ?source=, then people, decisions, tickets, conversations, artifacts and sources with kind glyphs. The fact panel lists sources with excerpts and Open, offers Confirm, Correct (inline) and Override, a filtered review list offers Confirm these N with one Undo, keeps a History disclosure with names, and lists Links; on the phone it is a medium-detent sheet with 44 px actions. Chips render unreviewed (dashed), retired ('Changed to <value>'), replaced (struck), unknown ref and source gone. Correct writes a confirmed row and their name in history. Uploads take .vtt, .txt and .docx of any size with a sha256 and one upload source each. /files/:source_id is read-only behind the login, refuses paths outside its allowlist, sends a sandbox CSP and opens an upload at its offset. P adds the Timeline (month breaks, 'You were here') and the one-hop map capped at 12 with fold nodes; there is never a whole-graph view."
+surface:
+  - "lib/ontic_web/live/project_live/tickets.ex"
+  - "lib/ontic_web/live/bw_workbench.ex"
+  - "lib/ontic/bw/workbench.ex"
+  - "lib/ontic/projects/board_links.ex"
+  - "lib/ontic/projects/board_link.ex"
+  - lib/mix/tasks/ontic.bench.project.ex
+  - "lib/ontic_web/live/project_live.ex"
+  - "lib/ontic_web/live/project_live/facts.ex"
+  - "lib/ontic_web/live/project_live/people.ex"
+  - "lib/ontic_web/live/project_live/truth.ex"
+  - "lib/ontic_web/components/project_components.ex"
+  - "lib/ontic_web/components/fact_components.ex"
+  - "lib/ontic_web/components/fact_author_sheet.ex"
+  - "lib/ontic_web/controllers/file_controller.ex"
+  - "lib/ontic/files.ex"
+  - "lib/ontic/uploads.ex"
+decisions:
+  - ontic.decision.ledger_transact
+  - ontic.decision.split_endpoints
+  - ontic.decision.facts_with_sources
+  - ontic.decision.fact_confirmation
+  - ontic.decision.pointers_not_copies
+  - ontic.decision.domain_rule
+  - ontic.decision.one_tap_target
+  - ontic.decision.test_tiers
+  - ontic.decision.friction_floor
+```
+
+```spec-requirements
+- id: ontic.web.project.req.add_local_board
+  priority: must
+  statement: "A starter can review a local checkout without configuring scan roots. Before Add repo and local board the repo sheet explains the branch change and that existing local boards stay available offline. Only without a local board does a read-only checkout, missing identity or an unreachable remote with no other reachable board lead to a private board. The starter checks that Beadwork runs before creating a project. Only the active attachment request for the exact selected folder can show suggestions or errors or navigate, even when two clones share a repo key. On starter hosts Board keeps setup available after an interrupted attachment until the repo link is confirmed. Legacy hosts with a listed board need no starter confirmation. Discovery stays read only. After attaching the board the project offers up to three sourced decisions one at a time with Keep, Edit and Skip, then opens Board. Each action applies only to the suggestion currently displayed. New ticket selects that board."
+- id: ontic.web.project.req.page_budget
+  priority: must
+  statement: "The page budget records separate authenticated HTTP and connected mount costs for Overview, Review, Truth, Timeline, Handover and Archive. Truth loads at most 50 rows per snapshot and updates only the previous and selected rows when the panel changes. It also covers opening and closing a fact, opening a fact from Timeline, bulk confirmation, a new agent form change, and the high-data Agent and Look pages. Total SQL statements, statements per table and statements during connected renders stay within the checked-in ceilings, as do server renders, connected HTML bytes, main element counts, socket assign bytes and action diff bytes. Each initial ceiling allows 15 percent headroom, rounded down. Later work can lower a ceiling. Raising one requires a spec amendment. The artifact drawer reads artifact_memberships once in place of the graph lookup on connected mounts. Decisions stays within 47 statements with eight online peers that acknowledged their grants. The Sessions index allows 25,216 assign bytes with the live thread rail. Timeline keeps its row lookup outside socket assigns and stays within the existing assign limits. Handover allows up to three connected renders so Downloads and board checks can finish after the first render. Archive allows up to 1,050 connected main elements for folded blocks with a preview, a character count and an expand control. The project page measures bounded Overview and Review mounts, Show more, and bulk confirmation. Opening a fact only reads what the panel needs, and closing one runs zero project reads. Project edit validate reads no `threads` row: the open-thread check of `Projects.personal_refusal/2` runs only when a save reaches `Projects.update`, so its ceilings stay as they are. Every connected mount that reads presence allows one statement on `threads`, the open project threads (ontic.web.shell.req.thread_rows), and one more statement in all. The project page's connected mount allows one more statement on `threads`, and one more in all, for its Threads list (ontic.web.project.req.threads). Dead renders and actions read no `threads` row. Overview reads `project_boards` once for the project's hand-linked boards (ontic.web.project.req.board_links); the Board tab's mount and the quick drawer opened on a project page each read it once too, under their own ceilings. The Board tab's link adds two main elements to every project page, and the Accounts tab's link two more, so bulk confirmation allows 64. USAGE1's More entry beside BW-UI's drawer mount and Board tab let Timeline and its earlier page, Handover, bulk confirmation, the large archive and an Agent page allow 0.5 to 1 KB more connected HTML."
+- id: ontic.web.project.req.routes
+  priority: must
+  statement: "Behind the login, OnticWeb.ProjectLive renders the project list at /projects, the create form at /projects/new, the project page at /projects/:slug and the edit form at /projects/:slug/edit. The project page renders the tabs Overview (#tab-overview) and Timeline (#tab-timeline), plus Handover for projects that have it, chosen by ?tab=overview|timeline|handover, with Overview when ?tab is absent. Exactly one tab carries aria-selected=true, and it is the tab whose content renders. The HTTP response for a project shows its header, lead action, Edit and tabs. The connection loads the active tab and any open fact."
+- id: ontic.web.project.req.handover_tab_rule
+  priority: must
+  statement: "The project page renders #tab-handover only when the project's handover_from is set. On a project without it, no Handover tab renders and ?tab=handover renders Overview."
+- id: ontic.web.project.req.index
+  priority: must
+  statement: "/projects lists every project as a row #project-row-<slug> that links to /projects/<slug>, in two groups. Projects holds the pinned projects and every project that tracks no repo. Repos holds the unpinned repo projects, then the local repos Ontic.Repos.Catalog found that no project tracks (#repo-row-<key>), most recently active first, at most 15 until 'Show all N repos'. A row with no lead agent reads its domain and kind, or its domain and 'repo', then 'no lead agent yet' ('Work unit, no lead agent yet.'). The lead agents of the listed projects load in one query. A filter strip narrows both groups by text over name, short name, repo key and folder (a size sm field, 16 px on the phone) and by domain (a segmented All, Work, Personal), with 'Clear filters' while either is set. An untracked repo's row patches to /projects?repo=<key>, which opens a read-only sheet with its folder, repo key, domain tag, bw board status and the facts already held about its repo node, and writes no row. The sheet offers two bordered buttons: 'Chat with <Name> PM' tracks the repo (Ontic.Repos.ensure_project/3), makes its PM (Ontic.Projects.Lead.ensure/3) and opens /chat/<pm-slug> with no session started; 'Track as project' tracks it and opens /projects/<slug>. On the desktop each repo row also offers a bordered Chat; on the phone a row stays one tap target. The connected list asks the catalog to refresh when it is older than 30 seconds, follows 'repos:catalog' and offers Refresh. A folder the catalog could not finish reading shows a failure (OnticWeb.ProjectComponents.repo_scan_failure/1) with Retry and Diagnose, and the repos it did read stay listed. /projects always renders #new-project, linking to /projects/new. With no projects and no local repos it reads 'No projects yet.'; when the list query fails it shows one line and a Retry control and no project rows."
+- id: ontic.web.project.req.project_form
+  priority: must
+  statement: "/projects/new and /projects/:slug/edit render one form with Name, Short name, Kind (Unit, Initiative, Program), Domain (Work, Personal), Lead agent, Part of, Working folder and Takes over from. Its submit (Create project or Save changes) stays disabled until the form has something to save: a name and a short name on create, a changed field on edit. A save writes through Ontic.Projects as the owner and lands on /projects/<slug>. A short name another project holds is refused on the form and writes nothing. On personal project edits the owner can switch Allow work profiles on or off and save the choice in the ledger. On edit, Short name and Takes over from are read only, and no save changes a project's short name."
+- id: ontic.web.project.req.form_domain_refusal
+  priority: must
+  statement: "Unless the owner allows work profiles on this project, when the project form pairs the Personal domain with a lead agent that runs on a work-domain profile, it shows 'Work profiles never run personal projects.' followed by the lead's name, harness and profile and what to change, and the submit stays disabled. A submit forced past the disabled control writes nothing, and the project keeps its domain and its lead."
+- id: ontic.web.project.req.inline_pm
+  priority: must
+  statement: "On /projects/new the Lead agent picker offers \"Create a new project manager\" ahead of the chat agents; /projects/:slug/edit does not offer it, and a submit that sends it on edit leaves the lead as it was. While it is picked, one quiet line under the picker names the manager the project gets (\"Creates <Name> PM with the project, on a profile its domain allows.\"), the domain rule refusal does not apply, and no lookup or write takes the pick as an agent id. Create project writes the project, then makes its manager through Ontic.Projects.Lead.ensure/3 as the owner, which names it '<Name> PM', puts it on a profile the domain allows and sets it as the lead, each a change of its own, and lands on /projects/<slug>. When the manager cannot be made, the project stays, and the page lands on it with a message that says the project was created, why the manager was not, and to pick a lead with Edit project."
+- id: ontic.web.project.req.overview_sections
+  priority: must
+  statement: "Overview leads with Needs attention, Working now and up to five Active decisions with View all. Reference, People & machines, Agents, Artifacts, Conversations and Sources follow when present. Each row renders its kind glyph. Reference lists each entity once using its newest visible claim before pagination. The overview skips automatic pull request links, deployment receipts and structural links. An approved kind no section names, such as one approved from an agent's proposal, joins its family's section: people, decisions, work as Tickets, sources as Conversations, artifacts, agents as Agents. A section with no items does not render. Overview also offers one bordered Open <board> tickets button for each listed board configured for the project slug or matching the working folder. Each opens the Tickets browser filtered to that board, alongside the ontology's Tickets section. A project with no facts reads 'No facts yet. Upload a transcript, or ask <lead> to add what it knows.', or with no lead 'No facts yet. Upload a transcript, or pick a lead agent in Edit.', or on a repo project with no lead 'No facts yet. Upload a transcript, or chat with its PM.' The header's one filled button is 'Chat with <lead>', linking to the lead's thread. On the phone the header overflow holds Upload, Refresh and #edit-project and closes after Upload or Refresh or a tap outside it; on the desktop #edit-project sits beside the crumb. Each reference section opens with at most 20 facts newest first, with Show 25 more to continue. Sources opens with at most 25 sources, ordered by when they were recorded, kind and locator, with Show 25 more to continue. On a repo project with no lead agent, the header's one filled button is 'Chat with <Name> PM' (#chat-lead), the submit of a one-button form (#start-pm-form) that makes the PM through Ontic.Projects.Lead.ensure/3 as the owner and opens its thread; a project that tracks no repo and has no lead keeps 'Pick one in Edit.' and no lead button. Pin to sidebar (#head-pin), beside the crumbs at every width, toggles the project's rail pin as the owner and shows a toast with Undo. Unpinned it reads 'Pin to sidebar' ('Pin' on the phone) with an outline bookmark; pinned it reads 'Pinned' with a solid bookmark and the ink fill. Overview offers Add board when the catalog finds a bw board in the working folder that is not on the list; it adds the folder the catalog read, in the domain Ontic.Repos.Domain classifies it, off Home, whatever the click sends. A listed board the owner added shows a Watch on Home switch (Ontic.Bw.set_watch_on_home/3). When that board is personal while a work repo project's lead runs on a work profile, Overview shows a refusal that names the domain rule, with 'Move project and PM to personal', which runs Ontic.Projects.align_personal/2: the project, the nodes it owns and its agents on work profiles move to personal in one change."
+- id: ontic.web.project.req.source_names
+  priority: must
+  statement: "Git commits, Git files, GitHub reviews, pull requests and truth snapshots show their source type when untitled. A source reads by its name, never by a Slack conversation id (C, D or G followed by capitals and digits). `OnticWeb.ProjectLive.Facts.source_label/1` names a Slack source by its title, the channel's name from the approved source list such as '#support-triage'; without one, by the channel name its locator holds, 'Direct message' for a DM, else 'Slack message' or 'Slack thread'. A title that holds a Slack id is passed over the same way. Every place a source shows puts the source's own day beside its label, so one source reads the same day everywhere: a fact row, a Sources row and the fact panel read '<label>, <day>' (`Facts.dated_label/1`), as '#support-triage, Oct 19' or 'Direct message, Oct 29'. A fact row names each distinct source once, the first then how many more ('#support-triage, Oct 19 and 1 more'), and a fact citing no source shows its own day. The title of a list filtered to one source ends in the source as a sentence reads it (`Facts.sentence_label/1`): a name as written, '5 facts from #support-triage, Oct 19', and a label with no name of its own lower case with its article, '1 fact from a direct message, Oct 29'; its empty state reads the same way."
+- id: ontic.web.project.req.conversation_names
+  priority: must
+  statement: "A fact about a session's conversation names it as the owner knows it: its thread's title ('Week two, for Ana made in Week two report'), or for a session with no titled thread its agent and when it started ('Triage PM, 16:37', through `Ontic.Stamp`). The node's stored name, which holds a UTC stamp and part of the session's id, never shows in an Overview row, a review list, the fact panel's statement, its Links or its History (`OnticWeb.ProjectLive.Facts.name_conversations/1`)."
+- id: ontic.web.project.req.section_counts
+  priority: must
+  statement: "Overview omits counts on fact sections. Sources, whose title already names what it counts, reads the bare number, '7'. A review list's title leads with its count: '12 unreviewed facts', '1 fact in conflict', '3 facts an agent changed', '2 facts with a missing source', or '5 facts from #support-triage, Oct 19' for a list filtered to one source. An empty list says so in its title alone, 'No unreviewed facts' or 'No facts in conflict from a direct message, Oct 29', and nothing under the title repeats it. Section and Review totals count the whole matching list even when the page shows only the first rows."
+- id: ontic.web.project.req.stats_links
+  priority: must
+  statement: "Truth Health and the review queues exclude personal facts, nodes and projects in Work. Work review rows, source filters and source lists omit citations from Personal projects. The folded review row shows how many of the project's facts are unreviewed, in an open conflict, changed by an agent after the owner confirmed or corrected them, and missing all visible origin sources, computed via CTE-joined subqueries without per-row correlated scans. Each count links to /projects/<slug>?review=unreviewed, conflict, changed or gone, and a zero count does not render. Each row in the Sources section shows how many of the project's facts cite it and links that count to ?source=<source id>. Every count equals the total matching rows available through its link."
+- id: ontic.web.project.req.review_filters
+  priority: must
+  statement: "The unreviewed count and list omit quiet provisional agreements. Bulk confirmation skips all agreements. Otherwise ?review=unreviewed lists exactly the project's facts whose review is unreviewed and that are in no open conflict and no agent changed, since those two have their own filters; conflict lists those in an open conflict; changed lists those an agent changed after the owner confirmed or corrected them; gone lists facts with at least one visible origin and no visible origin still available. Agent turns do not count as origins. The filter ?source=<id> lists those citing that source. No filter lists a retired row. Each listed row opens its fact panel in place. A filter that matches nothing names itself in the list's title, such as 'No unreviewed facts'. Review starts with at most 50 rows ordered oldest first by recorded time and ref. Show 50 more continues the list."
+- id: ontic.web.project.req.fact_panel
+  priority: must
+  statement: "The panel, conflict labels and button names, history and direct links respect the project domain, including when the person also belongs to a personal project. The fact panel opens from a fact row, from /projects/<slug>?fact=<ref> and from any citation chip. It shows the fact's statement and review state, then every source with its label, its date and its stored excerpt of at most 280 characters. Each source that is not gone has an Open link, and Open on an upload source or an artifact-path source links to /files/<source id>; a gone source shows the source-gone mark and no Open. The panel renders a History disclosure and a Links section listing the fact's direct links, each linking to its item. A fact link opens the panel even when its row is outside the loaded page. Opening or closing the panel preserves the body and counts without reading them again. Saving a correction, overriding, resolving a conflict or undoing a change refreshes the open tab."
+- id: ontic.web.project.req.confirm
+  priority: must
+  statement: "Confirm renders only on a fact whose review is unreviewed or that an agent changed after the owner confirmed or corrected it. One tap commits one change attributed to the owner that sets that fact's review to confirmed and touches no other fact, and every chip for it then renders solid. A review list filtered to `?review=unreviewed`, alone or with `?source=`, also offers \"Confirm these N\", with N the number of facts the list shows: one tap calls Ontic.Ontology.confirm_unreviewed/4 to confirm the shown IDs still in that project and filter at write time. A fact that left the bucket is skipped. The toast counts the rows actually confirmed and offers one Undo that returns each to its review before the tap in one change. The digest thumbs up still confirms no fact."
+- id: ontic.web.project.req.correct
+  priority: must
+  statement: "Correct opens an inline field in the panel holding the fact's current value, with Cancel and Save correction. Saving a different, non-empty value calls Ontic.Ontology.correct/3 with the owner as the actor: the panel then shows the new value as confirmed, the old row is retired, and History gains an entry naming the owner with the old and the new value. Saving an unchanged or empty value, or Cancel, writes nothing."
+- id: ontic.web.project.req.override
+  priority: must
+  statement: "Override renders only on a fact an agent changed after the owner confirmed or corrected it. One tap makes the value they confirmed the current, confirmed fact again through one change attributed to the owner, and History keeps the agent's value under the agent's name."
+- id: ontic.web.project.req.fact_retract
+  priority: must
+  statement: "For a current agreement the owner can Change or Retire the revision shown. Change and Retire both require the open revision in the displayed project. A stale revision cannot replace or retire its successor. Retirement leaves older choices in History. The fact panel offers Retract, a quiet text button, on every fact agents still read. One tap retracts the value through `Ontic.Ontology.retract/3` and raises a toast 'Retracted <value>. Agents no longer read it.' whose Undo reverts it. The panel stays on the retracted fact, its review lamp reads Retracted and no Changed to line shows. A fact no longer read says why in its review lamp: Retracted, Merged (a merge folded it into another fact, which also replaces the Replaced lamp) or Corrected."
+- id: ontic.web.project.req.fact_undo
+  priority: must
+  statement: "Confirm, Save correction and Override each show a toast with Undo. Undo commits a change that names the undone change and returns the fact to the value and review it held before the action, through Ontic.Ontology.undo/2, which refuses when a later change touched the same rows or when the change wrote no fact. When a correction made from unreviewed Review is undone, the restored row returns to that list and its Confirm these N count. History keeps both the action and its undo."
+- id: ontic.web.project.req.history_names
+  priority: must
+  statement: "Fact history and the Changed by label resolve the same agent by a 16-byte slug or an uppercase UUID. The History disclosure lists every change to the fact in time order. Each entry shows when it happened, who made it by name (You for their own changes, the agent's name, or Backfill) and what changed, and no entry shows a bare id in place of a name. History describes only visible writes. A conflict with a hidden fact says Conflict opened. Other unrecognized updates say Changed because a ledger reason can include a private value. History loads automatically when its fact opens. The disclosure stays closed until opened. It shows a spinner while loading and offers Retry and Diagnose if loading fails. Retry loads History again with the fact panel still open."
+- id: ontic.web.project.req.phone_sheet
+  priority: must
+  statement: "Below 760 px of viewport width, the fact panel opens as a bottom sheet at 64 percent of the viewport height that drags up to 92 percent. Its header stays in place while the body scrolls, and its actions (Confirm, Correct and Override, where they apply) are pinned at the bottom in equal columns, each at least 44 px tall. Back closes the sheet before it changes the route, and a route change closes the sheet. From 761 px it slides over the page from the right edge with a scrim, and from the panel breakpoint (1248 px), where the rows beside it keep about 480 px, it renders inline, sticking below the project's tabs bar and no taller than the viewport under it (OnticWeb.Components.Surfaces.sheet/1 with desk :inline and detents :medium and :large)."
+- id: ontic.web.project.req.chip_states
+  priority: must
+  statement: "A citation chip for a [[f-...]] marker reads its source's label, such as 'bw-7q2 comments', and opens the fact panel. Inside the pilot PM conversation the chip patches the scoped reader in place. It renders dashed while the fact is unreviewed and solid once it is confirmed or corrected. For a corrected fact it reads 'Changed to <current value>'; for a retracted fact it reads 'Retracted: <label>' struck; for a replaced fact it renders struck; for a fact with a gone source it carries the source-gone mark. For a ref that no fact holds it reads 'Unknown fact' with the ref muted after it, as a quiet graphite chip behind a slashed glyph, never in the stuck tint, and opens no panel. A chip is 24 px tall and sits in its line of text with its label truncating inside the column; a caller may give it its own label and kind glyph (\"Zuri Marlow: Owns REM-4127\" under a run that wrote the fact). On the phone a ring under each chip that takes no layout space makes its hit area at least 44 px tall."
+- id: ontic.web.project.req.uploads
+  priority: must
+  statement: "Upload on the project page accepts .vtt, .txt and .docx files of any size. Each accepted file is stored by Ontic.Uploads.store/4 under the project's uploads directory from Ontic.Paths, gets one uploads row holding its sha256 and byte size, and gets exactly one source of kind upload that points at the stored file. A file of another type is refused inline with its reason and leaves no file, row or source. An upload that fails partway, as on a full disk, leaves none either and says why. While files upload, each shows its own progress."
+- id: ontic.web.project.req.upload_retention
+  priority: must
+  statement: "After a successful nightly backup, Ontic removes regular files under project upload directories whose modification time is more than seven days old and whose filename UUID has no uploads row or whose name has no upload UUID. A row protects the file even if the filesystem normalizes its Unicode name. The sweep skips symlinks and leaves the separate attachments store untouched."
+- id: ontic.web.project.req.files_allowlist
+  priority: must
+  statement: "GET /files/<source id> serves a file only when its real path, after resolving symlinks and '..', lies inside the uploads directory, the vault or one of the project's repos. Any other path, including one under ~/.config/ontic or a symlink in the vault that points outside it, and an unknown source id, get 404 with none of the file's bytes. Ontic.Files.realpath/1 resolves the path and Ontic.Files.allowed?/2 checks it against the roots. Every look at the path goes through Ontic.Ops.Disk, since the vault sits where macOS can hold a read: a read that stalls answers 503 with the file's name and why, never a hang (ontic.platform.stalled_read_shown), and a file macOS refuses answers 403 with its name and why, never a 404 (ontic.platform.refused_read_shown)."
+- id: ontic.web.project.req.files_login_read_only
+  priority: must
+  statement: "/files/<source id> and /files/artifacts/<id> are served only on the browser endpoint and only to a signed-in session. A request without one redirects to sign-in and gets none of the file's bytes, and the agent endpoint on 127.0.0.1:4849 does not serve the route. Both answer only GET and HEAD, and no request to them writes a file, a source or a database row. /files/artifacts/<id> resolves only an active, non-held artifact node's validated raster image through `Ontic.Artifacts.read_image/1` with `Cache-Control: private, no-cache`, returning 404 for unknown, retired, held, non-artifact, secret, missing or invalid files."
+- id: ontic.web.project.req.files_sandbox
+  priority: must
+  statement: "Every /files response carries a Content-Security-Policy header with the sandbox directive and frame-ancestors set to 'self'. A text file renders as escaped text, never as markup, and an HTML file renders as HTML under that sandbox. Open on an upload source whose citation carries an offset lands at that offset: the link's fragment, from Ontic.Files.href/1, names an anchor that the served page places at the cited text. A file over 16 MB downloads from disk instead of rendering."
+- id: ontic.web.project.req.live_updates
+  priority: must
+  statement: "An open project page subscribes to its project's topic. When a change to one of the project's facts commits anywhere else (an agent's assert, a correction made from a thread or another device), the stats row, the affected rows and an open fact panel re-render in that LiveView without a reload. Relevant project changes coalesce over 200 ms. Changes to Acceptance rehearsal questions and slides refresh Handover while that tab is open. The page skips its own change notice once it has refreshed from that write. Overview keeps its loaded page depths and puts recent facts first. A live refresh can remove facts that left unreviewed Review while keeping newly arrived facts out of the shown rows until a person requests more or refreshes."
+- id: ontic.web.project.req.timeline
+  priority: must
+  statement: "The Timeline tab lists the project's visible decisions and fact changes from Ontic.Ontology.Timeline, newest first, with a month label before the first entry of each month and at most one 'You were here' line at the owner's previous visit to the project. Every entry above the line is newer than that visit and every entry below it is older. Timeline opens with at most 40 entries, including month and visit markers. Show earlier appends the next 40 from memory. An entry for a fact opens its fact panel in place and marks every shown entry for that fact as current, without rebuilding the Timeline. A project with no entries shows an empty state, and no entry from another project appears."
+- id: ontic.web.project.req.one_hop_map
+  priority: must
+  statement: "Under Links, the fact panel draws an SVG with the fact's item at the center and one node for each entry Ontic.Ontology.neighbors/2 returns for the fact’s item, so at most 12 nodes around the center. A folded kind draws as one node holding its count, with accessible name '<kind plural>, folded'. Every other node shows its kind glyph and a label, cut with an ellipsis in a narrow panel with the full label as its accessible name, and opens its item on click. With 12 or fewer links, every link has its own node and no fold node draws."
+- id: ontic.web.project.req.no_whole_graph
+  priority: must
+  statement: "The one-hop map never draws a node two links from its center or more than 12 nodes around it, and the project page, the fact panel and the Timeline offer no control that grows it into a larger graph or draws the project's or the ontology's whole graph."
+- id: ontic.web.project.req.threads
+  priority: must
+  statement: "Choosing starter Codex in New thread saves Ask even under a Run free PM. Behind the head's #chat-lead, which opens the PM's own chat, /projects/:slug lists the project's other open threads with its PM (Ontic.Threads) under a Threads heading (#project-threads), newest first, each #project-thread-<id> linking to /chat/<id> with the PM's mark, the thread's title (the PM's name while it has none) and its harness's mark; the list never repeats the link #chat-lead already gives. With archived threads it adds a tertiary 'Show N archived' that lists them under it, muted, and with no thread at all it draws nothing. A project with a lead also shows a bordered New thread (#new-thread) beside #chat-lead. It opens a popover (#new-thread-sheet) that lists the harness and profile pairs the project's domain allows (OnticWeb.ThreadLive.Thread.picker/1, read only when it opens), drawn as the thread's harness picker draws them. A pick creates the thread on that pair (Ontic.Threads.create/3 as the owner), starts no session and opens /chat/<thread id>, where the first message starts its session. A pick the domain rule refuses names the rule and writes nothing. The page reads its threads in one statement on threads, on the connected mount only."
+- id: ontic.web.project.req.nav
+  priority: must
+  statement: "OnticWeb.Nav declares /projects/:slug under Projects via #project-row-<slug>, /projects/new via #new-project, /projects/:slug/edit via #edit-project and /files/:source_id via the source's Open link, and each parent page renders that element. On every ProjectLive action the Projects place and the project are lit, and the crumbs read 'Projects / <name>', 'Projects / <name> / Edit' and 'Projects / New project'."
+- id: ontic.web.project.req.board_links
+  priority: must
+  statement: "`Ontic.Projects.BoardLinks.for_project/1` lists a project's listed bw boards once each: the `project_boards` rows the owner linked with no `unlinked_at` first, tagged explicit, then the board in its working folder, its repo's catalog checkouts and the boards `config :ontic, Ontic.Workers, boards:` names for its slug. A project with none of these reads no board list. `link/3` refuses a board off the list and, by the domain rule, a personal board on a work project, naming `Ontic.Domains.rule/0`; a personal project may link a work board. `unlink/3` stamps `unlinked_at`, since the audited table keeps every row, and a later link clears it. `unlisted_for_project/1` names the boards the repo catalog found in the project's folder or repo that the list lacks, with no disk read. The board list (`Ontic.Bw.Boards.entries/0`) decides which boards there are and their names, domains and Watch on Home, each with its load state, labels and counts from `Ontic.Bw.Store`, so an Add or a Watch on Home switch shows at once; `with_state/1` reads that state again for a refresh. A change announces on the project's topic only."
+- id: ontic.web.project.req.bw_workbench
+  priority: must
+  statement: "`Ontic.Bw.Workbench` is the one ticket query behind /tickets, a project's Board tab and the quick drawer. `snapshot/1` reads each board once from `Ontic.Bw.Store`, computes every ticket's open blockers from that board's by-id map (a blocker no row holds counts as open) and reports loading and failed boards. `query/2` serves On this screen, Recent (1h, 4h, 24h, 7d or All, newest first), In progress, Ready to start (open, no open blocker, no deferral past today), Blocked (not closed with an open blocker, the rule /tickets reads) and All (active tickets, or a picked status), with search over id, title, snippet, labels and assignee, priority, label and board filters, priority, updated or title sorts, and each view's count under the same filters. `summary/2` counts in progress, ready, blocked, changed in 24 hours and active tickets, overall and per board, in one pass. `resolve_refs/2` keeps up to 60 refs that name real tickets, scoped boards first, in the order seen. Times parse with DateTime.from_iso8601 and a deferral's first ten characters with Date.from_iso8601 against `Ontic.Stamp.today/0`."
+- id: ontic.web.project.req.account_linking
+  priority: must
+  statement: "The project page carries an Accounts tab (#tab-accounts, ?tab=accounts) after Worktrees that loads only when opened, so Overview reads no accounts. It lists the Slack, Jira and GitHub accounts that wrote the project's sources (`Ontic.People.accounts_for_project/2`), bots left out. Each account not linked yet (#account-<id>, under Not linked yet with its count) shows its system, its handle, how many of the project's sources it wrote by kind and when it was last seen, and a bordered Link to person menu (#link-<id>) of the standing people of the project's domain that the project owns, that a standing fact of the project names or that its accounts already link to, then Create new person, which opens a sheet anchored to the menu whose name field and Create and link make a person node in the project and link the account to it. Every link runs `Ontic.People.link_account/3` as the owner. An account seen in another domain or in both is refused inside its row (#account-refused-<id>) with the domain rule, before any person is made. Under Linked each person reads with its initials and name beside each linked account's system and id (`Ontic.People.accounts_by_node/1`). A project with no accounts reads 'No accounts yet.' with what comes next, and one whose accounts are all linked says so in one line. Account changes broadcast on the accounts topic, and an open Accounts tab reloads on one, as on a node change, within the page's 200 ms refresh. The page follows the accounts topic only while the tab is open, and a change it carries for another project reloads no other tab. With no observed accounts the tab reads \"No accounts yet.\" through `Controls.empty_state/1` (#accounts-empty), with no box."
+- id: ontic.web.project.req.board_tab
+  priority: must
+  statement: "The project page carries a Board tab (#tab-tickets, ?tab=tickets) right after Overview, and its tab bar scrolls sideways behind an edge fade, with the current tab scrolled into view, when its tabs outgrow 390 px. The tab lists the project's boards (#bwt-board-<slug>) with their counts, Sync, and Unlink on the boards the owner linked; Link board (#bwt-link), a bordered menu of the other listed boards, each with its mark and domain, whose note says work projects only link work boards and names the boards it leaves out; Add <board> for each board `unlisted_for_project/1` finds, picked by index from the server's list; and `OnticWeb.BwWorkbench` over those boards, whose views strip, Recent window, filters with Clear filters (the Board filter a menu that wears each board's mark and domain), rows (#ticket-row-<board>-<id>) and inline detail panel (#ticket-panel) send their events to the component alone. The detail shows the ticket's metadata, description and comments with their ticket ids as links, its comments' authors with their marks, its Blocked by, Blocks and Subtasks rows, each with its status lamp and a chevron, that open in the same panel, Start worker and Open full ticket, and loads a closed ticket's body in start_async, dropping a reply for a ticket no longer open and keeping the loaded body through later refreshes. Overview keeps #add-board, #watch-on-home and #align-card, shows each board as its mark and name, a link to its tickets on /tickets (#project-board-<slug>), beside #project-board-summary-<slug> with its counts, and adds one Open board button (#project-board-view-tickets) to the tab. The page follows bw:tickets and redraws the counts, each board's load state and labels, and the workbench once per 200 ms burst, and a project_boards change on the project's topic reloads it."
+- id: ontic.web.project.req.fact_authoring_and_autonomy
+  priority: must
+  statement: "Project pages (`/projects/:slug`) and `/memory` share `OnticWeb.Components.FactAuthorSheet` (`<.sheet width={:panel} detents={[:large]}>`) so the owner can author confirmed facts and decisions directly as `:owner` with an Undo toast, including from Overview (`#project-add-fact`, `#project-add-decision`) and the Decisions tab (`#truth-add-decision` in `OnticWeb.ProjectLive.Truth`). `OnticWeb.FactComponents.fact_panel/1` displays a quiet `#fact-session-context` provenance cue showing whether a fact is actively carried into fresh sessions, and `OnticWeb.FactComponents.qualifier_rows/1` capitalizes role values such as `Owner`. Project Overview places `#project-autonomy` prominently above the fact sections with `<.switch>` toggles and optional Slack channel ID and Jira project key allowlists wired to `Ontic.Projects.update_autonomy/2`, showing an `Autonomy active` indicator counting both external write and coordination grants."
+```
+
+```spec-scenarios
+- id: ontic.web.project.scn.new_thread
+  covers:
+    - ontic.web.project.req.threads
+  given:
+    - "Support triage with its PM and no project thread"
+  when:
+    - "the owner taps New thread on /projects/triage and picks Claude, then does the same and picks Codex, then archives the first"
+  then:
+    - "each pick opens /chat/<thread id> with no session started, the project page lists both threads apart from #chat-lead, and after the archive it lists one and offers Show 1 archived"
+- id: ontic.web.project.scn.routes_render
+  covers:
+    - ontic.web.project.req.routes
+  given:
+    - "a signed-in session and the project Support triage with slug triage"
+  when:
+    - "/projects, /projects/new and /projects/triage/edit each mount"
+  then:
+    - "they render the project list, an empty project form and the project form holding Support triage's values"
+- id: ontic.web.project.scn.tab_param
+  covers:
+    - ontic.web.project.req.routes
+  given:
+    - "Support triage with handover_from triage-chief"
+  when:
+    - "/projects/triage mounts, then /projects/triage?tab=timeline mounts"
+  then:
+    - "the first renders #tab-overview with aria-selected=true and the Overview sections; the second renders #tab-timeline with aria-selected=true and the Timeline list, and #tab-overview is not selected"
+- id: ontic.web.project.scn.handover_tab_rule
+  covers:
+    - ontic.web.project.req.handover_tab_rule
+  given:
+    - "Support triage with handover_from triage-chief, and Cedar UI redesign (slug cedar-ui) with no handover_from"
+  when:
+    - "/projects/triage mounts, then /projects/cedar-ui?tab=handover mounts"
+  then:
+    - "the triage page renders #tab-handover; the cedar-ui page renders no #tab-handover and shows Overview with #tab-overview selected"
+- id: ontic.web.project.scn.index_rows
+  covers:
+    - ontic.web.project.req.index
+  given:
+    - "Support triage led by Triage PM, and Vendor audit (slug vendor-audit) with no lead agent"
+  when:
+    - "/projects mounts"
+  then:
+    - "#project-row-triage links to /projects/triage, #project-row-vendor-audit reads 'no lead agent yet', and #new-project links to /projects/new"
+- id: ontic.web.project.scn.index_empty_and_error
+  covers:
+    - ontic.web.project.req.index
+  given:
+    - "a database with no projects, and in a second run a list query that raises"
+  when:
+    - "/projects mounts in each run"
+  then:
+    - "the first reads 'No projects yet.' with #new-project; the second shows one error line and a Retry control and no #project-row element"
+- id: ontic.web.project.scn.repo_sheet_read_only
+  covers:
+    - ontic.web.project.req.index
+  given:
+    - "a local repo in the catalog that no project tracks, whose repo node holds the fact 'Deploys from main'"
+  when:
+    - "/projects mounts and the owner taps the repo's row, then taps Track as project or Chat with <Name> PM"
+  then:
+    - "the repo lists under Repos with 'no lead agent yet', /projects?repo=<key> opens the sheet with its folder, key, domain tag, board status and the fact, and no projects, agents or changes row is written"
+    - "Track as project opens /projects/<slug>; Chat with <Name> PM makes the project and its PM and opens /chat/<pm-slug> with no session started, and a second Chat writes nothing"
+- id: ontic.web.project.scn.repo_filters_and_cap
+  covers:
+    - ontic.web.project.req.index
+  given:
+    - "17 personal local repos and one work repo, and a folder the catalog could not finish reading"
+  when:
+    - "/projects mounts, the owner taps Show all, picks Work, types a filter and taps Clear filters"
+  then:
+    - "Repos shows 15 rows and 'Show all 18 repos', then 18; Work shows the work repo alone with Clear filters; Clear filters brings both groups back"
+    - "the folder's failure shows Retry and Diagnose, and a repo the catalog read still opens its sheet"
+- id: ontic.web.project.scn.create_project
+  covers:
+    - ontic.web.project.req.project_form
+  given:
+    - "/projects/new with an empty form"
+  when:
+    - "the owner enters Name 'Vendor audit', Short name vendor-audit, Kind Unit and Domain Work, then submits Create project"
+  then:
+    - "Create project was disabled until Name and Short name held values; the project vendor-audit exists, written by a change attributed to the owner; the page lands on /projects/vendor-audit"
+- id: ontic.web.project.scn.short_name_taken
+  covers:
+    - ontic.web.project.req.project_form
+  given:
+    - "Support triage holds the short name triage"
+  when:
+    - "/projects/new submits Name 'Triage again' with Short name triage"
+  then:
+    - "the form says the short name is taken, and no projects row and no changes row is written"
+- id: ontic.web.project.scn.edit_keeps_short_name
+  covers:
+    - ontic.web.project.req.project_form
+  given:
+    - "/projects/triage/edit for Support triage with handover_from triage-chief"
+  when:
+    - "the form renders, the owner changes Name to 'Support triage desk', and a forged submit also sends short name triage-desk"
+  then:
+    - "Short name and Takes over from render read only, with 'Set when the project was created. It adds the Handover tab.' beside Takes over from; Save changes was disabled until the name changed; after the save the project is named Support triage desk and its slug is still triage"
+- id: ontic.web.project.scn.domain_refusal_on_edit
+  covers:
+    - ontic.web.project.req.form_domain_refusal
+  given:
+    - "Support triage in the work domain, led by Triage PM, which runs on Claude with the work profile, a work profile"
+  when:
+    - "the owner picks Personal on /projects/triage/edit, then a submit is pushed to the LiveView with domain personal"
+  then:
+    - "the form shows 'Work profiles never run personal projects. Triage PM runs on Claude, work, a work profile. Pick another lead, or move Triage PM to a personal profile first.' and Save changes stays disabled"
+    - "the pushed submit writes no changes row, and Support triage stays in the work domain with Triage PM as its lead"
+- id: ontic.web.project.scn.create_with_new_pm
+  covers:
+    - ontic.web.project.req.inline_pm
+  given:
+    - "/projects/new, and a second time a host with no personal profile installed"
+  when:
+    - "the owner names the project Vendor desk, picks Work or Personal and \"Create a new project manager\", and submits Create project"
+  then:
+    - "the project lands with Vendor desk PM as its lead, a chat agent of the project on a profile its domain allows"
+    - "on the host with no personal profile the Personal project still lands, with no lead and a message that names the missing profile"
+- id: ontic.web.project.scn.overview_sections
+  covers:
+    - ontic.web.project.req.overview_sections
+  given:
+    - "Support triage, led by Triage PM, linked to two person facts about Zuri Yale, one agent fact about Triage PM, decisions, tickets, artifacts and sources, and to no conversation"
+  when:
+    - "Overview renders at 1280 px and again at 390 px"
+  then:
+    - "Working now, Active decisions, People & machines, Agents, Artifacts and Sources render in that order, each row with its kind's glyph. People shows Zuri Yale once with their most recent visible role. Agents lists Triage PM with the agent glyph. No Conversations section renders and nothing scrolls sideways at 390 px"
+    - "the header's only filled button reads 'Chat with Triage PM' and links to /chat/triage-pm; at 1280 px #edit-project sits beside the crumb, and at 390 px the header overflow holds Upload, Refresh and #edit-project"
+- id: ontic.web.project.scn.repo_project_actions
+  covers:
+    - ontic.web.project.req.overview_sections
+  given:
+    - "a repo project with no lead and a bw board off the list, and a work repo project whose PM runs on a work profile and whose board the owner made personal"
+  when:
+    - "the owner taps Chat with <Name> PM, Pin to sidebar and Undo, Add board with a forged path and domain, Watch on Home, and Move project and PM to personal"
+  then:
+    - "the PM is made and its thread opens with no session; the rail pin flips and Undo puts it back; the catalog's folder joins the list in its classified domain, off Home, and the forged path does not; Watch on Home turns it on"
+    - "the project, its nodes and its PM move to personal in one tap and the refusal leaves"
+- id: ontic.web.project.scn.overview_empty
+  covers:
+    - ontic.web.project.req.overview_sections
+  given:
+    - "Vendor audit, led by Audit PM, with no facts"
+  when:
+    - "/projects/vendor-audit renders"
+  then:
+    - "it reads 'No facts yet. Upload a transcript, or ask Audit PM to add what it knows.' and renders no section"
+- id: ontic.web.project.scn.slack_source_names
+  covers:
+    - ontic.web.project.req.source_names
+  given:
+    - "Support triage with a fact valid from Oct 18 citing a message in C0BJ5MW8Y3Z, titled #support-triage, from Oct 19; a fact citing two messages from one DM in D0C77KN4DR8 with no title, both from Oct 29; and a fact citing both the channel message and the DM"
+  when:
+    - "Overview renders, then the channel fact's panel, then the list filtered to the DM source"
+  then:
+    - "the channel fact's row reads '#support-triage, Oct 19', the DM fact's row reads 'Direct message, Oct 29' once, the fact citing both reads one of them and 'and 1 more', and the Sources rows read '#support-triage, Oct 19' and 'Direct message, Oct 29'"
+    - "the panel shows '#support-triage' with Oct 19, and the filtered list's title reads '2 facts from a direct message, Oct 29'"
+    - "no page shows C0BJ5MW8Y3Z or D0C77KN4DR8"
+- id: ontic.web.project.scn.section_counts
+  covers:
+    - ontic.web.project.req.section_counts
+  given:
+    - "Support triage with two people facts, one decision fact and two Slack sources, all unreviewed"
+  when:
+    - "Overview renders, then ?review=unreviewed, then Confirm these 3"
+  then:
+    - "the People and Active decisions headings omit fact totals and Sources reads '2'"
+    - "the review list's title reads '3 unreviewed facts', then 'No unreviewed facts' with nothing under it saying so again"
+- id: ontic.web.project.scn.stats_counts_link
+  covers:
+    - ontic.web.project.req.stats_links
+  given:
+    - "Support triage with 5 unreviewed facts, 1 fact in an open conflict, 2 facts Triage PM changed after the owner confirmed them, no gone source, and the Slack channel source #triage-ops cited by 3 facts"
+  when:
+    - "Overview renders and each count's link is followed"
+  then:
+    - "the stats row shows 5 linking to ?review=unreviewed, 1 linking to ?review=conflict and 2 linking to ?review=changed, and no gone count"
+    - "the #triage-ops row in Sources shows 3 linking to ?source=<its id>"
+    - "each link lists exactly as many rows as its count"
+- id: ontic.web.project.scn.review_filters_list
+  covers:
+    - ontic.web.project.req.review_filters
+  given:
+    - "Support triage with f-7k2q9mx unreviewed citing #triage-ops, f-3h8z2wd confirmed citing bw-7q2 whose source is gone, and a retired row citing #triage-ops that an earlier correction replaced"
+  when:
+    - "the project page mounts with ?review=unreviewed, then ?review=gone, then ?source=<the #triage-ops id>"
+  then:
+    - "?review=unreviewed lists f-7k2q9mx only; ?review=gone lists f-3h8z2wd only; ?source= lists f-7k2q9mx only; the retired row is in no list"
+    - "tapping the f-7k2q9mx row opens its fact panel in place"
+- id: ontic.web.project.scn.review_filter_empty
+  covers:
+    - ontic.web.project.req.review_filters
+  given:
+    - "Support triage where every fact is confirmed"
+  when:
+    - "/projects/triage?review=unreviewed mounts"
+  then:
+    - "it shows 'No unreviewed facts' and lists no fact row"
+- id: ontic.web.project.scn.fact_panel_sources
+  covers:
+    - ontic.web.project.req.fact_panel
+  given:
+    - "f-7k2q9mx 'The Salesforce poller polls every 45 seconds', citing a Slack message in #triage-ops from Nov 20 with the excerpt 'poller runs every 45s for now', the upload teams-2026-11-18.vtt at offset 1840, and a bw-7q2 comment whose source is gone"
+  when:
+    - "/projects/triage?fact=f-7k2q9mx mounts"
+  then:
+    - "the panel shows the statement as unreviewed and three sources, each with its label, date and excerpt, none over 280 characters"
+    - "the Slack and upload sources have Open, and the upload's Open links to /files/<the upload source id>; the bw-7q2 source shows the source-gone mark and no Open"
+    - "a History disclosure and a Links section render, and each link opens its item"
+- id: ontic.web.project.scn.confirm_one_fact
+  covers:
+    - ontic.web.project.req.confirm
+  given:
+    - "unreviewed facts f-7k2q9mx and f-3h8z2wd in Support triage, a thread answer citing [[f-7k2q9mx]], and a confirmed fact f-9p4c1nb no agent changed"
+  when:
+    - "the owner taps Confirm in f-7k2q9mx's panel, and opens f-9p4c1nb's panel"
+  then:
+    - "one changes row attributed to the owner sets f-7k2q9mx's review to confirmed, f-3h8z2wd stays unreviewed, and the chip in the thread renders solid"
+    - "f-9p4c1nb's panel renders no Confirm"
+- id: ontic.web.project.scn.confirm_these_n
+  covers:
+    - ontic.web.project.req.confirm
+  given:
+    - "Support triage after the backfill with 12 unreviewed facts, 5 of them from the Slack source s-slack-1, and the digest pending item already settled by a thumbs up"
+  when:
+    - "/projects/triage?review=unreviewed&source=s-slack-1 renders and the owner taps \"Confirm these 5\", then Undo in its toast, then opens /projects/triage?review=unreviewed"
+  then:
+    - "the tap committed one change attributed to the owner that set exactly those 5 facts to confirmed, and the other 7 stayed unreviewed"
+    - "Undo committed one change that returned the 5 facts to unreviewed"
+    - "the list without the source filter then reads \"Confirm these 12\" and the settled digest confirmed none"
+- id: ontic.web.project.scn.correct_writes_history
+  covers:
+    - ontic.web.project.req.correct
+    - ontic.web.project.req.history_names
+  given:
+    - "f-5m2r8tq 'Salesforce poller stakeholder: Zuri Yale', unreviewed, written by Backfill"
+  when:
+    - "the owner opens its panel from /projects/triage?fact=f-5m2r8tq, taps Correct, types 'Priya Shah' and taps Save correction"
+  then:
+    - "the panel shows Priya Shah as confirmed, the Zuri Yale row has retired_at set, and History's last entry names the owner with 'Zuri Yale' and 'Priya Shah'"
+- id: ontic.web.project.scn.scenario_two_chip
+  covers:
+    - ontic.web.project.req.correct
+    - ontic.web.project.req.chip_states
+  given:
+    - "a Triage PM answer about the last meeting that cites [[f-5m2r8tq]] for 'Salesforce poller stakeholder: Zuri Yale'"
+  when:
+    - "the owner taps the chip, taps Correct, saves 'Priya Shah', and the answer re-renders"
+  then:
+    - "the chip opened the fact panel; the correction is in History with their name; the chip now reads 'Changed to Priya Shah'"
+- id: ontic.web.project.scn.correct_no_op
+  covers:
+    - ontic.web.project.req.correct
+  given:
+    - "f-7k2q9mx holding 45 seconds"
+  when:
+    - "the owner saves a correction of 45 seconds, then one of an empty value, then taps Correct and Cancel"
+  then:
+    - "no changes row is written and f-7k2q9mx still holds 45 seconds with its review unchanged"
+- id: ontic.web.project.scn.override_restores
+  covers:
+    - ontic.web.project.req.override
+  given:
+    - "f-7k2q9mx confirmed by the owner at 60 seconds, then replaced by Triage PM with 90 seconds citing a Slack message as evidence, and f-9p4c1nb confirmed and never changed by an agent"
+  when:
+    - "the owner taps Override in the panel of the current 90-second fact, and opens f-9p4c1nb's panel"
+  then:
+    - "the current fact holds 60 seconds with review confirmed, through one changes row attributed to the owner, and History keeps the 90-second value under the name Triage PM"
+    - "f-9p4c1nb's panel renders no Override"
+- id: ontic.web.project.scn.undo_fact_actions
+  covers:
+    - ontic.web.project.req.fact_undo
+  given:
+    - "f-7k2q9mx unreviewed at 45 seconds and f-3h8z2wd unreviewed"
+  when:
+    - "the owner corrects f-7k2q9mx to 60 seconds and taps Undo on the toast, then confirms f-3h8z2wd and taps Undo on that toast"
+  then:
+    - "each Undo commits a changes row whose undoes_change_id names the action's change"
+    - "the fact holds 45 seconds and is unreviewed again, f-3h8z2wd is unreviewed again, and each History lists the action and its undo"
+- id: ontic.web.project.scn.history_actor_names
+  covers:
+    - ontic.web.project.req.history_names
+  given:
+    - "a fact asserted by Backfill on Dec 1, replaced by Triage PM on Dec 3 and corrected by the owner on Dec 4"
+  when:
+    - "its History disclosure opens"
+  then:
+    - "three entries list in time order, reading Backfill, Triage PM and the owner with their dates and what changed, and no entry shows a UUID or a session id in place of a name"
+- id: ontic.web.project.scn.phone_sheet
+  covers:
+    - ontic.web.project.req.phone_sheet
+  given:
+    - "a 390 x 844 viewport on /projects/triage with the fact f-7k2q9mx, which Triage PM changed after the owner confirmed it, so Confirm, Correct and Override all apply"
+  when:
+    - "the owner taps its row, drags the sheet up, scrolls the body, presses Back, opens the sheet again and follows a Links item to another page; then the viewport widens to 1024 px and they open the fact again"
+  then:
+    - "the sheet opens about 540 px tall and drags to about 777 px; the header stays in place while the body scrolls; Confirm, Correct and Override sit pinned at the bottom in equal columns, each at least 44 px tall"
+    - "Back closes the sheet and leaves the route at /projects/triage; the route change also closes it; at 1024 px the panel renders inline"
+- id: ontic.web.project.scn.chip_states
+  covers:
+    - ontic.web.project.req.chip_states
+  given:
+    - "a thread answer citing [[f-7k2q9mx]] (unreviewed, source bw-7q2 comments), [[f-9p4c1nb]] (confirmed), [[f-5m2r8tq]] (corrected to Priya Shah), [[f-2w6j7kv]] (replaced), [[f-3h8z2wd]] (source gone) and [[f-zz9q4kq]], which no fact holds"
+  when:
+    - "the answer renders at 390 px and the owner taps each chip"
+  then:
+    - "the first chip reads 'bw-7q2 comments' and is dashed; f-9p4c1nb's is solid; f-5m2r8tq's reads 'Changed to Priya Shah'; f-2w6j7kv's is struck; f-3h8z2wd's carries the source-gone mark; the last reads 'Unknown fact f-zz9q4kq', quiet graphite behind a slashed glyph"
+    - "every chip but the unknown one opens a fact panel, and each chip's hit area is at least 44 px tall"
+- id: ontic.web.project.scn.upload_accepts
+  covers:
+    - ontic.web.project.req.uploads
+  given:
+    - "Support triage, with Ontic.Paths rooted in a tmp dir"
+  when:
+    - "the owner uploads teams-2026-11-18.vtt (3.2 MB) and notes.docx (400 KB) on the project page"
+  then:
+    - "each file shows its own progress, then lands under the uploads directory for triage as <uuid>-teams-2026-11-18.vtt and <uuid>-notes.docx"
+    - "each has one uploads row whose sha256 and size match the stored bytes, and exactly one source of kind upload pointing at it"
+- id: ontic.web.project.scn.upload_refuses
+  covers:
+    - ontic.web.project.req.uploads
+  given:
+    - "Support triage, with Ontic.Paths rooted in a tmp dir"
+  when:
+    - "the owner picks deck.pdf (1 MB) and allhands.vtt (21 MB)"
+  then:
+    - "both are refused inline, deck.pdf for its type and allhands.vtt for its size, and the uploads directory, the uploads table and the sources table gain nothing"
+- id: ontic.web.project.scn.upload_retention
+  covers:
+    - ontic.web.project.req.upload_retention
+  given:
+    - "an old upload with a row, an old orphan, a fresh orphan and a transcript image in the attachments store"
+  when:
+    - "the nightly backup succeeds"
+  then:
+    - "only the old orphan is removed, even if a symlink under uploads points into the attachments store"
+- id: ontic.web.project.scn.files_allowlist
+  covers:
+    - ontic.web.project.req.files_allowlist
+  given:
+    - "a tmp home with the vault, the uploads directory and ~/.config/ontic, and sources pointing at vault/field-notes/triage.html, ~/.config/ontic/ops.key, vault/../../.config/ontic/ops.key, and vault/link.txt, a symlink to ~/.config/ontic/ops.key"
+  when:
+    - "a signed-in session GETs /files/<id> for each source, and for an id no source has"
+  then:
+    - "the triage.html request gets 200; the other four get 404, and no response body holds any byte of ops.key"
+- id: ontic.web.project.scn.files_login_read_only
+  covers:
+    - ontic.web.project.req.files_login_read_only
+  given:
+    - "the upload source for teams-2026-11-18.vtt"
+  when:
+    - "a request with no session GETs /files/<its id>; a signed-in session sends POST and DELETE to it; a request with the ops bearer GETs it on 127.0.0.1:4849"
+  then:
+    - "the first redirects to sign-in with no file bytes; POST and DELETE are refused and the file's bytes and mtime and every table stay as they were; the agent endpoint does not serve the route"
+- id: ontic.web.project.scn.files_sandbox_offset
+  covers:
+    - ontic.web.project.req.files_sandbox
+  given:
+    - "notes.txt holding '<script>alert(1)</script>', vault/field-notes/triage.html holding a script tag, and a fact citing teams-2026-11-18.vtt at offset 1840"
+  when:
+    - "a signed-in session opens each through /files, the vtt through the fact panel's Open link"
+  then:
+    - "every response carries Content-Security-Policy with sandbox; notes.txt shows '<script>alert(1)</script>' as text; triage.html renders as HTML under the sandbox"
+    - "the Open link's fragment names an anchor that the served page places at the text starting at offset 1840"
+- id: ontic.web.project.scn.live_update
+  covers:
+    - ontic.web.project.req.live_updates
+  given:
+    - "/projects/triage open with the stats row at 5 unreviewed and f-7k2q9mx's panel open at 45 seconds"
+  when:
+    - "Triage PM's session asserts a new unreviewed fact for Support triage, and the owner corrects f-7k2q9mx to 60 seconds from a chip in their phone's thread"
+  then:
+    - "without a reload, the open page's stats row reads 6 unreviewed, the new fact's row appears in its section, and the open panel shows 60 seconds as confirmed"
+- id: ontic.web.project.scn.timeline_order
+  covers:
+    - ontic.web.project.req.timeline
+  given:
+    - "Support triage with the decision 'Poll every 60 seconds' on Dec 4 09:10, a fact change on Dec 2 14:00 and a decision on Nov 28; the owner's previous visit at Dec 3 18:40; and an Cedar UI redesign decision on Dec 4"
+  when:
+    - "/projects/triage?tab=timeline renders and the owner taps the Dec 2 entry"
+  then:
+    - "the list reads: December, the Dec 4 decision, You were here, the Dec 2 change, November, the Nov 28 decision; no Cedar UI redesign entry appears"
+    - "unreviewed entries use the same dashed kind mark as the fact panel"
+    - "the Dec 2 entry opens its fact panel in place"
+- id: ontic.web.project.scn.timeline_earlier
+  covers:
+    - ontic.web.project.req.timeline
+  given:
+    - "A project Timeline with more than 40 entries, and a fact with several shown entries"
+  when:
+    - "the owner taps Show earlier and opens that fact"
+  then:
+    - "the next page appends to the first and every shown entry about the open fact is current"
+- id: ontic.web.project.scn.timeline_empty
+  covers:
+    - ontic.web.project.req.timeline
+  given:
+    - "Vendor audit with no decisions and no fact changes"
+  when:
+    - "/projects/vendor-audit?tab=timeline renders"
+  then:
+    - "it shows the Timeline empty state and no You were here line"
+- id: ontic.web.project.scn.one_hop_fold
+  covers:
+    - ontic.web.project.req.one_hop_map
+  given:
+    - "the decision 'Poll every 60 seconds' with 15 direct links: 9 tickets, 4 people and 2 artifacts"
+  when:
+    - "its fact panel's Links section renders"
+  then:
+    - "the Links heading counts all 15 links and the map shows the decision connected to 4 people, 2 artifacts and one fold node showing 9 labeled 'tickets, folded'"
+- id: ontic.web.project.scn.one_hop_small
+  covers:
+    - ontic.web.project.req.one_hop_map
+  given:
+    - "one fact whose item has exactly 12 direct links and another whose item has 3, one of them the artifact 'Salesforce poller migration plan and rollback runbook for Q1'"
+  when:
+    - "each fact panel's Links section renders in a 360 px panel and the owner clicks the artifact node"
+  then:
+    - "the first draws 12 nodes and no fold node; the second draws 3; the artifact label is cut with an ellipsis while its accessible name holds the full title, and the click opens the artifact"
+- id: ontic.web.project.scn.no_whole_graph
+  covers:
+    - ontic.web.project.req.no_whole_graph
+  given:
+    - "ticket bw-9k1 linked to decision D, and D linked to 20 other items"
+  when:
+    - "bw-9k1's fact panel draws its map, and the project page, the panel and the Timeline render"
+  then:
+    - "the map draws D and none of D's other links, with at most 12 nodes around bw-9k1"
+    - "no element on those views expands the map or opens a view of the project's or the ontology's whole graph"
+- id: ontic.web.project.scn.nav_discoverability
+  covers:
+    - ontic.web.project.req.nav
+  given:
+    - "Support triage with an upload source on f-7k2q9mx"
+  when:
+    - "the nav test mounts /projects, /projects/triage and /projects/triage?fact=f-7k2q9mx, then /projects/triage/edit and /projects/new"
+  then:
+    - "it finds #project-row-triage and #new-project on /projects, #edit-project and #tab-handover on /projects/triage, and the upload's Open link to /files/<id> in the panel"
+    - "on each ProjectLive page the Projects place and Support triage are lit, and the crumbs read 'Projects / Support triage', 'Projects / Support triage / Edit' and 'Projects / New project'"
+```
+
+```spec-verification
+- kind: tagged_tests
+  covers:
+    - ontic.web.project.req.add_local_board
+    - ontic.web.project.req.board_links
+    - ontic.web.project.req.bw_workbench
+    - ontic.web.project.req.board_tab
+    - ontic.web.project.req.account_linking
+    - ontic.web.project.req.page_budget
+    - ontic.web.project.req.fact_retract
+    - ontic.web.project.req.routes
+    - ontic.web.project.req.handover_tab_rule
+    - ontic.web.project.req.index
+    - ontic.web.project.req.project_form
+    - ontic.web.project.req.form_domain_refusal
+    - ontic.web.project.req.inline_pm
+    - ontic.web.project.req.overview_sections
+    - ontic.web.project.req.source_names
+    - ontic.web.project.req.conversation_names
+    - ontic.web.project.req.section_counts
+    - ontic.web.project.req.stats_links
+    - ontic.web.project.req.review_filters
+    - ontic.web.project.req.fact_panel
+    - ontic.web.project.req.confirm
+    - ontic.web.project.req.correct
+    - ontic.web.project.req.override
+    - ontic.web.project.req.fact_undo
+    - ontic.web.project.req.history_names
+    - ontic.web.project.req.phone_sheet
+    - ontic.web.project.req.chip_states
+    - ontic.web.project.req.uploads
+    - ontic.web.project.req.upload_retention
+    - ontic.web.project.req.files_allowlist
+    - ontic.web.project.req.files_login_read_only
+    - ontic.web.project.req.files_sandbox
+    - ontic.web.project.req.live_updates
+    - ontic.web.project.req.timeline
+    - ontic.web.project.req.one_hop_map
+    - ontic.web.project.req.no_whole_graph
+    - ontic.web.project.req.nav
+    - ontic.web.project.req.fact_authoring_and_autonomy
+```

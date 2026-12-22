@@ -1,0 +1,7 @@
+#!/bin/sh
+# A fake agent-usage for tests. Put this directory first on the PATH given to
+# Ontic.Usage. It prints the file FAKE_AGENT_USAGE_OUT (nothing without one)
+# and exits FAKE_AGENT_USAGE_EXIT (default 0), whatever its arguments.
+
+[ -n "${FAKE_AGENT_USAGE_OUT:-}" ] && cat "$FAKE_AGENT_USAGE_OUT"
+exit "${FAKE_AGENT_USAGE_EXIT:-0}"

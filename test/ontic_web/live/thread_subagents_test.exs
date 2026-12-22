@@ -1,0 +1,326 @@
+defmodule OnticWeb.ThreadSubagentsTest do
+  # A harness's subagents on a thread, on the fake harness: the strip while
+  # they run, kept after their turn ends with the thread working, restored
+  # on a reload, and settled into their turn's Evidence when they finish
+  # or the session ends.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+
+  import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
+
+  alias Ontic.{Agents, FakeHarness, Projects, Runtime}
+
+  setup :register_and_log_in_owner
+
+  setup do
+    owner = self()
+    Ontic.ToolsHelpers.clean_secrets(%{})
+    Ontic.ToolsHelpers.seed!()
+    FakeHarness.setup()
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+
+    dir = Ontic.TestTmp.dir!("thread-subagents")
+
+    started =
+      fixture!(dir, "started.jsonl", [
+        %{
+          event: "tool_started",
+          call_id: "c-a",
+          name: "Agent",
+          input: %{"description" => "Read the sources", "subagent_type" => "Explore"}
+        },
+        %{
+          event: "work_started",
+          work_id: "w1",
+          name: "Read the sources",
+          agent_type: "Explore",
+          call_id: "c-a",
+          background: true
+        },
+        %{event: "tool_updated", call_id: "c-a", status: "completed", output: "launched"},
+        %{
+          event: "work_updated",
+          work_id: "w1",
+          tool_uses: 2,
+          tokens: 17_187,
+          last_action: "Bash"
+        },
+        %{event: "text_delta", message_id: "m-1", text: "An explorer is reading the sources."},
+        %{event: "message_done", message_id: "m-1"}
+      ])
+
+    done =
+      fixture!(dir, "done.jsonl", [
+        %{
+          event: "work_done",
+          work_id: "w1",
+          status: "completed",
+          summary: "Three sources read.",
+          tool_uses: 4,
+          duration_ms: 42_000
+        }
+      ])
+
+    %{agent: agent!(), started: started, done: done}
+  end
+
+  defp fixture!(dir, name, lines) do
+    path = Path.join(dir, name)
+    File.write!(path, Enum.map_join(lines, "\n", &Jason.encode!/1) <> "\n")
+    path
+  end
+
+  defp agent! do
+    u = System.unique_integer([:positive])
+    pm = Agents.current_version(Agents.get("triage-pm"))
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Subagents #{u}", slug: "subagents-#{u}", domain: :work})
+
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        # Keep the slug longer than a raw UUID regardless of the counter.
+        slug: "subagents-fixture-#{u}",
+        name: "Subagents #{u}",
+        kind: :chat,
+        project_id: project.id,
+        harness: pm.harness,
+        model: pm.model,
+        profile: pm.profile,
+        permission: pm.permission,
+        tools: pm.tools
+      })
+
+    agent
+  end
+
+  defp page(conn, agent, query \\ "") do
+    {:ok, view, _html} = live(conn, "/chat/" <> agent.slug <> query)
+
+    assert eventually(
+             fn -> :sys.get_state(view.pid).socket.assigns[:loading_history] == nil end,
+             5_000
+           )
+
+    view
+  end
+
+  defp say(view, text, mid),
+    do:
+      view |> element("#composer") |> render_hook("send", %{"text" => text, "message_id" => mid})
+
+  defp live_session!(agent) do
+    {:ok, id} = Runtime.start_session(agent, kind: :chat)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+    await_event(id, {:session_started, _})
+    id
+  end
+
+  @tag spec: [
+         "ontic.web.threads.req.subagent_strip",
+         "ontic.web.threads.req.subagent_evidence",
+         "ontic.runtime.session.req.subagent_state"
+       ]
+  test "a background subagent stays in the strip after its turn, keeps the thread working, survives a reload, and settles into its turn's Evidence",
+       %{conn: conn, agent: agent, started: started, done: done} do
+    id = live_session!(agent)
+    view = page(conn, agent)
+
+    say(view, "!replay #{started}", "m-start")
+    await_event(id, {:turn_done, _})
+
+    assert eventually(fn -> has_element?(view, "#subagent-strip #subagent-w1") end, 5_000)
+    assert has_element?(view, "#subagent-w1", "Read the sources")
+    assert has_element?(view, "#subagent-w1", "2 tools")
+    refute has_element?(view, "#entries #subagent-strip")
+    assert has_element?(view, "#thread-state[data-presence=working]")
+
+    # The turn's Evidence row names the subagent, and its Agent call is not
+    # counted again as a command.
+    assert has_element?(view, "#run-c-a-evidence", "Evidence · 1 subagent")
+
+    # Its progress redraws the strip and inserts no entry.
+    test = self()
+    pid = view.pid
+    handler = "subagent-inserts-#{inspect(test)}"
+
+    :telemetry.attach(
+      handler,
+      [:ontic, :thread, :insert],
+      fn _event, _measure, meta, _ ->
+        if self() == pid, do: send(test, {:inserted, meta.type})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    seq = :sys.get_state(view.pid).socket.assigns.state.seq + 1
+
+    stamped = %{
+      seq: seq,
+      at: DateTime.utc_now(),
+      event: {:work_updated, %{work_id: "w1", tool_uses: 5, last_action: "Read"}}
+    }
+
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Runtime.topic(id), {:session, id, {:event, stamped}})
+    assert eventually(fn -> has_element?(view, "#subagent-w1", "5 tools") end, 5_000)
+    refute_received {:inserted, _}
+
+    # A reload reads the live subagent from the session.
+    reloaded = page(conn, agent)
+    assert has_element?(reloaded, "#subagent-strip #subagent-w1", "Read the sources")
+    assert has_element?(reloaded, "#thread-state[data-presence=working]")
+
+    say(view, "!replay #{done}", "m-done")
+    await_event(id, {:work_done, %{work_id: "w1"}})
+
+    for v <- [view, reloaded] do
+      assert eventually(fn -> not has_element?(v, "#subagent-strip") end, 5_000)
+    end
+
+    await_event(id, {:turn_done, _})
+    assert eventually(fn -> has_element?(view, "#thread-state[data-presence=idle]") end, 5_000)
+
+    view |> element("#run-c-a-evidence") |> render_click()
+    assert has_element?(view, "#evidence-subagent-w1 [data-lamp=done]", "Done")
+    assert has_element?(view, "#evidence-subagent-w1", "Three sources read.")
+    assert has_element?(view, "#evidence-subagent-w1", "42s")
+  end
+
+  @tag spec: "ontic.web.threads.req.subagent_strip"
+  test "a session that ends stops the subagent still running and empties the strip",
+       %{conn: conn, agent: agent, started: started} do
+    id = live_session!(agent)
+    view = page(conn, agent)
+
+    say(view, "!replay #{started}", "m-start")
+    await_event(id, {:turn_done, _})
+    assert eventually(fn -> has_element?(view, "#subagent-w1") end, 5_000)
+
+    :ok = Runtime.end_session(id)
+    assert eventually(fn -> not has_element?(view, "#subagent-strip") end, 5_000)
+
+    view |> element("#run-c-a-evidence") |> render_click()
+    assert has_element?(view, "#evidence-subagent-w1 [data-lamp=quiet]", "Stopped")
+  end
+
+  ## The transcript drawer
+
+  defp transcript(truncated?) do
+    {:ok,
+     %{
+       truncated?: truncated?,
+       messages: [
+         %{message_id: "u1", role: :user, text: "Read the **sources**.", tools: [], at: nil},
+         %{
+           message_id: "a1",
+           role: :assistant,
+           text: "Reading them now.",
+           at: nil,
+           tools: [
+             %{
+               call_id: "t1",
+               name: "Bash",
+               input: %{"command" => "ls lib"},
+               output: "a.ex",
+               error: false
+             },
+             %{
+               call_id: "t2",
+               name: "Read",
+               input: %{"file_path" => "/x/missing.ex"},
+               output: "No such file",
+               error: true
+             }
+           ]
+         },
+         %{message_id: "a2", role: :assistant, text: "Three sources read.", tools: [], at: nil}
+       ]
+     }}
+  end
+
+  defp drawer_state(view, state),
+    do: has_element?(view, "#subagent-drawer-body[data-state=#{state}]")
+
+  @tag spec: "ontic.web.threads.req.subagent_transcript"
+  test "a strip row opens the subagent's transcript in its own drawer, read lazily, through each state and again when it finishes",
+       %{conn: conn, agent: agent, started: started, done: done} do
+    FakeHarness.put_env(FakeHarness, subagents: %{"w1" => {:error, :gone}})
+    id = live_session!(agent)
+    view = page(conn, agent)
+
+    say(view, "!replay #{started}", "m-start")
+    await_event(id, {:turn_done, _})
+    assert eventually(fn -> has_element?(view, "#subagent-w1[href]") end, 5_000)
+
+    view |> element("#subagent-w1") |> render_click()
+    assert_patch(view, "/chat/#{agent.slug}?subagent=w1")
+    render_async(view)
+
+    # Nothing saved yet: what comes next, and a way to look again.
+    assert has_element?(view, "#subagent-drawer[role=dialog]")
+    assert has_element?(view, "#subagent-w1[aria-current=true]")
+    assert has_element?(view, "#subagent-drawer-title", "Read the sources")
+    assert has_element?(view, "#subagent-drawer-caption [data-lamp=live]", "Running")
+    assert drawer_state(view, "unavailable")
+    assert has_element?(view, "#subagent-unavailable", "once the subagent saves it")
+    assert has_element?(view, "#subagent-refresh")
+    refute has_element?(view, "#evidence-drawer")
+
+    # Saved: the brief, the replies in prose and each call one line.
+    FakeHarness.put_env(FakeHarness, subagents: %{"w1" => transcript(true)})
+    view |> element("#subagent-check") |> render_click()
+    render_async(view)
+    assert drawer_state(view, "ok")
+    assert has_element?(view, "#subagent-truncated")
+    assert has_element?(view, "#subagent-message-0[data-role=user]", "Brief")
+    assert has_element?(view, "#subagent-message-0 strong", "sources")
+    assert has_element?(view, "#subagent-message-1-tool-0 summary", "ls lib")
+    assert has_element?(view, "#subagent-message-1-tool-0-output", "a.ex")
+    assert has_element?(view, "#subagent-message-1-tool-1[data-failed=true] summary", "Failed")
+
+    # A read that fails offers Retry and Diagnose.
+    FakeHarness.put_env(FakeHarness, subagents: %{"w1" => {:error, :eacces}})
+    view |> element("#subagent-refresh") |> render_click()
+    render_async(view)
+    assert drawer_state(view, "error")
+    assert has_element?(view, "#subagent-failure #subagent-retry")
+    assert has_element?(view, "#subagent-failure-diagnose")
+
+    # Its end reads the transcript again with no tap, and the head settles.
+    FakeHarness.put_env(FakeHarness, subagents: %{"w1" => transcript(false)})
+    say(view, "!replay #{done}", "m-done")
+    await_event(id, {:work_done, %{work_id: "w1"}})
+    assert eventually(fn -> render_async(view) && drawer_state(view, "ok") end, 5_000)
+    assert has_element?(view, "#subagent-drawer-caption [data-lamp=done]", "Done")
+    refute has_element?(view, "#subagent-truncated")
+    refute has_element?(view, "#subagent-refresh")
+
+    view |> element("#subagent-close") |> render_click()
+    assert_patch(view, "/chat/#{agent.slug}")
+    refute has_element?(view, "#subagent-drawer")
+
+    # Opening from Evidence drawer shows Back, and a deep link loads the transcript directly.
+    view |> element("#run-c-a-evidence") |> render_click()
+    view |> element("#evidence-subagent-w1-open") |> render_click()
+    assert_patch(view, "/chat/#{agent.slug}?evidence=run-c-a&subagent=w1")
+    render_async(view)
+    assert has_element?(view, "#evidence-drawer #subagent-messages")
+    assert has_element?(view, "#subagent-back[href='/chat/#{agent.slug}?evidence=run-c-a']")
+
+    view |> element("#subagent-back") |> render_click()
+    assert has_element?(view, "#evidence-subagents")
+
+    {:ok, cold, _html} = live(conn, "/chat/#{agent.slug}?subagent=w1")
+
+    assert eventually(
+             fn -> render_async(cold) && has_element?(cold, "#subagent-messages") end,
+             5_000
+           )
+
+    assert has_element?(cold, "#subagent-drawer #subagent-message-0", "Brief")
+  end
+end

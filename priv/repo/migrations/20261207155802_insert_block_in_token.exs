@@ -1,0 +1,62 @@
+defmodule Ontic.Repo.Migrations.InsertBlockInToken do
+  # dur-block-in (ontic.web.threads.req.paced_page), the fade of a streaming reply's new blocks,
+  # joined the seed after the look store was made, so a store the look
+  # migration filled before then lacks it. This inserts it when the store
+  # lacks it, with the seed's value, as one ledgered change by
+  # {:system, :look_seed}. A store made later already holds it, and this
+  # inserts nothing. No look version is written: the token is new, not
+  # changed, so Undo and Restore have nothing to walk back.
+  use Ecto.Migration
+
+  alias Ontic.Look.Seed
+
+  @names ~w(dur-block-in)
+
+  def up do
+    %{rows: rows} =
+      repo().query!("SELECT name FROM look_tokens WHERE name = ANY($1)", [@names])
+
+    have = List.flatten(rows)
+
+    case Enum.filter(Seed.tokens(), &(&1.name in @names and &1.name not in have)) do
+      [] ->
+        :ok
+
+      tokens ->
+        ledgered(fn ->
+          repo().insert_all(
+            "look_tokens",
+            for token <- tokens do
+              token
+              |> Map.take([:name, :group, :sub, :use, :light, :dark, :value, :min, :max])
+              |> Map.put(:type, Atom.to_string(token.type))
+            end
+          )
+        end)
+    end
+  end
+
+  # The row stays on rollback. look_tokens is append-only (its trigger
+  # refuses every DELETE), and an older release reads an extra token fine.
+  def down, do: :ok
+
+  # Plain inserts, as the look migration writes v1, so a column a later
+  # migration adds never breaks this one.
+  defp ledgered(fun) do
+    change_id = Ecto.UUID.bingenerate(version: 7)
+
+    repo().insert_all("changes", [
+      %{
+        id: change_id,
+        actor_kind: "system",
+        actor_id: "look_seed",
+        reason: "the streaming fade, from the seed",
+        at: NaiveDateTime.utc_now()
+      }
+    ])
+
+    repo().query!("SELECT set_config('ontic.change_id', $1, true)", [Ecto.UUID.load!(change_id)])
+    fun.()
+    repo().query!("SELECT set_config('ontic.change_id', '', true)")
+  end
+end

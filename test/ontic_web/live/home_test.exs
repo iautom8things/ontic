@@ -1,0 +1,1684 @@
+Code.require_file("../../ontic/attention/attention_helper.exs", __DIR__)
+Code.require_file("../../ontic/backfill/backfill_helper.exs", __DIR__)
+
+defmodule OnticWeb.HomeTest do
+  # Home at / on the fakes: bw from Ontic.AttentionFakes, mcpd and Slack
+  # through the goldens' stub, sessions on the fake harness. async: false:
+  # the bw implementation, mcpd's poller, home's store and the fake harness
+  # are global.
+  # async: false -- drives the global Mcpd.Poller, Attention.Store, and Bw.Store singletons
+  use OnticWeb.ConnCase, async: false
+
+  @moduletag :web_pages
+
+  import Ecto.Query
+  import Phoenix.LiveViewTest
+  import Ontic.AttentionFakes
+  import Ontic.RuntimeCase, only: [eventually: 2, env_pm!: 0]
+  import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2, ctx: 1, use_secrets: 1, put_env: 2]
+
+  alias Ontic.{
+    Attention,
+    FakeHarness,
+    Ledger,
+    Ontology,
+    Pending,
+    Repo,
+    Runtime,
+    ScratchMcpd,
+    Tools
+  }
+
+  alias Ontic.Attention.{Ack, Row}
+  alias Ontic.Holds.{Hold, Sender}
+  alias Ontic.Ontology.Fact
+  alias Ontic.Pending.Item
+  alias Ontic.Sessions.{Session, Turn}
+  alias OnticWeb.{ObjectComponents, ThreadLive}
+  alias OnticWeb.ThreadLive.{Home, Thread}
+
+  @prod hd(
+          for c <- ScratchMcpd.golden!("cards_list")["response"]["body"]["cards"],
+              c["risk"] == "high",
+              do: c
+        )
+
+  defmodule UnsyncedBw do
+    @behaviour Ontic.Bw
+
+    @impl Ontic.Bw
+    defdelegate run(args), to: Ontic.AttentionFakes.Bw
+
+    @impl Ontic.Bw
+    def url(_board, _id), do: :bare
+  end
+
+  setup :register_and_log_in_owner
+
+  setup do
+    use_secrets(impl: Ontic.ToolsHelpers)
+    seeded = seed!()
+    fake = FakeHarness.setup()
+    fresh_store!()
+
+    # The seeds open the triage handover's steps; these tests start from
+    # an empty queue.
+    for item <- Pending.list_open(DateTime.utc_now()),
+        do: {:ok, _} = Pending.settle(:owner, item.id)
+
+    on_exit(fn ->
+      for {_, pid, _, _} <- DynamicSupervisor.which_children(Ontic.Runtime.SessionSupervisor),
+          do: DynamicSupervisor.terminate_child(Ontic.Runtime.SessionSupervisor, pid)
+    end)
+
+    {:ok, s: seeded, log: fake.log}
+  end
+
+  @tag spec: "ontic.web.threads.req.approval_object"
+  @tag spec: "ontic.helpers.soft_limit"
+  test "a helper request offers all four choices in Home and the thread", %{conn: conn, s: s} do
+    mcpd!(fn -> [] end)
+    assert {:ok, _} = Ontic.Settings.put_limits(:owner, %{"helper_cap" => 1}, 0)
+    {:ok, pm} = Runtime.start_session(s.pm, kind: :chat)
+    session = Repo.get!(Session, pm)
+
+    assert {:ok, %{hold: ref}} =
+             Ontic.Holds.open_limit(
+               session,
+               "helpers.council",
+               %{
+                 "setting" => "helper_cap",
+                 "label" => "helpers",
+                 "running" => 0,
+                 "needed" => 2,
+                 "limit" => 1
+               },
+               "council-limit-digest"
+             )
+
+    view = home(conn) |> open_row("ask-" <> ref)
+    {:ok, thread, _} = live(conn, ~p"/chat/triage-pm")
+    assert eventually(fn -> has_element?(thread, "#ask-#{ref}-deny") end, 5000)
+
+    for {page, prefix} <- [{view, "object-"}, {thread, ""}] do
+      object = "##{prefix}ask-#{ref}"
+      assert has_element?(page, object <> "-deny", "Deny")
+      assert has_element?(page, object <> "-allow-once", "Allow once")
+      assert has_element?(page, object <> "-allow-session", "Allow for this session")
+      assert has_element?(page, object <> "-raise-limit", "Raise to 2 permanently")
+    end
+
+    view |> element("#object-ask-#{ref}-raise-limit") |> render_click()
+    assert Ontic.Helpers.cap() == 2
+    assert Ontic.Holds.get(ref).status == :approved
+  end
+
+  ## Helpers
+
+  defp home(conn) do
+    {:ok, view, _html} = live(conn, ~p"/")
+    render_async(view)
+    view
+  end
+
+  @tag spec: "ontic.agents.harness_confirm_mid_turn"
+  test "Home cancels, rechecks opt-in and restores Run free once", %{conn: conn} do
+    alias Ontic.NativeRestore
+    mcpd!(fn -> [] end)
+    item = NativeRestore.change!()
+    id = Row.dom_id(["item", item.id])
+    object = "#object-" <> id
+    view = home(conn) |> open_row(id)
+
+    view |> element(object <> "-restore") |> render_click()
+    view |> element(object <> "-cancel") |> render_click()
+    render_click(view, "att_confirm_restore", %{"row" => id})
+    assert %{n: 2, permission: :ask} = NativeRestore.current()
+
+    view |> element(object <> "-restore") |> render_click()
+    NativeRestore.revoke!()
+    view |> element(object <> "-confirm") |> render_click()
+    assert Pending.get(item.id).status == :open
+    assert %{n: 2, permission: :ask} = NativeRestore.current()
+
+    NativeRestore.opt_in!()
+    view |> element(object <> "-restore") |> render_click()
+    view |> element(object <> "-confirm") |> render_click()
+    render_click(view, "att_confirm_restore", %{"row" => id})
+    assert %{n: 3, harness: :claude, permission: :run_free} = NativeRestore.current()
+    assert Pending.get(item.id).status == :settled
+  end
+
+  defp row(kind), do: Enum.find(Attention.state().rows, &(&1.kind == kind))
+
+  # A folded Waiting on you row opens its object in its own place.
+  defp open_row(view, id) do
+    if has_element?(view, "#waiting-row-#{id}[data-open=false]"),
+      do: view |> element("#waiting-row-#{id}-open") |> render_click()
+
+    view
+  end
+
+  # An open row's object folds back into its index row from its title.
+  defp fold_row(view, id) do
+    view |> element("#waiting-row-#{id}[data-open=true] [data-row-toggle]") |> render_click()
+    view
+  end
+
+  # The words an element shows, without its ids and attributes.
+  defp visible(view, selector),
+    do: view |> element(selector) |> render() |> LazyHTML.from_fragment() |> LazyHTML.text()
+
+  defp board, do: Path.join(Ontic.TestTmp.dir!("boards"), "triage")
+
+  defp item!(kind, summary, refs, opts \\ []) do
+    {:ok, {_change, item}} =
+      Ledger.transact({:system, :test}, "Raised #{kind}", fn _change ->
+        {:ok,
+         Repo.insert!(%Item{
+           kind: kind,
+           summary: summary,
+           refs: refs,
+           project_id: Keyword.get(opts, :project_id),
+           inserted_at: Keyword.get(opts, :at, DateTime.utc_now())
+         })}
+      end)
+
+    item
+  end
+
+  defp fact!(s, value, review) do
+    {:ok, node} =
+      Ontology.create_node(:owner, %{
+        kind: :person,
+        name: "Zuri #{value}",
+        project_id: s.triage.id
+      })
+
+    {:ok, %{fact: fact}} =
+      Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "note",
+        value: value,
+        project_id: s.triage.id
+      })
+
+    {:ok, {_, fact}} =
+      Ledger.transact(:owner, "Set the review for the test", fn _ ->
+        {:ok, fact |> Ecto.Changeset.change(review: review) |> Repo.update!()}
+      end)
+
+    fact
+  end
+
+  defp review(fact), do: Repo.get!(Fact, fact.id).review
+
+  defp draft!(session, cites) do
+    {:ok, %{hold: ref}} =
+      Tools.call(ctx(session), "outbox.draft", %{
+        "kind" => "slack_reply",
+        "to" => "C0CASETRIAGE",
+        "thread_ts" => "1764838800.000100",
+        "to_label" => "the #support-triage thread",
+        "body" => "Zuri, the poller fix ships Thursday.",
+        "cites" => cites
+      })
+
+    Repo.get_by!(Hold, ref: ref)
+  end
+
+  defp set!(hold, fields) do
+    {:ok, _} =
+      Ledger.transact(:owner, "Set for the test", fn _ ->
+        {:ok, Repo.update_all(from(h in Hold, where: h.id == ^hold.id), set: fields)}
+      end)
+
+    Repo.get!(Hold, hold.id)
+  end
+
+  defp card(id, opts) do
+    Map.merge(
+      %{
+        "id" => id,
+        "client" => "claude",
+        "hold" => nil,
+        "risk" => "normal",
+        "title" => "Write to the annex db",
+        "mount" => "sql-mcp",
+        "tool" => "query",
+        "digest" => "sha256:" <> String.duplicate("dd44", 16),
+        "submitted_at" => "2026-12-04T09:00:00.000000Z"
+      },
+      Map.new(opts, fn {k, v} -> {to_string(k), v} end)
+    )
+  end
+
+  # mcpd lists the cards until a decide names one, which leaves the list.
+  defp cards!(cards, handlers \\ %{}) do
+    {:ok, list} = Agent.start_link(fn -> cards end)
+
+    decide = fn body ->
+      Agent.update(list, fn cards ->
+        Enum.reject(
+          cards,
+          &(&1["id"] == body["card"] or (&1["hold"] != nil and &1["hold"] == body["hold"]))
+        )
+      end)
+
+      ScratchMcpd.decide_golden(body)
+    end
+
+    mcpd!(
+      fn -> [] end,
+      Map.merge(
+        %{
+          cards: fn -> %{"cards" => Agent.get(list, & &1), "draining" => false} end,
+          decide: decide
+        },
+        handlers
+      )
+    )
+  end
+
+  defp usage!(rows) do
+    file = Path.join(Ontic.TestTmp.dir!("agent-usage"), "out.json")
+
+    File.write!(
+      file,
+      Jason.encode!(
+        for {tool, profile, used} <- rows,
+            do: %{
+              "tool" => tool,
+              "profile" => profile,
+              "window" => "7d",
+              "used_percent" => used,
+              "state" => "ok"
+            }
+      )
+    )
+
+    bin = Path.expand("../../support/bin", __DIR__)
+
+    put_env(Ontic.Usage,
+      env: [{"PATH", bin <> ":" <> System.get_env("PATH", "")}, {"FAKE_AGENT_USAGE_OUT", file}]
+    )
+  end
+
+  defp wait(fun), do: assert(eventually(fun, 5_000))
+
+  # The page's own title; the root layout adds " · Ontic" (shell_test).
+  defp title(view), do: view |> page_title() |> String.replace_suffix(" · Ontic", "")
+
+  # The fake's starts and prompts for one agent's sessions.
+  defp starts(log, agent),
+    do:
+      Enum.filter(
+        FakeHarness.starts(log),
+        &(Repo.get!(Session, &1["session"]).agent_id == agent.id)
+      )
+
+  defp prompts(log, agent),
+    do:
+      Enum.filter(
+        FakeHarness.prompts(log),
+        &(Repo.get!(Session, &1["session"]).agent_id == agent.id)
+      )
+
+  defp flush(acc \\ []) do
+    receive do
+      message -> flush([message | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  ## The index and one tap
+
+  @tag spec: "ontic.web.shell.req.home_hero"
+  @tag spec: "ontic.attention.index_primary_actions"
+  @tag spec: "ontic.web.shell.req.one_orange"
+  @tag spec: "ontic.web.shell.req.lamps"
+  @tag spec: "ontic.web.shell.req.meaning_first"
+  @tag spec: "ontic.attention.scn.index_buttons"
+  @tag spec: "ontic.attention.scn.one_tap_from_index"
+  @tag spec: "ontic.attention.morning_one_tap"
+  @tag spec: "ontic.attention.title_count"
+  @tag spec: "ontic.attention.scn.title_counts_rows"
+  @tag spec: "ontic.web.shell.req.plain_copy"
+  test "the hero reads the count in turn ink over the one index, where each item shows once",
+       %{conn: conn} do
+    item!(:report, "Triage PM: filed bw-5t1 for 429 retries", %{})
+
+    item!(
+      :unguarded_session,
+      "Bash ran without the safety check, so Ontic now checks each tool before it runs.",
+      %{}
+    )
+
+    Attention.refresh()
+    view = home(conn)
+    %{count: n, rows: rows} = Attention.state()
+
+    assert has_element?(view, "#home-lead.text-large.font-bold", "#{n} things need you.")
+    assert has_element?(view, "#home-lead #home-count.text-turn-ink", "#{n}")
+    assert has_element?(view, "#home-lead + #waiting-on-you")
+
+    # No list of objects follows the index: an open item's object stands
+    # in its own row, a folded one has none, and none shows twice.
+    doc = view |> render() |> LazyHTML.from_fragment()
+    refute has_element?(view, ~s([id^="objects-"]))
+    assert Enum.any?(rows, &has_element?(view, "#waiting-row-#{&1.id}[data-open=true]"))
+    assert Enum.any?(rows, &has_element?(view, "#waiting-row-#{&1.id}[data-open=false]"))
+
+    for row <- rows do
+      objects = doc |> LazyHTML.query(~s([id="object-#{row.id}"])) |> Enum.count()
+
+      in_row =
+        doc |> LazyHTML.query(~s(#waiting-row-#{row.id} [id="object-#{row.id}"])) |> Enum.count()
+
+      assert objects == in_row and objects <= 1
+    end
+  end
+
+  @tag spec: "ontic.attention.scn.all_clear"
+  @tag spec: "ontic.web.shell.req.waiting_count"
+  @tag spec: "ontic.web.shell.req.document_title"
+  @tag spec: "ontic.web.shell.scn.one_count_everywhere"
+  @tag spec: "ontic.web.shell.scn.page_titles"
+  test "each index row's own button settles it in one tap, and every page counts down to All clear",
+       %{conn: conn, s: s} do
+    triage = board()
+    fake_bw!(%{triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])]})
+    cards!([card("ap_dbmcp", [])])
+    fact = fact!(s, "ships Thursday", :unreviewed)
+    item!(:report, "Triage PM: filed bw-5t1 for 429 retries", %{"fact_ids" => [fact.id]})
+    Attention.refresh()
+
+    view = home(conn)
+    {:ok, look, _html} = live(conn, ~p"/look")
+
+    # LiveViewTest reads the disconnected title until the first pushed diff.
+    assert :sys.get_state(view.pid).socket.assigns.page_title == "(3) Chief of staff"
+    assert :sys.get_state(look.pid).socket.assigns.page_title == "(3) Look and themes"
+    assert has_element?(view, "#nav-home-count", "3")
+    assert has_element?(look, "#tab-threads-count", "3")
+
+    card_row = row(:card).id
+    report_row = row(:report).id
+    bw_row = row(:bw).id
+
+    assert has_element?(view, "#waiting-row-#{card_row}-approve", "Approve")
+    assert has_element?(view, "#waiting-row-#{report_row}-thumbs")
+    assert has_element?(view, "#waiting-row-#{bw_row}-mark")
+
+    view |> element("#waiting-row-#{card_row}-approve") |> render_click()
+
+    assert_receive {:mcpd, :ontic,
+                    %{
+                      path: "/ontic/cards/decide",
+                      body: %{"card" => "ap_dbmcp", "decision" => "approve"}
+                    }}
+
+    view |> element("#waiting-row-#{report_row}-thumbs") |> render_click()
+    assert review(fact) == :confirmed
+
+    view |> element("#waiting-row-#{bw_row}-mark") |> render_click()
+
+    assert has_element?(view, "#home-lamp", "All clear")
+    assert has_element?(view, "#home-line", "Nothing waits on you.")
+    assert title(view) == "Chief of staff"
+    refute has_element?(view, "#nav-home-count")
+    wait(fn -> title(look) == "Look and themes" end)
+    refute has_element?(look, "#tab-threads-count")
+  end
+
+  @tag spec: "ontic.attention.index_primary_actions"
+  @tag spec: "ontic.attention.scn.every_row_tap"
+  @tag spec: "ontic.handover.item_opens_row"
+  test "every index row's title does something: handover rows open the Handover tab, the rest open in place",
+       %{conn: conn, s: s} do
+    triage = board()
+    fake_bw!(%{triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])]})
+    mcpd!(fn -> [conversation("C0CASETRIAGE", "channel", "1765000100.000200")] end)
+
+    step =
+      item!(:handover_step, "Write your 10 questions for Support triage.", %{},
+        project_id: s.triage.id
+      )
+
+    grade = item!(:grade_run, "Grade the acceptance run", %{}, project_id: s.triage.id)
+    Attention.refresh()
+
+    # A navigate link ends the page it was tapped on, so each gets its own.
+    for item <- [step, grade] do
+      id = Row.dom_id(["item", item.id])
+
+      assert {:error, {:live_redirect, %{to: to}}} =
+               conn |> home() |> element("#waiting-row-#{id}-open") |> render_click()
+
+      assert to == ObjectComponents.handover_href(item, s.triage.slug)
+    end
+
+    view = home(conn)
+
+    # A handover row's title is its way to the tab; it never opens here.
+    for item <- [step, grade] do
+      id = Row.dom_id(["item", item.id])
+      assert has_element?(view, "#waiting-row-#{id}-open[href]")
+      refute has_element?(view, "#object-#{id}")
+    end
+
+    # The reveal rides the patch that opens the object in its row, so the
+    # page scrolls to it open.
+    for kind <- [:bw, :slack] do
+      id = row(kind).id
+      refute has_element?(view, "#object-#{id}")
+      view |> element("#waiting-row-#{id}-open") |> render_click()
+      assert has_element?(view, "#waiting-row-#{id}[data-open=true] #object-#{id}")
+      assert_push_event(view, "att_reveal", %{id: "object-" <> ^id})
+    end
+
+    refute has_element?(view, "#home-lamp[phx-click]")
+  end
+
+  @tag spec: "ontic.attention.local_greeting"
+  test "the lead line greets by the hour on this machine's clock" do
+    at = fn hour ->
+      {today, _time} = :calendar.local_time()
+      [utc | _] = :calendar.local_time_to_universal_time_dst({today, {hour, 3, 0}})
+      utc |> NaiveDateTime.from_erl!() |> DateTime.from_naive!("Etc/UTC")
+    end
+
+    assert Home.greeting(at.(11)) == "Morning"
+    assert Home.greeting(at.(13)) == "Afternoon"
+    assert Home.greeting(at.(19)) == "Evening"
+
+    # The same instant written at UTC+05:00 greets the same.
+    utc = at.(11)
+    wall = utc |> DateTime.add(5, :hour) |> DateTime.to_naive()
+
+    %DateTime{} = shifted = DateTime.from_naive!(wall, "Etc/UTC")
+    plus_five = %{shifted | time_zone: "Etc/GMT-5", zone_abbr: "+05", utc_offset: 5 * 3600}
+
+    assert DateTime.compare(plus_five, utc) == :eq
+    assert Home.greeting(plus_five) == "Morning"
+  end
+
+  ## bw and Slack
+
+  @tag spec: "ontic.tools.bw_configured_boards"
+  test "Home offers both board domains and Add as work lets the PM retry", %{conn: conn, s: s} do
+    path = Ontic.TestTmp.board!(board())
+    fake_bw!(%{path => [ticket("bw-2x8", "Review launch dates", ["needs-owner"])]}, listed: [])
+    caller = ctx(session!(s.pm, %{}))
+
+    assert {:error, {:unlisted_board, ^path}} =
+             Ontic.Bw.list(caller.actor, path, %{scope: caller.scope})
+
+    view = home(conn)
+    object = "#object-" <> row(:proposal).id
+    assert has_element?(view, object <> ~s(-add-work [data-domain="work"].text-domain-work))
+
+    assert has_element?(
+             view,
+             object <> ~s(-add-personal [data-domain="personal"].text-domain-personal)
+           )
+
+    assert has_element?(view, object <> ~s(-requested-domain[data-domain="work"]))
+    view |> element(object <> "-add-work") |> render_click()
+    refute has_element?(view, object <> "-add-work")
+
+    assert Ontic.Bw.Boards.domain(path) == :work
+
+    assert {:ok, [%{"id" => "bw-2x8"}]} =
+             Ontic.Bw.list(caller.actor, path, %{scope: caller.scope})
+  end
+
+  @tag spec: "ontic.attention.bw_collapsed_actions"
+  @tag spec: "ontic.attention.scn.bw_collapsed"
+  @tag spec: "ontic.attention.scn.mark_handled_bw"
+  @tag spec: "ontic.attention.slack_never_replies"
+  @tag spec: "ontic.attention.scn.hand_to_pm_slack"
+  @tag spec: "ontic.attention.scn.no_gated_write"
+  @tag spec: "ontic.attention.acks_through_ledger"
+  test "a bw row carries Mark handled and opens to Open, Hand to PM and Mark handled; Hand to PM on Slack sends a pointer and nothing to Slack",
+       %{conn: conn, log: log} do
+    triage = board()
+
+    bw_ticket =
+      ticket("bw-2x8", "breaker thresholds", ["needs-owner"])
+      |> Map.put("description", "**Compare** the limit.\n\n## Next steps\n\nCheck the report.")
+
+    fake_bw!(%{triage => [bw_ticket]}, listed: [{triage, :work}])
+
+    mcpd!(fn ->
+      [conversation("D0ZURI", "im", "1765184500.000100", text: "can you look at the poller")]
+    end)
+
+    Attention.refresh()
+
+    view = home(conn)
+    bw = "#object-" <> row(:bw).id
+    index = "#waiting-row-" <> row(:bw).id
+    slack = "#object-" <> row(:slack).id
+
+    assert has_element?(view, index <> "-open", ~r/^\s*breaker thresholds\s+bw-2x8/)
+    assert has_element?(view, index <> "-open .font-mono", "bw-2x8")
+    assert has_element?(view, index <> "-mark", "Mark handled")
+    refute has_element?(view, bw)
+
+    open_row(view, row(:bw).id)
+    assert has_element?(view, bw <> " [data-lamp=turn]", "Your call")
+
+    assert has_element?(
+             view,
+             bw <> "-open[type=button][data-kind=quiet]",
+             ~r/^\s*Open ticket\s*$/
+           )
+
+    # Open ticket leads; the others draw tertiary, never louder than the title.
+    assert has_element?(view, bw <> "-hand[data-kind=ghost]", "Hand to PM")
+    assert has_element?(view, bw <> "-mark[data-kind=ghost]", "Mark handled")
+    assert has_element?(view, bw <> "-body [data-domain=work]", "Work")
+    assert has_element?(view, bw <> "-body p", "Compare the limit.")
+    refute has_element?(view, bw <> "-body p", "## Next steps")
+    assert has_element?(view, bw <> "-checked", ~r/^Checked /i)
+    assert has_element?(view, bw <> "-github[href='https://bw.test/bw-2x8']", "Open on GitHub")
+
+    view |> open_row(row(:slack).id) |> element(slack <> "-hand") |> render_click()
+
+    pm = Ontic.Agents.get("triage-pm")
+    wait(fn -> length(starts(log, pm)) == 1 end)
+    wait(fn -> prompts(log, pm) != [] end)
+    [prompt] = prompts(log, pm)
+    assert prompt["text"] =~ "conversation D0ZURI, newest message ts 1765184500.000100"
+    refute prompt["text"] =~ "poller"
+
+    for {:mcpd, :tools_call, call} <- flush(), do: assert(call.name == "slack_unreads")
+    refute_received {:mcpd, :waiting, _pid, _call}
+
+    view |> element(bw <> "-mark") |> render_click()
+
+    assert [%Ack{kind: :bw, key: key}, %Ack{kind: :slack, key: "D0ZURI"}] =
+             Repo.all(from a in Ack, order_by: a.kind)
+
+    assert key == triage <> "#bw-2x8"
+    assert Attention.refresh().rows == []
+    assert has_element?(view, "#home-lamp", "All clear")
+  end
+
+  @tag spec: "ontic.attention.one_board_fails"
+  @tag spec: "ontic.attention.scn.one_board_fails"
+  test "one failing board costs only its own tickets, and its lamp's sheet names the board",
+       %{conn: conn} do
+    triage = board()
+    birch = Path.join(Ontic.TestTmp.dir!("boards"), "birch")
+
+    fake_bw!(%{
+      triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])],
+      birch => [ticket("ar-4c1", "check the release", ["human"])]
+    })
+
+    raise_on!(birch)
+    Attention.refresh(only: :bw)
+
+    view = home(conn)
+    assert %Row{data: %{ticket: %{id: "bw-2x8"}}} = bw = row(:bw)
+    assert [^bw] = Enum.filter(Attention.state().rows, &(&1.kind == :bw))
+    assert has_element?(view, "#waiting-row-#{bw.id}-mark")
+    refute has_element?(view, "#waiting-row-#{bw.id}-mark[disabled]")
+    assert has_element?(view, "button#lamp-bw", "bw board not answering")
+
+    view |> element("#lamp-bw") |> render_click()
+    assert has_element?(view, "#source-sheet[data-source=bw]", "A bw board is not answering")
+    assert has_element?(view, "#source-sheet-words", "missing until bw can read it")
+    assert has_element?(view, "#source-sheet-error", birch <> ": bw failed")
+  end
+
+  @tag spec: "ontic.attention.failing_source_lamp"
+  @tag spec: "ontic.attention.scn.lamp_sheet_retry"
+  @tag spec: "ontic.web.shell.req.current_state"
+  @tag spec: "ontic.attention.scn.slack_fails"
+  @tag spec: "ontic.attention.scn.two_lamps_retry"
+  test "each failing lamp opens a sheet that names the error, and Retry reads only that source",
+       %{conn: conn} do
+    triage = board()
+    fake_bw!(%{triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])]})
+    raise_on!(triage)
+
+    {:ok, slack} = Agent.start_link(fn -> 0 end)
+    {:ok, cards} = Agent.start_link(fn -> {503, %{"error" => "mcpd is restarting"}} end)
+
+    mcpd!(
+      fn ->
+        Agent.update(slack, &(&1 + 1))
+
+        {:error,
+         "Error: Slack authentication unavailable: could not read secret 'op://Private/Slack Tokens/XOXC': error initializing client: authorization timeout."}
+      end,
+      %{cards: fn -> Agent.get(cards, & &1) end}
+    )
+
+    Attention.refresh()
+    view = home(conn)
+
+    assert has_element?(view, "button#lamp-bw", "bw not answering")
+    assert has_element?(view, "button#lamp-slack", "Slack not answering")
+    assert has_element?(view, "button#lamp-mcpd", "mcpd not answering")
+    refute has_element?(view, "#source-sheet")
+
+    view |> element("#lamp-slack") |> render_click()
+    assert has_element?(view, "#source-sheet[data-source=slack]")
+    # The sheet floats over Home in the shared sheet: under the lamp on the
+    # desk, a bottom sheet on the phone, never in the page's flow.
+    assert has_element?(
+             view,
+             "section#source-sheet[role=dialog][phx-hook$=Overlay][data-anchor='#lamp-slack'][data-align=start]"
+           )
+
+    assert has_element?(view, "#lamp-slack[aria-haspopup=dialog][aria-controls=source-sheet]")
+    # The open toggle goes ink through aria-expanded, its stuck dot canvas
+    # with its text (stuck on ink is under 3:1 at night); the others stay quiet.
+    assert has_element?(view, "#lamp-slack[aria-expanded=true][class*='aria-expanded:bg-ink']")
+    assert has_element?(view, "#lamp-slack.group > i[class*='group-aria-expanded:bg-canvas']")
+    assert has_element?(view, "#lamp-bw[aria-expanded=false]")
+    assert has_element?(view, "#source-sheet-words", "1Password")
+    assert has_element?(view, "#source-sheet-error", "authorization timeout")
+    refute has_element?(view, "#source-sheet-error", "op://")
+    assert has_element?(view, "#source-sheet-answered", "has not answered")
+
+    view |> element("#lamp-mcpd") |> render_click()
+    assert has_element?(view, "#source-sheet[data-source=mcpd]")
+    assert has_element?(view, "#source-sheet-error", "503")
+
+    # mcpd answers again: its Retry polls the cards and the lamp clears.
+    Agent.update(cards, fn _ -> %{"cards" => [], "draining" => false} end)
+    view |> element("#source-sheet-retry") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#lamp-mcpd")
+    refute has_element?(view, "#source-sheet")
+
+    view |> element("#lamp-bw") |> render_click()
+    assert has_element?(view, "#source-sheet[data-source=bw]")
+    assert has_element?(view, "#source-sheet-words", "bw failed with an error.")
+    assert has_element?(view, "#source-sheet-error", "the fake bw was told to fail")
+
+    # The board answers again: Retry reads bw alone and leaves Slack unasked.
+    Agent.update(Ontic.AttentionFakes.Bw, &Map.put(&1, :raise, []))
+    asked = Agent.get(slack, & &1)
+    lists = length(list_reads())
+
+    view |> element("#source-sheet-retry") |> render_click()
+    render_async(view)
+
+    assert length(list_reads()) > lists
+    assert Agent.get(slack, & &1) == asked
+    refute has_element?(view, "#lamp-bw")
+    refute has_element?(view, "#source-sheet")
+    assert has_element?(view, "#lamp-slack")
+    assert has_element?(view, "#waiting-row-#{row(:bw).id}-mark")
+  end
+
+  ## Sign-off objects
+
+  @tag spec: "ontic.attention.signoff_lists_facts"
+  @tag spec: "ontic.attention.scn.draft_lists_facts"
+  @tag spec: "ontic.attention.scn.approve_confirms_cited"
+  @tag spec: "ontic.attention.scn.all_confirmed_plain_approve"
+  test "a draft's sign-off lists its cited facts, and Approve and confirm sends it and confirms them",
+       %{conn: conn, s: s} do
+    unreviewed = fact!(s, "ships Thursday", :unreviewed)
+    confirmed = fact!(s, "poller fixed", :confirmed)
+    session = session!(s.pm, %{turn: 2})
+    hold = draft!(session, [unreviewed.ref, confirmed.ref])
+    plain = draft!(session, [confirmed.ref])
+    ref = hold.ref
+
+    closed = fn ref ->
+      %{
+        "hold" => ref,
+        "state" => "closed",
+        "card" => "ap_draft",
+        "decision" => "approved",
+        "outcome" => "ok",
+        "via" => "ontic",
+        "modified" => false,
+        "at" => "2026-12-04T09:13:00.000000Z"
+      }
+    end
+
+    client = cards!([card("ap_draft", client: "ontic", hold: ref)], %{outcome: closed})
+
+    Sender.run(DateTime.utc_now(),
+      client: client,
+      ready?: true,
+      draining?: false,
+      connected?: true
+    )
+
+    assert_receive {:mcpd, :waiting, pid, %{meta: %{"hold" => ^ref}}}
+
+    view = home(conn)
+    object = "#object-hold-" <> ref
+
+    assert has_element?(view, "#{object}-fact-#{unreviewed.ref}[data-review=unreviewed]")
+    assert has_element?(view, "#{object}-fact-#{confirmed.ref}[data-review=confirmed]")
+    assert has_element?(view, "#{object}-approve", "Approve and confirm 1 fact")
+    assert has_element?(view, "#object-hold-#{plain.ref}-approve", "Approve")
+    refute has_element?(view, "#object-hold-#{plain.ref}-approve", "confirm")
+
+    view |> element("#{object}-approve") |> render_click()
+
+    assert_receive {:mcpd, :ontic,
+                    %{
+                      path: "/ontic/cards/decide",
+                      body: %{"hold" => ^ref, "decision" => "approve"}
+                    }}
+
+    monitor = Process.monitor(pid)
+    send(pid, {:release, ScratchMcpd.result("(Approved)\n\nposted")})
+    assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
+
+    assert Repo.get!(Hold, hold.id).status == :sent
+    assert {review(unreviewed), review(confirmed)} == {:confirmed, :confirmed}
+  end
+
+  @tag spec: "ontic.attention.hold_state_lines"
+  @tag spec: "ontic.attention.scn.expired_card"
+  @tag spec: "ontic.attention.scn.decided_in_slack"
+  test "an expired card's draft says Approve here sends it; one decided in Slack says when", %{
+    conn: conn,
+    s: s
+  } do
+    session = session!(s.pm, %{turn: 2})
+    expired = session |> draft!([]) |> set!(card_state: :expired)
+    mcpd!(fn -> [] end)
+
+    view = home(conn)
+
+    assert has_element?(
+             view,
+             "#object-hold-#{expired.ref}-line",
+             "The mcpd card expired. Approve here sends it."
+           )
+
+    at = ~U[2026-12-04 09:13:00.000000Z]
+    decided = session |> draft!([]) |> set!(status: :sent, decided_via: :slack, updated_at: at)
+    signoff = Attention.signoff(decided, nil, "Triage PM")
+
+    html =
+      render_component(&ObjectComponents.signoff_object/1,
+        id: "so",
+        view: signoff,
+        who: "Triage PM"
+      )
+
+    assert signoff.line == "Decided in Slack #{Ontic.Stamp.at(at)}"
+    assert html =~ signoff.line
+    refute html =~ ~s(id="so-approve")
+  end
+
+  @tag spec: "ontic.attention.cross_domain_object"
+  @tag spec: "ontic.domains.req.cross_domain_notice"
+  test "a cross-domain message waits under Allow, and Allow once on Home delivers it",
+       %{conn: conn, s: s, log: log} do
+    {:ok, pm} = Runtime.start_session(s.pm, kind: :chat)
+    chief = s.chief |> session!(%{}) |> Ontic.Tools.Context.for_session()
+    question = "Chief of staff wants to message Triage PM"
+
+    assert {:ok, %{delivery: "waiting for Owner", hold: ref}} =
+             Ontic.Messages.send(chief, pm, "Pull the Support triage numbers.", "messages.send")
+
+    view = home(conn)
+    object = "#object-cross-" <> ref
+
+    assert row(:cross_domain).title == question
+    fold_row(view, "cross-" <> ref)
+    assert has_element?(view, "#waiting-row-cross-#{ref}-open", question)
+    refute visible(view, "#waiting-row-cross-#{ref}-open") =~ ref
+    open_row(view, "cross-" <> ref)
+    assert has_element?(view, "#waiting-index li[data-group=allow] #{object}-tray", question)
+    assert has_element?(view, "#{object}-sent [data-domain=personal]")
+    assert has_element?(view, "#{object}-sent [data-domain=work]")
+    assert has_element?(view, "#{object}-sent", "Held ")
+
+    assert has_element?(
+             view,
+             "#{object}-if-allow",
+             "Triage PM gets it now. Allow for this session lets Chief of staff message work agents without asking again."
+           )
+
+    assert has_element?(view, "#{object}-text", "Pull the Support triage numbers.")
+    assert has_element?(view, "#{object}-allow-once[data-intent=irreversible]", "Allow once")
+    controls = "#{object}-controls[data-scope=safe]"
+
+    assert has_element?(
+             view,
+             "#{controls} #{object}-allow-session[data-kind=quiet]",
+             "this session"
+           )
+
+    assert has_element?(view, "#{controls} #{object}-deny[data-kind=quiet]", "Deny")
+
+    view |> element("#{object}-allow-once") |> render_click()
+
+    assert %Hold{status: :approved, result: "Allowed once."} = Ontic.Holds.get(ref)
+
+    assert eventually(
+             fn ->
+               Enum.any?(
+                 FakeHarness.prompts(log),
+                 &(&1["session"] == pm and
+                     String.ends_with?(&1["text"], "Pull the Support triage numbers."))
+               )
+             end,
+             5_000
+           )
+
+    # The sandbox never commits, so the test sends what the ledger's listener would.
+    send(view.pid, {:ledger_changed, %{tables: ["holds"]}})
+    assert eventually(fn -> not has_element?(view, object) end, 5_000)
+  end
+
+  @tag spec: "ontic.attention.prod_card_short_name"
+  @tag spec: "ontic.attention.scn.prod_card_needs_name"
+  test "a production card's Approve waits for the typed short name, then sends it", %{conn: conn} do
+    cards!([@prod])
+    view = home(conn)
+    id = Row.dom_id(["card", @prod["id"]])
+    object = "#object-" <> id
+
+    refute has_element?(view, "#waiting-row-#{id}-approve")
+    assert has_element?(view, "#{object}-approve[disabled]")
+
+    view |> element("#{object}-name") |> render_change(%{"row" => id, "name" => "annex-stg"})
+    assert has_element?(view, "#{object}-approve[disabled]")
+
+    view |> element("#{object}-name") |> render_change(%{"row" => id, "name" => "annex-prod"})
+    refute has_element?(view, "#{object}-approve[disabled]")
+
+    view |> element("#{object}-approve") |> render_click()
+
+    assert_receive {:mcpd, :ontic,
+                    %{path: "/ontic/cards/decide", body: %{"decision" => "approve"} = body}}
+
+    assert {body["card"], body["confirm"]} == {@prod["id"], "annex-prod"}
+  end
+
+  @tag spec: "ontic.attention.prod_card_short_name"
+  @tag spec: "ontic.attention.scn.prod_card_deny"
+  @tag spec: "ontic.attention.undo_rule"
+  @tag spec: "ontic.attention.scn.no_undo_on_irreversible"
+  test "Deny on a production card is one tap with no name and raises no Undo", %{conn: conn} do
+    cards!([@prod])
+    view = home(conn)
+
+    view |> element("#object-card-#{@prod["id"]}-deny") |> render_click()
+
+    assert_receive {:mcpd, :ontic,
+                    %{path: "/ontic/cards/decide", body: %{"decision" => "reject"} = body}}
+
+    assert body["card"] == @prod["id"]
+    refute Map.has_key?(body, "confirm")
+    refute has_element?(view, "#att-toast-undo")
+    assert has_element?(view, "#home-lamp", "All clear")
+  end
+
+  ## Thumbs up and Undo
+
+  @tag spec: "ontic.attention.thumbs_up_scope"
+  @tag spec: "ontic.attention.scn.report_confirms"
+  @tag spec: "ontic.attention.undo_rule"
+  @tag spec: "ontic.attention.scn.thumbs_up_undo"
+  test "Thumbs up confirms the report's facts with Undo, and Undo puts it back", %{
+    conn: conn,
+    s: s
+  } do
+    fact = fact!(s, "ships Thursday", :unreviewed)
+    report = item!(:report, "Triage PM: one fact", %{"fact_ids" => [fact.id]})
+    mcpd!(fn -> [] end)
+
+    view = home(conn) |> open_row("item-" <> report.id)
+    object = "#object-item-" <> report.id
+
+    view |> element("#{object}-thumbs") |> render_click()
+    assert review(fact) == :confirmed
+    assert has_element?(view, "#att-toast-text", "Thumbs up. 1 fact confirmed.")
+
+    # Undo sits on the safe tokens, readable on any look.
+    toast = render_component(&Home.att_toast/1, toast: %{text: "Thumbs up.", change_id: "c-1"})
+    assert toast =~ ~s(data-kind="safe")
+
+    view |> element("#att-toast-undo") |> render_click()
+    assert Pending.get(report.id).status == :open
+    assert review(fact) == :unreviewed
+    assert has_element?(view, "#{object}-thumbs")
+  end
+
+  @tag spec: "ontic.attention.routine_confirm"
+  @tag spec: "ontic.web.shell.req.keyboard_actions"
+  test "the digest offers Confirm N facts beside Thumbs up, with Undo, and a settle moves focus on",
+       %{conn: conn, s: s} do
+    run = Ontic.BackfillHelper.run!(s.triage)
+    now = DateTime.utc_now()
+    chunk = Ontic.BackfillHelper.chunk!(run, :archive, 1, [{"u1", now}, {"u2", now}])
+
+    facts =
+      for n <- 1..2 do
+        fact = fact!(s, "routine #{n}", :unreviewed)
+        candidate = Ontic.BackfillHelper.candidate!(chunk, "u#{n}", predicate: "note", value: "v")
+
+        {:ok, _} =
+          Ledger.transact({:system, :test}, "Merge the candidate", fn _change ->
+            {:ok,
+             Repo.update!(Ecto.Changeset.change(candidate, status: :merged, fact_id: fact.id))}
+          end)
+
+        fact
+      end
+
+    digest =
+      item!(:digest, "The backfill wrote 2 facts.", %{"backfill_run_id" => run.id},
+        project_id: s.triage.id
+      )
+
+    mcpd!(fn -> [] end)
+    view = home(conn) |> open_row("item-" <> digest.id)
+    object = "#object-item-" <> digest.id
+
+    assert has_element?(view, "#{object}-routine", "2 facts from the backfill look routine.")
+
+    assert has_element?(
+             view,
+             "#{object}-routine-confirm[data-intent=reversible]",
+             "Confirm 2 facts"
+           )
+
+    assert has_element?(
+             view,
+             "#{object}-routine-review[href='/projects/#{s.triage.slug}?review=unreviewed']"
+           )
+
+    # a may click the digest's thumbs up, which Undo reverses.
+    assert has_element?(view, "#{object}-thumbs[data-key-approve][data-intent=irreversible]")
+
+    view |> element("#{object}-routine-confirm") |> render_click()
+    assert Enum.map(facts, &review/1) == [:confirmed, :confirmed]
+    assert Pending.get(digest.id).status == :open
+    assert has_element?(view, "#att-toast-text", "Confirmed 2 facts.")
+    refute has_element?(view, "#{object}-routine")
+
+    view |> element("#att-toast-undo") |> render_click()
+    assert Enum.map(facts, &review/1) == [:unreviewed, :unreviewed]
+    assert has_element?(view, "#{object}-routine-confirm")
+
+    view |> element("#{object}-thumbs") |> render_click()
+    assert_push_event(view, "att_settled", %{id: "item-" <> _})
+  end
+
+  ## Conflicts
+
+  # The two pairs on the owner's 2026-12-07 screenshot: the same status in
+  # different detail, from different sources.
+  @org_live "Live since 10-17 with all 80 UF and CF client pages, 13 days before the 10-30 target"
+  @org_shipped "Shipped to prod on Cedar 0.98.0, live in the prod Slack app since 10:27Z on 2026-10-17; epic cedar-srj closed. Only Owner and Zuri can use it."
+  @janet_idle "Idle since Wed 2026-09-09 22:26 UTC (18:26 EDT); no suggestions written since. Reason unknown, ask Zuri."
+  @janet_stopped "Stopped writing suggestions since Wed Sep 9 (about 1,700 in Aug–Sep before); cause unknown, to ask Zuri"
+
+  defp screenshot_conflicts!(triage) do
+    status = fn actor, name, value, at, sources ->
+      {:ok, node} =
+        Ontology.create_node(:owner, %{kind: "decision", name: name, project_id: triage.id})
+
+      {:ok, %{fact: fact}} =
+        Ontology.assert(actor, %{
+          subject_id: node.id,
+          predicate: "status",
+          value: value,
+          project_id: triage.id,
+          valid_from: at,
+          sources: sources
+        })
+
+      fact
+    end
+
+    slack = [%{kind: :slack_message, locator: %{channel: "C0BJ5MW8Y3Z", ts: "1760780000.000100"}}]
+    archive = [%{kind: :archive_turn, locator: %{archive: "triage-chief", chunk: 12}}]
+    fixture = {:system, :fixture}
+
+    %{
+      org: [
+        status.(fixture, "/expense-policy", @org_live, ~U[2026-10-18 15:00:00Z], slack),
+        status.(fixture, "/expense-policy", @org_shipped, ~U[2026-10-17 15:00:00Z], archive)
+      ],
+      janet: [
+        status.({:backfill, "run-1"}, "Janet", @janet_idle, nil, []),
+        status.(fixture, "Janet", @janet_stopped, ~U[2026-09-10 15:00:00Z], slack)
+      ]
+    }
+  end
+
+  defp conflict_row(title),
+    do: Enum.find(Attention.state().rows, &(&1.kind == :conflict and &1.title == title))
+
+  defp standing(fact) do
+    Repo.all(
+      from f in Fact,
+        where:
+          f.subject_id == ^fact.subject_id and f.predicate == ^fact.predicate and
+            is_nil(f.retired_at) and f.status != :replaced
+    )
+  end
+
+  @tag spec: "ontic.attention.conflict_object"
+  @tag spec: "ontic.attention.scn.combine_on_home"
+  test "a conflict's object names its sides by source and date, and Combine saves one value",
+       %{conn: conn, s: s} do
+    %{org: [live, shipped], janet: [idle, stopped]} = screenshot_conflicts!(s.triage)
+    mcpd!(fn -> [] end)
+    view = home(conn)
+    org = "#object-" <> conflict_row("/expense-policy status").id
+    janet = "#object-" <> conflict_row("Janet status").id
+
+    html = view |> element(org) |> render()
+    for fact <- [live, shipped, idle, stopped], do: refute(html =~ fact.ref)
+    refute html =~ ~r/\bf-[0-9a-z]{7}\b/
+
+    assert has_element?(view, "#{org}-side-a", @org_live)
+    assert has_element?(view, "#{org}-from-a", "Slack, Oct 18")
+    assert has_element?(view, "#{org}-from-b", "Archived conversation, Oct 17")
+    assert has_element?(view, "#{janet}-from-a", "Backfill, ")
+    assert has_element?(view, "#{org}-keep-a", "Keep this one")
+    assert has_element?(view, "#{org}-combine[data-intent=secondary]", "Combine")
+    refute has_element?(view, "#{org} [data-intent=primary]")
+    refute has_element?(view, "#{janet} [data-intent=primary]")
+
+    view |> element("#{org}-combine") |> render_click()
+    draft = @org_shipped <> " " <> @org_live <> "."
+    assert has_element?(view, "textarea#{org}-combine-text", draft)
+    assert has_element?(view, "#{org}-combine-save[data-intent=secondary]", "Save status")
+    refute has_element?(view, "#{org}-keep-a")
+
+    view |> element("#{org}-combine-cancel") |> render_click()
+    refute has_element?(view, "#{org}-combine-form")
+
+    view |> element("#{org}-combine") |> render_click()
+    view |> form("#{org}-combine-form", %{"text" => draft}) |> render_submit()
+
+    assert [%Fact{review: :confirmed, value: ^draft}] = standing(live)
+    assert has_element?(view, "#att-toast-text", "Combined into one status.")
+    refute has_element?(view, org)
+    assert has_element?(view, "#{janet}-keep-a")
+    assert has_element?(view, "#{janet}-keep-both")
+
+    # Janet's longer side leads its draft.
+    view |> element("#{janet}-combine") |> render_click()
+
+    assert has_element?(
+             view,
+             "#{janet}-combine-text",
+             @janet_idle <> " " <> @janet_stopped <> "."
+           )
+  end
+
+  ## Proposals
+
+  @behaviour Ontic.Secrets
+  @impl Ontic.Secrets
+  def screen("Decision: Keep the receipt.\n", _) do
+    send(Ontic.Env.get(Ontic.Secrets, [])[:owner], {:checking, self(), Repo.in_transaction?()})
+
+    receive do
+      :continue -> :clean
+    after
+      to_timeout(second: 5) -> {:error, "Check timed out"}
+    end
+  end
+
+  def screen(_, _), do: :clean
+
+  @tag spec: "ontic.web.threads.req.home_placeholder"
+  @tag spec: "ontic.attention.proposal_object"
+  @tag spec: "ontic.ontology.req.scribe"
+  test "Home approves one Scribe note, undoes it and lets the owner skip it", %{conn: conn} do
+    dir = Ontic.TestTmp.dir!("home-scribe")
+    {_, 0} = System.cmd("git", ["init", "-q", dir])
+
+    {_, 0} =
+      System.cmd("git", [
+        "-C",
+        dir,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "--no-gpg-sign",
+        "--allow-empty",
+        "-qm",
+        "Decision: Keep the receipt."
+      ])
+
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{name: "Home Scribe", domain: :personal, workdir: dir})
+
+    {:ok, proposal} = Ontic.Scribe.index(project.id, :git_commit, %{})
+    mcpd!(fn -> [] end)
+    view = home(conn)
+    object = "#object-" <> row(:proposal).id
+    assert has_element?(view, object, proposal.excerpt)
+    use_secrets(impl: __MODULE__, owner: self())
+    view |> element("#{object}-approve") |> render_click()
+    assert_receive {:checking, checker, false}
+    refute checker == view.pid
+    assert has_element?(view, "#{object}-approve[disabled]")
+    assert has_element?(view, "#{object}-skip[disabled]")
+    send(checker, :continue)
+    render_async(view)
+    fact = Repo.get_by!(Fact, subject_id: project.node_id, predicate: "note")
+    assert fact.review == :confirmed
+    refute has_element?(view, object)
+
+    view |> element("#att-toast-undo") |> render_click()
+    assert Repo.reload!(fact).retired_at
+    view |> element("#{object}-skip") |> render_click()
+    refute has_element?(view, object)
+    assert Pending.get(proposal.item_id).status == :settled
+
+    refute Repo.exists?(
+             from f in Fact,
+               where:
+                 f.subject_id == ^project.node_id and f.predicate == "note" and
+                   is_nil(f.retired_at)
+           )
+  end
+
+  @tag spec: "ontic.attention.proposal_object"
+  @tag spec: "ontic.attention.undo_rule"
+  @tag spec: "ontic.attention.scn.kind_approval_undo"
+  @tag spec: "ontic.ontology.req.kind_approval_undo"
+  test "a kind proposal shows what the agent proposed, Approve approves it as the owner, and its toast's Undo takes it back",
+       %{conn: conn, s: s} do
+    session = session!(s.pm, %{})
+
+    {:ok, _} =
+      Ontology.propose_kind(ctx(session).actor, %{
+        key: "customer_org",
+        label: "Customer org",
+        family: :people
+      })
+
+    mcpd!(fn -> [] end)
+    view = home(conn)
+    object = "#object-" <> row(:proposal).id
+
+    assert has_element?(view, "#{object}-proposed", "customer_org")
+    assert has_element?(view, "#{object}-proposed", "Customer org")
+
+    view |> element("#{object}-approve") |> render_click()
+    assert Repo.get_by!(Ontology.Kind, key: "customer_org").status == :approved
+    assert has_element?(view, "#home-lamp", "All clear")
+    assert has_element?(view, "#att-toast-text", "Approved.")
+
+    view |> element("#att-toast-undo") |> render_click()
+    assert Repo.get_by!(Ontology.Kind, key: "customer_org").status == :proposed
+    assert has_element?(view, "#{object}-approve")
+    refute has_element?(view, "#att-toast")
+  end
+
+  ## Retry
+
+  @tag spec: "ontic.attention.quota_retry"
+  @tag spec: "ontic.attention.scn.retry_with_handoff"
+  @tag spec: "ontic.domains.req.retry_list"
+  @tag spec: "ontic.domains.req.one_launch_path"
+  @tag spec: "ontic.domains.scn.retry_forged"
+  @tag spec: "ontic.attention.quota_per_thread"
+  @tag spec: "ontic.attention.scn.login_expired_retry"
+  test "Retry lists every allowed profile, starts one session on the tapped one, and a forged pair starts none",
+       %{conn: conn, log: log} do
+    usage!([{"claude", "personal", 10}, {"codex", "team", 30}])
+    %{agent: env} = env_pm!()
+
+    ended =
+      session!(env, %{
+        status: :ended,
+        end_reason: :quota,
+        ended_at: DateTime.utc_now(),
+        reset_at: ~U[2026-12-05 14:00:00.000000Z]
+      })
+
+    mcpd!(fn -> [] end)
+    view = home(conn)
+    render_async(view)
+    object = "#object-quota-" <> ended.id
+
+    retry = Thread.retry(Thread.load("env-pm"), ended, limit: :all)
+    assert retry.refused != []
+    [best | _] = retry.allowed
+
+    assert has_element?(
+             view,
+             "#waiting-row-quota-#{ended.id}-retry",
+             "Retry on #{Thread.pair_label(best.harness, best.profile)}"
+           )
+
+    open_row(view, "quota-" <> ended.id)
+
+    offered =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#{object}-controls button[phx-click=att_retry]")
+      |> LazyHTML.attribute("phx-value-pair")
+
+    assert offered == Enum.map(retry.allowed, &"#{&1.harness}:#{&1.profile}")
+
+    [forged | _] = retry.refused
+
+    render_click(view, "att_retry", %{
+      "row" => "quota-" <> ended.id,
+      "pair" => "#{forged.harness}:#{forged.profile}"
+    })
+
+    assert starts(log, env) == []
+
+    view
+    |> element("#{object}-controls button[phx-value-pair='#{best.harness}:#{best.profile}']")
+    |> render_click()
+
+    wait(fn -> length(starts(log, env)) == 1 end)
+    [%{"session" => new}] = starts(log, env)
+    assert %Session{harness: harness, profile: profile} = Repo.get!(Session, new)
+    assert {harness, profile} == {best.harness, best.profile}
+    wait(fn -> Enum.any?(prompts(log, env), &(&1["text"] =~ ThreadLive.retry_text())) end)
+    refute has_element?(view, "#object-quota-" <> ended.id)
+  end
+
+  ## The lead line
+
+  @tag spec: "ontic.attention.backlog_tripwire"
+  @tag spec: "ontic.attention.uncited_lead_line"
+  @tag spec: "ontic.attention.scn.twenty_one_old"
+  @tag spec: "ontic.attention.scn.codex_uncited"
+  @tag spec: "ontic.attention.scn.twenty_old"
+  @tag spec: "ontic.attention.scn.no_uncited"
+  @tag spec: "ontic.attention.six_sources"
+  test "the lead line names a backlog over 20 by kind and each harness with uncited turns", %{
+    conn: conn,
+    s: s
+  } do
+    old = DateTime.add(DateTime.utc_now(), -4, :day)
+
+    items =
+      for {kind, n} <- [report: 12, conflict: 6, proposal: 3],
+          _ <- 1..n,
+          do: item!(kind, "#{kind} item", %{}, at: old)
+
+    mcpd!(fn -> [] end)
+    view = home(conn)
+    refute has_element?(view, "#home-uncited-codex")
+
+    codex = session!(s.pm, %{harness: :codex, profile: "work", turn: 0})
+
+    for seq <- 1..2,
+        do:
+          Repo.insert!(%Turn{
+            session_id: codex.id,
+            seq: seq,
+            by: :owner,
+            started_at: DateTime.utc_now(),
+            uncited: true
+          })
+
+    {token, timer} = :sys.get_state(view.pid).socket.assigns.home_tick
+    Process.cancel_timer(timer)
+    send(view.pid, {:att_tick, token})
+
+    assert has_element?(
+             view,
+             "#home-backlog",
+             "21 items have waited more than 3 days: 12 reports, 6 conflicts and 3 proposals."
+           )
+
+    assert has_element?(
+             view,
+             "#home-uncited-codex",
+             "In 2 turns, Codex answered without citing the facts Ontic gave it."
+           )
+
+    assert has_element?(view, "#rerun-codex[href='/projects/triage?tab=handover#acceptance']")
+    refute has_element?(view, "#home-uncited-claude")
+
+    {:ok, _} = Pending.settle(:owner, hd(items).id)
+    Repo.update_all(from(t in Turn, where: t.session_id == ^codex.id), set: [uncited: false])
+
+    view = home(conn)
+    refute has_element?(view, "#home-backlog")
+    refute has_element?(view, "[id^=home-uncited]")
+  end
+
+  @tag spec: "ontic.web.shell.req.agent_marks"
+  @tag spec: "ontic.web.shell.req.worker_pick"
+  @tag spec: "ontic.web.shell.req.presence_words"
+  @tag spec: "ontic.web.threads.req.thread_lists"
+  test "a worker's ask, tool hold and draft wear its stored pick and name it by its ref on home, pinned and in its thread",
+       %{conn: conn, s: s} do
+    # A worker's holds carry the Worker template's agent_id; they name and
+    # mark their worker through its session. Their sentences name it by its
+    # ref: a ticket's title is an imperative and reads as an order.
+    session = session!(s.worker, %{kind: :worker, ticket_ref: "bw-ev4", status: :running})
+    pick = Ontic.Agents.Icon.mark_for(Ontic.Agents.get("triage-pm"))
+    title = "Stop the worker board sync"
+
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "A worker with a pick", fn _change ->
+        {:ok,
+         Repo.insert!(
+           struct!(
+             Ontic.Workers.Worker,
+             Map.merge(
+               %{
+                 ticket_ref: "bw-ev4",
+                 title: title,
+                 board: "triage",
+                 repo: "/tmp/triage",
+                 status: :started,
+                 session_ids: []
+               },
+               Ontic.Agents.Icon.to_fields(pick)
+             )
+           )
+         )}
+      end)
+
+    hold = fn n, kind ->
+      {:ok, {_change, hold}} =
+        Ledger.transact({:system, :test}, "A worker hold", fn _change ->
+          {:ok,
+           Repo.insert!(%Hold{
+             n: n,
+             ref: "h-#{n}",
+             kind: kind,
+             tool: "Bash",
+             target: "rm -rf build",
+             payload: %{"command" => "rm -rf build"},
+             status: :pending,
+             agent_id: s.worker.id,
+             session_id: session.id
+           })}
+        end)
+
+      hold
+    end
+
+    ask = hold.(9101, :ask)
+    tool = hold.(9102, :tool)
+
+    # The Worker template drafts nothing itself, so a chat agent's draft
+    # moves to the worker's session.
+    draft =
+      s.pm
+      |> session!(%{turn: 2})
+      |> draft!([])
+      |> set!(agent_id: s.worker.id, session_id: session.id)
+
+    ids = [
+      Row.dom_id(["ask", ask.ref]),
+      Row.dom_id(["hold", tool.ref]),
+      Row.dom_id(["hold", draft.ref])
+    ]
+
+    whos =
+      for %Row{data: %{hold: %Hold{session_id: id}}} = row <- Attention.state(cards: []).rows,
+          id == session.id,
+          do: row.who
+
+    assert whos == List.duplicate(%{name: "The bw-ev4 worker", pick: pick}, 3)
+
+    shape = Enum.at(Ontic.Agents.Icon.shape_ids(), pick.shape)
+    view = home(conn)
+
+    for id <- ids do
+      assert has_element?(view, "#waiting-row-#{id} [data-mark=pick] svg[data-shape=#{shape}]")
+      assert has_element?(view, "#object-#{id} [data-mark=pick] svg[data-shape=#{shape}]")
+      refute has_element?(view, "#object-#{id} [data-mark=template]")
+      refute has_element?(view, "#object-#{id}", title)
+    end
+
+    ask_id = "#object-ask-#{ask.ref}"
+    assert has_element?(view, ask_id <> "-asked", ~r/^\s*The bw-ev4 worker asked/)
+    refute has_element?(view, ask_id <> "-title")
+    assert has_element?(view, ask_id, "Nothing runs. The bw-ev4 worker reads that you said no.")
+
+    assert has_element?(
+             view,
+             "#object-hold-#{tool.ref}-asked",
+             "The bw-ev4 worker tried to run it"
+           )
+
+    assert has_element?(
+             view,
+             "#object-#{Row.dom_id(["hold", draft.ref])}",
+             "The bw-ev4 worker wrote this draft."
+           )
+
+    assert has_element?(
+             view,
+             "#object-#{Row.dom_id(["hold", draft.ref])}",
+             "Nothing is sent. The bw-ev4 worker reads that you said no."
+           )
+
+    {:ok, chat, _html} = live(conn, ~p"/chat/bw-ev4?item=#{ask.ref}")
+    assert has_element?(chat, "#thread-mark[data-mark=pick] svg[data-shape=#{shape}]")
+    assert has_element?(chat, "#pinned-item [data-mark=pick] svg[data-shape=#{shape}]")
+    refute has_element?(chat, "#pinned-item [data-mark=template]")
+    refute has_element?(chat, "#pinned-item", title)
+
+    assert has_element?(
+             chat,
+             "#pinned-ask-#{ask.ref}-asked",
+             ~r/^\s*The bw-ev4 worker asked/
+           )
+
+    assert has_element?(
+             chat,
+             "#pinned-item",
+             "Nothing runs. The bw-ev4 worker reads that you said no."
+           )
+
+    # In its own thread too, where the thread's name is the ticket's title.
+    thread = OnticWeb.ThreadLive.Thread.load("bw-ev4")
+    assert thread.name == title
+
+    in_thread =
+      render_component(&OnticWeb.ObjectComponents.object/1,
+        entry: OnticWeb.ThreadLive.Entries.hold_entry(ask),
+        thread: thread
+      )
+      |> LazyHTML.from_fragment()
+
+    assert in_thread |> LazyHTML.query("#ask-#{ask.ref}-asked") |> LazyHTML.text() =~
+             ~r/^\s*The bw-ev4 worker asked/
+
+    refute LazyHTML.text(in_thread) =~ title
+  end
+
+  @tag spec: "ontic.web.threads.req.one_home_tick"
+  @tag spec: "ontic.web.threads.scenario.one_tick_after_round_trips"
+  @tag spec: "ontic.attention.home_ticks"
+  @tag spec: "ontic.attention.scn.home_tick_cost"
+  @tag spec: "ontic.attention.scn.live_agent_presence"
+  test "three trips away and back leave a single tick with one query", %{
+    conn: conn
+  } do
+    view = home(conn)
+    tick = fn -> :sys.get_state(view.pid).socket.assigns.home_tick end
+
+    ticks =
+      for _trip <- 1..3, reduce: [tick.()] do
+        ticks ->
+          render_patch(view, ~p"/chat/triage-pm")
+          assert tick.() == nil
+          render_patch(view, ~p"/")
+          [tick.() | ticks]
+      end
+
+    [{token, timer} | stale] = ticks
+    assert length(Enum.uniq_by(ticks, &elem(&1, 0))) == 4
+    assert Process.read_timer(timer) > 0
+    for {_token, old} <- stale, do: refute(Process.read_timer(old))
+
+    # A tick from an earlier visit reloads nothing and schedules nothing.
+    for {old, _timer} <- stale, do: send(view.pid, {:att_tick, old})
+    assert tick.() == {token, timer}
+
+    query_tag = make_ref()
+    handler = {__MODULE__, query_tag}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:ontic, :repo, :query],
+        fn _event, _measurements, _metadata, {test, live, tag} ->
+          if self() == live, do: send(test, tag)
+        end,
+        {self(), view.pid, query_tag}
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    Process.cancel_timer(timer)
+    send(view.pid, {:att_tick, token})
+    assert {^token, next} = tick.()
+    assert_received ^query_tag
+    refute_received ^query_tag
+    assert next != timer and Process.read_timer(next) > 0
+  end
+
+  @tag spec: "ontic.web.threads.req.question_card"
+  test "an agent's question waits on Home as Answer, which opens its thread with the question pinned",
+       %{conn: conn, s: s} do
+    session = session!(s.pm, %{})
+
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "A question", fn _change ->
+        {:ok,
+         Repo.insert!(%Hold{
+           n: 291,
+           ref: "h-291",
+           kind: :question,
+           tool: "AskUserQuestion",
+           target: "Which color should the button be?",
+           payload: %{
+             "request_id" => "req-1",
+             "questions" => [
+               %{
+                 "id" => "Which color should the button be?",
+                 "header" => "Color",
+                 "question" => "Which color should the button be?",
+                 "options" => [%{"label" => "Red"}, %{"label" => "Blue"}],
+                 "multiple" => false,
+                 "other" => true,
+                 "secret" => false
+               },
+               %{
+                 "id" => "When should it ship?",
+                 "header" => "Ship",
+                 "question" => "When should it ship?",
+                 "options" => [%{"label" => "Today"}],
+                 "multiple" => false,
+                 "other" => false,
+                 "secret" => false
+               }
+             ]
+           },
+           status: :pending,
+           agent_id: s.pm.id,
+           session_id: session.id
+         })}
+      end)
+
+    Attention.refresh()
+    view = home(conn)
+
+    # The row names the first question and how many follow, never "Answer:"
+    # beside its own Answer button.
+    assert %{group: :decide, title: "Which color should the button be? (and 1 more)"} =
+             row(:question)
+
+    id = row(:question).id
+
+    assert has_element?(
+             view,
+             "#waiting-row-#{id}-open",
+             "Which color should the button be? (and 1 more)"
+           )
+
+    assert has_element?(
+             view,
+             ~s(#waiting-row-#{id}-answer[href="/chat/triage-pm?item=h-291"]),
+             "Answer"
+           )
+
+    # Its card shows the question and sends them to the thread; Home answers nothing.
+    view |> element("#waiting-row-#{id}-open") |> render_click()
+    assert has_element?(view, "#object-question-h-291-q-0", "Which color should the button be?")
+
+    assert has_element?(
+             view,
+             ~s(#object-question-h-291-answer[href="/chat/triage-pm?item=h-291"])
+           )
+
+    refute has_element?(view, "#object-question-h-291 form")
+  end
+
+  @tag spec: "ontic.attention.restart_sessions"
+  @tag spec: "ontic.agents.restart_outdated"
+  test "the change card restarts only outdated chats for its agent", %{conn: conn} do
+    mcpd!(fn -> [] end)
+    %{agent: agent, project: project} = env_pm!()
+    project = %{project | lead_agent_id: agent.id}
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Side"}, by: :owner)
+    old = session!(agent, %{status: :idle, turn: 0})
+    side = session!(agent, %{status: :idle, thread_id: thread.id, turn: 0})
+
+    {:ok, %{agent: sibling}} =
+      Ontic.Agents.create(:owner, %{
+        name: "Sibling",
+        slug: "sibling",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask
+      })
+
+    other = session!(sibling, %{status: :idle, turn: 0})
+
+    {:ok, _} =
+      Ontic.Agents.update(:owner, sibling, %{instructions: "Also changed"}, sibling.version)
+
+    helper = session!(agent, %{kind: :helper, status: :idle, turn: 0})
+    worker = session!(agent, %{kind: :worker, status: :idle, ticket_ref: "test-1", turn: 0})
+
+    {:ok, _} =
+      Ontic.Agents.update(:owner, agent, %{instructions: "New instructions"}, agent.version)
+
+    {:ok, second} = Ontic.Threads.create(project, %{title: "Current"}, by: :owner)
+    current = session!(agent, %{status: :idle, thread_id: second.id, turn: 0})
+
+    item =
+      item!(:agent_changed, "Instructions changed", %{"agent_id" => agent.id, "version" => 2})
+
+    id = Row.dom_id(["item", item.id])
+    view = home(conn) |> open_row(id)
+    assert Repo.reload!(old).status == :idle
+    view |> element("#object-#{id}-restart") |> render_click()
+    assert has_element?(view, "#object-#{id}-restore")
+    for row <- [old, side], do: assert(Repo.reload!(row).end_reason == :restarted)
+    for row <- [other, current, worker, helper], do: assert(Repo.reload!(row).status == :idle)
+  end
+end

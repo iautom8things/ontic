@@ -1,0 +1,175 @@
+# Ancora configuration (ontic.decision.spec_gate).
+# spec.check runs before review and compares with default_base.
+default_base: origin/main
+test_paths:
+  - test
+lib_paths:
+  - lib
+severities: {}
+
+overrides:
+  # Subjects with no production code yet. The stage that lands a subject's
+  # first code and tagged tests deletes its entry.
+  - subject: ontic.agents
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.agents deletes this entry.
+  - subject: ontic.attention
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.attention deletes this entry.
+  - subject: ontic.deploy
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.deploy deletes this entry.
+  - subject: ontic.domains
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.domains deletes this entry.
+  - subject: ontic.evals
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.evals deletes this entry.
+  - subject: ontic.harness.acp
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.harness.acp deletes this entry.
+  - subject: ontic.harness.claude
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.harness.claude deletes this entry.
+  - subject: ontic.harness.codex
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.harness.codex deletes this entry.
+  - subject: ontic.ledger
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.ledger deletes this entry.
+  - subject: ontic.ontology
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.ontology deletes this entry.
+  - subject: ontic.outbox
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.outbox deletes this entry.
+  - subject: ontic.runtime.floor
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.runtime.floor deletes this entry.
+  - subject: ontic.runtime.session
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.runtime.session deletes this entry.
+  - subject: ontic.tools
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.tools deletes this entry.
+  - subject: ontic.visibility
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.visibility deletes this entry.
+  - subject: ontic.web.shell
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.web.shell deletes this entry.
+  - subject: ontic.web.threads
+    code: derived/unanchored_subject
+    severity: info
+    reason: No production code yet; the stage that builds ontic.web.threads deletes this entry.
+
+  # Lib files no tagged test reaches statically. A stage that adds a tagged
+  # test reaching one deletes its entry.
+  - file: lib/ontic.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Ontic.__using__/1 expands at compile time; test/lint/repo_defaults_test.exs defines a schema with use Ontic, :schema and asserts the key, foreign key and timestamp types it sets."
+  - file: lib/ontic/application.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "The OTP application callback; every test runs under the tree it starts, and test/lint/test_children_test.exs asserts which children that tree holds in test."
+  - file: lib/ontic/repo.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "The Ecto repo module; test/lint/repo_defaults_test.exs reads its migration defaults and test/lint/db_setup_host_test.exs migrates a scratch ontic_prod through it."
+  - file: lib/ontic/mailer.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Phoenix generator scaffold with no caller; sign-in (A3a) decides whether it stays."
+  - file: lib/ontic_web.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Phoenix generator scaffold that the web modules use at compile time."
+  - file: lib/ontic_web/endpoint.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Reached only over HTTP, and no route renders until A3a."
+  - file: lib/ontic_web/router.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Holds no browser route until A3a; reached only over HTTP."
+  - file: lib/ontic_web/telemetry.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Supervised by Ontic.Application, which every test runs under; LiveDashboard reads its metrics in dev."
+  - file: lib/ontic_web/gettext.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Phoenix generator Gettext backend that core_components uses at compile time."
+  - file: lib/ontic_web/components/core_components.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Phoenix generator components with daisyUI stripped; no route renders them until A3a, whose LiveView tests reach them. mix ontic.lint.literals reads the file in precommit."
+  - file: lib/ontic_web/components/layouts.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Phoenix generator layouts with daisyUI stripped; no route renders them until A3a. mix ontic.lint.literals reads the file in precommit."
+  - file: lib/ontic_web/components/layouts/root.html.heex
+    code: change/uncovered_file
+    severity: info
+    reason: "The generator root layout, compiled into OnticWeb.Layouts; no route renders it until A3a."
+  - file: lib/ontic_web/controllers/error_html.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Phoenix generator error view, reached only through the endpoint once routes exist (A3a)."
+  - file: lib/ontic_web/controllers/error_json.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Phoenix generator error view, reached only through the endpoint once routes exist (A3a)."
+  - file: lib/ontic_web/live/project_live.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "A LiveView reached only through live/2 over the router; test/ontic_web/live/project_live_test.exs mounts every action and drives every event under its tagged ontic.web.project and ontic.handover tests."
+  - file: lib/ontic/archive/import.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; test/ontic/archive/archive_test.exs reads its rows through Ontic.Archive.import/3 and for_project/1."
+  - file: lib/ontic/archive/archive_file.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; test/ontic/archive/archive_test.exs asserts each row's name, size and sha256 through Ontic.Archive.import/3."
+  - file: lib/ontic/evals/question.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; the questions_saved test in test/ontic_web/live/project_live_test.exs reads its rows through Ontic.Handover.questions/1."
+  - file: lib/ontic/evals/rehearsal_question.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; test/ontic/evals/runner_test.exs saves its rows through Ontic.Evals.save_rehearsal/3 and reads them through Ontic.Evals.questions/2."
+  - file: lib/ontic/evals/slide.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; test/ontic/evals/verdict_test.exs writes its rows through Ontic.Evals.record_slide/3 and reads them through Ontic.Evals.verdict/1."
+  - file: lib/ontic/uploads/upload.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; the uploads test in test/ontic_web/live/project_live_test.exs asserts each row through Ontic.Uploads.store/4."
+  - file: lib/ontic/house/pick.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; test/ontic/house_domains_test.exs writes its row through Ontic.House.save_pick/3 and reads it through Ontic.House.pick/0."
+  - file: lib/ontic/house/run.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; test/ontic/house_test.exs reads its rows after Ontic.Jobs.House runs and counts them through Ontic.House.runs_today/1."

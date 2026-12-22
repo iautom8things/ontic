@@ -1,0 +1,448 @@
+defmodule OnticWeb.RemoteThreadLiveTest do
+  # Another machine's live thread on this machine's page (FC3c): the
+  # peer's Req stub answers its thread routes, and its stream's chunks go
+  # straight to the page, as a socket would hand them over. Each test's
+  # fleet, topic and stub are its own.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{FleetStub, ToolsHelpers}
+  alias Ontic.Fleet.Store
+  alias OnticWeb.{Nav, ThreadLive}
+
+  setup :register_and_log_in_owner
+
+  setup do
+    FleetStub.use_stub!(thread_backoff: [20])
+    %{s: ToolsHelpers.seed!()}
+  end
+
+  defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
+
+  defp page(fields \\ %{}) do
+    Map.merge(
+      %{
+        "thread" => %{
+          "slug" => "triage-pm",
+          "kind" => "chat",
+          "name" => "Triage PM",
+          "mark" => %{"shape" => 2, "hue" => 3},
+          "harness" => "claude",
+          "model" => "opus",
+          "profile" => "work",
+          "domain" => "work",
+          "permission" => "ask"
+        },
+        "entries" => [
+          %{
+            "id" => "you-m-0",
+            "type" => "you",
+            "text" => "Where is the tunnel fix?",
+            "at" => "2026-12-09T09:00:00Z"
+          },
+          %{
+            "id" => "msg-a-0",
+            "type" => "agent",
+            "text" => "It ships tonight on annex.",
+            "head" => true,
+            "done" => true,
+            "at" => "2026-12-09T09:00:05Z"
+          },
+          %{
+            "id" => "run-a-0",
+            "type" => "run",
+            "label" => "Evidence · 2 commands",
+            "head" => false,
+            "at" => "2026-12-09T09:00:06Z"
+          }
+        ],
+        "cursor" => "older",
+        "status" => "idle",
+        "mode" => nil
+      },
+      fields
+    )
+  end
+
+  # annex online with the stub's snapshot. Its thread stream sends `page`
+  # first and stays open; the test gets {:stream, stub, owner, ref, query}
+  # for each and closes one by sending the stub :close_stream.
+  defp annex!(page \\ page()) do
+    test = self()
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      case {conn.method, conn.request_path} do
+        {"GET", "/peer/v1/operator/threads/" <> rest}
+        when rest in ["triage-pm/stream", "bw-ev4/stream"] ->
+          {owner, ref} = conn.private.req_private.ontic_thread
+          send(test, {:stream, self(), owner, ref, conn.query_string})
+          send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+
+          receive do
+            :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+          end
+
+        {"GET", "/peer/v1/operator/threads/triage-pm"} ->
+          send(test, {:read, conn.query_string})
+
+          Req.Test.json(conn, %{
+            "entries" => [
+              %{"id" => "you-m-old", "type" => "you", "text" => "An older question"}
+            ],
+            "cursor" => nil
+          })
+
+        {"POST", path} ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          body = Jason.decode!(body)
+          send(test, {:posted, path, body})
+
+          mid = body["message_id"]
+
+          case path do
+            "/peer/v1/operator/threads/triage-pm/cancel" ->
+              Req.Test.json(conn, %{"outcome" => "cancelled", "text" => "Edit me"})
+
+            "/peer/v1/operator/threads/triage-pm/permission" ->
+              Req.Test.json(conn, %{"permission" => body["permission"], "mode" => "gate_answered"})
+
+            "/peer/v1/operator/approvals/" <> _ ->
+              Req.Test.json(conn, %{"outcome" => "decided"})
+
+            "/peer/v1/operator/threads/triage-pm/send" when mid == "refused" ->
+              send(test, {:refusing, self()})
+
+              receive do
+                :refuse -> Plug.Conn.send_resp(conn, 409, "")
+              end
+
+            _send_or_stop ->
+              Req.Test.json(conn, %{"outcome" => "ok"})
+          end
+      end
+    end)
+  end
+
+  defp open!(conn, path \\ "/instances/annex/chat/triage-pm") do
+    {:ok, view, _html} = live(conn, path)
+    assert_receive {:stream, stub, owner, ref, "limit=50"}
+    {view, %{stub: stub, owner: owner, ref: ref}}
+  end
+
+  defp emit(stream, event, data),
+    do: send(stream.owner, {:remote_thread, stream.ref, {:data, sse(event, data)}})
+
+  @tag spec: ["ontic.web.threads.req.worker_card", "ontic.workers.federated_list"]
+  test "a peer worker thread takes its card and stop action from that machine", %{conn: conn} do
+    annex!(
+      page(%{"thread" => %{"kind" => "worker", "ref" => "bw-ev4", "name" => "Fix the tunnel"}})
+    )
+
+    assert %{ref: "bw-ev4"} = Ontic.Fleet.Remote.worker("annex", "bw-ev4")
+    refute Ontic.Fleet.Remote.worker("annex", "bw-other")
+    {view, _stream} = open!(conn, "/instances/annex/chat/bw-ev4")
+    refute has_element?(view, "#thread-body[data-top]")
+
+    assert has_element?(
+             view,
+             "#thread-top #thread-worker details[open] #worker-annex--bw-ev4",
+             "ran mix test"
+           )
+
+    refute has_element?(view, "#thread-worker [id^=peer-session-row-]")
+
+    Store.update("annex", fn peer ->
+      update_in(peer.snapshot["workers"], fn [worker] ->
+        [%{worker | "stage" => "checks", "last_action" => "ran mix precommit"}]
+      end)
+    end)
+
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Ontic.Fleet.Peer.topic(),
+      {:fleet_changed, "annex", :snapshot}
+    )
+
+    assert Ontic.RuntimeCase.eventually(fn ->
+             has_element?(view, "#worker-annex--bw-ev4-last", "ran mix precommit")
+           end)
+
+    refute has_element?(view, "#worker-annex--bw-ev4-track")
+    view |> element("#worker-annex--bw-ev4-stop[data-confirm]") |> render_click()
+    assert_receive {:posted, "/peer/v1/operator/workers/stop", %{"ticket_ref" => "bw-ev4"}}
+
+    Store.update("annex", &Map.put(&1, :status, :offline))
+    send(view.pid, :fleet_refreshed)
+    assert has_element?(view, "#worker-annex--bw-ev4-stop[disabled]")
+    assert has_element?(view, "#worker-annex--bw-ev4-down", "out of reach")
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread"
+  test "Cancel on a peer restores the withdrawn text to the peer thread", %{conn: conn} do
+    entry = %{
+      "id" => "you-pending",
+      "message_id" => "pending",
+      "type" => "you",
+      "text" => "Edit me",
+      "queued" => true
+    }
+
+    annex!(page(%{"entries" => [entry], "status" => "running"}))
+    {view, _} = open!(conn)
+    view |> element("#cancel-queued-pending") |> render_click()
+
+    assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/cancel",
+                    %{"message_id" => "pending"}}
+
+    assert_push_event(view, "composer:restore", %{
+      thread: "peer:annex--triage-pm",
+      text: "Edit me"
+    })
+
+    refute has_element?(view, "#entry-you-pending")
+  end
+
+  @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.web.shell.req.active_state"]
+  test "a patch from this machine's Triage PM to annex's switches threads and lights annex's row",
+       %{conn: conn} do
+    annex!()
+    {:ok, view, _html} = live(conn, "/chat/triage-pm")
+    assert has_element?(view, "#thread-title", "Triage PM")
+    refute has_element?(view, "#thread-instance")
+
+    render_patch(view, "/instances/annex/chat/triage-pm")
+    assert_receive {:stream, _stub, owner, _ref, "limit=50"}
+    assert owner == view.pid
+
+    assert has_element?(view, "#thread-header #thread-instance[data-instance=annex]")
+    assert has_element?(view, "#entry-msg-a-0", "It ships tonight on annex.")
+    assert has_element?(view, "#entry-run-a-0", "Evidence · 2 commands")
+    assert has_element?(view, "#rail #peer-thread-annex--triage-pm[aria-current=page]")
+    refute has_element?(view, "#rail [aria-current=page]:not(#peer-thread-annex--triage-pm)")
+    assert page_title(view) =~ "Triage PM"
+
+    render_patch(view, "/chat/triage-pm")
+    refute has_element?(view, "#thread-instance")
+    refute has_element?(view, "#entry-msg-a-0")
+    refute has_element?(view, "#peer-thread-annex--triage-pm[aria-current]")
+
+    assert Nav.active(ThreadLive, :remote_show, %{"instance" => "annex", "slug" => "triage-pm"}) ==
+             {:thread, "peer:annex--triage-pm"}
+  end
+
+  @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.web.threads.req.remote_thread_api"]
+  test "a remote helper shows its topic and model at both widths and its label only once", %{
+    conn: conn
+  } do
+    helper = %ThreadLive.Thread{
+      slug: "triage-pm",
+      kind: :helper,
+      name: "GPT-6.3 Astra high",
+      helper_title: "Review the rollback",
+      runs: %{harness: :codex, model: "gpt-6.3-astra", effort: :high}
+    }
+
+    named = ThreadLive.Remote.thread_json(helper, nil)
+    annex!(page(%{"thread" => named}))
+    {view, stream} = open!(conn)
+
+    assert has_element?(view, "#thread-header #thread-title", "Review the rollback")
+    assert has_element?(view, "#thread-header #thread-helper-model", "GPT-6.3 Astra high")
+
+    refute has_element?(
+             view,
+             "#thread-header [class*=hidden]#thread-helper-model, #thread-header [class*=hidden] #thread-helper-model"
+           )
+
+    refute has_element?(view, "#thread-runs [data-slot=model]")
+
+    unnamed = ThreadLive.Remote.thread_json(%{helper | helper_title: nil}, nil)
+    emit(stream, "thread", unnamed)
+    assert has_element?(view, "#thread-title", "GPT-6.3 Astra high")
+    refute has_element?(view, "#thread-helper-model")
+    refute has_element?(view, "#thread-runs [data-slot=model]")
+
+    emit(stream, "thread", Map.delete(named, "helper_label"))
+    assert has_element?(view, "#thread-title", "Review the rollback")
+    refute has_element?(view, "#thread-helper-model")
+    assert has_element?(view, "#thread-runs [data-slot=model]")
+  end
+
+  @tag spec: "ontic.web.threads.req.thread_place"
+  @tag spec: "ontic.web.threads.req.phone_nav"
+  test "the header and Session info show annex and the folder it works in there", %{conn: conn} do
+    folder = "/Users/example/dev/app"
+    annex!(put_in(page(), ["thread", "cwd"], folder))
+    {view, stream} = open!(conn)
+
+    assert has_element?(view, "#thread-header [data-instance=annex]")
+
+    # The phone header is one row: no history row above it, its chevron
+    # opens Threads, and Session info stands in it at every width.
+    refute has_element?(view, "#phone-history")
+    assert has_element?(view, "#thread-header #thread-back[href='/threads']")
+    assert has_element?(view, "#thread-header #thread-info")
+    refute has_element?(view, "#thread-info.max-desk\\:hidden")
+
+    assert has_element?(
+             view,
+             "#thread-header #thread-cwd[title='#{folder}'][data-copy='#{folder}']",
+             "~/dev/app"
+           )
+
+    view |> element("#thread-info") |> render_click()
+    assert has_element?(view, "#session-info-folder", folder)
+    assert has_element?(view, "#session-info-folder-copy[data-copy='#{folder}']")
+
+    # A machine whose Ontic sends no folder yet shows its name alone.
+    emit(stream, "page", page())
+    refute has_element?(view, "#thread-cwd")
+    refute has_element?(view, "#session-info-folder")
+    assert has_element?(view, "#thread-header [data-instance=annex]")
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread"
+  test "a send goes to annex with its message id, its reply streams in, and Stop stops the turn",
+       %{conn: conn} do
+    annex!()
+    {view, stream} = open!(conn)
+
+    view
+    |> element("#composer")
+    |> render_hook("send", %{"text" => "Ship it?", "message_id" => "m-1"})
+
+    assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/send",
+                    %{"text" => "Ship it?", "message_id" => "m-1"}}
+
+    assert has_element?(view, "#entry-you-m-1", "Ship it?")
+    assert_push_event(view, "composer:sent", %{message_id: "m-1"}, 1_000)
+
+    emit(stream, "status", %{"status" => "running", "live" => %{"text" => "Reading the plan"}})
+
+    emit(stream, "entries", %{
+      "entries" => [
+        %{
+          "id" => "msg-r-1",
+          "type" => "agent",
+          "text" => "Shipping it",
+          "head" => true,
+          "done" => false
+        }
+      ],
+      "live" => %{"text" => "Running mix test"}
+    })
+
+    assert render(view) =~ "Shipping it"
+    assert render(view) =~ "Running mix test"
+    # The Triage PM's ask on annex wins over its running turn, as on every page.
+    assert has_element?(view, "#thread-state[data-presence=waiting]")
+
+    view |> element("#composer-stop") |> render_click()
+    assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/stop", _body}
+
+    emit(stream, "status", %{"status" => "idle"})
+    refute render(view) =~ "Running mix test"
+  end
+
+  @tag spec: ["ontic.web.threads.req.permission_toggle", "ontic.web.threads.req.remote_thread"]
+  test "the peer's permission lock and reason reach desktop and phone", %{conn: conn} do
+    reason = "Codex requires Ask me on the other Mac."
+
+    locked =
+      update_in(
+        page()["thread"],
+        &Map.merge(&1, %{"permission_locked" => true, "permission_lock_reason" => reason})
+      )
+
+    annex!(locked)
+    {view, _stream} = open!(conn)
+    view |> element("#thread-info") |> render_click()
+
+    for id <- ["permission-switch", "permission-switch-phone"] do
+      assert has_element?(view, "##{id}[disabled] .hero-lock-closed-micro")
+      assert has_element?(view, "##{id}-reason", reason)
+    end
+
+    render_click(view, "pick_permission", %{"permission" => "run_free"})
+    render_async(view)
+    refute_received {:posted, _, _}
+  end
+
+  @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.attention.remote_approvals"]
+  test "the Triage PM's ask on annex stands in its thread, and Allow once goes to annex", %{
+    conn: conn
+  } do
+    annex!()
+    {view, _stream} = open!(conn)
+
+    assert has_element?(view, "#remote-holds #object-peer-annex--ask-h-7")
+    refute has_element?(view, "#remote-holds #object-peer-annex--card-c1")
+
+    render_click(view, "att_remote", %{"row" => "peer-annex--card-c1", "decision" => "approve"})
+    render_async(view)
+    refute_received {:posted, _, _}
+
+    view |> element("#object-peer-annex--ask-h-7-allow-once") |> render_click()
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/ask/ask-h-7",
+                    %{"decision" => "allow_once"}}
+
+    render_async(view)
+    assert has_element?(view, "#object-peer-annex--ask-h-7-allow-once[disabled]")
+    assert has_element?(view, "#object-peer-annex--ask-h-7 [role=status]", "Settled on annex.")
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread"
+  test "a peer that drops out shows the calm strip and turns the composer off, apart from the reconnect banner",
+       %{conn: conn} do
+    annex!()
+    {view, _stream} = open!(conn)
+    refute has_element?(view, "#remote-offline")
+    refute has_element?(view, "#composer-send[disabled]")
+
+    Store.update("annex", &Map.put(&1, :status, :offline))
+    send(view.pid, :fleet_refreshed)
+
+    assert has_element?(
+             view,
+             "#remote-offline[data-instance=annex]",
+             "Can't reach annex. Running turns keep going there."
+           )
+
+    assert has_element?(view, "#composer[data-off=true] #composer-send[disabled]")
+    assert has_element?(view, "#composer-off", "Send is off until annex is back.")
+    refute has_element?(view, "#thread-info[disabled]")
+    assert has_element?(view, "#remote-offline #remote-retry", "Retry annex")
+    refute has_element?(view, "#remote-offline[data-tone=stuck]")
+
+    view
+    |> element("#composer")
+    |> render_hook("send", %{"text" => "Hi", "message_id" => "m-off"})
+
+    refute_received {:posted, _path, _body}
+    assert has_element?(view, "#composer-error", "annex is offline")
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread"
+  test "a stream that ends reconnects on a fresh bounded page, and Show earlier reads 50 before the cursor",
+       %{conn: conn} do
+    annex!()
+    {view, stream} = open!(conn)
+    assert has_element?(view, "#entry-msg-a-0")
+
+    send(stream.stub, :close_stream)
+    assert_receive {:stream, _stub, owner, _ref, "limit=50"}, 2_000
+    assert owner == view.pid
+    assert has_element?(view, "#entry-msg-a-0")
+
+    view |> element("#show-earlier") |> render_click()
+    assert_receive {:read, query}
+    assert URI.decode_query(query) == %{"before" => "older", "limit" => "50"}
+    render_async(view)
+    assert has_element?(view, "#entries > :first-child#entry-you-m-old", "An older question")
+    refute has_element?(view, "#show-earlier")
+  end
+end

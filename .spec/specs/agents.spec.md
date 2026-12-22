@@ -1,0 +1,410 @@
+# Agent definitions and the agent pages
+
+An agent is a durable definition in Ontic: its instructions, the tools and skills it gets, its mcpd mounts, and the harness, model, profile and permission it runs on. Sessions come and go, and the definition stays. Every saved change writes a new immutable version, so the spec's Must Have "They can restore an earlier version of an agent's definition from its history" becomes a new version copied from an old one, never an overwrite.
+
+Agents come in three kinds (04d M5). Chat agents, such as the chief of staff and the Triage PM, get threads. The Worker template and the Backfill extractor are definitions that worker and extractor sessions start from. Without `agents.kind` they would show up as chat rows, and opening the Worker template would start a chat with no ticket.
+
+Two writers edit one definition: the owner on the page and the chief of staff through the `agents.*` tools. Every save names the version it started from, and a stale save is refused, never merged (03 §4.3). For one user that check is enough, so no `:concurrency` race suite proves it (the owner's friction ruling, 2026-12-04, which drops 04b T4's suite here). An agent changes every definition field directly. A change to permission, profile, tools or mcpd mounts reaches the owner as an `agent_changed` item with Restore instead of a hold, because the domain rule still checks every profile at save and at launch and the floor holds irreversible calls under any permission (this replaces reading 7's hold).
+
+The pages follow j-ontic (06 and DESIGN.md "Projects and agents"): /agents with chat agents first and a Templates group, /agents/new from `#new-agent` (04d M3), and /agents/:slug with the definition, the Runs on grid, the permission picker and versions with diffs. The grid shows each profile the domain rule refuses as disabled, with the reason. Profile domains come from 07-review-answers.md: Claude work and k3 and Codex work are work; Claude personal, Codex team and personal, Grok personal and the Antigravity account are personal; an unmapped profile counts as work. A harness change asks to confirm only while a turn runs, so the swap stays one select (04e M6). No turn can run until the session runtime (C1) lands, so until then the page never asks.
+
+Seeds create the agents week one needs, the Diagnose agent that every failure's Diagnose sends included. The Triage PM's instructions carry three rules: cite every ontology claim with a `[[f-...]]` marker (03 §7), label bw tickets that need the owner `needs-owner` so the home row is not empty at launch (04e M4), and treat "you missed X" as a search task, which gives tripwire 1 an owner (04e H6).
+
+B1 builds the tables, `Ontic.Agents` and the seeds. B3b builds the pages.
+
+```spec-meta
+id: ontic.agents
+kind: module
+status: draft
+summary: "An agent is a durable definition (instructions, tools, skills, mcpd mounts, harness, model, profile, permission; kind chat, worker_template or system) with immutable versions. A save carries expected_version and a stale save is refused with \"Your change did not save. This agent became vN while the page was open.\" and Reload; Restore writes a new version; an agent's change to permission, profile, tools or mcpd mounts saves at once and raises an agent_changed item with Restore. /agents lists chat agents, then Templates and system agents; /agents/new opens from #new-agent; /agents/:slug shows the definition, the Runs on grid with domain-rule disables, the permission picker and versions with diffs; a harness change confirms only mid-turn. Seeds create the chief of staff, the Triage PM, the Worker template, the Helper template, the Project manager template, the Backfill extractor and the Diagnose agent."
+surface:
+  - lib/ontic/agents/seeds.ex
+  - lib/ontic/agents/blueprints.ex
+  - lib/ontic_web/live/agent_live/grid.ex
+  - lib/ontic_web/live/agent_live/diff.ex
+  - lib/ontic/agents.ex
+  - lib/ontic/projects/lead.ex
+  - lib/ontic/agents/writing_rule.ex
+  - lib/ontic_web/live/agent_live.ex
+  - lib/ontic_web/components/agent_components.ex
+  - priv/repo/seeds.exs
+decisions:
+  - ontic.decision.ledger_transact
+  - ontic.decision.domain_rule
+  - ontic.decision.look_as_data
+  - ontic.decision.extractors_propose
+  - ontic.decision.test_tiers
+  - ontic.decision.friction_floor
+  - ontic.decision.host_config_read_only
+```
+
+```spec-requirements
+- id: ontic.agents.restart_outdated
+  priority: must
+  statement: "An agent definition change card offers Restart its sessions. Only an explicit click restarts that agent’s live or idle chats and project threads on older versions. Keep current sessions, other agents, workers and helpers untouched."
+- id: ontic.agents.watch_grants
+  priority: must
+  statement: "The chief of staff, the Triage PM and the Worker template are seeded with `watches.*`, and a deployed one that none of whose versions held it gains it once as a new version. Their house lines tell a session that grants `watches.create` to wait with a watch, never a shell loop, and one that grants `workers.start` to ask for a worker's end with `notify: true` rather than poll, before the provenance line."
+- id: ontic.agents.effort
+  priority: must
+  statement: "A definition names the effort level its sessions run at (`agent_versions.effort`: low, medium, high, xhigh or max, or none for the harness's own default), one its harness takes (`Ontic.Harness.Models.efforts/1`); `Agents.create` and `Agents.update` refuse any other with a changeset error and write nothing. A move to another harness that names no effort keeps the current one when the new harness takes it and drops it to the default otherwise. The agent page's Runs on card offers Default and each level the definition's harness takes as one `<.segmented>` choice under the grid, Default naming the level the definition's model resolves to on its profile (\"Default (High)\", `Models.default_effort/3`) when Ontic can tell, and a tap saves a version at once, as the grid's picks do. A new project thread starts at its PM's effort."
+- id: ontic.agents.plain_reads
+  priority: must
+  statement: "The plain chat agent holds `thread.*`, `projects.list`, `status.threads`, `status.sessions` and the read-only `conversations.read`, and its instructions end \"Use projects.list and status.threads for Ontic's projects and threads.\" On an existing installation the seeds add each of the four grants once and respect a later removal, and a plain agent still on its first instructions takes the new ones as a new version; one anyone changed keeps its own."
+- id: ontic.agents.message_grants
+  priority: must
+  statement: "The Chief of staff, Triage PM, Worker template and Diagnose hold messages.*. The helper and extractor can receive messages without this grant. Seeds add the grant once on an existing installation and respect a later removal."
+- id: ontic.agents.definition_fields
+  priority: must
+  statement: "Pending items use the same lookup for an actor’s name and agent id. `Agents.get` treats only a hyphenated 36-byte UUID as an id. It looks up every other string by slug, including 16-byte slugs. An agent is an `agents` row (slug, name, kind, project or none, current version) whose definition lives in `agent_versions`: instructions, tools (each `<family>.<tool>` or a whole `<family>.*`), skills, mcpd mounts, whether the harness's built-in tools are on, harness, model, effort, profile, permission, owner-only per-agent `autonomy` overrides, optional `blueprint_role`, and optional `default_instance`. `kind` is chat, worker_template or system, the harness is one of Claude, Codex, Antigravity or Grok, and permission is run_free or ask. `Agents.create` and `Agents.update` refuse any other value with a changeset error and write no row and no change; agent actors cannot mutate `autonomy` (`:owner_only`), and owner autonomy updates live-refresh Gate rows and trigger `mcpd` sync. On /agents/new and /agents/:slug, skills and mcpd mounts show as chips with the DOM id `OnticWeb.AgentComponents.chip_id/2` gives, safe and distinct for any item text (chip-mcpd_mounts-jira stays as it is), and the add box clears once an added item lands (`ontic.agents.skill_mount_pickers`). Agent names are one line and at most 60 characters. The changeset drops brackets and refuses the owner and You in any case."
+- id: ontic.agents.versions_append_only
+  priority: must
+  statement: "Every saved change to a definition, whether from `Agents.create`, `Agents.update` or `Agents.restore_version`, inserts one `agent_versions` row numbered one above the current version and points the agent at it, inside one `Ontic.Ledger.transact/3` whose change id the version records. A create writes v1, and the seeds create their agents the same way. No code path updates or deletes a version, and a raw UPDATE or DELETE on `agent_versions` raises."
+- id: ontic.agents.stale_save_refused
+  priority: must
+  statement: "`Agents.update` and `Agents.restore_version` take `expected_version`. When it is not the agent's current version number, the call writes no version and no change and returns the current number. For a pending Restore, a version mismatch instead returns settled if a competing decision already settled that item. The agent page then shows \"Your change did not save. This agent became vN while the page was open.\" with Reload, N the current number, and keeps the unsaved edit in the form. A save that lands shows \"Saved as vN.\" with the new number. Line breaks the browser sends as CRLF count as LF, so instructions that only went through the form never read as an unsaved edit."
+- id: ontic.agents.restore_copies_old_version
+  priority: must
+  statement: "Restore of vK on an agent at vN, with K below N, writes vN+1 whose instructions, tools, skills, mcpd mounts, harness, model, profile and permission equal vK's. Versions vK through vN stay unchanged and listed. A restore passes the same checks as an update: the stale refusal, the domain rule and the agent-actor hold. Restore on an agent's change puts back the agent's name and project from before it too."
+- id: ontic.agents.version_diffs
+  priority: must
+  statement: "Version history names the agent whether the change recorded a slug or a UUID in either letter case. /agents/:slug lists versions newest first in pages of 20, with each version's number, time and author from its change record. Show 20 more reveals older versions. Show changes computes and opens the diff against the version before it, with removed lines first and added lines after, and unchanged lines in neither; the first version is a plain Created entry with no diff, since a diff against nothing would repeat the whole definition. The instructions field reads in the page's sans, not monospace, because they are prose. Every version except the current one carries Restore."
+- id: ontic.agents.list_groups
+  priority: must
+  statement: "/agents lists chat agents first, then a Templates group holding every worker_template and system agent, each group in the order `Ontic.Agents.list/0` gives (creation order). Each row is `#agent-row-<slug>` and links to /agents/<slug>; a Templates row never links to a thread at /chat/<slug>. A chat row carries the agent's icon from `OnticWeb.AgentComponents.picks/1`, which reads each chat agent's stored pick (`agents.icon_shape` and `agents.icon_hue`, set as the row is inserted, ontic.web.shell.req.pick_stored) and walks the chat agents in creation order only for a row stored without one, so the chief of staff draws the same icon as the rail's pinned row; a Templates row takes no icon and sits on a neutral tile. The page carries `#new-agent`, and with no agents it reads \"No agents yet.\""
+- id: ontic.agents.new_agent_page
+  priority: must
+  statement: "`#new-agent` opens /agents/new, which uses the same definition form and Runs on grid as /agents/:slug. Create agent writes v1 through `Agents.create`, with the slug `OnticWeb.AgentLive.slugify/1` makes from the name, and opens /agents/<slug>. The crumbs read \"Agents / New agent\" on /agents/new and \"Agents / <agent name>\" on an agent page, and both pages light the Agents place. A new agent's draft starts as Run free."
+- id: ontic.agents.new_agent_inline_project
+  priority: must
+  statement: "On /agents/new the Project picker also offers \"+ Create a new project…\". Picking it shows #agent-new-project under the picker with Project name, Domain (Work or Personal) and, for a chat agent, \"Make this agent the project's lead\", checked by default. The domain starts as Work, or Personal when the draft's profile is personal, and the Runs on grid reads the domain picked: a work project allows work profiles and a personal one refuses them with the rule. A note under Domain reads \"Any profile can run this agent.\" for Work and \"Only a personal profile can run this agent.\" for Personal, in place of the caption under the Project picker. The project name is checked as they type, and a name whose short name another project holds names that project and the address, such as \"Support triage already uses /projects/triage. Pick another name.\" A submitted name another project already goes by is refused inside #agent-new-project, keeps the draft, and writes nothing. Create agent stays disabled until the project has a free name, and a submit forced past it, or one the domain rule refuses against the picked domain, writes no project and no agent. Otherwise it writes the project through `Ontic.Projects.create/2`, then the agent in it through `Agents.create`, then, with the box checked on a chat agent, the agent as the project's lead, each as the owner, and opens /agents/<slug>. A write that fails after the project exists opens /projects/<slug> with a message that names what was made and what was not."
+- id: ontic.agents.runs_on_domain_rule
+  priority: must
+  statement: "The Runs on grid lists the harnesses this host runs (ontic.platform.enabled_harnesses), plus any harness an agent already runs on, a model picker and every enabled profile of the chosen harness: the owner's table, then any profile active on this machine (`Ontic.HostCatalog`), any with a `profile_domains` row, such as one marked personal by hand that no agent runs on yet, or that an agent runs on. Once the catalog has answered, a profile this machine lacks stays listed and disabled and reads \"Not installed on this machine\" in place of its domain, with no Mark personal. The grid reads the profile domains in one query and the catalog from memory. A profile that `Domains.allowed?/2` refuses for the agent's project stays listed and disabled with its reason: \"Work profiles never run personal projects.\" for a personal project, \"An agent with no project reads both domains, so it runs only on personal profiles.\" for an agent with no project, and the rule with \"Mark it personal to use it here.\" for a profile missing from `profile_domains`, which counts as work and whose row offers Mark personal (`ontic.domains.req.runs_on_grid`). `Agents.create` and `Agents.update` refuse a refused profile with `Ontic.Domains.refusal/2`'s sentence and write nothing, whatever the page sent. The editor drops unavailable local reads on a profile change. Before writing a version, the transaction locks the target profile mapping before the agent row and checks new local reads against its domain. Creation and profile switches check every local read. An unchanged profile still allows removal of stale grants."
+- id: ontic.agents.skill_mount_pickers
+  priority: must
+  statement: "On /agents/new and /agents/:slug, skills and mcpd mounts each add through a field with a `<.combobox>` (#skills-picker, #mcpd_mounts-picker) listing what `Ontic.HostCatalog` found on this machine: the shared skills with their descriptions, a link to nothing tagged Missing and one from a worktree tagged Worktree, and the mcpd mounts, a fenced mount reading \"Only for <profiles>.\". A pick adds the chip at once with the id `chip_id/2` gives, and a name the list lacks still adds with Enter or Add; mcpd mount names are trimmed, lowercased and deduplicated on save (`Ontic.Agents.Version.normalize_mounts/1`) because mcpd mount routes are case-sensitive. Until the catalog answers the list shows that it is looking, and a scan that lands while the page is open replaces the options and redraws the notes. Quiet notes under the pickers say what a pin does (\"Pinned skills come first in this agent's slash menu. Its sessions can use every skill installed for their harness either way.\"), and name a pinned skill or mount this machine lacks, a skill whose folder is gone, mcpd switched off, a mount whose fence leaves out the agent's harness and profile, and on Codex the command that moves a mount still on a local command to mcpd: codex-profile sync, or mcp-cutover on a profileless machine. The notes name no file and no state word."
+- id: ontic.agents.permission_picker
+  priority: must
+  statement: "The permission picker on /agents/new and /agents/:slug offers exactly two choices, run free and ask. A native draft starts on Codex in Ask. Starter Codex agents require Ask even with a named registry profile. Draft submission, permission picks, harness changes and version restores check the target harness before writing. Only Codex allows Ask. Other native harnesses require Run free and a verified opt-in. Otherwise picking a changed permission saves a new version with permission run_free or ask, and a chat agent's live session takes it at once (ontic.runtime.floor.live_permission). A pick that saves no version, such as a stale one the page refuses, leaves the live session as it is."
+- id: ontic.agents.harness_confirm_mid_turn
+  priority: must
+  statement: "On a native host a harness change saves its required permission in the same version. A move from Ask to Run free, including a version restore, requires explicit confirmation and a verified opt-in. Home and peer Restore leave the item open on cancellation or refusal. If Keep wins the pending item lock, a competing Restore writes no version and cannot grant Run free. Confirm rechecks the policy and restores the selected version with its history intact. A move back to Codex restores Ask. Otherwise changing the harness on /agents/:slug asks for confirmation only while the agent's chat session has a running turn. While the confirm is open nothing is saved, and cancelling it keeps the current version."
+- id: ontic.agents.agent_actor_holds
+  priority: must
+  statement: "When the actor is an agent, an `Agents.update` or `Agents.restore_version` writes its version at once, whatever fields it changes. A change to permission, profile, tools or mcpd mounts also opens one `agent_changed` pending item naming the agent and the fields, which offers Restore to the version before the change. Its summary reads '<who> changed <agent>'s <fields> (now vN).', '<agent> changed its own <fields> (now vN).' when the agent edits itself, or '<who> restored <agent> to vK (now vN).'; the version's change reads 'Changed <fields>' or 'Restored vK', since its own page already names the agent. An agent that creates an agent reports '<who> created the agent <name>. It runs free on <harness> <profile>.', or '... It runs on <harness> <profile> and asks you before each tool.' The domain check still runs, so a profile the rule forbids is refused and nothing is written. An agent's change that touches only instructions, skills, harness or model reaches the owner as the `agent_changed` item `ontic.domains.req.other_fields_act` describes. The owner's changes to any field save at once with no item."
+- id: ontic.agents.project_lead
+  priority: must
+  statement: "`Ontic.Projects.Lead.ensure/3` answers a project's lead agent and, when the project has none, makes one in a single ledger change under a transaction lock on the project, so concurrent calls make one agent and the project's `lead_agent_id` names it. The new lead is a chat agent of the project, slug `<project slug>-pm` (numbered `-2`, `-3` when taken) and name `<project name> PM` within 60 characters, built from the `project-manager` template's current version (falling back to `Ontic.Projects.Lead.default_charter/0` and `Ontic.Projects.Lead.tools/0` when absent or when the slug belongs to anything except a projectless worker template on a profile allowed for projectless agents): it renders `{{project}}` (the project's name), `{{owner}}` (`Ontic.Identity.display_name()` when `identity.json` sets one, else `\"the owner\"`, via `Ontic.Identity.reference/0`) and `{{review_label}}` (`Ontic.Identity.board_label()`) in the template's instructions and takes the template's tool grants (by default `ontology.*`, `sources.*`, `bw.*`, `workers.*`, `status.*`, `projects.list`, `conversations.read`, `messages.*`, `helpers.*`, `thread.*`, `shared.*`, `watches.*` and `pr.*`, with no outbox tool) and `builtin_tools`. The runtime (`harness`, `model`, `profile`, `effort`) still comes from `Ontic.Domains.default_runtime/1` for the project's domain. On Home and Work-only hosts it runs free and a work project manager starts with the default work mcpd mounts (`slack`, `jira`, `sentry`, `datadog`, then the host's `HostDefaults.work_mounts/0`) and skills (`HostDefaults.work_skills/0`), filtered to mounts installed and permitted for its runtime profile and non-broken skills when `Ontic.HostCatalog` has scanned cleanly; a personal project manager starts with no mcpd mounts and no skills. On starter hosts it starts in ask mode with no mcpd mounts, no pinned skills and the same rendered charter (neutral because `{{owner}}` falls back to `\"the owner\"` and `{{review_label}}` resolves to `\"human\"`). `Ontic.Agents.insert_in_tx/3` writes it inside that change with the checks `create/2` runs. When the host has no allowed profile, the call answers `{:error, {:no_allowed_profile, domain}}` and writes nothing. The owner's call opens no pending item. After the change commits, and only for the owner, a repo project whose catalog entry has a bw board at the project's working folder, classified in the project's domain, gets that board added with `watch_on_home: false`; any other project adds no board."
+- id: ontic.agents.seed_chief_of_staff
+  priority: must
+  statement: "Seeds create `chief-of-staff`: kind chat, no project, Claude on a personal profile, permission run_free, holding the status, projects and agents tool families, `shared.*`, `look.set_tokens` and the read-only `ontology.search` and `ontology.explain`. It is the only seeded agent that holds `look.set_tokens`. A chief still at the seeded v1 from before the ontology reads gains them as v2 at the next seed run. A seed run never rewrites an agent that exists, so the seeded permission reaches fresh installs only and an install's chief and Triage PM keep theirs."
+- id: ontic.agents.seed_triage_pm
+  priority: must
+  statement: "Seeds create `triage-pm`, named Triage PM: kind chat, project triage, Claude on the work profile, permission run_free, holding `archive.search`, `shared.*` and `projects.list`. A triage-pm none of whose versions held `archive.search`, or `projects.list`, gains it as a new version over its current definition at the next seed run, once. Its instructions require a `[[f-...]]` marker on every claim that comes from the ontology, tell it to apply the `needs-owner` label to bw tickets that need the owner, and treat \"you missed X\" as a task to search the sources for X, assert what was missing and report it."
+- id: ontic.agents.seed_worker_template
+  priority: must
+  statement: "Seeds create `worker`, named Worker: kind worker_template, permission run_free, holding `shared.*`, with instructions to work directly in its Ontic worktree against the ticket's verification contract or ad-hoc brief (running targeted tests and fast static checks without forcing `/implement`), to apply `needs-owner` to a ticket that needs the owner, and on an ad-hoc brief (ontic.workers.prompt_workers) to end with what it did, what it verified and what is left, with no ticket to label or close. A deployed Worker template whose current instructions are still older unedited worker copy takes today's as one new version at the next seed run, once; one anyone changed keeps its own."
+- id: ontic.agents.seed_project_manager_template
+  priority: must
+  statement: "Seeds create `project-manager`, named Project manager: kind worker_template, no project, permission run_free on Home and Work-only hosts and ask on starter hosts, holding `Ontic.Projects.Lead.tools/0` and the generic default PM charter (`Ontic.Projects.Lead.default_charter/0`) with `{{project}}`, `{{owner}}` and `{{review_label}}` placeholders and no owner name, host name or project name. It appears under Templates on /agents where the owner can edit its instructions and tools with versions and Restore; editing it changes every PM made afterwards and leaves PMs made before untouched. Saving `project-manager` with an unknown `{{...}}` placeholder is refused naming the placeholder and writes nothing; unknown placeholders are never rendered blank. On Home and Work-only hosts, a seed run upgrades any existing project PM still at version 1 with its original instructions and default review label (`Ontic.Projects.Lead.unedited_v1?/2`) to the rendered charter once as a new version; a PM anyone edited or restored keeps its text and a second boot writes nothing."
+- id: ontic.agents.seed_backfill_extractor
+  priority: must
+  statement: "Seeds create `backfill-extractor`, named Backfill extractor: kind system, Claude on the work profile, granted the archive tools and the candidate tools and nothing else, with Claude's built-in tools off. It holds no ontology write, bw, outbox or workers tool and no `look.set_tokens`."
+- id: ontic.agents.seed_diagnose
+  priority: must
+  statement: "Seeds create `diagnose`, named Diagnose: kind chat, no project, Claude on a personal profile (the host's work profile in the work seed set, ontic.platform.seed_sets), permission run_free, holding the status tools, `conversations.read`, the logs tools, the bw tools, `helpers.*` and `thread.*` and nothing else, with Claude's built-in tools on so it reads Ontic's repo. Its instructions tell it to find the cause with evidence from the logs, the records and the code, to state the cause in words and list where it found it under Evidence, to read the repo without editing it, to give fix options with a lean, and to offer to file a bw ticket, filing it once the owner says yes. A seed run moves a Diagnose still on its first instructions to these in a new version and leaves one the owner edited, and moves a Diagnose whose definition asks to run_free in a new version (ontic.web.shell.req.diagnose_run_free). Diagnose receives its brief as the owner. Under \"Ledger lines, quoted:\", every line from the ledger begins with the Markdown quote marker."
+- id: ontic.agents.writing_rule
+  priority: must
+  statement: "`Ontic.Agents.WritingRule` holds the house writing rule: write for a reader on a phone, lead with the answer, paragraphs of three sentences at most, things named in words rather than by path or id, file paths, ids, shas and log lines in a final section headed Evidence as `path:line - what it shows`, at most one heading level above it, and list items of two lines with at most three bold words. `Ontic.Runtime.Launch.build/3` appends it after version instructions on owner-facing `:chat`, `:thread`, and `:side_chat` sessions (and omits it on internal `:worker`, `:helper`, `:extractor`, and `:eval` sessions)."
+- id: ontic.agents.helpers_granted
+  priority: must
+  statement: "The seeds create the `helper` template (kind worker_template, run free, instructions \"Answer the brief. Do not edit files; code work on a ticket goes to workers.start. End your turn with the answer.\", grants `ontology.search`, `ontology.get`, `ontology.facts`, `conversations.read`, `bw.list`, `bw.show`, `archive.search`, `thread.*` and `shared.list`, no `helpers.*`). The triage PM, the chief of staff and Diagnose hold `helpers.*`, and they and the helper template hold `thread.*` (ontic.tools.show_file): fresh installs from their definitions, deployed ones as one new version each per grant, once, so a grant the owner removes stays removed. Seed runs apply the same rule to each agent's shared-folder grant when none of its versions has held that grant. The agent page's tool switches offer \"Helpers: Ask another agent or model for a check or a second opinion.\" and \"Show files: Show you files in the thread without typing them out.\" The Tools card offers a Shared folder switch for writing and listing files and a List shared files switch when the agent holds the list-only grant. Candidates can read standing facts and propose candidates for the backfill. The footer reads \"Switches save right away, and Restore undoes any change. Permission changes apply right away. Other changes apply on the next session.\" The Runs on picker's models come from `Ontic.Harness.Models`, the one list `helpers.ask` reads, gemini-4-neon included."
+- id: ontic.agents.starter_activation
+  priority: must
+  statement: "`Ontic.Agents.Seeds.activate_starter/2` runs phase 2 on starter hosts only (returning `{:error, :not_starter}` on Home and Work-only hosts) and accepts only owner or system actors (refusing agent, remote or backfill actors with `{:error, {:unauthorized_actor, actor}}`). Given an enabled, installed harness profile (`Ontic.Runtime.Profiles.installed?/2`), a valid optional `extractor_model`, and an activation domain matching the host's projectless-agent domain rule (`:personal` on any starter host serving `:personal`, refusing `:work` on a dual-domain starter host upfront with `{:error, {:personal_domain_required, :work}}`; `:work` on a work-only starter host, defaulted automatically when omitted; refusing unserved domains with `{:error, {:domain_not_served, domain}}`), it atomically maps the profile in `profile_domains` only if absent (refusing a domain mismatch on an existing mapping with `{:error, {:profile_domain_mismatch, existing, domain}}` without overwriting it or creating partial agents) and creates each missing starter agent (`chief-of-staff`, `plain`, `worker`, `helper`, `project-manager`, `diagnose`) in `ask` permission by default with empty `mcpd_mounts`, empty `skills` and neutral instructions containing no employer names or operator-specific labels (using the `human` bw label on the starter worker). It creates `backfill-extractor` (`builtin_tools: false`) only when `extractor_capable?: true` and `Ontic.Agents.Seeds.extractor_supported?(harness)` holds (currently Claude only). The first owner New thread can request activation on personal-only starters. On an activated Starter missing `project-manager`, boot creates only that template in Ask mode using the projectless chief’s runtime. Once current, repeated activation or subsequent `Ontic.Ontology.Seeds.run!/0` runs write nothing, preserve owner edits and never run legacy Home/Work permission or grant upgrades over starter agents."
+- id: ontic.agents.blueprint_autonomy_loops
+  priority: must
+  statement: "`Ontic.Agents.Blueprints` offers starter role blueprints (`project_pm`, `slack_jira_monitor`, `pr_watchdog`, `research_analyst`, `worker_template`) selectable on `/agents/new` via `<.blueprint_picker>` to prefill role, instructions, tool grants, and default autonomy while remaining editable. `OnticWeb.AgentComponents` promotes `watches.*`, `pr.*`, `messages.*`, `decisions.*`, `commitments.*`, `routines.*`, `conversations.read`, and `logs.*` into categorized `<.switch>` groups. `/agents/new` and `/agents/:slug` provide `<.host_affinity_picker>` (`agent_versions.default_instance`) and `<.autonomy_grants_card>` (`Inherit | Allow | Ask` overrides and Slack/Jira allowlists persisted to `agent_versions.autonomy`). `/agents/:slug` provides `<.standing_loops_card>` listing linked routines and watches with `<.standing_loop_sheet>` to attach new routines. `OnticWeb.AgentLive.Diff` diffs `blueprint_role`, `default_instance`, and `autonomy` across immutable versions and Restore restores all three."
+- id: ontic.agents.archive_lifecycle
+  priority: must
+  statement: "`agents.archived_at` is a nullable `system_only` timestamp managed through owner-only `Ontic.Agents.archive/2` and `Ontic.Agents.unarchive/2`, which broadcast `{:thread_changed, {:chat, slug}}` on `Ontic.Agents.Presence.topic()` so connected rails and Home's Your agents refresh immediately without navigation. Core seeded/system agents (`chief-of-staff`, `diagnose`, `plain`, `worker-template`, `worker`, `helper`, `project-manager`, `backfill-extractor`, and any `kind: :system` agent) are protected (`Ontic.Agents.protected?/1`) and return `{:error, :protected}` on archive. `Ontic.Agents.list/1`, `of_project/1`, and `active_profiles/0` exclude archived agents by default (`include_archived: true` returns them), while `get/1` keeps resolving archived rows. `/agents/:slug` and `/agents` `<.row_menus>` offer `Archive agent` with an Undo `<.toast>` for non-protected agents, and `/agents` provides a `Show archived` toggle with `Restore` buttons."
+```
+
+```spec-scenarios
+- id: ontic.agents.scenario.bad_kind_or_permission
+  covers:
+    - ontic.agents.definition_fields
+  given:
+    - "an empty agents table and the work project triage"
+  when:
+    - "`Agents.create` runs for slug `scout` with kind `bot`, then with kind chat and permission `always`, then with harness `gemini`"
+  then:
+    - "each call returns a changeset error, no `agents` or `agent_versions` row exists for scout, and `changes` gained no row"
+- id: ontic.agents.scenario.save_appends_version
+  covers:
+    - ontic.agents.versions_append_only
+  given:
+    - "triage-pm at v3, whose v1 has model opus"
+  when:
+    - "the owner saves new instructions with expected_version 3, then a test runs a raw `UPDATE agent_versions SET model = 'haiku'` on v1 and a raw `DELETE` of v2"
+  then:
+    - "v4 holds the new instructions and the change id of that save, triage-pm points at v4, v1 to v3 are byte-for-byte unchanged, and both raw statements raise"
+- id: ontic.agents.scenario.seeds_start_at_v1
+  covers:
+    - ontic.agents.versions_append_only
+  given:
+    - "an empty ontic_test database"
+  when:
+    - "`priv/repo/seeds.exs` runs"
+  then:
+    - "chief-of-staff, triage-pm, worker and backfill-extractor each have exactly one version, numbered 1, and each version carries a change id present in `changes`"
+- id: ontic.agents.scenario.stale_save_shows_reload
+  covers:
+    - ontic.agents.stale_save_refused
+  given:
+    - "triage-pm at v7 open on the owner's /agents/triage-pm, and the chief of staff then saving v8 through `Agents.update` with expected_version 7"
+  when:
+    - "the owner edits the instructions and saves with expected_version 7"
+  then:
+    - "no v9 exists, the page shows \"Your change did not save. This agent became v8 while the page was open.\", and their edited instructions are still in the form"
+- id: ontic.agents.scenario.fresh_save_receipt
+  covers:
+    - ontic.agents.stale_save_refused
+  given:
+    - "triage-pm at v8 loaded on /agents/triage-pm"
+  when:
+    - "the owner changes the model to sonnet and saves with expected_version 8"
+  then:
+    - "v9 has model sonnet and the page shows \"Saved as v9.\""
+- id: ontic.agents.scenario.restore_v1_as_v4
+  covers:
+    - ontic.agents.restore_copies_old_version
+  given:
+    - "an agent `scout` whose v1 has model opus and permission ask, v2 has model sonnet, and v3 has permission run_free"
+  when:
+    - "the owner clicks Restore on v1 with expected_version 3, then another tab restores v2 with expected_version 3"
+  then:
+    - "v4 has model opus and permission ask and otherwise equals v1, v1 to v3 are unchanged and listed, and the second restore writes nothing and shows \"Your change did not save. This agent became v4 while the page was open.\""
+- id: ontic.agents.scenario.diff_removed_then_added
+  covers:
+    - ontic.agents.version_diffs
+  given:
+    - "an agent whose v1 instructions are the lines \"Cite facts.\" and \"Report after.\" and whose v2 instructions are \"Cite facts.\" and \"Ask before deleting.\", saved by the owner"
+  when:
+    - "the owner opens /agents/<slug> and selects Show changes on v2"
+  then:
+    - "v2 is listed above v1, v2's diff shows \"Report after.\" as removed before \"Ask before deleting.\" as added and does not mark \"Cite facts.\", v2 names the owner, and Restore shows on v1 and not on v2"
+- id: ontic.agents.scenario.seeded_list_groups
+  covers:
+    - ontic.agents.list_groups
+  given:
+    - "the four seeded agents"
+  when:
+    - "the owner opens /agents"
+  then:
+    - "`#agent-row-chief-of-staff` and `#agent-row-triage-pm` come before the Templates group, Templates holds `#agent-row-worker` and `#agent-row-backfill-extractor`, no Templates row has a link to /chat/, and `#new-agent` is present"
+- id: ontic.agents.scenario.empty_agent_list
+  covers:
+    - ontic.agents.list_groups
+  given:
+    - "no agents"
+  when:
+    - "the owner opens /agents"
+  then:
+    - "the page reads \"No agents yet.\" and `#new-agent` is present"
+- id: ontic.agents.scenario.new_agent_new_project
+  covers:
+    - ontic.agents.new_agent_inline_project
+  given:
+    - "/agents/new open, with the seeded Support triage holding the short name triage"
+  when:
+    - "the owner picks \"+ Create a new project…\", names it Vendor desk in Work, picks Claude on work, names the agent Vendor lead and click Create agent"
+    - "on a second try they pick Personal and force a submit on work, then name the project Triage, then force one with no name"
+    - "on a third try they name the new project Support triage in Work and click Create agent"
+  then:
+    - "the first lands on /agents/vendor-lead with Vendor desk in the work domain led by Vendor lead"
+    - "the forced submits show the rule, \"Support triage already uses /projects/triage. Pick another name.\" and \"Name the new project.\", and write no project, agent or change"
+    - "the third shows \"A project named Support triage already exists. Pick another name.\" inside #agent-new-project, keeps the draft and writes no project, agent or change"
+- id: ontic.agents.scenario.create_from_new_agent
+  covers:
+    - ontic.agents.new_agent_page
+  given:
+    - "the personal project agent-env and /agents open"
+  when:
+    - "the owner clicks `#new-agent`, names the agent Release manager, picks Claude on personal, and click Create agent"
+  then:
+    - "/agents/new showed the crumbs \"Agents / New agent\", the page lands on /agents/release-manager with crumbs \"Agents / Release manager\", the Agents place is lit, and release-manager has exactly v1"
+- id: ontic.agents.scenario.personal_project_disables_work_profiles
+  covers:
+    - ontic.agents.runs_on_domain_rule
+  given:
+    - "the personal project agent-env and `profile_domains` from 07 (Claude work and k3 work, Claude personal personal; Codex work work, team and personal personal)"
+  when:
+    - "the owner opens /agents/new for agent-env, picks Claude, then Codex"
+  then:
+    - "Claude work and k3 are listed disabled with \"Work profiles never run personal projects.\" and personal is enabled; Codex work is disabled and team and personal are enabled"
+- id: ontic.agents.scenario.chief_refused_work_profile
+  covers:
+    - ontic.agents.runs_on_domain_rule
+  given:
+    - "chief-of-staff at v1 on Claude personal"
+  when:
+    - "`Agents.update` sets its profile to Claude k3 with expected_version 1, bypassing the page"
+  then:
+    - "the call is refused with \"An agent with no project reads both domains, so it runs only on personal profiles.\", chief-of-staff stays at v1, and /agents/chief-of-staff shows k3 disabled with the same sentence"
+- id: ontic.agents.scenario.unmapped_profile_counts_as_work
+  covers:
+    - ontic.agents.runs_on_domain_rule
+  given:
+    - "a Claude profile `scratch` with no `profile_domains` row and the personal project agent-env"
+  when:
+    - "the owner opens /agents/new for agent-env and picks Claude"
+  then:
+    - "scratch is listed disabled with \"scratch has no domain yet, so it counts as work.\""
+- id: ontic.agents.scenario.pick_run_free
+  covers:
+    - ontic.agents.permission_picker
+  given:
+    - "triage-pm at v3 with permission ask"
+  when:
+    - "the owner opens /agents/triage-pm and picks run free"
+  then:
+    - "the picker offered exactly two choices, and v4 has permission run_free"
+- id: ontic.agents.scenario.swap_with_no_turn_saves_at_once
+  covers:
+    - ontic.agents.harness_confirm_mid_turn
+  given:
+    - "triage-pm at v5 on Claude with no live session"
+  when:
+    - "the owner picks Codex on team in the Runs on grid"
+  then:
+    - "no confirm step shows and v6 has harness Codex and profile team"
+- id: ontic.agents.scenario.swap_mid_turn_asks
+  covers:
+    - ontic.agents.harness_confirm_mid_turn
+  given:
+    - "triage-pm at v5 on Claude whose chat session has a running turn"
+  when:
+    - "the owner picks Codex on team, then cancels the confirm, then picks Codex again and confirms"
+  then:
+    - "the first pick opens a confirm and saves nothing, the cancel leaves v5 current, and the confirmed pick writes v6 with harness Codex"
+- id: ontic.agents.scenario.chief_asks_for_permission_change
+  covers:
+    - ontic.agents.agent_actor_holds
+  given:
+    - "triage-pm at v2 with permission ask and the actor `{:agent, chief_id, session_id, 4}`"
+  when:
+    - "the chief calls `Agents.update` with permission run_free and expected_version 2, then the owner taps Restore on the `agent_changed` item"
+  then:
+    - "the first call writes v3 with permission run_free, opens no hold, and opens one `agent_changed` item naming triage-pm and permission; Restore writes v4 with permission ask"
+- id: ontic.agents.scenario.owner_permission_change_saves
+  covers:
+    - ontic.agents.agent_actor_holds
+  given:
+    - "triage-pm at v2 with permission ask and the actor the owner"
+  when:
+    - "the owner sets permission to run_free with expected_version 2"
+  then:
+    - "v3 has permission run_free and no hold or pending item is opened"
+- id: ontic.agents.scenario.chief_seed
+  covers:
+    - ontic.agents.seed_chief_of_staff
+  given:
+    - "the seeded database"
+  when:
+    - "the test reads chief-of-staff and every seeded agent's current version"
+  then:
+    - "chief-of-staff has kind chat, no project, harness Claude on a profile whose domain is personal, tools covering the status, projects and agents families plus `look.set_tokens`, and no other seeded agent holds `look.set_tokens`"
+- id: ontic.agents.scenario.triage_pm_seed
+  covers:
+    - ontic.agents.seed_triage_pm
+  given:
+    - "the seeded database"
+  when:
+    - "the test reads triage-pm's current version"
+  then:
+    - "it has kind chat, project triage, harness Claude on work, `archive.search` among its tools, and instructions that contain `[[f-`, `needs-owner` and `you missed`"
+- id: ontic.agents.scenario.triage_pm_gains_archive_search
+  covers:
+    - ontic.agents.seed_triage_pm
+  given:
+    - "a deployed triage-pm at v2, the owner's model change over a v1 seeded without `archive.search`"
+  when:
+    - "the seeds run twice"
+  then:
+    - "triage-pm is at v3, holding `archive.search` beside every v2 tool and v2's model"
+    - "a later version the owner saves without `archive.search` keeps it out at the next seed run"
+- id: ontic.agents.scenario.worker_seed
+  covers:
+    - ontic.agents.seed_worker_template
+  given:
+    - "the seeded database"
+  when:
+    - "the test reads worker's current version"
+  then:
+    - "it has kind worker_template, permission run_free, and instructions that contain `/implement` and `needs-owner`"
+- id: ontic.agents.scenario.extractor_seed
+  covers:
+    - ontic.agents.seed_backfill_extractor
+  given:
+    - "the seeded database"
+  when:
+    - "the test reads backfill-extractor's current version"
+  then:
+    - "it has kind system, harness Claude on work, every granted tool is in the archive or candidate family, Claude's built-in tools are off, and no ontology write, bw, outbox, workers or `look.set_tokens` tool is granted"
+- id: ontic.agents.scenario.project_manager_template_seed_and_edit
+  covers:
+    - ontic.agents.seed_project_manager_template
+    - ontic.agents.project_lead
+  given:
+    - "a seeded database with `project-manager` at v1"
+  when:
+    - "an owner edits `project-manager` with an unknown placeholder `{{host}}`, then saves valid instructions and tools, then creates a new PM for a project"
+  then:
+    - "the unknown placeholder save is refused naming `{{host}}` and writes nothing"
+    - "the valid edit writes v2, the new PM renders `{{project}}`, `{{owner}}` and `{{review_label}}` with no placeholder left and takes v2's tools, and PMs made before the edit stay unchanged"
+- id: ontic.agents.scenario.project_lead_v1_upgrade
+  covers:
+    - ontic.agents.seed_project_manager_template
+  given:
+    - "an existing project PM on unedited v1 instructions and another project PM with edited instructions"
+  when:
+    - "the seeds run twice"
+  then:
+    - "the unedited v1 PM gains the rendered charter once as a new version, the edited PM stays unchanged, and the second seed run writes nothing"
+```
+
+```spec-verification
+- kind: tagged_tests
+  covers:
+    - ontic.agents.restart_outdated
+    - ontic.agents.plain_reads
+    - ontic.agents.watch_grants
+    - ontic.agents.helpers_granted
+    - ontic.agents.definition_fields
+    - ontic.agents.effort
+    - ontic.agents.versions_append_only
+    - ontic.agents.stale_save_refused
+    - ontic.agents.restore_copies_old_version
+    - ontic.agents.version_diffs
+    - ontic.agents.list_groups
+    - ontic.agents.new_agent_page
+    - ontic.agents.new_agent_inline_project
+    - ontic.agents.skill_mount_pickers
+    - ontic.agents.runs_on_domain_rule
+    - ontic.agents.permission_picker
+    - ontic.agents.harness_confirm_mid_turn
+    - ontic.agents.agent_actor_holds
+    - ontic.agents.seed_chief_of_staff
+    - ontic.agents.seed_triage_pm
+    - ontic.agents.seed_worker_template
+    - ontic.agents.seed_project_manager_template
+    - ontic.agents.seed_backfill_extractor
+    - ontic.agents.seed_diagnose
+    - ontic.agents.writing_rule
+    - ontic.agents.project_lead
+    - ontic.agents.starter_activation
+    - ontic.agents.blueprint_autonomy_loops
+    - ontic.agents.archive_lifecycle
+```

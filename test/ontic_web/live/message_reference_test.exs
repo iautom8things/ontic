@@ -1,0 +1,201 @@
+defmodule OnticWeb.MessageReferenceTest do
+  # A message's reference (MSG_REF_HANDOFF1): Copy reference names the
+  # session that ran the turn and its seq, across a harness switch too, and
+  # /chat/<thread>?turn=<seq>&session=<id> lands on that turn, loading the
+  # window back to it when it is paged out.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+
+  import Phoenix.LiveViewTest
+  import Ontic.ClaudeTranscript
+  import Ontic.RuntimeCase, only: [env_pm!: 0, eventually: 2]
+
+  alias Ontic.{Agents, FakeHarness, Repo, ToolsHelpers}
+  alias Ontic.Sessions.{Session, Turn}
+  alias OnticWeb.ThreadLive.ContextMenu
+
+  setup :register_and_log_in_owner
+
+  setup do
+    owner = self()
+    ToolsHelpers.clean_secrets(%{})
+    ToolsHelpers.seed!()
+    FakeHarness.setup()
+    # The reader reads Claude storage through the real Claude module.
+    FakeHarness.put_env(Ontic.Harness, modules: %{})
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+    %{agent: env_pm!().agent}
+  end
+
+  @tag spec: "ontic.web.threads.req.message_reference"
+  test "?turn= reveals in-window and paged-out turns, copies references, and redirects older sessions",
+       %{conn: conn, agent: agent} do
+    session = stored!(agent, 30)
+
+    {:ok, view, _html} = live(conn, "/chat/env-pm?turn=28&session=#{session.id}")
+    render_async(view)
+    assert_push_event(view, "thread-turn:reveal", %{id: "entry-you-s-u-28", ring: ring})
+    assert ring == "p[data-bubble], details[data-brief]"
+
+    reference = "/chat/env-pm?turn=27&session=#{session.id}"
+    open_menu(view, %{"kind" => "you", "id" => "you-s-u-27", "text" => "Turn 27 asks"})
+    assert has_element?(view, "#msg-ctx-reference[data-copy-menu='#{reference}']")
+
+    {run, _} = Enum.find(assigns(view).runs, fn {_id, run} -> run.turn == 27 end)
+    open_menu(view, %{"kind" => "run", "id" => run})
+    assert has_element?(view, "#msg-ctx-reference[data-copy-menu='#{reference}']")
+
+    # Turn 4 sits before the first window of ten: one load reaches it.
+    {:ok, view, _html} = live(conn, "/chat/env-pm?turn=4&session=#{session.id}")
+    render_async(view)
+    assert eventually(fn -> assigns(view).turn_target == nil end, 5_000)
+    render_async(view)
+    assert_push_event(view, "thread-turn:reveal", %{id: "entry-you-s-u-4"})
+    assert has_element?(view, "#entry-you-s-u-4")
+
+    # A session this thread's history no longer reads opens the session reader.
+    other =
+      row!(agent, %{
+        started_at: ~U[2026-12-08 07:00:00.000000Z],
+        inserted_at: ~U[2026-12-08 07:00:00.000000Z]
+      })
+
+    turn!(other, 2, ~U[2026-12-08 07:02:00.000000Z])
+    {:ok, view, _html} = live(conn, "/chat/env-pm?turn=2&session=#{other.id}")
+    assert_redirect(view, "/sessions/#{other.id}#t-2", 5_000)
+  end
+
+  @tag spec: "ontic.web.threads.req.message_reference"
+  test "references resolve the session across a harness switch and match delivered vs waiting prompts",
+       %{agent: agent} do
+    codex =
+      row!(agent, %{
+        harness: :codex,
+        end_reason: :harness_switched,
+        started_at: ~U[2026-12-09 07:00:00.000000Z]
+      })
+
+    claude = row!(agent, %{status: :running, started_at: ~U[2026-12-09 07:10:00.000000Z]})
+    turn!(codex, 1, ~U[2026-12-09 07:00:05.000000Z])
+    turn!(codex, 2, ~U[2026-12-09 07:04:00.000000Z])
+    turn!(claude, 1, ~U[2026-12-09 07:10:05.000000Z])
+    turn!(claude, 2, ~U[2026-12-09 07:11:00.000000Z])
+
+    sent!(claude, "fast", ~U[2026-12-09 07:11:00.200000Z])
+    sent!(claude, "waiting", nil)
+
+    assigns = %{
+      slug: "env-pm",
+      session_id: claude.id,
+      thread: %{kind: :chat, name: "Env PM", agent: agent},
+      long_prompts: %{},
+      links: %{known: %{}},
+      msg_refs: %{
+        "you-a" => {codex.id, 2, unix(~U[2026-12-09 07:04:00.300000Z])},
+        "you-fast" => {claude.id, nil, unix(~U[2026-12-09 07:10:06.000000Z])},
+        "you-waiting" => {claude.id, nil, unix(~U[2026-12-09 07:11:01.000000Z])}
+      },
+      runs: %{
+        "run-a" => reply(codex.id, ~U[2026-12-09 07:04:30.000000Z]),
+        "run-b" => reply(claude.id, ~U[2026-12-09 07:10:30.000000Z])
+      }
+    }
+
+    old_prompt = ContextMenu.open(assigns, %{"kind" => "you", "id" => "you-a", "text" => "Hi"})
+    assert %{session: id, turn: 2} = old_prompt
+    assert id == codex.id
+
+    old_reply = ContextMenu.open(assigns, %{"kind" => "run", "id" => "run-a"})
+
+    assert ContextMenu.reference_path(old_reply, assigns) ==
+             "/chat/env-pm?turn=2&session=#{codex.id}"
+
+    new_reply = ContextMenu.open(assigns, %{"kind" => "run", "id" => "run-b"})
+
+    assert ContextMenu.reference_path(new_reply, assigns) ==
+             "/chat/env-pm?turn=1&session=#{claude.id}"
+
+    assert %{turn: 2} =
+             ContextMenu.open(assigns, %{"kind" => "you", "id" => "you-fast", "text" => "Hi"})
+
+    assert %{turn: nil} =
+             ContextMenu.open(assigns, %{"kind" => "you", "id" => "you-waiting", "text" => "Hi"})
+  end
+
+  defp reply(session, at), do: %{reply: %{text: "Done."}, session: session, at: at, turn: 1}
+
+  defp unix(at), do: DateTime.to_unix(at, :microsecond)
+
+  defp sent!(session, message_id, delivered_at) do
+    Repo.insert!(%Ontic.Runtime.Inbox.Row{
+      session_id: session.id,
+      message_id: message_id,
+      by: :owner,
+      delivered_at: delivered_at
+    })
+  end
+
+  # The Env PM's ended Claude session holding `n` stored turns, one a minute
+  # from 07:01, each with its turn record.
+  defp stored!(agent, n) do
+    {hsid, pointer} =
+      for i <- 1..n do
+        at = "2026-12-09T07:#{pad(i)}:00Z"
+        [prompt("Turn #{i} asks", at, "u-#{i}"), said("m-#{i}", "Turn #{i} answers.", at)]
+      end
+      |> List.flatten()
+      |> write!("msg-reference")
+
+    session = row!(agent, %{harness_session_id: hsid, pointer: pointer})
+
+    for i <- 1..n do
+      {:ok, at, 0} = DateTime.from_iso8601("2026-12-09T07:#{pad(i)}:00Z")
+      turn!(session, i, at)
+    end
+
+    session
+  end
+
+  defp pad(n), do: String.pad_leading("#{n}", 2, "0")
+
+  defp turn!(session, seq, at) do
+    at = %{at | microsecond: {elem(at.microsecond, 0), 6}}
+    Repo.insert!(%Turn{session_id: session.id, seq: seq, by: :owner, started_at: at})
+  end
+
+  defp row!(agent, attrs) do
+    version = Agents.current_version(agent)
+
+    Repo.insert!(
+      struct!(
+        Session,
+        Map.merge(
+          %{
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            kind: :chat,
+            harness: :claude,
+            model: "opus",
+            profile: "personal",
+            domain: :personal,
+            project_id: agent.project_id,
+            status: :ended,
+            end_reason: :idle,
+            started_at: ~U[2026-12-09 07:00:00.000000Z],
+            ended_at: ~U[2026-12-09 08:00:00.000000Z]
+          },
+          attrs
+        )
+      )
+    )
+  end
+
+  defp assigns(view), do: :sys.get_state(view.pid).socket.assigns
+
+  defp open_menu(view, params) do
+    view
+    |> element("#dock-band")
+    |> render_hook("msg_ctx_open", Map.merge(%{"x" => 240, "y" => 360}, params))
+  end
+end

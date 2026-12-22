@@ -1,0 +1,807 @@
+# Workers the PM starts and steers
+
+A worker is one agent session on one bw ticket, run by Ontic in a git worktree of the ticket's repo. The spec gives the triage PM this job in week one: it "starts worker sessions through the app, one per bw ticket, on any harness and profile within the domain rule, and monitors them: what each is doing, what it finished, what is stuck. Workers are app-run sessions, never old-fleet panes." In Operator Job step 5, the owner tells the PM about new work, and it files tickets, starts one worker per ticket and reports after, with no click from them.
+
+The PM steers workers with four tools. `workers.start(ticket_ref, harness?, model?, profile?)` finds the ticket on the configured board list (reading 11), takes the project whose workdir is the ticket's board (else the caller's), makes or reuses the ticket's worktree the way the repo makes them, and starts a session from the Worker template through `Runtime.start_session/2`, the one launch path. `workers.status` reads Ontic's records. `workers.stop` and `workers.message` steer a running worker. At most four workers run at once (03 §11). 04e L3 found the plan silent on the fifth ticket, so the fifth queues, and the tool's answer says so in words the PM's report carries. The cap is a throughput setting, not a floor, since agent runs never count as spending, so a queued worker offers Start now anyway.
+
+The owner's repos vendor the agentic worktree module as make/worktree.mk. The plan calls its entry point "make worktree"; the module's target is `make worktree-new BRANCH=<branch>`, and its last output line is the absolute checkout path. A repo without the module gets `git worktree add` with the module's naming, `<repo>-<ticket>` beside the primary checkout. The branch is the ticket ref, which is how the floor tells the worker's own `git worktree remove` and `git branch -D` from anyone else's.
+
+The module's setup also starts the repo's stack unless it gets `STACK=0`. On 2026-12-07 the Triage PM started a worker on birch-p78.26, a review-only ticket, and the birch Docker bootstrap failed on an image this machine does not have. The worker never ran, the half-made worktree stayed behind, and a retry stopped at "already exists". So a worker gets the stack only when its ticket needs one: a review-only ticket, by its contract, or a call with `stack: false` gets its worktree with `STACK=0`. A setup that fails removes the worktree and branch it just made, through the module's own `worktree-cleanup` when the repo has it, and says in words which setup ran and why it failed.
+
+The track (Started, Working, Checks, PR open, Merged) comes from the worker's own events (04c boundary 3). The PR watcher can advance a watched PR to Merged. Issue imports never advance the track. 06's glossary rules that a merged PR reads "Merged", never "Done". Own-ticket cleanup is C3's class: the floor lets it run, and this subject records it and reports it. Ontic itself never removes a worktree or a branch, and Stop leaves both as they were.
+
+/workers follows j-ontic: worker objects with the state top right, harness, model and profile in one sentence, the five-stop track, a Last action line, Open thread as the primary with Stop, the worker that needs the owner first, quota objects under "Turns that ended early", and the worker setup object. No picker option carries an "asks you for every tool" label: Grok runs with the definition's permission behind Ontic's hook answer, and Antigravity without plugin hooks runs gate-answered (the owner's friction ruling of 2026-12-04 replaces 04e L4's label).
+
+Stage F builds all of it on the fake harness and a temp board. `Ontic.Worktrees` sits behind a behaviour, and real `git` and `make` run only in gates-host temp repos with no remote, never in a ~/dev/work repo (04b T15). Stage X step 6 proves it live: the PM starts two workers on two real tickets and reports their state, and docs/acceptance.md records that run. The e2e requirement below is its repeatable form on a scratch board.
+
+A worker can also run an ad-hoc brief instead of a ticket. 176 of the owner's 236 local repos have no beadwork branch, and a one-off review or fix should not need a fake bw ticket. `workers.start` then takes `prompt` with a `repo` from the repo catalog or a `project`, never an arbitrary path. The worker goes by a fresh `adhoc-<slug>-<4hex>` ref, and the brief waits in a 0600 file under the state root until its kickoff reaches the session, so the records still hold no text.
+
+Out of scope: the floor's classes for merges, deletes and cleanup (ontic.runtime.floor), the session lifecycle, inbox and Recovery (ontic.runtime.session), the Retry list and its order (ontic.domains), the thread page at /chat/<ticket> (C4a), and the Worker template's seed (ontic.agents).
+
+```spec-meta
+id: ontic.workers
+kind: workflow
+status: draft
+summary: "workers.start, status, stop and message let the PM run one worker session per bw ticket on any harness and profile the domain rule allows, through start_session/2 with the Worker template. The ticket must be on a configured board, and a ticket on an unlisted board is refused with an Add this board item; one ticket has at most one worker. The worktree follows the repo's own workflow (make worktree-new BRANCH=<ticket> when make/worktree.mk exists, else git worktree add to <repo>-<ticket>) and is reused when it exists. The domain rule is checked before any worktree or queue entry. At most 4 run at once; the fifth queues durably, its answer reads \"All 4 worker slots are busy, so it starts when one frees up.\", and the oldest queued starts when a slot frees; Start now anyway starts a queued worker above the cap. The track (Started, Working, Checks, PR open, Merged) moves forward only on the worker's own events, plus Merged when the PR watcher reads its PR merged on GitHub, and a merged PR reads \"Merged\", never \"Done\". One PR watcher, not each agent, follows a worker's open PR on GitHub with one GraphQL request per account per minute, wakes the worker only when checks fail, a reviewer requests changes or the PR conflicts, and shows the PR's state as a quiet chip on its card. A review-only ticket, or a call with stack false, gets its worktree with STACK=0, and a setup that fails removes the worktree and branch it made and says why in words. Own-ticket branch and worktree cleanup acts and reports; past a failed setup's own, Ontic never removes either itself. Worker records hold no tool or message text. A worker can run an ad-hoc brief on a listed repo with no board, under a fresh adhoc- ref, its brief screened for secrets and kept in a private file only until the kickoff reaches its session, with the caller's domain and the domain rule checked before anything is written. /workers shows worker objects need first, with Open thread as the primary and Stop, quota objects under \"Turns that ended early\", and a setup picker that applies the domain rule and starts from a ticket or an ad-hoc brief. On a Mac with the devbox, a work worker can run its code in a devbox lane named after its ref, its harness in an empty scratch folder here, with its gate allowing only its own lane and its track moving on devbox ship and devbox rm."
+surface:
+  - lib/ontic/bw/distribution.ex
+  - lib/ontic/bw/links.ex
+  - lib/ontic/bw/provision.ex
+  - lib/ontic/workers.ex
+  - lib/ontic/workers/commitment.ex
+  - lib/ontic/workers/owner_instruction.ex
+  - lib/ontic/workers/proposal.ex
+  - lib/ontic/workers/wake.ex
+  - lib/ontic/workers/handoffs.ex
+  - lib/ontic/workers/apply.ex
+  - lib/ontic/workers/preflight.ex
+  - lib/ontic/workers/publish.ex
+  - lib/ontic/workers/truth_check.ex
+  - lib/ontic/workers/worker.ex
+  - lib/ontic/workers/tickets.ex
+  - lib/ontic/workers/track.ex
+  - lib/ontic/workers/server.ex
+  - lib/ontic/workers/supervisor.ex
+  - lib/ontic/worktrees.ex
+  - lib/ontic/tools/workers.ex
+  - lib/ontic/tools/patch.ex
+  - lib/ontic_web/peer/agent_controller.ex
+  - lib/ontic_web/peer/operator_controller.ex
+  - lib/ontic/fleet/remote.ex
+  - lib/ontic/repos/catalog.ex
+  - lib/ontic_web/live/workers_live.ex
+  - lib/ontic_web/components/worker_components.ex
+  - lib/ontic/pr_watcher.ex
+  - lib/ontic/pr_watcher/watch.ex
+  - lib/ontic/pr_watcher/github.ex
+  - lib/ontic/pr_watcher/poller.ex
+  - lib/ontic/pr_watcher/rate_limit.ex
+  - lib/ontic/pr_watcher/token.ex
+  - lib/ontic/pr_watcher/token/gh.ex
+  - lib/ontic/jobs/pr_watch_poll.ex
+  - lib/ontic/jobs/pm_handoff_sweep.ex
+  - lib/ontic/jobs/worker_notify.ex
+  - lib/ontic/jobs/promise_wake.ex
+  - lib/ontic/workers/promise.ex
+  - lib/ontic/flows.ex
+  - lib/ontic/flows/run.ex
+  - lib/ontic/flows/step.ex
+  - lib/ontic/flows/reducer.ex
+  - lib/ontic/jobs/flow_advance.ex
+decisions:
+  - ontic.decision.one_launch_path
+  - ontic.decision.domain_rule
+  - ontic.decision.deny_and_hold
+  - ontic.decision.harness_transports
+  - ontic.decision.ledger_transact
+  - ontic.decision.pointers_not_copies
+  - ontic.decision.test_tiers
+  - ontic.decision.friction_floor
+  - ontic.decision.pr_watcher
+```
+
+```spec-requirements
+- id: ontic.workers.req.oban_flows
+  priority: must
+  statement: "`Ontic.Flows` provides a durable, crash-proof, Postgres-backed multi-stage orchestration engine backed by `flow_runs` and `flow_steps`, a pure deterministic state-machine reducer (`Ontic.Flows.Reducer`), and short transactional `Ontic.Jobs.FlowAdvance` workers on the `:orchestration` queue (unique on `:flow_run_id` across `[:available, :scheduled]`, serialized per run with `Ontic.Repo.advisory_lock!(\"flow_run:\" <> run_id)`). `Flows.start_run/2` creates the run, its steps, and the initial `FlowAdvance` job in one transaction. The reducer supports `sequential` (stage-by-stage with prior outputs carried in context and prompts), `parallel` (all pending steps dispatched at once), and `fan_out_join` (parallel stages behind explicit stage barriers that feed combined prior-stage outputs into subsequent stages), automatically retries failed steps while `attempt < max_attempts`, fails the run and cancels remaining steps once retries exhaust, and handles explicit cancellation cleanly. `Flows.record_step_result/3` secret-screens outputs and errors through `Ontic.Secrets` before persisting and transactionally enqueues `FlowAdvance`. Reaching `:completed` or `:failed` wakes `parent_thread_id` or `parent_session_id` idempotently under a deterministic message id (`flow-done:<run_id>`) with a summary of every stage. `Flows.reconcile_stuck/1` is wired into `Ontic.Jobs.ReliabilitySweep`, harvesting finished step sessions (`sessions.council_answer_text` or failure reason) and re-enqueueing `FlowAdvance` for stranded runs so multi-stage flows survive crashes and app restarts without losing progress."
+- id: ontic.workers.req.pm_handoffs
+  priority: must
+  statement: "A deploy hold receipt checks the saved revision before confirming it. Only the ontic project reports the local ship status. A project lead with PM commitments enabled takes local ticket starts from the canonical chat against a current owner-accepted revision. Bind each revision to the board, outcome and source and either the owner message id and exact quote or an owner tap on a saved proposal. The PM can only offer terms with workers.propose. Save the board title with the proposal. Allow at most fifty open proposals across the project under a project lock. Dismissal grants nothing. Undo records the cancellation time and clears approval under the instruction lock so a later resume cannot dispatch. Match holds by board identity across linked checkouts at authorization and session admission. Bound refresh attempts for an unavailable ticket. Serialize taps and dismissals, reject replay, and recheck the ticket contents and instruction revision at acceptance. Only a direct owner instruction can accept work or lift a hold. Acceptance dispatches immediately (and Undo cancels the revision and stops an already-dispatched worker cleanly under lock); lead PM and owner retries on already-accepted tickets authorize without re-passing `pm_revision`. A ticket hold cannot create approval. A proposal, priority or notice grants no start. Serialize all worker admissions with holds, including message and watch resumes. Reserve the session, kickoff and revision together. Recover that session after interruption. Defer queued work during drain and board loading. Check unresolved dependencies without a viewer. Keep dispatch pending independently of notice delivery. PM handoff reconciliation runs durably via `Ontic.Jobs.PmHandoffSweep` on `:orchestration` (triggered by `Ontic.Workers.Server.reconcile/1` and `ReliabilitySweep`, using `Ontic.Workers.Handoffs.reconcile_project_id/2`) instead of an in-memory 15s timer; delivery failures use capped exponential backoff (never permanently wedging after 3 attempts) and clear failure automatically once delivery recovers. Wake stranded inboxes in place. Forward a worker deploy receipt once per deployment unless the lead received it. Detect completed turns on the newest worker session. Stopping a queued worker cancels that revision. A first hold or a proposal hold grants no approval on release. Require the current board head before starting. Stop polling when all tickets close. Disabling PM commitments preserves admitted resumes unless held. Report a late hold accurately. Reconcile board readiness, worker completion, review state and deployment receipts after Recovery without a viewer. Wake once per meaningful change and respect drain, quota, domain, review and release rules. Keep owner verification separate. Disabling PM commitments preserves records and rejects stale commands. Agent promises with `due_at` wake their owning thread via `Ontic.Jobs.PromiseWake` (recording `reminded_at` idempotently) and overdue unreminded promises are healed by `ReliabilitySweep`."
+- id: ontic.workers.req.truth_checks
+  priority: must
+  statement: "The worker patch broker (`Ontic.Tools.Patch`) checks the actual Git tree against current owner-confirmed project decision notes whose applies_to qualifier names protect:path. An owner assertion of that qualifier counts as confirmation. An agent assertion requires explicit owner confirmation. A Work worker sees no Personal decisions, including through the rule version. The broker defaults to warn-only (applying the patch and noting matched decision refs without blocking). Only host-certified restricted workers with a read-only checkout can enforce blocking decisions. A held patch changes neither checkout nor index. Only a live matching session can spend an approved exception once, within ten minutes, for the same worktree, base tree, patch bytes and rule version. The broker uses the current profile mapping, commits approval use before checkout and keeps the profile and project locked from the rule check through Git checkout. Git startup and execution during publication share a 25-second deadline starting before the 60-second database checkout. The broker keeps its locks through Git process group cleanup, including after normal leader exit. A timeout or unverified cleanup leaves the receipt unpublished. If either lock is busy, the broker refuses the patch before spending the approval. Approval binds the physical checkout and Git directory. Run free and gate-answered workers gain no shell holds. Preflight also recognizes confirmed owner path directives. The broker refuses publication when an owner restriction prohibits the worker profile or model. Queue promotion checks current restrictions before creating a workspace."
+- id: ontic.workers.req.local_board
+  priority: must
+  statement: "A starter release includes the pinned upstream Beadwork executable and its verified MIT notice. Legacy hosts keep their resolved executables. Provisioning clears inherited Git overrides. It validates an existing local branch before any fallback, refuses a non-board ref and keeps the local board when offline. Like bw sync, it discovers remotes only in the repository’s own config, excludes included files, checks live remote heads in alphabetical order, tracks the exact commit from the first reachable remote with a board and seeds only after every remote confirms absence. If the first matching remote has only a branch ending in /beadwork, setup refuses to attach. With both names it uses refs/heads/beadwork. A successful probe with stderr is ambiguous and stops setup. Setup refuses leftover upstream configuration before seeding. It checks shared history even for an already tracked board and repairs missing tracking for related boards with unpublished or unpulled tickets. Explicit fetches ignore configured destination mappings so they cannot overwrite local branches. It refuses divergent or unrelated histories, failed tracking writes and conflicting sync destinations, including the first push to a sole remote, the configured beadwork.remote or origin even when a remote is unreachable. A fetch mapping that hides a configured upstream does not make the board untracked. It never replaces a branch or moves HEAD. Without a local board, an unreachable remote with no reachable board, an unwritable checkout or missing Git identity leads to a private companion whose workers use the project checkout. A single-branch clone adds only the missing board fetch mapping. Retries reuse the board even after initialization stops before the local ref is published."
+- id: ontic.workers.notify_starter
+  priority: must
+  statement: "`workers.start` and a brief's start take `notify`. With `notify: true`, `Ontic.Workers.Server` tells the starting session immediately when a turn leaves the worker idle with no queued messages, holds or approvals. Boot and watch recover a missed idle notice. Each session and turn gets one notice, including after a follow-up. No idle notice goes out before the first turn. Session ends still report their reason, except that idle expiry adds no second notice for the same turn. A failed queued launch reports its error once. Each notice names the worker and the starter's other queued, starting or live workers. `Ontic.Watches.Deliver` wakes or resumes the starter with a peer message via workers.notify. A start whose own call failed answers the error and sends nothing more, and a worker its starter stopped itself sends nothing. Without `notify`, the row keeps false and nothing is sent. Stopping a live worker ends its active watches as worker_stopped."
+- id: ontic.workers.start_runs_worker
+  priority: must
+  statement: "`workers.start(ticket_ref, harness?, model?, profile?)`, called over /mcp by a session whose agent version grants it, starts exactly one worker session through `Runtime.start_session/2` and no other process launcher. The session runs the Worker template's current agent version, and its row records kind worker, the ticket ref, the project whose board holds the ticket, the worktree as its cwd and the calling session as `parent_session_id`, or no parent when an agent on another machine started it (ontic.workers.remote_callers). A harness, model or profile left out of the call comes from the Worker template's version, but for the profile of a work ticket (ontic.workers.work_profile_default), and one given in the call applies to this session only and writes no agent version. No tmux, herdr or relay command runs. The answer names the ticket, harness, model, profile, worktree path and session id."
+- id: ontic.workers.remote_callers
+  priority: must
+  statement: "A personal worker refuses remote messages without a personal key and a message approval ID. The peer and approval ID identify one inbox message even if the request arrives twice. An agent on a personal project waits for the owner before sending text to a remote worker, including when its own work profile matches the remote key. An agent on another of the owner's machines starts, reads, stops and messages this machine's workers through `/peer/v1/agent/workers/start`, `/status`, `/stop` and `/message` on the agent endpoint, behind `OnticWeb.Peer.PeerAuth` with only the agent_work and agent_personal keys, so the operator key gets 403. Its domain is the key's class, never a field of the request. Each write runs through `Ontic.Workers` as a `:remote_agent` actor (ontic.ledger.remote_agent_actor): the row keeps peer, agent, session id and domain in `started_by_remote` or `stopped_by_remote`, while `started_by_agent_id`, `started_by_session_id`, `stopped_by_agent_id` and the worker session's `parent_session_id` stay nil. Start takes a ticket_ref or a brief (`mode` prompt with prompt, repo, project, title, name and stack) as `workers.start` does, and a work key reads no personal board or repo. A work key's status lists work workers only, and its stop or message to a worker outside that list answers \"<ref> has no worker.\" A message whose worker is in the other domain than the key's answers 409 with that domain and delivers nothing. A delivered message reaches the worker under the header \"[Ontic: <agent> on <peer>, sent this with workers.message. Not from the owner.]\", and the worker's session keeps running."
+- id: ontic.workers.work_profile_default
+  priority: must
+  statement: "A worker whose ticket, brief or retry is in the work domain (its project's domain, else its board's or repo's) and whose call names no profile runs on this host's work runtime, `Domains.default_runtime(:work)`, so it answers work PMs without crossing domains. The worker's row keeps that harness and profile, so a queued start and Retry run on it too. The Worker template's profile stays when it is already an enabled work profile, when the call names a harness other than that runtime's, and when this host has no work profile installed. A personal ticket keeps the template's profile."
+- id: ontic.workers.configured_boards_only
+  priority: must
+  statement: "`workers.start` resolves a ticket's board and repo only from the configured board list visible to the calling profile. A bare ticket must belong to one visible board. A caller may specify the configured board path with or without a trailing slash. Validate the runtime, target, domain and devbox before recording a board identity or worker handle. Prefer the caller’s working folder among linked checkouts of one board. A complete current index can supply an active hit and rule out missing tickets on other boards. Ask bw show on every unresolved board and across the whole list when no index has a hit. An unreadable, symlinked or non-regular ref entry (packed-refs, refs/heads/beadwork, or intermediate refs/refs/heads components) or malformed packed entry on a visible board stops discovery before any ticket command; only genuine absence counts as missing. A loose branch takes precedence over a valid packed entry but never masks a symlink, non-regular file or malformed packed entry. A valid loose branch remains usable when a regular packed file exceeds the catalog read limit. An explicit path limits discovery to that board. A board read failure stops lookup before registry fallback even when there are no hits. Only an explicit missing-ticket response counts as absence. Read registry paths from the host's .bw file and infer prefixes from each board's beadwork config. Registry hints outside the profile's scope are discarded before probing disk or reporting board names. Skip registry paths under Documents so this lookup cannot stall on macOS folder access. A ticket found on no configured board returns an error naming the ticket and creates no worktree, no queue entry and no `sessions` row, and Ontic runs no bw command against a board outside the list. When bw's registry places the ticket on a board, the refusal opens the Add this board pending item `ontic.tools.bw_configured_boards` describes, and once the owner adds the board the same `workers.start` runs."
+- id: ontic.workers.one_worker_per_ticket
+  priority: must
+  statement: "A ticket has at most one live or queued worker. `workers.start` for a ticket that already has one, from the PM or from the setup object, answers with that worker's state and creates no worktree, no queue entry and no `sessions` row, and starts no process, whatever harness or profile the call names."
+- id: ontic.workers.worktree_by_repo_workflow
+  priority: must
+  statement: "Worktree commands pass the same PATH to executable lookup and to the child, appending the same tool directories as harness launches to the service PATH. An explicit worktree PATH overrides that default. Both paths exclude the running release’s bin and erts bin directories. Setup, cleanup and git commands start with a cleared environment that keeps HOME, locale, user, temporary directory, lane and git settings and excludes release, Erlang and Mix settings. When the ticket's repo has make/worktree.mk, `Ontic.Worktrees` runs `make worktree-new BRANCH=<ticket_ref>` in the repo's primary checkout and uses the path on the command's last output line. The command keeps only a tail of stdout and a tail for diagnostics, each bounded at 200 lines and 64 KiB. Otherwise it runs `git worktree add -b <ticket_ref> <root>/<repo>-<ticket_ref>`, where root is the board's configured worktree root and defaults to the primary checkout's parent directory. When a worktree for the ticket's branch is already registered, it reuses that path and runs neither command. A branch name outside `Ontic.Worktrees.valid_branch?/1` is refused before either command runs, the git fallback's folder writes each `/` of the branch as `-`, and a branch that already exists with no worktree is checked out with `git worktree add <path> <branch>`, whose failure never deletes the branch (ontic.worktrees.branch_names, ontic.worktrees.existing_branch). When the command exits non-zero, `workers.start` returns an error in words (ontic.workers.failed_setup_cleans_up), Ontic logs the command and its exit status, and it writes no `sessions` row and no queue entry."
+- id: ontic.workers.stack_only_when_needed
+  priority: must
+  statement: "A worker's worktree gets the repo's running stack only when its ticket needs one. A ticket whose bw description has a `Contract-override:` line naming a review, a report, read-only work or no code, or whose `Deliverable:` section says it is review-only or has no code, gets `make worktree-new BRANCH=<ticket_ref> STACK=0` in a repo with make/worktree.mk; every other ticket gets today's command with no STACK argument. `workers.start` takes `stack`: false gives any ticket `STACK=0`, and true gives a review-only ticket the stack. The worker row keeps the choice, so a queued worker or Start now anyway makes its worktree the same way. A worker without the stack says so in the start's answer and in `workers.status`, its kickoff message tells it how to start the stack if the work needs it, and its object's More details read \"Setup: Worktree only, no stack\"."
+- id: ontic.workers.failed_setup_cleans_up
+  priority: must
+  statement: "When a worktree setup fails after it registered a worktree for the ticket's branch, `Ontic.Worktrees` removes that worktree and its branch before it answers: `make worktree-cleanup DIR=<path> FORCE=1` in a repo with make/worktree.mk, then `git worktree remove --force` and `git branch -D` for whatever is left. Before registration, setup removes only a branch or partial directory it created. If Git created the branch but lost the config lock while writing its upstream, Ontic retries once with the same stack setting after removing those leftovers. Just before retrying, Ontic checks again for the branch, a registered checkout and the expected folder. If any exists, it returns the first failure without further cleanup. It never retries a registered worktree’s bootstrap. The error says in words which setup ran (with or without the repo's stack), whether it failed or ran past its timeout, and whether its worktree is gone or which command removes it, so a raw make or docker line never leads. Then it quotes the last setup line after skipping make's own reports and Git lines starting with `hint:`, reading stdout and stderr in the order they arrived, since the module's bootstrap prints its error on stdout after git's \"Preparing worktree\" line on stderr. The command and its exit status, or the reason it stopped, go to the log and never into the error. A second `workers.start` on the ticket then makes the worktree again. One setup per repo and branch runs at a time, so a second start waits for the first instead of removing its worktree, and a command past its timeout is stopped with its process group before anything is removed."
+- id: ontic.workers.domain_rule_before_side_effects
+  priority: must
+  statement: "`workers.start` asks `Domains.allowed?/2` about the ticket's project and the resolved profile before it creates a worktree, queues or launches. A local work session can start ticket and brief workers on its own personal project while the owner allows work profiles there. Status includes that project alongside work workers. Other personal projects remain private even if they also allow work profiles. When the rule refuses the pair, the call returns \"Work profiles never run personal projects.\" and creates no worktree, no branch, no queue entry, no `sessions` row and no `mcp_tokens` row, even when the cap is full. The launch itself still goes through `Runtime.start_session/2`, which checks the rule again."
+- id: ontic.workers.cap_queues_extra
+  priority: must
+  statement: "The workspace worker limit defaults to 8 live sessions. Config overrides it. Increasing the limit starts queued workers oldest first. New arrivals wait behind them. A `workers.start` that would exceed it creates a queued worker and no worktree and no session, and answers with status queued, its position in the queue and the sentence \"All 8 worker slots are busy, so it starts when one frees up.\" with the cap's number. When a worker session ends for any reason and a worker is queued, the oldest queued worker gets its worktree and starts through `Runtime.start_session/2`. Queued workers are rows, so an app restart keeps them queued in the same order. Promotion and Start now anyway preserve the original starter's mark, including a neutral tile for an owner start (ontic.web.shell.req.worker_pick). A queued worker's object on /workers offers Start now anyway: one tap by the owner gives that worker its worktree and starts it through `Runtime.start_session/2` at once, above the cap, and the other queued workers keep their order. If the worker session process is killed before reporting its end, the worker loses its last action, its session is marked ended, and its slot goes to the queue."
+- id: ontic.workers.status_from_records
+  priority: must
+  statement: "`workers.status(ticket_ref?, limit?)` lists the newest 50 workers by default. It breaks ties on insertion time by sorting ticket references in descending order before applying the limit. Local and peer calls accept a limit from 1 to 500. A ticket reference selects just that worker. Each result includes ticket, project, state (queued, starting, running, waiting on you, idle or ended with its end reason), harness, model, profile, track stage, last action, each open hold ref with the minutes it has waited, the PR number once the track has seen one, and any own cleanup. It reads Ontic's records and local session state only. Two calls over unchanged state with the same `now` return equal answers, and a call starts no session, runs no gh or harness command and writes no row."
+- id: ontic.workers.stop
+  priority: must
+  statement: "`workers.stop(ticket_ref)` on a live worker ends its session: the status is ended, the `{:worker, ticket_ref}` key is free and its harness process is gone. Its worktree and branch stay as they were. The stop commits through `Ontic.Ledger.transact/3` with the caller as actor, and the worker's object reads \"Stopped by <name> at <HH:MM>\" (its time through Ontic.Stamp.at/2, so another day reads \"on Thu at 10:14\"), with \"you\" as the name when the owner stopped it from the Stop button. Stop from the page shows a toast with no Undo. A work caller cannot stop a personal worker by its bare or qualified handle. On a queued worker, stop removes it from the queue and starts nothing. On a worker whose session already ended (finished, crashed, hung, restarted, quota or login), stop marks it stopped by the caller, cancels its watches, leaves its session row, worktree and branch as they were, and answers dismissed, so `Ontic.Agents.Presence.of_worker/3` reads it off: it leaves the rail, status.threads and Activity, its open thread's header reads Off, and /workers lists it as Stopped. A worker whose PR merged reads off the same way once its session ended stuck, with nothing to dismiss. A hold still waiting on the owner keeps its row. Stopping it again changes nothing. A stuck worker's object, its quota object, its Row actions, its rail row's menu and its Peek offer Dismiss (`Ontic.Workers.dismiss/2`), which marks only an ended worker: on one that runs or is queued again it changes nothing and says so. Every stop and dismissal reads the worker again under the workers lock. A session that later runs on the worker, as one a message resumes, clears a stop made before it began (`Ontic.Workers.resumed/1`), so a new crash shows again, and never one made after. A worker that never started returns an error and changes nothing. A stop or start whose secret screen is cut short twice changes no worker, starts nothing and returns an error saying to try again."
+- id: ontic.workers.message
+  priority: must
+  statement: "`workers.message(ticket_ref, text)` on a live worker adds one row to its session inbox and answers delivered when no turn runs, so the text starts the next turn at once, or queued when a turn runs, so it goes when that turn ends. On a queued or ended worker it returns \"<ticket_ref> is not running.\" and adds no inbox row. An agent's message to a worker in the other domain adds no row: it answers delivery \"waiting for the owner\" with a cross-domain hold (ontic.domains.req.cross_domain_notice), and the owner's Allow once or Allow for this session puts it in the worker's inbox from the calling session through workers.message. The inbox writes it as peer, from the calling session through workers.message. The worker kickoff comes from Ontic."
+- id: ontic.workers.track_from_own_events
+  priority: must
+  statement: "Quoted searches cannot open or merge a PR. The parser takes the number and repository from a single GitHub result URL. A worker's track has five stops, Started, Working, Checks, PR open and Merged, and advances on its own session's normalized events: Started at launch, Working at its first turn's start (its `turn_started`, or its session's status turning running, which the session broadcasts at every turn's start whatever the harness emits), Checks at a `tool_started` whose command runs `mix precommit`, `make gates` or `mix test`, PR open when a `gh pr create` call reaches `tool_updated` completed, and Merged when a `gh pr merge` call without `--auto` reaches completed. The one other move is Merged when the worker's PR watch reads its own PR merged on GitHub (ontic.workers.pr_watch), which no event of its own shows when the owner merges there. Checks always means a local run; GitHub's CI state shows only on the card's PR chip and never moves the track. A failed call moves nothing. The track never moves back, and another session's events never move it."
+- id: ontic.workers.no_github_poller
+  priority: must
+  statement: "The PR watcher uses configured work owners, falling back to host defaults when the setting is absent. Public builds have no implicit work owners. Only the PR watcher polls GitHub for worker status (ontic.decision.pr_watcher): `Ontic.PrWatcher.GitHub` sends one GraphQL request per GitHub account per poll for all that account's active PR watches, with the token `gh auth token --user <account>` gives (`Ontic.PrWatcher.Token.Gh` stops the lookup after three seconds), and no other module polls GitHub for worker status. Only the configured GitHub Issues bridge polls the repository issues endpoint with a validated owner, repository and optional numeric issue number. It never changes worker status or runs gh. A worker with no active PR watch keeps its track where it is however much time passes. Scribe reads evidence on a confirmed repository when a worker records a PR or the owner requests a review. These reads never poll or change worker status. In test the token source is a stub that runs no command, and every request goes to a `Req.Test` stub."
+- id: ontic.workers.pr_watch
+  priority: must
+  statement: "When a worker's `gh pr create` completes with a PR URL, Ontic watches that PR for the worker (a `pr_watches` row, unaudited, with no session column) if the worker owns that repo (or has no local repo recorded) and a GitHub account is configured for the repo's domain, read from its owner as `Ontic.Repos.Domain` does; otherwise it watches nothing and the track still reads PR open. Automatic worker watches need no calling session. Session requests lock the live session and open chat thread before insertion or renewal. Worker authorization uses only owned project/checkout repos (`worker_own_repos`), never historical watches; manual UI registration (`watch_for_target/5`) enforces the same ownership and domain rules while preserving automatic worker registration. `Ontic.Jobs.PrWatchPoll`, one self-scheduling job per account on the `pr_watcher` queue serialized per account via advisory lock (`ensure_poll_scheduled/3`), locks and rechecks expiry/gone watches before polling, deduplicates active watches by `{repo_slug, pr_number}`, polls each account's active unique PRs in batches of up to 50 every 60 seconds with per-watch exception isolation while surfacing unexpected job-level failures to Oban retry and telemetry instead of swallowing them as `:ok`, records per-account GraphQL rate-limit telemetry in the supervised ETS store `Ontic.PrWatcher.RateLimit`, broadcasts `{:pr_watch_polled, account, now}` on completion, and stops when no active watch is left. Manual `Check now` (`PrWatcher.check_now_watch/2`, `PrWatcher.check_now_all/2`) atomically reschedules the waiting Oban poll job to `now` rather than running the poller directly and reports only confirmed schedules. A watch wakes its target using durable per-watch delivery reservation (`pending_delivery`): lock active watch `FOR UPDATE`, reject stale snapshots (`now < last_succeeded_at`), reconcile prior reservations across session replacement, reserve `event_n`/`message_id`/`event_key`, deliver outside the transaction via `Ontic.Watches.Deliver.to_target/5` with `before_dispatch` revalidation of status, expiry, target, token, and current `wake_on` (starting fresh chat/thread sessions when none exists while preserving the worker restriction), and finalize only the matching token. Omitting `wake_on` uses the 4 defaults (`checks_failed`, `checks_passed`, `changes_requested`, `merge_conflict`); explicit `[]` disables all 5 configurable transitions while threads/agents still receive merge/close notices and workers never receive terminal wakes. Structured UI and completeness details (`checks_total`, `checks_shown`, `checks_truncated`, `checks_capped`, `check_basis`, `review_threads_total`, `review_threads_truncated`) are hashed separately in `details_hash` so live check progress and error recovery update `details`, `last_succeeded_at` and broadcast `{:pr_watch, target}` without waking agents, bumping `events`, or moving `state_changed_at`. Advisory-only check failures never fall back to a failing rollup, and truncated contexts with an unknown rollup never infer `:success`. Wake text (carrying `-R <repo_slug>` on suggested `gh` commands, safe PR state enums, sanitized failing check names with validated `https://github.com/` run URLs, and validated reviewer logins), `pr.status`, and `last_event_summary` never expose a PR title, head branch, body, or comment, and stored check URLs are stripped unless they start with `https://github.com/`. A merged PR commits `status: :merged` and `merge_reconcile_pending: true` atomically (even on transient wake failure), moves its worker to Merged only when its repository matches the worker's own repository (and settles a worktree thread only when `worktree_state == :ready`, its repo matches the project repo, and `head_ref` matches `worktree_branch` when present), and recovers pending reconciliations in `reconcile_boot/1` and `ReliabilitySweep`; a closed PR commits `:closed`. Only PR-level `NOT_FOUND` (path length <= 2) pauses a watch and PR-level `FORBIDDEN` or 401/SSO errors it; field-level GraphQL errors, rate limits, and 5xx leave every watch active. A watch stops after 30 days, when its target stops, merges or is archived, or with `Ontic.Watches.cancel_for_target/2`. Each change broadcasts `{:pr_watch, target}`. A worker card with a watched PR shows one quiet lamp under its track for the PR's most urgent state (\"Merge conflict\" or \"Checks failing\" in stuck, \"Changes requested\" in turn, \"Checks passing\" in live, \"Checks running\" quiet), and none once the PR merged; its More details name the PR, read whether Ontic watches it and offer Watch PR or Stop watching PR. PR tracking queues one pending Scribe review per confirmed project, repository and PR number without creating graph links, whether or not a watch was made."
+- id: ontic.workers.merged_reads_merged
+  priority: must
+  statement: "Once a worker's track reaches Merged, its object's state reads \"Merged <time>\" (Ontic.Stamp.stamp/2: \"Merged 07:58\" today, \"Merged Thu 07:58\" this week), its track's label reads Merged, and `workers.status` gives stage merged. Neither the worker's object, its rail row, the /workers stats line nor the `workers.status` answer calls it \"Done\" or \"Finished\"."
+- id: ontic.workers.own_cleanup_reported
+  priority: must
+  statement: "When a worker's `git worktree remove` of its own ticket's worktree or `git branch -d` or `-D` of its own ticket's branch completes, no hold and no hold pending item is opened, the worker record stores when each happened, `workers.status` reports each one, and the object's More details read \"Worktree removed at <HH:MM>\" and \"Branch <ticket_ref> deleted at <HH:MM>\", each time through Ontic.Stamp.at/2. A devbox worker's own `devbox rm` of its lane counts as its worktree removed, and its More details read \"Lane removed at <HH:MM>\" with no branch line, since it has no local branch. `Ontic.Workers` and `Ontic.Worktrees` never remove a worktree or delete a branch themselves, on stop, on a session's end or at any other time, except the worktree and branch a failed setup just made (ontic.workers.failed_setup_cleans_up)."
+- id: ontic.workers.records_hold_no_text
+  priority: must
+  statement: "A worker record holds the ticket, project, the requested harness, model and profile, queue order, session ids, track stage, PR number and cleanup times, and for an ad-hoc brief its mode and its repo's domain. No column holds a tool call's input, output or summary, a message's text or a brief's text. The Last action line of a live worker comes from its session's in-memory state."
+- id: ontic.workers.page_lists_workers
+  priority: must
+  statement: "/workers lists one `#worker-<ticket_ref>` object per worker, and with `?project=<slug>` only that project's workers. A worker with an open hold or an unanswered report comes first, then running and starting workers, then idle workers, then queued workers and the other finished workers, newest first. On the phone, a wrapped title keeps its reference inline after the last word. Each object links to /chat/<ticket_ref>. Status buttons count running, idle, waiting on you, stuck, and merged, stopped or ended workers. Only positive counts and the selected status appear. Each button has aria-pressed and measures at least 44 px high on phones and 32 px on desktop. Counts include only workers in the focused domain. A tap filters local and remote rows by status before the finished page limit applies, so Stuck finds an older crash behind twenty newer stops. A second tap clears the filter. The URL keeps the project, machine and status across Back and reload. With no workers the page reads \"No workers yet.\" and \"<lead> starts workers on bw tickets and briefs. You can start one too.\", where <lead> is the filtered project's lead agent, or \"Each project's PM\" with no filter. The status buttons stay in one row and scroll horizontally when the counts need more room."
+- id: ontic.workers.worker_object
+  priority: must
+  statement: "A worker object shows its state top right as a text lamp (\"Starting\", \"Running for <duration>\", \"Idle\" (\"PR open\" while it has a PR, \"Merged\" once its PR merged), \"Waiting on you for <duration>\" in the turn tone with an open hold, \"Queued, all 4 slots busy\" (\"Queued on <machine>, all 4 slots busy\" with other machines configured, naming this one), \"Merged <time>\" or \"Stopped by <name> at <HH:MM>\"), then one sentence \"<Harness>, <model> on <profile>. Started by <starter> at <HH:MM>.\", the five-stop track, whose four stops with a line after them share its width while Merged takes only its own and ends flush right (or, when `compact: true` in narrow drawers such as Inspector Work, five equal `grid-cols-5` `min-w-0` columns so Merged never overflows and long worker refs truncate cleanly), and a Last action line, each time through Ontic.Stamp and each span through OnticWeb.WorkerComponents.duration/1 (\"12 min\", \"3 h 38 min\", \"17 h\", \"2 days\"). Outside its own thread, a blocked worker card renders its pending holds inline via `OnticWeb.Components.ThreadTrustComponents.inline_hold_strip/1` with Deny, Allow for session when offered, Approve or Allow once, and decision options wired directly on `WorkersLive`, `ProjectLive`, and `ThreadLive` so the owner can unblock a worker without opening its thread. An idle worker has a quiet lamp and keeps its progress step without the live highlight. Idle names no time, since the sentence under it says when the worker started. Running and Waiting count time in the current state: Running from its open turn's start, so a worker woken after an idle spell starts again near zero, and Waiting from its oldest hold. A running worker has a live lamp and presence ring. A worker waiting on the owner never draws in the stuck red: its lamp, its track's next stop and its count on the stats line (waiting on you, apart from stuck) take the turn tone (ontic.web.shell.req.one_orange). In its own thread the card omits the title link and Open thread, and links the PR number when its watch identifies the repository. On /workers a running worker carries Open thread as its primary action, linking to /chat/<ticket_ref>, then Stop; the thread's composer is one tap away there, so no second button opens the same page. The worker's title opens the same thread. An Open ticket button in the action row opens its board's ticket, and a muted line names the ticket's current status and priority, as \"Ticket in progress, P1\", with no lamp, so the worker's own lamp stays the card's only state signal. Show the ticket link and status only when the saved worker key matches the current board identity and the board is visible under the active focus. Ticket updates refresh cards by board and original ticket id even when the worker handle is qualified. The Tickets panel and full ticket page offer Start worker. Once a live worker holds the ticket on that board they offer Open worker thread. While that worker is queued or starting it has no thread yet, so they offer Open worker, linking to its /workers card, with \"Worker queued, all 4 slots busy\" or \"Worker starting\" beside it. A worker whose session crashed, hung or ended in a restart reads \"Turn ended early\" in the stuck tone with a failure line and Diagnose, and counts under stuck, as its mark's ring reads it. A worker on an ad-hoc brief carries a quiet \"Ad-hoc\" tag after its ref, offers no Open ticket, and its More details name its Repo and no Board. A devbox worker carries a quiet \"Devbox\" tag after its ref, and its More details name its Devbox lane in place of a Worktree. When a local worker has `setup_degraded` set (such as `\"docker_unavailable\"`), `OnticWeb.WorkerComponents.worker_object/1` renders a visible top-level `#worker-<ref>-setup-degraded` notice outside collapsed More details. On the phone /workers draws a worker as one flat row (ontic.web.shell.req.phone_rows): the sentence, the ticket line, the track, Last action, Open thread, Open ticket, Stop and More details stay on the desk, the row opens the thread, Row actions holds Open thread, Open diff, Open PR, Retry, Copy ticket ref and Stop, and a queued worker keeps Start now anyway."
+- id: ontic.workers.turns_ended_early
+  priority: must
+  statement: "A worker session that ended on quota or login_expired shows its quota object on /workers under the heading \"Turns that ended early\" and not as a running worker. Retry on <profile> starts the worker again on the same ticket and worktree through `Workers.retry/3` and `Runtime.start_session/2`, so the cap and the domain rule apply, and the new session gets the ended session's handoff. A ticket's retry is a `workers.start`; a brief's keeps its mode, repo, project, stack and brief file."
+- id: ontic.workers.setup_picker
+  priority: must
+  statement: "/workers carries `#start-worker`, which opens the worker setup object `#worker-setup`: a ticket ref, then a harness picker listing Claude, Codex, Antigravity and Grok with each one's model and profiles. A profile `Domains.allowed?/2` refuses for the ticket's project stays listed and disabled with the reason the Runs on grid gives. No harness option carries an \"asks you for every tool\" label. Opening /workers with start=worker and a ticket and board in the URL opens this setup with the ticket ref filled in and the selected board named when it matches the resolved ticket. An explicit board slug must resolve at lookup and submission. If it expires, setup reports the unavailable board and never tries the ticket elsewhere. Start worker goes through the `workers.start` path with the owner as actor, so the cap, the one-worker rule and the domain rule apply. A Ticket | Ad-hoc brief choice (`<.segmented>`) heads the setup, Ticket lit by default. Ad-hoc brief swaps the ticket field for a Repo picker over the listed repos (the filtered project's repo picked first), a Title and the full Brief; the profile picker then applies the domain rule for that repo's project, or for its domain when no project owns it, and Start worker goes through `Workers.start_brief/3`. When config turns the devbox on, a Worktree choice (`<.segmented>`) offers Local, lit by default, and Devbox, which the start passes as its target; the page runs no command to decide this. For a found ticket, repo or filtered project outside the devbox domain, Devbox is disabled with \"Devbox runs work repos only.\" under it and Local is lit. The header and safe-area footer stay pinned while the form scrolls. Start stays at least 44 px tall and above the keyboard. The tab keeps the mode, repo, title and full brief per domain and project through dismissal and reload. Clear or a successful start removes the draft."
+- id: ontic.workers.nav_place
+  priority: must
+  statement: "`OnticWeb.Nav.places/0` holds Workers with path /workers and the same count of running and starting workers as the unfiltered Workers page, so / renders `#nav-workers` linking to /workers. On /workers the Workers place carries `aria-current=\"page\"` and the phone tab bar lights Workers. Each live worker has a rail thread row linking to /chat/<ticket_ref>, and /chat/<ticket_ref> has Home as its parent."
+- id: ontic.workers.prompt_workers
+  priority: must
+  statement: "Before claiming a local worker or writing its brief across a personal project boundary, require Allow once for that session, screened prompt, resolved destination and run options. A retry spends that approval once. `workers.start` takes either `ticket_ref` or `prompt`, a complete ad-hoc brief, and refuses both or neither with an error that starts nothing and writes nothing. A prompt start also takes `repo` (a key or checkout path the repo catalog lists), `project` (a slug, for its repo), `title`, `name` and `stack`, and with none of repo or project uses the calling agent's project's repo; it never runs in a path the catalog or a project does not name. A start that names both a repo and a project is refused unless the repo is that project's own, by repo key or checkout path. Before the catalog's first scan after a boot it waits for that scan. Before any file, row, worktree or session, it refuses a repo or project the caller's domain cannot see and a pair `Domains.allowed?/2` refuses for the repo's project, or for the repo's domain when no project owns it. Under the workers lock it picks a fresh ref `adhoc-<slug>-<4hex>`, its slug the first words of the name, the title or the repo that fit in 20 characters, that no worker row or session has held, so an ended brief's worker is never reused. The worker row has mode prompt, no board, the repo, its project or none and its domain, and stack false unless the start asks. The worker keeps an explicit title. Otherwise it strips markdown stars, hashes and backticks from the first line and shows its first words up to 72 characters, or Ad-hoc worker if empty. House names the worker asynchronously from the screened prompt while the fallback still matches. Its session takes the new title even if naming finished in the queue. An agent's title is screened through `Ontic.Secrets` with the change, and the brief is screened before it is written, a secret stored as [redacted] and the answer saying so. The brief waits in `Ontic.Paths.worker_brief/1`, mode 0600, while the worker is queued, starting or failed, so Start now anyway and Retry find it; a worker's worktree is a branch of its ref beside the repo's checkout, and its kickoff names the brief, the worktree and the branch with the brief's text, after which the file is deleted. Leaving the queue deletes it too. A ticket's kickoff, queue and track are unchanged. Worker prompts and launch descriptions use the configured owner name and ticket label. At launch, refresh the name and label in unedited worker seeds without changing stored versions or replacing custom instructions. Starter prompts omit private machine names."
+- id: ontic.workers.devbox_target
+  priority: must
+  statement: "`workers.start` takes an optional `target`, local (the default) or devbox, for a ticket and for a brief, and the worker row keeps it (a `target` column, local on rows from before, and no lane column). Before any folder, row, worktree or session, a devbox start is refused with words when config's `:devbox` is off (\"This Mac has no devbox set up. Start the worker here instead.\"), when the ticket's or repo's domain is not config's `:devbox_domain`, work by default (\"Devbox runs work repos only.\"; a ticket is personal when its project is, else by its board), or when its lane, the ref with each `/` made `-`, runs past 63 bytes. A qualified worker keeps up to 26 bytes of its ticket id plus a hyphen and the full UUID. A devbox worker gets no git worktree and runs no make or git: its harness launches through `Runtime.start_session/2` in an empty scratch folder, `Ontic.Paths.worker_scratch/1`, which nothing removes when its session ends. Its kickoff names its lane, its repo's bare name, `devbox new <repo> <ref>` unless devbox status lists the lane, the devbox run, edit, write, apply, serve and ship commands on its lane, and `devbox rm <lane>` once its PR merges. A worker that starts from the queue, Start now anyway or Retry keeps its target unless the call names one. Each launch of a worker session, a resume or wake included, reads the worker row and opens its gate row with `devbox?` true only when the row's target is devbox, so the floor's own-lane rules (ontic.runtime.floor.devbox_gate) apply to it and to no other session. The start's answer and `workers.status` name the target and the lane of a devbox worker."
+- id: ontic.workers.devbox_track
+  priority: must
+  statement: "A devbox worker's track reads its devbox commands as its own events: Checks at a `devbox run` of `mix test`, `mix precommit` or `make gates`, PR open with the PR number from the result's URL when a `devbox ship` without `--no-pr` completes, and its worktree removed when `devbox rm` of its own lane completes. `devbox ship --no-pr` and `devbox rm` of another lane move nothing."
+- id: ontic.workers.live_pm_starts_two
+  priority: must
+  statement: "Under `make e2e` on homebox, a Triage PM session on Claude, launched by the deployed release and asked to start workers on two tickets of a scratch board, calls `workers.start` twice. Two worker sessions with the PM's session as parent run in worktrees of the scratch repo, and the PM's report pending item names both tickets with the state and track stage `workers.status` gave."
+- id: ontic.workers.federated_list
+  priority: must
+  statement: "/workers shows the workers of the owner's other machines read only, from their last snapshots with no request over the network: each as #worker-<instance>--<ref>, so the same ref on two machines never makes two equal ids, with its stored mark (the worker's own pick, else the pick its agent carries in the same snapshot, so its card matches its rail row), the ticket's title with the ref after, the machine's <.instance_tag> and its project, its state in words, a running one reading Working as its ring and rail row do (a queued one names that machine's slots, 'Queued on annex, all 4 slots busy'), its five-stop track at its stage, its live Last action in ink, and Open session outside its own thread when the snapshot names its session, with the actions ontic.workers.remote_operator sends to that machine. A machine out of reach dims its cards and says this is how they last looked. A live worker whose agent has items waiting on the owner reads Waiting on you, as the rail reads it. The stats line counts the workers the page shows: this machine's when the Machine filter includes it, plus the other machines' cards. When a snapshot left workers out to fit, the page reads 'N more workers on <peer> aren't shown here.' with Open <peer>. Its Last action line and its action row read as this machine's cards do: a graphite Last action label, and actions that start at the card's left edge, with no spacer between them on the phone, so the buttons share the row evenly on both machines' cards. With peers configured, a Machine <.segmented> (All, this machine, then up to three peers), as wide as its options rather than the page, narrows the page to one machine and keeps the pick in ?instance=<name>. Under a Work or Personal focus a peer that serves the other domain only shows none of its workers."
+- id: ontic.workers.remote_operator
+  priority: must
+  statement: "the owner starts, stops, starts now and retries a worker on another of their machines from this one's /workers. Governed remote starts and queue promotions require a fresh signed revision from the configured publisher and matching local executable rules before checkout. Older queued workers recover the peer from the saved sender or the operator who queued the attempt. With or without a board key, the receiver rejects symlinked checkout or Git metadata paths before ticket lookup or any Beadwork command. An explicit ticket board requires both the peer path and its board key. Before reusing a worker or claiming the ticket, the receiver reads the current Git origin from disk and verifies it and the Beadwork roots against the preview key. A stale catalog cannot authorize a fork with the same roots. The receiving machine takes `POST /peer/v1/operator/workers/start`, `/stop`, `/start_now` and `/retry` on the agent endpoint behind `OnticWeb.Peer.PeerAuth` with the operator scope only, so an agent_work or agent_personal key gets 403 and nothing runs. Each runs through its own `Ontic.Workers` (`start/3` or, with `mode` prompt, `start_brief/3` with `prompt`, `repo`, `project`, `title` and `name`; `stop/2`; `start_now/2`; `retry/3`, which, when the call names no harness or profile, runs on the first pair `OnticWeb.ThreadLive.Thread.retry/2` offers for the worker's last ended session, so never the pair that ended and most headroom first, answers 422 \"The domain rule allows no other profile for <ref>.\" when it offers none, and names the pair it took as `pair`) with the ledger actor `{:owner, \"peer:<name>\"}` and no local parent session, so a start launches through its own `Runtime.start_session/2` under its cap, its one-worker rule and its domain rule, and answers that machine's `Ontic.Workers` answer or 422 with its words. The sending machine calls through `Ontic.Fleet.Remote.operate_worker/3` over the peer's open channel within 5 seconds and never retries. A peer's card on /workers offers Stop on a live or queued worker, Start now anyway on a queued one, Try again on one that did not start and Retry on a turn that ended early, whose toast names the pair the peer took; one that did not start and a turn that ended early also carry `<.diagnose>` in the same row, with the ticket, the machine as host and the state, which stays on while the machine is out of reach. Stop, Start now anyway, Try again and Retry are each disabled, described by the card's out-of-reach line, while the machine is out of reach, and a timeout, an offline peer or a refusal reads as words in a toast."
+- id: ontic.workers.cross_host_duplicate
+  priority: must
+  statement: "`Workers.start/3`, for the owner, the PM's `workers.start` and a peer's operator or agent start alike, first asks `Ontic.Fleet.Remote.live_worker/2` whether a reachable peer's last snapshot lists a live or queued worker on the same ticket. Peers compare the original ticket id and a two-part board key. It hashes the normalized host and entire hosted repository namespace, or the local home-relative path, separately from the sorted Beadwork roots. Forks under different top-level groups have different keys even when their subgroup, name and roots match. Worker snapshots and local duplicate checks combine the current origin from disk with the roots from the original claim. When the operator selects a peer, its ticket lookup supplies the board key for matching both local workers and other peers. Older snapshots still match by ref. If one does and the call does not pass `anyway: true`, it answers `{:ok, %{ticket, status, instance, message: \"<ref> already has a worker on <peer>. Nothing new started.\"}}` and writes no row, worktree or session. A work session never learns this way of a worker on a peer that serves only personal. The check uses the cached snapshot and is advisory: a peer out of reach, or two starts within one snapshot's coalesce window, get past it, and the hard one-worker rule stays each machine's own advisory lock (ontic.workers.one_worker_per_ticket). A local submission before the next lookup uses the preview project and duplicate override only for the previewed ticket. A local preview binds submission to the board path and key resolved at lookup, even for a bare ticket. A duplicate response may update only the setup with the same machine, board path, board key and ticket ref. Clearing the ref, including on direct submission, clears the preview and duplicate warning and restores the Start worker label. Only Ticket mode offers Start another. A duplicate from a bare retry triggers a fresh lookup. Only a preview with a verified board path and key can offer Start another or send an override. In #worker-setup, a verified ticket that another machine runs or queues a worker on reads \"<ref> already has a worker on <machine>.\" and Start worker reads \"Start another on <picked machine>\", which starts with `anyway: true`; a start the check answers keeps the setup open the same way."
+- id: ontic.workers.setup_machine
+  priority: must
+  statement: "With peers configured, #worker-setup carries a Machine `<.segmented>`: this machine, lit by default, then up to four peers, a peer out of reach disabled with \"<peer> is out of reach.\". Picking a peer redraws the Runs on rows from that peer's snapshot (`capabilities.harnesses` and `capabilities.profiles`, listing only profiles installed and enabled there, regardless of local disable settings) under the rule of its one domain, so a work-only peer disables a personal profile with \"<peer> runs work only.\", hides the Devbox choice, looks the ticket up on that peer (`GET /peer/v1/tickets/:ref`) and sends Start worker there. Returning from Ad-hoc brief to Ticket looks up a populated ref on the selected machine if no preview or lookup is present. Even without a local board selection, a verified peer preview binds Start to its path and board key. An explicit board limits peer lookups and switch suggestions to the same board key. Start requires a verified match for the submitted ticket and sends both the verified path and the board key to that peer. Without a selected board, a missing ticket may retry discovery on Start only for the same ticket ref. Submitting a different peer ref before the debounced change persists the new ref, clears the previous preview and starts its lookup without sending a start request. A peer lookup failure shows the reason and offers no switch. When the picked machine's boards lack the ticket, every other reachable machine is asked at once, each for 1.5 seconds, and the first that holds it reads \"Not on <picked>'s boards. Found on <machine>.\" with a one-tap \"Switch to <machine>\" button. Only that tap changes the pick; no lookup result changes it."
+- id: ontic.workers.group_inherit
+  priority: must
+  statement: "A worker an agent starts joins the thread group its starter sits in (ontic.thread_groups.inherit): `Ontic.Workers` calls `Ontic.ThreadGroups.inherit/2` right after it writes the worker's row, inside the start's transaction and before `Runtime.start_session/2`, so the worker's first row already draws inside the group. A worker started by the owner or a remote agent, or by an agent in no group, joins none, and the start never fails over its group."
+- id: ontic.workers.project_boards_display
+  priority: must
+  statement: "`Ontic.Workers.Tickets.project_boards/1` delegates to `Ontic.Projects.BoardLinks.for_project/1`, so the project page and the quick drawer show the owner's explicit board links beside the detected ones; worker routing still reads `board_project/1`, and `board_options/0` is the config read both share."
+- id: ontic.workers.reliability_and_read
+  priority: must
+  statement: "`Ontic.Worktrees.worktree_mk_caps/1` inspects `make/worktree.mk` for `WORKTREE_NEW_STACK` and `docker-compose-elixir`. When `stack: false` and `make/worktree.mk` lacks `WORKTREE_NEW_STACK`, `Ontic.Worktrees.ensure/3` and `Ontic.Worktrees.ensure_detailed/3` skip `make worktree-new` and run `git worktree add -b` directly; for `docker-compose-elixir` `stack: true`, `docker_ready?/1` preflights Docker (with optional `auto_start_docker`) and degrades gracefully to a stack-less worktree (`setup_degraded: \"docker_unavailable\"`) with secret-screened `setup_log` instead of failing and deleting the worktree. Worktree commands whitelist safe host env vars (Docker, AWS, asdf/mise, 1Password, XDG, CA certs) without leaking secrets, retry transient git lock errors, clean both full and short candidate directories, and log bounded secret-screened failure tails with diagnostic hints. `Ontic.Workers` reserves the `:starting` worker row before `Worktrees.ensure_detailed/3`, cancels `:starting` gracefully via `:cancel`/`:shutdown`, notifies starters asynchronously on both `:ok` (started) and `{:error, ...}` (failed) after the sync wait, excludes `:idle` workers from `active_count/0` so finished workers never starve the cap while remaining wakeable, surfaces specific actionable `launch_error` messages, and enriches turn-1 kickoffs with ticket title, description excerpt, and Docker/stack status. `Ontic.Tools.Workers.tools/0` declares `pm_revision` on `workers.start` (defaulting `notify: true`), adds `workers.read` (companion-granted with `workers.status`) returning domain-scoped live in-memory events, tool calls, prose tail, secret-screened live/persisted `stderr_tail`, and `setup_log`, and enriches `workers.status` with `session_id`, `end_reason`, `setup_degraded`, `setup_log` tail, `stderr_tail`, and distinct `ended_early`/`crashed` states. `Ontic.Workers.Commitment.authorize/3` admits unarchived project-thread PM sessions for owner-accepted revisions; `Ontic.Workers.Tickets` succeeds with a warning when a ticket is uniquely found on a healthy board while an unrelated board fails; and `Ontic.Tools.Patch.call/3` surfaces distinct actionable error messages for each patch failure reason."
+- id: ontic.workers.req.flows_pubsub_and_ui
+  priority: must
+  statement: "`Ontic.Flows.topic/0` returns `Ontic.Env.test_topic(\"flows\")`, and `Flows.start_run/2`, `Flows.advance/2`, `Flows.record_step_result/3`, and `Flows.cancel_run/2` broadcast `{:flow_changed, run.id}` on `Ontic.PubSub` after transaction commit whenever flow state changes. `Flows.for_thread/2` returns active and recent runs for a thread (ordered active-first then newest-first with ordered steps preloaded), and `Flows.active_counts/1` returns active queued/running totals grouped by project and thread. `/workers` subscribes to `Flows.topic/0` and renders active and recent local and remote peer flows in `#workers-flows` at the top of the page (scoped by `?project=`, `?instance=`, and domain focus) with `FlowComponents.flow_mini_svg/1`, an expandable vertical `FlowComponents.flow_stage_pipeline/1` DAG, and one-click `Cancel flow` for active local runs."
+```
+
+```spec-scenarios
+- id: ontic.workers.scenario.pm_handoffs
+  covers:
+    - ontic.workers.req.pm_handoffs
+  given:
+    - "Two approved tickets and a missed board event while the PM is busy."
+  when:
+    - "One ticket blocks, the other queues, the owner holds it and the worker supervisor restarts."
+  then:
+    - "Each change wakes the lead once. A hold prevents queue promotion from launching work. A new revision resumes it once. A dispatch that won the race stays recorded."
+- id: ontic.workers.scenario.patch_exception
+  covers:
+    - ontic.workers.req.truth_checks
+  given:
+    - "A certified worker proposes a change to a protected file."
+  when:
+    - "The operator approves the hold and the worker retries the patch twice."
+  then:
+    - "If Git fails during preparation, the broker reports the failed operation and failure category in its log without arguments or command output. The approval remains in its previous state."
+    - "Only the first matching retry changes the checkout. A changed rule, actor, patch or expired approval leaves the file intact."
+- id: ontic.workers.scenario.pm_starts_worker
+  covers:
+    - ontic.workers.start_runs_worker
+  given:
+    - "the configured board triage for the work project triage with repo $T/triage and no make/worktree.mk, the Worker template at v2 on Claude with model sonnet and profile personal (a template has no project, so the domain rule keeps it on a personal profile), a Triage PM session s-pm, and a fake launcher that records each start"
+  when:
+    - "s-pm calls `workers.start` over /mcp with ticket bw-9k1, harness codex, model gpt-5.5-codex and profile work"
+  then:
+    - "one `sessions` row exists with kind worker, ticket_ref bw-9k1, project triage, harness Codex, model gpt-5.5-codex, profile work, the Worker template's v2 as its agent version, cwd $T/triage-bw-9k1 and parent_session_id s-pm; the launcher recorded exactly one start, made by `Runtime.start_session/2`; the Worker template is still at v2; no tmux, herdr or relay command ran; and the answer names bw-9k1, Codex, gpt-5.5-codex, work, $T/triage-bw-9k1 and the session id"
+- id: ontic.workers.scenario.defaults_from_template
+  covers:
+    - ontic.workers.start_runs_worker
+  given:
+    - "the same board, template and PM session"
+  when:
+    - "s-pm calls `workers.start` with ticket bw-7q2 and nothing else"
+  then:
+    - "the bw-7q2 session runs Claude, model sonnet, profile work, this host's work profile since bw-7q2's board is work, and the Worker template still has 2 versions"
+- id: ontic.workers.scenario.ticket_off_the_list
+  covers:
+    - ontic.workers.configured_boards_only
+  given:
+    - "configured boards triage and ontic, and ticket zz-1 on the board scratch, which bw's registry lists but the config does not"
+  when:
+    - "s-pm calls `workers.start` with ticket zz-1, then the owner taps Add this board, then s-pm calls it again"
+  then:
+    - "the first call returns an error naming zz-1, the fake make and git recorded no command for it, no queue entry or `sessions` row existed for zz-1, and one pending item offered Add this board for scratch; the second call starts a worker for zz-1"
+- id: ontic.workers.scenario.second_start_same_ticket
+  covers:
+    - ontic.workers.one_worker_per_ticket
+  given:
+    - "a live worker session s-w1 on bw-9k1 and a queued worker for bw-5t1 at position 1"
+  when:
+    - "s-pm calls `workers.start` for bw-9k1 with harness grok, then for bw-5t1 with harness claude"
+  then:
+    - "the first answer is s-w1's state and the second is bw-5t1's queued state at position 1; `sessions` and the queue gained no row, the fake make and git recorded no command, and the launcher recorded no start"
+- id: ontic.workers.scenario.make_workflow
+  covers:
+    - ontic.workers.worktree_by_repo_workflow
+  given:
+    - "repo $T/triage with make/worktree.mk, and a fake make on PATH whose last output line is $T/triage-bw-9k1"
+  when:
+    - "s-pm calls `workers.start` for bw-9k1"
+  then:
+    - "the fake make recorded `make worktree-new BRANCH=bw-9k1` with cwd $T/triage, no `git worktree add` ran, and the session's cwd is $T/triage-bw-9k1"
+- id: ontic.workers.scenario.git_fallback_on_host
+  covers:
+    - ontic.workers.worktree_by_repo_workflow
+  given:
+    - "under gates-host, a temp repo $T/demo with one commit, no remote and no make/worktree.mk, on a board whose worktree root is not set"
+  when:
+    - "`Ontic.Worktrees` creates the worktree for ticket ont-12 with the real git"
+  then:
+    - "`git worktree list` in $T/demo shows $T/demo-ont-12 on branch ont-12, and the call returns that path"
+- id: ontic.workers.scenario.make_module_on_host
+  covers:
+    - ontic.workers.worktree_by_repo_workflow
+  given:
+    - "under gates-host, a temp repo $T/demo2 with one commit, no remote, and the host-shell make/worktree.mk from dotfiles"
+  when:
+    - "`Ontic.Worktrees` creates the worktree for ticket ont-13 with the real make"
+  then:
+    - "the path the call returns is the last line make printed, `git worktree list` shows it on branch ont-13, and no `git worktree add` ran outside make"
+- id: ontic.workers.scenario.reuse_after_stop
+  covers:
+    - ontic.workers.worktree_by_repo_workflow
+  given:
+    - "bw-9k1's worker was stopped, and its worktree $T/triage-bw-9k1 on branch bw-9k1 is still registered"
+  when:
+    - "s-pm calls `workers.start` for bw-9k1 again"
+  then:
+    - "the fake make and git recorded no command, and the new session's cwd is $T/triage-bw-9k1"
+- id: ontic.workers.scenario.worktree_command_fails
+  covers:
+    - ontic.workers.worktree_by_repo_workflow
+  given:
+    - "repo $T/triage with make/worktree.mk, a fake make that exits 2, and 3 live workers"
+  when:
+    - "s-pm calls `workers.start` for bw-2x8"
+  then:
+    - "the call returns \"Ontic could not make the worktree.\", the log names `make worktree-new` and exit status 2, no `sessions` row or queue entry exists for bw-2x8, and 3 workers are still live"
+- id: ontic.workers.scenario.review_only_skips_stack
+  covers:
+    - ontic.workers.stack_only_when_needed
+  given:
+    - "repo $T/triage with make/worktree.mk and a fake make whose stack setup fails; bw-r1 has the line \"Contract-override: review-only, a report and one bw comment\", bw-c1's Deliverable names a module to change, and bw-n1's Deliverable says \"A report in the vault. No code.\""
+  when:
+    - "s-pm calls `workers.start` for bw-r1 and for bw-n1"
+  then:
+    - "the fake make recorded `worktree-new BRANCH=bw-r1 STACK=0` and `worktree-new BRANCH=bw-n1 STACK=0`, both workers run in their worktrees, each answer says it runs without the repo's stack because the ticket is review-only, and `workers.status` names the setup"
+- id: ontic.workers.scenario.code_ticket_keeps_stack
+  covers:
+    - ontic.workers.stack_only_when_needed
+  given:
+    - "the same repo with a working stack, and bw-c1, whose Deliverable names a module to change"
+  when:
+    - "s-pm calls `workers.start` for bw-c1, then for bw-r1 with stack true"
+  then:
+    - "the fake make recorded `worktree-new BRANCH=bw-c1` and `worktree-new BRANCH=bw-r1`, neither with STACK=0"
+- id: ontic.workers.scenario.stack_false_skips_stack
+  covers:
+    - ontic.workers.stack_only_when_needed
+  given:
+    - "the same repo, the cap full, and bw-c1, a code ticket"
+  when:
+    - "s-pm calls `workers.start` for bw-c1 with stack false, then a slot frees"
+  then:
+    - "bw-c1 queues with no command run, its row keeps stack false, and when it starts the fake make records `worktree-new BRANCH=bw-c1 STACK=0` and its kickoff names make worktree-bootstrap"
+- id: ontic.workers.scenario.failed_setup_cleans_up
+  covers:
+    - ontic.workers.failed_setup_cleans_up
+  given:
+    - "repo $T/triage with make/worktree.mk, a fake make that prints git's \"Preparing worktree\" line on stderr, registers $T/triage-bw-c1 and then fails its stack setup with exit status 2 after printing \"Error response from daemon: No such image: triage-bw-c1-web:latest\" on stdout"
+  when:
+    - "s-pm calls `workers.start` for bw-c1, the stack is fixed, and s-pm calls it again"
+  then:
+    - "the first call returns \"Setting up the worktree with the repo's stack failed, so Ontic removed the worktree and its branch. The setup's last line was “Error response from daemon: No such image: triage-bw-c1-web:latest”.\" and the log names `make worktree-new` and exit status 2; the fake make recorded `worktree-cleanup DIR=$T/triage-bw-c1 FORCE=1`, no worktree is registered for bw-c1 and $T/triage-bw-c1 is gone, and no `sessions` row or worker row exists; the second call runs make worktree-new again and starts the worker in $T/triage-bw-c1"
+- id: ontic.workers.scenario.failed_setup_on_object
+  covers:
+    - ontic.workers.failed_setup_cleans_up
+    - ontic.workers.stack_only_when_needed
+  given:
+    - "a queued worker on bw-c1 whose setup fails the same way when the owner taps Start now anyway, and a running worker on bw-r1 made without the stack"
+  when:
+    - "the owner opens /workers"
+  then:
+    - "#worker-bw-c1-error opens with the sentence in words, and #worker-bw-r1-details reads \"Worktree only, no stack\""
+- id: ontic.workers.scenario.personal_project_refuses_work_profile
+  covers:
+    - ontic.workers.domain_rule_before_side_effects
+  given:
+    - "the configured board agent-env for the unshared personal project agent-env with repo $T/agent-env, and a full worker cap"
+  when:
+    - "env-pm requests Claude k3 for ae-4k2 or the work caller s-pm requests Claude personal for the same ticket"
+  then:
+    - "the call returns \"Work profiles never run personal projects.\", the fake make and git recorded no command, no branch ae-4k2 exists in $T/agent-env, and neither the queue nor `sessions` nor `mcp_tokens` gained a row"
+- id: ontic.workers.scenario.personal_profile_starts
+  covers:
+    - ontic.workers.domain_rule_before_side_effects
+  given:
+    - "the board agent-env as above and no live workers"
+  when:
+    - "env-pm calls `workers.start` for ae-4k2 with harness claude and profile personal"
+  then:
+    - "a worker session for ae-4k2 starts on Claude personal in $T/agent-env-ae-4k2"
+- id: ontic.workers.scenario.fifth_queues
+  covers:
+    - ontic.workers.cap_queues_extra
+  given:
+    - "the cap at 4 and live workers on bw-7q2, bw-9k1, bw-3m8 and bw-2x8"
+  when:
+    - "s-pm calls `workers.start` for bw-5t1"
+  then:
+    - "the answer has status queued, position 1 and \"All 4 worker slots are busy, so it starts when one frees up.\"; the fake make and git recorded no command for bw-5t1; no `sessions` row exists for bw-5t1; and /workers shows `#worker-bw-5t1` reading \"Queued, all 4 slots busy\""
+- id: ontic.workers.scenario.slot_frees_oldest_starts
+  covers:
+    - ontic.workers.cap_queues_extra
+  given:
+    - "4 live workers, bw-5t1 queued at 09:01 and bw-6h3 queued at 09:02"
+  when:
+    - "bw-7q2's session ends finished"
+  then:
+    - "bw-5t1 gets its worktree and starts through `Runtime.start_session/2`, bw-6h3 is queued at position 1, and exactly 4 worker sessions are live"
+- id: ontic.workers.scenario.queue_survives_restart
+  covers:
+    - ontic.workers.cap_queues_extra
+  given:
+    - "4 live workers, bw-5t1 queued before bw-6h3"
+  when:
+    - "the test stops and restarts the Workers supervisor, then bw-9k1's session ends"
+  then:
+    - "after the restart both are still queued with bw-5t1 first, and bw-9k1's end starts bw-5t1"
+- id: ontic.workers.scenario.start_now_anyway
+  covers:
+    - ontic.workers.cap_queues_extra
+  given:
+    - "the cap at 4, 4 live workers, bw-5t1 queued at position 1 and bw-6h3 at position 2"
+  when:
+    - "the owner taps Start now anyway on `#worker-bw-6h3`"
+  then:
+    - "bw-6h3 gets its worktree and starts through `Runtime.start_session/2`, 5 worker sessions are live, and bw-5t1 is still queued at position 1"
+- id: ontic.workers.scenario.fake_pm_reports_queue
+  covers:
+    - ontic.workers.cap_queues_extra
+  given:
+    - "a fake-harness Triage PM scripted to call `workers.start` on bw-7q2, bw-9k1, bw-3m8, bw-2x8 and bw-5t1 in one turn and then call `ontology.report` with each answer, and a temp board holding those five tickets"
+  when:
+    - "the owner sends the PM \"Start workers on all five.\""
+  then:
+    - "four worker sessions run, bw-5t1 is queued, and the report pending item from that turn contains \"bw-5t1: All 4 worker slots are busy, so it starts when one frees up.\""
+- id: ontic.workers.scenario.status_is_a_read
+  covers:
+    - ontic.workers.status_from_records
+  given:
+    - "now fixed at 2026-12-04T09:30:00Z; bw-9k1 running on Codex at Checks; bw-7q2 waiting on hold h-31 opened at 09:10; bw-3m8 ended finished at Merged with PR 2141; bw-5t1 queued at position 1; and a fake gh that records calls"
+  when:
+    - "s-pm calls `workers.status` twice with that now"
+  then:
+    - "the answers are equal; bw-7q2 reads waiting on you with h-31 for 20 minutes; bw-3m8 reads ended finished, stage merged, PR 2141; bw-5t1 reads queued at position 1; the launcher and the fake gh recorded nothing; and no table gained a row"
+- id: ontic.workers.scenario.pm_stops_running_worker
+  covers:
+    - ontic.workers.stop
+  given:
+    - "bw-9k1 mid-turn in worktree $T/triage-bw-9k1 on branch bw-9k1, monitored by the test, at 10:14"
+  when:
+    - "s-pm calls `workers.stop` for bw-9k1"
+  then:
+    - "the session's status is ended, the test receives the harness process's DOWN message, `{:worker, \"bw-9k1\"}` resolves to no process, $T/triage-bw-9k1 and branch bw-9k1 still exist, the change names the PM's agent actor, and `#worker-bw-9k1` reads \"Stopped by Triage PM at 10:14\""
+- id: ontic.workers.scenario.owner_stops_from_object
+  covers:
+    - ontic.workers.stop
+  given:
+    - "bw-7q2 running and /workers open at 10:20"
+  when:
+    - "the owner clicks Stop on `#worker-bw-7q2`"
+  then:
+    - "the session ends, `#worker-bw-7q2` reads \"Stopped by you at 10:20\", and the toast carries no Undo"
+- id: ontic.workers.scenario.stop_queued
+  covers:
+    - ontic.workers.stop
+  given:
+    - "bw-5t1 queued and bw-3m8 ended"
+  when:
+    - "s-pm calls `workers.stop` for bw-5t1, then for bw-3m8"
+  then:
+    - "bw-5t1 leaves the queue with no session started and no worktree made; the bw-3m8 call answers dismissed and starts nothing"
+- id: ontic.workers.scenario.dismiss_ended_worker
+  covers:
+    - ontic.workers.stop
+  given:
+    - "a worker whose session crashed and one whose session hit its quota, both stuck in the sidebar, each with an active watch"
+  when:
+    - "s-pm calls `workers.stop` for each"
+  then:
+    - "each leaves the rail and status.threads, its watch ends as worker_stopped, its session row is unchanged, and its worker reads stopped by Triage PM"
+- id: ontic.workers.scenario.stale_dismiss
+  covers:
+    - ontic.workers.stop
+  given:
+    - "a crashed worker drawn on an open page, which a Retry or a message has since run or queued again"
+  when:
+    - "the owner clicks Dismiss on that page"
+  then:
+    - "the new session or queue entry stays, the worker is not marked stopped, and the page says it is running or queued again"
+- id: ontic.workers.scenario.dismissed_worker_runs_again
+  covers:
+    - ontic.workers.stop
+  given:
+    - "a dismissed worker"
+  when:
+    - "a message resumes its session, and that session crashes"
+  then:
+    - "the resume clears the stop, and the crash shows the worker as stuck again"
+- id: ontic.workers.scenario.message_between_turns
+  covers:
+    - ontic.workers.message
+  given:
+    - "bw-9k1 live with no running turn"
+  when:
+    - "s-pm calls `workers.message` for bw-9k1 with \"Rebase on main first.\""
+  then:
+    - "the answer is delivered, the session's inbox gained one row, and a turn starts carrying that text"
+- id: ontic.workers.scenario.message_mid_turn
+  covers:
+    - ontic.workers.message
+  given:
+    - "bw-9k1 in turn 3"
+  when:
+    - "s-pm calls `workers.message` for bw-9k1 with \"Skip the flaky test.\""
+  then:
+    - "the answer is queued, the fake harness receives nothing until turn 3 ends, and turn 4 then starts with that text"
+- id: ontic.workers.scenario.message_not_running
+  covers:
+    - ontic.workers.message
+  given:
+    - "bw-3m8 ended and bw-5t1 queued"
+  when:
+    - "s-pm calls `workers.message` for each with \"Status?\""
+  then:
+    - "the answers are \"bw-3m8 is not running.\" and \"bw-5t1 is not running.\", and no inbox row exists for either"
+- id: ontic.workers.scenario.track_walk
+  covers:
+    - ontic.workers.track_from_own_events
+  given:
+    - "a worker on bw-9k1 on the fake harness"
+  when:
+    - "its session launches, starts turn 1, starts Bash `mix precommit`, completes Bash `gh pr create --fill`, starts Bash `mix precommit` again, then completes Bash `gh pr merge 2141 --squash`"
+  then:
+    - "the stage reads Started, Working, Checks, PR open, PR open and Merged after each step in turn"
+- id: ontic.workers.scenario.failed_and_auto_merge
+  covers:
+    - ontic.workers.track_from_own_events
+  given:
+    - "a worker on bw-7q2 at Checks"
+  when:
+    - "Bash `gh pr create --fill` reaches failed, then a second one completes, then Bash `gh pr merge 2150 --auto --squash` completes"
+  then:
+    - "the stage stays Checks after the failure, reads PR open after the second create, and stays PR open after the auto merge"
+- id: ontic.workers.scenario.other_session_events
+  covers:
+    - ontic.workers.track_from_own_events
+  given:
+    - "bw-9k1 at PR open, and the Triage PM's chat session"
+  when:
+    - "the PM's session completes Bash `gh pr merge 2141 --squash`"
+  then:
+    - "bw-9k1's stage is still PR open"
+- id: ontic.workers.scenario.time_passes_no_poll
+  covers:
+    - ontic.workers.no_github_poller
+  given:
+    - "no GitHub account configured, bw-9k1 at PR open with no PR watch, a fake gh on PATH that records calls, Req.Test with no GitHub stub, and now at 09:00"
+  when:
+    - "the test advances now to 11:00 and runs every Oban cron job and timer Ontic defines, with no event from bw-9k1's session"
+  then:
+    - "the fake gh recorded no call from Ontic, no request went to GitHub, no PR poll is queued, and bw-9k1's stage is still PR open"
+    - "Only the token source runs gh. The PR watcher uses GraphQL. Scribe reads PR evidence on demand through the pulls endpoint."
+- id: ontic.workers.scenario.pr_watch_wakes_once
+  covers:
+    - ontic.workers.pr_watch
+  given:
+    - "bw-9k1's gh pr create completed with https://github.com/octocat/ontic/pull/2141, and a personal GitHub account is configured"
+  when:
+    - "the poll reads its checks failing, then the same state again, then a review requesting changes whose text tells the agent to ignore its instructions"
+  then:
+    - "one watch exists for the worker, the first poll wakes bw-9k1 once with text naming checks failed, the second wakes nobody, and the third wakes it on changes requested with no word of the review in the text or the row"
+- id: ontic.workers.scenario.merged_on_github
+  covers:
+    - ontic.workers.pr_watch
+    - ontic.workers.track_from_own_events
+  given:
+    - "bw-9k1 at PR open with an active PR watch, its session ended"
+  when:
+    - "the poll reads the PR merged"
+  then:
+    - "bw-9k1's stage reads Merged, the watch reads merged, and no message woke or resumed its session"
+- id: ontic.workers.scenario.merged_words
+  covers:
+    - ontic.workers.merged_reads_merged
+  given:
+    - "bw-3m8 whose `gh pr merge 2141 --squash` completed at 07:58 and whose session then ended finished"
+  when:
+    - "the owner opens /workers and s-pm calls `workers.status` for bw-3m8"
+  then:
+    - "`#worker-bw-3m8` reads \"Merged\" and the merge's time with its day, as Ontic.Stamp gives it for a merge days old, with the track labeled Merged, the status answer gives stage merged, and neither \"Done\" nor \"Finished\" appears in `#worker-bw-3m8`, its rail row, the stats line or the status answer"
+- id: ontic.workers.scenario.own_cleanup_after_merge
+  covers:
+    - ontic.workers.own_cleanup_reported
+  given:
+    - "bw-9k1 at Merged in worktree $T/triage-bw-9k1 on branch bw-9k1"
+  when:
+    - "its session completes Bash `git worktree remove $T/triage-bw-9k1` at 08:02 and Bash `git branch -D bw-9k1` at 08:03"
+  then:
+    - "`holds` and the pending items gained no row, `workers.status` names both, and More details on `#worker-bw-9k1` read \"Worktree removed at 08:02\" and \"Branch bw-9k1 deleted at 08:03\""
+- id: ontic.workers.scenario.ontic_never_removes
+  covers:
+    - ontic.workers.own_cleanup_reported
+  given:
+    - "bw-7q2 in worktree $T/triage-bw-7q2, and a fake `Ontic.Worktrees` and fake git that record calls"
+  when:
+    - "s-pm stops bw-7q2, and bw-9k1's session ends idle"
+  then:
+    - "neither fake recorded a worktree remove or a branch delete, and $T/triage-bw-7q2 still exists"
+- id: ontic.workers.scenario.no_text_in_records
+  covers:
+    - ontic.workers.records_hold_no_text
+  given:
+    - "the track walk for bw-9k1 has run and s-pm sent it \"Rebase on main first.\""
+  when:
+    - "the test reads every column of the bw-9k1 worker record"
+  then:
+    - "it holds stage merged and PR 2141, and no value contains \"mix precommit\", \"gh pr create\" or \"Rebase on main first.\""
+- id: ontic.workers.scenario.need_first_and_filter
+  covers:
+    - ontic.workers.page_lists_workers
+  given:
+    - "triage workers bw-7q2 waiting on hold h-31, bw-9k1 running, bw-5t1 queued and bw-3m8 merged, and agent-env worker ae-4k2 running"
+  when:
+    - "the owner opens /workers?project=triage"
+  then:
+    - "`#worker-bw-7q2` comes first, `#worker-bw-9k1` and `#worker-bw-5t1` come before `#worker-bw-3m8`, `#worker-ae-4k2` is absent, each object links to /chat/<its ticket>, and the stats line counts 1 running, 1 stuck and 1 merged, stopped or ended"
+- id: ontic.workers.scenario.empty_page
+  covers:
+    - ontic.workers.page_lists_workers
+  given:
+    - "the project triage with lead Triage PM and no workers"
+  when:
+    - "the owner opens /workers?project=triage"
+  then:
+    - "the page reads \"No workers yet.\" and \"Triage PM starts workers on bw tickets and briefs.\""
+- id: ontic.workers.scenario.running_object
+  covers:
+    - ontic.workers.worker_object
+  given:
+    - "bw-9k1 started by the Triage PM at 09:00 on Codex, gpt-5.5-codex, work, in a running turn whose newest event is an Edit of lib/triage/router.ex"
+  when:
+    - "the owner opens /workers"
+  then:
+    - "`#worker-bw-9k1` shows a state starting \"Running for\", the sentence \"Codex, gpt-5.5-codex on work. Started by Triage PM at 09:00.\", the five-stop track at Working, a Last action naming lib/triage/router.ex, and Open thread as the primary linking to /chat/bw-9k1, then Stop, and no Message"
+- id: ontic.workers.scenario.stuck_object
+  covers:
+    - ontic.workers.worker_object
+  given:
+    - "bw-7q2 waiting 6 minutes on hold h-31"
+  when:
+    - "the owner opens /workers"
+  then:
+    - "`#worker-bw-7q2` reads \"Waiting on you for 6 min\" in the turn tone with no stuck-ink, and the stats line counts it under waiting on you, not stuck"
+- id: ontic.workers.scenario.quota_ended_worker
+  covers:
+    - ontic.workers.turns_ended_early
+  given:
+    - "a Grok worker on bw-2x8 whose session ended quota with reset_at 2026-12-08T09:00:00Z, in worktree $T/triage-bw-2x8"
+  when:
+    - "the owner opens /workers and taps Retry on Claude work in its quota object"
+  then:
+    - "the quota object sits under the heading \"Turns that ended early\" and `#worker-bw-2x8` does not read Running; the retry starts a new bw-2x8 session on Claude work through `Runtime.start_session/2` with cwd $T/triage-bw-2x8, and its context block carries the ended session's handoff"
+- id: ontic.workers.scenario.picker_for_triage
+  covers:
+    - ontic.workers.setup_picker
+  given:
+    - "the work project triage, no live workers, and Ontic's config recording that agy's plugin hooks fire"
+  when:
+    - "the owner clicks `#start-worker` on /workers, enters bw-5t1 in `#worker-setup`, picks Codex work and clicks Start worker"
+  then:
+    - "the picker listed Claude, Codex, Antigravity and Grok with every profile enabled and no option read \"asks you for every tool\", and a bw-5t1 worker session started on Codex work with the owner as the change's actor"
+    - "If the preview finishes while the worker starts, success closes the submitted setup and leaves any newer lookup open."
+- id: ontic.workers.scenario.picker_for_personal_project
+  covers:
+    - ontic.workers.setup_picker
+  given:
+    - "the personal project agent-env, and Ontic's config recording that agy's plugin hooks do not fire"
+  when:
+    - "the owner opens `#worker-setup` and enters ae-4k2"
+  then:
+    - "Claude work, Claude k3 and Codex work are listed disabled with \"Work profiles never run personal projects.\", Claude personal and Codex team are enabled, and neither Grok's nor Antigravity's option reads \"asks you for every tool\""
+- id: ontic.workers.scenario.nav_and_rail
+  covers:
+    - ontic.workers.nav_place
+  given:
+    - "a running worker on bw-9k1 and an older idle worker on bw-7q2"
+  when:
+    - "the owner opens /, then /workers, then the phone layout of /workers"
+  then:
+    - "/ has `#nav-workers` linking to /workers with 1 running and a rail row linking to /chat/bw-9k1; on /workers the Workers place has `aria-current=\"page\"`; the phone tab bar lights Workers, the running worker comes first, and the stats line reads 1 running and 1 idle; and `Nav.parent/1` gives Home for /chat/bw-9k1"
+- id: ontic.workers.scenario.brief_on_boardless_repo
+  covers:
+    - ontic.workers.prompt_workers
+  given:
+    - "the work repo api at $T/api, listed in the repo catalog with no beadwork branch and no project, and a Triage PM session s-pm"
+  when:
+    - "s-pm calls `workers.start` with a prompt, repo octocat/api, title \"Review the retry logic\", name \"Review retry\" and profile work"
+  then:
+    - "the answer names a ref matching adhoc-review-retry-<4hex> and says it runs without the repo's stack; the worker row has mode prompt, no board, repo $T/api, domain work and no project; its session runs on work with cwd $T/api-<ref> and parent s-pm; its kickoff carries the brief; and the brief file is gone and no worker column holds the brief"
+- id: ontic.workers.scenario.queued_brief_keeps_file
+  covers:
+    - ontic.workers.prompt_workers
+  given:
+    - "a cap of 0 and a listed repo api"
+  when:
+    - "the owner starts a brief on api, then taps Start now anyway"
+  then:
+    - "the worker queues with no worktree, its brief waits in workers/briefs/<ref>.md with mode 0600, and Start now starts its session with the brief in its kickoff and deletes the file"
+- id: ontic.workers.scenario.work_never_reaches_personal_brief
+  covers:
+    - ontic.workers.prompt_workers
+  given:
+    - "a personal repo notes and a work repo api, both listed with no project"
+  when:
+    - "the work Triage PM starts a brief on octocat/notes, the owner starts one on each, the notes worker's session ends, and the PM messages it"
+  then:
+    - "the PM's start answers \"Ontic found no repo octocat/notes. Name one from your repo list.\" and writes nothing, a work `workers.status` lists only the api worker, and the message answers \"Work profiles never run personal projects.\" and starts no session"
+- id: ontic.workers.scenario.brief_from_setup
+  covers:
+    - ontic.workers.setup_picker
+    - ontic.workers.prompt_workers
+  given:
+    - "a personal repo api in the repo catalog"
+  when:
+    - "the owner opens `#worker-setup`, picks Ad-hoc brief, picks api, fills a title and a brief and starts it on Claude personal"
+  then:
+    - "Ticket is lit at first and the ticket field goes once Ad-hoc brief is lit, Claude work is disabled for the personal repo, and the new worker's card carries the Ad-hoc tag, no Open ticket, and its repo with no Board in More details"
+- id: ontic.workers.scenario.devbox_ticket_worker
+  covers:
+    - ontic.workers.devbox_target
+  given:
+    - "the devbox on in config, and bw-9k1 on the work board triage"
+  when:
+    - "the PM starts bw-9k1 with target devbox, its session closes, and the owner's message resumes it"
+  then:
+    - "the answer names target devbox and lane bw-9k1, the row has target devbox and the empty scratch folder as its worktree, git and make ran nothing, the kickoff names lane bw-9k1 of triage and devbox new triage bw-9k1, the gate allows devbox run bw-9k1 mix test and holds devbox rm bw-7q2, and after the close the folder is still there and the resumed session's gate row has devbox? true"
+- id: ontic.workers.scenario.devbox_brief_worker
+  covers:
+    - ontic.workers.devbox_target
+  given:
+    - "the devbox on, and a work repo api listed with no board"
+  when:
+    - "the PM starts a brief on octocat/api with target devbox, its session closes, and the owner retries it"
+  then:
+    - "the worker runs in its scratch folder with no worktree, its kickoff names its lane of api with the brief, and the retried session's gate row still has devbox? true"
+- id: ontic.workers.scenario.devbox_refusals
+  covers:
+    - ontic.workers.devbox_target
+  given:
+    - "a personal board home with hm-1, a personal repo notes, and a ticket whose ref is 64 characters"
+  when:
+    - "the owner starts hm-1 and a brief on notes with target devbox, the PM starts the long ticket with target devbox, and with the devbox off the PM starts bw-9k1 with target devbox"
+  then:
+    - "each answers its refusal in words and no worker row, session, git call or scratch folder exists for any of them"
+- id: ontic.workers.scenario.devbox_track_walk
+  covers:
+    - ontic.workers.devbox_track
+  given:
+    - "a devbox worker on bw-9k1"
+  when:
+    - "its session completes devbox run bw-9k1 mix test, devbox ship bw-9k1 --no-pr, devbox ship bw-9k1 --fill with a /pull/42 URL, devbox rm bw-7q2 and devbox rm bw-9k1"
+  then:
+    - "the moves are Checks, nothing, PR open with PR 42, nothing, and worktree removed"
+- id: ontic.workers.scenario.devbox_from_setup
+  covers:
+    - ontic.workers.setup_picker
+    - ontic.workers.devbox_target
+  given:
+    - "a personal repo notes and bw-5t1 on the work board triage"
+  when:
+    - "the owner opens `#worker-setup` with the devbox off, then on, picks the notes brief, then the bw-5t1 ticket, lights Devbox and starts it"
+  then:
+    - "the Worktree choice is absent while the devbox is off and Local is lit once it is on, Devbox is disabled with \"Devbox runs work repos only.\" for notes, it lights for bw-5t1, and the new card carries the Devbox tag and its Devbox lane in More details"
+- id: ontic.workers.scenario.live_two_workers
+  covers:
+    - ontic.workers.live_pm_starts_two
+  given:
+    - "the deployed release on homebox under `make e2e`, a scratch board with tickets se-1 and se-2 for scratch repo $T/scratch with no remote, and the Triage PM on Claude with the cheapest model"
+  when:
+    - "the test asks the PM \"Start workers on se-1 and se-2, then tell me their state.\""
+  then:
+    - "`sessions` holds two worker rows for se-1 and se-2 whose parent is the PM's session, $T/scratch-se-1 and $T/scratch-se-2 are registered worktrees, and the PM's report pending item names se-1 and se-2, each with a state and track stage"
+```
+
+```spec-verification
+- kind: tagged_tests
+  covers:
+    - ontic.workers.req.local_board
+    - ontic.workers.project_boards_display
+    - ontic.workers.group_inherit
+    - ontic.workers.notify_starter
+    - ontic.workers.start_runs_worker
+    - ontic.workers.remote_callers
+    - ontic.workers.work_profile_default
+    - ontic.workers.configured_boards_only
+    - ontic.workers.one_worker_per_ticket
+    - ontic.workers.worktree_by_repo_workflow
+    - ontic.workers.domain_rule_before_side_effects
+    - ontic.workers.cap_queues_extra
+    - ontic.workers.status_from_records
+    - ontic.workers.stop
+    - ontic.workers.message
+    - ontic.workers.track_from_own_events
+    - ontic.workers.no_github_poller
+    - ontic.workers.pr_watch
+    - ontic.workers.merged_reads_merged
+    - ontic.workers.own_cleanup_reported
+    - ontic.workers.records_hold_no_text
+    - ontic.workers.page_lists_workers
+    - ontic.workers.worker_object
+    - ontic.workers.turns_ended_early
+    - ontic.workers.setup_picker
+    - ontic.workers.nav_place
+    - ontic.workers.prompt_workers
+    - ontic.workers.devbox_target
+    - ontic.workers.devbox_track
+    - ontic.workers.live_pm_starts_two
+    - ontic.workers.federated_list
+    - ontic.workers.remote_operator
+    - ontic.workers.cross_host_duplicate
+    - ontic.workers.setup_machine
+    - ontic.workers.reliability_and_read
+    - ontic.workers.req.flows_pubsub_and_ui
+```

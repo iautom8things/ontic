@@ -1,0 +1,82 @@
+defmodule OnticWeb.Peer.PeerAuthTest do
+  # /peer/v1 on the agent endpoint and its peer keys, and the browser
+  # endpoint's 404 for /peer. The keys live in this test's own config dir.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+
+  alias Ontic.FleetStub
+
+  @routes ~w(/peer/v1/snapshot /peer/v1/events /peer/v1/projects/triage /peer/v1/sessions/0193b0b6-0000-7000-8000-000000000000 /peer/v1/tickets/bw-1)
+
+  setup do
+    FleetStub.use_stub!()
+    FleetStub.write_key!("annex", "operator-key-for-tests")
+    FleetStub.write_key!("annex", "agent-key-for-tests", :agent_work)
+    File.write!(Ontic.Ops.Key.path(), "ops-key-for-tests")
+    :ok
+  end
+
+  defp read(conn, path, peer, bearer) do
+    conn = if peer, do: put_req_header(conn, "x-ontic-peer", peer), else: conn
+    conn = if bearer, do: put_req_header(conn, "authorization", "Bearer " <> bearer), else: conn
+    dispatch(conn, OnticWeb.AgentEndpoint, :get, path, nil)
+  end
+
+  @tag spec: "ontic.access.req.peer_bearer"
+  test "a missing or wrong name or key, the ops key and the browser cookie get 401", %{
+    conn: conn
+  } do
+    owner = register_and_log_in_owner(%{conn: conn}).conn
+
+    for {c, peer, bearer} <- [
+          {conn, "annex", nil},
+          {conn, "annex", "wrong-key"},
+          {conn, "annex", "ops-key-for-tests"},
+          {conn, nil, "operator-key-for-tests"},
+          {conn, "../annex", "operator-key-for-tests"},
+          {conn, "attic", "operator-key-for-tests"},
+          {owner, nil, nil}
+        ] do
+      body = c |> read("/peer/v1/snapshot", peer, bearer) |> json_response(401)
+      assert %{"error" => _} = body
+      refute inspect(body) =~ "operator-key-for-tests"
+    end
+  end
+
+  @tag spec: "ontic.access.req.peer_bearer"
+  test "an agent key gets 403 on every read route, and the operator key reads the snapshot", %{
+    conn: conn
+  } do
+    for path <- @routes do
+      assert %{"error" => _} =
+               conn |> read(path, "annex", "agent-key-for-tests") |> json_response(403)
+    end
+
+    assert %{"instance" => _, "waiting" => _, "capabilities" => %{"harnesses" => _}} =
+             conn
+             |> read("/peer/v1/snapshot", "annex", "operator-key-for-tests")
+             |> json_response(200)
+  end
+
+  @tag spec: "ontic.access.req.peer_bearer"
+  test "PeerAuth compares keys with secure_compare and never with ==" do
+    source = File.read!("lib/ontic_web/peer/peer_auth.ex")
+
+    assert source =~ "Plug.Crypto.secure_compare("
+    refute source =~ "=="
+  end
+
+  @tag spec: "ontic.access.req.browser_refuses_agent_paths"
+  test "the browser endpoint answers 404 for /peer and every path under it", %{conn: conn} do
+    owner = register_and_log_in_owner(%{conn: conn}).conn
+
+    for path <- ["/peer", "/peer/v1" | @routes] do
+      owner
+      |> put_req_header("x-ontic-peer", "annex")
+      |> put_req_header("authorization", "Bearer operator-key-for-tests")
+      |> dispatch(OnticWeb.Endpoint, :get, path, nil)
+      |> response(404)
+    end
+  end
+end

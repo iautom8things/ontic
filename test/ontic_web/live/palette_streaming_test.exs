@@ -1,0 +1,134 @@
+defmodule OnticWeb.PaletteStreamingTest do
+  # Cmd K's groups land one task at a time (ontic.web.shell.req.palette_streaming),
+  # and transcript hits open their thread at the match
+  # (ontic.web.shell.req.palette_transcripts).
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Phoenix.LiveViewTest
+  import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2]
+
+  alias Ontic.{Ontology, Repo, Search}
+  alias Ontic.Search.Transcripts
+  alias OnticWeb.PaletteComponents
+
+  setup :register_and_log_in_owner
+
+  defp search_palette(view, query) do
+    view |> element("#palette-form") |> render_change(%{"q" => query})
+    render_async(view)
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_streaming"
+  test "palette streams facts with marked snippets, keeps group order, and shows pending search status",
+       %{conn: conn} do
+    s = seed!()
+
+    {:ok, node} =
+      Ontology.create_node(:owner, %{
+        kind: :person,
+        name: "Wombat Keeper",
+        project_id: s.triage.id
+      })
+
+    {:ok, _} =
+      Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "note",
+        value: "feeds at noon",
+        project_id: s.triage.id
+      })
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    assert has_element?(view, "#palette-places[phx-update=ignore] #palette-places-0[data-label]")
+
+    search_palette(view, "wombat")
+    assert has_element?(view, "#palette-facts-0", "Wombat Keeper")
+    assert has_element?(view, "#palette-facts-0 mark", "Wombat")
+    refute has_element?(view, "#palette-facts-0 span.text-meta", "Wombat Keeper")
+    assert has_element?(view, "#palette-facts-0 svg[data-kind]")
+    refute has_element?(view, "#palette-searching")
+    assert has_element?(view, "#palette-places-0")
+
+    found = [{"Transcripts", [%{label: "Triage PM", path: "/chat/triage-pm?find=poller"}]}]
+
+    html =
+      render_component(&PaletteComponents.render/1,
+        id: "palette-content",
+        query: "poller",
+        ctx: nil,
+        myself: nil,
+        expanded: MapSet.new(),
+        pending: [:transcripts],
+        results: %{
+          transcripts: {found, []},
+          threads: {[{"Threads", [%{label: "Poller fix", path: "/chat/x"}]}], []}
+        }
+      )
+
+    doc = LazyHTML.from_fragment(html)
+
+    assert doc
+           |> LazyHTML.query("#palette-options h3")
+           |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim())) ==
+             ["Places", "Threads", "Transcripts", "Actions"]
+
+    assert doc |> LazyHTML.query("#palette-searching[role=status]") |> LazyHTML.text() =~
+             "Searching transcripts"
+
+    assert Search.snippet("Support triage · Wombat Keeper", "wombat keep") == [
+             {"Support triage · ", false},
+             {"Wombat", true},
+             {" ", false},
+             {"Keep", true},
+             {"er", false}
+           ]
+
+    assert Search.snippet("<b>x</b>", "b") == [{"<b>x</b>", false}]
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_transcripts"
+  test "transcript search reads recent sessions of the domain within its deadline" do
+    s = seed!()
+    pointer = %{"path" => "/tmp/none.jsonl"}
+    session = session!(s.pm, %{pointer: pointer})
+
+    message = %{
+      role: :assistant,
+      message_id: "m-1",
+      text: "The poller backs off after three tries.",
+      at: DateTime.to_iso8601(DateTime.utc_now())
+    }
+
+    window = fn
+      %{id: id}, nil when id == session.id -> %{messages: [message], cursor: nil}
+      _session, _cursor -> %{messages: [], cursor: nil}
+    end
+
+    assert [] = Transcripts.search("po", nil, window: window)
+
+    hits = Transcripts.search("poller", session.domain, window: window)
+    assert [%{session: %{id: id}, path: path, snippet: snippet}] = hits
+    assert id == session.id
+    assert snippet =~ "poller"
+    assert path =~ "?find=poller"
+
+    other = if session.domain == :work, do: :personal, else: :work
+    assert Transcripts.search("poller", other, window: window) == []
+
+    # A transcript slower than the deadline is dropped, never waited on.
+    slow = fn _session, _cursor ->
+      receive do
+        :never -> %{messages: [message], cursor: nil}
+      end
+    end
+
+    {micros, hits} =
+      :timer.tc(fn -> Transcripts.search("poller", nil, window: slow, deadline_ms: 50) end)
+
+    assert hits == []
+    assert micros < 190_000
+    assert Repo.get!(Ontic.Sessions.Session, session.id)
+  end
+end

@@ -1,0 +1,2091 @@
+defmodule OnticWeb.ProjectLiveTest do
+  # The project pages through OnticWeb.ProjectLive.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Ecto.Query, only: [from: 2]
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{Agents, Archive, Domains, Handover, Ontology, Paths, Pending, Projects, Repo}
+  alias Ontic.Ledger.Change
+  alias Ontic.Ontology.{Fact, Node, Source}
+  alias Ontic.Sessions.Session
+  alias OnticWeb.{FactComponents, Nav, ProjectComponents, ProjectLive}
+  alias OnticWeb.ProjectLive.{Facts, Form}
+
+  setup :register_and_log_in_owner
+
+  setup do
+    root = Ontic.TestTmp.dir!("project-live-paths")
+
+    Ontic.TestEnv.put(Ontic.Paths,
+      lib: Path.join(root, "lib"),
+      state: Path.join(root, "state"),
+      config: Path.join(root, "config"),
+      logs: Path.join(root, "logs"),
+      downloads: Path.join(root, "downloads"),
+      vault: Path.join(root, "vault")
+    )
+
+    :ok
+  end
+
+  @tag spec: "ontic.web.project.req.project_form"
+  test "the owner can enable and revoke work profiles in the personal project editor", %{
+    conn: conn
+  } do
+    {:ok, project} = Projects.create(:owner, %{name: "Shared tooling", domain: :personal})
+
+    for enabled <- [true, false] do
+      {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}/edit")
+      assert has_element?(view, "#project-work-profiles[aria-checked='#{not enabled}']")
+
+      view
+      |> element("#project-form")
+      |> render_submit(%{"project" => %{"allow_work_profiles" => to_string(enabled)}})
+
+      assert Repo.reload!(project).allow_work_profiles == enabled
+    end
+
+    {:ok, work, _} = live(conn, ~p"/projects/triage/edit")
+    refute has_element?(work, "#project-work-profiles")
+  end
+
+  ## Fixtures
+
+  defp seeded(_ctx) do
+    Ontology.Seeds.run!()
+    triage = Projects.get_by_slug("triage", as: :owner)
+
+    {:ok, _} =
+      Ontology.propose_link_kind(:owner, %{
+        key: "poll_interval_plive",
+        label: "poll interval",
+        from_kinds: ["decision", "project"],
+        object: :value,
+        cardinality: :one
+      })
+
+    {:ok, poller} = node(triage, :decision, "Salesforce poller")
+
+    %{
+      triage: triage,
+      case_triage: Repo.get!(Node, triage.node_id),
+      pm: session!("triage-pm", 3),
+      poller: poller
+    }
+  end
+
+  defp node(project, kind, name),
+    do: Ontology.create_node(:owner, %{kind: kind, name: name, project_id: project.id})
+
+  defp session!(slug, turn) do
+    agent = Agents.get(slug)
+    version = Agents.current_version(agent)
+
+    session =
+      Repo.insert!(%Session{
+        agent_id: agent.id,
+        agent_version_id: version.id,
+        kind: :chat,
+        harness: version.harness,
+        model: version.model,
+        profile: version.profile,
+        domain: Domains.domain_of({version.harness, version.profile}),
+        project_id: agent.project_id,
+        status: :running
+      })
+
+    {:agent, agent.id, session.id, turn}
+  end
+
+  defp slack(ts, excerpt \\ nil),
+    do: %{
+      kind: :slack_message,
+      locator: %{channel: "C07TRIAGE", ts: ts},
+      title: "#triage-ops",
+      url: "https://slack.example/archives/C07TRIAGE/p#{ts}",
+      excerpt: excerpt
+    }
+
+  defp bw(id), do: %{kind: :bw_ticket, locator: %{board: "triage", ticket: id}}
+
+  # A source Ontic counted gone: two definite not-founds a day apart.
+  defp gone!(source_id) do
+    day_ago = DateTime.add(DateTime.utc_now(), -25, :hour)
+    {:ok, _} = Ontology.source_gone(source_id, :not_found, {:system, :sources}, at: day_ago)
+    {:ok, _} = Ontology.source_gone(source_id, :not_found)
+  end
+
+  # Evidence an agent may change a confirmed fact with: a source Ontic
+  # fetched and stored, named by its id.
+  defp fetched(spec) do
+    {:ok, {_change, source}} =
+      Ontic.Ledger.transact({:system, :sources}, "Fetched a source", fn _change ->
+        {:ok,
+         Ontic.Ontology.Source.insert_or_get!(%Ontic.Ontology.Source{
+           kind: spec.kind,
+           locator: spec.locator,
+           locator_key: Ontic.Ontology.Source.locator_key(spec.locator),
+           title: spec[:title],
+           observed_at: DateTime.utc_now()
+         })}
+      end)
+
+    %{source_id: source.id}
+  end
+
+  defp note!(ctx, subject, text, opts \\ []) do
+    {:ok, %{fact: fact}} =
+      Ontology.assert(Keyword.get(opts, :actor, {:system, :fixture}), %{
+        subject_id: subject.id,
+        predicate: "note",
+        value: text,
+        project_id: ctx.triage.id,
+        sources: Keyword.get(opts, :sources, [])
+      })
+
+    fact
+  end
+
+  defp poll!(ctx, subject, value, opts \\ []) do
+    {:ok, %{fact: fact}} =
+      Ontology.assert(Keyword.get(opts, :actor, {:system, :fixture}), %{
+        subject_id: subject.id,
+        predicate: "poll_interval_plive",
+        value: value,
+        project_id: ctx.triage.id,
+        valid_from: Keyword.get(opts, :at, DateTime.utc_now()),
+        sources: Keyword.get(opts, :sources, [])
+      })
+
+    fact
+  end
+
+  defp count(table), do: Repo.query!("SELECT count(*) FROM #{table}").rows |> hd() |> hd()
+
+  defp changes_since(count_before), do: count("changes") - count_before
+
+  defp owner_changes, do: Repo.all(from c in Change, where: c.actor_kind == :owner)
+
+  defp ids_in_order(html, prefix) do
+    Regex.scan(~r/id="(#{prefix}[a-z0-9-]+)"/, html) |> Enum.map(&List.last/1) |> Enum.uniq()
+  end
+
+  defp upload!(project, name, content) do
+    {:ok, %{upload: upload}} =
+      Ontic.Uploads.store(:owner, project, tmp_file!(name, content), name)
+
+    upload
+  end
+
+  defp tmp_file!(name, content) do
+    path = Path.join(Ontic.TestTmp.dir!("project-live"), name)
+    File.write!(path, content)
+    path
+  end
+
+  defp jsonl!(dir, name, records) do
+    lines =
+      for i <- 1..records do
+        Jason.encode!(%{
+          uuid: Ecto.UUID.generate(),
+          timestamp: "2026-11-#{10 + i}T09:00:00Z",
+          text: "#{name} #{i}"
+        })
+      end
+
+    path = Path.join(dir, name)
+    File.write!(path, Enum.join(lines, "\n") <> "\n")
+    path
+  end
+
+  defp flush_refresh(view) do
+    %{socket: %{private: %{project_refresh: {token, _timer, _tables}}}} =
+      :sys.get_state(view.pid)
+
+    send(view.pid, {:project_refresh, token})
+    render(view)
+  end
+
+  ## Routes and tabs
+
+  describe "routes" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.routes"
+    @tag spec: "ontic.platform.versioned_settings"
+    @tag spec: "ontic.web.project.req.handover_tab_rule"
+    test "the list, the empty form, the edit form and the project with Overview selected", %{
+      conn: conn
+    } do
+      {:ok, list, _} = live(conn, ~p"/projects")
+      assert has_element?(list, "#project-row-triage", "Support triage")
+
+      {:ok, new, _} = live(conn, ~p"/projects/new")
+      assert has_element?(new, "#project-form #project-name")
+      refute has_element?(new, "#project-name[value]")
+      assert has_element?(new, "#project-submit[disabled]")
+
+      {:ok, edit, _} = live(conn, ~p"/projects/triage/edit")
+      assert has_element?(edit, "#project-name[value='Support triage']")
+      assert has_element?(edit, "#project-slug[value='triage']")
+
+      {:ok, page, _} = live(conn, ~p"/projects/triage")
+      render_async(page)
+      assert has_element?(page, "#tab-overview[aria-selected=true]")
+      refute has_element?(page, "#tab-handover[aria-selected=true]")
+      assert has_element?(page, "#overview-empty")
+
+      assert page
+             |> render()
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("[role=tab][aria-selected=true]")
+             |> Enum.count() == 1
+    end
+  end
+
+  ## The list
+
+  describe "the project list" do
+    @tag spec: "ontic.web.project.req.index"
+    test "rows link to their project, and a project with no lead says so", %{conn: conn} do
+      Ontology.Seeds.run!()
+
+      {:ok, _} =
+        Projects.create(:owner, %{name: "Vendor audit", slug: "vendor-audit", domain: :work})
+
+      {:ok, view, _} = live(conn, ~p"/projects")
+
+      assert has_element?(
+               view,
+               "#project-row-triage[href='/projects/triage']",
+               "led by Triage PM."
+             )
+
+      assert has_element?(view, "#project-row-vendor-audit", "no lead agent yet.")
+      assert has_element?(view, "#new-project[href='/projects/new']")
+    end
+  end
+
+  ## Local repos on the list, and a repo project's page
+
+  defp catalog!(domain, opts \\ []) do
+    u = System.unique_integer([:positive])
+    name = Keyword.get(opts, :name, "plive-repo-#{u}")
+
+    path =
+      if Keyword.get(opts, :board?, false),
+        do: Ontic.TestTmp.board!(Path.join(Ontic.TestTmp.dir!("plive-repos"), name)),
+        else: Path.join(Ontic.TestTmp.dir!("plive-repos"), name)
+
+    if domain == :work, do: Ontic.TestEnv.put(Ontic.Repos, domain_rules: [{path, :work}])
+
+    entry = %{
+      repo_key: Keyword.get(opts, :key, "octocat/#{name}"),
+      remote_owner: "octocat",
+      basename: name,
+      display_name: name,
+      path: path,
+      alternate_paths: [],
+      domain: domain,
+      domain_source: :domain_rule,
+      bw_listed?: false,
+      has_bw_board?: Keyword.get(opts, :board?, false),
+      last_activity_at: Keyword.get(opts, :at, DateTime.utc_now())
+    }
+
+    :ok = Ontic.Repos.Catalog.put_for_test(entry)
+    entry
+  end
+
+  defp rows_written, do: {count("projects"), count("agents"), count("changes")}
+
+  describe "local repos on the list" do
+    setup do
+      on_exit(&Ontic.Repos.Catalog.reset!/0)
+      Ontic.Repos.Catalog.reset!()
+      Ontology.Seeds.run!()
+      :ok
+    end
+
+    @tag spec: "ontic.web.project.req.index"
+    @tag spec: "ontic.web.project.req.add_local_board"
+    test "an untracked repo lists under Repos and its sheet reads it without writing a row", %{
+      conn: conn
+    } do
+      entry = catalog!(:personal)
+      dom = ProjectComponents.repo_dom(entry.repo_key)
+      triage = Projects.get_by_slug("triage", as: :owner)
+
+      {:ok, node} =
+        Ontology.create_node(:owner, %{
+          kind: "repo",
+          name: entry.basename,
+          props: %{"repo_key" => entry.repo_key}
+        })
+
+      {:ok, %{fact: fact}} =
+        Ontology.assert({:system, :fixture}, %{
+          subject_id: node.id,
+          predicate: "note",
+          value: "Deploys from main",
+          project_id: triage.id
+        })
+
+      {:ok, view, _} = live(conn, ~p"/projects")
+      assert has_element?(view, "#projects #project-row-triage")
+      assert has_element?(view, "#repos #repo-row-#{dom}", "Personal repo, no lead agent yet.")
+      assert has_element?(view, "#repo-chat-#{dom}", "Chat")
+      refute has_element?(view, "#repo-sheet")
+
+      before = rows_written()
+      view |> element("#repo-row-#{dom}") |> render_click()
+      assert_patch(view, "/projects?" <> URI.encode_query(%{repo: entry.repo_key}))
+
+      assert has_element?(view, "#repo-sheet #repo-sheet-path", entry.path)
+      assert has_element?(view, "#repo-sheet-key", entry.repo_key)
+      assert has_element?(view, "#repo-sheet-domain[data-domain=personal]")
+      assert has_element?(view, "#repo-sheet-board", "No bw board.")
+      assert has_element?(view, "#repo-sheet #add-local-board", "Add repo and local board")
+      refute has_element?(view, "#decision-keep")
+      assert has_element?(view, "#repo-fact-#{fact.ref}", "Deploys from main")
+
+      assert has_element?(
+               view,
+               "#repo-chat[data-intent=secondary]",
+               "Chat with #{entry.basename} PM"
+             )
+
+      assert has_element?(view, "#repo-track[data-intent=secondary]", "Track as project")
+
+      {:ok, direct, _} = live(conn, "/projects?" <> URI.encode_query(%{repo: entry.repo_key}))
+      assert has_element?(direct, "#repo-sheet")
+      assert rows_written() == before
+    end
+
+    @tag spec: "ontic.web.project.req.index"
+    test "filters narrow both groups, Clear filters resets them, and Repos caps at 15", %{
+      conn: conn
+    } do
+      at = DateTime.utc_now()
+
+      for i <- 1..17,
+          do: catalog!(:personal, name: "plive-many-#{i}", at: DateTime.add(at, -i, :minute))
+
+      work = catalog!(:work, name: "plive-workrepo")
+
+      {:ok, view, _} = live(conn, ~p"/projects")
+      assert view |> render() |> ids_in_order("repo-row-") |> length() == 15
+      assert has_element?(view, "#repos-show-all", "Show all 18 repos")
+      refute has_element?(view, "#clear-filters")
+
+      view |> element("#repos-show-all") |> render_click()
+      assert view |> render() |> ids_in_order("repo-row-") |> length() == 18
+
+      view |> element("#projects-domain-work") |> render_click()
+      assert has_element?(view, "#projects-domain-work[aria-checked=true]")
+      assert has_element?(view, "#repo-row-#{ProjectComponents.repo_dom(work.repo_key)}")
+      refute has_element?(view, "[id^=repo-row-octocat-plive-many]")
+      assert has_element?(view, "#clear-filters")
+
+      view |> element("#projects-filter") |> render_change(%{"q" => "no such repo"})
+      assert has_element?(view, "#projects-no-match")
+
+      view |> element("#clear-filters") |> render_click()
+      assert has_element?(view, "#projects-domain-all[aria-checked=true]")
+      assert has_element?(view, "#project-row-triage")
+      assert view |> render() |> ids_in_order("repo-row-") |> length() == 18
+
+      view |> element("#projects-filter") |> render_change(%{"q" => "MANY-1"})
+      ids = view |> render() |> ids_in_order("repo-row-")
+      assert "repo-row-octocat-plive-many-1" in ids
+      refute has_element?(view, "#project-row-triage")
+    end
+  end
+
+  describe "a repo project's page" do
+    setup do
+      on_exit(&Ontic.Repos.Catalog.reset!/0)
+      Ontic.Repos.Catalog.reset!()
+      Ontology.Seeds.run!()
+      :ok
+    end
+
+    @tag spec: "ontic.web.project.req.overview_sections"
+    @tag spec: "ontic.web.shell.req.button_kinds"
+    test "with no lead its one ink button makes the PM; a plain project still says Pick one in Edit",
+         %{conn: conn} do
+      entry = catalog!(:personal)
+      {:ok, project} = Ontic.Repos.ensure_project(:owner, entry.repo_key)
+
+      {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+      render_async(view)
+      assert has_element?(view, "#project-about", "no lead agent yet.")
+
+      assert has_element?(
+               view,
+               "#overview-empty",
+               "No facts yet. Upload a transcript, or chat with its PM."
+             )
+
+      assert has_element?(
+               view,
+               "#start-pm-form #chat-lead[type=submit][data-intent=primary]",
+               "Chat with #{project.name} PM"
+             )
+
+      view |> form("#start-pm-form") |> render_submit()
+      pm = Agents.get(Projects.get(project.id, as: :owner).lead_agent_id)
+      assert_redirect(view, "/chat/#{pm.slug}")
+      assert Repo.aggregate(from(s in Session, where: s.agent_id == ^pm.id), :count) == 0
+
+      {:ok, plain} =
+        Projects.create(:owner, %{name: "Plain plive", slug: "plain-plive", domain: :work})
+
+      {:ok, view, _} = live(conn, ~p"/projects/#{plain.slug}")
+      render_async(view)
+      refute has_element?(view, "#chat-lead")
+      assert has_element?(view, "#project-about", "Pick one in Edit.")
+      assert has_element?(view, "#overview-empty", "or pick a lead agent in Edit.")
+    end
+
+    @tag spec: "ontic.web.project.req.overview_sections"
+    test "Add board takes the catalog's folder and domain, off Home, and Watch on Home flips it",
+         %{conn: conn} do
+      entry = catalog!(:personal, board?: true)
+      {:ok, project} = Ontic.Repos.ensure_project(:owner, entry.repo_key)
+      decoy = Ontic.TestTmp.board!(Path.join(Ontic.TestTmp.dir!("plive-decoy"), "decoy"))
+      # The index already holds a board, as it always does once warm.
+      :ok = Ontic.Bw.Store.put_for_test(%{path: entry.path <> "-other", domain: :personal}, [])
+
+      {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+      render_async(view)
+      refute has_element?(view, "#watch-on-home")
+
+      view
+      |> element("#add-board")
+      |> render_click(%{"path" => decoy, "domain" => "work", "watch_on_home" => "true"})
+
+      assert %Ontic.Bw.Board{domain: :personal, watch_on_home: false} =
+               Repo.get_by(Ontic.Bw.Board, path: entry.path)
+
+      refute Repo.get_by(Ontic.Bw.Board, path: decoy)
+      refute has_element?(view, "#add-board")
+      assert has_element?(view, "#watch-on-home[aria-checked=false]")
+
+      view |> element("#watch-on-home") |> render_click()
+      assert Repo.get_by(Ontic.Bw.Board, path: entry.path).watch_on_home
+      assert has_element?(view, "#watch-on-home[aria-checked=true]")
+
+      # A folder the catalog finds no board in is refused, with nothing added.
+      bare = catalog!(:personal)
+      {:ok, bare_project} = Ontic.Repos.ensure_project(:owner, bare.repo_key)
+      {:ok, view, _} = live(conn, ~p"/projects/#{bare_project.slug}")
+      render_async(view)
+      refute has_element?(view, "#add-board")
+      render_hook(view, "add-board", %{"path" => decoy})
+      refute Repo.get_by(Ontic.Bw.Board, path: decoy)
+      refute Repo.get_by(Ontic.Bw.Board, path: bare.path)
+    end
+  end
+
+  defp runs_on(agent) do
+    version = Agents.current_version(agent)
+    {version.harness, version.profile}
+  end
+
+  ## The form
+
+  describe "the project form" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.project_form"
+    test "create waits for a name and a short name, writes as the owner and lands on the project",
+         %{
+           conn: conn
+         } do
+      {:ok, view, _} = live(conn, ~p"/projects/new")
+      assert has_element?(view, "#project-submit[disabled]", "Create project")
+
+      view
+      |> form("#project-form", project: %{name: "Vendor audit", kind: "unit", domain: "work"})
+      |> render_change(%{"_target" => ["project", "name"]})
+
+      assert has_element?(view, "#project-slug[value='vendor-audit']")
+      refute has_element?(view, "#project-submit[disabled]")
+
+      before = length(owner_changes())
+
+      {:ok, _page, _} =
+        view
+        |> form("#project-form",
+          project: %{name: "Vendor audit", slug: "vendor-audit", kind: "unit", domain: "work"}
+        )
+        |> render_submit()
+        |> follow_redirect(conn, ~p"/projects/vendor-audit")
+
+      assert %{name: "Vendor audit", kind: :unit, domain: :work} =
+               Projects.get_by_slug("vendor-audit", as: :owner)
+
+      assert length(owner_changes()) > before
+    end
+
+    @tag spec: "ontic.ontology.req.projects_have_nodes"
+    test "creating Cedar from its Triage node shows the facts already filed there", ctx do
+      {:ok, cedar_node} = node(ctx.triage, :project, "Cedar")
+      fact = note!(ctx, cedar_node, "Cedar has a release checklist")
+      {:ok, view, _} = live(ctx.conn, ~p"/projects/new")
+
+      {:ok, cedar, _} =
+        view
+        |> form("#project-form",
+          project: %{name: "Cedar", slug: "cedar", kind: "unit", domain: "work"}
+        )
+        |> render_submit()
+        |> follow_redirect(ctx.conn, ~p"/projects/cedar")
+
+      render_async(cedar)
+      assert has_element?(cedar, "#fact-row-#{fact.ref}", "Cedar has a release checklist")
+    end
+
+    @tag spec: "ontic.web.project.req.project_form"
+    test "edit keeps the short name and Takes over from read only", %{conn: conn} do
+      {:ok, proj} =
+        Projects.create(:owner, %{
+          name: "Support triage edit",
+          slug: "triage-edit-ro",
+          domain: :work,
+          handover_from: "triage-chief"
+        })
+
+      {:ok, view, html} = live(conn, ~p"/projects/#{proj.slug}/edit")
+      assert has_element?(view, "#project-slug[readonly]")
+      assert has_element?(view, "#project-handover[readonly][value='triage-chief']")
+      assert html =~ "Set when the project was created. It adds the Handover tab."
+      assert has_element?(view, "#project-submit[disabled]", "Save changes")
+
+      view |> form("#project-form", project: %{name: "Support triage desk"}) |> render_change()
+      refute has_element?(view, "#project-submit[disabled]")
+
+      {:ok, _page, _} =
+        view
+        |> render_submit("save", %{
+          "project" => %{"name" => "Support triage desk", "slug" => "triage-desk"}
+        })
+        |> follow_redirect(conn, ~p"/projects/#{proj.slug}")
+
+      assert %{name: "Support triage desk", slug: "triage-edit-ro"} =
+               Projects.get_by_slug(proj.slug, as: :owner)
+
+      assert Projects.get_by_slug("triage-desk", as: :owner) == nil
+    end
+
+    @tag spec: "ontic.web.project.req.form_domain_refusal"
+    test "Personal with a work-profile lead is refused on the form and on a forced submit", %{
+      conn: conn,
+      triage: triage
+    } do
+      {:ok, view, _} = live(conn, ~p"/projects/triage/edit")
+
+      view |> form("#project-form", project: %{domain: "personal"}) |> render_change()
+
+      assert has_element?(
+               view,
+               "#domain-refusal",
+               "Work profiles never run personal projects. Triage PM runs on Claude, work, a work profile. " <>
+                 "Pick another lead, or move Triage PM to a personal profile first."
+             )
+
+      assert has_element?(view, "#project-submit[disabled]")
+      refusal = triage |> Form.changeset(%{"domain" => "personal"}) |> Form.refusal()
+      assert has_element?(view, "#domain-refusal", refusal)
+
+      changes = count("changes")
+
+      render_submit(view, "save", %{
+        "project" => %{"domain" => "personal", "name" => "Support triage"}
+      })
+
+      assert count("changes") == changes
+      assert %{domain: :work, lead_agent_id: lead} = Projects.get(triage.id, as: :owner)
+      assert lead == Agents.get("triage-pm").id
+    end
+
+    @tag spec: "ontic.web.project.req.inline_pm"
+    test "Create a new project manager makes the project's PM in its domain, on create only", %{
+      conn: conn,
+      triage: triage
+    } do
+      for domain <- ~w(work personal) do
+        name = "Vendor desk #{domain}"
+        {:ok, view, _} = live(conn, ~p"/projects/new")
+
+        assert has_element?(
+                 view,
+                 "#project-lead-menu [data-value=__new_pm__]",
+                 "Create a new project manager"
+               )
+
+        view
+        |> form("#project-form",
+          project: %{name: name, domain: domain, lead_agent_id: "__new_pm__"}
+        )
+        |> render_change(%{"_target" => ["project", "name"]})
+
+        assert has_element?(view, "#project-new-pm-note", "Creates #{name} PM with the project")
+        refute has_element?(view, "#project-submit[disabled]")
+
+        slug = Ontic.Projects.Project.slugify(name)
+
+        {:ok, page, _} =
+          view
+          |> form("#project-form",
+            project: %{name: name, domain: domain, lead_agent_id: "__new_pm__"}
+          )
+          |> render_submit()
+          |> follow_redirect(conn, "/projects/" <> slug)
+
+        project = Projects.get_by_slug(slug, as: :owner)
+        pm = Agents.get(project.lead_agent_id)
+        assert %{name: ^name <> " PM", kind: :chat} = pm
+        assert pm.project_id == project.id
+        assert Domains.allowed?(project, runs_on(pm))
+        assert has_element?(page, "#toast-info", "Created #{name} with #{name} PM as its lead.")
+      end
+
+      # Edit has its own way to start a PM: no option, and a forged pick
+      # leaves the lead as it was.
+      {:ok, view, _} = live(conn, ~p"/projects/triage/edit")
+      refute has_element?(view, "#project-lead-menu [data-value=__new_pm__]")
+
+      render_submit(view, "save", %{
+        "project" => %{"name" => "Support triage", "lead_agent_id" => "__new_pm__"}
+      })
+
+      assert Projects.get(triage.id, as: :owner).lead_agent_id == Agents.get("triage-pm").id
+    end
+
+    @tag spec: "ontic.domains.req.saves_keep_rule"
+    test "Work with a working folder that holds a personal repo is refused under the folder", %{
+      conn: conn
+    } do
+      on_exit(&Ontic.Repos.Catalog.reset!/0)
+
+      :ok =
+        Ontic.Repos.Catalog.put_for_test(%{
+          repo_key: "specleddev/specled_ex",
+          basename: "specled_ex",
+          display_name: "specled_ex",
+          path: "/Users/example/dev/home/specled_ex",
+          domain: :personal
+        })
+
+      {:ok, view, _} = live(conn, ~p"/projects/new")
+
+      view
+      |> form("#project-form",
+        project: %{name: "Specled", domain: "work", workdir: "/Users/example/dev/home/specled_ex"}
+      )
+      |> render_change()
+
+      assert has_element?(
+               view,
+               "#workdir-refusal",
+               "Work profiles never run personal projects. This folder holds specled_ex, a personal repo. " <>
+                 "Pick Personal, or another folder."
+             )
+
+      assert has_element?(view, "#project-submit[disabled]")
+
+      view
+      |> form("#project-form", project: %{domain: "personal"})
+      |> render_change()
+
+      refute has_element?(view, "#workdir-refusal")
+      refute has_element?(view, "#project-submit[disabled]")
+    end
+  end
+
+  ## Overview
+
+  describe "Overview" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.conversation_names"
+    test "a fact names a session's conversation by its thread, else its agent and start", ctx do
+      {:agent, agent_id, id, _turn} = ctx.pm
+      {:ok, thread} = Ontic.Threads.create(ctx.triage, %{title: "Week two report"}, by: :owner)
+      titled = Repo.get!(Session, id)
+      titled = Repo.update!(Ecto.Changeset.change(titled, thread_id: thread.id))
+      {:agent, _id, bare, _turn} = session!("triage-pm", 1)
+      at = DateTime.utc_now()
+      Repo.update!(Ecto.Changeset.change(Repo.get!(Session, bare), started_at: at))
+
+      [row, untitled] =
+        for {session_id, name} <- [{titled.id, "For Ana"}, {bare, "For Bo"}] do
+          {:ok, page} = node(ctx.triage, :artifact, name)
+
+          {:ok, conversation} =
+            Ontology.create_node(:owner, %{
+              kind: :conversation,
+              name: "Triage PM session 2026-12-11 21:37 (#{String.slice(session_id, -8, 8)})",
+              props: %{"session_id" => session_id},
+              project_id: ctx.triage.id
+            })
+
+          {:ok, %{fact: fact}} =
+            Ontology.assert({:agent, agent_id, session_id, 1}, %{
+              subject_id: page.id,
+              predicate: "made_in",
+              object_id: conversation.id,
+              project_id: ctx.triage.id,
+              sources: [bw("triage-9")]
+            })
+
+          fact
+        end
+
+      {:ok, view, _html} = live(ctx.conn, ~p"/projects/triage?fact=#{row.ref}")
+      render_async(view)
+      assert has_element?(view, "#fact-row-#{row.ref}", "For Ana made in Week two report")
+      clock = Ontic.Stamp.stamp(at)
+      assert has_element?(view, "#fact-row-#{untitled.ref}", "For Bo made in Triage PM, #{clock}")
+      assert has_element?(view, "#fact-panel", "For Ana made in Week two report")
+
+      # Its History, read off the page, says the same.
+      render_async(view)
+      assert has_element?(view, "#fact-panel", "Added Week two report")
+      refute render(view) =~ "Triage PM session 20"
+    end
+
+    @tag spec: "ontic.web.project.req.overview_sections"
+    @tag spec: "ontic.ontology.req.repo_node_reconciled"
+    test "sections in order with kind glyphs, no empty section, and the header's one ink button",
+         ctx do
+      {:ok, zuri} = node(ctx.triage, :person, "Zuri Yale")
+      {:ok, pm} = node(ctx.triage, :agent, "Triage PM")
+      {:ok, ticket} = node(ctx.triage, :ticket, "bw-7q2")
+      {:ok, plan} = node(ctx.triage, :artifact, "Poller runbook")
+      first = note!(ctx, zuri, "Owns the poller", sources: [slack("1.1")])
+      second = note!(ctx, zuri, "Maintains the runbook")
+
+      {:ok, %{fact: agent_fact}} =
+        Ontology.assert(:owner, %{
+          predicate: "works_on",
+          subject_id: pm.id,
+          object_id: ctx.case_triage.id,
+          project_id: ctx.triage.id
+        })
+
+      note!(ctx, ctx.poller, "Poll every 60 seconds")
+      note!(ctx, ticket, "Moves the poller to Oban")
+      note!(ctx, plan, "Lives in the vault")
+
+      {:ok, view, _html} = live(ctx.conn, ~p"/projects/triage")
+      html = render_async(view)
+
+      assert ids_in_order(html, "sec-") ==
+               ~w(sec-tickets sec-decisions sec-people sec-agents sec-artifacts sec-sources)
+
+      refute has_element?(view, "#sec-conversations")
+      refute has_element?(view, "#sec-people #fact-row-#{first.ref}")
+      assert has_element?(view, "#sec-people #fact-row-#{second.ref} svg[data-kind=person]")
+      assert has_element?(view, "#sec-people #fact-row-#{second.ref}", "Zuri Yale")
+      refute has_element?(view, "#count-people")
+      refute has_element?(view, "#sec-people #fact-row-#{agent_fact.ref}")
+      assert has_element?(view, "#sec-agents #fact-row-#{agent_fact.ref}", "Triage PM")
+      assert has_element?(view, "#sec-agents #fact-row-#{agent_fact.ref} svg[data-kind=agent]")
+      refute has_element?(view, "#count-agents")
+      assert has_element?(view, "#sec-decisions svg[data-kind=decision]")
+      assert has_element?(view, "#sec-tickets svg[data-kind=ticket]")
+      assert has_element?(view, "#sec-artifacts svg[data-kind=artifact]")
+      assert has_element?(view, "#chat-lead[href='/chat/triage-pm']", "Chat with Triage PM")
+
+      assert view
+             |> render()
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("[data-kind=ink]")
+             |> Enum.count() == 1
+
+      assert has_element?(view, "#project-head #edit-project[href='/projects/triage/edit']")
+      assert has_element?(view, "#project-more-menu #menu-edit[href='/projects/triage/edit']")
+      assert has_element?(view, "#project-more-menu #menu-upload", "Upload")
+      assert has_element?(view, "#project-more-menu #menu-refresh", "Refresh")
+      assert has_element?(view, "#project-more-button[aria-controls=project-more-menu]")
+    end
+
+    @tag spec: "ontic.web.project.req.overview_sections"
+    @tag spec: "ontic.web.project.req.fact_panel"
+    test "Overview caps its first section page and opens facts beyond it", ctx do
+      {:ok, domain} = node(ctx.triage, :domain, "Operations")
+      reference = note!(ctx, domain, "Runbooks live here")
+      facts = for i <- 1..46, do: note!(ctx, ctx.poller, "Decision note #{i}")
+      earliest = hd(facts)
+      latest = List.last(facts)
+
+      {:ok, view, _} = live(ctx.conn, ~p"/projects/triage")
+      render_async(view)
+      assert has_element?(view, "#sec-reference #fact-row-#{reference.ref}")
+      assert length(ids_in_order(render(view), "fact-row-")) == 6
+      refute has_element?(view, "#count-decisions")
+      assert has_element?(view, "#sec-decisions [id^=fact-row-]:first-child", latest.value)
+      refute has_element?(view, "#fact-row-#{earliest.ref}")
+
+      render_patch(view, "/projects/triage?fact=#{earliest.ref}")
+      assert has_element?(view, "#fact-statement", earliest.value)
+      refute has_element?(view, "#fact-panel h3", "Why")
+      refute has_element?(view, "#fact-row-#{earliest.ref}")
+
+      view |> element("#view-all-decisions") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#truth-rows #fact-row-#{earliest.ref}")
+      view |> form("#decision-search", decisions: %{q: "note 46"}) |> render_change()
+      render_async(view)
+      assert has_element?(view, "#truth-rows #fact-row-#{latest.ref}")
+      refute has_element?(view, "#truth-rows #fact-row-#{earliest.ref}")
+      view |> element("#decision-filter-history") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#truth-empty")
+    end
+
+    @tag spec: "ontic.web.project.req.stats_links"
+    @tag spec: "ontic.web.project.req.section_counts"
+    test "each count links to its filter, which lists that many rows, and zero counts hide",
+         ctx do
+      facts =
+        for i <- 1..5,
+            do:
+              note!(ctx, ctx.poller, "Unreviewed #{i}",
+                sources: (i <= 3 && [slack("2.#{i}")]) || []
+              )
+
+      {:ok, a} = node(ctx.triage, :decision, "Release date")
+      poll!(ctx, a, "Dec 12", actor: ctx.pm, sources: [slack("3.1")])
+      poll!(ctx, a, "Dec 19", actor: ctx.pm)
+
+      for i <- 1..2 do
+        {:ok, d} = node(ctx.triage, :decision, "Decision #{i}")
+        first = poll!(ctx, d, "#{i}0 seconds")
+        {:ok, _} = Ontology.confirm(:owner, first.id)
+
+        {:ok, _} =
+          Ontology.replace(ctx.pm, first.id, %{value: "#{i}5 seconds"}, fetched(slack("4.#{i}")))
+      end
+
+      assert %{"unreviewed" => 5, "conflict" => 2, "changed" => 2} = Facts.stats(ctx.triage)
+      {:ok, view, _} = live(ctx.conn, ~p"/projects/triage")
+      render_async(view)
+
+      assert has_element?(
+               view,
+               "#stat-unreviewed[href='/projects/triage?review=unreviewed']",
+               "5"
+             )
+
+      assert has_element?(view, "#stat-conflict[href='/projects/triage?review=conflict']", "2")
+      assert has_element?(view, "#stat-changed[href='/projects/triage?review=changed']", "2")
+      refute has_element?(view, "#stat-gone")
+
+      for {review, n} <- [{"unreviewed", 5}, {"conflict", 2}, {"changed", 2}] do
+        view |> element("#stat-#{review}") |> render_click()
+        render_async(view)
+
+        assert view
+               |> render()
+               |> LazyHTML.from_fragment()
+               |> LazyHTML.query("#review-rows [id^=fact-row-]")
+               |> Enum.count() == n
+
+        render_patch(view, ~p"/projects/triage")
+        render_async(view)
+      end
+
+      assert length(facts) == 5
+
+      triage_ops =
+        Repo.one!(
+          from s in Source,
+            where: s.title == "#triage-ops" and fragment("?->>'ts' = ?", s.locator, "2.1")
+        )
+
+      assert has_element?(view, "#source-count-#{triage_ops.id}", "1 fact")
+      view |> element("#source-count-#{triage_ops.id}") |> render_click()
+      render_async(view)
+
+      assert view
+             |> render()
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("#review-rows [id^=fact-row-]")
+             |> Enum.count() == 1
+    end
+
+    @tag spec: "ontic.web.project.req.review_filters"
+    test "each filter lists exactly its facts, never a retired row, and a row opens its panel",
+         ctx do
+      {:ok, ticket} = node(ctx.triage, :ticket, "bw-7q2")
+      unrev = note!(ctx, ctx.poller, "Polls every 45 seconds", sources: [slack("5.1")])
+      gone = note!(ctx, ticket, "Needs a retry", sources: [bw("bw-7q2")])
+      {:ok, _} = Ontology.confirm(:owner, gone.id)
+      old = note!(ctx, ctx.poller, "Polls every 10 seconds", sources: [slack("5.1")])
+      {:ok, _} = Ontology.correct(:owner, old.id, %{value: "Polls hourly"})
+
+      [%{source: bw_source}] =
+        Ontology.explain(gone.id, as: :owner) |> elem(1) |> Map.fetch!(:sources)
+
+      gone!(bw_source.id)
+
+      [%{source: ops}] =
+        Ontology.explain(unrev.id, as: :owner) |> elem(1) |> Map.fetch!(:sources)
+
+      {:ok, view, _} = live(ctx.conn, ~p"/projects/triage?review=unreviewed")
+      render_async(view)
+      assert has_element?(view, "#fact-row-#{unrev.ref}")
+      refute has_element?(view, "#fact-row-#{gone.ref}")
+      refute has_element?(view, "#fact-row-#{old.ref}")
+
+      render_patch(view, ~p"/projects/triage?review=gone")
+      render_async(view)
+      assert has_element?(view, "#fact-row-#{gone.ref}")
+      refute has_element?(view, "#fact-row-#{unrev.ref}")
+
+      render_patch(view, "/projects/triage?source=#{ops.id}")
+      render_async(view)
+      assert has_element?(view, "#fact-row-#{unrev.ref}")
+      refute has_element?(view, "#fact-row-#{old.ref}")
+
+      view |> element("#fact-row-#{unrev.ref}") |> render_click()
+      assert has_element?(view, "#fact-panel #fact-statement", "Polls every 45 seconds")
+    end
+  end
+
+  ## Source names and section counts
+
+  describe "source names" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.source_names"
+    test "rows, the panel, Sources and a source's list read names and days, never an id", ctx do
+      channel = %{
+        kind: :slack_message,
+        locator: %{channel: "C0BJ5MW8Y3Z", ts: "1792339200.000100"},
+        title: "#support-triage",
+        observed_at: ~U[2026-10-19 15:00:00Z]
+      }
+
+      dm = fn ts ->
+        %{
+          kind: :slack_message,
+          locator: %{channel: "D0C77KN4DR8", ts: ts},
+          observed_at: ~U[2026-10-29 15:00:00Z]
+        }
+      end
+
+      fact = fn text, at, sources ->
+        {:ok, %{fact: fact}} =
+          Ontology.assert({:system, :fixture}, %{
+            subject_id: ctx.poller.id,
+            predicate: "note",
+            value: text,
+            project_id: ctx.triage.id,
+            valid_from: at,
+            sources: sources
+          })
+
+        fact
+      end
+
+      # The fact's own day (Oct 18) differs from its source's (Oct 19).
+      policy = fact.("The policy tool lists org info", ~U[2026-10-18 15:00:00Z], [channel])
+
+      cedar =
+        fact.("Cedar covers JS and TS", ~U[2026-10-29 15:00:00Z], [
+          dm.("1793289600.000100"),
+          dm.("1793289700.000100")
+        ])
+
+      both =
+        fact.("Cedar reads the policy tool", ~U[2026-10-29 15:00:00Z], [
+          channel,
+          dm.("1793289600.000100")
+        ])
+
+      {:ok, %{sources: cited}} = Ontology.explain(both.id, as: :owner)
+      cited = Map.new(cited, &{&1.source.locator["channel"], &1.source})
+      %{"C0BJ5MW8Y3Z" => channel_source, "D0C77KN4DR8" => dm_source} = cited
+
+      no_ids = fn html ->
+        text = html |> LazyHTML.from_fragment() |> LazyHTML.text()
+        refute text =~ "C0BJ5MW8Y3Z"
+        refute text =~ "D0C77KN4DR8"
+      end
+
+      {:ok, view, _html} = live(ctx.conn, ~p"/projects/triage")
+      html = render_async(view)
+      no_ids.(html)
+      assert has_element?(view, "#fact-row-#{policy.ref}", "#support-triage, Oct 19")
+      refute has_element?(view, "#fact-row-#{policy.ref}", "Oct 18")
+      assert has_element?(view, "#fact-row-#{cedar.ref}", "Direct message, Oct 29")
+      refute has_element?(view, "#fact-row-#{cedar.ref}", ~r/Direct message.*Direct message/s)
+
+      assert has_element?(
+               view,
+               "#fact-row-#{both.ref}",
+               ~r/(#support-triage, Oct 19|Direct message, Oct 29) and 1 more/
+             )
+
+      assert has_element?(view, "#source-row-#{channel_source.id}", "#support-triage, Oct 19")
+      assert has_element?(view, "#source-row-#{dm_source.id}", "Direct message, Oct 29")
+
+      {:ok, view, _html} = live(ctx.conn, "/projects/triage?fact=#{policy.ref}")
+      html = render_async(view)
+      no_ids.(html)
+      assert has_element?(view, "#fact-source-#{channel_source.id}", "#support-triage")
+      assert has_element?(view, "#fact-source-#{channel_source.id}", "Oct 19")
+
+      {:ok, view, _html} = live(ctx.conn, "/projects/triage?source=#{dm_source.id}")
+      html = render_async(view)
+      no_ids.(html)
+
+      assert has_element?(
+               view,
+               "#review-title",
+               ~r/^\s*2 facts from a direct message, Oct 29\s*$/
+             )
+
+      {:ok, view, _} = live(ctx.conn, "/projects/triage?review=conflict&source=#{dm_source.id}")
+      render_async(view)
+
+      assert has_element?(
+               view,
+               "#review-title",
+               ~r/^\s*No facts in conflict from a direct message, Oct 29\s*$/
+             )
+
+      refute has_element?(view, "#review-list", ~r/No facts in conflict.*No facts in conflict/s)
+    end
+  end
+
+  ## The fact panel
+
+  describe "the fact panel" do
+    setup :seeded
+
+    setup ctx do
+      upload = upload!(ctx.triage, "teams-2026-11-18.vtt", String.duplicate("WEBVTT line\n", 400))
+
+      fact =
+        note!(ctx, ctx.poller, "The Salesforce poller polls every 45 seconds",
+          sources: [
+            slack("1732112345.000100", "poller runs every 45s for now"),
+            %{
+              kind: :upload,
+              locator: %{upload_id: upload.id, offset: 1840},
+              title: "teams-2026-11-18.vtt",
+              excerpt: "every 45 seconds"
+            },
+            bw("bw-7q2")
+          ]
+        )
+
+      {:ok, %{sources: sources}} = Ontology.explain(fact.id, as: :owner)
+      bw_source = Enum.find_value(sources, &(&1.source.kind == :bw_ticket && &1.source))
+      gone!(bw_source.id)
+      %{fact: fact, sources: Map.new(sources, &{&1.source.kind, &1.source}), upload: upload}
+    end
+
+    @tag spec: "ontic.web.project.req.fact_panel"
+    @tag spec: "ontic.web.shell.req.current_state"
+    test "?fact= shows the statement, every source with Open, the gone mark, History and Links",
+         ctx do
+      {:ok, zuri} = node(ctx.triage, :person, "Zuri Yale")
+
+      {:ok, _} =
+        Ontology.assert({:system, :fixture}, %{
+          subject_id: ctx.poller.id,
+          predicate: "relates_to",
+          object_id: zuri.id,
+          project_id: ctx.triage.id
+        })
+
+      {:ok, view, _} = live(ctx.conn, "/projects/triage?fact=#{ctx.fact.ref}")
+      render_async(view)
+
+      assert has_element?(
+               view,
+               "#fact-statement",
+               "Salesforce poller note: The Salesforce poller polls every 45 seconds"
+             )
+
+      # The open fact's row is the selected one: aria-current and the ink
+      # bar, never a ring or a fill a hover could match.
+      row = "#fact-row-#{ctx.fact.ref}"
+      assert has_element?(view, row <> "[aria-current=true][class*='current:before:bg-ink']")
+      refute has_element?(view, row <> "[class*='ring-line']")
+
+      assert view
+             |> render()
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("[id^=fact-row-][aria-current]")
+             |> Enum.count() == 1
+
+      assert has_element?(view, "#fact-review", "Unreviewed")
+
+      slack_src = ctx.sources.slack_message
+      upload_src = ctx.sources.upload
+      bw_src = ctx.sources.bw_ticket
+
+      assert has_element?(view, "#fact-source-#{slack_src.id}", "#triage-ops")
+
+      assert has_element?(
+               view,
+               "#fact-source-#{slack_src.id} blockquote",
+               "poller runs every 45s for now"
+             )
+
+      assert has_element?(view, "#source-open-#{slack_src.id}[href^='https://slack.example/']")
+
+      assert has_element?(
+               view,
+               "#source-open-#{upload_src.id}[href='/files/#{upload_src.id}#o-1840']"
+             )
+
+      assert has_element?(view, "#source-gone-#{bw_src.id}", "Source gone")
+      refute has_element?(view, "#source-open-#{bw_src.id}")
+      assert has_element?(view, "#fact-history")
+      assert has_element?(view, "#fact-links", "Zuri Yale")
+
+      view |> element("#fact-links a", "Zuri Yale") |> render_click()
+      assert has_element?(view, "#fact-statement", "Salesforce poller relates to Zuri Yale")
+    end
+
+    @tag spec: ["ontic.web.project.req.confirm", "ontic.web.shell.req.toast_undo"]
+    test "Confirm commits one change by the owner for that fact alone, and a confirmed fact has no Confirm",
+         ctx do
+      fact = note!(ctx, ctx.poller, "Polls every minute.")
+      other = note!(ctx, ctx.poller, "Another unreviewed fact")
+      {:ok, view, _} = live(ctx.conn, "/projects/triage?fact=#{fact.ref}")
+      render_async(view)
+      before = count("changes")
+
+      view |> element("#fact-confirm") |> render_click()
+
+      assert changes_since(before) == 1
+      assert %Fact{review: :confirmed} = Repo.get!(Fact, fact.id)
+      assert %Fact{review: :unreviewed} = Repo.get!(Fact, other.id)
+
+      assert hd(Repo.all(from c in Change, order_by: [desc: c.at], limit: 1)).actor_kind ==
+               :owner
+
+      refute has_element?(view, "#fact-confirm")
+      # The fact toast stacks in the shell's #toasts with the flash.
+      assert has_element?(view, "#toasts #fact-toast #fact-toast-undo", "Undo")
+      assert has_element?(view, "#fact-toast", ~r/Polls every minute\.(?!\.)/)
+    end
+
+    @tag spec: "ontic.web.project.req.correct"
+    @tag spec: "ontic.web.project.req.history_names"
+    test "Save correction writes a confirmed row, retires the old and names the owner in History",
+         ctx do
+      {:ok, zuri} = node(ctx.triage, :person, "Zuri Yale")
+
+      {:ok, %{fact: stake}} =
+        Ontology.assert({:backfill, Ecto.UUID.generate()}, %{
+          subject_id: ctx.poller.id,
+          predicate: "relates_to",
+          object_id: zuri.id,
+          project_id: ctx.triage.id
+        })
+
+      {:ok, view, _} = live(ctx.conn, "/projects/triage?fact=#{stake.ref}")
+      render_async(view)
+      view |> element("#fact-correct") |> render_click()
+      assert has_element?(view, "#correct-value[value='Zuri Yale']")
+
+      view |> form("#correct-form", correction: %{value: "Priya Shah"}) |> render_submit()
+
+      assert %Fact{retired_at: %DateTime{}, review: :corrected} = Repo.get!(Fact, stake.id)
+      assert has_element?(view, "#fact-statement", "Priya Shah")
+      assert has_element?(view, "#fact-review", "Confirmed")
+      refute has_element?(view, "#fact-row-#{stake.ref}")
+      assert has_element?(view, "#sec-decisions [aria-current='true']", "Priya Shah")
+
+      [last | _] =
+        view
+        |> render_async()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#fact-history li")
+        |> Enum.reverse()
+
+      text = LazyHTML.text(last)
+      assert text =~ "You"
+      assert text =~ "Zuri Yale"
+      assert text =~ "Priya Shah"
+    end
+
+    @tag spec: "ontic.web.project.req.fact_undo"
+    test "Undo after a correction and after a confirm names the undone change and puts each back",
+         ctx do
+      other = note!(ctx, ctx.poller, "Polls on weekends too")
+      {:ok, view, _} = live(ctx.conn, "/projects/triage?fact=#{ctx.fact.ref}")
+      render_async(view)
+
+      view |> element("#fact-correct") |> render_click()
+
+      view
+      |> form("#correct-form", correction: %{value: "Polls every 60 seconds"})
+      |> render_submit()
+
+      action = Repo.one(from c in Change, order_by: [desc: c.at], limit: 1)
+      view |> element("#fact-toast-undo") |> render_click()
+
+      undo = Repo.one(from c in Change, order_by: [desc: c.at], limit: 1)
+      assert undo.undoes_change_id == action.id
+      assert %Fact{retired_at: nil, review: :unreviewed} = Repo.get!(Fact, ctx.fact.id)
+
+      render_patch(view, "/projects/triage?fact=#{other.ref}")
+      view |> element("#fact-confirm") |> render_click()
+      confirm = Repo.one(from c in Change, order_by: [desc: c.at], limit: 1)
+      view |> element("#fact-toast-undo") |> render_click()
+
+      assert Repo.one(from c in Change, order_by: [desc: c.at], limit: 1).undoes_change_id ==
+               confirm.id
+
+      assert %Fact{review: :unreviewed} = Repo.get!(Fact, other.id)
+
+      history =
+        view
+        |> render_async()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#fact-history li")
+        |> Enum.map(&LazyHTML.text/1)
+
+      assert Enum.any?(history, &(&1 =~ "Confirmed Polls on weekends too"))
+      assert Enum.any?(history, &(&1 =~ "Undid: Confirmed Polls on weekends too"))
+    end
+
+    @tag spec: "ontic.web.project.req.phone_sheet"
+    @tag spec: "ontic.web.shell.req.placement"
+    @tag spec: "ontic.web.shell.req.sheets_and_menus"
+    test "the panel is a sheet with a grab bar, a fixed header, a scrolling body and 44 px pinned actions; Back closes it",
+         ctx do
+      {:ok, view, _} = live(ctx.conn, "/projects/triage?fact=#{ctx.fact.ref}")
+      render_async(view)
+
+      [panel] =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#fact-panel")
+        |> Enum.to_list()
+
+      # The shared sheet's hook, which opens it at 64 percent and drags it.
+      assert [hook] = LazyHTML.attribute(panel, "phx-hook")
+      assert hook =~ "Overlay"
+      assert LazyHTML.attribute(panel, "data-detents") == ["medium large"]
+
+      # Over the page on a narrow desk, inline beside the rows only from the
+      # panel breakpoint, where they keep about 480 px.
+      assert [class] = LazyHTML.attribute(panel, "class")
+      assert class =~ "desk:fixed" and class =~ "panel:sticky"
+      refute class =~ "desk:sticky"
+      assert has_element?(view, "#fact-panel [data-sheet-grab]")
+      assert has_element?(view, "#fact-panel #fact-panel-head")
+      assert has_element?(view, "#fact-panel #fact-panel-body.overflow-y-auto")
+      assert has_element?(view, "#fact-actions.grid.auto-cols-fr.grid-flow-col")
+
+      for id <- ~w(fact-confirm fact-correct) do
+        [button] =
+          view
+          |> render()
+          |> LazyHTML.from_fragment()
+          |> LazyHTML.query("#fact-actions #" <> id)
+          |> Enum.to_list()
+
+        assert hd(LazyHTML.attribute(button, "class")) =~ "max-desk:min-h-(--o-hit)"
+      end
+
+      assert has_element?(view, "#fact-panel[phx-hook$=Overlay][data-state=open]")
+      assert has_element?(view, "#fact-panel-scrim.layer-sheet")
+      assert has_element?(view, "#fact-panel[data-close*='/projects/triage']")
+      render_patch(view, ~p"/projects/triage")
+      refute has_element?(view, "#fact-panel")
+    end
+  end
+
+  describe "a conflict in the fact panel" do
+    setup :seeded
+
+    @org_live "Live since 10-17 with all 80 UF and CF client pages, 13 days before the 10-30 target"
+    @org_shipped "Shipped to prod on Cedar 0.98.0, live in the prod Slack app since 10:27Z on 2026-10-17; epic cedar-srj closed. Only Owner and Zuri can use it."
+    @janet_idle "Idle since Wed 2026-09-09 22:26 UTC (18:26 EDT); no suggestions written since. Reason unknown, ask Zuri."
+    @janet_stopped "Stopped writing suggestions since Wed Sep 9 (about 1,700 in Aug–Sep before); cause unknown, to ask Zuri"
+
+    defp status!(ctx, name, value, at, sources) do
+      {:ok, subject} = node(ctx.triage, :decision, name)
+
+      {:ok, %{fact: fact}} =
+        Ontology.assert({:system, :fixture}, %{
+          subject_id: subject.id,
+          predicate: "status",
+          value: value,
+          project_id: ctx.triage.id,
+          valid_from: at,
+          sources: sources
+        })
+
+      fact
+    end
+
+    defp standing(fact) do
+      Repo.all(
+        from f in Fact,
+          where:
+            f.subject_id == ^fact.subject_id and f.predicate == ^fact.predicate and
+              is_nil(f.retired_at) and f.status != :replaced
+      )
+    end
+
+    @tag spec: "ontic.attention.conflict_object"
+    @tag spec: "ontic.attention.scn.combine_in_fact_panel"
+    test "Combine and Keep this one resolve the conflict from the fact panel", ctx do
+      archive = %{kind: :archive_turn, locator: %{archive: "triage-chief", chunk: 12}}
+      live = status!(ctx, "/expense-policy", @org_live, ~U[2026-10-18 15:00:00Z], [slack("8.1")])
+      shipped = status!(ctx, "/expense-policy", @org_shipped, ~U[2026-10-17 15:00:00Z], [archive])
+
+      {:ok, view, _} = live(ctx.conn, "/projects/triage?fact=#{live.ref}")
+      render_async(view)
+      card = view |> element("#fact-conflict") |> render()
+      refute card =~ ~r/\bf-[0-9a-z]{7}\b/
+      assert has_element?(view, "#fact-conflict-from-a", "Slack, Oct 18")
+
+      # The conflict heads the panel, the open fact's side carries the bar,
+      # and the review state shows only on the sides.
+      assert view |> element("#fact-statement") |> render() =~ "/expense-policy status"
+      refute view |> element("#fact-statement") |> render() =~ @org_live
+      refute has_element?(view, "#fact-review")
+      assert has_element?(view, "#fact-conflict-side-a[aria-current=true]")
+      refute has_element?(view, "#fact-conflict-side-b[aria-current]")
+      refute has_element?(view, "#fact-panel [data-intent=primary]")
+
+      assert has_element?(view, "#fact-conflict-from-b", "Archived conversation, Oct 17")
+      assert has_element?(view, "#fact-conflict-keep-both")
+
+      view |> element("#fact-conflict-combine") |> render_click()
+      draft = @org_shipped <> " " <> @org_live <> "."
+      assert has_element?(view, "textarea#fact-conflict-combine-text", draft)
+      assert has_element?(view, "#fact-conflict-combine-save", "Save status")
+
+      view |> form("#fact-conflict-combine-form", %{"text" => draft}) |> render_submit()
+      assert [%Fact{review: :confirmed, value: ^draft} = combined] = standing(live)
+      assert_patch(view, "/projects/triage?fact=#{combined.ref}")
+      refute has_element?(view, "#fact-conflict")
+      assert has_element?(view, "#fact-toast", "Combined into one status.")
+      assert Repo.get!(Fact, shipped.id).replaced_by_id == combined.id
+      assert has_element?(view, "#fact-row-#{combined.ref}[aria-current='true']")
+      refute has_element?(view, "#fact-row-#{live.ref}")
+
+      idle = status!(ctx, "Janet", @janet_idle, nil, [])
+      stopped = status!(ctx, "Janet", @janet_stopped, ~U[2026-09-10 15:00:00Z], [slack("8.2")])
+      render_patch(view, "/projects/triage?fact=#{idle.ref}")
+      view |> element("#fact-conflict-keep-b") |> render_click()
+      assert_patch(view, "/projects/triage?fact=#{stopped.ref}")
+      assert [%Fact{id: id}] = standing(idle)
+      assert id == stopped.id
+      assert has_element?(view, "#fact-row-#{stopped.ref}[aria-current='true']", @janet_stopped)
+      refute has_element?(view, "#fact-row-#{idle.ref}")
+    end
+  end
+
+  describe "Retract" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.fact_retract"
+    test "Retract takes a wrong value back, puts back what it replaced, and the panel says Retracted",
+         ctx do
+      sixty = poll!(ctx, ctx.poller, "60 seconds", at: ~U[2026-11-01 00:00:00.000000Z])
+
+      {:ok, %{fact: wrong}} =
+        Ontology.replace(
+          :owner,
+          sixty.id,
+          %{value: "90 seconds", valid_from: ~U[2026-11-05 00:00:00.000000Z]},
+          nil
+        )
+
+      {:ok, view, _} = live(ctx.conn, ~p"/projects/triage?fact=#{wrong.ref}")
+      render_async(view)
+      assert has_element?(view, "#fact-retract", "Retract")
+
+      view |> element("#fact-retract") |> render_click()
+      assert has_element?(view, "#fact-toast-text", "Retracted 90 seconds.")
+      assert has_element?(view, "#fact-review", "Retracted")
+      refute has_element?(view, "#fact-retract")
+      refute has_element?(view, "#fact-now")
+      assert %Fact{status: :current} = Repo.reload!(sixty)
+
+      view |> element("#fact-toast-undo") |> render_click()
+      assert %Fact{retired_at: nil, end_reason: nil} = Repo.reload!(wrong)
+      assert %Fact{status: :replaced} = Repo.reload!(sixty)
+    end
+  end
+
+  describe "Override" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.override"
+    @tag spec: "ontic.ontology.req.confirmed_fact_change_needs_evidence"
+    test "Override restores the value the agent's change replaced, and refuses while a conflict is open",
+         ctx do
+      sixty = poll!(ctx, ctx.poller, "60 seconds", at: ~U[2026-11-01 00:00:00.000000Z])
+      {:ok, _} = Ontology.confirm(:owner, sixty.id)
+
+      {:ok, %{fact: ninety}} =
+        Ontology.replace(
+          ctx.pm,
+          sixty.id,
+          %{value: "90 seconds", valid_from: ~U[2026-11-20 00:00:00.000000Z]},
+          fetched(slack("7.1"))
+        )
+
+      # An older value lands late: it reads replaced by the agent's fact too.
+      {:ok, %{fact: late}} =
+        Ontology.replace(
+          ctx.pm,
+          ninety.id,
+          %{value: "45 seconds", valid_from: ~U[2026-11-10 00:00:00.000000Z]},
+          fetched(slack("7.2"))
+        )
+
+      assert %Fact{status: :replaced, replaced_by_id: by} = Repo.get!(Fact, late.id)
+      assert by == ninety.id
+
+      assert {:ok, kept} = Ontology.override(:owner, ninety.id)
+      assert kept.id == sixty.id
+
+      {:ok, other} = node(ctx.triage, :decision, "Retry policy")
+      three = poll!(ctx, other, "3 tries", at: ~U[2026-11-01 00:00:00.000000Z])
+      {:ok, _} = Ontology.confirm(:owner, three.id)
+
+      {:ok, %{fact: five}} =
+        Ontology.replace(ctx.pm, three.id, %{value: "5 tries"}, fetched(slack("7.3")))
+
+      {:ok, %{outcome: :conflict}} =
+        Ontology.assert(ctx.pm, %{
+          subject_id: other.id,
+          predicate: "poll_interval_plive",
+          value: "7 tries",
+          project_id: ctx.triage.id
+        })
+
+      before = count("changes")
+      assert {:error, :open_conflict} = Ontology.override(:owner, five.id)
+      assert count("changes") == before
+    end
+  end
+
+  ## Confirm these N
+
+  describe "Confirm these N" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.confirm"
+    test "a filtered unreviewed list confirms exactly its facts in one change, and one Undo returns them",
+         ctx do
+      from_slack =
+        for i <- 1..5, do: note!(ctx, ctx.poller, "From Slack #{i}", sources: [slack("8.1")])
+
+      rest = for i <- 1..7, do: note!(ctx, ctx.poller, "Elsewhere #{i}")
+
+      [%{source: s}] =
+        Ontology.explain(hd(from_slack).id, as: :owner) |> elem(1) |> Map.fetch!(:sources)
+
+      {:ok, view, _} = live(ctx.conn, "/projects/triage?review=unreviewed&source=#{s.id}")
+      render_async(view)
+      assert has_element?(view, "#confirm-these", "Confirm these 5")
+      before = count("changes")
+
+      view |> element("#confirm-these") |> render_click()
+
+      assert changes_since(before) == 1
+      assert Enum.all?(from_slack, &(Repo.get!(Fact, &1.id).review == :confirmed))
+      assert Enum.all?(rest, &(Repo.get!(Fact, &1.id).review == :unreviewed))
+
+      assert hd(Repo.all(from c in Change, order_by: [desc: c.at], limit: 1)).actor_kind ==
+               :owner
+
+      view |> element("#fact-toast-undo") |> render_click()
+      assert changes_since(before) == 2
+      assert Enum.all?(from_slack, &(Repo.get!(Fact, &1.id).review == :unreviewed))
+
+      render_patch(view, ~p"/projects/triage?review=unreviewed")
+      render_async(view)
+      assert has_element?(view, "#confirm-these", "Confirm these 12")
+    end
+  end
+
+  ## Chips
+
+  describe "citation chips" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.chip_states"
+    test "dashed, solid, corrected, struck, gone and unknown, each 44 px tall on the phone",
+         ctx do
+      unrev = note!(ctx, ctx.poller, "Unreviewed", sources: [bw("bw-7q2")])
+      solid = note!(ctx, ctx.poller, "Confirmed")
+      {:ok, _} = Ontology.confirm(:owner, solid.id)
+      wrong = note!(ctx, ctx.poller, "Zuri Yale")
+      {:ok, %{fact: right}} = Ontology.correct(:owner, wrong.id, %{value: "Priya Shah"})
+      old = poll!(ctx, ctx.poller, "30 seconds", at: ~U[2026-10-01 00:00:00.000000Z])
+      {:ok, _} = Ontology.replace({:system, :fixture}, old.id, %{value: "60 seconds"}, nil)
+      gone = note!(ctx, ctx.poller, "Gone", sources: [bw("bw-9k1")])
+      [%{source: src}] = Ontology.explain(gone.id, as: :owner) |> elem(1) |> Map.fetch!(:sources)
+      gone!(src.id)
+
+      chip = fn fact, label, now ->
+        fact = fact && Ontology.get(fact.ref, as: :owner) |> elem(1)
+        ref = (fact && fact.ref) || "f-zz9q4kq"
+
+        %{
+          ref: ref,
+          fact: fact,
+          label: label,
+          now: now,
+          href: "/projects/triage?fact=" <> ref,
+          id: nil,
+          __changed__: nil
+        }
+        |> FactComponents.chip()
+        |> rendered_to_string()
+        |> LazyHTML.from_fragment()
+      end
+
+      first = chip.(unrev, "bw-7q2 comments", nil)
+      assert LazyHTML.text(first) =~ "bw-7q2 comments"
+      assert first |> LazyHTML.query("[data-chip=unreviewed].border-dashed") |> Enum.count() == 1
+
+      assert chip.(solid, "Slack", nil) |> LazyHTML.query("[data-chip=solid]") |> Enum.count() ==
+               1
+
+      assert chip.(wrong, "Slack", "Priya Shah") |> LazyHTML.text() =~
+               "Changed to Priya Shah"
+
+      assert right.value == "Priya Shah"
+
+      assert chip.(old, "Slack", nil)
+             |> LazyHTML.query("[data-chip=replaced] .line-through")
+             |> Enum.count() == 1
+
+      assert chip.(gone, "bw-9k1 comments", nil)
+             |> LazyHTML.query("path[d='M3 13L13 3']")
+             |> Enum.count() == 1
+
+      unknown = chip.(nil, nil, nil)
+      assert LazyHTML.text(unknown) =~ ~r/Unknown fact\s+f-zz9q4kq/
+      # Quiet graphite behind a slashed glyph: an unresolved citation is not a failure.
+      assert unknown |> LazyHTML.query("[data-chip=unknown].text-graphite") |> Enum.count() == 1
+      assert unknown |> LazyHTML.query(".hero-no-symbol-micro") |> Enum.count() == 1
+      assert unknown |> LazyHTML.query(".text-stuck-ink") |> Enum.count() == 0
+      assert unknown |> LazyHTML.query("a") |> Enum.count() == 0
+
+      for fact <- [unrev, solid, nil] do
+        [root] = chip.(fact, "x", nil) |> LazyHTML.query("[data-chip]") |> Enum.to_list()
+        # 24 px in its line; o-chip's ring takes a 44 px tap on the phone.
+        assert hd(LazyHTML.attribute(root, "class")) =~ "o-chip"
+      end
+    end
+  end
+
+  ## Uploads
+
+  describe "uploads" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.uploads"
+    test "a .vtt and a .docx land in the uploads dir with one row and one upload source each", %{
+      conn: conn,
+      triage: triage
+    } do
+      {:ok, view, _} = live(conn, ~p"/projects/triage")
+      render_async(view)
+      vtt = "WEBVTT\n\n" <> String.duplicate("00:00.000 --> 00:01.000\nPoller talk\n", 100)
+      docx = :crypto.strong_rand_bytes(4096)
+
+      for {name, content, type} <- [
+            {"teams-2026-11-18.vtt", vtt, "text/vtt"},
+            {"notes.docx", docx,
+             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+          ] do
+        input =
+          file_input(view, "#upload-form", :transcript, [
+            %{name: name, content: content, type: type}
+          ])
+
+        assert render_upload(input, name, 50) =~ "50%"
+        assert render_upload(input, name, 50) =~ "Uploaded #{name}."
+      end
+
+      dir = Paths.uploads_dir("triage")
+
+      for {name, content} <- [{"teams-2026-11-18.vtt", vtt}, {"notes.docx", docx}] do
+        upload =
+          Repo.one!(
+            from u in Ontic.Uploads.Upload, where: u.name == ^name and u.project_id == ^triage.id
+          )
+
+        assert Path.dirname(upload.path) == dir
+        assert Path.basename(upload.path) =~ ~r/\A[0-9a-f-]{36}-#{Regex.escape(name)}\z/
+        assert File.read!(upload.path) == content
+        assert upload.size == byte_size(content)
+        assert upload.sha256 == :crypto.hash(:sha256, content) |> Base.encode16(case: :lower)
+
+        assert [%Source{kind: :upload}] =
+                 Repo.all(from s in Source, where: s.id == ^upload.source_id)
+      end
+    end
+
+    @tag spec: "ontic.web.project.req.uploads"
+    test "a .pdf is refused inline and leaves nothing, and a transcript of any size is stored",
+         %{conn: conn, triage: triage} do
+      {:ok, view, _} = live(conn, ~p"/projects/triage")
+      render_async(view)
+      uploads = count("uploads")
+      sources = count("sources")
+
+      pdf =
+        file_input(view, "#upload-form", :transcript, [
+          %{name: "deck.pdf", content: "%PDF-1.4", type: "application/pdf"}
+        ])
+
+      assert render_upload(pdf, "deck.pdf") =~ "deck.pdf"
+      assert render(view) =~ "Not uploaded. Ontic takes .vtt, .txt and .docx files."
+      assert count("uploads") == uploads
+      assert count("sources") == sources
+      dir = Paths.uploads_dir("triage")
+      stored = if File.dir?(dir), do: File.ls!(dir), else: []
+      refute Enum.any?(stored, &(&1 =~ "deck.pdf"))
+
+      big = :binary.copy("a", 21 * 1024 * 1024)
+
+      vtt =
+        file_input(view, "#upload-form", :transcript, [
+          %{name: "allhands.vtt", content: big, type: "text/vtt"}
+        ])
+
+      assert render_upload(vtt, "allhands.vtt") =~ "Uploaded allhands.vtt."
+
+      upload =
+        Repo.one!(
+          from u in Ontic.Uploads.Upload,
+            where: u.name == "allhands.vtt" and u.project_id == ^triage.id
+        )
+
+      assert upload.size == byte_size(big)
+      assert File.stat!(upload.path).size == byte_size(big)
+    end
+  end
+
+  ## Live updates
+
+  describe "live updates" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.live_updates"
+    test "a commit elsewhere re-renders the stats, the rows and the open panel", ctx do
+      facts = for i <- 1..5, do: note!(ctx, ctx.poller, "Fact #{i}")
+      open = hd(facts)
+      {:ok, view, _} = live(ctx.conn, "/projects/triage?fact=#{open.ref}")
+      render_async(view)
+      assert has_element?(view, "#stat-unreviewed", "5")
+
+      fresh = note!(ctx, ctx.poller, "Said in a turn", actor: ctx.pm)
+
+      {:ok, %{fact: corrected}} =
+        Ontology.correct(:owner, open.id, %{value: "Fact 1, corrected"})
+
+      notify = fn tables ->
+        send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: tables}})
+        :sys.get_state(view.pid).socket.private[:project_refresh]
+      end
+
+      assert notify.(["archives", "eval_rehearsal_questions", "eval_slides"]) == nil
+      assert {token, timer, _} = notify.(["facts"])
+      assert {^token, ^timer, _} = notify.(["fact_sources"])
+      refute has_element?(view, "#fact-row-#{fresh.ref}")
+      flush_refresh(view)
+      assert_patch(view, "/projects/triage?fact=#{corrected.ref}")
+      assert :sys.get_state(view.pid).socket.private[:project_refresh] == nil
+
+      assert has_element?(view, "#stat-unreviewed", "5")
+      assert has_element?(view, "#fact-row-#{fresh.ref}")
+      assert has_element?(view, "#fact-statement", "Fact 1, corrected")
+      assert has_element?(view, "#fact-review", "Confirmed")
+      assert corrected.review == :confirmed
+      render_async(view)
+      GenServer.stop(view.pid)
+    end
+  end
+
+  ## Nav
+
+  describe "nav" do
+    setup :seeded
+
+    @tag spec: "ontic.web.project.req.nav"
+    test "parents, via links, lit place and project, and crumbs on every action", ctx do
+      upload =
+        Ontic.Uploads.store(:owner, ctx.triage, tmp_file!("t.vtt", "WEBVTT"), "t.vtt") |> elem(1)
+
+      fact = note!(ctx, ctx.poller, "Cites the upload", sources: [%{source_id: upload.source.id}])
+
+      assert Nav.parent("/projects/:slug") == %{place: :projects, via: "project-row-triage"}
+      assert Nav.parent("/projects/new") == %{place: :projects, via: "new-project"}
+      assert %{via: "edit-project", from: "/projects/triage"} = Nav.parent("/projects/:slug/edit")
+      assert %{place: :projects} = Nav.parent("/files/:source_id")
+
+      {:ok, list, _} = live(ctx.conn, ~p"/projects")
+      assert has_element?(list, "#project-row-triage")
+      assert has_element?(list, "#new-project")
+      assert has_element?(list, "#nav-projects[aria-current=page]")
+
+      {:ok, page, _} = live(ctx.conn, ~p"/projects/triage")
+      render_async(page)
+      assert has_element?(page, "#edit-project")
+      assert has_element?(page, "#tab-handover")
+      assert has_element?(page, "#nav-projects-triage[aria-current=page]")
+      assert has_element?(page, "#crumbs", "Projects")
+      assert has_element?(page, "#crumbs [aria-current=page]", "Support triage")
+
+      render_patch(page, "/projects/triage?fact=#{fact.ref}")
+
+      assert has_element?(
+               page,
+               "#source-open-#{upload.source.id}[href='/files/#{upload.source.id}']"
+             )
+
+      assert Nav.active(ProjectLive, :index, %{}) == :projects
+      assert Nav.active(ProjectLive, :new, %{}) == :projects
+      assert Nav.active(ProjectLive, :show, %{"slug" => "triage"}) == {:projects, "triage"}
+      assert Nav.active(ProjectLive, :edit, %{"slug" => "triage"}) == {:projects, "triage"}
+
+      labels = fn action, params ->
+        ProjectLive |> Nav.crumbs(action, params) |> Enum.map_join(" / ", & &1.label)
+      end
+
+      assert labels.(:show, %{"slug" => "triage"}) == "Projects / Support triage"
+      assert labels.(:edit, %{"slug" => "triage"}) == "Projects / Support triage / Edit"
+      assert labels.(:new, %{}) == "Projects / New project"
+
+      {:ok, edit, _} = live(ctx.conn, ~p"/projects/triage/edit")
+      assert has_element?(edit, "#nav-projects-triage[aria-current=page]")
+      {:ok, new, _} = live(ctx.conn, ~p"/projects/new")
+      assert has_element?(new, "#nav-projects[aria-current=page]")
+    end
+  end
+
+  ## Handover
+
+  describe "the Handover tab" do
+    setup :seeded
+
+    setup do
+      downloads = Paths.downloads_dir()
+      File.rm_rf!(downloads)
+      File.mkdir_p!(downloads)
+      archive = Paths.archive_dir("triage")
+      on_exit(fn -> File.rm_rf(archive) end)
+      File.rm_rf!(archive)
+      %{downloads: downloads}
+    end
+
+    @tag spec: "ontic.handover.questions_saved"
+    @tag spec: "ontic.handover.tab_shown_with_handover_from"
+    @tag spec: "ontic.handover.rows_in_order"
+    test "six fields save six questions; the tenth saves the set and settles Write in the same change",
+         %{conn: conn, triage: triage} do
+      {:ok, view, _} = live(conn, ~p"/projects/triage?tab=handover")
+      render_async(view)
+      six = Map.new(1..6, &{"#{&1}", "Question #{&1}?"})
+
+      view |> form("#questions-form", questions: six) |> render_submit()
+      questions = Handover.questions(triage)
+      assert questions |> Map.keys() |> Enum.sort() == Enum.to_list(1..6)
+      assert has_element?(view, "#questions-count", "6 of 10 written")
+      refute has_element?(view, "#questions-saved")
+      assert [write] = Handover.items(triage, :questions)
+
+      ten =
+        six
+        |> Map.put("3", "Who owns the Salesforce poller now?")
+        |> Map.merge(Map.new(7..10, &{"#{&1}", "Question #{&1}?"}))
+
+      view |> form("#questions-form", questions: ten) |> render_submit()
+
+      questions = Handover.questions(triage)
+      assert map_size(questions) == 10
+      assert questions[3].text == "Who owns the Salesforce poller now?"
+
+      assert has_element?(
+               view,
+               "#questions-saved",
+               "Hidden from agents until the acceptance run."
+             )
+
+      assert has_element?(view, "#hs-questions-lamp", "Done")
+
+      settled = Pending.get(write.id)
+      assert settled.status == :settled
+      q10 = questions[10]
+
+      %{rows: [[change_id]]} =
+        Repo.query!(
+          "SELECT change_id FROM change_rows WHERE table_name = 'eval_questions' AND row_id = $1",
+          [q10.id]
+        )
+
+      assert Ecto.UUID.cast!(change_id) == settled.settled_change_id
+      refute settled.summary =~ "Question"
+      assert [_archive_item] = Handover.items(triage)
+    end
+
+    @tag spec: "ontic.handover.archive_import"
+    @tag spec: "ontic.handover.step_items_on_home"
+    test "Import copies the picked .jsonl files, freezes them and refuses the same bytes again",
+         ctx do
+      a = jsonl!(ctx.downloads, "triage-chief-a.jsonl", 3)
+      jsonl!(ctx.downloads, "triage-chief-b.jsonl", 2)
+      File.write!(Path.join(ctx.downloads, "notes.txt"), "not an archive")
+
+      {:ok, view, _} = live(ctx.conn, ~p"/projects/triage?tab=handover")
+      render_async(view)
+      assert has_element?(view, "#downloads", "triage-chief-a.jsonl")
+      assert has_element?(view, "#downloads", "triage-chief-b.jsonl")
+      refute has_element?(view, "#downloads", "notes.txt")
+
+      picked = %{"files" => ["triage-chief-a.jsonl", "triage-chief-b.jsonl"]}
+      view |> form("#import-form", import: picked) |> render_change()
+      assert has_element?(view, "#import-archive", "Import 2 files")
+      view |> form("#import-form", import: picked) |> render_submit()
+      render_async(view)
+
+      archive = Archive.for_project(ctx.triage)
+
+      assert Enum.map(archive.files, & &1.name) == [
+               "triage-chief-a.jsonl",
+               "triage-chief-b.jsonl"
+             ]
+
+      assert archive.record_count == 5
+
+      for file <- archive.files do
+        assert Path.dirname(file.path) == Paths.archive_dir("triage")
+        assert File.stat!(file.path).mode |> Bitwise.band(0o777) == 0o444
+        assert_received {:frozen, path} when path == file.path
+      end
+
+      assert has_element?(view, "#hs-archive", "2 files from Nov")
+      refute has_element?(view, "#hs-archive", "5 records")
+      assert has_element?(view, "#archive-summary")
+      refute has_element?(view, "#archive-summary", "in total")
+      assert Handover.items(ctx.triage, :archive) == []
+
+      archives = count("archives")
+
+      view
+      |> form("#import-form", import: %{"files" => ["triage-chief-a.jsonl"]})
+      |> render_submit()
+
+      render_async(view)
+
+      imported = archive.files |> hd() |> Map.fetch!(:inserted_at)
+
+      assert has_element?(
+               view,
+               "#archive-error",
+               "You imported a file with the same content on #{OnticWeb.ProjectComponents.day(imported)}. Nothing changed."
+             )
+
+      assert count("archives") == archives
+
+      assert File.ls!(Paths.archive_dir("triage")) |> Enum.sort() == [
+               "triage-chief-a.jsonl",
+               "triage-chief-b.jsonl"
+             ]
+
+      assert File.read!(a) =~ "triage-chief-a.jsonl 1"
+    end
+  end
+
+  describe "fact authoring, session context cue and project autonomy" do
+    @tag spec: "ontic.web.project.req.fact_authoring_and_autonomy"
+    test "authors a confirmed fact via FactAuthorSheet with Undo toast and shows session context provenance cue",
+         %{conn: conn} do
+      u = System.unique_integer([:positive])
+      {:ok, project} = Projects.create(:owner, %{name: "Author #{u}", domain: :work})
+      value = "deploys only on weekdays #{u}"
+
+      {:ok, view, _html} = live(conn, ~p"/projects/#{project.slug}")
+      render_async(view)
+
+      assert has_element?(view, "#project-memory-actions")
+      assert has_element?(view, "#project-add-fact")
+      assert has_element?(view, "#project-add-decision")
+
+      view |> element("#project-add-fact") |> render_click()
+      assert has_element?(view, "#fact-author-sheet")
+
+      view
+      |> form("#fact-author-form", %{
+        "author" => %{
+          "project_id" => project.id,
+          "subject_kind" => "note",
+          "subject_name" => "Release cadence #{u}",
+          "predicate" => "note",
+          "value" => value
+        }
+      })
+      |> render_submit()
+
+      refute has_element?(view, "#fact-author-sheet")
+      assert has_element?(view, "#fact-toast", "Added fact")
+
+      authored = Repo.get_by!(Fact, value: value, project_id: project.id)
+      assert authored.review == :confirmed
+
+      # Open the authored fact's panel and verify quiet "In session context" provenance cue
+      render_patch(view, ~p"/projects/#{project.slug}?fact=#{authored.ref}")
+      assert has_element?(view, "#fact-panel")
+      assert has_element?(view, "#fact-session-context", "In session context")
+
+      # Undo retracts the authored fact
+      view |> element("#fact-toast-undo") |> render_click()
+      assert Repo.get!(Fact, authored.id).end_reason == :retracted
+    end
+
+    @tag spec: "ontic.web.project.req.fact_authoring_and_autonomy"
+    test "toggles project autonomy switches and saves Slack and Jira allowlists", %{conn: conn} do
+      u = System.unique_integer([:positive])
+      {:ok, project} = Projects.create(:owner, %{name: "Auto #{u}", domain: :work})
+
+      {:ok, view, _html} = live(conn, ~p"/projects/#{project.slug}")
+      render_async(view)
+
+      assert has_element?(view, "#project-autonomy")
+      assert has_element?(view, "#project-autonomy-quiet", "Drafts only")
+      refute has_element?(view, "#project-autonomy-active")
+
+      # Toggle Slack reply on -> lights active badge and count
+      view |> element("#project-autonomy-slack_reply") |> render_click()
+
+      assert has_element?(view, "#project-autonomy-active", "Autonomy active")
+      assert has_element?(view, "#project-autonomy-count", "1")
+      assert Repo.reload!(project).autonomy["slack_reply"] == true
+
+      # Toggle Jira comment and Coordination routine activation on -> both count in active badge
+      view |> element("#project-autonomy-jira_comment") |> render_click()
+      view |> element("#project-autonomy-routines_auto") |> render_click()
+
+      reloaded = Repo.reload!(project)
+      assert reloaded.autonomy["jira_comment"] == true
+      assert reloaded.autonomy["routines_auto"] == true
+      assert has_element?(view, "#project-autonomy-count", "3")
+
+      # Save Slack channel IDs and Jira project keys allowlists
+      view
+      |> form("#project-autonomy-allowlists", %{
+        "autonomy" => %{
+          "slack_channels" => "C01ALPHA, C02BETA",
+          "jira_projects" => "OPS, ENG"
+        }
+      })
+      |> render_submit()
+
+      reloaded = Repo.reload!(project)
+      assert reloaded.autonomy["slack_channels"] == ["C01ALPHA", "C02BETA"]
+      assert reloaded.autonomy["jira_projects"] == ["OPS", "ENG"]
+
+      # Toggling Slack reply & Jira comment off keeps Autonomy active (1) while routines_auto is ON
+      view |> element("#project-autonomy-slack_reply") |> render_click()
+      view |> element("#project-autonomy-jira_comment") |> render_click()
+      assert has_element?(view, "#project-autonomy-active", "Autonomy active")
+      assert has_element?(view, "#project-autonomy-count", "1")
+
+      # Toggling routines_auto off as well returns to Drafts only
+      view |> element("#project-autonomy-routines_auto") |> render_click()
+      assert has_element?(view, "#project-autonomy-quiet", "Drafts only")
+      refute has_element?(view, "#project-autonomy-active")
+
+      # Fact panel role qualifier capitalizes "owner" -> "Owner"
+      assert [{"role", "Role", "Owner"}] =
+               OnticWeb.FactComponents.qualifier_rows(%{qualifiers: %{"role" => "owner"}})
+    end
+
+    @tag spec: "ontic.ontology.req.project_archive"
+    test "Overview header shows Autonomy jump lamp, and projects can be archived with Undo and restored from /projects",
+         %{conn: conn} do
+      u = System.unique_integer([:positive])
+
+      {:ok, project} =
+        Projects.create(:owner, %{
+          name: "Archive UI #{u}",
+          slug: "archive-ui-#{u}",
+          domain: :personal
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/projects/#{project.slug}")
+      render_async(view)
+
+      # Overview header shows Autonomy jump link with Drafts only lamp.
+      assert has_element?(view, "#project-autonomy-jump[href='#project-autonomy']")
+      assert has_element?(view, "#project-overview-autonomy-lamp", "Drafts only")
+
+      # Enabling an autonomy switch updates the Overview jump lamp too.
+      view |> element("#project-autonomy-slack_reply") |> render_click()
+      assert has_element?(view, "#project-overview-autonomy-lamp", "Autonomy active")
+      assert has_element?(view, "#project-overview-autonomy-count", "1")
+
+      # Archive from #project-more is visible on desktop too (no desk:hidden) and shows Undo toast.
+      [more_class] =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#project-more")
+        |> LazyHTML.attribute("class")
+
+      refute more_class =~ "desk:hidden"
+      assert has_element?(view, "#project-more-menu #menu-archive", "Archive project")
+      view |> element("#menu-archive") |> render_click()
+      assert %DateTime{} = Repo.reload!(project).archived_at
+      assert has_element?(view, "#archive-project-toast", "Archived Archive UI #{u}.")
+      assert has_element?(view, "#project-archived-lamp", "Archived")
+
+      # Clicking Undo in the toast restores it immediately.
+      view |> element("#archive-project-toast-undo") |> render_click()
+      assert is_nil(Repo.reload!(project).archived_at)
+      refute has_element?(view, "#archive-project-toast")
+
+      # Archive from /projects/:slug/edit also works with Undo toast.
+      {:ok, edit, _html} = live(conn, ~p"/projects/#{project.slug}/edit")
+      assert has_element?(edit, "#archive-project", "Archive project")
+      edit |> element("#archive-project") |> render_click()
+      assert %DateTime{} = Repo.reload!(project).archived_at
+      assert has_element?(edit, "#archive-project-toast", "Archived Archive UI #{u}.")
+
+      # On /projects, archived project is hidden by default until Show archived is toggled.
+      {:ok, index, _html} = live(conn, ~p"/projects")
+      refute has_element?(index, "#project-row-#{project.slug}")
+      assert has_element?(index, "#projects-show-archived", "Show archived")
+
+      index |> element("#projects-show-archived") |> render_click()
+      assert has_element?(index, "#projects-archived #project-row-#{project.slug}")
+      assert has_element?(index, "#project-restore-#{project.slug}", "Restore")
+
+      # Clicking Restore brings the project back to active projects.
+      index |> element("#project-restore-#{project.slug}") |> render_click()
+      assert is_nil(Repo.reload!(project).archived_at)
+      assert has_element?(index, "#projects #project-row-#{project.slug}")
+    end
+  end
+end

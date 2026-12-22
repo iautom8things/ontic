@@ -1,0 +1,193 @@
+defmodule Ontic.Ops.BackupJobTest do
+  # Ontic.Jobs.Backup with a pg_dump stand-in in a tmp dir, and the cron entry
+  # config/runtime.exs gives it. The job reads its options from the app env, so
+  # the module runs alone.
+  # async: false -- mutates OS HOME and traces global Cmd.run_leaf calls
+  use ExUnit.Case, async: false
+
+  @moduletag :ops
+  use Oban.Testing, repo: Ontic.Repo
+
+  import Ontic.RuntimeCase, only: [eventually: 2]
+
+  alias Ontic.Jobs.Backup
+  alias Ontic.Ops.Cmd
+  alias Ontic.Ops.LocalZone
+
+  setup do
+    dir = Ontic.TestTmp.dir!("backup")
+    backups = Path.join(dir, "backups")
+    File.mkdir_p!(backups)
+
+    for day <- 1..14 do
+      File.write!(Path.join(backups, "nightly-2026-12-#{pad(day)}.dump"), "PGDMP old")
+    end
+
+    File.write!(Path.join(backups, "pre-8b41d2f.dump"), "PGDMP pre-ship")
+
+    {:ok, dir: dir, backups: backups}
+  end
+
+  defp pad(day), do: String.pad_leading("#{day}", 2, "0")
+
+  # Logs its argv and which password variables it saw, then writes -f.
+  defp pg_dump(dir, status) do
+    path = Path.join(dir, "pg_dump")
+    log = Path.join(dir, "pg_dump.log")
+
+    File.write!(path, """
+    #!/bin/sh
+    printf 'argv: %s\\n' "$*" >> #{log}
+    [ -z "$PGPASSWORD" ] || echo "PGPASSWORD set" >> #{log}
+    if [ -n "$PGPASSFILE" ]; then
+      echo "PGPASSFILE set" >> #{log}
+      case "$PGPASSFILE" in
+        #{dir}/runtime/.pgpass-*/pgpass)
+          ls -ld "$(dirname "$PGPASSFILE")" | grep -q '^drwx------' && echo private >> #{log} ;;
+      esac
+    fi
+    if [ -n "$PGPASSFILE" ] && grep -Fxq '*:*:*:*:CANARY-PG-OWNER\\\\host\\:port' "$PGPASSFILE"; then
+      echo "password escaped" >> #{log}
+    fi
+    [ #{status} = 0 ] || { echo "pg_dump: error: connection failed" >&2; exit #{status}; }
+    while [ $# -gt 0 ]; do [ "$1" = -f ] && out="$2"; shift; done
+    printf 'PGDMP' > "$out"
+    """)
+
+    File.chmod!(path, 0o755)
+    {path, log}
+  end
+
+  defp nightly(backups),
+    do: backups |> File.ls!() |> Enum.filter(&String.starts_with?(&1, "nightly-")) |> Enum.sort()
+
+  @tag spec: "ontic.deploy.req.nightly_backup"
+  @tag spec: "ontic.deploy.req.no_secrets_in_output"
+  test "nightly dump rotates to 14, leaves pre-ship dumps alone, passes password via private PGPASSFILE, and bounds timeout",
+       %{dir: dir, backups: backups} do
+    {pg_dump, log} = pg_dump(dir, 0)
+    password_file = Path.join(dir, "ontic_owner.password")
+    File.write!(password_file, "CANARY-PG-OWNER\\host:port\n")
+
+    Ontic.TestEnv.put(Backup,
+      pg_dump: pg_dump,
+      dir: backups,
+      runtime_dir: Path.join(dir, "runtime"),
+      password_file: password_file
+    )
+
+    supervisor = start_supervised!(Task.Supervisor)
+
+    task =
+      Task.Supervisor.async_nolink(supervisor, fn ->
+        receive do
+          :run -> perform_job(Backup, %{"date" => "2026-12-15"})
+        end
+      end)
+
+    mfa = {Cmd, :run_leaf, 3}
+    Code.ensure_loaded!(Cmd)
+    :erlang.trace_pattern(mfa, true, [:local])
+    :erlang.trace(task.pid, true, [:call])
+    on_exit(fn -> :erlang.trace_pattern(mfa, false, [:local]) end)
+
+    send(task.pid, :run)
+    assert :ok = Task.await(task)
+    assert_receive {:trace, _, :call, {Cmd, :run_leaf, [_, _, opts]}}
+    assert opts[:timeout] == to_timeout(minute: 20)
+
+    assert File.read!(Path.join(backups, "nightly-2026-12-15.dump")) == "PGDMP"
+    assert length(nightly(backups)) == 14
+    refute "nightly-2026-12-01.dump" in nightly(backups)
+    assert File.read!(Path.join(backups, "pre-8b41d2f.dump")) == "PGDMP pre-ship"
+
+    calls = File.read!(log)
+
+    assert calls =~
+             "argv: -Fc --no-password -f #{backups}/nightly-2026-12-15.dump.partial -U ontic_owner -h localhost -d ontic_prod"
+
+    assert calls =~ "PGPASSFILE set"
+    assert calls =~ "password escaped"
+    refute calls =~ "PGPASSWORD set"
+    refute calls =~ "CANARY-PG-OWNER"
+    assert calls =~ "private"
+    assert File.ls!(Path.join(dir, "runtime")) == []
+  end
+
+  @tag spec: "ontic.deploy.req.nightly_backup"
+  test "a failed or timed-out dump fails the job, kills pg_dump, and leaves backups intact", %{
+    dir: dir,
+    backups: backups
+  } do
+    before = Enum.sort(File.ls!(backups))
+
+    {failing_dump, _log} = pg_dump(dir, 1)
+    Ontic.TestEnv.put(Backup, pg_dump: failing_dump, dir: backups, password_file: false)
+    assert {:error, reason} = perform_job(Backup, %{"date" => "2026-12-15"})
+    assert reason =~ "pg_dump exited 1"
+    assert Enum.sort(File.ls!(backups)) == before
+
+    hung_dump = Path.join(dir, "pg_dump_hung")
+    pid_file = Path.join(dir, "pg_dump.pid")
+
+    File.write!(hung_dump, """
+    #!/bin/sh
+    printf 'PGDMP partial' > "$4"
+    printf '%s\n' "$$" > "#{pid_file}"
+    exec /bin/sleep 60
+    """)
+
+    File.chmod!(hung_dump, 0o755)
+
+    Ontic.TestEnv.put(Backup,
+      pg_dump: hung_dump,
+      dir: backups,
+      password_file: false,
+      dump_timeout: to_timeout(second: 1)
+    )
+
+    assert {:error, "pg_dump did not finish: timeout"} =
+             perform_job(Backup, %{"date" => "2026-12-15"})
+
+    pid = pid_file |> File.read!() |> String.trim()
+
+    assert eventually(
+             fn -> System.cmd("/bin/ps", ["-o", "pid=", "-p", pid]) == {"", 1} end,
+             1_000
+           )
+
+    assert Enum.sort(File.ls!(backups)) == before
+  end
+
+  @tag spec: "ontic.deploy.req.nightly_backup"
+  test "the prod config runs the backup at 30 3 * * * in the OS local zone" do
+    home = Ontic.TestTmp.dir!("cron-home")
+    config = Path.join(home, ".config/ontic")
+    File.mkdir_p!(config)
+    File.write!(Path.join(config, "secret_key_base"), String.duplicate("k", 64))
+    File.write!(Path.join(config, "ontic_app.password"), "app-password-for-tests")
+    Ontic.InstanceFixture.write!(home)
+
+    prod = Ontic.InstanceFixture.runtime(home)
+    plugins = prod[:ontic][Oban][:plugins]
+    {Oban.Plugins.Cron, cron} = List.keyfind(plugins, Oban.Plugins.Cron, 0)
+    assert {"30 3 * * *", Backup} in cron[:crontab]
+    assert {"50 3 * * *", Ontic.Jobs.ProtocolCanary} in cron[:crontab]
+    assert cron[:timezone] == LocalZone.name()
+    assert prod[:elixir][:time_zone_database] == LocalZone
+
+    now = DateTime.now!(LocalZone.name(), LocalZone)
+    {{year, month, day}, {hour, minute, _second}} = :calendar.local_time()
+    assert {now.year, now.month, now.day, now.hour} == {year, month, day, hour}
+    assert abs(now.minute - minute) <= 1
+
+    local = DateTime.new!(~D[2026-12-15], ~T[03:30:00], LocalZone.name(), LocalZone)
+    utc = DateTime.shift_zone!(local, "Etc/UTC")
+
+    assert :calendar.universal_time_to_local_time(NaiveDateTime.to_erl(utc)) ==
+             {{2026, 12, 15}, {3, 30, 0}}
+
+    assert DateTime.add(~U[2026-12-04 22:52:37Z], 30, :second, LocalZone) ==
+             ~U[2026-12-04 22:53:07Z]
+  end
+end

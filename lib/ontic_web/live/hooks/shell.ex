@@ -1,0 +1,1878 @@
+defmodule OnticWeb.Live.Shell do
+  @moduledoc """
+  The Shell hook, mounted on every LiveView in `live_session :ontic`
+  (ontic.web.shell.req.active_state). On every mount, navigation and patch it
+  sets:
+
+    * `@nav_active` from `OnticWeb.Nav.active/3`, the place the rail, the
+      tab bar and the More sheet light
+    * `@crumbs` from `OnticWeb.Nav.crumbs/3`, which page_head renders
+    * `@current_path`, which the More sheet's default-look link reuses
+    * `@attention`, what waits on the owner (`Ontic.Attention.state/1`), and
+      `@waiting`, its count: the rows of home's Waiting on you index
+    * `@page_title`, "(N) page" or the page alone at N = 0, which the root
+      layout suffixes with " · Ontic" (ontic.web.shell.req.document_title)
+
+  A connected page subscribes to `attention`. Each `{:attention, :changed}`
+  broadcast, and each change the ledger or mcpd's poller announces there,
+  moves `@attention`, `@waiting` and the title on every connected page
+  with no reload (ontic.web.shell.req.waiting_count). Ledger bursts share
+  one read, then Home reloads on the same timer message before rendering.
+
+  It also builds the thread list the rail and /threads read (`threads/0`,
+  ontic.web.threads.req.thread_lists), and keeps it live
+  (ontic.web.shell.req.live_rail): a connected page subscribes to the
+  threads topic (`Ontic.Agents.Presence.topic/0`), where a live session
+  announces each change of its status. The first `{:thread_changed, key}`,
+  or a change to holds, arms one read 200 ms out, and any that arrive
+  before it ride along, so a burst costs one read. The read goes to the
+  rail (`OnticWeb.Rail`) and to the page's own `@threads` when it keeps
+  one; an equal value sends nothing. The hook keeps other announcements to
+  itself, forwarding `{:thread_changed, key}` only to a local `ThreadLive`
+  viewing that `key` so it can auto-attach when a new session starts.
+
+  A connected page subscribes to `projects` too. A change to projects arms
+  one read of the pinned projects (`OnticWeb.Nav.project_children/0`) 200
+  ms out, which goes to the rail (`OnticWeb.Rail.refresh_projects/2`), and
+  a read of the thread rows, since pinning moves a project manager in and
+  out of Quiet. One change can reach the page on several topics (a hold on
+  `attention` and `projects`), so the hook keeps the ids of the last
+  16 changes it saw and halts a notice it has already seen: neither the
+  hook nor the page handles one change twice.
+
+  It also keeps the owner's domain focus (ontic.web.shell.req.domain_focus,
+  `OnticWeb.DomainFocus`): `@domain_focus` on every page, read at mount. A
+  connected page subscribes to `OnticWeb.DomainFocus.topic/0`, and the hook
+  handles the `set_domain_focus` pick from the rail, the More sheet or a
+  page's Show all. On `{:domain_focus_changed, focus}` it moves
+  `@domain_focus`, reads the thread rows again with their domains for the
+  rail and the page, hands the rail and the More sheet the new focus, and
+  passes the notice on, so Home and the lists redraw at once in every tab.
+
+  It handles New thread on every page (`new_thread_event/0`,
+  ontic.web.threads.req.new_thread): the rail's #rail-new-thread, /threads'
+  #threads-new-thread and Cmd K's New thread send it, and it opens a
+  standalone thread (`Ontic.Threads.create_standalone/2`), tells the rails
+  and lands on it, a patch inside ThreadLive.
+
+  A connected page subscribes to `fleet` too (`Ontic.Fleet.Peer.topic/0`,
+  ontic.web.shell.req.federated_views), where each of the owner's other
+  machines announces a new snapshot or status. The first
+  `{:fleet_changed, name, kind}` arms one read 200 ms out: `@attention`
+  again, with the peers' waiting items, the rail's peer threads and
+  projects (`OnticWeb.Rail.refresh_fleet/1`), and `:fleet_refreshed` to
+  the pages that list peers' things (Home, /threads, /workers,
+  /projects). Nothing here broadcasts on `attention`, so one peer's change
+  never loops back to it.
+  """
+  import Phoenix.Component, only: [assign: 2, assign: 3, assign_new: 3]
+
+  import Phoenix.LiveView,
+    only: [
+      attach_hook: 4,
+      clear_flash: 2,
+      connected?: 1,
+      push_event: 3,
+      push_navigate: 2,
+      push_patch: 2,
+      put_flash: 3,
+      put_private: 3,
+      send_update: 2,
+      static_changed?: 1
+    ]
+
+  alias Ontic.{Agents, Attention}
+  alias Ontic.Agents.Presence
+  alias Ontic.Fleet.{Peer, Remote}
+  alias OnticWeb.Plugs.RailModeCookie
+
+  alias OnticWeb.{
+    AgentComponents,
+    BwQuickDrawer,
+    DomainFocus,
+    Nav,
+    Preferences,
+    ProjectLive,
+    PrsLive,
+    ShellCache,
+    ThreadLive,
+    ThreadsLive,
+    WorkersLive
+  }
+
+  # The tables whose changes the ledger announces on attention.
+  @attention_tables ["holds", "pending_items", "attention_acks"]
+
+  # How long the first announcement waits for the rest of its burst.
+  @threads_ms 150
+  @attention_ms 150
+  @projects_ms 150
+  @fleet_ms 150
+
+  # The pages that list peers' things and redraw on :fleet_refreshed.
+  @fleet_pages [ThreadLive, ThreadsLive, WorkersLive, ProjectLive, PrsLive]
+
+  # How many recent change ids the page remembers to drop a repeat.
+  @seen_changes 16
+
+  # The quick drawer's topic and how long a burst of ticket changes waits.
+  @bw_topic "bw:tickets"
+  @bwq_ms 200
+
+  @new_thread "start_new_thread"
+
+  # The events a toast's Undo sends, which this hook handles on every page.
+  @undos ~w(shell_unarchive shell_unsettle shell_wake)
+
+  # The undos of a settle and a snooze, which take an open thread off its page.
+  @tucks ~w(shell_unsettle shell_wake)
+
+  # What a menu's Copy says it copied.
+  @copied %{
+    "id" => "Copied thread ID",
+    "session_id" => "Copied session ID",
+    "link" => "Copied link",
+    "path" => "Copied path",
+    "message" => "Copied",
+    "slug" => "Copied slug",
+    "ref" => "Copied ticket ref",
+    "profile" => "Copied profile name",
+    "reference" => "Copied reference"
+  }
+
+  @rail_mode :ontic_rail_mode
+  @waiting_by :ontic_waiting_by
+  @alerts :ontic_alerts
+  @rail_preload :ontic_rail_preload
+  @thread_waiting :ontic_thread_waiting
+  @thread_entities :ontic_thread_entities
+  @shell_agents :ontic_shell_agents
+
+  def on_mount(:default, params, session, socket) do
+    if connected?(socket),
+      do: Ontic.Stamp.configure(Phoenix.LiveView.get_connect_params(socket) || %{})
+
+    Process.put(@rail_mode, RailModeCookie.mode(session["rail_mode"]))
+
+    socket = assign_new(socket, :domain_focus, &DomainFocus.get/0)
+
+    {socket, state, cached_waiting_by, chords, chief_pick} =
+      if connected?(socket) do
+        Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Updates.topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, projects_topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, DomainFocus.topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, spaces_topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, "profiles")
+        Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
+
+        socket =
+          if static_changed?(socket), do: push_event(socket, "static:changed", %{}), else: socket
+
+        mount_connected(socket)
+      else
+        {socket, %Attention{}, %{}, Nav.static_chords(), AgentComponents.chief_pick()}
+      end
+
+    socket =
+      socket
+      |> mount_waiting_by(state, cached_waiting_by)
+      |> put_private(:ontic_mcpd_sig, attention_mcpd_sig(state))
+      |> then(
+        &assign(&1,
+          waiting: mounted_waiting(&1, state),
+          attention: state,
+          chief_pick: chief_pick,
+          chords: chords
+        )
+      )
+      |> mount_project_nav(params)
+      |> attach_hook(:shell, :handle_params, &handle_params/3)
+      |> attach_hook(:shell_attention, :handle_info, &handle_info/2)
+      |> attach_hook(:shell_focus, :handle_event, &handle_event/3)
+
+    {:cont, socket}
+  end
+
+  @doc false
+  def take_rail_preload, do: Process.delete(@rail_preload) || %{}
+
+  @doc false
+  def take_thread_waiting(key) do
+    case Process.delete(@thread_waiting) do
+      %{^key => count} -> {:ok, count}
+      _other -> :miss
+    end
+  end
+
+  @doc false
+  def take_thread_entities, do: Process.delete(@thread_entities)
+
+  # Reads the shared shell and rail data through `OnticWeb.ShellCache` so
+  # cross-LiveView navigations hit ETS (0 SQL) in production while auto-bypassing
+  # in Ecto SQL Sandbox tests.
+  defp mount_connected(%{view: ThreadsLive} = socket) do
+    snapshot =
+      ShellCache.get_or_load(
+        include_presence: false,
+        include_entities: false,
+        include_toolbar_domains: true,
+        typed_attention: false
+      )
+
+    {workers_count, domains} = snapshot.toolbar_data
+
+    Process.put(@rail_preload, %{
+      project_children: snapshot.project_children,
+      workers_count: workers_count
+    })
+
+    {load_usage(socket, domains), snapshot.attention, snapshot.waiting_by, snapshot.chords,
+     snapshot.chief_pick}
+  end
+
+  defp mount_connected(socket) do
+    view = socket.view
+    action = socket.assigns.live_action
+
+    snapshot =
+      ShellCache.get_or_load(
+        include_presence: true,
+        include_entities: view == ThreadLive,
+        include_toolbar_domains: include_toolbar_domains?(view, action),
+        typed_attention: false
+      )
+
+    %{
+      presence: presence,
+      attention: state,
+      waiting_by: cached_waiting_by,
+      chords: chords,
+      thread_groups: tg,
+      project_children: projects,
+      toolbar_data: {workers_count, domains},
+      entities: entities,
+      chief_pick: chief
+    } = snapshot
+
+    groups = thread_groups(presence, socket.assigns.domain_focus)
+    socket = put_live_workers(socket, groups)
+
+    if view == ThreadLive do
+      state =
+        if home?(socket), do: %{state | agents: Attention.presence_rows(presence)}, else: state
+
+      Process.put(@thread_waiting, Map.new(presence, &{&1.key, &1.waiting}))
+      if entities, do: Process.put(@thread_entities, entities)
+
+      Process.put(@rail_preload, %{
+        thread_groups: tg,
+        project_children: projects,
+        workers_count: workers_count
+      })
+
+      {socket |> assign(:threads, groups) |> load_usage(domains), state, cached_waiting_by,
+       chords, chief}
+    else
+      Process.put(@rail_preload, %{
+        threads: groups,
+        thread_groups: tg,
+        project_children: projects,
+        workers_count: workers_count
+      })
+
+      {load_usage(socket, domains), state, cached_waiting_by, chords, chief}
+    end
+  end
+
+  defp include_toolbar_domains?(ThreadLive, :remote_show), do: true
+
+  defp include_toolbar_domains?(view, _)
+       when view in [ThreadLive, OnticWeb.UsageLive, OnticWeb.InstancesLive],
+       do: false
+
+  defp include_toolbar_domains?(_view, _action), do: true
+
+  defp load_usage(socket, nil), do: socket
+
+  defp load_usage(socket, domains) do
+    socket
+    |> attach_hook(:shell_usage, :handle_async, fn
+      :shell_usage, {:ok, profiles}, %{view: ThreadLive} = socket ->
+        if socket.assigns[:remote],
+          do: {:halt, put_usage(socket, profiles)},
+          else: {:halt, socket}
+
+      :shell_usage, {:ok, profiles}, socket ->
+        {:halt, put_usage(socket, profiles)}
+
+      :shell_usage, {:exit, _}, socket ->
+        {:halt, socket}
+
+      _, _, socket ->
+        {:cont, socket}
+    end)
+    |> Phoenix.LiveView.start_async(:shell_usage, fn ->
+      Ontic.Usage.windows(shell_domains: domains) |> usage_profiles()
+    end)
+  end
+
+  @doc "Share the page’s async limits read with the shell, including manual refreshes."
+  def assign_windows(socket, key, read) do
+    owner = self()
+
+    Phoenix.LiveView.assign_async(socket, key, fn ->
+      windows = read.()
+      send(owner, {:shell_usage, usage_profiles(windows)})
+      {:ok, %{key => windows}}
+    end)
+  end
+
+  def usage_profiles(windows),
+    do: Enum.flat_map(windows, & &1.profiles)
+
+  def remap_usage(socket, pair, domain) do
+    Phoenix.PubSub.broadcast_from(
+      Ontic.PubSub,
+      self(),
+      DomainFocus.topic(),
+      {:usage_domain, pair, domain}
+    )
+
+    update_usage_domain(socket, pair, domain)
+  end
+
+  defp update_usage_domain(socket, pair, domain) do
+    # A read already in flight may still carry the previous mapping.
+    mappings = Map.put(socket.private[:usage_domains] || %{}, pair, domain)
+    socket = put_private(socket, :usage_domains, mappings)
+    socket = refocus_usage(socket)
+
+    if socket.view == ThreadLive and is_nil(socket.assigns[:remote]),
+      do: ThreadLive.apply_usage(socket),
+      else: socket
+  end
+
+  def put_usage(socket, profiles) do
+    socket
+    |> put_private(:usage_loaded_at, DateTime.utc_now())
+    |> display_usage(profiles)
+  end
+
+  def refocus_usage(socket), do: display_usage(socket, socket.private[:shell_usage] || [])
+
+  defp display_usage(socket, profiles) do
+    profiles =
+      if mappings = socket.private[:usage_domains] do
+        Enum.map(profiles, fn p ->
+          %{p | domain: Map.get(mappings, {p.harness, p.profile}, p.domain)}
+        end)
+      else
+        profiles
+      end
+
+    visible =
+      OnticWeb.ThreadLive.Quota.focused(profiles, DomainFocus.wall(socket.assigns.domain_focus))
+
+    if visible != [] or socket.private[:shell_usage] not in [nil, []] do
+      # Failed profiles belong in Usage, but have no readings to draw as rings.
+      measured = OnticWeb.Inspector.ring_profiles(visible)
+
+      for id <- ["toolbar-rings", "more-rings"] do
+        send_update(OnticWeb.UsageStrip, id: id, profiles: measured)
+      end
+    end
+
+    socket = put_private(socket, :shell_usage, profiles)
+
+    if socket.view == ThreadLive and is_map(socket.assigns[:remote]),
+      do: assign(socket, :visible_profiles, visible),
+      else: socket
+  end
+
+  # The strip's first counts, read once via `ShellCache` so the rail and the
+  # More sheet draw them in the first render (`waiting_by/0`), as the rail reads
+  # its mode.
+  defp mount_waiting_by(socket, _state, cached_waiting_by) do
+    by = if connected?(socket), do: cached_waiting_by, else: %{}
+    Process.put(@waiting_by, by)
+    put_private(socket, :ontic_waiting_by, by)
+  end
+
+  # The focus's count from the strip's, which hold every focus but a space
+  # deleted since; only a dead render with something waiting reads apart.
+  defp mounted_waiting(socket, state) do
+    focus = socket.assigns.domain_focus
+    Map.get_lazy(socket.private.ontic_waiting_by, focus, fn -> waiting(state, focus) end)
+  end
+
+  @doc """
+  The strip's counts this page read when it mounted, for the rail's and
+  the More sheet's first render.
+  """
+  @spec waiting_by() :: %{DomainFocus.focus() => non_neg_integer()}
+  def waiting_by, do: Process.get(@waiting_by, %{})
+
+  # Project show detaches the handle_params hook to keep its shell fixed across panels.
+  defp mount_project_nav(
+         %{view: ProjectLive, assigns: %{live_action: :show, waiting: waiting}} = socket,
+         params
+       ),
+       do: assign(socket, nav(ProjectLive, :show, params, waiting))
+
+  defp mount_project_nav(socket, _params), do: socket
+
+  defp home?(socket), do: socket.assigns.live_action == :home
+
+  defp handle_params(params, uri, socket) do
+    %{view: view, assigns: %{live_action: action, waiting: waiting}} = socket
+    key = {view, action, Map.take(params, identity(view))}
+    previous = socket.private[:ontic_nav_key]
+    socket = assign(socket, :current_path, URI.parse(uri).path)
+
+    socket =
+      if previous == key do
+        socket
+      else
+        socket =
+          socket
+          |> put_private(:ontic_nav_key, key)
+          |> assign(nav(view, action, params, waiting))
+
+        if previous && home?(socket) && connected?(socket) do
+          if ShellCache.enabled?() do
+            snapshot =
+              ShellCache.get_or_load(
+                include_presence: true,
+                include_entities: true,
+                include_toolbar_domains: false,
+                typed_attention: false
+              )
+
+            state = %{snapshot.attention | agents: Attention.presence_rows(snapshot.presence)}
+            put_attention(socket, state, snapshot.waiting_by)
+          else
+            put_attention(socket, Attention.state())
+          end
+        else
+          socket
+        end
+      end
+
+    {:cont, socket}
+  end
+
+  # The params that name a page. Each /instances tab is a settings page of
+  # its own, with its own title and entry.
+  defp identity(OnticWeb.InstancesLive), do: ["tab"]
+  defp identity(_view), do: ["slug", "id", "board"]
+
+  @doc false
+  def visit_pm(socket, %{kind: :chat, agent: %{id: id}, project: %{lead_agent_id: id}, slug: slug}) do
+    assign(
+      socket,
+      :chords,
+      Enum.map(socket.assigns.chords, fn
+        %{key: :threads} = chord -> %{chord | path: "/chat/" <> slug}
+        chord -> chord
+      end)
+    )
+  end
+
+  def visit_pm(socket, _thread), do: socket
+
+  defp handle_info({:updates, snapshot}, socket) do
+    for id <- ~w(rail-update more-update) do
+      send_update(OnticWeb.UpdateDot, id: id, available: snapshot.phase == :available)
+    end
+
+    if socket.view == OnticWeb.UpdatesLive, do: {:cont, socket}, else: {:halt, socket}
+  end
+
+  defp handle_info({:attention, :changed}, socket) do
+    case coalesce_attention(socket) do
+      {:refreshed, socket} -> {:cont, socket}
+      {:coalesced, socket} -> if home?(socket), do: {:halt, socket}, else: {:cont, socket}
+    end
+  end
+
+  # The rail settled or snoozed the thread open on this page: the page goes
+  # to Home, as the header's Settle does, and Undo brings it back here
+  # (ontic.web.threads.req.settle_inbox_zero).
+  defp handle_info(
+         {:shell_flash, :info, %{undo: undo, undo_value: %{id: id}} = message},
+         %{view: ThreadLive, assigns: %{thread: %{record: %{id: id}}, slug: slug}} = socket
+       )
+       when undo in @tucks do
+    text =
+      case Ontic.Threads.get(id) do
+        %Ontic.Threads.Thread{} = thread -> tucked_text(thread)
+        nil -> message.text
+      end
+
+    message = undo_flash(text, undo, id, "/chat/" <> slug)
+    {:halt, socket |> put_flash(:info, message) |> push_patch(to: "/")}
+  end
+
+  # Ontic's own model answered Suggest a name (ontic.house.req.suggest_name):
+  # the new title with Undo, which puts back the one before and who wrote it.
+  defp handle_info({:shell_named, before, result}, socket) do
+    case result do
+      {:ok, named} ->
+        moved(named)
+
+        message = %{
+          text: "Named it “#{named.title}”.",
+          undo: "shell_unname",
+          undo_value: %{
+            id: named.id,
+            title: before.title || "",
+            source: before.title_source || ""
+          }
+        }
+
+        {:halt, put_flash(socket, :info, message)}
+
+      {:error, text} ->
+        {:halt, put_flash(socket, :error, "No name suggested. #{text}")}
+
+      :skip ->
+        {:halt, put_flash(socket, :error, "No name suggested. Try again after a few messages.")}
+    end
+  end
+
+  # A toast a live component asked for (`flash/2`): a component's own flash
+  # reaches the page only on a redirect.
+  defp handle_info({:shell_flash, kind, message}, socket),
+    do: {:halt, put_flash(socket, kind, message)}
+
+  # Keep threads in place moved (`put_rail_mode/1`): a page that lists the
+  # threads itself (/threads) keeps the mode too.
+  defp handle_info({:shell_rail_mode, mode}, socket) do
+    if Map.has_key?(socket.assigns, :rail_mode) do
+      socket = assign(socket, :rail_mode, mode)
+      if socket.view == ThreadsLive, do: {:cont, socket}, else: {:halt, socket}
+    else
+      {:halt, socket}
+    end
+  end
+
+  # The Alerts sheet's main switch moved, or the browser sent its
+  # settings (OnticWeb.AlertsComponents): alerts that turn on get what
+  # waits now, which the browser counts as seen.
+  defp handle_info({:alerts_on, on?}, socket) do
+    socket = put_private(socket, :alerts_on, on?)
+
+    socket =
+      if on?,
+        do: socket |> put_stuck(thread_presence()) |> push_alerts(socket.assigns.attention, true),
+        else: socket
+
+    {:halt, socket}
+  end
+
+  # The strip's diamonds again, after the spaces changed under them.
+  defp handle_info(:shell_waiting_by, socket),
+    do: {:halt, put_waiting_by(socket, waiting_by(socket.assigns.attention))}
+
+  defp handle_info({:usage_domain, pair, domain}, socket),
+    do: {:halt, update_usage_domain(socket, pair, domain)}
+
+  defp handle_info({:shell_usage, profiles}, socket), do: {:halt, put_usage(socket, profiles)}
+
+  defp handle_info({:domain_focus_changed, focus}, socket) do
+    presence = thread_presence()
+    OnticWeb.Rail.refocus(focus)
+    send_update(OnticWeb.NewThread, id: "shell-new-thread", machines: nil)
+    send_update(DomainFocus, id: "more-domain-focus", focus: focus)
+
+    socket =
+      socket
+      |> assign(:domain_focus, focus)
+      |> OnticWeb.PaletteComponents.refocus()
+      |> push_event("widget:focus", %{wall: DomainFocus.wall(focus)})
+      |> refocus_usage()
+      |> put_threads(thread_groups(presence, focus))
+      |> put_home_agents(presence)
+      |> put_stuck(presence)
+
+    {:cont, put_attention(socket, socket.assigns.attention)}
+  end
+
+  defp handle_info({:ledger_changed, %{change_id: id}} = notice, socket) when not is_nil(id) do
+    seen = socket.private[:ontic_seen_changes] || []
+
+    if id in seen do
+      {:halt, socket}
+    else
+      socket = put_private(socket, :ontic_seen_changes, Enum.take([id | seen], @seen_changes))
+      ledger_changed(notice, socket)
+    end
+  end
+
+  defp handle_info({:ledger_changed, _notice} = notice, socket),
+    do: ledger_changed(notice, socket)
+
+  defp handle_info({:shell_projects, token}, socket) do
+    case socket.private[:ontic_projects] do
+      {^token, _timer} ->
+        OnticWeb.Rail.refresh_projects(Nav.project_children())
+        {:halt, put_private(socket, :ontic_projects, nil)}
+
+      _stale ->
+        {:halt, socket}
+    end
+  end
+
+  defp handle_info({:shell_attention, token}, socket) do
+    case socket.private[:ontic_attention] do
+      {^token, _timer, :cooldown_clean} ->
+        {:halt, put_private(socket, :ontic_attention, nil)}
+
+      {^token, _timer, mode} when mode in [:refresh, :cooldown_dirty] ->
+        socket =
+          socket
+          |> put_private(:ontic_attention, nil)
+          |> refresh_attention()
+
+        if home?(socket), do: {:cont, socket}, else: {:halt, socket}
+
+      _stale ->
+        {:halt, socket}
+    end
+  end
+
+  defp handle_info({:rail_activity, id, word}, socket) do
+    if Map.has_key?(socket.assigns, :threads) do
+      socket = Phoenix.Component.update(socket, :threads, &update_activity(&1, id, word))
+      if socket.view == ThreadsLive, do: {:cont, socket}, else: {:halt, socket}
+    else
+      Phoenix.LiveView.send_update(OnticWeb.Rail, id: "rail", activity: {id, word})
+      {:halt, socket}
+    end
+  end
+
+  defp handle_info({:rail_checks, {:worker, ref}}, socket) do
+    rows = socket.private[:ontic_live_workers] || live_workers(socket.assigns.threads)
+
+    case Map.fetch(rows, ref) do
+      {:ok, domain} ->
+        visible? =
+          DomainFocus.matches?(domain, socket.assigns.domain_focus) or
+            socket.assigns[:nav_active] == {:thread, ref}
+
+        {:halt, if(visible?, do: arm_threads(socket), else: socket)}
+
+      :error ->
+        {:halt, socket}
+    end
+  end
+
+  defp handle_info({:rail_guard, _target}, socket), do: {:halt, arm_threads(socket)}
+
+  defp handle_info({:thread_changed, key}, socket) do
+    socket = arm_threads(socket)
+
+    if socket.view == ThreadLive and
+         match?(%{thread: %{key: ^key}}, socket.assigns) and
+         is_nil(socket.assigns[:remote]) do
+      {:cont, socket}
+    else
+      {:halt, socket}
+    end
+  end
+
+  # Only the armed read runs; one from before it ran reads nothing.
+  defp handle_info({:shell_threads, token}, socket) do
+    case socket.private[:ontic_threads] do
+      {^token, timer} ->
+        Process.cancel_timer(timer)
+        presence = watched(thread_presence(), socket)
+
+        socket =
+          socket
+          |> put_private(:ontic_threads, nil)
+          |> put_threads(thread_groups(presence, socket.assigns.domain_focus))
+          |> put_home_agents(presence)
+          |> put_stuck(presence)
+
+        socket = push_alerts(socket, socket.assigns.attention, false)
+        if socket.view == ThreadsLive, do: {:cont, socket}, else: {:halt, socket}
+
+      _stale ->
+        {:halt, socket}
+    end
+  end
+
+  defp handle_info({:mcpd_cards, payload}, socket) do
+    sig = payload_mcpd_sig(payload)
+
+    cond do
+      sig == socket.private[:ontic_mcpd_sig] ->
+        {:cont, socket}
+
+      true ->
+        socket = put_private(socket, :ontic_mcpd_sig, sig)
+        {_status, socket} = coalesce_mcpd(socket)
+        {:cont, socket}
+    end
+  end
+
+  defp handle_info({:shell_mcpd_cooldown, token}, socket) do
+    case socket.private[:ontic_mcpd_cooldown] do
+      {^token, _timer, false} ->
+        {:halt, put_private(socket, :ontic_mcpd_cooldown, nil)}
+
+      {^token, _timer, true} ->
+        socket =
+          socket
+          |> put_private(:ontic_mcpd_cooldown, nil)
+          |> refresh_attention()
+
+        if home?(socket), do: {:cont, socket}, else: {:halt, socket}
+
+      _stale ->
+        {:halt, socket}
+    end
+  end
+
+  # /instances follows the fleet topic itself, so the notice goes on to it.
+  defp handle_info({:fleet_changed, _name, _kind}, socket) do
+    socket =
+      if socket.private[:ontic_fleet] do
+        socket
+      else
+        token = make_ref()
+        timer = Process.send_after(self(), {:shell_fleet, token}, @fleet_ms)
+        put_private(socket, :ontic_fleet, {token, timer})
+      end
+
+    if socket.view == OnticWeb.InstancesLive, do: {:cont, socket}, else: {:halt, socket}
+  end
+
+  defp handle_info({:shell_fleet, token}, socket) do
+    case socket.private[:ontic_fleet] do
+      {^token, _timer} ->
+        OnticWeb.Rail.refresh_fleet()
+        if socket.view in @fleet_pages, do: send(self(), :fleet_refreshed)
+        {:halt, socket |> put_private(:ontic_fleet, nil) |> refresh_attention()}
+
+      _stale ->
+        {:halt, socket}
+    end
+  end
+
+  # The quick drawer follows bw:tickets while it is open. A page that
+  # follows the topic itself keeps its own subscription and gets every
+  # message; on any other page the shell subscribes for the drawer alone,
+  # drops a repeat of one of its last 16 messages and keeps them from the
+  # page.
+  defp handle_info({:bw_tickets_changed, _path, _ids, _sha} = message, socket),
+    do: bw_changed(message, socket)
+
+  defp handle_info({:bw_board_state, _path, _state} = message, socket),
+    do: bw_changed(message, socket)
+
+  defp handle_info({:bwq_refresh, token}, socket) do
+    case socket.private[:ontic_bwq_timer] do
+      {^token, _timer} ->
+        send_update(BwQuickDrawer, id: "bw-quick", refresh: true)
+        {:halt, put_private(socket, :ontic_bwq_timer, nil)}
+
+      _stale ->
+        {:halt, socket}
+    end
+  end
+
+  defp handle_info(:bwq_closed, socket) do
+    case socket.private[:ontic_bwq_timer] do
+      {_token, timer} -> Process.cancel_timer(timer)
+      nil -> :ok
+    end
+
+    if socket.private[:ontic_bwq_sub], do: Phoenix.PubSub.unsubscribe(Ontic.PubSub, @bw_topic)
+
+    {:halt,
+     socket
+     |> put_private(:ontic_bwq_open, false)
+     |> put_private(:ontic_bwq_sub, false)
+     |> put_private(:ontic_bwq_timer, nil)}
+  end
+
+  defp handle_info(_message, socket), do: {:cont, socket}
+
+  defp bw_changed(message, socket) do
+    if socket.private[:ontic_bwq_sub] do
+      seen = socket.private[:ontic_seen_bw] || []
+
+      socket =
+        if message in seen,
+          do: socket,
+          else:
+            socket
+            |> put_private(:ontic_seen_bw, Enum.take([message | seen], @seen_changes))
+            |> arm_bwq()
+
+      {:halt, socket}
+    else
+      {:cont, arm_bwq(socket)}
+    end
+  end
+
+  defp arm_bwq(socket) do
+    if socket.private[:ontic_bwq_open] == true and is_nil(socket.private[:ontic_bwq_timer]) do
+      token = make_ref()
+      timer = Process.send_after(self(), {:bwq_refresh, token}, @bwq_ms)
+      put_private(socket, :ontic_bwq_timer, {token, timer})
+    else
+      socket
+    end
+  end
+
+  defp handle_event("open_bw_drawer", params, socket) do
+    refs = for ref <- List.wrap(params["refs"]), is_binary(ref), do: ref
+
+    socket =
+      if socket.private[:ontic_bwq_open] == true or subscribed?(@bw_topic) do
+        socket
+      else
+        Phoenix.PubSub.subscribe(Ontic.PubSub, @bw_topic)
+        put_private(socket, :ontic_bwq_sub, true)
+      end
+
+    send_update(BwQuickDrawer,
+      id: "bw-quick",
+      open: %{project: BwQuickDrawer.project_for(socket.assigns), refs: Enum.take(refs, 60)}
+    )
+
+    {:halt, socket |> put_private(:ontic_bwq_open, true) |> close_ticket_drawer()}
+  end
+
+  defp handle_event("set_domain_focus", params, socket) do
+    with {:ok, focus} <- DomainFocus.parse(params["focus"]), do: DomainFocus.set(focus)
+    {:halt, socket}
+  end
+
+  # g d, g D and g 1 to g 7 (#shell-keys): the next or previous focus in
+  # the strip's order, or its nth tile.
+  defp handle_event("cycle_domain_focus", %{"step" => step}, socket) do
+    step =
+      case {step, Integer.parse(step)} do
+        {"next", _} -> :next
+        {"prev", _} -> :prev
+        {_, {n, ""}} when n in 1..7 -> n
+        _other -> nil
+      end
+
+    case step && DomainFocus.step(socket.assigns.domain_focus, step) do
+      nil -> :ok
+      focus -> DomainFocus.set(focus)
+    end
+
+    {:halt, socket}
+  end
+
+  defp handle_event(@new_thread, params, socket) do
+    case OnticWeb.NewThread.machines(params) do
+      [] ->
+        local_thread(params, socket)
+
+      machines ->
+        send_update(OnticWeb.NewThread, id: "shell-new-thread", machines: machines)
+        {:halt, socket}
+    end
+  end
+
+  # Suggest a name, from a thread's Rename sheet or a rail row's menu
+  # (ontic.house.req.suggest_name): Ontic's own model names the thread off
+  # this page's process, even over a title the owner wrote, and the answer
+  # comes back as `{:shell_named, before, result}`.
+  defp handle_event("shell_suggest_name", %{"id" => id}, socket) do
+    case Ontic.Threads.get(id) do
+      %Ontic.Threads.Thread{} = thread ->
+        page = self()
+
+        {:ok, _task} =
+          Task.start(fn ->
+            send(page, {:shell_named, thread, Ontic.House.name_thread(thread, force: true)})
+          end)
+
+        {:halt, put_flash(socket, :info, "Asking Ontic's model for a name.")}
+
+      nil ->
+        {:halt, socket}
+    end
+  end
+
+  defp handle_event("shell_unname", %{"id" => id} = params, socket) do
+    with %Ontic.Threads.Thread{} = thread <- Ontic.Threads.get(id),
+         {:ok, thread} <- Ontic.Threads.restore_title(thread, params["title"], params["source"]) do
+      moved(thread)
+    end
+
+    {:halt, clear_flash(socket, :info)}
+  end
+
+  # The Undo on a toast a rail or message menu put up
+  # (ontic.web.shell.req.context_menus): it works on every page, since the
+  # toast stack is on every page. A settle or snooze that took the owner off
+  # the thread's page carries its path in `to`, and Undo goes back there
+  # (ontic.web.threads.req.settle_inbox_zero).
+  defp handle_event(event, %{"id" => id} = params, socket) when event in @undos do
+    case Ontic.Threads.get(id) do
+      %Ontic.Threads.Thread{} = thread ->
+        {:ok, thread} = undo(event, thread)
+        moved(thread)
+
+      nil ->
+        :ok
+    end
+
+    socket = clear_flash(socket, :info)
+
+    case params do
+      %{"to" => "/chat/" <> _ = to} -> {:halt, push_navigate(socket, to: to)}
+      _params -> {:halt, socket}
+    end
+  end
+
+  # A menu's Copy wrote the clipboard in the browser; this says so.
+  defp handle_event("shell_copied", %{"what" => what}, socket) when is_map_key(@copied, what),
+    do: {:halt, put_flash(socket, :info, Map.fetch!(@copied, what))}
+
+  defp handle_event(_event, _params, socket), do: {:cont, socket}
+
+  defp local_thread(params, socket) do
+    made =
+      case params do
+        %{"project_id" => id} when is_binary(id) and id != "" ->
+          Ontic.Threads.create(id, %{}, by: :owner)
+
+        %{"agent" => slug} when is_binary(slug) and slug != "" ->
+          Ontic.Threads.create_standalone(%{agent: slug}, by: :owner)
+
+        _standalone ->
+          Ontic.Threads.create_standalone(%{}, by: :owner)
+      end
+
+    case made do
+      {:ok, thread} ->
+        moved(thread)
+        path = "/chat/" <> thread.id
+
+        {:halt,
+         if(socket.view == ThreadLive,
+           do: push_patch(socket, to: path),
+           else: push_navigate(socket, to: path)
+         )}
+
+      {:error, {:refused, text}} ->
+        {:halt, put_flash(socket, :error, text)}
+
+      {:error, _reason} ->
+        {:halt, put_flash(socket, :error, "Ontic could not open a new thread. Try again.")}
+    end
+  end
+
+  defp undo("shell_unarchive", thread), do: Ontic.Threads.unarchive(thread)
+  defp undo("shell_unsettle", thread), do: Ontic.Threads.unsettle(thread)
+  defp undo("shell_wake", thread), do: Ontic.Threads.wake(thread)
+
+  @doc """
+  Tells every page a thread moved: its open pages read it again and every
+  rail reads its rows again. A rename, an archive, a restore and a move to
+  a project send it, from the thread's page or a rail's menu.
+  """
+  @spec moved(Ontic.Threads.Thread.t() | %{id: String.t()}) :: :ok
+  def moved(%{id: id}) do
+    topic = ThreadLive.Thread.topic(%ThreadLive.Thread{key: {:thread, id}})
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, :switched})
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:thread_changed, {:thread, id}})
+  end
+
+  @doc """
+  Puts up a toast on the page from a live component inside it, such as the
+  rail: `kind` :info or :error, `message` its words or `undo_flash/3`.
+  """
+  @spec flash(:info | :error, String.t() | map()) :: {:shell_flash, atom(), term()}
+  def flash(kind, message), do: send(self(), {:shell_flash, kind, message})
+
+  @doc """
+  An info toast with Undo, which `Surfaces.toasts/1` draws: `undo` is one
+  of the Shell's undo events, `shell_unarchive`, `shell_unsettle` or
+  `shell_wake`, and it reverses the action on thread `id` from any page.
+  With `to`, the thread's own path, Undo also goes back to it.
+  """
+  @spec undo_flash(String.t(), String.t(), String.t(), String.t() | nil) :: map()
+  def undo_flash(text, undo, id, to \\ nil)
+
+  def undo_flash(text, undo, id, nil) when undo in @undos,
+    do: %{text: text, undo: undo, undo_value: %{id: id}}
+
+  def undo_flash(text, undo, id, "/chat/" <> _ = to) when undo in @undos,
+    do: %{text: text, undo: undo, undo_value: %{id: id, to: to}}
+
+  @doc """
+  What the toast says once a settle or snooze took the owner off the thread's
+  page, naming the thread, since the page they land on is another:
+  "Settled “Fix login”." or "Snoozed “Fix login” until Mon 09:00.".
+  """
+  @spec tucked_text(Ontic.Threads.Thread.t()) :: String.t()
+  def tucked_text(%Ontic.Threads.Thread{} = thread) do
+    name =
+      if thread.title in [nil, ""],
+        do: "this thread",
+        else: "“#{Ontic.Threads.Thread.display_title(thread.title)}”"
+
+    case thread.snoozed_until do
+      %DateTime{} = until -> "Snoozed #{name} until #{Ontic.Stamp.stamp(until)}."
+      nil -> "Settled #{name}."
+    end
+  end
+
+  # A thread's ticket drawer and the quick drawer never stack.
+  defp close_ticket_drawer(%{view: ThreadLive, assigns: %{ticket: %{}}} = socket),
+    do: assign(socket, :ticket, nil)
+
+  defp close_ticket_drawer(socket), do: socket
+
+  defp subscribed?(topic), do: topic in Registry.keys(Ontic.PubSub, self())
+
+  @doc "The event New thread sends from any page, which this hook handles."
+  @spec new_thread_event() :: String.t()
+  def new_thread_event, do: @new_thread
+
+  defp ledger_changed({:ledger_changed, %{tables: tables}}, socket) do
+    socket =
+      if "profile_domains" in tables and
+           socket.view not in [OnticWeb.UsageLive, OnticWeb.InstancesLive] and
+           (socket.view != ThreadLive or socket.assigns[:remote] != nil) do
+        Phoenix.LiveView.start_async(socket, :shell_usage, fn ->
+          Ontic.Usage.windows() |> usage_profiles()
+        end)
+      else
+        socket
+      end
+
+    if "spaces" in tables, do: spaces_changed(socket)
+    socket = if "holds" in tables or "projects" in tables, do: arm_threads(socket), else: socket
+    socket = if "projects" in tables, do: arm_projects(socket), else: socket
+
+    if Enum.any?(tables, &(&1 in @attention_tables)),
+      do: {:cont, arm_attention(socket)},
+      else: {:cont, socket}
+  end
+
+  defp arm_projects(socket) do
+    if socket.private[:ontic_projects] do
+      socket
+    else
+      token = make_ref()
+      timer = Process.send_after(self(), {:shell_projects, token}, @projects_ms)
+      put_private(socket, :ontic_projects, {token, timer})
+    end
+  end
+
+  # A new, renamed or deleted space redraws the strip; a focus on a space
+  # that is gone goes back to All on every page.
+  defp spaces_changed(socket) do
+    OnticWeb.Rail.respace()
+    send_update(DomainFocus, id: "more-domain-focus", spaces: true)
+    send(self(), :shell_waiting_by)
+
+    with {:space, slug} <- socket.assigns.domain_focus,
+         nil <- Ontic.Spaces.by_slug(slug),
+         do: DomainFocus.set(:all)
+  end
+
+  @doc "The topic where the ledger announces changes to spaces."
+  @spec spaces_topic() :: String.t()
+  def spaces_topic, do: Ontic.Env.test_topic("spaces")
+
+  @doc "The topic where the ledger announces changes to projects."
+  @spec projects_topic() :: String.t()
+  def projects_topic, do: Ontic.Env.test_topic("projects")
+
+  defp arm_attention(socket) do
+    case socket.private[:ontic_attention] do
+      {token, timer, :cooldown_clean} ->
+        put_private(socket, :ontic_attention, {token, timer, :cooldown_dirty})
+
+      {_token, _timer, _mode} ->
+        socket
+
+      nil ->
+        token = make_ref()
+        timer = Process.send_after(self(), {:shell_attention, token}, @attention_ms)
+        put_private(socket, :ontic_attention, {token, timer, :refresh})
+    end
+  end
+
+  defp coalesce_attention(socket) do
+    case socket.private[:ontic_attention] do
+      nil ->
+        socket = refresh_attention(socket)
+        token = make_ref()
+        timer = Process.send_after(self(), {:shell_attention, token}, @attention_ms)
+        {:refreshed, put_private(socket, :ontic_attention, {token, timer, :cooldown_clean})}
+
+      {token, timer, :cooldown_clean} ->
+        {:coalesced, put_private(socket, :ontic_attention, {token, timer, :cooldown_dirty})}
+
+      {_token, _timer, _mode} ->
+        {:coalesced, socket}
+    end
+  end
+
+  defp coalesce_mcpd(socket) do
+    case socket.private[:ontic_mcpd_cooldown] do
+      nil ->
+        socket = refresh_attention(socket)
+        token = make_ref()
+        timer = Process.send_after(self(), {:shell_mcpd_cooldown, token}, @attention_ms)
+        {:refreshed, put_private(socket, :ontic_mcpd_cooldown, {token, timer, false})}
+
+      {token, timer, _dirty?} ->
+        {:coalesced, put_private(socket, :ontic_mcpd_cooldown, {token, timer, true})}
+    end
+  end
+
+  defp attention_mcpd_sig(%Attention{rows: rows, sources: sources}) do
+    card_ids =
+      for %{kind: :card, data: %{card: %{"id" => id}}} <- rows, do: id
+
+    mcpd = Map.get(sources || %{}, :mcpd)
+    status = mcpd && Map.get(mcpd, :status)
+    {Enum.sort(card_ids), status}
+  end
+
+  defp payload_mcpd_sig(%{cards: cards} = payload) when is_list(cards) do
+    card_ids =
+      for %{"id" => id} <- cards, do: id
+
+    {Enum.sort(card_ids), Map.get(payload, :status)}
+  end
+
+  defp payload_mcpd_sig(other), do: other
+
+  defp refresh_attention(socket) do
+    case socket.private[:ontic_attention] do
+      {_token, timer, _mode} -> Process.cancel_timer(timer)
+      nil -> :ok
+    end
+
+    state = Attention.state(agents: false, typed: false)
+    state = if home?(socket), do: %{state | agents: socket.assigns.attention.agents}, else: state
+
+    socket
+    |> put_private(:ontic_attention, nil)
+    |> put_private(:ontic_mcpd_sig, attention_mcpd_sig(state))
+    |> put_attention(state)
+  end
+
+  defp put_home_agents(socket, presence) do
+    if home?(socket) do
+      assign(socket, :attention, %{
+        socket.assigns.attention
+        | agents: Attention.presence_rows(presence)
+      })
+    else
+      socket
+    end
+  end
+
+  @doc """
+  Puts a new attention state on the page: `@attention`, `@waiting` and the
+  title's count, both under the domain focus (`waiting/2`).
+  """
+  @spec put_attention(Phoenix.LiveView.Socket.t(), Attention.t()) :: Phoenix.LiveView.Socket.t()
+  def put_attention(socket, %Attention{} = state) do
+    put_attention(socket, state, waiting_by(state))
+  end
+
+  defp put_attention(socket, %Attention{} = state, by) do
+    focus = Map.get(socket.assigns, :domain_focus, :all)
+    count = Map.get_lazy(by, focus, fn -> waiting(state, focus) end)
+    socket = if connected?(socket), do: put_waiting_by(socket, by), else: socket
+
+    socket
+    |> assign(attention: state, waiting: count)
+    |> assign(:page_title, Nav.document_title(socket.assigns[:nav_title] || "Ontic", count))
+    |> OnticWeb.PaletteComponents.update_signoff()
+    |> push_alerts(state, false)
+  end
+
+  @doc """
+  What the .Alerts hook compares against what it has seen
+  (ontic.web.shell.req.alerts): each Waiting on you row the domain focus
+  shows, as an id, a kind, a title, the presence word and the path a tap
+  opens, then the stuck threads (`stuck_items/2`).
+  """
+  @spec alert_items(Attention.t(), [map()], DomainFocus.focus()) :: [map()]
+  def alert_items(%Attention{rows: rows}, stuck, focus) do
+    {remote, local} = Enum.split_with(rows, &(&1.source == :peer))
+    hidden = DomainFocus.hidden_rows(local, focus)
+
+    waiting =
+      for row <- local ++ Enum.filter(remote, &Remote.in_focus?(&1.data.domain, focus)),
+          not MapSet.member?(hidden, row.id) do
+        %{
+          id: "row:" <> row.id,
+          kind: "waiting",
+          title: row.title,
+          body: Presence.word(:waiting),
+          path: alert_path(row)
+        }
+      end
+
+    waiting ++ stuck
+  end
+
+  @doc """
+  The stuck threads the domain focus shows, from a read of every thread
+  (`Ontic.Agents.Presence.threads/1`), as alert items. A stuck thread's
+  id names its session, so a thread stuck again later alerts again. Only
+  a narrowed focus with a stuck thread reads domains.
+  """
+  @spec stuck_items([map()], DomainFocus.focus()) :: [map()]
+  def stuck_items(threads, focus) do
+    stuck = Enum.filter(threads, &(&1.presence == :stuck))
+    lookup = if stuck != [] and focus != :all, do: DomainFocus.lookup(focus: focus)
+
+    for thread <- stuck,
+        lookup == nil or DomainFocus.matches?(DomainFocus.domain_of(thread, lookup), focus) do
+      %{
+        id: "stuck:#{thread.slug}:#{thread.session && thread.session.id}",
+        kind: "stuck",
+        title: thread.name,
+        body: Presence.word(:stuck),
+        path: if(thread.slug == "chief-of-staff", do: "/", else: "/chat/" <> thread.slug)
+      }
+    end
+  end
+
+  # Every page reads the thread rows for its rail, so each read keeps the
+  # stuck ones for alerts while they are on.
+  defp put_stuck(%{private: %{alerts_on: true}} = socket, threads),
+    do: put_private(socket, :alerts_stuck, stuck_items(threads, socket.assigns.domain_focus))
+
+  defp put_stuck(socket, _threads), do: socket
+
+  defp alert_path(%{data: %{hold: %{ref: ref}}}) when is_binary(ref),
+    do: Nav.place(:home).path <> "?" <> URI.encode_query(item: ref)
+
+  defp alert_path(row), do: Nav.place(:home).path <> "#object-" <> row.id
+
+  # Only while alerts are on for this page's device, and only what changed.
+  defp push_alerts(%{private: %{alerts_on: true}} = socket, state, force?) do
+    focus = Map.get(socket.assigns, :domain_focus, :all)
+    items = alert_items(state, socket.private[:alerts_stuck] || [], focus)
+
+    if force? or items != socket.private[:alerts_sent] do
+      socket
+      |> put_private(:alerts_sent, items)
+      |> push_event("alerts_attention", %{items: items})
+    else
+      socket
+    end
+  end
+
+  defp push_alerts(socket, _state, _force?), do: socket
+
+  @doc """
+  The waiting count the rail, the dock, the Threads tab and the title
+  show: the Waiting on you rows the domain focus shows. Under All it is
+  the whole count and reads nothing.
+  """
+  @spec waiting(Attention.t(), DomainFocus.focus()) :: non_neg_integer()
+  def waiting(%Attention{count: count}, :all), do: count
+  def waiting(%Attention{count: 0}, _focus), do: 0
+
+  def waiting(%Attention{rows: rows, count: count}, focus) do
+    {remote, local} = Enum.split_with(rows, &(&1.source == :peer))
+    hidden = Enum.count(remote, &(not Remote.in_focus?(&1.data.domain, focus)))
+    max(count - MapSet.size(DomainFocus.hidden_rows(local, focus)) - hidden, 0)
+  end
+
+  @doc """
+  How many things wait on the owner under each focus of the strip
+  (`OnticWeb.DomainFocus.order/0`), from one `DomainFocus.lookup/1` over
+  the local Waiting on you rows (`DomainFocus.waiting_by/1`), and under
+  `:everywhere` how many show under every focus; another machine's rows
+  count by their domain and hide under a space. Empty, and read from
+  nothing, while nothing waits.
+  """
+  @spec waiting_by(Attention.t()) :: %{(DomainFocus.focus() | :everywhere) => non_neg_integer()}
+  def waiting_by(%Attention{count: 0}), do: %{}
+
+  def waiting_by(%Attention{rows: rows, count: count}) do
+    {remote, local} = Enum.split_with(rows, &(&1.source == :peer))
+
+    case shown_by(local) do
+      {:ok, shown} -> counts(shown, local, remote, count)
+      :error -> %{}
+    end
+  end
+
+  # A savepoint inside an enclosing transaction; outside one, a bare read
+  # avoids two extra BEGIN/COMMIT round trips.
+  defp shown_by(local) do
+    result =
+      if Ontic.Repo.parallel_reads?() do
+        {:ok, DomainFocus.waiting_by(local)}
+      else
+        Ontic.Repo.transaction(fn -> DomainFocus.waiting_by(local) end)
+      end
+
+    case result do
+      {:ok, shown} -> {:ok, shown}
+      {:error, _reason} -> :error
+    end
+  rescue
+    _error -> :error
+  end
+
+  defp counts(shown, local, remote, count) do
+    DomainFocus.order()
+    |> Map.new(fn focus ->
+      hidden_local = length(local) - Map.get(shown, focus, length(local))
+      hidden_remote = Enum.count(remote, &(not Remote.in_focus?(&1.data.domain, focus)))
+      {focus, max(count - hidden_local - hidden_remote, 0)}
+    end)
+    |> Map.put(:everywhere, everywhere(shown, local, remote, count))
+  end
+
+  # What every focus shows: the rows with no domain, here and on another
+  # machine, and the count beyond the rows.
+  defp everywhere(shown, local, remote, count) do
+    Map.get(shown, :everywhere, 0) + Enum.count(remote, &is_nil(&1.data.domain)) +
+      max(count - length(local) - length(remote), 0)
+  end
+
+  # Hands the strips new counts only when they moved, so a refresh that
+  # changes nothing renders nothing.
+  defp put_waiting_by(socket, by) do
+    if socket.private[:ontic_waiting_by] == by do
+      socket
+    else
+      OnticWeb.Rail.rewait(by)
+      send_update(DomainFocus, id: "more-domain-focus", waiting: by)
+      put_private(socket, :ontic_waiting_by, by)
+    end
+  end
+
+  @doc """
+  Puts new thread rows on the page: on the rail, which reads the Workers
+  count and the thread groups again with them, and on the page's own
+  `@threads` when it keeps one (/threads and the thread page), with the
+  thread groups when it keeps those (/threads).
+  """
+  @spec put_threads(Phoenix.LiveView.Socket.t(), %{String.t() => [row()]}) ::
+          Phoenix.LiveView.Socket.t()
+  def put_threads(socket, rows) do
+    OnticWeb.Rail.refresh(rows)
+    socket = socket |> put_live_workers(rows) |> put_thread_groups() |> hold_thread_activity(rows)
+    if Map.has_key?(socket.assigns, :threads), do: assign(socket, :threads, rows), else: socket
+  end
+
+  # A first watch can arrive before the row has its PR number.
+  defp put_live_workers(socket, groups),
+    do: put_private(socket, :ontic_live_workers, live_workers(groups))
+
+  defp live_workers(groups) do
+    for group <- ["working", "needs-you"],
+        %{ref: ref, domain: domain} when is_binary(ref) <- Map.get(groups, group, []),
+        into: %{},
+        do: {ref, domain}
+  end
+
+  @doc "Update just the running session, including a chat nested under its PM."
+  @spec update_activity(map(), String.t(), String.t()) :: map()
+  def update_activity(groups, id, word) do
+    Map.new(groups, fn {group, rows} -> {group, activity_rows(rows, id, word)} end)
+  end
+
+  defp activity_rows(rows, id, word) do
+    Enum.map(rows, fn row ->
+      row = if row[:activity_id] == id, do: %{row | activity: word}, else: row
+      if row[:threads], do: %{row | threads: activity_rows(row.threads, id, word)}, else: row
+    end)
+  end
+
+  defp hold_thread_activity(%{assigns: %{thread_activity: held}} = socket, rows),
+    do: assign(socket, :thread_activity, OnticWeb.Rail.hold_activity(rows, held))
+
+  defp hold_thread_activity(socket, _rows), do: socket
+
+  # A page that lists thread groups itself (/threads) reads them again with
+  # its rows; the rail reads its own (ontic.web.threads.req.thread_groups).
+  defp put_thread_groups(%{assigns: %{thread_groups: _}} = socket),
+    do: assign(socket, :thread_groups, Ontic.ThreadGroups.index())
+
+  defp put_thread_groups(socket), do: socket
+
+  # The read waits for the rest of the burst; one already armed takes this
+  # announcement along.
+  defp arm_threads(socket) do
+    case socket.private[:ontic_threads] do
+      {_token, _timer} ->
+        socket
+
+      nil ->
+        token = make_ref()
+        timer = Process.send_after(self(), {:shell_threads, token}, @threads_ms)
+        put_private(socket, :ontic_threads, {token, timer})
+    end
+  end
+
+  @doc """
+  What the hook assigns for a LiveView, its live_action, its params and the
+  waiting count: `nav_active`, `crumbs`, `nav_title` and `page_title`.
+  """
+  @spec nav(module(), atom(), map() | atom(), non_neg_integer()) :: keyword()
+  def nav(view, action, params, waiting) do
+    params = if is_map(params), do: params, else: %{}
+    %{active: active, crumbs: crumbs, title: title} = Nav.resolve(view, action, params)
+
+    [
+      nav_active: active,
+      crumbs: crumbs,
+      nav_title: title,
+      page_title: Nav.document_title(title, waiting)
+    ]
+  end
+
+  @doc """
+  The thread groups in rail order, as {key, heading}: Needs you, Quiet,
+  then Working, which runs on its own and folds under Quiet.
+  """
+  @spec groups() :: [{String.t(), String.t()}]
+  def groups,
+    do: [{"needs-you", "Needs you"}, {"quiet", "Quiet"}, {"working", Presence.word(:working)}]
+
+  @doc """
+  The rail's mode for this page, "flow" or "fixed" (Keep threads in
+  place), from the Plug session `OnticWeb.Plugs.RailModeCookie` fills. The
+  rail is a live component and reads no session, so `on_mount/4` keeps the
+  mode in the page's process, on the dead render and the connected mount
+  alike.
+  """
+  @spec rail_mode() :: String.t()
+  def rail_mode, do: Process.get(@rail_mode, RailModeCookie.mode(nil))
+
+  @doc """
+  Moves this page to `mode` (Keep threads in place): the rail, /threads
+  and every open Preferences group follow at once. The .Preferences hook
+  writes the cookie, so the next page loads the same way.
+  """
+  @spec put_rail_mode(String.t()) :: :ok
+  def put_rail_mode(mode) do
+    mode = RailModeCookie.mode(mode)
+    Process.put(@rail_mode, mode)
+    OnticWeb.Rail.remode(mode)
+    Preferences.refresh(mode: mode)
+    send(self(), {:shell_rail_mode, mode})
+    :ok
+  end
+
+  @doc "Whether alerts are on for this device and what it permits, as its browser said."
+  @spec alerts() :: %{on?: boolean(), permission: String.t()}
+  def alerts, do: Process.get(@alerts, %{on?: false, permission: "default"})
+
+  @doc "Keeps this device's alerts state and hands it to the open Preferences groups."
+  @spec put_alerts(boolean(), String.t()) :: :ok
+  def put_alerts(on?, permission) do
+    state = %{on?: on?, permission: permission}
+
+    if alerts() != state do
+      Process.put(@alerts, state)
+      Preferences.refresh(alerts: state)
+    end
+
+    send(self(), {:alerts_on, on?})
+    :ok
+  end
+
+  @doc """
+  A group's rows in attention order (ontic.web.shell.req.attention_flow):
+  pinned threads first (`pinned?`, ontic.web.shell.req.thread_pins), then
+  in Needs you stuck rows, then waiting ones; in Quiet unread rows
+  (`unread?`), then the rest; each newest `last_active_at` first, by slug
+  on a tie. Working orders by pin and `last_active_at` alone. A pin only
+  orders rows inside their group, so it never moves a row out of it.
+  """
+  @spec order(String.t(), [row()]) :: [row()]
+  def order(key, rows), do: Enum.sort_by(rows, &order_key(key, &1), &before?/2)
+
+  defp order_key(key, row),
+    do: {row[:pinned?] != true, attention(key, row), active_at(row), row.slug}
+
+  defp attention("needs-you", row), do: row.presence != :stuck
+  defp attention("quiet", row), do: row[:unread?] != true
+  defp attention(_working, _row), do: false
+
+  defp active_at(row), do: row[:last_active_at] || ~U[1970-01-01 00:00:00Z]
+
+  @doc """
+  Rows as Keep threads in place lists them (ontic.web.shell.req.keep_in_place):
+  pinned first, then newest made first, by slug on a tie, so no turn moves
+  one. Each says Working itself, with no Working heading over it.
+  """
+  @spec in_place([row()]) :: [row()]
+  def in_place(rows) do
+    rows
+    |> Enum.map(&Map.put(&1, :say_working?, true))
+    |> Enum.sort_by(& &1.slug)
+    |> Enum.sort_by(&(&1[:created_at] || ~U[1970-01-01 00:00:00Z]), {:desc, DateTime})
+    |> Enum.sort_by(&(&1[:pinned?] != true))
+  end
+
+  # false sorts before true, a newer time before an older one, then slug.
+  defp before?({p1, a1, t1, s1}, {p2, a2, t2, s2}) do
+    cond do
+      p1 != p2 -> p2
+      a1 != a2 -> a2
+      DateTime.compare(t1, t2) != :eq -> DateTime.compare(t1, t2) == :gt
+      true -> s1 <= s2
+    end
+  end
+
+  # A turn that ended while the owner had its thread open and in view is one
+  # they watched: the visit stamps it now, as leaving would, so the next
+  # page's rail draws no unread dot for it, whichever page reads first.
+  # Only a tab the page has confirmed visible (`hidden: false`) on a live
+  # session stamps: an Off or stuck thread still shows its since list, and
+  # opening writes nothing until the owner starts it
+  # (ontic.runtime.session.req.since_list,
+  # ontic.web.threads.req.seen_while_visible).
+  defp watched(presence, %{
+         view: ThreadLive,
+         assigns: %{seen_at: %DateTime{} = at, hidden: false} = assigns
+       }) do
+    open = assigns[:nav_active]
+
+    Enum.map(presence, fn
+      %{
+        slug: slug,
+        unread?: true,
+        finished_at: finished,
+        agent: %{} = agent,
+        session: %{status: status}
+      } = thread
+      when open == {:thread, slug} and status != :ended ->
+        if DateTime.compare(finished, at) == :gt do
+          thread
+        else
+          Ontic.Sessions.visit(agent, at, thread.thread_id)
+          %{thread | unread?: false}
+        end
+
+      thread ->
+        thread
+    end)
+  end
+
+  defp watched(presence, _socket), do: presence
+
+  @typedoc """
+  One thread row: #thread-row-<slug> links to path. label names it (a
+  worker's ticket title), ref is a worker's ticket ref, sub is its presence
+  word, mark is `Ontic.Agents.Icon.mark_for/1`'s value and count is its
+  pending asks, tool holds and drafts (`Ontic.Agents.Presence.waiting/1`).
+  helpers are its live helpers, each a row of its own the rail draws under
+  it: slug is the helper's session id, path its thread, mark the parent's,
+  and council its seat when it sits on one, so the rail groups a council.
+  A project thread's row carries its `thread_id` and its PM's slug (`pm`);
+  a PM's row carries the project threads that sit under it (`threads`).
+  last_active_at, created_at, unread?, finished_at, repo_project? and
+  rail_pinned? come from `Ontic.Agents.Presence.threads/1`, and a project
+  or standalone thread's row carries pinned? (the owner pinned it); `Ontic.Agents.Presence.fold/2`
+  reads them to fold older project managers out of Quiet, `order/2` to
+  put each group in attention order, and the rail's Keep threads in place
+  sorts by created_at. A row whose session has used 100,000 tokens or
+  more carries `tokens`, which the rail draws as its token size.
+  """
+  @type row :: %{
+          optional(:last_active_at) => DateTime.t(),
+          optional(:created_at) => DateTime.t(),
+          optional(:unread?) => boolean(),
+          optional(:repo_project?) => boolean(),
+          optional(:rail_pinned?) => boolean(),
+          optional(:pinned?) => boolean(),
+          optional(:project) => String.t(),
+          optional(:tokens) => pos_integer(),
+          optional(:finished_at) => DateTime.t() | nil,
+          optional(:domain) => :work | :personal | nil,
+          optional(:pm) => String.t() | nil,
+          optional(:thread_id) => String.t() | nil,
+          optional(:threads) => [map()],
+          optional(:model) => String.t(),
+          optional(:run_free?) => true,
+          optional(:why) => String.t(),
+          optional(:ask) => %{kind: String.t(), text: String.t()},
+          optional(:activity_id) => String.t(),
+          optional(:activity) => String.t(),
+          optional(:turn_start) => DateTime.t(),
+          optional(:checks) => :pending | :success | :failure,
+          optional(:pr) => pos_integer(),
+          slug: String.t(),
+          label: String.t(),
+          ref: String.t() | nil,
+          sub: String.t(),
+          path: String.t(),
+          mark: Ontic.Agents.Icon.mark(),
+          presence: Presence.t(),
+          harness: atom() | nil,
+          count: non_neg_integer(),
+          helpers: [map()]
+        }
+
+  @doc """
+  The thread rows by group, from `Ontic.Agents.Presence.threads/1`: Needs
+  you, Quiet and Working, each in `order/2`'s attention order. Rows are the chat agents other than the chief of staff, whose
+  thread is Home, and the workers whose newest session is live or stuck or
+  that have a pending hold. A PM's open project threads sit under its row
+  (`threads`), and one that needs the owner sooner than its PM, or runs while
+  its PM is off, stands as its own row in its own group. The chief of staff's live helpers come under
+  "home", for the rows Home's row draws under it, and its session's token
+  size under "chief" (`chief_tokens/1`) once it reaches 100,000.
+  No worker_template or system agent and no extractor or eval session gets
+  a row (ontic.web.threads.req.thread_lists). A worker's row draws its
+  stored pick (the template tile for a row from before picks were stored)
+  and reads its ticket's title.
+
+  While the domain focus is not All, each row also carries its `domain`
+  (`OnticWeb.DomainFocus.domain_of/2`), which the rail and /threads hide
+  by; under All no row reads one, so the default focus costs no query.
+
+  A thread they opened and have not written in yet (`blank?`) gets no row
+  (ontic.web.threads.req.blank_thread). Its slug sits under "blank", so
+  the rail can light New thread while it is the open one.
+  """
+  @spec threads() :: %{String.t() => [row()]}
+  def threads, do: thread_presence() |> thread_groups(DomainFocus.get())
+
+  defp thread_presence do
+    agents = Process.delete(@shell_agents) || Agents.list()
+    Presence.threads(agents)
+  end
+
+  defp thread_groups(presence, focus) do
+    {blank, presence} = Enum.split_with(presence, &(&1[:blank?] == true))
+    {chief, threads} = Enum.split_with(presence, &(&1.slug == "chief-of-staff"))
+    lookup = if focus != :all, do: DomainFocus.lookup(focus: focus)
+    workers_by_project = live_workers_by_project(threads)
+
+    threads
+    |> Enum.map(&row(&1, lookup, workers_by_project))
+    |> nest()
+    |> Enum.group_by(&group(&1.presence))
+    |> Map.new(fn {key, rows} -> {key, order(key, rows)} end)
+    |> home(chief)
+    |> put_group("blank", Enum.map(blank, &%{slug: &1.slug}))
+  end
+
+  defp live_workers_by_project(threads) do
+    threads
+    |> Enum.filter(
+      &(&1.ref != nil and &1.presence in [:working, :waiting] and is_binary(&1[:project]))
+    )
+    |> Enum.frequencies_by(& &1.project)
+  end
+
+  # The chief's thread is Home, so its helpers and its token size draw on
+  # Home's row.
+  defp home(groups, [chief | _]) do
+    groups
+    |> put_group("home", helper_rows(chief))
+    |> put_group("chief", chief_size(chief))
+  end
+
+  defp home(groups, []), do: groups
+
+  defp chief_size(%{tokens: tokens} = chief) when is_integer(tokens),
+    do: [%{slug: chief.slug, tokens: tokens}]
+
+  defp chief_size(_chief), do: []
+
+  defp put_group(groups, _key, []), do: groups
+  defp put_group(groups, key, rows), do: Map.put(groups, key, rows)
+
+  @doc "The token size `threads/0` gives Home's row, or nil under 100,000."
+  @spec chief_tokens(%{String.t() => [row()]}) :: pos_integer() | nil
+  def chief_tokens(%{"chief" => [%{tokens: tokens} | _]}), do: tokens
+  def chief_tokens(_threads), do: nil
+
+  # Each project thread goes under its PM's row (`threads`), in the PM's
+  # group, unless it needs the owner sooner than its PM does, runs while its
+  # PM is off, or is pinned: then it stands as a row of its own in its own
+  # group, so nothing live or pinned hides under a quiet or folded PM.
+  defp nest(rows) do
+    pms = for row <- rows, is_nil(row[:pm]), row.ref == nil, into: %{}, do: {row.slug, row}
+
+    {own, nested} =
+      Enum.split_with(rows, fn row ->
+        case row[:pm] && pms[row.pm] do
+          nil -> true
+          pm -> stands_alone?(row, pm)
+        end
+      end)
+
+    under = Enum.group_by(nested, & &1.pm)
+
+    Enum.map(own, fn row ->
+      case under[row.slug] do
+        threads when is_list(threads) and is_nil(row.ref) -> Map.put(row, :threads, threads)
+        _none -> row
+      end
+    end)
+  end
+
+  defp stands_alone?(row, pm) when row.domain != pm.domain, do: true
+  defp stands_alone?(%{pinned?: true}, _pm), do: true
+  defp stands_alone?(%{presence: presence}, %{presence: :off}), do: presence != :off
+
+  defp stands_alone?(row, pm),
+    do: rank(group(row.presence)) < rank(group(pm.presence))
+
+  defp rank("needs-you"), do: 0
+  defp rank("working"), do: 1
+  defp rank("quiet"), do: 2
+
+  defp row(thread, lookup, workers_by_project) do
+    %{
+      domain: lookup && DomainFocus.domain_of(thread, lookup),
+      slug: thread.slug,
+      label: thread.name,
+      ref: thread.ref,
+      sub: Presence.word(thread.presence),
+      path: "/chat/" <> thread.slug,
+      mark: thread.mark,
+      presence: thread.presence,
+      harness: thread.harness,
+      count: thread.waiting,
+      helpers: helper_rows(thread),
+      last_active_at: thread.last_active_at,
+      created_at: thread.created_at,
+      unread?: thread.unread?,
+      finished_at: thread.finished_at,
+      repo_project?: thread.repo_project?,
+      rail_pinned?: thread.rail_pinned?
+    }
+    |> put_thread(thread)
+    |> put_project(thread)
+    |> put_tokens(thread[:tokens])
+    |> put_guard(thread)
+    |> put_delegated(thread, workers_by_project)
+    |> put_live(thread)
+  end
+
+  defp put_guard(row, thread) do
+    count = Map.get(thread, :guard_count) || 0
+    if count > 0, do: Map.put(row, :guard_count, count), else: row
+  end
+
+  defp put_delegated(row, %{ref: nil} = thread, workers_by_project) do
+    count =
+      cond do
+        # A PM whose own workers all went idle still shows its project's.
+        is_integer(thread[:delegated_count]) and thread.delegated_count > 0 ->
+          thread.delegated_count
+
+        is_nil(thread[:thread_id]) and is_binary(thread[:project]) ->
+          Map.get(workers_by_project, thread.project, 0)
+
+        true ->
+          0
+      end
+
+    waiting = thread[:delegated_waiting_count] || 0
+
+    row
+    |> then(&if(count > 0, do: Map.put(&1, :delegated_count, count), else: &1))
+    |> then(&if(waiting > 0, do: Map.put(&1, :delegated_waiting_count, waiting), else: &1))
+  end
+
+  defp put_delegated(row, _thread, _workers_by_project), do: row
+
+  # What a live row says beyond its presence, each only when set, so a
+  # quiet row grows by nothing: its session's model and Run free, why a
+  # stuck one ended, what a waiting one asks and a worker's PR checks.
+  # Take activity from the running session before the rail anchors the row's time.
+  defp put_live(row, %{presence: presence} = thread)
+       when presence in [:working, :waiting, :stuck] do
+    session = thread[:session]
+
+    [
+      model: session && session.model && Ontic.Harness.Models.short(session.model),
+      run_free?: session && session.mode == :run_free,
+      why: presence == :stuck && session && Presence.why(session.end_reason),
+      ask: thread[:ask],
+      checks: thread[:checks],
+      pr: thread[:pr]
+    ]
+    |> Enum.filter(fn {_key, value} -> value not in [nil, false] end)
+    |> Enum.into(row)
+    |> put_activity(thread)
+  end
+
+  defp put_live(row, _thread), do: row
+
+  defp put_activity(%{presence: :working} = row, %{
+         session: %{status: :running, id: id},
+         turn_start: %DateTime{} = start
+       }) do
+    Map.merge(row, %{
+      activity_id: id,
+      activity: Ontic.Runtime.Session.activity(id),
+      turn_start: start
+    })
+  end
+
+  defp put_activity(row, _thread), do: row
+
+  # The project a row belongs to, left out when its own name already says it.
+  defp put_project(row, %{project: name}) when is_binary(name) and name != row.label,
+    do: Map.put(row, :project, name)
+
+  defp put_project(row, _thread), do: row
+
+  # Only a row whose session reached 100,000 tokens carries its count
+  # (`Ontic.Agents.Presence.threads/1`), so the rest grow by nothing.
+  defp put_tokens(row, nil), do: row
+  defp put_tokens(row, tokens), do: Map.put(row, :tokens, tokens)
+
+  # Only a project thread's row carries its id and its PM, so the rows the
+  # rail keeps for agents and workers grow by nothing.
+  defp put_thread(row, %{thread_id: id, agent: agent} = thread) when is_binary(id),
+    do: Map.merge(row, %{thread_id: id, pm: agent.slug, pinned?: thread[:pinned?] == true})
+
+  defp put_thread(row, _thread), do: row
+
+  defp helper_rows(thread) do
+    for helper <- Map.get(thread, :helpers, []) do
+      %{
+        slug: helper.id,
+        title: helper[:title],
+        label: helper.label,
+        path:
+          if helper[:council] do
+            parent = if thread.slug == "chief-of-staff", do: "/", else: "/chat/" <> thread.slug
+            parent <> "?council=" <> helper.council.id
+          else
+            Ontic.Helpers.thread_path(helper.id)
+          end,
+        mark: thread.mark,
+        presence: helper.presence,
+        harness: helper.harness,
+        count: helper[:waiting] || 0,
+        council: helper[:council]
+      }
+    end
+  end
+
+  defp group(presence) when presence in [:stuck, :waiting], do: "needs-you"
+  defp group(:working), do: "working"
+  defp group(_idle_or_off), do: "quiet"
+end

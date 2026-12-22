@@ -1,0 +1,233 @@
+defmodule Ontic.Stamp do
+  @moduledoc """
+  The one way a time reads in Ontic (docs/design/STYLE.md, Copy;
+  ontic.web.shell.req.stamps): the clock alone for a time on the day it is
+  read against, which is today unless the caller names a day its page
+  already shows, the weekday within six days either side, then the date.
+  Every time a page, a toast or an item's words show goes through
+  `stamp/2`, `at/2` or `range/3` on the display clock
+  (the host clock outside connected views), so nothing days old reads as a bare "09:13".
+  The controls lint's clock_only rule refuses a clock-only strftime
+  anywhere in lib/ontic_web.
+  """
+
+  alias Ontic.Ops.LocalZone
+
+  # Each LiveView owns its display clock. Jobs keep the host clock.
+  def configure(params) do
+    choice = zone(params["zone"])
+    current = choice || zone(params["browser_zone"])
+    Process.put(__MODULE__, %{choice: choice, zone: current, twelve?: params["clock"] == "12"})
+  end
+
+  def preferences, do: Process.get(__MODULE__, %{choice: nil, zone: nil, twelve?: false})
+
+  def zone(name) when is_binary(name) and byte_size(name) in 1..100 do
+    if match?({:ok, _}, DateTime.shift_zone(DateTime.utc_now(), name, Tz.TimeZoneDatabase)),
+      do: name
+  end
+
+  def zone(_), do: nil
+
+  def wall(<<hour::binary-size(2), ":", minute::binary-size(2)>> = value) do
+    with true <- preferences().twelve?,
+         {:ok, time} <- Time.from_iso8601(hour <> ":" <> minute <> ":00") do
+      Calendar.strftime(time, "%-I:%M %p")
+    else
+      _ -> value
+    end
+  end
+
+  def wall(value), do: value
+
+  defp format(pattern) do
+    if preferences().twelve?, do: String.replace(pattern, "%H:%M", "%-I:%M %p"), else: pattern
+  end
+
+  @type time :: DateTime.t() | NaiveDateTime.t() | nil
+
+  @doc "Time left until reset, with the nearest minute on the reader's clock."
+  @spec deadline(time(), DateTime.t()) :: String.t()
+  def deadline(nil, _now), do: ""
+
+  def deadline(at, now) do
+    seconds = DateTime.diff(utc(at), now)
+
+    if seconds <= 0 do
+      "now"
+    else
+      reset = at |> utc() |> DateTime.add(30) |> local()
+
+      prefix =
+        case days(reset, now) do
+          0 -> ""
+          n when n < 7 -> String.slice(Calendar.strftime(reset, "%a"), 0, 2) <> " "
+          _ -> Calendar.strftime(reset, "%b %-d, ")
+        end
+
+      format =
+        cond do
+          not preferences().twelve? -> "%H:%M"
+          reset.minute == 0 -> "%-I%p"
+          true -> "%-I:%M%p"
+        end
+
+      "#{remaining(seconds)} (#{prefix}#{Calendar.strftime(reset, format)})"
+    end
+  end
+
+  defp remaining(seconds) when seconds < 60, do: "<1m"
+  defp remaining(seconds) when seconds < 3600, do: "#{div(seconds, 60)}m"
+
+  defp remaining(seconds) when seconds < 86400,
+    do: "#{div(seconds, 3600)}h" <> remainder_unit(rem(div(seconds, 60), 60), "m")
+
+  defp remaining(seconds),
+    do: "#{div(seconds, 86400)}d" <> remainder_unit(rem(div(seconds, 3600), 24), "h")
+
+  defp remainder_unit(0, _unit), do: ""
+  defp remainder_unit(n, unit), do: " #{n}#{unit}"
+
+  @doc ~S"""
+  A time as a label: "06:41" on `ref`'s day (today by default), "Thu 06:41"
+  within six days either side, "Nov 28, 06:41" in the same year, else
+  "Nov 28 2025, 06:41". `ref` may be a day the page already shows, such
+  as the start of the session whose turns these are. Nil reads "".
+  """
+  @spec stamp(time(), DateTime.t()) :: String.t()
+  def stamp(at, ref \\ DateTime.utc_now())
+  def stamp(nil, _ref), do: ""
+
+  def stamp(at, ref) do
+    local = local(at)
+
+    format =
+      case days(local, ref) do
+        0 -> "%H:%M"
+        d when abs(d) <= 6 -> "%a %H:%M"
+        _ -> if same_year?(local, ref), do: "%b %-d, %H:%M", else: "%b %-d %Y, %H:%M"
+      end
+
+    Calendar.strftime(local, format(format))
+  end
+
+  @doc ~S"""
+  A time inside a sentence, after a verb: "at 06:41" today, "yesterday at
+  06:41", "tomorrow at 04:00", "on Thu at 06:41" within six days either
+  side, "on Nov 28 at 06:41" in the same year, else "on Nov 28 2025 at
+  06:41". "Asked #{Stamp.at(hold.inserted_at)}." Nil reads "".
+  """
+  @spec at(time(), DateTime.t()) :: String.t()
+  def at(at, now \\ DateTime.utc_now())
+  def at(nil, _now), do: ""
+
+  def at(at, now) do
+    local = local(at)
+    clock = Calendar.strftime(local, format("%H:%M"))
+
+    case days(local, now) do
+      0 -> "at " <> clock
+      -1 -> "yesterday at " <> clock
+      1 -> "tomorrow at " <> clock
+      d when abs(d) <= 6 -> Calendar.strftime(local, "on %a at ") <> clock
+      _ -> Calendar.strftime(local, on_date(local, now)) <> clock
+    end
+  end
+
+  @doc ~S"""
+  A span: "Thu 06:41 to 07:58" when it ends on the day it started, else
+  "Thu 23:10 to Fri 01:05". The start reads against `now`, the end
+  against the start.
+  """
+  @spec range(time(), time(), DateTime.t()) :: String.t()
+  def range(from, to, now \\ DateTime.utc_now())
+  def range(from, nil, now), do: stamp(from, now)
+  def range(from, to, now), do: stamp(from, now) <> " to " <> stamp(to, utc(from))
+
+  @doc ~S"""
+  The clock alone, "06:41", for a time listed under a heading that already
+  names its day: a thread's day divider. Anything else reads `stamp/2`.
+  """
+  @spec clock(time()) :: String.t()
+  def clock(nil), do: ""
+  def clock(at), do: at |> local() |> Calendar.strftime(format("%H:%M"))
+
+  @doc ~S"""
+  A calendar date on its own: "Dec 15", or "Dec 15 2025" outside the
+  reference year. A date-only field keeps the day it names in every zone.
+  """
+  @spec date(Date.t() | String.t() | nil, DateTime.t() | Date.t()) :: String.t()
+  def date(value, ref \\ DateTime.utc_now())
+  def date(nil, _ref), do: ""
+
+  def date(value, ref) when is_binary(value) do
+    case Date.from_iso8601(value) do
+      {:ok, day} -> date(day, ref)
+      {:error, _} -> ""
+    end
+  end
+
+  def date(%Date{} = day, %Date{} = ref) do
+    Calendar.strftime(day, if(day.year == ref.year, do: "%b %-d", else: "%b %-d %Y"))
+  end
+
+  def date(%Date{} = day, ref), do: date(day, ref |> local() |> DateTime.to_date())
+
+  @doc "Today's date on the display clock, for comparing a date-only field such as a deferral."
+  @spec today() :: Date.t()
+  def today, do: DateTime.utc_now() |> local() |> DateTime.to_date()
+
+  @doc "Parses the offset-free UTC minute printed by bw history."
+  @spec parse_local(String.t()) :: {:ok, DateTime.t()} | {:error, atom()}
+  def parse_local(<<date::binary-size(10), " ", clock::binary-size(5)>>) do
+    with {:ok, minute} <- NaiveDateTime.from_iso8601(date <> "T" <> clock <> ":00") do
+      DateTime.from_naive(minute, "Etc/UTC")
+    end
+  end
+
+  def parse_local(_value), do: {:error, :invalid_format}
+
+  @doc """
+  The day a list files a time under, read against `ref` on the display
+  clock: `:today` (and anything still ahead), `:yesterday` or `:earlier`.
+  """
+  @spec day(time(), DateTime.t()) :: :today | :yesterday | :earlier
+  def day(at, ref \\ DateTime.utc_now()) do
+    case days(local(at), ref) do
+      d when d >= 0 -> :today
+      -1 -> :yesterday
+      _ -> :earlier
+    end
+  end
+
+  @doc "Whether two times fall on the same day on the display clock."
+  @spec same_day?(time(), time()) :: boolean()
+  def same_day?(a, b), do: days(local(a), b) == 0
+
+  defp on_date(local, now),
+    do: if(same_year?(local, now), do: "on %b %-d at ", else: "on %b %-d %Y at ")
+
+  # Calendar days from ref's local day to at's: -1 is the day before.
+  defp days(local, ref), do: Date.diff(DateTime.to_date(local), DateTime.to_date(local(ref)))
+
+  defp same_year?(local, ref), do: local.year == local(ref).year
+
+  @doc "An instant in the display zone, for calendar headings and dividers."
+  def local(at) do
+    at = utc(at)
+
+    {name, db} =
+      case preferences().zone do
+        nil -> {LocalZone.name(), LocalZone}
+        name -> {name, Tz.TimeZoneDatabase}
+      end
+
+    case DateTime.shift_zone(at, name, db) do
+      {:ok, local} -> local
+      {:error, _reason} -> at
+    end
+  end
+
+  defp utc(%NaiveDateTime{} = at), do: DateTime.from_naive!(at, "Etc/UTC")
+  defp utc(%DateTime{} = at), do: at
+end

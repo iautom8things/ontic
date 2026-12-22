@@ -1,0 +1,180 @@
+defmodule Ontic.Holds.DecisionAskAndRoutineTest do
+  use Ontic.RuntimeCase, async: true
+
+  @moduletag :holds
+
+  alias Ontic.{Agents, Attention, FakeHarness, Holds, Pending, Projects, Repo, Schedules, Tools}
+  alias Ontic.Agents.Presence
+  alias Ontic.Ontology.{Fact, Node}
+  alias Ontic.Sessions.Session
+  alias Ontic.Tools.Context
+
+  defp fresh_pm!(domain) do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{
+        name: "Project #{u}",
+        slug: "proj-#{u}",
+        domain: domain
+      })
+
+    {:ok, pm} = Ontic.Projects.Lead.ensure(:owner, project)
+    {project, pm}
+  end
+
+  defp ctx_for(session), do: Context.for_session(Repo.get!(Session, session))
+
+  test "decisions.ask opens a hold, answers into a confirmed agreement, supersedes cleanly, and supports dismissal",
+       %{log: log} do
+    {project, pm} = fresh_pm!(:work)
+    sid = start!(pm)
+    ctx = ctx_for(sid)
+
+    assert {:ok, result} =
+             Tools.call(ctx, "decisions.ask", %{
+               "topic" => "Cache eviction policy",
+               "question" => "Should Cedar use LRU or TTL-based eviction for session tokens?",
+               "options" => [
+                 %{"label" => "TTL 15m", "summary" => "Predictable memory ceiling"},
+                 %{"label" => "LRU 10k", "summary" => "Hot sessions stay warm"}
+               ],
+               "recommendation" => "TTL 15m — simpler invalidation during deploys",
+               "impact" => "Affects atl-42 worker and Redis memory budget"
+             })
+
+    assert %{hold_id: hold_id, hold: "h-" <> _, status: "pending", topic: "Cache eviction policy"} =
+             result
+
+    hold = Holds.get(hold_id)
+    assert hold.kind == :decision_ask
+    assert hold.status == :pending
+    assert hold.project_id == project.id
+    assert Presence.waiting({:chat, pm.id}) >= 1
+
+    state = Attention.state(cards: [], agents: false, fleet: false)
+    assert Enum.any?(state.decision_asks, &(&1.data.hold.id == hold.id))
+    assert Enum.any?(state.rows, &(&1.kind == :decision_ask and &1.data.hold.id == hold.id))
+
+    assert {:error, :not_offered} = Holds.approve(:owner, hold.id)
+
+    assert {:ok, %{hold: decided, fact: %Fact{} = fact, node: %Node{} = node}} =
+             Holds.answer_decision(hold.id, "TTL 15m", "Keep deploys stateless")
+
+    assert decided.status == :approved
+    assert decided.result =~ "TTL 15m"
+    assert decided.result =~ "[[#{fact.ref}]]"
+    assert node.kind_key == "decision"
+    assert node.project_id == project.id
+    assert fact.predicate == "agreement"
+    assert fact.review == :confirmed
+    assert fact.value == "TTL 15m"
+    assert Pending.open_for(:hold, "hold_id", hold.id) == []
+    assert {:error, :decided} = Holds.answer_decision(hold.id, "LRU 10k")
+
+    assert eventually(fn ->
+             FakeHarness.prompts(log)
+             |> Enum.any?(fn prompt ->
+               text = prompt["text"] || ""
+
+               text =~ "[Ontic: decision answered]" and text =~ "[[#{fact.ref}]]" and
+                 text =~ "TTL 15m"
+             end)
+           end)
+
+    assert {:ok, %{hold_id: second_id}} =
+             Tools.call(ctx, "decisions.ask", %{
+               "topic" => "Cache eviction policy",
+               "question" => "Switch to LRU after memory upgrade?",
+               "options" => ["LRU 10k", "Keep TTL 15m"]
+             })
+
+    assert {:ok, %{fact: second_fact}} = Holds.answer_decision(second_id, "LRU 10k")
+    assert Repo.reload!(fact).status == :replaced
+    assert Repo.reload!(fact).replaced_by_id == second_fact.id
+
+    assert {:ok, %{hold_id: dismiss_id}} =
+             Tools.call(ctx, "decisions.ask", %{
+               "topic" => "Retry backoff",
+               "question" => "Use jitter?",
+               "options" => ["Yes", "No"]
+             })
+
+    assert {:ok, denied} = Holds.deny(:owner, dismiss_id, "Decide this yourself")
+    assert denied.status == :denied
+
+    assert eventually(fn ->
+             FakeHarness.prompts(log)
+             |> Enum.any?(fn prompt ->
+               text = prompt["text"] || ""
+               text =~ "[Ontic: decision dismissed]" and text =~ "Decide this yourself"
+             end)
+           end)
+  end
+
+  test "routines.propose blocks cross-domain targets and one-tap approve creates the Schedule and wakes the PM",
+       %{log: log} do
+    {_project, pm} = fresh_pm!(:work)
+    sid = start!(pm)
+    ctx = ctx_for(sid)
+
+    chief = Agents.get("chief-of-staff")
+
+    assert {:error, msg} =
+             Tools.call(ctx, "routines.propose", %{
+               "name" => "Cross-domain sweep",
+               "prompt" => "Check personal inbox",
+               "cron" => "0 9 * * *",
+               "agent_slug" => chief.slug
+             })
+
+    assert msg =~ "personal domain"
+
+    assert {:ok, proposed} =
+             Tools.call(ctx, "routines.propose", %{
+               "name" => "Cedar Jira and Slack sweep",
+               "prompt" => "Check Jira blockers and Slack threads for Cedar.",
+               "interval_hours" => 2,
+               "delivery" => "own_thread",
+               "reason" => "Catch urgent blockers every two hours"
+             })
+
+    assert %{
+             hold_id: hold_id,
+             hold: "h-" <> _,
+             status: "pending",
+             cron: "0 */2 * * *",
+             agent: slug
+           } = proposed
+
+    assert slug == pm.slug
+
+    hold = Holds.get(hold_id)
+    assert hold.kind == :routine_proposal
+    assert hold.status == :pending
+
+    state = Attention.state(cards: [], agents: false, fleet: false)
+    assert Enum.any?(state.routine_proposals, &(&1.data.hold.id == hold.id))
+    assert Enum.any?(state.rows, &(&1.kind == :routine_proposal and &1.data.hold.id == hold.id))
+
+    assert {:ok, approved} = Holds.approve(:owner, hold.id)
+    assert approved.status == :approved
+    schedule_id = approved.payload["schedule_id"]
+    assert is_binary(schedule_id)
+
+    schedule = Schedules.get(schedule_id)
+    assert schedule.name == "Cedar Jira and Slack sweep"
+    assert schedule.cron == "0 */2 * * *"
+    assert schedule.agent_id == pm.id
+    assert schedule.enabled == true
+    assert schedule.next_run_at != nil
+
+    assert eventually(fn ->
+             FakeHarness.prompts(log)
+             |> Enum.any?(fn prompt ->
+               text = prompt["text"] || ""
+               text =~ "[Ontic: routine approved]" and text =~ schedule_id
+             end)
+           end)
+  end
+end

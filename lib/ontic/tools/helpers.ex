@@ -1,0 +1,128 @@
+defmodule Ontic.Tools.Helpers do
+  @moduledoc """
+  `helpers.ask` and `helpers.council` start helpers. `helpers.settle` ends one.
+  The Triage PM grants all three through `helpers.*`.
+  Each call goes through `Ontic.Helpers` with the calling
+  session as the helper's parent. The description lists each harness's
+  fallback models and effort levels from `Ontic.Harness.Models`.
+  """
+  @behaviour Ontic.Tools
+
+  import Ontic.Tools.Schema
+
+  alias Ontic.Harness.Models
+  alias Ontic.Helpers
+
+  @impl Ontic.Tools
+  def tools do
+    model =
+      str(
+        "Defaults to the profile's first visible model. If the profile lists none, the harness's first fallback model is the default."
+      )
+
+    effort = enum(Models.levels(), "Pick a level the model supports or omit for its default.")
+
+    [
+      tool(
+        "helpers.settle",
+        "End a helper you started, even before it answers. Its transcript stays available.",
+        %{
+          "session_id" => str("The helper session id returned by helpers.ask or helpers.council.")
+        },
+        ["session_id"]
+      ),
+      tool(
+        "helpers.ask",
+        "Spin up, launch or start another agent for a check, a review, a critique or a second opinion, on any harness, model and effort level. Use it whenever #{Ontic.Identity.display_name()} asks for another agent or another model's view. It runs as its own Ontic session on your project, reads your thread with conversations.read when the brief says so, and answers once: its answer comes back to you as a message when it finishes, so end your turn after you ask. Prefer workers.start for code work on a bw ticket; use helpers.ask as a fallback for focused unblocking when workers.start is broken or blocked. #{choices()}.",
+        %{
+          "topic" =>
+            str(
+              "Give the helper a short topic such as PR 310 Round 1 review so its thread stands out in the sidebar. Optional, one line. Omit it to show the model and effort. Keep secrets and brief text out of the topic."
+            ),
+          "brief" =>
+            str(
+              "What to check or answer, and what to send back: the claims, the files or the question, and the shape of the answer."
+            ),
+          "harness" => enum(Enum.map(Models.harnesses(), &Atom.to_string/1), "Where it runs."),
+          "model" => model,
+          "effort" => effort,
+          "profile" =>
+            str(
+              "Default: yours when the harness is yours, else the harness's first profile that may run your project. Antigravity runs on personal."
+            )
+        },
+        ["brief", "harness"]
+      ),
+      tool(
+        "helpers.council",
+        "Ask a council: 2 to #{Helpers.council_max()} agents answer one brief side by side, on any mix of harnesses, models and effort levels, each in its own Ontic session. Use it when #{Ontic.Identity.display_name()} asks for several views at once, a panel, a vote or a debate. Their answers come back to you as one message once every member has finished, so end your turn after you ask. #{choices()}.",
+        %{
+          "topic" =>
+            str(
+              "What the council is about, in one line. It shows on each member's thread, so keep secrets out of it."
+            ),
+          "brief" => str("What every member checks or answers, and the shape of the answer."),
+          "members" =>
+            objects(
+              %{
+                "harness" =>
+                  enum(Enum.map(Models.harnesses(), &Atom.to_string/1), "Where it runs."),
+                "model" => model,
+                "effort" => effort,
+                "profile" => str("Default: as for helpers.ask."),
+                "role" =>
+                  str(
+                    "Optional: the angle this member takes, in one line, such as skeptic or security reviewer."
+                  )
+              },
+              "2 to #{Helpers.council_max()} members.",
+              ["harness"]
+            )
+        },
+        ["topic", "brief", "members"]
+      )
+    ]
+  end
+
+  defp choices do
+    "Each profile can offer other models. Effort levels vary by model. Fallback models: #{models()}. Harness effort levels: #{efforts()}"
+  end
+
+  defp models do
+    Enum.map_join(Models.harnesses(), "; ", fn h ->
+      "#{Models.name(h)} #{Enum.join(Models.models(h), ", ")}"
+    end)
+  end
+
+  defp efforts do
+    Enum.map_join(Models.harnesses(), "; ", fn h ->
+      "#{Models.name(h)} #{Models.sentence(Models.efforts(h))}"
+    end)
+  end
+
+  @impl Ontic.Tools
+  def call("helpers.settle", args, ctx) do
+    with {:ok, id} <- required(args, "session_id") do
+      Helpers.settle(ctx, id)
+    end
+  end
+
+  def call("helpers.ask", args, ctx) do
+    Helpers.ask(ctx.session, %{
+      topic: args["topic"],
+      brief: args["brief"],
+      harness: args["harness"],
+      model: optional(args, "model"),
+      effort: optional(args, "effort"),
+      profile: optional(args, "profile")
+    })
+  end
+
+  def call("helpers.council", args, ctx) do
+    Helpers.council(ctx.session, %{
+      topic: args["topic"],
+      brief: args["brief"],
+      members: args["members"]
+    })
+  end
+end

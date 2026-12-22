@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Builds and installs Ontic.app (io.ontic.desktop), the desktop window onto
+# Ontic, from macos/OnticApp. See docs/macos-app.md.
+#
+# The bundle carries a hash of its sources in Contents/Resources/source.sha256,
+# sealed by its signature. A run with the same sources and a valid signature
+# changes nothing, so macOS keeps the same app identity across runs. Anything
+# else builds a fresh bundle beside the destination and swaps it in as one
+# filesystem operation.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: bin/ontic-app-install [--dest DIR] [--src DIR] [--no-register] [--relaunch]
+
+Builds Ontic.app and installs it to ~/Applications/Ontic.app.
+
+  --dest DIR      Install into DIR instead (also ONTIC_APP_DIR).
+  --src DIR       Build from DIR instead of macos/OnticApp.
+  --no-register   Skip registering the app with LaunchServices.
+  --relaunch      Quit a running Ontic.app after the install and open the new one.
+  -h, --help      Print this help.
+EOF
+}
+
+export LC_ALL=C
+
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+SRC="$ROOT/macos/OnticApp"
+DEST_DIR="${ONTIC_APP_DIR:-$HOME/Applications}"
+REGISTER=1
+RELAUNCH=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dest)
+      [ $# -ge 2 ] || { echo "ontic-app-install: --dest needs a directory" >&2; exit 2; }
+      DEST_DIR="$2"
+      shift 2
+      ;;
+    --src)
+      [ $# -ge 2 ] || { echo "ontic-app-install: --src needs a directory" >&2; exit 2; }
+      SRC="$2"
+      shift 2
+      ;;
+    --no-register) REGISTER=0; shift ;;
+    --relaunch) RELAUNCH=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) echo "ontic-app-install: unknown option $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+if [ "$(uname -s)" != Darwin ]; then
+  echo "ontic-app-install: Ontic.app builds on macOS only" >&2
+  exit 1
+fi
+
+for tool in /usr/bin/swiftc /usr/bin/codesign /usr/bin/iconutil /usr/bin/clang /usr/bin/plutil; do
+  [ -x "$tool" ] || { echo "ontic-app-install: $tool is missing; run xcode-select --install" >&2; exit 1; }
+done
+
+[ -f "$SRC/Info.plist" ] || { echo "ontic-app-install: no Info.plist in $SRC" >&2; exit 1; }
+
+mkdir -p "$DEST_DIR"
+DEST_DIR="$(cd "$DEST_DIR" && pwd)"
+APP="$DEST_DIR/Ontic.app"
+EXECUTABLE="Contents/MacOS/Ontic"
+STAMP="Contents/Resources/source.sha256"
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+
+say() { printf 'ontic-app-install: %s\n' "$*"; }
+
+# One SHA-256 over the plist, every app source and this script, by name and
+# content in a fixed order. Tests/ is not part of the app.
+source_hash() {
+  local file
+  for file in "$SRC/Info.plist" "$SRC"/*.swift "$SELF"; do
+    printf '%s\n' "${file##*/}"
+    shasum -a 256 <"$file" | awk '{ print $1 }'
+  done | shasum -a 256 | awk '{ print $1 }'
+}
+
+up_to_date() {
+  [ -x "$APP/$EXECUTABLE" ] &&
+    [ "$(cat "$APP/$STAMP" 2>/dev/null)" = "$1" ] &&
+    /usr/bin/codesign --verify --strict "$APP" 2>/dev/null
+}
+
+app_sources() {
+  local file
+  for file in "$SRC"/*.swift; do
+    [ "${file##*/}" = IconGenerator.swift ] || printf '%s\n' "$file"
+  done
+}
+
+build_bundle() {
+  local stage="$1" hash="$2" bundle="$1/Ontic.app" sources=()
+  local target
+  target="$(uname -m)-apple-macos14.0"
+
+  mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+  /usr/bin/plutil -lint -s "$SRC/Info.plist"
+  cp "$SRC/Info.plist" "$bundle/Contents/Info.plist"
+
+  while IFS= read -r file; do sources+=("$file"); done < <(app_sources)
+  /usr/bin/swiftc -swift-version 6 -O -target "$target" -o "$bundle/$EXECUTABLE" "${sources[@]}"
+
+  /usr/bin/swiftc -swift-version 6 -O -target "$target" -o "$stage/icon-generator" "$SRC/IconGenerator.swift"
+  "$stage/icon-generator" "$stage/Ontic.iconset"
+  /usr/bin/iconutil -c icns -o "$bundle/Contents/Resources/Ontic.icns" "$stage/Ontic.iconset"
+
+  printf '%s\n' "$hash" >"$bundle/$STAMP"
+  /usr/bin/codesign --force --sign - --identifier io.ontic.desktop "$bundle"
+  /usr/bin/codesign --verify --strict "$bundle"
+}
+
+# Puts the new bundle in place as one filesystem operation. A bundle already
+# there needs a directory exchange (renamex_np with RENAME_SWAP); the old one
+# then sits in the stage and goes with it.
+swap_into_place() {
+  local stage="$1" bundle="$1/Ontic.app"
+  if [ ! -e "$APP" ] && [ ! -L "$APP" ]; then
+    mv "$bundle" "$APP"
+    return
+  fi
+
+  /usr/bin/clang -O2 -Wall -Wextra -x c -o "$stage/swap" - <<'C'
+#include <stdio.h>
+
+int main(int argc, char **argv)
+{
+    if (argc != 3)
+        return 1;
+    if (renamex_np(argv[1], argv[2], RENAME_SWAP) == 0)
+        return 0;
+    perror("install Ontic.app");
+    return 1;
+}
+C
+  "$stage/swap" "$bundle" "$APP"
+}
+
+running_pids() {
+  pgrep -f -- "$APP/$EXECUTABLE" || true
+}
+
+relaunch() {
+  local pids pid tries=0
+  pids="$(running_pids)"
+  if [ -z "$pids" ]; then
+    return
+  fi
+
+  # Ontic.app quits the normal way on SIGTERM, so WebKit saves cookies and drafts.
+  for pid in $pids; do kill -TERM "$pid" 2>/dev/null || true; done
+  while [ -n "$(running_pids)" ] && [ "$tries" -lt 50 ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  /usr/bin/open "$APP"
+  say "reopened Ontic"
+}
+
+register() {
+  [ "$REGISTER" = 1 ] || return 0
+  case "$DEST_DIR" in
+    "$HOME/Applications" | /Applications) ;;
+    *) return 0 ;;
+  esac
+  [ -x "$LSREGISTER" ] && "$LSREGISTER" -f "$APP" || true
+}
+
+HASH="$(source_hash)"
+
+if up_to_date "$HASH"; then
+  say "$APP is up to date"
+  exit 0
+fi
+
+STAGE="$(mktemp -d "$DEST_DIR/.ontic-app.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+
+build_bundle "$STAGE" "$HASH"
+swap_into_place "$STAGE"
+register
+say "installed $APP"
+
+if [ "$RELAUNCH" = 1 ]; then
+  relaunch
+elif [ -n "$(running_pids)" ]; then
+  say "Ontic is open on the old build. Quit it with Cmd+Q and open it again to use this one."
+fi

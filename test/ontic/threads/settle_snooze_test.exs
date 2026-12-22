@@ -1,0 +1,156 @@
+defmodule Ontic.Threads.SettleSnoozeTest do
+  # T3C: Settle and Snooze are two times on a thread. Presence tucks the
+  # row away while nothing needs the owner there, a message brings a settled
+  # thread back, SnoozeWake brings a snoozed one back at its time, and a
+  # worktree thread settles when its watched PR merges.
+  use Ontic.RuntimeCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
+
+  @moduletag :runtime
+
+  import Ontic.ToolsHelpers, only: [session!: 2]
+
+  alias Ontic.{Agents, Ledger, PrWatcher, Repo, Threads}
+  alias Ontic.Agents.Presence
+  alias Ontic.Holds.Hold
+  alias Ontic.Jobs.SnoozeWake
+  alias Ontic.PrWatcher.Watch
+  alias Ontic.Threads.Thread
+
+  setup %{seeded: s} do
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
+    {:ok, thread} = Threads.create(s.triage, %{title: "Fix login"}, by: :owner)
+    %{thread: thread}
+  end
+
+  defp listed?(thread),
+    do: Enum.any?(Presence.threads(Agents.list()), &(&1.key == {:thread, thread.id}))
+
+  defp hold!(agent, session) do
+    {:ok, {_change, hold}} =
+      Ledger.transact({:system, :test}, "A hold", fn _change ->
+        {:ok,
+         Repo.insert!(%Hold{
+           n: 9901,
+           ref: "h-9901",
+           kind: :ask,
+           tool: "Bash",
+           target: "mix test",
+           payload: %{},
+           status: :pending,
+           agent_id: agent.id,
+           session_id: session.id
+         })}
+      end)
+
+    hold
+  end
+
+  @tag spec: "ontic.web.threads.req.settle_snooze"
+  test "a hold or a stuck end always shows a tucked thread", %{seeded: s, thread: thread} do
+    {:ok, _settled} = Threads.settle(thread)
+    refute listed?(thread)
+
+    session = session!(s.pm, %{thread_id: thread.id, status: :ended, end_reason: :crashed})
+    assert listed?(thread)
+
+    Repo.update!(Ecto.Changeset.change(session, end_reason: :ended_by_owner))
+    refute listed?(thread)
+
+    live = session!(s.pm, %{thread_id: thread.id, status: :idle})
+    hold!(s.pm, live)
+
+    assert [%{presence: :waiting}] =
+             for(r <- Presence.threads(Agents.list()), r.key == {:thread, thread.id}, do: r)
+  end
+
+  @tag spec: "ontic.runtime.session.req.thread_settle_snooze"
+  test "snooze tucks the thread until its time and SnoozeWake brings it back", %{thread: thread} do
+    key = {:thread, thread.id}
+    past = DateTime.add(DateTime.utc_now(), -60)
+    assert Threads.snooze(thread, past) == {:error, :past}
+    refute_enqueued(worker: SnoozeWake)
+
+    until = DateTime.add(DateTime.utc_now(), 3600)
+    {:ok, snoozed} = Threads.snooze(thread, until)
+    assert_receive {:thread_changed, ^key}
+    assert_enqueued(worker: SnoozeWake, args: %{thread_id: thread.id}, scheduled_at: until)
+    refute listed?(thread)
+
+    # The job before its time leaves a later snooze alone.
+    assert :ok = SnoozeWake.perform(%Oban.Job{args: %{"thread_id" => thread.id}})
+    assert Repo.get!(Thread, thread.id).snoozed_until
+
+    Repo.update!(Ecto.Changeset.change(snoozed, snoozed_until: past))
+    assert listed?(thread)
+    assert :ok = perform_job(SnoozeWake, %{thread_id: thread.id})
+    assert_receive {:thread_changed, ^key}
+    assert Repo.get!(Thread, thread.id).snoozed_until == nil
+  end
+
+  @tag spec: "ontic.runtime.session.req.thread_settle_snooze"
+  test "a worktree thread settles when its watched PR merges and nothing waits on the owner",
+       %{seeded: s} do
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{
+        name: "Worktree Settle App",
+        slug: "worktree-settle-app",
+        domain: :work,
+        repo_key: "northwind/worktree-settle"
+      })
+
+    {:ok, project} = Ontic.Projects.update(:owner, project, %{lead_agent_id: s.pm.id})
+    {:ok, thread} = Threads.create(project, %{title: "Fix login"}, by: :owner)
+
+    watch = %Watch{
+      target_kind: :thread,
+      target_ref: thread.id,
+      repo_slug: "northwind/worktree-settle",
+      pr_number: 7,
+      details: %{"head_ref" => "fix/login"}
+    }
+
+    now = DateTime.utc_now()
+
+    # A thread with no worktree stays as it is.
+    assert PrWatcher.merged!(watch, now) == :ok
+    assert Repo.get!(Thread, thread.id).settled_at == nil
+
+    # A pending worktree does not settle.
+    pending_bound =
+      Repo.update!(
+        Ecto.Changeset.change(thread,
+          worktree: "/tmp/app-x",
+          worktree_branch: "fix/login",
+          worktree_state: :pending
+        )
+      )
+
+    assert PrWatcher.merged!(watch, now) == :ok
+    assert Repo.get!(Thread, thread.id).settled_at == nil
+
+    bound =
+      Repo.update!(Ecto.Changeset.change(pending_bound, worktree_state: :ready))
+
+    # A watch with nil repo_slug or a different head branch fails closed and does not settle.
+    assert PrWatcher.merged!(%{watch | repo_slug: nil}, now) == :ok
+    assert Repo.get!(Thread, thread.id).settled_at == nil
+
+    assert PrWatcher.merged!(%{watch | details: %{"head_ref" => "feat/other-pr"}}, now) == :ok
+    assert Repo.get!(Thread, thread.id).settled_at == nil
+
+    live = session!(s.pm, %{thread_id: bound.id, status: :idle})
+    hold = hold!(s.pm, live)
+    assert PrWatcher.merged!(watch, now) == :ok
+    assert Repo.get!(Thread, thread.id).settled_at == nil
+
+    {:ok, _hold} =
+      Ledger.transact({:system, :test}, "Decide the hold", fn _change ->
+        {:ok, Repo.update!(Ecto.Changeset.change(hold, status: :denied))}
+      end)
+
+    assert PrWatcher.merged!(watch, now) == :ok
+    assert Repo.get!(Thread, thread.id).settled_at
+    assert_receive {:thread_changed, {:thread, id}} when id == thread.id
+  end
+end

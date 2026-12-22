@@ -1,0 +1,153 @@
+defmodule Ontic.MixProject do
+  use Mix.Project
+
+  def project do
+    [
+      app: :ontic,
+      # rel/env.sh.eex disables distribution for every release command.
+      releases: [
+        ontic: [
+          cookie: "ontic_distribution_disabled",
+          steps: [:assemble, &stamp_otp/1, &Ontic.Bw.Distribution.package/1]
+        ]
+      ],
+      version: "0.1.6",
+      elixir: "~> 1.19",
+      elixirc_paths: elixirc_paths(Mix.env()),
+      start_permanent: Mix.env() == :prod,
+      aliases: aliases(),
+      deps: deps(),
+      compilers: [:phoenix_live_view] ++ Mix.compilers(),
+      listeners: [Phoenix.CodeReloader],
+      # Probe tests run only when a tier test names them; the default run skips them.
+      test_ignore_filters: [&String.starts_with?(&1, "test/lint/probes/")]
+    ]
+  end
+
+  # Mix ships the ERTS version but omits the OTP patch level.
+  defp stamp_otp(release) do
+    source =
+      Path.join([to_string(:code.root_dir()), "releases", System.otp_release(), "OTP_VERSION"])
+
+    File.cp!(source, Path.join(release.version_path, "OTP_VERSION"))
+    release
+  end
+
+  # Configuration for the OTP application.
+  #
+  # Type `mix help compile.app` for more information.
+  def application do
+    [
+      mod: {Ontic.Application, []},
+      extra_applications: [:logger, :runtime_tools]
+    ]
+  end
+
+  def cli do
+    [
+      preferred_envs: [precommit: :test, "test.run": :test]
+    ]
+  end
+
+  # Specifies which paths to compile per environment.
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+
+  # A private checkout keeps its host's own files in ops/overlay, and the ship
+  # step moves them into place in the source it extracts. An extracted source
+  # that still has them would ship the public defaults. A checkout may build
+  # with those, as the host tests and the release workflow do.
+  defp elixirc_paths(:prod) do
+    if File.dir?("ops/overlay") and not File.exists?(".git") do
+      Mix.raise(
+        "ops/overlay is not applied. Run bin/ontic-ship install-controller, then ship again."
+      )
+    end
+
+    ["lib"]
+  end
+
+  defp elixirc_paths(_), do: ["lib"]
+
+  # Specifies your project dependencies.
+  #
+  # Type `mix help deps` for examples and options.
+  defp deps do
+    [
+      {:phoenix, "~> 1.8.4"},
+      {:tz, "~> 0.28"},
+      {:phoenix_ecto, "~> 4.5"},
+      {:ecto_sql, "~> 3.13"},
+      {:postgrex, ">= 0.0.0"},
+      {:phoenix_html, "~> 4.1"},
+      {:phoenix_live_reload, "~> 1.2", only: :dev},
+      {:phoenix_live_view, "~> 1.1.0"},
+      {:lazy_html, ">= 0.1.0", only: :test},
+      {:phoenix_live_dashboard, "~> 0.8.3"},
+      {:esbuild, "~> 0.10", runtime: Mix.env() == :dev},
+      {:tailwind, "~> 0.3", runtime: Mix.env() == :dev},
+      {:heroicons,
+       github: "tailwindlabs/heroicons",
+       tag: "v2.2.0",
+       sparse: "optimized",
+       app: false,
+       compile: false,
+       depth: 1},
+      {:swoosh, "~> 1.16"},
+      {:req, "~> 0.5"},
+      {:telemetry_metrics, "~> 1.0"},
+      {:telemetry_poller, "~> 1.0"},
+      {:gettext, "~> 1.0"},
+      {:jason, "~> 1.2"},
+      {:dns_cluster, "~> 0.2.0"},
+      {:bandit, "~> 1.5"},
+      {:bcrypt_elixir, "~> 3.3"},
+      # Oban OSS from hexpm on the Basic engine; never the Pro repo.
+      {:oban, "~> 2.20"},
+      {:erlexec, "~> 2.2"},
+      {:mdex, "~> 0.15"},
+      {:ancora, "~> 1.3", only: [:dev, :test], runtime: false}
+    ]
+  end
+
+  # Aliases are shortcuts or tasks specific to the current project.
+  # For example, to install project dependencies and perform other setup tasks, run:
+  #
+  #     $ mix setup
+  #
+  # See the documentation for `Mix` for more info on aliases.
+  defp aliases do
+    [
+      setup: ["deps.get", "assets.build", "ontic.dev.setup"],
+      "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],
+      "ecto.reset": ["ecto.drop", "ecto.setup"],
+      test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
+      "test.run": ["test"],
+      # ontic.tailwind.sign re-signs Tailwind's macOS binary, which macOS
+      # otherwise kills on launch. assets.build and assets.deploy start here.
+      "assets.setup": [
+        "tailwind.install --if-missing",
+        "ontic.tailwind.sign",
+        "esbuild.install --if-missing"
+      ],
+      "assets.build": ["compile", "assets.setup", "tailwind ontic", "esbuild ontic"],
+      "assets.deploy": [
+        "assets.setup",
+        "tailwind ontic --minify",
+        "esbuild ontic --minify",
+        "phx.digest"
+      ],
+      # The CI gate. The test step excludes :host, :concurrency and :e2e
+      # (test/test_helper.exs); make gates-host and make e2e run those.
+      precommit: [
+        "compile --warnings-as-errors",
+        "deps.unlock --check-unused",
+        "format --check-formatted",
+        "ontic.lint.migrations",
+        "ontic.lint.literals",
+        "ontic.lint.tests",
+        "spec.validate",
+        "test"
+      ]
+    ]
+  end
+end

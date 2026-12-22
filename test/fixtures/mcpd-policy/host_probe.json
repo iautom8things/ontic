@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-08",
+  "host": "homebox",
+  "setup": "An installed mcpd release on a scratch loopback listener with only mcpd-selftest mounted. The probe counted pending cards in that daemon's log and recorded live harness event metadata.",
+  "codex_read": {
+    "version": "0.174.0",
+    "transport": "app-server",
+    "approval_policy": "untrusted",
+    "tool": "mcpd-selftest.whoami",
+    "completed": true,
+    "elicitation_requests": 0
+  },
+  "claude_child": {
+    "version": "2.1.339",
+    "tool": "mcpd-selftest.gated_echo",
+    "child_tool_call_seen": true,
+    "pending_cards": 1
+  },
+  "codex_child": {
+    "version": "0.174.0",
+    "tool": "mcpd-selftest.gated_echo",
+    "child_tool_call_seen": true,
+    "elicitation_requests": 0,
+    "pending_cards": 1
+  },
+  "cleanup": "The probe stopped both clients and the scratch daemon with the cards still pending."
+}

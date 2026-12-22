@@ -1,0 +1,37 @@
+{
+  "about": "A tools/call of the read tool slack_unreads as mcpd answers it on POST /mcp/slack, as client ontic. The result text is the pretty JSON mcpd's slack plugin prints for slack_unreads (mcpd test/plugins/slack/tools_test.exs). mcpd has no Ontic golden for its read tools yet; D1 pins M's card API goldens under test/fixtures/mcpd/.",
+  "request": {
+    "method": "POST",
+    "path": "/mcp/slack",
+    "headers": {
+      "x-mcpd-client": "ontic",
+      "x-mcpd-token": "{token}"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "tools/call",
+      "params": {
+        "name": "slack_unreads",
+        "arguments": {}
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"channels\": [\n    {\n      \"id\": \"C1\",\n      \"mention_count\": 0,\n      \"unread_count\": 3\n    },\n    {\n      \"id\": \"D1\",\n      \"mention_count\": 1,\n      \"unread_count\": 1\n    }\n  ]\n}"
+          }
+        ],
+        "isError": false
+      }
+    }
+  }
+}

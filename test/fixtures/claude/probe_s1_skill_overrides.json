@@ -1,0 +1,24 @@
+{
+  "version": "2.1.339",
+  "request": "control_request initialize",
+  "settings.json": {
+    "skillOverrides": {
+      "s1-existing-off": "off",
+      "s1-keep": "on"
+    }
+  },
+  "settingsOverride": {
+    "skillOverrides": {
+      "s1-launch-off": "off"
+    }
+  },
+  "commands": {
+    "baseline": [
+      "s1-keep",
+      "s1-launch-off"
+    ],
+    "withOverride": [
+      "s1-keep"
+    ]
+  }
+}

@@ -1,0 +1,156 @@
+#!/usr/bin/env perl
+# bin/ontic-test-lock: keeps a ship gate's tests and the test runs in other
+# worktrees of the same checkout from sharing the Mac
+# (ontic.deploy.req.gate_holds_test_runs).
+#
+#   bin/ontic-test-lock shared            test/test_helper.exs, before ExUnit starts
+#   bin/ontic-test-lock exclusive CMD...  bin/ontic-ship, around make gates and gates-host
+#
+# Both lock two files in the git common dir, which every worktree shares. A
+# test run takes the turnstile, takes the run lock shared, then lets the
+# turnstile go: it waits while a gate runs and never waits on another test
+# run. A gate keeps the turnstile, so no test run starts, and takes the run
+# lock exclusively, which waits for the running ones to end.
+#
+# shared prints "locked" once it holds the run lock and holds it until its
+# stdin closes, so the BEAM that opened it as a port holds it until it exits.
+# With ONTIC_TEST_LOCK=held, as inside a gate or another test run, it prints
+# "locked" at once and holds nothing. Its other lines are for the person
+# waiting.
+#
+# exclusive runs CMD with ONTIC_TEST_LOCK=held and exits with CMD's status.
+# When test runs still hold the run lock after ONTIC_TEST_LOCK_TIMEOUT seconds
+# (default 1200), it names their checkouts and exits 75 without running CMD.
+#
+# Outside a git checkout there is nothing to share: shared prints "locked"
+# and exclusive runs CMD.
+use strict;
+use warnings;
+use Cwd qw(abs_path getcwd);
+use Fcntl qw(:flock);
+use File::Basename qw(dirname);
+use IO::Handle;
+use POSIX qw(strftime _exit);
+use Time::HiRes qw(sleep time);
+
+$| = 1;
+my ($mode, @cmd) = @ARGV;
+$mode //= "";
+die "usage: ontic-test-lock shared | ontic-test-lock exclusive CMD...\n"
+  unless ($mode eq "shared" && !@cmd) || ($mode eq "exclusive" && @cmd);
+
+# The checkout this script sits in, whatever repository a git hook names.
+my $root = dirname(dirname(abs_path($0)));
+my ($common) = do {
+  delete local @ENV{qw(GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE)};
+  capture("git", "-C", $root, "rev-parse", "--git-common-dir");
+};
+$common = "$root/$common" if defined $common && $common !~ m{\A/};
+
+$mode eq "shared" ? shared() : exclusive();
+
+sub shared {
+  my $run;
+  if (defined $common && ($ENV{ONTIC_TEST_LOCK} // "") ne "held") {
+    my $turnstile = lock_file("turnstile");
+    unless (flock($turnstile, LOCK_EX | LOCK_NB)) {
+      print "ontic-test-lock: waiting for the ship gate", gate(), " to finish before these tests start\n";
+      flock($turnstile, LOCK_EX) or die "ontic-test-lock: $!\n";
+    }
+    $run = lock_file("run");
+    flock($run, LOCK_SH) or die "ontic-test-lock: $!\n";
+    close($turnstile);
+  }
+  print "locked\n";
+  1 while sysread(STDIN, my $buffer, 4096);
+}
+
+sub exclusive {
+  my ($turnstile, $run);
+  if (defined $common) {
+    my $timeout = $ENV{ONTIC_TEST_LOCK_TIMEOUT} // 1200;
+    $turnstile = lock_file("turnstile", 1);
+    flock($turnstile, LOCK_EX) or die "ontic-test-lock: $!\n";
+    truncate($turnstile, 0);
+    print $turnstile "pid $$ in ", getcwd(), " since ", strftime("%H:%M UTC", gmtime), "\n";
+    $turnstile->flush;
+    $run = lock_file("run", 1);
+    my ($start, $next) = (time, 0);
+    until (flock($run, LOCK_EX | LOCK_NB)) {
+      my $waited = time - $start;
+      if ($waited >= $timeout) {
+        print STDERR "ontic-test-lock: test runs still running after $timeout s in ", holders(), "; @cmd did not start\n";
+        exit 75;
+      }
+      if ($waited >= $next) {
+        print "ontic-test-lock: holding new test runs and waiting for the ones running in ", holders(), "\n";
+        $next += 60;
+      }
+      sleep 1;
+    }
+    my $waited = int(time - $start);
+    printf "ontic-test-lock: holding test runs in every worktree%s%s\n",
+      ($waited ? " after waiting $waited s" : ""), load();
+  }
+  $ENV{ONTIC_TEST_LOCK} = "held";
+  my $pid = fork() // die "ontic-test-lock: fork: $!\n";
+  if ($pid == 0) {
+    no warnings "exec";
+    exec { $cmd[0] } @cmd or print STDERR "ontic-test-lock: cannot run $cmd[0]: $!\n";
+    _exit(127);
+  }
+  for my $sig (qw(INT TERM HUP)) {
+    $SIG{$sig} = sub { kill $sig, $pid };
+  }
+  until (waitpid($pid, 0) == $pid) {
+    die "ontic-test-lock: waitpid: $!\n" unless $!{EINTR};
+  }
+  exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+}
+
+# A test run only reads the lock files, so a sandbox that cannot write the
+# git dir still holds; a gate creates them.
+sub lock_file {
+  my ($name, $create) = @_;
+  my $path = "$common/ontic-test-$name.lock";
+  my $fh;
+  return $fh if !$create && open($fh, "<", $path);
+  open($fh, ">>", $path) or die "ontic-test-lock: cannot open $path: $!\n";
+  return $fh;
+}
+
+sub gate {
+  open(my $fh, "<", "$common/ontic-test-turnstile.lock") or return "";
+  chomp(my $line = <$fh> // "");
+  return $line eq "" ? "" : " ($line)";
+}
+
+# The checkouts whose test runs hold the run lock, from each holder's cwd.
+sub holders {
+  my @pids = grep { /\A\d+\z/ && $_ != $$ } capture("lsof", "-t", "--", "$common/ontic-test-run.lock");
+  return "an unknown checkout" unless @pids;
+  my %dirs = map { substr($_, 1) => 1 } grep { /\An/ } capture("lsof", "-a", "-d", "cwd", "-Fn", "-p", join(",", @pids));
+  return %dirs ? join(", ", sort keys %dirs) : "an unknown checkout";
+}
+
+sub load {
+  my ($avg) = capture("sysctl", "-n", "vm.loadavg");
+  my ($cores) = capture("sysctl", "-n", "hw.ncpu");
+  return "" unless defined $avg && $avg =~ /([\d.]+)/;
+  return "; load average $1" . (defined $cores ? " on $cores cores" : "");
+}
+
+# A command's stdout lines, with its stderr dropped. lsof can exit 1 after it
+# printed what it found, so the exit status is not read.
+sub capture {
+  my $pid = open(my $out, "-|") // return ();
+  if ($pid == 0) {
+    no warnings "exec";
+    open(STDERR, ">", "/dev/null");
+    exec { $_[0] } @_ or _exit(127);
+  }
+  my @lines = <$out>;
+  close($out);
+  chomp(@lines);
+  return @lines;
+}

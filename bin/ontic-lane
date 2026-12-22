@@ -1,0 +1,544 @@
+#!/usr/bin/env python3
+"""Manage one checkout's databases and ports.
+
+up reserves a pair. up --serve also starts Phoenix. test accepts mix test options.
+stage requires a stamped --release and defaults --prev-release to current.
+down removes an owned lane. reap only removes lanes whose checkouts vanished.
+"""
+import argparse
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess as sp
+import sys
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+HOME = Path(os.environ.get("ONTIC_LANE_HOME", Path.home())).resolve()
+BASE = HOME / ".local/state/ontic-lanes"
+RESERVED = set("prod production dev development test default main master live control stage staging system postgres template0 template1".split())
+DB_ENV = "ONTIC_DEV_DATABASE ONTIC_TEST_DATABASE DATABASE_URL PGDATABASE PGSERVICE PGHOSTADDR".split()
+
+
+def valid(name):
+    return (re.fullmatch("[a-z][a-z0-9_]{1,31}", name) and
+            name not in RESERVED and not name.startswith("ontic_"))
+
+
+def sql(query):
+    return sp.check_output(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
+                            "-d", "postgres", "-c", query], text=True).strip()
+
+
+def cluster():
+    return sql("select system_identifier, current_user from pg_control_system()")
+
+
+def existing(names):
+    # Only locally generated identifiers ever enter SQL.
+    targets = ",".join(f"'{name}'" for name in names)
+    rows = sql(f"select datname, datdba = current_user::regrole from pg_database where datname in ({targets})")
+    if any(not row.endswith("|t") for row in rows.splitlines()):
+        raise ValueError("database owner mismatch")
+    return [row.split("|")[0] for row in rows.splitlines()]
+
+
+@contextmanager
+def leases():
+    # flock lets the next owner recover an empty directory after SIGKILL.
+    with (BASE / ".lease").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        lock = BASE / ".lease.lock.d"
+        if lock.exists():
+            lock.rmdir()
+        lock.mkdir()
+        try:
+            yield
+        finally:
+            lock.rmdir()
+
+
+def ports(name, old):
+    claimed = {json.loads(p.read_text())["browser_port"] for p in BASE.glob("*/lane.json")
+               if p.parent.name != name}
+    seed = int(hashlib.sha256(name.encode()).hexdigest(), 16)
+    candidates = [4100 + 2 * ((seed + i) % 350) for i in range(350)]
+    if old in candidates:
+        candidates.insert(0, old)
+    for port in candidates:
+        if port not in claimed:
+            try:
+                with socket.socket() as a, socket.socket() as b:
+                    a.bind(("127.0.0.1", port))
+                    b.bind(("127.0.0.1", port + 1))
+                    return port
+            except OSError:
+                continue
+    raise ValueError("no free port pair")
+
+
+def started(pid):
+    if pid is None:
+        return None
+    if type(pid) is not int or pid <= 1:
+        raise ValueError("invalid process identity")
+    try:
+        os.kill(pid, 0)
+        return sp.check_output(["ps", "-p", str(pid), "-o", "lstart="], text=True).strip()
+    except (ProcessLookupError, PermissionError, sp.CalledProcessError):
+        return None
+
+
+def save(file, data):
+    tmp = file.with_suffix(".new")
+    tmp.unlink(missing_ok=True)
+    with tmp.open("x") as out:
+        json.dump(data, out)
+    tmp.replace(file)
+
+
+def launch(file, data, cmd, **opts):
+    # A dead controller closes the pipe. Only a recorded PID may bind.
+    proc = sp.Popen(["/bin/sh", "-c", 'read ready && exec "$@" </dev/null', "lane", *cmd],
+                    stdin=sp.PIPE, **opts)
+    with proc.stdin:
+        data.update(pid=proc.pid, started=started(proc.pid))
+        if not data["started"]:
+            raise ValueError("launcher exited")
+        save(file, data)
+        proc.stdin.write(b"ready\n")
+    return proc
+
+
+def stage_postgres(pid, pg):
+    if not started(pid):
+        return False
+    ps = ["ps", "-ww", "-p", str(pid), "-o"]
+    executable = sp.check_output([*ps, "comm="], text=True).strip()
+    if not executable:
+        raise ValueError("cannot identify stage postgres")
+    if Path(executable).name != "postgres":
+        return False
+    cmd = sp.check_output([*ps, "command="], text=True).strip()
+    binary, _, directory = cmd.partition(" -D ")
+    if Path(binary).name != "postgres" or not directory:
+        raise ValueError("stage postgres identity mismatch")
+    if directory == str(pg):
+        return True
+    if directory.startswith(f"{pg} "):
+        raise ValueError("unexpected stage postgres arguments")
+    return False
+
+
+def finish_removal(root, marker):
+    if root.exists():
+        root.rmdir()
+    marker.unlink()
+
+
+def clear_stage(root, force=False):
+    pg = root / "data"
+    pidfile = pg / "postmaster.pid"
+    if any(p.is_symlink() for p in (root, pg, pidfile)):
+        raise ValueError("unsafe stage path")
+    if pidfile.exists():
+        lines = pidfile.read_text().splitlines()
+        if len(lines) < 2 or lines[1] != str(pg):
+            raise ValueError("stage data directory mismatch")
+        pid = int(lines[0])
+        if stage_postgres(pid, pg):
+            if not force:
+                raise ValueError("stage cluster still running")
+            sp.run(["pg_ctl", "-D", pg, "-m", "fast", "-w", "stop"], check=True)
+    if root.exists():
+        shutil.rmtree(root)
+
+
+def remove(root, file, data, present, force):
+    pid = data["pid"]
+    identity = started(pid)
+    if identity:
+        if not force or identity != data["started"]:
+            raise ValueError("live lane or PID identity mismatch")
+        os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + 15
+        while started(pid):
+            if time.monotonic() > deadline:
+                raise ValueError("lane still running")
+            time.sleep(.1)
+    clear_stage(root / "stage", force)
+    for db in present:
+        sql(f"DROP DATABASE {db} WITH (FORCE)")
+    for child in root.iterdir():
+        if child != file:
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+    with leases():
+        marker = BASE / f".{root.name}.removing"
+        file.rename(marker)
+        finish_removal(root, marker)
+
+
+def controller_owns_stage(file):
+    # A signal can interrupt launch after it hands the lease to the child.
+    return json.loads(file.read_text())["pid"] == os.getpid()
+
+
+def lane(args):
+    name = args.name
+    root = BASE / name
+    file = root / "lane.json"
+    names = [f"ontic_dev_{name}"] + [f"ontic_test_{name}_{i}" for i in range(1, 5)]
+    if root.is_symlink() or file.is_symlink():
+        raise ValueError("unsafe lane path")
+    marker = BASE / f".{name}.removing"
+    if marker.exists() and args.action != "status":
+        finish_removal(root, marker)
+    data = json.loads(file.read_text()) if file.exists() else None
+    if not data:
+        if args.action in ("down", "reap"):
+            return
+        if args.action == "status":
+            raise ValueError("unclaimed lane")
+        if root.exists() or existing(names):
+            raise ValueError("refusing unclaimed directory or database")
+        data = dict(worktree=str(TREE), cluster=cluster(), databases=names,
+                    root=str(root), pid=None, started=None)
+    owner = Path(data["worktree"])
+    pid = data["pid"]
+    identity = started(pid)
+    live = bool(identity)
+    drift = data["root"] != str(root) or data["databases"] != names
+    if args.action == "status":
+        drift = drift or owner != TREE or data["cluster"] != cluster() or (live and identity != data["started"])
+        print(json.dumps(dict(data, live=live, drift=drift)))
+        return
+    if args.action == "reap":
+        if live or not owner.is_absolute():
+            return
+        try:
+            owner.stat()
+            return
+        except FileNotFoundError:
+            pass
+    elif owner != TREE:
+        raise ValueError(f"lane belongs to {owner}")
+    if drift or data["cluster"] != cluster():
+        raise ValueError("lane metadata or cluster mismatch")
+    present = existing(names)
+    if args.action in ("down", "reap"):
+        return remove(root, file, data, present, args.force and args.action == "down")
+    if live:
+        if args.action == "up":
+            print(json.dumps(data))
+            return
+        raise ValueError("lane busy")
+    with leases():
+        port = ports(name, data.get("browser_port"))
+        root.mkdir(exist_ok=True)
+        data.update(browser_port=port, agent_port=port+1, pid=None, started=None)
+        save(file, data)
+    if args.action == "stage":
+        data.update(pid=os.getpid(), started=started(os.getpid()))
+        save(file, data)
+        try:
+            return stage(args, data)
+        finally:
+            if controller_owns_stage(file):
+                data.update(pid=None, started=None)
+                save(file, data)
+    os.environ.update(ONTIC_LANE=name, ONTIC_LANE_ROOT=str(root))
+    if args.action == "up":
+        if not args.serve:
+            print(json.dumps(data))
+            return
+        (root / "tmp").mkdir(exist_ok=True)
+        for key in ("STATE", "CONFIG", "CACHE", "DATA"):
+            os.environ[f"XDG_{key}_HOME"] = str(root / key.lower())
+        os.environ.update(MIX_ENV="dev", TMPDIR=str(root / "tmp"),
+                          PORT=str(port), AGENT_PORT=str(port+1))
+        sp.run(["mix", "ecto.create"], check=True)
+        sp.run(["mix", "ecto.migrate"], check=True)
+        with (root / "server.log").open("a") as log:
+            launch(file, data, ["mix", "phx.server"], start_new_session=True, stdout=log, stderr=log)
+        print(json.dumps(data))
+        return
+    os.environ.pop("PHX_SERVER", None)
+    os.environ["MIX_ENV"] = "test"
+    if args.single:
+        cmd = ["mix", "test", "--max-cases", os.getenv("MAX_CASES", "4")]
+    else:
+        cmd = ["bin/ontic-test-partitioned", "--locked"]
+    data.update(pid=os.getpid(), started=started(os.getpid()))
+    save(file, data)
+    os.execvp(cmd[0], cmd + args.extra)
+
+
+CHECK_STAGE = """
+Application.load(:ontic)
+repo = Application.fetch_env!(:ontic, Ontic.Repo)
+true = repo[:socket_dir] == System.fetch_env!("HOME")
+true = repo[:port] == String.to_integer(System.fetch_env!("PGPORT"))
+"""
+
+MIGRATE = CHECK_STAGE + """
+Ontic.Release.migrate()
+{:ok, _, _} = Ecto.Migrator.with_repo(Ontic.Repo, fn repo ->
+  {:ok, _} = Ontic.Domains.ensure_profile_domain({:system, :seeds}, {:codex, "team"}, :personal)
+  [chief | _] = Ontic.Agents.Seeds.starter_definitions(harness: :codex, profile: "team")
+  {:ok, _} = Ontic.Agents.create({:system, :seeds}, chief)
+  %{rows: [[agent, version]]} = repo.query!("SELECT agent_id, id FROM agent_versions LIMIT 1")
+  Ontic.Runtime.Records.create!(%{
+    id: System.fetch_env!("PROBE_ID"), kind: :eval, harness: :codex,
+    profile: "team", domain: :personal, cwd: Path.join(System.fetch_env!("HOME"), "probe"),
+    agent_id: Ecto.UUID.load!(agent), agent_version_id: Ecto.UUID.load!(version)
+  })
+end)
+"""
+
+VERIFY = """
+Application.load(:ontic)
+{:ok, _, _} = Ecto.Migrator.with_repo(Ontic.Repo, fn repo ->
+  %{end_reason: :host_restarted, status: :ended} =
+    repo.get!(Ontic.Sessions.Session, System.fetch_env!("PROBE_ID"))
+  IO.puts("Recovery: host_restarted")
+end)
+"""
+
+# Older builds have no stage switch. Supply a private OTP config to the
+# unmodified launcher. Keep its own runtime provider and release paths.
+PREVIOUS_CONFIG = """
+base = System.fetch_env!("RELEASE_SYS_CONFIG") <> ".config"
+{:ok, [apps]} = :file.consult(String.to_charlist(base))
+override = Path.join(System.fetch_env!("RELEASE_TMP"), "stage.exs")
+File.write!(override, ~S[
+import Config
+config :ontic, :start_background, false
+config :ontic, Oban, queues: false, plugins: false
+config :ontic, Ontic.House, enabled: false
+])
+# runtime.exs installs Cron. Apply this reader after the release's own reader.
+reader = {Config.Reader, Config.Reader.init(path: override, env: :prod)}
+apps = update_in(apps, [:elixir, :config_provider_init, Access.key!(:providers)], &(&1 ++ [reader]))
+out = Path.join(System.fetch_env!("RELEASE_TMP"), "sys.config")
+File.write!(out, [File.stream!(base, :line) |> Enum.take(2), :io_lib.format("~p.~n", [apps])])
+"""
+
+CHECK_PREVIOUS = CHECK_STAGE + """
+false = Application.fetch_env!(:ontic, :start_background)
+oban = Application.fetch_env!(:ontic, Oban)
+false = Keyword.fetch!(oban, :queues)
+false = Keyword.fetch!(oban, :plugins)
+false = Keyword.fetch!(Application.fetch_env!(:ontic, Ontic.House), :enabled)
+IO.puts("previous background jobs disabled")
+"""
+
+
+def request(port, path, expected):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request("GET", path)
+        res = conn.getresponse()
+        if res.status != expected:
+            raise ValueError(f"{path} returned {res.status}")
+        return res.read()
+    finally:
+        conn.close()
+
+
+def boot(release, env, candidate, data):
+    sha = json.loads((release / "share/release.json").read_text())["sha"]
+    file = Path(data["root"]) / "lane.json"
+    # The lane lock protects the controller. Track the listener across SIGKILL.
+    proc = launch(file, dict(data), [release / "bin/ontic", "start"],
+                  env=dict(env, PHX_SERVER="1"), cwd=env["HOME"])
+    try:
+        deadline = time.monotonic() + 60
+        while proc.poll() is None:
+            try:
+                report = json.loads(request(env["AGENT_PORT"], "/healthz", 200))
+                if (report["sha"] != sha or report["pid"] != proc.pid or
+                        report["pending_migrations"] != "ok"):
+                    raise ValueError("release identity or migrations mismatch")
+                request(env["BROWSER_PORT"], "/login", 200)
+                request(env["BROWSER_PORT"], "/healthz", 404)
+                if candidate:
+                    sp.run([release / "bin/ontic", "eval", VERIFY], env=env, cwd=env["HOME"],
+                           timeout=30, check=True)
+                print(f"{'candidate' if candidate else 'previous'} {sha} pid={proc.pid} health=200 login=200 browser_health=404")
+                return
+            except (OSError, ValueError, http.client.HTTPException, sp.CalledProcessError):
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.25)
+        raise ValueError(f"release exited {proc.returncode}")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=20)
+        except sp.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        save(file, data)
+
+
+def stage(args, data):
+    candidate = args.release.resolve(strict=True)
+    previous = args.prev_release.resolve(strict=True)
+    if candidate == previous:
+        raise ValueError("supply two distinct releases")
+    root = Path(data["root"]) / "stage"
+    pg = root / "data"
+    clear_stage(root)
+    root.mkdir()
+    bindir = Path(shutil.which("initdb")).parent
+    # Hold the port for the whole run. Postgres listens only on the private socket.
+    with socket.socket() as lease:
+        lease.bind(("127.0.0.1", 0))
+        port = lease.getsockname()[1]
+        env = dict(SHELL="/bin/sh", PATH=f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(root),
+                   TMPDIR=str(root), PGHOST=str(root), PGPORT=str(port), LC_ALL="C",
+                   ONTIC_STAGE_MODE="1", RELEASE_DISTRIBUTION="none", ERL_CRASH_DUMP_BYTES="0",
+                   BROWSER_PORT=str(data["browser_port"]), AGENT_PORT=str(data["agent_port"]),
+                   PROBE_ID=str(uuid.uuid4()))
+        def run(*cmd):
+            sp.run(cmd, env=env, cwd=root, check=True)
+
+        try:
+            (root / "probe").mkdir()
+            run("initdb", "-D", pg, "-E", "UTF8", "--auth-local=trust", "--auth-host=reject")
+            with (pg / "postgresql.conf").open("a") as conf:
+                directory = str(root).replace("'", "''")
+                conf.write(f"\nlisten_addresses = ''\nunix_socket_directories = '{directory}'\nport = {port}\n")
+            run("pg_ctl", "-D", pg, "-l", root / "postgres.log", "-w", "start")
+            run(TREE / "bin/ontic-db-setup", "--prod-only")
+            config = root / ".config/ontic"
+            (config / "secret_key_base").write_text(secrets.token_hex(64))
+            instance = dict(id=str(uuid.uuid4()), domains=["personal"], seed_set="starter",
+                            pg_port=port, browser_port=data["browser_port"], agent_port=data["agent_port"])
+            save(config / "instance", instance)
+            for label, release in [("candidate", candidate), ("previous", previous)]:
+                tmp = root / label
+                tmp.mkdir()
+                env["RELEASE_TMP"] = str(tmp)
+                if label == "candidate":
+                    run(release / "bin/ontic", "eval", MIGRATE)
+                else:
+                    run(release / "bin/ontic", "eval", PREVIOUS_CONFIG)
+                    env["RELEASE_SYS_CONFIG"] = str(tmp / "sys")
+                    run(release / "bin/ontic", "eval", CHECK_PREVIOUS)
+                boot(release, env, label == "candidate", data)
+        finally:
+            if controller_owns_stage(root.parent / "lane.json"):
+                clear_stage(root, force=True)
+
+
+def nested_test(name):
+    # The tier tests invoke Make on probe files. Only a descendant of the
+    # running test may reuse its partition without dropping or recreating it.
+    root = BASE / name
+    if os.getenv("ONTIC_LANE_ROOT") != str(root):
+        return False
+    info = json.loads((root / "lane.json").read_text())
+    if info["worktree"] != str(TREE) or not info["started"] or started(info["pid"]) != info["started"]:
+        return False
+    pid = os.getppid()
+    while pid > 1:
+        if pid == info["pid"]:
+            return True
+        pid = int(sp.check_output(["ps", "-p", str(pid), "-o", "ppid="]))
+    return False
+
+
+def check_lock():
+    name = os.environ["ONTIC_LANE"]
+    if not valid(name) or os.environ.get("ONTIC_LANE_ROOT") != str(BASE / name):
+        raise ValueError("invalid locked lane")
+    fd = int(os.environ["ONTIC_TEST_LOCK_FD"])
+    if not os.path.samestat(os.fstat(fd), (BASE / f".{name}.lock").lstat()):
+        raise ValueError("wrong lane lock")
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    data = json.loads((BASE / name / "lane.json").read_text())
+    if (data["pid"] != os.getppid() or data["started"] != started(os.getppid()) or
+            data["worktree"] != str(TREE) or data["cluster"] != cluster()):
+        raise ValueError("wrong lane owner")
+
+
+def main():
+    cwd = Path.cwd()
+    os.chdir(TREE)
+    if sys.argv[1:] == ["--check-lock"]:
+        return check_lock()
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    if len(sys.argv) > 2 and sys.argv[1] == "test" and not valid(sys.argv[2]):
+        parser.error("invalid ONTIC_LANE")
+    parser.add_argument("action", choices=["up", "status", "test", "stage", "down", "reap"])
+    parser.add_argument("name", nargs="?")
+    parser.add_argument("--serve", action="store_true")
+    parser.add_argument("--single", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--reap", action="store_true")
+    parser.add_argument("--release", type=cwd.joinpath, default=TREE / "_build/prod/rel/ontic")
+    parser.add_argument("--prev-release", type=cwd.joinpath, default=HOME / ".local/lib/ontic/current")
+    args, args.extra = parser.parse_known_args()
+    if args.action == "down" and args.reap:
+        args.action = "reap"
+    if args.action != "test" and args.extra:
+        parser.error("unexpected arguments")
+    if args.name is None and args.action == "reap":
+        names = [p.name for p in BASE.glob("*") if valid(p.name)]
+    elif not args.name or not valid(args.name):
+        parser.error("invalid ONTIC_LANE")
+    else:
+        names = [args.name]
+    if any(key in os.environ for key in DB_ENV):
+        parser.error("database overrides conflict with ONTIC_LANE")
+    if args.action == "test":
+        if os.environ.setdefault("PARTITIONS", "2") not in ("1", "2", "3", "4"):
+            parser.error("lane partitions must be 1 through 4")
+        os.environ.setdefault("MAX_CASES", "4")
+    os.environ.setdefault("PGHOST", "localhost")
+    os.umask(0o077)
+    for name in names:
+        args.name = name
+        if args.action == "status":
+            lane(args)
+            continue
+        BASE.mkdir(parents=True, exist_ok=True)
+        with (BASE / f".{name}.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if args.action == "reap":
+                    continue
+                if args.action == "test" and args.single and nested_test(name):
+                    os.execvp("mix", ["mix", "test", *args.extra])
+                raise ValueError("lane busy")
+            if args.action == "test":
+                os.set_inheritable(lock.fileno(), True)
+                os.environ["ONTIC_TEST_LOCK_FD"] = str(lock.fileno())
+            lane(args)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        git = sp.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        if git.returncode:
+            raise ValueError("run from inside a Git worktree")
+        TREE = Path(git.stdout.rstrip("\n")).resolve()
+        main()
+    except (ValueError, OSError, KeyError, sp.SubprocessError) as error:
+        sys.exit(f"ontic-lane: {error}")

@@ -1,0 +1,37 @@
+{
+  "key": "test-ontic-key-not-a-secret",
+  "key_file": "ontic.key in mcpd's config dir",
+  "tier_a": {
+    "derivation": "v1. followed by base64url without padding of HMAC-SHA256 keyed with the key file's trimmed contents, over the label",
+    "header": "X-Mcpd-Ontic-Auth",
+    "label": "mcpd ontic beam v1",
+    "principal": "ontic:beam",
+    "expected_header_value": "v1.V5JhV_wIOqcSTsJVkFISMANxhtgxDabbBlNiogRSKz0"
+  },
+  "tier_b": {
+    "header": "X-Mcpd-Ontic-Session",
+    "k_sess_b64url": "OCuPnz7TyG7aFiS6wKBebOiJputhctkbPjB2ic1_1KY",
+    "key_derivation": "raw 32-byte HMAC-SHA256 keyed with the key file's trimmed contents, over the label",
+    "label": "mcpd ontic session v1",
+    "max_bytes": 2048,
+    "sample": {
+      "claims": {
+        "b": "onticboot001",
+        "c": "claude",
+        "cwd": "/Users/example/dev/home/mcpd",
+        "iat": 1796767425,
+        "jti": "launchjti001",
+        "p": "claude-work",
+        "sid": "01945000-0000-7000-8000-000000000001",
+        "v": 1
+      },
+      "client": "claude",
+      "cwd": "/Users/example/dev/home/mcpd",
+      "payload_json": "{\"b\":\"onticboot001\",\"c\":\"claude\",\"cwd\":\"/Users/example/dev/home/mcpd\",\"iat\":1796767425,\"jti\":\"launchjti001\",\"p\":\"claude-work\",\"sid\":\"01945000-0000-7000-8000-000000000001\",\"v\":1}",
+      "principal": "ontic-session:01945000-0000-7000-8000-000000000001:onticboot001:launchjti001",
+      "profile": "claude-work",
+      "expected_header_value": "v1.eyJiIjoib250aWNib290MDAxIiwiYyI6ImNsYXVkZSIsImN3ZCI6Ii9Vc2Vycy9leGFtcGxlL2Rldi9ob21lL21jcGQiLCJpYXQiOjE3OTY3Njc0MjUsImp0aSI6ImxhdW5jaGp0aTAwMSIsInAiOiJjbGF1ZGUtd29yayIsInNpZCI6IjAxOTQ1MDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInYiOjF9.QccWi8EE22EY1ca72djyhuyftFATE1R07qBeVaqQWS0"
+    },
+    "token_derivation": "v1.<b64url(json)>.<b64url(HMAC-SHA256(k_sess, \"v1.\" <> b64url(json)))>"
+  }
+}

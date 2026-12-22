@@ -1,0 +1,254 @@
+defmodule OnticWeb.MessageContextMenuTest do
+  # A thread message's context menu (stage CTXMENU1) on the fake harness:
+  # Quote in reply, Copy message, Copy reference, Ask in side chat,
+  # Diagnose, which hands the message to Diagnose's composer, and Send to
+  # another agent, which sends nothing and opens the target with the quote
+  # on its composer.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+
+  import Ecto.Query, only: [from: 2]
+  import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
+
+  alias Ontic.{FakeHarness, Runtime, Threads}
+  alias OnticWeb.ThreadLive.ContextMenu
+
+  setup :register_and_log_in_owner
+
+  setup do
+    owner = self()
+    Ontic.ToolsHelpers.clean_secrets(%{})
+    seeded = Ontic.ToolsHelpers.seed!()
+    FakeHarness.setup()
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+    %{s: seeded}
+  end
+
+  @tag spec: ["ontic.web.threads.req.message_menu", "ontic.ontology.req.project_truth"]
+  test "the owner can adopt or contradict a quiet choice and undo either", %{conn: conn, s: s} do
+    session = Ontic.ToolsHelpers.session!(s.pm)
+    actor = {:agent, s.pm.id, session.id, 1}
+
+    {:ok, %{fact: provisional}} =
+      Ontic.Ontology.capture_agreement(actor, s.triage, "Storage", "Storage: SQLite", %{
+        "role" => "provisional"
+      })
+
+    {:ok, view, _} = live(conn, "/chat/triage-pm")
+
+    for choice <- ["Storage: SQLite", "Storage: Postgres"] do
+      view
+      |> element("#composer")
+      |> render_hook("send", %{
+        "text" => "/decide " <> choice,
+        "message_id" => Ecto.UUID.generate()
+      })
+
+      assert has_element?(view, "#decision-receipt summary", choice)
+
+      assert [%{value: ^choice, review: :confirmed} = current] =
+               Ontic.Ontology.Resolver.agreements(s.triage).current
+
+      assert current.subject_id == provisional.subject_id
+      assert Ontic.Repo.reload!(provisional).replaced_by_id == current.id
+      view |> element("#decision-undo") |> render_click()
+      assert Ontic.Ontology.Fact.standing?(Ontic.Repo.reload!(provisional))
+      assert Ontic.Ontology.Resolver.agreements(s.triage).current == []
+    end
+  end
+
+  @tag spec: ["ontic.web.threads.req.message_menu", "ontic.web.threads.req.mobile_composer_dock"]
+  test "a finished reply's menu quotes, copies, asks on the side and diagnoses", %{
+    conn: conn,
+    s: s
+  } do
+    {view, run} = replied(conn, s, "Ship the poller fix today.")
+    refute has_element?(view, "#msg-ctx-menu")
+    more = "[data-msg-more='#{run}'][aria-label='More actions']"
+    # More lights ink from aria-expanded, which .Overlay sets from data-opener.
+    assert has_element?(view, more <> "[aria-haspopup=menu][aria-expanded=false]")
+    assert has_element?(view, ".o-copy-row.max-desk\\:gap-5 " <> more)
+
+    open_menu(view, %{"kind" => "run", "id" => run})
+    assert has_element?(view, "#msg-ctx-menu[phx-hook$=Overlay][data-x='240'][data-y='360']")
+    assert has_element?(view, "#msg-ctx-copy[data-copy-menu='Ship the poller fix today.']")
+
+    assert view |> element("#msg-ctx-side") |> render() =~
+             "/btw Regarding \\&quot;Ship the poller fix today.\\&quot;: "
+
+    more_id = view |> element(more) |> render() |> attr_id()
+    open_menu(view, %{"kind" => "run", "id" => run, "opener" => more_id})
+    assert has_element?(view, "#msg-ctx-menu[data-opener='#{more_id}']")
+
+    assert has_element?(view, "#composer-dock[phx-hook$='ComposerDock'] #composer-input")
+
+    dock =
+      OnticWeb.HookSource.read!("lib/ontic_web/components/thread_components.ex", ".ComposerDock")
+
+    assert dock =~ ~s|e.target.closest?.("#msg-ctx-quote")|
+    assert dock =~ ~s({capture: true, signal})
+
+    selection =
+      OnticWeb.HookSource.read!(
+        "lib/ontic_web/components/thread_components.ex",
+        ".SelectionQuote"
+      )
+
+    assert selection =~ ~r/dispatchEvent\(new CustomEvent\("composer:reopen".*\n\s*input\?\.focus/
+
+    view |> element("#msg-ctx-quote") |> render_click()
+    assert has_element?(view, "#composer-chips [data-chip=quote]", "Triage PM")
+    refute has_element?(view, "#msg-ctx-menu")
+
+    open_menu(view, %{"kind" => "run", "id" => run})
+    session = :sys.get_state(view.pid).socket.assigns.session_id
+    reference = "/chat/triage-pm?turn=1&session=#{session}"
+
+    assert has_element?(
+             view,
+             "#msg-ctx-reference[data-copy-menu='#{reference}']",
+             "Copy reference"
+           )
+
+    ids =
+      view
+      |> element("#msg-ctx-menu")
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("[role=menuitem]")
+      |> LazyHTML.attribute("id")
+
+    assert Enum.take(ids, 3) == ~w(msg-ctx-quote msg-ctx-forward msg-ctx-side)
+    assert Enum.take(ids, -3) == ~w(msg-ctx-copy msg-ctx-reference msg-ctx-menu-annotate)
+  end
+
+  @tag spec: ["ontic.web.threads.req.message_diagnose", "ontic.web.threads.req.message_reference"]
+  test "Diagnose on a reply puts it and its reference on Diagnose's composer and sends nothing",
+       %{conn: conn, s: s} do
+    diagnose = Ontic.Agents.get(Ontic.Diagnose.slug())
+    {view, run} = replied(conn, s, "Ship the poller fix today.")
+    session = :sys.get_state(view.pid).socket.assigns.session_id
+
+    open_menu(view, %{"kind" => "run", "id" => run})
+    view |> element("#msg-ctx-diagnose", "Diagnose this reply") |> render_click()
+
+    assert_patch(view, "/chat/diagnose")
+    # The field stays theirs: the reference rides on the quote chip, which
+    # wears Triage PM's mark, not Diagnose's.
+    refute_push_event(view, "composer:prefill", %{thread: "diagnose"})
+    assert has_element?(view, "#composer-chips [data-chip=quote]", ~r/Triage PM at \d\d:\d\d/)
+    refute has_element?(view, "#composer-chips", "/chat/")
+    refute has_element?(view, "#msg-ctx-menu")
+
+    [chip] = :sys.get_state(view.pid).socket.assigns.chips["diagnose"]
+    reference = "/chat/triage-pm?turn=1&session=#{session}"
+    assert chip.meta.ref == reference
+    assert chip.meta.mark == Ontic.Agents.Icon.mark_for(Ontic.Agents.get("triage-pm"))
+    refute chip.meta.mark == Ontic.Agents.Icon.mark_for(diagnose)
+
+    assert Ontic.Composer.compose([chip], "Why so slow?") =~
+             ~r/\A\[Triage PM at \d\d:\d\d\]\(#{Regex.escape(reference)}\)\n> Ship the poller fix today\.\n\nWhy so slow\?\z/
+
+    # Nothing went to Diagnose: no session, no brief, no ledger dump.
+    assert Ontic.Runtime.lookup({:chat, diagnose.id}) == nil
+
+    refute Ontic.Repo.exists?(
+             from(x in Ontic.Sessions.Session, where: x.agent_id == ^diagnose.id)
+           )
+  end
+
+  @tag spec: "ontic.web.threads.req.message_menu"
+  test "Send to another agent puts the quote on the target's composer and opens it", %{
+    conn: conn,
+    s: s
+  } do
+    {:ok, target} = Threads.create(s.triage, %{title: "Release notes"}, by: :owner)
+    {view, run} = replied(conn, s, "Ship the poller fix today.")
+
+    open_menu(view, %{"kind" => "run", "id" => run})
+    view |> element("#msg-ctx-forward") |> render_click()
+    assert has_element?(view, "#forward-message-sheet #forward-message-quote", "poller")
+    assert has_element?(view, "#forward-target-chief-of-staff")
+    refute has_element?(view, "#forward-target-triage-pm")
+    assert has_element?(view, "#forward-message-send[disabled]")
+
+    view |> form("#forward-message-form", %{q: "release"}) |> render_change()
+    refute has_element?(view, "#forward-target-chief-of-staff")
+    view |> element("#forward-target-#{target.id}") |> render_click()
+    assert has_element?(view, "#forward-target-#{target.id}[role=option][aria-selected=true]")
+
+    view
+    |> form("#forward-message-form", %{q: "release", note: "Add this to the notes."})
+    |> render_submit()
+
+    assert_patch(view, "/chat/" <> target.id)
+    assert_push_event(view, "composer:prefill", %{thread: thread, text: "Add this to the notes."})
+    assert thread == target.id
+    assert has_element?(view, "#composer-chips [data-chip=quote]", "Triage PM")
+    refute has_element?(view, "#forward-message-sheet")
+  end
+
+  @tag spec: "ontic.web.threads.req.message_menu"
+  test "a pick that crosses from Personal to Work says so before they open it" do
+    work = %{slug: "w", label: "Release notes", mark: :unknown, path: "/chat/w", domain: :work}
+    home = %{slug: "p", label: "Reading list", mark: :unknown, path: "/chat/p", domain: :personal}
+
+    forward = %{
+      message: %{text: "Read this."},
+      from: :personal,
+      targets: [work, home],
+      q: "",
+      note: ""
+    }
+
+    crossing =
+      render_component(&ContextMenu.forward_sheet/1, forward: Map.put(forward, :picked, "w"))
+
+    assert crossing =~ "Crosses from Personal to Work"
+    assert crossing =~ "Open Release notes"
+
+    staying =
+      render_component(&ContextMenu.forward_sheet/1, forward: Map.put(forward, :picked, "p"))
+
+    refute staying =~ "Crosses from Personal to Work"
+  end
+
+  # Triage PM's thread after one turn that replied `text`, and its run id.
+  defp replied(conn, s, text) do
+    {:ok, id} = Runtime.start_session(s.pm, kind: :chat)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+    {:ok, view, _html} = live(conn, "/chat/triage-pm")
+
+    assert eventually(
+             fn -> :sys.get_state(view.pid).socket.assigns[:loading_history] == nil end,
+             2_000
+           )
+
+    view
+    |> element("#composer")
+    |> render_hook("send", %{
+      "text" => "!reply " <> text,
+      "message_id" => "m-ctx-#{System.unique_integer([:positive])}"
+    })
+
+    await_event(id, {:turn_done, _})
+
+    assert eventually(
+             fn -> :sys.get_state(view.pid).socket.assigns.runs |> Map.keys() |> Enum.any?() end,
+             2_000
+           )
+
+    [run | _] = view.pid |> :sys.get_state() |> then(& &1.socket.assigns.runs) |> Map.keys()
+    {view, run}
+  end
+
+  defp open_menu(view, params) do
+    view
+    |> element("#dock-band")
+    |> render_hook("msg_ctx_open", Map.merge(%{"x" => 240, "y" => 360}, params))
+  end
+
+  defp attr_id(html), do: html |> LazyHTML.from_fragment() |> LazyHTML.attribute("id") |> hd()
+end

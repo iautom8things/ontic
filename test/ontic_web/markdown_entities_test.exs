@@ -1,0 +1,105 @@
+defmodule OnticWeb.MarkdownEntitiesTest do
+  # Ontic's links in an agent's prose (ENTITY_LINKS1): what OnticWeb.Markdown
+  # turns into an entity part, and everything it leaves as text.
+  use ExUnit.Case, async: true
+
+  @moduletag :web_threads
+
+  alias OnticWeb.Markdown
+
+  @vocab %{
+    "kiln" => :project,
+    "triage" => :agent,
+    "northwind-cedar" => :project,
+    "triage-pm" => :agent
+  }
+  @known "0f3a1db6-709b-4f83-aa7f-74ab55f29c21"
+
+  defp parts(text), do: Markdown.parts(text, entities: @vocab, ref_sheet: "thread-reference")
+
+  defp entities(text),
+    do: for({:entity, kind, key, label, _i} <- parts(text), do: {kind, key, label})
+
+  defp html(text),
+    do:
+      Enum.map_join(parts(text), fn
+        {:html, h} -> h
+        _part -> ""
+      end)
+
+  @tag spec: "ontic.web.threads.req.entity_links"
+  test "links a slug in bold, in code, bare with a dash, or by hand, and a UUID as a slot" do
+    for {text, want} <- [
+          {"Open **kiln** now.", [{:project, "kiln", "kiln"}]},
+          {"Open `kiln` now.", [{:project, "kiln", "kiln"}]},
+          {"See northwind-cedar today.", [{:project, "northwind-cedar", "northwind-cedar"}]},
+          {"Ask triage-pm.", [{:agent, "triage-pm", "triage-pm"}]},
+          {"[The kiln](/projects/kiln)", [{:project, "kiln", "The kiln"}]},
+          {"[Triage](/agents/triage)", [{:agent, "triage", "Triage"}]},
+          {"[thread](/chat/#{@known})", [{:chat, @known, "thread"}]},
+          {"[run](/sessions/#{@known})", [{:session, @known, "run"}]},
+          {"[PM](/chat/triage-pm)", [{:chat, "triage-pm", "PM"}]}
+        ] do
+      assert entities(text) == want, text
+    end
+
+    # A UUID becomes a slot carrying the shortened reference it reads as
+    # when the page knows nothing by it.
+    assert [{:html, _}, {:uuid_ref, @known, fallback, 0}, {:html, _}] = parts("Ran #{@known}.")
+    assert fallback =~ "0f3a…9c21"
+
+    assert [{:uuid_ref, @known, _, 0}] =
+             for(p <- parts("`#{@known}`"), elem(p, 0) == :uuid_ref, do: p)
+  end
+
+  @tag spec: "ontic.web.threads.req.entity_links"
+  test "agent HTML, forged slots, and unsafe or disallowed links stay escaped or unlinked" do
+    for disallowed <- [
+          "```\nnorthwind-cedar\n**kiln**\n```",
+          "[a](//evil.com/projects/kiln) [b](/projects/../x) [e](javascript:alert(1))",
+          "[g](/projects/kiln/) [h](/projects/fo%72ge) [j](/sessions/not-an-id)"
+        ] do
+      assert entities(disallowed) == [], disallowed
+      refute html(disallowed) =~ ~s(href="/), disallowed
+    end
+
+    text =
+      ~s(<a href="/projects/kiln">x</a> <span class="ontic-entity-0"></span> ) <>
+        ~s|<span class="ontic-uuid-0"></span> [x](/projects/kiln "t\\"onclick=x")|
+
+    found = parts(text)
+    # Only the link by hand is an entity; the forged slots are words.
+    assert [{:project, "kiln", "x"}] = for({:entity, k, key, l, _} <- found, do: {k, key, l})
+    assert for({:uuid_ref, _, _, _} = p <- found, do: p) == []
+    html = html(text)
+    assert html =~ "&lt;a href="
+    assert html =~ "&lt;span class="
+    refute html =~ ~s(<a href="/projects)
+    refute html =~ "onclick"
+  end
+
+  defp reductions(fun) do
+    {:reductions, before} = Process.info(self(), :reductions)
+    fun.()
+    {:reductions, now} = Process.info(self(), :reductions)
+    now - before
+  end
+
+  defp growth(build, run),
+    do: reductions(fn -> run.(build.(100_000)) end) / reductions(fn -> run.(build.(10_000)) end)
+
+  @tag spec: ["ontic.web.threads.req.linear_scanners", "ontic.web.threads.req.entity_links"]
+  test "the entity scan grows linearly with slugs, dashes, near misses and links" do
+    for {name, build} <- [
+          slugs: &String.duplicate("northwind-cedar ", div(&1, 18)),
+          dashes: &String.duplicate("a-", div(&1, 2)),
+          near: &String.duplicate("northwind-atlax ", div(&1, 18)),
+          long: &String.duplicate("a", &1),
+          links: &String.duplicate("[x](/projects/kiln) ", div(&1, 21)),
+          uuids: &String.duplicate(@known <> " ", div(&1, 37))
+        ] do
+      assert growth(build, &parts/1) < 20, "#{name} parts grow faster than the text"
+      assert growth(build, &Markdown.entity_keys/1) < 20, "#{name} keys grow faster than the text"
+    end
+  end
+end

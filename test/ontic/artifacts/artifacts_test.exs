@@ -1,0 +1,288 @@
+defmodule Ontic.ArtifactsTest do
+  # The Artifacts pane's rows by scope, search and previews
+  # (ontic.artifacts), over nodes the turn check links.
+  use Ontic.RuntimeCase, async: true
+
+  @moduletag :context
+
+  alias Ontic.{Artifacts, Projects, Repo, Threads, Turns}
+  alias Ontic.Artifacts.Exoterm
+  alias Ontic.Sessions.Session
+
+  defmodule Reader do
+    @behaviour Exoterm
+    @impl Exoterm
+    def read("gone"), do: {:error, "Exoterm has no such page for you."}
+    def read(id), do: {:ok, %{source: "# Page #{id}", type: "markdown", version: 3}}
+  end
+
+  defp session!(agent, attrs \\ %{}) do
+    Repo.insert!(
+      struct!(
+        %Session{
+          agent_id: agent.id,
+          agent_version_id: Ontic.Agents.current_version(agent).id,
+          kind: :chat,
+          harness: :claude,
+          model: "opus",
+          profile: "work",
+          domain: :work,
+          project_id: agent.project_id,
+          status: :ended,
+          started_at: DateTime.utc_now()
+        },
+        attrs
+      )
+    )
+  end
+
+  defp made!(session, seq, name, input, output) do
+    id = "c-#{System.unique_integer([:positive])}"
+
+    events = [
+      {:tool_started, %{call_id: id, name: name, kind: :tool}},
+      {:tool_updated, %{call_id: id, status: :completed, summary: ""}}
+    ]
+
+    Turns.check(session, seq, events, %{id => %{input: input, output: Jason.encode!(output)}})
+  end
+
+  defp names(rows), do: rows |> Enum.map(& &1.name) |> Enum.sort()
+
+  defp page(title),
+    do: %{id: Ecto.UUID.generate(), url: "/artifacts/#{Ecto.UUID.generate()}", title: title}
+
+  @publish "mcp__exoterm-artifacts__artifact_publish"
+
+  describe "scopes" do
+    @tag spec: "ontic.artifacts.scopes"
+    test "a shared URL keeps separate titles and ignores cross-domain memberships", %{seeded: s} do
+      {:ok, home} = Projects.create(:owner, %{name: "Home reports", domain: :personal})
+      personal = session!(s.chief, %{project_id: home.id, domain: :personal})
+      work = session!(s.pm)
+      report = %{page("Private report") | url: "https://example.org/artifacts/report"}
+      made!(personal, 1, @publish, %{}, report)
+      made!(work, 2, @publish, %{}, %{report | title: "Work report"})
+      locator = %{"url" => report.url}
+      private = Turns.artifact_node(locator, :personal)
+      public = Turns.artifact_node(locator, :work)
+      assert private.id != public.id
+      Ontic.Artifacts.Membership.record(private, work, 3)
+      Ontic.Artifacts.Membership.record(public, personal, 3)
+
+      for scope <- [{:thread, {:session, work.id}}, {:agent, s.pm}, {:project, s.triage}] do
+        assert Artifacts.count(scope) == 1
+        assert [%{name: "Work report", session_id: id}] = Artifacts.list(scope)
+        assert id == work.id
+      end
+
+      assert [%{name: "Private report"}] = Artifacts.list({:project, home})
+    end
+
+    @tag spec: "ontic.artifacts.scopes"
+    @tag spec: "ontic.artifacts.scenario.every_session"
+    test "a thread lists its own, its agent lists every thread's, and the project lists both agents'",
+         %{seeded: s} do
+      {:ok, thread} = Threads.create(s.triage, %{title: "Poller retries"}, by: :owner)
+      mine = session!(s.pm, %{thread_id: thread.id})
+      other = session!(s.pm)
+      theirs = session!(s.chief, %{project_id: s.triage.id})
+
+      made!(mine, 1, @publish, %{}, page("Retry report"))
+      made!(other, 2, @publish, %{}, page("Week one"))
+      made!(theirs, 1, @publish, %{}, page("Chief brief"))
+
+      assert names(Artifacts.list({:thread, {:thread, thread.id}})) == ["Retry report"]
+      assert names(Artifacts.list({:thread, {:chat, s.pm.id}})) == ["Week one"]
+      assert names(Artifacts.list({:agent, s.pm})) == ["Retry report", "Week one"]
+
+      project = Projects.get_by_slug("triage")
+      all = ["Chief brief", "Retry report", "Week one"]
+      assert names(Artifacts.list({:project, project})) == all
+      assert Artifacts.count({:project, project}) == 3
+
+      assert [row] = Artifacts.list({:thread, {:thread, thread.id}})
+      assert row.thread.name == "Poller retries"
+      assert Artifacts.turn_path(row) == "/chat/#{thread.id}?turn=1&session=#{mine.id}"
+    end
+
+    @tag spec: "ontic.artifacts.backfill"
+    test "an artifact linked before its facts were kept reads them from its URL and its turn", %{
+      seeded: s
+    } do
+      session = session!(s.pm)
+      made!(session, 4, "Artifact", %{}, "https://claude.ai/artifact/old-chart")
+      [%{key: "n-" <> id}] = Artifacts.list({:agent, s.pm})
+
+      # As Ontic stored one before: the URL alone.
+      Ontic.Ontology.put_props(
+        {:system, :test},
+        Repo.get!(Ontic.Ontology.Node, id),
+        %{"url" => "https://claude.ai/artifact/old-chart"}
+      )
+
+      assert [%{provider: "claude_artifact", external_id: "old-chart", turn_seq: 4} = row] =
+               Artifacts.list({:agent, s.pm})
+
+      assert row.session_id == session.id
+      assert Artifacts.turn_path(row) =~ "?turn=4&session="
+    end
+  end
+
+  describe "search" do
+    @tag spec: "ontic.artifacts.search"
+    test "every word must match the title, place, summary or thread, within one provider" do
+      rows = [
+        %{
+          name: "Poller report",
+          provider: "exoterm",
+          url: "https://exoterm.dev/artifacts/1",
+          summary: "Retries by hour",
+          thread: %{name: "Support triage"}
+        },
+        %{name: "Layout", provider: "widget", thread: nil},
+        %{name: "poller.html", provider: "file", path: "/x/poller.html", thread: nil}
+      ]
+
+      found = &(rows |> Artifacts.filter(&1, &2) |> Enum.map(fn row -> row.name end))
+
+      assert found.("", "all") == ["Poller report", "Layout", "poller.html"]
+      assert found.("POLLER", "all") == ["Poller report", "poller.html"]
+      assert found.("hour triage", "all") == ["Poller report"]
+      assert found.("poller", "files") == ["poller.html"]
+      assert found.("", "widgets") == ["Layout"]
+      assert found.("", "codex") == []
+    end
+  end
+
+  describe "previews" do
+    setup do
+      Ontic.TestEnv.put(Exoterm, reader: Reader)
+      %{dir: Ontic.TestTmp.dir!("previews")}
+    end
+
+    defp none(_session, _id), do: nil
+
+    @tag spec: "ontic.artifacts.exoterm_preview"
+    test "an Exoterm page reads through its reader, and a refusal keeps its words" do
+      row = %{provider: "exoterm", external_id: "a-1"}
+
+      assert {:ok, %{kind: :markdown, source: "# Page a-1", version: 3}} =
+               Artifacts.preview(row, &none/2)
+
+      assert {:error, "Exoterm has no such page for you."} =
+               Artifacts.preview(%{row | external_id: "gone"}, &none/2)
+    end
+
+    @tag spec: "ontic.artifacts.file_preview"
+    test "a file shows its own text, never one that may hold credentials", %{dir: dir} do
+      html = Path.join(dir, "poller.html")
+      File.write!(html, "<h1>Poller</h1>")
+      File.mkdir_p!(Path.join(dir, ".ssh"))
+      secret = Path.join(dir, ".ssh/keys.html")
+      File.write!(secret, "key")
+      linked = Path.join(dir, "linked.html")
+      File.ln_s!(secret, linked)
+
+      file = &Artifacts.preview(%{provider: "file", path: &1}, fn _, _ -> nil end)
+      assert {:ok, %{kind: :html, source: "<h1>Poller</h1>"}} = file.(html)
+      assert {:error, "This file may hold credentials" <> _} = file.(secret)
+      assert {:error, "This file may hold credentials" <> _} = file.(linked)
+      assert {:error, "This file is no longer" <> _} = file.(Path.join(dir, "gone.html"))
+    end
+
+    # Real Pillow-encoded, decodable raster image fixtures:
+    # 2x2 RGBA PNG, 4x3 baseline & progressive JPEG, 3x2 2-frame animated GIF,
+    # 6x5 2-frame animated WebP (VP8X/ANIM/ANMF), 5x4 lossless WebP (VP8L), 7x3 lossy WebP (VP8).
+    @png Base.decode64!(
+           "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP8z8Dwn4GBgYEJRIAwAB8XAgICR7MUAAAAAElFTkSuQmCC"
+         )
+    @jpg Base.decode64!(
+           "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAADAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDmaKKK/og/CT//2Q=="
+         )
+    @jpg_progressive Base.decode64!(
+                       "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wgARCAADAAQDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAVAQEBAAAAAAAAAAAAAAAAAAAGB//aAAwDAQACEAMQAAABmCiBP//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAQUCf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQMBAT8Bf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Bf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEABj8Cf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAT8hf//aAAwDAQACAAMAAAAQA//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQMBAT8Qf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Qf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAT8Qf//Z"
+                     )
+    @gif Base.decode64!(
+           "R0lGODlhAwACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAwACAAAIBgABCBwYEAAh+QQBCgABACwAAAAAAwACAIEAAP8AAAAAAAAAAAAIBgABCBwYEAA7"
+         )
+    @webp_anim Base.decode64!(
+                 "UklGRsoAAABXRUJQVlA4WAoAAAACAAAABQAABAAAQU5JTQYAAAAAAAAAAABBTk1GSgAAAAAAAAAAAAUAAAQAAGQAAAJWUDggMgAAADABAJ0BKgYABQABQCYloAADcAD+8ut///mwP/bz/wR6Af//0uD//pcH//S4P/SkAAAAQU5NRkwAAAAAAAAAAAAFAAAEAABkAAAAVlA4IDQAAAA0AQCdASoGAAUAAAAmJaAAA3AA/ukiH//3nz//ufP/+58/6M///yn7//I4//8jj/5QIAAA"
+               )
+    @webp_lossless Base.decode64!("UklGRhwAAABXRUJQVlA4TBAAAAAvBMAAAAdQ5ChZ/wMR0f8A")
+    @webp_lossy Base.decode64!(
+                  "UklGRi4AAABXRUJQVlA4ICIAAABwAQCdASoHAAMAAUAmJZQCdAFAAAD+/DeBV/fU6D4r4AAA"
+                )
+
+    @tag spec: "ontic.artifacts.file_preview"
+    @tag spec: "ontic.artifacts.backfill"
+    test "a local raster image classifies under files and previews via /files/artifacts/:id", %{
+      dir: dir
+    } do
+      cases = [
+        {"shot.png", @png, 2, 2},
+        {"SHOT.PNG", @png, 2, 2},
+        {"photo.jpg", @jpg, 4, 3},
+        {"photo.jpeg", @jpg_progressive, 4, 3},
+        {"anim.gif", @gif, 3, 2},
+        {"anim.webp", @webp_anim, 6, 5},
+        {"lossless.webp", @webp_lossless, 5, 4},
+        {"lossy.webp", @webp_lossy, 7, 3}
+      ]
+
+      for {name, bytes, width, height} <- cases do
+        path = Path.join(dir, name)
+        File.write!(path, bytes)
+        node_id = Ecto.UUID.generate()
+
+        digest =
+          :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower) |> String.slice(0, 12)
+
+        assert %{provider: "file", content_type: "image"} =
+                 facts = Artifacts.facts(%{"path" => path})
+
+        row = Map.merge(facts, %{key: "n-" <> node_id, name: name, thread: nil})
+        assert [%{name: ^name}] = Artifacts.filter([row], "", "files")
+
+        expected_src = "/files/artifacts/#{node_id}?v=#{digest}"
+
+        assert {:ok,
+                %{
+                  kind: :image,
+                  src: ^expected_src,
+                  width: ^width,
+                  height: ^height,
+                  local?: false
+                } = preview} = Artifacts.preview(row, &none/2)
+
+        refute String.starts_with?(preview.src, "data:")
+        refute Map.has_key?(preview, :bytes)
+        refute Map.has_key?(preview, :mime)
+      end
+
+      # A row without an artifact node id never invents a route.
+      png_path = Path.join(dir, "shot.png")
+
+      assert {:ok, %{kind: :none}} =
+               Artifacts.preview(%{provider: "file", path: png_path}, &none/2)
+    end
+
+    @tag spec: "ontic.artifacts.part_preview"
+    test "a widget published from a later session previews the published page", %{seeded: s} do
+      file = "/x/#{Ecto.UUID.generate()}/r.html"
+      source = %{path: file, sha256: "s"}
+      input = %{"kind" => "html", "spec" => %{"title" => "Layout"}}
+      shown = %{part_ref: "p-" <> Ecto.UUID.generate(), source: source}
+      made!(session!(s.pm), 1, "mcp__ontic__thread_show_part", input, shown)
+      made!(session!(s.pm), 1, @publish, %{"file_path" => file}, page("Layout"))
+
+      assert [%{provider: "exoterm", external_id: id} = row] = Artifacts.list({:agent, s.pm})
+      text = "# Page #{id}"
+      assert {:ok, %{kind: :markdown, source: ^text}} = Artifacts.preview(row, &none/2)
+
+      # One stored before still holds the widget's call.
+      stale = Map.merge(row, %{part_ref: "p-1", call_id: "c-1"})
+      assert {:ok, %{source: ^text}} = Artifacts.preview(stale, &none/2)
+    end
+  end
+end

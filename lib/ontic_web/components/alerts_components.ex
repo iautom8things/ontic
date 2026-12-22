@@ -1,0 +1,361 @@
+defmodule OnticWeb.AlertsComponents do
+  @moduledoc """
+  Alerts on this device (ontic.web.shell.req.alerts): the sheet
+  `OnticWeb.Preferences` opens from its Alerts row, and the
+  colocated .Alerts hook that shows a system notification when something
+  new waits on the owner or a thread gets stuck while Ontic sits in the
+  background.
+
+  The settings live in the browser, under one localStorage key, because
+  permission to notify is per device anyway. The hook sends them here on
+  mount, so every switch renders on the server, and each change goes back
+  through `alerts_save`. Quiet hours read the browser's clock, never the
+  server's, since their phone's night is what counts.
+
+  The page's process pushes `alerts_attention` with the rows the domain
+  focus shows and each stuck thread (`OnticWeb.Live.Shell.put_attention/2`)
+  while alerts are on. The hook treats everything in the first push as
+  seen, so a load never alerts. Later it alerts once per new id: the
+  notification's tag and a 7-day seen list in localStorage keep several
+  tabs to one alert, and three or more new items within 10 seconds read
+  as one "N things wait on you". In the macOS app, which has no web
+  Notification API, the hook posts to its onticNotify bridge instead.
+  """
+  use OnticWeb, :live_component
+
+  alias Ontic.Agents.Presence
+
+  @defaults %{
+    "on" => false,
+    "waiting" => true,
+    "stuck" => true,
+    "quiet" => true,
+    "from" => "22:00",
+    "to" => "07:00"
+  }
+  @permissions ~w(default granted denied unsupported)
+  @switches ~w(on waiting stuck quiet)
+  @clock ~r/\A([01]\d|2[0-3]):[0-5]\d\z/
+
+  @doc "The settings a device starts with."
+  @spec defaults() :: map()
+  def defaults, do: @defaults
+
+  @doc """
+  The settings the browser sent, each key checked: a switch reads a
+  boolean, a time HH:MM, and anything else keeps its default.
+  """
+  @spec settings(map() | nil) :: map()
+  def settings(sent) when is_map(sent) do
+    Map.new(@defaults, fn {key, default} -> {key, valid(key, sent[key], default)} end)
+  end
+
+  def settings(_sent), do: @defaults
+
+  defp valid(key, value, _default) when key in @switches and is_boolean(value), do: value
+
+  defp valid(key, value, default) when key in ~w(from to) and is_binary(value),
+    do: if(Regex.match?(@clock, value), do: value, else: default)
+
+  defp valid(_key, _value, default), do: default
+
+  @impl Phoenix.LiveComponent
+  def mount(socket),
+    do:
+      {:ok,
+       assign(socket,
+         settings: @defaults,
+         permission: "default",
+         loaded?: false,
+         open?: false,
+         anchor: "#rail-settings"
+       )}
+
+  @impl Phoenix.LiveComponent
+  def handle_event("alerts_load", params, socket) do
+    socket
+    |> assign(loaded?: true, permission: permission(params["permission"]))
+    |> put_settings(settings(params["settings"]), save: false)
+    |> noreply()
+  end
+
+  # The sheet renders only while open, so no page carries it at rest.
+  # On the desk it opens at the control they tapped, or over the rail's
+  # Settings row when that control left with the popover it sat in.
+  def handle_event("alerts_open", params, socket) do
+    anchor = if params["anchor"] == "settings-alerts-open", do: "#settings-alerts-open"
+    noreply(assign(socket, open?: true, anchor: anchor || "#rail-settings"))
+  end
+
+  def handle_event("alerts_close", _params, socket), do: noreply(assign(socket, open?: false))
+
+  # The browser's answer to the ask their tap on #alerts-on started: only
+  # a yes turns alerts on, and a dismissed prompt leaves them off.
+  def handle_event("alerts_permission", %{"permission" => permission}, socket) do
+    socket = assign(socket, permission: permission(permission))
+    on? = socket.assigns.permission == "granted"
+    socket |> put_settings(%{socket.assigns.settings | "on" => on?}) |> noreply()
+  end
+
+  def handle_event("alerts_set", %{"key" => key}, socket) when key in @switches do
+    settings = Map.update!(socket.assigns.settings, key, &(not &1))
+    socket |> put_settings(settings) |> noreply()
+  end
+
+  def handle_event("alerts_hours", params, socket) do
+    settings =
+      socket.assigns.settings
+      |> Map.merge(Map.take(params, ~w(from to)))
+      |> settings()
+
+    socket |> put_settings(settings) |> noreply()
+  end
+
+  def handle_event(_event, _params, socket), do: noreply(socket)
+
+  defp noreply(socket), do: {:noreply, socket}
+
+  defp permission(value) when value in @permissions, do: value
+  defp permission(_value), do: "unsupported"
+
+  # Alerts stay off until the device may show them, so a switch that
+  # reads on always alerts, and the page's process starts or stops
+  # sending what waits as the main switch moves.
+  defp put_settings(socket, settings, opts \\ []) do
+    settings =
+      if socket.assigns.permission == "granted",
+        do: settings,
+        else: %{settings | "on" => false}
+
+    OnticWeb.Live.Shell.put_alerts(settings["on"], socket.assigns.permission)
+    socket = assign(socket, settings: settings)
+
+    if Keyword.get(opts, :save, true),
+      do: push_event(socket, "alerts_save", settings),
+      else: socket
+  end
+
+  @impl Phoenix.LiveComponent
+  def render(assigns) do
+    assigns =
+      assign(assigns,
+        blocked?: assigns.permission in ~w(denied unsupported),
+        on?: assigns.settings["on"]
+      )
+
+    ~H"""
+    <div id={@id} phx-hook=".Alerts" phx-target={@myself} class="contents">
+      <.sheet
+        :if={@open?}
+        id="alerts-sheet"
+        close={JS.push("alerts_close", target: @myself)}
+        anchor={@anchor}
+        align={:start}
+        follow
+        detents={[:medium]}
+        role="dialog"
+        aria-labelledby="alerts-heading"
+        class="desk:w-(--o-layout-pop)"
+      >
+        <div class="flex items-center justify-between gap-3">
+          <h2 id="alerts-heading" class="text-title font-semibold text-ink">Alerts</h2>
+          <.icon_button
+            id="alerts-close"
+            label="Close alerts"
+            icon="hero-x-mark"
+            phx-click={JS.push("alerts_close", target: @myself)}
+          />
+        </div>
+        <div class="flex items-center justify-between gap-3">
+          <div class="grid min-w-0 gap-0.5">
+            <p id="alerts-on-label" class="text-body-sm font-semibold text-ink">
+              Alert me on this device
+            </p>
+            <p id="alerts-on-help" class="text-caption text-graphite">{help(@permission)}</p>
+          </div>
+          <.switch
+            id="alerts-on"
+            on={@on?}
+            label="Alert me on this device"
+            disabled={@blocked?}
+            data-alerts-on
+            phx-click="alerts_set"
+            phx-value-key="on"
+            phx-target={@myself}
+          />
+        </div>
+        <div class="grid gap-1 border-t border-line pt-2">
+          <div
+            :for={{key, presence} <- [{"waiting", :waiting}, {"stuck", :stuck}]}
+            class="flex items-center justify-between gap-3"
+          >
+            <p class="text-body-sm text-ink">{Presence.word(presence)}</p>
+            <.switch
+              id={"alerts-" <> key}
+              on={@settings[key]}
+              label={Presence.word(presence)}
+              disabled={not @on?}
+              phx-click="alerts_set"
+              phx-value-key={key}
+              phx-target={@myself}
+            />
+          </div>
+          <p :if={not @on? and not @blocked?} class="text-caption text-graphite">
+            Turn on alerts for this device first.
+          </p>
+        </div>
+        <div class="grid gap-2 border-t border-line pt-2">
+          <div class="flex items-center justify-between gap-3">
+            <div class="grid min-w-0 gap-0.5">
+              <p class="text-body-sm font-semibold text-ink">Quiet hours</p>
+              <p id="alerts-quiet-help" class="text-caption text-graphite">
+                No alerts from {Ontic.Stamp.wall(@settings["from"])} to {Ontic.Stamp.wall(
+                  @settings["to"]
+                )}. Quiet hours follow this device’s clock.
+              </p>
+            </div>
+            <.switch
+              id="alerts-quiet"
+              on={@settings["quiet"]}
+              label="Quiet hours"
+              phx-click="alerts_set"
+              phx-value-key="quiet"
+              phx-target={@myself}
+            />
+          </div>
+          <.form
+            :if={@settings["quiet"]}
+            for={to_form(%{}, as: nil)}
+            id="alerts-hours"
+            phx-change="alerts_hours"
+            phx-target={@myself}
+            class="grid grid-cols-2 gap-3"
+          >
+            <.time_field id="alerts-from" name="from" label="From" value={@settings["from"]} up />
+            <.time_field id="alerts-to" name="to" label="To" value={@settings["to"]} up />
+          </.form>
+        </div>
+        <div class="border-t border-line pt-3">
+          <.button
+            id="alerts-test"
+            type="button"
+            intent={:secondary}
+            disabled={not @on?}
+            class="max-desk:w-full"
+          >
+            Send a test alert
+          </.button>
+        </div>
+      </.sheet>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".Alerts">
+        const KEY = "ontic.alerts"
+        const SEEN = "ontic.alerts.seen"
+        const WEEK = 7 * 24 * 3600 * 1000
+        const BURST_MS = 10 * 1000
+        const BURST = 3
+
+        const bridge = () => window.webkit?.messageHandlers?.onticNotify
+        const permission = () =>
+          bridge() ? "granted" : ("Notification" in window ? Notification.permission : "unsupported")
+        const read = (key, fallback) => {
+          try { return JSON.parse(localStorage.getItem(key)) || fallback } catch (_e) { return fallback }
+        }
+        const minutes = clock => {
+          const [h, m] = clock.split(":").map(Number)
+          return h * 60 + m
+        }
+
+        // Quiet hours on the browser's own clock, across midnight when
+        // the start is later than the end.
+        export const quiet = (settings, now = new Date()) => {
+          if (!settings.quiet) return false
+          const at = now.getHours() * 60 + now.getMinutes()
+          const from = minutes(settings.from)
+          const to = minutes(settings.to)
+          return from <= to ? at >= from && at < to : at >= from || at < to
+        }
+
+        export default {
+          mounted() {
+            this.settings = read(KEY, {})
+            this.primed = false
+            this.recent = []
+            this.pushEventTo(this.el, "alerts_load", {settings: this.settings, permission: permission()})
+            this.handleEvent("alerts_save", settings => {
+              this.settings = settings
+              localStorage.setItem(KEY, JSON.stringify(settings))
+            })
+            this.handleEvent("alerts_attention", ({items}) => this.attention(items))
+            // The browser asks for permission only inside their tap, and the
+            // switch reads off until it answers yes.
+            // That switch also sits in the Preferences group, outside this
+            // element, so the listener is the document's.
+            this.tapped = event => {
+              if (event.target.closest("[data-alerts-on]") && permission() === "default") {
+                Notification.requestPermission().then(answer =>
+                  this.pushEventTo(this.el, "alerts_permission", {permission: answer}))
+              }
+              if (event.target.closest("#alerts-test")) {
+                this.notify({id: "ontic-test", title: "Ontic", body: "Alerts from Ontic look like this.", path: location.pathname})
+              }
+            }
+            document.addEventListener("click", this.tapped)
+          },
+          destroyed() {
+            document.removeEventListener("click", this.tapped)
+          },
+          // Seen ids, pruned after a week, shared by every tab.
+          seen() {
+            const cutoff = Date.now() - WEEK
+            const seen = read(SEEN, {})
+            for (const id of Object.keys(seen)) if (seen[id] < cutoff) delete seen[id]
+            return seen
+          },
+          attention(items) {
+            const seen = this.seen()
+            const fresh = items.filter(item => !(item.id in seen))
+            for (const item of items) seen[item.id] = seen[item.id] || Date.now()
+            localStorage.setItem(SEEN, JSON.stringify(seen))
+            // The first push is what already waited when the page loaded.
+            if (!this.primed) { this.primed = true; return }
+            const s = this.settings
+            const away = document.hidden || !document.hasFocus()
+            if (!s.on || !away || quiet(s) || permission() !== "granted") return
+            const due = fresh.filter(item => s[item.kind])
+            if (!due.length) return
+            const now = Date.now()
+            this.recent = this.recent.filter(at => now - at < BURST_MS).concat(due.map(() => now))
+            if (this.recent.length >= BURST) {
+              this.notify({id: "ontic-burst", title: `${this.recent.length} things wait on you`, body: "", path: "/"})
+            } else {
+              for (const item of due) this.notify(item)
+            }
+          },
+          notify({id, title, body, path}) {
+            const app = bridge()
+            if (app) return app.postMessage({id, title, body, path})
+            if (permission() !== "granted") return
+            const note = new Notification(title, {body, tag: id})
+            note.onclick = () => {
+              window.focus()
+              this.js().navigate(path)
+              note.close()
+            }
+          }
+        }
+      </script>
+    </div>
+    """
+  end
+
+  @doc "The line under the main switch, by what this device permits."
+  @spec help(String.t()) :: String.t()
+  def help("granted"), do: "Alerts show while Ontic is in the background."
+
+  def help("denied"),
+    do:
+      "Notifications are blocked for this site. Allow them in your browser's settings, then reload."
+
+  def help("unsupported"), do: "This browser can't show alerts."
+  def help(_default), do: "Your browser asks once."
+end

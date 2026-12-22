@@ -1,0 +1,195 @@
+Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
+
+defmodule OnticWeb.Peer.OperatorWorkersTest do
+  # The owner's worker actions sent from another of their machines (FC3b), on
+  # the fake harness and the fake git: only the operator key may send one,
+  # each runs through Ontic.Workers as the owner on the sending machine, and a
+  # start goes through this machine's start_session/2 and domain rule.
+  use Ontic.RuntimeCase, async: true
+
+  @moduletag :workers
+
+  import Ontic.WorkersHelpers
+  import OnticWeb.ConnCase, only: [build_conn: 0]
+  import Phoenix.ConnTest, only: [dispatch: 5, json_response: 2]
+  import Plug.Conn, only: [put_req_header: 3]
+
+  alias Ontic.{FakeHarness, FleetStub, Instances, Repo, Workers}
+  alias Ontic.Ledger.Change
+  alias Ontic.Repos.Catalog
+  alias Ontic.Sessions.Session
+  alias Ontic.Workers.Worker
+
+  @actor %{kind: :owner, id: "peer:homebox"}
+
+  setup do
+    owner = self()
+    on_exit(fn -> Catalog.reset_owner!(owner) end)
+    FleetStub.use_stub!()
+    FleetStub.write_key!("homebox", "operator-key")
+    FleetStub.write_key!("homebox", "work-key", :agent_work)
+    FleetStub.write_key!("homebox", "personal-key", :agent_personal)
+    t = boards!(%{"triage" => [project: "triage", tickets: ~w(bw-5t1 bw-ev4)]})
+    {:ok, t: t}
+  end
+
+  defp post(key, action, params) do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "homebox")
+    |> put_req_header("authorization", "Bearer " <> key)
+    |> dispatch(OnticWeb.AgentEndpoint, :post, "/peer/v1/operator/workers/" <> action, params)
+  end
+
+  defp actor_of(reason) do
+    Repo.one!(
+      from c in Change,
+        where: c.reason == ^reason,
+        select: %{kind: c.actor_kind, id: c.actor_id},
+        limit: 1
+    )
+  end
+
+  @tag spec: "ontic.workers.remote_operator"
+  test "an agent's peer key gets 403 on every operator worker route and starts nothing" do
+    for action <- ~w(start stop start_now retry), key <- ~w(work-key personal-key) do
+      assert post(key, action, %{"ticket_ref" => "bw-5t1"}).status == 403
+    end
+
+    refute Workers.get("bw-5t1")
+  end
+
+  @tag spec: ["ontic.workers.remote_operator", "ontic.workers.start_runs_worker"]
+  test "the operator key starts a ticket's worker through start_session/2 as the owner on that machine, and stops it",
+       %{log: log} do
+    answer =
+      post("operator-key", "start", %{"ticket_ref" => "bw-5t1", "profile" => "work"})
+      |> json_response(200)
+
+    assert %{"ticket" => "bw-5t1", "session_id" => id} = answer
+
+    assert %Session{kind: :worker, ticket_ref: "bw-5t1", parent_session_id: nil} =
+             Repo.get!(Session, id)
+
+    assert eventually(fn -> FakeHarness.starts(log) != [] end)
+    assert actor_of("Started a worker on bw-5t1") == @actor
+
+    assert %{"status" => "ended"} =
+             post("operator-key", "stop", %{"ticket_ref" => "bw-5t1"}) |> json_response(200)
+
+    assert actor_of("Stopped the worker on bw-5t1") == @actor
+  end
+
+  @tag spec: [
+         "ontic.workers.remote_operator",
+         "ontic.workers.cross_host_duplicate",
+         "ontic.access.req.peer_read_api"
+       ]
+  test "a same-history fork cannot use the previewed origin before catalog refresh", %{t: t} do
+    cap!(0)
+    board = t.boards["triage"]
+    config = Path.join(board, ".git/config")
+
+    File.write!(config, ~s([remote "origin"]\nurl = git@github.com:Team/Original.git\n), [:append])
+
+    :ok = Catalog.put_for_test(%{repo_key: "team/original", path: board})
+    key = Ontic.Bw.Identity.peer_key(board)
+    assert is_binary(key)
+
+    File.rename!(board, board <> "-original")
+    File.cp_r!(board <> "-original", board)
+    File.write!(config, String.replace(File.read!(config), "Team/Original", "Team/Fork"))
+    assert %{repo_key: "team/original"} = Catalog.by_path(board)
+    params = %{"ticket_ref" => "bw-5t1", "board" => board, "board_key" => key}
+
+    assert %{"error" => "The selected board has changed" <> _} =
+             post("operator-key", "start", params) |> json_response(422)
+
+    refute Repo.exists?(Ontic.Bw.Identity)
+    refute Repo.exists?(Ontic.Bw.TicketKey)
+    refute Repo.exists?(Worker)
+
+    fresh = Ontic.Bw.Identity.peer_key(board)
+
+    assert %{"status" => "queued", "ticket" => handle} =
+             post("operator-key", "start", %{params | "board_key" => fresh}) |> json_response(200)
+
+    assert post("operator-key", "start", params).status == 422
+    assert Repo.aggregate(Worker, :count) == 1
+    snapshot = OnticWeb.Peer.ReadController.build_snapshot()
+    assert %{"board_key" => ^fresh} = Enum.find(snapshot["workers"], &(&1["ref"] == handle))
+    assert Workers.local_ticket_active?("bw-5t1", fresh)
+    refute Workers.local_ticket_active?("bw-5t1", key)
+    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+    assert Ontic.Fleet.Remote.live_worker("bw-5t1", board_key: fresh)
+    refute Ontic.Fleet.Remote.live_worker("bw-5t1", board_key: key)
+  end
+
+  @tag spec: ["ontic.workers.remote_operator", "ontic.workers.configured_boards_only"]
+  test "unsafe Git metadata stops keyed and bare starts before any ticket or registry command", %{
+    t: t
+  } do
+    board = t.boards["triage"]
+    key = Ontic.Bw.Identity.peer_key(board)
+    assert is_binary(key)
+    dot = Path.join(board, ".git")
+    File.rename!(dot, dot <> "-saved")
+    File.ln_s!(dot <> "-saved", dot)
+    assert_unsafe_starts(t, board, key)
+  end
+
+  defp assert_unsafe_starts(t, board, key) do
+    clear!(t.log)
+
+    for ref <- ~w(bw-5t1 bw-missing),
+        selection <- [%{}, %{"board" => board, "board_key" => key}] do
+      assert %{"error" => "Could not check every board" <> _} =
+               post("operator-key", "start", Map.put(selection, "ticket_ref", ref))
+               |> json_response(422)
+
+      assert calls(t.log, "bw") == []
+    end
+
+    refute Repo.exists?(Ontic.Bw.Identity)
+    refute Repo.exists?(Ontic.Bw.TicketKey)
+    refute Repo.exists?(Worker)
+  end
+
+  @tag spec: ["ontic.workers.remote_operator", "ontic.worktrees.board_identity"]
+  test "Start now rejects a queued worker whose commondir became a symlink without creating a worktree",
+       %{t: t} do
+    cap!(0)
+    board = t.boards["triage"]
+
+    assert %{"status" => "queued", "ticket" => handle} =
+             post("operator-key", "start", %{"ticket_ref" => "bw-5t1", "profile" => "work"})
+             |> json_response(200)
+
+    target = Path.join(t.root, "commondir-target")
+    File.write!(target, ".\n")
+    File.ln_s!(target, Path.join(board, ".git/commondir"))
+    clear!(t.log)
+
+    assert %{"error" => "The configured board no longer matches" <> _} =
+             post("operator-key", "start_now", %{"ticket_ref" => handle}) |> json_response(422)
+
+    assert %{status: :failed, worktree: nil} = worker!(handle)
+    assert calls(t.log, "git") ++ calls(t.log, "make") == []
+  end
+
+  @tag spec: ["ontic.workers.remote_operator", "ontic.domains.req.remote_operator_launch"]
+  test "on a work-only machine a personal profile is refused by start_session/2 and nothing starts",
+       %{log: log} do
+    Ontic.TestEnv.put(Instances.Config,
+      id: Ecto.UUID.generate(),
+      domains: [:work],
+      seed_set: :work
+    )
+
+    assert %{"error" => "This host runs work only" <> _} =
+             post("operator-key", "start", %{"ticket_ref" => "bw-5t1", "profile" => "personal"})
+             |> json_response(422)
+
+    assert FakeHarness.starts(log) == []
+    refute Repo.exists?(from s in Session, where: s.ticket_ref == "bw-5t1")
+  end
+end

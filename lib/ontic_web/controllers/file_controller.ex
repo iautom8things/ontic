@@ -1,0 +1,113 @@
+defmodule OnticWeb.FileController do
+  @moduledoc """
+  /files/:source_id on the browser endpoint, behind the login and read only
+  (ontic.web.project.req.files_login_read_only): it serves the file
+  `Ontic.Files` resolves for a source and writes nothing. Every response
+  carries `Content-Security-Policy: sandbox; frame-ancestors 'self'`, so a served page runs no
+  script and reaches nothing of Ontic's (ontic.web.project.req.files_sandbox).
+  The router answers only GET, and Plug.Head turns HEAD into it. A read of
+  the file that macOS refuses answers 403, and one that stalls or fails
+  otherwise answers 503, each with what could not be read and why
+  (ontic.platform.stalled_read_shown, ontic.platform.refused_read_shown),
+  never a hang or a 404.
+  """
+  use OnticWeb, :controller
+
+  alias Ontic.{Artifacts, Attachments, Files}
+
+  def show(conn, %{"source_id" => source_id}) do
+    conn = file_headers(conn)
+
+    with {:ok, file} <- Files.resolve(source_id),
+         {:ok, {type, body, disposition}} <- Files.page(file) do
+      conn =
+        conn
+        |> put_resp_content_type(type)
+        |> put_resp_header("content-disposition", disposition(disposition, file.name))
+
+      case body do
+        {:file, path} -> send_file(conn, 200, path)
+        body -> send_resp(conn, 200, body)
+      end
+    else
+      {:error, {why, message}} ->
+        conn |> put_resp_content_type("text/plain") |> send_resp(status(why), message)
+
+      :error ->
+        conn |> put_resp_content_type("text/plain") |> send_resp(404, "Not found")
+    end
+  end
+
+  # A raster image renders inline. An SVG and any file attached by name only
+  # downloads, under that name (ontic.web.threads.req.file_attachments), and is
+  # sent from disk, so a video of any size never passes through memory.
+  def attachment(conn, %{"id" => id} = params) do
+    conn = file_headers(conn)
+
+    case Attachments.locate(id, params["thumb"] == "1") do
+      {:ok, path, mime} ->
+        conn
+        |> served_as(mime, params["name"], path)
+        |> send_file(200, path)
+
+      {:error, _reason} ->
+        conn |> put_resp_content_type("text/plain") |> send_resp(404, "Not found")
+    end
+  end
+
+  # A validated raster image artifact, read only behind the login and keyed
+  # strictly by its active artifact node id (ontic.artifacts.file_preview).
+  def artifact(conn, %{"id" => id}) do
+    conn = file_headers(conn)
+
+    case Artifacts.read_image(id) do
+      {:ok, %{bytes: bytes, mime: mime}} ->
+        conn
+        |> put_resp_header("content-type", mime)
+        |> put_resp_header("cache-control", "private, no-cache")
+        |> send_resp(200, bytes)
+
+      {:error, _reason} ->
+        conn |> put_resp_content_type("text/plain") |> send_resp(404, "Not found")
+    end
+  end
+
+  @inline ~w(image/png image/jpeg image/gif image/webp)
+
+  # Only `Attachments.href/1` of a file carries a name.
+  defp served_as(conn, mime, nil, _path) when mime in @inline,
+    do: put_resp_header(conn, "content-type", mime)
+
+  defp served_as(conn, mime, name, path) do
+    type =
+      case mime do
+        "text/plain" -> "text/plain; charset=utf-8"
+        "image/svg+xml" when name == nil -> mime
+        _ -> "application/octet-stream"
+      end
+
+    name =
+      if is_binary(name) and String.trim(name) != "",
+        do: Path.basename(name),
+        else: "attachment" <> Path.extname(path)
+
+    conn
+    |> put_resp_header("content-type", type)
+    |> put_resp_header("content-disposition", disposition("attachment", name))
+  end
+
+  defp file_headers(conn) do
+    conn
+    |> put_resp_header("content-security-policy", "sandbox; frame-ancestors 'self'")
+    |> put_resp_header("x-content-type-options", "nosniff")
+  end
+
+  defp status(why) when why in [:eacces, :eperm], do: 403
+  defp status(_why), do: 503
+
+  defp disposition(kind, name) do
+    ascii = String.replace(name, ~r/[^\x20-\x7e]|["\\]/, "_")
+
+    ~s(#{kind}; filename="#{ascii}"; filename*=UTF-8''#{URI.encode(name, &URI.char_unreserved?/1)})
+  end
+end

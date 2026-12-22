@@ -1,0 +1,295 @@
+defmodule Ontic.Jobs.Backfill.ImportSessions do
+  @moduledoc """
+  Imports the sessions the owner picked on a project's Backfill tab
+  into its archive, off the page (ontic.repo_backfill.import_job). One job
+  per Import selected, on the backfill queue, and at most one per project
+  waiting or running at a time.
+
+  Before it starts it sweeps the project's archive dir for copies a crash
+  left with no record (`Ontic.Archive.sweep_orphans/1`). Then, one session
+  at a time, this host's first and each peer's in turn:
+
+    * a peer's session streams into a staging file under Ontic's state
+      (`Ontic.Fleet.SessionPull.fetch/4`), checked against the digest the
+      peer sent; this host's is read where its harness keeps it, found
+      again by the discovery matcher;
+    * a file whose bytes any archive already holds is skipped, naming the
+      project that holds it;
+    * `Ontic.Archive.import/3` with `append: true` adds it to the
+      project's archive in one ledger change of its own, so the files
+      imported before a restart stay imported and a retried job skips
+      them by their digest.
+
+  A session the archive already holds part of is a grown one: when the
+  job runs it reads the archive's parts of it again
+  (`Ontic.Backfill.Tail.parts/2`), never the page's older state, and
+  imports only the whole lines after them as a part of its own
+  (`Ontic.Archive.session_name/6`). This host's file is checked against
+  the archived bytes and cut here; a peer's comes cut
+  (`Ontic.Fleet.SessionPull.fetch/4`). Only that part's digest is checked
+  against the archives. A session whose earlier bytes changed, a Grok
+  session mid-turn and one with nothing new are reported, never imported.
+
+  Each session carries its harness (`"harness"` in the job's args, Claude
+  for a job queued before BF3 named none). It stops while a backfill pass
+  runs (`Ontic.Backfill.active_run?/1`), which closes the archive; a done
+  run takes more, for its next pass. The job empties its staging dir before it starts, so a retry
+  after a crash mid-pull starts clean; each pulled file goes once its
+  session is done, and the dir goes when the job ends. It tells the page each
+  step on the project's topic as `{:backfill_tab, {:import, project_id,
+  report}}`, and never starts the backfill.
+  """
+  use Oban.Worker,
+    queue: :backfill,
+    max_attempts: 3,
+    unique: [keys: [:project_id], states: :incomplete, period: :infinity]
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Archive, Backfill, Instances, Paths, Repo}
+  alias Ontic.Backfill.{SessionDiscovery, Tail}
+  alias Ontic.Fleet.SessionPull
+  alias Ontic.Projects.Project
+
+  @live_s 600
+
+  @doc """
+  Enqueues the import of `sessions` (`%{host:, harness:, profile:,
+  session_id:}`) for `project`: `{:ok, job}`, `{:error, :busy}` while one
+  runs, or `{:error, :run_exists}` while a backfill pass runs.
+  """
+  @spec enqueue(Project.t(), [map()]) :: {:ok, Oban.Job.t()} | {:error, :busy | :run_exists}
+  def enqueue(%Project{} = project, sessions) do
+    if Backfill.active_run?(project) do
+      {:error, :run_exists}
+    else
+      args = %{
+        "project_id" => project.id,
+        "sessions" =>
+          for(
+            s <- sessions,
+            do: %{
+              "host" => s.host,
+              "harness" => Atom.to_string(Map.get(s, :harness) || :claude),
+              "profile" => s.profile,
+              "session_id" => s.session_id
+            }
+          )
+      }
+
+      case Oban.insert(new(args)) do
+        {:ok, %Oban.Job{conflict?: true}} -> {:error, :busy}
+        {:ok, job} -> {:ok, job}
+        {:error, _changeset} -> {:error, :busy}
+      end
+    end
+  end
+
+  @doc "Whether an import for `project` is waiting or running."
+  @spec active?(Project.t()) :: boolean()
+  def active?(%Project{id: id}) do
+    worker = Oban.Worker.to_string(__MODULE__)
+
+    Repo.exists?(
+      from j in Oban.Job,
+        where:
+          j.worker == ^worker and j.state in ~w(available scheduled executing retryable) and
+            fragment("?->>'project_id' = ?", j.args, ^id)
+    )
+  end
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{args: %{"project_id" => id, "sessions" => sessions}} = job) do
+    project = Repo.get!(Project, id)
+    staging = Path.join([Paths.state_dir(), "backfill-staging", "#{project.slug}-#{job.id}"])
+    _ = Archive.sweep_orphans(slug: project.slug)
+    _ = File.rm_rf(staging)
+
+    try do
+      sessions
+      |> Enum.flat_map(&session/1)
+      |> Enum.sort_by(&{&1.host != Instances.name(), &1.host})
+      |> Enum.reduce_while(%{imported: [], skipped: [], failed: []}, fn s, report ->
+        report = Map.put(report, :current, s.session_id)
+        notify(project, report)
+
+        case one(project, s, staging) do
+          :run_exists -> {:halt, add(report, :skipped, s, "A backfill pass is running.")}
+          {kind, why} -> {:cont, add(report, kind, s, why)}
+        end
+      end)
+      |> Map.put(:current, nil)
+      |> Map.put(:done, true)
+      |> then(&notify(project, &1))
+
+      :ok
+    after
+      File.rm_rf(staging)
+    end
+  end
+
+  defp session(%{"host" => host, "profile" => profile, "session_id" => id} = args) do
+    s = %{
+      host: host,
+      harness: Archive.harness(args["harness"] || "claude"),
+      profile: profile,
+      session_id: id
+    }
+
+    if Archive.valid_session?(s), do: [s], else: []
+  end
+
+  defp session(_other), do: []
+
+  defp add(report, kind, s, why),
+    do: Map.update!(report, kind, &(&1 ++ [%{host: s.host, session_id: s.session_id, why: why}]))
+
+  defp one(project, s, staging) do
+    if Backfill.active_run?(project) do
+      :run_exists
+    else
+      case Tail.parts(project.id, {s.host, s.harness, s.profile, s.session_id}) do
+        [] -> whole(project, s, staging)
+        parts -> grown(project, s, parts, staging)
+      end
+    end
+  end
+
+  defp whole(project, s, staging) do
+    case source(project, s, staging) do
+      {:ok, path, sha} ->
+        import(project, s, path, sha)
+
+      {:staged, path, sha} ->
+        try do
+          import(project, s, path, sha)
+        after
+          File.rm(path)
+        end
+
+      {:error, why} ->
+        {:failed, why}
+    end
+  end
+
+  # Only the whole lines after what the archive holds, as a part named
+  # after its offset.
+  defp grown(project, s, parts, staging) do
+    with {:ok, %{offset: offset, prefix_sha256: sha}} <- Tail.prefix(parts, s.harness),
+         {:ok, path, tail_sha} <- tail_source(project, s, staging, offset, sha) do
+      try do
+        import(project, Map.put(s, :offset, offset), path, tail_sha)
+      after
+        File.rm(path)
+      end
+    else
+      {:error, :nothing_new} -> {:skipped, "Already imported."}
+      {:error, why} when why in [:changed, :mid_turn, :missing] -> {:failed, Tail.message(why)}
+      {:error, why} -> {:failed, why}
+    end
+  end
+
+  defp tail_source(project, s, staging, offset, sha) do
+    dest = staged(staging, s, offset)
+
+    result =
+      if s.host == Instances.name(),
+        do: local_tail(project, s, offset, sha, dest),
+        else: SessionPull.fetch(project, s, dest, offset: offset, prefix_sha256: sha)
+
+    case result do
+      {:ok, %{sha256: tail_sha}} -> {:ok, dest, tail_sha}
+      error -> error
+    end
+  end
+
+  defp local_tail(project, s, offset, sha, dest) do
+    params = %{repo_key: project.repo_key, workdir: project.workdir, domain: project.domain}
+
+    with {:ok, %{path: path}} <- SessionDiscovery.locate(params, s),
+         {:ok, %File.Stat{mtime: mtime}} <- File.lstat(path, time: :posix),
+         :ok <- settled(mtime) do
+      case Tail.stage(path, offset, sha, dest) do
+        {:error, why} when why in [:changed, :nothing_new] -> {:error, why}
+        {:error, _posix} -> {:error, "This Mac no longer has that session."}
+        staged -> staged
+      end
+    else
+      {:error, :live} -> {:error, "It changed in the last 10 minutes. Import it once it settles."}
+      _ -> {:error, "This Mac no longer has that session."}
+    end
+  end
+
+  defp staged(staging, s, offset) do
+    name = Enum.join([s.host, s.harness, s.profile, s.session_id, "from#{offset}"], "__")
+    Path.join(staging, name <> ".jsonl")
+  end
+
+  defp source(project, %{host: host} = s, staging) do
+    if host == Instances.name(), do: local(project, s), else: pull(project, s, staging)
+  end
+
+  defp local(project, s) do
+    params = %{repo_key: project.repo_key, workdir: project.workdir, domain: project.domain}
+
+    with {:ok, %{path: path}} <- SessionDiscovery.locate(params, s),
+         {:ok, %File.Stat{mtime: mtime}} <- File.lstat(path, time: :posix),
+         :ok <- settled(mtime),
+         {:ok, sha} <- Archive.sha256(path) do
+      {:ok, path, sha}
+    else
+      {:error, :live} -> {:error, "It changed in the last 10 minutes. Import it once it settles."}
+      _ -> {:error, "This Mac no longer has that session."}
+    end
+  end
+
+  defp settled(mtime),
+    do: if(System.os_time(:second) - mtime < @live_s, do: {:error, :live}, else: :ok)
+
+  defp pull(project, s, staging) do
+    dest =
+      Path.join(
+        staging,
+        Enum.join([s.host, s.harness, s.profile, s.session_id], "__") <> ".jsonl"
+      )
+
+    case SessionPull.fetch(project, s, dest) do
+      {:ok, %{sha256: sha}} -> {:staged, dest, sha}
+      {:error, why} -> {:error, why}
+    end
+  end
+
+  defp import(project, s, path, sha) do
+    case Archive.owners([sha]) do
+      %{^sha => %{id: id}} when id == project.id ->
+        {:skipped, "Already imported."}
+
+      %{^sha => %{name: owner}} ->
+        {:skipped, "#{owner} already holds this session."}
+
+      _none ->
+        result =
+          Archive.import(project, [path],
+            append: true,
+            sessions: [s],
+            actor: :owner
+          )
+
+        case result do
+          {:ok, _archive} -> {:imported, nil}
+          {:error, :run_exists} -> :run_exists
+          {:error, error} -> {:failed, Archive.message(error)}
+        end
+    end
+  end
+
+  defp notify(project, report) do
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Backfill.topic(project),
+      {:backfill_tab, {:import, project.id, report}}
+    )
+
+    report
+  end
+end

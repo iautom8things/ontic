@@ -1,0 +1,257 @@
+defmodule OnticWeb.Peer.OperatorHomeActionsTest do
+  # Mark handled, Settle and Restore sent from another of the owner's
+  # machines: each runs once here as the owner on that machine, and a repeat
+  # never runs twice.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Attention, FleetStub, Ledger, Pending, Repo}
+  alias Ontic.Fleet.Remote
+  alias Ontic.Pending.Item
+  alias Ontic.Projects.Project
+  alias OnticWeb.Peer.{OperatorController, ReadController}
+
+  setup do
+    FleetStub.use_stub!()
+    FleetStub.write_key!("homebox", "operator-key")
+    :ok
+  end
+
+  defp send_decision(kind, id, body) do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "homebox")
+    |> put_req_header("authorization", "Bearer operator-key")
+    |> put_req_header("content-type", "application/json")
+    |> dispatch(
+      OnticWeb.AgentEndpoint,
+      :post,
+      "/peer/v1/operator/approvals/#{kind}/#{id}",
+      Jason.encode!(body)
+    )
+  end
+
+  # The decision as the other machine sends it: a fresh key and the digest
+  # of the detail this machine's snapshot carries for the row.
+  defp body(row_id, decision) do
+    row = Attention.row(Attention.state(fleet: false), row_id)
+
+    %{
+      "idempotency_key" => Ecto.UUID.generate(),
+      "decision" => decision,
+      "digest" => Remote.digest(OperatorController.detail(row))
+    }
+  end
+
+  defp item!(kind, summary, refs, attrs \\ %{}) do
+    {:ok, {_change, item}} =
+      Ledger.transact({:system, :test}, summary, fn _change ->
+        {:ok,
+         Pending.open!(
+           {:system, :test},
+           Map.merge(%{kind: kind, summary: summary, refs: refs}, attrs)
+         )}
+      end)
+
+    item
+  end
+
+  defp project! do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{name: "Home #{u}", slug: "home-#{u}", domain: :personal})
+
+    project
+  end
+
+  defp actors(reason) do
+    Repo.all(
+      from c in Ledger.Change,
+        where: c.reason == ^reason,
+        select: {c.actor_kind, c.actor_id}
+    )
+  end
+
+  @tag spec: "ontic.attention.remote_approvals"
+  test "Scribe proposals stay on the owning host even with a matching peer digest" do
+    item =
+      item!(
+        :proposal,
+        "Decision: Keep it.",
+        %{
+          "scribe_proposal" => Ecto.UUID.generate(),
+          "project" => "Example",
+          "source" => "Git commit"
+        },
+        %{offers: ["approve"]}
+      )
+
+    id = "item-" <> item.id
+    snapshot = ReadController.build_snapshot()
+
+    peer = %{
+      enabled: true,
+      name: "other",
+      status: :online,
+      allowed_domains: [:personal],
+      snapshot: snapshot
+    }
+
+    row = Enum.find(Remote.rows([peer]), &(&1.data.remote_id == id))
+    assert row.action == nil
+    assert Remote.offered(row) == []
+    assert row.data.blind?
+    assert is_binary(row.data.digest)
+
+    for digest <- [nil, "wrong", row.data.digest] do
+      params = %{"idempotency_key" => Ecto.UUID.generate(), "decision" => "approve"}
+      params = if digest, do: Map.put(params, "digest", digest), else: params
+      assert %{"error" => _} = json_response(send_decision("proposal", id, params), 422)
+    end
+
+    assert Pending.get(item.id).status == :open
+  end
+
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "Settle on a note runs once as the owner on that machine, and a repeat answers the first outcome" do
+    project = project!()
+
+    item =
+      item!(:unguarded_session, "Bash ran unguarded", %{"path" => "lib/ontic.ex"}, %{
+        project_id: project.id
+      })
+
+    id = "item-" <> item.id
+
+    snapshot = Enum.find(ReadController.build_snapshot()["waiting"], &(&1["id"] == id))
+    assert snapshot["detail"] == %{"project_slug" => project.slug, "path" => "lib/ontic.ex"}
+    assert ReadController.build_snapshot()["capabilities"]["home_actions"] == true
+
+    body = body(id, "settle")
+    assert json_response(send_decision("note", id, body), 200) == %{"outcome" => "decided"}
+    assert %Item{status: :settled} = Pending.get(item.id)
+    assert actors("Settled: Bash ran unguarded") == [{:owner, "peer:homebox"}]
+
+    # The same key answers from the cache; a new one finds it settled.
+    assert json_response(send_decision("note", id, body), 200) == %{"outcome" => "decided"}
+
+    assert json_response(send_decision("note", id, %{body | "idempotency_key" => "again"}), 200) ==
+             %{"outcome" => "already"}
+
+    assert length(actors("Settled: Bash ran unguarded")) == 1
+  end
+
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "Restore on a project change puts it back as the owner on that machine" do
+    project = project!()
+
+    item =
+      item!(:agent_changed, "An agent renamed the project", %{
+        "project_id" => project.id,
+        "from" => %{"name" => "Before"}
+      })
+
+    id = "item-" <> item.id
+    assert OperatorController.detail(Attention.row(Attention.state(fleet: false), id))["restore"]
+
+    assert json_response(send_decision("agent_changed", id, body(id, "restore")), 200) ==
+             %{"outcome" => "decided"}
+
+    assert Repo.get(Project, project.id).name == "Before"
+    assert %Item{status: :settled} = Pending.get(item.id)
+  end
+
+  @tag spec: "ontic.attention.remote_approvals"
+  test "answering and dismissing a remote :question hold routes through Holds with peer actor" do
+    owner = self()
+    Ontic.ToolsHelpers.clean_secrets(%{})
+    s = Ontic.ToolsHelpers.seed!()
+    fake = Ontic.FakeHarness.setup()
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+
+    {:ok, sid} = Ontic.Runtime.start_session(s.pm)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Runtime.topic(sid))
+    assert_receive {:session, ^sid, {:event, %{event: {:session_started, _}}}}, 5_000
+
+    open_q = fn msg_id ->
+      :ok = Ontic.Runtime.send_message(sid, msg_id, "!approval AskUserQuestion")
+
+      assert_receive {:session, ^sid,
+                      {:event, %{event: {:approval_requested, %{request_id: req}}}}},
+                     5_000
+
+      call = %{
+        request_id: req,
+        tool: "AskUserQuestion",
+        tool_use_id: "toolu_" <> msg_id,
+        kind: :question,
+        questions: [
+          %{
+            "id" => "Pick a rollout mode",
+            "header" => "Rollout",
+            "question" => "Pick a rollout mode",
+            "options" => [%{"label" => "Canary", "description" => "Gradual"}],
+            "multiple" => false,
+            "other" => true,
+            "secret" => false
+          }
+        ]
+      }
+
+      {:ask, hold} = Ontic.Runtime.Gate.question(call, %{session_id: sid})
+      hold
+    end
+
+    hold1 = open_q.("m-q1")
+    row_id = "question-" <> hold1.ref
+    q_row = Attention.row(Attention.state(fleet: false), row_id)
+    assert q_row.kind == :question
+
+    detail = OperatorController.detail(q_row)
+    assert %{"hold" => %{"kind" => "question", "payload" => %{"questions" => [q | _]}}} = detail
+    assert detail["chat_slug"] == "triage-pm"
+
+    # Answering without answers returns 422.
+    bad_body = body(q_row.id, "answer")
+    assert json_response(send_decision("question", q_row.id, bad_body), 422)["error"] =~ "Answer"
+
+    # Answering with answers settles the question hold and delivers the answer to the harness.
+    good_body =
+      q_row.id
+      |> body("answer")
+      |> Map.put("answers", %{q["id"] => ["Canary"]})
+
+    assert json_response(send_decision("question", q_row.id, good_body), 200) == %{
+             "outcome" => "decided"
+           }
+
+    assert Ontic.Holds.get(hold1.ref).status == :approved
+    refute Attention.row(Attention.state(fleet: false), q_row.id)
+
+    # A second try with a fresh idempotency key sees the settled question hold and answers already.
+    assert json_response(
+             send_decision("question", q_row.id, %{good_body | "idempotency_key" => "again-q"}),
+             200
+           ) == %{"outcome" => "already"}
+
+    assert_receive {:session, ^sid, {:status, :idle}}, 5_000
+    assert is_binary(fake.log)
+
+    # Open a second question and dismiss it remotely.
+    hold2 = open_q.("m-q2")
+    q2_id = "question-" <> hold2.ref
+
+    assert json_response(
+             send_decision("question", q2_id, %{
+               "idempotency_key" => Ecto.UUID.generate(),
+               "decision" => "dismiss"
+             }),
+             200
+           ) == %{"outcome" => "decided"}
+
+    assert Ontic.Holds.get(hold2.ref).status == :denied
+  end
+end

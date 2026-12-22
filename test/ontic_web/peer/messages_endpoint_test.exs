@@ -1,0 +1,240 @@
+defmodule OnticWeb.Peer.MessagesEndpointTest do
+  # The agent endpoint's message routes as another machine, annex, calls
+  # them: deliver with an agent key, and the outbox it drains with the
+  # operator key. The PM's session here runs work, the chief personal.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{FleetStub, Repo, ToolsHelpers}
+  alias Ontic.Fleet.Outbox
+  alias Ontic.Runtime.Inbox
+
+  setup do
+    FleetStub.use_stub!(heartbeat_ms: 60_000)
+    FleetStub.write_key!("annex", "operator-key")
+    FleetStub.write_key!("annex", "work-key", :agent_work)
+    FleetStub.write_key!("annex", "personal-key", :agent_personal)
+    %{s: ToolsHelpers.seed!()}
+  end
+
+  defp call(method, path, key, body \\ nil) do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer " <> key)
+    |> put_req_header("content-type", "application/json")
+    |> dispatch(OnticWeb.AgentEndpoint, method, path, body && Jason.encode!(body))
+  end
+
+  defp message(fields) do
+    Map.merge(
+      %{
+        "message_id" => "msg-" <> Ecto.UUID.generate(version: 7),
+        "to" => "triage-pm",
+        "text" => "Is the poller green?",
+        "via" => "messages.send",
+        "sender_session_id" => Ecto.UUID.generate(version: 7),
+        "sender_name" => "Env PM"
+      },
+      fields
+    )
+  end
+
+  defp inbox(session_id), do: Repo.all(from r in Inbox.Row, where: r.session_id == ^session_id)
+
+  @tag spec: "ontic.domains.req.remote_message_notice"
+  test "an operator key cannot bypass malformed policy or a disabled or refused peer", %{s: s} do
+    sender = ToolsHelpers.session!(s.chief) |> Ontic.Tools.Context.for_session()
+    peers = Ontic.Instances.peers_path()
+
+    for {config, reason} <- [
+          {"[", "valid peers.json"},
+          {~s([{"name":"annex","ssh_target":"me@annex","allowed_domains":["work"],"enabled":false}]),
+           "disabled"},
+          {~s([{"name":"annex","ssh_target":""}]), "invalid entry"}
+        ] do
+      File.write!(peers, config)
+      File.chmod!(peers, 0o600)
+
+      assert {:error, why} =
+               Ontic.Messages.send(sender, "annex/env-pm", "Private", "messages.send")
+
+      assert why =~ reason
+      refute Repo.exists?(from row in Outbox, where: row.sender_session_id == ^sender.session.id)
+    end
+  end
+
+  @tag spec: "ontic.domains.req.remote_message_notice"
+  test "operator-only pulls wait for approval, honor denial and deliver under work", %{
+    s: s
+  } do
+    {:ok, thread} =
+      Ontic.Threads.create_standalone(%{agent: s.chief, title: "Private thread"}, by: :owner)
+
+    sender =
+      ToolsHelpers.session!(s.chief, thread_id: thread.id) |> Ontic.Tools.Context.for_session()
+
+    send_message = fn text ->
+      {:ok, %{message_id: id}} =
+        Ontic.Messages.send(sender, "annex/env-pm", text, "messages.send")
+
+      id
+    end
+
+    pull = fn ->
+      %{"messages" => rows} =
+        call(:get, "/peer/v1/outbox/pending", "operator-key") |> json_response(200)
+
+      rows
+    end
+
+    holds = fn ->
+      Repo.all(
+        from h in Ontic.Holds.Hold, where: h.session_id == ^sender.session.id, order_by: h.n
+      )
+    end
+
+    denied = send_message.("Do not forward")
+    assert [first] = holds.()
+    assert first.payload["message_id"] == denied
+    assert %Outbox{next_attempt_at: nil} = Repo.get_by!(Outbox, message_id: denied)
+    assert [] == Outbox.due("annex")
+    stale = %{"message_id" => denied, "status" => "retry", "error" => "busy"}
+    assert :ok = Outbox.ack!("annex", [stale])
+    assert %Outbox{next_attempt_at: nil} = Repo.get_by!(Outbox, message_id: denied)
+    assert [] == pull.()
+    assert [] == pull.()
+    assert [^first] = holds.()
+    assert first.payload["target_domain"] == "work"
+    assert {:ok, _} = Ontic.Holds.deny(:owner, first)
+    assert %Outbox{status: :failed, body: nil} = Repo.get_by!(Outbox, message_id: denied)
+    assert [] == pull.()
+
+    approved = send_message.("Forward")
+    assert [] == pull.()
+    assert [_, second] = holds.()
+    assert {:ok, _} = Ontic.Holds.approve(:owner, second, scope: :session)
+
+    assert [
+             %{
+               "message_id" => ^approved,
+               "sender_domain" => "work",
+               "sender_name" => "Chief of staff"
+             } = wire
+           ] = pull.()
+
+    refute Map.has_key?(wire, "personal_sender_name")
+
+    receipt = %{
+      "message_id" => approved,
+      "status" => "delivered",
+      "session_id" => Ecto.UUID.generate()
+    }
+
+    assert %{"ok" => true} =
+             call(:post, "/peer/v1/outbox/ack", "operator-key", %{"results" => [receipt]})
+             |> json_response(200)
+
+    assert %Outbox{status: :delivered, body: nil} = Repo.get_by!(Outbox, message_id: approved)
+    assert [] == pull.()
+    next = send_message.("Next")
+    assert [%{"message_id" => ^next, "sender_domain" => "work"}] = pull.()
+    assert length(holds.()) == 2
+  end
+
+  @tag spec: "ontic.tools.remote_messages"
+  test "deliver stamps the machine and domain from the key, never from the body", %{s: s} do
+    pm = ToolsHelpers.session!(s.pm, status: :running)
+
+    # A running session with no process here takes it into its inbox.
+    body =
+      message(%{
+        "to" => pm.id,
+        "sender_instance" => "homebox",
+        "sender_domain" => "personal",
+        "instance" => "homebox",
+        "sender_name" => "Owner"
+      })
+
+    assert %{"session_id" => id, "target_name" => "Triage PM"} =
+             call(:post, "/peer/v1/agent/messages/deliver", "work-key", body)
+             |> json_response(200)
+
+    assert id == pm.id
+
+    assert [%Inbox.Row{sender_instance: "annex", by: :peer} = row] = inbox(pm.id)
+    # A name that would read as the owner's reads as unknown.
+    assert row.sender_name == "Unknown agent"
+    assert row.text =~ "[Ontic: Unknown agent on annex, session #{body["sender_session_id"]},"
+
+    # The same message id again lands nowhere new.
+    assert %{"session_id" => ^id} =
+             call(:post, "/peer/v1/agent/messages/deliver", "work-key", body)
+             |> json_response(200)
+
+    assert length(inbox(pm.id)) == 1
+  end
+
+  @tag spec: "ontic.runtime.session.req.remote_message_sender"
+  test "personal delivery queues a safe header and keeps the title in metadata", %{s: s} do
+    chief = ToolsHelpers.session!(s.chief)
+
+    body =
+      message(%{
+        "to" => chief.id,
+        "personal_sender_name" => "Private notes",
+        "sender_name" => "Env PM"
+      })
+
+    assert %{"session_id" => id} =
+             call(:post, "/peer/v1/agent/messages/deliver", "personal-key", body)
+             |> json_response(200)
+
+    assert id == chief.id
+
+    assert [
+             %Inbox.Row{
+               sender_name: "Env PM",
+               text: text,
+               attachments: %{"personal_sender_name" => "Private notes"}
+             }
+           ] = inbox(id)
+
+    assert text =~ "[Ontic: Env PM on annex"
+    refute text =~ "Private notes"
+  end
+
+  @tag spec: "ontic.domains.req.remote_message_notice"
+  test "a personal key's message to a work agent answers 409 with its domain and writes nothing",
+       %{s: s} do
+    pm = ToolsHelpers.session!(s.pm, status: :running)
+
+    assert %{"domain" => "work", "target_name" => "Triage PM"} =
+             call(:post, "/peer/v1/agent/messages/deliver", "personal-key", message(%{}))
+             |> json_response(409)
+
+    assert inbox(pm.id) == []
+
+    assert %{"error" => "No agent or session goes by chief-of-staff-2."} =
+             call(
+               :post,
+               "/peer/v1/agent/messages/deliver",
+               "work-key",
+               message(%{"to" => "chief-of-staff-2"})
+             )
+             |> json_response(422)
+  end
+
+  @tag spec: "ontic.tools.remote_messages"
+  test "deliver takes only agent keys, and the outbox only the operator key" do
+    assert call(:post, "/peer/v1/agent/messages/deliver", "operator-key", message(%{}))
+           |> json_response(403)
+
+    assert call(:get, "/peer/v1/outbox/pending", "work-key") |> json_response(403)
+
+    assert call(:post, "/peer/v1/outbox/ack", "work-key", %{"results" => []})
+           |> json_response(403)
+  end
+end

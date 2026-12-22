@@ -1,0 +1,291 @@
+defmodule Ontic.SchedulesTest do
+  # The owner's routines (ontic.schedules): a save checks, screens and asks
+  # the domain rule; one tick waits per routine; a slot runs once and
+  # reaches the agent as the owner's own routine; pause, delete and Undo move
+  # the tick; boot runs a recent missed slot once and records an old one,
+  # and a tick that waited through the outage is held to the same rule.
+  use Ontic.RuntimeCase, async: true
+
+  @moduletag :runtime
+
+  import Ecto.Query
+
+  alias Ontic.{Agents, Domains, Projects, Repo, Schedules, ToolsHelpers}
+  alias Ontic.Jobs.ScheduleTick
+  alias Ontic.Runtime.Inbox
+  alias Ontic.Schedules.{Cadence, Reconcile, Run, Schedule}
+
+  setup do
+    put_env(Ontic.Watches, ready: true)
+    :ok
+  end
+
+  defp attrs(agent, extra \\ %{}) do
+    Map.merge(
+      %{
+        "name" => "Morning brief",
+        "prompt" => "Summarize what changed overnight.",
+        "agent_id" => agent.id,
+        "cron" => "30 8 * * 1-5",
+        "delivery" => "main_chat"
+      },
+      extra
+    )
+  end
+
+  defp create!(agent, extra \\ %{}) do
+    assert {:ok, schedule} = Schedules.create(attrs(agent, extra))
+    schedule
+  end
+
+  defp ticks(%Schedule{id: id}) do
+    Repo.all(
+      from j in Oban.Job,
+        where:
+          j.worker == "Ontic.Jobs.ScheduleTick" and j.state in ["available", "scheduled"] and
+            fragment("?->>'schedule_id' = ?", j.args, ^id),
+        order_by: j.id
+    )
+  end
+
+  # Oban runs the routine's waiting tick as its slot comes; the run's status.
+  defp run!(%Schedule{} = schedule) do
+    schedule = Repo.reload!(schedule)
+    assert %{success: 1} = Oban.drain_queue(queue: :watches, with_scheduled: schedule.next_run_at)
+    [%Run{status: status} | _] = Schedules.runs(schedule.id)
+    status
+  end
+
+  # A work project of this test's own with a lead on the Triage PM's
+  # work profile, so its domain can move without touching seed rows.
+  defp own_project!(s) do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Sched #{u}", slug: "sched-#{u}", domain: :work})
+
+    v = Agents.current_version(s.pm)
+
+    {:ok, %{agent: lead}} =
+      Agents.create(:owner, %{
+        slug: "sched-pm-#{u}",
+        name: "Sched PM",
+        kind: :chat,
+        project_id: project.id,
+        harness: v.harness,
+        model: v.model,
+        profile: v.profile,
+        permission: v.permission,
+        tools: v.tools
+      })
+
+    {project, lead}
+  end
+
+  # Behind Projects' back, as if the rule's inputs moved after the save.
+  defp move_to_personal!(project) do
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :fixture}, "test moves a project", fn _change ->
+        {:ok,
+         Repo.update_all(from(p in Projects.Project, where: p.id == ^project.id),
+           set: [domain: :personal]
+         )}
+      end)
+  end
+
+  @tag spec: "ontic.schedules.req.save"
+  test "a routine saves with its first tick, its text screened and the domain rule asked",
+       %{seeded: s} do
+    now = DateTime.utc_now()
+    assert {:ok, schedule} = Schedules.create(attrs(s.pm), now)
+
+    assert schedule.project_id == s.triage.id and schedule.domain == :work
+    assert DateTime.compare(schedule.next_run_at, Cadence.next("30 8 * * 1-5", now)) == :eq
+
+    assert [%{args: args, queue: "watches", scheduled_at: at}] = ticks(schedule)
+
+    assert args == %{
+             "schedule_id" => schedule.id,
+             "slot" => Schedules.slot(at),
+             "trigger" => "scheduled"
+           }
+
+    assert at == schedule.next_run_at
+
+    assert {:error, %Ecto.Changeset{} = cs} =
+             Schedules.create(attrs(s.pm, %{"cron" => "* * * * *"}))
+
+    assert {"A routine runs at most once every 5 minutes. Pick a slower schedule.", _} =
+             cs.errors[:cron]
+
+    ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
+    assert {:error, cs} = Schedules.create(attrs(s.pm, %{"prompt" => "Use ghp_abc to read it"}))
+    assert {"This prompt looks like it holds a secret. Leave it out.", _} = cs.errors[:prompt]
+
+    ToolsHelpers.unfinished_secrets()
+    assert {:error, cs} = Schedules.create(attrs(s.pm))
+    assert {"Ontic could not check the name for secrets. Try again.", _} = cs.errors[:name]
+
+    ToolsHelpers.use_secrets(impl: Ontic.Secrets.Clean)
+    {project, lead} = own_project!(s)
+    move_to_personal!(project)
+    assert {:error, {:refused, text}} = Schedules.create(attrs(lead))
+    assert text == "Sched PM can't run this routine. " <> Domains.rule()
+    assert Repo.aggregate(Schedule, :count) == 1
+  end
+
+  @tag spec: "ontic.schedules.req.tick"
+  @tag spec: "ontic.schedules.req.framing"
+  test "a slot runs once as the owner's routine, moves to the next slot, and Run now moves nothing",
+       %{seeded: s} do
+    pm = ToolsHelpers.session!(s.pm)
+    schedule = create!(s.pm)
+    slot = Schedules.slot(schedule.next_run_at)
+
+    assert run!(schedule) == :sent
+    assert [%{text: text}] = Inbox.waiting(pm.id)
+
+    assert text ==
+             ~s([Ontic: Owner's routine "Morning brief", sent on schedule.]\n\n) <>
+               "Summarize what changed overnight."
+
+    refute text =~ "Not from Owner"
+
+    moved = Repo.reload!(schedule)
+    assert DateTime.compare(moved.next_run_at, schedule.next_run_at) == :gt
+    assert [%{args: %{"slot" => next_slot}}] = ticks(moved)
+    assert next_slot == Schedules.slot(moved.next_run_at)
+
+    # The same slot again sends nothing: the routine moved on, and the
+    # index holds one run per slot.
+    assert ScheduleTick.run(schedule.id, slot, "scheduled", DateTime.utc_now()) == :discarded
+
+    assert {0, _} =
+             Repo.insert_all(
+               Run,
+               [
+                 %{
+                   id: Ecto.UUID.generate(),
+                   schedule_id: schedule.id,
+                   trigger: :scheduled,
+                   scheduled_for: schedule.next_run_at,
+                   status: :sent,
+                   message_id: "sched-again",
+                   started_at: DateTime.utc_now(),
+                   inserted_at: DateTime.utc_now(),
+                   updated_at: DateTime.utc_now()
+                 }
+               ],
+               on_conflict: :nothing
+             )
+
+    assert {:ok, %Oban.Job{args: %{"slot" => "manual-" <> _ = manual}}} = Schedules.run_now(moved)
+    assert ScheduleTick.run(schedule.id, manual, "manual", DateTime.utc_now()) == :sent
+
+    assert [_, %{text: "[Ontic: Owner's routine \"Morning brief\", run manually.]" <> _}] =
+             Inbox.waiting(pm.id)
+
+    assert Repo.reload!(schedule).next_run_at == moved.next_run_at
+
+    assert [
+             %{status: :sent, trigger: :manual} = manual_run,
+             %{status: :sent, trigger: :scheduled}
+           ] =
+             Schedules.runs(schedule.id)
+
+    # A retried tick reuses the run's message id, so it starts no second turn.
+    assert manual_run.message_id == Run.message_id(manual_run.id)
+  end
+
+  @tag spec: "ontic.schedules.req.lifecycle"
+  test "pause, resume, delete and Undo move the waiting tick", %{seeded: s} do
+    schedule = create!(s.pm)
+
+    assert {:ok, paused} = Schedules.set_enabled(schedule, false)
+    assert paused.next_run_at == nil and ticks(paused) == []
+    refute Schedule.waiting?(paused)
+
+    assert {:ok, resumed} = Schedules.set_enabled(paused, true)
+    assert [_tick] = ticks(resumed)
+    assert Schedule.waiting?(resumed)
+
+    assert {:ok, deleted} = Schedules.delete(resumed)
+    assert deleted.deleted_at != nil and ticks(deleted) == []
+    refute Schedule.waiting?(deleted)
+    assert Schedules.list() == []
+
+    assert {:ok, restored} = Schedules.restore(schedule.id)
+    assert restored.deleted_at == nil and restored.next_run_at != nil
+    assert [_tick] = ticks(restored)
+    assert [%{id: id}] = Schedules.list()
+    assert id == schedule.id
+  end
+
+  @tag spec: "ontic.schedules.req.boot"
+  test "boot runs a slot missed by two hours once, records an older one, and prunes old deletes",
+       %{seeded: s} do
+    now = DateTime.utc_now()
+    recent = create!(s.pm, %{"name" => "Recent"})
+    old = create!(s.pm, %{"name" => "Old"})
+    gone = create!(s.pm, %{"name" => "Gone"})
+    {:ok, _} = Schedules.delete(gone, DateTime.add(now, -2 * 86_400))
+
+    # The Mac was off: no tick waits, and the slots passed.
+    Oban.cancel_all_jobs(from j in Oban.Job, where: j.worker == "Ontic.Jobs.ScheduleTick")
+
+    for {schedule, late} <- [{recent, 3600}, {old, 5 * 3600}] do
+      Repo.update_all(from(x in Schedule, where: x.id == ^schedule.id),
+        set: [next_run_at: DateTime.add(now, -late)]
+      )
+    end
+
+    result = Reconcile.boot(now: now, before: now)
+    assert result.pruned == 1 and Schedules.get(gone.id) == nil
+    assert result.caught_up == [recent.id]
+    assert result.missed == [old.id]
+
+    assert [%{scheduled_at: at}] = ticks(recent)
+    assert DateTime.diff(now, at) in 3599..3601
+
+    assert [%Run{status: :skipped, error: "Missed while this Mac was off"}] =
+             Schedules.runs(old.id)
+
+    old = Repo.reload!(old)
+    assert DateTime.compare(old.next_run_at, now) == :gt
+    assert [_tick] = ticks(old)
+
+    # A second boot finds every routine on a tick and catches nothing up.
+    assert %{caught_up: [], missed: []} = Reconcile.boot(now: now, before: now)
+  end
+
+  @tag spec: "ontic.schedules.req.maintenance"
+  test "maintenance reads the running crontab, the newest nightly dump and the protocol check" do
+    assert Schedules.maintenance() == []
+
+    dir = Ontic.TestTmp.dir!("sched-backups")
+    File.write!(Path.join(dir, "nightly-2026-12-09.dump"), "")
+    File.write!(Path.join(dir, "notes.txt"), "")
+
+    # The plugins as the running Oban holds them, after Oban.Config renames
+    # config/runtime.exs's Oban.Plugins.Cron.
+    %Oban.Config{plugins: plugins} =
+      Oban.Config.new(
+        repo: Repo,
+        plugins: [
+          Oban.Plugins.Pruner,
+          {Oban.Plugins.Cron,
+           crontab: [
+             {"30 3 * * *", Ontic.Jobs.Backup},
+             {"50 3 * * *", Ontic.Jobs.ProtocolCanary},
+             {"*/5 * * * *", Ontic.Jobs.AttentionRefresh}
+           ]}
+        ]
+      )
+
+    assert [backup, protocol, refresh] = Schedules.maintenance(plugins: plugins, backups_dir: dir)
+    assert %{name: "Nightly backup", cadence: "Daily at 03:30", status: :done} = backup
+    assert %DateTime{} = backup.at
+    assert %{name: "Claude protocol check", cadence: "Daily at 03:50"} = protocol
+    assert %{name: "Home refresh", cadence: "Every 5 minutes", status: nil} = refresh
+  end
+end

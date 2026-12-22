@@ -1,0 +1,219 @@
+defmodule OnticWeb.UpdatesLive do
+  use OnticWeb, :live_view
+  import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, lamp: 1]
+  alias Ontic.{Stamp, Updates}
+
+  @steps [
+    waiting_for_quiet: "Wait for quiet",
+    building: "Run checks and build",
+    restarting: "Restart",
+    verifying: "Verify",
+    updated: "Updated"
+  ]
+
+  @impl Phoenix.LiveView
+  def mount(_, _, socket) do
+    snapshot = if connected?(socket), do: Updates.watch(), else: Updates.snapshot()
+    {:ok, put_snapshot(socket, snapshot)}
+  end
+
+  @impl Phoenix.LiveView
+  def handle_event("check", _, socket) do
+    Updates.check()
+    {:noreply, socket}
+  end
+
+  def handle_event("apply", %{"target" => id}, socket) do
+    Updates.apply_update(id)
+    {:noreply, socket}
+  end
+
+  @impl Phoenix.LiveView
+  def handle_info({:updates, snapshot}, socket), do: {:noreply, put_snapshot(socket, snapshot)}
+
+  defp put_snapshot(socket, snapshot) do
+    socket
+    |> assign(:update, snapshot)
+    |> assign(:build, snapshot.current)
+    |> assign(:steps, @steps)
+    |> assign(:history, Updates.changelog(snapshot))
+  end
+
+  @impl Phoenix.LiveView
+  def render(assigns) do
+    ~H"""
+    <Layouts.app
+      chief_pick={@chief_pick}
+      chords={@chords}
+      flash={@flash}
+      look={@look}
+      nav_active={@nav_active}
+      current_path={@current_path}
+      waiting={@waiting}
+    >
+      <.settings_page id="updates-page" active={@nav_active}>
+        <.page_head crumbs={@crumbs} show_current_crumb={false} />
+        <div class="grid min-w-0 max-w-(--o-layout-object) gap-5">
+          <section
+            id="update-status"
+            data-phase={@update.phase}
+            aria-live="polite"
+            class="grid gap-4 rounded-xl border border-line bg-raised p-4 desk:p-5"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="text-lead font-semibold text-ink">Ontic {@build.version}</h2>
+              <.lamp kind={tone(@update)}>{status(@update)}</.lamp>
+            </div>
+            <p class="flex flex-wrap gap-x-2 text-meta text-graphite">
+              <span>{if @build.mode == :source, do: "Source", else: "Starter"}</span>
+              <code title={@build.full_sha}>{@build.sha}</code>
+              <span :if={@build.built_at}>· Built {Stamp.stamp(@build.built_at)}</span>
+            </p>
+            <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+              <p class="text-meta text-graphite">
+                {if @update.checked_at,
+                  do: "Checked " <> Stamp.at(@update.checked_at),
+                  else: "No checks yet"}
+              </p>
+              <.button
+                id="check-updates"
+                intent={:secondary}
+                phx-click="check"
+                disabled={Updates.active?(@update)}
+              >
+                <.icon name="hero-arrow-path-mini" class="size-4" /> Check for updates
+              </.button>
+            </div>
+            <.failure
+              :if={@update.error}
+              id="update-failure"
+              failure={
+                Ontic.Diagnose.failure(
+                  what: "Update failed",
+                  error: message(@update.error),
+                  modules: ["Ontic.Updates"]
+                )
+              }
+            >
+              {message(@update.error)}
+            </.failure>
+          </section>
+
+          <.object_card :if={@update.target} id="update-target">
+            <:mark><.icon name="hero-arrow-down-tray" class="size-5 text-icon" /></:mark>
+            <:title>
+              <h2 class="text-body font-semibold text-ink">
+                {if @build.mode == :source, do: "Build", else: "Ontic"} {@update.target.label}
+              </h2>
+              <p :if={@update.quiet} id="update-quiet" class="text-meta text-graphite">
+                {quiet(@update.quiet)}
+              </p>
+            </:title>
+            <:actions
+              :if={@update.phase == :available && @update.quiet}
+              id="apply-update"
+              intent={:primary}
+              phx-click="apply"
+              phx-value-target={@update.target.id}
+            >
+              {if @update.quiet.quiet, do: "Update now", else: "Update when quiet"}
+            </:actions>
+          </.object_card>
+
+          <ol
+            :if={Keyword.has_key?(@steps, @update.phase)}
+            id="update-progress"
+            class="flex flex-wrap gap-x-4 gap-y-2"
+          >
+            <li :for={{phase, label} <- @steps} aria-current={phase == @update.phase && "step"}>
+              <.lamp variant={:text} kind={step(@steps, phase, @update.phase)}>{label}</.lamp>
+            </li>
+          </ol>
+
+          <section id="changelog" class="grid min-w-0 gap-3">
+            <h2 class="text-lead font-semibold text-ink">Changelog</h2>
+            <article
+              :for={section <- @history}
+              class="grid min-w-0 gap-3 rounded-xl border border-line bg-raised p-4 desk:p-5"
+            >
+              <h3 class="text-body font-semibold text-ink">{section.title}</h3>
+              <div :for={group <- section.groups} class="grid gap-2">
+                <h4 :if={group.title} class="text-meta font-semibold text-graphite">{group.title}</h4>
+                <ul class="grid list-disc gap-2 pl-5 text-body-sm wrap-anywhere text-ink-2 marker:text-graphite">
+                  <li :for={item <- group.items}>{item}</li>
+                </ul>
+              </div>
+            </article>
+          </section>
+        </div>
+      </.settings_page>
+    </Layouts.app>
+    """
+  end
+
+  defp step(_, phase, phase), do: "live"
+
+  defp step(steps, phase, current) do
+    if phase in Enum.take_while(Keyword.keys(steps), &(&1 != current)), do: "done", else: "quiet"
+  end
+
+  defp tone(%{phase: :idle, checked_at: nil}), do: "quiet"
+  defp tone(%{phase: phase}) when phase in [:updated, :idle], do: "done"
+  defp tone(%{phase: phase}) when phase in [:failed, :waiting_for_quiet], do: "quiet"
+  defp tone(_), do: "live"
+
+  defp status(%{phase: :idle, checked_at: nil}), do: "Installed"
+
+  defp status(%{phase: phase}) do
+    Map.fetch!(
+      %{
+        idle: "Up to date",
+        checking: "Checking",
+        available: "Update available",
+        waiting_for_quiet: "Waiting for quiet",
+        building: "Preparing update",
+        verifying: "Verifying",
+        restarting: "Restarting",
+        rolling_back: "Restoring previous build",
+        updated: "Updated",
+        failed: "Update paused"
+      },
+      phase
+    )
+  end
+
+  defp quiet(%{quiet: true}), do: "Ready to update now"
+
+  defp quiet(report) do
+    Enum.join(
+      report.waiting_on ++
+        if(report.acceptance_running, do: ["Acceptance run in progress"], else: []),
+      " · "
+    ) <> ". Ontic will restart once quiet."
+  end
+
+  defp message(:rolled_back), do: "The update failed. Ontic restored the previous build."
+
+  defp message(:no_bundle),
+    do: "Place a signed update in this machine’s update folder, then check again."
+
+  defp message(:manifest), do: "Ontic couldn’t verify the update for this machine."
+
+  defp message(:controller),
+    do: "Run bin/ontic-ship install-controller once in the source checkout, then check again."
+
+  defp message(:branch), do: "Switch the source checkout to main, then check again."
+  defp message(:dirty), do: "Commit or stash changes to tracked files, then check again."
+
+  defp message(:source),
+    do:
+      "Couldn’t compare this build with the source repository. Check the connection and try again."
+
+  defp message(:handoff),
+    do: "Couldn’t start the update. Check the deployment controller and the local checkout."
+
+  defp message(:timeout), do: "The update check timed out. Try again."
+
+  defp message(_),
+    do: "Ontic couldn’t confirm the update. Check the deployment log before trying again."
+end

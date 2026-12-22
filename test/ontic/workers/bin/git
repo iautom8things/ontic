@@ -1,0 +1,33 @@
+#!/bin/sh
+# A fake git for the worker tests, logged like the fake bw.
+#
+#   worktree add -b B PATH  exits FAKE_GIT_EXIT when set; otherwise makes
+#                           PATH and registers it as git would
+#   worktree remove --force PATH
+#                           removes PATH and its registration
+#   anything else           exits 0
+log() {
+  [ -n "${FAKE_TOOLS_LOG:-}" ] && printf '%s\t%s\t%s\n' "$(basename "$0")" "$(pwd -P)" "$*" >>"$FAKE_TOOLS_LOG"
+  return 0
+}
+
+# register REPO BRANCH PATH: makes PATH and writes the metadata git keeps
+# for a linked worktree, so Ontic.Worktrees.registered/2 finds it.
+register() {
+  name=$(basename "$3")
+  mkdir -p "$3" "$1/.git/worktrees/$name"
+  printf 'ref: refs/heads/%s\n' "$2" >"$1/.git/worktrees/$name/HEAD"
+  printf '%s/.git\n' "$3" >"$1/.git/worktrees/$name/gitdir"
+  printf 'gitdir: %s/.git/worktrees/%s\n' "$1" "$name" >"$3/.git"
+}
+
+log "$@"
+if [ "$1" = "worktree" ] && [ "$2" = "add" ]; then
+  [ -n "${FAKE_GIT_EXIT:-}" ] && exit "$FAKE_GIT_EXIT"
+  register "$(pwd -P)" "$4" "$5"
+fi
+if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then
+  for path; do :; done
+  rm -rf "$path" "$(pwd -P)/.git/worktrees/$(basename "$path")"
+fi
+exit 0

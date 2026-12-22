@@ -1,0 +1,122 @@
+{
+  "request": {
+    "body": null,
+    "headers": {
+      "authorization": "Bearer {bearer}",
+      "content-type": null
+    },
+    "method": "GET",
+    "path": "/ontic/cards"
+  },
+  "response": {
+    "body": {
+      "cards": [
+        {
+          "body": {
+            "kind": "text",
+            "text": "Zuri, the poller fix ships Thursday."
+          },
+          "client": "ontic",
+          "context": {
+            "ontic": {
+              "agent": "Triage PM",
+              "facts": [
+                "f-7k2q4mx",
+                "f-9m1x8rd"
+              ],
+              "hold": "h-1",
+              "item_url": "https://ontic.local/sign-off/h-1",
+              "unconfirmed": 1
+            }
+          },
+          "digest": "sha256:95111c1a3fa298f398fe7e33eca1c111e089f796ac828738b5f128c2bf9d1b5a",
+          "editor": [],
+          "expires_at": "2026-12-04T09:29:15.000000Z",
+          "hold": "h-1",
+          "id": "ap_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "impact": null,
+          "label": "ontic · pid 4242",
+          "mount": "mcpd-selftest",
+          "reason": "Draft h-1 from the Triage PM",
+          "risk": "normal",
+          "schedule": false,
+          "short_name": null,
+          "submitted_at": "2026-12-04T09:00:00.000000Z",
+          "target": "mcpd-selftest",
+          "target_label": null,
+          "title": "Echo 37 bytes",
+          "tool": "gated_echo"
+        },
+        {
+          "body": null,
+          "client": "ontic",
+          "context": {
+            "ontic": {
+              "agent": "Triage PM",
+              "facts": [
+                "f-2b8c0de"
+              ],
+              "hold": "h-2",
+              "item_url": "https://ontic.local/sign-off/h-2",
+              "unconfirmed": 0
+            }
+          },
+          "digest": "sha256:449022a836f03ecd8dc042130ff637ba168dfc94cce42842dfa89c0cd3aa5c83",
+          "editor": [
+            {
+              "kind": "markdown",
+              "label": "Comment",
+              "name": "body",
+              "required": true,
+              "value": "The fix ships Thursday."
+            }
+          ],
+          "expires_at": "2026-12-04T09:29:15.000000Z",
+          "hold": "h-2",
+          "id": "ap_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "impact": null,
+          "label": "ontic · pid 4242",
+          "mount": "jira",
+          "reason": "Draft h-2 from the Triage PM",
+          "risk": "normal",
+          "schedule": false,
+          "short_name": null,
+          "submitted_at": "2026-12-04T09:00:00.000000Z",
+          "target": "ABC-1",
+          "target_label": "ABC-1 Poller drops events",
+          "title": "Comment on ABC-1",
+          "tool": "jira_add_comment"
+        },
+        {
+          "body": {
+            "kind": "elixir",
+            "text": ":queue.len(queue)"
+          },
+          "client": "claude",
+          "context": null,
+          "digest": "sha256:92937ddb491900a757ef74d4296598e0643281326cad87d54b10b7a0b30ee2db",
+          "editor": [],
+          "expires_at": "2026-12-04T09:29:15.000000Z",
+          "hold": null,
+          "id": "ap_cccccccccccccccccccccccccc",
+          "impact": null,
+          "label": "claude-work · annex-api · pid 5151",
+          "mount": "shell-mcp",
+          "reason": "Check the queue depth",
+          "risk": "high",
+          "schedule": false,
+          "short_name": "annex-prod",
+          "submitted_at": "2026-12-04T09:00:00.000000Z",
+          "target": "arn:aws:eks:us-east-1:000000000000:cluster/annex-prod",
+          "target_label": null,
+          "title": "Evaluate on annex-prod",
+          "tool": "eval"
+        }
+      ],
+      "draining": false,
+      "mcpd_boot_id": "aaaaaaaaaaaa"
+    },
+    "content_type": "application/json; charset=utf-8",
+    "status": 200
+  }
+}

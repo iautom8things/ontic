@@ -1,0 +1,427 @@
+defmodule OnticWeb.InstancesLiveTest do
+  # /instances against this test's own host catalog rows: the three URL tabs,
+  # Check now and the host_catalog topic, the skills groups, filter and
+  # drawer, the mounts and their drawer, and the empty, loading, stalled and
+  # failed states. mcpd's poller and the canary cache are global, so their
+  # states are drawn in instances_components_test.exs.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 1]
+
+  alias Ontic.{Agents, HostCatalog, Projects}
+
+  setup :register_and_log_in_owner
+
+  @profiles %{claude: ["k3", "personal"], codex: ["personal"], antigravity: [], grok: []}
+
+  @skills [
+    %{
+      name: "implement",
+      description: "Build one ticket.",
+      path: "/dotfiles/llms/skills/implement",
+      manual?: false,
+      link: nil
+    },
+    %{
+      name: "ship-it",
+      description: "Ship finished work.",
+      path: "/tmp/wt/llms/skills/ship-it",
+      manual?: false,
+      link: :worktree
+    },
+    %{
+      name: "gone",
+      description: nil,
+      path: "/dotfiles/llms/skills/gone",
+      manual?: false,
+      link: :broken
+    },
+    %{
+      name: "wizard",
+      description: "Walk a person through steps.",
+      path: "/dotfiles/llms/skills/wizard",
+      manual?: true,
+      link: nil
+    },
+    %{
+      name: "relay",
+      description: "Drive Relay panes.",
+      path: "/dotfiles/llms/skills/relay",
+      manual?: false,
+      link: nil
+    }
+  ]
+
+  @mounts [
+    %{name: "jira", profiles: ["claude-work", "ontic-work"]},
+    %{name: "slack", profiles: nil}
+  ]
+
+  defp catalog!(fields \\ %{}) do
+    HostCatalog.put_for_test(
+      Map.merge(%{profiles: @profiles, skills: @skills, mounts: @mounts}, fields)
+    )
+  end
+
+  defp pinning_agent! do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Inst #{u}", slug: "inst-#{u}", domain: :personal})
+
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: "pinner-#{u}",
+        name: "Pinner #{u}",
+        kind: :chat,
+        project_id: project.id,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :run_free,
+        skills: ["implement"],
+        mcpd_mounts: ["jira"]
+      })
+
+    agent
+  end
+
+  @tag spec: "ontic.web.shell.req.instances_page"
+  test "Machines is the default tab, with the local card and no line under the title", %{
+    conn: conn
+  } do
+    {:ok, socket} = OnticWeb.InstancesLive.mount(%{}, %{}, %Phoenix.LiveView.Socket{})
+    host = Ontic.Instances.name()
+    assert socket.assigns.instance.name == host
+    assert socket.assigns.host.checked_at == nil
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    render_async(view)
+
+    refute has_element?(view, "nav[aria-label='Instance views']")
+    assert has_element?(view, "#settings-nav-profiles[href='/instances?tab=profiles']")
+    assert has_element?(view, "#settings-nav-skills[href='/instances?tab=skills']")
+    assert has_element?(view, "#settings-nav-mcp[href='/instances?tab=mcp']")
+    refute has_element?(view, "#instances-next")
+    refute has_element?(view, "#page-head p")
+
+    assert has_element?(view, "#local-instance", host)
+    assert has_element?(view, "#local-instance #instance-local-label", "This machine")
+    assert has_element?(view, "#local-instance [data-domain=work]", "Work")
+    assert has_element?(view, "#local-instance [data-domain=personal]", "Personal")
+    assert has_element?(view, "#rail-settings[aria-current=page]")
+    assert has_element?(view, "#settings-nav-instances[href='/instances'][aria-current=page]")
+    assert has_element?(view, "#instance-menu #instance-menu-instances[href='/instances']")
+
+    assert has_element?(view, "#instance-menu #instance-menu-local", "This machine")
+    assert has_element?(view, "#instance-menu-local [data-domain=work]", "Work")
+    assert has_element?(view, "#instance-menu-local [data-domain=personal]", "Personal")
+
+    # Before the first scan answers.
+    assert has_element?(view, "#instance-topology", "Not checked yet")
+    assert has_element?(view, "#host-checked", "Checking this machine.")
+    refute render(view) =~ "Ready"
+  end
+
+  @tag spec: "ontic.web.shell.req.instances_page"
+  test "a skill's drawer has its folder to copy, the agents that pin it and a link's fix", %{
+    conn: conn
+  } do
+    agent = pinning_agent!()
+    catalog!()
+    {:ok, view, _html} = live(conn, ~p"/instances?tab=skills")
+    render_async(view)
+
+    assert has_element?(view, "#skill-implement-pins", "Pinned by")
+    assert has_element?(view, "#skill-implement-pins [data-mark]")
+    assert has_element?(view, "#skill-implement-pins", agent.name)
+    refute has_element?(view, "#skill-implement-pins.max-sm\\:hidden")
+    view |> element("#skill-implement") |> render_click()
+    assert_patch(view, "/instances?tab=skills&item=implement")
+
+    assert has_element?(view, "#skill-sheet[role=dialog][data-state=open]")
+    assert has_element?(view, "#skill-implement[aria-current=true]")
+    assert has_element?(view, "#skill-sheet-path", "/dotfiles/llms/skills/implement")
+
+    assert has_element?(
+             view,
+             "#skill-sheet-path-copy[data-copy='/dotfiles/llms/skills/implement']"
+           )
+
+    assert has_element?(view, "#skill-sheet-pins-#{agent.slug}", agent.name)
+    refute has_element?(view, "#skill-sheet-link")
+
+    {:ok, view, _html} = live(conn, ~p"/instances?tab=skills&item=gone")
+    render_async(view)
+    assert has_element?(view, "#skill-sheet-link", "folder that is gone")
+    assert has_element?(view, "#skill-sheet-fix", "bootstrap/install --links-only")
+    assert has_element?(view, "#skill-sheet-pins", "No agent pins it.")
+    assert has_element?(view, "#skill-sheet-diagnose[phx-click=diagnose]")
+
+    view |> element("#skill-sheet-close") |> render_click()
+    assert_patch(view, "/instances?tab=skills")
+    refute has_element?(view, "#skill-sheet")
+  end
+
+  @tag spec: "ontic.web.shell.req.instances_page"
+  test "MCP lists mounts with their fences, and a mount's drawer has its pins and fixes", %{
+    conn: conn
+  } do
+    agent = pinning_agent!()
+    catalog!(%{mcpd_off?: true})
+    {:ok, view, _html} = live(conn, ~p"/instances?tab=mcp")
+    render_async(view)
+
+    assert has_element?(view, "#settings-nav-mcp[aria-current=page]")
+    assert has_element?(view, "#mcp-daemon-lamp", "Switched off")
+    assert has_element?(view, "#mount-jira [data-harness=claude]")
+    assert has_element?(view, "#mount-jira [data-harness=ontic] svg")
+    assert has_element?(view, "#mount-jira [data-harness=ontic]", "Ontic")
+    refute has_element?(view, "#mount-jira [data-profile=work]:not([data-domain=work])")
+    assert has_element?(view, "#mount-slack", "Every profile")
+    assert has_element?(view, "#mount-jira-wiring", "Not connected")
+
+    view |> element("#mount-jira") |> render_click()
+    assert_patch(view, "/instances?tab=mcp&item=jira")
+    assert has_element?(view, "#mount-sheet[role=dialog][data-state=open]")
+    assert has_element?(view, "#mount-sheet-pins-#{agent.slug}", agent.name)
+    assert has_element?(view, "#mount-sheet-fix", "codex-profile sync")
+    assert has_element?(view, "#mount-sheet-fix", "bootstrap/doctor")
+    assert has_element?(view, "#mount-sheet-fix-0-copy[data-copy='codex-profile sync']")
+
+    catalog!(%{mcpd_off?: false, profileless?: true})
+    assert has_element?(view, "#mount-sheet-fix-0-copy[data-copy='mcp-cutover jira']")
+  end
+
+  defp peers! do
+    u = System.unique_integer([:positive])
+    seen = DateTime.add(DateTime.utc_now(), -3600, :second)
+
+    peers = [
+      peer("annex-#{u}", %{allowed_domains: [:work], last_seen_at: seen}),
+      peer("attic-#{u}", %{allowed_domains: [:personal], enabled: false})
+    ]
+
+    :ok = Ontic.Fleet.Store.replace(peers)
+    Enum.map(peers, & &1.name)
+  end
+
+  defp peer(name, fields) do
+    Map.merge(
+      %{
+        name: name,
+        ssh_target: "me@" <> name <> ".tailnet",
+        remote_port: 4849,
+        ssh_key_path: "~/keys/#{name}.ssh",
+        enabled: true,
+        status: :offline,
+        last_seen_at: nil
+      },
+      fields
+    )
+  end
+
+  @tag spec: "ontic.web.shell.req.rail"
+  test "the rail's instance menu sits in the rail and lists each peer before Instances", %{
+    conn: conn
+  } do
+    [annex, attic] = peers!()
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    render_async(view)
+
+    assert has_element?(view, "#rail #instance-menu #instance-menu-button", "Running on")
+
+    assert has_element?(
+             view,
+             "#rail #instance-menu-peer-#{annex}[href='/instances?tab=machines&item=#{annex}'] [data-instance=#{annex}]"
+           )
+
+    assert has_element?(view, "#instance-menu-peer-#{annex}", "Offline")
+    assert has_element?(view, "#instance-menu-peer-#{attic}", "Switched off")
+    assert has_element?(view, "#rail #instance-menu-instances[href='/instances']")
+    assert has_element?(view, "#instance-menu #instance-menu-local", "This machine")
+
+    doc = view |> render() |> LazyHTML.from_document()
+    [frame] = doc |> LazyHTML.query("#rail-frame") |> LazyHTML.attribute("class")
+    refute frame =~ "invisible"
+    assert Enum.count(LazyHTML.query(doc, "#instance-menu")) == 1
+  end
+
+  describe "live peers" do
+    setup do
+      Ontic.FleetStub.use_stub!()
+      u = System.unique_integer([:positive])
+      %{name: "annex-#{u}"}
+    end
+
+    defp live_peer!(name, fields) do
+      File.write!(
+        Ontic.Instances.peers_path(),
+        Jason.encode!([
+          %{
+            name: name,
+            ssh_target: "me@" <> name <> ".tailnet",
+            ssh_key_path: "/k",
+            allowed_domains: ["work"]
+          }
+        ])
+      )
+
+      File.chmod!(Ontic.Instances.peers_path(), 0o600)
+      {:ok, _fleet} = Ontic.Instances.load_peers()
+      Ontic.Fleet.Store.update(name, &Map.merge(&1, fields))
+    end
+
+    @snapshot %{
+      "waiting" => [%{"id" => "w1"}, %{"id" => "w2"}],
+      "agents" => [%{"presence" => "working"}, %{"presence" => "idle"}],
+      "workers" => [%{"state" => "running"}, %{"state" => "ended"}],
+      "follower" => %{"state" => "needs Owner at annex"}
+    }
+
+    @tag spec: "ontic.web.shell.req.instances_page"
+    test "an online peer shows what it is doing and follows the fleet topic", %{
+      conn: conn,
+      name: name
+    } do
+      live_peer!(name, %{})
+      {:ok, view, _html} = live(conn, ~p"/instances")
+      render_async(view)
+      assert has_element?(view, "#peer-instance-#{name}-lamp", "Offline")
+      assert has_element?(view, "#rail #instance-menu-peer-#{name}", "Offline")
+
+      live_peer!(name, %{status: :online, snapshot: @snapshot, last_seen_at: DateTime.utc_now()})
+
+      Phoenix.PubSub.broadcast(
+        Ontic.PubSub,
+        Ontic.Fleet.Peer.topic(),
+        {:fleet_changed, name, :snapshot}
+      )
+
+      assert has_element?(view, "#peer-instance-#{name}-lamp[data-lamp=live]", "Online")
+
+      eventually(fn ->
+        has_element?(view, "#rail #instance-menu-peer-#{name}", "Online")
+      end)
+
+      assert has_element?(view, "#peer-instance-#{name}-activity", "Waiting on you")
+
+      assert has_element?(
+               view,
+               "#peer-instance-#{name}-activity",
+               "1 agent working"
+             )
+
+      assert has_element?(
+               view,
+               "#peer-instance-#{name}-counts",
+               "1 worker · 0 flows"
+             )
+
+      refute has_element?(view, "#peer-instance-#{name}", "1 worker running")
+
+      assert has_element?(
+               view,
+               "#peer-instance-#{name}-follower",
+               "Update ready"
+             )
+
+      refute has_element?(view, "#peer-instance-#{name}-follower", name)
+
+      refute has_element?(view, "#peer-instance-#{name}-problem")
+      refute render(view) =~ ".tailnet"
+    end
+  end
+
+  @tag spec: "ontic.web.shell.req.instances_profiles"
+  test "profile rows flag the agents pinned to them", %{conn: conn} do
+    catalog!()
+    pinning_agent!()
+    {:ok, view, _} = live(conn, ~p"/instances?tab=profiles")
+    render_async(view)
+    key = OnticWeb.InstancesComponents.profile_key(:claude, "personal")
+    assert has_element?(view, "#profile-#{key}-pins", "agent")
+  end
+
+  @tag spec: ["ontic.web.shell.req.instances_page", "ontic.web.shell.req.fleet_queue"]
+  test "Machines tab shows Peer outbox and Remote worker watches with Retry, Cancel, and Diagnose",
+       %{conn: conn} do
+    alias Ontic.Fleet.{Outbox, RemoteNotify}
+    alias Ontic.Repo
+
+    now = DateTime.utc_now()
+    pm = Agents.get("triage-pm")
+    session = Ontic.ToolsHelpers.session!(pm)
+
+    queued =
+      Repo.insert!(%Outbox{
+        message_id: Ecto.UUID.generate(),
+        status: :queued,
+        sender_session_id: session.id,
+        sender_agent_id: pm.id,
+        sender_name: "Triage PM",
+        sender_domain: :work,
+        target_instance: "annex",
+        target_ref: "cedar-pm",
+        target_name: "Cedar PM",
+        via: "messages.send",
+        body: "Queued check-in",
+        attempts: 1,
+        next_attempt_at: DateTime.add(now, 300, :second),
+        expires_at: DateTime.add(now, 3600, :second)
+      })
+
+    failed =
+      Repo.insert!(%Outbox{
+        message_id: Ecto.UUID.generate(),
+        status: :failed,
+        sender_session_id: session.id,
+        sender_agent_id: pm.id,
+        sender_name: "Triage PM",
+        sender_domain: :work,
+        target_instance: "annex",
+        target_ref: "billing-pm",
+        target_name: "Billing PM",
+        via: "messages.send",
+        body: nil,
+        attempts: 3,
+        last_error: "Peer rejected delivery (403).",
+        expires_at: DateTime.add(now, 3600, :second)
+      })
+
+    {:ok, remote_watch} = RemoteNotify.register("annex", "bw-rem-77", session, "running")
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    render_async(view)
+
+    assert has_element?(view, "#fleet-queue")
+    assert has_element?(view, "#outbox-row-#{queued.id} [data-instance=annex]")
+    assert has_element?(view, "#outbox-row-#{queued.id}", "Triage PM to Cedar PM")
+    assert has_element?(view, "#outbox-retry-#{queued.id}", "Retry")
+    assert has_element?(view, "#outbox-cancel-#{queued.id}", "Cancel")
+
+    assert has_element?(view, "#outbox-row-#{failed.id}[data-outbox-status=failed]")
+    assert has_element?(view, "#outbox-failure-#{failed.id}", "Peer rejected delivery (403).")
+    assert has_element?(view, "#outbox-failure-#{failed.id}-diagnose", "Diagnose")
+
+    assert has_element?(view, "#remote-watch-#{remote_watch.id} [data-instance=annex]")
+    assert has_element?(view, "#remote-watch-#{remote_watch.id}", "bw-rem-77")
+
+    # Retry wakes queued message immediately.
+    view |> element("#outbox-retry-#{queued.id}") |> render_click()
+    assert render(view) =~ "Retrying delivery to annex."
+
+    # Cancel transitions queued message to failed with owner cancellation reason.
+    view |> element("#outbox-cancel-#{queued.id}") |> render_click()
+    assert Repo.get!(Outbox, queued.id).status == :failed
+    assert Repo.get!(Outbox, queued.id).last_error == "Cancelled by owner."
+
+    # Cancel remote worker watch cancels it in DB and removes it from active list.
+    view |> element("#remote-watch-cancel-#{remote_watch.id}") |> render_click()
+    assert Repo.get!(RemoteNotify, remote_watch.id).status == :cancelled
+    refute has_element?(view, "#remote-watch-#{remote_watch.id}")
+  end
+end

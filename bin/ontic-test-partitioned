@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Runs the precommit ExUnit suite across N parallel BEAM partitions, each with
+# its own PostgreSQL test database (ontic_test1..ontic_testN) and tmp root.
+#
+#   bin/ontic-test-partitioned [extra mix test args...]
+#
+# PARTITIONS (2) times MAX_CASES (5) tests run at once, one per core on the
+# 10-core Mac that runs the gates. At 4 x 8 the load alone timed tests out.
+#
+set -euo pipefail
+
+unset PHX_SERVER
+drop_opts=""
+if [ "${ONTIC_LANE+x}" = x ]; then
+  if [[ "${1:-}" == --locked ]]; then
+    bin/ontic-lane --check-lock
+    shift
+    # Postgres terminates stray connections as part of the verified lane drop.
+    drop_opts="--force-drop"
+  else
+    exec bin/ontic-lane test "$ONTIC_LANE" "$@"
+  fi
+fi
+
+PARTITIONS="${PARTITIONS:-2}"
+if ! [[ "$PARTITIONS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ontic-test-partitioned: PARTITIONS must be a positive integer, got '$PARTITIONS'" >&2
+  exit 2
+fi
+
+start_epoch="$(date +%s)"
+log_dir="$(mktemp -d "${TMPDIR:-/tmp}/ontic-partitions.XXXXXX")"
+trap 'rm -rf "$log_dir"' EXIT
+
+# 1. Compile once in :test so parallel BEAMs never contend on _build/test.
+if [ "${SKIP_COMPILE:-0}" != "1" ]; then
+  MIX_ENV=test mix compile --warnings-as-errors
+fi
+
+# 2. Ensure each partition's database starts clean and migrated before launching
+# so parallel worktrees on newer migrations or seeds never leak rows across runs.
+prep_pids=()
+for i in $(seq 1 "$PARTITIONS"); do
+  (
+    if [ "${SKIP_DB_DROP:-0}" != "1" ]; then
+      MIX_ENV=test MIX_TEST_PARTITION="$i" mix ecto.drop --quiet --no-compile $drop_opts
+    fi
+    MIX_ENV=test MIX_TEST_PARTITION="$i" mix ecto.create --quiet --no-compile
+    MIX_ENV=test MIX_TEST_PARTITION="$i" mix ecto.migrate --quiet --no-compile
+  ) >"$log_dir/prep-$i.log" 2>&1 &
+  prep_pids+=($!)
+done
+
+prep_rc=0
+for idx in "${!prep_pids[@]}"; do
+  if ! wait "${prep_pids[$idx]}"; then
+    part=$((idx + 1))
+    echo "=== Partition $part database setup failed ===" >&2
+    cat "$log_dir/prep-$part.log" >&2
+    prep_rc=1
+  fi
+done
+if [ "$prep_rc" -ne 0 ]; then
+  exit "$prep_rc"
+fi
+
+# 3. Run all partitions in parallel without recompiling or re-running ecto setup.
+MAX_CASES="${MAX_CASES:-5}"
+runner=(mix test.run)
+if [[ -n "$drop_opts" ]]; then
+  # The project's test alias reruns Ecto and compiles even with --no-compile.
+  runner=(mix run --no-start --no-compile --no-deps-check -e 'Mix.Tasks.Test.run(System.argv())' --)
+fi
+if [ -n "${ONTIC_GATE_NOTES:-}" ]; then
+  set -- "$@" --formatter ExUnit.CLIFormatter --formatter Ontic.ShipGateFormatter
+fi
+run_pids=()
+for i in $(seq 1 "$PARTITIONS"); do
+  (
+    if [ -n "${ONTIC_GATE_NOTES:-}" ]; then
+      export ONTIC_GATE_REPORT="$log_dir/$i.json"
+      unset ONTIC_GATE_NOTES ONTIC_GATE_SHA
+    fi
+    MIX_ENV=test MIX_TEST_PARTITION="$i" \
+      "${runner[@]}" --partitions "$PARTITIONS" --no-compile --no-deps-check --max-cases "$MAX_CASES" "$@"
+  ) >"$log_dir/part-$i.log" 2>&1 &
+  run_pids+=($!)
+done
+
+overall_rc=0
+codes=""
+total_doctests=0
+total_tests=0
+total_failures=0
+total_excluded=0
+
+for idx in "${!run_pids[@]}"; do
+  part=$((idx + 1))
+  part_rc=0
+  wait "${run_pids[$idx]}" || part_rc=$?
+  codes="${codes:+$codes,}$part_rc"
+  log="$log_dir/part-$part.log"
+
+  summary="$(perl -ne 's/\e\[[0-9;]*m//g; if (/^(?:(\d+) doctests?, )?(?:(\d+) tests?, )?(\d+) failures?(?: \((\d+) excluded\))?/ && (defined($1) || defined($2))) { $d = $1 // 0; $t = $2 // 0; $f = $3; $e = $4 // 0; } END { print "$d $t $f $e" if defined $t }' "$log")"
+  finished="$(perl -ne 's/\e\[[0-9;]*m//g; if (/^(Finished in .*)$/) { $line = $1 } END { print $line if defined $line }' "$log")"
+
+  if [ -n "$summary" ]; then
+    read -r d t f e <<<"$summary"
+    total_doctests=$((total_doctests + d))
+    total_tests=$((total_tests + t))
+    total_failures=$((total_failures + f))
+    total_excluded=$((total_excluded + e))
+  fi
+
+  if [ "$part_rc" -ne 0 ]; then
+    overall_rc=1
+    echo "=== Partition $part/$PARTITIONS FAILED (exit $part_rc) ===" >&2
+    cat "$log" >&2
+  else
+    echo "Partition $part/$PARTITIONS: ${finished:-ok} (${summary:-0 0 0 0})"
+  fi
+done
+
+elapsed=$(( $(date +%s) - start_epoch ))
+echo "Partitioned suite ($PARTITIONS partitions) finished in ${elapsed}s: ${total_doctests} doctests, ${total_tests} tests, ${total_failures} failures (${total_excluded} excluded)"
+if [ -n "${ONTIC_GATE_NOTES:-}" ]; then
+  bin/ontic-gate-rerun suite "$log_dir" "$codes" "${runner[@]}" --no-compile --no-deps-check || exit $?
+  exit 0
+fi
+exit "$overall_rc"

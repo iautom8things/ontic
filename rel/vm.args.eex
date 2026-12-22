@@ -1,0 +1,7 @@
+## Quiet single-user local server (ADEMark A5/A6/A9):
+## Turn off scheduler busy-wait spinning to cut idle CPU wakeups on macOS,
+## and cap schedulers to 4:4 so per-scheduler allocator carriers stay lean.
++sbwt none
++sbwtdcpu none
++sbwtdio none
++S 4:4

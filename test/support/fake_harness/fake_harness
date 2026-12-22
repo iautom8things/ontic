@@ -1,0 +1,289 @@
+#!/usr/bin/python3
+"""The fake harness the runtime tests run under erlexec. No model call.
+
+It speaks JSON lines: commands on stdin ({"type": "prompt" | "cancel" |
+"approval" | "permission_mode" | "close"}), events on stdout ({"event": ...}). On start it prints
+session_started, with the id after --resume when one is given.
+
+A prompt's lines that start with "!" are directives, run in order; with
+none, the turn runs FAKE_HARNESS_DEFAULT's directive when the environment
+sets one, else replies "ok", and ends:
+
+  !emit N            N text deltas
+  !reply TEXT        one text delta, then message_done
+  !tool NAME [ARG]   tool_started with ARG as its summary, left open
+  !tool_done [OUT]   the last open tool completes with OUT as its summary
+  !approval NAME     approval_requested; waits for the approval command
+  !foreign NAMES     foreign_servers naming the comma-separated MCP servers
+  !usage IN OUT      a usage report
+  !hang              the turn never ends on its own
+  !ignore_cancel     cancel commands are ignored from now on
+  !slow_term MS      on SIGTERM, waits MS ms before it exits
+  !exit S            exits with status S at once
+  !quota RESET       turn_failed with reason quota and reset_at RESET
+  !login_expired     turn_failed with reason login_expired
+  !big N             one line of N bytes (logs its sha256)
+  !raw N             N bytes with no newline, then hangs
+  !group_child       starts /bin/sleep 600 in its own process group
+  !job_started ID KIND   starts a background job
+  !job_done ID       ends a background job
+  !setsid_child      starts /bin/sleep 600 in a new session (leaves the group)
+  !replay PATH       prints each line of a JSONL fixture; a {"sleep": MS} line
+                     waits MS ms instead, so a fixture can stream at a pace
+
+$FAKE_HARNESS_LOG, when set, gets one JSON line per start, prompt, cancel,
+approval, child and big line, for the tests to read.
+"""
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+LOG = os.environ.get("FAKE_HARNESS_LOG")
+SESSION = os.environ.get("ONTIC_SESSION", "")
+NAMES = [
+    "ONTIC_SESSION", "ONTIC_MCP_URL", "ONTIC_MCP_TOKEN", "ONTIC_GATE_URL",
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "EXAMPLE_PROFILE_VAR",
+    "OPENAI_API_KEY", "SLACK_BOT_TOKEN",
+]
+
+
+def log(entry):
+    if LOG:
+        entry["session"] = SESSION
+        with open(LOG, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def out(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+class Fake:
+    def __init__(self, argv):
+        self.argv = argv
+        self.turn = 0
+        self.running = False
+        self.ignore_cancel = False
+        self.pending = []
+        self.blocked = None
+        self.tools = []
+        self.message = 0
+        self.run_id = os.urandom(4).hex()
+
+    def start(self):
+        resume = self.argv[self.argv.index("--resume") + 1] if "--resume" in self.argv else None
+        hsid = resume or "fh-" + os.urandom(4).hex()
+        mcp_mode = None
+        if "--mcp-config" in self.argv:
+            mcp_mode = os.stat(self.argv[self.argv.index("--mcp-config") + 1]).st_mode & 0o777
+        log({"start": {
+            "argv": self.argv, "cwd": os.getcwd(), "pid": os.getpid(), "resume": resume,
+            "env": {k: os.environ[k] for k in NAMES if k in os.environ}, "mcp_mode": mcp_mode,
+            "pgid": os.getpgid(0),
+        }})
+        out({"event": "session_started", "harness_session_id": hsid, "model": "fake",
+             "version": "fake-1.4.0"})
+
+    def handle(self, cmd):
+        kind = cmd.get("type")
+        if kind == "prompt":
+            log({"prompt": {"id": cmd.get("id"), "text": cmd.get("text", "")}})
+            self.turn += 1
+            self.running = True
+            self.blocked = None
+            out({"event": "turn_started", "turn": self.turn})
+            self.pending = [l.strip() for l in cmd.get("text", "").splitlines()
+                            if l.strip().startswith("!")] or [
+                                os.environ.get("FAKE_HARNESS_DEFAULT") or "!reply ok"]
+            self.pending.append("!done")
+            self.run()
+        elif kind == "steer":
+            log({"steer": {"id": cmd["id"], "text": cmd["text"]}})
+            if cmd["text"] == "!hold_steer":
+                return
+            if cmd["text"] == "!finish_before_steer":
+                self.end("end_turn")
+            out({"event": "steer_result", "id": cmd["id"],
+                 "accepted": self.running and cmd["text"] != "!refuse_steer"})
+        elif kind == "cancel":
+            log({"cancel": True})
+            if self.ignore_cancel or not self.running:
+                return
+            self.pending = []
+            self.end("cancelled")
+        elif kind == "permission_mode":
+            log({"permission_mode": cmd.get("mode")})
+        elif kind == "approval":
+            log({"approval": cmd.get("decision")})
+            if cmd.get("note"):
+                log({"approval_note": cmd.get("note")})
+            if self.blocked == "approval":
+                self.blocked = None
+                out({"event": "approval_resolved", "request_id": cmd.get("request_id"),
+                     "decision": cmd.get("decision")})
+                self.run()
+        elif kind == "close":
+            sys.exit(0)
+
+    def end(self, stop):
+        self.running = False
+        self.blocked = None
+        out({"event": "turn_done", "turn": self.turn, "stop": stop})
+
+    def run(self):
+        while self.pending and not self.blocked:
+            directive = self.pending.pop(0)
+            name, _, arg = directive[1:].partition(" ")
+            getattr(self, "d_" + name, self.d_unknown)(arg.strip())
+
+    def d_unknown(self, arg):
+        pass
+
+    def d_done(self, arg):
+        if self.running:
+            self.end("end_turn")
+
+    def d_emit(self, arg):
+        self.message += 1
+        mid = "fm-%s-%d" % (self.run_id, self.message)
+        for i in range(int(arg or 1)):
+            out({"event": "text_delta", "message_id": mid, "text": "t%d " % i})
+
+    def d_reply(self, arg):
+        self.message += 1
+        mid = "fm-%s-%d" % (self.run_id, self.message)
+        out({"event": "text_delta", "message_id": mid, "text": arg})
+        out({"event": "message_done", "message_id": mid})
+
+    def d_tool(self, arg):
+        name, _, summary = arg.partition(" ")
+        call = "call-%d" % (len(self.tools) + 1)
+        self.tools.append(call)
+        out({"event": "tool_started", "call_id": call, "name": name or "Bash", "summary": summary})
+
+    def d_tool_done(self, arg):
+        if self.tools:
+            out({"event": "tool_updated", "call_id": self.tools.pop(), "status": "completed",
+                 "summary": arg})
+
+    def d_approval(self, arg):
+        out({"event": "approval_requested", "request_id": "req-%d" % self.turn,
+             "call_id": "call-a%d" % self.turn, "tool": arg or "Bash"})
+        self.blocked = "approval"
+
+    def d_foreign(self, arg):
+        out({"event": "foreign_servers", "servers": [s for s in arg.split(",") if s]})
+
+    def d_usage(self, arg):
+        parts = (arg.split() + ["0", "0"])[:2]
+        out({"event": "usage", "input": int(parts[0]), "output": int(parts[1])})
+
+    def d_hang(self, arg):
+        self.pending = []
+        self.blocked = "hang"
+
+    def d_ignore_cancel(self, arg):
+        self.ignore_cancel = True
+
+    def d_slow_term(self, arg):
+        delay = int(arg or 800) / 1000.0
+
+        def on_term(signum, frame):
+            time.sleep(delay)
+            os._exit(0)
+
+        signal.signal(signal.SIGTERM, on_term)
+
+    def d_exit(self, arg):
+        sys.stdout.flush()
+        os._exit(int(arg or 1))
+
+    def d_quota(self, arg):
+        self.running = False
+        self.pending = []
+        out({"event": "turn_failed", "turn": self.turn, "reason": "quota", "reset_at": arg})
+
+    def d_login_expired(self, arg):
+        self.running = False
+        self.pending = []
+        out({"event": "turn_failed", "turn": self.turn, "reason": "login_expired"})
+
+    def d_big(self, arg):
+        size = int(arg)
+        head = '{"event":"big","pad":"'
+        tail = '"}'
+        line = head + "a" * (size - len(head) - len(tail)) + tail
+        log({"big": {"bytes": len(line), "sha256": hashlib.sha256(line.encode()).hexdigest()}})
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
+    def d_raw(self, arg):
+        sys.stdout.write("a" * int(arg))
+        sys.stdout.flush()
+        self.d_hang("")
+
+    def d_job_started(self, arg):
+        job_id, kind = arg.split()
+        out({"event": "job_started", "job_id": job_id, "kind": kind})
+
+    def d_job_done(self, arg):
+        out({"event": "job_done", "job_id": arg})
+
+    def d_group_child(self, arg):
+        if arg == "ignore_term":
+            child = subprocess.Popen(
+                ["/bin/sh", "-c", "trap '' TERM; echo ready; exec /bin/sleep 60"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, cwd="/", env={}
+            )
+            child.stdout.readline()
+            child.stdout.close()
+            log({"child": {"pid": child.pid, "setsid": False}})
+            return
+
+        child = subprocess.Popen(["/bin/sleep", "600"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log({"child": {"pid": child.pid, "setsid": False}})
+
+    def d_setsid_child(self, arg):
+        child = subprocess.Popen(["/bin/sleep", "600"], start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        threading.Thread(target=child.wait, daemon=True).start()
+        log({"child": {"pid": child.pid, "setsid": True}})
+
+    def d_replay(self, arg):
+        with open(arg) as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                if line.startswith('{"sleep":'):
+                    sys.stdout.flush()
+                    time.sleep(json.loads(line)["sleep"] / 1000)
+                    continue
+                sys.stdout.write(line.rstrip("\n") + "\n")
+        sys.stdout.flush()
+
+
+def main():
+    fake = Fake(sys.argv[1:])
+    fake.start()
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            cmd = json.loads(raw)
+        except ValueError:
+            continue
+        fake.handle(cmd)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,36 @@
+#!/bin/sh
+# A fake bw for the worker tests. Each run appends one line to
+# FAKE_TOOLS_LOG, when set: the tool, its working directory and its argv.
+#
+#   -C BOARD show ID --json  prints BOARD/.fake-bw/ID.json, else exits 1;
+#                            waits first for the seconds in ID.delay, if any
+#   registry list --json     prints the file FAKE_BW_REGISTRY names, else []
+log() {
+  [ -n "${FAKE_TOOLS_LOG:-}" ] && printf '%s\t%s\t%s\n' "$(basename "$0")" "$(pwd -P)" "$*" >>"$FAKE_TOOLS_LOG"
+  return 0
+}
+
+log "$@"
+board=""
+if [ "$1" = "-C" ]; then board="$2"; shift 2; fi
+
+case "$1" in
+  show)
+    [ -f "$board/.fake-bw/$2.delay" ] && sleep "$(cat "$board/.fake-bw/$2.delay")"
+    if [ -f "$board/.fake-bw/$2.json" ]; then cat "$board/.fake-bw/$2.json"; else
+      if [ -f "$board/.fake-bw/$2.error" ]; then
+        cat "$board/.fake-bw/$2.error" >&2
+      else
+        printf 'error: no issue found matching "%s"\n' "$2" >&2
+      fi
+      exit 1
+    fi
+    ;;
+  registry)
+    if [ -n "${FAKE_BW_REGISTRY:-}" ] && [ -f "$FAKE_BW_REGISTRY" ]; then cat "$FAKE_BW_REGISTRY"; else echo "[]"; fi
+    ;;
+  *)
+    echo "error: the fake bw does not know $1" >&2
+    exit 1
+    ;;
+esac

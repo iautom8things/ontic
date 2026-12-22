@@ -1,0 +1,1 @@
+{"timestamp":"2026-05-04T17:27:45.819Z","type":"event_msg","payload":{"type":"error","message":"You've hit your usage limit. To get more access now, send a request to your admin or try again at 4:37 PM.","codex_error_info":"usage_limit_exceeded"}}

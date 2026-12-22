@@ -1,0 +1,113 @@
+defmodule OnticWeb.Peer.PeerAuth do
+  @moduledoc """
+  The bearer check on every `/peer/v1` route of the agent endpoint
+  (ontic.access.req.peer_bearer). A request names the calling machine in
+  `x-ontic-peer` and carries `Authorization: Bearer <key>`. The key is
+  compared in constant time with the files kept for that machine under
+  the config directory (`Ontic.Fleet.Peer.key_path/2`):
+  `peers/<peer>.key` for the operator scope, `peers/<peer>.agent_work.key`
+  and `peers/<peer>.agent_personal.key` for agents'.
+
+  A match binds `peer_name`, `peer_scope` and `peer_domains` (the
+  allowed domains peers.json gives that machine, none when it lists it
+  not). A missing or wrong name or key, the ops key and the browser
+  cookie get 401; a key whose scope the route does not take gets 403.
+  Every key file is read on each request, so a rotated key works at once.
+  """
+  @behaviour Plug
+
+  import Plug.Conn
+
+  alias Ontic.Fleet.Peer
+
+  @scopes [:operator, :agent_work, :agent_personal]
+  @peer_name ~r/\A[a-z0-9][a-z0-9-]*\z/
+
+  @impl Plug
+  def init(opts), do: Keyword.get(opts, :allow, [:operator])
+
+  @impl Plug
+  def call(conn, allow) do
+    with {:ok, name} <- peer_name(conn),
+         {:ok, presented} <- bearer(conn),
+         {:ok, scope} <- scope(name, presented) do
+      if scope in allow do
+        conn
+        |> assign(:peer_name, name)
+        |> assign(:peer_scope, scope)
+        |> assign(:peer_domains, domains(name))
+      else
+        refuse(conn, 403, "this key may not read #{conn.request_path}")
+      end
+    else
+      {:error, reason} -> refuse(conn, 401, reason)
+    end
+  end
+
+  defp peer_name(conn) do
+    case get_req_header(conn, "x-ontic-peer") do
+      [name] ->
+        if Regex.match?(@peer_name, name) and not String.contains?(name, "--"),
+          do: {:ok, name},
+          else: {:error, "x-ontic-peer is not a peer name"}
+
+      _missing ->
+        {:error, "send x-ontic-peer with the calling machine's name"}
+    end
+  end
+
+  defp bearer(conn) do
+    with [header] <- get_req_header(conn, "authorization"),
+         [scheme, token] when scheme in ["Bearer", "bearer"] <-
+           String.split(header, " ", parts: 2),
+         token when byte_size(token) > 0 <- String.trim(token) do
+      {:ok, token}
+    else
+      _missing -> {:error, "send Authorization: Bearer <peer key>"}
+    end
+  end
+
+  # Every scope's key is compared, so the time taken does not say which
+  # file matched.
+  defp scope(name, presented) do
+    matches =
+      for scope <- @scopes,
+          {:ok, key} <- [read_key(name, scope)],
+          Plug.Crypto.secure_compare(presented, key),
+          do: scope
+
+    case matches do
+      [scope | _] -> {:ok, scope}
+      [] -> {:error, "wrong peer key"}
+    end
+  end
+
+  defp read_key(name, scope) do
+    with {:ok, text} <- File.read(Peer.key_path(name, scope)),
+         key when byte_size(key) > 0 <- String.trim(text) do
+      {:ok, key}
+    else
+      _missing -> :none
+    end
+  end
+
+  defp domains(name) do
+    case Ontic.Instances.read_peers() do
+      {:ok, %{peers: peers}} ->
+        case Enum.find(peers, &match?(%{name: ^name}, &1)) do
+          %{allowed_domains: domains} -> domains
+          nil -> []
+        end
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  defp refuse(conn, status, reason) do
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(status, Jason.encode!(%{error: reason}))
+    |> halt()
+  end
+end

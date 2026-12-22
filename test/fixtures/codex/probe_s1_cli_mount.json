@@ -1,0 +1,52 @@
+{
+  "version": "0.174.0",
+  "config.toml": "check_for_update_on_startup = false",
+  "cliOverrides": [
+    "mcp_servers.s1-probe.url=\"http://127.0.0.1:<port>/mcp\"",
+    "mcp_servers.s1-probe.bearer_token_env_var=\"ONTIC_MCPD_TOKEN\""
+  ],
+  "loopbackRequests": [
+    {
+      "method": "initialize",
+      "bearerMatched": true
+    },
+    {
+      "method": "notifications/initialized",
+      "bearerMatched": true
+    },
+    {
+      "method": "tools/list",
+      "bearerMatched": true
+    },
+    {
+      "method": "initialize",
+      "bearerMatched": true
+    },
+    {
+      "method": "notifications/initialized",
+      "bearerMatched": true
+    },
+    {
+      "method": "tools/list",
+      "bearerMatched": true
+    },
+    {
+      "method": "resources/list",
+      "bearerMatched": true
+    },
+    {
+      "method": "resources/templates/list",
+      "bearerMatched": true
+    }
+  ],
+  "mcpServerStatus": [
+    {
+      "name": "s1-probe",
+      "tools": [
+        "echo"
+      ],
+      "authStatus": "bearerToken"
+    }
+  ],
+  "scope": "A local MCP fixture accepted the Authorization bearer and reported its echo tool. mcpd expects X-Mcpd-Token, so this probe does not establish that the same flags authenticate to mcpd."
+}

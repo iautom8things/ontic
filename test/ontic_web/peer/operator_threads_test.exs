@@ -1,0 +1,280 @@
+defmodule OnticWeb.Peer.OperatorThreadsTest do
+  # The owner's threads opened from another of their machines (FC3c), on the
+  # fake harness: only the operator key reads or acts, a page holds at
+  # most `limit` entries before its cursor, the stream sends the newest
+  # page then each change, and a send, a stop, a permission pick and an
+  # end act here as the owner on the sending machine.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+
+  import Ecto.Query, only: [from: 2]
+  import Ontic.RuntimeCase, only: [await_event: 2, await_status: 2, env_pm!: 0]
+
+  alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
+  alias Ontic.Ledger.Change
+  alias OnticWeb.ThreadLive.Remote, as: RemoteThread
+  alias OnticWeb.ThreadLive.Thread
+
+  setup do
+    owner = self()
+    Ontic.ToolsHelpers.clean_secrets(%{})
+    seeded = Ontic.ToolsHelpers.seed!()
+    fake = FakeHarness.setup()
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+
+    FleetStub.use_stub!()
+    FleetStub.write_key!("homebox", "operator-key")
+    FleetStub.write_key!("homebox", "work-key", :agent_work)
+    FleetStub.write_key!("homebox", "personal-key", :agent_personal)
+    %{s: seeded, log: fake.log}
+  end
+
+  defp call(key, method, path, params \\ %{}) do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "homebox")
+    |> put_req_header("authorization", "Bearer " <> key)
+    |> dispatch(OnticWeb.AgentEndpoint, method, path, params)
+  end
+
+  defp start!(agent) do
+    {:ok, id} = Runtime.start_session(agent, [])
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+    id
+  end
+
+  # The stream's chunks reach the test as {:fleet_stream, 1, chunk}.
+  defp open_stream(slug) do
+    test = self()
+
+    Task.async(fn ->
+      build_conn(:get, "/peer/v1/operator/threads/#{slug}/stream?limit=50")
+      |> put_req_header("x-ontic-peer", "homebox")
+      |> put_req_header("authorization", "Bearer operator-key")
+      |> FleetStreamAdapter.wrap(test, 1)
+      |> OnticWeb.AgentEndpoint.call(OnticWeb.AgentEndpoint.init([]))
+    end)
+  end
+
+  # Reads the stream's events until one of `name` holds `text`.
+  defp await_sse(name, text) do
+    receive do
+      {:fleet_stream, 1, chunk} ->
+        {events, _rest} = Ontic.Fleet.Remote.parse_events(chunk)
+
+        found =
+          Enum.find(events, fn {event, data} ->
+            event == name and String.contains?(Jason.encode!(data), text)
+          end)
+
+        if found, do: elem(found, 1), else: await_sse(name, text)
+    after
+      5_000 -> flunk("no #{name} event with #{text}")
+    end
+  end
+
+  defp ids(page), do: Enum.map(page["entries"], & &1["id"])
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "an agent's peer key gets 403 on every thread route, and an unknown thread answers 404" do
+    for key <- ~w(work-key personal-key),
+        {method, path} <- [
+          {:get, "/peer/v1/operator/threads/triage-pm"},
+          {:get, "/peer/v1/operator/threads/triage-pm/stream"},
+          {:post, "/peer/v1/operator/threads/triage-pm/send"},
+          {:post, "/peer/v1/operator/threads/triage-pm/cancel"},
+          {:post, "/peer/v1/operator/threads/triage-pm/stop"},
+          {:post, "/peer/v1/operator/threads/triage-pm/permission"},
+          {:post, "/peer/v1/operator/threads/triage-pm/end"}
+        ] do
+      assert call(key, method, path, %{"text" => "hi", "message_id" => "m-1"}).status == 403
+    end
+
+    assert Runtime.lookup({:chat, Agents.get("triage-pm").id}) == nil
+    assert call("operator-key", :get, "/peer/v1/operator/threads/no-such-agent").status == 404
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "a page holds at most `limit` entries, newest last, and its cursor reads the ones before",
+       %{s: s} do
+    history =
+      for turn <- 1..21 do
+        at = DateTime.add(~U[2026-12-09 08:00:00Z], turn * 60)
+        %{message_id: "u-#{turn}", role: :user, text: "Prompt #{turn}", tools: [], at: at}
+      end
+
+    FakeHarness.put_env(FakeHarness, history: history)
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.end_session(id)
+    await_status(id, :ended)
+
+    path = "/peer/v1/operator/threads/triage-pm"
+    first = call("operator-key", :get, path, %{"limit" => "5"}) |> json_response(200)
+
+    assert ids(first) == for(n <- 17..21, do: "you-s-u-#{n}")
+
+    # The route answers the page the reader builds.
+    {page, _state, nil} = RemoteThread.page(Thread.load("triage-pm"), limit: 5)
+    assert ids(page) == ids(first)
+    assert %{"name" => "Triage PM", "kind" => "chat", "harness" => _} = first["thread"]
+    assert first["thread"]["cwd"] == Repo.get!(Ontic.Sessions.Session, id).cwd
+    assert is_binary(first["cursor"])
+
+    second =
+      call("operator-key", :get, path, %{"limit" => "5", "before" => first["cursor"]})
+      |> json_response(200)
+
+    assert ids(second) == for(n <- 12..16, do: "you-s-u-#{n}")
+
+    third =
+      call("operator-key", :get, path, %{"limit" => "5", "before" => second["cursor"]})
+      |> json_response(200)
+
+    assert ids(third) == for(n <- 7..11, do: "you-s-u-#{n}")
+
+    # A limit past 200 reads 200 at most; a cursor it cannot read starts over.
+    all = call("operator-key", :get, path, %{"limit" => "5000"}) |> json_response(200)
+    assert length(all["entries"]) in 1..200
+    junk = call("operator-key", :get, path, %{"before" => "not-a-cursor"}) |> json_response(200)
+    assert List.last(ids(junk)) == "you-s-u-21"
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "the stream sends the newest page, then a send's reply as it streams", %{s: s, log: log} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    stream = open_stream("triage-pm")
+
+    assert %{"entries" => [], "thread" => %{"name" => "Triage PM"}, "session_id" => ^id} =
+             await_sse("page", "Triage PM")
+
+    answer =
+      call("operator-key", :post, "/peer/v1/operator/threads/triage-pm/send", %{
+        "text" => "!reply Hello from the peer",
+        "message_id" => "m-peer-1"
+      })
+      |> json_response(200)
+
+    assert %{"session_id" => ^id, "outcome" => "ok"} = answer
+    assert %{"entries" => [%{"id" => "you-m-peer-1"}]} = await_sse("entries", "you-m-peer-1")
+    assert await_sse("entries", "Hello from the peer")
+    assert await_sse("status", "idle")
+    assert Enum.any?(FakeHarness.prompts(log), &(&1["text"] =~ "Hello from the peer"))
+
+    Task.shutdown(stream, :brutal_kill)
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "a Work-only operator cannot read or withdraw a Personal message" do
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "busy", "!approval Bash")
+    await_event(id, {:approval_requested, _})
+    :ok = Runtime.send_message(id, "pending", "Edit me")
+    url = "/peer/v1/operator/threads/env-pm/cancel"
+    params = %{"message_id" => "pending"}
+    assert call("work-key", :post, url, params).status == 403
+
+    grant!([:work])
+    denied = call("operator-key", :post, url, params)
+    assert denied.status == 403
+    refute denied.resp_body =~ "Edit me"
+
+    grant!([:personal])
+
+    assert %{"outcome" => "cancelled", "text" => "Edit me"} =
+             call("operator-key", :post, url, params) |> json_response(200)
+
+    assert %{"outcome" => "gone"} = call("operator-key", :post, url, params) |> json_response(200)
+  end
+
+  @tag spec: [
+         "ontic.web.threads.req.remote_thread_api",
+         "ontic.web.threads.req.permission_toggle"
+       ]
+  test "peers see the idle registry Codex lock and cannot save Run free" do
+    %{agent: agent} = env_pm!()
+
+    {:ok, _} =
+      Agents.update(
+        :owner,
+        agent,
+        %{harness: :codex, model: "gpt-6.3-astra", permission: :run_free},
+        agent.version
+      )
+
+    before = Agents.current_version(Agents.get("env-pm"))
+    Ontic.TestEnv.put(Ontic.Instances.Config, seed_set: :starter)
+    Ontic.TestEnv.put(Runtime.Profiles, root: Ontic.TestTmp.dir!("peer-registry"))
+    page = call("operator-key", :get, "/peer/v1/operator/threads/env-pm") |> json_response(200)
+    assert before.permission == :run_free
+    assert page["thread"]["permission"] == "ask"
+    assert page["thread"]["permission_locked"]
+    assert page["thread"]["permission_lock_reason"] =~ "Ask"
+
+    assert %{"error" => _} =
+             call("operator-key", :post, "/peer/v1/operator/threads/env-pm/permission", %{
+               "permission" => "run_free"
+             })
+             |> json_response(422)
+
+    assert Agents.current_version(Agents.get("env-pm")) == before
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "Run free from the other machine saves a version as the owner there and moves the live session" do
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+
+    answer =
+      call("operator-key", :post, "/peer/v1/operator/threads/env-pm/permission", %{
+        "permission" => "run_free"
+      })
+      |> json_response(200)
+
+    assert %{"permission" => "run_free", "mode" => "gate_answered"} = answer
+    assert %{permission: :run_free} = Agents.current_version(Agents.get("env-pm"))
+    assert %{mode: :gate_answered} = Runtime.info(id)
+
+    assert Repo.exists?(
+             from c in Change, where: c.actor_kind == :owner and c.actor_id == "peer:homebox"
+           )
+
+    assert call("operator-key", :post, "/peer/v1/operator/threads/env-pm/permission", %{
+             "permission" => "everything"
+           }).status == 422
+  end
+
+  defp grant!(domains) do
+    Ontic.TestEnv.put(Ontic.Instances.Config, name: "receiver")
+    path = Ontic.Instances.peers_path()
+
+    File.write!(
+      path,
+      Jason.encode!([%{name: "homebox", ssh_target: "me@homebox", allowed_domains: domains}])
+    )
+
+    File.chmod!(path, 0o600)
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "the actual domain must match both the key and caller focus", %{s: s} do
+    url = "/peer/v1/operator/threads"
+    count = Repo.aggregate(Ontic.Threads.Thread, :count)
+    grant!([:work, :personal])
+
+    %{"choices" => [%{"domain" => domain} | _]} =
+      call("operator-key", :get, url) |> json_response(200)
+
+    other = if domain == "work", do: "personal", else: "work"
+    assert call("operator-key", :post, url, %{"domains" => other}).status == 403
+    grant!([other])
+    assert call("operator-key", :post, url).status == 403
+    grant!([if(s.triage.domain == :work, do: :personal, else: :work)])
+    assert call("operator-key", :post, url, %{"project" => "triage"}).status == 403
+    assert Repo.aggregate(Ontic.Threads.Thread, :count) == count
+  end
+end

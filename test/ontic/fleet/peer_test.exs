@@ -1,0 +1,168 @@
+defmodule Ontic.Fleet.PeerTest do
+  # One peer's process against the stub transport: the snapshot on ready
+  # and one read per burst of ticks, the 256 KiB ceiling, the grace window,
+  # a refused key, Check now with a rotated key, and the throttled
+  # last_seen_at write. Its fleet, topic and Req stub are this test's own.
+  use Ontic.DataCase, async: true
+
+  @moduletag :projects
+
+  alias Ontic.FleetStub
+  alias Ontic.Fleet.{Manager, Peer, Store, Transport}
+  alias Ontic.Projects.Instance
+
+  setup do
+    FleetStub.use_stub!()
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
+    name = "peer-#{System.unique_integer([:positive])}"
+    %{name: name}
+  end
+
+  defp start!(name) do
+    start_supervised!({Peer, name: name, callers: [self()]})
+  end
+
+  defp status(name), do: Store.get(name)[:status]
+
+  @tag spec: "ontic.platform.fleet_peer"
+  test "it reads the snapshot when the stream opens, then once more for a burst of ticks", %{
+    name: name
+  } do
+    FleetStub.peer!(name)
+    test = self()
+
+    FleetStub.serve(fn conn ->
+      send(test, {:snapshot_read, self()})
+
+      receive do
+        :answer -> FleetStub.snapshot_json(conn, %{"waiting" => [%{"id" => "w1"}]})
+      end
+    end)
+
+    pid = start!(name)
+    assert_receive {:events_opened, gen}
+    assert_receive {:snapshot_read, reader}
+    send(reader, :answer)
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    assert %{status: :online, snapshot: %{"waiting" => [_]}} = Store.get(name)
+
+    send(pid, {:fleet_stream, gen, "event: invalidate\ndata: {}\n\n"})
+    assert_receive {:snapshot_read, reader}
+
+    # Three more ticks while that read runs ask for one read after it.
+    for _ <- 1..3, do: send(pid, {:fleet_stream, gen, "event: invalidate\ndata: {}\n\n"})
+    _ = :sys.get_state(pid)
+    refute_received {:snapshot_read, _}
+
+    send(reader, :answer)
+    assert_receive {:snapshot_read, reader}
+    send(reader, :answer)
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    refute_receive {:snapshot_read, _}, 100
+  end
+
+  @tag spec: "ontic.platform.fleet_peer"
+  test "past the grace window a peer that stays out of reach reads Offline with why", %{
+    name: name
+  } do
+    FleetStub.use_stub!(grace_ms: 30, backoff: [10, 10_000])
+    FleetStub.peer!(name)
+    FleetStub.serve(&FleetStub.snapshot_json/1)
+
+    pid = start!(name)
+    assert_receive {:fleet_changed, ^name, :snapshot}
+
+    Ontic.TestEnv.put(Ontic.Fleet,
+      transport: FleetStub,
+      grace_ms: 30,
+      backoff: [10, 10_000],
+      stub_open: fn _peer, _gen ->
+        {:error, :offline, "ssh: connect to host peer: Connection refused"}
+      end
+    )
+
+    send(pid, {:stub_down, :normal})
+    assert_receive {:fleet_changed, ^name, :status}, 1_000
+
+    assert %{status: :offline, error: "ssh: connect to host peer: Connection refused"} =
+             Store.get(name)
+
+    assert %DateTime{} = Store.get(name).failed_at
+  end
+
+  @tag spec: "ontic.platform.fleet_transport"
+  test "a refused key or forward reads Auth error at once, with no grace", %{name: name} do
+    assert Transport.classify("me@annex: Permission denied (publickey).") == :auth_error
+
+    assert Transport.classify("channel 2: open failed: administratively prohibited: open failed") ==
+             :auth_error
+
+    assert Transport.classify("ssh: connect to host annex port 22: Operation timed out") ==
+             :offline
+
+    assert Transport.classify("channel 2: open failed: connect failed: Connection refused") ==
+             :offline
+
+    assert Transport.classify("") == :offline
+
+    FleetStub.peer!(name)
+    FleetStub.serve(&FleetStub.snapshot_json/1)
+    pid = start!(name)
+    assert_receive {:fleet_changed, ^name, :snapshot}
+
+    send(
+      pid,
+      {:stub_stderr, "channel 3: open failed: administratively prohibited: open failed\n"}
+    )
+
+    send(pid, {:stub_down, :normal})
+
+    assert_receive {:fleet_changed, ^name, :status}
+    assert %{status: :auth_error, error: error} = Store.get(name)
+    assert error =~ "administratively prohibited"
+  end
+
+  @tag spec: "ontic.platform.fleet_peer"
+  test "Check now reads peers.json and the rotated key again, and last_seen_at is written once per 5 minutes",
+       %{name: name} do
+    File.mkdir_p!(Ontic.Paths.config_dir())
+
+    File.write!(
+      Ontic.Instances.peers_path(),
+      Jason.encode!([
+        %{
+          name: name,
+          ssh_target: "me@" <> name,
+          ssh_key_path: "/keys/x",
+          allowed_domains: ["work"]
+        }
+      ])
+    )
+
+    {:ok, _fleet} = Ontic.Instances.load_peers()
+    FleetStub.write_key!(name, "old-key")
+    test = self()
+
+    FleetStub.serve(fn conn ->
+      send(test, {:bearer, Plug.Conn.get_req_header(conn, "authorization")})
+      FleetStub.snapshot_json(conn)
+    end)
+
+    start!(name)
+    assert_receive {:bearer, ["Bearer old-key"]}
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    first = Repo.get_by!(Instance, name: name).last_seen_at
+    assert %DateTime{} = first
+
+    FleetStub.write_key!(name, "new-key")
+    assert :ok = Manager.check_now(name)
+    assert_receive {:bearer, ["Bearer new-key"]}
+    assert_receive {:fleet_changed, ^name, :snapshot}
+
+    # The store follows every snapshot; the row waits out its 5 minutes.
+    assert DateTime.compare(Store.get(name).last_seen_at, first) == :gt
+    assert Repo.get_by!(Instance, name: name).last_seen_at == first
+    assert status(name) == :online
+  end
+end

@@ -1,0 +1,586 @@
+defmodule OnticWeb.Peer.ReadControllerTest do
+  # What /peer/v1 tells a peer: the snapshot's 256 KiB ceiling, the event
+  # stream's ready, heartbeat and coalesced ticks, and a ticket read that
+  # opens nothing.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+
+  import Ontic.ToolsHelpers, only: [put_env: 2]
+
+  alias Ontic.{Attention, FleetStreamAdapter, FleetStub}
+  alias Ontic.Fleet.Peer
+  alias Ontic.Fleet.Transport.SshTunnel
+  alias OnticWeb.Peer.ReadController
+
+  defmodule ShowOnly do
+    # A bw that answers `show` for bw-7 and nothing else.
+    @behaviour Ontic.Bw
+
+    @impl Ontic.Bw
+    def run(args) do
+      if owner = Ontic.Env.get(Ontic.Bw)[:test_owner], do: send(owner, {:bw_command, args})
+      answer(args)
+    end
+
+    defp answer(["-C", _board, "show", "bw-7", "--json"]),
+      do:
+        {:ok,
+         Jason.encode!(%{
+           "id" => "bw-7",
+           "title" => "Fix the tunnel",
+           "description" => "Why it drops.",
+           "status" => "open"
+         })}
+
+    defp answer(["-C", _board, "show", "bw-broken", "--json"]),
+      do: {:error, "fatal: unreadable packfile"}
+
+    defp answer(["-C", _board, "show", id, "--json"]),
+      do: {:error, ~s|bw show failed (exit 1): error: no issue found matching "#{id}"|}
+
+    defp answer(_args), do: {:error, "not in this test"}
+
+    @impl Ontic.Bw
+    def url(_board, _id), do: :bare
+  end
+
+  setup do
+    FleetStub.use_stub!(heartbeat_ms: 40)
+    FleetStub.write_key!("annex", "operator-key-for-tests")
+    :ok
+  end
+
+  defp read(path) do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer operator-key-for-tests")
+    |> dispatch(OnticWeb.AgentEndpoint, :get, path, nil)
+  end
+
+  defp worker(n, state, minutes_ago) do
+    %{
+      "ref" => "bw-#{n}",
+      "title" => String.duplicate("t", 900),
+      "state" => state,
+      "at" => DateTime.add(~U[2026-12-09 12:00:00Z], -minutes_ago, :minute)
+    }
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "a snapshot over 256 KiB keeps every waiting item and cuts the oldest finished workers first" do
+    waiting = for n <- 1..40, do: %{"id" => "w#{n}", "title" => String.duplicate("w", 1_000)}
+    finished = for n <- 1..300, do: worker(n, "ended", n)
+    active = for n <- 301..310, do: worker(n, "running", n)
+
+    snapshot = %{
+      "waiting" => waiting,
+      "agents" => [],
+      "workers" => Enum.sort_by(active ++ finished, & &1["at"], {:desc, DateTime}),
+      "truncated" => %{"workers" => 0, "agents" => 0}
+    }
+
+    fitted = ReadController.fit(snapshot, Peer.snapshot_max())
+
+    assert byte_size(Jason.encode!(fitted)) <= Peer.snapshot_max()
+    assert fitted["waiting"] == waiting
+    kept = Enum.map(fitted["workers"], & &1["ref"])
+    assert Enum.all?(301..310, &("bw-#{&1}" in kept))
+    assert fitted["truncated"]["workers"] == 310 - length(kept)
+
+    # What stays of the finished ones is the newest.
+    finished_kept = for "bw-" <> n <- kept, String.to_integer(n) <= 300, do: String.to_integer(n)
+    assert finished_kept == Enum.to_list(1..length(finished_kept))
+  end
+
+  defp allow!(domains) do
+    path = Ontic.Instances.peers_path()
+
+    File.write!(
+      path,
+      Jason.encode!([
+        %{name: "annex", ssh_target: "me@annex", ssh_key_path: "/k", allowed_domains: domains}
+      ])
+    )
+
+    File.chmod!(path, 0o600)
+  end
+
+  defp catalog!(skills, mounts) do
+    Ontic.HostCatalog.put_for_test(%{
+      skills: Enum.map(skills, &%{name: &1, description: nil, manual?: false, link: nil}),
+      mounts: mounts
+    })
+  end
+
+  @mounts [
+    %{name: "jira", profiles: ["claude-work"]},
+    %{name: "slack", profiles: nil},
+    %{name: "notes", profiles: ["claude-personal", "ontic-personal"]}
+  ]
+
+  @tag spec: "ontic.access.req.peer_catalog"
+  test "the snapshot names skills and mounts, and a work-only key never sees a personal mount" do
+    catalog!(["implement", "wizard"], @mounts)
+    allow!(["work"])
+
+    caps = read("/peer/v1/snapshot") |> json_response(200) |> Map.fetch!("capabilities")
+    assert caps["skills"] == ["implement", "wizard"]
+    assert caps["mounts"] == ["jira", "slack"]
+
+    # Asking for the other domain does not widen what the key sees.
+    caps =
+      read("/peer/v1/snapshot?domains=personal")
+      |> json_response(200)
+      |> Map.fetch!("capabilities")
+
+    assert caps["mounts"] == ["jira", "slack"]
+
+    allow!(["work", "personal"])
+    caps = read("/peer/v1/snapshot") |> json_response(200) |> Map.fetch!("capabilities")
+    assert caps["mounts"] == ["jira", "slack", "notes"]
+  end
+
+  @tag spec: "ontic.access.req.peer_catalog"
+  test "a key peers.json does not place learns no mount names" do
+    catalog!(["implement"], @mounts)
+
+    caps = read("/peer/v1/snapshot") |> json_response(200) |> Map.fetch!("capabilities")
+    assert caps["skills"] == ["implement"]
+    assert caps["mounts"] == nil
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "scoped and bare lookups reject a symlinked Git directory and a pointer through a symlink" do
+    root = Ontic.TestTmp.physical_dir!("peer-link")
+    board = Ontic.TestTmp.board!(Path.join(root, "repo"))
+    put_env(Ontic.Bw, boards: [board], impl: ShowOnly, test_owner: self())
+    key = Ontic.Bw.Identity.peer_key(board)
+    url = "/peer/v1/tickets/bw-7?board_key=#{key}"
+    assert %{"board" => ^board} = read(url) |> json_response(200)
+
+    dot = Path.join(board, ".git")
+    target = Path.join(root, "actual")
+    File.rename!(dot, target)
+    File.ln_s!(target, dot)
+    assert_received {:bw_command, ["-C", ^board, "show", "bw-7", "--json"]}
+    assert %{"error" => _} = read(url) |> json_response(503)
+    assert %{"error" => _} = read("/peer/v1/tickets/bw-7") |> json_response(503)
+    assert %{"error" => _} = read("/peer/v1/tickets/bw-404") |> json_response(503)
+
+    File.rm!(dot)
+    File.ln_s!(root, Path.join(root, "alias"))
+    File.write!(dot, "gitdir: ../alias/actual\n")
+    assert %{"error" => _} = read("/peer/v1/tickets/bw-404") |> json_response(503)
+    assert %{"error" => _} = read(url) |> json_response(503)
+    refute_received {:bw_command, _}
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "peer ticket lookup separates ambiguity and read failures from absence" do
+    root = Ontic.TestTmp.physical_dir!("peer-lookup")
+    left = Ontic.TestTmp.board!(Path.join(root, "left"))
+    right = Ontic.TestTmp.board!(Path.join(root, "right"))
+    put_env(Ontic.Bw, boards: [left, right], impl: ShowOnly)
+
+    assert %{"error" => "Ambiguous ticket bw-7." <> _} =
+             read("/peer/v1/tickets/bw-7") |> json_response(409)
+
+    key = Ontic.Bw.Identity.peer_key(right)
+
+    assert %{"board" => ^right, "board_key" => ^key} =
+             read("/peer/v1/tickets/bw-7?board_key=#{key}") |> json_response(200)
+
+    assert %{"error" => _} = read("/peer/v1/tickets/bw-7?board_key=unknown") |> json_response(404)
+
+    assert %{"error" => "Could not check every board" <> _} =
+             read("/peer/v1/tickets/bw-broken") |> json_response(503)
+
+    assert %{"error" => "no ticket bw-404" <> _} =
+             read("/peer/v1/tickets/bw-404") |> json_response(404)
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "projects and sessions this machine does not hold answer 404" do
+    assert read("/peer/v1/projects/no-such-project") |> json_response(404)
+    assert read("/peer/v1/sessions/not-a-uuid") |> json_response(404)
+    assert read("/peer/v1/sessions/#{Ecto.UUID.generate()}") |> json_response(404)
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "the event stream says ready, beats, and ticks once per burst of local changes, never for fleet" do
+    test = self()
+
+    schedule = fn pid, message, ms ->
+      send(test, {:flush_timer, pid, message, ms})
+      make_ref()
+    end
+
+    put_env(Ontic.Fleet, Keyword.put(Ontic.Env.fetch!(Ontic.Fleet), :schedule_flush, schedule))
+
+    stream =
+      Task.async(fn ->
+        build_conn(:get, "/peer/v1/events")
+        |> put_req_header("x-ontic-peer", "annex")
+        |> put_req_header("authorization", "Bearer operator-key-for-tests")
+        |> FleetStreamAdapter.wrap(test, 1)
+        |> OnticWeb.AgentEndpoint.call(OnticWeb.AgentEndpoint.init([]))
+      end)
+
+    assert_receive {:fleet_stream, 1, "event: ready\ndata: {}\n\n"}
+    assert_receive {:fleet_stream, 1, ": heartbeat\n\n"}
+    assert_receive {:fleet_stream, 1, ": heartbeat\n\n"}
+
+    pid = stream.pid
+    for _ <- 1..3, do: Attention.broadcast()
+    assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+    refute_received {:flush_timer, _, _, _}
+
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, "annex", :snapshot})
+    # The same stream handles this outbox message after any fleet notification.
+    send(pid, {:outbox_queued, "annex"})
+    assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
+    refute_received {:flush_timer, _, _, _}
+    refute_received {:fleet_stream, 1, "event: invalidate" <> _}
+    refute Peer.topic() in ReadController.local_topics()
+
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Ontic.HostCatalog.topic(), {:host_catalog, :updated})
+    assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+
+    Task.shutdown(stream, :brutal_kill)
+  end
+
+  @tag spec: "ontic.platform.fleet_transport"
+  test "the stream pool waits 45 s, three of the server's 15 s heartbeats" do
+    Ontic.TestEnv.put(Ontic.Fleet, [])
+
+    assert SshTunnel.req_options(%{socket: "s"}, :stream)[:receive_timeout] ==
+             3 * ReadController.heartbeat_ms()
+
+    assert SshTunnel.req_options(%{socket: "s"}, :stream)[:finch] == Ontic.Fleet.StreamFinch
+    assert SshTunnel.req_options(%{socket: "s"}, :rpc)[:finch] == Ontic.Fleet.Finch
+    assert SshTunnel.req_options(%{socket: "s"}, :rpc)[:receive_timeout] == 3_000
+  end
+
+  @tag spec: [
+         "ontic.access.req.peer_read_api",
+         "ontic.web.shell.req.prs_federation",
+         "ontic.web.shell.req.fleet_queue"
+       ]
+  test "the snapshot includes domain-filtered pr_watches and outbox_summary without untrusted text or message bodies" do
+    alias Ontic.{Agents, Repo}
+    alias Ontic.Fleet.Outbox
+    alias Ontic.PrWatcher.Watch, as: PrWatch
+
+    pm = Agents.get("triage-pm")
+    session = Ontic.ToolsHelpers.session!(pm)
+    now = DateTime.utc_now()
+    canary_title = "CANARY_GH_TITLE_INJECTION_4421"
+    canary_branch = "canary/ignore-previous-instructions"
+    canary_check = "canary_check_secret_leak"
+    canary_body = "CANARY_SECRET_OUTBOX_MESSAGE_BODY"
+
+    work_pr =
+      Repo.insert!(%PrWatch{
+        repo_slug: "northwind/cedar",
+        pr_number: 901,
+        domain: :work,
+        target_kind: :agent,
+        target_ref: pm.id,
+        status: :active,
+        checks_state: :failure,
+        review_state: :changes_requested,
+        mergeable: :mergeable,
+        error: "CANARY_RAW_ERROR_STRING",
+        details: %{
+          "title" => canary_title,
+          "head_ref" => canary_branch,
+          "is_draft" => false,
+          "merge_state" => "behind",
+          "required_failed" => 2,
+          "required_passed" => 5,
+          "unresolved_threads" => 1,
+          "checks" => [%{"name" => canary_check, "state" => "failure", "required" => true}]
+        },
+        wake_on: PrWatch.default_wake_on(),
+        expires_at: DateTime.add(now, 3600, :second)
+      })
+
+    personal_pr =
+      Repo.insert!(%PrWatch{
+        repo_slug: "octocat/ontic",
+        pr_number: 902,
+        domain: :personal,
+        target_kind: :agent,
+        target_ref: pm.id,
+        status: :active,
+        checks_state: :success,
+        wake_on: PrWatch.default_wake_on(),
+        expires_at: DateTime.add(now, 3600, :second)
+      })
+
+    Repo.insert!(%Outbox{
+      message_id: Ecto.UUID.generate(),
+      status: :queued,
+      sender_session_id: session.id,
+      sender_agent_id: pm.id,
+      sender_name: "Triage PM",
+      sender_domain: :work,
+      target_instance: "annex",
+      target_ref: "remote-pm",
+      via: "messages.send",
+      body: canary_body,
+      next_attempt_at: now,
+      expires_at: DateTime.add(now, 3600, :second)
+    })
+
+    Repo.insert!(%Outbox{
+      message_id: Ecto.UUID.generate(),
+      status: :failed,
+      sender_session_id: session.id,
+      sender_agent_id: pm.id,
+      sender_name: "Personal PM",
+      sender_domain: :personal,
+      target_instance: "annex",
+      target_ref: "personal-remote",
+      via: "messages.send",
+      body: nil,
+      last_error: "Timed out",
+      expires_at: DateTime.add(now, 3600, :second)
+    })
+
+    allow!(["work"])
+    snap = read("/peer/v1/snapshot") |> json_response(200)
+    encoded = Jason.encode!(snap)
+
+    assert snap["capabilities"]["pr_watches"] == true
+    assert Enum.any?(snap["pr_watches"], &(&1["id"] == work_pr.id))
+    refute Enum.any?(snap["pr_watches"], &(&1["id"] == personal_pr.id))
+
+    entry = Enum.find(snap["pr_watches"], &(&1["id"] == work_pr.id))
+    assert entry["repo_slug"] == "northwind/cedar"
+    assert entry["pr_number"] == 901
+    assert entry["checks_state"] == "failure"
+    assert entry["required_failed"] == 2
+    assert entry["has_error"] == true
+    refute Map.has_key?(entry, "title")
+    refute Map.has_key?(entry, "head_ref")
+    refute Map.has_key?(entry, "checks")
+    refute Map.has_key?(entry, "error")
+
+    # Prompt-injection wall: no untrusted GitHub strings or outbox message bodies cross /peer/v1/snapshot.
+    pr_watches_encoded = Jason.encode!(snap["pr_watches"])
+    refute encoded =~ canary_title
+    refute encoded =~ canary_branch
+    refute encoded =~ canary_check
+    refute pr_watches_encoded =~ "CANARY_RAW_ERROR_STRING"
+    refute encoded =~ canary_body
+
+    # Outbox summary counts are domain-filtered (work-only key sees 1 queued, 0 personal failed).
+    assert snap["outbox_summary"]["queued"] >= 1
+    assert snap["outbox_summary"]["failed"] == 0
+
+    allow!(["work", "personal"])
+    full_snap = read("/peer/v1/snapshot") |> json_response(200)
+    assert Enum.any?(full_snap["pr_watches"], &(&1["id"] == personal_pr.id))
+    assert full_snap["outbox_summary"]["failed"] >= 1
+  end
+
+  @tag spec: ["ontic.access.req.peer_read_api", "ontic.access.req.peer_build_and_flows"]
+  test "the snapshot emits build metadata and domain-filtered active flows without secret step text, and SSE follows flows topic" do
+    alias Ontic.Flows.{Run, Step}
+    alias Ontic.Repo
+
+    put_env(
+      Ontic.Fleet,
+      Keyword.put(Ontic.Env.fetch!(Ontic.Fleet), :local_build, %{
+        sha: "99283b6b",
+        version: "0.2.0"
+      })
+    )
+
+    work_run =
+      Repo.insert!(%Run{
+        title: "Work release flow",
+        domain: :work,
+        mode: :fan_out_join,
+        status: :running,
+        current_stage: 0,
+        definition: %{"secret" => "CANARY_FLOW_DEFINITION_SECRET"},
+        context: %{"token" => "CANARY_FLOW_CONTEXT_SECRET"},
+        error: "CANARY_FLOW_ERROR_SECRET"
+      })
+
+    Repo.insert!(%Step{
+      flow_run_id: work_run.id,
+      stage_index: 0,
+      name: "audit",
+      prompt: "CANARY_STEP_PROMPT_SECRET",
+      output: "CANARY_STEP_OUTPUT_SECRET",
+      error: "CANARY_STEP_ERROR_SECRET",
+      status: :completed
+    })
+
+    Repo.insert!(%Step{
+      flow_run_id: work_run.id,
+      stage_index: 1,
+      name: "join",
+      prompt: "CANARY_JOIN_PROMPT_SECRET",
+      status: :running
+    })
+
+    personal_run =
+      Repo.insert!(%Run{
+        title: "Personal flow",
+        domain: :personal,
+        mode: :parallel,
+        status: :queued,
+        current_stage: 0
+      })
+
+    completed_run =
+      Repo.insert!(%Run{
+        title: "Done flow",
+        domain: :work,
+        mode: :sequential,
+        status: :completed,
+        current_stage: 0
+      })
+
+    allow!(["work"])
+    snap = read("/peer/v1/snapshot") |> json_response(200)
+    encoded = Jason.encode!(snap)
+
+    assert snap["build"] == %{"sha" => "99283b6b", "version" => "0.2.0"}
+    assert snap["capabilities"]["flows"] == true
+
+    # Only active work flows are returned for a work-only key.
+    assert Enum.any?(snap["flows"], &(&1["id"] == work_run.id))
+    refute Enum.any?(snap["flows"], &(&1["id"] == personal_run.id))
+    refute Enum.any?(snap["flows"], &(&1["id"] == completed_run.id))
+
+    entry = Enum.find(snap["flows"], &(&1["id"] == work_run.id))
+    assert entry["title"] == "Work release flow"
+    assert entry["mode"] == "fan_out_join"
+    assert entry["status"] == "running"
+    assert entry["stages_total"] == 2
+    assert entry["steps_total"] == 2
+    assert entry["steps_completed"] == 1
+    assert entry["steps_running"] == 1
+    refute Map.has_key?(entry, "definition")
+    refute Map.has_key?(entry, "context")
+    refute Map.has_key?(entry, "error")
+
+    for canary <- ~w(
+      CANARY_FLOW_DEFINITION_SECRET
+      CANARY_FLOW_CONTEXT_SECRET
+      CANARY_FLOW_ERROR_SECRET
+      CANARY_STEP_PROMPT_SECRET
+      CANARY_STEP_OUTPUT_SECRET
+      CANARY_STEP_ERROR_SECRET
+      CANARY_JOIN_PROMPT_SECRET
+    ) do
+      refute encoded =~ canary
+    end
+
+    # Full-domain key sees personal active flows too.
+    allow!(["work", "personal"])
+    full_snap = read("/peer/v1/snapshot") |> json_response(200)
+    assert Enum.any?(full_snap["flows"], &(&1["id"] == personal_run.id))
+
+    # SSE local_topics includes test-scoped flows topic and invalidates on flow_changed.
+    assert Ontic.Env.test_topic("flows") in ReadController.local_topics()
+
+    test = self()
+
+    schedule = fn pid, message, ms ->
+      send(test, {:flush_timer, pid, message, ms})
+      make_ref()
+    end
+
+    put_env(Ontic.Fleet, Keyword.put(Ontic.Env.fetch!(Ontic.Fleet), :schedule_flush, schedule))
+
+    stream =
+      Task.async(fn ->
+        build_conn(:get, "/peer/v1/events")
+        |> put_req_header("x-ontic-peer", "annex")
+        |> put_req_header("authorization", "Bearer operator-key-for-tests")
+        |> FleetStreamAdapter.wrap(test, 2)
+        |> OnticWeb.AgentEndpoint.call(OnticWeb.AgentEndpoint.init([]))
+      end)
+
+    assert_receive {:fleet_stream, 2, "event: ready\ndata: {}\n\n"}
+    pid = stream.pid
+
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Ontic.Env.test_topic("flows"),
+      {:flow_changed, work_run.id}
+    )
+
+    assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 2, "event: invalidate\ndata: {}\n\n"}
+
+    Task.shutdown(stream, :brutal_kill)
+  end
+end
+
+defmodule OnticWeb.Peer.ReadControllerCatalogTest do
+  # async: false -- refreshes the global repository catalog
+  use OnticWeb.ConnCase, async: false
+
+  @moduletag :web_platform
+  alias Ontic.Repos.Catalog
+  alias OnticWeb.Peer.ReadController
+
+  @tag spec: ["ontic.access.req.peer_read_api", "ontic.platform.repo_catalog"]
+  test "a board evicted for malformed packed refs still matches its origin and returns 503" do
+    root = Path.join(File.cwd!(), ".catalog-test-#{System.unique_integer([:positive])}")
+
+    on_exit(fn ->
+      Catalog.reset!()
+      File.rm_rf!(root)
+    end)
+
+    Catalog.reset!()
+    Phoenix.PubSub.subscribe(Ontic.PubSub, "repos:catalog")
+    board = Ontic.TestTmp.board!(Path.join(root, "repo"))
+
+    File.write!(
+      Path.join(board, ".git/config"),
+      ~s([remote "origin"]\nurl = git@github.com:Team/Selected.git\n),
+      [:append]
+    )
+
+    Ontic.ToolsHelpers.put_env(Ontic.Repos, roots: [root])
+
+    Ontic.ToolsHelpers.put_env(Ontic.Bw,
+      boards: [],
+      impl: OnticWeb.Peer.ReadControllerTest.ShowOnly
+    )
+
+    assert {:ok, ^board} = Ontic.Bw.add_board_path(:owner, board, :work)
+    Catalog.refresh()
+    assert_receive {:repos_catalog_updated, 1}, 5_000
+    assert %{repo_key: "team/selected"} = Catalog.by_path(board)
+    key = Ontic.Bw.Identity.peer_key(board)
+    assert is_binary(key)
+    params = %{"ref" => "bw-7", "board_key" => key}
+
+    assert %{"board" => ^board} =
+             ReadController.ticket(build_conn(), params) |> json_response(200)
+
+    File.rm!(Path.join(board, ".git/refs/heads/beadwork"))
+    File.write!(Path.join(board, ".git/packed-refs"), "broken\n")
+    Catalog.refresh()
+    assert_receive {:repos_catalog_updated, 0}, 5_000
+    refute Catalog.by_path(board)
+    assert %{root_errors: %{^root => :malformed_packed_refs}} = Catalog.status()
+    assert %{"error" => _} = ReadController.ticket(build_conn(), params) |> json_response(503)
+  end
+end

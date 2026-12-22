@@ -1,0 +1,5 @@
+defmodule Ontic.Repo.Migrations.LocalUpgradeProbe do
+  use Ecto.Migration
+
+  def change, do: :ok
+end

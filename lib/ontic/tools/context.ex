@@ -1,0 +1,107 @@
+defmodule Ontic.Tools.Context do
+  @moduledoc """
+  Who is calling a tool: the session, its agent and the version it runs
+  (narrowed to the read tools for an eval session, `Ontic.Evals.ToolSet`,
+  and for a `/btw` side chat, `side_chat/1`),
+  the session's current turn, the ledger actor for its writes, the domain
+  its reads are scoped to and the time the call is answered for.
+
+  The current turn is the session's newest turn record. A session's first
+  tool call can arrive before C1 has written turn 1, so a session with no
+  turn record calls from turn 1.
+
+  The read scope comes from the session's profile as mapped now
+  (`Ontic.Domains.domain_of/1`): a work profile reads work and its own shared project,
+  a personal profile reads both. An unmapped profile counts as work.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Agents, Domains, Repo}
+  alias Ontic.Agents.{Agent, Version}
+  alias Ontic.Sessions.{Session, Turn}
+
+  @enforce_keys [:session, :agent, :version, :turn, :actor, :scope, :now]
+  defstruct [:shared_project_id, :session, :agent, :version, :turn, :actor, :scope, :now]
+
+  @type t :: %__MODULE__{
+          shared_project_id: String.t() | nil,
+          session: Session.t(),
+          agent: Agent.t(),
+          version: Version.t(),
+          turn: pos_integer(),
+          actor: Ontic.Ledger.actor(),
+          scope: {:agent, :work | :personal},
+          now: DateTime.t()
+        }
+
+  @doc "The context of a call from `session`, answered as of `now`."
+  @spec for_session(Session.t(), DateTime.t()) :: t()
+  def for_session(%Session{} = session, now \\ DateTime.utc_now()) do
+    agent = Repo.get!(Agent, session.agent_id)
+
+    version =
+      (session.agent_version_id && Repo.get(Version, session.agent_version_id)) ||
+        Agents.current_version(agent)
+
+    # An eval session runs the PM's definition with reads only
+    # (ontic.visibility.eval_tools_read_only), and a /btw side chat with
+    # the reads that write nothing at all.
+    version =
+      case session.kind do
+        :eval ->
+          Ontic.Evals.ToolSet.narrow(version)
+
+        :side_chat ->
+          side_chat(version)
+
+        _kind ->
+          version
+      end
+
+    turn =
+      Repo.one(from t in Turn, where: t.session_id == ^session.id, select: max(t.seq)) || 1
+
+    domain = Domains.domain_of({session.harness, session.profile})
+
+    %__MODULE__{
+      shared_project_id: Domains.shared_project_id(domain, session.project_id),
+      session: session,
+      agent: agent,
+      version: version,
+      turn: turn,
+      actor: {:agent, agent.id, session.id, turn},
+      scope: {:agent, domain},
+      now: now
+    }
+  end
+
+  @doc """
+  `version` as a `/btw` side chat runs it (ontic.runtime.session.req.side_chat):
+  the eval read tools it grants (`Ontic.Evals.ToolSet.reads/0`) but
+  `sources.read`, which marks a source gone when its file is missing, run
+  free with no mcpd mount and none of the harness's own tools. A side chat
+  reads and writes nothing.
+  """
+  @spec side_chat(Version.t()) :: Version.t()
+  def side_chat(%Version{} = version) do
+    narrowed = Ontic.Evals.ToolSet.narrow(version)
+    %{narrowed | tools: narrowed.tools -- ["sources.read"], builtin_tools: false}
+  end
+
+  @doc "Project-aware reads only. Remote calls and unrelated tools keep the profile scope."
+  def read_scope(%__MODULE__{scope: {:agent, :work}, shared_project_id: id}) when is_binary(id),
+    do: {:agent, :work, id}
+
+  def read_scope(ctx), do: ctx.scope
+
+  def session_project(ctx) do
+    case Ontic.Projects.get(ctx.session.project_id, as: read_scope(ctx)) do
+      nil -> {:error, "This session cannot access that project."}
+      project -> {:ok, project}
+    end
+  end
+
+  @doc "Whether the call runs on a work profile."
+  @spec work?(t()) :: boolean()
+  def work?(%__MODULE__{scope: scope}), do: scope == {:agent, :work}
+end

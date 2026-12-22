@@ -1,0 +1,556 @@
+Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
+
+Ontic.TestTripwire.check!()
+Ontic.TestEnv.init()
+ExUnit.start(timeout: to_timeout(minute: 10))
+
+defmodule Ontic.PhoneProbes do
+  # async: false -- the browser and simulated peer share a disposable database and Fleet store
+  use ExUnit.Case, async: false
+
+  import Ontic.ClaudeTranscript
+  alias Ontic.{Agents, FleetStub, TestEnv, TestTmp, ToolsHelpers}
+
+  # Reconnect probes close LiveViews mid-query, which can end a shared sandbox transaction.
+  setup do
+    Logger.configure(level: :warning)
+    config = Ontic.Repo.config()
+    template = Keyword.fetch!(config, :database)
+    true = String.starts_with?(template, "ontic_test_" <> System.fetch_env!("ONTIC_LANE") <> "_")
+
+    config =
+      Keyword.merge(config,
+        database: template <> "_phone_" <> System.pid(),
+        template: template,
+        pool: DBConnection.ConnectionPool
+      )
+
+    TestEnv.put(Ontic.Repo, config)
+    :ok = Ecto.Adapters.Postgres.storage_up(config)
+
+    on_exit(fn ->
+      Application.stop(:ontic)
+      :ok = Ecto.Adapters.Postgres.storage_down(config)
+      File.rm_rf!(TestTmp.run_root())
+    end)
+
+    {:ok, _} = Application.ensure_all_started(:ontic)
+    Ontic.AccountsFixtures.seed_owner!()
+    :ok
+  end
+
+  test "phone probes" do
+    tmp = TestTmp.dir!("phone")
+    requests = Path.join(tmp, "requests")
+    File.write!(requests, "")
+    delete_dependency = seed_thread(tmp)
+    seed_peer(requests)
+
+    server = start_supervised!({Bandit, plug: OnticWeb.Endpoint, ip: {127, 0, 0, 1}, port: 0})
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+
+    args = [
+      Path.join(__DIR__, "run.cjs"),
+      "http://localhost:#{port}",
+      requests,
+      Ontic.Instances.name()
+    ]
+
+    node =
+      Port.open({:spawn_executable, System.find_executable("node")}, [
+        :binary,
+        :exit_status,
+        :stderr_to_stdout,
+        {:line, 8192},
+        args: args
+      ])
+
+    assert run_probes(node, delete_dependency) == 0
+  end
+
+  # The ticket Back probe removes the middle ticket while the last one is open.
+  defp run_probes(node, delete_dependency) do
+    receive do
+      {^node, {:data, {:eol, "delete-dependency"}}} ->
+        delete_dependency.()
+        Port.command(node, "deleted\n")
+        run_probes(node, delete_dependency)
+
+      {^node, {:data, {_, line}}} ->
+        IO.puts(line)
+        run_probes(node, delete_dependency)
+
+      {^node, {:exit_status, code}} ->
+        code
+    end
+  end
+
+  defp seed_workers(seeds, tmp) do
+    {:ok, _} = Ontic.Threads.create_standalone(%{title: "Import notes"})
+
+    for n <- 1..6 do
+      ref = "bw-#{n}a1"
+
+      state =
+        case n do
+          6 -> %{status: :ended, end_reason: :crashed, ended_at: DateTime.utc_now()}
+          5 -> %{status: :waiting}
+          _ -> %{status: :running}
+        end
+
+      session =
+        Ontic.WorkersHelpers.worker_session!(ref, Map.put(state, :project_id, seeds.triage.id))
+
+      if n == 5, do: Ontic.RuntimeCase.ask_hold!(session, 31)
+
+      Ontic.WorkersHelpers.insert_worker!(%{
+        ticket_ref: ref,
+        board: tmp,
+        repo: tmp,
+        project_id: seeds.triage.id,
+        status: :started,
+        session_id: session.id,
+        stage: :working
+      })
+    end
+  end
+
+  defp seed_thread(tmp) do
+    seeds = ToolsHelpers.seed!()
+    seed_workers(seeds, tmp)
+    agent = seeds.pm
+    version = Agents.current_version(agent)
+    board = %{path: tmp, slug: "local", name: "Local", domain: :work}
+    TestEnv.put(Ontic.Bw, impl: Ontic.CompatibilityBwStub)
+    Ontic.Repos.Catalog.put_for_test(%{repo_key: "octocat/ontic", path: tmp})
+
+    ticket = %{
+      "id" => "ont-ab12",
+      "title" => "Check the import",
+      "status" => "open",
+      "description" =>
+        String.duplicate("Check the dates and confirm the expected time. ", 70) <> "See ont-cd34.",
+      "body_loaded?" => true,
+      "updated_at" => "2026-12-08T10:00:00Z"
+    }
+
+    middle = %{ticket | "id" => "ont-cd34", "description" => "Review ont-ef56."}
+    last = %{ticket | "id" => "ont-ef56", "description" => "Review dates."}
+    Ontic.Bw.Store.put_for_test(board, [ticket, middle, last])
+
+    fence = "\n\n```elixir\n" <> Enum.map_join(1..80, "\n", &"IO.puts(#{&1})") <> "\n```"
+
+    uploads = Ontic.Paths.project_dir(Ontic.Paths.roots(), :uploads, seeds.triage.slug)
+    notes = Path.join(uploads, "review.md")
+    File.mkdir_p!(Path.dirname(notes))
+    File.write!(notes, "Import review\nAll rows match.\n")
+
+    {:ok, node} =
+      Ontic.Ontology.create_node(:owner, %{
+        kind: :decision,
+        name: "Import schedule",
+        project_id: seeds.triage.id
+      })
+
+    {:ok, %{fact: fact}} =
+      Ontic.Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "status",
+        value: "Daily",
+        project_id: seeds.triage.id,
+        valid_from: DateTime.utc_now()
+      })
+
+    evidence =
+      "\n\n## Evidence\n[Review notes](file://#{notes})\n- ont-ab12\n- 96dfa23\n" <>
+        Enum.map_join(1..22, "\n", &"- lib/import.ex:#{&1} - Check the import")
+
+    output = String.duplicate("Ready to review the schedule.\n", 150)
+
+    annotation = ~s|The "Schedules" page at `/schedules` in Ontic (390×844, dark).|
+
+    records =
+      for n <- 1..12 do
+        at = DateTime.add(~U[2026-12-09 07:00:00Z], n, :minute) |> DateTime.to_iso8601()
+
+        [
+          prompt(
+            case n do
+              9 -> annotation <> "\n\nPasted example."
+              10 -> annotation
+              12 -> annotation <> "\n\nCheck batch 12."
+              _ -> "Check batch #{n}."
+            end,
+            at
+          ),
+          thinks_and_calls(
+            "read-#{n}",
+            "Check the log",
+            "call-#{n}",
+            "Read",
+            %{"file_path" => "import.log"},
+            at
+          ),
+          result("call-#{n}", output, at),
+          thinks_and_calls(
+            "more-#{n}",
+            "Review",
+            "extra-#{n}",
+            "Read",
+            %{"file_path" => String.duplicate("another-long-file-name.md", 110)},
+            at
+          ),
+          result("extra-#{n}", output, at),
+          said(
+            "m-#{n}",
+            "Batch #{n} reached the checkpoint. See ont-ab12." <>
+              if(n == 7, do: fence, else: "") <> evidence,
+            at
+          )
+        ]
+      end
+
+    {id, pointer} = write!(List.flatten(records))
+
+    session =
+      ToolsHelpers.session!(agent, %{
+        harness: :claude,
+        profile: "personal",
+        domain: :personal,
+        turn: 0,
+        status: :ended,
+        end_reason: :idle,
+        harness_session_id: id,
+        pointer: pointer,
+        started_at: ~U[2026-12-09 07:00:00.000000Z],
+        ended_at: ~U[2026-12-09 08:00:00.000000Z]
+      })
+
+    Ontic.Repo.insert!(%Ontic.Sessions.Turn{
+      session_id: session.id,
+      seq: 11,
+      by: :owner,
+      project_id: seeds.triage.id,
+      started_at: ~U[2026-12-09 07:11:00.000000Z],
+      ended_at: ~U[2026-12-09 07:11:00.000000Z],
+      cited_refs: [fact.ref]
+    })
+
+    {:ok, image} =
+      Ontic.Attachments.put(
+        Ontic.Attachments.scope(session),
+        Ontic.Parts.SnapStub.png(),
+        "Schedules.png"
+      )
+
+    for {seq, at} <- [
+          {10, ~U[2026-12-09 07:10:00.000000Z]},
+          {12, ~U[2026-12-09 07:12:00.000000Z]}
+        ] do
+      Ontic.Repo.insert!(%Ontic.Sessions.Turn{
+        session_id: session.id,
+        seq: seq,
+        by: :owner,
+        project_id: seeds.triage.id,
+        started_at: at,
+        ended_at: at
+      })
+
+      Ontic.Repo.insert!(%Ontic.Runtime.Inbox.Row{
+        session_id: session.id,
+        message_id: Ecto.UUID.generate(),
+        by: :owner,
+        delivered_at: at,
+        attachments: %{"images" => [image]}
+      })
+    end
+
+    Ontic.Turns.Evidence.record(session.id, 11, :retained, [
+      Ontic.Context.TruthSet.pin(fact, "decision")
+    ])
+
+    usage = Path.join(tmp, "usage.json")
+
+    windows =
+      for {tool, profile} <-
+            Enum.uniq([{:claude, "personal"}, {version.harness, version.profile}]) do
+        %{
+          "tool" => tool,
+          "profile" => profile,
+          "window" => "5h",
+          "limit" => "default",
+          "state" => "ok",
+          "used_percent" => 89,
+          "elapsed_percent" => 50,
+          "ends_at" => DateTime.add(DateTime.utc_now(), 11520)
+        }
+      end
+
+    weekly = %{
+      List.last(windows)
+      | "window" => "7d",
+        "used_percent" => 61,
+        "ends_at" => DateTime.add(DateTime.utc_now(), 98000)
+    }
+
+    credits =
+      Map.merge(weekly, %{
+        "limit" => "extra credits",
+        "window" => "monthly",
+        "detail" => "$598.71/$2,000.00"
+      })
+
+    codex = %{weekly | "tool" => :codex, "profile" => "team", "used_percent" => 77}
+    gemini = %{weekly | "tool" => :antigravity, "profile" => "personal", "used_percent" => 36}
+    third = %{gemini | "limit" => "3p", "state" => "blocked", "used_percent" => 100}
+
+    idle = %{
+      weekly
+      | "tool" => :grok,
+        "profile" => "personal",
+        "state" => "inactive",
+        "ends_at" => nil,
+        "used_percent" => 0
+    }
+
+    File.write!(usage, Jason.encode!(windows ++ [weekly, credits, codex, gemini, third, idle]))
+
+    TestEnv.put(Ontic.Usage,
+      bin: Path.expand("test/support/bin/agent-usage"),
+      env: [
+        {"PATH", Path.expand("test/support/bin") <> ":" <> System.fetch_env!("PATH")},
+        {"FAKE_AGENT_USAGE_OUT", usage}
+      ]
+    )
+
+    context = %{seeds: seeds, tmp: tmp, board: board}
+    seed_wave9(context)
+    seed_wave10(context)
+    seed_wave11(context)
+    seed_wave14(context)
+
+    fn -> Ontic.Bw.Store.put_for_test(board, [ticket, last]) end
+  end
+
+  defp seed_wave9(%{seeds: seeds, tmp: tmp}) do
+    alias Ontic.Worktrees.Diff
+
+    {:ok, thread} =
+      Ontic.Threads.create(seeds.triage, %{title: "Review the schedule"},
+        by: :owner,
+        bind: %{worktree: tmp, worktree_state: :ready, worktree_branch: "schedule"}
+      )
+
+    System.put_env("ONTIC_REVIEW_THREAD", thread.id)
+    file = "lib/schedule.ex"
+    rows = Enum.map_join(1..150, "\n", &"+  check_batch(#{&1})")
+
+    patch = """
+    --- a/#{file}
+    +++ b/#{file}
+    @@ -1,2 +1,151 @@
+     def run do
+    -  check_all()
+    #{rows}
+    @@ -30,2 +179,2 @@
+    -  finish()
+    +  summarize()
+     end
+    """
+
+    answer = %{uncommitted: [%{path: file, added: 151, deleted: 2}], patches: %{file => patch}}
+    TestEnv.put(Diff, impl: Diff.Stub, answers: %{tmp => answer})
+
+    html = """
+    <main style="padding:1rem;display:grid;gap:1rem">
+      <label>Batch size <input type="range" min="1" max="100" value="25"></label>
+      <label>Schedule <input type="text"></label>
+    </main>
+    """
+
+    input = %{"kind" => "html", "spec" => %{"title" => "Import settings", "html" => html}}
+    at = "2026-12-09T06:00:00Z"
+    intro = String.duplicate("Review the schedule before the next import.\n\n", 35)
+
+    {id, pointer} =
+      write!([
+        prompt("Show the import settings.", at),
+        said("notes", intro, at),
+        thinks_and_calls(
+          "show",
+          "Preview",
+          "settings",
+          "mcp__ontic__thread_show_part",
+          input,
+          at
+        ),
+        result("settings", Jason.encode!(%{part_ref: "p-0123456789abcdef", source: nil}), at),
+        said("ready", "Try changing the batch size.", at)
+      ])
+
+    ToolsHelpers.session!(seeds.pm, %{
+      thread_id: thread.id,
+      project_id: seeds.triage.id,
+      harness: :claude,
+      profile: "personal",
+      domain: :personal,
+      turn: 0,
+      status: :ended,
+      end_reason: :idle,
+      harness_session_id: id,
+      pointer: pointer,
+      started_at: ~U[2026-12-09 06:00:00.000000Z],
+      ended_at: ~U[2026-12-09 06:01:00.000000Z]
+    })
+  end
+
+  defp seed_wave10(%{seeds: seeds}) do
+    records =
+      for n <- 1..60 do
+        at = DateTime.add(~U[2026-12-09 07:00:00Z], n, :minute) |> DateTime.to_iso8601()
+        plan = String.duplicate("Batch #{n} is ready for the import.\n\n", 6)
+        [prompt("Plan batch #{n}.", at), said("plan-#{n}", plan, at)]
+      end
+
+    {id, pointer} = write!(List.flatten(records))
+
+    session =
+      ToolsHelpers.session!(seeds.chief, %{
+        status: :waiting,
+        harness: :claude,
+        profile: "personal",
+        domain: :personal,
+        harness_session_id: id,
+        pointer: pointer
+      })
+
+    Ontic.RuntimeCase.ask_hold!(session, 410)
+  end
+
+  defp seed_wave11(%{tmp: tmp}) do
+    # Four seeded workers run, so the probe's Start queues without a harness.
+    TestEnv.put(Ontic.Workers, cap: 4)
+
+    {:ok, _} =
+      Ontic.Projects.create(:owner, %{name: "Garden", slug: "garden", domain: :personal})
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Name the command on the worker request", fn _ ->
+        Ontic.Holds.get("h-31")
+        |> Ecto.Changeset.change(target: "git status", payload: %{"command" => "git status"})
+        |> Ontic.Repo.update()
+      end)
+
+    # Search refreshes the repo catalog before the Workers probe opens it.
+    root = Path.join(File.cwd!(), ".phone-repos-#{System.pid()}")
+    git = Path.join([root, "ontic", ".git"])
+    File.mkdir_p!(git)
+    on_exit(fn -> File.rm_rf!(root) end)
+    File.write!(Path.join(git, "HEAD"), "ref: refs/heads/main\n")
+
+    File.write!(
+      Path.join(git, "config"),
+      "[remote \"origin\"]\n  url = git@github.com:octocat/ontic.git\n"
+    )
+
+    TestEnv.put(Ontic.Repos, roots: [root])
+    :ok = Ontic.Repos.Catalog.ensure_loaded()
+
+    usage = Path.join(tmp, "usage.json")
+    windows = usage |> File.read!() |> Jason.decode!()
+    other = %{hd(windows) | "profile" => "team"}
+    File.write!(usage, Jason.encode!([other | windows]))
+  end
+
+  # Home's first page holds short rows, and the tall notes wait below it.
+  defp seed_wave14(%{seeds: seeds, board: board}) do
+    now = DateTime.utc_now()
+
+    for n <- 1..11 do
+      waiting_item!(seeds, "Batch #{n} finished.", %{}, DateTime.add(now, n - 60, :minute))
+    end
+
+    for n <- 1..30 do
+      summary = String.duplicate("Note #{n} covers the dates in the import. ", 18)
+      waiting_item!(seeds, summary, %{"about" => "quota"}, DateTime.add(now, n - 30, :minute))
+    end
+
+    tickets =
+      for n <- 11..22 do
+        id = "ont-w#{n}"
+
+        %{
+          key: Ontic.Attention.Bw.key(board.path, id),
+          board: board.path,
+          id: id,
+          title: "Confirm batch #{n}",
+          labels: ["needs-owner"],
+          link: nil,
+          marker: "created #{n}"
+        }
+      end
+
+    # A check dated tomorrow keeps Home's own refresh from replacing them.
+    Ontic.Attention.Store.put(:bw, {:ok, tickets}, DateTime.add(now, 1, :day))
+  end
+
+  defp waiting_item!(seeds, summary, refs, at) do
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Add a waiting item", fn _ ->
+        {:ok,
+         Ontic.Repo.insert!(%Ontic.Pending.Item{
+           kind: :report,
+           summary: summary,
+           refs: refs,
+           agent_id: seeds.pm.id,
+           inserted_at: at
+         })}
+      end)
+  end
+
+  defp seed_peer(requests) do
+    TestEnv.put(Ontic.Fleet, transport: FleetStub)
+    Req.Test.set_req_test_to_shared()
+
+    snapshot =
+      FleetStub.snapshot() |> Map.put("workers", []) |> Map.update!("agents", &Enum.take(&1, 1))
+
+    card = Enum.find(snapshot["waiting"], &(&1["kind"] == "card"))
+    detail = put_in(card["detail"], ["card", "risk"], "low")
+    card = %{card | "detail" => detail, "digest" => Ontic.Fleet.Remote.digest(detail)}
+    hold = Enum.find(snapshot["waiting"], &(&1["id"] == "hold-h-8"))
+
+    FleetStub.online!("sparebox", %{snapshot | "waiting" => [card, hold]}, fn
+      %{request_path: "/peer/v1/operator/threads/triage-pm/stream"} = conn ->
+        {owner, ref} = conn.private.req_private.ontic_thread
+        page = %{"status" => "waiting", "session_id" => hold["session_id"], "entries" => []}
+
+        send(
+          owner,
+          {:remote_thread, ref, {:data, "event: page\ndata: #{Jason.encode!(page)}\n\n"}}
+        )
+
+        monitor = Process.monitor(owner)
+
+        receive do
+          {:DOWN, ^monitor, :process, ^owner, _} -> Plug.Conn.send_resp(conn, 200, "")
+        end
+
+      conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        decision = Jason.decode!(body)["decision"]
+        File.write!(requests, "#{Path.basename(conn.request_path)} #{decision}\n", [:append])
+
+        if String.ends_with?(conn.request_path, "/card-c1") do
+          receive do
+          after
+            to_timeout(second: 2) -> :ok
+          end
+        end
+
+        conn
+        |> Plug.Conn.put_status(409)
+        |> Req.Test.json(%{"error" => "The request changed. Review it again."})
+    end)
+  end
+end

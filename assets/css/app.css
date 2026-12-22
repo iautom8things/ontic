@@ -1,0 +1,3065 @@
+/* Ontic's styles. Every color, size, space step, radius, shadow and easing
+   reads a --o- look token at runtime, so a look change restyles every open
+   page with no asset rebuild (ontic.look.req.tailwind_mapping). The tokens
+   come from style#ontic-look-boot in the root layout and style#ontic-look in
+   every LiveView. Literal colors and Tailwind bracket values are refused by
+   mix ontic.lint.literals. */
+
+@import "tailwindcss" source(none);
+@source "../css";
+@source "../js";
+@source "../../lib/ontic_web";
+/* Ontic.Activity names the icon of each call line. */
+@source "../../lib/ontic/activity.ex";
+
+/* A Tailwind plugin that makes "hero-#{ICON}" classes available.
+   The heroicons installation itself is managed by your mix.exs */
+@plugin "../vendor/heroicons";
+
+/* Tailwind's theme, mapped onto the look tokens. --color-*: initial drops the
+   stock palette, so bg-red-500 yields no color. */
+@theme inline {
+  --color-*: initial;
+  --color-canvas: var(--o-canvas);
+  --color-shelf: var(--o-shelf);
+  --color-raised: var(--o-raised);
+  --color-tray: var(--o-tray);
+  --color-well: var(--o-well);
+  --color-hover: var(--o-hover);
+  --color-line: var(--o-line);
+  --color-line-strong: var(--o-line-strong);
+  /* The control boundary, at 3:1 on every surface: fields, selects and
+     bordered buttons. Radio cards still draw line-strong until B4. */
+  --color-edge: var(--o-edge);
+  --color-scrim: var(--o-scrim);
+  --color-ink: var(--o-ink);
+  --color-ink-2: var(--o-ink-2);
+  --color-graphite: var(--o-graphite);
+  --color-icon: var(--o-icon);
+  --color-mark: var(--o-mark);
+  --color-bubble: var(--o-bubble);
+  --color-on-bubble: var(--o-on-bubble);
+  --color-syn-keyword: var(--o-syn-keyword);
+  --color-syn-string: var(--o-syn-string);
+  --color-syn-number: var(--o-syn-number);
+  --color-syn-comment: var(--o-syn-comment);
+  --color-syn-type: var(--o-syn-type);
+  --color-syn-func: var(--o-syn-func);
+  /* The diff drawer's washes and inks (OnticWeb.DiffComponents), their own
+     hues so an added or removed line never reads as Working or Stuck. */
+  --color-diff-add: var(--o-diff-add);
+  --color-diff-add-ink: var(--o-diff-add-ink);
+  --color-diff-del: var(--o-diff-del);
+  --color-diff-del-ink: var(--o-diff-del-ink);
+  --color-knob: var(--o-knob);
+  /* The shared switch (OnticWeb.Components.Controls.switch/1): its track
+     when on, and its outline and knob when off. The on knob is knob. */
+  --color-switch-on: var(--o-switch-on);
+  --color-switch-edge: var(--o-switch-edge);
+  --color-focus: var(--o-focus);
+  --color-annotate: var(--o-annotate);
+  --color-turn: var(--o-turn);
+  --color-turn-ink: var(--o-turn-ink);
+  --color-on-turn: var(--o-on-turn);
+  --color-turn-wash: var(--o-turn-wash);
+  --color-turn-flash: var(--o-turn-flash);
+  --color-live: var(--o-live);
+  --color-live-ink: var(--o-live-ink);
+  --color-live-wash: var(--o-live-wash);
+  --color-stuck: var(--o-stuck);
+  --color-stuck-ink: var(--o-stuck-ink);
+  --color-stuck-wash: var(--o-stuck-wash);
+  --color-safe-ink: var(--o-safe-ink);
+  --color-safe-canvas: var(--o-safe-canvas);
+  --color-safe-wash: var(--o-safe-wash);
+  --color-safe-wash-hover: var(--o-safe-wash-hover);
+  /* An irreversible call's fill and its text (<.button intent={:irreversible}>). */
+  --color-safe-turn: var(--o-safe-turn);
+  --color-safe-on-turn: var(--o-safe-on-turn);
+  --color-kind-person: var(--o-kind-person);
+  --color-kind-decision: var(--o-kind-decision);
+  --color-kind-ticket: var(--o-kind-ticket);
+  --color-kind-artifact: var(--o-kind-artifact);
+  --color-kind-source: var(--o-kind-source);
+  --color-kind-note: var(--o-kind-note);
+  --color-agent-1: var(--o-agent-1);
+  --color-agent-2: var(--o-agent-2);
+  --color-agent-3: var(--o-agent-3);
+  --color-agent-4: var(--o-agent-4);
+  --color-agent-5: var(--o-agent-5);
+  --color-agent-6: var(--o-agent-6);
+  --color-agent-7: var(--o-agent-7);
+  --color-agent-8: var(--o-agent-8);
+  --color-agent-mark: var(--o-agent-mark);
+  --color-agent-edge: var(--o-agent-edge);
+  /* Harness marks and names (ontic.web.threads.req.harness_marks), one look
+     token each, held by Ontic.Look.Pairs at 4.5:1 on the surfaces and clear
+     of the kind tints and agent hues. */
+  --color-chart-series-1: var(--o-chart-series-1);
+  --color-chart-series-2: var(--o-chart-series-2);
+  --color-chart-series-3: var(--o-chart-series-3);
+  --color-chart-series-4: var(--o-chart-series-4);
+  --color-harness-claude: var(--o-harness-claude);
+  --color-harness-codex: var(--o-harness-codex);
+  --color-harness-antigravity: var(--o-harness-antigravity);
+  --color-harness-grok: var(--o-harness-grok);
+  /* Domain tints on profile and domain tags (OnticWeb.Components.Marks),
+     held by Ontic.Look.Pairs at 4.5:1 on the surfaces. */
+  --color-domain-work: var(--o-domain-work);
+  --color-domain-personal: var(--o-domain-personal);
+  --color-space-1: var(--o-space-1);
+  --color-space-2: var(--o-space-2);
+  --color-space-3: var(--o-space-3);
+  --color-space-4: var(--o-space-4);
+  /* A person's initials circle (Marks.who/1). */
+  --color-person: color-mix(in srgb, var(--o-kind-person) var(--o-mix-person-fill), var(--o-canvas));
+  --color-turn-press: color-mix(in srgb, var(--o-turn) var(--o-mix-press), var(--o-ink));
+  --color-ink-press: color-mix(in srgb, var(--o-ink) var(--o-mix-press), var(--o-canvas));
+  --color-track: color-mix(in srgb, var(--o-ink) var(--o-mix-track), transparent);
+  --color-glass: color-mix(in srgb, var(--o-canvas) var(--o-mix-glass), transparent);
+
+  --spacing: var(--o-spacing);
+
+  --font-*: initial;
+  --font-sans: var(--o-font-sans);
+  --font-mono: var(--o-font-mono);
+
+  --text-*: initial;
+  --text-caption: var(--o-fs-caption);
+  --text-caption--line-height: var(--o-lh-caption);
+  --text-meta: var(--o-fs-meta);
+  --text-meta--line-height: var(--o-lh-meta);
+  /* Row text: the body size on a row's tighter leading. Rows once had a
+     size of their own, 15 px, a pixel off both its neighbors. */
+  --text-body-sm: var(--o-fs-body);
+  --text-body-sm--line-height: var(--o-lh-body-sm);
+  --text-body: var(--o-fs-body);
+  --text-body--line-height: var(--o-lh-body);
+  --text-lead: var(--o-fs-lead);
+  --text-lead--line-height: var(--o-lh-lead);
+  --text-title: var(--o-fs-title);
+  --text-title--line-height: var(--o-lh-title);
+  --text-large: var(--o-fs-large);
+  --text-large--line-height: var(--o-lh-large);
+  --text-code: var(--o-fs-code);
+  /* the owner's bubble: the prose size on the phone's prose leading. */
+  --text-prose: var(--o-fs-prose);
+  --text-prose--line-height: var(--o-lh-prose-phone);
+
+  --leading-*: initial;
+  --leading-flat: var(--o-lh-flat);
+  --leading-text: var(--o-lh-text);
+  --leading-caption: var(--o-lh-caption);
+  --leading-meta: var(--o-lh-meta);
+  --leading-body-sm: var(--o-lh-body-sm);
+  --leading-body: var(--o-lh-body);
+  --leading-lead: var(--o-lh-lead);
+  --leading-title: var(--o-lh-title);
+  --leading-large: var(--o-lh-large);
+
+  --tracking-*: initial;
+  --tracking-tight: var(--o-tracking-tight);
+  --tracking-snug: var(--o-tracking-snug);
+
+  --font-weight-*: initial;
+  --font-weight-regular: var(--o-weight-regular);
+  --font-weight-medium: var(--o-weight-medium);
+  --font-weight-semibold: var(--o-weight-semibold);
+  --font-weight-bold: var(--o-weight-bold);
+
+  --radius-*: initial;
+  --radius-2xs: var(--o-radius-2xs);
+  --radius-xs: var(--o-radius-xs);
+  --radius-sm: var(--o-radius-sm);
+  --radius-md: var(--o-radius-md);
+  --radius-lg: var(--o-radius-lg);
+  --radius-xl: var(--o-radius-xl);
+  --radius-bubble: var(--o-radius-bubble);
+  --radius-tail: var(--o-radius-tail);
+  --radius-sheet: var(--o-radius-sheet);
+  --radius-full: var(--o-radius-full);
+  --radius-round: var(--o-radius-round);
+  --radius-obj: var(--o-radius-lg);
+
+  --shadow-*: initial;
+  --shadow-hairline: var(--o-shadow-hairline);
+  --shadow-xs: var(--o-shadow-xs);
+  --shadow-raise: var(--o-shadow-raise);
+  --shadow-pop: var(--o-shadow-pop);
+  --shadow-sheet: var(--o-shadow-sheet);
+  --shadow-tip: var(--o-shadow-tip);
+  --shadow-knob: var(--o-shadow-knob);
+  --shadow-glow-turn: var(--o-glow-turn);
+  --shadow-glow-live: var(--o-glow-live);
+
+  --ease-*: initial;
+  --ease-out: var(--o-ease-out);
+  --ease-in: var(--o-ease-in);
+  --ease-in-out: var(--o-ease-in-out);
+  --default-transition-duration: var(--o-dur-fast);
+  --default-transition-timing-function: var(--o-ease-out);
+
+  /* The rail shows wider than 760 px; the tab bar at 760 px and below. */
+  --breakpoint-desk: 47.5625rem;
+  /* The panel breakpoint (docs/design/STYLE.md, Placement): from 1248 px an
+     inline side panel (Surfaces.side_panel/1) sits beside the rows, which
+     keep about 480 px with the rail, the page's padding and a 360 px panel.
+     Narrower, every side panel overlays. */
+  --breakpoint-panel: 78rem;
+  /* An agent's mark hangs 36 px left of the thread's text edge
+     (ThreadComponents' agent head): the lane's 24 px padding and 12 px
+     past the 960 px lane. Beside the 296 px rail that needs 296 + 960 +
+     2 * 12 = 1280 px, so from 81rem (1296 px, 8 px to spare) it hangs in
+     the margin; narrower, it sits in the line. */
+  --breakpoint-hang: 81rem;
+
+  --animate-toast-in: toast-in var(--o-dur-enter) var(--o-ease-out);
+  --animate-spin-slow: spin-slow var(--o-dur-spin) linear infinite;
+  --animate-pop-in: pop-in var(--o-dur-quick) var(--o-ease-out);
+
+  @keyframes toast-in {
+    from { opacity: 0; transform: translateY(var(--o-sp-2)); }
+    to { opacity: 1; transform: none; }
+  }
+
+  @keyframes spin-slow {
+    to { transform: rotate(360deg); }
+  }
+
+  @keyframes pop-in {
+    from { opacity: 0; transform: translateY(calc(var(--o-sp-1) * -1)) scale(0.98); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
+/* Add variants based on LiveView classes */
+@custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
+@custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
+@custom-variant phx-change-loading (.phx-change-loading&, .phx-change-loading &);
+
+/* The socket has been down past the reconnect banner's grace: the Reconnect
+   hook (assets/js/app.js) sets data-offline on html while the banner says
+   the connection is lost, so a blip changes nothing on the page. */
+@custom-variant offline (&:where(:root[data-offline] *));
+/* A touch phone, where Return adds a line (app.js): key hints go. */
+@custom-variant phone-keys (&:where(:root[data-phone-keys] *));
+/* A touch screen: a phone or tablet, never the Mac app's window. */
+@custom-variant touch (@media (hover: none) and (pointer: coarse));
+
+/* The theme segment lights the choice html's data-theme holds, so it is right
+   on first paint. */
+@custom-variant theme-system (&:where(:root:not([data-theme]) *));
+@custom-variant theme-light (&:where(:root[data-theme=light] *));
+@custom-variant theme-dark (&:where(:root[data-theme=dark] *));
+
+/* Current or selected (docs/design/STYLE.md, State): aria-current set to
+   anything but false, aria-selected true, or an optimistic nav click before
+   LiveView completes. Controls.current_bar/1 hangs the leading ink bar on it,
+   so the bar and the attribute never disagree. */
+@custom-variant current (&:where([aria-current]:not([aria-current=false]), [aria-selected=true], [data-optimistic-current=true]):not([data-optimistic-stale=true]));
+
+/* The sticky composer dock traps its image sheet below the thread header. */
+@custom-variant draft-viewer-open (&:has(#composer-images .o-sheet[data-state=open]));
+
+@utility scrollbar-hidden {
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Bottom padding that clears the phone's home indicator, the sheet and the
+   tab bar. */
+@utility pb-safe {
+  padding-bottom: calc(var(--o-sp-1) + env(safe-area-inset-bottom));
+}
+
+@utility pb-safe-sheet {
+  padding-bottom: calc(var(--o-sp-2_5) + env(safe-area-inset-bottom));
+}
+
+@utility pb-safe-tabbar {
+  padding-bottom: calc(var(--o-sp-18) + env(safe-area-inset-bottom));
+}
+
+@utility bottom-safe-tabbar {
+  bottom: calc(var(--o-sp-18) + env(safe-area-inset-bottom));
+}
+
+/* The other insets (docs/design/STYLE.md, Phone shell): the top stack pads
+   by the status bar, the shell and the tab bar by the sides in landscape. */
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+@utility px-safe {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+@utility px-safe-tabbar {
+  padding-left: calc(var(--o-sp-1_5) + env(safe-area-inset-left));
+  padding-right: calc(var(--o-sp-1_5) + env(safe-area-inset-right));
+}
+
+/* The desktop fact panel sticks under the project's tabs bar, a tap target
+   tall, and fits the viewport below it. */
+@utility top-under-tabs {
+  top: calc(var(--o-hit) + var(--o-sp-4));
+}
+
+@utility max-h-under-tabs {
+  max-height: calc(100dvh - var(--o-hit) - var(--o-sp-8));
+}
+
+/* Layers (docs/design/STYLE.md, Placement), lowest first. A call site
+   names its layer and never a z-index: the controls lint's z_index rule
+   refuses z-<n> in lib/ontic_web. Banners take none: they sit in the top
+   stack's flow, which only a sheet covers.
+     layer-sticky  a bar that sticks inside the page: the composer's dock,
+                   a save bar, the Look page's group nav
+     layer-header  the page's sticky header, the project's tabs, the phone
+                   tab bar
+     layer-menu    an open menu (Surfaces.menu/1)
+     layer-sheet   a sheet and its scrim (Surfaces.sheet/1)
+     layer-toast   the toast stack, over every scrim and sheet, and what
+                  Annotate page draws over a page with a sheet open */
+@utility layer-sticky {
+  z-index: 10;
+}
+
+@utility layer-header {
+  z-index: 20;
+}
+
+@utility layer-menu {
+  z-index: 30;
+}
+
+@utility layer-sheet {
+  z-index: 40;
+}
+
+@utility layer-toast {
+  z-index: 50;
+}
+
+/* Ontic.app draws the page for Annotate page with the annotator out of it. */
+html[data-snapping] [data-snap-ui],
+html[data-snapping] [data-snap-ui] * {
+  visibility: hidden !important;
+}
+
+/* The page picker's hint (assets/js/page_snap.js): a floating card on the
+   desk, a bar across the phone in place of what is docked there. */
+.o-pick-hint {
+  @variant desk {
+    bottom: var(--o-sp-3);
+    width: fit-content;
+    max-width: 91%;
+    margin-inline: auto;
+    border-width: 1px;
+    border-radius: var(--o-radius-xl);
+    box-shadow: var(--o-shadow-pop);
+
+    &[data-side="top"] {
+      top: var(--o-sp-3);
+      bottom: auto;
+    }
+  }
+
+  @variant max-desk {
+    bottom: 0;
+    padding-bottom: calc(var(--o-sp-1) + env(safe-area-inset-bottom));
+    border-top-width: 1px;
+    align-content: center;
+
+    &[data-side="top"] {
+      top: 0;
+      bottom: auto;
+      padding-bottom: var(--o-sp-1);
+      border-width: 0 0 1px;
+    }
+  }
+}
+
+/* One item of a menu (Surfaces.menu/1, context_menu/1): 44 px tall on the
+   phone, a control tall on the desk, the hover fill under the pointer and on
+   the focused one. One class, since a page holds every closed menu's items. */
+@utility menu-item {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 2.5);
+  width: 100%;
+  min-height: var(--o-hit);
+  padding-inline: calc(var(--spacing) * 2.5);
+  border-radius: var(--o-radius-md);
+  outline: none;
+  color: var(--o-ink);
+  font-size: var(--o-fs-body);
+  font-weight: var(--o-weight-medium);
+  line-height: var(--o-lh-body-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--o-dur-fast) var(--o-ease-out);
+
+  &:focus-visible {
+    background-color: var(--o-hover);
+  }
+
+  @media (hover: hover) {
+    &:hover {
+      background-color: var(--o-hover);
+    }
+  }
+
+  @media (width >= 47.5625rem) {
+    min-height: var(--o-control);
+    font-size: var(--o-fs-meta);
+    line-height: var(--o-lh-meta);
+  }
+}
+
+/* A menu's list stops short of the viewport before the .Overlay hook caps
+   it at the room beside its trigger; past either it scrolls. */
+@utility max-h-menu {
+  max-height: calc(100dvh - var(--o-sp-18) * 2);
+}
+
+/* A fit sheet on the phone (Controls.picker/1) grows with its rows up to
+   the medium detent, 64 percent, and its list scrolls past that. */
+@utility max-h-fit-sheet {
+  max-height: 64dvh;
+}
+
+/* A sheet with detents opens at its medium one, 64 percent, from its first
+   frame, before the .Overlay hook sizes it by the visual viewport. */
+@utility h-sheet-medium {
+  height: 64dvh;
+}
+
+/* Ontic's model picker on the desk (InstancesComponents.house_card/1): its
+   lists stop where the popover under the Profiles card's Change would run
+   past the viewport, and scroll past it. */
+@utility max-h-house-picker {
+  max-height: calc(100dvh - var(--o-sp-18) * 5.5);
+}
+
+/* A combobox's list (Surfaces.combobox/1) stops at the layout-combobox
+   token, or short of the viewport when that is less; past it it scrolls. */
+@utility max-h-combobox {
+  max-height: min(var(--o-layout-combobox), calc(100dvh - var(--o-sp-18) * 2));
+}
+
+/* A textarea that grows with its text (CoreComponents.input/1): --rows
+   lines at least, 60 percent of the window at most, then it scrolls. The
+   browser sizes it, so no script reads layout as they type. */
+@utility autosize {
+  resize: none;
+  field-sizing: content;
+  min-height: max(calc(var(--rows) * 1lh + var(--o-sp-4) + 2px), var(--o-control));
+  max-height: 60dvh;
+
+  @media (width < 47.5625rem) {
+    min-height: max(calc(var(--rows) * 1lh + var(--o-sp-4) + 2px), var(--o-hit));
+  }
+}
+
+/* Quiet thread lines (ontic.web.threads.req.one_line_tool_rows): a 44 px
+   row on the phone, 32 px on the desk, whatever the type size. */
+@utility py-line {
+  padding-block: calc((var(--o-hit) - var(--o-lh-meta)) / 2);
+}
+
+@utility py-line-desk {
+  padding-block: calc((var(--o-control-sm) - var(--o-lh-meta)) / 2);
+}
+
+/* Rows of an input: the key's column as wide as it needs, the value the rest. */
+@utility grid-cols-rows {
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+}
+
+@utility grid-cols-ticket-dependency {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+/* A checkerboard under swatches, so alpha values read. */
+@utility bg-checker {
+  background-color: var(--o-raised);
+  background-image: conic-gradient(var(--o-line-strong) 25%, transparent 0 50%, var(--o-line-strong) 0 75%, transparent 0);
+  background-size: var(--o-sp-2) var(--o-sp-2);
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+
+  :root[data-theme=light] {
+    color-scheme: light;
+  }
+
+  :root[data-theme=dark] {
+    color-scheme: dark;
+  }
+
+  body {
+    background: var(--o-canvas);
+    color: var(--o-ink);
+    font-family: var(--o-font-sans);
+    font-size: var(--o-fs-body);
+    line-height: var(--o-lh-body);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--o-focus);
+    outline-offset: 2px;
+  }
+
+  /* A control at control-sm or under sits 1 px inside its ring, so the ring
+     stays in scale with it. The classes name the heights these are drawn at,
+     size-6 an xs icon button's. */
+  :is([class*="--o-control-sm)"], [class*="--o-control-xs)"], .size-6, [data-filter-chip] button):focus-visible {
+    outline-offset: 1px;
+  }
+
+  /* A row's ring follows a rounded corner. A control or row with a radius
+     of its own keeps it, since every rounded utility wins over this layer. */
+  :where(a, button, summary, label, li, tr, [role=button], [role=option]):focus-visible {
+    border-radius: var(--o-radius-md);
+  }
+
+  ::selection {
+    background: var(--o-turn-flash);
+  }
+}
+
+/* Pending (docs/design/STYLE.md, State): whatever LiveView is waiting on
+   dims subtly until the reply lands, without jarring wait-cursor flashes on
+   fast inline actions. Unlayered, so it wins over hover opacity utilities. */
+.phx-click-loading {
+  opacity: 0.72;
+  transition: opacity var(--o-dur-press) var(--o-ease-out);
+}
+
+/* Smooth immediate fade for acted-on rows/cards (Approve, Dismiss, Settle,
+   Snooze, Archive) while LiveView settles the item. */
+[data-optimistic-dismiss="true"] {
+  opacity: 0.45;
+  pointer-events: none;
+  transition: opacity var(--o-dur-fast) var(--o-ease-out);
+}
+
+/* Tactile press feedback on shared icon buttons and radio controls. */
+.o-icon-button:active:not(:disabled),
+[data-optimistic-group] > [role="radio"]:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--o-dur-press);
+}
+
+/* No web tells on touch (docs/design/STYLE.md, Phone shell): no grey tap
+   flash, no long-press callout or selection on controls, bars and row
+   links, and a row fills the moment a finger lands, with the fill its hover
+   shows on the desk (app.js listens to touchstart so iOS applies :active).
+   A phone row whose link is drawn flat ([data-row-link]) brings its own
+   max-desk:active fill.
+   Messages, code and fields keep selection and callouts. */
+:root {
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: none) {
+  :is(button, [role="button"], [role="tab"], [role="option"], #tabbar, #thread-header, #page-bar, a[class~="hover:bg-hover"], [data-row-link]) {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  :is(a, button, [role="button"], [role="option"])[class~="hover:bg-hover"]:active,
+  button[class~="not-disabled:hover:bg-hover"]:active:not(:disabled) {
+    background-color: var(--o-hover);
+  }
+}
+
+/* <16ms optimistic nav, dock, tabbar and tablist highlights cleared on
+   phx:page-loading-stop / phx:navigate. */
+#rail-frame a[data-optimistic-current="true"],
+#settings-nav a[data-optimistic-current="true"] {
+  color: var(--o-ink);
+}
+
+#rail-frame a[data-optimistic-stale="true"]:not(#toolbar-home):not(#rail-places > a),
+#settings-nav a[data-optimistic-stale="true"] {
+  color: var(--o-ink-2);
+}
+
+:is(#rail-toolbar, #toolbar, #desktop-toolbar) :is(#toolbar-home, #rail-places > a, a[data-phx-link])[data-optimistic-current="true"] {
+  background-color: var(--o-ink);
+  color: var(--o-canvas);
+}
+
+:is(#rail-toolbar, #toolbar, #desktop-toolbar) :is(#toolbar-home, #rail-places > a, a[data-phx-link])[data-optimistic-stale="true"] {
+  background-color: transparent;
+  color: var(--o-icon);
+}
+
+#tabbar > a[data-optimistic-current="true"] {
+  color: var(--o-ink);
+}
+
+#tabbar > a[data-optimistic-current="true"] > span:first-child {
+  background-color: var(--o-ink);
+  color: var(--o-canvas);
+}
+
+#tabbar > a[data-optimistic-stale="true"] {
+  color: var(--o-graphite);
+}
+
+#tabbar > a[data-optimistic-stale="true"] > span:first-child {
+  background-color: transparent;
+  color: inherit;
+}
+
+:is([role="tablist"], [data-tab-bar]) > a[data-optimistic-current="true"] {
+  border-color: var(--o-ink);
+  color: var(--o-ink);
+}
+
+:is([role="tablist"], [data-tab-bar]) > a[data-optimistic-stale="true"] {
+  border-color: transparent;
+  color: var(--o-graphite);
+}
+
+/* Instant local optimistic state for Controls.segmented/1, switch/1,
+   tile_switch/1, filter pills and pressed toggles before LiveView patches. */
+[data-optimistic-group="segmented"] > [role="radio"][data-optimistic-checked="true"] {
+  background-color: var(--o-ink);
+  color: var(--o-canvas);
+  box-shadow: var(--o-shadow-xs);
+}
+
+[data-optimistic-group="segmented"] > [role="radio"][data-optimistic-checked="true"][data-tone="right"] {
+  background-color: var(--o-live-ink);
+}
+
+[data-optimistic-group="segmented"] > [role="radio"][data-optimistic-checked="true"][data-tone="wrong"] {
+  background-color: var(--o-stuck-ink);
+}
+
+[data-optimistic-group="segmented"] > [role="radio"][data-optimistic-checked="false"] {
+  background-color: transparent;
+  color: var(--o-ink-2);
+  box-shadow: none;
+}
+
+[data-optimistic-group="tiles"] > [role="radio"][data-optimistic-checked="true"]:not(:has([data-swatch])) {
+  background-color: var(--o-focus);
+  color: var(--o-canvas);
+}
+
+[data-optimistic-group="tiles"] > [role="radio"][data-optimistic-checked="false"]:not(:has([data-swatch])) {
+  background-color: transparent;
+  color: var(--o-ink);
+}
+
+button[role="switch"][data-optimistic-checked="true"] > [data-switch-track] {
+  border-color: var(--o-switch-on);
+  background-color: var(--o-switch-on);
+}
+
+button[role="switch"][data-optimistic-checked="true"] [data-switch-knob] {
+  width: calc(var(--spacing) * 5);
+  height: calc(var(--spacing) * 5);
+  translate: calc(var(--spacing) * 5.5) 0;
+  background-color: var(--o-knob);
+  box-shadow: var(--o-shadow-knob);
+}
+
+button[role="switch"][data-optimistic-checked="false"] > [data-switch-track] {
+  border-color: var(--o-switch-edge);
+  background-color: transparent;
+}
+
+button[role="switch"][data-optimistic-checked="false"] [data-switch-knob] {
+  width: calc(var(--spacing) * 3.5);
+  height: calc(var(--spacing) * 3.5);
+  translate: calc(var(--spacing) * 1.25) 0;
+  background-color: var(--o-switch-edge);
+  box-shadow: none;
+}
+
+button[role="switch"][data-optimistic-checked="false"] [data-switch-knob] > .hero-check-micro {
+  display: none;
+}
+
+:is([data-intent], [data-control])[data-optimistic-pressed="true"] {
+  border-color: var(--o-ink);
+  background-color: var(--o-ink);
+  color: var(--o-canvas);
+}
+
+[data-intent][data-optimistic-pressed="false"] {
+  border-color: var(--o-edge);
+  background-color: var(--o-raised);
+  color: var(--o-ink);
+}
+
+[data-intent="tertiary"][data-optimistic-pressed="false"] {
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--o-ink-2);
+}
+
+[data-control].o-icon-button[data-optimistic-pressed="false"] {
+  background-color: transparent;
+  color: var(--o-icon);
+}
+
+[data-filter-chip][data-optimistic-set="true"] {
+  border-color: var(--o-ink);
+  background-color: var(--o-ink);
+  color: var(--o-canvas);
+}
+
+[data-filter-chip][data-optimistic-set="false"] {
+  border-color: var(--o-edge);
+  background-color: var(--o-raised);
+  color: var(--o-ink);
+}
+
+/* Prevent browser scroll anchoring from fighting programmatic thread
+   bottom-snap and prepend scroll restoration. */
+#main,
+#entries {
+  overflow-anchor: none;
+}
+
+/* Keep cold thread renders hidden until .ThreadScroll snaps synchronously
+   to bottom or saved reading position (zero top-paint-then-snap flash). */
+[data-thread-ready="false"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-thread-ready="true"] {
+  opacity: 1;
+}
+
+/* Delay the loading status so fast local reads never flash a spinner void. */
+.o-loading-delayed {
+  animation: o-fade-in var(--o-dur-fast) var(--o-ease-out) var(--o-dur-quick) both;
+}
+
+/* 0-shift Cmd+1..9 jump hints overlaid over a rail thread row's trailing slot. */
+.o-jump-slot {
+  position: relative;
+}
+
+.o-jump-hint {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--o-sp-5);
+  height: var(--o-sp-4);
+  padding-inline: var(--o-sp-1);
+  border-radius: var(--o-radius-xs);
+  background: var(--o-ink);
+  color: var(--o-canvas);
+  font-family: var(--o-font-mono);
+  font-size: var(--o-fs-caption);
+  line-height: var(--o-lh-flat);
+  font-weight: var(--o-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--o-dur-press) var(--o-ease-out);
+}
+
+html[data-cmd-held="true"] [data-thread-row] .o-jump-slot:has(.o-jump-hint) > :not(.o-jump-hint),
+html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]:not(:has(.o-jump-hint)) > * {
+  visibility: hidden;
+}
+
+html[data-cmd-held="true"] [data-thread-row] .o-jump-slot .o-jump-hint,
+html[data-cmd-held="true"] .o-jump-hint {
+  opacity: 1;
+  visibility: visible;
+}
+
+html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]:not(:has(.o-jump-hint))::after {
+  content: attr(data-cmd-jump);
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--o-sp-5);
+  height: var(--o-sp-4);
+  padding-inline: var(--o-sp-1);
+  border-radius: var(--o-radius-xs);
+  background: var(--o-ink);
+  color: var(--o-canvas);
+  font-family: var(--o-font-mono);
+  font-size: var(--o-fs-caption);
+  line-height: var(--o-lh-flat);
+  font-weight: var(--o-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* iOS Safari zooms the page when a control under 16 px takes focus and
+   stays zoomed, which forces sideways panning. At phone width every text
+   control reads at the body size. Unlayered, so it wins over a size
+   utility. */
+@media (width < 47.5625rem) {
+  input:not([type=checkbox], [type=radio], [type=range]), select, textarea {
+    font-size: var(--o-fs-body);
+  }
+}
+
+/* An agent's prose rendered from markdown (OnticWeb.Markdown), in thread
+   layout C (docs/design/STYLE.md, Threads and prose): fs-prose on the prose
+   leading, lines held to the measure, code and tables the lane's full width,
+   and every space between blocks a gap-* token, so a list step reads
+   smaller than a paragraph break, which reads smaller than a block or a
+   turn. Long words, URLs and inline code wrap; a fence and a table each
+   scroll sideways inside their own box, so the page never does. Nothing
+   inline grows the line box: inline code is unfilled and unpadded, a
+   reference has a fill and no padding, and a fact reads as text. */
+.md-prose {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--o-fs-prose);
+  line-height: var(--o-lh-prose);
+}
+
+.md-prose > * + * {
+  margin-top: var(--o-gap-para);
+}
+
+/* Use the block gap around code, tables and folded Evidence. A heading
+   keeps its own gaps on both sides.
+   A path's sheet markup (.md-sheets) takes no room of its own. */
+.md-prose > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table, .md-evidence),
+.md-prose > :is(.md-code, .md-table) + :not(.md-sheets, h1, h2, h3, h4, h5, h6),
+.md-prose > :is(.md-code, .md-table) + .md-sheets + :not(h1, h2, h3, h4, h5, h6) {
+  margin-top: var(--o-gap-block);
+}
+
+@media (width < 47.5625rem) {
+  .md-prose > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table, .md-evidence),
+  .md-prose > :is(.md-code, .md-table) + :not(.md-sheets, h1, h2, h3, h4, h5, h6),
+  .md-prose > :is(.md-code, .md-table) + .md-sheets + :not(h1, h2, h3, h4, h5, h6) {
+    margin-top: var(--o-gap-block-phone);
+  }
+}
+
+.md-prose > :not(.md-table, .md-code) {
+  max-width: var(--o-measure);
+}
+
+.md-prose :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: var(--o-weight-semibold);
+  letter-spacing: var(--o-tracking-snug);
+  color: var(--o-ink);
+}
+
+.md-prose > :is(h1, h2, h3, h4, h5, h6):not(:first-child) {
+  margin-top: var(--o-gap-head);
+}
+
+.md-prose > :is(h1, h2, h3, h4, h5, h6) + * {
+  margin-top: var(--o-gap-head-after);
+}
+
+/* Two heading levels: h1 and h2 at the lead size, the rest at the prose
+   size in semibold. */
+.md-prose :is(h1, h2) {
+  font-size: var(--o-fs-lead);
+  line-height: var(--o-lh-lead);
+}
+
+.md-prose :is(h3, h4, h5, h6) {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.md-prose :is(strong, b) {
+  font-weight: var(--o-weight-semibold);
+}
+
+.md-prose :is(ul, ol) {
+  padding-left: calc(var(--o-sp-6) + var(--o-sp-0_5));
+}
+
+.md-prose ul {
+  list-style: disc;
+}
+
+.md-prose ol {
+  list-style: decimal;
+}
+
+.md-prose li + li,
+.md-prose li > :is(ul, ol, p + p) {
+  margin-top: var(--o-gap-item);
+}
+
+/* A loose list, whose items hold paragraphs, steps a paragraph apart. */
+.md-prose :is(ul, ol):has(> li > p) > li + li {
+  margin-top: var(--o-gap-para);
+}
+
+.md-prose li::marker {
+  color: var(--o-graphite);
+  font-variant-numeric: tabular-nums;
+}
+
+.md-prose a:not(.o-chip) {
+  text-decoration: underline;
+  text-decoration-color: var(--o-line-strong);
+  text-underline-offset: var(--o-sp-0_5);
+}
+
+.md-prose a:not(.o-chip):hover {
+  text-decoration-color: currentColor;
+}
+
+.md-prose .md-url-icon {
+  display: inline-block;
+  width: var(--o-sp-3_5);
+  height: var(--o-sp-3_5);
+  margin-left: var(--o-sp-0_5);
+  vertical-align: -0.15em;
+  color: var(--o-graphite);
+}
+
+/* Inline code: unfilled mono, a little smaller than the prose. Past 24
+   characters it may break after each / . _ and :: (md-wrap); shorter it
+   moves to the next line whole. It takes the line's own height
+   and sits at its top, so it never grows the line box; mono sits a pixel
+   high there, so it drops one. A path sheet's code is the sheet's own. */
+.md-prose :not(pre, .o-sheet) > code {
+  position: relative;
+  top: 1px;
+  font-family: var(--o-font-mono);
+  font-size: var(--o-fs-code);
+  line-height: inherit;
+  vertical-align: top;
+}
+
+.md-prose :not(pre, .o-sheet) > code:not(.md-wrap) {
+  white-space: nowrap;
+}
+
+@media (width < 47.5625rem) {
+  .md-prose {
+    line-height: var(--o-lh-prose-phone);
+  }
+
+  .md-prose > * + * {
+    margin-top: var(--o-gap-para-phone);
+  }
+
+  .md-prose :is(ul, ol):has(> li > p) > li + li {
+    margin-top: var(--o-gap-para-phone);
+  }
+
+  .md-prose :is(.md-ev-copy, .md-ref)::after {
+    content: "";
+    position: absolute;
+    inset: calc(var(--o-sp-2_5) * -1);
+  }
+
+  .md-prose .md-ref::after {
+    inset: calc(var(--o-sp-3) * -1) calc(var(--o-sp-0_5) * -1);
+  }
+
+  .md-prose .md-ev-copy {
+    position: relative;
+  }
+}
+
+/* A fence: a bar with its language and Copy over lines that wrap inside
+   the box, each hanging 2 ch inside its own indent (--i, at most 8), at
+   the code block size. Its code reads the pre's size, not the inline one. */
+.md-prose .md-code {
+  border-radius: var(--o-radius-md);
+  background: var(--o-well);
+  overflow: clip;
+}
+
+.md-prose .md-code[data-all] .md-code-bar {
+  position: sticky;
+  top: calc(var(--o-thread-top-h, 0px) + var(--o-thread-find-h, 0px));
+  background: var(--o-canvas);
+}
+
+.md-code-bar > span:first-child {
+  margin-inline-end: auto;
+  overflow-wrap: anywhere;
+}
+
+.md-code:not([data-all]) [data-collapse-code] {
+  display: none;
+}
+
+.md-prose .md-code[data-long] {
+  padding-bottom: var(--o-sp-1);
+}
+
+.md-prose .md-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: var(--o-sp-2);
+  padding: var(--o-sp-1) var(--o-sp-1) 0 var(--o-sp-3);
+  font-size: var(--o-fs-caption);
+  line-height: var(--o-lh-caption);
+  color: var(--o-graphite);
+}
+
+.md-prose :is(.md-copy, [data-collapse-code], .md-code-more, .md-ev-copy) {
+  border-radius: var(--o-radius-sm);
+  color: var(--o-ink-2);
+  font-size: var(--o-fs-caption);
+  font-weight: var(--o-weight-semibold);
+  transition: background-color var(--o-dur-fast) var(--o-ease-out);
+}
+
+.md-prose :is(.md-copy, [data-collapse-code], .md-code-more, .md-ev-copy):hover {
+  background: var(--o-hover);
+  color: var(--o-ink);
+}
+
+.md-prose :is(.md-copy, [data-collapse-code]) {
+  flex: none;
+  min-block-size: var(--o-control-xs);
+  padding: var(--o-sp-1) var(--o-sp-2);
+}
+
+@media (width < 47.5625rem) {
+  .md-prose :is(.md-copy, [data-collapse-code]) {
+    min-block-size: var(--o-hit);
+  }
+}
+
+.md-prose .md-code button:active {
+  background: var(--o-turn-flash);
+  color: var(--o-ink);
+}
+
+.md-prose .md-code[data-all] button,
+.md-prose .md-code-more {
+  min-block-size: var(--o-hit);
+  min-inline-size: var(--o-hit);
+}
+
+.md-prose .md-code-more {
+  margin-inline: var(--o-sp-1);
+  padding: var(--o-sp-1) var(--o-sp-2);
+}
+
+.md-prose .md-code[data-all] .md-code-more,
+.md-prose .md-code:not([data-all]) .md-x {
+  display: none;
+}
+
+/* A fence still being written (data-open) stops growing at 20 rows and shows
+   its last 20, so each new line comes in at the bottom and nothing outside
+   it moves. Show all lets the whole of it grow. */
+.md-prose .md-code[data-open]:not([data-all]) pre code {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 20lh;
+  overflow: hidden;
+}
+
+.md-prose .md-code[data-open]:not([data-all]) .l {
+  flex: none;
+}
+
+.md-prose pre {
+  max-width: 100%;
+  padding: var(--o-sp-1_5) var(--o-sp-3) var(--o-sp-2_5);
+  font-family: var(--o-font-mono);
+  font-size: var(--o-fs-code-block);
+  line-height: var(--o-lh-code-block);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.md-prose pre code {
+  font-size: inherit;
+}
+
+.md-prose pre .l {
+  display: block;
+  padding-left: calc((min(var(--i), 8) + 2) * 1ch);
+  text-indent: calc((min(var(--i), 8) + 2) * -1ch);
+}
+
+/* Color only. Keep the line boxes, wrapping and indent of plain code. */
+.md-code :is(.hljs-keyword, .hljs-operator, .hljs-selector-tag, .hljs-meta, .hljs-section) {
+  color: var(--o-syn-keyword);
+}
+
+.md-code :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  color: var(--o-syn-string);
+}
+
+.md-code :is(.hljs-number, .hljs-literal, .hljs-symbol) {
+  color: var(--o-syn-number);
+}
+
+.md-code :is(.hljs-comment, .hljs-quote) {
+  color: var(--o-syn-comment);
+}
+
+.md-code :is(.hljs-type, .hljs-built_in, .hljs-tag, .hljs-name, .hljs-attr, .hljs-attribute, .hljs-selector-class, .hljs-title.class_) {
+  color: var(--o-syn-type);
+}
+
+.md-code :is(.hljs-title, .hljs-deletion) {
+  color: var(--o-syn-func);
+}
+
+/* A file or an id an agent names: its short name in the prose's own type,
+   on a faint fill with no padding, the height of its letters and on the
+   text's baseline, so the line box keeps the prose leading and the fill
+   says it opens. It never wraps: a button cannot break like words, so a
+   name past 24 characters arrives cut in the middle (Markdown.cut_name/1).
+   A file opens a sheet with its full path and Copy; an id copies on a tap
+   and says Copied in a tip above it. */
+.md-prose .md-ref {
+  position: relative;
+  padding: 0;
+  border-radius: var(--o-radius-2xs);
+  background: var(--o-ref-fill);
+  font: inherit;
+  line-height: normal;
+  color: var(--o-ink);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--o-dur-fast) var(--o-ease-out);
+}
+
+.md-prose .md-ref:hover,
+.md-prose .md-ref[aria-expanded=true] {
+  background: var(--o-well);
+}
+
+.md-prose .md-ref-id {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The row a context menu opened on (ontic.web.shell.req.rail_menu,
+   ontic.web.shell.req.row_menus) wears the focus ring while the menu is
+   open, as the desktop rings a right-clicked item, so the menu never reads
+   as the current row's, whose ink bar stays its own. .Overlay sets
+   aria-expanded from data-opener; a row is a link, a list item or a card,
+   never a button, whose aria-expanded is its own. */
+@layer components {
+  /* Shared by every action, including the palette rows on each page. */
+  .o-icon-button {
+    position: relative;
+    display: inline-grid;
+    flex-shrink: 0;
+    cursor: pointer;
+    place-items: center;
+  }
+
+  .o-button {
+    display: inline-flex;
+    flex-shrink: 0;
+    cursor: pointer;
+    align-items: center;
+    justify-content: center;
+    gap: calc(var(--o-spacing) * 1.5);
+    white-space: nowrap;
+    line-height: var(--o-lh-flat);
+  }
+
+  [data-row-menus] :is(a, li, section)[aria-expanded=true] {
+    border-radius: var(--o-radius-md);
+    outline: 2px solid var(--o-focus);
+    outline-offset: -2px;
+  }
+}
+
+/* A file's sheet sits in a box with no height after the block that holds
+   it, since a paragraph cannot hold it; the box takes no room in the flow.
+   On the desk the sheet opens under its reference, or above it when the
+   room under it is short (Surfaces.sheet/1, follow), and on the phone it
+   rises from the bottom. */
+.md-prose .md-sheets {
+  position: relative;
+  height: 0;
+}
+
+.md-prose > .md-sheets {
+  margin-top: 0;
+}
+
+.md-prose > :is(h1, h2, h3, h4, h5, h6) + .md-sheets + * {
+  margin-top: var(--o-gap-head-after);
+}
+
+/* The Copied tip: app.js writes "Copied" into the empty data-copy-label for
+   a moment, so it shows only while it holds text. */
+.md-prose .md-tip:empty {
+  display: none;
+}
+
+.md-prose .md-tip {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  translate: -50% calc(var(--o-sp-1) * -1);
+  padding: var(--o-sp-0_5) var(--o-sp-2);
+  border-radius: var(--o-radius-sm);
+  background: var(--o-safe-ink);
+  color: var(--o-safe-canvas);
+  font-family: var(--o-font-sans);
+  font-size: var(--o-fs-caption);
+  line-height: var(--o-lh-caption);
+  font-weight: var(--o-weight-semibold);
+  white-space: nowrap;
+  box-shadow: var(--o-shadow-tip);
+  pointer-events: none;
+}
+
+/* A fact an agent cites reads as words behind its kind glyph, dashed under
+   while unreviewed (FactComponents.chip/1 draws it; here it drops its box
+   inside prose). Its words wrap like the sentence around them, and the
+   glyph stays with the first. On the phone its ring takes a 44 px tap. */
+.md-prose .o-chip {
+  display: inline;
+  height: auto;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: var(--o-weight-medium);
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+
+.md-prose .o-chip > span:last-child {
+  overflow: visible;
+  white-space: normal;
+  text-decoration: underline 1px var(--o-line-strong);
+  text-underline-offset: var(--o-sp-1);
+}
+
+.md-prose .o-chip[data-chip=unreviewed] > span:last-child {
+  text-decoration-style: dashed;
+  text-decoration-color: var(--o-mark);
+}
+
+.md-prose .o-chip[data-chip=unknown] > span:last-child {
+  text-decoration: none;
+}
+
+.md-prose .o-chip:hover {
+  background: var(--o-hover);
+}
+
+.md-prose .o-chip > :first-child {
+  display: inline-block;
+  margin-right: var(--o-sp-1);
+  vertical-align: baseline;
+}
+
+/* A ticket chip's id reads like every other id: regular mono at inline
+   code's size. Like inline code it sits at the line's top and drops a
+   pixel, so it never grows the line box. */
+.md-prose .o-chip[data-ticket] {
+  font-weight: var(--o-weight-regular);
+}
+
+.md-prose .o-chip[data-ticket] > span:last-child {
+  position: relative;
+  top: 1px;
+  font-family: var(--o-font-mono);
+  font-size: var(--o-fs-code);
+  line-height: inherit;
+  vertical-align: top;
+}
+
+/* A thread or session an agent names (ThreadComponents.entity_ref/1):
+   a chip like the ticket's, its agent's mark with its presence ring, the
+   title over a hairline and, when it waits, is stuck or ended, a short
+   word after it. Only the title is underlined. */
+.md-prose .o-chip[data-entity] > span:last-child:not(.md-entity-title) {
+  text-decoration: none;
+}
+
+/* The title may wrap, so a long one never runs past the lane on the
+   phone; the word after it stays whole. */
+.md-prose .o-chip[data-entity] > .md-entity-title {
+  white-space: normal;
+  text-decoration: underline 1px var(--o-line-strong);
+  text-underline-offset: var(--o-sp-1);
+}
+
+.md-prose .o-chip[data-entity] > [data-mark] {
+  vertical-align: -0.15em;
+}
+
+/* A presence ring sits 3 px outside the mark. The mark's box keeps that
+   room on both sides, so the ring starts on the prose edge and leaves the
+   title the same gap an unringed mark does. */
+.md-prose .o-chip[data-entity] > [data-mark]:has([data-ring]) {
+  margin-left: calc(var(--o-spacing) * 0.75);
+  margin-right: calc(var(--o-sp-1) + var(--o-spacing) * 0.75);
+}
+
+.md-prose .o-chip[data-entity] > .md-entity-meta {
+  margin-left: var(--o-sp-1_5);
+  font-size: var(--o-fs-meta);
+  white-space: nowrap;
+}
+
+/* A project or agent an agent names: its words in semibold ink after its
+   glyph or mark, over a hairline that turns ink on hover or focus, with no
+   fill. Nothing grows the line box. */
+.md-prose a.md-entity {
+  position: relative;
+  color: var(--o-ink);
+  font-weight: var(--o-weight-semibold);
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.md-prose a.md-entity > span {
+  white-space: normal;
+  text-decoration: underline 1px var(--o-line);
+  text-underline-offset: var(--o-sp-1);
+}
+
+.md-prose a.md-entity:is(:hover, :focus-visible) > span {
+  text-decoration-color: var(--o-ink);
+}
+
+.md-prose a.md-entity > :first-child {
+  display: inline-block;
+  margin-right: var(--o-sp-1);
+  vertical-align: -0.15em;
+}
+
+@media (width < 47.5625rem) {
+  .md-prose .o-chip::after,
+  .md-prose a.md-entity::after {
+    content: "";
+    position: absolute;
+    inset: calc(var(--o-sp-3) * -1) calc(var(--o-sp-0_5) * -1);
+  }
+}
+
+/* A reply's trailing Evidence section (OnticWeb.Markdown.evidence/1), folded
+   in place under the reply as "Evidence · N". Opened, each item reads what
+   it shows over its full reference in mono, with Copy. It opens below the
+   reply, so nothing above it moves. */
+.md-prose .md-evidence > summary {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  column-gap: var(--o-sp-2);
+  min-height: var(--o-control-sm);
+  margin-left: calc(var(--o-sp-2) * -1);
+  padding: 0 var(--o-sp-2);
+  border-radius: var(--o-radius-md);
+  font-size: var(--o-fs-body);
+  line-height: var(--o-lh-body-sm);
+  color: var(--o-graphite);
+  list-style: none;
+  cursor: pointer;
+  transition: background-color var(--o-dur-fast) var(--o-ease-out);
+}
+
+/* On the phone the row is a 44 px tap. */
+@media (width < 47.5625rem) {
+  .md-prose .md-evidence > summary {
+    min-height: var(--o-hit);
+  }
+}
+
+/* From the hang breakpoint the glyph hangs in the margin, as the agent's
+   mark does, and the words sit on the text edge. */
+@media (width >= 81rem) {
+  .md-prose .md-evidence > summary {
+    position: relative;
+    margin-left: calc(var(--o-sp-8) * -1);
+    padding-left: var(--o-sp-8);
+  }
+
+  .md-prose .md-evidence .md-ev-glyph {
+    position: absolute;
+    left: var(--o-sp-2);
+  }
+}
+
+.md-prose .md-evidence > summary::-webkit-details-marker {
+  display: none;
+}
+
+.md-prose .md-evidence > summary:hover {
+  background: var(--o-hover);
+  color: var(--o-ink);
+}
+
+.md-prose .md-evidence[open] > summary {
+  color: var(--o-ink);
+}
+
+.md-prose .md-evidence :is(.md-ev-glyph, .md-ev-chev) {
+  width: var(--o-sp-4);
+  height: var(--o-sp-4);
+  color: var(--o-icon);
+}
+
+.md-prose .md-evidence .md-ev-chev {
+  width: var(--o-sp-3_5);
+  height: var(--o-sp-3_5);
+  transition: rotate var(--o-dur-quick) var(--o-ease-out);
+}
+
+.md-prose .md-evidence[open] .md-ev-chev {
+  rotate: 90deg;
+}
+
+.md-prose .md-ev-list {
+  display: grid;
+  margin-top: var(--o-gap-item);
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--o-line);
+}
+
+.md-prose .md-ev-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--o-sp-2_5);
+  align-items: center;
+  padding: var(--o-sp-2) 0;
+  border-bottom: 1px solid var(--o-line);
+}
+
+.md-prose .md-ev-list > li + li {
+  margin-top: 0;
+}
+
+.md-prose .md-ev-what {
+  grid-column: 1;
+  font-size: var(--o-fs-body);
+  line-height: var(--o-lh-body-sm);
+  color: var(--o-ink);
+}
+
+.md-prose .md-ev-ref {
+  grid-column: 1;
+  font-family: var(--o-font-mono);
+  font-size: var(--o-fs-code-block);
+  line-height: var(--o-lh-code-block);
+  color: var(--o-graphite);
+  overflow-wrap: anywhere;
+}
+
+.md-prose .md-ev-ref:only-child,
+.md-prose .md-ev-ref:first-child {
+  color: var(--o-ink);
+}
+
+.md-prose .md-ev-copy {
+  position: relative;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: inline-grid;
+  place-items: center;
+  width: var(--o-control-xs);
+  height: var(--o-control-xs);
+  cursor: pointer;
+}
+
+.md-prose .md-ev-copy > [class^=hero-] {
+  width: var(--o-sp-3_5);
+  height: var(--o-sp-3_5);
+}
+
+/* A table spans the column and reads as a table while each column gets
+   92 px; narrower, each row is a record (cols-N sets the threshold). */
+.md-prose .md-table {
+  container: md-table / inline-size;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--o-line);
+  border-radius: var(--o-radius-md);
+}
+
+.md-prose blockquote {
+  border-left: var(--o-sp-0_5) solid var(--o-line-strong);
+  padding-left: var(--o-sp-3);
+  color: var(--o-ink-2);
+}
+
+.md-prose hr {
+  border-color: var(--o-line);
+}
+
+.md-prose table {
+  border-collapse: collapse;
+  font-size: var(--o-fs-body);
+  line-height: var(--o-lh-body-sm);
+}
+
+.md-prose table {
+  width: 100%;
+}
+
+.md-prose :is(th, td) {
+  padding: var(--o-sp-1_5) var(--o-sp-3);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: break-word;
+  border-bottom: 1px solid var(--o-line);
+}
+
+.md-prose th {
+  font-size: var(--o-fs-caption);
+  line-height: var(--o-lh-caption);
+  font-weight: var(--o-weight-semibold);
+  color: var(--o-graphite);
+  background: var(--o-tray);
+}
+
+/* A reply streaming on this page (data-streaming) fades each new block and
+   list item in, opacity only, once, as it is inserted; a settled block keeps
+   its node and never fades again (ontic.web.threads.req.paced_page). */
+@media (prefers-reduced-motion: no-preference) {
+  .md-prose[data-streaming] > *,
+  .md-prose[data-streaming] > :is(ul, ol) > li {
+    transition: opacity var(--o-dur-block-in) var(--o-ease-out);
+
+    @starting-style {
+      opacity: 0;
+    }
+  }
+}
+
+/* Records: the first cell is the title, long cells one per line with their
+   label in front, short cells together on the last line in header order.
+   A table turns into records when its box gives a column less than 92 px;
+   9 or more columns are always records. */
+@container md-table (width < 184px) {
+  .md-prose .cols-2, .md-prose .cols-2 :is(tbody, tr, td) { display: block; }
+  .md-prose .cols-2 thead { display: none; }
+  .md-prose .cols-2 tr { display: flex; flex-wrap: wrap; column-gap: var(--o-sp-3); padding: var(--o-sp-2_5) var(--o-sp-3); border-bottom: 1px solid var(--o-line); }
+  .md-prose .cols-2 tr:last-child { border-bottom: 0; }
+  .md-prose .cols-2 td { flex: 1 1 100%; min-width: 0; padding: 0; border: 0; }
+  .md-prose .cols-2 td:first-child { font-weight: var(--o-weight-semibold); color: var(--o-ink); }
+  .md-prose .cols-2 td[data-label]::before { content: attr(data-label); margin-right: var(--o-sp-1_5); font-size: var(--o-fs-caption); color: var(--o-graphite); }
+  .md-prose .cols-2 td[data-short] { flex: 0 1 auto; order: 1; }
+}
+
+@container md-table (width < 276px) {
+  .md-prose .cols-3, .md-prose .cols-3 :is(tbody, tr, td) { display: block; }
+  .md-prose .cols-3 thead { display: none; }
+  .md-prose .cols-3 tr { display: flex; flex-wrap: wrap; column-gap: var(--o-sp-3); padding: var(--o-sp-2_5) var(--o-sp-3); border-bottom: 1px solid var(--o-line); }
+  .md-prose .cols-3 tr:last-child { border-bottom: 0; }
+  .md-prose .cols-3 td { flex: 1 1 100%; min-width: 0; padding: 0; border: 0; }
+  .md-prose .cols-3 td:first-child { font-weight: var(--o-weight-semibold); color: var(--o-ink); }
+  .md-prose .cols-3 td[data-label]::before { content: attr(data-label); margin-right: var(--o-sp-1_5); font-size: var(--o-fs-caption); color: var(--o-graphite); }
+  .md-prose .cols-3 td[data-short] { flex: 0 1 auto; order: 1; }
+}
+
+@container md-table (width < 368px) {
+  .md-prose .cols-4, .md-prose .cols-4 :is(tbody, tr, td) { display: block; }
+  .md-prose .cols-4 thead { display: none; }
+  .md-prose .cols-4 tr { display: flex; flex-wrap: wrap; column-gap: var(--o-sp-3); padding: var(--o-sp-2_5) var(--o-sp-3); border-bottom: 1px solid var(--o-line); }
+  .md-prose .cols-4 tr:last-child { border-bottom: 0; }
+  .md-prose .cols-4 td { flex: 1 1 100%; min-width: 0; padding: 0; border: 0; }
+  .md-prose .cols-4 td:first-child { font-weight: var(--o-weight-semibold); color: var(--o-ink); }
+  .md-prose .cols-4 td[data-label]::before { content: attr(data-label); margin-right: var(--o-sp-1_5); font-size: var(--o-fs-caption); color: var(--o-graphite); }
+  .md-prose .cols-4 td[data-short] { flex: 0 1 auto; order: 1; }
+}
+
+@container md-table (width < 460px) {
+  .md-prose .cols-5, .md-prose .cols-5 :is(tbody, tr, td) { display: block; }
+  .md-prose .cols-5 thead { display: none; }
+  .md-prose .cols-5 tr { display: flex; flex-wrap: wrap; column-gap: var(--o-sp-3); padding: var(--o-sp-2_5) var(--o-sp-3); border-bottom: 1px solid var(--o-line); }
+  .md-prose .cols-5 tr:last-child { border-bottom: 0; }
+  .md-prose .cols-5 td { flex: 1 1 100%; min-width: 0; padding: 0; border: 0; }
+  .md-prose .cols-5 td:first-child { font-weight: var(--o-weight-semibold); color: var(--o-ink); }
+  .md-prose .cols-5 td[data-label]::before { content: attr(data-label); margin-right: var(--o-sp-1_5); font-size: var(--o-fs-caption); color: var(--o-graphite); }
+  .md-prose .cols-5 td[data-short] { flex: 0 1 auto; order: 1; }
+}
+
+@container md-table (width < 552px) {
+  .md-prose .cols-6, .md-prose .cols-6 :is(tbody, tr, td) { display: block; }
+  .md-prose .cols-6 thead { display: none; }
+  .md-prose .cols-6 tr { display: flex; flex-wrap: wrap; column-gap: var(--o-sp-3); padding: var(--o-sp-2_5) var(--o-sp-3); border-bottom: 1px solid var(--o-line); }
+  .md-prose .cols-6 tr:last-child { border-bottom: 0; }
+  .md-prose .cols-6 td { flex: 1 1 100%; min-width: 0; padding: 0; border: 0; }
+  .md-prose .cols-6 td:first-child { font-weight: var(--o-weight-semibold); color: var(--o-ink); }
+  .md-prose .cols-6 td[data-label]::before { content: attr(data-label); margin-right: var(--o-sp-1_5); font-size: var(--o-fs-caption); color: var(--o-graphite); }
+  .md-prose .cols-6 td[data-short] { flex: 0 1 auto; order: 1; }
+}
+
+@container md-table (width < 644px) {
+  .md-prose .cols-7, .md-prose .cols-7 :is(tbody, tr, td) { display: block; }
+  .md-prose .cols-7 thead { display: none; }
+  .md-prose .cols-7 tr { display: flex; flex-wrap: wrap; column-gap: var(--o-sp-3); padding: var(--o-sp-2_5) var(--o-sp-3); border-bottom: 1px solid var(--o-line); }
+  .md-prose .cols-7 tr:last-child { border-bottom: 0; }
+  .md-prose .cols-7 td { flex: 1 1 100%; min-width: 0; padding: 0; border: 0; }
+  .md-prose .cols-7 td:first-child { font-weight: var(--o-weight-semibold); color: var(--o-ink); }
+  .md-prose .cols-7 td[data-label]::before { content: attr(data-label); margin-right: var(--o-sp-1_5); font-size: var(--o-fs-caption); color: var(--o-graphite); }
+  .md-prose .cols-7 td[data-short] { flex: 0 1 auto; order: 1; }
+}
+
+@container md-table (width < 736px) {
+  .md-prose .cols-8, .md-prose .cols-8 :is(tbody, tr, td) { display: block; }
+  .md-prose .cols-8 thead { display: none; }
+  .md-prose .cols-8 tr { display: flex; flex-wrap: wrap; column-gap: var(--o-sp-3); padding: var(--o-sp-2_5) var(--o-sp-3); border-bottom: 1px solid var(--o-line); }
+  .md-prose .cols-8 tr:last-child { border-bottom: 0; }
+  .md-prose .cols-8 td { flex: 1 1 100%; min-width: 0; padding: 0; border: 0; }
+  .md-prose .cols-8 td:first-child { font-weight: var(--o-weight-semibold); color: var(--o-ink); }
+  .md-prose .cols-8 td[data-label]::before { content: attr(data-label); margin-right: var(--o-sp-1_5); font-size: var(--o-fs-caption); color: var(--o-graphite); }
+  .md-prose .cols-8 td[data-short] { flex: 0 1 auto; order: 1; }
+}
+
+.md-prose table:not(.cols-1, .cols-2, .cols-3, .cols-4, .cols-5, .cols-6, .cols-7, .cols-8), .md-prose table:not(.cols-1, .cols-2, .cols-3, .cols-4, .cols-5, .cols-6, .cols-7, .cols-8) :is(tbody, tr, td) { display: block; }
+.md-prose table:not(.cols-1, .cols-2, .cols-3, .cols-4, .cols-5, .cols-6, .cols-7, .cols-8) thead { display: none; }
+.md-prose table:not(.cols-1, .cols-2, .cols-3, .cols-4, .cols-5, .cols-6, .cols-7, .cols-8) tr { display: flex; flex-wrap: wrap; column-gap: var(--o-sp-3); padding: var(--o-sp-2_5) var(--o-sp-3); border-bottom: 1px solid var(--o-line); }
+.md-prose table:not(.cols-1, .cols-2, .cols-3, .cols-4, .cols-5, .cols-6, .cols-7, .cols-8) tr:last-child { border-bottom: 0; }
+.md-prose table:not(.cols-1, .cols-2, .cols-3, .cols-4, .cols-5, .cols-6, .cols-7, .cols-8) td { flex: 1 1 100%; min-width: 0; padding: 0; border: 0; }
+.md-prose table:not(.cols-1, .cols-2, .cols-3, .cols-4, .cols-5, .cols-6, .cols-7, .cols-8) td:first-child { font-weight: var(--o-weight-semibold); color: var(--o-ink); }
+.md-prose table:not(.cols-1, .cols-2, .cols-3, .cols-4, .cols-5, .cols-6, .cols-7, .cols-8) td[data-label]::before { content: attr(data-label); margin-right: var(--o-sp-1_5); font-size: var(--o-fs-caption); color: var(--o-graphite); }
+.md-prose table:not(.cols-1, .cols-2, .cols-3, .cols-4, .cols-5, .cols-6, .cols-7, .cols-8) td[data-short] { flex: 0 1 auto; order: 1; }
+
+
+.md-prose tr:last-child td {
+  border-bottom: 0;
+}
+
+/* A thread's rhythm (docs/design/STYLE.md, Threads and prose): a gap-*
+   token between each pair of entries in #entries, so a list step is
+   smaller than a paragraph break, which is smaller than the break before
+   work, an object or a divider, which is smaller than a turn. A turn opens
+   above each of the owner's bubbles; two bubbles in a row, and two of the
+   agent's messages in a row, sit a paragraph apart. Entry markup carries
+   no margin of its own (the prose_literal_gap rule of the literals lint). */
+#entries > * + * {
+  margin-top: var(--o-gap-block);
+}
+
+#entries:has(> *) + #thread-pending:not(:empty),
+#entries > * + :has(> [data-entry=you]) {
+  margin-top: var(--o-gap-turn);
+}
+
+#entries:has(> :last-child > [data-entry=you]) + #thread-pending:not(:empty),
+#thread-pending > * + *,
+#entries > :has(> [data-entry=you]) + :has(> [data-entry=you]),
+#entries > :has(> [data-entry=agent]) + :has(> [data-entry=agent]:not([data-head])) {
+  margin-top: var(--o-gap-para);
+}
+
+/* A switch divider (ontic.web.threads.req.switch_dividers) is a turn
+   boundary: a turn's gap above it, a block's gap under it. */
+#entries > * + :has(> [data-entry=switch-divider]) {
+  margin-top: var(--o-gap-turn);
+}
+
+#entries:has(> :last-child > :is([data-entry=divider], [data-entry=switch-divider])) + #thread-pending:not(:empty),
+#entries > :has(> [data-entry=divider]) + *,
+#entries > :has(> [data-entry=switch-divider]) + * {
+  margin-top: var(--o-gap-block);
+}
+
+@media (width < 47.5625rem) {
+  #entries > * + * {
+    margin-top: var(--o-gap-block-phone);
+  }
+
+  #entries:has(> *) + #thread-pending:not(:empty),
+  #entries > * + :has(> [data-entry=you]) {
+    margin-top: var(--o-gap-turn-phone);
+  }
+
+  #entries:has(> :last-child > [data-entry=you]) + #thread-pending:not(:empty),
+  #thread-pending > * + *,
+  #entries > :has(> [data-entry=you]) + :has(> [data-entry=you]),
+  #entries > :has(> [data-entry=agent]) + :has(> [data-entry=agent]:not([data-head])) {
+    margin-top: var(--o-gap-para-phone);
+  }
+
+  #entries > * + :has(> [data-entry=switch-divider]) {
+    margin-top: var(--o-gap-turn-phone);
+  }
+
+  #entries:has(> :last-child > :is([data-entry=divider], [data-entry=switch-divider])) + #thread-pending:not(:empty),
+  #entries > :has(> [data-entry=divider]) + *,
+  #entries > :has(> [data-entry=switch-divider]) + * {
+    margin-top: var(--o-gap-block-phone);
+  }
+}
+
+/* A finished turn's run that holds only Copy reply sits right under the
+   reply; the button's own padding sets it off. The work row takes the
+   block gap under the last entry.
+
+   Copy reply is a quiet icon. On a desk that hovers, an older turn's
+   shows while its reply or its row is hovered or holds focus; the latest
+   turn's always shows, and so does every one on a touch screen. */
+@media (hover: hover) and (pointer: fine) {
+  #entries > :has(.o-copy-row):has(~ * .o-copy-row) .o-copy-row {
+    opacity: 0;
+    transition: opacity var(--o-dur-fast) var(--o-ease-out);
+  }
+
+  #entries > :has(.o-copy-row):has(~ * .o-copy-row):is(:hover, :focus-within) .o-copy-row,
+  #entries > :hover + :has(.o-copy-row) .o-copy-row {
+    opacity: 1;
+  }
+}
+
+#entries > * + :has(> [data-entry=run][data-bare]) {
+  margin-top: 0;
+}
+
+#work-row {
+  margin-top: var(--o-gap-block);
+}
+
+@media (width < 47.5625rem) {
+  #work-row {
+    margin-top: var(--o-gap-block-phone);
+  }
+}
+
+/* The subagent strip takes the block gap under the last entry once its
+   turn ends, and sits right under the work row while the turn runs. */
+#subagent-strip {
+  margin-top: var(--o-gap-block);
+}
+
+@media (width < 47.5625rem) {
+  #subagent-strip {
+    margin-top: var(--o-gap-block-phone);
+  }
+}
+
+#work-row + #subagent-strip {
+  margin-top: 0;
+}
+
+/* A run that ends a turn while the page shows it (data-fresh) fades in under
+   the reply, opacity only, once, as it is inserted (Layout C). */
+@media (prefers-reduced-motion: no-preference) {
+  #entries [data-entry=run][data-fresh] {
+    transition: opacity var(--o-dur-block-in) var(--o-ease-out);
+
+    @starting-style {
+      opacity: 0;
+    }
+  }
+}
+
+/* The turn's rows, its evidence row and the work row
+   (ThreadComponents.evidence_row/1, work_row/1): 32 px on the desk and a
+   44 px tap on the phone. From the hang breakpoint the glyph hangs in the
+   margin, as the agent's mark does, so the words sit on the text edge. */
+/* A council's card in its parent's thread (ontic.web.threads.req.council_card):
+   the topic and its lamp, which drops under it below 760 px, then each
+   member's row, a patch to its answer in the council drawer with a chevron
+   at its end, 44 px on the phone. The role and label rules reach only the
+   row's own words, so a lamp in the row keeps its kind's color. The rules live here so the card's markup stays small
+   (req.council_budget), and the card skips layout off screen. */
+.o-council {
+  content-visibility: auto;
+  max-width: var(--o-layout-object);
+  border: 1px solid var(--o-line);
+  border-radius: var(--o-radius-lg);
+  background: var(--o-raised);
+}
+
+.o-council > header {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--o-sp-1) var(--o-sp-3);
+  padding: var(--o-sp-2) var(--o-sp-3);
+  border-bottom: 1px solid var(--o-line);
+}
+
+.o-council > header > h3 {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--o-fs-body);
+  line-height: var(--o-lh-body-sm);
+  font-weight: 600;
+  color: var(--o-ink);
+}
+
+.o-council > ul {
+  padding-block: var(--o-sp-1);
+}
+
+.o-council-row {
+  display: flex;
+  align-items: center;
+  gap: var(--o-sp-2);
+  min-height: var(--o-control-sm);
+  padding: 0 var(--o-sp-3);
+  font-size: var(--o-fs-body);
+  line-height: var(--o-lh-body-sm);
+  color: var(--o-ink-2);
+  transition: background-color var(--o-dur-fast) var(--o-ease-out);
+}
+
+.o-council-row:hover {
+  background: var(--o-hover);
+}
+
+.o-council-row > span:not([class]) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.o-council-row > span:not([class]) > b {
+  font-weight: 600;
+  color: var(--o-ink);
+}
+
+.o-council-row > span:not([class]) > i {
+  margin-left: var(--o-sp-1);
+  font-style: normal;
+  color: var(--o-graphite);
+}
+
+.o-council-row > .hero-check-micro {
+  flex-shrink: 0;
+  width: calc(var(--spacing) * 4);
+  height: calc(var(--spacing) * 4);
+  color: var(--o-live-ink);
+}
+
+.o-council-row > .hero-chevron-right-micro {
+  flex-shrink: 0;
+  width: calc(var(--spacing) * 3.5);
+  height: calc(var(--spacing) * 3.5);
+  color: var(--o-icon);
+}
+
+@media (width < 47.5625rem) {
+  .o-council > header {
+    flex-direction: column;
+  }
+
+  .o-council-row {
+    min-height: var(--o-hit);
+  }
+}
+
+.o-row {
+  min-height: var(--o-control-sm);
+  margin-left: calc(var(--o-sp-2) * -1);
+  padding: 0 var(--o-sp-2);
+  line-height: var(--o-lh-body-sm);
+}
+
+@media (width < 47.5625rem) {
+  .o-row {
+    min-height: var(--o-hit);
+  }
+}
+
+@media (width >= 81rem) {
+  .o-row {
+    position: relative;
+    margin-left: calc(var(--o-sp-8) * -1);
+    padding-left: var(--o-sp-8);
+  }
+
+  .o-row .o-row-glyph {
+    position: absolute;
+    left: var(--o-sp-2);
+  }
+
+}
+
+/* Activity lines: the glyph, meta and chevron sit on the first text line. */
+.o-line .o-glyph {
+  margin-top: calc((var(--o-lh-meta) - var(--o-sp-4)) / 2);
+}
+
+.o-line .o-meta {
+  margin-top: calc((var(--o-lh-meta) - var(--o-lh-caption)) / 2);
+}
+
+.o-line .o-chev {
+  margin-top: calc((var(--o-lh-meta) - var(--o-sp-3_5)) / 2);
+}
+
+.o-live-dot {
+  animation: o-breathe var(--o-dur-pulse) var(--o-ease-in-out) infinite;
+  animation-play-state: var(--o-anim-state, running);
+}
+
+.animate-spin-slow {
+  animation-play-state: var(--o-anim-state, running);
+}
+
+:root[data-page-hidden="true"] :is(.o-live-dot, .animate-spin-slow) {
+  animation-play-state: paused;
+}
+
+@keyframes o-breathe {
+  50% { opacity: 0.45; }
+}
+
+/* A call line inside a run: on the phone the verb over the target, each one
+   line; on the desk one line, "verb prep target", truncating. */
+.o-call-row {
+  padding-block: var(--o-sp-1_5);
+  min-height: var(--o-hit);
+}
+
+@media (width >= 47.5625rem) {
+  .o-call-row {
+    padding-block: calc((var(--o-control-sm) - var(--o-lh-meta)) / 2);
+    min-height: 0;
+  }
+
+  .o-call .o-stack {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .o-call .o-v,
+  .o-call .o-tg {
+    display: inline;
+  }
+
+  .o-call .o-tg::before {
+    content: " ";
+  }
+
+  .o-call .o-er {
+    display: -webkit-box;
+    white-space: normal;
+  }
+}
+
+/* A strip that scrolls sideways on the phone fades at its right edge, so a
+   pill cut there reads as more to come (STYLE.md, Placement). The fade
+   sticks to the edge while the strip scrolls and takes no tap. */
+@media (width < 47.5625rem) {
+  .o-edge-fade::after {
+    content: "";
+    position: sticky;
+    right: 0;
+    flex: none;
+    align-self: stretch;
+    width: var(--o-sp-8);
+    background: linear-gradient(to right, transparent, var(--o-canvas));
+    pointer-events: none;
+  }
+
+  .o-sheet .o-edge-fade::after,
+  .bg-raised .o-edge-fade::after {
+    background: linear-gradient(to right, transparent, var(--o-raised));
+  }
+}
+
+/* A chip is 24 px in its line; on the phone a 44 px ring under it takes
+   the tap and no layout space. */
+.o-chip {
+  vertical-align: -0.35em;
+}
+
+@media (width < 47.5625rem) {
+  .o-chip::after {
+    content: "";
+    position: absolute;
+    inset: calc(var(--o-sp-2_5) * -1) calc(var(--o-sp-0_5) * -1);
+  }
+
+  .o-ghost {
+    position: relative;
+  }
+}
+
+/* Sheets and menus (Surfaces.sheet/1, menu/1) move on the motion tokens.
+   A JS command only flips data-state and these rules animate the change,
+   so no command carries a duration (the controls lint's js_duration rule),
+   and reduced motion stills them with everything else (below). A menu pops
+   in (animate-pop-in) and goes at once. A scrim fades in. On the phone a
+   sheet slides up as it shows, follows its grab bar between detents, and
+   one the browser holds (More) slides back down on dur-quick, its scrim
+   fading with it, before it leaves the layout (allow-discrete). A closing
+   sheet and its scrim take no tap while they slide away, so a tap meant
+   for the page under them lands there. */
+[data-state=closed] > .o-menu,
+.o-sheet[data-state=closed],
+.o-scrim:has(+ .o-sheet[data-state=closed]) {
+  display: none;
+  pointer-events: none;
+}
+
+.o-scrim {
+  animation: o-fade-in var(--o-dur-enter) var(--o-ease-out);
+}
+
+/* A sheet that is part of the page from the desk breakpoint (Surfaces.sheet/1,
+   desk :flow): the phone opens it, and on the desk its content always shows
+   where it stands. */
+@media (width >= 47.5625rem) {
+  .o-sheet.o-flow[data-state] {
+    display: contents;
+    pointer-events: auto;
+  }
+
+  /* Anchored desktop popovers (e.g. #thread-more) sit strictly above open or
+     docked drawers (layer-sheet: 40) and below toasts (layer-toast: 50). */
+  .o-sheet[data-anchor] {
+    z-index: 45;
+  }
+
+  /* Match desktop scrim enter/exit to desktop drawers and dialogs so scrim
+     and sheet arrive and leave together on --o-dur-fast. */
+  .o-scrim {
+    animation: o-fade-in var(--o-dur-fast) var(--o-ease-out);
+    transition-property: opacity, display;
+    transition-duration: var(--o-dur-fast);
+    transition-timing-function: var(--o-ease-out);
+    transition-behavior: allow-discrete;
+  }
+
+  .o-scrim:has(+ .o-sheet[data-state=closed]) {
+    opacity: 0;
+    transition-timing-function: var(--o-ease-in);
+  }
+
+  /* Desktop drawers glide smoothly on --o-dur-fast / --o-ease-out, opaque on frame 1. */
+  .o-sheet.o-drawer:not([data-keys-dialog]) {
+    animation: o-drawer-in var(--o-dur-fast) var(--o-ease-out);
+    transition-property: transform, display;
+    transition-duration: var(--o-dur-fast);
+    transition-timing-function: var(--o-ease-out);
+    transition-behavior: allow-discrete;
+  }
+
+  .o-sheet.o-drawer:not([data-keys-dialog])[data-state=closed] {
+    transform: translateX(100%);
+    transition-timing-function: var(--o-ease-in);
+  }
+
+  .o-sheet.o-drawer.o-drawer-closing:not([data-keys-dialog]) {
+    animation: o-drawer-out var(--o-dur-press) var(--o-ease-in) forwards;
+    pointer-events: none;
+  }
+
+  .o-scrim:has(+ .o-sheet.o-drawer.o-drawer-closing:not([data-keys-dialog])) {
+    animation: o-fade-out var(--o-dur-press) var(--o-ease-in) forwards;
+    pointer-events: none;
+  }
+
+  /* Centered dialogs (Watch PR, palette, shortcuts) stay 100% opaque on frame 1
+     so page text never bleeds through. */
+  .o-sheet.o-dialog,
+  .o-sheet[data-keys-dialog],
+  #watch-pr-sheet {
+    animation: o-dialog-in var(--o-dur-fast) var(--o-ease-out);
+    transition-property: transform, display;
+    transition-duration: var(--o-dur-fast);
+    transition-timing-function: var(--o-ease-out);
+    transition-behavior: allow-discrete;
+  }
+
+  .o-sheet.o-dialog[data-state=closed],
+  .o-sheet[data-keys-dialog][data-state=closed] {
+    transform: scale(0.98);
+    transition-timing-function: var(--o-ease-in);
+  }
+}
+
+@media (width >= 78rem) {
+  .o-sheet.o-inline {
+    animation: none;
+    transition: none;
+  }
+}
+
+@media (width < 47.5625rem) {
+  .o-sheet {
+    transition-property: height, translate, display;
+    transition-duration: var(--o-dur-quick);
+    transition-timing-function: var(--o-ease-out);
+    transition-behavior: allow-discrete;
+    animation: o-sheet-in var(--o-dur-enter) var(--o-ease-out);
+  }
+
+  .o-sheet[data-state=closed] {
+    translate: 0 100%;
+    transition-timing-function: var(--o-ease-in);
+  }
+
+  .o-scrim {
+    transition-property: opacity, display;
+    transition-duration: var(--o-dur-quick);
+    transition-timing-function: var(--o-ease-in);
+    transition-behavior: allow-discrete;
+  }
+
+  .o-scrim:has(+ .o-sheet[data-state=closed]) {
+    opacity: 0;
+  }
+
+  /* A preopen sheet (Surfaces.sheet/1, Inspector's stand-in) shows from
+     the tap that names it as LiveView's loading target, sliding up before
+     the server answers (docs/design/STYLE.md, Phone sheets), until they
+     close it while it waits (data-cancelled). revert-layer hands display
+     back to its own flex or grid utility. */
+  .o-sheet[data-preopen].phx-click-loading:not([data-cancelled]) {
+    display: revert-layer;
+    translate: none;
+    pointer-events: auto;
+  }
+
+  .o-scrim:has(+ .o-sheet[data-preopen].phx-click-loading:not([data-cancelled])) {
+    display: block;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* The sheet the server renders over that stand-in (stand_in) is already in
+     place: it neither slides nor fades in, and the stand-in and its scrim
+     leave at once under it. */
+  .o-sheet[data-handoff],
+  .o-scrim:has(+ .o-sheet[data-handoff]) {
+    animation: none;
+  }
+
+  .o-sheet[data-handed],
+  .o-scrim:has(+ .o-sheet[data-handed]) {
+    transition: none;
+  }
+
+  /* A sheet pushed over another (stacked) opens at that sheet's detent
+     without growing into it from its own. */
+  .o-sheet[data-stacked]:not([data-settled]) {
+    transition-property: translate, display;
+  }
+}
+
+/* A sheet waiting on the server it opened for is not pending work: it
+   keeps full strength while LiveView's loading class sits on it. */
+.o-sheet[data-preopen].phx-click-loading:not([data-cancelled]) {
+  opacity: 1;
+}
+
+/* On the phone the diff and the artifacts open from Session info, right
+   under Find in this thread, so More keeps one way there and the header
+   keeps its room for the title (OnticWeb.DiffDrawer, OnticWeb.ArtifactsDrawer). */
+@media (width < 47.5625rem) {
+  #thread-more #diff-drawer-toggle {
+    display: none;
+  }
+
+  #session-info > #thread-find-phone ~ :not(#diff-drawer-phone, #artifacts-phone) {
+    order: 1;
+  }
+}
+
+/* The diff drawer's wide view, an expanded widget and the annotator on
+   the desk: the wide layout, never past the window. */
+@media (width >= 47.5625rem) {
+  .o-sheet.o-diff-wide,
+  .o-sheet.o-wide-drawer {
+    width: min(var(--o-layout-wide), 100%);
+  }
+}
+
+@keyframes o-fade-in {
+  from { opacity: 0; }
+}
+
+@keyframes o-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes o-sheet-in {
+  from { transform: translateY(var(--o-sp-18)); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+@keyframes o-drawer-in {
+  from { transform: translateX(var(--o-sp-8)); }
+  to { transform: none; }
+}
+
+@keyframes o-drawer-out {
+  from { transform: none; opacity: 1; }
+  to { transform: translateX(var(--o-sp-8)); opacity: 0; }
+}
+
+@keyframes o-dialog-in {
+  from { transform: translateY(calc(var(--o-sp-1) * -1)) scale(0.985); }
+  to { transform: none; }
+}
+
+/* What the Reveal hook brought into view (Surfaces.reveal/1) rings once
+   in the focus color, and the ring settles away. */
+.o-reveal {
+  animation: o-reveal var(--o-dur-flash) var(--o-ease-out);
+}
+
+/* Find in this thread marks the words that matched in the entry it landed
+   on as a selection: canvas on an ink fill (ThreadComponents.thread_find/1). */
+::highlight(thread-find-other) {
+  background-color: var(--o-turn-flash);
+  color: var(--o-ink);
+}
+
+::highlight(thread-find) {
+  background-color: var(--o-ink);
+  color: var(--o-canvas);
+}
+
+@keyframes o-reveal {
+  from, 40% { box-shadow: 0 0 0 var(--o-sp-0_5) var(--o-focus); }
+  to { box-shadow: 0 0 0 0 var(--o-focus); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .o-live-dot { animation: none; }
+}
+
+/* Keep focused or revealed thread and session content clear of the sticky
+   #composer-dock without setting scroll-padding-bottom on #main itself:
+   #composer-dock sits inside #main at bottom: 0, so scroll-padding-bottom on
+   #main traps #composer-input's caret inside the padded band and marches #main
+   downward on focus and on every keystroke. */
+#thread-body,
+#thread-body *,
+#turns,
+#turns * {
+  scroll-margin-bottom: var(--o-dock-h, 0px);
+}
+
+#composer:not([data-running="true"][data-sendable="false"][data-uploading="false"]) #composer-stop,
+#composer[data-running="true"][data-sendable="false"][data-uploading="false"] #composer-send {
+  display: none;
+}
+
+/* The composer's quick switches (ontic.web.threads.req.composer_switch)
+   sit on the card's bottom edge, so the field takes the first row whole.
+   The rule reads the switches' presence, not a class on the field, whose
+   container LiveView leaves alone. Their menus open upward from the card,
+   not the trigger, so the list stands a sp-2 gap above the card's top edge
+   and never covers the field. On the desk each list keeps its trigger's
+   left edge (its static position, with left and right auto) and grows as
+   wide as its longest item. */
+#composer-card {
+  position: relative;
+}
+
+#composer-reopen {
+  display: none;
+  border-radius: var(--o-radius-full);
+}
+
+/* What stands above the card takes a dock row only while it shows. */
+#composer-above:not(:has(> *)) {
+  display: none;
+}
+
+@media (width < 47.5625rem) {
+  #composer-dock[data-collapsed] #composer {
+    display: none;
+  }
+
+  #composer-dock[data-collapsed] #composer-reopen {
+    display: flex;
+    min-height: var(--o-hit);
+    margin-inline: auto;
+  }
+}
+
+#composer-card:has(#composer-switch),
+#composer-card[data-controls] {
+  flex-wrap: wrap;
+}
+
+#composer-card:has(#composer-switch) #composer-field,
+#composer-card[data-controls] #composer-field {
+  flex: 1 0 100%;
+  flex-basis: 100%;
+  padding-top: var(--o-sp-1_5);
+  padding-right: var(--o-sp-2_5);
+}
+
+#composer-switch > [data-kind=menu] {
+  position: static;
+}
+
+#composer-switch .o-menu {
+  left: auto;
+  right: auto;
+  inset-inline: auto;
+  bottom: 100%;
+  margin-bottom: var(--o-sp-2);
+  width: max-content;
+  min-width: calc(var(--o-spacing) * 60);
+  max-width: var(--o-layout-pop);
+}
+
+/* On the desk the quota gauge follows the switches on the card's bottom
+   row: the switches take their own width, the gauge sits a switch gap
+   after them, and Attach and Send stay right. */
+@media (width >= 47.5625rem) {
+  #composer-card:has(#composer-quota-slot) #composer-switch {
+    flex: 0 1 auto;
+  }
+
+  #composer-switch + #composer-quota-slot {
+    margin-left: calc(var(--o-sp-1_5) * -1);
+    margin-right: auto;
+  }
+}
+
+/* On the phone the card reads as two rows: what they write with Send or
+   Stop beside it, then #composer-tools, one row that never wraps. The
+   switches give way first, the model's short name truncating, so the quota
+   gauge, commands and Attach keep their place beside them. */
+@media (width < 47.5625rem) {
+  #composer-card:has(> #composer-tools > :not(input)) {
+    flex-wrap: wrap;
+  }
+
+  #composer-card:has(> #composer-tools > :not(input)) #composer-field {
+    order: -2;
+    flex: 1 0 calc(100% - var(--o-hit) - var(--o-sp-2));
+    padding-top: var(--o-sp-1_5);
+  }
+
+  #composer-card:has(> #composer-tools > :not(input)) :is(#composer-send, #composer-stop) {
+    order: -1;
+  }
+
+  /* The switches take what the gauge, commands and Attach leave, so they
+     never push those onto a row of their own; only the context cue, which
+     takes its own row (context_headroom/1), sits under them. */
+  #composer-tools:has(> :not(input)) {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    min-width: 0;
+    align-items: center;
+    gap: var(--o-sp-1);
+    container: composer-tools / inline-size;
+  }
+
+  #composer-tools > #composer-switch {
+    flex: 1 1 0;
+    min-width: 0;
+    margin-left: calc(var(--o-sp-0_5) * -1);
+  }
+
+  #composer-tools > :is(#composer-slash, #composer-add-image) {
+    flex: none;
+  }
+
+  /* A worker's or helper's thread has no switch: its commands and Attach
+     stand at the right, under Send. */
+  #composer-tools:not(:has(> #composer-switch)) {
+    justify-content: flex-end;
+  }
+
+  #composer-tools > #composer-slash ~ #composer-add-image {
+    margin-left: var(--o-sp-1);
+  }
+
+  /* The gauge reads its share and window here; the bar and its pace tick
+     wait in the sheet it opens. */
+  #composer-quota [data-quota-meter] > :first-child {
+    display: none;
+  }
+
+  #composer-fast .o-menu {
+    left: 0;
+    right: 0;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+  }
+
+  /* The triggers draw tight, so the model's short name keeps what room the
+     effort, the gauge and the buttons leave. */
+  #composer-switch > [data-kind=menu] > button,
+  #composer-quota {
+    gap: var(--o-sp-0_5);
+    padding-inline: var(--o-sp-0_5);
+  }
+
+  #composer-switch > [data-kind=menu] > button > [class*=hero-chevron] {
+    width: calc(var(--o-spacing) * 3);
+    height: calc(var(--o-spacing) * 3);
+  }
+
+  #composer-switch #composer-fast {
+    padding-inline: var(--o-sp-2);
+  }
+}
+
+/* On a narrow phone, or beside Fast, the effort switch draws its barbell
+   alone, so the model keeps its mark and chevron on the one tools row; its
+   label and its sheet still name the level. */
+@container composer-tools (width < 19rem) {
+  #composer-effort-picker-button > [data-effort-glyph] {
+    display: block;
+  }
+
+  #composer-effort-picker-button > [data-effort-word] {
+    display: none;
+  }
+}
+
+/* Beside Fast on a 320 px phone the gauge reads its share alone, the model
+   its mark and domain, and Fast draws tighter, so each trigger keeps its
+   chevron inside it; the aria-labels and the sheets still name the window
+   and the model. */
+@container composer-tools (width < 19rem) {
+  #composer-tools:has(#composer-fast)
+    :is(#composer-quota [data-quota-meter] > :last-child, #composer-model-picker-button > [data-model-word]) {
+    display: none;
+  }
+
+  #composer-tools #composer-switch #composer-fast {
+    padding-inline: var(--o-sp-1_5);
+  }
+}
+
+@container composer-tools (width < 23rem) {
+  #composer-switch:has(#composer-fast) #composer-effort-picker-button > [data-effort-glyph] {
+    display: block;
+  }
+
+  #composer-switch:has(#composer-fast) #composer-effort-picker-button > [data-effort-word] {
+    display: none;
+  }
+}
+
+/* The composer's field grows with its text without reading layout
+   (ontic.web.threads.req.typing_off_layout). Its hook writes the text into
+   data-value; a hidden twin after the field holds the same text in the same
+   cell, so the grid row takes the twin's height, up to 60 spacing units, and
+   past that the field scrolls. The trailing space keeps a last empty line. */
+.o-grow {
+  display: grid;
+}
+
+.o-grow::after {
+  content: attr(data-value) " ";
+  visibility: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: hidden;
+}
+
+.o-grow > textarea,
+.o-grow::after {
+  grid-area: 1 / 1 / 2 / 2;
+  min-width: 0;
+  max-height: calc(var(--spacing) * 60);
+  padding-block: var(--o-sp-1_5);
+}
+
+:root[data-keyboard-open] #shell {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--o-vv-top);
+  height: var(--o-vv-h);
+}
+
+:root[data-keyboard-open] #tabbar {
+  display: none;
+}
+
+:root[data-keyboard-open] #composer-dock.pb-safe {
+  padding-bottom: var(--o-sp-1);
+}
+
+:root[data-keyboard-open] #composer-grow > textarea,
+:root[data-keyboard-open] #composer-grow::after {
+  max-height: calc(2 * var(--o-sp-1_5) + round(down,
+    min(var(--spacing) * 60, var(--o-vv-h, 100dvh) * 0.3) - 2 * var(--o-sp-1_5), 1lh));
+}
+
+:root[data-keyboard-open] #composer-quota-slot:not(:has(> #composer-quota:is([data-level="near"], [data-level="used_up"]))) {
+  display: none;
+}
+
+/* While they type on a touch keyboard, a phone in either orientation, the
+   conversation keeps the room the keyboard leaves: the header's Run free
+   pill and guard with the dots before them, the worker's status under the
+   header and the workers above the card step aside until it closes. */
+:root[data-keyboard-open] :is(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above),
+:root[data-keyboard-open] :has(+ :is(#thread-autonomy-pill, #thread-guard)) {
+  display: none;
+}
+
+/* While offline nothing on the page is live and no tap reaches the server:
+   live dots stop breathing and lose their glow, and a shared control that
+   sends an event dims and takes no tap. <.button> carries data-intent; the
+   icon button, the switch, the segmented choice and a menu's items carry
+   data-control. An event is a plain phx-click or a JS command that pushes.
+   Rows that only move around the page, and a control whose JS command only
+   moves things on the page, stay as they are. */
+:root[data-offline] :is(.o-live-dot, .shadow-glow-live) {
+  animation: none;
+  box-shadow: none;
+}
+
+:root[data-offline] #main :is([data-intent], [data-control])[phx-click]:is(:not([phx-click^="["]), [phx-click*='["push"']) {
+  pointer-events: none;
+  opacity: 0.4;
+}
+
+/* Make LiveView wrapper divs transparent for layout */
+[data-phx-session], [data-phx-teleported-src] { display: contents }
+
+/* A look change eases colors over instead of jumping (the LookStyle hook). */
+html.look-changing *, html.look-changing *::before, html.look-changing *::after {
+  transition: color var(--o-dur-look) var(--o-ease-out), background-color var(--o-dur-look) var(--o-ease-out),
+    border-color var(--o-dur-look) var(--o-ease-out), fill var(--o-dur-look) var(--o-ease-out),
+    stroke var(--o-dur-look) var(--o-ease-out), box-shadow var(--o-dur-look) var(--o-ease-out) !important;
+}
+
+/* Instant theme flip: suppress transitions for one frame so cards, inputs,
+   buttons and surfaces repaint together with zero checkerboard flash. */
+:root[data-theme-switching="true"] *,
+:root[data-theme-switching="true"] *::before,
+:root[data-theme-switching="true"] *::after {
+  transition-duration: 0s !important;
+  animation-duration: 0s !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
+  }
+}
+
+.o-chart {
+  content-visibility: auto;
+  min-inline-size: 0;
+  padding: calc(var(--spacing) * 3);
+  border: 1px solid var(--o-line);
+  border-radius: var(--o-radius-lg);
+  background: var(--o-canvas);
+  color: var(--o-ink);
+  font-size: var(--o-fs-meta);
+}
+
+.o-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--o-gap-item);
+  margin-block-end: var(--o-gap-item);
+}
+
+.o-chart-head figcaption {
+  overflow-wrap: anywhere;
+  font-weight: var(--o-weight-semibold);
+}
+
+.o-chart-head [role=radiogroup] { flex: none; }
+
+.o-chart-axis, .o-chart-x-axis, .o-chart-y-axis {
+  color: var(--o-graphite);
+  font-variant-numeric: tabular-nums;
+}
+
+.o-chart-axis { margin-block: var(--o-gap-item); }
+
+.o-chart-bars {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(calc(var(--spacing) * 8), auto);
+  column-gap: calc(var(--spacing) * 2);
+}
+
+.o-chart-bar {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-block-size: calc(var(--spacing) * 6);
+}
+
+.o-chart-bar span {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.o-chart-bar span:nth-child(2) {
+  position: relative;
+  block-size: calc(var(--spacing) * 2);
+  border-block-end: 1px solid var(--o-line);
+}
+
+.o-chart-bar span:last-child {
+  max-inline-size: calc(var(--spacing) * 18);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.o-chart-bar i {
+  position: absolute;
+  block-size: 100%;
+  border-radius: var(--o-radius-sm);
+}
+
+.o-series-0 { --series: var(--o-chart-series-1); }
+.o-series-1 { --series: var(--o-chart-series-2); }
+.o-series-2 { --series: var(--o-chart-series-3); }
+.o-series-3 { --series: var(--o-chart-series-4); }
+
+.o-chart-bar i, .o-chart-key i {
+  background: var(--series);
+}
+
+.o-chart-bar .o-series-1, .o-chart-key .o-series-1 {
+  background: repeating-linear-gradient(90deg, var(--series) 0 calc(var(--spacing) * 2), transparent calc(var(--spacing) * 2) calc(var(--spacing) * 3));
+}
+.o-chart-bar .o-series-2, .o-chart-key .o-series-2 {
+  background: repeating-linear-gradient(90deg, var(--series) 0 var(--spacing), transparent var(--spacing) calc(var(--spacing) * 2));
+}
+.o-chart-bar .o-series-3, .o-chart-key .o-series-3 {
+  background: repeating-linear-gradient(90deg, var(--series) 0 calc(var(--spacing) * 2), transparent calc(var(--spacing) * 2) calc(var(--spacing) * 3), var(--series) calc(var(--spacing) * 3) calc(var(--spacing) * 4), transparent calc(var(--spacing) * 4) calc(var(--spacing) * 5));
+}
+
+.o-chart-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--o-gap-item);
+  margin-block-start: var(--o-gap-item);
+}
+
+.o-chart-key li {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 1);
+}
+
+.o-chart-key i {
+  inline-size: calc(var(--spacing) * 4);
+  block-size: calc(var(--spacing) * 2);
+}
+
+.o-chart-line-layout {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: calc(var(--spacing) * 2);
+}
+
+.o-chart-line-layout[data-series-labels] {
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr) minmax(0, 22%);
+}
+
+.o-chart-y-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  block-size: calc(var(--spacing) * 48);
+  max-inline-size: calc(var(--spacing) * 16);
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+
+.o-chart-y-axis span:first-child { transform: translateY(-50%); }
+.o-chart-y-axis span:nth-child(2) { transform: translateY(50%); }
+.o-chart-y-axis[data-flat] { justify-content: center; }
+.o-chart-y-axis[data-flat] span:first-child { transform: none; }
+
+.o-chart-y-ticks line {
+  stroke: var(--o-line-strong);
+  vector-effect: non-scaling-stroke;
+}
+
+.o-chart-line-plot svg {
+  display: block;
+  inline-size: 100%;
+  block-size: calc(var(--spacing) * 48);
+  overflow: visible;
+  box-shadow: 0 1px var(--o-line-strong);
+}
+
+.o-chart-line-plot polyline {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: calc(var(--spacing) / 2);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.o-chart-line-plot circle { fill: var(--series); }
+
+.o-chart-line-plot polyline.o-series-1 { stroke-dasharray: calc(var(--spacing) * 2) var(--spacing); }
+.o-chart-line-plot polyline.o-series-2 { stroke-dasharray: calc(var(--spacing) / 2) var(--spacing); }
+.o-chart-line-plot polyline.o-series-3 {
+  stroke-dasharray: calc(var(--spacing) * 2) var(--spacing) calc(var(--spacing) / 2) var(--spacing);
+}
+
+.o-chart-x-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: calc(var(--spacing) * 2);
+  overflow-wrap: anywhere;
+}
+
+.o-chart-end-labels {
+  position: relative;
+  block-size: calc(var(--spacing) * 48);
+}
+
+.o-chart-end-label {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing);
+  max-inline-size: 100%;
+  overflow: hidden;
+  transform: translateY(-50%);
+}
+
+.o-chart-end-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.o-chart-end-label i {
+  flex: none;
+  inline-size: calc(var(--spacing) * 2);
+  block-size: calc(var(--spacing) * 2);
+  background: var(--series);
+  border-radius: var(--o-radius-full);
+}
+
+.o-chart-end-label.o-series-1 i { border-radius: 0; }
+.o-chart-end-label.o-series-2 i { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.o-chart-end-label.o-series-3 i { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+
+@media (width < 40rem) {
+  .o-chart-line-layout[data-series-labels] {
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  }
+
+  .o-chart-end-labels {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--o-gap-item);
+    block-size: auto;
+  }
+
+  .o-chart-end-label {
+    position: static;
+    overflow: visible;
+    transform: none;
+  }
+
+  .o-chart-end-label span {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+.o-chart-table {
+  inline-size: 100%;
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.o-chart-table th, .o-chart-table td {
+  padding: var(--spacing);
+  text-align: start;
+  vertical-align: top;
+  border-block-end: 1px solid var(--o-line);
+}
+
+.o-chart-table :is(th, td):last-child { text-align: end; }
+
+/* A thread group's rows (OnticWeb.Rail.group_tree/1) hang off one curved
+   line on the line token that runs down from under the heading's fold
+   control, with an elbow toward the middle of each thread row. The elbow
+   stops short of the row, so the current row's leading bar never crosses
+   it. Decoration only: it takes no pointer and no layer. */
+.o-group-rows {
+  margin-inline-start: calc(var(--o-sp-4) - 1px);
+  padding-inline-start: var(--o-sp-3);
+}
+
+.o-group-member { position: relative; display: flow-root; }
+
+.o-group-member::before,
+.o-group-member:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--o-sp-3) * -1);
+  inset-block-start: 0;
+  border-inline-start: 1.5px solid var(--o-line);
+  pointer-events: none;
+}
+
+.o-group-member::before {
+  inline-size: calc(var(--o-sp-3) - var(--o-sp-1));
+  block-size: calc(var(--o-sp-1) + var(--o-sp-2) + var(--o-av-40) / 2);
+  border-block-end: 1.5px solid var(--o-line);
+  border-end-start-radius: var(--o-radius-md);
+}
+
+.o-group-member:not(:last-child)::after { inset-block-end: 0; }
+
+/* The turn spine (ThreadComponents.thread_rail/1): a strip of ticks in the
+   margin left of the thread's lane, from under the header to above the
+   dock. A prompt is a short icon tick, a switch a longer one in its
+   harness's color, a pending ask or hold an outlined turn-ink diamond, as
+   its text lamp draws it. The turn in view grows to the longest tick in
+   ink (a diamond fills with ink), so it never reads by color alone. Ticks share the strip's height
+   and shrink their pitch as a thread grows. Widths ease on dur-quick,
+   which reduced motion zeroes. */
+.o-rail-track {
+  height: calc(100dvh - var(--o-row-lg) - var(--o-dock-h, 0px) - var(--o-sp-8));
+}
+
+.o-rail-row {
+  display: flex;
+  flex: 0 1 var(--o-sp-3);
+  min-height: 0;
+  align-items: center;
+  padding-inline-start: var(--o-sp-1);
+  border-radius: var(--o-radius-full);
+  cursor: pointer;
+}
+
+.o-rail-row > i {
+  display: block;
+  inline-size: var(--o-sp-2);
+  block-size: 2px;
+  border-radius: var(--o-radius-full);
+  background-color: var(--o-icon);
+  transition: inline-size var(--o-dur-quick) var(--o-ease-out),
+    background-color var(--o-dur-quick) var(--o-ease-out),
+    border-color var(--o-dur-quick) var(--o-ease-out);
+}
+
+/* The hovered tick, the one its card speaks for, sits on a hover pill and
+   grows a step, still short of the current tick's ink. */
+.o-rail-row:hover { background-color: var(--o-hover); }
+.o-rail-row:not([data-current]):hover > i[data-kind=you] { inline-size: var(--o-sp-3); }
+.o-rail-row:not([data-current]):hover > i[data-kind=switch] { inline-size: calc(var(--o-sp-3) + 2px); }
+
+.o-rail-row > i[data-kind=switch] { inline-size: var(--o-sp-3); }
+.o-rail-row > i[data-harness=claude] { background-color: var(--o-harness-claude); }
+.o-rail-row > i[data-harness=codex] { background-color: var(--o-harness-codex); }
+.o-rail-row > i[data-harness=antigravity] { background-color: var(--o-harness-antigravity); }
+.o-rail-row > i[data-harness=grok] { background-color: var(--o-harness-grok); }
+
+.o-rail-row > i[data-kind=hold] {
+  inline-size: var(--o-sp-2);
+  block-size: var(--o-sp-2);
+  margin-inline-start: 1.5px;
+  border: 1.5px solid var(--o-turn-ink);
+  border-radius: var(--o-radius-2xs);
+  background-color: transparent;
+  rotate: 45deg;
+}
+
+.o-rail-row[data-current] > i { inline-size: var(--o-sp-4); background-color: var(--o-ink); }
+/* What waits keeps its turn ink in view: the diamond fills, so it still
+   reads as current without turning into a prompt's ink. */
+.o-rail-row[data-current] > i[data-kind=hold] {
+  inline-size: var(--o-sp-2);
+  border-color: var(--o-turn-ink);
+  background-color: var(--o-turn-ink);
+}
+
+/* Hover has no meaning on a touch screen: the card shows only where a
+   pointer hovers. */
+@media (hover: none) {
+  .o-rail [data-peek] { display: none; }
+}
+
+/* The turn index's rows scroll inside the desk popover, above the dock,
+   and on the phone clear the home indicator with room to spare, so the
+   last row, often what waits on them, never sits cut at the sheet's edge. */
+.o-turn-index {
+  padding-bottom: calc(var(--o-sp-5) + env(safe-area-inset-bottom));
+}
+
+@media (width >= 47.5625rem) {
+  .o-turn-index {
+    max-height: calc(100dvh - var(--o-row-lg) - var(--o-dock-h, 0px) - var(--o-sp-8) * 3);
+    padding-bottom: var(--o-sp-2);
+  }
+}
+
+/* A switch divider's hairlines (ThreadComponents.entry/1, :switch) fade in
+   toward the words in the harness's color, softened toward the line color
+   so every harness reads at one calm weight. The right one is mirrored. */
+.o-switch-line {
+  background-image: linear-gradient(to right, transparent, color-mix(in srgb, currentColor var(--o-mix-person-ring), var(--o-line)));
+}
+
+/* At 1120px the 56px toolbar, 480px rail and 360px Inspector leave 224px for the thread. */
+@media (min-width: 70rem) {
+  #thread[data-inspector-open] {
+    margin-inline-end: var(--o-layout-drawer);
+  }
+
+  .o-scrim:has(+ .o-inspector) {
+    display: none;
+  }
+
+  .o-inspector {
+    box-shadow: none;
+  }
+}
+
+/* Search arrives through a portal, sometimes after the usage reading. */
+@media (width < 47.5625rem) {
+  #thread-header > :is(#usage-rings, #inspector-toggle, #ledger-attention, #thread-more-toggle) {
+    order: 1;
+  }
+
+  #thread-header > :is(#inspector-toggle, #ledger-attention) {
+    min-width: var(--o-hit);
+    padding-inline: var(--o-sp-0_5);
+  }
+
+  #thread-header #thread-state {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  #thread-header #thread-mark {
+    margin-inline-end: var(--o-sp-2);
+  }
+}
+
+@media (width < 23rem) {
+  #thread-header {
+    padding-inline: var(--o-sp-0_5);
+  }
+
+  #thread-header #thread-mark {
+    display: none;
+  }
+
+  #thread-header #thread-back {
+    max-width: var(--o-hit);
+    margin-inline-start: 0;
+  }
+}
+
+@media (width >= 47.5625rem) {
+  #thread-find-input {
+    max-width: 20rem;
+  }
+}
+
+/* The rail and Inspector can leave less than the mark's 36px gutter. */
+#thread-col {
+  container-type: inline-size;
+}
+
+@container (width < 61.5rem) {
+  #entries .hang\:block {
+    display: none;
+  }
+
+  #entries .hang\:hidden {
+    display: block;
+  }
+}
+
+/* The upload input hands each slot to LiveView after preparation. */
+#composer-shelf:not(:has(li, [role=alert])) {
+  display: none;
+}
+
+#composer-shelf :is(li, #composer-image-error, #composer-chips-pdf-note) {
+  flex: none;
+  width: min(100%, calc(var(--o-hit) * 6));
+  height: calc(var(--o-hit) + var(--o-sp-5));
+}
+
+#composer-shelf li > :is(div, span):has(> .truncate) {
+  flex: 1;
+}
+
+#composer-shelf progress {
+  display: block;
+  width: 100%;
+  height: var(--o-sp-1);
+  accent-color: var(--o-ink);
+}
+
+#composer-shelf li [role=alert] {
+  max-height: var(--o-hit);
+  overflow-y: auto;
+}
+
+#entries :is(.md-prose, [data-bubble], [data-system-body], [data-sent-body]).o-reveal {
+  border-radius: var(--o-radius-md);
+}
+
+.o-viewer-image {
+  max-block-size: calc(100dvh - var(--o-hit) * 3);
+}
+
+#council-room [data-panes][data-focused] > article {
+  flex-basis: 100%;
+}
+
+#council-room [data-panes] > article {
+  flex-grow: 1;
+}
+
+#pm-reader {
+  max-height: calc(var(--o-vv-h, 100dvh) * 0.4);
+}
+
+:root[data-keyboard-open] #pm-reader {
+  max-height: min(22dvh, calc(var(--o-vv-h, 100dvh) * 0.23));
+}

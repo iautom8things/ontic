@@ -1,0 +1,43 @@
+{
+  "cases": [
+    {
+      "body": {
+        "kind": "text",
+        "text": "Zuri, the poller fix ships Thursday."
+      },
+      "digest": "sha256:95111c1a3fa298f398fe7e33eca1c111e089f796ac828738b5f128c2bf9d1b5a",
+      "editor": [],
+      "mount": "mcpd-selftest",
+      "send_at": null,
+      "target": "mcpd-selftest",
+      "tool": "gated_echo"
+    },
+    {
+      "body": null,
+      "digest": "sha256:449022a836f03ecd8dc042130ff637ba168dfc94cce42842dfa89c0cd3aa5c83",
+      "editor": [
+        {
+          "name": "body",
+          "value": "The fix ships Thursday."
+        }
+      ],
+      "mount": "jira",
+      "send_at": null,
+      "target": "ABC-1",
+      "tool": "jira_add_comment"
+    },
+    {
+      "body": {
+        "kind": "elixir",
+        "text": ":queue.len(queue)"
+      },
+      "digest": "sha256:92937ddb491900a757ef74d4296598e0643281326cad87d54b10b7a0b30ee2db",
+      "editor": [],
+      "mount": "shell-mcp",
+      "send_at": null,
+      "target": "arn:aws:eks:us-east-1:000000000000:cluster/annex-prod",
+      "tool": "eval"
+    }
+  ],
+  "encoding": "sha256 of a length-prefixed encoding of mount, tool, target, body kind and text (or an empty marker), editable name and value pairs sorted by name, and send_at (or an empty marker). Ontic never computes it: it sends back the digest it listed."
+}

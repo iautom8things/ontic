@@ -1,0 +1,527 @@
+defmodule Ontic.Runtime.Recovery do
+  @moduledoc """
+  What happens to sessions that were live when the app stopped
+  (ontic.runtime.session.req.recovery). `Ontic.Application` runs it once
+  at boot over live sessions and ended council seats awaiting delivery.
+
+  `run/2` takes those rows and a launcher. First, for every row, before
+  any relaunch:
+
+    * it settles the row's open asks with a receipt, so none of the held
+      calls runs;
+    * it revokes the old bearer, deletes the Claude MCP config file the row
+      left in its cwd, and runs `Ontic.Runtime.Reaper`, so nothing the dead
+      BEAM's harness left behind survives (the harness group itself died
+      with the BEAM through `:kill_group`). Every row is reaped before any
+      row relaunches, so one row's reaper never kills what another row's
+      relaunch just started in a shared cwd.
+
+  Then, for each row:
+
+    * a chat or worker session stopped mid-turn on a harness that resumes by
+      id gets the continue line ("Ontic restarted during your last turn.
+      Continue where you left off.") in its inbox and goes to the launcher,
+      which relaunches it through
+      `Ontic.Runtime.start_session/2`, so the domain rule is checked again;
+      a refusal ends it as host_restarted;
+    * a chat or worker session stopped mid-turn on a harness that cannot
+      resume, and every extractor, eval and `/btw` side chat session, ends
+      as host_restarted and is not launched: the next session gets the
+      handoff, the extractor's or eval's job runs again, and a side chat
+      lived only while its drawer was open;
+    * a helper settled after the boot snapshot stays ended. A helper
+      that had answered recovers as a chat session does.
+      A completed single helper with no pending prompt reports its stored
+      outcome without relaunching. A completed council turn settles before
+      any active follow-up resumes
+      without a council watcher;
+      one that still needs to run for an answer (`Ontic.Helpers.owed?/1`)
+      relaunches when its harness resumes by id, with the continue line
+      when it stopped mid-turn, and its watcher and its caller's work item
+      come back first (`Ontic.Helpers.watch/1`), so the watcher hears the
+      resumed turn from its first word;
+      one that cannot resume ends as host_restarted and its caller reads
+      "<label> ended without an answer: Ontic restarted."
+      (`Ontic.Helpers.restarted/1`);
+    * a session that was idle stays live in the record and launches
+      nothing, unless its idle minutes ran out, and then it ends as idle.
+
+  Last, `boot/1` hands the backfill jobs the stopped node left executing
+  to `Ontic.Backfill.Reconcile.boot/1`, which makes them available again
+  at once with their attempt given back, after the extractor sessions
+  they drove have ended, and fails any open chunk left with no job
+  (ontic.backfill.interrupted_chunk_runs_once,
+  ontic.backfill.chunk_without_job_fails). Then
+  `Ontic.Watches.Reconcile.boot/1` expires overdue watches, requeues the
+  watch ticks the stopped node left executing, gives every active watch a
+  job and lets ticks run (ontic.runtime.session.req.watch_wake), and
+  `Ontic.Schedules.Reconcile.boot/1` puts each of the owner's routines back
+  on its tick, running a slot missed by two hours or less once
+  (ontic.schedules.req.boot).
+  """
+  import Ecto.Query, only: [from: 2]
+
+  require Logger
+
+  alias Ontic.{Harness, Helpers, Repo, Runtime}
+  alias Ontic.Mcpd.Poller
+  alias Ontic.Ops.ShipReceipt
+  alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Records}
+  alias Ontic.Runtime.Session.Core
+  alias Ontic.Sessions.Session
+  alias Ontic.Tools.Tokens
+
+  @continue "Ontic restarted during your last turn. Continue where you left off."
+  @boot_retries 5
+  @boot_backoff_ms 200
+
+  @doc false
+  def child_spec(_arg) do
+    %{id: __MODULE__, start: {Task, :start_link, [&recover_boot/0]}, restart: :transient}
+  end
+
+  defp recover_boot(attempt \\ 1) do
+    boot()
+    :persistent_term.put({__MODULE__, :ready}, Ontic.Application.boot_id())
+  rescue
+    error ->
+      if attempt < @boot_retries do
+        delay = @boot_backoff_ms * Bitwise.bsl(1, attempt - 1)
+
+        Logger.error(
+          "Recovery boot attempt #{attempt}/#{@boot_retries} failed (#{Exception.message(error)}); retrying in #{delay}ms"
+        )
+
+        receive do
+        after
+          delay -> recover_boot(attempt + 1)
+        end
+      else
+        reraise error, __STACKTRACE__
+      end
+  catch
+    kind, reason ->
+      if attempt < @boot_retries do
+        delay = @boot_backoff_ms * Bitwise.bsl(1, attempt - 1)
+
+        Logger.error(
+          "Recovery boot attempt #{attempt}/#{@boot_retries} caught #{kind}: #{inspect(reason)}; retrying in #{delay}ms"
+        )
+
+        receive do
+        after
+          delay -> recover_boot(attempt + 1)
+        end
+      else
+        :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+  end
+
+  @doc "Whether Recovery finished successfully for this application boot."
+  def ready? do
+    case Ontic.Env.get(__MODULE__, [])[:ready] do
+      val when is_boolean(val) -> val
+      _ -> :persistent_term.get({__MODULE__, :ready}, nil) == Ontic.Application.boot_id()
+    end
+  end
+
+  @doc "The continue line a resumed session gets in its inbox."
+  @spec continue_line() :: String.t()
+  def continue_line, do: @continue
+
+  @doc """
+  Recovers every session row that has not ended, relaunching through
+  `start_session/2`, then requeues the backfill jobs the stopped node
+  left executing (`Ontic.Backfill.Reconcile.boot/1`, which takes
+  `opts`).
+  """
+  @spec boot(keyword()) :: [{String.t(), atom()}]
+  def boot(opts \\ []) do
+    {launcher, opts} = Keyword.pop(opts, :launcher, &launch/1)
+    reconcile_opts = Keyword.take(opts, [:before])
+
+    run_phase(:poller_before_recovery, fn -> Poller.before_recovery() end)
+    run_phase(:withdraw_messages, fn -> Asks.withdraw_messages(:boot) end)
+    run_phase(:withdraw_superseded_ship_holds, fn -> Asks.withdraw_superseded_ship_holds() end)
+
+    rows =
+      Repo.all(
+        from s in Session,
+          where: s.status != :ended or s.council_outcome == :running,
+          order_by: [asc: s.inserted_at]
+      )
+
+    # Ended seats need delivery only. Never reap their old workdirs again.
+    {ended, live} = Enum.split_with(rows, &Session.ended?/1)
+    recovered = run(live, launcher, isolate?: true)
+
+    settled =
+      for row <- ended,
+          do:
+            {row.id,
+             run_phase(
+               {:settle_completed, row.id},
+               fn -> Helpers.settle_completed(row) end,
+               :error
+             )}
+
+    answers =
+      run_phase(:recover_settled_answers, fn -> Helpers.recover_settled_answers() end, [])
+
+    run_phase(:backfill_reconcile, fn -> Ontic.Backfill.Reconcile.boot(opts) end)
+    run_optional_reconcile(Ontic.Jobs.WorktreeCreate, :reconcile_boot, reconcile_opts)
+    run_optional_reconcile(Ontic.Jobs.SnoozeWake, :reconcile_boot, reconcile_opts)
+    run_optional_reconcile(Ontic.PrWatcher, :reconcile_boot, reconcile_opts)
+    run_phase(:schedules_reconcile, fn -> Ontic.Schedules.Reconcile.boot(reconcile_opts) end)
+    # Run Watches.Reconcile.boot last so Watches.ready? flips true only after
+    # schedules, PR watcher, snooze wakes and worktree creates have reconciled.
+    run_phase(:watches_reconcile, fn -> Ontic.Watches.Reconcile.boot(reconcile_opts) end)
+    run_phase(:poller_mark_dirty, fn -> Poller.mark_sessions_dirty() end)
+    recovered ++ settled ++ answers
+  end
+
+  defp run_phase(name, fun, default \\ :ok) do
+    fun.()
+  rescue
+    error ->
+      if error.__struct__ == :"Elixir.ExUnit.AssertionError",
+        do: reraise(error, __STACKTRACE__)
+
+      Logger.error("Recovery phase #{inspect(name)} failed: #{Exception.message(error)}")
+      default
+  catch
+    kind, reason ->
+      Logger.error("Recovery phase #{inspect(name)} caught #{kind}: #{inspect(reason)}")
+      default
+  end
+
+  defp run_optional_reconcile(mod, fun, opts) do
+    if Code.ensure_loaded?(mod) and function_exported?(mod, fun, 1) do
+      run_phase({mod, fun}, fn -> apply(mod, fun, [opts]) end)
+    end
+  end
+
+  @doc """
+  Recovers `rows`. `launcher` takes a row and relaunches it, answering
+  `{:ok, id}` or `{:error, reason}`. Options: `:now`, `:idle_ms`, and
+  `:ship_opts` (forwarded to `Ontic.Ops.ShipReceipt`).
+  Returns each row's id with what happened: `:resumed`, `:awaiting_deploy`,
+  `:live`, `:ended`, `:archived`, `:finished`, `:host_restarted` or `:idle`.
+  """
+  @spec run([Session.t()], (Session.t() -> {:ok, String.t()} | {:error, term()}), keyword()) ::
+          [{String.t(), atom()}]
+  def run(rows, launcher, opts \\ []) do
+    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+    idle_ms = Keyword.get_lazy(opts, :idle_ms, &idle_ms/0)
+    ship_opts = Keyword.get(opts, :ship_opts, [])
+    isolate? = Keyword.get(opts, :isolate?, false)
+
+    try do
+      # Archived chats settle asks and revoke tokens in their end transaction.
+      finished =
+        for %Session{kind: :chat, thread_id: id} = row <- rows,
+            is_binary(id),
+            result = with_recoverable_chat(row, now, fn _ -> nil end),
+            into: %{},
+            do: {row.id, result}
+
+      remaining = Enum.reject(rows, &Map.has_key?(finished, &1.id))
+      Asks.settle(Enum.map(remaining, & &1.id))
+      Enum.each(remaining, &Tokens.revoke(&1.id))
+      Enum.each(rows, &Launch.delete_mcp_config/1)
+      Reaper.reap_all(rows)
+
+      for row <- rows do
+        outcome =
+          finished[row.id] ||
+            if isolate? do
+              run_phase(
+                {:recover, row.id},
+                fn -> recover(row, launcher, now, idle_ms, ship_opts) end,
+                :error
+              )
+            else
+              recover(row, launcher, now, idle_ms, ship_opts)
+            end
+
+        {row.id, outcome}
+      end
+    after
+      ShipReceipt.clear_unclaimed_pre_holds()
+    end
+  end
+
+  defp recover(%Session{kind: kind} = row, _launcher, now, _idle_ms, _ship_opts)
+       when kind in [:extractor, :eval, :side_chat],
+       do: finish(row, :host_restarted, now)
+
+  defp recover(%Session{kind: :helper} = row, launcher, now, idle_ms, _ship_opts) do
+    Runtime.with_launch_lock({:session, row.id}, fn ->
+      current = Repo.reload!(row)
+
+      if Session.ended?(current),
+        do: :ended,
+        else: recover_helper(current, launcher, now, idle_ms)
+    end)
+  end
+
+  defp recover(%Session{kind: :chat, thread_id: id} = row, launcher, now, idle_ms, ship_opts)
+       when is_binary(id) do
+    with_recoverable_chat(row, now, &recover_live(&1, launcher, now, idle_ms, ship_opts))
+  end
+
+  defp recover(row, launcher, now, idle_ms, ship_opts),
+    do: recover_live(row, launcher, now, idle_ms, ship_opts)
+
+  defp with_recoverable_chat(%Session{thread_id: id} = row, now, fun) do
+    Runtime.with_launch_lock({:thread, id}, fn ->
+      current = Repo.reload!(row)
+
+      cond do
+        Session.ended?(current) ->
+          :ended
+
+        match?(%{archived_at: %DateTime{}}, Ontic.Threads.get(id)) ->
+          unless Runtime.whereis(current.id), do: Records.end_row!(current, :finished, now)
+          :archived
+
+        true ->
+          fun.(current)
+      end
+    end)
+  end
+
+  defp recover_helper(row, launcher, now, idle_ms) do
+    Helpers.refuse_lone_side_chats(row.id)
+
+    cond do
+      not Helpers.owed?(row) ->
+        recover_settled(row, launcher, now, idle_ms)
+
+      Helpers.settle_completed(row) == :settled ->
+        if row.council_id,
+          do: recover_settled(Repo.reload!(row), launcher, now, idle_ms),
+          else: finish(row, :finished, now)
+
+      true ->
+        resume_owed(row, launcher, now)
+    end
+  end
+
+  # The outcome can reach storage before the idle status, even on a previous boot.
+  defp recover_settled(row, launcher, now, idle_ms) do
+    cond do
+      Records.open_turn(row.id) ->
+        recover_live(row, launcher, now, idle_ms, [])
+
+      Inbox.waiting(row.id) != [] and resumable?(row) ->
+        relaunch(row, launcher, now)
+
+      Session.ended?(row) ->
+        :finished
+
+      is_nil(row.council_id) and row.status == :idle ->
+        recover_live(row, launcher, now, idle_ms, [])
+
+      true ->
+        finish(row, :finished, now)
+    end
+  end
+
+  defp resume_owed(row, launcher, now) do
+    open = Records.open_turn(row.id)
+
+    with true <- resumable?(row),
+         true <- not is_nil(open) or Inbox.waiting(row.id) != [],
+         {:ok, _line} <- if(open, do: continue_turn(row, now), else: {:ok, nil}),
+         :ok <- Helpers.watch(row),
+         {:ok, _id} <- launcher.(row) do
+      :resumed
+    else
+      _cannot ->
+        reason = finish(row, :host_restarted, now)
+        :ok = Helpers.restarted(row)
+        reason
+    end
+  end
+
+  defp recover_live(row, launcher, now, idle_ms, ship_opts) do
+    if Runtime.whereis(row.id) != nil do
+      :live
+    else
+      do_recover_live(row, launcher, now, idle_ms, ship_opts)
+    end
+  end
+
+  defp do_recover_live(row, launcher, now, idle_ms, ship_opts) do
+    mid? = mid_turn?(row)
+    deploy_candidate? = row.kind in [:chat, :worker] and (mid? or row.status == :starting)
+
+    case if(deploy_candidate?,
+           do: ShipReceipt.match_session(row, Keyword.put_new(ship_opts, :now, now)),
+           else: :none
+         ) do
+      {:pending, attempt} ->
+        :ok =
+          ShipReceipt.hold_and_watch(
+            row,
+            attempt,
+            launcher,
+            Keyword.put_new(ship_opts, :now, now)
+          )
+
+        :awaiting_deploy
+
+      {status, attempt} when status in [:terminal, :expired] ->
+        ShipReceipt.resolve(row, attempt, launcher, Keyword.put_new(ship_opts, :now, now))
+
+      :none ->
+        waiting? = Inbox.waiting(row.id) != []
+
+        cond do
+          not mid? and Ontic.Workers.Commitment.reserved?(row) ->
+            relaunch(row, launcher, now)
+
+          mid? and resumable?(row) ->
+            {:ok, _} = continue_turn(row, now)
+            relaunch(row, launcher, now)
+
+          mid? ->
+            finish(row, :host_restarted, now)
+
+          waiting? and resumable?(row) ->
+            relaunch(row, launcher, now)
+
+          waiting? and row.kind in [:chat, :worker] ->
+            finish(row, :host_restarted, now)
+            relaunch_replacement(row, launcher)
+
+          true ->
+            since = idle_since(row)
+
+            if since && DateTime.diff(now, since, :millisecond) >= idle_ms,
+              do: finish(row, :idle, now),
+              else: :live
+        end
+    end
+  end
+
+  # A second boot must find either the open turn or its waiting continuation.
+  # Reuse any undelivered recovery notice so rapid restarts never stack duplicates.
+  defp continue_turn(row, now) do
+    Repo.transaction(fn ->
+      open = Records.open_turn(row.id)
+      :ok = Records.end_open_turn!(row, "host_restarted", now)
+
+      case existing_recovery_row(row.id) do
+        %Inbox.Row{} = existing ->
+          existing
+
+        nil ->
+          extra =
+            if open && is_binary(open.watch_id) && is_integer(open.watch_run) do
+              %{watch_id: open.watch_id, watch_run: open.watch_run}
+            else
+              %{}
+            end
+
+          {:ok, line} = Inbox.system(row.id, @continue, "recovery", extra)
+          line
+      end
+    end)
+  end
+
+  defp existing_recovery_row(session_id) do
+    Repo.one(
+      from r in Inbox.Row,
+        where:
+          r.session_id == ^session_id and r.by == :system and r.via == "recovery" and
+            is_nil(r.delivered_at),
+        order_by: [asc: r.inserted_at],
+        limit: 1
+    )
+  end
+
+  defp relaunch(row, launcher, now) do
+    case launcher.(row) do
+      {:ok, _id} -> :resumed
+      {:error, _reason} -> finish(row, :host_restarted, now)
+    end
+  end
+
+  defp relaunch_replacement(row, launcher) do
+    ended = Repo.reload!(row)
+
+    result =
+      if launcher == (&launch/1) do
+        case ended do
+          %Session{kind: :worker} ->
+            Runtime.start_session(ended.agent_id,
+              kind: :worker,
+              resume: ended,
+              ticket_ref: ended.ticket_ref,
+              worktree: ended.worktree,
+              harness: ended.harness,
+              profile: ended.profile,
+              model: ended.model,
+              effort: ended.effort,
+              domain: ended.domain
+            )
+
+          %Session{kind: :chat, thread_id: thread_id} when is_binary(thread_id) ->
+            case Ontic.Threads.get(thread_id) do
+              %{archived_at: nil, agent_id: agent_id} when is_binary(agent_id) ->
+                Runtime.start_session(agent_id, kind: :chat, thread_id: thread_id)
+
+              _archived_or_missing ->
+                {:error, :archived}
+            end
+
+          %Session{kind: :chat} ->
+            Runtime.start_session(ended.agent_id, kind: :chat, thread_id: nil)
+        end
+      else
+        launcher.(ended)
+      end
+
+    case result do
+      {:ok, _id} -> :resumed
+      {:error, _reason} -> :host_restarted
+    end
+  end
+
+  defp mid_turn?(row), do: row.status in [:running, :waiting] or Records.open_turn(row.id) != nil
+
+  defp resumable?(row) do
+    row.harness_session_id != nil and Harness.module(row.harness).resumable?(row.pointer)
+  end
+
+  defp idle_since(row) do
+    case Records.last_turn(row.id) do
+      %{ended_at: %DateTime{} = ended_at} -> ended_at
+      _ -> row.started_at || row.inserted_at
+    end
+  end
+
+  defp finish(row, reason, now) do
+    Records.end_row!(row, reason, now)
+    reason
+  end
+
+  defp launch(row) do
+    opts =
+      [resume: row, thread_id: row.thread_id, ticket_ref: row.ticket_ref, worktree: row.worktree]
+      |> then(fn list ->
+        if row.kind in [:chat, :worker],
+          do: Keyword.put(list, :require_same_row, true),
+          else: list
+      end)
+
+    Runtime.start_session(row.agent_id, opts)
+  end
+
+  defp idle_ms do
+    Ontic.Env.get(Ontic.Runtime.Session, [])
+    |> Keyword.get(:idle_ms, Core.defaults().idle_ms)
+  end
+end

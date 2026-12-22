@@ -1,0 +1,4209 @@
+defmodule OnticWeb.ObjectComponents do
+  @moduledoc """
+  The objects a thread raises for the owner (06): the Ask me approval object
+  for an ask hold, the hold object for a held tool call, the sign-off object
+  for a draft hold, the turn-end object of a turn that crashed, hung, hit a
+  quota, lost its login or met a restart, and the line a deep link to a
+  missing item reads.
+
+  Home's objects (ontic.attention) live here too, one per kind of row in
+  the Waiting on you index: mcpd cards, reports and the backfill digest,
+  conflicts, proposals, agent changes, notes, bw tickets, Slack
+  conversations and quota-ended turns. Their buttons follow the button
+  table: filled orange only for Approve, "Approve and confirm N facts" and
+  Thumbs up; Deny, Retry and every other control are bordered. Their events
+  start with `att_` and `OnticWeb.ThreadLive.Home` handles them.
+
+  Decision controls draw only on the seed-only --o-safe-* tokens, so no look
+  can hide them (ontic.web.threads.req.approval_object), and a settled
+  object shows its receipt with no control. No control offers always, and
+  no decision here raises a toast with Undo.
+  """
+  use OnticWeb, :html
+
+  import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
+
+  alias Ontic.{Attention, Holds, Stamp}
+  alias Ontic.Agents.Presence
+  alias Ontic.Bw.Store
+  alias Ontic.Fleet.Remote
+  alias Ontic.Attention.Row
+  alias Ontic.Holds.Hold
+  alias Ontic.Ontology.Fact
+  alias OnticWeb.{FactComponents, Glyphs, ProjectComponents, ThreadComponents, TicketComponents}
+
+  @doc "An object entry by its type: :ask, :hold or :ended."
+  attr :entry, :map, required: true
+  attr :thread, :map, default: nil
+
+  def object(%{entry: %{type: :ask}} = assigns) do
+    ~H"""
+    <.ask_object
+      hold={@entry.hold}
+      who={@entry[:who] || who_name(@thread)}
+      pick={@entry[:pick] || pick(@thread)}
+      prefix={@entry[:prefix] || ""}
+    />
+    """
+  end
+
+  def object(%{entry: %{type: :question}} = assigns) do
+    ~H"""
+    <.question_object
+      hold={@entry.hold}
+      who={@entry[:who] || who_name(@thread)}
+      pick={@entry[:pick] || pick(@thread)}
+      prefix={@entry[:prefix] || ""}
+    />
+    """
+  end
+
+  def object(%{entry: %{type: :hold, hold: %Hold{kind: :draft} = hold}} = assigns) do
+    who = assigns.entry[:who] || who_name(assigns.thread)
+
+    assigns =
+      assign(assigns,
+        view: assigns.entry[:signoff],
+        who: who,
+        pick: assigns.entry[:pick] || pick(assigns.thread),
+        id: (assigns.entry[:prefix] || "") <> "signoff-" <> hold.ref
+      )
+
+    ~H"""
+    <.signoff_object
+      :if={@view}
+      id={@id}
+      view={@view}
+      who={@who}
+      pick={@pick}
+      preparing={@entry[:signoff_loading] == true}
+      preparation_failure={@entry[:preparation_failure]}
+    />
+    """
+  end
+
+  def object(%{entry: %{type: :hold, hold: %Hold{kind: :cross_domain}}} = assigns) do
+    ~H"""
+    <.cross_domain_object
+      hold={@entry.hold}
+      pick={@entry[:pick] || pick(@thread)}
+      prefix={@entry[:prefix] || ""}
+    />
+    """
+  end
+
+  def object(%{entry: %{type: :hold, hold: %Hold{kind: :decision_ask}}} = assigns) do
+    ~H"""
+    <.decision_ask_object
+      hold={@entry.hold}
+      who={@entry[:who] || who_name(@thread)}
+      pick={@entry[:pick] || pick(@thread)}
+      prefix={@entry[:prefix] || ""}
+    />
+    """
+  end
+
+  def object(%{entry: %{type: :hold, hold: %Hold{kind: :routine_proposal}}} = assigns) do
+    ~H"""
+    <.routine_proposal_object
+      hold={@entry.hold}
+      who={@entry[:who] || who_name(@thread)}
+      pick={@entry[:pick] || pick(@thread)}
+      prefix={@entry[:prefix] || ""}
+    />
+    """
+  end
+
+  def object(%{entry: %{type: :hold}} = assigns) do
+    ~H"""
+    <.hold_object
+      hold={@entry.hold}
+      who={@entry[:who] || who_name(@thread)}
+      pick={@entry[:pick] || pick(@thread)}
+      prefix={@entry[:prefix] || ""}
+    />
+    """
+  end
+
+  def object(%{entry: %{type: :ended}} = assigns) do
+    ~H"""
+    <.ended_object ended={@entry} />
+    """
+  end
+
+  @doc false
+  def prepare_signoffs([], _thread), do: []
+
+  def prepare_signoffs(entries, thread) do
+    facts =
+      entries
+      |> Enum.flat_map(& &1.hold.cites)
+      |> Enum.uniq()
+      |> Attention.facts()
+      |> Map.new(&{&1.id, &1})
+
+    cards =
+      for %{"client" => "ontic", "hold" => ref} = card <- Ontic.Mcpd.Poller.cards(),
+          into: %{},
+          do: {ref, card}
+
+    Enum.map(entries, fn entry ->
+      hold = entry.hold
+      who = entry[:who] || who_name(thread)
+      card = if Map.has_key?(entry, :card), do: entry.card, else: cards[hold.ref]
+      cited = for id <- hold.cites, fact = facts[id], do: fact
+
+      entry
+      |> Map.put(:signoff, signoff_view(hold, card, who, cited))
+      |> Map.delete(:signoff_loading)
+    end)
+  end
+
+  @doc false
+  def pending_signoff(entry, thread) do
+    previous = entry[:signoff] || %{}
+    hold = entry.hold
+    who = entry[:who] || who_name(thread)
+    cited = Enum.filter(previous[:facts] || [], &(&1.id in hold.cites))
+    Map.put(entry, :signoff, signoff_view(hold, previous[:card], who, cited))
+  end
+
+  defp signoff_view(hold, card, who, cited) do
+    view = Attention.signoff(%{hold | cites: []}, card, who)
+    n = Enum.count(cited, &Attention.unreviewed?/1)
+
+    consequence =
+      case n do
+        0 -> ""
+        1 -> " You also confirm the 1 unreviewed fact it cites."
+        n -> " You also confirm the #{n} unreviewed facts it cites."
+      end
+
+    %{
+      view
+      | hold: hold,
+        facts: cited,
+        unreviewed: n,
+        approve: Attention.approve_label(n),
+        if_approve: view.if_approve <> consequence
+    }
+  end
+
+  # A worker's thread name is its ticket's title, an imperative, so its
+  # cards' sentences name it by its ref (Ontic.Workers.subject/1).
+  defp who_name(%{kind: :worker, ref: ref}) when is_binary(ref), do: Ontic.Workers.subject(ref)
+  defp who_name(%{name: name}), do: name
+  defp who_name(_thread), do: "The agent"
+
+  defp pick(%{mark: mark}), do: mark
+  defp pick(_thread), do: nil
+
+  ## Ask me
+
+  @doc """
+  The Ask me approval object for an ask hold: the agent's icon, the tray
+  "Ask me: <words>" (`Ontic.Holds.ask_words/1`), the lamp "Your call", what the agent wants to do and
+  where, what each answer does and the controls the hold offers: Deny,
+  Allow once and, when the gate allows the call, Allow for this session.
+  A settled ask shows its receipt and no control.
+  """
+  attr :hold, Hold, required: true
+  attr :who, :string, required: true
+  attr :pick, :map, default: nil
+  attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
+
+  attr :prefix, :string,
+    default: "",
+    doc: "a prefix for its DOM ids, such as pinned- under the header"
+
+  attr :down, :boolean, default: false, doc: "its source is out of reach, so its buttons are off"
+
+  attr :remote, :string,
+    default: nil,
+    doc: "the Waiting on you row id of a peer's hold, whose decisions go to that peer"
+
+  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
+  attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
+
+  def ask_object(assigns) do
+    %{hold: hold} = assigns
+    offers = hold.payload["offers"] || []
+    limit = hold.payload["soft_limit"]
+    command = hold.payload["command"]
+    input = hold.payload["input"] || if(command, do: %{"command" => command}, else: nil)
+
+    assigns =
+      assign(assigns,
+        pending?: hold.status == :pending,
+        session?: "allow_session" in offers,
+        limit: limit,
+        pinned?: limit && !assigns.remote && Ontic.Settings.overridden?(limit["setting"]),
+        permanent?: "raise_limit" in offers,
+        id: assigns.prefix <> "ask-" <> hold.ref,
+        cwd: hold.payload["cwd"],
+        command: command,
+        input: input,
+        words: Holds.ask_words(hold),
+        title: Ontic.Activity.ask_title(hold.tool, input),
+        described?: described?(hold.tool, input)
+      )
+
+    ~H"""
+    <section
+      id={@id}
+      data-status={@hold.status}
+      data-pill={"Allow " <> @words}
+      class={[
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
+        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+      ]}
+    >
+      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+        Allow {@words}
+        <:lamp>
+          <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+          <.instance_tag :if={@instance} id={@id <> "-instance"} name={@instance} />
+          <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
+          <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
+        </:lamp>
+      </.tray>
+      <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
+        <p
+          :if={@described?}
+          id={@id <> "-title"}
+          class="text-body font-semibold text-ink wrap-anywhere"
+        >
+          {@who} {@title}
+        </p>
+        <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
+          <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+          {if(@described?, do: "Asked", else: @who <> " asked")} {Stamp.at(@hold.inserted_at)}.
+        </p>
+        <div :if={@command} class="grid gap-1 rounded-md bg-well px-3 py-2.5">
+          <span id={@id <> "-tool"} class="text-caption font-semibold text-graphite">Command</span>
+          <code
+            id={@id <> "-input"}
+            class="min-w-0 font-mono text-code whitespace-pre-wrap text-ink wrap-anywhere"
+            phx-no-format
+          >{@command}</code>
+        </div>
+        <p :if={@limit} id={@id <> "-input"} class="text-body text-ink wrap-anywhere">
+          {@hold.target}
+        </p>
+        <div :if={!@command && !@limit} class="grid gap-2">
+          <ThreadComponents.rows
+            :if={is_map(@input)}
+            id={@id <> "-rows"}
+            rows={Ontic.Activity.rows(@input, full: true)}
+            full
+          />
+          <code
+            :if={!is_map(@input)}
+            id={@id <> "-input"}
+            class="min-w-0 rounded-md bg-well px-3 py-2.5 font-mono text-code whitespace-pre-wrap text-ink wrap-anywhere"
+            phx-no-format
+          >{@hold.target}</code>
+          <details :if={is_map(@input)} id={@id <> "-exact"} class="group/exact text-meta">
+            <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 font-semibold text-ink-2 desk:min-h-(--o-control-sm)">
+              <.icon
+                name="hero-chevron-right-micro"
+                class="size-3.5 transition-transform group-open/exact:rotate-90"
+              /> Exact input
+            </summary>
+            <div class="grid gap-1.5 pt-1">
+              <pre
+                id={@id <> "-exact-json"}
+                class="max-h-72 overflow-y-auto rounded-md bg-well px-3 py-2.5 font-mono text-code whitespace-pre-wrap text-ink wrap-anywhere"
+                phx-no-format
+              >{exact(@input)}</pre>
+              <.button
+                type="button"
+                intent={:tertiary}
+                size="xs"
+                data-copy-from={@id <> "-exact-json"}
+                class="justify-self-start"
+              >
+                <span data-copy-label>Copy</span>
+              </.button>
+            </div>
+          </details>
+        </div>
+        <p :if={@cwd} class="text-meta text-graphite wrap-anywhere">In {@cwd}.</p>
+        <p :if={@pinned?} class="text-meta text-graphite">
+          A runtime override fixes this limit. You can allow this request once or for this session.
+        </p>
+        <p :if={@permanent? && !@pinned? && !@remote} class="text-meta text-graphite">
+          Raising the limit changes it for every session.
+        </p>
+        <dl
+          :if={!@limit}
+          class="grid grid-cols-1 overflow-hidden rounded-md border border-line text-meta"
+        >
+          <div class="flex flex-col gap-0.5 bg-well px-3 py-2 desk:flex-row desk:gap-3">
+            <dt class="flex shrink-0 items-center gap-1.5 font-semibold text-ink desk:w-28">
+              <.icon name="hero-check-micro" class="size-3.5" /> If you allow
+            </dt>
+            <dd class="min-w-0 text-ink-2 wrap-anywhere">
+              It runs once. The next tool call asks again.
+            </dd>
+          </div>
+          <div class="flex flex-col gap-0.5 border-t border-line px-3 py-2 desk:flex-row desk:gap-3">
+            <dt class="flex shrink-0 items-center gap-1.5 font-semibold text-ink desk:w-28">
+              <.icon name="hero-x-mark-micro" class="size-3.5" /> If you deny
+            </dt>
+            <dd class="min-w-0 text-ink-2 wrap-anywhere">
+              Nothing runs. {@who} reads that you said no.
+            </dd>
+          </div>
+        </dl>
+        <.remote_note id={@id <> "-note"} note={@note} />
+        <div
+          id={@id <> "-controls"}
+          data-scope="safe"
+          class={controls_class(if(@session? && !@limit, do: 2, else: 1))}
+        >
+          <.button
+            id={@id <> "-deny"}
+            type="button"
+            safe
+            {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
+            disabled={@down}
+            class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+          >
+            Deny
+          </.button>
+          <.button
+            :if={@session?}
+            id={@id <> "-allow-session"}
+            type="button"
+            safe
+            {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
+            disabled={@down}
+            class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+          >
+            Allow for this session
+          </.button>
+          <.button
+            :if={@limit && @permanent? && !@pinned? && !@remote}
+            id={@id <> "-raise-limit"}
+            type="button"
+            safe
+            phx-click="raise_limit"
+            phx-value-hold={@hold.id}
+            disabled={@down}
+            class="min-w-0 max-desk:whitespace-normal"
+          >
+            Raise to {@limit["needed"]} permanently
+          </.button>
+          <.button
+            id={@id <> "-allow-once"}
+            type="button"
+            intent={:irreversible}
+            {click(@remote, "allow_once", %{"phx-click" => "allow_once", "phx-value-hold" => @hold.id})}
+            disabled={@down}
+            class="col-span-full min-w-0 max-desk:whitespace-normal"
+          >
+            Allow once
+          </.button>
+        </div>
+      </div>
+      <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
+    </section>
+    """
+  end
+
+  ## An agent's question
+
+  @doc """
+  Where Home's row and card for a question go: its thread, with the
+  question pinned under the header, where the owner answers it. nil when Ontic
+  cannot tell its thread.
+  """
+  @spec question_link(Row.t()) :: String.t() | nil
+  def question_link(%Row{data: %{path: path, hold: %Hold{ref: ref}}}) when is_binary(path),
+    do: path <> "?" <> URI.encode_query(%{"item" => ref})
+
+  def question_link(_row), do: nil
+
+  @doc """
+  The card for a question an agent put to the owner
+  (ontic.web.threads.req.question_card): Claude's AskUserQuestion or
+  Codex's requestUserInput, one or more questions in one card. Each
+  question is a fieldset: its short header, the question, its options as one
+  joined `choice_list/1` (pick any for a pick-any question) whose last row is
+  a field for something else when the agent takes one, and a password field for a
+  secret answer, which Ontic never keeps. Submit answers stays off until
+  every question has an answer; Dismiss refuses them all. Settled, the
+  card reads what they answered, or that they dismissed it, or that the turn
+  ended first. With `link`, as on Home, it shows the questions and links
+  to the thread instead of taking answers.
+  """
+  attr :hold, Hold, required: true
+  attr :who, :string, required: true
+  attr :pick, :map, default: nil
+  attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
+  attr :prefix, :string, default: ""
+  attr :link, :string, default: nil, doc: "where they answer it, for a card that only shows it"
+
+  def question_object(assigns) do
+    %{hold: hold} = assigns
+    questions = Holds.questions(hold)
+    id = assigns.prefix <> "question-" <> hold.ref
+
+    assigns =
+      assign(assigns,
+        id: id,
+        pending?: hold.status == :pending,
+        questions: Enum.with_index(questions),
+        words: question_words(hold.status, questions),
+        answers: hold.payload["answers"] || %{},
+        form: to_form(%{"hold" => hold.id}, as: :question, id: id <> "-form")
+      )
+
+    ~H"""
+    <section
+      id={@id}
+      data-status={@hold.status}
+      data-pill={if(!@link, do: @words)}
+      class={[
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
+        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+      ]}
+    >
+      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+        {@words}
+        <:lamp>
+          <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
+          <.lamp :if={!@pending?} kind={question_lamp(@hold)}>{question_word(@hold)}</.lamp>
+        </:lamp>
+      </.tray>
+      <%= cond do %>
+        <% @pending? and @link != nil -> %>
+          <div class="grid grid-cols-1 gap-3 px-4 py-3.5">
+            <.question_asked id={@id} who={@who} hold={@hold} />
+            <p
+              :for={{q, i} <- @questions}
+              id={"#{@id}-q-#{i}"}
+              class="text-body font-semibold text-ink wrap-anywhere"
+            >
+              {q["question"]}
+            </p>
+            <div class="flex justify-end">
+              <.button id={@id <> "-answer"} navigate={@link} size="sm">Answer in the thread</.button>
+            </div>
+          </div>
+        <% @pending? -> %>
+          <.form
+            for={@form}
+            id={@id <> "-form"}
+            phx-submit="answer_question"
+            phx-hook=".QuestionForm"
+            class="grid grid-cols-1 gap-3 px-4 py-3.5"
+          >
+            <input type="hidden" name="hold" value={@hold.id} />
+            <.question_asked id={@id} who={@who} hold={@hold} />
+            <fieldset
+              :for={{q, i} <- @questions}
+              id={"#{@id}-q-#{i}"}
+              data-question
+              data-multiple={q["multiple"] == true}
+              class={["grid min-w-0 gap-2", i > 0 && "border-t border-line pt-3"]}
+            >
+              <legend :if={q["header"] not in [nil, ""]} class="contents">
+                <span class="text-caption font-semibold text-graphite">{q["header"]}</span>
+              </legend>
+              <p class="text-body font-semibold text-ink wrap-anywhere">{q["question"]}</p>
+              <p :if={q["multiple"] == true} class="text-meta text-graphite">Pick any</p>
+              <.choice_list
+                :if={q["options"] not in [nil, []]}
+                id={"#{@id}-q-#{i}-choices"}
+                multiple={q["multiple"] == true}
+              >
+                <.radio_card
+                  :for={{option, o} <- Enum.with_index(q["options"])}
+                  id={"#{@id}-q-#{i}-o-#{o}"}
+                  name={
+                    if(q["multiple"] == true,
+                      do: "answers[#{i}][pick][]",
+                      else: "answers[#{i}][pick]"
+                    )
+                  }
+                  value={option["label"]}
+                  label={option["label"]}
+                  description={option["description"]}
+                  multiple={q["multiple"] == true}
+                  in_list
+                />
+                <:other
+                  :if={q["other"] == true and q["secret"] != true}
+                  id={"#{@id}-q-#{i}-other"}
+                  name={"answers[#{i}][other]"}
+                  label={"Your own answer to: " <> q["question"]}
+                />
+              </.choice_list>
+              <.input
+                :if={q["options"] in [nil, []] and q["other"] == true and q["secret"] != true}
+                id={"#{@id}-q-#{i}-other"}
+                name={"answers[#{i}][other]"}
+                value=""
+                bare
+                autocomplete="off"
+                data-other
+                aria-label={"Your own answer to: " <> q["question"]}
+                placeholder="Your answer"
+              />
+              <%= if q["secret"] == true do %>
+                <.input
+                  id={"#{@id}-q-#{i}-secret"}
+                  type="password"
+                  name={"answers[#{i}][password]"}
+                  value=""
+                  size="sm"
+                  bare
+                  autocomplete="off"
+                  data-other
+                  aria-label={"Your answer to: " <> q["question"]}
+                  aria-describedby={"#{@id}-q-#{i}-secret-note"}
+                />
+                <p id={"#{@id}-q-#{i}-secret-note"} class="text-meta text-graphite">
+                  Goes to the agent only. Ontic does not keep it.
+                </p>
+              <% end %>
+            </fieldset>
+            <p id={@id <> "-reason"} data-reason class="text-meta text-graphite">
+              Answer each question to send.
+            </p>
+            <div
+              id={@id <> "-controls"}
+              class="grid grid-cols-2 gap-2 desk:flex desk:items-center desk:justify-between"
+            >
+              <.button
+                id={@id <> "-dismiss"}
+                type="button"
+                intent={:tertiary}
+                phx-click="dismiss_question"
+                phx-value-hold={@hold.id}
+                class="min-w-0 desk:-ml-3.5"
+              >
+                Dismiss
+              </.button>
+              <.button
+                id={@id <> "-submit"}
+                type="submit"
+                intent={:primary}
+                disabled
+                phx-disable-with="Sending"
+                class="min-w-0"
+              >
+                Submit answers
+              </.button>
+            </div>
+          </.form>
+        <% true -> %>
+          <.question_receipt
+            id={@id <> "-receipt"}
+            hold={@hold}
+            questions={@questions}
+            answers={@answers}
+          />
+      <% end %>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".QuestionForm">
+        // Submit answers turns on once every question has an answer: a
+        // pick, or words in its own field. Typing an answer of their own to a
+        // one-choice question clears the pick, and a pick clears the words,
+        // so what they see picked is what goes.
+        export default {
+          mounted() {
+            this.el.addEventListener("input", e => this.changed(e.target))
+            this.el.addEventListener("change", e => this.changed(e.target))
+            this.check()
+          },
+          updated() { this.check() },
+          changed(target) {
+            const set = target.closest("[data-question]")
+            if (set && set.dataset.multiple !== "true") {
+              if (target.matches("[data-other]") && target.value.trim() !== "") {
+                set.querySelectorAll("input[type=radio]").forEach(r => { r.checked = false })
+              } else if (target.matches("input[type=radio]") && target.checked) {
+                set.querySelectorAll("[data-other]").forEach(f => { f.value = "" })
+              }
+            }
+            this.check()
+          },
+          check() {
+            const sets = [...this.el.querySelectorAll("[data-question]")]
+            const done = sets.every(set =>
+              set.querySelector("input:checked") ||
+              [...set.querySelectorAll("[data-other]")].some(f => f.value.trim() !== ""))
+            const submit = this.el.querySelector("button[type=submit]")
+            if (submit) submit.disabled = !done
+            const reason = this.el.querySelector("[data-reason]")
+            if (reason) reason.hidden = done
+          }
+        }
+      </script>
+    </section>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :who, :string, required: true
+  attr :hold, Hold, required: true
+
+  defp question_asked(assigns) do
+    ~H"""
+    <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
+      <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+      {@who} asked {Stamp.at(@hold.inserted_at)}.
+    </p>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :hold, Hold, required: true
+  attr :questions, :list, required: true
+  attr :answers, :map, required: true
+
+  defp question_receipt(assigns) do
+    ~H"""
+    <div id={@id} class="grid gap-2 px-4 py-3 text-body-sm text-ink-2">
+      <dl
+        :if={@hold.status == :approved}
+        class="grid grid-cols-1 overflow-hidden rounded-md border border-line text-meta"
+      >
+        <div
+          :for={{q, i} <- @questions}
+          id={"#{@id}-row-#{i}"}
+          class={[
+            "flex flex-col gap-0.5 px-3 py-2",
+            match?([_, _ | _], @questions) && "desk:flex-row desk:gap-3",
+            i > 0 && "border-t border-line"
+          ]}
+        >
+          <dt class={[
+            "shrink-0 font-semibold text-ink wrap-anywhere",
+            match?([_, _ | _], @questions) && "desk:w-40"
+          ]}>
+            {question_key(q, @questions)}
+          </dt>
+          <dd class="min-w-0 text-ink-2 wrap-anywhere">{answered(q, @answers)}</dd>
+        </div>
+      </dl>
+      <p id={@id <> "-text"} class="flex items-start gap-2">
+        <.icon name={receipt_icon(@hold)} class="mt-0.5 size-4 shrink-0 text-icon" />
+        <span class="min-w-0 flex-1">{question_receipt_text(@hold)}</span>
+      </p>
+    </div>
+    """
+  end
+
+  # One question's header is already the tray, so its row asks the question.
+  defp question_key(%{"question" => text}, [_]) when is_binary(text) and text != "", do: text
+
+  defp question_key(%{"header" => header}, _questions) when is_binary(header) and header != "",
+    do: header
+
+  defp question_key(q, _questions), do: q["question"]
+
+  defp answered(%{"secret" => true}, _answers), do: "Hidden"
+
+  defp answered(q, answers) do
+    case List.wrap(answers[q["id"]]) do
+      [] -> "No answer"
+      given -> Enum.join(given, ", ")
+    end
+  end
+
+  # Pending, the tray asks; settled, it names what was asked, since the
+  # lamp and the receipt already say how it ended.
+  defp question_words(:pending, [_, _ | _] = questions),
+    do: "Answer #{length(questions)} questions"
+
+  defp question_words(:pending, _questions), do: "Answer a question"
+  defp question_words(_settled, [_, _ | _] = questions), do: "#{length(questions)} questions"
+  defp question_words(_settled, [%{"header" => header}]) when header not in [nil, ""], do: header
+  defp question_words(_settled, _questions), do: "Question"
+
+  defp question_lamp(%Hold{status: :approved}), do: "done"
+  defp question_lamp(_hold), do: "quiet"
+
+  defp question_word(%Hold{status: :approved}), do: "Answered"
+  defp question_word(%Hold{status: :denied}), do: "Dismissed"
+  defp question_word(_hold), do: "Withdrawn"
+
+  defp question_receipt_text(%Hold{status: :approved} = hold),
+    do: "Answered #{Stamp.at(hold.updated_at)}."
+
+  defp question_receipt_text(%Hold{status: :denied} = hold),
+    do: "Dismissed #{Stamp.at(hold.updated_at)}. The agent reads that you passed."
+
+  defp question_receipt_text(%Hold{result: result}) when is_binary(result), do: result
+  defp question_receipt_text(_hold), do: Holds.turn_receipt()
+
+  # Whether the call carries a description, so its title says something the
+  # tray does not. Without one the title would only restate the tray.
+  defp described?(tool, input) when is_map(input),
+    do:
+      Ontic.Activity.ask_title(tool, input) !=
+        Ontic.Activity.ask_title(tool, Map.delete(input, "description"))
+
+  defp described?(_tool, _input), do: false
+
+  # The canonical JSON the gate compares, for the Exact input disclosure.
+  defp exact(input) do
+    input
+    |> Ontic.Runtime.Gate.Normalize.canonical()
+    |> Jason.decode()
+    |> case do
+      {:ok, term} -> Jason.encode!(term, pretty: true)
+      _ -> Ontic.Runtime.Gate.Normalize.canonical(input)
+    end
+  end
+
+  # Phone: the secondary controls share one row in equal columns and the
+  # primary (last) sits full width under them. Desk: one row, right-aligned.
+  defp controls_class(secondaries),
+    do: [
+      "grid gap-2 desk:flex desk:flex-wrap desk:justify-end",
+      if(secondaries == 2, do: "grid-cols-2", else: "grid-cols-1")
+    ]
+
+  # A decision button's click: its event on this machine's hold, or, on a
+  # peer's (`remote`, its row id), att_remote with the decision, which Home
+  # sends to that peer.
+  defp click(nil, _decision, local), do: local
+
+  defp click(row, decision, _local),
+    do: %{"phx-click" => "att_remote", "phx-value-row" => row, "phx-value-decision" => decision}
+
+  # Why a peer's object has its buttons off: its machine is out of reach,
+  # or its mcpd is not connected.
+  attr :id, :string, required: true
+  attr :note, :string, default: nil
+
+  defp remote_note(assigns) do
+    ~H"""
+    <p :if={@note} id={@id} role="status" class="text-meta text-graphite wrap-anywhere">{@note}</p>
+    """
+  end
+
+  # A check only for a call that went ahead.
+  defp settled_lamp(%Hold{status: :approved}), do: "done"
+  defp settled_lamp(_hold), do: "quiet"
+
+  defp settled_word(%Hold{kind: kind, status: :approved}) when kind in [:ask, :cross_domain],
+    do: "Allowed"
+
+  defp settled_word(%Hold{kind: :decision_ask, status: :approved}), do: "Decided"
+
+  defp settled_word(%Hold{kind: kind, status: :denied})
+       when kind in [:decision_ask, :routine_proposal],
+       do: "Dismissed"
+
+  defp settled_word(%Hold{kind: kind, status: :withdrawn})
+       when kind in [:draft, :decision_ask, :routine_proposal],
+       do: "Withdrawn"
+
+  defp settled_word(%Hold{status: :approved}), do: "Approved"
+  defp settled_word(%Hold{status: :denied}), do: "Denied"
+  defp settled_word(%Hold{status: :withdrawn}), do: "Turn ended"
+  defp settled_word(%Hold{status: status}), do: status |> to_string() |> String.capitalize()
+
+  @doc "The receipt of a settled hold: what was decided and when, and nothing to press."
+  attr :id, :string, required: true
+  attr :hold, Hold, required: true
+
+  def receipt(assigns) do
+    assigns =
+      assign(assigns,
+        target: receipt_target(assigns.hold),
+        rows: receipt_rows(assigns.hold),
+        sent: edited_text(assigns.hold)
+      )
+
+    ~H"""
+    <p id={@id} class="flex items-start gap-2 px-4 py-3 text-body-sm text-ink-2">
+      <.icon name={receipt_icon(@hold)} class="mt-0.5 size-4 shrink-0 text-icon" />
+      <span class="min-w-0 flex-1">
+        {receipt_text(@hold)}
+        <span
+          :if={@sent}
+          id={@id <> "-sent"}
+          class="mt-1.5 block rounded-md bg-well px-3 py-2 whitespace-pre-wrap text-ink wrap-anywhere"
+          phx-no-format
+        >{@sent}</span>
+        <span
+          :if={@target}
+          id={@id <> "-target"}
+          class="block truncate font-mono text-code text-graphite"
+        >
+          {@target}
+        </span>
+        <span
+          :for={{{key, value, _mono?}, i} <- Enum.with_index(@rows)}
+          id={"#{@id}-row-#{i}"}
+          class="block truncate text-meta text-graphite"
+        >
+          <b class="font-semibold">{key}</b> {value}
+        </span>
+      </span>
+    </p>
+    """
+  end
+
+  # What a receipt names under its words: a shell call's command whole, or
+  # the target a hold names (a draft's recipient). An ask for any other call
+  # reads its input as rows instead, never the canonical JSON its target
+  # holds for the gate.
+  defp receipt_target(%Hold{payload: %{"command" => command}}) when is_binary(command),
+    do: command
+
+  defp receipt_target(%Hold{kind: kind})
+       when kind in [:ask, :cross_domain, :decision_ask, :routine_proposal],
+       do: nil
+
+  defp receipt_target(%Hold{target: target}) when is_binary(target) do
+    if String.starts_with?(String.trim_leading(target), ["{", "["]), do: nil, else: target
+  end
+
+  defp receipt_target(_hold), do: nil
+
+  defp receipt_rows(%Hold{payload: %{"command" => command}}) when is_binary(command), do: []
+
+  defp receipt_rows(%Hold{kind: :ask, payload: %{"input" => %{} = input}}),
+    do: Ontic.Activity.rows(input)
+
+  defp receipt_rows(_hold), do: []
+
+  defp receipt_icon(%Hold{status: :approved}), do: "hero-check-circle-mini"
+  defp receipt_icon(%Hold{status: :denied}), do: "hero-x-circle-mini"
+  defp receipt_icon(_hold), do: "hero-minus-circle-mini"
+
+  @doc """
+  What a settled hold's receipt reads, with the decision's time where the
+  decision is: "Allowed once at 09:12.", "Denied at 09:12: too risky.",
+  "Approved at 09:12. It ran at 09:13.", "Sent at 09:12.". Each reads from
+  the hold's status and kind, so rows stored with older words read the same.
+  """
+  @spec receipt_text(Hold.t()) :: String.t()
+  def receipt_text(%Hold{status: :withdrawn, result: result}) when is_binary(result), do: result
+
+  def receipt_text(%Hold{kind: :tool, status: :approved, used_at: %DateTime{} = used} = hold),
+    do: "Approved #{Stamp.at(hold.updated_at)}. It ran #{Stamp.at(used)}."
+
+  def receipt_text(%Hold{kind: :tool, status: :approved} = hold),
+    do: "Approved #{Stamp.at(hold.updated_at)}. It runs once, the next time the agent tries it."
+
+  def receipt_text(%Hold{kind: kind, status: :denied} = hold)
+      when kind in [:decision_ask, :routine_proposal] do
+    case Regex.run(~r/\ADenied \((.+)\)\.?\z/s, hold.result || "") do
+      [_, note] -> "Dismissed #{Stamp.at(hold.updated_at)}: #{note}."
+      nil -> "Dismissed #{Stamp.at(hold.updated_at)}."
+    end
+  end
+
+  def receipt_text(%Hold{status: :denied} = hold) do
+    case Regex.run(~r/\ADenied \((.+)\)\.?\z/s, hold.result || "") do
+      [_, note] -> "Denied #{Stamp.at(hold.updated_at)}: #{note}."
+      nil -> "Denied #{Stamp.at(hold.updated_at)}."
+    end
+  end
+
+  def receipt_text(%Hold{kind: :draft, status: :sent} = hold) do
+    at = Stamp.at(hold.updated_at)
+
+    case sent_as(hold) do
+      :drafted -> "Sent #{at}."
+      :edited -> "Sent #{at} with your edits."
+      :unknown -> "Sent #{at} with your edits from mcpd."
+    end
+  end
+
+  def receipt_text(%Hold{kind: :draft, status: :failed} = hold),
+    do: "Approved #{Stamp.at(hold.updated_at)}, but #{send_failure(hold.result)}"
+
+  def receipt_text(%Hold{result: result} = hold) when is_binary(result),
+    do: "#{String.trim_trailing(result, ".")} #{Stamp.at(hold.updated_at)}."
+
+  def receipt_text(%Hold{status: status}), do: "#{status |> to_string() |> String.capitalize()}."
+
+  # How a sent draft went out: as drafted, with edits mcpd returned (stored
+  # as the hold's result), or with edits mcpd did not return, stored as one
+  # of these sentences.
+  @unknown_edits [
+    "Sent with your edits from mcpd.",
+    "Sent with your edits from mcpd's inbox; mcpd's audit holds the final text."
+  ]
+
+  defp sent_as(%Hold{result: result, payload: payload}) do
+    cond do
+      result in [nil, payload["body"]] -> :drafted
+      result in @unknown_edits -> :unknown
+      true -> :edited
+    end
+  end
+
+  # The text a draft went out with, when their edits in mcpd changed it.
+  defp edited_text(%Hold{kind: :draft, status: :sent} = hold),
+    do: if(sent_as(hold) == :edited, do: hold.result)
+
+  defp edited_text(_hold), do: nil
+
+  # What failed after their approval, from the sentence the sender stored or,
+  # in an older row, mcpd's bare error.
+  defp send_failure("You approved it, but " <> rest), do: rest
+  defp send_failure(nil), do: "mcpd could not send it."
+  defp send_failure(error), do: "mcpd could not send it: #{String.trim_trailing(error, ".")}."
+
+  ## Cross-domain messages
+
+  @doc """
+  A cross-domain message waiting on the owner (ontic.attention.cross_domain_object):
+  the tray asks "<Sender> wants to message <target>" with the hold's ref
+  muted after it, a line with when it was held and the two domains, the
+  message, what each answer does, Deny and Allow once. Only eligible
+  holds also offer Allow for this session. A settled one shows its receipt and no control.
+  """
+  attr :hold, Hold, required: true
+  attr :pick, :map, default: nil
+  attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
+  attr :prefix, :string, default: ""
+  attr :down, :boolean, default: false, doc: "its source is out of reach, so its buttons are off"
+
+  attr :remote, :string,
+    default: nil,
+    doc: "the Waiting on you row id of a peer's hold, whose decisions go to that peer"
+
+  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
+  attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
+  attr :session?, :boolean, default: true
+
+  def cross_domain_object(assigns) do
+    %{hold: hold} = assigns
+    payload = hold.payload
+
+    assigns =
+      assign(assigns,
+        pending?: hold.status == :pending,
+        session?: assigns.session? && payload["crosses_project"] != true,
+        id: assigns.prefix <> "cross-" <> hold.ref,
+        sender: payload["sender"] || "An agent",
+        target: payload["owner_target"] || payload["target"] || "another agent",
+        from: domain(payload["sender_domain"]),
+        into: domain(payload["target_domain"]),
+        text: payload["text"]
+      )
+
+    ~H"""
+    <section
+      id={@id}
+      data-status={@hold.status}
+      data-pill={"Allow message to " <> @target}
+      class={[
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
+        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+      ]}
+    >
+      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+        <span class="wrap-anywhere">{Holds.cross_domain_question(@hold)}</span>
+        <.ref_after ref={@hold.ref} />
+        <:lamp>
+          <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+          <.instance_tag :if={@instance} id={@id <> "-instance"} name={@instance} />
+          <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
+          <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
+        </:lamp>
+      </.tray>
+      <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
+        <p
+          id={@id <> "-sent"}
+          class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-graphite"
+        >
+          <.icon name="hero-clock-micro" class="size-3.5 shrink-0" />
+          Held {Stamp.at(@hold.inserted_at)} from
+          <.domain_tag :if={@from} domain={@from} /><span :if={!@from}>its domain</span>
+          to <.domain_tag :if={@into} domain={@into} /><span :if={!@into}>the other</span>
+        </p>
+        <div :if={@text} class="grid gap-1 rounded-md bg-well px-3 py-2.5">
+          <span class="text-caption font-semibold text-graphite">Message</span>
+          <p
+            id={@id <> "-text"}
+            class="max-h-72 min-w-0 overflow-y-auto text-body-sm whitespace-pre-wrap text-ink wrap-anywhere"
+            phx-no-format
+          >{@text}</p>
+        </div>
+        <dl class="grid grid-cols-1 overflow-hidden rounded-md border border-line text-meta">
+          <div class="flex flex-col gap-0.5 bg-well px-3 py-2 desk:flex-row desk:gap-3">
+            <dt class="flex shrink-0 items-center gap-1.5 font-semibold text-ink desk:w-28">
+              <.icon name="hero-check-micro" class="size-3.5" /> If you allow
+            </dt>
+            <dd id={@id <> "-if-allow"} class="min-w-0 text-ink-2 wrap-anywhere">
+              {Holds.sentence(@target)} gets it now.
+              <%= if @session? do %>
+                Allow for this session lets {@sender} message {agents_word(@into)} agents without asking again.
+              <% end %>
+            </dd>
+          </div>
+          <div class="flex flex-col gap-0.5 border-t border-line px-3 py-2 desk:flex-row desk:gap-3">
+            <dt class="flex shrink-0 items-center gap-1.5 font-semibold text-ink desk:w-28">
+              <.icon name="hero-x-mark-micro" class="size-3.5" /> If you deny
+            </dt>
+            <dd class="min-w-0 text-ink-2 wrap-anywhere">
+              Nothing reaches {@target}. {Holds.sentence(@sender)} reads that you said no.
+            </dd>
+          </div>
+        </dl>
+        <.remote_note id={@id <> "-note"} note={@note} />
+        <div
+          id={@id <> "-controls"}
+          data-scope="safe"
+          class={controls_class(if(@session?, do: 2, else: 1))}
+        >
+          <.button
+            id={@id <> "-deny"}
+            type="button"
+            safe
+            {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
+            disabled={@down}
+            class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+          >
+            Deny
+          </.button>
+          <.button
+            :if={@session?}
+            id={@id <> "-allow-session"}
+            type="button"
+            safe
+            {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
+            disabled={@down}
+            class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+          >
+            Allow for this session
+          </.button>
+          <.button
+            id={@id <> "-allow-once"}
+            type="button"
+            intent={:irreversible}
+            {click(@remote, "allow_once", %{"phx-click" => "allow_once", "phx-value-hold" => @hold.id})}
+            disabled={@down}
+            class="col-span-full min-w-0 max-desk:whitespace-normal"
+          >
+            Allow once
+          </.button>
+        </div>
+      </div>
+      <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
+    </section>
+    """
+  end
+
+  ## Move into project
+
+  @doc """
+  The Move into project card (ontic.web.threads.req.move_card), where the
+  plain chat agent's `thread.propose_project` call ran: an object in the
+  frame, shaped like `cross_domain_object/1`. Its tray names the move with
+  the project's glyph and the orange "Your call" lamp, its line is the
+  agent's reason, and its facts are the project, its domain, and the repo
+  and new branch the thread runs on. Move into the project is
+  `:reversible` and Stay here `:tertiary`, full width on the phone. A
+  project with no repo reads Attach. When the thread's profile may not run
+  the project, the rule shows as `<.refusal>`, naming the thread's profile
+  and the way out, and up to three allowed profiles, each by its harness
+  mark and profile tag, replace the Move button. A move that fails for
+  another reason says so in the card and keeps the Move button. Then it
+  reads setting up, the setup's failure with Retry and Diagnose, or the
+  receipt: Moved only when the yes filed the thread under the project,
+  else Stayed, Replaced by a newer ask, or Closed.
+  """
+  attr :entry, :map, required: true
+
+  def move_card(%{entry: %{status: :gone}} = assigns) do
+    ~H"""
+    <p id={@entry.id} data-entry="proposal" class="text-meta text-graphite">
+      This ask to move the thread is gone.
+    </p>
+    """
+  end
+
+  def move_card(assigns) do
+    entry = assigns.entry
+    name = entry.project.name
+
+    assigns =
+      assign(assigns,
+        id: entry.id,
+        name: name,
+        pending?: entry.status == :pending,
+        verb: if(entry.repo, do: "Move into", else: "Attach to")
+      )
+
+    ~H"""
+    <section
+      id={@id}
+      data-entry="proposal"
+      data-status={@entry.status}
+      data-pill={@pending? && "Move this thread into " <> @name}
+      class={[
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
+        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+      ]}
+    >
+      <header class="flex items-start gap-2 border-b border-line bg-tray px-4 py-2.5 desk:items-center">
+        <Glyphs.kind_glyph kind={:project} class="mt-0.5 size-4 shrink-0 text-icon desk:mt-0" />
+        <div class={tray_stack_class()}>
+          <b id={@id <> "-title"} class="line-clamp-2 min-w-0 text-body font-semibold desk:flex-1">
+            Move this thread into {@name}
+          </b>
+          <span class="flex shrink-0 items-center gap-2">
+            <.lamp :if={@pending?} kind="turn" variant={:pill} id={@id <> "-lamp"}>
+              Your call
+            </.lamp>
+            <.lamp :if={@entry.status == :setting_up} kind="live" variant={:text}>
+              <.spinner size="sm" /> Setting up the worktree
+            </.lamp>
+            <.lamp :if={@entry.status == :moved} kind="done" variant={:pill}>Moved</.lamp>
+            <.lamp :if={@entry.status == :stayed} kind="quiet">Stayed</.lamp>
+            <.lamp :if={@entry.status == :replaced} kind="quiet">Replaced</.lamp>
+            <.lamp :if={@entry.status == :closed} kind="quiet">Closed</.lamp>
+          </span>
+        </div>
+      </header>
+      <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
+        <p :if={@entry.reason} id={@id <> "-reason"} class="line-clamp-2 text-body-sm text-ink-2">
+          {@entry.reason}
+        </p>
+        <dl id={@id <> "-facts"} class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-meta">
+          <dt class="sr-only">Project</dt>
+          <dd class="font-semibold text-ink">{@name}</dd>
+          <dt class="sr-only">Domain</dt>
+          <dd><.domain_tag domain={@entry.project.domain} /></dd>
+          <dt :if={@entry.repo} class="sr-only">Repo and branch</dt>
+          <dd :if={@entry.repo} class="font-mono text-caption text-ink-2 wrap-anywhere">
+            {@entry.repo} · <span class="text-graphite">{@entry.branch}</span>
+          </dd>
+        </dl>
+        <p :if={!@entry.repo} class="text-meta text-graphite">
+          {@name} has no repo, so this thread moves without a worktree.
+        </p>
+        <.refusal :if={@entry.refusal} id={@id <> "-refusal"}>
+          <span phx-no-format>This thread runs on <.harness_name harness={@entry.current.harness} /> <span class="whitespace-nowrap"><.profile_tag profile={@entry.current.profile} domain={@entry.current.domain} class="pr-0" />.</span> {@entry.refusal} {if(@entry.choices == [], do: "No profile here may run it, so it stays for now.", else: "Pick a profile below to move it.")}</span>
+        </.refusal>
+        <.refusal :if={@entry.notice} id={@id <> "-notice"}>{@entry.notice}</.refusal>
+        <p :if={@entry.refusal && @entry.choices != []} class="text-meta text-graphite">
+          A new session starts there without this conversation.
+        </p>
+        <div
+          id={@id <> "-controls"}
+          class="grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:justify-end"
+        >
+          <.button
+            id={@id <> "-stay"}
+            type="button"
+            intent={:tertiary}
+            phx-click="decline_move"
+            phx-value-id={@entry.item_id}
+            class="max-desk:w-full"
+          >
+            Stay here
+          </.button>
+          <%= if @entry.refusal do %>
+            <.button
+              :for={choice <- @entry.choices}
+              id={"#{@id}-on-#{choice.harness}-#{choice.profile}"}
+              type="button"
+              intent={:reversible}
+              phx-click="accept_move"
+              phx-value-id={@entry.item_id}
+              phx-value-pair={"#{choice.harness}:#{choice.profile}"}
+              aria-label={"Move on #{harness_text(choice.harness)}, #{choice.profile}"}
+              class="gap-1.5 max-desk:w-full"
+            >
+              Move on <.harness_name harness={choice.harness} />
+              <.profile_tag profile={choice.profile} domain={choice.domain} />
+            </.button>
+          <% else %>
+            <.button
+              id={@id <> "-accept"}
+              type="button"
+              intent={:reversible}
+              phx-click="accept_move"
+              phx-value-id={@entry.item_id}
+              class="max-desk:w-full"
+            >
+              {@verb} {@name}
+            </.button>
+          <% end %>
+        </div>
+      </div>
+      <div :if={@entry.status == :failed} class="px-4 py-3.5">
+        <.failure
+          id={@id <> "-failure"}
+          failure={
+            Ontic.Diagnose.failure(
+              what: "Setting up the worktree for a thread moved into #{@name}",
+              error: @entry.error,
+              records: [{"Proposal", @entry.item_id}],
+              modules: ["Ontic.Threads.Move", "Ontic.Jobs.WorktreeCreate"]
+            )
+          }
+        >
+          {@entry.error || "The worktree could not be set up."}
+          <:retry>
+            <.button id={@id <> "-retry"} type="button" size="sm" phx-click="retry_move">
+              Retry
+            </.button>
+          </:retry>
+        </.failure>
+      </div>
+      <p
+        :if={@entry.status in [:moved, :stayed, :replaced, :closed]}
+        id={@id <> "-receipt"}
+        class="flex items-start gap-2 px-4 py-3 text-body-sm text-ink-2"
+      >
+        <.icon
+          name={if(@entry.status == :moved, do: "hero-check-micro", else: "hero-minus-circle-micro")}
+          class="mt-0.5 size-4 shrink-0 text-icon"
+        />
+        <span class="min-w-0 flex-1">{move_receipt(@entry)}</span>
+      </p>
+    </section>
+    """
+  end
+
+  defp move_receipt(%{status: :stayed, settled_at: at}),
+    do: "You kept this thread here #{Stamp.at(at)}."
+
+  defp move_receipt(%{status: :replaced, settled_at: at}),
+    do: "A newer ask replaced this one #{Stamp.at(at)}."
+
+  defp move_receipt(%{status: :closed, settled_at: at}),
+    do: "This ask closed #{Stamp.at(at)} without a move."
+
+  defp move_receipt(%{repo: nil, settled_at: at, project: project}),
+    do: "Attached to #{project.name} #{Stamp.at(at)}."
+
+  defp move_receipt(%{settled_at: at, project: project, branch: branch}),
+    do: "Moved into #{project.name} #{Stamp.at(at)}. It runs in #{branch}."
+
+  defp domain("work"), do: :work
+  defp domain("personal"), do: :personal
+  defp domain(_other), do: nil
+
+  defp agents_word(nil), do: "those"
+  defp agents_word(domain), do: String.downcase(domain_word(domain))
+
+  ## Holds
+
+  @doc """
+  A held tool call (C3's holds) or an agent's held field change: the tray
+  "Hold: <what it holds>" (its class, else the command it would run, or the
+  change) with its ref muted after it (ids go after meaning), the exact
+  command and where it runs, and Deny and Approve while it waits; its
+  receipt once decided.
+  """
+  attr :hold, Hold, required: true
+  attr :who, :string, required: true
+  attr :pick, :map, default: nil
+  attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
+  attr :prefix, :string, default: ""
+  attr :down, :boolean, default: false, doc: "its source is out of reach, so its buttons are off"
+
+  attr :remote, :string,
+    default: nil,
+    doc: "the Waiting on you row id of a peer's hold, whose decisions go to that peer"
+
+  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
+  attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
+
+  def hold_object(assigns) do
+    assigns =
+      assign(assigns,
+        pending?: assigns.hold.status == :pending,
+        id: assigns.prefix <> "hold-" <> assigns.hold.ref,
+        change?: assigns.hold.kind == :field_change,
+        what: held_what(assigns.hold)
+      )
+
+    ~H"""
+    <section
+      id={@id}
+      data-status={@hold.status}
+      data-pill={hold_pill(@hold, @what)}
+      class={[
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
+        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+      ]}
+    >
+      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+        Hold: <span class="wrap-anywhere">{@what}</span> <.ref_after ref={@hold.ref} />
+        <:lamp>
+          <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+          <.instance_tag :if={@instance} id={@id <> "-instance"} name={@instance} />
+          <.lamp :if={@pending?} kind="turn">Your call</.lamp>
+          <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
+        </:lamp>
+      </.tray>
+      <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
+        <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
+          <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+          {@who} {if(@change?, do: "asked", else: "tried to run it")} {Stamp.at(@hold.inserted_at)}.
+        </p>
+        <code
+          :if={!@change?}
+          class="rounded-md bg-well px-3 py-2.5 font-mono text-code break-all whitespace-pre-wrap text-ink"
+          phx-no-format
+        >{@hold.payload["command"] || @hold.target}</code>
+        <p :if={@hold.payload["cwd"]} class="text-meta text-graphite wrap-anywhere">
+          In {@hold.payload["cwd"]}.
+        </p>
+        <.remote_note id={@id <> "-note"} note={@note} />
+        <div id={@id <> "-controls"} data-scope="safe" class={controls_class(1)}>
+          <.button
+            id={@id <> "-deny"}
+            type="button"
+            safe
+            {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
+            disabled={@down}
+            class="max-desk:flex-1"
+          >
+            Deny
+          </.button>
+          <.button
+            id={@id <> "-approve"}
+            type="button"
+            intent={:irreversible}
+            {click(@remote, "approve", %{"phx-click" => "approve", "phx-value-hold" => @hold.id})}
+            disabled={@down}
+            class="max-desk:flex-1"
+          >
+            Approve
+          </.button>
+        </div>
+      </div>
+      <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
+    </section>
+    """
+  end
+
+  # What a hold holds, in words: the change a field change makes, its
+  # class, else the command or target it would run, as its Waiting on you
+  # row names it.
+  defp held_what(%Hold{kind: :field_change} = hold), do: Holds.change_words(hold)
+
+  defp held_what(%Hold{class: nil} = hold),
+    do: hold.target || hold.payload["command"] || "a held call"
+
+  defp held_what(%Hold{class: class}), do: Holds.class_label(class)
+
+  # The ask pill's words for a hold: what Approve does.
+  defp hold_pill(%Hold{kind: :field_change}, what), do: Holds.sentence(what)
+  defp hold_pill(_hold, what), do: "Approve " <> what
+
+  ## Inline decision asks and routine proposals
+
+  @doc """
+  Inline thread object for a durable `:decision_ask` hold (`decisions.ask`):
+  renders the topic, question, impact, recommendation, option summaries,
+  choice buttons (`answer_decision_ask`), and `Dismiss` (`deny_hold`), or
+  its settled receipt once decided.
+  """
+  attr :hold, Hold, required: true
+  attr :who, :string, required: true
+  attr :pick, :map, default: nil
+  attr :fold, :string, default: nil
+  attr :prefix, :string, default: ""
+
+  def decision_ask_object(assigns) do
+    %{hold: hold} = assigns
+    payload = hold.payload || %{}
+
+    options =
+      OnticWeb.Components.ThreadTrustComponents.normalize_decision_options(
+        payload["options"] || payload[:options] || []
+      )
+
+    topic =
+      non_empty_text(payload["topic"] || payload[:topic]) ||
+        non_empty_text(hold.target) ||
+        hold.ref ||
+        "Decision needed"
+
+    assigns =
+      assign(assigns,
+        pending?: hold.status == :pending,
+        id: assigns.prefix <> "decision-ask-" <> hold.ref,
+        topic: topic,
+        question: non_empty_text(payload["question"] || payload[:question]),
+        impact: non_empty_text(payload["impact"] || payload[:impact]),
+        recommendation: non_empty_text(payload["recommendation"] || payload[:recommendation]),
+        options: options
+      )
+
+    ~H"""
+    <section
+      id={@id}
+      data-status={@hold.status}
+      data-pill={"Decide " <> @topic}
+      class={[
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
+        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+      ]}
+    >
+      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+        <span class="wrap-anywhere">{@topic}</span> <.ref_after ref={@hold.ref} />
+        <:lamp>
+          <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Decision</.lamp>
+          <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
+        </:lamp>
+      </.tray>
+      <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
+        <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
+          <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+          Asked {Stamp.at(@hold.inserted_at)}.
+        </p>
+        <p :if={@question} id={@id <> "-question"} class="text-body-sm text-ink wrap-anywhere">
+          {@question}
+        </p>
+        <p :if={@impact} id={@id <> "-impact"} class="text-meta text-ink-2 wrap-anywhere">
+          {@impact}
+        </p>
+        <p
+          :if={@recommendation}
+          id={@id <> "-recommendation"}
+          class="text-meta text-graphite wrap-anywhere"
+        >
+          Recommended choice · {@recommendation}
+        </p>
+        <ul
+          :if={Enum.any?(@options, & &1.summary)}
+          id={@id <> "-summaries"}
+          class="grid gap-1 text-meta text-graphite"
+        >
+          <li :for={opt <- @options} :if={opt.summary} class="wrap-anywhere">
+            <strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}
+          </li>
+        </ul>
+        <div
+          id={@id <> "-controls"}
+          class="grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:items-center desk:justify-end"
+        >
+          <.button
+            id={@id <> "-dismiss"}
+            type="button"
+            intent={:tertiary}
+            phx-click="deny_hold"
+            phx-value-id={@hold.id}
+            class="max-desk:w-full desk:mr-auto"
+          >
+            Dismiss
+          </.button>
+          <.button
+            :for={{opt, idx} <- Enum.with_index(@options)}
+            id={"#{@id}-opt-#{idx}"}
+            type="button"
+            intent={if idx == 0, do: :secondary, else: :tertiary}
+            phx-click="answer_decision_ask"
+            phx-value-id={@hold.id}
+            phx-value-choice={opt.label}
+            class="max-desk:w-full"
+          >
+            {opt.label}
+          </.button>
+        </div>
+      </div>
+      <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
+    </section>
+    """
+  end
+
+  @doc """
+  Inline thread object for a durable `:routine_proposal` hold (`routines.propose`):
+  renders the routine name, cadence and target agent, reason, bounded prompt
+  preview, `Dismiss` (`deny_hold`), and `Approve routine` (`approve_hold`), or
+  its settled receipt once decided.
+  """
+  attr :hold, Hold, required: true
+  attr :who, :string, required: true
+  attr :pick, :map, default: nil
+  attr :fold, :string, default: nil
+  attr :prefix, :string, default: ""
+
+  def routine_proposal_object(assigns) do
+    %{hold: hold} = assigns
+    payload = hold.payload || %{}
+    cron = non_empty_text(payload["cron"] || payload[:cron])
+
+    cadence =
+      if cron do
+        OnticWeb.Components.ScheduleComponents.schedule_phrase(cron)
+      else
+        non_empty_text(payload["cadence"] || payload[:cadence])
+      end
+
+    name =
+      non_empty_text(payload["name"] || payload[:name]) ||
+        non_empty_text(hold.target) ||
+        hold.ref ||
+        "Proposed routine"
+
+    assigns =
+      assign(assigns,
+        pending?: hold.status == :pending,
+        id: assigns.prefix <> "routine-proposal-" <> hold.ref,
+        name: name,
+        cadence: cadence,
+        agent_name: non_empty_text(payload["agent_name"] || payload[:agent_name]),
+        reason: non_empty_text(payload["reason"] || payload[:reason]),
+        prompt: non_empty_text(payload["prompt"] || payload[:prompt])
+      )
+
+    ~H"""
+    <section
+      id={@id}
+      data-status={@hold.status}
+      data-pill={"Approve " <> @name}
+      class={[
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
+        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+      ]}
+    >
+      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+        <span class="wrap-anywhere">{@name}</span> <.ref_after ref={@hold.ref} />
+        <:lamp>
+          <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Routine</.lamp>
+          <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
+        </:lamp>
+      </.tray>
+      <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
+        <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
+          <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+          {@who} proposed this routine {Stamp.at(@hold.inserted_at)}.
+        </p>
+        <p :if={@cadence || @agent_name} id={@id <> "-cadence"} class="text-meta text-ink-2">
+          {@cadence}<span :if={@cadence && @agent_name}> · </span>{@agent_name}
+        </p>
+        <p :if={@reason} id={@id <> "-reason"} class="text-body-sm text-ink wrap-anywhere">
+          {@reason}
+        </p>
+        <p
+          :if={@prompt}
+          id={@id <> "-prompt"}
+          class="line-clamp-3 rounded-md bg-well px-3 py-2 text-body-sm text-ink-2 wrap-anywhere"
+        >
+          {@prompt}
+        </p>
+        <div
+          id={@id <> "-controls"}
+          class="grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:justify-end"
+        >
+          <.button
+            id={@id <> "-dismiss"}
+            type="button"
+            intent={:tertiary}
+            phx-click="deny_hold"
+            phx-value-id={@hold.id}
+            class="max-desk:w-full"
+          >
+            Dismiss
+          </.button>
+          <.button
+            id={@id <> "-approve"}
+            type="button"
+            intent={:secondary}
+            phx-click="approve_hold"
+            phx-value-id={@hold.id}
+            class="max-desk:w-full"
+          >
+            Approve routine
+          </.button>
+        </div>
+      </div>
+      <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
+    </section>
+    """
+  end
+
+  defp non_empty_text(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp non_empty_text(_), do: nil
+
+  ## Turn ends
+
+  @doc """
+  A turn that ended early: the tray "Turn ended" with no lamp, since the
+  thread's header already says Stuck, what happened and when, one sentence on what the next message does, and,
+  for a crash, a quota or an expired login, "Run it again on" with up to three allowed
+  profiles, most headroom first, a fold of the refused ones with their
+  reasons, and Retry on the picked profile. A restart that Recovery
+  resumed by id is a quiet line, not this object.
+  """
+  attr :ended, :map, required: true
+
+  def ended_object(assigns) do
+    assigns = assign(assigns, :picked, picked(assigns.ended))
+
+    ~H"""
+    <section
+      id={@ended.id}
+      data-reason={@ended.reason}
+      class="max-w-(--o-layout-object) overflow-hidden rounded-obj border border-line bg-shelf"
+    >
+      <header class="flex items-center gap-2 border-b border-line px-4 py-2.5">
+        <.icon name="hero-exclamation-triangle-micro" class="size-4 text-icon" />
+        <b class="min-w-0 flex-1 text-body font-semibold">Turn ended</b>
+      </header>
+      <div class="grid grid-cols-1 gap-2.5 px-4 py-3.5">
+        <p id={@ended.id <> "-title"} class="text-body font-semibold text-ink">{@ended.title}</p>
+        <p :if={@ended.detail} class="text-body-sm text-ink-2">{@ended.detail}</p>
+        <p id={@ended.id <> "-next"} class="text-body-sm text-ink-2">{@ended.next}</p>
+        <%= if @ended.retryable? do %>
+          <%= case @ended.retry do %>
+            <% nil -> %>
+              <p class="flex items-center gap-2 text-meta text-graphite">
+                <.spinner /> Checking which profiles have headroom
+              </p>
+            <% retry -> %>
+              <.retry_list id={@ended.id} retry={retry} pick={@ended.pick} />
+          <% end %>
+        <% end %>
+        <div
+          :if={@picked || @ended[:diagnose]}
+          id={@ended.id <> "-actions"}
+          class="flex flex-wrap items-center justify-end gap-2"
+        >
+          <.button
+            :if={@picked}
+            id={@ended.id <> "-retry"}
+            type="button"
+            size="sm"
+            phx-click="retry"
+            phx-value-pair={key(@picked)}
+            class="max-desk:flex-1"
+          >
+            <.icon name="hero-arrow-path-mini" class="size-4" /> Retry on {@picked.label}
+          </.button>
+          <.diagnose
+            :if={@ended[:diagnose]}
+            id={@ended.id <> "-diagnose"}
+            failure={@ended.diagnose}
+            class="max-desk:flex-1"
+          />
+        </div>
+      </div>
+    </section>
+    """
+  end
+
+  # The profile Retry runs on: the one picked among the allowed.
+  defp picked(%{retryable?: true, retry: %{allowed: allowed}, pick: pick}),
+    do: Enum.find(allowed, &(key(&1) == pick))
+
+  defp picked(_ended), do: nil
+
+  attr :id, :string, required: true
+  attr :retry, :map, required: true
+  attr :pick, :string, default: nil
+
+  defp retry_list(assigns) do
+    ~H"""
+    <div class="grid gap-2">
+      <p class="text-caption font-semibold tracking-snug text-graphite">Run it again on</p>
+      <p :if={@retry.allowed == []} class="text-meta text-graphite">
+        No other profile can run this agent.
+      </p>
+      <form
+        :if={@retry.allowed != []}
+        id={@id <> "-retry-form"}
+        phx-change="retry_pick"
+        class="grid gap-1.5"
+      >
+        <label
+          :for={p <- @retry.allowed}
+          id={@id <> "-retry-" <> key(p)}
+          class={[
+            "flex min-h-(--o-hit) cursor-pointer items-center gap-3 rounded-md border bg-raised px-3 py-2 transition-colors duration-(--o-dur-fast)",
+            if(key(p) == @pick, do: "border-ink", else: "border-line hover:bg-hover")
+          ]}
+        >
+          <input
+            type="radio"
+            name="pair"
+            value={key(p)}
+            checked={key(p) == @pick}
+            class="size-4 accent-ink"
+          />
+          <.profile_choice profile={p} />
+        </label>
+      </form>
+      <details :if={@retry.refused != []} id={@id <> "-refused"} class="group/fold" open>
+        <summary class="flex min-h-(--o-control-sm) cursor-pointer list-none items-center gap-1.5 text-meta font-semibold text-ink-2 [&::-webkit-details-marker]:hidden">
+          <.icon
+            name="hero-chevron-right-micro"
+            class="size-3.5 transition-transform group-open/fold:rotate-90"
+          />
+          {length(@retry.refused)} {if length(@retry.refused) == 1,
+            do: "profile can't",
+            else: "profiles can't"} run this agent
+        </summary>
+        <.refusals id={@id} refused={@retry.refused} />
+      </details>
+    </div>
+    """
+  end
+
+  @doc """
+  A retry card's words: the harness by its mark and the profile tinted by
+  its domain, then how much of its quota is left, as Home's Retry says it.
+  The thread's and the worker's retry pickers share it.
+  """
+  attr :profile, :map, required: true, doc: "a retry pair: harness, profile, domain, headroom"
+
+  def profile_choice(assigns) do
+    ~H"""
+    <span class="grid min-w-0 gap-0.5">
+      <span class="flex min-w-0 flex-wrap items-center gap-1.5 text-body-sm" phx-no-format><.harness_name harness={@profile.harness} /> <.profile_tag profile={@profile.profile} domain={@profile.domain} /></span>
+      <span class="text-meta text-graphite">{left(@profile.headroom)}</span>
+    </span>
+    """
+  end
+
+  @doc """
+  The profiles a retry can't use, grouped by why, so each reason reads once
+  after the profiles it covers. Each profile carries `<id>-out-<harness>:<profile>`.
+  """
+  attr :id, :string, required: true
+  attr :refused, :list, required: true
+
+  def refusals(assigns) do
+    ~H"""
+    <ul class="mt-1 grid gap-2 pl-5 text-meta">
+      <li
+        :for={{{reason, profiles}, i} <- Enum.with_index(by_reason(@refused))}
+        id={@id <> "-why-#{i}"}
+        class="grid gap-1 text-graphite"
+      >
+        <span class="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span
+            :for={p <- profiles}
+            id={@id <> "-out-" <> key(p)}
+            class="inline-flex items-center gap-1.5"
+            phx-no-format
+          ><.harness_name harness={p.harness} /> <.profile_tag profile={p.profile} domain={p.domain} /></span>
+        </span>
+        <span>{reason}</span>
+      </li>
+    </ul>
+    """
+  end
+
+  defp by_reason(profiles) do
+    for reason <- profiles |> Enum.map(& &1.reason) |> Enum.uniq(),
+        do: {reason, Enum.filter(profiles, &(&1.reason == reason))}
+  end
+
+  defp key(p), do: "#{p.harness}:#{p.profile}"
+
+  defp left(nil), do: "Usage unknown"
+  defp left(n), do: "#{round(n)}% left"
+
+  ## Sign-off objects
+
+  @doc """
+  The sign-off object of a draft hold, on home and in the drafting agent's
+  thread (ontic.attention.signoff_lists_facts): the draft as mcpd will send
+  it, every fact it cites with its review state, D1's notices above Approve
+  (a possible secret, an unscreened draft), "If you approve" and "If you
+  deny", the line on where the hold stands (ontic.attention.hold_state_lines),
+  and Deny and "Approve and confirm N facts", or "Approve" with nothing to
+  confirm. A card mcpd marks high risk adds the short-name field, and
+  Approve stays off until the typed text equals the target's short name
+  (ontic.attention.prod_card_short_name). Deny is one tap.
+
+  `view` is `Ontic.Attention.signoff/3`'s map.
+  """
+  attr :id, :string, required: true
+  attr :view, :map, required: true
+  attr :who, :string, required: true
+  attr :pick, :map, default: nil
+  attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
+  attr :name, :string, default: nil, doc: "the short name typed so far"
+  attr :disabled, :boolean, default: false
+
+  attr :preparing, :boolean, default: false
+  attr :preparation_failure, :map, default: nil
+
+  attr :remote, :string,
+    default: nil,
+    doc: "the Waiting on you row id of a peer's draft, whose decisions go to that peer"
+
+  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
+  attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's draft"
+
+  def signoff_object(assigns) do
+    %{view: view} = assigns
+
+    assigns =
+      assign(assigns,
+        hold: view.hold,
+        row: assigns.remote || Row.dom_id(["hold", view.hold.ref]),
+        named?: named?(view.short_name, assigns.name)
+      )
+      |> assign_failure()
+
+    ~H"""
+    <section
+      id={@id}
+      tabindex="-1"
+      data-kind="signoff"
+      aria-busy={@preparing}
+      data-status={@hold.status}
+      data-pill={"Review the " <> draft_pill(@hold, :lower)}
+      class={[
+        frame_class(),
+        if(@view.pending?, do: "border-line-strong shadow-raise", else: "border-line")
+      ]}
+    >
+      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+        Sign off: {draft_pill(@hold)} <.ref_after ref={@hold.ref} />
+        <:lamp>
+          <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+          <.instance_tag :if={@instance} id={@id <> "-instance"} name={@instance} />
+          <.lamp :if={@view.pending?} kind="turn">Your call</.lamp>
+          <.lamp :if={!@view.pending?} kind={settled_lamp(@hold)}>{draft_word(@hold)}</.lamp>
+        </:lamp>
+      </.tray>
+      <div class="grid grid-cols-1 gap-3 px-4 py-3.5">
+        <p class="text-body font-semibold text-ink wrap-anywhere">
+          {@who} wrote this draft.
+        </p>
+        <p
+          id={@id <> "-body"}
+          class="rounded-md bg-well px-3 py-2.5 text-body-sm whitespace-pre-wrap text-ink wrap-anywhere"
+          phx-no-format
+        >{@hold.payload["body"]}</p>
+        <div :if={@view.facts != []} id={@id <> "-facts"} class="grid gap-1.5">
+          <p class="text-caption font-semibold tracking-snug text-graphite">It cites</p>
+          <ul class="grid gap-1">
+            <.fact_line :for={f <- @view.facts} id={@id <> "-fact-" <> f.ref} fact={f} />
+          </ul>
+        </div>
+        <p
+          :for={{notice, i} <- Enum.with_index(@notices)}
+          id={@id <> "-notice-#{i}"}
+          class="flex items-start gap-1.5 rounded-md bg-stuck-wash px-3 py-2 text-meta font-medium text-stuck-ink"
+        >
+          <.icon name="hero-shield-exclamation-micro" class="mt-0.5 size-3.5 shrink-0" />
+          <span class="min-w-0 flex-1 wrap-anywhere">{notice}</span>
+        </p>
+        <div :if={@failure} class="rounded-md bg-stuck-wash px-3 py-2">
+          <.failure id={@id <> "-failure"} failure={@failure}>{@failure_text}</.failure>
+        </div>
+        <.failure
+          :if={@preparation_failure}
+          id={@id <> "-review-failure"}
+          failure={@preparation_failure}
+        >
+          Could not show the draft's review details.
+        </.failure>
+        <.consequences :if={@view.pending?} approve={@view.if_approve} deny={@view.if_deny} />
+        <p
+          :if={@view.line}
+          id={@id <> "-line"}
+          class="flex items-start gap-1.5 text-meta text-graphite"
+        >
+          <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" /> {@view.line}
+        </p>
+        <.short_name
+          :if={@view.pending? and @view.high?}
+          id={@id <> "-name"}
+          row={@row}
+          disabled={@disabled}
+          short_name={@view.short_name}
+          name={@name}
+          approve={@id <> "-approve"}
+        />
+        <.remote_note id={@id <> "-note"} note={@note} />
+      </div>
+      <div
+        :if={@view.pending?}
+        id={@id <> "-controls"}
+        class={[controls_class(1), "border-t border-line px-4 py-3"]}
+      >
+        <.button
+          id={@id <> "-deny"}
+          type="button"
+          safe
+          {click(@remote, "deny", %{
+            "phx-click" => "att_deny",
+            "phx-value-row" => @row,
+            "phx-value-hold" => @hold.ref
+          })}
+          disabled={@disabled}
+          class={grow()}
+        >
+          Deny
+        </.button>
+        <.button
+          id={@id <> "-approve"}
+          type="button"
+          intent={:irreversible}
+          {click(@remote, "approve", %{
+            "phx-click" => "att_signoff",
+            "phx-value-row" => @row,
+            "phx-value-hold" => @hold.ref
+          })}
+          disabled={
+            @disabled or @preparing or @preparation_failure != nil or
+              (@view.high? and not @named?)
+          }
+          class={grow()}
+        >
+          {@view.approve}
+        </.button>
+      </div>
+      <.receipt
+        :if={!@view.pending? and !(@failure && @hold.status == :failed)}
+        id={@id <> "-receipt"}
+        hold={@hold}
+      />
+    </section>
+    """
+  end
+
+  # A sign-off that failed draws its message through failure/1, with its
+  # Diagnose: the card error in place of its notice, or a failed write's
+  # result and time in place of the receipt.
+  defp assign_failure(%{hold: hold, view: view} = assigns) do
+    case hold_failure(hold) do
+      nil ->
+        assign(assigns, failure: nil, failure_text: nil, notices: view.notices)
+
+      %{error: error} = failure ->
+        text = if hold.status == :failed, do: receipt_text(hold), else: error
+        assign(assigns, failure: failure, failure_text: text, notices: view.notices -- [error])
+    end
+  end
+
+  # A draft whose mcpd card did not open, or whose approved write failed:
+  # what its Diagnose sends. Any other hold has no failure.
+  defp hold_failure(%Hold{kind: :draft, status: :failed} = hold),
+    do: hold_failure(hold, "Sending draft #{hold.ref} through mcpd", hold.result)
+
+  defp hold_failure(%Hold{kind: :draft, payload: %{"card_error" => error}} = hold)
+       when is_binary(error),
+       do:
+         hold_failure(
+           hold,
+           "Opening the sign-off card for draft #{hold.ref} in mcpd",
+           "mcpd could not open the sign-off card: " <> error
+         )
+
+  defp hold_failure(_hold), do: nil
+
+  defp hold_failure(hold, what, error) do
+    %{
+      what: what,
+      error: error || "no error recorded",
+      at: hold.updated_at,
+      records: [{"hold", hold.ref}, {"session", hold.session_id}, {"target", hold.target}],
+      modules: ["Ontic.Holds.Draft", "Ontic.Holds.Sender", "Ontic.Mcpd.Client"]
+    }
+  end
+
+  # "Slack message to Sam"; :lower keeps a plain "message" lower
+  # case inside a sentence.
+  defp draft_pill(hold, case \\ :upper)
+
+  defp draft_pill(%Hold{payload: %{"kind" => kind}, target: target}, _case) when is_binary(kind),
+    do: "#{kind |> String.replace("_", " ") |> String.capitalize()} to #{target}"
+
+  defp draft_pill(%Hold{target: target}, :lower), do: "message to #{target}"
+  defp draft_pill(%Hold{target: target}, :upper), do: "Message to #{target}"
+
+  defp draft_word(%Hold{status: :sent}), do: "Sent"
+  defp draft_word(%Hold{status: :failed}), do: "Failed"
+  defp draft_word(hold), do: settled_word(hold)
+
+  @doc """
+  A cited fact: its glyph and marks, its ref, the statement and its review
+  state. A peer's draft cites facts that live there, which arrive as plain
+  maps with their words already drawn (`Ontic.Fleet.Remote.rows/1`).
+  """
+  attr :id, :string, required: true
+  attr :fact, :map, required: true
+
+  def fact_line(assigns) do
+    assigns = assign(assigns, fact_words(assigns.fact))
+
+    ~H"""
+    <li id={@id} data-review={@review} class="flex items-center gap-2 text-meta">
+      <Glyphs.kind_glyph kind={:source} marks={@marks} class="size-3.5 shrink-0" />
+      <span class="min-w-0 flex-1 text-ink-2 wrap-anywhere">
+        <span class="font-mono text-code text-graphite">{@fact.ref}</span>
+        {@statement}
+      </span>
+      <span class={[
+        "shrink-0 text-caption font-semibold",
+        if(@unreviewed?, do: "text-ink", else: "text-graphite")
+      ]}>
+        {@label}
+      </span>
+    </li>
+    """
+  end
+
+  defp fact_words(%Fact{} = fact) do
+    unreviewed? = Attention.unreviewed?(fact)
+
+    %{
+      unreviewed?: unreviewed?,
+      review: if(unreviewed?, do: "unreviewed", else: fact.review),
+      marks: FactComponents.marks(fact),
+      statement: Attention.statement(fact),
+      label: FactComponents.review_label(fact, nil)
+    }
+  end
+
+  defp fact_words(fact) do
+    %{
+      unreviewed?: fact.unreviewed?,
+      review: if(fact.unreviewed?, do: "unreviewed", else: "reviewed"),
+      marks: fact.marks,
+      statement: fact.statement,
+      label: fact.label
+    }
+  end
+
+  attr :approve, :string, required: true
+  attr :deny, :string, required: true
+
+  defp consequences(assigns) do
+    ~H"""
+    <dl class="grid grid-cols-1 overflow-hidden rounded-md border border-line text-meta">
+      <div class="flex flex-col gap-0.5 bg-well px-3 py-2 desk:flex-row desk:gap-3">
+        <dt class="flex shrink-0 items-center gap-1.5 font-semibold text-ink desk:w-32">
+          <.icon name="hero-check-micro" class="size-3.5" /> If you approve
+        </dt>
+        <dd class="min-w-0 text-ink-2 wrap-anywhere">{@approve}</dd>
+      </div>
+      <div class="flex flex-col gap-0.5 border-t border-line px-3 py-2 desk:flex-row desk:gap-3">
+        <dt class="flex shrink-0 items-center gap-1.5 font-semibold text-ink desk:w-32">
+          <.icon name="hero-x-mark-micro" class="size-3.5" /> If you deny
+        </dt>
+        <dd class="min-w-0 text-ink-2 wrap-anywhere">{@deny}</dd>
+      </div>
+    </dl>
+    """
+  end
+
+  # The short-name field of a high-risk card. The server keeps the typed
+  # name and draws Approve off until it matches; the .ShortName hook does
+  # the same at once where the object sits in a thread's stream.
+  attr :id, :string, required: true
+  attr :row, :string, required: true
+  attr :disabled, :boolean, required: true
+  attr :short_name, :string, default: nil
+  attr :name, :string, default: nil
+  attr :approve, :string, required: true, doc: "the Approve button's id"
+
+  defp short_name(assigns) do
+    ~H"""
+    <form
+      id={@id}
+      phx-change="att_name"
+      phx-submit="att_noop"
+      phx-hook=".ShortName"
+      data-disabled={@disabled}
+      data-short-name={@short_name}
+      data-approve={@approve}
+      class="grid gap-1.5 rounded-md border border-line bg-well px-3 py-2.5"
+    >
+      <input type="hidden" name="row" value={@row} />
+      <label for={@id <> "-input"} class="text-meta text-ink-2">
+        This writes to a production target. Type
+        <b :if={@short_name} class="font-mono text-code font-semibold whitespace-nowrap text-ink">
+          {@short_name}
+        </b>
+        <span :if={!@short_name}>the target's short name</span>
+        to approve.
+      </label>
+      <.input
+        bare
+        id={@id <> "-input"}
+        name="name"
+        value={@name}
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        class="w-auto font-mono"
+      />
+    </form>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".ShortName">
+      // Approve stays off until the typed name equals the short name. The
+      // server draws the same; this keeps a streamed object in step.
+      export default {
+        mounted() { this.sync = () => this.check(); this.el.addEventListener("input", this.sync); this.check() },
+        updated() { this.check() },
+        destroyed() { this.el.removeEventListener("input", this.sync) },
+        check() {
+          const want = this.el.dataset.shortName
+          const typed = this.el.querySelector("input[name=name]").value
+          const button = document.getElementById(this.el.dataset.approve)
+          if (button) button.disabled = this.el.hasAttribute("data-disabled") || (want ? typed !== want : typed.trim() === "")
+        },
+      }
+    </script>
+    """
+  end
+
+  defp named?(short_name, name) when is_binary(short_name), do: name == short_name
+  defp named?(_short_name, name), do: is_binary(name) and String.trim(name) != ""
+
+  # mcpd's rendering keeps an external call's outbound text in its editor
+  # fields (jira_add_comment's comment, with no body), and the digest
+  # Approve sends covers them, so the object shows every value.
+  defp editor_fields(card) do
+    for %{} = field <- List.wrap(card["editor"]),
+        text = field_text(field["value"]),
+        text != "",
+        do: %{label: field["label"] || field["name"] || "Value", value: text}
+  end
+
+  defp field_text(nil), do: ""
+  defp field_text(value) when is_binary(value), do: value
+  defp field_text(value) when is_number(value) or is_boolean(value), do: to_string(value)
+
+  defp field_text(value),
+    do:
+      value
+      |> Ontic.Activity.rows(full: true)
+      |> Enum.map_join("\n", fn
+        {"", v, _mono?} -> v
+        {k, v, _mono?} -> "#{k}: #{v}"
+      end)
+
+  # Object controls share the row on the phone.
+  defp grow, do: "max-desk:flex-1"
+
+  defp frame_class,
+    do:
+      "max-w-(--o-layout-object) scroll-mt-4 overflow-hidden rounded-obj border bg-raised outline-none focus-visible:ring-2 focus-visible:ring-focus"
+
+  ## Conflicts
+
+  @home_conflict_events %{
+    keep: "att_keep",
+    combine: "att_combine",
+    edit: "att_combine_edit",
+    save: "att_combine_save",
+    cancel: "att_combine_cancel"
+  }
+
+  @doc """
+  A conflict's two sides (ontic.attention.conflict_object), as Home's
+  conflict object and the project's fact panel draw them. `conflict` is
+  `Ontic.Attention.conflict/1`'s map. Each side shows its value, where it
+  came from and when ("Slack, Oct 18"), when it was added and its review
+  state, and Keep this one; no side is named by its ref. The side holding
+  `current`, the fact a panel has open, carries the 2 px ink bar
+  (`current_bar(:row)`). While `combine` holds text, the Combine editor
+  opens under the sides, prefilled with `conflict.draft`. `values` names the item for every event (`[row: id]`
+  on Home, `[item: id]` on the project page), and `events` the event
+  each control sends, Home's `att_` ones by default.
+  """
+  attr :id, :string, required: true
+  attr :conflict, :map, required: true
+  attr :combine, :string, default: nil, doc: "the editor's text while Combine is open"
+  attr :values, :list, required: true
+  attr :events, :map, default: @home_conflict_events
+  attr :down, :boolean, default: false
+  attr :stack, :boolean, default: false, doc: "one side over the other at every width"
+  attr :current, :string, default: nil, doc: "the id of the fact a panel has open"
+
+  def conflict_sides(assigns) do
+    assigns =
+      assign(assigns,
+        form: to_form(%{"text" => assigns.combine}),
+        phx: phx_values(assigns.values)
+      )
+
+    ~H"""
+    <div class={["grid gap-2", !@stack && "desk:grid-cols-2"]}>
+      <div
+        :for={side <- @conflict.sides}
+        id={@id <> "-side-" <> side.key}
+        aria-current={side.fact.id == @current && "true"}
+        class={[
+          "flex flex-col gap-1 rounded-md border border-line bg-well px-3 py-2.5",
+          current_bar(:row)
+        ]}
+      >
+        <span class="text-body-sm text-ink wrap-anywhere">{Attention.value(side.fact)}</span>
+        <span id={@id <> "-from-" <> side.key} class="text-caption text-graphite">
+          {side.source}, {ProjectComponents.day(side.at)} · Added {Stamp.stamp(side.fact.inserted_at)} · {FactComponents.review_label(
+            side.fact,
+            nil
+          )}
+        </span>
+        <div :if={is_nil(@combine)} class="mt-auto flex justify-end pt-1.5">
+          <.button
+            id={@id <> "-keep-" <> side.key}
+            type="button"
+            size="sm"
+            phx-click={@events.keep}
+            phx-value-keep={side.key}
+            disabled={@down}
+            aria-label={"Keep this one, #{side.source}, #{ProjectComponents.day(side.at)}"}
+            class="max-desk:w-full"
+            {@phx}
+          >
+            Keep this one
+          </.button>
+        </div>
+      </div>
+    </div>
+    <.form
+      :if={@combine}
+      for={@form}
+      id={@id <> "-combine-form"}
+      phx-change={@events.edit}
+      phx-submit={@events.save}
+      class="grid gap-1.5"
+    >
+      <input :for={{name, value} <- @values} type="hidden" name={name} value={value} />
+      <label for={@id <> "-combine-text"} class="text-meta font-semibold text-graphite">
+        Combined {@conflict.label}
+      </label>
+      <.input
+        bare
+        type="textarea"
+        field={@form[:text]}
+        id={@id <> "-combine-text"}
+        rows="5"
+        phx-debounce="blur"
+        phx-mounted={JS.focus()}
+      />
+      <p class="text-meta text-graphite">
+        Saving replaces both with this and keeps the sources of each.
+      </p>
+    </.form>
+    """
+  end
+
+  @doc """
+  A conflict's controls, for the row of controls under `conflict_sides/1`:
+  Keep both and Combine, which opens the editor and leads with its icon;
+  Cancel and Save with the link kind ("Save status") while it is open. All are :secondary or
+  :tertiary, since a page holds at most one :primary and Home may show
+  several conflicts. Combine shows only when both sides are values, since
+  it writes text.
+  """
+  attr :id, :string, required: true
+  attr :conflict, :map, required: true
+  attr :combine, :string, default: nil
+  attr :values, :list, required: true
+  attr :events, :map, default: @home_conflict_events
+  attr :down, :boolean, default: false
+
+  def conflict_actions(assigns) do
+    assigns = assign(assigns, phx: phx_values(assigns.values))
+
+    ~H"""
+    <%= if @combine do %>
+      <.button
+        id={@id <> "-combine-cancel"}
+        type="button"
+        intent={:tertiary}
+        phx-click={@events.cancel}
+        class={grow()}
+        {@phx}
+      >
+        Cancel
+      </.button>
+      <.button
+        id={@id <> "-combine-save"}
+        type="submit"
+        form={@id <> "-combine-form"}
+        disabled={@down}
+        phx-disable-with="Saving"
+        class={grow()}
+      >
+        Save {@conflict.label}
+      </.button>
+    <% else %>
+      <.button
+        id={@id <> "-keep-both"}
+        type="button"
+        phx-click={@events.keep}
+        phx-value-keep="both"
+        disabled={@down}
+        class={grow()}
+        {@phx}
+      >
+        Keep both
+      </.button>
+      <.button
+        :if={@conflict.draft}
+        id={@id <> "-combine"}
+        type="button"
+        phx-click={@events.combine}
+        disabled={@down}
+        class={grow()}
+        {@phx}
+      >
+        <.icon name="hero-arrows-pointing-in-mini" class="size-4" /> Combine
+      </.button>
+    <% end %>
+    """
+  end
+
+  defp phx_values(values),
+    do: Enum.map(values, fn {name, value} -> {"phx-value-#{name}", value} end)
+
+  ## Home's objects
+
+  @doc """
+  One home object for a Waiting on you row, by its kind, on
+  `Surfaces.object_card/1` or its own object for a hold. `detail` is what
+  `OnticWeb.ThreadLive.Home` loaded for it (cited facts, a retry list),
+  `name` the short name typed for a high-risk card, `down` whether its
+  source is failing, which disables its buttons, and `now` the clock its
+  "checked N min ago" reads from. With `fold`, as Home draws it in its row
+  of the Waiting on you index, its title is the toggle that folds it back
+  into that row.
+  """
+  attr :row, Row, required: true
+  attr :detail, :map, default: %{}
+  attr :open, :boolean, default: true
+  attr :fold, :boolean, default: false, doc: "its title folds it back into its index row"
+  attr :name, :string, default: nil
+  attr :down, :boolean, default: false
+  attr :checked, :any, default: nil, doc: "the source's last successful check"
+  attr :now, :any, required: true
+
+  attr :decision, :any, default: nil
+  attr :confirm_restore, :boolean, default: false
+  attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its head"
+
+  def home_object(%{row: %Row{kind: :agent_changed}, confirm_restore: true} = assigns) do
+    assigns = assign(assigns, :id, "object-" <> assigns.row.id)
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.instance_tag :if={@row.source == :peer} name={@row.data.instance} />
+        <.lamp kind="turn">Your call</.lamp>
+      </:lamp>
+      <:body>Run free lets this agent use tools without asking you first.</:body>
+      <:actions
+        id={@id <> "-cancel"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_cancel_restore"
+        phx-value-row={@row.id}
+      >
+        Cancel
+      </:actions>
+      <:actions
+        id={@id <> "-confirm"}
+        type="button"
+        phx-click="att_confirm_restore"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Restore and allow Run free
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{source: :peer}} = assigns) do
+    ~H"""
+    <.remote_object
+      decision={@decision}
+      row={@row}
+      name={@name}
+      down={@down}
+      fold={@fold}
+      project={@project}
+    />
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :draft}, detail: detail} = assigns)
+      when not is_map_key(detail, :signoff) do
+    ~H"""
+    <.object_card id={"object-" <> @row.id} data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={"object-" <> @row.id} row={@row} fold={@fold} /></:title>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :draft}} = assigns) do
+    ~H"""
+    <.signoff_object
+      id={"object-" <> @row.id}
+      view={@detail.signoff}
+      who={@row.who[:name] || "An agent"}
+      pick={@row.who[:pick]}
+      name={@name}
+      disabled={@down}
+      project={@project}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def home_object(%{row: %Row{kind: kind}} = assigns) when kind in [:tool_hold, :field_change] do
+    ~H"""
+    <.hold_object
+      hold={@row.data.hold}
+      who={@row.who[:name] || "An agent"}
+      pick={@row.who[:pick]}
+      prefix="object-"
+      down={@down}
+      project={@project}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :cross_domain}} = assigns) do
+    ~H"""
+    <.cross_domain_object
+      hold={@row.data.hold}
+      pick={@row.who[:pick]}
+      prefix="object-"
+      down={@down}
+      project={@project}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :ask}} = assigns) do
+    ~H"""
+    <.ask_object
+      hold={@row.data.hold}
+      who={@row.who[:name] || "An agent"}
+      pick={@row.who[:pick]}
+      prefix="object-"
+      down={@down}
+      project={@project}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :question}} = assigns) do
+    ~H"""
+    <.question_object
+      hold={@row.data.hold}
+      who={@row.who[:name] || "An agent"}
+      pick={@row.who[:pick]}
+      prefix="object-"
+      link={question_link(@row)}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :card}} = assigns) do
+    ~H"""
+    <.card_object
+      row={@row}
+      card={@row.data.card}
+      name={@name}
+      down={@down}
+      checked={ago(@checked, @now)}
+      project={@project}
+      fold={@fold}
+    />
+    """
+  end
+
+  def home_object(%{row: %Row{kind: kind}} = assigns) when kind in [:report, :digest] do
+    facts = assigns.detail[:facts] || []
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        facts: facts,
+        unreviewed: Enum.count(facts, &Attention.unreviewed?/1),
+        path: assigns.detail[:path],
+        routine: assigns.detail[:routine] || %{facts: [], held: %{}},
+        review_path: assigns.detail[:review_path]
+      )
+
+    ~H"""
+    <.object_card id={@id} data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="quiet">Done</.lamp>
+      </:lamp>
+      <:body>
+        <div :if={@facts != []} id={@id <> "-facts"} class="grid gap-1.5">
+          <p class="text-caption font-semibold tracking-snug text-graphite">It lists</p>
+          <ul class="grid gap-1">
+            <.fact_line :for={f <- @facts} id={@id <> "-fact-" <> f.ref} fact={f} />
+          </ul>
+        </div>
+        <p :if={@row.kind == :report} class="text-meta text-graphite">
+          {thumbs_line(@unreviewed)}
+        </p>
+        <p :if={@row.kind == :digest} class="text-meta text-graphite">
+          Thumbs up clears this digest but confirms none of its facts. Confirm them in the project.
+        </p>
+      </:body>
+      <:field :if={@row.kind == :digest and @routine.facts != []}>
+        <.routine_confirm
+          id={@id <> "-routine"}
+          row={@row.id}
+          n={length(@routine.facts)}
+          held={@routine.held}
+          review_path={@review_path}
+          down={@down}
+        />
+      </:field>
+      <:actions :if={@path} id={@id <> "-open"} intent={:tertiary} navigate={@path}>
+        Open the digest
+      </:actions>
+      <:actions
+        id={@id <> "-thumbs"}
+        type="button"
+        intent={:irreversible}
+        phx-click="att_thumbs"
+        phx-value-row={@row.id}
+        data-key-approve
+        disabled={@down}
+      >
+        <.icon name="hero-hand-thumb-up-mini" class="size-4" /> Thumbs up
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :conflict}} = assigns) do
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        conflict: assigns.detail[:conflict],
+        combine: assigns.detail[:combine]
+      )
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="turn" variant={:text}>Conflict</.lamp>
+      </:lamp>
+      <:body>
+        <.conflict_sides
+          :if={@conflict}
+          id={@id}
+          conflict={@conflict}
+          combine={@combine}
+          values={[row: @row.id]}
+          down={@down}
+        />
+      </:body>
+      <:actions
+        :if={@conflict && @combine}
+        id={@id <> "-combine-cancel"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_combine_cancel"
+        phx-value-row={@row.id}
+      >
+        Cancel
+      </:actions>
+      <:actions
+        :if={@conflict && @combine}
+        id={@id <> "-combine-save"}
+        type="submit"
+        form={@id <> "-combine-form"}
+        disabled={@down}
+        phx-disable-with="Saving"
+      >
+        Save {@conflict.label}
+      </:actions>
+      <:actions
+        :if={@conflict && !@combine && @conflict.draft}
+        id={@id <> "-combine"}
+        type="button"
+        phx-click="att_combine"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        <.icon name="hero-arrows-pointing-in-mini" class="size-4" /> Combine
+      </:actions>
+      <:actions
+        :if={@conflict && !@combine}
+        id={@id <> "-keep-both"}
+        type="button"
+        intent={if @conflict && @conflict.draft, do: :tertiary, else: :secondary}
+        phx-click="att_keep"
+        phx-value-row={@row.id}
+        phx-value-keep="both"
+        disabled={@down}
+      >
+        Keep both
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :proposal}} = assigns) do
+    item = assigns.row.data.item
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        item: item,
+        requested_domain:
+          Enum.find([:work, :personal], &(to_string(&1) == item.refs["requested_domain"])),
+        proposed: assigns.detail[:proposed]
+      )
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="turn">Your call</.lamp>
+      </:lamp>
+      <:body>
+        <dl :if={@proposed} id={@id <> "-proposed"} class="grid gap-1 text-meta">
+          <div :for={{label, value} <- @proposed} class="flex gap-3">
+            <dt class="w-24 shrink-0 font-semibold text-ink">{label}</dt>
+            <dd class="min-w-0 font-mono text-code break-all text-ink-2">{value}</dd>
+          </div>
+          <div :if={@requested_domain} class="flex gap-3">
+            <dt class="w-24 shrink-0 font-semibold text-ink">Requested</dt>
+            <dd><.domain_tag domain={@requested_domain} id={@id <> "-requested-domain"} /></dd>
+          </div>
+        </dl>
+        <p :if={@item.summary != @row.title} id={@id <> "-reason"} class="text-meta text-graphite">
+          {@item.summary}
+        </p>
+      </:body>
+      <:actions
+        :if={@item.refs["board"]}
+        id={@id <> "-add-work"}
+        type="button"
+        intent={:reversible}
+        phx-click="att_proposal"
+        phx-value-row={@row.id}
+        phx-value-domain="work"
+        disabled={@down}
+      >
+        Add as <.domain_tag domain={:work} class="lowercase" />
+      </:actions>
+      <:actions
+        :if={@item.refs["board"]}
+        id={@id <> "-add-personal"}
+        type="button"
+        intent={:reversible}
+        phx-click="att_proposal"
+        phx-value-row={@row.id}
+        phx-value-domain="personal"
+        disabled={@down}
+      >
+        Add as <.domain_tag domain={:personal} class="lowercase" />
+      </:actions>
+      <:actions
+        :if={!@item.refs["board"]}
+        id={@id <> "-approve"}
+        type="button"
+        intent={:reversible}
+        phx-click="att_proposal"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        {proposal_button(@item.refs)}
+      </:actions>
+      <:actions
+        :if={@item.refs["scribe_proposal"]}
+        id={@id <> "-skip"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_settle"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Skip
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :agent_changed}} = assigns) do
+    item = assigns.row.data.item
+    fact? = is_binary(item.refs["fact_id"])
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        item: item,
+        fact?: fact?
+      )
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="turn">Your call</.lamp>
+      </:lamp>
+      <:actions
+        :if={@item.refs["agent_id"]}
+        id={@id <> "-restart"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_change"
+        phx-value-row={@row.id}
+        phx-value-do="restart"
+        disabled={@down}
+      >
+        Restart its sessions
+      </:actions>
+      <:actions
+        :if={!@fact?}
+        id={@id <> "-restore"}
+        type="button"
+        phx-click="att_change"
+        phx-value-row={@row.id}
+        phx-value-do="restore"
+        disabled={@down}
+      >
+        <.icon name="hero-arrow-uturn-left-mini" class="size-4" /> Restore
+      </:actions>
+      <:actions
+        :if={@fact?}
+        id={@id <> "-override"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_change"
+        phx-value-row={@row.id}
+        phx-value-do="override"
+        disabled={@down}
+      >
+        Restore your value
+      </:actions>
+      <:actions
+        :if={@fact?}
+        id={@id <> "-confirm"}
+        type="button"
+        phx-click="att_change"
+        phx-value-row={@row.id}
+        phx-value-do="confirm"
+        disabled={@down}
+      >
+        Confirm the change
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :handover}} = assigns) do
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, path: assigns.detail[:path])
+
+    ~H"""
+    <.object_card id={@id} data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="turn">Your call</.lamp>
+      </:lamp>
+      <:actions :if={@path} id={@id <> "-open"} navigate={@path}>Open the Handover tab</:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :note}} = assigns) do
+    item = assigns.row.data.item
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, item: item)
+
+    ~H"""
+    <.object_card id={@id} data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="quiet">Note</.lamp>
+      </:lamp>
+      <:body>
+        <p
+          :if={@item.kind == :unguarded_session and @item.refs["session_ended"] != true}
+          id={@id <> "-ask-first"}
+          class="text-meta text-graphite"
+        >
+          It is still running.
+        </p>
+        <div :if={@item.kind == :message_loop}>
+          <p class="text-meta text-graphite">Messages between them are still going through.</p>
+          <ul class="mt-2">
+            <li :for={thread <- @row.data.threads}>
+              <.link
+                id={@id <> "-thread-" <> thread.id}
+                navigate={~p"/sessions/#{thread.id}"}
+                class="flex min-h-(--o-hit) min-w-0 items-center gap-2 rounded-md text-body-sm text-graphite hover:bg-hover hover:text-ink desk:min-h-(--o-control-sm)"
+              >
+                <span class="flex shrink-0"><.agent_mark mark={thread.mark} size={20} /></span>
+                <span class="min-w-0 break-words py-1">Open {thread.name}</span>
+                <.icon name="hero-chevron-right-micro" class="ml-auto size-3.5 shrink-0 text-icon" />
+              </.link>
+            </li>
+          </ul>
+        </div>
+      </:body>
+      <%!-- A move is answered where its card stands, so Home only opens the thread. --%>
+      <:actions
+        :if={@item.kind == :thread_move}
+        id={@id <> "-open"}
+        navigate={"/chat/" <> @item.refs["thread_id"]}
+      >
+        Open thread
+      </:actions>
+      <:actions
+        :if={@item.kind != :thread_move}
+        id={@id <> "-settle"}
+        type="button"
+        phx-click="att_settle"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Got it
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  # Open, Hand to PM and Mark handled (ontic.attention.bw_collapsed_actions),
+  # each settling the row. Open leads; the others draw tertiary.
+  def home_object(%{row: %Row{kind: :bw}} = assigns) do
+    ticket = assigns.row.data.ticket
+    board = if assigns.open, do: Store.board(ticket.board)
+    cached = if board, do: Store.get_detail(ticket.board, ticket.id)
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        ticket: ticket,
+        board: board,
+        cached: cached,
+        age: ago(assigns.checked, assigns.now)
+      )
+
+    ~H"""
+    <.object_card id={@id} data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="turn">Your call</.lamp>
+      </:lamp>
+      <:body>
+        <TicketComponents.ticket_metadata
+          :if={@cached}
+          ticket={@cached}
+          board={@board}
+          blockers={TicketComponents.unresolved_blockers(@ticket.board, @cached)}
+          home
+        />
+        <p :if={!@cached || @age} id={@id <> "-board"} class="text-meta wrap-anywhere text-graphite">
+          <span :if={!@cached}>{Path.basename(@ticket.board)}</span>
+          <span :if={@age} id={@id <> "-checked"}>{@age}</span>
+        </p>
+      </:body>
+      <:actions
+        id={@id <> "-open"}
+        type="button"
+        phx-click="att_ack"
+        phx-value-row={@row.id}
+        phx-value-how="open"
+        disabled={@down}
+      >
+        Open ticket
+      </:actions>
+      <:actions
+        :if={@ticket.link}
+        id={@id <> "-github"}
+        intent={:tertiary}
+        href={@ticket.link}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        Open on GitHub <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
+      </:actions>
+      <:actions
+        :if={Map.get(@row.data, :hand_to_pm?, true)}
+        id={@id <> "-hand"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_ack"
+        phx-value-row={@row.id}
+        phx-value-how="hand"
+        disabled={@down}
+      >
+        Hand to PM
+      </:actions>
+      <:actions
+        id={@id <> "-mark"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_ack"
+        phx-value-row={@row.id}
+        phx-value-how="mark"
+        disabled={@down}
+      >
+        Mark handled
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :slack}} = assigns) do
+    c = assigns.row.data.conversation
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        c: c,
+        # "Unread DM" already says one unread message.
+        count?: not (c.kind == :dm and c.preview == "" and c.unread == 1),
+        link: Attention.slack_link(c),
+        age: ago(assigns.checked, assigns.now)
+      )
+
+    ~H"""
+    <.object_card id={@id} data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp :if={@age}><.checked_age id={@id} age={@age} /></:lamp>
+      <:body>
+        <p :if={@count?} class="text-meta text-graphite">
+          {unread(@c.unread)}{if(@c.kind == :dm, do: "", else: " in this channel")}.
+        </p>
+        <p :if={@age} class="text-caption text-graphite sm:hidden">{String.capitalize(@age)}.</p>
+      </:body>
+      <:actions
+        :if={@link}
+        id={@id <> "-open"}
+        href={@link}
+        target="_blank"
+        rel="noopener"
+        phx-click="att_ack"
+        phx-value-row={@row.id}
+        phx-value-how="open"
+        class={@down && "pointer-events-none opacity-50"}
+        aria-disabled={@down && "true"}
+      >
+        Open in Slack <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
+      </:actions>
+      <:actions
+        :if={Map.get(@row.data, :hand_to_pm?, true)}
+        id={@id <> "-hand"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_ack"
+        phx-value-row={@row.id}
+        phx-value-how="hand"
+        disabled={@down}
+      >
+        Hand to PM
+      </:actions>
+      <:actions
+        id={@id <> "-mark"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_ack"
+        phx-value-row={@row.id}
+        phx-value-how="mark"
+        disabled={@down}
+      >
+        Mark handled
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :quota}} = assigns) do
+    session = assigns.row.data.session
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        session: session,
+        retry: assigns.detail[:retry]
+      )
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.lamp kind="stuck" id={@id <> "-lamp"}>
+          {Presence.word(:stuck)}
+        </.lamp>
+      </:lamp>
+      <:body>
+        <.quota_reason id={@id <> "-reason"} session={@session} />
+        <p class="text-meta text-graphite">
+          Retry starts a new session and passes it what the turn was doing.
+        </p>
+        <p :if={@retry == nil} class="flex items-center gap-2 text-meta text-graphite">
+          <.spinner /> Checking which profiles have headroom
+        </p>
+        <p :if={@retry && @retry.allowed == []} class="text-meta text-graphite">
+          No other profile can run this agent.
+        </p>
+      </:body>
+      <:actions
+        :for={{p, idx} <- Enum.with_index((@retry && @retry.allowed) || [])}
+        id={@id <> "-retry-" <> Row.dom_id([p.harness, p.profile])}
+        type="button"
+        intent={if idx == 0, do: :secondary, else: :tertiary}
+        phx-click="att_retry"
+        phx-value-row={@row.id}
+        phx-value-pair={"#{p.harness}:#{p.profile}"}
+        disabled={@down}
+      >
+        <.icon name="hero-arrow-path-mini" class="size-4" /> Retry on {p.label}
+        <.badge :if={p.headroom} tone={:quiet}>{round(p.headroom)}% left</.badge>
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :decision_ask}} = assigns) do
+    data = assigns.row.data
+
+    options =
+      OnticWeb.Components.ThreadTrustComponents.normalize_decision_options(data[:options] || [])
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        data: data,
+        options: options
+      )
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="turn">Decision</.lamp>
+      </:lamp>
+      <:body>
+        <p :if={@data[:question]} class="text-body-sm text-ink wrap-anywhere">{@data.question}</p>
+        <p :if={@data[:impact]} class="text-meta text-ink-2 wrap-anywhere">{@data.impact}</p>
+        <p :if={@data[:recommendation]} class="text-meta text-graphite wrap-anywhere">
+          Recommended choice · {@data.recommendation}
+        </p>
+        <ul :if={Enum.any?(@options, & &1.summary)} class="grid gap-1 text-meta text-graphite">
+          <li :for={opt <- @options} :if={opt.summary} class="wrap-anywhere">
+            <strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}
+          </li>
+        </ul>
+      </:body>
+      <:actions
+        :for={{opt, idx} <- Enum.with_index(@options)}
+        id={"#{@id}-opt-#{idx}"}
+        type="button"
+        intent={if idx == 0, do: :secondary, else: :tertiary}
+        phx-click="att_decide"
+        phx-value-row={@row.id}
+        phx-value-choice={opt.label}
+        disabled={@down}
+      >
+        {opt.label}
+      </:actions>
+      <:actions :if={@data[:path]} id={@id <> "-open"} intent={:tertiary} navigate={@data.path}>
+        Open thread
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :routine_proposal}} = assigns) do
+    data = assigns.row.data
+    cron = data[:cron]
+
+    cadence =
+      if is_binary(cron) and cron != "" do
+        OnticWeb.Components.ScheduleComponents.schedule_phrase(cron)
+      else
+        data[:cadence]
+      end
+
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, cadence: cadence)
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="turn">Routine</.lamp>
+      </:lamp>
+      <:body>
+        <p class="text-meta text-ink-2">
+          {@cadence}<span :if={@data[:agent_name]}> · {@data.agent_name}</span>
+        </p>
+        <p :if={@data[:reason]} class="text-body-sm text-ink wrap-anywhere">{@data.reason}</p>
+        <p :if={@data[:prompt]} class="line-clamp-3 text-body-sm text-graphite wrap-anywhere">
+          {@data.prompt}
+        </p>
+      </:body>
+      <:actions
+        id={@id <> "-approve"}
+        type="button"
+        intent={:secondary}
+        phx-click="att_approve"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Approve routine
+      </:actions>
+      <:actions
+        id={@id <> "-deny"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_deny"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Dismiss
+      </:actions>
+      <:actions :if={@data[:path]} id={@id <> "-open"} intent={:tertiary} navigate={@data.path}>
+        Open thread
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :pm_proposal}} = assigns) do
+    data = assigns.row.data
+    prop = data[:proposal]
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, prop: prop)
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="turn">Proposal</.lamp>
+      </:lamp>
+      <:body>
+        <p :if={@prop && @prop.title} class="text-body-sm text-ink wrap-anywhere">{@prop.title}</p>
+        <p :if={@prop && @prop.outcome} class="text-body-sm text-ink-2 wrap-anywhere">
+          {@prop.outcome}
+        </p>
+      </:body>
+      <:actions
+        id={@id <> "-accept"}
+        type="button"
+        intent={:secondary}
+        phx-click="att_approve"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Accept
+      </:actions>
+      <:actions
+        id={@id <> "-dismiss"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_deny"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Dismiss
+      </:actions>
+      <:actions :if={@data[:path]} id={@id <> "-open"} intent={:tertiary} navigate={@data.path}>
+        Open thread
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :failed_commitment}} = assigns) do
+    data = assigns.row.data
+    c = data[:commitment]
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, c: c)
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.lamp kind="stuck">{Presence.word(:stuck)}</.lamp>
+      </:lamp>
+      <:body>
+        <.failure
+          id={@id <> "-failure"}
+          failure={
+            Ontic.Diagnose.failure(
+              what: "Delivering commitment #{@row.title}",
+              error: @data[:error] || (@c && Map.get(@c, :failure)) || "Commitment failed.",
+              at: DateTime.utc_now(),
+              records: if(@c && Map.get(@c, :id), do: [{"commitment", @c.id}], else: []),
+              modules: ["Ontic.Workers.Commitment", "Ontic.Workers.Handoffs"],
+              page: "/"
+            )
+          }
+        >
+          {@data[:error] || (@c && Map.get(@c, :failure)) || "Commitment could not proceed."}
+        </.failure>
+      </:body>
+      <:actions
+        id={@id <> "-retry"}
+        type="button"
+        intent={:secondary}
+        phx-click="att_retry"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Retry
+      </:actions>
+      <:actions :if={@data[:path]} id={@id <> "-open"} intent={:tertiary} navigate={@data.path}>
+        Open thread
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :paused_watch}} = assigns) do
+    data = assigns.row.data
+    w = data[:watch]
+    quota? = data[:quota_held?] == true or (w && w.held != nil)
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, w: w, quota?: quota?)
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.lamp kind="turn">{if @quota?, do: "Held", else: "Paused"}</.lamp>
+      </:lamp>
+      <:body>
+        <p :if={@w} class="text-body-sm text-ink-2">
+          {OnticWeb.Components.ScheduleComponents.watch_when(@w)}
+        </p>
+        <p :if={@w && @w.stop_condition} class="text-meta text-graphite wrap-anywhere">
+          Until {@w.stop_condition}.
+        </p>
+      </:body>
+      <:actions
+        :if={!@quota?}
+        id={@id <> "-keep"}
+        type="button"
+        intent={:secondary}
+        phx-click="att_keep_watch"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Keep watch
+      </:actions>
+      <:actions
+        id={@id <> "-stop"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_stop_watch"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Stop watch
+      </:actions>
+      <:actions :if={@data[:path]} id={@id <> "-open"} intent={:tertiary} navigate={@data.path}>
+        Open thread
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :failed_routine}} = assigns) do
+    data = assigns.row.data
+    s = data[:schedule]
+    run = data[:run]
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, s: s, run: run)
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.lamp kind="stuck">{Presence.word(:stuck)}</.lamp>
+      </:lamp>
+      <:body>
+        <.failure
+          id={@id <> "-failure"}
+          failure={
+            Ontic.Diagnose.failure(
+              what: "Sending routine #{@row.title}",
+              error: @data[:error] || (@run && @run.error) || "Routine run failed.",
+              at: (@run && @run.started_at) || DateTime.utc_now(),
+              records:
+                Enum.reject(
+                  [
+                    if(@s, do: {"schedule", @s.id}),
+                    if(@run, do: {"schedule run", @run.id})
+                  ],
+                  &is_nil/1
+                ),
+              modules: ["Ontic.Jobs.ScheduleTick", "Ontic.Schedules"],
+              page: "/schedules"
+            )
+          }
+        >
+          {@data[:error] || (@run && @run.error) || "Routine failed to run."}
+        </.failure>
+      </:body>
+      <:actions
+        id={@id <> "-run"}
+        type="button"
+        intent={:secondary}
+        phx-click="att_retry"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Run now
+      </:actions>
+      <:actions id={@id <> "-schedules"} intent={:tertiary} navigate="/schedules">
+        Open schedules
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :errored_pr_watch}} = assigns) do
+    data = assigns.row.data
+    w = data[:pr_watch]
+    pr_url = if w, do: "https://github.com/#{w.repo_slug}/pull/#{w.pr_number}"
+    prs_path = if w, do: "/prs?item=#{w.id}", else: "/prs"
+    stoppable? = w != nil and w.status in [:active, :paused, :errored]
+
+    diagnose_what =
+      if w,
+        do: "Polling pull request #{w.repo_slug} ##{w.pr_number}",
+        else: "Polling pull request"
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        data: data,
+        w: w,
+        pr_url: pr_url,
+        prs_path: prs_path,
+        stoppable?: stoppable?,
+        diagnose_what: diagnose_what
+      )
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.lamp kind="stuck">{Presence.word(:stuck)}</.lamp>
+      </:lamp>
+      <:body>
+        <.failure
+          id={@id <> "-failure"}
+          failure={
+            Ontic.Diagnose.failure(
+              what: @diagnose_what,
+              error: @data[:error] || (@w && @w.error) || "Could not check this pull request.",
+              at: (@w && @w.last_checked_at) || DateTime.utc_now(),
+              records: if(@w, do: [{"pr_watch", @w.id}], else: []),
+              modules: ["Ontic.PrWatcher", "Ontic.PrWatcher.Poller"],
+              page: "/prs"
+            )
+          }
+        >
+          {@data[:error] || (@w && @w.error) || "Could not check this pull request on GitHub."}
+        </.failure>
+      </:body>
+      <:actions id={@id <> "-prs"} intent={:secondary} navigate={@prs_path}>
+        Open in Pull requests
+      </:actions>
+      <:actions :if={@data[:path]} id={@id <> "-open"} intent={:tertiary} navigate={@data.path}>
+        Open thread
+      </:actions>
+      <:actions
+        :if={@pr_url}
+        id={@id <> "-pr"}
+        intent={:tertiary}
+        href={@pr_url}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        Open pull request
+      </:actions>
+      <:actions
+        :if={@stoppable?}
+        id={@id <> "-stop"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_stop_pr_watch"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Stop watching
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :stuck_session}} = assigns) do
+    data = assigns.row.data
+    s = data[:session]
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, s: s)
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.lamp kind="stuck">{Presence.word(:stuck)}</.lamp>
+      </:lamp>
+      <:body>
+        <.failure
+          id={@id <> "-failure"}
+          failure={
+            Ontic.Diagnose.failure(
+              what: "Session for #{@row.title}",
+              error: @data[:reason] || "The session stopped unexpectedly.",
+              at: (@s && @s.updated_at) || DateTime.utc_now(),
+              records: if(@s, do: [{"session", @s.id}], else: []),
+              modules: ["Ontic.Runtime.Session", "Ontic.Runtime"],
+              page: @data[:path] || "/"
+            )
+          }
+        >
+          {@data[:reason] || "The session stopped before finishing."}
+        </.failure>
+      </:body>
+      <:actions :if={@data[:path]} id={@id <> "-open"} intent={:secondary} navigate={@data.path}>
+        Open thread
+      </:actions>
+      <:actions
+        id={@id <> "-mark"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_ack"
+        phx-value-row={@row.id}
+        phx-value-how="mark"
+        disabled={@down}
+      >
+        Mark handled
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :session, :map, required: true
+
+  # What ended the turn, naming the harness and profile by their marks.
+  defp quota_reason(%{session: %{end_reason: :quota}} = assigns) do
+    ~H"""
+    <p id={@id} class="text-body-sm text-ink" phx-no-format><.harness_name harness={@session.harness} /> <.profile_tag profile={@session.profile} domain={@session.domain} /> {reset_line(@session)}</p>
+    """
+  end
+
+  defp quota_reason(assigns) do
+    ~H"""
+    <p id={@id} class="text-body-sm text-ink" phx-no-format>Sign in to <.harness_name harness={@session.harness} /> <.profile_tag profile={@session.profile} domain={@session.domain} /> again, or retry on another profile below.</p>
+    """
+  end
+
+  defp reset_line(%{reset_at: nil}), do: "gave no reset time."
+  defp reset_line(session), do: "resets #{Stamp.at(session.reset_at)}."
+
+  defp thumbs_line(0), do: "Thumbs up clears it. Its facts are already reviewed."
+  defp thumbs_line(1), do: "Thumbs up clears it and confirms its one unreviewed fact."
+  defp thumbs_line(n), do: "Thumbs up clears it and confirms its #{n} unreviewed facts."
+
+  defp proposal_button(%{"link_kind_key" => _}), do: "Add this link kind"
+  defp proposal_button(%{"kind_key" => _}), do: "Add this kind"
+  defp proposal_button(_refs), do: "Approve"
+
+  defp unread(1), do: "1 unread message"
+  defp unread(n), do: "#{n} unread messages"
+
+  defp ago(nil, _now), do: nil
+  defp ago(at, now), do: Attention.checked_ago(at, now)
+
+  # A home object's title: what the row says, and with `fold` the toggle
+  # that folds the object back into its Waiting on you row. Its chevron
+  # shows only on a card with a body, since a one-row card hides nothing.
+  attr :id, :string, required: true
+  attr :row, Row, required: true
+  attr :fold, :boolean, default: false
+  attr :ref, :string, default: nil, doc: "an id shown muted after the title"
+
+  defp object_title(%{fold: true} = assigns) do
+    ~H"""
+    <button
+      id={@id <> "-toggle"}
+      type="button"
+      phx-click="att_toggle"
+      phx-value-row={@row.id}
+      aria-expanded="true"
+      data-row-toggle
+      class="group flex min-w-0 max-w-full cursor-pointer items-start gap-1.5 text-left desk:items-center"
+    >
+      <b class="min-w-0 break-words wrap-anywhere text-body font-semibold text-ink">
+        {@row.title} <.ref_after :if={@ref} ref={@ref} />
+      </b>
+      <.icon
+        name="hero-chevron-up-micro"
+        class="mt-0.5 size-3.5 shrink-0 text-icon group-hover:text-ink desk:mt-0 group-data-[rows=1]/card:hidden"
+      />
+    </button>
+    """
+  end
+
+  defp object_title(assigns) do
+    ~H"""
+    <b class="min-w-0 text-body font-semibold wrap-anywhere text-ink">
+      {@row.title} <.ref_after :if={@ref} ref={@ref} />
+    </b>
+    """
+  end
+
+  # When its source last answered, in the head from sm up; the body says
+  # it on the phone.
+  attr :id, :string, required: true
+  attr :age, :string, required: true
+
+  defp checked_age(assigns) do
+    ~H"""
+    <span id={@id <> "-checked"} class="hidden shrink-0 text-caption text-graphite sm:inline">
+      {@age}
+    </span>
+    """
+  end
+
+  # Quiet project attribution beside the machine tag and status lamp in an
+  # open approval card's head (STYLE.md: project glyph, never an agent mark).
+  attr :id, :string, default: nil
+  attr :name, :string, required: true
+
+  defp project_tag(assigns) do
+    ~H"""
+    <span
+      id={@id}
+      data-project={@name}
+      class="inline-flex min-w-0 max-w-36 items-center gap-1 text-caption font-medium text-graphite"
+    >
+      <Glyphs.kind_glyph kind={:project} class="size-3.5 shrink-0 text-icon" />
+      <span class="truncate">{@name}</span>
+    </span>
+    """
+  end
+
+  @doc """
+  An mcpd card no Ontic hold owns, as Home draws it: what it calls and
+  why, its body and editor fields as mcpd will run them, If you approve
+  and If you deny, the short-name field on a high-risk card, and Deny and
+  Approve. A peer's card (`instance`) tags its machine, and `note` says
+  why its buttons are off.
+  """
+  attr :row, Row, required: true
+  attr :card, :map, required: true
+  attr :name, :string, default: nil
+  attr :down, :boolean, default: false
+  attr :checked, :string, default: nil
+  attr :instance, :string, default: nil
+  attr :project, :string, default: nil
+  attr :note, :string, default: nil
+  attr :fold, :boolean, default: false, doc: "its title folds it back into its index row"
+
+  def card_object(assigns) do
+    card = assigns.card
+    high? = card["risk"] == "high"
+
+    assigns =
+      assign(assigns,
+        card: card,
+        high?: high?,
+        id: "object-" <> assigns.row.id,
+        named?: named?(card["short_name"], assigns.name),
+        body: get_in(card, ["body", "text"]),
+        fields: editor_fields(card)
+      )
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.checked_age :if={@checked} id={@id} age={@checked} />
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.instance_tag :if={@instance} id={@id <> "-instance"} name={@instance} />
+        <.lamp :if={@high?} kind="stuck" id={@id <> "-risk"}>Production</.lamp>
+        <.lamp kind="turn">Your call</.lamp>
+      </:lamp>
+      <:body>
+        <p class="text-meta text-graphite wrap-anywhere">
+          {@card["label"]}<span :if={@card["reason"]}>. {@card["reason"]}</span>
+        </p>
+        <code
+          :if={@body}
+          class="block min-w-0 max-w-full overflow-x-auto rounded-md bg-well px-3 py-2.5 font-mono text-code whitespace-pre text-ink"
+          phx-no-format
+        >{@body}</code>
+        <div
+          :for={{field, i} <- Enum.with_index(@fields)}
+          id={@id <> "-editor-#{i}"}
+          class="grid gap-1"
+        >
+          <p class="text-caption font-semibold tracking-snug text-graphite">{field.label}</p>
+          <p
+            class="rounded-md bg-well px-3 py-2.5 text-body-sm whitespace-pre-wrap text-ink wrap-anywhere"
+            phx-no-format
+          >{field.value}</p>
+        </div>
+        <.consequences
+          approve={"#{Attention.card_words(@card)} runs once on #{@card["short_name"] || @card["target"]}."}
+          deny="Nothing runs. The agent that asked reads that you said no."
+        />
+        <.remote_note id={@id <> "-note"} note={@note} />
+        <p :if={@checked} class="text-caption text-graphite sm:hidden">
+          {String.capitalize(@checked)}.
+        </p>
+      </:body>
+      <:field :if={@high?}>
+        <.short_name
+          id={@id <> "-name"}
+          row={@row.id}
+          disabled={@down}
+          short_name={@card["short_name"]}
+          name={@name}
+          approve={@id <> "-approve"}
+        />
+      </:field>
+      <:actions
+        id={@id <> "-deny"}
+        type="button"
+        safe
+        phx-click="att_deny"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Deny
+      </:actions>
+      <:actions
+        id={@id <> "-approve"}
+        type="button"
+        intent={:irreversible}
+        phx-click="att_approve"
+        phx-value-row={@row.id}
+        disabled={@down or (@high? and not @named?)}
+      >
+        Approve
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  # The decisions a peer's object offers, in the order they draw: the
+  # bordered ones first, the irreversible one last.
+  @remote_home_kinds ~w(bw slack question quota conflict agent_changed note handover)a
+
+  @remote_buttons [
+    {"deny", "Deny", :secondary},
+    {"allow_session", "Allow for this session", :secondary},
+    {"allow_once", "Allow once", :irreversible},
+    {"thumbs_up", "Thumbs up", :irreversible},
+    {"approve", "Approve", :irreversible},
+    {"restore", "Restore", :recovery},
+    {"settle", "Got it", :secondary},
+    {"mark_handled", "Mark handled", :secondary}
+  ]
+
+  @doc """
+  A waiting item from another of the owner's machines
+  (ontic.attention.federated_home, ontic.attention.remote_approvals), as
+  that machine draws it: an ask, a hold, a cross-domain message, a
+  draft's sign-off or an mcpd card goes to its own object, built from the
+  detail the machine's snapshot sent, with the machine's `<.instance_tag>`
+  in its tray. Its decisions go to that machine (`att_remote`, or the
+  card's and the sign-off's own events, which Home sends there), with the
+  digest of what it showed. Any other kind draws its tray and title with
+  the decisions that machine takes. While its machine is out of reach
+  (`down`), or a card or draft waits on that machine's mcpd, the buttons
+  are off and a line says why. A kind that needs its detail but came
+  without it offers only Deny.
+
+  A row Home settles (ontic.attention.remote_home_actions) shows a
+  ticket's ref after its title and opens where it lives: Open ticket on
+  its link, Open in Slack, or Open on <machine> at the thread or project
+  there, else at the machine on /instances. Beside it sit Mark handled,
+  Got it (Keep the change on a change) or Restore when that machine
+  takes them. Every peer's object
+  offers at least one control, so none reads as a dead card.
+  """
+  attr :row, Row, required: true
+  attr :name, :string, default: nil
+  attr :down, :boolean, default: false
+  attr :fold, :boolean, default: false, doc: "its title folds it back into its index row"
+  attr :project, :string, default: nil
+
+  attr :decision, :any, default: nil
+
+  def remote_object(%{row: %Row{kind: :ask, data: %{hold: %Hold{}}}} = assigns) do
+    assigns = remote_assigns(assigns)
+
+    ~H"""
+    <.ask_object
+      hold={@row.data.hold}
+      who={@row.who[:name] || "An agent"}
+      pick={@row.who[:pick]}
+      prefix={@prefix}
+      down={@off?}
+      remote={@row.id}
+      instance={@instance}
+      project={@project}
+      note={@note}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def remote_object(%{row: %Row{kind: :cross_domain, data: %{hold: %Hold{}}}} = assigns) do
+    assigns = remote_assigns(assigns)
+
+    ~H"""
+    <.cross_domain_object
+      hold={@row.data.hold}
+      session?={"allow_session" in Remote.offered(@row)}
+      pick={@row.who[:pick]}
+      prefix={@prefix}
+      down={@off?}
+      remote={@row.id}
+      instance={@instance}
+      project={@project}
+      note={@note}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def remote_object(%{row: %Row{kind: kind, data: %{hold: %Hold{}}}} = assigns)
+      when kind in [:tool_hold, :field_change] do
+    assigns = remote_assigns(assigns)
+
+    ~H"""
+    <.hold_object
+      hold={@row.data.hold}
+      who={@row.who[:name] || "An agent"}
+      pick={@row.who[:pick]}
+      prefix={@prefix}
+      down={@off?}
+      remote={@row.id}
+      instance={@instance}
+      project={@project}
+      note={@note}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def remote_object(%{row: %Row{kind: :draft, data: %{signoff: %{}}}} = assigns) do
+    assigns = remote_assigns(assigns)
+
+    ~H"""
+    <.signoff_object
+      id={"object-" <> @row.id}
+      view={@row.data.signoff}
+      who={@row.who[:name] || "An agent"}
+      pick={@row.who[:pick]}
+      name={@name}
+      disabled={@off?}
+      remote={@row.id}
+      instance={@instance}
+      project={@project}
+      note={@note}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def remote_object(%{row: %Row{kind: :card, data: %{card: %{}}}} = assigns) do
+    assigns = remote_assigns(assigns)
+
+    ~H"""
+    <.card_object
+      row={@row}
+      card={@row.data.card}
+      name={@name}
+      down={@off?}
+      instance={@instance}
+      project={@project}
+      note={@note}
+      fold={@fold}
+    />
+    """
+  end
+
+  def remote_object(assigns) do
+    %{row: row} = assigns
+    decisions = Remote.offered(row)
+    meta = Map.get(row.data, :meta, %{})
+    assigns = remote_assigns(assigns)
+
+    buttons =
+      for {d, label, intent} <- @remote_buttons,
+          d in decisions,
+          do: {d, remote_label(row.kind, d, label), intent}
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> row.id,
+        meta: meta,
+        project_label: assigns.project || meta[:project_slug],
+        note: assigns.note || if(row.data.blind?, do: "Decide this on #{row.data.instance}."),
+        buttons: buttons,
+        opens: remote_open(row, meta, buttons != [] and not assigns.off?)
+      )
+
+    ~H"""
+    <.object_card id={@id} raised={@buttons != [] and not @off?} data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} ref={@meta[:ref]} /></:title>
+      <:lamp>
+        <.project_tag :if={@project_label} id={@id <> "-project"} name={@project_label} />
+        <.instance_tag name={@instance} id={@id <> "-instance"} />
+        <.lamp :if={not @off?} kind="turn">Your call</.lamp>
+      </:lamp>
+      <:body>
+        <p
+          :if={@meta[:path]}
+          id={@id <> "-path"}
+          class="font-mono text-code wrap-anywhere text-graphite"
+        >
+          {@meta.path}
+        </p>
+        <.remote_note id={@id <> "-note"} note={@note} />
+      </:body>
+      <:actions
+        :if={@opens && @opens.external?}
+        id={@id <> "-open"}
+        href={@opens.to}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {@opens.label}
+        <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
+      </:actions>
+      <:actions :if={@opens && !@opens.external?} id={@id <> "-open"} navigate={@opens.to}>
+        {@opens.label}
+      </:actions>
+      <:actions
+        :for={{decision, label, intent} <- @buttons}
+        id={@id <> "-" <> decision}
+        type="button"
+        intent={intent}
+        safe={decision in ~w(deny allow_session)}
+        phx-click="att_remote"
+        phx-value-row={@row.id}
+        phx-value-decision={decision}
+        disabled={@off?}
+      >
+        <.icon :if={decision == "thumbs_up"} name="hero-hand-thumb-up-mini" class="size-4" />
+        <.icon :if={decision == "restore"} name="hero-arrow-uturn-left-mini" class="size-4" />
+        {label}
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  # Settling a change keeps it; settling anything else only says they read it.
+  defp remote_label(:agent_changed, "settle", _label), do: "Keep the change"
+  defp remote_label(_kind, _decision, label), do: label
+
+  # Where a peer's row opens: a ticket on its link, a Slack conversation in
+  # Slack, a question or a quota-ended turn in its thread on that machine,
+  # an item in its project there, else the machine on /instances. A row
+  # whose decisions it can take now needs no link to its machine.
+  defp remote_open(%Row{kind: kind, data: %{instance: instance}}, meta, acts?) do
+    on = "Open on " <> instance
+
+    cond do
+      kind == :bw and meta[:link] ->
+        %{label: "Open ticket", to: meta.link, external?: true}
+
+      kind == :slack and meta[:link] ->
+        %{label: "Open in Slack", to: meta.link, external?: true}
+
+      kind in [:question, :quota] and meta[:chat_slug] ->
+        %{label: on, to: Remote.thread_path(instance, meta.chat_slug), external?: false}
+
+      kind in [:bw, :conflict, :agent_changed, :note, :handover] and meta[:project_slug] ->
+        %{label: on, to: Remote.project_path(instance, meta.project_slug), external?: false}
+
+      kind in @remote_home_kinds or not acts? ->
+        %{label: on, to: Remote.thread_path(instance), external?: false}
+
+      true ->
+        nil
+    end
+  end
+
+  # What every peer's object reads: its machine, the prefix that makes its
+  # ids "object-<row id>", whether its buttons are off and the line that
+  # says why. A card or a draft needs that machine's mcpd.
+  defp remote_assigns(%{row: %Row{kind: kind, data: data}, down: down} = assigns) do
+    mcpd_off? = kind in [:card, :draft] and not data.mcpd?
+
+    assign(assigns,
+      instance: data.instance,
+      prefix: "object-peer-" <> data.instance <> "--",
+      off?: down or mcpd_off? or assigns.decision in [:sending, :settled],
+      note:
+        cond do
+          assigns.decision == :sending ->
+            "Sending to #{data.instance}"
+
+          assigns.decision == :settled ->
+            "Settled on #{data.instance}."
+
+          is_binary(assigns.decision) ->
+            assigns.decision
+
+          down ->
+            "You can act on this once #{data.instance} answers."
+
+          mcpd_off? ->
+            "mcpd on #{data.instance} is not connected. Decide this on #{data.instance}."
+
+          true ->
+            nil
+        end
+    )
+  end
+
+  # An object's tray: who it comes from, a title that wraps to two lines
+  # because it names something the owner acts on, and its lamps, under the
+  # title below 760 px and beside it from there.
+  attr :id, :string, default: nil, doc: "the title's id"
+  attr :pick, :map, default: nil
+  attr :fold, :string, default: nil, doc: "the index row the title folds the object back into"
+  attr :toggle, :string, default: nil, doc: "the fold toggle's id"
+  slot :inner_block, required: true
+  slot :lamp
+
+  defp tray(assigns) do
+    ~H"""
+    <header class="flex items-start gap-2 border-b border-line bg-tray px-4 py-2.5 desk:items-center">
+      <.agent_mark :if={@pick} mark={@pick} size={20} />
+      <div class={tray_stack_class()}>
+        <button
+          :if={@fold}
+          id={@toggle}
+          type="button"
+          phx-click="att_toggle"
+          phx-value-row={@fold}
+          aria-expanded="true"
+          data-row-toggle
+          class="group flex min-w-0 cursor-pointer items-start gap-1.5 text-left desk:flex-1 desk:items-center"
+        >
+          <b id={@id} class="line-clamp-2 min-w-0 break-words wrap-anywhere text-body font-semibold">
+            {render_slot(@inner_block)}
+          </b>
+          <.icon
+            name="hero-chevron-up-micro"
+            class="mt-0.5 size-3.5 shrink-0 text-icon group-hover:text-ink desk:mt-0"
+          />
+        </button>
+        <b
+          :if={!@fold}
+          id={@id}
+          class="line-clamp-2 min-w-0 break-words wrap-anywhere text-body font-semibold desk:flex-1"
+        >
+          {render_slot(@inner_block)}
+        </b>
+        <span class="flex shrink-0 items-center gap-2">{render_slot(@lamp)}</span>
+      </div>
+    </header>
+    """
+  end
+
+  defp tray_stack_class,
+    do:
+      "flex min-w-0 flex-1 flex-col items-start gap-1 desk:flex-row desk:items-center desk:gap-2"
+
+  @doc "An id after the words that name its thing, muted and kept whole, as in a hold's tray."
+  attr :ref, :string, required: true
+
+  def ref_after(assigns) do
+    ~H"""
+    <span class="font-mono text-caption font-medium whitespace-nowrap text-graphite">{@ref}</span>
+    """
+  end
+
+  @doc "Who a row comes from: the agent's icon, or a neutral tile for what is not an agent."
+  attr :who, :map, required: true
+
+  def row_who(%{who: %{pick: pick}} = assigns) when not is_nil(pick) do
+    ~H"""
+    <.agent_mark mark={@who.pick} size={20} />
+    """
+  end
+
+  def row_who(assigns) do
+    ~H"""
+    <span
+      class="grid size-5 shrink-0 place-items-center rounded-xs bg-well text-icon"
+      aria-hidden="true"
+    >
+      <%= case @who[:tile] do %>
+        <% :ticket -> %>
+          <Glyphs.kind_glyph kind={:ticket} class="size-3" />
+        <% :person -> %>
+          <Glyphs.kind_glyph kind={:person} class="size-3" />
+        <% :slack -> %>
+          <.icon name="hero-chat-bubble-left-right-micro" class="size-3" />
+        <% :mcpd -> %>
+          <.icon name="hero-shield-check-micro" class="size-3" />
+        <% _other -> %>
+          <.icon name="hero-inbox-micro" class="size-3" />
+      <% end %>
+    </span>
+    """
+  end
+
+  ## Deep links
+
+  @doc """
+  Where a handover_step, digest or grade_run item opens
+  (ontic.handover.item_opens_row): its project's Handover tab at the item's
+  row, /projects/<slug>?tab=handover&item=<id>. Nil for any other item.
+  """
+  @spec handover_href(map(), String.t()) :: String.t() | nil
+  def handover_href(%{kind: kind, id: id}, slug)
+      when kind in [:handover_step, :digest, :grade_run],
+      do: "/projects/#{slug}?" <> URI.encode_query(tab: "handover", item: id)
+
+  def handover_href(_item, _slug), do: nil
+
+  @doc "What a deep link to an id that matches no item reads; it neither raises nor redirects."
+  def missing_item(assigns) do
+    ~H"""
+    <div
+      id="item-missing"
+      class="flex items-center gap-2.5 rounded-obj border border-dashed border-line-strong bg-raised px-4 py-3 text-body-sm text-ink-2"
+    >
+      <.icon name="hero-question-mark-circle" class="size-5 shrink-0 text-icon" />
+      No item matches this link.
+    </div>
+    """
+  end
+
+  # The digest's batch confirm (ontic.attention.routine_confirm): a bordered,
+  # reversible action under the counts, so Thumbs up stays the one orange
+  # action and still confirms nothing.
+  attr :id, :string, required: true
+  attr :row, :string, required: true
+  attr :n, :integer, required: true
+  attr :held, :map, required: true
+  attr :review_path, :string, default: nil
+  attr :down, :boolean, default: false
+
+  defp routine_confirm(assigns) do
+    assigns = assign(assigns, noun: if(assigns.n == 1, do: "fact", else: "facts"))
+
+    ~H"""
+    <div
+      id={@id}
+      class="grid gap-3 rounded-lg border border-line bg-canvas p-3 desk:flex desk:items-center desk:justify-between"
+    >
+      <div class="grid min-w-0 gap-0.5">
+        <p class="text-body-sm text-ink">{@n} {@noun} from the backfill look routine.</p>
+        <p class="text-meta text-graphite">
+          None conflict, change a value you confirmed, or add a kind.
+        </p>
+        <p :if={line = held_line(@held)} id={@id <> "-held"} class="text-meta text-graphite">
+          {line}
+        </p>
+      </div>
+      <div class="flex shrink-0 gap-2 max-desk:flex-col">
+        <.button
+          id={@id <> "-confirm"}
+          type="button"
+          intent={:reversible}
+          phx-click="att_routine"
+          phx-value-row={@row}
+          disabled={@down}
+          class={grow()}
+        >
+          Confirm {@n} {@noun}
+        </.button>
+        <.button
+          :if={@review_path}
+          id={@id <> "-review"}
+          intent={:tertiary}
+          navigate={@review_path}
+          class={grow()}
+        >
+          Review facts in the project
+        </.button>
+      </div>
+    </div>
+    """
+  end
+
+  @held_order [:conflict, :changed, :new_kind, :domain]
+
+  # "3 more need you: 2 conflicts and 1 new kind."
+  defp held_line(held) do
+    parts =
+      for reason <- @held_order, n = Map.get(held, reason, 0), n > 0, do: held_part(reason, n)
+
+    case parts do
+      [] ->
+        nil
+
+      parts ->
+        total = held |> Map.values() |> Enum.sum()
+        "#{total} more need#{if total == 1, do: "s"} you: #{join_and(parts)}."
+    end
+  end
+
+  defp held_part(:conflict, 1), do: "1 conflict"
+  defp held_part(:conflict, n), do: "#{n} conflicts"
+  defp held_part(:changed, n), do: "#{n} changed by an agent"
+  defp held_part(:new_kind, 1), do: "1 new kind"
+  defp held_part(:new_kind, n), do: "#{n} new kinds"
+  defp held_part(:domain, n), do: "#{n} in another domain"
+
+  defp join_and([one]), do: one
+  defp join_and(parts), do: Enum.join(Enum.drop(parts, -1), ", ") <> " and " <> List.last(parts)
+end

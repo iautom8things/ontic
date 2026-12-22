@@ -1,0 +1,275 @@
+defmodule Ontic.Tools.StatusToolsTest do
+  # The status family reads the database alone: two calls over the same
+  # state with the same now answer the same, and a call starts nothing and
+  # writes no change.
+  use Ontic.DataCase, async: true
+
+  @moduletag :tools
+
+  import Ontic.ToolsHelpers
+
+  alias Ontic.{Ledger, Ontology, Pending, Projects, Repo, Tools}
+  alias Ontic.Ontology.Node
+
+  setup :clean_secrets
+
+  setup do
+    seeded = seed!()
+
+    for _ <- 1..3, do: session!(seeded.pm)
+
+    for ticket <- ["ont-1", "ont-2"],
+        do:
+          session!(seeded.worker, %{
+            kind: :worker,
+            ticket_ref: ticket,
+            project_id: seeded.triage.id
+          })
+
+    {:ok, _} =
+      Ledger.transact(:owner, "Five open items", fn _change ->
+        {:ok,
+         for n <- 1..5 do
+           Pending.open!(:owner, %{
+             kind: :report,
+             summary: "Report #{n}",
+             project_id: seeded.triage.id
+           })
+         end}
+      end)
+
+    seeded
+  end
+
+  @tag spec: "ontic.tools.waiting_counts_own_items"
+  test "waiting reads a question from its hold with or without an open pending item", %{pm: pm} do
+    session = session!(pm)
+    row = %{agent_id: pm.id, session_id: session.id, project_id: session.project_id}
+    text = "Which workspace should I use? " <> String.duplicate("á", 210)
+    raw = String.replace(text, " ", "\u2028\u2029\u0085")
+    suffix = " (and 1 more)"
+    preview = String.slice(text, 0, 199 - String.length(suffix)) <> "…" <> suffix
+
+    call = %{
+      tool: "AskUserQuestion",
+      questions: [%{"question" => raw}, %{"question" => "When?"}]
+    }
+
+    {:ok, hold} = Ontic.Holds.open_question(row, call, "request")
+    item = Ontic.RuntimeCase.hold_item(hold)
+    refute item.summary =~ raw
+    refute hold.target =~ raw
+
+    assert {:ok, waiting} = Tools.call(ctx(session), "status.waiting", %{})
+    assert Ontic.Holds.display_target(hold) == raw <> suffix
+    assert String.length(preview) == 200
+    assert Enum.find(waiting.items, &(&1.id == item.id)).summary == preview
+    refute Enum.any?(waiting.holds, &(&1.ref == hold.ref))
+
+    {:ok, _} =
+      Ledger.transact(:owner, "Dismiss the pending item", fn change ->
+        {:ok, Pending.settle!(change, item, "Dismissed")}
+      end)
+
+    assert {:ok, standalone} = Tools.call(ctx(session), "status.waiting", %{})
+    assert standalone.waiting == waiting.waiting
+    assert Enum.find(standalone.holds, &(&1.ref == hold.ref)).target == preview
+  end
+
+  @tag spec: "ontic.tools.status_deterministic"
+  test "every status tool is deterministic for a fixed now, respects now on workers, and writes no change",
+       ctx do
+    session = session!(ctx.pm)
+    context = ctx(session, DateTime.add(DateTime.utc_now(), 1, :hour))
+    changes = count("changes")
+    sessions = count("sessions")
+
+    for {name, args} <- [
+          {"status.waiting", %{}},
+          {"status.agents", %{}},
+          {"status.workers", %{}},
+          {"status.sessions", %{}},
+          {"status.threads", %{}},
+          {"status.threads", %{"q" => "Fix", "status" => "all"}},
+          {"status.since", %{"since" => "2026-12-01T00:00:00Z"}},
+          {"status.project", %{"project" => "triage"}}
+        ] do
+      assert {:ok, first} = Tools.call(context, name, args)
+      assert {:ok, ^first} = Tools.call(context, name, args)
+    end
+
+    assert {:ok, %{waiting: 7, by_kind: %{"report" => 5, "handover_step" => 2}}} =
+             Tools.call(context, "status.waiting", %{})
+
+    an_hour_ago = DateTime.add(DateTime.utc_now(), -1, :hour)
+    assert {:ok, %{workers: []}} = Tools.call(ctx(session, an_hour_ago), "status.workers", %{})
+    assert {:ok, %{workers: [_, _]}} = Tools.call(context, "status.workers", %{})
+    assert count("changes") == changes
+    assert count("sessions") == sessions
+  end
+
+  @tag spec: "ontic.tools.status_sessions"
+  test "status.sessions names each session's agent, project and title, and caps only the ended",
+       ctx do
+    {:ok, thread} = Ontic.Threads.create(ctx.triage, %{title: "Fix login"}, by: :owner)
+
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "A worker", fn _change ->
+        {:ok,
+         Repo.insert!(%Ontic.Workers.Worker{
+           ticket_ref: "ont-1",
+           title: "Fix the poller",
+           project_id: ctx.triage.id,
+           repo: "octocat/triage",
+           harness: :claude,
+           model: "opus",
+           profile: "work",
+           status: :started
+         })}
+      end)
+
+    in_thread = session!(ctx.pm, %{thread_id: thread.id})
+    side = session!(ctx.pm, %{kind: :side_chat})
+    now = DateTime.utc_now()
+
+    for n <- 1..3 do
+      session!(ctx.pm, %{
+        status: :ended,
+        end_reason: :idle,
+        ended_at: DateTime.add(now, -n, :minute)
+      })
+    end
+
+    me = session!(ctx.pm)
+    call = &Tools.call(ctx(me, DateTime.add(now, 1, :minute)), "status.sessions", &1)
+
+    assert {:ok, %{live: live, ended: [newest, _], total_ended: 3, truncated: true} = all} =
+             call.(%{"limit" => 2})
+
+    assert all.total_live == length(live)
+    assert DateTime.compare(newest.ended_at, DateTime.add(now, -1, :minute)) == :eq
+
+    by_id = Map.new(live, &{&1.id, &1})
+
+    assert %{agent: "Triage PM", agent_slug: "triage-pm", project: "triage", title: "Fix login"} =
+             by_id[in_thread.id]
+
+    assert by_id[in_thread.id].thread_id == thread.id
+    refute Map.has_key?(by_id[side.id], :title)
+
+    assert %{"ont-1" => %{title: "Fix the poller"}, "ont-2" => ont_2} =
+             Map.new(Enum.filter(live, &(&1.kind == :worker)), &{&1.ticket, &1})
+
+    refute Map.has_key?(ont_2, :title)
+
+    assert {:ok, %{live: [%{id: id}], total_live: 1, ended: [], total_ended: 0}} =
+             call.(%{"q" => "fix LOGIN", "status" => "live"})
+
+    assert id == in_thread.id
+    assert {:ok, %{live: [], total_live: 0, total_ended: 3}} = call.(%{"status" => "ended"})
+    assert call.(%{"agent" => "nobody"}) == {:error, "Unknown agent nobody."}
+  end
+
+  @tag spec: "ontic.tools.reads_scoped"
+  @tag spec: "ontic.domains.req.scoped_reads"
+  @tag spec: "ontic.visibility.retired_values_hidden"
+  test "status.project, status.since and status.waiting hide personal rows from work sessions and never quote corrected or retired values",
+       ctx do
+    pm = session!(ctx.pm)
+    chief = session!(ctx.chief)
+    {:ok, pm_before} = Tools.call(ctx(pm), "status.project", %{"project" => "triage"})
+    {:ok, chief_before} = Tools.call(ctx(chief), "status.project", %{"project" => "triage"})
+
+    {:ok, env} = Projects.create(:owner, %{name: "Agent environment", domain: :personal})
+    personal = Repo.get!(Node, env.node_id)
+
+    {:ok, %{fact: link}} =
+      Ontology.assert(:owner, %{
+        subject_id: ctx.triage.node_id,
+        predicate: "relates_to",
+        object_id: personal.id,
+        project_id: ctx.triage.id
+      })
+
+    {:ok, dentist} =
+      Ontology.create_node(:owner, %{
+        kind: :person,
+        name: "Dentist Friday",
+        domain: :personal,
+        project_id: ctx.triage.id
+      })
+
+    {:ok, %{fact: note}} =
+      Ontology.assert(:owner, %{
+        subject_id: ctx.triage.node_id,
+        predicate: "note",
+        value: "poll every CANARY-CORRECTED minutes",
+        project_id: ctx.triage.id
+      })
+
+    {:ok, _} =
+      Ledger.transact(:owner, "Opened personal conflict", fn _ ->
+        {:ok,
+         [
+           Pending.open!(:owner, %{
+             kind: :conflict,
+             summary: "Triage relates to Agent environment (#{link.ref})?",
+             refs: %{"fact_a_id" => link.id},
+             project_id: ctx.triage.id
+           }),
+           Pending.open!(:owner, %{
+             kind: :conflict,
+             summary: "Triage note: poll every CANARY-CORRECTED minutes, or 5?",
+             refs: %{"fact_a_id" => note.id},
+             project_id: ctx.triage.id
+           })
+         ]}
+      end)
+
+    {:ok, %{fact: corrected}} =
+      Ontology.correct(:owner, note.id, %{value: "poll every 5 minutes"})
+
+    {:ok, gone} =
+      Ontology.create_node(:owner, %{
+        kind: :person,
+        name: "CANARY-RETIRED Person",
+        project_id: ctx.triage.id
+      })
+
+    {:ok, _} = Ontology.retire_node(:owner, gone.id)
+
+    {:ok, pm_now} = Tools.call(ctx(pm), "status.project", %{"project" => "triage"})
+    {:ok, chief_now} = Tools.call(ctx(chief), "status.project", %{"project" => "triage"})
+
+    # Work sees the 1 corrected work note + its conflict item, never the personal link or retired node.
+    assert {pm_now.standing_facts, pm_now.open_items} ==
+             {pm_before.standing_facts + 1, pm_before.open_items + 1}
+
+    assert {chief_now.standing_facts, chief_now.open_items} ==
+             {chief_before.standing_facts + 2, chief_before.open_items + 2}
+
+    pm_seen = read_status(ctx(pm))
+    chief_seen = read_status(ctx(chief))
+
+    for leak <- ["Agent environment", "Dentist Friday", link.ref, dentist.id, "CANARY"] do
+      refute pm_seen =~ leak, "the PM read #{leak}"
+    end
+
+    assert pm_seen =~ corrected.ref
+    assert pm_seen =~ "conflict on a fact Owner has since corrected."
+
+    refute chief_seen =~ "CANARY"
+
+    for seen <- ["Agent environment", "Dentist Friday", link.ref, dentist.id, corrected.ref] do
+      assert chief_seen =~ seen
+    end
+  end
+
+  defp read_status(context) do
+    [
+      Tools.call(context, "status.since", %{"since" => "2026-01-01T00:00:00Z"}),
+      Tools.call(context, "status.waiting", %{})
+    ]
+    |> inspect(limit: :infinity, printable_limit: :infinity)
+  end
+end

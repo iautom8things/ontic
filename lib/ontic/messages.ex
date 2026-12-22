@@ -1,0 +1,1674 @@
+defmodule Ontic.Messages do
+  @moduledoc """
+  Routes agent messages and replies through each recipient's session inbox.
+
+  A message from one domain to the other (the sender session's domain is
+  not the recipient's) waits as a `:cross_domain` hold before it wakes or
+  reaches anyone (ontic.domains.req.cross_domain_notice). The owner allows it
+  once, for the rest of the sender's session, or denies it; an allowed
+  message goes on through `deliver_approved/1` and the sender never retries.
+  Crossing a personal project boundary requires separate approval for each
+  message, including a work profile on that project. Within a shared personal
+  project, participants with access can message across domains. Otherwise,
+  same-domain messages, and cross-domain ones the sender's session already
+  has allowed, deliver at once with no notice.
+
+  A recipient resolves as a session id, then a project thread's id
+  (`Ontic.Threads`: its live session, else a start in that thread), then a
+  worker's ticket, then an agent's slug, id or name. A message sent here
+  that names no agent then tries an open thread's stored title, in any
+  case, among the threads the sender's domain sees (`status.threads` lists
+  the same), and a name nothing visible matches answers one sentence
+  whether or not a thread in the other domain bears it. A message from
+  another machine never resolves by title. A chat session of a
+  project thread that ended continues in that thread, never in its PM's
+  canonical chat. A message into a settled thread brings it back into the
+  lists (`Ontic.Threads.message_in/1`).
+
+  A recipient on another of the owner's machines is named `<machine>/<to>`
+  (`peer/triage-pm`, `peer/<session id>`), and only so: a bare name
+  always resolves here (ontic.tools.remote_messages). Such a message waits
+  in `Ontic.Fleet.Outbox` until that machine takes it, and arrives there
+  through `receive_remote/1` with the sender's machine and name. The
+  other machine says when its recipient sits in the other domain; the
+  sender's session then passes the same cross-domain notice here.
+  """
+
+  import Ecto.Query, only: [dynamic: 2, from: 2]
+  require Logger
+
+  alias Ontic.{
+    Agents,
+    Autonomy,
+    Bw,
+    Domains,
+    Holds,
+    Ledger,
+    Pending,
+    Repo,
+    Runtime,
+    Threads,
+    Workers
+  }
+
+  alias Ontic.Agents.Icon
+  alias Ontic.Agents.Agent
+  alias Ontic.Agents.Presence
+  alias Ontic.Domains.ProfileDomain
+  alias Ontic.Fleet.Outbox
+  alias Ontic.Holds.Hold
+  alias Ontic.Projects.Project
+  alias Ontic.Runtime.Gate.Rows
+  alias Ontic.Runtime.Inbox
+  alias Ontic.Sessions.Session
+  alias Ontic.Threads.Thread
+  alias Ontic.Tools.Context
+
+  @personal_project "a personal project"
+  @loop_threshold 25
+  @ended_error {:error, "That session has ended and cannot take messages."}
+
+  @doc "Resolves a recipient and delivers one peer message, or holds a cross-domain one."
+  def send(caller, to, text, via), do: route(caller, to, text, via, true)
+
+  @doc """
+  Delivers the message a `:cross_domain` hold kept, once the owner allowed it:
+  from the hold's sender session to its recipient, as `send/4` would with no
+  notice, so the sender never sends it again.
+  """
+  @spec deliver_approved(Hold.t()) :: {:ok, map()} | {:error, :sender_ended | String.t()}
+  def deliver_approved(%Hold{kind: :cross_domain, payload: payload} = hold) do
+    case Repo.get(Session, payload["sender_session_id"]) do
+      %Session{status: status} = sender when status != :ended ->
+        deliver_approved_from(sender, payload)
+
+      %Session{status: :ended, end_reason: reason} = sender
+      when reason in [:idle, :host_restarted, :restarted, :quota] ->
+        deliver_approved_from(sender, payload)
+
+      _ ->
+        withdraw_remote(hold, "The sending session ended.")
+        {:error, :sender_ended}
+    end
+  end
+
+  defp deliver_approved_from(sender, payload) do
+    caller = Context.for_session(sender)
+
+    case address(payload["to"]) do
+      {:remote, instance, ref} ->
+        approved_remote(caller, instance, ref, payload)
+
+      _here ->
+        route(caller, payload["to"], payload["text"], payload["via"], payload)
+    end
+  end
+
+  @doc """
+  The owner denied a cross-domain message. One to another machine waits
+  parked in the outbox: it fails as denied and its body is cleared, so
+  the thread reads Not delivered and the row stops counting toward the
+  machine's 100.
+  """
+  @spec deny_remote(Hold.t()) :: :ok
+  def deny_remote(%Hold{kind: :cross_domain, payload: payload}) do
+    with {:remote, instance, ref} <- address(payload["to"]),
+         %Outbox{} = row <-
+           Outbox.parked(payload["sender_session_id"], instance, ref, payload) do
+      Outbox.failed!(row, Outbox.denied())
+    else
+      _ -> :ok
+    end
+  end
+
+  # The peer may have been removed since the hold opened. Match the stored
+  # address and message ID without consulting the current peers.
+  @doc false
+  def withdraw_remote(
+        %Hold{payload: %{"message_id" => id} = payload, session_id: sender},
+        receipt
+      )
+      when is_binary(id) do
+    with [instance, _] <- String.split(payload["to"], "/", parts: 2),
+         %Outbox{sender_session_id: ^sender} = row <- Outbox.get(instance, id) do
+      Outbox.failed!(row, receipt)
+    end
+  end
+
+  def withdraw_remote(%Hold{payload: %{"message_id" => nil}}, _receipt), do: :ok
+  def withdraw_remote(legacy, _receipt), do: deny_remote(legacy)
+
+  # The message waits parked in the outbox; it goes on now in the domain
+  # the owner allowed. One that expired meanwhile is queued again.
+  defp approved_remote(caller, instance, ref, payload) do
+    domain = if payload["target_domain"] == "work", do: :work, else: :personal
+
+    case Outbox.parked(caller.session.id, instance, ref, payload) do
+      %Outbox{} = row ->
+        Outbox.switch!(row, domain)
+        {:ok, %{message_id: row.message_id, delivery: "queued"}}
+
+      nil ->
+        send_remote(caller, instance, ref, payload["text"], payload["via"], domain)
+    end
+  end
+
+  defp route(caller, to, text, via, notice?) do
+    case address(to) do
+      {:remote, instance, ref} -> send_remote(caller, instance, ref, text, via)
+      {:here, to} -> route_here(caller, to, text, via, notice?)
+    end
+  end
+
+  defp route_here(caller, to, text, via, notice?) do
+    if is_binary(text) and String.trim(text) != "" do
+      sender = caller.session.id
+
+      result =
+        :global.trans(
+          {{__MODULE__, sender}, self()},
+          fn ->
+            with {:ok, requested} <- resolve(to, Context.read_scope(caller)) do
+              from = %{session_id: sender, via: via}
+
+              authorize = fn target ->
+                notice?(notice?, caller.session, target, held_to(requested), text, via)
+              end
+
+              deliver(from, requested, text, new_message_id(), titles(caller), caller, authorize)
+            end
+          end,
+          [node()],
+          :infinity
+        )
+
+      case result do
+        {:held, answer} ->
+          {:ok, answer}
+
+        {:ok, answer} ->
+          check_loop(caller, answer.to)
+          {:ok, answer}
+
+        error ->
+          error
+      end
+    else
+      {:error, "text is required."}
+    end
+  end
+
+  defp notice?(payload, _sender, target, _to, _text, _via) when is_map(payload) do
+    cond do
+      payload["target_project"] != personal_project(target) ->
+        {:error, "The recipient changed projects. Send a new message."}
+
+      payload["target_domain"] && payload["target_domain"] != to_string(target_domain(target)) ->
+        {:error, "The recipient changed domains. Send a new message."}
+
+      payload["target_agent_id"] && payload["target_agent_id"] != target_agent(target) ->
+        {:error, "The receiving session ended. Send a new message."}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp notice?(true, sender, target, to, text, via), do: notice(sender, target, to, text, via)
+
+  @doc """
+  Whether a message from session `sender` to `target` (a recipient session,
+  or `{:start, agent, thread_id}` for a chat with no live session: the
+  agent's canonical chat when `thread_id` is nil, else that project
+  thread's) may go now:
+  `:ok` within a project boundary when both are in one domain or the owner allowed the sender's session
+  to message that domain, else `{:held, answer}` after it opens a
+  `:cross_domain` hold. `to` is what `send/4` resolves again once they allow
+  it, and `via` the tool that sent it.
+  """
+  @spec notice(
+          Session.t(),
+          Session.t() | {:start, Agent.t(), String.t() | nil},
+          String.t(),
+          String.t(),
+          String.t()
+        ) :: :ok | {:held, map()} | {:error, term()}
+  def notice(%Session{} = sender, target, to, text, via) do
+    from = session_domain(sender)
+    into = target_domain(target)
+
+    source = personal_project(sender)
+    destination = personal_project(target)
+    auto_cross? = cross_domain_autonomous?(sender)
+
+    if from == into or Rows.cross_domain_allowed?(sender.id, into) or
+         shared_project?(source, sender, target) or auto_cross? do
+      if from != into and auto_cross?,
+        do: log_autonomous_cross_domain(sender, target, via, from, into)
+
+      :ok
+    else
+      names = target_names(target, :hold)
+
+      info = %{
+        to: to,
+        sender: sender_name(sender),
+        sender_domain: from,
+        target: names.sender,
+        target_project: destination,
+        crosses_project: false,
+        owner_target: names.owner,
+        target_domain: into,
+        target_session_id: live_target_id(target),
+        target_agent_id: target_agent(target)
+      }
+
+      case Holds.open_cross_domain(sender, info, text, via) do
+        {:ok, hold} ->
+          {:held,
+           %{
+             delivery: "waiting for #{Ontic.Identity.display_name()}",
+             hold: hold.ref,
+             message:
+               "Cross-domain message from #{info.sender} to #{info.target} is waiting for " <>
+                 "#{Ontic.Identity.display_name()}'s sign-off. It goes on by itself if they allow it, so do not send it again."
+           }}
+
+        {:error, _reason} ->
+          {:error,
+           "Ontic could not hold that cross-domain message for #{Ontic.Identity.display_name()}. Try again."}
+      end
+    end
+  end
+
+  defp cross_domain_autonomous?(%Session{} = session) do
+    autonomy = Rows.autonomy(session.id) || Autonomy.for_session(session)
+    autonomy["cross_domain"] == true
+  end
+
+  defp cross_domain_autonomous?(_other), do: false
+
+  defp log_autonomous_cross_domain(%Session{} = sender, target, via, from, into) do
+    :telemetry.execute(
+      [:ontic, :autonomy, :cross_domain_allow],
+      %{count: 1},
+      %{
+        session_id: sender.id,
+        agent_id: sender.agent_id,
+        via: via,
+        from: from,
+        into: into
+      }
+    )
+
+    actor = {:agent, sender.agent_id, sender.id, 1}
+    label = target_names(target, :owner).owner
+
+    try do
+      _ =
+        Ledger.transact(
+          actor,
+          "Autonomous cross-domain #{via} (#{from} -> #{into}) to #{label}",
+          fn _ -> {:ok, :ok} end,
+          screen_reason: false
+        )
+
+      :ok
+    rescue
+      _ -> :ok
+    end
+  end
+
+  # A send to an already ended address requests a new session.
+  defp live_target_id(%Session{status: :ended}), do: nil
+  defp live_target_id(target), do: target_id(target)
+
+  defp shared_project?(nil, _, _), do: false
+
+  defp shared_project?(id, sender, target) do
+    Domains.shared_project_id(:work, id) == id and
+      member?(sender, id) and member?(target, id)
+  end
+
+  # A moved thread changes the message boundary, but cannot give a work
+  # profile access to a project the session did not launch in.
+  defp member?(%Session{} = session, id) do
+    Domains.domain_of({session.harness, session.profile}) == :personal or session.project_id == id
+  end
+
+  defp member?({:start, _, _}, _), do: true
+
+  @doc "The domain a session runs in: the one stored at launch, else its profile's."
+  @spec session_domain(Session.t()) :: :work | :personal
+  def session_domain(%Session{domain: domain}) when domain in [:work, :personal], do: domain
+  def session_domain(%Session{harness: h, profile: p}), do: Domains.domain_of({h, p})
+
+  # A work profile can carry a personal project's data. A session keeps
+  # that boundary even when its thread has since moved.
+  @doc "The personal project a message crosses, including a live thread’s new home."
+  def personal_project(%Session{} = row) do
+    personal_id(row.project_id) || thread_project(row.thread_id)
+  end
+
+  def personal_project({:start, agent, nil}), do: personal_id(agent.project_id)
+  def personal_project({:start, _, thread_id}), do: thread_project(thread_id)
+
+  defp thread_project(nil), do: nil
+
+  defp thread_project(id) do
+    thread = Threads.get(id)
+    thread && personal_id(thread.project_id)
+  end
+
+  @doc false
+  def personal_sender?(%Session{} = session), do: not is_nil(personal_project(session))
+
+  defp personal_id(nil), do: nil
+
+  defp personal_id(id) do
+    if is_nil(Ontic.Projects.get(id, as: {:agent, :work})), do: id
+  end
+
+  defp target_domain(%Session{} = session), do: session_domain(session)
+
+  defp target_domain({:start, agent, nil}) do
+    version = Agents.current_version(agent)
+    Domains.domain_of({version.harness, version.profile})
+  end
+
+  defp target_domain({:start, agent, thread_id}) do
+    case Threads.get(thread_id) do
+      %Thread{harness: harness, profile: profile} -> Domains.domain_of({harness, profile})
+      nil -> target_domain({:start, agent, nil})
+    end
+  end
+
+  defp target_id(%Session{id: id}), do: id
+  defp target_id({:start, _agent, _thread_id}), do: nil
+
+  defp target_agent(%Session{agent_id: id}), do: id
+  defp target_agent({:start, %Agent{id: id}, _thread_id}), do: id
+
+  # Keep the address for a fresh launch. When a session was live at the
+  # request, notice?/6 also checks its ID before waking or delivering.
+  defp held_to(%Session{kind: :worker, ticket_ref: ref}) when is_binary(ref), do: ref
+  defp held_to(%Session{kind: :chat, thread_id: id}) when is_binary(id), do: id
+  defp held_to(%Session{id: id}), do: id
+  defp held_to({:start, %Agent{id: id}, nil}), do: id
+  defp held_to({:start, _agent, thread_id}), do: thread_id
+
+  defp sender_name(%Session{kind: :worker, ticket_ref: ref}) when is_binary(ref),
+    do: "the #{ref} worker"
+
+  defp sender_name(%Session{kind: :chat} = session), do: target_names(session, :owner).owner
+  defp sender_name(%Session{agent_id: id}), do: agent_name(id)
+
+  defp target_names(%Session{kind: :chat, thread_id: id, agent_id: agent_id}, domain),
+    do: chat_names(id, agent_name(agent_id), domain)
+
+  defp target_names({:start, %Agent{name: name}, id}, domain), do: chat_names(id, name, domain)
+
+  defp target_names(%Session{} = session, _domain) do
+    name = sender_name(session)
+    %{owner: name, sender: name}
+  end
+
+  # Permission to send a message does not grant access to the thread title.
+  defp chat_names(id, fallback, scope) do
+    thread = Threads.get(id)
+
+    # System replies can wait in the inbox across a profile or thread domain change.
+    sender =
+      if scope == :hold,
+        do: Inbox.shown_name(fallback),
+        else: Inbox.chat_name(thread, fallback, scope)
+
+    %{owner: Inbox.chat_name(thread, fallback, :owner), sender: sender}
+  end
+
+  defp agent_name(id) do
+    case Agents.get(id) do
+      %Agent{name: name} -> name
+      _ -> "an agent"
+    end
+  end
+
+  @doc "Replies to the session that sent the message that started this turn."
+  def reply(caller, text) do
+    case Runtime.info(caller.session.id) do
+      %{current_turn: %{sender_session_id: id, sender_instance: instance}}
+      when is_binary(id) and is_binary(instance) ->
+        send_remote(caller, instance, id, text, "messages.reply")
+
+      %{current_turn: %{sender_session_id: id}} when is_binary(id) ->
+        send(caller, id, text, "messages.reply")
+
+      _ ->
+        {:error, "This turn did not come from an agent. Use messages_send with a name."}
+    end
+  end
+
+  ## Other machines (ontic.tools.remote_messages)
+
+  @machine ~r/\A[a-z0-9][a-z0-9-]*\z/
+  @remote_vias ["messages.send", "messages.reply"]
+
+  # `<machine>/<to>` names a recipient on another of the owner's machines when
+  # this machine knows that machine: a peer in peers.json, or one that
+  # reads this machine with its own key. Anything else, slashes included,
+  # resolves here, and this machine's own name is stripped.
+  defp address(to) when is_binary(to) do
+    with [instance, ref] <- String.split(to, "/", parts: 2),
+         true <- ref != "" and Regex.match?(@machine, instance) do
+      cond do
+        instance == Ontic.Instances.name() -> {:here, ref}
+        machine?(instance) -> {:remote, instance, ref}
+        true -> {:here, to}
+      end
+    else
+      _ -> {:here, to}
+    end
+  end
+
+  defp address(to), do: {:here, to}
+
+  defp machine?(name) do
+    peer? =
+      case Ontic.Instances.read_peers() do
+        {:ok, %{peers: peers}} -> Enum.any?(peers, &(&1.name == name))
+        {:error, _why} -> false
+      end
+
+    peer? or File.exists?(Ontic.Fleet.Peer.key_path(name))
+  end
+
+  defp send_remote(caller, instance, ref, text, via, domain \\ nil) do
+    session = caller.session
+    auto_cross? = cross_domain_autonomous?(session)
+    domain = domain || target_domain(session)
+
+    if is_binary(text) and String.trim(text) != "" do
+      message_id = new_message_id()
+
+      attrs = %{
+        message_id: message_id,
+        sender_session_id: session.id,
+        sender_agent_id: session.agent_id,
+        # Older releases send this value verbatim after a rollback.
+        sender_name: Inbox.shown_name(caller.agent.name),
+        sender_domain: domain,
+        target_instance: instance,
+        target_ref: ref,
+        via: via,
+        body: text
+      }
+
+      with {:ok, _row} <- enqueue_remote(attrs, auto_cross?) do
+        {:ok,
+         %{
+           message_id: message_id,
+           to: %{agent: ref, machine: instance},
+           delivery: "queued",
+           message:
+             "It reaches #{ref} on #{instance} when that machine takes it, within 24 hours."
+         }}
+      end
+    else
+      {:error, "text is required."}
+    end
+  end
+
+  defp enqueue_remote(attrs, auto_cross?) do
+    case Outbox.pull_policy(attrs.target_instance) do
+      {:unavailable, []} ->
+        {:error, "Ontic could not read a valid peers.json. Check the file and try again."}
+
+      {:disabled, []} ->
+        {:error, "#{attrs.target_instance} is disabled or has an invalid entry in peers.json."}
+
+      {mode, [domain]}
+      when mode in [:configured, :operator_only] and domain != attrs.sender_domain ->
+        if auto_cross? or Rows.cross_domain_allowed?(attrs.sender_session_id, domain) do
+          Outbox.enqueue(%{attrs | sender_domain: domain})
+        else
+          enqueue_held(attrs, domain)
+        end
+
+      _ ->
+        Outbox.enqueue(attrs)
+    end
+  end
+
+  # Even an older release must never see an unapproved message as due.
+  defp enqueue_held(attrs, domain) do
+    {:ok, result} =
+      Repo.transaction(fn ->
+        # Lock before opening the nested ledger transaction. A rollback
+        # there would also abort this outbox transaction.
+        with %Session{} <- Runtime.Records.lock_live_session(attrs.sender_session_id),
+             {:ok, row} <- Outbox.enqueue(attrs, DateTime.utc_now(), parked: true) do
+          target = "#{row.target_ref} on #{row.target_instance}"
+
+          case hold_remote(row, domain, target, :enqueue, false) do
+            :held -> {:ok, row}
+            :failed -> {:error, "The session that sent it is gone."}
+            {:failed, why} -> {:failed, why}
+          end
+        else
+          nil -> {:error, "The session that sent it is gone."}
+          error -> error
+        end
+      end)
+
+    case result do
+      {:failed, why} ->
+        notify_failure(attrs.sender_session_id, why)
+        {:error, why}
+
+      other ->
+        other
+    end
+  end
+
+  defp notify_failure(id, why) do
+    case Runtime.send_system(id, why, "message delivery") do
+      :ok ->
+        :ok
+
+      {:error, _reason} ->
+        case Repo.get(Session, id) do
+          %Session{kind: kind, status: status} = row
+          when kind in [:chat, :worker] and status != :ended ->
+            Runtime.wake_for_system(row, why, "message delivery")
+
+          %Session{status: status} when status != :ended ->
+            _ = Inbox.system(id, why, "message delivery")
+            :ok
+
+          _ended_or_missing ->
+            :ok
+        end
+    end
+  end
+
+  @doc """
+  Takes one message from an agent on another machine, here: from
+  `POST /peer/v1/agent/messages/deliver`, or from what this machine's
+  peer process pulled from that machine's outbox. `instance` and
+  `domain` come from the verified key or channel, never from the message.
+  `to` resolves here only. A message id already taken from that machine
+  answers what it did the first time.
+
+  Answers the session it reached and its name, `{:cross_domain, domain,
+  target_name}` when the recipient sits in the other domain (the sender's
+  machine passes the notice and sends it again), or why it was refused.
+  """
+  @spec receive_remote(map()) ::
+          {:ok, %{session_id: String.t(), target_name: String.t(), delivery: String.t()}}
+          | {:cross_domain, :work | :personal, String.t()}
+          | {:error, String.t()}
+  def receive_remote(%{instance: instance, domain: domain} = message)
+      when domain in [:work, :personal] do
+    with {:ok, text} <- remote_text(message[:text]),
+         {:ok, message_id} <- remote_id(message[:message_id]),
+         {:ok, sid} <- remote_session(message[:sender_session_id]),
+         {:ok, to} <- remote_to(message[:to]) do
+      personal = if domain == :personal, do: message[:personal_sender_name]
+
+      from = %{
+        session_id: sid,
+        via: if(message[:via] in @remote_vias, do: message[:via], else: "messages.send"),
+        instance: instance,
+        name: personal || message[:sender_name],
+        # Older personal senders did not distinguish the two labels.
+        work_sender_name: if(domain == :work or is_binary(personal), do: message[:sender_name])
+      }
+
+      :global.trans(
+        {{__MODULE__, :remote, instance, sid}, self()},
+        fn ->
+          case received(instance, sid, message_id, domain) do
+            nil ->
+              receive_new(from, domain, to, text, message_id, message[:project_approved] == true)
+
+            answer ->
+              {:ok, answer}
+          end
+        end,
+        [node()],
+        :infinity
+      )
+    end
+  end
+
+  defp receive_new(from, domain, to, text, message_id, approved?) do
+    actor = {:remote_agent, from.instance, "agent", from.session_id, domain}
+    caller = %{actor: actor, scope: Bw.scope(actor)}
+
+    with {:ok, requested} <- resolve(to),
+         {:ok, answer} <-
+           deliver(
+             from,
+             requested,
+             text,
+             message_id,
+             domain,
+             caller,
+             &same_domain(domain, &1, approved?)
+           ) do
+      check_remote_loop(answer.to, from)
+
+      {:ok,
+       %{session_id: answer.to.session, target_name: answer.to.agent, delivery: answer.delivery}}
+    end
+  end
+
+  # Resolve replacements without waking them. A moved thread keeps its key
+  # even when a different agent takes it over.
+  defp effective_target(%Session{kind: :chat, status: :ended} = row) do
+    case live_chat(row) do
+      nil -> resume_target(row)
+      current -> wake_target(current)
+    end
+  end
+
+  defp effective_target(%Session{kind: :worker, status: :ended, ticket_ref: ref} = row)
+       when is_binary(ref) do
+    case live_worker(ref) do
+      nil -> worker_target(row)
+      current -> wake_target(current)
+    end
+  end
+
+  defp effective_target(target), do: wake_target(target)
+
+  defp wake_target(%Session{kind: :chat, status: status} = row)
+       when status in [:idle, :starting], do: resume_target(row)
+
+  defp wake_target(%Session{kind: :worker, status: status} = row)
+       when status in [:idle, :starting], do: worker_target(row)
+
+  defp wake_target(target), do: target
+
+  defp worker_target(row) do
+    case Runtime.message_resume_domain(row, Agents.get(row.agent_id), nil) do
+      nil -> row
+      domain -> %{row | domain: domain}
+    end
+  end
+
+  # A retry with the fresh chat's key must not be rejected against the old row.
+  defp resume_target(row) do
+    thread = Threads.get(row.thread_id)
+    {:start, agent, _} = fresh = fresh_target(row, thread)
+
+    case Runtime.message_resume_domain(row, agent, thread) do
+      nil -> fresh
+      domain -> %{row | domain: domain}
+    end
+  end
+
+  defp live_chat(%Session{} = row), do: live_chat(chat_key(row))
+
+  defp live_chat(address) do
+    case Runtime.lookup(address) do
+      nil ->
+        key =
+          case address do
+            {:thread, id} -> dynamic([s], s.thread_id == ^id)
+            {:chat, id} -> dynamic([s], s.agent_id == ^id and is_nil(s.thread_id))
+          end
+
+        Repo.one(
+          from s in Session,
+            where: s.kind == :chat and s.status != :ended,
+            where: ^key,
+            order_by: [desc: s.inserted_at],
+            limit: 1
+        )
+
+      id ->
+        Repo.get!(Session, id)
+    end
+  end
+
+  defp live_worker(ref) do
+    case Runtime.lookup({:worker, ref}) do
+      nil -> Workers.live_session(ref)
+      id -> Repo.get!(Session, id)
+    end
+  end
+
+  defp fresh_target(row), do: fresh_target(row, Threads.get(row.thread_id))
+
+  defp fresh_target(row, thread) do
+    agent_id = if thread, do: thread.agent_id, else: row.agent_id
+    {:start, Agents.get(agent_id), row.thread_id}
+  end
+
+  defp same_domain(domain, target, approved?) do
+    if personal_project(target) do
+      if domain == :personal and approved?,
+        do: :ok,
+        else: {:cross_domain, :personal, @personal_project}
+    else
+      case target_domain(target) do
+        ^domain -> :ok
+        other -> {:cross_domain, other, target_names(target, domain).sender}
+      end
+    end
+  end
+
+  # The row an earlier delivery of this message id wrote, a command's
+  # included.
+  defp received(instance, sid, message_id, domain) do
+    ids = [message_id, "command-peer:" <> sid <> ":" <> message_id]
+
+    case Repo.one(
+           from r in Inbox.Row,
+             join: s in Session,
+             on: s.id == r.session_id,
+             where: r.sender_instance == ^instance and r.message_id in ^ids,
+             limit: 1,
+             select: s
+         ) do
+      %Session{} = session ->
+        %{
+          session_id: session.id,
+          target_name: receipt_name(session, domain),
+          delivery: "duplicate"
+        }
+
+      nil ->
+        nil
+    end
+  end
+
+  defp remote_text(text) when is_binary(text) do
+    cond do
+      String.trim(text) == "" -> {:error, "text is required."}
+      byte_size(text) > Outbox.max_body() -> {:error, "That message is over 64 KiB."}
+      true -> {:ok, text}
+    end
+  end
+
+  defp remote_text(_text), do: {:error, "text is required."}
+
+  defp remote_id("msg-" <> _ = id) when byte_size(id) <= 64, do: {:ok, id}
+  defp remote_id(_id), do: {:error, "message_id is required."}
+
+  defp remote_session(id) when is_binary(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> {:ok, id}
+      :error -> {:error, "sender_session_id is not a session id."}
+    end
+  end
+
+  defp remote_session(_id), do: {:error, "sender_session_id is required."}
+
+  # A recipient on the machine that took the message is named bare, or
+  # with this machine's own name in front.
+  defp remote_to(to) when is_binary(to) and to != "" do
+    case String.split(to, "/", parts: 2) do
+      [instance, ref] when ref != "" ->
+        if instance == Ontic.Instances.name(), do: {:ok, ref}, else: {:ok, to}
+
+      _bare ->
+        {:ok, to}
+    end
+  end
+
+  defp remote_to(_to), do: {:error, "to is required."}
+
+  @doc "The other machine took an outbox row: it reached `session_id` there, named `target_name`."
+  @spec remote_delivered(Outbox.t(), String.t() | nil, String.t() | nil) :: :ok
+  def remote_delivered(row, session_id, target_name),
+    do: Outbox.delivered!(row, session_id, target_name)
+
+  @doc """
+  The other machine says an outbox row's recipient sits in `domain`, not
+  the row's. When that machine takes no `domain` messages from here
+  (`allowed`), it fails. When the owner already allowed the sender's session
+  into `domain`, the row goes again under it now (`:again`). Otherwise
+  the sender's session opens the cross-domain notice and the row waits
+  parked until they answer (`deliver_approved/1`).
+  """
+  @spec remote_cross_domain(Outbox.t(), :work | :personal, String.t() | nil, [atom()], atom()) ::
+          :again | :held | :failed | :retry
+  def remote_cross_domain(row, domain, target_name, allowed, mode \\ :configured) do
+    target = "#{target_name || row.target_ref} on #{row.target_instance}"
+    sender = Repo.get(Session, row.sender_session_id)
+
+    cond do
+      domain not in allowed ->
+        Outbox.failed!(
+          row,
+          "#{target} is in the #{domain} domain, which this machine does not share with #{row.target_instance}."
+        )
+
+        :failed
+
+      cross_domain_autonomous?(sender) or
+          Rows.cross_domain_allowed?(row.sender_session_id, domain) ->
+        Outbox.switch!(row, domain)
+        :again
+
+      true ->
+        case hold_remote(row, domain, target, mode, false) do
+          {:failed, why} ->
+            notify_failure(row.sender_session_id, why)
+            :failed
+
+          result ->
+            result
+        end
+    end
+  end
+
+  # A peer can return a title without a separate agent label. Only the
+  # owner card gets that title. The original address stays safe for replies.
+  defp hold_remote(row, domain, target, mode, _boundary?) do
+    case Repo.get(Session, row.sender_session_id) do
+      %Session{} = sender ->
+        info = %{
+          to: row.target_instance <> "/" <> row.target_ref,
+          message_id: row.message_id,
+          sender: sender_name(sender),
+          sender_domain: target_domain(sender),
+          target: "#{row.target_ref} on #{row.target_instance}",
+          owner_target: target,
+          target_domain: domain,
+          crosses_project: false,
+          target_session_id: nil,
+          target_agent_id: nil
+        }
+
+        case Holds.open_cross_domain(sender, info, row.body, row.via) do
+          {:ok, hold} ->
+            Outbox.park!(
+              row,
+              hold.payload["text"],
+              "Waiting for #{Ontic.Identity.display_name()}: it crosses into the #{domain} domain."
+            )
+
+            :held
+
+          {:error, :not_live} ->
+            Outbox.failed!(row, "The session that sent it ended.")
+            :failed
+
+          {:error, _reason} when mode in [:enqueue, :operator_only] ->
+            why =
+              "Ontic could not request approval for message #{row.message_id} to #{row.target_instance}. It was not sent."
+
+            Outbox.failed!(row, why)
+
+            {:failed, why}
+
+          {:error, _reason} ->
+            Outbox.retry!(row, "Ontic could not hold it for #{Ontic.Identity.display_name()}.")
+            :retry
+        end
+
+      nil ->
+        Outbox.failed!(row, "The session that sent it is gone.")
+        :failed
+    end
+  end
+
+  # One loop breaker for a pair across two machines: the messages the
+  # other machine's session sent this one, and the ones this session sent
+  # back, in the last 10 minutes.
+  defp check_remote_loop(recipient, from) do
+    local = recipient.session
+    key = local <> ":" <> from.instance <> "/" <> from.session_id
+
+    :global.trans(
+      {{__MODULE__, :breaker, key}, self()},
+      fn ->
+        cutoff = DateTime.add(DateTime.utc_now(), -10, :minute)
+
+        inbound =
+          Repo.aggregate(
+            from(r in Inbox.Row,
+              where:
+                r.by == :peer and r.inserted_at >= ^cutoff and r.session_id == ^local and
+                  r.sender_instance == ^from.instance and r.sender_session_id == ^from.session_id
+            ),
+            :count
+          )
+
+        outbound =
+          Repo.aggregate(
+            from(o in Outbox,
+              where:
+                o.inserted_at >= ^cutoff and o.sender_session_id == ^local and
+                  o.target_instance == ^from.instance and o.target_session_id == ^from.session_id
+            ),
+            :count
+          )
+
+        count = inbound + outbound
+
+        if count >= @loop_threshold and Pending.open_for(:message_loop, "pair", key) == [] do
+          actor = {:system, :runtime}
+          them = "#{Inbox.shown_name(from.name)} on #{from.instance}"
+
+          Ledger.transact(actor, "Agents exchanged messages", fn _change ->
+            {:ok,
+             Pending.open!(actor, %{
+               kind: :message_loop,
+               summary: "#{count} messages in 10 minutes between #{recipient.agent} and #{them}.",
+               refs: %{
+                 "pair" => key,
+                 "session_a" => local,
+                 "session_b" => from.session_id,
+                 "instance_b" => from.instance
+               }
+             })}
+          end)
+        end
+      end,
+      [node()],
+      :infinity
+    )
+  rescue
+    _error -> Logger.warning("Could not open the agent message loop item")
+  end
+
+  # A session id, then a project thread's id, then a worker's ticket, then
+  # an agent. A message from another machine (`titles` nil) stops there;
+  # one sent here goes on to the titles of the threads its sender sees,
+  # `:work` ones only or `:all`.
+  defp resolve(to, titles \\ nil)
+
+  defp resolve(to, titles) when is_binary(to) do
+    case session_id(to) || thread_session(to) || worker_session(to) do
+      %Session{} = row -> {:ok, row}
+      {:start, _agent, _thread_id} = start -> {:ok, start}
+      nil -> agent_session(Agents.get(to) || by_name(to, titles))
+    end
+  end
+
+  defp resolve(_to, _titles), do: {:error, "to is required."}
+
+  defp titles(caller), do: if(Context.work?(caller), do: :work, else: :all)
+
+  defp session_id(to) do
+    case Ontic.UUID.cast_text(to) do
+      {:ok, id} -> Repo.get(Session, id)
+      :error -> nil
+    end
+  end
+
+  # A project thread's live session, else a start in that thread, which
+  # resumes its newest session.
+  defp thread_session(to) do
+    with %Thread{id: id, agent_id: agent_id} <- Threads.get(to),
+         %Agent{} = agent <- Agents.get(agent_id) do
+      live_chat({:thread, id}) || {:start, agent, id}
+    end
+  end
+
+  defp worker_session(ref) do
+    Workers.live_session(ref) ||
+      Repo.one(
+        from s in Session,
+          where: s.kind == :worker and s.ticket_ref == ^ref,
+          order_by: [desc: s.inserted_at],
+          limit: 1
+      )
+  end
+
+  defp by_name(to, titles) do
+    name = String.downcase(to)
+
+    case Enum.filter(Agents.list(), &(String.downcase(&1.name) == name)) do
+      [agent] ->
+        agent
+
+      [] when titles == nil ->
+        {:error, "No agent or session goes by #{to}."}
+
+      [] ->
+        by_title(to, titles)
+
+      agents ->
+        names = Enum.map_join(agents, ", ", & &1.name)
+        {:error, "Several agents go by #{to}: #{names}. Name one by its slug."}
+    end
+  end
+
+  # An open thread whose stored title is `to`, in any case, among those the
+  # sender's domain sees: a project thread by its project's domain, a
+  # standalone one by its profile's (`Ontic.Tools.Status` lists threads by
+  # the same rule). An untitled thread never matches, and nothing visible
+  # answers the same sentence whether or not a hidden thread bears the
+  # title, so the answer tells nothing about the other domain.
+  defp by_title(to, titles) do
+    wanted = String.downcase(String.trim(to))
+
+    rows =
+      Repo.all(
+        from t in Thread,
+          join: a in Agent,
+          on: a.id == t.agent_id,
+          left_join: p in Project,
+          on: p.id == t.project_id,
+          left_join: d in ProfileDomain,
+          on: d.harness == t.harness and d.profile == t.profile,
+          where: is_nil(t.archived_at) and fragment("lower(trim(?))", t.title) == ^wanted,
+          order_by: [asc: t.inserted_at],
+          select: {t.id, a.name, p.slug, p.domain, d.domain, t.project_id}
+      )
+
+    visible =
+      Enum.filter(rows, fn {_id, _agent, _project, project_domain, profile_domain, id} ->
+        domain = if is_nil(id), do: profile_domain || :work, else: project_domain
+
+        domain == :work or titles == {:agent, :personal} or
+          (is_binary(id) and titles == {:agent, :work, id} and
+             Domains.shared_project_id(:work, id) == id)
+      end)
+
+    case visible do
+      [] ->
+        {:error, no_one(to)}
+
+      [{id, _agent, _project, _pd, _fd, _project_id}] ->
+        thread_session(id) || {:error, no_one(to)}
+
+      many ->
+        threads =
+          Enum.map_join(many, "; ", fn {id, agent, project, _pd, _fd, _project_id} ->
+            "#{id} with #{agent}" <> if(project, do: " in #{project}", else: "")
+          end)
+
+        {:error,
+         "Several threads are titled #{to}: #{threads}. Pass a thread id from status.threads."}
+    end
+  end
+
+  defp no_one(to),
+    do:
+      "No visible agent, thread, or session goes by #{to}. Call status.threads to search visible threads, or ask #{Ontic.Identity.display_name()} for the thread id if it lives in the other domain."
+
+  # A chat agent with no live session starts one only after the notice.
+  defp agent_session(%Agent{kind: :chat, id: agent_id} = agent) do
+    {:ok, live_chat({:chat, agent_id}) || {:start, agent, nil}}
+  end
+
+  # The seeded helper has a template definition, but no worker ticket.
+  defp agent_session(%Agent{slug: "helper", name: name}), do: task_only(name)
+
+  defp agent_session(%Agent{slug: "project-manager", name: name}),
+    do: {:error, "#{name} is a template. Name a project's PM instead."}
+
+  defp agent_session(%Agent{kind: :worker_template, name: name}),
+    do: {:error, "#{name} is a template. Name the worker's ticket."}
+
+  defp agent_session(%Agent{kind: :system, name: name}), do: task_only(name)
+  defp agent_session({:error, _} = error), do: error
+
+  # A thread found by its title: its live session, or a start in it.
+  defp agent_session(%Session{} = row), do: {:ok, row}
+  defp agent_session({:start, _agent, _thread_id} = start), do: {:ok, start}
+
+  defp task_only(name),
+    do: {:error, "#{name} runs only inside a task. Name its session id."}
+
+  defp other_session(id, id), do: {:error, "That is this session."}
+  defp other_session(_sender, _recipient), do: :ok
+
+  defp open({:start, %Agent{id: agent_id} = agent, thread_id}) do
+    case Runtime.start_session(agent_id, kind: :chat, thread_id: thread_id) do
+      {:ok, id} -> {:ok, Repo.get!(Session, id)}
+      {:error, reason} -> chat_error(agent, reason)
+    end
+  end
+
+  defp open(%Session{} = session), do: {:ok, session}
+
+  defp new_message_id, do: "msg-" <> Ecto.UUID.generate(version: 7, precision: :monotonic)
+
+  defp receipt_name(%Session{kind: :chat} = session, domain),
+    do: target_names(session, domain).sender
+
+  defp receipt_name(session, _domain), do: agent_name(session.agent_id)
+
+  defp deliver(from, requested, text, message_id, domain, caller, authorize) do
+    target = effective_target(requested)
+
+    with :ok <- other_session(from.session_id, target_id(target)),
+         :ok <- reachable(target, caller),
+         :ok <- authorize.(target),
+         {:ok, row} <- open(target),
+         {:ok, id, route} <- destination(row, authorize),
+         :ok <- other_session(from.session_id, id),
+         recipient = Repo.get!(Session, id),
+         :ok <- authorize.(recipient) do
+      name = receipt_name(recipient, domain)
+      original = target_id(requested) || row.id
+      route = if original == row.id, do: route, else: "another session"
+      {body, note} = delivery_text(route, text, original, id, name)
+
+      case Runtime.send_peer(id, body, from, message_id: message_id, report_delivery: true) do
+        {:ok, state} ->
+          :ok = Threads.message_in(recipient.thread_id)
+
+          answer = %{
+            message_id: message_id,
+            to: %{agent: name, session: id},
+            delivery: route || delivery(state)
+          }
+
+          {:ok, if(note, do: Map.put(answer, :note, note), else: answer)}
+
+        {:error, :not_live} ->
+          {:error, "#{name}'s session just ended. Send the message again."}
+
+        {:error, reason} ->
+          {:error, "Could not deliver to #{name}: #{reason_text(reason)}."}
+      end
+    end
+  end
+
+  # An ended worker resumes for a message only where the caller may reach
+  # it: a ticket's board in its scope, and for a worker with no board (an
+  # ad-hoc brief) its project's or repo's domain, so a work session never
+  # wakes a personal worker. It is asked before the cross-domain notice, so
+  # a message it refuses opens no hold.
+  defp reachable(%Session{kind: :worker, status: :ended, ticket_ref: ref}, caller) do
+    scope = Context.read_scope(caller)
+
+    ticket =
+      case Workers.get(ref) do
+        %{board: board} when is_binary(board) ->
+          with :ok <- Bw.allow_path(board, scope) do
+            {:ticket, Bw.show(caller.actor, board, ref, scope: scope, links: false)}
+          end
+
+        %{board: nil} = worker ->
+          if not worker_visible?(worker, scope),
+            do: {:error, "Work profiles never run personal projects."},
+            else: :unknown
+
+        _missing ->
+          :unknown
+      end
+
+    case ticket do
+      {:error, reason} ->
+        {:error, reason}
+
+      {:ticket, {:ok, %{"status" => "closed"}}} ->
+        {:error, "#{ref} is closed, so its worker does not start again."}
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp reachable(_target, _caller), do: :ok
+
+  defp delivery(:started), do: "started a turn"
+  defp delivery(:queued), do: "queued"
+
+  # Resume can fail after the initial check. Authorize the fallback before
+  # starting a fresh chat or waking a replacement that won a race.
+  defp destination(row, authorize) do
+    with {:redirect, replacement} <- destination(row),
+         target = wake_target(replacement),
+         :ok <- authorize.(target),
+         {:ok, current} <- open(target) do
+      case target do
+        %Session{status: status} when status in [:idle, :starting] ->
+          with {:ok, id, _} <- destination(current, authorize), do: {:ok, id, "another session"}
+
+        _ ->
+          {:ok, current.id, "another session"}
+      end
+    end
+  end
+
+  defp destination(%Session{status: status} = row) when status in [:idle, :starting],
+    do: wake(row)
+
+  defp destination(%Session{status: status, id: id}) when status != :ended,
+    do: {:ok, id, nil}
+
+  defp destination(%Session{kind: kind} = row) when kind in [:chat, :worker, :helper],
+    do: resume(row)
+
+  defp destination(%Session{}), do: @ended_error
+
+  defp worker_visible?(worker, {:agent, :work, id}),
+    do: worker.project_id == id or worker_domain(worker) == :work
+
+  defp worker_visible?(worker, scope),
+    do: scope != {:agent, :work} or worker_domain(worker) == :work
+
+  defp worker_domain(%{project_id: id}) when is_binary(id),
+    do: Repo.one(from p in Ontic.Projects.Project, where: p.id == ^id, select: p.domain)
+
+  defp worker_domain(%{domain: domain}), do: domain
+
+  defp resume(row) do
+    case Runtime.resume_for_message(row) do
+      {:ok, id} -> {:ok, id, "resumed"}
+      {:error, :live} -> another_live(row)
+      {:error, reason} -> resume_error(row, reason)
+    end
+  end
+
+  defp another_live(%Session{kind: :chat} = row),
+    do: {:redirect, live_chat(row) || fresh_target(row)}
+
+  defp another_live(%Session{kind: :worker, ticket_ref: ref} = row) do
+    case live_worker(ref) do
+      nil -> resume_error(row, :not_live)
+      current -> {:redirect, current}
+    end
+  end
+
+  # A helper keeps one id: a racing resume left it live under its own key.
+  defp another_live(%Session{kind: :helper, id: id} = row) do
+    case Runtime.lookup({:session, id}) do
+      nil -> resume_error(row, :not_live)
+      _live -> {:ok, id, "resumed"}
+    end
+  end
+
+  defp wake(%Session{id: id} = row) do
+    case Runtime.wake_for_message(row) do
+      :unchanged -> {:ok, id, nil}
+      {:ok, ^id} -> {:ok, id, "resumed"}
+      {:ok, other} -> {:ok, other, "another session"}
+      {:error, reason} -> resume_error(row, reason)
+    end
+  end
+
+  defp resume_error(%Session{kind: :chat} = row, _reason), do: {:redirect, fresh_target(row)}
+
+  defp resume_error(%Session{kind: :worker, ticket_ref: ref}, reason),
+    do: {:error, "#{ref}'s worker could not resume: #{reason_text(reason)}."}
+
+  defp resume_error(%Session{}, _reason), do: @ended_error
+
+  defp chat_key(%Session{thread_id: id}) when is_binary(id), do: {:thread, id}
+  defp chat_key(%Session{agent_id: id}), do: {:chat, id}
+
+  defp chat_error(agent, reason),
+    do: {:error, "#{agent.name}'s chat could not start: #{reason_text(reason)}."}
+
+  defp reason_text({:refused, reason}) when is_binary(reason),
+    do: String.trim_trailing(reason, ".")
+
+  defp reason_text(:not_resumable), do: "its earlier conversation is unavailable"
+  defp reason_text(:not_live), do: "its current session ended"
+  defp reason_text(:archived), do: "its thread is archived"
+
+  defp reason_text(reason) when is_atom(reason),
+    do: reason |> Atom.to_string() |> String.replace("_", " ")
+
+  defp reason_text(_reason), do: "the harness did not start"
+
+  defp delivery_text("another session", text, old, id, agent) do
+    body =
+      if Inbox.command?(text),
+        do: text,
+        else:
+          "Your earlier session #{old} has ended, so this message came to this session.\n" <> text
+
+    {body, "#{old} has ended, so this went to #{agent}'s session #{id}."}
+  end
+
+  defp delivery_text(_route, text, _old, _id, _agent), do: {text, nil}
+
+  defp check_loop(caller, recipient) do
+    [{a, a_name}, {b, b_name}] =
+      Enum.sort([{caller.session.id, caller.agent.name}, {recipient.session, recipient.agent}])
+
+    key = a <> ":" <> b
+
+    :global.trans(
+      {{__MODULE__, :breaker, key}, self()},
+      fn ->
+        cutoff = DateTime.add(DateTime.utc_now(), -10, :minute)
+
+        count =
+          Repo.aggregate(
+            from(r in Inbox.Row,
+              where:
+                r.by == :peer and r.inserted_at >= ^cutoff and
+                  ((r.session_id == ^a and r.sender_session_id == ^b) or
+                     (r.session_id == ^b and r.sender_session_id == ^a))
+            ),
+            :count
+          )
+
+        if count >= @loop_threshold and Pending.open_for(:message_loop, "pair", key) == [] do
+          actor = {:system, :runtime}
+
+          Ledger.transact(actor, "Agents exchanged messages", fn _change ->
+            {:ok,
+             Pending.open!(actor, %{
+               kind: :message_loop,
+               summary: "#{count} messages in 10 minutes between #{a_name} and #{b_name}.",
+               refs: %{"pair" => key, "session_a" => a, "session_b" => b}
+             })}
+          end)
+        end
+      end,
+      [node()],
+      :infinity
+    )
+  rescue
+    _error -> Logger.warning("Could not open the agent message loop item")
+  end
+
+  @doc """
+  The messages a session sent, oldest first, with the recipient's name:
+  the inbox rows here and the outbox rows for other machines, which also
+  carry the machine and where the message stands.
+  """
+  def sent(session_id), do: sent_rows([session_id], true, :all)
+
+  @doc "Sent deliveries for calls with known ids and turns that need order matching."
+  def sent(session_ids, ids, turns, focus \\ :all) do
+    ids = Enum.uniq(ids)
+    commands = for sid <- session_ids, id <- ids, do: "command-peer:" <> sid <> ":" <> id
+    condition = dynamic([r], r.message_id in ^(ids ++ commands))
+
+    condition =
+      Enum.reduce(turns, condition, fn turn, condition ->
+        bound =
+          dynamic(
+            [r],
+            r.sender_session_id == ^turn.session_id and r.inserted_at >= ^turn.started_at
+          )
+
+        bound =
+          if turn.ended_at,
+            do: dynamic([r], ^bound and r.inserted_at <= ^turn.ended_at),
+            else: bound
+
+        dynamic([r], ^condition or ^bound)
+      end)
+
+    if ids == [] and turns == [], do: [], else: sent_rows(session_ids, condition, focus)
+  end
+
+  defp sent_rows(session_ids, condition, focus) do
+    (local_sent(session_ids, condition, focus) ++ remote_sent(session_ids, condition))
+    |> Enum.sort_by(& &1.inserted_at, DateTime)
+    |> Inbox.break_inserted_at_ties()
+  end
+
+  defp remote_sent(session_ids, condition) do
+    now = DateTime.utc_now()
+
+    Repo.all(
+      from o in Outbox,
+        where: o.sender_session_id in ^session_ids,
+        where: ^condition,
+        order_by: [asc: o.inserted_at]
+    )
+    |> Enum.map(fn row ->
+      %{
+        id: row.id,
+        session_id: row.target_session_id,
+        sender_session_id: row.sender_session_id,
+        agent: row.target_name || row.target_ref,
+        mark: :remote,
+        via: row.via,
+        inserted_at: row.inserted_at,
+        message_id: row.message_id,
+        instance: row.target_instance,
+        state: remote_state(row, now)
+      }
+    end)
+  end
+
+  # Where an outbox row stands until it arrives, as the thread's lamp
+  # kind and words: queued waits on the other machine, held on the owner's
+  # answer, denied is their answer, and failed broke.
+  defp remote_state(%Outbox{status: :delivered}, _now), do: nil
+
+  defp remote_state(%Outbox{status: :queued, expires_at: expires} = row, now) do
+    cond do
+      DateTime.compare(expires, now) != :gt -> offline()
+      is_nil(row.next_attempt_at) -> %{kind: :held, words: Presence.word(:waiting)}
+      true -> %{kind: :queued, words: "Sends when online"}
+    end
+  end
+
+  defp remote_state(%Outbox{status: :expired}, _now), do: offline()
+
+  defp remote_state(%Outbox{status: :failed, last_error: why}, _now) do
+    if Outbox.denied?(why),
+      do: %{kind: :denied, words: "You denied it"},
+      else: %{kind: :failed, words: String.trim_trailing(why || "It was refused", ".")}
+  end
+
+  defp offline, do: %{kind: :failed, words: "Offline 24h"}
+
+  defp local_sent(session_ids, condition, focus) do
+    rows =
+      Repo.all(
+        from r in Inbox.Row,
+          join: s in Session,
+          on: s.id == r.session_id,
+          join: a in Agent,
+          on: a.id == s.agent_id,
+          left_join: t in Thread,
+          on: t.id == s.thread_id and s.kind == :chat,
+          join: sender in Session,
+          on: sender.id == r.sender_session_id,
+          left_join: source in Thread,
+          on: source.id == sender.thread_id,
+          left_join: w in Ontic.Workers.Worker,
+          on: s.kind == :worker and w.ticket_ref == s.ticket_ref and w.project_id == s.project_id,
+          where: r.sender_session_id in ^session_ids and is_nil(r.sender_instance),
+          where: ^condition,
+          order_by: [asc: r.inserted_at],
+          select: {r, s, a, t.title, w.title, sender, source.project_id, t.project_id}
+      )
+
+    marks = session_marks(for {_, s, a, _, _, _, _, _} <- rows, do: {s, a})
+
+    ids =
+      for {_, s, _, _, _, sender, source, target} <- rows,
+          id <- [sender.project_id, source, s.project_id, target],
+          id != nil,
+          uniq: true,
+          do: id
+
+    projects =
+      if ids == [],
+        do: %{},
+        else: Map.new(Repo.all(from p in Project, where: p.id in ^ids), &{&1.id, &1})
+
+    profiles = if rows != [], do: Domains.snapshot(nil)
+
+    Enum.map(rows, fn {row, session, agent, title, task, sender, source, target} ->
+      from = sent_scope(sender, source, projects, profiles)
+      into = sent_scope(session, target, projects, profiles)
+      visible = sent_visible?(from, into, focus)
+      prefix = "command-peer:" <> sender.id <> ":"
+
+      %{
+        id: row.id,
+        session_id: session.id,
+        sender_session_id: row.sender_session_id,
+        agent: Inbox.chat_name(if(visible, do: task || title), agent.name),
+        visible: visible,
+        mark: marks[session.id],
+        via: row.via,
+        inserted_at: row.inserted_at,
+        message_id: String.replace_prefix(row.message_id, prefix, "")
+      }
+    end)
+  end
+
+  # Batch the launch and current thread boundaries. A move cannot grant
+  # a work profile membership of another personal project.
+  defp sent_scope(session, current, projects, profiles) do
+    profile = Domains.mapped_domain(profiles, {session.harness, session.profile}) || :work
+    domain = session.domain || profile
+    launch = projects[session.project_id]
+    home = projects[current] || launch
+    personal = Enum.find([launch, home], &(&1 && &1.domain == :personal))
+    work? = domain == :work or profile == :work
+
+    allowed =
+      cond do
+        not work? or is_nil(personal) -> true
+        session.project_id != personal.id or home.id != personal.id -> false
+        true -> Domains.shared_personal?(personal)
+      end
+
+    %{domain: domain, personal: personal, home: home, allowed: allowed, work?: work?}
+  end
+
+  defp sent_visible?(a, b, focus) do
+    a.allowed and b.allowed and focused?(a, focus) and focused?(b, focus) and
+      same_message_scope?(a, b)
+  end
+
+  # Personal profiles may correspond across projects. A work profile on
+  # personal data needs a current grant for the same project on both ends.
+  defp same_message_scope?(%{work?: false}, %{work?: false}), do: true
+  defp same_message_scope?(%{personal: nil} = a, %{personal: nil} = b), do: a.domain == b.domain
+  defp same_message_scope?(a, b), do: a.personal == b.personal
+
+  defp focused?(_, :all), do: true
+
+  defp focused?(scope, {:space, id, domain}),
+    do: focused?(scope, domain) and (is_nil(scope.home) or scope.home.space_id == id)
+
+  defp focused?(scope, domain), do: ((scope.home && scope.home.domain) || scope.domain) == domain
+
+  @doc "Thread marks for the sessions referenced by a batch of messages."
+  def sender_marks(ids), do: ids |> mark_sessions() |> session_marks()
+
+  defp mark_sessions([]), do: []
+
+  defp mark_sessions(ids) do
+    Repo.all(
+      from s in Session,
+        left_join: a in Agent,
+        on: a.id == s.agent_id,
+        where: s.id in ^ids,
+        select: {s, a}
+    )
+  end
+
+  defp session_marks(rows) do
+    marks_for(Enum.uniq_by(rows, fn {session, _} -> session.id end), MapSet.new())
+  end
+
+  defp marks_for(rows, visited) do
+    ids = MapSet.new(rows, fn {session, _} -> session.id end)
+    visited = MapSet.union(visited, ids)
+
+    parents =
+      for {%Session{kind: :helper, parent_session_id: id}, _} <- rows,
+          is_binary(id),
+          not MapSet.member?(visited, id),
+          uniq: true,
+          do: id
+
+    parent_marks =
+      if parents == [], do: %{}, else: parents |> mark_sessions() |> marks_for(visited)
+
+    workers =
+      Workers.by_ref(
+        for {%Session{kind: :worker, ticket_ref: ref}, _} <- rows, is_binary(ref), do: ref
+      )
+
+    direct =
+      Map.new(rows, fn
+        {%Session{kind: :worker} = session, _} ->
+          {session.id, Icon.mark_for(workers[session.ticket_ref] || session)}
+
+        {session, agent} ->
+          {session.id, Icon.mark_for(agent || session)}
+      end)
+
+    all = Map.merge(direct, parent_marks)
+
+    Enum.reduce(rows, direct, fn
+      {%Session{kind: :helper, parent_session_id: parent} = session, _}, marks ->
+        Map.put(marks, session.id, Map.get(all, parent, marks[session.id]))
+
+      _, marks ->
+        marks
+    end)
+  end
+
+  @doc "The mark a message recipient wears in its thread."
+  def recipient_mark(%Session{kind: :worker, ticket_ref: ref} = session, _agent),
+    do: Icon.mark_for((ref && Workers.get(ref)) || session)
+
+  def recipient_mark(%Session{kind: :helper, parent_session_id: id}, agent) do
+    case id && Repo.get(Session, id) do
+      %Session{} = parent -> recipient_mark(parent, Agents.get(parent.agent_id))
+      nil -> Icon.mark_for(agent)
+    end
+  end
+
+  def recipient_mark(%Session{}, agent), do: Icon.mark_for(agent)
+
+  @doc false
+  def result_id(output) when is_binary(output) do
+    case Jason.decode(output) do
+      {:ok, %{"message_id" => "msg-" <> _ = id}} -> id
+      {:ok, %{"content" => [%{"type" => "text", "text" => text}]}} -> result_id(text)
+      _ -> nil
+    end
+  end
+
+  def result_id(_output), do: nil
+
+  @doc """
+  The thread's words for a message call that reached another session.
+  One for another machine also names that machine and, until it arrives,
+  where it stands.
+  """
+  def call_words(call, %{instance: instance} = recipient) do
+    call
+    |> call_words(Map.delete(recipient, :instance))
+    |> Map.merge(%{
+      verb: remote_verb(recipient.state),
+      recipient_instance: instance,
+      recipient_state: recipient.state,
+      outbox_id: recipient.id,
+      sent_at: recipient.inserted_at
+    })
+  end
+
+  def call_words(call, recipient) do
+    Map.merge(call, %{
+      verb: "Sent to",
+      prep: nil,
+      target: recipient.agent,
+      mono?: false,
+      icon: "hero-paper-airplane-micro",
+      clause: "messaged another agent",
+      many: "messaged %n agents",
+      recipient_id: recipient.session_id,
+      send_source:
+        if(
+          recipient[:visible] && is_binary(call[:sent_message_id]) &&
+            call.sent_message_id == recipient.message_id,
+          do: {recipient.sender_session_id, recipient.message_id}
+        ),
+      recipient_mark: recipient.mark
+    })
+  end
+
+  defp remote_verb(nil), do: "Sent to"
+  defp remote_verb(%{kind: kind}) when kind in [:queued, :held], do: "Queued for"
+  defp remote_verb(%{kind: kind}) when kind in [:denied, :failed], do: "Not delivered to"
+end

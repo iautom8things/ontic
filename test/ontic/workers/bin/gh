@@ -1,0 +1,9 @@
+#!/bin/sh
+# A fake gh that only records its calls, so a test can show Ontic made none.
+log() {
+  [ -n "${FAKE_TOOLS_LOG:-}" ] && printf '%s\t%s\t%s\n' "$(basename "$0")" "$(pwd -P)" "$*" >>"$FAKE_TOOLS_LOG"
+  return 0
+}
+
+log "$@"
+exit 0

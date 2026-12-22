@@ -1,0 +1,1251 @@
+defmodule Ontic.Threads do
+  @moduledoc """
+  Threads: more chats with an agent beside its canonical one. A project
+  thread talks to a project's PM (ontic.runtime.session.req.project_threads).
+  A standalone thread (ontic.runtime.session.req.standalone_threads) starts
+  with no project, on the host's general chat agent, so the owner can just
+  start talking; `attach_project/3` files it under a project later, or
+  takes it out again. Each thread keeps its own harness, profile, model,
+  effort and permission picks, and its sessions run under the runtime key
+  `{:thread, id}`, in their own workdir (`Ontic.Paths.thread_workdir/2`),
+  with their own resume chain.
+
+  The PM's definition stays shared: a thread's picks override the
+  definition's for its sessions only, and nothing here writes the agent.
+  Threads are unaudited records, like sessions. A title an agent writes is
+  screened for secrets first; the owner's (`by: :owner`) skips screening. Only display labels shorten a title.
+
+  A thread made with `create_in_worktree/3` is bound to one git worktree of
+  its project's repo for life (ontic.worktrees.thread_binding): its
+  sessions run there, and it never moves to another project.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  require Logger
+
+  alias Ontic.{Agents, Domains, Projects, Repo, Runtime, Secrets, Worktrees}
+  alias Ontic.Agents.Agent
+  alias Ontic.Harness.Models
+  alias Ontic.Ops.LocalZone
+  alias Ontic.Projects.Project
+  alias Ontic.Runtime.Records
+  alias Ontic.Sessions.Session
+  alias Ontic.Threads.Thread
+  alias Ontic.Worktrees.Inventory
+
+  @picks ~w(title description harness profile model effort service_tier permission)a
+  @own_only "Ontic opens threads only in worktrees it made, so ending one never stops your own programs. Make one with New worktree."
+  @unscreened "Ontic could not check the title for secrets, so nothing changed. Try again."
+
+  # The plain chat agent's slug: a New thread with no project talks to it.
+  @plain "plain"
+
+  # How long a title taken from a first message runs before it is cut.
+  @snippet 60
+
+  @doc """
+  Opens a thread on `project` (a project or its id) with its PM, the
+  project's lead agent. `attrs` may pick `:title`, `:harness`, `:profile`,
+  `:model`, `:effort` and `:permission`; each one left out takes the PM's
+  current definition's, and a model left out on another harness takes that
+  harness's default. Starter Codex threads always start in Ask.
+  The picks must pass `Ontic.Harness.Models.check/4`
+  and the domain rule (`Ontic.Domains.allowed?/2`), or nothing is written.
+
+  Option `:by`: `:owner` skips secret screening; anyone else's title is
+  screened for secrets and stored with any secret redacted.
+  """
+  @spec create(Project.t() | String.t(), map(), keyword()) ::
+          {:ok, Thread.t()} | {:error, term()}
+  def create(project, attrs, opts \\ []) do
+    with %Project{} = project <- project(project),
+         %{} = agent <- project.lead_agent_id && Agents.get(project.lead_agent_id) do
+      version = Agents.current_version(agent)
+      attrs = normalize(attrs)
+      harness = harness(attrs[:harness]) || version.harness
+
+      defaults = %{
+        harness: version.harness,
+        profile: version.profile,
+        model: version.model,
+        effort: version.effort,
+        permission: version.permission
+      }
+
+      base = struct(%Thread{project_id: project.id, agent_id: agent.id}, opts[:bind] || %{})
+      save(base, project, picks(defaults, attrs, harness), opts)
+    else
+      nil -> {:error, :no_pm}
+    end
+  end
+
+  @doc """
+  Opens a project thread bound to a git worktree of `project`'s repo
+  (ontic.worktrees.thread_binding), with `attrs` and `opts` as in
+  `create/3`. `worktree` is either the path of one of the repo's worktrees
+  (`Ontic.Worktrees.Inventory.list/1`) that Ontic made
+  (`Ontic.Worktrees.ontic_made/1`), bound ready at once, or `{:new,
+  branch, stack?}`: the thread is bound pending to that branch and
+  `Ontic.Jobs.WorktreeCreate` makes the worktree in the same transaction,
+  so the page never waits on git. A new branch must pass
+  `Ontic.Worktrees.valid_branch?/1` and must not exist yet, nor be set up
+  for another of the project's threads. A thread given no title takes the
+  branch's name (the folder's for a detached worktree), so it reads apart
+  from the PM's other threads. Errors in words come back as
+  `{:error, text}`.
+  """
+  @spec create_in_worktree(
+          Project.t(),
+          Path.t() | {:new, String.t(), boolean()},
+          map(),
+          keyword()
+        ) ::
+          {:ok, Thread.t()} | {:error, term()}
+  def create_in_worktree(%Project{} = project, worktree, attrs \\ %{}, opts \\ []) do
+    case Inventory.repo(project) do
+      nil -> {:error, "This project has no git repo in its domain."}
+      repo -> bind(project, repo, worktree, attrs, opts)
+    end
+  end
+
+  defp bind(project, repo, {:new, branch, stack?}, attrs, opts) do
+    cond do
+      not Worktrees.valid_branch?(branch) ->
+        {:error, Worktrees.refusal(:bad_branch, branch)}
+
+      Worktrees.branch_exists?(repo, branch) or Worktrees.registered(repo, branch) ->
+        {:error, Worktrees.refusal(:taken, branch)}
+
+      setting_up?(project, branch) ->
+        {:error, "A worktree for #{branch} is already being set up."}
+
+      true ->
+        bind = %{worktree_branch: branch, worktree_state: :pending}
+        job = %{repo: repo, branch: branch, stack: stack? == true}
+        attrs = titled(attrs, branch)
+
+        Repo.transact(fn ->
+          with {:ok, thread} <- create(project, attrs, Keyword.put(opts, :bind, bind)),
+               {:ok, %Oban.Job{conflict?: false}} <-
+                 Oban.insert(Ontic.Jobs.WorktreeCreate.new(Map.put(job, :thread_id, thread.id))) do
+            {:ok, thread}
+          else
+            {:ok, %Oban.Job{conflict?: true}} ->
+              {:error, "A worktree for #{branch} is already being set up."}
+
+            {:error, _} = error ->
+              error
+          end
+        end)
+    end
+  end
+
+  defp bind(project, repo, "/" <> _ = path, attrs, opts) do
+    case Enum.find(Inventory.list(repo), &(&1.path == Path.expand(path))) do
+      nil ->
+        {:error, "That worktree is not in this project's repo any more."}
+
+      entry ->
+        bind_made(project, entry, attrs, opts)
+    end
+  end
+
+  # Only a worktree Ontic made takes a thread (ontic.worktrees.ontic_made).
+  defp bind_made(project, entry, attrs, opts) do
+    if MapSet.member?(Worktrees.ontic_made([entry.path]), entry.path) do
+      bind = %{worktree: entry.path, worktree_branch: entry.branch, worktree_state: :ready}
+      create(project, titled(attrs, entry.branch || entry.name), Keyword.put(opts, :bind, bind))
+    else
+      {:error, @own_only}
+    end
+  end
+
+  defp titled(attrs, name) do
+    attrs = Map.new(attrs)
+    if attrs[:title] || attrs["title"], do: attrs, else: Map.put(attrs, :title, name)
+  end
+
+  defp setting_up?(project, branch) do
+    Repo.exists?(
+      from t in Thread,
+        where: t.project_id == ^project.id and t.worktree_branch == ^branch,
+        where: t.worktree_state == :pending and is_nil(t.archived_at)
+    )
+  end
+
+  @doc """
+  Records how `Ontic.Jobs.WorktreeCreate` ended for `thread`: ready with the
+  worktree's path, or failed with the setup's words, and broadcasts
+  `{:thread_worktree, id, state}` on `worktree_topic/1` of its project.
+  """
+  @spec worktree_made(Thread.t(), {:ok, Path.t()} | {:error, String.t()}) ::
+          {:ok, Thread.t()} | {:error, term()}
+  def worktree_made(%Thread{} = thread, result) do
+    changes =
+      case result do
+        {:ok, path} -> [worktree: path, worktree_state: :ready, worktree_error: nil]
+        {:error, text} -> [worktree_state: :failed, worktree_error: text]
+      end
+
+    with {:ok, thread} <- thread |> Ecto.Changeset.change(changes) |> Repo.update() do
+      # An open page of the thread follows its setup (a moved plain thread's card).
+      Phoenix.PubSub.broadcast(Ontic.PubSub, topic(thread.id), {:thread_tucked, thread.id})
+
+      if thread.project_id do
+        Phoenix.PubSub.broadcast(
+          Ontic.PubSub,
+          worktree_topic(thread.project_id),
+          {:thread_worktree, thread.id, thread.worktree_state}
+        )
+      end
+
+      {:ok, thread}
+    end
+  end
+
+  @doc "The topic a project's thread worktree changes go out on."
+  @spec worktree_topic(String.t()) :: String.t()
+  def worktree_topic(project_id), do: Ontic.Env.test_topic("worktrees:" <> project_id)
+
+  @doc """
+  Opens a standalone thread (ontic.runtime.session.req.standalone_threads):
+  a chat with no project, on `attrs[:agent]` (an agent, its slug or its id)
+  or else `default_agent/0`. It starts no session: the first message
+  starts one. The picks default to the agent's current definition's and
+  are checked as `create/3` checks them, with no project, so the domain
+  rule reads the host (`Ontic.Domains.allowed?/2` with nil).
+  """
+  @spec create_standalone(map(), keyword()) :: {:ok, Thread.t()} | {:error, term()}
+  def create_standalone(attrs \\ %{}, opts \\ []) do
+    {agent, attrs} = Map.pop(Map.new(attrs), :agent)
+
+    case chat_agent(agent) do
+      %Agent{} = agent ->
+        version = Agents.current_version(agent)
+        attrs = normalize(attrs)
+        harness = harness(attrs[:harness]) || version.harness
+
+        defaults = %{
+          harness: version.harness,
+          profile: version.profile,
+          model: version.model,
+          effort: Map.get(version, :effort),
+          permission: version.permission
+        }
+
+        save(%Thread{agent_id: agent.id}, nil, picks(defaults, attrs, harness), opts)
+
+      nil ->
+        if is_nil(agent) and opts[:by] == :owner and map_size(attrs) == 0 do
+          start_first_thread(opts)
+        else
+          {:error, :no_agent}
+        end
+    end
+  end
+
+  @doc "The domain offered for New thread, without activating a starter account."
+  def standalone_domain do
+    case default_agent() do
+      nil ->
+        if starter_profile(), do: :personal
+
+      agent ->
+        version = Agents.current_version(agent)
+        Domains.domain_of({version.harness, version.profile})
+    end
+  end
+
+  defp start_first_thread(opts) do
+    case starter_profile() do
+      nil ->
+        {:error, :no_agent}
+
+      {harness, profile} ->
+        Repo.transact(fn ->
+          Repo.advisory_lock!("ontic_seeds")
+
+          with nil <- default_agent(),
+               {:ok, _} <-
+                 Agents.Seeds.activate_starter(:owner, harness: harness, profile: profile) do
+            create_standalone(%{agent: @plain}, opts)
+          else
+            %Agent{} = agent -> create_standalone(%{agent: agent}, opts)
+            {:error, _} = error -> error
+          end
+        end)
+    end
+  end
+
+  defp starter_profile do
+    if Ontic.Instances.starter?() and Ontic.Instances.local_domains() == [:personal] do
+      Ontic.HostCatalog.ensure_fresh()
+      catalog = Ontic.HostCatalog.snapshot()
+      report = catalog.readiness || Map.get(catalog, :registry_readiness)
+      domains = Domains.snapshot(nil)
+
+      for harness <- Ontic.Instances.enabled_harnesses(),
+          %{ready: true, modes: modes} <- [get_in(report, [:harnesses, harness])],
+          :ask in modes,
+          name <- Map.get(catalog.profiles, harness, []),
+          pair = {harness, name},
+          not Domains.disabled?(domains, pair),
+          domain <- [Domains.mapped_domain(domains, pair)],
+          domain == :personal or (is_nil(domain) and name in ["default", "personal"]),
+          Ontic.Runtime.Profiles.installed?(harness, name) do
+        {domain, pair}
+      end
+      |> Enum.min_by(fn {domain, _} -> domain != :personal end, fn -> {nil, nil} end)
+      |> elem(1)
+    end
+  end
+
+  @doc "The id of a project `agent_id` leads, the oldest when it leads several, or nil."
+  @spec lead_project_id(String.t()) :: String.t() | nil
+  def lead_project_id(agent_id) do
+    Repo.one(
+      from p in Project,
+        where: p.lead_agent_id == ^agent_id,
+        order_by: [asc: p.inserted_at],
+        limit: 1,
+        select: p.id
+    )
+  end
+
+  @doc """
+  The chat agent a standalone thread talks to when none is named: the plain
+  chat agent (ontic.runtime.session.req.plain_thread), which belongs to no
+  project and offers to move the thread into one; else the chief of staff
+  where the home seed set made one, else the oldest chat agent with no
+  project, else Diagnose, which every seed set makes. Nil with no chat
+  agent at all.
+  """
+  @spec default_agent() :: Agent.t() | nil
+  def default_agent do
+    Agents.get(@plain) || Agents.get("chief-of-staff") ||
+      Repo.one(
+        from a in Agent,
+          where: a.kind == :chat and is_nil(a.project_id) and a.slug not in ["diagnose", @plain],
+          order_by: [asc: a.inserted_at],
+          limit: 1
+      ) || Agents.get("diagnose")
+  end
+
+  @doc """
+  Moves a thread with no project into `project` (ontic.runtime.session.req.move_into_project):
+  `pair` (`{harness, profile}` or nil) is saved first when given, the
+  project's domain rule decides, the thread is filed under the project
+  and handed to its PM, and a project with a repo binds it to a new Ontic
+  worktree on `thread/<short id>`. The live session ends, so the next
+  message starts there. Option `:item` settles the proposal it answers.
+  See `Ontic.Threads.Move`.
+  """
+  @spec accept_project(Thread.t(), Project.t(), {atom(), String.t()} | nil, keyword()) ::
+          {:ok, Thread.t()} | {:error, String.t()}
+  def accept_project(thread, project, pair, opts \\ []),
+    do: Ontic.Threads.Move.move(thread, project, pair, opts)
+
+  @doc """
+  Binds an existing thread to a new git worktree of `repo` on `branch`,
+  pending while `Ontic.Jobs.WorktreeCreate` makes it, in the caller's
+  transaction. The branch is checked as `create_in_worktree/4` checks it.
+  """
+  @spec bind_worktree(Thread.t(), String.t(), String.t()) :: {:ok, Thread.t()} | {:error, term()}
+  def bind_worktree(%Thread{worktree_state: nil} = thread, repo, branch) do
+    if Worktrees.valid_branch?(branch) do
+      Repo.transact(fn ->
+        with {:ok, thread} <-
+               thread
+               |> Ecto.Changeset.change(worktree_branch: branch, worktree_state: :pending)
+               |> Repo.update(),
+             {:ok, %Oban.Job{conflict?: false}} <-
+               Oban.insert(
+                 Ontic.Jobs.WorktreeCreate.new(%{
+                   repo: repo,
+                   branch: branch,
+                   stack: false,
+                   thread_id: thread.id
+                 })
+               ) do
+          {:ok, thread}
+        else
+          {:ok, %Oban.Job{conflict?: true}} ->
+            {:error, "A worktree for #{branch} is already being set up."}
+
+          {:error, _} = error ->
+            error
+        end
+      end)
+    else
+      {:error, Worktrees.refusal(:bad_branch, branch)}
+    end
+  end
+
+  def bind_worktree(_thread, _repo, _branch), do: {:error, :worktree_bound}
+
+  @doc "The plain chat agent's slug."
+  @spec plain_slug() :: String.t()
+  def plain_slug, do: @plain
+
+  @doc """
+  The domain `thread` sits in now: its project's, or for a thread with no
+  project its profile's, a profile with no `profile_domains` row counting
+  as work. Attaching a thread to a project moves it into that project's
+  domain, so its title and its old sessions follow it there.
+  """
+  @spec domain(Thread.t()) :: :work | :personal | nil
+  def domain(%Thread{project_id: nil} = thread),
+    do: domain(thread, nil, Domains.domain_of({thread.harness, thread.profile}))
+
+  def domain(%Thread{project_id: id} = thread),
+    do: domain(thread, Repo.get(Project, id), nil)
+
+  @doc """
+  `domain/1` for a thread whose project and profile domain the caller has
+  already read, so a list reads them in one query: the project's domain,
+  else the profile's (`nil` for an unmapped profile, which counts as work).
+  """
+  @spec domain(Thread.t(), Project.t() | nil, :work | :personal | nil) ::
+          :work | :personal | nil
+  def domain(%Thread{project_id: nil}, _project, profile_domain), do: profile_domain || :work
+  def domain(_thread, project, _profile_domain), do: project && project.domain
+
+  @doc """
+  What the domain rule reads for `thread` with `project`: `:plain` for a
+  thread with no project on the plain chat agent, which may run on any
+  mapped profile (`Ontic.Domains.allowed?/2`), else the project (nil for
+  none).
+  """
+  @spec domain_target(Thread.t() | map(), Project.t() | nil) :: Project.t() | :plain | nil
+  def domain_target(%{agent_id: agent_id}, nil) when is_binary(agent_id) do
+    if plain_agent?(agent_id), do: :plain
+  end
+
+  def domain_target(_thread, project), do: project
+
+  @doc "Whether `agent_id` is the plain chat agent's."
+  @spec plain_agent?(String.t() | nil) :: boolean()
+  def plain_agent?(agent_id) when is_binary(agent_id),
+    do: Repo.exists?(from a in Agent, where: a.id == ^agent_id and a.slug == @plain)
+
+  def plain_agent?(_agent_id), do: false
+
+  @doc """
+  Files a thread under `project` (a project, its id, or nil to take it out
+  of any). Only a thread whose agent belongs to no project moves: a PM's
+  project thread stays in its project (`{:error, :pm_thread}`), and a
+  thread bound to a worktree stays with its repo's project
+  (`{:error, :worktree_bound}`). The thread
+  keeps its agent, picks and history, and its next session runs for the
+  new project; the live one, if any, keeps running as it started. The
+  thread's profile must pass the domain rule for the new project, or
+  nothing changes (`{:error, {:refused, text}}`).
+  """
+  @spec attach_project(Thread.t(), Project.t() | String.t() | nil, keyword()) ::
+          {:ok, Thread.t()} | {:error, term()}
+  def attach_project(thread, project, opts \\ [])
+
+  def attach_project(%Thread{worktree_state: state}, _project, _opts) when state != nil,
+    do: {:error, :worktree_bound}
+
+  def attach_project(%Thread{} = thread, project, _opts) do
+    profile = {thread.harness, thread.profile}
+
+    with %Agent{project_id: nil} <- Agents.get(thread.agent_id) || :no_agent,
+         {:ok, project} <- target(project),
+         true <- Domains.allowed?(project, profile) || {:refused, profile} do
+      thread
+      |> Ecto.Changeset.change(project_id: project && project.id)
+      |> Repo.update()
+    else
+      %Agent{} -> {:error, :pm_thread}
+      :no_agent -> {:error, :no_agent}
+      {:refused, profile} -> {:error, {:refused, Domains.refusal(project(project), profile)}}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Names an untitled standalone thread after the owner's first message: its
+  first line, cut at a word to #{@snippet} characters, screened for secrets
+  like an agent's title. A thread with a title, or in a project, keeps
+  what it has, and so does one whose message says nothing yet ("hi",
+  "thanks", `Ontic.House.substantive?/1`), so a greeting never becomes a
+  title (ontic.house.req.substantive). If another send or rename won the
+  race, returns the saved thread without changing it.
+  """
+  @spec name_from_message(Thread.t(), String.t(), keyword()) ::
+          {:ok, Thread.t()} | {:error, term()}
+  def name_from_message(thread, text, opts \\ [])
+
+  def name_from_message(%Thread{title: nil, project_id: nil} = thread, text, opts) do
+    with true <- Ontic.House.substantive?(text, opts),
+         title when title != "" <- snippet(text) do
+      update(thread, %{title: title}, by: :first_message)
+    else
+      _ -> {:ok, thread}
+    end
+  end
+
+  def name_from_message(%Thread{} = thread, _text, _opts), do: {:ok, thread}
+
+  @doc """
+  What a list calls a thread: its title, else "New thread" for a standalone
+  thread, else its agent's name.
+  """
+  @spec label(Thread.t(), String.t()) :: String.t()
+  def label(%Thread{title: title}, _agent_name) when is_binary(title),
+    do: Thread.display_title(title)
+
+  def label(%Thread{project_id: nil}, _agent_name), do: "New thread"
+  def label(%Thread{}, agent_name), do: agent_name
+
+  @doc """
+  Changes a thread's title or picks, checked as `create/3` checks them. It
+  never moves a thread to another project, so a worktree-bound thread
+  stays with its repo's project. A
+  harness change without a model takes the new harness's default model,
+  and without an effort keeps the current one when the new harness takes
+  it. An effort given as nil or "" picks the harness's default. The live
+  session, if any, keeps running as it started; the next one runs on the
+  new picks.
+
+  A title or description records who wrote it, from option `:by`
+  (ontic.house.req.sources): `:owner`, `:first_message`, `:house` for
+  Ontic's own model, anyone else as an agent. A profile change that moves
+  a thread with no project from a personal profile to a work one clears
+  the title and description Ontic's model wrote, since they summarize
+  personal text (ontic.house.req.wall_clear); theirs and an agent's stay.
+  """
+  @spec update(Thread.t(), map(), keyword()) :: {:ok, Thread.t()} | {:error, term()}
+  def update(%Thread{} = thread, attrs, opts \\ []) do
+    attrs = normalize(attrs)
+    harness = harness(attrs[:harness]) || thread.harness
+    current = Map.take(thread, @picks)
+
+    case thread.project_id && project(thread.project_id) do
+      nil when is_binary(thread.project_id) -> {:error, :no_project}
+      project -> save(thread, project, picks(current, attrs, harness), opts)
+    end
+  end
+
+  @doc """
+  Puts back a title and who wrote it, as Undo on Suggest a name does
+  (ontic.house.req.suggest_name). A blank title clears it.
+  """
+  @spec restore_title(Thread.t(), String.t() | nil, String.t() | atom() | nil) ::
+          {:ok, Thread.t()} | {:error, term()}
+  def restore_title(%Thread{} = thread, title, source) do
+    title = if is_binary(title) and String.trim(title) != "", do: title
+    source = if title, do: title_source(source)
+
+    thread
+    |> Ecto.Changeset.change(title: title, title_source: source)
+    |> Repo.update()
+  end
+
+  @title_sources ~w(manual agent first_message ontic)a
+
+  defp title_source(source) when source in @title_sources, do: source
+
+  defp title_source(source) when is_binary(source),
+    do: Enum.find(@title_sources, :manual, &(Atom.to_string(&1) == source))
+
+  defp title_source(_source), do: :manual
+
+  @doc "The thread with `id`, or nil."
+  @spec get(String.t() | nil) :: Thread.t() | nil
+  def get(id) when is_binary(id) do
+    case Ontic.UUID.cast_text(id) do
+      {:ok, id} -> Repo.get(Thread, id)
+      :error -> nil
+    end
+  end
+
+  def get(_id), do: nil
+
+  @doc """
+  A project's threads, newest first: the open ones, or with `archived:
+  true` the archived ones, or with `archived: :all` both.
+  """
+  @spec list_for_project(Project.t() | String.t(), keyword()) :: [Thread.t()]
+  def list_for_project(project, opts \\ [])
+  def list_for_project(%Project{id: id}, opts), do: list_for_project(id, opts)
+
+  def list_for_project(project_id, opts) when is_binary(project_id) do
+    query = from t in Thread, where: t.project_id == ^project_id, order_by: [desc: t.inserted_at]
+
+    query =
+      case Keyword.get(opts, :archived, false) do
+        false -> from t in query, where: is_nil(t.archived_at)
+        true -> from t in query, where: not is_nil(t.archived_at)
+        :all -> query
+      end
+
+    Repo.all(query)
+  end
+
+  @doc """
+  The standalone threads, newest first: the open ones, or with `archived:
+  true` the archived ones, or with `archived: :all` both.
+  """
+  @spec list_standalone(keyword()) :: [Thread.t()]
+  def list_standalone(opts \\ []) do
+    query = from t in Thread, where: is_nil(t.project_id), order_by: [desc: t.inserted_at]
+
+    query =
+      case Keyword.get(opts, :archived, false) do
+        false -> from t in query, where: is_nil(t.archived_at)
+        true -> from t in query, where: not is_nil(t.archived_at)
+        :all -> query
+      end
+
+    Repo.all(query)
+  end
+
+  @doc """
+  Archives a thread under its launch lock, so no start can race it: its
+  live session ends as ended_by_owner, a row Recovery left live with no
+  process ends the same way, its active watches end as thread_archived
+  (`Ontic.Watches.cancel_for_target/3`), its `/btw` side chat ends
+  (`Ontic.Runtime.SideChat.close/1`), and `archived_at` is set. From then on
+  `Ontic.Runtime.start_session/2` refuses the thread with
+  `{:error, :archived}` until `unarchive/1`.
+  """
+  @spec archive(Thread.t()) :: {:ok, Thread.t()}
+  def archive(%Thread{id: id}) do
+    key = {:thread, id}
+
+    Runtime.with_launch_lock(key, fn ->
+      :ok = Ontic.Runtime.SideChat.close(id)
+      end_live(key, id)
+      # Ending the session waits for any watch insertion holding FOR SHARE.
+      _ = Ontic.Watches.cancel_for_target(key, :thread_archived)
+
+      case Repo.get!(Thread, id) do
+        %Thread{archived_at: nil} = thread -> set_archived(thread, DateTime.utc_now())
+        thread -> {:ok, thread}
+      end
+    end)
+  end
+
+  @doc """
+  Serializes chat turn effects with the archive commit. This lock must be
+  released before waiting for the session to stop under the launch lock.
+  """
+  def with_turn_lock(id, fun), do: Runtime.with_launch_lock({:thread_turn, id}, fun)
+
+  @doc """
+  Finishes an agent archive under the launch lock after the ledger commits.
+  A side chat can start independently after authorization. Leave it alone.
+  """
+  def finish_agent_archive(%Thread{id: id, archived_at: at}, wait_ms \\ to_timeout(second: 15))
+      when not is_nil(at) do
+    key = {:thread, id}
+    _ = Ontic.Watches.cancel_for_target(key, :thread_archived)
+    # Only the processless fallback announces presence on our behalf.
+    if end_live(key, id, :finished, wait_ms), do: tucked(id), else: changed(id)
+  end
+
+  @doc "Brings an archived thread back. Its next message starts a session again."
+  @spec unarchive(Thread.t()) :: {:ok, Thread.t()}
+  def unarchive(%Thread{} = thread), do: set_archived(thread, nil)
+
+  ## Settle and Snooze (ontic.web.threads.req.settle_snooze)
+
+  @doc """
+  Settles a thread: the owner is done with it for now, and a snooze on it
+  ends, since settled outlasts it. `settled_at` tucks its
+  row out of the thread lists (`Ontic.Agents.Presence.threads/1`) until a
+  hold or a stuck end needs them, or a message comes in
+  (`message_in/1`). It never archives the thread, ends its session or
+  cancels its watches, and it tells every rail.
+  """
+  @spec settle(Thread.t()) :: {:ok, Thread.t()}
+  def settle(%Thread{} = thread),
+    do: put_tuck(thread, settled_at: DateTime.utc_now(), snoozed_until: nil)
+
+  @doc "Brings a settled thread back into the lists."
+  @spec unsettle(Thread.t()) :: {:ok, Thread.t()}
+  def unsettle(%Thread{} = thread), do: put_tuck(thread, settled_at: nil)
+
+  @doc """
+  Snoozes a thread until `until`, a time still ahead: its row leaves the
+  lists until then, unless a hold or a stuck end needs the owner sooner, and
+  `Ontic.Jobs.SnoozeWake` brings it back at `until`. A settled thread
+  snoozed this way is no longer settled, so it wakes at `until`. A time already past
+  answers `{:error, :past}` and writes nothing.
+  """
+  @spec snooze(Thread.t(), DateTime.t()) :: {:ok, Thread.t()} | {:error, :past}
+  def snooze(%Thread{} = thread, %DateTime{} = until) do
+    # A pick at 9 AM carries whole seconds; the column keeps microseconds.
+    until = %{until | microsecond: {elem(until.microsecond, 0), 6}}
+
+    if DateTime.compare(until, DateTime.utc_now()) == :gt do
+      {:ok, thread} =
+        Repo.transaction(fn ->
+          {:ok, _job} =
+            Oban.insert(Ontic.Jobs.SnoozeWake.new(%{thread_id: thread.id}, scheduled_at: until))
+
+          {:ok, thread} =
+            thread
+            |> Ecto.Changeset.change(snoozed_until: until, settled_at: nil)
+            |> Repo.update()
+
+          thread
+        end)
+
+      changed(thread.id)
+      {:ok, thread}
+    else
+      {:error, :past}
+    end
+  end
+
+  @doc "Wakes a snoozed thread now."
+  @spec wake(Thread.t()) :: {:ok, Thread.t()}
+  def wake(%Thread{} = thread), do: put_tuck(thread, snoozed_until: nil)
+
+  @doc """
+  Pins a thread (ontic.web.shell.req.thread_pins): its row leads its rail
+  section, Needs you, Quiet or Working, and never leaves it. Tells every rail.
+  """
+  @spec pin(Thread.t()) :: {:ok, Thread.t()}
+  def pin(%Thread{} = thread), do: put_tuck(thread, pinned_at: DateTime.utc_now())
+
+  @doc "Unpins a thread, so its row takes its place by attention again."
+  @spec unpin(Thread.t()) :: {:ok, Thread.t()}
+  def unpin(%Thread{} = thread), do: put_tuck(thread, pinned_at: nil)
+
+  @doc """
+  Wakes thread `id` when its snooze has run out by `now`, as
+  `Ontic.Jobs.SnoozeWake` does at its time, and tells every rail. A thread
+  snoozed again to a later time stays snoozed.
+  """
+  @spec wake_due(String.t(), DateTime.t()) :: :ok
+  def wake_due(id, now \\ DateTime.utc_now()) do
+    {n, _} =
+      Repo.update_all(
+        from(t in Thread, where: t.id == ^id and t.snoozed_until <= ^now),
+        set: [snoozed_until: nil, updated_at: now]
+      )
+
+    if n > 0, do: changed(id)
+    :ok
+  end
+
+  @doc """
+  A message came into thread `id` (`Ontic.Messages`, the owner's send,
+  `Ontic.Watches.Deliver`), so it is not settled any more. One update that
+  touches nothing when the thread was not settled.
+  """
+  @spec message_in(String.t() | nil) :: :ok
+  def message_in(id) when is_binary(id) do
+    {n, _} =
+      Repo.update_all(
+        from(t in Thread, where: t.id == ^id and not is_nil(t.settled_at)),
+        set: [settled_at: nil, updated_at: DateTime.utc_now()]
+      )
+
+    if n > 0, do: changed(id)
+    :ok
+  end
+
+  def message_in(_id), do: :ok
+
+  @doc """
+  Whether a thread's row is tucked out of the lists at `now`: settled, or
+  snoozed until a time still ahead, while its presence is neither waiting
+  nor stuck. Holds and stuck ends always win.
+  """
+  @spec tucked?(Thread.t(), atom(), DateTime.t()) :: boolean()
+  def tucked?(%Thread{} = thread, presence, now) do
+    presence not in [:waiting, :stuck] and
+      (thread.settled_at != nil or
+         (thread.snoozed_until != nil and DateTime.compare(thread.snoozed_until, now) == :gt))
+  end
+
+  @snoozes ~w(hour tomorrow monday)
+
+  @doc """
+  When a snooze pick ends, from `now`: "hour" one hour on, "tomorrow" 9 AM
+  tomorrow and "monday" 9 AM next Monday, both in this machine's zone
+  (`Ontic.Ops.LocalZone`), or a custom local time as a datetime-local
+  input sends it ("2026-12-11T14:30"). Anything else answers `:error`.
+  """
+  @spec snooze_until(String.t(), DateTime.t()) :: {:ok, DateTime.t()} | :error
+  def snooze_until(pick, now \\ DateTime.utc_now())
+  def snooze_until("hour", now), do: {:ok, DateTime.add(now, 1, :hour)}
+  def snooze_until("tomorrow", now), do: {:ok, at_nine(Date.add(local_date(now), 1))}
+
+  def snooze_until("monday", now) do
+    today = local_date(now)
+    {:ok, at_nine(Date.add(today, 8 - Date.day_of_week(today)))}
+  end
+
+  def snooze_until(pick, _now) when pick in @snoozes, do: :error
+
+  def snooze_until(custom, _now) when is_binary(custom) do
+    case NaiveDateTime.from_iso8601(String.pad_trailing(custom, 19, ":00")) do
+      {:ok, naive} -> {:ok, from_local(naive)}
+      {:error, _} -> :error
+    end
+  end
+
+  def snooze_until(_pick, _now), do: :error
+
+  defp local_date(now) do
+    case DateTime.shift_zone(now, LocalZone.name(), LocalZone) do
+      {:ok, local} -> DateTime.to_date(local)
+      {:error, _} -> DateTime.to_date(now)
+    end
+  end
+
+  defp at_nine(date), do: from_local(NaiveDateTime.new!(date, ~T[09:00:00]))
+
+  defp from_local(naive) do
+    case DateTime.from_naive(naive, LocalZone.name(), LocalZone) do
+      {:ok, at} -> utc(at)
+      {:ambiguous, first, _second} -> utc(first)
+      {:gap, _before, just_after} -> utc(just_after)
+      {:error, _} -> DateTime.from_naive!(naive, "Etc/UTC")
+    end
+  end
+
+  defp utc(at), do: DateTime.shift_zone!(at, "Etc/UTC", LocalZone)
+
+  defp put_tuck(thread, changes) do
+    {:ok, thread} = thread |> Ecto.Changeset.change(changes) |> Repo.update()
+    changed(thread.id)
+    {:ok, thread}
+  end
+
+  @doc """
+  The topic where thread `id`'s settle and snooze changes go out as
+  `{:thread_tucked, id}`, so an open page of the thread reads it again.
+  """
+  @spec topic(String.t()) :: String.t()
+  def topic(id), do: Ontic.Env.test_topic("threads:tuck:" <> id)
+
+  @doc """
+  Tells every rail and list to read thread `id`'s rows again, and its open
+  pages to read the thread, after a write they did not make, such as Ontic's
+  model naming it.
+  """
+  @spec changed(String.t()) :: :ok | {:error, term()}
+  def changed(id) do
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Ontic.Agents.Presence.topic(),
+      {:thread_changed, {:thread, id}}
+    )
+
+    tucked(id)
+  end
+
+  defp tucked(id) do
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic(id), {:thread_tucked, id})
+  end
+
+  @typedoc "Where a session ran, as a switch divider names it, with `at` its start."
+  @type switch :: %{
+          id: String.t(),
+          harness: atom(),
+          profile: String.t() | nil,
+          model: String.t() | nil,
+          effort: atom() | nil,
+          service_tier: String.t() | nil,
+          at: DateTime.t()
+        }
+
+  @doc """
+  The switches a thread's history shows (ontic.web.threads.req.switch_dividers),
+  oldest first: each session that runs on another harness, profile, model,
+  effort or service tier than the one before it. `session` is the newest session the
+  thread reads and `chain` its resume chain, newest first. With `top?`,
+  the page that reaches the thread's start, the session a chat or worker
+  thread ran just before the oldest of them joins in, so a move to a fresh
+  session on another harness shows too. A chain of one reads no session row, so an
+  ordinary first page costs one query and a later page none.
+  """
+  @spec switches(Session.t() | nil, [String.t()], boolean()) :: [switch()]
+  def switches(session, chain, top?)
+  def switches(nil, _chain, _top?), do: []
+
+  def switches(%Session{id: id} = session, chain, top?) do
+    rows =
+      if chain in [[], [id]],
+        do: [session],
+        else: Repo.all(from s in Session, where: s.id in ^chain, order_by: [asc: s.started_at])
+
+    case rows do
+      [oldest | _] when top? -> changes(List.wrap(before(oldest)) ++ rows)
+      rows -> changes(rows)
+    end
+  end
+
+  @doc """
+  The switches among `sessions`, oldest first: each one whose harness,
+  profile, model, effort or service tier differs from the one before it,
+  as `t:switch/0`.
+  """
+  @spec changes([Session.t() | map()]) :: [switch()]
+  def changes(sessions) do
+    for [previous, next] <- Enum.chunk_every(sessions, 2, 1, :discard),
+        switched?(previous, next),
+        do: switch(next)
+  end
+
+  @doc "Whether two runs differ in harness, profile, model, effort or service tier."
+  @spec switched?(map(), map()) :: boolean()
+  def switched?(a, b), do: runs(a) != runs(b)
+
+  defp runs(run) do
+    {run.harness, Map.get(run, :profile), run.model, effort(run.effort),
+     Map.get(run, :service_tier)}
+  end
+
+  defp switch(session) do
+    %{
+      id: session.id,
+      harness: session.harness,
+      profile: session.profile,
+      model: session.model,
+      effort: effort(session.effort),
+      service_tier: session.service_tier,
+      at: session.started_at
+    }
+  end
+
+  defp effort(nil), do: nil
+  defp effort(effort) when is_atom(effort), do: effort
+  defp effort(effort) when is_binary(effort), do: String.to_existing_atom(effort)
+
+  # The session the thread ran just before `session`: the same agent, kind,
+  # thread and ticket. Only chat and worker threads run one session after
+  # another; helpers, extractors and evals share one agent and no thread,
+  # so the row before one of them belongs to someone else.
+  defp before(%Session{kind: kind}) when kind not in [:chat, :worker], do: nil
+
+  # A thread's chain follows the thread, whoever speaks in it.
+  defp before(%Session{thread_id: thread_id} = session) when is_binary(thread_id) do
+    Repo.one(
+      from s in Session,
+        where: s.thread_id == ^thread_id and s.kind == ^session.kind,
+        where: s.started_at < ^session.started_at,
+        order_by: [desc: s.started_at],
+        limit: 1
+    )
+  end
+
+  defp before(%Session{} = session) do
+    Repo.one(
+      from s in Session,
+        where: s.agent_id == ^session.agent_id and s.kind == ^session.kind,
+        where: s.started_at < ^session.started_at,
+        where: ^same(:thread_id, session.thread_id),
+        where: ^same(:ticket_ref, session.ticket_ref),
+        order_by: [desc: s.started_at],
+        limit: 1
+    )
+  end
+
+  defp same(field, nil), do: Ecto.Query.dynamic([s], is_nil(field(s, ^field)))
+  defp same(field, value), do: Ecto.Query.dynamic([s], field(s, ^field) == ^value)
+
+  ## Internals
+
+  defp project(%Project{} = project), do: project
+  defp project(id) when is_binary(id), do: Projects.get(id, as: :owner)
+  defp project(_), do: nil
+
+  # The project a thread moves to: nil takes it out of any.
+  defp target(nil), do: {:ok, nil}
+
+  defp target(project) do
+    case project(project) do
+      %Project{} = project -> {:ok, project}
+      nil -> {:error, :no_project}
+    end
+  end
+
+  defp chat_agent(nil), do: default_agent()
+  defp chat_agent(%Agent{kind: :chat} = agent), do: agent
+
+  defp chat_agent(ref) when is_binary(ref) do
+    case Agents.get(ref) do
+      %Agent{kind: :chat} = agent -> agent
+      _ -> nil
+    end
+  end
+
+  defp chat_agent(_ref), do: nil
+
+  # The first line with words, its whitespace folded, cut at a word.
+  defp snippet(text) do
+    line =
+      text
+      |> String.split("\n")
+      |> Enum.map(&(&1 |> String.split() |> Enum.join(" ")))
+      |> Enum.find("", &(&1 != ""))
+
+    if String.length(line) <= @snippet do
+      line
+    else
+      cut = String.slice(line, 0, @snippet)
+      words = cut |> String.split(" ") |> Enum.drop(-1) |> Enum.join(" ")
+      String.trim_trailing(if(words == "", do: cut, else: words), ".,;:") <> "…"
+    end
+  end
+
+  defp normalize(attrs) do
+    Map.new(attrs, fn {key, value} -> {to_key(key), blank(value)} end)
+    |> Map.take(@picks)
+  end
+
+  defp to_key(key) when is_atom(key), do: key
+  defp to_key(key) when is_binary(key), do: Enum.find(@picks, &(Atom.to_string(&1) == key))
+
+  defp blank(""), do: nil
+  defp blank(value), do: value
+
+  defp harness(nil), do: nil
+  defp harness(harness) when is_atom(harness), do: harness
+
+  defp harness(harness) when is_binary(harness),
+    do: Enum.find(~w(claude codex antigravity grok)a, &(Atom.to_string(&1) == harness))
+
+  @doc "A new thread or a switch to starter Codex uses Ask without changing the agent."
+  def permission_for_harness(%Thread{harness: previous}, :codex, permission)
+      when previous != :codex do
+    if Runtime.Profiles.native_policy?(:codex), do: :ask, else: permission
+  end
+
+  def permission_for_harness(_thread, _harness, permission), do: permission
+
+  # The picks to save: each one given wins, an effort given as nil too; a
+  # harness change resets the model to that harness's default and keeps
+  # the effort only when that harness takes it.
+  defp picks(current, attrs, harness) do
+    switched? = harness != current.harness
+
+    effort =
+      case Map.fetch(attrs, :effort) do
+        {:ok, effort} -> effort
+        :error when switched? and harness != nil -> Models.keep_effort(harness, current.effort)
+        :error -> current.effort
+      end
+
+    %{
+      title: Map.get(attrs, :title, Map.get(current, :title)),
+      description: Map.get(attrs, :description, Map.get(current, :description)),
+      harness: harness,
+      profile: attrs[:profile] || current.profile,
+      model: attrs[:model] || if(switched?, do: nil, else: current.model),
+      effort: string(effort),
+      service_tier: Map.get(attrs, :service_tier, Map.get(current, :service_tier)),
+      permission: attrs[:permission] || current.permission
+    }
+  end
+
+  # A tier the picked model does not offer drops to its default (nil).
+  defp tier(picks, model) do
+    tiers = Models.tiers(picks.harness, picks.profile, model)
+    if Enum.any?(tiers, &(&1.id == picks.service_tier)), do: picks.service_tier
+  end
+
+  defp string(nil), do: nil
+  defp string(value), do: to_string(value)
+
+  # `project` is nil for a standalone thread, so the domain rule reads the host.
+  defp save(thread, project, picks, opts) do
+    profile = {picks.harness, picks.profile}
+
+    with {:harness, harness} when harness != nil <- {:harness, picks.harness},
+         {:ok, model, effort} <- check_picks(thread, harness, picks),
+         true <-
+           (metadata_only?(thread, picks) or allowed?(thread, project, profile)) ||
+             {:refused, profile},
+         {:ok, title} <- screen_title(picks.title, thread.title, opts[:by]),
+         {:ok, description} <- screen_title(picks.description, thread.description, opts[:by]) do
+      permission = permission_for_harness(thread, harness, picks.permission)
+
+      picks = %{
+        picks
+        | model: model,
+          effort: effort,
+          title: title,
+          description: description,
+          permission: permission
+      }
+
+      thread
+      |> Thread.changeset(%{picks | service_tier: tier(picks, model)})
+      |> sources(opts[:by])
+      |> clear_across_wall(thread)
+      |> persist(opts[:by])
+    else
+      {:harness, nil} ->
+        {:error, "Pick Claude, Codex, Antigravity or Grok."}
+
+      {:refused, profile} ->
+        {:error, {:refused, Domains.refusal(target(thread, project), profile)}}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp metadata_only?(thread, picks) do
+    fields = @picks -- [:title, :description]
+    current = Map.take(thread, fields)
+    %{current | effort: string(thread.effort)} == Map.take(picks, fields)
+  end
+
+  # Session startup can outlast another send, a rename or a move into a project.
+  defp persist(changeset, :first_message) do
+    with {:ok, thread} <- Ecto.Changeset.apply_action(changeset, :update) do
+      untitled =
+        from t in Thread,
+          where: t.id == ^thread.id and is_nil(t.title) and is_nil(t.project_id),
+          select: t
+
+      case Repo.update_all(untitled,
+             set: [
+               title: thread.title,
+               title_source: thread.title_source,
+               updated_at: DateTime.utc_now()
+             ]
+           ) do
+        {1, [named]} -> {:ok, named}
+        {0, _} -> Repo.reload(changeset.data) |> current_thread()
+      end
+    end
+  end
+
+  defp persist(changeset, _by), do: Repo.insert_or_update(changeset)
+
+  defp current_thread(nil), do: {:error, :not_found}
+  defp current_thread(thread), do: {:ok, thread}
+
+  # Who wrote a title or description that changed (ontic.house.req.sources).
+  defp sources(changeset, by) do
+    source = source(by)
+
+    Enum.reduce([title: :title_source, description: :description_source], changeset, fn
+      {field, source_field}, changeset ->
+        case Ecto.Changeset.fetch_change(changeset, field) do
+          {:ok, nil} -> Ecto.Changeset.put_change(changeset, source_field, nil)
+          {:ok, _text} -> Ecto.Changeset.put_change(changeset, source_field, source)
+          :error -> changeset
+        end
+    end)
+  end
+
+  defp source(:owner), do: :manual
+  defp source(:first_message), do: :first_message
+  defp source(:house), do: :ontic
+  defp source(_by), do: :agent
+
+  # A thread with no project that moves from a personal profile to a work
+  # one leaves behind what Ontic's model wrote from its personal text
+  # (ontic.house.req.wall_clear).
+  defp clear_across_wall(%{data: %Thread{id: id, project_id: nil}} = changeset, thread)
+       when is_binary(id) do
+    from = Domains.domain_of({thread.harness, thread.profile})
+
+    to =
+      Domains.domain_of(
+        {Ecto.Changeset.get_field(changeset, :harness),
+         Ecto.Changeset.get_field(changeset, :profile)}
+      )
+
+    if from == :personal and to == :work do
+      changeset
+      |> clear_ontic(:title, :title_source)
+      |> clear_ontic(:description, :description_source)
+    else
+      changeset
+    end
+  end
+
+  defp clear_across_wall(changeset, _thread), do: changeset
+
+  defp clear_ontic(changeset, field, source_field) do
+    if Ecto.Changeset.get_field(changeset, source_field) == :ontic,
+      do: Ecto.Changeset.change(changeset, [{field, nil}, {source_field, nil}]),
+      else: changeset
+  end
+
+  # A save that keeps the thread's own model and effort never fails on
+  # them, so a rename still saves while the catalog that listed the model
+  # is not captured yet or the model has retired.
+  defp check_picks(thread, harness, picks) do
+    kept? =
+      {thread.harness, thread.profile, thread.model, string(thread.effort)} ==
+        {harness, picks.profile, picks.model, picks.effort}
+
+    case Models.check(harness, picks.profile, picks.model, picks.effort) do
+      {:error, _} when kept? and is_binary(picks.model) -> {:ok, picks.model, picks.effort}
+      result -> result
+    end
+  end
+
+  defp allowed?(thread, project, profile),
+    do: Domains.allowed?(target(thread, project), profile)
+
+  defp target(thread, project), do: domain_target(thread, project)
+
+  # An unchanged title was screened when it was written.
+  defp screen_title(nil, _previous, _by), do: {:ok, nil}
+  defp screen_title(title, title, _by), do: {:ok, title}
+  defp screen_title(title, _previous, :owner), do: {:ok, title}
+
+  defp screen_title(title, _previous, _by) do
+    case Secrets.screen(title) do
+      :clean ->
+        {:ok, title}
+
+      {:found, findings} ->
+        {:ok, Secrets.redact(title, findings)}
+
+      {:error, reason} ->
+        Logger.warning("thread title not screened: #{inspect(reason)}")
+        {:error, @unscreened}
+    end
+  end
+
+  defp set_archived(thread, at) do
+    thread |> Ecto.Changeset.change(archived_at: at) |> Repo.update()
+  end
+
+  # Ends the thread's live session and waits for its process to go, then
+  # ends any row still live in the record, as Recovery leaves an idle one.
+  defp end_live(key, id, reason \\ :ended_by_owner, wait_ms \\ to_timeout(second: 15)) do
+    stop_live(key, reason, wait_ms)
+    rows = Repo.all(from s in Session, where: s.thread_id == ^id and s.status != :ended)
+    now = DateTime.utc_now()
+    for row <- rows, do: Records.end_row!(row, reason, now)
+    rows != []
+  end
+
+  defp stop_live(key, reason, wait_ms) do
+    with sid when is_binary(sid) <- Runtime.lookup(key),
+         pid when is_pid(pid) <- Runtime.whereis(sid) do
+      ref = Process.monitor(pid)
+
+      if reason == :finished,
+        do: GenServer.cast(pid, :archive),
+        else: Runtime.end_session(sid, reason)
+
+      receive do
+        {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+      after
+        wait_ms ->
+          Process.demonitor(ref, [:flush])
+          # The session may have committed its end but stalled before closing the gate.
+          Runtime.Gate.Rows.close(sid)
+      end
+    end
+  end
+end

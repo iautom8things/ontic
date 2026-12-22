@@ -1,0 +1,478 @@
+defmodule OnticWeb.MemoryLiveTest do
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{Agents, Ledger, Ontology, Pending, People, Projects, Repo}
+  alias Ontic.Ontology.{Fact, Kind, LinkKind, Source}
+  alias Ontic.Sessions.Session
+  alias OnticWeb.Components.FactAuthorSheet
+  alias OnticWeb.MemoryLive
+
+  setup [:register_and_log_in_owner]
+
+  defp unique(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
+
+  defp create_project!(domain) do
+    slug = unique("mem-proj")
+    {:ok, project} = Projects.create(:owner, %{name: "Proj #{slug}", slug: slug, domain: domain})
+    project
+  end
+
+  defp assert_fact!(project, opts) do
+    kind = Keyword.get(opts, :kind, "note")
+    name = Keyword.get(opts, :name, unique("Note"))
+    predicate = Keyword.get(opts, :predicate, "note")
+    value = Keyword.get(opts, :value, "checkout pipeline")
+    confirm? = Keyword.get(opts, :confirm?, false)
+
+    {:ok, node} =
+      Ontology.create_node(:owner, %{
+        kind: kind,
+        name: name,
+        project_id: project && project.id,
+        domain: (project && project.domain) || :personal
+      })
+
+    {:ok, %{fact: fact}} =
+      Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: predicate,
+        value: value,
+        project_id: project && project.id,
+        sources: [
+          %{
+            kind: :slack_message,
+            locator: %{channel: "C0MEMTEST", ts: unique("1700000")},
+            title: "#memory-notes",
+            excerpt: value
+          }
+        ]
+      })
+
+    fact =
+      if confirm? do
+        {:ok, confirmed} = Ontology.confirm(:owner, fact.id)
+        confirmed
+      else
+        fact
+      end
+
+    {node, fact}
+  end
+
+  @tag spec: [
+         "ontic.web.shell.req.memory_place",
+         "ontic.web.project.req.fact_authoring_and_autonomy"
+       ]
+  test "renders /memory tabs, filters facts by search/project/domain/kind/review, and opens inline fact panel with session context cue",
+       %{conn: conn} do
+    work_project = create_project!(:work)
+    personal_project = create_project!(:personal)
+
+    {_n1, confirmed_fact} =
+      assert_fact!(work_project,
+        kind: "note",
+        name: "Billing API #{unique("s")}",
+        predicate: "note",
+        value: "invoice settlement alpha",
+        confirm?: true
+      )
+
+    {_n2, unreviewed_fact} =
+      assert_fact!(personal_project,
+        kind: "person",
+        name: "Samira #{unique("p")}",
+        predicate: "note",
+        value: "homelab advisor beta",
+        confirm?: false
+      )
+
+    {:ok, view, _html} = live(conn, ~p"/memory")
+    render_async(view)
+
+    assert {:ok, _socket} = MemoryLive.mount(%{}, %{}, %Phoenix.LiveView.Socket{})
+
+    assert {:ok, _socket} =
+             FactAuthorSheet.update(
+               %{id: "fact-author-sheet", mode: :fact, projects: [], project: nil},
+               %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}}}
+             )
+
+    assert has_element?(view, "#memory-page")
+    assert has_element?(view, "#memory-tabs")
+    assert has_element?(view, "#fact-row-#{confirmed_fact.ref}")
+    assert has_element?(view, "#fact-row-#{unreviewed_fact.ref}")
+
+    # Filter by search query
+    view
+    |> form("#memory-filters", %{
+      "filters" => %{
+        "q" => "invoice settlement alpha",
+        "domain" => "",
+        "project" => "",
+        "kind" => "",
+        "review" => ""
+      }
+    })
+    |> render_change()
+
+    render_async(view)
+    assert has_element?(view, "#fact-row-#{confirmed_fact.ref}")
+    refute has_element?(view, "#fact-row-#{unreviewed_fact.ref}")
+
+    # Clear filters restores both
+    view |> element("#memory-filters-clear") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#fact-row-#{confirmed_fact.ref}")
+    assert has_element?(view, "#fact-row-#{unreviewed_fact.ref}")
+
+    # Filter by project + kind + confirmed review state
+    view
+    |> form("#memory-filters", %{
+      "filters" => %{
+        "q" => "",
+        "domain" => "work",
+        "project" => work_project.id,
+        "kind" => "note",
+        "review" => "confirmed"
+      }
+    })
+    |> render_change()
+
+    render_async(view)
+    assert has_element?(view, "#fact-row-#{confirmed_fact.ref}")
+    refute has_element?(view, "#fact-row-#{unreviewed_fact.ref}")
+
+    # Open inline fact panel and verify quiet "In session context" cue
+    view |> element("#fact-row-#{confirmed_fact.ref}") |> render_click()
+    assert has_element?(view, "#fact-panel")
+    assert has_element?(view, "#fact-session-context", "In session context")
+  end
+
+  @tag spec: [
+         "ontic.web.shell.req.memory_place",
+         "ontic.web.project.req.fact_authoring_and_autonomy"
+       ]
+  test "supports confirm, correct, retract, and undo toast in /memory fact panel", %{conn: conn} do
+    project = create_project!(:work)
+
+    {_node, fact} =
+      assert_fact!(project,
+        kind: "note",
+        name: "Mailer #{unique("m")}",
+        predicate: "note",
+        value: "nightly digest gamma",
+        confirm?: false
+      )
+
+    {:ok, view, _html} = live(conn, ~p"/memory?fact=#{fact.ref}")
+    render_async(view)
+
+    assert has_element?(view, "#fact-panel")
+    assert has_element?(view, "#fact-confirm")
+
+    # Confirm and undo
+    view |> element("#fact-confirm") |> render_click()
+    assert Repo.get!(Fact, fact.id).review == :confirmed
+    assert has_element?(view, "#memory-fact-toast", "Confirmed")
+
+    view |> element("#memory-fact-toast-undo") |> render_click()
+    assert Repo.get!(Fact, fact.id).review == :unreviewed
+
+    # Correct inline
+    view |> element("#fact-correct") |> render_click()
+
+    view
+    |> form("#correct-form", %{"correction" => %{"value" => "hourly digest gamma"}})
+    |> render_submit()
+
+    assert has_element?(view, "#fact-panel", "hourly digest gamma")
+    assert has_element?(view, "#memory-fact-toast", "Corrected")
+
+    # Retract the corrected fact
+    view |> element("#fact-retract") |> render_click()
+    assert has_element?(view, "#memory-fact-toast", "Retracted")
+  end
+
+  @tag spec: [
+         "ontic.web.shell.req.memory_place",
+         "ontic.web.project.req.fact_authoring_and_autonomy"
+       ]
+  test "authors a confirmed fact and a confirmed decision via FactAuthorSheet with Undo toasts",
+       %{
+         conn: conn
+       } do
+    project = create_project!(:work)
+    subject_name = "Gateway #{unique("gw")}"
+    fact_value = "serves webhook traffic delta"
+    decision_title = "Freeze deploys on Fridays #{unique("dec")}"
+    decision_text = "No production releases after 14:00 on Fridays."
+
+    {:ok, view, _html} = live(conn, ~p"/memory")
+    render_async(view)
+
+    # Author a confirmed project-scoped fact
+    view |> element("#memory-add-fact") |> render_click()
+    assert has_element?(view, "#fact-author-sheet")
+
+    view
+    |> form("#fact-author-form", %{
+      "author" => %{
+        "project_id" => project.id,
+        "subject_kind" => "note",
+        "subject_name" => subject_name,
+        "predicate" => "note",
+        "value" => fact_value
+      }
+    })
+    |> render_submit()
+
+    refute has_element?(view, "#fact-author-sheet")
+    assert has_element?(view, "#memory-fact-toast", "Added fact")
+    assert has_element?(view, "#fact-panel", fact_value)
+
+    authored_fact = Repo.get_by!(Fact, value: fact_value, project_id: project.id)
+    assert authored_fact.review == :confirmed
+    assert authored_fact.predicate == "note"
+
+    # Undo authored fact retracts it
+    view |> element("#memory-fact-toast-undo") |> render_click()
+    assert Repo.get!(Fact, authored_fact.id).end_reason == :retracted
+
+    # Author a confirmed decision directly from /memory
+    view |> element("#memory-add-decision") |> render_click()
+    assert has_element?(view, "#fact-author-sheet")
+    assert has_element?(view, "#fact-author-title", "Add decision")
+
+    view
+    |> form("#fact-author-form", %{
+      "author" => %{
+        "project_id" => project.id,
+        "subject_name" => decision_title,
+        "value" => decision_text
+      }
+    })
+    |> render_submit()
+
+    refute has_element?(view, "#fact-author-sheet")
+    assert has_element?(view, "#memory-fact-toast", "Added decision")
+    assert has_element?(view, "#fact-panel", decision_text)
+
+    decision_fact = Repo.get_by!(Fact, value: decision_text, predicate: "agreement")
+    assert decision_fact.review == :confirmed
+
+    # Switch to Decisions tab and verify the decision appears
+    view |> element("#memory-tabs button[phx-value-tab='decisions']") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#fact-row-#{decision_fact.ref}")
+
+    # Undo decision removes it
+    view |> element("#memory-fact-toast-undo") |> render_click()
+    reloaded = Repo.get(Fact, decision_fact.id)
+    assert reloaded == nil or reloaded.retired_at != nil
+  end
+
+  @tag spec: ["ontic.web.shell.req.memory_place"]
+  test "People tab lists people with linked accounts and filters facts when clicked", %{
+    conn: conn
+  } do
+    project = create_project!(:work)
+    person_name = "Nadia #{unique("person")}"
+
+    {person, fact} =
+      assert_fact!(project,
+        kind: "person",
+        name: person_name,
+        predicate: "note",
+        value: "Principal architect",
+        confirm?: true
+      )
+
+    slack_id = unique("U")
+    now = DateTime.utc_now()
+
+    {:ok, {_change, account}} =
+      Ledger.transact({:system, :test}, "Observe Slack account", fn _ ->
+        account = People.observe!(:slack_user, slack_id, now, now)
+
+        Source.insert_or_get!(%Source{
+          kind: :slack_message,
+          locator: %{channel: "C0MEMTEST", ts: unique("1700001")},
+          locator_key: Source.locator_key(%{channel: "C0MEMTEST", ts: unique("1700001")}),
+          title: "#memory-notes",
+          project_id: project.id,
+          author_account_id: account.id,
+          observed_at: now
+        })
+
+        {:ok, account}
+      end)
+
+    {:ok, _linked} = People.link_account(account.id, person.id, :owner)
+
+    {:ok, view, _html} = live(conn, ~p"/memory?tab=people")
+    render_async(view)
+
+    assert has_element?(view, "#person-row-#{person.id}", person_name)
+    assert has_element?(view, "#person-row-#{person.id}", slack_id)
+    assert has_element?(view, "#person-row-#{person.id} [data-who='person']", "NP")
+    refute has_element?(view, "#person-row-#{person.id} [data-mark='unknown']")
+    refute has_element?(view, "#person-row-#{person.id} .hero-question-mark-circle")
+
+    # Clicking person filters Facts tab to that person
+    view |> element("#person-row-#{person.id}") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#memory-subject-chip", person_name)
+    assert has_element?(view, "#fact-row-#{fact.ref}")
+
+    # Clearing subject chip removes subject filter
+    view |> element("#memory-clear-subject") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#memory-subject-chip")
+  end
+
+  @tag spec: ["ontic.web.shell.req.memory_place"]
+  test "Schema tab lists approved and proposed kinds/link kinds with owner Approve and Reject", %{
+    conn: conn
+  } do
+    project = create_project!(:work)
+
+    {:ok, %{agent: proposer, version: version}} =
+      Agents.create(:owner, %{
+        slug: unique("proposer"),
+        name: "Proposer #{unique("p")}",
+        kind: :chat,
+        project_id: project.id,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask
+      })
+
+    session =
+      Repo.insert!(%Session{
+        agent_id: proposer.id,
+        agent_version_id: version.id,
+        kind: :chat,
+        harness: version.harness,
+        model: version.model,
+        profile: version.profile,
+        domain: :work,
+        project_id: project.id,
+        status: :running
+      })
+
+    agent_actor = {:agent, proposer.id, session.id, 1}
+
+    approve_kind_key = unique("runbook") |> String.replace("-", "_")
+    reject_kind_key = unique("vendor") |> String.replace("-", "_")
+    approve_link_key = unique("mirrors") |> String.replace("-", "_")
+
+    {:ok, _k1} =
+      Ontology.propose_kind(agent_actor, %{
+        key: approve_kind_key,
+        label: "Runbook",
+        family: :artifacts
+      })
+
+    {:ok, _k2} =
+      Ontology.propose_kind(agent_actor, %{
+        key: reject_kind_key,
+        label: "Vendor",
+        family: :work
+      })
+
+    {:ok, _lk1} =
+      Ontology.propose_link_kind(agent_actor, %{
+        key: approve_link_key,
+        label: "Mirrors",
+        from_kinds: ["repo"],
+        to_kinds: ["repo"],
+        object: :node,
+        cardinality: :many
+      })
+
+    [proposal_item] = Pending.open_for(:proposal, "kind_key", reject_kind_key)
+
+    {:ok, view, _html} = live(conn, ~p"/memory?tab=schema")
+    render_async(view)
+
+    assert has_element?(view, "#schema-kinds")
+    assert has_element?(view, "#schema-link-kinds")
+    assert has_element?(view, "#proposed-kind-#{approve_kind_key}")
+    assert has_element?(view, "#proposed-kind-#{reject_kind_key}")
+    assert has_element?(view, "#proposed-link-#{approve_link_key}")
+
+    # Approve proposed kind -> moves to approved kinds with Undo toast
+    view |> element("#approve-kind-#{approve_kind_key}") |> render_click()
+    assert Repo.get_by!(Kind, key: approve_kind_key).status == :approved
+    assert has_element?(view, "#approved-kind-#{approve_kind_key}")
+    assert has_element?(view, "#memory-fact-toast", "Approved kind Runbook")
+
+    # Approve proposed link kind -> moves to approved link kinds
+    view |> element("#approve-link-kind-#{approve_link_key}") |> render_click()
+    assert Repo.get_by!(LinkKind, key: approve_link_key).status == :approved
+    assert has_element?(view, "#approved-link-#{approve_link_key}")
+
+    # Reject proposed kind -> settles pending proposal and hides from active proposed list
+    view |> element("#reject-kind-#{reject_kind_key}") |> render_click()
+    refute has_element?(view, "#proposed-kind-#{reject_kind_key}")
+    assert has_element?(view, "#schema-declined")
+    assert Repo.get!(Pending.Item, proposal_item.id).status == :settled
+  end
+
+  test "keeps stable toolbar height across all tabs including Schema and decouples ?fact= from tab reloads",
+       %{conn: conn} do
+    project = create_project!(:work)
+
+    {_n1, fact_a} =
+      assert_fact!(project,
+        kind: "note",
+        name: "Alpha #{unique("a")}",
+        predicate: "note",
+        value: "first note",
+        confirm?: true
+      )
+
+    {_n2, fact_b} =
+      assert_fact!(project,
+        kind: "note",
+        name: "Beta #{unique("b")}",
+        predicate: "note",
+        value: "second note",
+        confirm?: true
+      )
+
+    {:ok, view, _html} = live(conn, ~p"/memory")
+    render_async(view)
+
+    for tab <- ~w(facts decisions people schema) do
+      if tab != "facts" do
+        view |> element("#memory-tabs button[phx-value-tab='#{tab}']") |> render_click()
+        render_async(view)
+      end
+
+      assert has_element?(view, "#memory-toolbar[class*='min-h-(--o-control-sm)']")
+
+      if tab == "schema" do
+        assert has_element?(view, "#memory-toolbar #memory-schema-toolbar", "approved kinds")
+      end
+    end
+
+    # Back to Facts tab: opening and closing ?fact= updates selection synchronously without reloading the tab.
+    view |> element("#memory-tabs button[phx-value-tab='facts']") |> render_click()
+    render_async(view)
+
+    view |> element("#fact-row-#{fact_a.ref}") |> render_click()
+    assert has_element?(view, "#fact-panel")
+    assert has_element?(view, "#fact-row-#{fact_a.ref}[aria-current='true']")
+    refute has_element?(view, "#memory-loading")
+
+    view |> element("#fact-row-#{fact_b.ref}") |> render_click()
+    assert has_element?(view, "#fact-row-#{fact_b.ref}[aria-current='true']")
+    refute has_element?(view, "#fact-row-#{fact_a.ref}[aria-current='true']")
+  end
+end

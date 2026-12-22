@@ -1,0 +1,457 @@
+defmodule OnticWeb.FleetViewsTest do
+  # The owner's other machines on this machine's pages, from their snapshots:
+  # Home's rows and decisions, the offline toggle, the rail and /threads,
+  # /workers with its Machine filter, the palette, and the read-only
+  # project and session pages. Each test's fleet, topic and Req stub are
+  # its own.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Ecto.Query, only: [from: 2]
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{FleetStub, Ledger, Repo, ToolsHelpers}
+  alias Ontic.Holds.Hold
+  alias Ontic.Workers.Worker
+
+  setup [:register_and_log_in_owner, :rail_by_attention]
+
+  setup do
+    FleetStub.use_stub!()
+    %{s: ToolsHelpers.seed!()}
+  end
+
+  # A peer whose snapshot this machine holds, with no process behind it.
+  defp cached!(status, opts \\ []) do
+    FleetStub.peer!("annex", %{
+      status: status,
+      snapshot: FleetStub.snapshot(opts),
+      last_seen_at: ~U[2026-12-09 08:00:00Z]
+    })
+  end
+
+  # A local pending tool hold from the Triage PM.
+  defp local_hold!(s) do
+    session = ToolsHelpers.session!(s.pm)
+    n = System.unique_integer([:positive]) + 800_000
+
+    {:ok, {_change, hold}} =
+      Ledger.transact({:system, :test}, "A held call", fn _change ->
+        {:ok,
+         Repo.insert!(%Hold{
+           n: n,
+           ref: Hold.ref(n),
+           kind: :tool,
+           tool: "Bash",
+           target: "rm -rf tmp/cache",
+           payload: %{"command" => "rm -rf tmp/cache"},
+           status: :pending,
+           agent_id: session.agent_id,
+           session_id: session.id
+         })}
+      end)
+
+    hold
+  end
+
+  defp local_worker!(ref) do
+    {:ok, {_change, worker}} =
+      Ledger.transact(:owner, "Queue a worker for the test", fn _change ->
+        {:ok,
+         Repo.insert!(%Worker{
+           ticket_ref: ref,
+           title: "Ticket #{ref}",
+           board: "triage",
+           repo: "owner/repo",
+           status: :queued,
+           queued_at: DateTime.utc_now()
+         })}
+      end)
+
+    worker
+  end
+
+  # Every id on the page appears once.
+  defp duplicate_ids(view) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("[id]")
+    |> LazyHTML.attribute("id")
+    |> Enum.frequencies()
+    |> Enum.filter(fn {_id, n} -> n > 1 end)
+  end
+
+  @tag spec: "ontic.attention.federated_home"
+  test "an offline peer's cached rows show down, with one calm toggle, while local rows stay enabled",
+       %{conn: conn, s: s} do
+    hold = local_hold!(s)
+    cached!(:offline)
+
+    {:ok, view, _html} = live(conn, "/")
+
+    assert has_element?(view, "#object-hold-#{hold.ref}-approve:not([disabled])")
+    assert has_element?(view, "#object-peer-annex--hold-h-8 [data-instance=annex]")
+    assert has_element?(view, "#object-peer-annex--hold-h-8-approve[disabled]")
+    assert has_element?(view, "#object-peer-annex--ask-h-7-allow-once[disabled]")
+    assert has_element?(view, "#waiting-row-peer-annex--item-r1-thumbs[disabled]")
+    assert has_element?(view, "#object-peer-annex--hold-h-8-note", "once annex answers")
+
+    assert has_element?(view, "#lamp-peer-annex[aria-expanded=false]", "annex offline")
+    view |> element("#lamp-peer-annex") |> render_click()
+    assert has_element?(view, "#peer-sheet[data-peer=annex] #peer-sheet-retry", "Retry annex")
+    assert has_element?(view, "#peer-sheet #peer-sheet-diagnose")
+    assert duplicate_ids(view) == []
+  end
+
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "Home sends a peer Run free consent only after confirmation", %{conn: conn} do
+    test = self()
+    detail = %{"restore" => true}
+    digest = Ontic.Fleet.Remote.digest(detail)
+
+    item = %{
+      "id" => "item-change",
+      "group" => "decide",
+      "kind" => "agent_changed",
+      "source" => "ontic",
+      "title" => "Chief changed the agent's permission",
+      "at" => "2026-12-09T09:05:00Z",
+      "detail" => detail,
+      "digest" => digest
+    }
+
+    snapshot =
+      FleetStub.snapshot()
+      |> Map.put("waiting", [item])
+      |> Map.put("capabilities", %{"home_actions" => true})
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      params = Jason.decode!(body)
+      send(test, {:restore, params})
+
+      if params["confirm_run_free"] do
+        Req.Test.json(conn, %{"outcome" => "decided"})
+      else
+        conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => "confirm_run_free"})
+      end
+    end)
+
+    {:ok, view, _} = live(conn, "/")
+    id = "peer-annex--item-change"
+    object = "#object-" <> id
+    view |> element(object <> "-restore") |> render_click()
+    render_async(view)
+    assert_received {:restore, %{"decision" => "restore", "digest" => ^digest} = first}
+    refute Map.has_key?(first, "confirm_run_free")
+    view |> element(object <> "-cancel") |> render_click()
+    render_click(view, "att_confirm_restore", %{"row" => id})
+    refute_received {:restore, _}
+
+    view |> element(object <> "-restore") |> render_click()
+    render_async(view)
+    assert_received {:restore, %{"idempotency_key" => key}}
+    view |> element(object <> "-confirm") |> render_click()
+    render_async(view)
+
+    assert_received {:restore,
+                     %{"confirm_run_free" => true, "digest" => ^digest, "idempotency_key" => next}}
+
+    refute next == key
+    render_click(view, "att_confirm_restore", %{"row" => id})
+    refute_received {:restore, _}
+  end
+
+  @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.index_primary_actions"]
+  test "a peer's handover row opens its object in place, with a way to open it there",
+       %{conn: conn} do
+    handover = %{
+      "id" => "item-hv1",
+      "group" => "decide",
+      "kind" => "handover",
+      "source" => "ontic",
+      "title" => "Grade the handover",
+      "action" => nil,
+      "at" => "2026-12-09T09:05:00Z",
+      "detail" => %{"project_slug" => "support-triage"},
+      "digest" => Ontic.Fleet.Remote.digest(%{"project_slug" => "support-triage"})
+    }
+
+    FleetStub.peer!("annex", %{
+      status: :online,
+      snapshot: Map.update!(FleetStub.snapshot(), "waiting", &(&1 ++ [handover])),
+      last_seen_at: ~U[2026-12-09 08:00:00Z]
+    })
+
+    {:ok, view, _html} = live(conn, "/")
+
+    row = "#waiting-row-peer-annex--item-hv1"
+    object = "#object-peer-annex--item-hv1"
+    assert has_element?(view, "#{row}[data-open=true] #{object} #{object}-open[href]")
+
+    # One row with nothing under it: its fold toggle draws no chevron.
+    assert has_element?(
+             view,
+             "#{object}.group\\/card[data-rows='1'] #{object}-toggle " <>
+               ".hero-chevron-up-micro[class~='group-data-[rows=1]/card:hidden']"
+           )
+
+    # Folded, its title opens it again in its row.
+    view |> element("#{row} [data-row-toggle]") |> render_click()
+    assert has_element?(view, "#{row}[data-open=false] button#{row}-open")
+    refute has_element?(view, object)
+
+    view |> element("#{row}-open") |> render_click()
+    assert has_element?(view, "#{row}[data-open=true] #{object}-open[href]")
+  end
+
+  @tag spec: ["ontic.attention.remote_approvals", "ontic.attention.cross_domain_object"]
+  test "Home explains and offers session approval only when the peer permits it", %{conn: conn} do
+    items = [
+      FleetStub.crossing("h-1", %{"crosses_project" => true}),
+      FleetStub.crossing("h-2", %{"crosses_project" => false})
+    ]
+
+    FleetStub.peer!("annex", %{
+      status: :online,
+      snapshot: Map.put(FleetStub.snapshot(), "waiting", items)
+    })
+
+    {:ok, view, _} = live(conn, "/")
+    restricted = "#object-peer-annex--cross-h-1"
+    assert has_element?(view, "#{restricted}-allow-once:not([disabled])")
+    assert has_element?(view, "#{restricted}-deny:not([disabled])")
+    refute has_element?(view, "#{restricted}-allow-session")
+    refute has_element?(view, "#{restricted}-if-allow", "Allow for this session")
+    assert has_element?(view, "#object-peer-annex--cross-h-2-allow-session:not([disabled])")
+    assert has_element?(view, "#object-peer-annex--cross-h-2-if-allow", "Allow for this session")
+  end
+
+  @tag spec: "ontic.attention.remote_approvals"
+  test "Allow once on a peer's ask goes to that machine, and a timeout allows retry",
+       %{conn: conn} do
+    test = self()
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:posted, conn.request_path, Jason.decode!(body)})
+
+      case conn.request_path do
+        "/peer/v1/operator/approvals/ask/" <> _ -> Req.Test.json(conn, %{"outcome" => "decided"})
+        _other -> Req.Test.transport_error(conn, :timeout)
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, "/")
+    assert has_element?(view, "#waiting-row-peer-annex--ask-h-7 [data-instance=annex]")
+    refute has_element?(view, "#lamp-peer-annex")
+
+    view |> element("#object-peer-annex--ask-h-7-allow-once") |> render_click()
+
+    digest = digest_of("ask-h-7")
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/ask/ask-h-7",
+                    %{"decision" => "allow_once", "digest" => ^digest}}
+
+    assert render_async(view) =~ "Allowed once on annex."
+
+    view |> element("#object-peer-annex--hold-h-8-approve") |> render_click()
+    render_async(view)
+
+    assert has_element?(
+             view,
+             "#object-peer-annex--hold-h-8 [role=status]",
+             "annex did not answer"
+           )
+
+    assert has_element?(view, "#object-peer-annex--hold-h-8-approve:not([disabled])")
+  end
+
+  @tag spec: "ontic.attention.remote_approvals"
+  test "a pending decision blocks a second event on the same row until refusal", %{conn: conn} do
+    pending_peer!()
+    {:ok, view, _} = live(conn, "/")
+    id = "peer-annex--hold-h-8"
+    object = "#object-" <> id
+    view |> element(object <> "-approve") |> render_click()
+    assert_receive {:request, request, "approve"}
+    assert has_element?(view, object <> "-deny[disabled]")
+    assert has_element?(view, object <> "-approve[disabled]")
+    assert has_element?(view, object <> " [role=status]", "Sending to annex")
+    render_click(view, "att_remote", %{"row" => id, "decision" => "deny"})
+    send(request, :refuse)
+    render_async(view)
+    refute_received {:request, _, _}
+    assert has_element?(view, object <> " [role=status]", "Review again.")
+    assert has_element?(view, object <> "-approve:not([disabled])")
+    assert has_element?(view, object <> "-deny:not([disabled])")
+  end
+
+  defp pending_peer! do
+    owner = self()
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(owner, {:request, self(), Jason.decode!(body)["decision"]})
+
+      receive do
+        :refuse ->
+          conn |> Plug.Conn.put_status(409) |> Req.Test.json(%{"error" => "Review again."})
+      after
+        3_000 -> Plug.Conn.send_resp(conn, 500, "")
+      end
+    end)
+  end
+
+  defp digest_of(id),
+    do: Enum.find_value(FleetStub.snapshot()["waiting"], &(&1["id"] == id && &1["digest"]))
+
+  @tag spec: "ontic.web.shell.req.federated_views"
+  test "the rail and /threads list a peer's live agent and project beside the same local slug",
+       %{conn: conn} do
+    cached!(:online)
+    {:ok, view, _html} = live(conn, "/workers")
+
+    assert has_element?(view, "#rail #peer-thread-annex--triage-pm [data-instance=annex]")
+
+    # The Triage PM has items waiting there, so it waits, whatever its session
+    # says; bw-ev4's agent takes its running worker's state and its title.
+    assert has_element?(view, "#rail-needs-you #peer-thread-annex--triage-pm-count", "3")
+    assert has_element?(view, "#rail-needs-you #peer-thread-annex--triage-pm", "Waiting on you")
+    assert has_element?(view, "#rail-fleet #peer-thread-annex--bw-ev4", "Fix the tunnel")
+    assert has_element?(view, "#rail-fleet #peer-thread-annex--bw-ev4", "bw-ev4")
+
+    assert has_element?(
+             view,
+             "#rail #peer-project-annex--support-triage[href='/instances/annex/projects/support-triage']"
+           )
+
+    assert duplicate_ids(view) == []
+
+    {:ok, threads, _html} = live(conn, "/threads")
+    render_async(threads)
+    assert has_element?(threads, "#threads-needs-you #peer-thread-annex--triage-pm")
+    refute has_element?(threads, "#peer-thread-annex--bw-ev4")
+    threads |> element("#threads-workers-toggle") |> render_click()
+    assert has_element?(threads, "#threads-fleet #peer-thread-annex--bw-ev4")
+    assert duplicate_ids(threads) == []
+  end
+
+  @tag spec: "ontic.workers.federated_list"
+  test "/workers shows a peer's worker beside a local one with the same ref, and the Machine filter narrows it",
+       %{conn: conn} do
+    local_worker!("bw-ev4")
+    cached!(:online, truncated: 3)
+
+    {:ok, view, _html} = live(conn, "/workers")
+    render_async(view)
+    assert has_element?(view, "#worker-bw-ev4")
+    assert has_element?(view, "#worker-annex--bw-ev4 [data-instance=annex]")
+    assert has_element?(view, "#worker-annex--bw-ev4-last", "ran mix test")
+    refute has_element?(view, "#worker-annex--bw-ev4-track")
+    assert has_element?(view, "#workers-more-annex", "3 more workers on annex aren't shown here.")
+    assert has_element?(view, "#workers-more-annex-open", "Open annex")
+    assert has_element?(view, "#workers-stats-running", "1")
+    assert duplicate_ids(view) == []
+
+    # The Machine filter is as wide as its options, and both machines'
+    # cards start their actions at the left edge.
+    assert has_element?(view, "#workers-instance.w-fit.max-w-full")
+    refute has_element?(view, "#workers-instance.w-full")
+
+    for card <- ~w(worker-bw-ev4 worker-annex--bw-ev4) do
+      assert has_element?(view, "##{card}-actions.flex-wrap:not(.justify-end)")
+    end
+
+    # On the phone no spacer splits the local card's buttons, as the
+    # peer's card has none.
+    refute has_element?(view, "#worker-bw-ev4-actions > span.flex-1")
+    assert has_element?(view, "#worker-bw-ev4-actions > span.hidden")
+
+    # The peer's card wears its agent's mark and reads Working.
+    assert has_element?(view, "#worker-annex--bw-ev4-mark[data-mark=pick]")
+    assert has_element?(view, "#worker-annex--bw-ev4-state", "Working")
+
+    view |> element("#workers-instance-annex") |> render_click()
+    assert_patch(view, "/workers?instance=annex")
+    render_async(view)
+    assert has_element?(view, "#workers.hidden")
+    assert has_element?(view, "#worker-annex--bw-ev4")
+    assert has_element?(view, "#workers-instance-annex[aria-checked=true]")
+    assert has_element?(view, "#workers-stats-running", "1")
+
+    view |> element("#workers-stats-running") |> render_click()
+    assert_patch(view, "/workers?instance=annex&status=running")
+    render_async(view)
+    assert has_element?(view, "#worker-annex--bw-ev4")
+    view |> element("#workers-instance-all") |> render_click()
+    assert_patch(view, "/workers?status=running")
+    render_async(view)
+    refute has_element?(view, "#worker-bw-ev4")
+    assert has_element?(view, "#worker-annex--bw-ev4")
+  end
+
+  @tag spec: "ontic.web.shell.req.federated_views"
+  test "pages with an offline peer send nothing to it and write no sessions, workers or holds",
+       %{conn: conn} do
+    test = self()
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      send(test, {:req, conn.request_path}) && Req.Test.json(conn, %{})
+    end)
+
+    cached!(:offline)
+
+    counts = fn ->
+      for table <- ["sessions", "workers", "holds"],
+          do: Repo.one(from(r in table, select: count()))
+    end
+
+    before = counts.()
+
+    for path <- ["/", "/workers", "/threads", "/projects", "/sessions"] do
+      {:ok, view, _html} = live(conn, path)
+      _ = render(view)
+    end
+
+    refute_received {:req, _path}
+    assert counts.() == before
+  end
+
+  @tag spec: "ontic.web.shell.req.federated_views"
+  test "a peer's project page reads it live, and shows a calm offline state when the peer is out of reach",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/instances/annex/projects/support-triage")
+    assert has_element?(view, "#remote-project-offline[data-instance=annex]")
+    assert has_element?(view, "#remote-project-offline", "Can't load support-triage")
+    assert has_element?(view, "#remote-project-offline-retry", "Retry annex")
+    assert has_element?(view, "#remote-project-offline-diagnose")
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      Req.Test.json(conn, %{
+        "slug" => "support-triage",
+        "name" => "Support triage",
+        "domain" => "work",
+        "workers" => [
+          %{
+            "ref" => "bw-ev4",
+            "title" => "Fix the tunnel",
+            "state" => "running",
+            "session_id" => "0193a0a0-0000-7000-8000-000000000001"
+          }
+        ]
+      })
+    end)
+
+    view |> element("#remote-project-offline-retry") |> render_click()
+    _ = render_async(view)
+    assert has_element?(view, "#remote-project-workers #remote-worker-annex--bw-ev4")
+
+    assert has_element?(
+             view,
+             "#peer-session-row-annex--0193a0a0-0000-7000-8000-000000000001[href='/instances/annex/sessions/0193a0a0-0000-7000-8000-000000000001']"
+           )
+  end
+end

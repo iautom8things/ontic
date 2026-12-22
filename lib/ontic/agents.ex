@@ -1,0 +1,766 @@
+defmodule Ontic.Agents do
+  @moduledoc """
+  Agent definitions with immutable versions.
+
+  An agent is an `agents` row (slug, name, kind, project or none, current
+  version number); its definition (instructions, tools, skills, mcpd mounts,
+  built-in tools, harness, model, effort, profile, permission) lives in
+  `agent_versions`. Every save, whether `create/2`, `update/5` or
+  `restore_version/5`, inserts one version numbered one above the current
+  and points the agent at it, inside one ledger change whose id the version
+  records. Postgres refuses UPDATE and DELETE on `agent_versions`.
+
+    * `update/5` and `restore_version/5` take `expected_version`. A stale
+      call writes nothing and answers `{:error, {:stale, current}}`. A restore
+      whose pending item has already settled answers `{:error, :settled}`.
+    * Restore of vK writes vN+1 equal to vK and passes the same checks.
+    * A save that pairs a personal project, or no project, with a work
+      profile is refused with the domain rule's reason and writes nothing.
+    * An agent's save applies at once and opens one `agent_changed` item
+      naming the agent and the fields, which offers Restore to the version
+      before it. The owner's saves open nothing.
+    * A new chat agent's row stores its icon pick (`Ontic.Agents.Icon`),
+      taken against the chat agents there are as it is inserted
+      (`Ontic.Agents.Agent.changeset/2`), so the pick never moves later.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Autonomy, Domains, Ledger, Pending, Repo}
+  alias Ontic.Agents.{Agent, Icon, Version}
+  alias Ontic.Domains.ProfileDomain
+  alias Ontic.Harness.Models
+  alias Ontic.Mcpd.Sync, as: McpdSync
+  alias Ontic.Projects.Project
+  alias Ontic.Runtime.Gate.Rows, as: GateRows
+
+  @type result :: %{agent: Agent.t(), version: Version.t(), item: Pending.Item.t() | nil}
+
+  @protected_slugs ~w(
+    chief-of-staff
+    diagnose
+    plain
+    worker
+    worker-template
+    helper
+    project-manager
+    backfill-extractor
+  )
+
+  @labels %{
+    instructions: "instructions",
+    tools: "tools",
+    skills: "skills",
+    mcpd_mounts: "mcpd mounts",
+    builtin_tools: "built-in tools",
+    harness: "harness",
+    model: "model",
+    effort: "effort",
+    profile: "profile",
+    permission: "permission",
+    autonomy: "autonomy",
+    blueprint_role: "blueprint role",
+    default_instance: "default instance",
+    name: "name",
+    project_id: "project"
+  }
+
+  @doc """
+  Creates an agent at v1. Attributes: `slug`, `name`, `kind` (chat,
+  worker_template or system), `project_id`, and the definition fields. Any
+  other kind, harness or permission is a changeset error, and nothing is
+  written.
+  """
+  @spec create(Ledger.actor(), map()) :: {:ok, result()} | {:error, term()}
+  def create(actor, attrs) do
+    with {:ok, agent_cs, version_cs} <- prepare_create(actor, attrs) do
+      Ledger.transact(
+        actor,
+        "Created agent #{Ecto.Changeset.get_field(agent_cs, :name)}",
+        fn change -> insert(change, actor, agent_cs, version_cs, change.texts) end,
+        texts: Map.merge(texts(Agent, agent_cs), texts(Version, version_cs))
+      )
+      |> unwrap()
+    end
+  end
+
+  @doc false
+  # Creates an agent at v1 inside `change`'s transaction, for a caller that
+  # composes it with other writes in one change, as `create/2` does. It
+  # stores the text fields as given, so the caller screens any agent text
+  # first.
+  @spec insert_in_tx(Ledger.Change.t(), Ledger.actor(), map()) ::
+          {:ok, result()} | {:error, term()}
+  def insert_in_tx(%Ledger.Change{} = change, actor, attrs) do
+    with {:ok, agent_cs, version_cs} <- prepare_create(actor, attrs) do
+      raw =
+        for {key, {_schema, _field, value}} <-
+              Map.merge(texts(Agent, agent_cs), texts(Version, version_cs)),
+            into: %{},
+            do: {key, value}
+
+      insert(change, actor, agent_cs, version_cs, raw)
+    end
+  end
+
+  defp prepare_create(actor, attrs) do
+    attrs = normalize(attrs)
+
+    with :ok <- check_autonomy_actor(actor, attrs, nil) do
+      agent_cs = Agent.changeset(%Agent{version: 1}, attrs)
+
+      version_cs =
+        %Version{n: 1}
+        |> Version.changeset(attrs)
+        |> validate_template_placeholders(agent_cs)
+
+      with :ok <- valid(agent_cs),
+           :ok <- valid(version_cs),
+           do: {:ok, agent_cs, version_cs}
+    end
+  end
+
+  defp insert(change, actor, agent_cs, version_cs, texts) do
+    with :ok <- check_profile(agent_cs, version_cs, nil),
+         {:ok, agent} <-
+           agent_cs |> Ecto.Changeset.change(take(texts, Agent)) |> Repo.insert() do
+      version = insert_version!(%{change | texts: texts}, agent, version_cs)
+
+      item =
+        if agent?(actor) do
+          Pending.open!(actor, %{
+            kind: :report,
+            summary:
+              "#{Pending.who(actor)} created the agent #{agent.name}. " <>
+                runs(version, Domains.label_profile({version.harness, version.profile})),
+            refs: %{"agent_id" => agent.id},
+            project_id: agent.project_id
+          })
+        end
+
+      {:ok, %{agent: agent, version: version, item: item}}
+    end
+  end
+
+  @doc """
+  Updates an agent's per-agent autonomy overrides as a new ledger-versioned
+  `agent_versions` row. Owner-only: agents cannot self-grant or mutate
+  autonomy. Refreshes live session gate rows and triggers `mcpd` sync.
+  """
+  @spec update_autonomy(Agent.t() | String.t(), map()) :: {:ok, result()} | {:error, term()}
+  def update_autonomy(agent, autonomy) when is_struct(agent, Agent) or is_binary(agent),
+    do: update_autonomy(:owner, agent, autonomy)
+
+  @doc "Owner-only variant of `update_autonomy/2` taking an explicit ledger actor."
+  @spec update_autonomy(Ledger.actor(), Agent.t() | String.t(), map()) ::
+          {:ok, result()} | {:error, term()}
+  def update_autonomy(actor, agent, autonomy) do
+    if owner?(actor) do
+      agent = fetch!(agent)
+
+      case Autonomy.validate(autonomy) do
+        {:ok, normalized} ->
+          current = current_version(agent)
+
+          if normalized == (current.autonomy || %{}) do
+            {:ok, %{agent: agent, version: current, item: nil}}
+          else
+            update(actor, agent, %{autonomy: normalized}, agent.version)
+          end
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    else
+      {:error, :owner_only}
+    end
+  end
+
+  @doc """
+  Saves a new version of `agent` (a struct, id or slug) from `attrs` over
+  its current definition, when the agent is still at `expected_version`.
+  `name` and `project_id` update the agent row. A move to another harness
+  that names no effort keeps the current effort when the new harness takes
+  it and drops it to the harness's default otherwise. A save that changes
+  nothing answers `{:error, :no_change}`. Option `:item` settles a pending
+  item in the same change.
+  """
+  @spec update(Ledger.actor(), Agent.t() | String.t(), map(), pos_integer(), keyword()) ::
+          {:ok, result()} | {:error, term()}
+  def update(actor, agent, attrs, expected_version, opts \\ []) do
+    save(actor, agent, normalize(attrs), expected_version, opts, nil)
+  end
+
+  # A harness move that names no effort carries the current one over when
+  # the new harness takes it.
+  defp carry_effort(%{harness: harness} = attrs, current) when not is_map_key(attrs, :effort) do
+    case Enum.find(Models.harnesses(), &(&1 == harness or Atom.to_string(&1) == harness)) do
+      key when key not in [nil, current.harness] ->
+        Map.put(attrs, :effort, Models.keep_effort(key, current.effort))
+
+      _same_or_unknown ->
+        attrs
+    end
+  end
+
+  defp carry_effort(attrs, _current), do: attrs
+
+  @doc """
+  Restores version `k`: writes the next version with vK's definition, when
+  the agent is still at `expected_version`. Versions vK to vN stay as they
+  are. Option `:agent_attrs` puts back the agent row's name and project too,
+  which versions do not hold.
+  """
+  @spec restore_version(
+          Ledger.actor(),
+          Agent.t() | String.t(),
+          pos_integer(),
+          pos_integer(),
+          keyword()
+        ) ::
+          {:ok, result()} | {:error, term()}
+  def restore_version(actor, agent, k, expected_version, opts \\ []) do
+    agent = fetch!(agent)
+
+    case Repo.get_by(Version, agent_id: agent.id, n: k) do
+      nil ->
+        {:error, {:no_version, k}}
+
+      old ->
+        definition =
+          if agent?(actor),
+            do: Map.delete(Version.definition(old), :autonomy),
+            else: Version.definition(old)
+
+        attrs = Map.merge(definition, normalize(opts[:agent_attrs] || %{}))
+        save(actor, agent, attrs, expected_version, opts, k)
+    end
+  end
+
+  defp save(actor, agent, attrs, expected_version, opts, restores) do
+    agent = fetch!(agent)
+    current = current_version(agent)
+
+    with :ok <- check_autonomy_actor(actor, attrs, current) do
+      agent_cs = Agent.changeset(agent, Map.take(attrs, [:name, :project_id]))
+
+      version_cs =
+        %Version{agent_id: agent.id, n: agent.version + 1}
+        |> Version.changeset(
+          Map.merge(
+            Version.definition(current),
+            attrs |> carry_effort(current) |> Map.take(Version.definition())
+          )
+        )
+        |> validate_template_placeholders(agent_cs)
+
+      changed = changed_fields(agent_cs, version_cs, current)
+
+      with :ok <- check_version(agent, expected_version, opts[:item]),
+           :ok <- valid(agent_cs),
+           :ok <- valid(version_cs),
+           :ok <- if(changed == [] and restores == nil, do: {:error, :no_change}, else: :ok) do
+        texts = Map.merge(texts(Agent, agent_cs), texts(Version, version_cs))
+
+        reason =
+          if restores,
+            do: "Restored v#{restores}",
+            else: "Changed #{labels(changed)}"
+
+        ledger_opts =
+          [texts: texts] ++
+            if(restores, do: [restores_ref: "agent_versions:#{agent.id}:#{restores}"], else: [])
+
+        result =
+          Ledger.transact(
+            actor,
+            reason,
+            fn change ->
+              with :ok <- Pending.lock_open(opts[:item]),
+                   :ok <- check_profile(agent_cs, version_cs, current),
+                   locked =
+                     Repo.one!(from a in Agent, where: a.id == ^agent.id, lock: "FOR UPDATE"),
+                   :ok <- check_version(locked, expected_version, opts[:item]) do
+                write(change, actor, locked, agent_cs, version_cs, changed, restores, opts)
+              end
+            end,
+            ledger_opts
+          )
+          |> unwrap()
+
+        case result do
+          {:ok, %{agent: updated_agent, version: updated_version} = saved} ->
+            if :autonomy in changed or :project_id in changed do
+              GateRows.refresh_for_agent(updated_agent, updated_version)
+              McpdSync.trigger()
+            end
+
+            {:ok, saved}
+
+          other ->
+            other
+        end
+      end
+    end
+  end
+
+  defp check_autonomy_actor(actor, attrs, current) do
+    cond do
+      not Map.has_key?(attrs, :autonomy) ->
+        :ok
+
+      owner?(actor) or system?(actor) ->
+        :ok
+
+      true ->
+        current_autonomy = (current && current.autonomy) || %{}
+
+        if attrs[:autonomy] in [nil, %{}] and current_autonomy == %{} do
+          :ok
+        else
+          {:error, :owner_only}
+        end
+    end
+  end
+
+  defp owner?(:owner), do: true
+  defp owner?({:owner, _}), do: true
+  defp owner?(_actor), do: false
+
+  defp system?({:system, _}), do: true
+  defp system?(_actor), do: false
+
+  defp write(change, actor, agent, agent_cs, version_cs, changed, restores, opts) do
+    before = agent
+    version = insert_version!(change, agent, version_cs)
+
+    agent =
+      agent_cs
+      |> Ecto.Changeset.change(Map.put(take(change.texts, Agent), :version, version.n))
+      |> Repo.update!()
+
+    item =
+      if agent?(actor) do
+        Pending.open!(actor, %{
+          kind: :agent_changed,
+          summary: changed_summary(actor, agent, changed, restores, version.n),
+          refs: %{
+            "agent_id" => agent.id,
+            "fields" => Enum.map(changed, &Atom.to_string/1),
+            "version" => version.n,
+            "restore_to" => version.n - 1,
+            "from" =>
+              for(
+                f <- [:name, :project_id],
+                f in changed,
+                into: %{},
+                do: {Atom.to_string(f), Map.fetch!(before, f)}
+              )
+          },
+          offers: ["restore"],
+          project_id: agent.project_id
+        })
+      end
+
+    if settled = opts[:item],
+      do: Pending.settle!(change, settled, "Restored #{agent.name} as v#{version.n}.")
+
+    {:ok, %{agent: agent, version: version, item: item}}
+  end
+
+  defp changed_summary(actor, agent, changed, restores, n) do
+    who = Pending.who(actor)
+
+    cond do
+      restores -> "#{who} restored #{agent.name} to v#{restores} (now v#{n})."
+      self?(actor, agent) -> "#{agent.name} changed its own #{labels(changed)} (now v#{n})."
+      true -> "#{who} changed #{agent.name}'s #{labels(changed)} (now v#{n})."
+    end
+  end
+
+  defp self?({:agent, id, _session, _turn}, %Agent{id: id}), do: true
+  defp self?(_actor, _agent), do: false
+
+  defp insert_version!(change, agent, version_cs) do
+    version_cs
+    |> Ecto.Changeset.change(
+      Map.merge(take(change.texts, Version), %{agent_id: agent.id, change_id: change.id})
+    )
+    |> Repo.insert!()
+  end
+
+  @doc "The agent by id or slug, or nil."
+  @spec get(String.t()) :: Agent.t() | nil
+  def get(id_or_slug) when is_binary(id_or_slug), do: Repo.get_by(Agent, [lookup_key(id_or_slug)])
+  def get(_), do: nil
+
+  defp lookup_key(ref) do
+    case Ontic.UUID.cast_text(ref) do
+      {:ok, id} -> {:id, id}
+      :error -> {:slug, ref}
+    end
+  end
+
+  @doc "Whether `agent` is a protected core/system agent that cannot be archived."
+  @spec protected?(Agent.t() | String.t()) :: boolean()
+  def protected?(%Agent{kind: :system}), do: true
+  def protected?(%Agent{slug: slug}), do: slug in @protected_slugs
+  def protected?(slug) when is_binary(slug), do: slug in @protected_slugs
+  def protected?(_), do: false
+
+  @doc """
+  Archives an agent so it leaves default lists while keeping its versions and
+  threads intact. Owner-only; core seeded system agents are protected.
+  """
+  @spec archive(Ledger.actor(), Agent.t() | String.t()) :: {:ok, Agent.t()} | {:error, term()}
+  def archive(actor, agent) do
+    if owner?(actor) do
+      case resolve_agent(agent) do
+        nil ->
+          {:error, :not_found}
+
+        %Agent{} = existing ->
+          cond do
+            protected?(existing) ->
+              {:error, :protected}
+
+            not is_nil(existing.archived_at) ->
+              {:ok, existing}
+
+            true ->
+              Ledger.transact(actor, "Archived agent #{existing.name}", fn _change ->
+                existing
+                |> Ecto.Changeset.change(archived_at: DateTime.utc_now())
+                |> Repo.update()
+              end)
+              |> unwrap()
+              |> tap_broadcast_presence()
+          end
+      end
+    else
+      {:error, :owner_only}
+    end
+  end
+
+  @doc """
+  Restores an archived agent to active lists. Owner-only.
+  """
+  @spec unarchive(Ledger.actor(), Agent.t() | String.t()) :: {:ok, Agent.t()} | {:error, term()}
+  def unarchive(actor, agent) do
+    if owner?(actor) do
+      case resolve_agent(agent) do
+        nil ->
+          {:error, :not_found}
+
+        %Agent{archived_at: nil} = existing ->
+          {:ok, existing}
+
+        %Agent{} = existing ->
+          Ledger.transact(actor, "Restored agent #{existing.name}", fn _change ->
+            existing
+            |> Ecto.Changeset.change(archived_at: nil)
+            |> Repo.update()
+          end)
+          |> unwrap()
+          |> tap_broadcast_presence()
+      end
+    else
+      {:error, :owner_only}
+    end
+  end
+
+  defp tap_broadcast_presence({:ok, %Agent{slug: slug}} = result) do
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Ontic.Agents.Presence.topic(),
+      {:thread_changed, {:chat, slug}}
+    )
+
+    result
+  end
+
+  defp tap_broadcast_presence(other), do: other
+
+  defp resolve_agent(%Agent{id: id}), do: Repo.get(Agent, id)
+  defp resolve_agent(id_or_slug) when is_binary(id_or_slug), do: get(id_or_slug)
+  defp resolve_agent(_), do: nil
+
+  @doc """
+  Every active agent, in the order they were made. Pass `include_archived: true`
+  to include archived agents.
+  """
+  @spec list(keyword()) :: [Agent.t()]
+  def list(opts \\ []) do
+    query = from a in Agent, order_by: [asc: a.inserted_at]
+
+    query =
+      if Keyword.get(opts, :include_archived, false),
+        do: query,
+        else: from(a in query, where: is_nil(a.archived_at))
+
+    Repo.all(query)
+  end
+
+  @doc "The current definitions keyed by agent id."
+  @spec current_versions([Agent.t()]) :: %{String.t() => Version.t()}
+  def current_versions(agents) do
+    ids = Enum.map(agents, & &1.id)
+
+    Map.new(
+      Repo.all(
+        from v in Version,
+          join: a in Agent,
+          on: a.id == v.agent_id and a.version == v.n,
+          where: v.agent_id in ^ids,
+          distinct: v.agent_id
+      ),
+      &{&1.agent_id, &1}
+    )
+  end
+
+  @doc "The distinct harness and profile pairs used by current definitions."
+  @spec active_profiles() :: [{atom(), String.t()}]
+  def active_profiles do
+    Repo.all(
+      from v in Version,
+        join: a in Agent,
+        on: a.id == v.agent_id and a.version == v.n,
+        where: is_nil(a.archived_at),
+        distinct: true,
+        select: {v.harness, v.profile}
+    )
+  end
+
+  @doc "Ledger actors keyed by their original UUID spelling or slug, read in one query."
+  @spec actors([String.t()]) :: %{String.t() => Agent.t()}
+  def actors([]), do: %{}
+
+  def actors(refs) do
+    keys = for ref <- refs, is_binary(ref), into: %{}, do: {ref, lookup_key(ref)}
+    ids = for {_, {:id, id}} <- keys, do: id
+    slugs = for {_, {:slug, slug}} <- keys, do: slug
+
+    index =
+      Repo.all(from a in Agent, where: a.id in ^ids or a.slug in ^slugs)
+      |> Enum.flat_map(&[{{:id, &1.id}, &1}, {{:slug, &1.slug}, &1}])
+      |> Map.new()
+
+    for {ref, key} <- keys, agent = index[key], into: %{}, do: {ref, agent}
+  end
+
+  @doc "Names of local agent actors keyed by the reference each change recorded."
+  @spec actor_names([Ledger.Change.t()]) :: %{String.t() => String.t()}
+  def actor_names(changes) do
+    refs = for %Ledger.Change{actor_kind: :agent, actor_id: ref} <- changes, do: ref
+    Map.new(actors(refs), fn {ref, agent} -> {ref, agent.name} end)
+  end
+
+  @doc "Agents by id for rendering historical actors."
+  @spec by_ids([String.t()]) :: %{String.t() => Agent.t()}
+  def by_ids(ids) do
+    ids = for id <- ids, {:ok, uuid} <- [Ontic.UUID.cast_text(id)], uniq: true, do: uuid
+
+    case ids do
+      [] -> %{}
+      _ -> Map.new(Repo.all(from a in Agent, where: a.id in ^ids), &{&1.id, &1})
+    end
+  end
+
+  @doc "Previews a new agent's mark with the picks already in use."
+  @spec preview_icon(String.t(), [Icon.pick()]) :: Icon.pick()
+  def preview_icon(slug, held), do: Icon.pick(Icon.icon_id(slug), held)
+
+  @doc "The agent's current version."
+  @spec current_version(Agent.t()) :: Version.t()
+  def current_version(%Agent{id: id, version: n}), do: Repo.get_by!(Version, agent_id: id, n: n)
+
+  @doc "Every version of the agent, newest first."
+  @spec versions(Agent.t()) :: [Version.t()]
+  def versions(%Agent{id: id}),
+    do: Repo.all(from v in Version, where: v.agent_id == ^id, order_by: [desc: v.n])
+
+  @doc "The agents of a project with their current versions."
+  @spec of_project(String.t()) :: [%{agent: Agent.t(), version: Version.t()}]
+  def of_project(project_id) do
+    Repo.all(
+      from a in Agent,
+        join: v in Version,
+        on: v.agent_id == a.id and v.n == a.version,
+        where: a.project_id == ^project_id and is_nil(a.archived_at),
+        order_by: [asc: a.inserted_at],
+        select: %{agent: a, version: v}
+    )
+  end
+
+  defp fetch!(%Agent{id: id}), do: Repo.get!(Agent, id)
+  defp fetch!(id_or_slug), do: get(id_or_slug) || raise(Ecto.NoResultsError, queryable: Agent)
+
+  @doc """
+  A competing Restore commits its version and settlement together. Recheck
+  the item after seeing a new version to distinguish it from a separate edit.
+  """
+  @spec check_version(Agent.t(), pos_integer(), Pending.Item.t() | nil) ::
+          :ok | {:error, :settled | {:stale, pos_integer()}}
+  def check_version(%Agent{version: expected}, expected, _item), do: :ok
+
+  def check_version(%Agent{version: current}, _expected, item) do
+    if item && match?(%Pending.Item{status: :settled}, Pending.get(item.id)),
+      do: {:error, :settled},
+      else: {:error, {:stale, current}}
+  end
+
+  defp valid(%Ecto.Changeset{valid?: true}), do: :ok
+  defp valid(changeset), do: {:error, changeset}
+
+  defp validate_template_placeholders(version_cs, agent_cs) do
+    agent = Ecto.Changeset.apply_changes(agent_cs)
+
+    if agent.slug == Ontic.Projects.Lead.template_slug() and agent.kind == :worker_template and
+         is_nil(agent.project_id) do
+      case Ontic.Projects.Lead.unknown_placeholders(
+             Ecto.Changeset.get_field(version_cs, :instructions)
+           ) do
+        [] ->
+          version_cs
+
+        unknown ->
+          Ecto.Changeset.add_error(
+            version_cs,
+            :instructions,
+            Ontic.Projects.Lead.unknown_placeholder_message(unknown),
+            validation: :unknown_placeholder,
+            placeholders: unknown
+          )
+      end
+    else
+      version_cs
+    end
+  end
+
+  defp check_profile(agent_cs, version_cs, current) do
+    version = Ecto.Changeset.apply_changes(version_cs)
+    %{harness: harness, profile: profile} = version
+
+    domain = lock_profile(harness, profile)
+
+    with :ok <- domain_rule(Ecto.Changeset.apply_changes(agent_cs), version, current) do
+      # On the same profile an old grant may be removed even if another
+      # stale grant remains. A profile switch must validate the entire set.
+      previous =
+        case current do
+          %{harness: ^harness, profile: ^profile} -> current.tools || []
+          _ -> []
+        end
+
+      grants = for "local." <> _ = grant <- (version.tools || []) -- previous, do: grant
+      check_reads(domain, grants)
+    end
+  end
+
+  defp check_reads(_domain, []), do: :ok
+
+  defp check_reads(domain, grants) do
+    approved = Enum.map(Ontic.Mcp.Mounts.choices(domain), & &1.grant)
+
+    if Enum.all?(grants, &(&1 in approved)),
+      do: :ok,
+      else: {:error, {:domain_rule, "Remove local reads that are unavailable for this profile."}}
+  end
+
+  defp lock_profile(harness, profile) do
+    query =
+      from p in ProfileDomain,
+        where: p.harness == ^harness and p.profile == ^profile,
+        select: p.domain,
+        lock: "FOR SHARE"
+
+    case Repo.one(query) do
+      nil ->
+        # No row to lock. Serialize first mapping with Domains.set_profile_domain/3.
+        Repo.advisory_lock!("profile_domain:#{harness}:#{profile}")
+        Repo.one(query) || :work
+
+      domain ->
+        domain
+    end
+  end
+
+  # A worker template never runs as itself: each worker it starts takes its
+  # ticket's or brief's domain and passes the rule at launch, so its own
+  # profile answers to no project (ontic.domains.req.work_host_no_project).
+  defp domain_rule(%Agent{kind: :worker_template}, %{harness: h, profile: p}, %{
+         harness: h,
+         profile: p
+       }),
+       do: :ok
+
+  defp domain_rule(%Agent{kind: :worker_template}, version, _current),
+    do: check_domain(:work, version)
+
+  defp domain_rule(agent, version, _current) do
+    check_domain(agent.project_id && Repo.get(Project, agent.project_id), version)
+  end
+
+  defp check_domain(project, version) do
+    case Domains.refusal(project, {version.harness, version.profile}) do
+      nil -> :ok
+      reason -> {:error, {:domain_rule, reason}}
+    end
+  end
+
+  defp changed_fields(agent_cs, version_cs, current) do
+    agent_fields = for f <- [:name, :project_id], Map.has_key?(agent_cs.changes, f), do: f
+
+    version_fields =
+      for f <- Version.definition(),
+          Ecto.Changeset.get_field(version_cs, f) != Map.get(current, f),
+          do: f
+
+    version_fields ++ agent_fields
+  end
+
+  defp labels(fields) do
+    case Enum.map(fields, &Map.fetch!(@labels, &1)) do
+      [one] -> one
+      many -> Enum.join(Enum.drop(many, -1), ", ") <> " and " <> List.last(many)
+    end
+  end
+
+  defp runs(%Version{permission: :run_free}, profile), do: "It runs free on #{profile}."
+
+  defp runs(%Version{permission: :ask}, profile),
+    do: "It runs on #{profile} and asks you before each tool."
+
+  defp texts(schema, changeset) do
+    for field <- schema.__ledger__(:agent_writable),
+        value = Ecto.Changeset.get_field(changeset, field),
+        into: %{},
+        do: {{schema, field}, {schema, field, value}}
+  end
+
+  defp take(texts, schema) do
+    for {{^schema, field}, value} <- texts, into: %{}, do: {field, value}
+  end
+
+  @attrs [:slug, :name, :kind, :project_id | Version.definition()]
+
+  # Attrs with atom keys, from a form's or a tool's string keys; only the
+  # agent's own fields become atoms.
+  defp normalize(attrs) do
+    Enum.reduce(attrs, %{}, fn
+      {key, value}, acc when is_atom(key) ->
+        Map.put(acc, key, value)
+
+      {key, value}, acc when is_binary(key) ->
+        case Enum.find(@attrs, &(Atom.to_string(&1) == key)) do
+          nil -> acc
+          field -> Map.put(acc, field, value)
+        end
+    end)
+  end
+
+  defp agent?({:agent, _agent, _session, _turn}), do: true
+  defp agent?(_actor), do: false
+
+  defp unwrap({:ok, {_change, result}}), do: {:ok, result}
+  defp unwrap({:error, _reason} = error), do: error
+end

@@ -1,0 +1,666 @@
+defmodule Ontic.Fleet.Peer do
+  @moduledoc """
+  One configured peer, kept live (ontic.platform.fleet_peer). It opens a
+  channel through `Ontic.Fleet.Transport`, listens to the peer's
+  `GET /peer/v1/events` and reads `GET /peer/v1/snapshot` when the stream
+  opens and after each invalidation tick, one read at a time: a tick that
+  lands while a read runs asks for one more read after it, never a second
+  read beside it. A snapshot over 256 KiB is refused and the peer reads
+  Degraded.
+
+  What it learns goes into `Ontic.Fleet.Store` and out on the `fleet`
+  topic as `{:fleet_changed, name, kind}`, and nowhere else: it never
+  broadcasts on `attention`, and the events endpoint never listens on
+  `fleet`, so two peers watching each other cannot echo.
+
+  A channel that drops after the peer was online keeps it Online for a
+  30 s grace window while it reconnects, so a follower ship's restart
+  shows nothing. Reconnects back off 2 s, 5 s, 15 s, 30 s, then every
+  60 s. A refused key shows at once. `retry/1` reads the key again and
+  reconnects now. `instances.last_seen_at` is written at most every
+  5 minutes; the store's copy follows every snapshot.
+
+  Each request carries the key in `peers/<peer>.key` under the config
+  directory as its bearer and this machine's name in `x-ontic-peer`.
+  Under the Work or Personal domain focus a snapshot read asks for that
+  domain alone (`snapshot_domains/1`), and a focus change reads it again,
+  so a work host holds none of a two-domain peer's personal rows until
+  the owner switches (ontic.domains.req.peer_domains).
+
+  It is the one drainer of the messages agents send between the two
+  machines (`Ontic.Fleet.Outbox`, ontic.tools.remote_messages), one drain
+  at a time. It pushes what this machine queued for the peer when the
+  peer comes online, when a message is queued here and when a retry is
+  due; it pulls what the peer queued for this machine when the stream
+  opens and on each `outbox` event, so the peer needs no key for this
+  machine.
+  """
+  use GenServer
+
+  import Ecto.Query, only: [from: 2]
+
+  require Logger
+
+  alias Ontic.Fleet.{Outbox, Store, Transport}
+  alias Ontic.Projects.Instance
+  alias Ontic.Repo
+
+  @topic "fleet"
+  @backoff [2_000, 5_000, 15_000, 30_000, 60_000]
+  @grace_ms to_timeout(second: 30)
+  @seen_every_ms to_timeout(minute: 5)
+  @snapshot_max 256 * 1024
+  @stderr_max 4_096
+
+  @doc "The topic peers announce changes on: `{:fleet_changed, name, kind}`."
+  @spec topic() :: String.t()
+  def topic, do: Ontic.Env.test_topic(@topic)
+
+  @doc "The largest snapshot a peer may send, in bytes."
+  @spec snapshot_max() :: pos_integer()
+  def snapshot_max, do: @snapshot_max
+
+  @doc """
+  Where the key for `peer` lives: `peers/<peer>.key` in the config
+  directory for the operator key, `peers/<peer>.<scope>.key` for an
+  agent key. The same file on both machines holds the same key.
+  """
+  @spec key_path(String.t(), :operator | :agent_work | :agent_personal) :: Path.t()
+  def key_path(peer, scope \\ :operator)
+
+  def key_path(peer, :operator),
+    do: Path.join([Ontic.Paths.config_dir(), "peers", peer <> ".key"])
+
+  def key_path(peer, scope),
+    do: Path.join([Ontic.Paths.config_dir(), "peers", "#{peer}.#{scope}.key"])
+
+  @doc false
+  def child_spec(opts) do
+    %{id: {__MODULE__, Keyword.fetch!(opts, :name)}, start: {__MODULE__, :start_link, [opts]}}
+  end
+
+  @doc """
+  Starts the process for the peer `opts[:name]`. `:callers` names the
+  processes it reads config and the sandbox through in tests.
+  """
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+  @doc "The process for the peer `name`, or nil."
+  @spec whereis(String.t()) :: pid() | nil
+  def whereis(name) do
+    case Registry.lookup(Ontic.Runtime.Registry, key(name)) do
+      [{pid, _}] -> pid
+      [] -> nil
+    end
+  end
+
+  @doc "The names of the peers that have a process."
+  @spec running() :: [String.t()]
+  def running do
+    Registry.select(Ontic.Runtime.Registry, [
+      {{{__MODULE__, scope(), :"$1"}, :_, :_}, [], [:"$1"]}
+    ])
+  end
+
+  @doc "Reads the peer's key again and reconnects now."
+  @spec retry(String.t()) :: :ok | :not_running
+  def retry(name) do
+    case whereis(name) do
+      nil -> :not_running
+      pid -> GenServer.cast(pid, :retry)
+    end
+  end
+
+  @doc """
+  The Req request a short call to the peer `name` goes out on: its open
+  channel, its key and this machine's name, with `retry: false`. Answers
+  `{:error, :offline}` while the peer has no open channel.
+  """
+  @spec rpc(String.t()) :: {:ok, Req.Request.t()} | {:error, :offline}
+  def rpc(name), do: open_request(name, :rpc)
+
+  @doc """
+  The Req request a long-lived stream from the peer `name` goes out on,
+  such as a live thread's (`Ontic.Fleet.Remote.stream_thread/3`): the
+  stream channel, which waits 45 s between chunks, else as `rpc/1`.
+  """
+  @spec stream(String.t()) :: {:ok, Req.Request.t()} | {:error, :offline}
+  def stream(name), do: open_request(name, :stream)
+
+  defp open_request(name, kind) do
+    with pid when is_pid(pid) <- whereis(name),
+         %Req.Request{} = req <- GenServer.call(pid, {:request, kind}, to_timeout(second: 2)) do
+      {:ok, req}
+    else
+      _none -> {:error, :offline}
+    end
+  catch
+    :exit, _down -> {:error, :offline}
+  end
+
+  @doc """
+  The domains a snapshot read asks the peer for under `focus`
+  (ontic.domains.req.peer_domains): `"work"` under Work, `"personal"`
+  under Personal, and nil under All, which asks for everything. A work
+  host starts at Work, so the other machine's personal rows stay there
+  until the owner switches. A space asks for its domain's rows.
+  """
+  @spec snapshot_domains(OnticWeb.DomainFocus.focus()) :: String.t() | nil
+  def snapshot_domains(:all), do: nil
+  def snapshot_domains(focus) when focus in [:work, :personal], do: Atom.to_string(focus)
+
+  # Spaces are this machine's own; a space asks for its domain's rows.
+  def snapshot_domains({:space, _slug} = focus),
+    do: focus |> OnticWeb.DomainFocus.wall() |> snapshot_domains()
+
+  defp key(name), do: {__MODULE__, scope(), name}
+  defp scope, do: Ontic.Env.async_owner() || :global
+
+  ## Server
+
+  @impl GenServer
+  def init(opts) do
+    # Registered here, after adopting the callers, so a test's peer sits
+    # under that test's scope.
+    Ontic.Env.adopt_callers(Keyword.get(opts, :callers, []))
+
+    case Registry.register(Ontic.Runtime.Registry, key(Keyword.fetch!(opts, :name)), nil) do
+      {:ok, _owner} -> init_state(opts)
+      {:error, {:already_registered, _pid}} -> :ignore
+    end
+  end
+
+  defp init_state(opts) do
+    Process.flag(:trap_exit, true)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Outbox.topic())
+    Phoenix.PubSub.subscribe(Ontic.PubSub, OnticWeb.DomainFocus.topic())
+
+    state = %{
+      name: Keyword.fetch!(opts, :name),
+      transport: Transport.impl(),
+      handle: nil,
+      key: nil,
+      gen: 0,
+      listener: nil,
+      buffer: "",
+      fetch: nil,
+      again?: false,
+      online?: false,
+      attempt: 0,
+      grace: nil,
+      timer: nil,
+      stderr: "",
+      failure: nil,
+      seen_at: nil,
+      drain: nil,
+      drain_more: [],
+      drain_timer: nil
+    }
+
+    {:ok, state, {:continue, :connect}}
+  end
+
+  @impl GenServer
+  def handle_continue(:connect, state), do: connect(state)
+
+  @impl GenServer
+  def handle_call({:request, _kind}, _from, %{handle: nil} = state), do: {:reply, nil, state}
+  def handle_call({:request, kind}, _from, state), do: {:reply, request(state, kind), state}
+
+  @impl GenServer
+  def handle_cast(:retry, state) do
+    state = state |> cancel(:timer) |> cancel(:grace)
+    connect(%{state | attempt: 0})
+  end
+
+  @impl GenServer
+  # A timer cancelled after it fired leaves its message behind; the nil
+  # field says to drop it.
+  def handle_info(:reconnect, %{timer: nil} = state), do: {:noreply, state}
+  def handle_info(:reconnect, state), do: connect(%{state | timer: nil})
+
+  def handle_info(:retry_fetch, %{timer: nil} = state), do: {:noreply, state}
+
+  def handle_info(:retry_fetch, state) do
+    state = %{state | timer: nil}
+    if state.handle, do: {:noreply, fetch(state)}, else: connect(state)
+  end
+
+  def handle_info(:grace_over, %{grace: nil} = state), do: {:noreply, state}
+
+  def handle_info(:grace_over, state) do
+    state = %{state | grace: nil}
+
+    case state.failure do
+      {kind, why} when not state.online? -> {:noreply, publish(state, kind, why)}
+      _connected -> {:noreply, state}
+    end
+  end
+
+  def handle_info({:fleet_stream, gen, data}, %{gen: gen} = state) do
+    {events, rest} = parse_events(state.buffer <> data)
+    state = %{state | buffer: rest}
+
+    state =
+      if Enum.any?(events, &(&1 in ["ready", "outbox"])), do: drain(state, :pull), else: state
+
+    if Enum.any?(events, &(&1 in ["ready", "invalidate"])),
+      do: {:noreply, fetch(state)},
+      else: {:noreply, state}
+  end
+
+  def handle_info({:fleet_stream, _old_gen, _data}, state), do: {:noreply, state}
+
+  def handle_info({ref, result}, %{fetch: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    fetched(%{state | fetch: nil}, result)
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, why}, %{fetch: %Task{ref: ref}} = state),
+    do: fetched(%{state | fetch: nil}, {:error, :down, inspect(why)})
+
+  def handle_info({ref, next_at}, %{drain: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, drained(%{state | drain: nil}, next_at)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _why}, %{drain: %Task{ref: ref}} = state) do
+    next_at = Outbox.next_retry_at(state.name)
+    {:noreply, drained(%{state | drain: nil}, next_at)}
+  end
+
+  # A new focus asks the peer for its domains again, so a switch to All or
+  # Personal brings the other domain's rows and Work drops them.
+  def handle_info({:domain_focus_changed, _focus}, %{online?: true} = state),
+    do: {:noreply, fetch(state)}
+
+  def handle_info({:domain_focus_changed, _focus}, state), do: {:noreply, state}
+
+  def handle_info({:outbox_queued, name}, %{name: name} = state), do: {:noreply, push(state)}
+  def handle_info({:outbox_queued, _other}, state), do: {:noreply, state}
+
+  def handle_info(:drain, %{drain_timer: nil} = state), do: {:noreply, state}
+  def handle_info(:drain, state), do: {:noreply, push(%{state | drain_timer: nil})}
+
+  def handle_info({:EXIT, pid, why}, %{listener: pid} = state) do
+    state = %{state | listener: nil}
+
+    case why do
+      {:status, status} when status in [401, 403] ->
+        {:noreply, failed(state, :auth_error, refused_line(state.name))}
+
+      _ended ->
+        {:noreply, dropped(state)}
+    end
+  end
+
+  def handle_info({:EXIT, _pid, _why}, state), do: {:noreply, state}
+
+  def handle_info(message, %{handle: handle} = state) when handle != nil do
+    case state.transport.handle_message(handle, message) do
+      {:stderr, data} ->
+        {:noreply, %{state | stderr: keep_tail(state.stderr <> data)}}
+
+      {:down, _why} ->
+        {:noreply, dropped(%{state | handle: nil})}
+
+      :unknown ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl GenServer
+  def terminate(_reason, state), do: _ = drop_channel(state)
+
+  ## Connecting
+
+  defp connect(state) do
+    state = drop_channel(state)
+    state = %{state | gen: state.gen + 1, stderr: "", buffer: ""}
+
+    case Store.get(state.name) do
+      %{enabled: true} = peer ->
+        with {:ok, key} <- read_key(state.name),
+             {:ok, handle} <- state.transport.open(peer, state.gen) do
+          state = %{state | handle: handle, key: key}
+          {:noreply, %{state | listener: start_listener(state)}}
+        else
+          {:error, kind, why} -> {:noreply, failed(state, kind, why)}
+        end
+
+      _gone_or_off ->
+        {:stop, :normal, state}
+    end
+  end
+
+  defp read_key(name) do
+    case File.read(key_path(name)) do
+      {:ok, text} ->
+        case String.trim(text) do
+          "" -> {:error, :auth_error, "The key for #{name} on this machine is empty."}
+          key -> {:ok, key}
+        end
+
+      {:error, _why} ->
+        {:error, :auth_error, "This machine has no key for #{name} yet."}
+    end
+  end
+
+  defp refused_line(name), do: "#{name} refused this machine's key."
+
+  # The channel dropped: in the grace window when the peer was online,
+  # else the failure shows now. Either way it reconnects after the backoff.
+  defp dropped(state) do
+    kind = Transport.classify(state.stderr)
+    why = last_line(state.stderr) || "The connection to #{state.name} closed."
+    was_online? = state.online?
+    state = %{drop_channel(state) | online?: false}
+
+    cond do
+      kind == :auth_error ->
+        failed(state, kind, why)
+
+      was_online? and state.grace == nil ->
+        grace = Process.send_after(self(), :grace_over, cfg(:grace_ms, @grace_ms))
+        schedule(%{state | grace: grace, failure: {kind, why}})
+
+      true ->
+        failed(state, kind, why)
+    end
+  end
+
+  # A connect or read failed. Inside the grace window an offline failure
+  # waits for the window to end; a refused key shows now.
+  defp failed(state, kind, why) do
+    state = %{drop_channel(state) | online?: false, failure: {kind, why}}
+
+    state =
+      if kind == :offline and state.grace != nil,
+        do: state,
+        else: state |> cancel(:grace) |> publish(kind, why)
+
+    schedule(state)
+  end
+
+  defp schedule(state) do
+    backoff = cfg(:backoff, @backoff)
+    delay = Enum.at(backoff, min(state.attempt, length(backoff) - 1))
+    state = cancel(state, :timer)
+    %{state | timer: Process.send_after(self(), :reconnect, delay), attempt: state.attempt + 1}
+  end
+
+  defp cancel(state, field) do
+    if ref = Map.fetch!(state, field), do: Process.cancel_timer(ref)
+    Map.put(state, field, nil)
+  end
+
+  defp drop_channel(state) do
+    if state.listener, do: Process.unlink(state.listener) && Process.exit(state.listener, :kill)
+    if state.fetch, do: Task.shutdown(state.fetch, :brutal_kill)
+    if state.handle, do: state.transport.close(state.handle)
+    # Wait briefly for an in-flight outbox drain to finish its DB queries cleanly
+    # instead of killing it mid-checkout (which also kills the test sandbox owner).
+    if state.drain, do: Task.yield(state.drain, 5_000) || Task.shutdown(state.drain, :brutal_kill)
+    %{state | listener: nil, fetch: nil, drain: nil, drain_more: [], handle: nil, again?: false}
+  end
+
+  ## The event stream
+
+  defp start_listener(state) do
+    req = request(state, :stream)
+    owner = self()
+    gen = state.gen
+    callers = [owner | Process.get(:"$callers", [])]
+
+    spawn_link(fn ->
+      Process.put(:"$callers", callers)
+      listen(req, owner, gen)
+    end)
+  end
+
+  defp listen(req, owner, gen) do
+    into = fn {:data, data}, acc ->
+      send(owner, {:fleet_stream, gen, data})
+      {:cont, acc}
+    end
+
+    case Req.get(req, url: "/peer/v1/events", into: into) do
+      {:ok, %Req.Response{status: 200}} -> exit(:ended)
+      {:ok, %Req.Response{status: status}} -> exit({:status, status})
+      {:error, exception} -> exit({:error, Exception.message(exception)})
+    end
+  end
+
+  @doc """
+  Splits server-sent events out of `buffer`: the event names of every
+  complete event, and the text after the last one. Comments (the
+  heartbeat) name no event.
+  """
+  @spec parse_events(String.t()) :: {[String.t()], String.t()}
+  def parse_events(buffer) do
+    blocks = String.split(buffer, ~r/\r?\n\r?\n/)
+    {complete, [rest]} = Enum.split(blocks, -1)
+
+    events =
+      for block <- complete,
+          line <- String.split(block, ~r/\r?\n/),
+          "event:" <> name <- [line],
+          do: String.trim(name)
+
+    {events, rest}
+  end
+
+  ## The snapshot
+
+  defp fetch(%{fetch: nil} = state) do
+    req = request(state, :rpc)
+    domains = snapshot_domains(OnticWeb.DomainFocus.get())
+    %{state | fetch: Task.async(fn -> get_snapshot(req, domains) end), again?: false}
+  end
+
+  defp fetch(state), do: %{state | again?: true}
+
+  @doc false
+  # One snapshot read, of `domains` alone when given: the decoded map, or
+  # why it failed.
+  def get_snapshot(req, domains \\ nil) do
+    params = if domains, do: [domains: domains], else: []
+
+    case Req.get(req, url: "/peer/v1/snapshot", params: params) do
+      {:ok, %Req.Response{status: 200, body: body}} when byte_size(body) > @snapshot_max ->
+        {:error, :degraded,
+         "Its snapshot is #{div(byte_size(body), 1024)} KiB, over the #{div(@snapshot_max, 1024)} KiB Ontic reads."}
+
+      {:ok, %Req.Response{status: 200, body: body}} ->
+        case Jason.decode(body) do
+          {:ok, %{} = snapshot} -> {:ok, snapshot}
+          _other -> {:error, :degraded, "It sent a snapshot Ontic could not read."}
+        end
+
+      {:ok, %Req.Response{status: status}} when status in [401, 403] ->
+        {:error, :auth_error, :refused}
+
+      {:ok, %Req.Response{status: status}} ->
+        {:error, :degraded, "It answered #{status} when Ontic asked what it is doing."}
+
+      {:error, exception} ->
+        {:error, :down, Exception.message(exception)}
+    end
+  end
+
+  defp fetched(state, {:ok, snapshot}) do
+    was_online? = state.online?
+
+    state =
+      %{state | online?: true, attempt: 0, failure: nil}
+      |> cancel(:grace)
+      |> cancel(:timer)
+
+    now = DateTime.utc_now()
+
+    Store.update(state.name, fn peer ->
+      Map.merge(peer, %{
+        status: :online,
+        snapshot: snapshot,
+        error: nil,
+        failed_at: nil,
+        last_seen_at: now
+      })
+    end)
+
+    Ontic.Fleet.RemoteNotify.on_snapshot(state.name, snapshot)
+
+    state = state |> seen(now) |> announce(:snapshot) |> back_online(was_online?)
+    if state.again?, do: {:noreply, fetch(state)}, else: {:noreply, state}
+  end
+
+  defp fetched(state, {:error, :degraded, why}) do
+    state =
+      %{state | online?: false, failure: {:degraded, why}}
+      |> publish(:degraded, why)
+      |> schedule_degraded()
+
+    {:noreply, state}
+  end
+
+  defp fetched(state, {:error, :auth_error, _refused}),
+    do: {:noreply, failed(state, :auth_error, refused_line(state.name))}
+
+  defp fetched(state, {:error, :down, why}),
+    do: {:noreply, dropped(%{state | stderr: keep_tail(state.stderr <> "\n" <> why)})}
+
+  defp schedule_degraded(state) do
+    backoff = cfg(:backoff, @backoff)
+    delay = Enum.at(backoff, min(state.attempt, length(backoff) - 1))
+    state = cancel(state, :timer)
+    %{state | timer: Process.send_after(self(), :retry_fetch, delay), attempt: state.attempt + 1}
+  end
+
+  # instances.last_seen_at, written at most every 5 minutes.
+  defp seen(state, now) do
+    mono = System.monotonic_time(:millisecond)
+
+    if state.seen_at == nil or mono - state.seen_at >= cfg(:seen_every_ms, @seen_every_ms) do
+      try do
+        Repo.update_all(from(i in Instance, where: i.name == ^state.name and not i.self),
+          set: [last_seen_at: now]
+        )
+      rescue
+        error -> Logger.warning("Could not note when #{state.name} was seen: #{inspect(error)}")
+      end
+
+      %{state | seen_at: mono}
+    else
+      state
+    end
+  end
+
+  ## The outbox
+
+  # Back online, every message queued here for the peer is due now.
+  defp back_online(state, true), do: state
+
+  defp back_online(state, false) do
+    Outbox.wake!(state.name)
+    push(state)
+  end
+
+  defp push(%{online?: true} = state), do: drain(state, :push)
+  defp push(state), do: state
+
+  # One drain at a time: a push or pull asked for while one runs goes after it.
+  defp drain(%{handle: nil} = state, _kind), do: state
+
+  defp drain(%{drain: nil} = state, kind) do
+    name = state.name
+    req = if kind == :pull, do: request(state, :rpc)
+    %{state | drain: Task.async(fn -> drain_outbox(name, kind, req) end)}
+  end
+
+  defp drain(state, kind), do: %{state | drain_more: Enum.uniq(state.drain_more ++ [kind])}
+
+  defp drain_outbox(name, :push, _req), do: Outbox.push(name)
+
+  defp drain_outbox(name, :pull, req) do
+    case Outbox.pull(name, req) do
+      :ok -> :ok
+      {:error, why} -> Logger.warning("Could not take messages from #{name}: #{why}")
+    end
+
+    nil
+  end
+
+  defp drained(state, next_at) do
+    state = retry_at(state, next_at)
+
+    case state.drain_more do
+      [] -> state
+      [:push | rest] -> push(%{state | drain_more: rest})
+      [kind | rest] -> drain(%{state | drain_more: rest}, kind)
+    end
+  end
+
+  defp retry_at(state, %DateTime{} = at) do
+    state = cancel(state, :drain_timer)
+    wait = max(DateTime.diff(at, DateTime.utc_now(), :millisecond), 1_000)
+    %{state | drain_timer: Process.send_after(self(), :drain, wait)}
+  end
+
+  defp retry_at(state, _none), do: state
+
+  ## The store and the topic
+
+  defp publish(state, status, why) do
+    before = Store.get(state.name)
+    now = DateTime.utc_now()
+
+    Store.update(state.name, fn peer ->
+      Map.merge(peer, %{
+        status: status,
+        error: why,
+        failed_at: if(status == :online, do: nil, else: peer[:failed_at] || now)
+      })
+    end)
+
+    if before && {before[:status], before[:error]} != {status, why},
+      do: announce(state, :status),
+      else: state
+  end
+
+  defp announce(state, kind) do
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:fleet_changed, state.name, kind})
+    state
+  end
+
+  defp request(state, kind) do
+    [
+      base_url: "http://127.0.0.1",
+      retry: false,
+      decode_body: false,
+      headers: [
+        {"authorization", "Bearer " <> state.key},
+        {"x-ontic-peer", Ontic.Instances.name()}
+      ]
+    ]
+    |> Keyword.merge(state.transport.req_options(state.handle, kind))
+    |> Keyword.merge(Ontic.Env.get(:req_options, []))
+    |> Req.new()
+    |> Req.Request.put_private(:ontic_fleet, {self(), state.gen})
+  end
+
+  defp keep_tail(text) when byte_size(text) > @stderr_max,
+    do: binary_part(text, byte_size(text) - @stderr_max, @stderr_max)
+
+  defp keep_tail(text), do: text
+
+  defp last_line(text) do
+    case String.split(text, ~r/\R/, trim: true) do
+      [] -> nil
+      lines -> lines |> List.last() |> String.trim()
+    end
+  end
+
+  defp cfg(key, default), do: Keyword.get(Ontic.Env.get(Ontic.Fleet, []), key, default)
+end

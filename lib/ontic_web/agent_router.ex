@@ -1,0 +1,175 @@
+defmodule OnticWeb.AgentRouter do
+  @moduledoc """
+  Routes on the agent endpoint (127.0.0.1:4849). `/healthz` needs no
+  credential and logs nothing, at any level. `/mcp` sits behind
+  `OnticWeb.Agent.SessionBearer`, the per-session bearer. `/gate` and
+  `/gate/hello` check the same bearer against the session's in-memory gate
+  row (`OnticWeb.Agent.GateController`), so the gate's hot path runs no
+  query. Every `/ops` route
+  sits behind `require_ops_key/2`, which takes the bearer in ops.key under
+  `Ontic.Paths.config_dir/0` (`Ontic.Ops.Key`). Every `/peer/v1` route
+  sits behind `OnticWeb.Peer.PeerAuth` with the operator scope, so another
+  of the owner's machines reads this one through its SSH tunnel
+  (ontic.decision.fleet_transport), the owner sends their decisions, worker
+  actions and thread messages from it, and an agent's peer key gets 403,
+  except
+  `/peer/v1/agent`, which takes only the agent keys
+  (`OnticWeb.Peer.AgentController`), so the operator key gets 403 there.
+  """
+
+  use OnticWeb, :router
+
+  pipeline :ops do
+    plug :require_ops_key
+  end
+
+  pipeline :peer_operator do
+    plug :require_peer_operator
+  end
+
+  pipeline :peer_agent do
+    plug OnticWeb.Peer.PeerAuth, allow: [:agent_work, :agent_personal]
+  end
+
+  pipeline :mcp do
+    plug OnticWeb.Agent.SessionBearer
+  end
+
+  scope "/", OnticWeb do
+    get "/healthz", HealthController, :show, log: false
+  end
+
+  # Agents' MCP server (ontic.tools): POST answers JSON-RPC behind the
+  # session bearer; GET answers 405. GET /ship/caller returns the
+  # authenticated calling session and active turn for self-hosted ships.
+  # Tool arguments stay out of the request log.
+  scope "/", OnticWeb.Agent do
+    pipe_through :mcp
+
+    post "/mcp", McpController, :rpc, log: false
+    get "/mcp", McpController, :stream, log: false
+    get "/ship/caller", ShipController, :caller, log: false
+  end
+
+  # The irreversible floor (ontic.runtime.floor): warden's ontic-gate guard
+  # and SessionStart hook. Calls stay out of the request log.
+  scope "/", OnticWeb.Agent do
+    post "/gate", GateController, :check, log: false
+    post "/gate/hello", GateController, :hello, log: false
+  end
+
+  scope "/ops", OnticWeb do
+    pipe_through :ops
+
+    get "/ping", OpsController, :ping
+    get "/turns", OpsController, :turns
+    get "/quiet", OpsController, :quiet
+    post "/look", OpsController, :look
+  end
+
+  # What another of the owner's machines reads of this one, and the decisions
+  # the owner sends from it (OnticWeb.Peer.OperatorController).
+  scope "/peer/v1", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/snapshot", ReadController, :snapshot
+    get "/events", ReadController, :events
+    get "/projects/:slug/truth", ReadController, :truth
+    post "/projects/:slug/truth/ack", ReadController, :ack
+    get "/projects/:slug", ReadController, :project
+    get "/sessions/:id", ReadController, :session
+    get "/tickets/:ref", ReadController, :ticket
+    post "/operator/approvals/:kind/:id", OperatorController, :approve
+
+    # The owner's worker actions from another machine (ontic.workers.remote_operator).
+    # A brief stays out of the request log.
+    post "/operator/workers/start", OperatorController, :start_worker, log: false
+    post "/operator/workers/stop", OperatorController, :stop_worker
+    post "/operator/workers/start_now", OperatorController, :start_now
+    post "/operator/workers/retry", OperatorController, :retry_worker
+
+    # The owner's PR watch actions from another machine (federated /prs).
+    post "/operator/pr_watches/check_now", OperatorController, :pr_watch_check_now
+    post "/operator/pr_watches/stop", OperatorController, :pr_watch_stop
+    post "/operator/pr_watches/watch", OperatorController, :pr_watch_start, log: false
+
+    # The owner's live threads from another machine (ontic.web.threads.req.remote_thread):
+    # a page, the live stream, and their sends, stops and permission picks.
+    # Message text stays out of the request log.
+    get "/operator/threads", OperatorController, :thread_choices, log: false
+    post "/operator/threads", OperatorController, :thread_create, log: false
+    get "/operator/threads/:slug", OperatorController, :thread, log: false
+    get "/operator/threads/:slug/stream", OperatorController, :thread_stream, log: false
+    post "/operator/threads/:slug/send", OperatorController, :thread_send, log: false
+    post "/operator/threads/:slug/cancel", OperatorController, :thread_cancel, log: false
+    post "/operator/threads/:slug/stop", OperatorController, :thread_stop
+    post "/operator/threads/:slug/permission", OperatorController, :thread_permission
+    post "/operator/threads/:slug/end", OperatorController, :thread_end
+  end
+
+  # What an agent on another of the owner's machines may do with this one's
+  # workers, under its agent key's domain (ontic.workers.remote_callers).
+  # Briefs and messages stay out of the request log.
+  scope "/peer/v1/agent", OnticWeb.Peer do
+    pipe_through :peer_agent
+
+    post "/workers/start", AgentController, :start, log: false
+    get "/workers/status", AgentController, :status, log: false
+    post "/workers/stop", AgentController, :stop, log: false
+    post "/workers/message", AgentController, :message, log: false
+    post "/messages/deliver", AgentController, :deliver, log: false
+
+    # Threads an agent there opens here or lists, and the sessions it reads
+    # (ontic.tools.thread_open, ontic.tools.status_threads,
+    # ontic.tools.remote_conversations).
+    get "/threads", AgentController, :list_threads, log: false
+    post "/threads", AgentController, :open_thread, log: false
+    get "/sessions/:id", AgentController, :session, log: false
+  end
+
+  # Messages agents here sent to the machine that asks, which it takes
+  # through its own peer process when this machine has none for it
+  # (OnticWeb.Peer.OutboxController). Bodies stay out of the request log.
+  scope "/peer/v1/outbox", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/pending", OutboxController, :pending, log: false
+    post "/ack", OutboxController, :ack, log: false
+  end
+
+  # A repo backfill on another of the owner's machines lists this one's Claude
+  # sessions of a repo and pulls them one at a time
+  # (OnticWeb.Peer.BackfillController). Paths and bytes stay out of the
+  # request log.
+  scope "/peer/v1/operator/backfill", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    post "/sessions", BackfillController, :sessions, log: false
+    post "/sessions/fetch", BackfillController, :fetch, log: false
+  end
+
+  @doc """
+  The ops bearer check every /ops route passes through. A missing, empty or
+  wrong bearer gets 401 and halts, so the route never runs.
+  """
+  @spec require_ops_key(Plug.Conn.t(), term()) :: Plug.Conn.t()
+  def require_ops_key(conn, _opts) do
+    case Ontic.Ops.Key.check(get_req_header(conn, "authorization")) do
+      :ok ->
+        conn
+
+      {:error, reason} ->
+        conn
+        |> put_status(:unauthorized)
+        |> json(%{error: reason})
+        |> halt()
+    end
+  end
+
+  @doc """
+  The peer operator bearer check every `/peer/v1` operator route passes through.
+  """
+  @spec require_peer_operator(Plug.Conn.t(), term()) :: Plug.Conn.t()
+  def require_peer_operator(conn, _opts),
+    do: OnticWeb.Peer.PeerAuth.call(conn, OnticWeb.Peer.PeerAuth.init(allow: [:operator]))
+end

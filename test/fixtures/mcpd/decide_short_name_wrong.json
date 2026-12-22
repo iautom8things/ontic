@@ -1,0 +1,25 @@
+{
+  "request": {
+    "body": {
+      "actor": "ontic-session-1",
+      "card": "ap_cccccccccccccccccccccccccc",
+      "confirm": "annex-stg",
+      "decision": "approve",
+      "digest": "sha256:92937ddb491900a757ef74d4296598e0643281326cad87d54b10b7a0b30ee2db"
+    },
+    "headers": {
+      "authorization": "Bearer {bearer}",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "path": "/ontic/cards/decide"
+  },
+  "response": {
+    "body": {
+      "error": "Type the target's short name to approve this card.",
+      "refusal": "short_name"
+    },
+    "content_type": "application/json; charset=utf-8",
+    "status": 422
+  }
+}

@@ -1,0 +1,324 @@
+defmodule Ontic.Runtime.Records do
+  @moduledoc """
+  Writes the session records (ontic.runtime.session.req.session_records):
+  the `sessions` row from launch, a write per status change, `ended_at`
+  and the end reason at the end, a `turns` row per turn with its seq, who
+  started it (another machine's agent by machine and name), its times, stop reason and usage, and the session's usage as
+  the sum of its turns'. `turn_tools` keeps the names of the tools in
+  flight for the handoff.
+
+  Records hold ids, times, status, usage and the pointer to the harness
+  session, never prompt, reply, thinking or tool text.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.Agents.Presence
+  alias Ontic.Compat.LegacyOwner
+  alias Ontic.Repo
+  alias Ontic.Runtime.Gate.Rows
+  alias Ontic.Runtime.{Asks, Launch}
+  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Tools.Tokens
+
+  @doc "Locks a live session and its open chat thread until the request or watch commits."
+  def lock_live_session(id) do
+    case Repo.one(from s in Session, where: s.id == ^id and s.status != :ended, lock: "FOR SHARE") do
+      %Session{kind: :chat, thread_id: thread_id} = session when is_binary(thread_id) ->
+        if Repo.one(
+             from t in Ontic.Threads.Thread,
+               where: t.id == ^thread_id and is_nil(t.archived_at),
+               select: t.id,
+               lock: "FOR SHARE"
+           ),
+           do: session
+
+      session ->
+        session
+    end
+  end
+
+  @doc "Inserts a session row at launch, status starting."
+  @spec create!(map()) :: Session.t()
+  def create!(attrs) do
+    {:ok, session} =
+      Repo.transaction(fn ->
+        struct!(Session, Map.merge(%{status: :starting, last_seq: 0}, attrs))
+        |> Map.update!(:end_reason, &LegacyOwner.end_reason/1)
+        |> Repo.insert!()
+        |> Ontic.Settings.pin!()
+      end)
+
+    session
+  end
+
+  @doc """
+  Applies one record effect of `Ontic.Runtime.Session.Core` to
+  `session`'s rows. Only `{:last_seq, n}` writes `last_seq`: the core
+  saves it ahead of the seqs it broadcasts.
+  """
+  @spec apply!(Session.t(), Ontic.Runtime.Session.Core.record()) :: :ok | :already_ended
+  def apply!(%Session{kind: :chat} = session, {:status, :ended, %{end_reason: :finished} = attrs}) do
+    finish_chat(session.id, fn -> write_status(session.id, :ended, attrs) end)
+  end
+
+  def apply!(session, {:status, status, attrs}) do
+    write_status(session.id, status, attrs)
+  end
+
+  def apply!(session, {:turn_started, turn}) do
+    Repo.insert!(
+      %Turn{
+        session_id: session.id,
+        project_id: session.project_id,
+        seq: turn.seq,
+        by: LegacyOwner.sender(turn.by),
+        sender_session_id: Map.get(turn, :sender_session_id),
+        sender_instance: Map.get(turn, :sender_instance),
+        sender_name: Map.get(turn, :sender_name),
+        via: Map.get(turn, :via),
+        started_at: turn.started_at
+      },
+      on_conflict: :nothing,
+      conflict_target: [:session_id, :seq]
+    )
+
+    :ok
+  end
+
+  def apply!(session, {:turn_ended, turn}) do
+    usage = turn.usage
+
+    {count, _} =
+      Repo.update_all(
+        from(t in Turn,
+          where: t.session_id == ^session.id and t.seq == ^turn.seq and is_nil(t.ended_at)
+        ),
+        set: [
+          ended_at: turn.ended_at,
+          stop_reason: turn.stop_reason,
+          usage: usage,
+          updated_at: DateTime.utc_now()
+        ]
+      )
+
+    if count == 1, do: sum_usage!(session.id), else: :ok
+  end
+
+  def apply!(session, {:pointer, info}) do
+    pointer =
+      %{
+        "harness" => to_string(session.harness),
+        "home" => Map.get(info, :home),
+        "id" => info.harness_session_id,
+        "store" => Map.get(info, :store)
+      }
+      |> Map.reject(fn {_k, v} -> is_nil(v) end)
+
+    update!(
+      session.id,
+      [
+        harness_session_id: info.harness_session_id,
+        pointer: pointer
+      ] ++
+        if(v = Map.get(info, :version), do: [binary_version: v], else: []) ++
+        case Map.get(info, :mcp) do
+          %{foreign: foreign} when is_list(foreign) -> [foreign_servers: foreign]
+          _ -> []
+        end
+    )
+  end
+
+  def apply!(session, {:tools, %{turn_seq: seq, tools: tools}}) do
+    now = DateTime.utc_now()
+
+    Repo.insert_all(
+      "turn_tools",
+      [
+        %{
+          id: Ecto.UUID.dump!(Ecto.UUID.generate(version: 7)),
+          session_id: Ecto.UUID.dump!(session.id),
+          turn_seq: seq,
+          tools: tools,
+          inserted_at: now,
+          updated_at: now
+        }
+      ],
+      on_conflict: [set: [turn_seq: seq, tools: tools, updated_at: now]],
+      conflict_target: [:session_id]
+    )
+
+    :ok
+  end
+
+  def apply!(session, {:last_seq, last_seq}), do: update!(session.id, last_seq: last_seq)
+  def apply!(session, {:mode, mode}), do: update!(session.id, mode: mode)
+
+  def apply!(session, {:foreign_servers, foreign}),
+    do: update!(session.id, foreign_servers: foreign)
+
+  @doc "The tools in flight in `session_id`'s last turn, as its last events showed them."
+  @spec tools_in_flight(String.t()) :: %{turn_seq: pos_integer(), tools: [String.t()]} | nil
+  def tools_in_flight(session_id) do
+    Repo.one(
+      from t in "turn_tools",
+        where: t.session_id == type(^session_id, Ecto.UUID),
+        select: %{turn_seq: t.turn_seq, tools: t.tools}
+    )
+  end
+
+  @doc """
+  Ends a session row that has no process: its open turn stops with the
+  reason, the row gets status ended, the reason and `ended_at`, its
+  thread is announced on the threads topic once the row reads ended
+  (`Ontic.Agents.Presence.announce/1`), and the Claude MCP config file
+  the session may have left in its cwd is deleted. Recovery, a harness
+  switch, a stop from /workers and a failed launch use it.
+  """
+  @spec end_row!(Session.t(), atom() | String.t(), DateTime.t()) :: :ok
+  def end_row!(%Session{kind: :helper} = session, :crashed, now) do
+    # The watcher may have read this helper before its parent settled it.
+    {:ok, ended} =
+      Repo.transaction(fn ->
+        if row =
+             Repo.one(
+               from s in Session,
+                 where: s.id == ^session.id and s.status != :ended,
+                 lock: "FOR UPDATE"
+             ) do
+          record_end!(row, :crashed, now)
+          row
+        end
+      end)
+
+    if ended, do: after_end(ended), else: :ok
+  end
+
+  def end_row!(%Session{kind: :chat} = session, :finished, now) do
+    finish_chat(session.id, fn ->
+      with :ok <- write_status(session.id, :ended, %{end_reason: :finished, ended_at: now}) do
+        end_open_turn!(session, "finished", now)
+      end
+    end)
+
+    Rows.close(session.id)
+    after_end(session)
+  end
+
+  def end_row!(session, reason, now) do
+    record_end!(session, reason, now)
+    after_end(session)
+  end
+
+  # A delayed shutdown may never reach process cleanup before the next boot.
+  defp finish_chat(id, write) do
+    {:ok, result} =
+      Repo.transaction(fn ->
+        # The end write locks the session before settlement locks its holds and items.
+        result = write.()
+        if result == :ok, do: Asks.settle([id])
+        Tokens.revoke(id)
+        result
+      end)
+
+    result
+  end
+
+  defp record_end!(session, reason, now) do
+    reason = LegacyOwner.end_reason(reason)
+    end_open_turn!(session, to_string(reason), now)
+    update!(session.id, status: :ended, end_reason: reason, ended_at: now)
+  end
+
+  defp after_end(session) do
+    Asks.withdraw_messages(session.id)
+    Presence.announce(session)
+    Launch.delete_mcp_config(session)
+  end
+
+  @doc "Stops the open turn of `session`, if any, with `stop_reason`."
+  @spec end_open_turn!(Session.t(), String.t(), DateTime.t()) :: :ok
+  def end_open_turn!(session, stop_reason, now) do
+    Repo.update_all(
+      from(t in Turn, where: t.session_id == ^session.id and is_nil(t.ended_at)),
+      set: [ended_at: now, stop_reason: stop_reason, updated_at: DateTime.utc_now()]
+    )
+
+    :ok
+  end
+
+  @doc "The open turn of `session_id`, if any."
+  @spec open_turn(String.t()) :: Turn.t() | nil
+  def open_turn(session_id) do
+    Repo.one(
+      from t in Turn,
+        where: t.session_id == ^session_id and is_nil(t.ended_at),
+        order_by: [desc: t.seq],
+        limit: 1
+    )
+  end
+
+  @doc "The newest turn of `session_id`, if any."
+  @spec last_turn(String.t()) :: Turn.t() | nil
+  def last_turn(session_id) do
+    Repo.one(
+      from t in Turn, where: t.session_id == ^session_id, order_by: [desc: t.seq], limit: 1
+    )
+  end
+
+  # The session's usage is its turns' usage added key by key, numbers
+  # only, summed in the one statement that writes it, so a turn's end
+  # never loads the session's turns.
+  defp sum_usage!(id) do
+    {1, _} =
+      Repo.update_all(
+        from(s in Session,
+          where: s.id == ^id,
+          update: [
+            set: [
+              usage:
+                fragment(
+                  """
+                  (SELECT coalesce(jsonb_object_agg(u.key, u.total), '{}'::jsonb)
+                   FROM (SELECT e.key, sum(e.value::numeric) AS total
+                         FROM turns t CROSS JOIN LATERAL jsonb_each(t.usage) e
+                         WHERE t.session_id = ? AND jsonb_typeof(e.value) = 'number'
+                         GROUP BY e.key) u)
+                  """,
+                  s.id
+                ),
+              updated_at: ^DateTime.utc_now()
+            ]
+          ]
+        ),
+        []
+      )
+
+    :ok
+  end
+
+  defp write_status(id, status, attrs) do
+    fields =
+      attrs
+      |> Map.take([:end_reason, :ended_at, :reset_at])
+      |> Map.to_list()
+      |> Keyword.replace_lazy(:end_reason, &LegacyOwner.end_reason/1)
+
+    live = from s in Session, where: s.id == ^id and s.status != :ended
+
+    case Repo.update_all(live, set: [status: status, updated_at: DateTime.utc_now()] ++ fields) do
+      {1, _} -> :ok
+      {0, _} -> :already_ended
+    end
+  end
+
+  defp update!(id, fields) do
+    fields = Keyword.replace_lazy(fields, :end_reason, &LegacyOwner.end_reason/1)
+
+    {1, _} =
+      Repo.update_all(from(s in Session, where: s.id == ^id),
+        set: Keyword.put(fields, :updated_at, DateTime.utc_now())
+      )
+
+    :ok
+  end
+end

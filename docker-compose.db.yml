@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:17
+    ports:
+      - "127.0.0.1:${ONTIC_DB_PORT:-55432}:5432"
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets: [admin]
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  data:
+secrets:
+  admin:
+    file: ${ONTIC_ADMIN_FILE:?Use ontic start --database compose}

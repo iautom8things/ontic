@@ -1,0 +1,117 @@
+defmodule OnticWeb.Layouts do
+  @moduledoc """
+  The root layout and the shell layout every page in `live_session :ontic`
+  renders (`app/1`). The root layout paints first from
+  `style#ontic-look-boot` and writes data-theme from the theme cookie, so
+  the first paint has the right look and theme with no inline script.
+  """
+  use OnticWeb, :html
+
+  import OnticWeb.ShellComponents
+
+  alias Ontic.Look.Cache
+
+  embed_templates "layouts/*"
+
+  @doc """
+  The shell around a page: the look's style element, the rail, the top
+  stack, main, the phone tab bar and More sheet, Annotate page
+  (`OnticWeb.PageSnap`) and the toasts, with the
+  page's own in the `toast` slot.
+
+  The top stack (#top-stack) holds the reconnect and default-look banners
+  above main, outside its scroll, so a banner takes the top slot and pushes
+  the page's sticky header down instead of covering it (docs/design/STYLE.md,
+  Placement). On a touch screen it pads by the status bar, and the shell pads by
+  the side insets in landscape; the Mac app's window takes neither (docs/design/STYLE.md, Phone shell). The toasts (`Surfaces.toasts/1`) come last, on the top layer
+  over every scrim and sheet. `dock` names what sits at the bottom of the
+  page: with the default `:tabbar` the toasts sit above the phone's tab bar
+  and at the bottom of the desk page; with `:composer` or `:save_bar` they
+  stand above the page's own dock, marked `data-band="bottom"`, so a toast
+  never covers the composer, its ask pill or a save button.
+
+  ## Examples
+
+      <Layouts.app flash={@flash} look={@look} nav_active={@nav_active} current_path={@current_path}>
+        <h1>Content</h1>
+      </Layouts.app>
+  """
+  attr :flash, :map, required: true
+  attr :look, :map, required: true, doc: "the Look hook's @look"
+  attr :nav_active, :any, default: nil, doc: "the Shell hook's @nav_active"
+  attr :current_path, :string, default: "/", doc: "the Shell hook's @current_path"
+  attr :waiting, :integer, default: 0
+  attr :chief_pick, :map, default: nil
+  attr :chords, :list, default: nil
+
+  attr :dock, :atom,
+    default: :tabbar,
+    values: [:tabbar, :composer, :save_bar],
+    doc: "what sits at the bottom of the page, which the toasts stand above"
+
+  attr :threads, :map,
+    default: nil,
+    doc: "the rail's thread rows by group; nil reads them (OnticWeb.Live.Shell.threads/0)"
+
+  slot :inner_block, required: true
+  slot :overlays
+  slot :toast, doc: "a page's own toasts, rendered in #toasts with the flash"
+
+  def app(assigns) do
+    ~H"""
+    <.look_style look={@look} />
+    <div id="shell" class="flex h-dvh touch:px-safe">
+      <.rail
+        nav_active={@nav_active}
+        look_version={@look.version}
+        waiting={@waiting}
+        threads={@threads}
+        chief_pick={@chief_pick}
+      />
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div id="top-stack" data-band="top" class="shrink-0 bg-canvas touch:pt-safe">
+          <.reconnect_banner />
+          <.default_look_banner :if={@look.default?} current_path={@current_path} />
+        </div>
+        <main
+          id="main"
+          class={[
+            "relative min-h-0 min-w-0 flex-1 overflow-auto",
+            not thread?(@nav_active) && "max-desk:pb-safe-tabbar"
+          ]}
+        >
+          {render_slot(@inner_block)}
+        </main>
+      </div>
+    </div>
+    <div id="page-overlays" class="contents">{render_slot(@overlays)}</div>
+    <.tabbar nav_active={@nav_active} waiting={@waiting} />
+    <.more_sheet
+      nav_active={@nav_active}
+      current_path={@current_path}
+      look_version={@look.version}
+      chief_pick={@chief_pick}
+      chords={@chords}
+    />
+    <.live_component module={OnticWeb.NewThread} id="shell-new-thread" />
+    <.live_component module={OnticWeb.PageSnap} id="page-snap-host" />
+    <.toasts flash={@flash} look_toast={@look.toast} dock={@dock}>
+      {render_slot(@toast)}
+    </.toasts>
+    """
+  end
+
+  defp thread?(:home), do: true
+  defp thread?({:thread, _slug}), do: true
+  defp thread?(_active), do: false
+
+  @doc """
+  The CSS the root layout paints first: the newest version's, or the seed's
+  when the request carries ?look=default.
+  """
+  @spec boot_css(map()) :: String.t()
+  def boot_css(assigns) do
+    default? = match?(%Plug.Conn{query_params: %{"look" => "default"}}, assigns[:conn])
+    Cache.current(default?: default?).css
+  end
+end

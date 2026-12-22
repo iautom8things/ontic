@@ -1,0 +1,114 @@
+Code.require_file("helpers.exs", __DIR__)
+
+defmodule Ontic.Workers.NotifyTest do
+  # async: false -- drives the global Workers.Server singleton
+  use Ontic.RuntimeCase, async: false
+
+  @moduletag :workers
+
+  import Ontic.WorkersHelpers
+
+  alias Ontic.{Repo, Runtime, Tools, ToolsHelpers, Workers}
+  alias Ontic.Runtime.Inbox
+  alias Ontic.Sessions.Session
+  alias Ontic.Watches.Watch
+
+  setup %{seeded: s} do
+    t = boards!(%{"triage" => [project: "triage", tickets: ~w(bw-9k1 bw-7q2 bw-3m8)]})
+    %{bearer: bearer, session: pm} = caller!(s.pm)
+    workers_supervisor!()
+    {:ok, t: t, bearer: bearer, pm: pm}
+  end
+
+  defp launched!(bearer, ref, args \\ %{}) do
+    answer = start_worker!(bearer, ref, args)
+    id = follow_idle!(answer["session_id"])
+    id
+  end
+
+  defp close!(id) do
+    :ok = Runtime.close(id)
+    await_status(id, :ended)
+    _ = :sys.get_state(Ontic.Workers.Server)
+  end
+
+  defp notices(pm), do: Enum.filter(Inbox.waiting(pm.id), &(&1.text =~ "Worker notice:"))
+
+  defp drain_notices do
+    _ = :sys.get_state(Workers.Server)
+    assert eventually(fn -> Task.Supervisor.children(Workers.Tasks) == [] end)
+  end
+
+  @tag spec: "ontic.workers.notify_starter"
+  test "each idle turn sends one notice and idle expiry adds none", %{bearer: bearer, pm: pm} do
+    id = launched!(bearer, "bw-9k1", %{"notify" => true})
+    assert eventually(fn -> length(notices(pm)) == 1 end)
+    assert [%{sender_session_id: ^id, via: "workers.notify", text: text}] = notices(pm)
+    assert text =~ "Worker notice: The bw-9k1 worker finished its turn and is idle."
+    assert %{status: :idle, turn_seq: 1} = Runtime.info(id)
+
+    send(Workers.Server, {:session, id, {:worker_idle, 1}})
+    send(Workers.Server, {:session, id, {:status, :idle}})
+    drain_notices()
+    assert length(notices(pm)) == 1
+
+    assert {:ok, _} =
+             call!(bearer, "workers.message", %{"ticket_ref" => "bw-9k1", "text" => "Follow up"})
+
+    await_status(id, :running)
+    await_status(id, :idle)
+    assert eventually(fn -> length(notices(pm)) == 2 end)
+    assert %{status: :idle, turn_seq: 2} = Runtime.info(id)
+
+    :ok = Runtime.end_session(id, :idle)
+    await_status(id, :ended)
+    drain_notices()
+    assert length(notices(pm)) == 2
+  end
+
+  @tag spec: "ontic.workers.notify_starter"
+  test "workers.start defaults notify to true and tells its starter once when it ends; notify false says nothing",
+       %{bearer: bearer, pm: pm} do
+    told = launched!(bearer, "bw-9k1")
+    quiet = launched!(bearer, "bw-7q2", %{"notify" => false})
+    assert worker!("bw-9k1").notify_starter and not worker!("bw-7q2").notify_starter
+
+    assert eventually(fn -> length(notices(pm)) == 1 end)
+    close!(told)
+    assert eventually(fn -> length(notices(pm)) == 2 end)
+    [_, %{text: text, sender_session_id: sender, via: via}] = notices(pm)
+    assert {sender, via} == {told, "workers.notify"}
+
+    assert text =~
+             "Worker notice: The bw-9k1 worker ended, its work finished. Still running from you: bw-7q2."
+
+    assert Workers.notify_starter("bw-9k1", {:ended, told, :finished}) == :ok
+    assert length(notices(pm)) == 2
+
+    close!(quiet)
+    assert Workers.notify_starter("bw-7q2", {:ended, quiet, :finished}) == :skipped
+    assert length(notices(pm)) == 2
+  end
+
+  @tag spec: "ontic.workers.notify_starter"
+  @tag spec: "ontic.workers.stop"
+  test "the starter stops a worker and its watches without another notice", %{
+    bearer: bearer,
+    pm: pm
+  } do
+    id = launched!(bearer, "bw-3m8", %{"notify" => true})
+    assert eventually(fn -> length(notices(pm)) == 1 end)
+    ctx = ToolsHelpers.ctx(Repo.get!(Session, id))
+
+    assert {:ok, %{watch: %{id: watch_id}}} =
+             Tools.call(ctx, "watches.create", %{"label" => "CI", "interval_seconds" => 120})
+
+    assert {:ok, %{"status" => "ended"}} =
+             call!(bearer, "workers.stop", %{"ticket_ref" => "bw-3m8"})
+
+    drain_notices()
+    assert Workers.notify_starter("bw-3m8", {:idle, id, 1}) == :skipped
+    assert length(notices(pm)) == 1
+    assert %Watch{status: :cancelled, end_reason: :worker_stopped} = Repo.get!(Watch, watch_id)
+  end
+end

@@ -1,0 +1,831 @@
+defmodule OnticWeb.UsageLive do
+  @moduledoc """
+  /usage (ontic.web.shell.req.usage_page): every harness profile's quota
+  windows from `Ontic.Usage.windows/1`, and what Ontic's sessions on this
+  Mac spent over 24 hours, 7 days or 30 days from `Ontic.Usage.Summary`,
+  under the domain focus, with the recent quota pauses.
+
+  The head says once when the limits were checked. Closest to a limit
+  follows native activity with up to three windows ranked by `Ontic.Usage.Pace`, then each
+  signed-in profile's windows sit side by side from `sm` up, and the
+  profiles agent-usage could not read fold into one closing line.
+
+  Both reads start on the connected mount through `assign_async/3`, so the
+  first paint runs no query and no command, and agent-usage never holds
+  the page. Refresh limits measures again past the 60 second cache, and
+  stays disabled with a spinner until the new limits land; a range
+  pick or a focus change reads the summary again.
+  """
+  use OnticWeb, :live_view
+
+  import OnticWeb.ShellComponents, only: [lamp: 1, page_head: 1, settings_page: 1]
+
+  alias Ontic.{Diagnose, Stamp, Usage}
+  alias Ontic.Usage.{Pace, Summary}
+  alias OnticWeb.{Glyphs, InstancesComponents}
+  alias Phoenix.LiveView.AsyncResult
+
+  @ranges %{"day" => :day, "week" => :week, "month" => :month}
+  @range_labels %{day: "24 hours", week: "7 days", month: "30 days"}
+
+  @impl Phoenix.LiveView
+  def mount(params, _session, socket) do
+    socket = assign(socket, range: :week, ctx: nil, selected: params["profile"])
+
+    socket =
+      if connected?(socket) do
+        socket |> load_windows([]) |> load_summary()
+      else
+        assign(socket, windows: AsyncResult.loading(), summary: AsyncResult.loading())
+      end
+
+    {:ok, socket}
+  end
+
+  @impl Phoenix.LiveView
+  def handle_event("range", %{"range" => range}, socket) do
+    case Map.fetch(@ranges, range) do
+      {:ok, range} -> {:noreply, socket |> assign(:range, range) |> load_summary()}
+      :error -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("refresh", _params, socket),
+    do: {:noreply, load_windows(socket, force: true)}
+
+  def handle_event("ctx_open", %{"row" => row} = params, socket) do
+    {:noreply, assign(socket, :ctx, usage_context(row, params, socket.assigns))}
+  end
+
+  def handle_event("ctx_close", _params, socket), do: {:noreply, assign(socket, :ctx, nil)}
+
+  defp usage_context("usage-by-project-" <> slug, params, %{summary: %{result: summary}}) do
+    with %{name: name} = row <-
+           Enum.find((summary && summary.by_project) || [], &((&1.slug || "none") == slug)) do
+      if row.slug do
+        row_context(params, name, [
+          %{
+            label: "Open project",
+            icon: "hero-arrow-right-mini",
+            navigate: "/projects/" <> row.slug
+          },
+          %{label: "Copy project name", icon: "hero-document-duplicate-mini", copy: name}
+        ])
+      else
+        row_context(params, "No project", [
+          %{label: "Copy total", icon: "hero-document-duplicate-mini", copy: tokens(row, :all)}
+        ])
+      end
+    end
+  end
+
+  defp usage_context("usage-pause-" <> id, params, %{summary: %{result: summary}}) do
+    with %{agent: agent} <- Enum.find((summary && summary.pauses) || [], &(&1.id == id)) do
+      path = "/sessions/" <> id
+
+      row_context(params, agent || "Quota pause", [
+        %{label: "Open session", icon: "hero-arrow-right-mini", navigate: path},
+        %{
+          label: "Copy session link",
+          icon: "hero-link-mini",
+          copy: OnticWeb.Endpoint.url() <> path
+        }
+      ])
+    end
+  end
+
+  defp usage_context("usage-by-profile-" <> _ = id, params, %{summary: %{result: summary}}) do
+    with %{} = row <-
+           Enum.find((summary && summary.by_profile) || [], &(profile_row_id(&1) == id)),
+         do: profile_context(params, row)
+  end
+
+  defp usage_context("usage-" <> _ = id, params, %{windows: %{result: harnesses}}) do
+    profiles = Enum.flat_map(harnesses || [], & &1.profiles)
+
+    profile =
+      Enum.find(profiles, fn profile ->
+        dom = dom_id(profile)
+
+        id in [dom, dom <> "-signed-out"] or
+          Enum.any?(Usage.limits(profile), &(closest_row_id(profile, &1) == id))
+      end)
+
+    if profile, do: profile_context(params, profile)
+  end
+
+  defp usage_context(_row, _params, _assigns), do: nil
+
+  defp profile_context(params, row) do
+    name = row.profile || (row.harness && harness_text(row.harness)) || "Usage"
+
+    row_context(
+      params,
+      name,
+      [
+        %{
+          label: "Open profiles",
+          icon: "hero-arrow-right-mini",
+          navigate: "/instances?tab=profiles"
+        },
+        row.profile &&
+          %{label: "Copy profile name", icon: "hero-document-duplicate-mini", copy: row.profile}
+      ]
+      |> Enum.reject(&is_nil/1)
+    )
+  end
+
+  defp profile_row_id(row),
+    do: "usage-by-profile-#{row.harness}-#{slug(row.profile)}-#{row.domain || "none"}"
+
+  @impl Phoenix.LiveView
+  def handle_info({:domain_focus_changed, _focus}, socket),
+    do: {:noreply, load_summary(socket)}
+
+  def handle_info({:ledger_changed, %{tables: tables}}, socket) do
+    {:noreply, if("profile_domains" in tables, do: load_windows(socket, []), else: socket)}
+  end
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp load_windows(socket, opts),
+    do: OnticWeb.Live.Shell.assign_windows(socket, :windows, fn -> Usage.windows(opts) end)
+
+  defp load_summary(socket) do
+    %{range: range, domain_focus: focus} = socket.assigns
+    focus = OnticWeb.DomainFocus.wall(focus)
+    assign_async(socket, :summary, fn -> {:ok, %{summary: Summary.load(range, focus)}} end)
+  end
+
+  @impl Phoenix.LiveView
+  def render(assigns) do
+    ~H"""
+    <Layouts.app
+      chief_pick={@chief_pick}
+      chords={@chords}
+      flash={@flash}
+      look={@look}
+      nav_active={@nav_active}
+      current_path={@current_path}
+      waiting={@waiting}
+    >
+      <.settings_page id="usage-page" active={@nav_active}>
+        <.page_head crumbs={@crumbs} show_current_crumb={false}>
+          <:description :if={checked_at(@windows)}>
+            <span id="usage-checked">Checked {Stamp.at(checked_at(@windows))}</span>
+          </:description>
+          <:actions>
+            <.button
+              id="usage-refresh"
+              intent={:secondary}
+              phx-click="refresh"
+              disabled={checking?(@windows)}
+              aria-busy={to_string(checking?(@windows))}
+            >
+              <%= if checking?(@windows) do %>
+                <.spinner size="md" /> Checking limits
+              <% else %>
+                <.icon name="hero-arrow-path" class="size-4" /> Refresh limits
+              <% end %>
+            </.button>
+          </:actions>
+        </.page_head>
+
+        <.row_menus
+          id="usage-menus"
+          rows="#usage-limits > li[data-profile-row], #usage-closest li, #usage-by-profile > li, #usage-by-project > li, #usage-pauses a, #usage-signed-out a"
+        >
+          <.activity summary={@summary} range={@range} />
+          <.limits windows={@windows} selected={@selected} />
+        </.row_menus>
+        <.row_context id="usage-ctx" ctx={@ctx} />
+      </.settings_page>
+    </Layouts.app>
+    """
+  end
+
+  defp unknown_limits?(harnesses) do
+    Enum.all?(
+      harnesses,
+      &(&1.error == "agent-usage is not on PATH" or (&1.error == nil and &1.profiles == []))
+    )
+  end
+
+  attr :windows, AsyncResult, required: true
+
+  attr :selected, :string, default: nil
+
+  defp limits(assigns) do
+    ~H"""
+    <.async_result :let={harnesses} assign={@windows}>
+      <:loading>
+        <p
+          id="usage-windows-loading"
+          class="flex items-center gap-2 px-1 text-body-sm text-graphite"
+        >
+          <.spinner /> Checking limits
+        </p>
+      </:loading>
+      <:failed :let={reason}>
+        <.failure id="usage-windows-failed" failure={problem("Reading the limits", reason)}>
+          Could not read the limits.
+        </.failure>
+      </:failed>
+      <p
+        :if={unknown_limits?(harnesses)}
+        id="usage-unknown"
+        class="mt-6 text-meta text-graphite"
+      >
+        Limits unknown. Session activity comes from Ontic. Limits require reports from agent-usage.
+      </p>
+      <.closest harnesses={harnesses} />
+      <section
+        :if={not unknown_limits?(harnesses)}
+        id="usage-windows"
+        aria-labelledby="usage-windows-title"
+        class="mt-8 grid gap-2"
+      >
+        <h2 id="usage-windows-title" class="px-1 text-meta font-semibold text-graphite">Limits</h2>
+        <ul id="usage-limits" class="divide-y divide-line rounded-xl border border-line bg-raised">
+          <%= for entry <- harnesses do %>
+            <li
+              :if={entry.error}
+              id={"usage-" <> Atom.to_string(entry.harness)}
+              class="px-4 py-3"
+            >
+              <.failure
+                id={"usage-" <> Atom.to_string(entry.harness) <> "-failed"}
+                failure={problem("Reading the #{harness_text(entry.harness)} limits", entry.error)}
+              >
+                <:title><.harness_name harness={entry.harness} /></:title>
+                Could not read these limits.
+              </.failure>
+            </li>
+            <.profile_limits
+              :for={profile <- signed_in(entry.profiles)}
+              profile={profile}
+              selected={@selected}
+            />
+          <% end %>
+        </ul>
+        <.signed_out_line profiles={Enum.flat_map(harnesses, &signed_out(&1.profiles))} />
+      </section>
+    </.async_result>
+    """
+  end
+
+  attr :harnesses, :list, required: true
+
+  # Up to three windows closest to a limit, from every profile, so the one
+  # that needs a look comes first (Ontic.Usage.Pace).
+  defp closest(assigns) do
+    windows = measured(assigns.harnesses)
+    assigns = assign(assigns, any?: windows != [], closest: Pace.closest(windows))
+
+    ~H"""
+    <section
+      :if={@any?}
+      id="usage-closest"
+      aria-labelledby="usage-closest-title"
+      class="mt-5 grid gap-2"
+    >
+      <h2 id="usage-closest-title" class="px-1 text-meta font-semibold text-graphite">
+        Closest to a limit
+      </h2>
+      <p :if={@closest == []} id="usage-closest-calm" class="px-1 text-body-sm text-ink-2">
+        Reported limits have room.
+      </p>
+      <ol
+        :if={@closest != []}
+        class="divide-y divide-line rounded-xl border border-line bg-raised"
+      >
+        <li
+          :for={window <- @closest}
+          id={closest_row_id(window, window)}
+          tabindex="0"
+          data-level={Pace.level(window)}
+          class="grid gap-2 px-4 py-3"
+        >
+          <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <.harness_mark harness={window.harness} />
+              <.profile_tag profile={window.profile} domain={window.domain} />
+              <span class="text-body-sm font-semibold text-ink">{window_title(window)}</span>
+            </span>
+            <span class="ml-auto flex items-baseline gap-2">
+              <.state_word window={window} />
+              <span class="text-title font-semibold text-ink tabular-nums">
+                {percent(window.used)}
+              </span>
+            </span>
+          </div>
+          <.meter
+            :if={is_number(window.used) and window.state != :error}
+            id={closest_row_id(window, window) <> "-meter"}
+            label={window_name(window.window) <> " used"}
+            value={window.used}
+            mark={window.state == :ok && window.elapsed}
+            tone={Pace.tone(window)}
+            size={:md}
+          />
+          <p class="text-meta text-graphite">{window_line(window)}</p>
+        </li>
+      </ol>
+    </section>
+    """
+  end
+
+  attr :window, :map, required: true
+
+  defp state_word(assigns) do
+    ~H"""
+    <span
+      :if={Pace.status_words(@window)}
+      data-state-word
+      class={[
+        "text-meta font-semibold",
+        if(Pace.tone(@window) == :stuck, do: "text-stuck-ink", else: "text-ink")
+      ]}
+    >
+      {Pace.status_words(@window)}
+    </span>
+    """
+  end
+
+  attr :profile, :map, required: true
+
+  attr :selected, :string, default: nil
+
+  defp profile_limits(assigns) do
+    assigns =
+      assign(assigns,
+        id: dom_id(assigns.profile),
+        limits: Usage.visible_limits(assigns.profile),
+        credits: Usage.credits(assigns.profile),
+        current: OnticWeb.Inspector.key(assigns.profile) == assigns.selected
+      )
+
+    # The state word sits once, on the window it belongs to, never again
+    # on the profile's head line.
+    ~H"""
+    <li
+      id={@id}
+      data-profile-row
+      tabindex="0"
+      aria-current={@current && "true"}
+      class={[current_bar(:row), "grid gap-3 px-4 py-3"]}
+    >
+      <.reveal :if={@current} id="usage-reveal" target={@id} key={@id} />
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <.harness_name harness={@profile.harness} />
+        <.profile_tag profile={@profile.profile} domain={@profile.domain} />
+        <.row_menu_button id={@id <> "-more"} class="ml-auto desk:hidden" />
+      </div>
+      <p
+        :if={is_nil(@profile.error) and @limits == [] and @credits == []}
+        class="text-meta text-graphite"
+      >
+        {Ontic.Agents.Presence.word(:idle)}
+      </p>
+      <div :if={@limits != []} class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+        <div
+          :for={window <- @limits}
+          id={window_id(@id, window)}
+          data-state={window.state}
+          class="grid content-start gap-1.5"
+        >
+          <div class="flex items-baseline gap-2 text-body-sm">
+            <span class="font-semibold text-ink">
+              {window_title(window)}
+            </span>
+            <span class="text-ink-2 tabular-nums">{used_words(window)}</span>
+            <span class="ml-auto"><.state_word window={window} /></span>
+          </div>
+          <.meter
+            :if={is_number(window.used) and window.state != :error}
+            id={window_id(@id, window) <> "-meter"}
+            label={window_name(window.window) <> " used"}
+            value={window.used}
+            mark={window.state == :ok && window.elapsed}
+            tone={Pace.tone(window)}
+          />
+          <p class="text-meta text-graphite">{window_line(window)}</p>
+        </div>
+      </div>
+      <p
+        :for={extra <- @credits}
+        :if={extra.detail != ""}
+        class="text-meta text-graphite"
+      >
+        <span class="font-semibold text-ink-2">{sentence(extra.limit)}</span>
+        <span>{extra.detail}</span>
+      </p>
+    </li>
+    """
+  end
+
+  attr :profiles, :list, required: true
+
+  # Profiles agent-usage could not read fold into one line, each tag a
+  # link to where they sign in.
+  defp signed_out_line(assigns) do
+    ~H"""
+    <p
+      :if={@profiles != []}
+      id="usage-signed-out"
+      class="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-body-sm text-graphite"
+    >
+      <span>Limits unknown for</span>
+      <.link
+        :for={profile <- @profiles}
+        id={dom_id(profile) <> "-signed-out"}
+        navigate="/instances?tab=profiles"
+        class="o-chip relative inline-flex items-center gap-1 rounded-md hover:bg-hover"
+      >
+        <.harness_mark harness={profile.harness} />
+        <.profile_tag profile={profile.profile} domain={profile.domain} />
+      </.link>
+    </p>
+    """
+  end
+
+  attr :summary, AsyncResult, required: true
+  attr :range, :atom, required: true
+
+  defp activity(assigns) do
+    ~H"""
+    <section id="usage-activity" aria-labelledby="usage-activity-title" class="mt-8 grid gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+        <h2 id="usage-activity-title" class="text-meta font-semibold text-graphite">
+          Activity on this Mac
+        </h2>
+        <.segmented
+          id="usage-range"
+          label="Range"
+          name="range"
+          value={@range}
+          on_pick="range"
+          wrap
+          options={[
+            %{value: :day, label: "24h"},
+            %{value: :week, label: "7d"},
+            %{value: :month, label: "30d"}
+          ]}
+        />
+      </div>
+      <.async_result :let={summary} assign={@summary}>
+        <:loading>
+          <p
+            id="usage-activity-loading"
+            class="flex items-center gap-2 px-1 text-body-sm text-graphite"
+          >
+            <.spinner /> Adding up the turns
+          </p>
+        </:loading>
+        <:failed :let={reason}>
+          <.failure id="usage-activity-failed" failure={problem("Adding up the turns", reason)}>
+            Could not add up the turns.
+          </.failure>
+        </:failed>
+        <p
+          :if={summary.by_profile == []}
+          id="usage-activity-empty"
+          class="px-1 text-body-sm text-graphite"
+        >
+          No turns on this Mac in the last {range_label(@range)}.
+        </p>
+        <div :if={summary.by_profile != []} class="grid gap-3">
+          <div class="grid gap-px overflow-hidden rounded-xl border border-line bg-line">
+            <%!-- On the phone Tokens takes its own row under Cost and Turns, so
+                 its breakdown toggle keeps its words. --%>
+            <dl id="usage-totals" class="grid grid-cols-2 gap-px sm:grid-cols-3">
+              <.total id="usage-total-cost" label="Cost" value={cost(summary.totals)} />
+              <.total
+                id="usage-total-tokens"
+                label="Tokens"
+                value={tokens(summary.totals, :all)}
+                class="order-last col-span-2 sm:order-none sm:col-span-1"
+              >
+                <.disclosure_button
+                  :if={summary.totals.reported?}
+                  id="usage-tokens-toggle"
+                  controls="usage-tokens-breakdown"
+                  display="grid"
+                  class="-ml-2.5 justify-self-start"
+                />
+              </.total>
+              <.total id="usage-total-turns" label="Turns" value={count(summary.totals.turns)} />
+            </dl>
+            <dl
+              :if={summary.totals.reported?}
+              id="usage-tokens-breakdown"
+              class="hidden grid-cols-2 gap-px sm:grid-cols-4"
+            >
+              <.total label="Uncached input" value={tokens(summary.totals, :input)} small />
+              <.total label="Cache read" value={tokens(summary.totals, :cache_read)} small />
+              <.total label="Cache write" value={tokens(summary.totals, :cache_write)} small />
+              <.total label="Output" value={tokens(summary.totals, :output)} small />
+            </dl>
+          </div>
+
+          <h3 class="mt-2 px-1 text-meta font-semibold text-graphite">By harness and profile</h3>
+          <ul
+            id="usage-by-profile"
+            class="divide-y divide-line rounded-xl border border-line bg-raised"
+          >
+            <li
+              :for={row <- summary.by_profile}
+              id={profile_row_id(row)}
+              tabindex="0"
+              class={[spend_row(), "relative max-desk:pr-16"]}
+            >
+              <span class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <.harness_name :if={row.harness} harness={row.harness} />
+                <.profile_tag :if={row.profile} profile={row.profile} domain={row.domain} />
+              </span>
+              <.spend row={row} />
+              <.row_menu_button
+                id={profile_row_id(row) <> "-more"}
+                class="absolute! top-1/2 right-2 -translate-y-1/2 desk:hidden"
+              />
+            </li>
+          </ul>
+
+          <h3 class="mt-2 px-1 text-meta font-semibold text-graphite">By project</h3>
+          <ul
+            id="usage-by-project"
+            class="divide-y divide-line rounded-xl border border-line bg-raised"
+          >
+            <li :for={row <- summary.by_project} id={"usage-by-project-" <> (row.slug || "none")}>
+              <.link
+                :if={row.slug}
+                navigate={"/projects/" <> row.slug}
+                class={[spend_row(), "min-h-(--o-row) hover:bg-hover"]}
+              >
+                <span class="flex min-w-0 flex-1 items-center gap-2 text-body-sm font-semibold">
+                  <span class="grid size-(--o-av-20) shrink-0 place-items-center" aria-hidden="true">
+                    <Glyphs.kind_glyph kind={:project} class="size-3.5" />
+                  </span>
+                  <span class="min-w-0 truncate text-ink">{row.name}</span>
+                  <.domain_tag :if={row.domain} domain={row.domain} />
+                </span>
+                <.spend row={row} />
+              </.link>
+              <div :if={!row.slug} class={spend_row()}>
+                <span class="flex min-w-0 flex-1 items-center gap-2 text-body-sm font-semibold">
+                  <span class="text-ink-2">No project</span>
+                </span>
+                <.spend row={row} />
+              </div>
+            </li>
+          </ul>
+        </div>
+
+        <.pauses pauses={summary.pauses} range={@range} />
+      </.async_result>
+    </section>
+    """
+  end
+
+  attr :id, :string, default: nil
+  attr :label, :string, required: true
+  attr :value, :string, required: true
+  attr :small, :boolean, default: false
+  attr :class, :any, default: nil
+  slot :inner_block
+
+  defp total(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class={[
+        "grid content-start gap-0.5 bg-raised px-4",
+        if(@small, do: "py-2.5", else: "py-3"),
+        @class
+      ]}
+    >
+      <dt class="text-meta text-graphite">{@label}</dt>
+      <dd class={[
+        "font-semibold text-ink tabular-nums",
+        if(@small, do: "text-body-sm", else: "text-title")
+      ]}>
+        {@value}
+      </dd>
+      {render_slot(@inner_block)}
+    </div>
+    """
+  end
+
+  attr :row, :map, required: true
+
+  # On the desk the turns, tokens and cost sit in fixed columns that line
+  # up down the card; on the phone they take a line of their own under the
+  # name.
+  defp spend(assigns) do
+    ~H"""
+    <span class="flex flex-wrap items-baseline gap-x-2 text-body-sm tabular-nums sm:contents">
+      <span data-turns class="text-graphite sm:w-22 sm:shrink-0 sm:text-right">
+        {plural(@row.turns, "turn")}
+      </span>
+      <span aria-hidden="true" class="text-graphite sm:hidden">·</span>
+      <%= if @row.reported? do %>
+        <span data-tokens class="text-ink sm:w-28 sm:shrink-0 sm:text-right">
+          {tokens(@row, :all)} tokens
+        </span>
+        <span :if={@row.cost_usd} aria-hidden="true" class="text-graphite sm:hidden">·</span>
+        <span data-cost class="font-semibold text-ink sm:w-22 sm:shrink-0 sm:text-right">
+          {@row.cost_usd && cost(@row)}
+        </span>
+      <% else %>
+        <span data-tokens class="text-graphite sm:w-54 sm:shrink-0 sm:text-right">
+          Tokens and cost not reported
+        </span>
+      <% end %>
+    </span>
+    """
+  end
+
+  defp spend_row,
+    do: "flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-4"
+
+  attr :pauses, :list, required: true
+  attr :range, :atom, required: true
+
+  defp pauses(assigns) do
+    ~H"""
+    <section id="usage-pauses" aria-labelledby="usage-pauses-title" class="mt-5 grid gap-2">
+      <h3 id="usage-pauses-title" class="px-1 text-meta font-semibold text-graphite">
+        Quota pauses on this Mac
+      </h3>
+      <p :if={@pauses == []} id="usage-pauses-empty" class="px-1 text-body-sm text-graphite">
+        No quota pauses in the last {range_label(@range)}.
+      </p>
+      <ul :if={@pauses != []} class="divide-y divide-line rounded-xl border border-line bg-raised">
+        <li :for={pause <- @pauses}>
+          <.link
+            navigate={"/sessions/" <> pause.id}
+            id={"usage-pause-" <> pause.id}
+            data-state={if(pause.cleared?, do: "cleared", else: "paused")}
+            class="flex min-h-(--o-row-lg) flex-col gap-1 px-4 py-2.5 hover:bg-hover"
+          >
+            <span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+              <span class="flex min-w-0 items-center gap-2">
+                <.agent_mark mark={pause.mark} size={20} />
+                <span class="text-body-sm font-semibold break-words text-ink">
+                  {pause.agent || "Unknown agent"}
+                </span>
+              </span>
+              <span :if={pause.harness} aria-hidden="true" class="text-graphite">·</span>
+              <.harness_name :if={pause.harness} harness={pause.harness} />
+              <.profile_tag :if={pause.profile} profile={pause.profile} domain={pause.domain} />
+              <.lamp :if={pause.cleared?} kind="done" variant={:text} class="sm:ml-auto">
+                Cleared
+              </.lamp>
+              <.lamp :if={!pause.cleared?} kind="quiet" variant={:pill} class="sm:ml-auto">
+                Paused
+              </.lamp>
+            </span>
+            <span class="text-meta text-graphite">
+              Paused {Stamp.at(pause.ended_at)}{reset_after(pause)}
+            </span>
+          </.link>
+        </li>
+      </ul>
+    </section>
+    """
+  end
+
+  # True while Refresh limits (or the first read) is measuring.
+  defp checking?(%AsyncResult{loading: loading}), do: loading not in [nil, false]
+
+  # The oldest check among the profiles read, so the head never claims
+  # fresher limits than the page shows.
+  defp checked_at(%AsyncResult{ok?: true, result: harnesses}) do
+    harnesses
+    |> Enum.flat_map(& &1.profiles)
+    |> Enum.map(& &1.fetched_at)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.min(DateTime, fn -> nil end)
+  end
+
+  defp checked_at(_windows), do: nil
+
+  defp signed_in(profiles), do: Enum.reject(profiles, &signed_out?/1)
+  defp signed_out(profiles), do: Enum.filter(profiles, &signed_out?/1)
+  defp signed_out?(profile), do: profile.error != nil and profile.windows == []
+
+  # Every quota window that reports a percent, with its profile's names.
+  defp measured(harnesses) do
+    for entry <- harnesses,
+        profile <- entry.profiles,
+        window <- Usage.limits(profile),
+        window.state in [:ok, :blocked] and is_number(window.used) do
+      Map.merge(window, Map.take(profile, [:harness, :profile, :domain]))
+    end
+  end
+
+  ## Words
+
+  defp window_id(id, %{limit: "Third-party", window: name}), do: id <> "-third-party-" <> name
+  defp window_id(id, %{limit: "default"} = window), do: id <> "-" <> window.window
+
+  defp window_id(id, window),
+    do: id <> "-" <> Base.url_encode64(window.limit, padding: false) <> "-" <> window.window
+
+  defp window_title(%{limit: "default"} = w), do: window_name(w.window)
+
+  defp window_title(w) do
+    if String.downcase(to_string(w.limit)) == String.downcase(to_string(w.window)) do
+      window_name(w.window)
+    else
+      w.limit <> " · " <> window_name(w.window)
+    end
+  end
+
+  defp window_name("5h"), do: "5 hours"
+  defp window_name("7d"), do: "7 days"
+  defp window_name(other), do: sentence(other)
+
+  defp span_name("5h"), do: "the 5 hours"
+  defp span_name("7d"), do: "the week"
+  defp span_name(_other), do: "the window"
+
+  defp closest_row_id(profile, window),
+    do:
+      "usage-closest-" <>
+        window_id(InstancesComponents.profile_key(profile.harness, profile.profile), window)
+
+  defp percent(used) when is_number(used), do: "#{round(used)}%"
+  defp percent(_used), do: ""
+
+  defp used_words(%{state: :inactive}), do: "Not started"
+  defp used_words(%{state: :error}), do: "Could not read"
+  defp used_words(%{used: used}) when is_number(used), do: "#{round(used)}% used"
+  defp used_words(_window), do: "Not reported"
+
+  # Under a window's meter: how much of it has gone and when it resets,
+  # "21% of the week gone · resets on Thu at 09:00". The percent used
+  # sits once, above the meter.
+  defp window_line(%{state: :inactive}), do: "Starts with the next turn"
+
+  defp window_line(window) do
+    case gone_and_reset(window) do
+      [] -> "No reset time reported"
+      [first | rest] -> Enum.join([sentence(first) | rest], " · ")
+    end
+  end
+
+  defp gone_and_reset(window) do
+    gone =
+      if is_number(window.elapsed),
+        do: "#{round(window.elapsed)}% of #{span_name(window.window)} gone"
+
+    reset = with %DateTime{} = at <- window.ends_at, do: "resets " <> Stamp.at(at)
+    Enum.reject([gone, reset], &is_nil/1)
+  end
+
+  defp reset_after(%{reset_at: %DateTime{} = at, cleared?: true}), do: ", reset " <> Stamp.at(at)
+  defp reset_after(%{reset_at: %DateTime{} = at}), do: ", resets " <> Stamp.at(at)
+  defp reset_after(_pause), do: ""
+
+  defp range_label(range), do: Map.fetch!(@range_labels, range)
+
+  defp sentence(""), do: ""
+
+  defp sentence(text) do
+    text = text |> String.split(" (", parts: 2) |> hd()
+    {first, rest} = String.split_at(text, 1)
+    String.upcase(first) <> rest
+  end
+
+  defp plural(1, noun), do: "1 " <> noun
+  defp plural(n, noun), do: count(n) <> " " <> noun <> "s"
+
+  defp tokens(%{reported?: false}, _key), do: "Not reported"
+  defp tokens(row, :all), do: count(row.input + row.cache_read + row.cache_write + row.output)
+  defp tokens(row, key), do: count(Map.fetch!(row, key))
+
+  defp count(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000, 1)}M"
+  defp count(n) when n >= 10_000, do: "#{round(n / 1_000)}k"
+  defp count(n), do: Integer.to_string(n)
+
+  defp cost(%{cost_usd: cost}) when is_number(cost),
+    do: "$" <> :erlang.float_to_binary(cost / 1, decimals: 2)
+
+  defp cost(_row), do: "Not reported"
+
+  defp dom_id(profile), do: InstancesComponents.usage_anchor(profile.harness, profile.profile)
+
+  defp slug(nil), do: "none"
+  defp slug(name), do: String.replace(name, ~r/[^A-Za-z0-9_-]/, "-")
+
+  defp problem(what, reason) do
+    Diagnose.failure(
+      what: what,
+      error: if(is_binary(reason), do: reason, else: inspect(reason)),
+      at: DateTime.utc_now(),
+      modules: ["Ontic.Usage", "Ontic.Usage.Summary", "OnticWeb.UsageLive"],
+      page: "/usage"
+    )
+  end
+end

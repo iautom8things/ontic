@@ -1,0 +1,639 @@
+defmodule Ontic.Runtime.RecoveryTest do
+  # Recovery.run/2 over session rows that were live when the app stopped,
+  # with a recording launcher, and once through start_session/2 on the fake.
+  # async: false -- scans and recovers all sessions across the global SessionSupervisor
+  use Ontic.RuntimeCase, async: false
+
+  @moduletag :runtime
+
+  alias Ontic.{Agents, Domains, FakeHarness, Helpers, Repo, Runtime}
+  alias Ontic.Mcpd.Poller
+  alias Ontic.Runtime.{Asks, Inbox, Launch, Recovery, Records}
+  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Tools.Tokens
+
+  @now ~U[2026-12-04 09:10:00.000000Z]
+
+  defp row!(agent, attrs) do
+    version = Agents.current_version(agent)
+
+    Records.create!(
+      Map.merge(
+        %{
+          agent_id: agent.id,
+          agent_version_id: version.id,
+          kind: :chat,
+          harness: :claude,
+          model: version.model,
+          profile: version.profile,
+          domain: :work,
+          project_id: agent.project_id,
+          started_at: ~U[2026-12-04 08:00:00.000000Z]
+        },
+        attrs
+      )
+    )
+  end
+
+  defp mid_turn!(row, hsid \\ nil) do
+    pointer = if hsid, do: %{"harness" => "claude", "id" => hsid}, else: %{"harness" => "claude"}
+
+    Repo.update_all(from(s in Session, where: s.id == ^row.id),
+      set: [status: :running, harness_session_id: hsid, pointer: pointer]
+    )
+
+    Repo.insert!(%Turn{
+      session_id: row.id,
+      seq: 1,
+      by: :owner,
+      started_at: ~U[2026-12-04 09:00:00.000000Z]
+    })
+
+    Repo.reload!(row)
+  end
+
+  defp idle_since!(row, at) do
+    Repo.update_all(from(s in Session, where: s.id == ^row.id), set: [status: :idle])
+
+    Repo.insert!(%Turn{
+      session_id: row.id,
+      seq: 1,
+      by: :owner,
+      started_at: DateTime.add(at, -60, :second),
+      ended_at: at,
+      stop_reason: "end_turn"
+    })
+
+    Repo.reload!(row)
+  end
+
+  defp recorder do
+    test = self()
+
+    fn row ->
+      send(test, {:launched, row.id, row.harness_session_id})
+      {:ok, row.id}
+    end
+  end
+
+  defp ended(id), do: Repo.get!(Session, id) |> then(&{&1.status, &1.end_reason})
+
+  @tag spec: "ontic.helpers.restart_ends_helper"
+  @tag spec: "ontic.runtime.session.req.recovery"
+  test "boot delivers a single helper answer after turn completion but before idle", ctx do
+    recover_single_answer(ctx, :running)
+  end
+
+  @tag spec: "ontic.helpers.settle"
+  @tag spec: "ontic.runtime.session.req.recovery"
+  test "boot completes an offline settlement interrupted just after commit", ctx do
+    interrupted_settlement(ctx, :boot)
+  end
+
+  defp interrupted_settlement(%{seeded: s}, first, finish \\ :offline) do
+    now = DateTime.utc_now()
+    parent = row!(s.pm, %{status: :idle, profile: "work", started_at: now})
+    ctx = Ontic.ToolsHelpers.ctx(parent)
+    {:ok, _} = Registry.register(Runtime.Registry, {:session, parent.id}, parent.id)
+
+    attrs = %{
+      kind: :helper,
+      parent_session_id: parent.id,
+      project_id: parent.project_id,
+      profile: "work",
+      harness_session_id: "single",
+      pointer: %{"id" => "single"}
+    }
+
+    helper = row!(Agents.get("helper"), attrs) |> idle_since!(now)
+
+    historical =
+      row!(Agents.get("helper"), %{attrs | harness_session_id: "old"}) |> idle_since!(now)
+
+    Records.end_row!(historical, :finished, now)
+    hold = ask_hold!(helper, 581)
+    {:ok, side} = Inbox.put(helper.id, %{by: :owner, message_id: "side", text: "/btw Question"})
+    put_env(FakeHarness, history: [%{role: :assistant, text: "Saved answer."}])
+    count = Repo.aggregate(Ontic.Ledger.Change, :count)
+
+    # Stop at the real commit boundary, before any cleanup or delivery.
+    assert {:ok, {change, ended}} =
+             Helpers.commit_settlement(parent, ctx.actor, helper.id, finish)
+
+    assert ended.status == :ended
+    assert Repo.reload!(hold).status == :withdrawn
+    assert Helpers.owed?(ended)
+    assert [] = Inbox.waiting(helper.id)
+    refused = Repo.reload!(side)
+    assert is_nil(refused.text)
+    assert refused.delivered_at == refused.inserted_at
+    assert Repo.aggregate(Ontic.Ledger.Change, :count) == count + 1
+
+    boot = fn -> Recovery.boot(launcher: fn _ -> flunk("reopened ended helper") end) end
+    retry = fn -> Helpers.settle(ctx, helper.id) end
+    recovery = Task.async(if first == :boot, do: boot, else: retry)
+    assert_receive {:"$gen_call", from, {:message, message}}, 5_000
+    assert message.text =~ "Saved answer."
+    assert message.message_id == Helpers.answer_id(helper.id)
+    {:ok, _} = Inbox.put(parent.id, message)
+    GenServer.reply(from, :ok)
+    assert_receive {:"$gen_call", work, {:command, {:work, {:work_done, item}}}}, 5_000
+    assert item.work_id == Helpers.work_id(helper.id)
+    GenServer.reply(work, :ok)
+
+    case first do
+      :boot -> assert {helper.id, :settled} in Task.await(recovery)
+      :retry -> assert {:ok, %{change_id: nil}} = Task.await(recovery)
+    end
+
+    assert Repo.reload!(side) == refused
+    refute Helpers.owed?(ended)
+    assert {:ok, %{change_id: nil}} = retry.()
+    refute {helper.id, :settled} in boot.()
+    refute_received {:"$gen_call", _, {:message, _}}
+    assert Helpers.owed?(historical)
+    assert Repo.reload!(ended) == ended
+
+    assert Repo.get_by!(Ontic.Ledger.Change, reason: "helpers.settle " <> helper.id).id ==
+             change.id
+  end
+
+  defp recover_single_answer(%{seeded: s}, status) do
+    now = DateTime.utc_now()
+    parent = row!(s.pm, %{status: :idle, started_at: DateTime.utc_now()})
+    {:ok, _} = Registry.register(Runtime.Registry, {:session, parent.id}, parent.id)
+
+    helper =
+      row!(Agents.get("helper"), %{
+        kind: :helper,
+        parent_session_id: parent.id,
+        status: status,
+        harness_session_id: "single",
+        pointer: %{"id" => "single"}
+      })
+
+    Repo.insert!(%Turn{
+      session_id: helper.id,
+      seq: 1,
+      by: :peer,
+      started_at: DateTime.add(now, -60),
+      ended_at: now,
+      stop_reason: "end_turn"
+    })
+
+    put_env(FakeHarness, history: [%{role: :assistant, text: "Saved answer."}])
+    boot = Task.async(fn -> Recovery.boot(launcher: fn _ -> flunk("empty relaunch") end) end)
+    assert_receive {:"$gen_call", from, {:message, message}}, 5_000
+    assert message.text =~ "Saved answer."
+    assert message.message_id == Helpers.answer_id(helper.id)
+    {:ok, _} = Inbox.put(parent.id, message)
+    GenServer.reply(from, :ok)
+    assert_receive {:"$gen_call", work, {:command, {:work, {:work_done, item}}}}, 5_000
+    assert item.work_id == Helpers.work_id(helper.id)
+    GenServer.reply(work, :ok)
+    assert {helper.id, :finished} in Task.await(boot)
+    assert ended(helper.id) == {:ended, :finished}
+    refute Helpers.owed?(helper)
+    refute Helpers.answering?(helper.id)
+    assert Ontic.Ops.Quiet.report().quiet
+  end
+
+  @tag spec: "ontic.helpers.restart_ends_helper"
+  @tag spec: "ontic.deploy.req.ship_waits_for_quiet"
+  @tag spec: "ontic.runtime.session.req.helper_kind_and_effort"
+  test "boot delivers a crashed last seat once and quiet waits for the parent inbox", %{seeded: s} do
+    parent = row!(s.pm, %{status: :idle, started_at: DateTime.utc_now()})
+    cid = Ecto.UUID.generate()
+
+    seat = %{
+      kind: :helper,
+      parent_session_id: parent.id,
+      council_id: cid,
+      council_topic: "the plan",
+      status: :ended,
+      ended_at: DateTime.utc_now(),
+      end_reason: :crashed
+    }
+
+    helper = Agents.get("helper")
+    row!(helper, Map.merge(seat, %{council_position: 0, council_outcome: :ended}))
+    last = row!(helper, Map.merge(seat, %{council_position: 1, council_outcome: :running}))
+    refute Runtime.whereis(last.id)
+    assert %{quiet: false, waiting_on: ["1 helper running"]} = Ontic.Ops.Quiet.report()
+
+    {:ok, _} = Registry.register(Runtime.Registry, {:session, parent.id}, parent.id)
+    launcher = fn _ -> flunk("nothing to resume") end
+    boot = Task.async(fn -> Recovery.boot(launcher: launcher) end)
+    assert_receive {:"$gen_call", from, {:message, message}}, 5_000
+    assert message.text =~ "0 of 2 answered."
+    assert message.text =~ "it crashed"
+    refute Ontic.Ops.Quiet.report().quiet
+    {:ok, _} = Inbox.put(parent.id, message)
+    GenServer.reply(from, :ok)
+    assert {last.id, :settled} in Task.await(boot)
+    assert %{council_outcome: :ended, end_reason: :crashed} = Repo.reload!(last)
+    assert Ontic.Ops.Quiet.report().quiet
+    assert Recovery.boot(launcher: launcher) == [{parent.id, :live}]
+    assert Inbox.message_ids(parent.id) == [Ontic.Helpers.council_message_id(cid)]
+  end
+
+  @tag spec: "ontic.outbox.session_reconcile"
+  test "boot reconciles before the first relaunch and reconciles again after Recovery", %{
+    seeded: s
+  } do
+    row = s.pm |> row!(%{}) |> mid_turn!("old-harness-session")
+    client = Ontic.ScratchMcpd.stub!()
+    pid = start_supervised!({Poller, client: client, schedule: fn _delay -> :manual end})
+    :ok = Ontic.ScratchMcpd.allow(pid)
+
+    launcher = fn recovered ->
+      assert recovered.id == row.id
+
+      assert_receive {:mcpd, :ontic,
+                      %{path: "/ontic/sessions/reconcile", body: %{"active" => []}}}
+
+      {:ok, recovered.id}
+    end
+
+    assert Recovery.boot(launcher: launcher) == [{row.id, :resumed}]
+    assert :ok = Poller.poll()
+    assert_receive {:mcpd, :ontic, %{path: "/ontic/sessions/reconcile"}}
+  end
+
+  @tag spec: "ontic.runtime.session.req.recovery"
+  @tag spec: "ontic.runtime.session.scenario.recovery_by_kind"
+  test "each row recovers by its kind and state", %{seeded: s} do
+    put_env(Ontic.Runtime.Session, idle_ms: 1_800_000)
+
+    c1 = s.pm |> row!(%{}) |> mid_turn!("h-1")
+    w1 = s.worker |> row!(%{kind: :worker, ticket_ref: "TRI-42"}) |> mid_turn!()
+    x1 = s.extractor |> row!(%{kind: :extractor}) |> mid_turn!("h-x")
+    v1 = s.pm |> row!(%{kind: :eval}) |> mid_turn!("h-v")
+
+    c2 =
+      s.chief
+      |> row!(%{profile: "personal", domain: :personal, project_id: nil})
+      |> idle_since!(~U[2026-12-04 08:50:00.000000Z])
+
+    c3 = s.pm |> row!(%{}) |> idle_since!(~U[2026-12-04 08:20:00.000000Z])
+
+    outcomes = Recovery.run([c1, w1, x1, v1, c2, c3], recorder(), now: @now) |> Map.new()
+
+    assert outcomes == %{
+             c1.id => :resumed,
+             w1.id => :host_restarted,
+             x1.id => :host_restarted,
+             v1.id => :host_restarted,
+             c2.id => :live,
+             c3.id => :idle
+           }
+
+    assert_received {:launched, id, "h-1"}
+    assert id == c1.id
+    refute_received {:launched, _, _}
+
+    assert [%{text: text, by: :system}] = Inbox.waiting(c1.id)
+
+    assert text ==
+             "[Ontic: recovery]\n\nOntic restarted during your last turn. Continue where you left off."
+
+    for row <- [w1, x1, v1], do: assert(ended(row.id) == {:ended, :host_restarted})
+    assert ended(c3.id) == {:ended, :idle}
+    assert Repo.get!(Session, c2.id).status == :idle
+    assert Repo.get_by!(Turn, session_id: c1.id, seq: 1).stop_reason == "host_restarted"
+  end
+
+  @tag spec: "ontic.runtime.session.req.recovery"
+  @tag spec: "ontic.runtime.session.scenario.recovery_settles_asks"
+  @tag spec: "ontic.runtime.floor.ask_settles_on_end"
+  @tag spec: "ontic.runtime.floor.scenario.boot_settles_open_asks"
+  test "every open ask settles with the receipt and none of the held calls runs", %{seeded: s} do
+    c1 = s.pm |> row!(%{}) |> mid_turn!("h-1")
+    w1 = s.worker |> row!(%{kind: :worker, ticket_ref: "TRI-42"}) |> mid_turn!()
+    h50 = ask_hold!(c1, 50)
+    h51 = ask_hold!(w1, 51)
+
+    Recovery.run([c1, w1], recorder(), now: @now)
+
+    for hold <- [h50, h51] do
+      hold = Repo.reload!(hold)
+      assert {hold.status, hold.result} == {:withdrawn, Asks.receipt()}
+      item = hold_item(hold)
+      assert {item.status, item.receipt, item.offers} == {:settled, Asks.receipt(), []}
+    end
+  end
+
+  @tag spec: "ontic.runtime.session.req.beam_kill_leaves_nothing"
+  @tag spec: "ontic.visibility.claude_mcp_config_private"
+  test "every row is revoked, reaped and loses its MCP config before any row relaunches", %{
+    seeded: s
+  } do
+    cwd = Ontic.TestTmp.dir!("shared")
+    c1 = s.pm |> row!(%{cwd: cwd}) |> mid_turn!("h-1")
+    x1 = s.extractor |> row!(%{kind: :extractor, cwd: cwd}) |> mid_turn!("h-x")
+
+    c2 =
+      s.chief
+      |> row!(%{profile: "personal", domain: :personal, project_id: nil, cwd: cwd})
+      |> idle_since!(~U[2026-12-04 08:50:00.000000Z])
+
+    rows = [c1, x1, c2]
+    bearers = for row <- rows, do: row.id |> Tokens.issue() |> elem(1)
+    configs = for row <- rows, do: Launch.mcp_config_path(row.id)
+    File.mkdir_p!(Path.dirname(hd(configs)))
+    Enum.each(configs, &File.write!(&1, ~s({"Authorization": "Bearer ontic_test"})))
+    test = self()
+
+    launcher = fn row ->
+      bearers = Enum.map(bearers, &Tokens.session_for/1)
+      send(test, {:at_launch, row.id, bearers, Enum.map(configs, &File.exists?/1)})
+      {:ok, row.id}
+    end
+
+    assert Recovery.run(rows, launcher, now: @now) |> Map.new() ==
+             %{c1.id => :resumed, x1.id => :host_restarted, c2.id => :live}
+
+    assert_received {:at_launch, id, [:error, :error, :error], [false, false, false]}
+    assert id == c1.id
+    refute Enum.any?(configs, &File.exists?/1)
+
+    # A row ended with no process, as on a harness switch, loses its file too.
+    c3 = s.pm |> row!(%{cwd: cwd}) |> idle_since!(@now)
+    File.write!(Launch.mcp_config_path(c3.id), "{}")
+    :ok = Records.end_row!(c3, :harness_switched, @now)
+    refute File.exists?(Launch.mcp_config_path(c3.id))
+  end
+
+  @tag spec: "ontic.runtime.session.req.recovery"
+  test "sessions and Recovery start after the agent endpoint and stop before it" do
+    children = Ontic.Application.children(true)
+    at = fn match -> Enum.find_index(children, match) end
+
+    endpoint = at.(&(&1 == OnticWeb.AgentEndpoint))
+
+    sessions =
+      at.(&match?({DynamicSupervisor, [{:name, Ontic.Runtime.SessionSupervisor} | _]}, &1))
+
+    recovery = at.(&(&1 == Recovery))
+
+    assert endpoint < sessions
+    assert sessions < recovery
+  end
+
+  @tag spec: "ontic.domains.req.one_launch_path"
+  @tag spec: "ontic.domains.scn.recovery_rechecks"
+  test "a relaunch checks the domain rule again", %{log: log} do
+    %{agent: env_pm} = env_pm!()
+    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, "team"}, :personal)
+
+    row =
+      env_pm
+      |> row!(%{harness: :codex, profile: "team", domain: :personal})
+      |> mid_turn!("thr-1")
+
+    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, "team"}, :work)
+
+    assert [{_, :host_restarted}] =
+             Recovery.run([row], &Runtime.start_session(&1.agent_id, resume: &1), now: @now)
+
+    assert ended(row.id) == {:ended, :host_restarted}
+    assert FakeHarness.starts(log) == []
+    assert DynamicSupervisor.count_children(Ontic.Runtime.SessionSupervisor).active == 0
+  end
+
+  @tag spec: "ontic.runtime.session.req.inbox_survives_restart"
+  @tag spec: "ontic.runtime.session.scenario.inbox_survives_restart"
+  @tag spec: "ontic.runtime.session.req.seq_strictly_increases"
+  @tag spec: "ontic.runtime.session.scenario.seq_continues_after_resume"
+  test "a resumed session gets its waiting rows once, in order, and its seqs go on", %{
+    seeded: s,
+    log: log
+  } do
+    s1 = s.pm |> row!(%{cwd: Ontic.Paths.workdir("triage")}) |> mid_turn!("h-9")
+    Repo.update_all(from(x in Session, where: x.id == ^s1.id), set: [last_seq: 212])
+
+    {:ok, delivered} = Inbox.put(s1.id, %{message_id: "m-12", by: :owner, text: "done already"})
+    :ok = Inbox.delivered!(delivered.id)
+    {:ok, _} = Inbox.system(s1.id, "Hold h-31 approved. Run it now.", "hold decision")
+
+    assert [%{by: :system, text: "[Ontic: hold decision]\n\nHold h-31 approved. Run it now."}] =
+             s1.id |> Inbox.waiting() |> Enum.map(&Inbox.Row.message/1)
+
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(s1.id))
+
+    assert [{_, :resumed}] =
+             Recovery.run([Repo.reload!(s1)], &Runtime.start_session(&1.agent_id, resume: &1))
+
+    seqs =
+      for _ <- 1..3 do
+        assert_receive {:session, _, {:event, %{seq: seq}}}, 5_000
+        seq
+      end
+
+    assert seqs == [213, 214, 215]
+    assert eventually(fn -> length(FakeHarness.prompts(log)) == 2 end)
+
+    assert Enum.map(FakeHarness.prompts(log), & &1["text"]) == [
+             "[Ontic: hold decision]\n\nHold h-31 approved. Run it now.",
+             "[Ontic: recovery]\n\n" <> Recovery.continue_line()
+           ]
+
+    assert [%{"resume" => "h-9"}] = FakeHarness.starts(log)
+    await_status(s1.id, :idle)
+    assert Inbox.waiting(s1.id) == []
+
+    assert Repo.all(from r in Inbox.Row, where: r.session_id == ^s1.id and not is_nil(r.text)) ==
+             []
+  end
+
+  @tag spec: "ontic.deploy.req.ship_receipt"
+  @tag spec: "ontic.runtime.session.req.recovery"
+  test "Recovery holds a deploying chat session until its attempt finishes, blocks early starts, queues peer messages, and delivers one deploy receipt",
+       %{seeded: s} do
+    dir = Ontic.TestTmp.dir!("recovery-ship-hold")
+    state_dir = Path.join(dir, "state")
+    ship_dir = Path.join(state_dir, "ship")
+    File.mkdir_p!(Path.join(ship_dir, "attempts"))
+    put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, state_dir))
+
+    on_exit(fn -> Ontic.Ops.ShipReceipt.reset_for_test() end)
+
+    row = s.pm |> row!(%{}) |> mid_turn!("h-deploy-1")
+    deploy_id = Ecto.UUID.generate()
+    attempt_dir = Path.join([ship_dir, "attempts", deploy_id])
+    File.mkdir_p!(attempt_dir)
+    state_path = Path.join(attempt_dir, "state.json")
+
+    pending = %{
+      "version" => 1,
+      "deploy_id" => deploy_id,
+      "mode" => "ship",
+      "phase" => "verifying",
+      "controller_managed" => true,
+      "instance_id" => Ontic.Instances.Config.get(:id),
+      "source_boot_id" => "boot-old",
+      "caller_session" => row.id,
+      "caller_turn_seq" => 1,
+      "release" => "8b41d2f",
+      "target_sha" => "8b41d2f000000000000000000000000000000000",
+      "target_short_sha" => "8b41d2f",
+      "prev_release" => "3c9e1a7",
+      "prev_sha" => "3c9e1a7",
+      "started_at" => "2026-12-04T09:05:00Z",
+      "deadline_at" => "2026-12-04T09:25:00Z"
+    }
+
+    File.write!(state_path, Jason.encode!(pending))
+    File.chmod!(state_path, 0o600)
+
+    test_pid = self()
+
+    ship_opts = [
+      ship_dir: ship_dir,
+      poll_ms: 25,
+      job_alive?: fn _ -> false end,
+      serving_sha: "8b41d2f",
+      resumable?: fn _ -> true end,
+      on_resolved: fn sid, outcome -> send(test_pid, {:ship_resolved, sid, outcome}) end
+    ]
+
+    assert [{row_id, :awaiting_deploy}] =
+             Recovery.run([row], recorder(), now: @now, ship_opts: ship_opts)
+
+    assert row_id == row.id
+
+    # The watchdog may need longer than the old three-poll grace period.
+    for _ <- 1..4, do: send(Ontic.Ops.ShipReceipt, {:poll, {:chat, s.pm.id}})
+    _ = :sys.get_state(Ontic.Ops.ShipReceipt)
+    assert Ontic.Ops.ShipReceipt.held?({:chat, s.pm.id})
+    refute_receive {:launched, _, _}, 50
+
+    # Competing start_session is refused calmly while held
+    assert {:error, :deploy_verifying} = Runtime.start_session(s.pm)
+
+    # Peer/system message while held queues into the held session row instead of failing or starting another
+    assert :ok = Runtime.send_system(row.id, "Queued while verifying", "hold decision")
+
+    # Transition state.json to finished/verified
+    verified =
+      Map.merge(pending, %{
+        "phase" => "finished",
+        "outcome" => "verified",
+        "code" => 0,
+        "running_sha" => "8b41d2f",
+        "verified_pid" => 41_877,
+        "protocol_canary" => "ok",
+        "tailnet_smoke" => "passed",
+        "finished_at" => "2026-12-04T09:10:05Z"
+      })
+
+    File.write!(state_path, Jason.encode!(verified))
+
+    assert_receive {:ship_resolved, ^row_id, :resumed}, 2_000
+    assert_receive {:launched, ^row_id, "h-deploy-1"}, 2_000
+    refute Ontic.Ops.ShipReceipt.held?({:chat, s.pm.id})
+
+    waiting = Inbox.waiting(row.id)
+    assert Enum.any?(waiting, &(&1.via == "hold decision"))
+    assert Enum.any?(waiting, &(&1.message_id == "ship-" <> deploy_id and &1.via == "deploy"))
+  end
+
+  test "#7.2 idle or starting chat/worker with waiting inbox rows relaunches instead of idling out",
+       %{seeded: s} do
+    put_env(Ontic.Runtime.Session, idle_ms: 1_800_000)
+
+    stale_chat =
+      s.pm
+      |> row!(%{harness_session_id: "h-idle-wait", pointer: %{"id" => "h-idle-wait"}})
+      |> idle_since!(~U[2026-12-04 08:00:00.000000Z])
+
+    {:ok, _} = Inbox.put(stale_chat.id, %{by: :owner, message_id: "wait-1", text: "Deliver me"})
+
+    starting_worker =
+      s.worker
+      |> row!(%{
+        kind: :worker,
+        ticket_ref: "REC-WAIT-1",
+        status: :starting,
+        harness_session_id: "h-w-wait",
+        pointer: %{"id" => "h-w-wait"}
+      })
+
+    {:ok, _} =
+      Inbox.put(starting_worker.id, %{
+        by: :system,
+        from: %{via: "kickoff"},
+        message_id: "wait-w1",
+        text: "Start work"
+      })
+
+    outcomes = Recovery.run([stale_chat, starting_worker], recorder(), now: @now) |> Map.new()
+    assert outcomes == %{stale_chat.id => :resumed, starting_worker.id => :resumed}
+    assert_received {:launched, chat_id, "h-idle-wait"}
+    assert chat_id == stale_chat.id
+    assert_received {:launched, worker_id, "h-w-wait"}
+    assert worker_id == starting_worker.id
+  end
+
+  test "#7.2 / F4 continue_turn deduplicates recovery notices and preserves watch metadata", %{
+    seeded: s
+  } do
+    row = s.pm |> row!(%{}) |> mid_turn!("h-watch-rec")
+
+    {:ok, watch} =
+      Ontic.Watches.create(row, %{
+        "kind" => "timer",
+        "label" => "Check deploy",
+        "delay_seconds" => 600
+      })
+
+    watch_id = watch.id
+
+    Repo.update_all(
+      from(t in Turn, where: t.session_id == ^row.id and t.seq == 1),
+      set: [watch_id: watch_id, watch_run: 3, via: "watches"]
+    )
+
+    # First restart queues one recovery notice with watch metadata.
+    assert [{row_id, :resumed}] = Recovery.run([row], recorder(), now: @now)
+    assert row_id == row.id
+
+    assert [%{via: "recovery", attachments: %{"watch_id" => ^watch_id, "watch_run" => 3}}] =
+             Inbox.waiting(row.id)
+
+    # Simulate a second rapid restart mid-turn before the recovery prompt was delivered.
+    Repo.insert!(%Turn{
+      session_id: row.id,
+      seq: 2,
+      by: :system,
+      via: "recovery",
+      started_at: @now
+    })
+
+    assert [{^row_id, :resumed}] = Recovery.run([Repo.reload!(row)], recorder(), now: @now)
+    # Still only ONE undelivered recovery row — never stacked duplicates.
+    assert [%{via: "recovery"}] = Inbox.waiting(row.id)
+  end
+
+  test "#7.5 Recovery child_spec is :transient and isolate?: true isolates per-session failures",
+       %{
+         seeded: s
+       } do
+    assert %{restart: :transient} = Recovery.child_spec([])
+
+    good = s.pm |> row!(%{}) |> mid_turn!("h-good")
+
+    bad =
+      s.chief
+      |> row!(%{profile: "personal", domain: :personal, project_id: nil})
+      |> mid_turn!("h-bad")
+
+    launcher = fn row ->
+      if row.id == bad.id, do: raise("boom"), else: {:ok, row.id}
+    end
+
+    outcomes = Recovery.run([bad, good], launcher, now: @now, isolate?: true) |> Map.new()
+    assert outcomes[bad.id] == :error
+    assert outcomes[good.id] == :resumed
+  end
+end

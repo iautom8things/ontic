@@ -1,0 +1,144 @@
+defmodule Ontic.Jobs.Backup do
+  @moduledoc """
+  The nightly backup (ontic.deploy.req.nightly_backup). Oban's cron runs it at
+  03:30 the host local time (config/runtime.exs). It writes
+  `pg_dump -Fc ontic_prod` to nightly-<local date>.dump in
+  `Ontic.Paths.backups_dir/0`, then deletes nightly dumps beyond the newest 14.
+  A successful run also prunes orphan project uploads.
+
+  A failed dump deletes nothing and fails the job. The job never touches the
+  pre-<sha>.dump files bin/ontic-ship writes.
+
+  pg_dump connects as ontic_owner. Its password goes through a PGPASSFILE
+  that lives only for the dump, never through argv or PGPASSWORD.
+
+  Options, from `config :ontic, Ontic.Jobs.Backup`: `:pg_dump` (the
+  command), `:database`, `:username`, `:host`, `:port`, `:dir`,
+  `:keep`, `:dump_timeout` (20 minutes by default) and `:password_file`
+  (`false` for a cluster that trusts local connections). The job's
+  `"date"` arg replaces today's local date.
+  """
+
+  use Oban.Worker, queue: :default, max_attempts: 3
+
+  alias Ontic.Ops.Cmd
+  alias Ontic.Uploads
+
+  @nightly ~r/\Anightly-\d{4}-\d{2}-\d{2}\.dump\z/
+  @dump_timeout to_timeout(minute: 20)
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{args: args}) do
+    opts = Ontic.Env.get(__MODULE__, [])
+    dir = Keyword.get_lazy(opts, :dir, &Ontic.Paths.backups_dir/0)
+    File.mkdir_p!(dir)
+
+    with {:ok, _path} <- dump(Path.join(dir, "nightly-#{date(args)}.dump"), opts) do
+      rotate(dir, Keyword.get(opts, :keep, 14))
+      Uploads.prune_orphans()
+    end
+  end
+
+  defp date(%{"date" => date}), do: Date.from_iso8601!(date)
+  defp date(_args), do: :calendar.local_time() |> elem(0) |> Date.from_erl!()
+
+  defp dump(path, opts) do
+    partial = path <> ".partial"
+
+    with_password_file(opts, fn pgpass ->
+      args =
+        ["-Fc", "--no-password", "-f", partial] ++
+          connection_args(opts) ++ ["-d", Keyword.get(opts, :database, "ontic_prod")]
+
+      case run_dump(args, pgpass, opts) do
+        {:ok, {_output, 0}} ->
+          File.rename!(partial, path)
+          {:ok, path}
+
+        {:ok, {output, status}} ->
+          File.rm(partial)
+          {:error, "pg_dump exited #{status}: #{String.trim(output)}"}
+
+        {:error, reason} ->
+          File.rm(partial)
+          {:error, "pg_dump did not finish: #{reason}"}
+      end
+    end)
+  end
+
+  defp run_dump(args, pgpass, opts) do
+    pg_dump = Keyword.get(opts, :pg_dump, "pg_dump")
+    timeout = Keyword.get(opts, :dump_timeout, @dump_timeout)
+
+    # The shell changes only this process's environment, then exec keeps the
+    # same OS pid for pg_dump so the leaf runner can kill it on timeout.
+    script =
+      ~S(unset PGPASSWORD; if [ -n "$1" ]; then export PGPASSFILE="$1"; fi; shift; exec "$@")
+
+    Cmd.run_leaf("/bin/sh", ["-c", script, "pg_dump", pgpass, pg_dump | args],
+      timeout: timeout,
+      stderr_to_stdout: true
+    )
+  end
+
+  defp connection_args(opts) do
+    [
+      {"-U", Keyword.get(opts, :username, "ontic_owner")},
+      {"-h", Keyword.get(opts, :host, "localhost")},
+      {"-p", Keyword.get(opts, :port)}
+    ]
+    |> Enum.flat_map(fn
+      {_flag, nil} -> []
+      {flag, value} -> [flag, to_string(value)]
+    end)
+  end
+
+  # pg_dump reads ontic_owner's password from a PGPASSFILE (mode 600) that is
+  # removed once the dump ends.
+  defp with_password_file(opts, fun) do
+    case Keyword.get_lazy(opts, :password_file, fn ->
+           Path.join(Ontic.Paths.config_dir(), "ontic_owner.password")
+         end) do
+      false ->
+        fun.("")
+
+      file ->
+        password =
+          file
+          |> File.read!()
+          |> String.trim()
+          |> String.replace("\\", "\\\\")
+          |> String.replace(":", "\\:")
+
+        dir =
+          Keyword.get_lazy(opts, :runtime_dir, fn ->
+            Path.join(Ontic.Paths.state_dir(), "local/tmp")
+          end)
+
+        File.mkdir_p!(dir)
+        private = Path.join(dir, ".pgpass-#{Ecto.UUID.generate()}")
+        pgpass = Path.join(private, "pgpass")
+        File.mkdir!(private)
+
+        try do
+          File.chmod!(private, 0o700)
+          File.write!(pgpass, "", [:exclusive])
+          File.chmod!(pgpass, 0o600)
+          File.write!(pgpass, "*:*:*:*:#{password}\n")
+          fun.(pgpass)
+        after
+          File.rm(pgpass)
+          File.rmdir(private)
+        end
+    end
+  end
+
+  defp rotate(dir, keep) do
+    dir
+    |> File.ls!()
+    |> Enum.filter(&Regex.match?(@nightly, &1))
+    |> Enum.sort(:desc)
+    |> Enum.drop(keep)
+    |> Enum.each(&File.rm!(Path.join(dir, &1)))
+  end
+end

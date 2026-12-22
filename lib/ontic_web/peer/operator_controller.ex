@@ -1,0 +1,1208 @@
+defmodule OnticWeb.Peer.OperatorController do
+  @moduledoc """
+  The owner's decisions sent from another of their machines
+  (ontic.attention.remote_approvals), on the agent endpoint behind
+  `OnticWeb.Peer.PeerAuth` with the operator scope only: an agent's peer
+  key gets 403.
+
+  `POST /peer/v1/operator/approvals/:kind/:id` takes one decision on the
+  Waiting on you row `id` of `kind` here, through the same public calls
+  Home's taps make, with the ledger actor `{:owner, "peer:<name>"}`. The
+  body carries `idempotency_key`, `decision`, and as the decision needs
+  them `scope` (`once` or `session`), `note`, `confirm` (the short name a
+  high-risk mcpd card asks for), `digest`, `card` and `domain` (a board
+  proposal's).
+
+  Every decision but Deny carries the `digest` of the detail the owner saw
+  (`detail/1`, which the snapshot sends with each waiting item). A row
+  whose detail changed since answers 409, so nothing runs on a rendering
+  they did not see.
+
+  The rows Home settles rather than decides take `mark_handled` (a bw
+  ticket, a Slack conversation or a quota-ended turn, through
+  `Ontic.Attention.ack/2`), `settle` (a note, a conflict or an agent's
+  change, through `Ontic.Attention.settle/2`) and `restore` (an agent's
+  change, through `Ontic.Attention.agent_change/3`)
+  (ontic.attention.remote_home_actions).
+
+  A repeated `idempotency_key` answers what the first request answered,
+  from `Ontic.Fleet.Store`'s 10-minute cache, and runs nothing again. Past
+  the cache, a row already decided answers 200 with outcome `already`, so
+  a retry never decides twice. A card decision needs this machine's mcpd
+  connected (the snapshot's `capabilities.mcpd_cards`).
+
+  `POST /peer/v1/operator/workers/{start,stop,start_now,retry}` run
+  the owner's worker actions here (ontic.workers.remote_operator) through
+  `Ontic.Workers` with the same actor, so a start goes through
+  `Ontic.Runtime.start_session/2` and this machine's domain rule, cap and
+  one-worker rule. A start takes `ticket_ref`, or a brief (`mode` prompt,
+  `prompt`, `repo`, `project`, `title`, `name`), with `harness`, `model`,
+  `profile`, `target`, `stack` and `anyway` (past the cross-host
+  duplicate check). A Retry that names no pair runs on the pair this
+  machine's own Retry offers first (`OnticWeb.ThreadLive.Thread.retry/2`),
+  never the one that ended, and its answer names it as `pair`. Each
+  answers `Ontic.Workers`'s answer, or 422 with its words.
+
+  GET /peer/v1/operator/threads lists the default chat and projects
+  available to this peer. POST takes an optional project slug and returns
+  the new thread's slug and path. Both accept a comma-separated domains
+  filter that can only narrow the operator key's grant.
+
+  The thread routes open the owner's threads here from another machine
+  (ontic.web.threads.req.remote_thread), by the slug `/chat/:slug` takes:
+  `GET /peer/v1/operator/threads/:slug` reads a page of at most `limit`
+  entries (50, never over 200) before `before`, the cursor a page
+  answered (`OnticWeb.ThreadLive.Remote.page/2`). `GET
+  .../:slug/stream` sends server-sent events: `page`, the newest page,
+  first; then `entries` with each entry the session adds or changes and
+  what the work row says, `status` with the session's state and mode,
+  `unsaid`, `thread` after a permission or harness change, and a comment
+  heartbeat every 15 s. `POST .../send` (`text`, `message_id`) delivers
+  their message, starting the thread's session as their first message here
+  would; `.../stop` stops the running turn, `.../permission`
+  (`permission`, run_free or ask) saves Run free as their pick here would
+  and applies it to the live session, and `.../end` ends the session. The
+  ledger names them `{:owner, "peer:<name>"}`.
+  """
+  use OnticWeb, :controller
+
+  require Logger
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Attention, Holds, Pending, Repo, Workers}
+  alias Ontic.Attention.Row
+  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Holds.Hold
+  alias Ontic.Mcpd.Poller
+  alias Ontic.Projects.Project
+  alias Ontic.PrWatcher
+  alias Ontic.PrWatcher.Watch, as: PrWatch
+  alias Ontic.Sessions.Session
+  alias Ontic.Workers.{Tickets, Worker}
+  alias Ontic.Agents
+  alias Ontic.Runtime
+  alias Ontic.Runtime.Inbox
+  alias OnticWeb.FactComponents
+  alias OnticWeb.Peer.ReadController
+  alias OnticWeb.ThreadLive.Entries
+  alias OnticWeb.ThreadLive.Remote, as: RemoteThread
+  alias OnticWeb.ThreadLive.Thread
+
+  # What a peer's object draws of a hold's payload: an ask's call and
+  # offers, a held command and where it runs, a cross-domain message, a
+  # field change, a question's prompts, and a draft's text.
+  @payload_keys ~w(offers soft_limit crosses_project command input cwd sender target owner_target sender_domain target_domain text
+                   field to table body kind questions)
+
+  # What a peer's object draws of an mcpd card, with mcpd's digest of it.
+  @card_keys ~w(id digest risk short_name label reason body editor mount tool target
+                target_label title)
+
+  def approve(conn, %{"kind" => kind, "id" => id} = params) do
+    peer = conn.assigns.peer_name
+    idem = {:operator, peer, params["idempotency_key"]}
+
+    case params["idempotency_key"] && Store.idem_get(idem) do
+      {status, body} ->
+        reply(conn, status, body)
+
+      nil ->
+        {status, body} = decide(peer, kind, id, params)
+        if params["idempotency_key"] && status == 200, do: Store.idem_put(idem, {status, body})
+        reply(conn, status, body)
+    end
+  end
+
+  defp reply(conn, status, body), do: conn |> put_status(status) |> json(body)
+
+  ## Workers
+
+  @run ~w(harness model profile target board board_key)
+  @brief ~w(repo project title name)
+
+  def start_worker(conn, params) do
+    caller = operator(conn)
+
+    run =
+      for(key <- @run, do: {String.to_existing_atom(key), text(params[key])}) ++
+        [stack: stack(params["stack"]), anyway: params["anyway"] in [true, "true"]]
+
+    case {params["mode"], text(params["ticket_ref"]), text(params["prompt"])} do
+      {mode, ref, nil} when mode in [nil, "ticket"] and is_binary(ref) ->
+        if (Map.has_key?(params, "board") or Map.has_key?(params, "board_key")) and
+             (is_nil(run[:board]) or is_nil(run[:board_key])) do
+          worker_reply(conn, {:error, "Select a board and verify its key before starting."})
+        else
+          worker_reply(conn, Workers.start(caller, ref, run))
+        end
+
+      {mode, nil, prompt} when mode in [nil, "prompt"] and is_binary(prompt) ->
+        brief = for key <- @brief, do: {String.to_existing_atom(key), text(params[key])}
+        worker_reply(conn, Workers.start_brief(caller, prompt, run ++ brief))
+
+      _other ->
+        worker_reply(conn, {:error, "Name a bw ticket or write a brief."})
+    end
+  end
+
+  def stop_worker(conn, params) do
+    with {:ok, ref} <- ref(conn, params),
+         do: worker_reply(conn, Workers.stop(operator(conn), ref))
+  end
+
+  def start_now(conn, params) do
+    with {:ok, ref} <- ref(conn, params),
+         do: worker_reply(conn, Workers.start_now(operator(conn).actor, ref))
+  end
+
+  def retry_worker(conn, params) do
+    with {:ok, ref} <- ref(conn, params) do
+      case {text(params["harness"]), text(params["profile"])} do
+        {nil, nil} ->
+          worker_reply(conn, retry_elsewhere(operator(conn), ref))
+
+        {harness, profile} ->
+          worker_reply(
+            conn,
+            Workers.retry(operator(conn), ref, harness: harness, profile: profile)
+          )
+      end
+    end
+  end
+
+  # A Retry that names no pair runs on the pair this machine's own Retry
+  # offers first for the worker's last session (`Thread.retry/2`): never
+  # the pair that ended, most headroom first. The answer names it as `pair`.
+  defp retry_elsewhere(caller, ref) do
+    with %Worker{} = worker <- Workers.get(ref),
+         %Session{} = ended <- last_session(ref) do
+      project = worker.project_id && Repo.get(Project, worker.project_id)
+
+      case Thread.retry(%Thread{project: project, kind: :worker, slug: ref}, ended) do
+        %{allowed: [pair | _]} ->
+          with {:ok, answer} <-
+                 Workers.retry(caller, ref, harness: pair.harness, profile: pair.profile),
+               do: {:ok, Map.put(answer, :pair, pair.label)}
+
+        %{allowed: []} ->
+          {:error, "The domain rule allows no other profile for #{ref}."}
+      end
+    else
+      _none -> Workers.retry(caller, ref)
+    end
+  end
+
+  defp last_session(ref) do
+    Repo.one(
+      from s in Session,
+        where: s.kind == :worker and s.ticket_ref == ^ref and s.status == :ended,
+        order_by: [desc: s.inserted_at],
+        limit: 1
+    )
+  end
+
+  # The owner on the machine that sent the request, with no local session.
+  defp operator(conn),
+    do: %{
+      actor: {:owner, "peer:" <> conn.assigns.peer_name},
+      agent_id: nil,
+      session_id: nil,
+      project: nil
+    }
+
+  defp ref(conn, params) do
+    case text(params["ticket_ref"]) do
+      nil -> worker_reply(conn, {:error, "Name the worker's ticket."})
+      ref -> {:ok, ref}
+    end
+  end
+
+  defp worker_reply(conn, {:ok, answer}), do: json(conn, answer)
+  defp worker_reply(conn, {:error, message}), do: reply(conn, 422, %{error: message})
+
+  defp text(value) when is_binary(value) do
+    if String.trim(value) == "", do: nil, else: value
+  end
+
+  defp text(_value), do: nil
+
+  defp stack(value) when is_boolean(value), do: value
+  defp stack("true"), do: true
+  defp stack("false"), do: false
+  defp stack(_value), do: nil
+
+  ## PR Watches
+
+  def pr_watch_check_now(conn, %{"watch_id" => watch_id}) when is_binary(watch_id) do
+    with {:ok, watch} <- fetch_peer_pr_watch(conn, watch_id) do
+      case PrWatcher.check_now_watch(watch.id) do
+        :ok ->
+          json(conn, %{"status" => "queued", "watch_id" => watch.id})
+
+        {:error, :not_active} ->
+          reply(conn, 410, %{error: "That pull request watch is no longer active."})
+
+        {:error, :no_account} ->
+          reply(conn, 422, %{error: "No GitHub account is set for that domain."})
+
+        {:error, reason} ->
+          reply(conn, 422, %{error: inspect(reason)})
+      end
+    end
+  end
+
+  def pr_watch_check_now(conn, _params),
+    do: reply(conn, 422, %{error: "Name the pull request watch to check."})
+
+  def pr_watch_stop(conn, %{"watch_id" => watch_id}) when is_binary(watch_id) do
+    with {:ok, watch} <- fetch_peer_pr_watch(conn, watch_id) do
+      case PrWatcher.stop(watch.id) do
+        {:ok, stopped} ->
+          json(conn, %{"status" => "stopped", "watch_id" => stopped.id})
+
+        {:error, :not_found} ->
+          reply(conn, 410, %{error: "That pull request watch is already gone."})
+
+        {:error, reason} ->
+          reply(conn, 422, %{error: inspect(reason)})
+      end
+    end
+  end
+
+  def pr_watch_stop(conn, _params),
+    do: reply(conn, 422, %{error: "Name the pull request watch to stop."})
+
+  def pr_watch_start(conn, params) do
+    repo = text(params["repo"])
+    number = parse_positive_int(params["number"])
+    wake_on = if is_list(params["wake_on"]), do: Enum.filter(params["wake_on"], &is_binary/1)
+
+    with {:ok, target} <- parse_pr_target(params["target_kind"], params["target_ref"]),
+         true <- is_binary(repo),
+         {:ok, slug, _url_number} <- PrWatcher.parse_repo(repo),
+         :ok <- check_peer_domain(conn, PrWatcher.repo_domain(slug)),
+         {:ok, watch} <- PrWatcher.watch_for_target(target, repo, number, wake_on) do
+      json(conn, %{
+        "status" => "watching",
+        "watch_id" => watch.id,
+        "repo_slug" => watch.repo_slug,
+        "pr_number" => watch.pr_number
+      })
+    else
+      %Plug.Conn{} = halted ->
+        halted
+
+      false ->
+        reply(conn, 422, %{error: "Name a GitHub pull request or repository."})
+
+      :error ->
+        reply(conn, 422, %{error: "Name a GitHub pull request or repository."})
+
+      {:error, message} when is_binary(message) ->
+        reply(conn, 422, %{error: message})
+
+      {:error, _reason} ->
+        reply(conn, 422, %{error: "Could not start watching that pull request."})
+    end
+  end
+
+  defp fetch_peer_pr_watch(conn, watch_id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(watch_id),
+         %PrWatch{} = watch <- Repo.get(PrWatch, uuid),
+         :ok <- check_peer_domain(conn, watch.domain) do
+      {:ok, watch}
+    else
+      %Plug.Conn{} = halted -> halted
+      _ -> reply(conn, 410, %{error: "That pull request watch is already gone."})
+    end
+  end
+
+  defp check_peer_domain(conn, domain) do
+    if domain in (conn.assigns[:peer_domains] || []) do
+      :ok
+    else
+      reply(conn, 403, %{error: "This pull request watch is outside your allowed domains."})
+    end
+  end
+
+  defp parse_pr_target("agent", ref) when is_binary(ref) and ref != "", do: {:ok, {:agent, ref}}
+  defp parse_pr_target("thread", ref) when is_binary(ref) and ref != "", do: {:ok, {:thread, ref}}
+  defp parse_pr_target("worker", ref) when is_binary(ref) and ref != "", do: {:ok, {:worker, ref}}
+  defp parse_pr_target(_, _), do: {:error, "Choose who should wake for this pull request."}
+
+  defp parse_positive_int(n) when is_integer(n) and n > 0, do: n
+
+  defp parse_positive_int(s) when is_binary(s) do
+    case Integer.parse(String.trim(s)) do
+      {n, ""} when n > 0 -> n
+      _ -> nil
+    end
+  end
+
+  defp parse_positive_int(_), do: nil
+
+  ## Threads
+
+  def thread_choices(conn, params) do
+    domains = thread_domains(conn, params)
+
+    projects =
+      for p <- Ontic.Projects.list(as: :owner),
+          p.domain in domains,
+          p.lead_agent_id != nil,
+          do: %{project: p.slug, name: p.name, domain: p.domain}
+
+    domain = Ontic.Threads.standalone_domain()
+
+    choices =
+      if domain in domains do
+        [%{project: nil, name: "Standalone", domain: domain} | projects]
+      else
+        projects
+      end
+
+    json(conn, %{choices: choices})
+  end
+
+  def thread_create(conn, params) do
+    domains = thread_domains(conn, params)
+
+    result =
+      Repo.transact(fn ->
+        with [_ | _] <- domains,
+             {:ok, thread} <- create_thread(params["project"], domains),
+             true <- Ontic.Threads.domain(thread) in domains do
+          {:ok, thread}
+        else
+          {:error, _} = error -> error
+          _ -> {:error, :domain}
+        end
+      end)
+
+    case result do
+      {:ok, thread} ->
+        OnticWeb.Live.Shell.moved(thread)
+
+        json(conn, %{slug: thread.id, path: Remote.thread_path(Ontic.Instances.name(), thread.id)})
+
+      {:error, :domain} ->
+        reply(conn, 403, %{
+          error: "This thread is outside the allowed domains. Check the machine and focus."
+        })
+
+      {:error, _} ->
+        reply(conn, 422, %{error: "Check the chat agent and its profile on this machine."})
+    end
+  end
+
+  defp thread_domains(conn, params) do
+    case Map.get(params, "domains", "work,personal") do
+      value when is_binary(value) ->
+        requested = String.split(value, ",")
+        Enum.filter(conn.assigns.peer_domains, &(to_string(&1) in requested))
+
+      _ ->
+        []
+    end
+  end
+
+  defp create_thread(nil, _domains), do: Ontic.Threads.create_standalone(%{}, by: :owner)
+
+  defp create_thread(slug, domains) when is_binary(slug) do
+    case Ontic.Projects.get_by_slug(slug, as: :owner) do
+      %Project{} = project ->
+        if project.domain in domains,
+          do: Ontic.Threads.create(project, %{}, by: :owner),
+          else: {:error, :domain}
+
+      nil ->
+        {:error, :domain}
+    end
+  end
+
+  defp create_thread(_, _), do: {:error, :invalid}
+
+  def thread(conn, %{"slug" => slug} = params) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      {page, _state, _id} =
+        RemoteThread.page(thread, limit: limit(params["limit"]), before: params["before"])
+
+      json(conn, page)
+    end
+  end
+
+  def thread_stream(conn, %{"slug" => slug} = params) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Thread.topic(thread))
+      before = Runtime.lookup(thread.key)
+      if before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(before))
+
+      # The ring and the live events meet at the page's sequence number.
+      {page, state, id} = RemoteThread.page(thread, limit: limit(params["limit"]))
+      if id && id != before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+
+      conn =
+        conn
+        |> put_resp_header("cache-control", "no-cache")
+        |> put_resp_content_type("text/event-stream")
+        |> send_chunked(200)
+
+      case chunk(conn, sse("page", page)) do
+        {:ok, conn} ->
+          beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
+          status = page["status"] && String.to_existing_atom(page["status"])
+
+          queued =
+            for %{"queued" => true, "message_id" => mid} = entry <- page["entries"],
+                into: %{},
+                do: {mid, entry}
+
+          follow(conn, %{
+            thread: thread,
+            id: id,
+            state: state,
+            status: status,
+            beat: beat,
+            queued: queued
+          })
+
+        {:error, _closed} ->
+          conn
+      end
+    end
+  end
+
+  # One live thread's events, until the reading machine hangs up.
+  defp follow(conn, %{id: id} = s) do
+    receive do
+      {:session, ^id, {:event, stamped}} when is_binary(id) ->
+        {state, changed} = RemoteThread.step(s.state, stamped)
+        emit_entries(conn, %{s | state: state}, changed)
+
+      {:session, ^id, {:status, status}} when is_binary(id) ->
+        {state, changed} =
+          case status do
+            :running -> {Entries.open_turn(s.state), []}
+            ended when ended in [:idle, :ended] -> RemoteThread.finish(s.state)
+            _other -> {s.state, []}
+          end
+
+        s = %{s | state: state, status: status}
+
+        with {:ok, conn} <- maybe_entries(conn, s, changed),
+             {:ok, conn} <- chunk(conn, sse("status", status_json(s, nil))) do
+          follow(conn, s)
+        end
+
+      {:session, ^id, {:mode, mode}} when is_binary(id) ->
+        emit(conn, s, "status", status_json(s, mode))
+
+      {:session, ^id, {:owner_delivered, mid}} when is_binary(id) ->
+        case Map.pop(s.queued, mid) do
+          {nil, _} ->
+            follow(conn, s)
+
+          {entry, queued} ->
+            emit_entries(conn, %{s | queued: queued}, [%{entry | "queued" => false}])
+        end
+
+      {:session, ^id, {:inbox_delivered, row}} when is_binary(id) ->
+        sender = Inbox.remote_sender(row) || Inbox.command_sender(row.message_id)
+
+        case Entries.sent_prompt(row.message_id, row.text, DateTime.utc_now(), sender) do
+          %{sender: %{via: "helpers.answer"}} -> follow(conn, s)
+          nil -> follow(conn, s)
+          entry -> emit_entries(conn, s, RemoteThread.entry_json(entry))
+        end
+
+      {:thread, _topic, {:said, entry}} ->
+        [json] = RemoteThread.entry_json(entry)
+
+        queued =
+          if entry.queued,
+            do: Map.put(s.queued, entry.message_id, json),
+            else: Map.delete(s.queued, entry.message_id)
+
+        emit_entries(conn, %{s | queued: queued}, [json])
+
+      {:thread, _topic, {:unsaid, mid}} ->
+        emit(conn, %{s | queued: Map.delete(s.queued, mid)}, "unsaid", %{"message_id" => mid})
+
+      # A session started on this thread: its events follow from its start.
+      {:thread, _topic, {:session, new}} when new != id ->
+        Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(new))
+        s = %{s | id: new, state: Entries.new(), status: :starting, queued: %{}}
+        emit(conn, s, "status", status_json(s, nil))
+
+      {:thread, _topic, :switched} ->
+        case Thread.load(s.thread.slug) do
+          %Thread{} = thread ->
+            json = RemoteThread.thread_json(thread, RemoteThread.session(thread, id))
+            emit(conn, %{s | thread: thread}, "thread", json)
+
+          nil ->
+            follow(conn, s)
+        end
+
+      :thread_heartbeat ->
+        beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
+
+        case chunk(conn, ": heartbeat\n\n") do
+          {:ok, conn} -> follow(conn, %{s | beat: beat})
+          {:error, _closed} -> conn
+        end
+
+      _other ->
+        follow(conn, s)
+    end
+  end
+
+  defp emit(conn, s, event, data) do
+    case chunk(conn, sse(event, data)) do
+      {:ok, conn} -> follow(conn, s)
+      {:error, _closed} -> conn
+    end
+  end
+
+  defp emit_entries(conn, s, []), do: follow(conn, s)
+
+  defp emit_entries(conn, s, changed) do
+    with {:ok, conn} <- maybe_entries(conn, s, changed), do: follow(conn, s)
+  end
+
+  defp maybe_entries(conn, _s, []), do: {:ok, conn}
+
+  defp maybe_entries(conn, s, changed) do
+    case chunk(
+           conn,
+           sse("entries", %{"entries" => changed, "live" => RemoteThread.live(s.state)})
+         ) do
+      {:ok, conn} -> {:ok, conn}
+      {:error, _closed} -> conn
+    end
+  end
+
+  defp status_json(s, mode),
+    do: %{
+      "status" => s.status && to_string(s.status),
+      "session_id" => s.id,
+      "mode" => mode && to_string(mode),
+      "live" => RemoteThread.live(s.state)
+    }
+
+  defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
+
+  def thread_send(conn, %{"slug" => slug} = params) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      case {text(params["text"]), text(params["message_id"])} do
+        {text, mid} when is_binary(text) and is_binary(mid) ->
+          case thread_session(thread) do
+            {:ok, id} -> deliver(conn, thread, id, mid, text)
+            {:error, words} -> reply(conn, 422, %{error: words})
+          end
+
+        _missing ->
+          reply(conn, 422, %{error: "Write a message first."})
+      end
+    end
+  end
+
+  # The thread's live session, else one started as their first message here
+  # would start it. A worker that is not running takes no message.
+  defp thread_session(thread) do
+    case Runtime.lookup(thread.key) do
+      nil -> start_thread(thread)
+      id -> {:ok, id}
+    end
+  end
+
+  defp start_thread(%Thread{kind: :chat, record: record} = thread) do
+    if record && record.archived_at, do: {:ok, _record} = Ontic.Threads.unarchive(record)
+
+    started(
+      thread,
+      Runtime.start_session(thread.agent, kind: :chat, thread_id: Thread.thread_id(thread))
+    )
+  end
+
+  defp start_thread(%Thread{kind: :helper, slug: id} = thread) do
+    case Thread.session(id) do
+      %Session{} = session ->
+        if Thread.resumable?(session),
+          do: started(thread, Runtime.start_session(thread.agent, resume: session)),
+          else:
+            {:error, "This helper's harness cannot pick it up again. Ask a new helper instead."}
+
+      nil ->
+        {:error, "This helper's session is gone."}
+    end
+  end
+
+  defp start_thread(%Thread{kind: :worker} = thread) do
+    case Thread.last_session(thread) do
+      %Session{status: status} = session when status in [:idle, :starting] ->
+        case Runtime.wake_for_message(session) do
+          :unchanged ->
+            case Runtime.lookup(thread.key) || (Runtime.whereis(session.id) && session.id) do
+              id when is_binary(id) -> {:ok, id}
+              nil -> {:error, "This worker isn't running, so it can't take a message."}
+            end
+
+          {:ok, id} ->
+            started(thread, {:ok, id})
+
+          {:error, reason} ->
+            started(thread, {:error, reason})
+        end
+
+      %Session{status: :ended} = session ->
+        if Thread.resumable?(session) do
+          case Runtime.resume_for_message(session) do
+            {:ok, id} ->
+              started(thread, {:ok, id})
+
+            {:error, :live} ->
+              case Runtime.lookup(thread.key) do
+                id when is_binary(id) -> {:ok, id}
+                nil -> {:error, "This worker isn't running, so it can't take a message."}
+              end
+
+            {:error, :not_resumable} ->
+              {:error,
+               "This worker's harness cannot pick it up again. Retry it on another profile instead."}
+
+            {:error, reason} ->
+              started(thread, {:error, reason})
+          end
+        else
+          {:error,
+           "This worker's harness cannot pick it up again. Retry it on another profile instead."}
+        end
+
+      _other ->
+        {:error, "This worker isn't running, so it can't take a message."}
+    end
+  end
+
+  defp start_thread(_other),
+    do: {:error, "This worker isn't running, so it can't take a message."}
+
+  defp started(thread, {:ok, id}) do
+    topic = Thread.topic(thread)
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:session, id}})
+    {:ok, id}
+  end
+
+  defp started(_thread, {:error, {:refused, words}}) when is_binary(words), do: {:error, words}
+
+  defp started(thread, {:error, reason}) do
+    Logger.warning("peer thread start refused: #{inspect(reason)}")
+    {:error, "Ontic could not start a session on #{Thread.harness(thread)}."}
+  end
+
+  # Their bubble shows on this machine's pages too, as a send here shows it.
+  defp deliver(conn, thread, id, mid, text) do
+    topic = Thread.topic(thread)
+
+    if Thread.taken?(id, mid) do
+      json(conn, %{"session_id" => id, "outcome" => "duplicate"})
+    else
+      send_new(conn, thread, id, mid, text, topic)
+    end
+  end
+
+  defp send_new(conn, thread, id, mid, text, topic) do
+    entry = %{
+      id: "you-" <> mid,
+      type: :you,
+      message_id: mid,
+      text: text,
+      at: DateTime.utc_now(),
+      queued: match?(%{status: status} when status in [:running, :waiting], Runtime.info(id)),
+      attachments: []
+    }
+
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:said, entry}})
+
+    case Runtime.send_message(id, mid, text) do
+      reply when reply in [:ok, :duplicate] ->
+        if reply == :ok, do: name_thread(thread.record, text)
+        json(conn, %{"session_id" => id, "outcome" => to_string(reply)})
+
+      {:error, reason} ->
+        Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:unsaid, mid}})
+        Logger.warning("peer thread send refused: #{inspect(reason)}")
+        reply(conn, 422, %{error: "The session did not take the message. Send it again."})
+    end
+  end
+
+  defp name_thread(%Ontic.Threads.Thread{} = record, text) do
+    case Ontic.Threads.name_from_message(record, text, attachments: []) do
+      {:ok, named} when named != record -> OnticWeb.Live.Shell.moved(named)
+      _ -> :ok
+    end
+  end
+
+  defp name_thread(_, _), do: :ok
+
+  def thread_cancel(conn, %{"slug" => slug} = params) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      id = session_id(thread.key)
+
+      case {Thread.session(id), text(params["message_id"])} do
+        {_, nil} ->
+          reply(conn, 422, %{error: "Choose a queued message."})
+
+        {%Session{domain: domain}, mid} ->
+          if domain in conn.assigns.peer_domains do
+            cancel_message(conn, thread, id, mid)
+          else
+            reply(conn, 403, %{error: "This session is outside the allowed domains."})
+          end
+
+        {nil, _} ->
+          json(conn, %{outcome: "gone"})
+      end
+    end
+  end
+
+  defp cancel_message(conn, thread, id, mid) do
+    case Thread.cancel_queued(thread, id, mid) do
+      {:ok, text} -> json(conn, %{outcome: "cancelled", text: text})
+      _ -> json(conn, %{outcome: "gone"})
+    end
+  end
+
+  def thread_stop(conn, %{"slug" => slug}) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      case Runtime.lookup(thread.key) do
+        nil ->
+          json(conn, %{"outcome" => "idle"})
+
+        id ->
+          _ = Runtime.stop_turn(id)
+          json(conn, %{"outcome" => "stopped"})
+      end
+    end
+  end
+
+  def thread_end(conn, %{"slug" => slug}) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      case Runtime.lookup(thread.key) do
+        nil ->
+          json(conn, %{"outcome" => "idle"})
+
+        id ->
+          _ = Runtime.end_session(id)
+          json(conn, %{"outcome" => "ended"})
+      end
+    end
+  end
+
+  def thread_permission(conn, %{"slug" => slug} = params) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      case params["permission"] do
+        value when value in ~w(run_free ask) ->
+          permission = String.to_existing_atom(value)
+
+          case pick_permission(thread, permission, operator(conn).actor) do
+            {:ok, mode} ->
+              topic = Thread.topic(thread)
+              Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, :switched})
+              json(conn, %{"permission" => value, "mode" => mode && to_string(mode)})
+
+            {:error, words} ->
+              reply(conn, 422, %{error: words})
+          end
+
+        _other ->
+          reply(conn, 422, %{error: "Pick Run free or Ask me."})
+      end
+    end
+  end
+
+  defp pick_permission(thread, permission, actor) do
+    harness = get_in(thread.version.harness)
+
+    if Runtime.Session.fixed_permission(session_id(thread.key), harness) do
+      {:error, "This harness has a fixed permission. Choose another harness to change it."}
+    else
+      save_permission(thread, permission, actor)
+    end
+  end
+
+  defp session_id({:session, id}), do: id
+  defp session_id(key), do: Runtime.lookup(key)
+
+  # Run free saved as their pick here saves it: a project thread's record,
+  # a chat agent's definition, a helper's own row; then the live session
+  # takes it at once.
+  defp save_permission(%Thread{kind: :chat, record: %{} = record} = thread, permission, actor) do
+    case Ontic.Threads.update(record, %{permission: permission}, by: actor) do
+      {:ok, _record} -> {:ok, live_mode(thread, permission)}
+      {:error, _reason} -> {:error, "Ontic could not save the permission change. Pick again."}
+    end
+  end
+
+  defp save_permission(%Thread{kind: :chat, agent: agent} = thread, permission, actor) do
+    case Agents.update(actor, agent, %{permission: permission}, agent.version) do
+      {:error, {:stale, _n}} ->
+        {:error, "Nothing saved. This agent changed since the page loaded. Pick again."}
+
+      {:error, reason} when reason != :no_change ->
+        {:error, "Ontic could not save the permission change. Pick again."}
+
+      _saved_or_same ->
+        {:ok, live_mode(thread, permission)}
+    end
+  end
+
+  defp save_permission(%Thread{kind: :helper, slug: id}, permission, _actor) do
+    case Ontic.Helpers.set_permission(id, permission) do
+      {:ok, mode} -> {:ok, mode}
+      {:error, _reason} -> {:error, "Ontic could not change the permission. Pick again."}
+    end
+  end
+
+  defp save_permission(_worker, _permission, _actor),
+    do: {:error, "A worker keeps the permission it started with."}
+
+  defp live_mode(thread, permission) do
+    with id when is_binary(id) <- Runtime.lookup(thread.key),
+         {:ok, mode} <- Ontic.Runtime.Session.set_permission(id, permission) do
+      mode
+    else
+      _none -> nil
+    end
+  end
+
+  defp load_thread(conn, slug) do
+    case Thread.load(slug) do
+      %Thread{} = thread -> thread
+      nil -> reply(conn, 404, %{error: "No thread is called #{slug} here."})
+    end
+  end
+
+  defp limit(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {n, ""} -> n
+      _other -> 50
+    end
+  end
+
+  defp limit(_none), do: 50
+
+  ## Approvals
+
+  defp decide(peer, kind, id, params) do
+    actor = {:owner, "peer:" <> peer}
+    decision = params["decision"]
+
+    with %Row{} = row <- Attention.row(Attention.state(fleet: false), id) || settled(id),
+         true <- to_string(row.kind) == kind || {:error, :wrong_kind},
+         true <- decision in Remote.decisions(row.kind) || {:error, :wrong_decision},
+         :ok <- named(row, decision, params),
+         :ok <- seen(row, decision, params),
+         :ok <- mcpd_ready(row) do
+      row
+      |> run(decision, actor, peer, params)
+      |> outcome()
+    else
+      {:already, _status} -> {200, %{outcome: "already"}}
+      error -> outcome(error)
+    end
+  end
+
+  # A row no longer waiting: settled when its hold or item says so, else gone.
+  defp settled("hold-" <> ref), do: hold_settled(ref)
+  defp settled("ask-" <> ref), do: hold_settled(ref)
+  defp settled("cross-" <> ref), do: hold_settled(ref)
+  defp settled("question-" <> ref), do: hold_settled(ref)
+
+  defp settled("item-" <> id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} ->
+        case Pending.get(uuid) do
+          %{status: :settled} -> {:already, :settled}
+          _other -> {:error, :gone}
+        end
+
+      :error ->
+        {:error, :gone}
+    end
+  end
+
+  defp settled("slack-" <> id), do: acked(Repo.get_by(Ontic.Attention.Ack, kind: :slack, key: id))
+
+  defp settled("bw-" <> _ref = id) do
+    from(a in Ontic.Attention.Ack, where: a.kind == :bw, select: a.key)
+    |> Repo.all()
+    |> Enum.find(&(Ontic.Attention.Bw.row_id(&1) == id))
+    |> acked()
+  end
+
+  defp settled("quota-" <> id),
+    do: acked(Repo.get_by(Ontic.Attention.QuotaAck, key: Ontic.Attention.QuotaAck.turn_key(id)))
+
+  defp settled(_id), do: {:error, :gone}
+
+  defp acked(nil), do: {:error, :gone}
+  defp acked(_ack), do: {:already, :settled}
+
+  defp hold_settled(ref) do
+    case Holds.get(ref) do
+      %Hold{status: status} when status != :pending -> {:already, status}
+      _other -> {:error, :gone}
+    end
+  end
+
+  # A high-risk card takes the short name before anything goes to mcpd.
+  defp named(%Row{kind: :card, data: %{card: %{"risk" => "high"}}}, "approve", params) do
+    if is_binary(params["confirm"]) and String.trim(params["confirm"]) != "",
+      do: :ok,
+      else: {:error, :short_name}
+  end
+
+  defp named(_row, _decision, _params), do: :ok
+
+  # Deny is safe on any rendering; every other decision needs the digest of
+  # the detail they saw to match this row's now.
+  defp seen(%Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}}}}, _, _),
+    do: {:error, :wrong_decision}
+
+  defp seen(_row, decision, _params) when decision in ["deny", "dismiss"], do: :ok
+
+  defp seen(row, _decision, params) do
+    if params["digest"] == Remote.digest(detail(row)), do: :ok, else: {:error, :changed}
+  end
+
+  @doc """
+  What a peer's object needs to draw this machine's waiting row the way
+  this machine draws it (ontic.attention.remote_approvals): a hold's
+  fields and the payload its object reads, a draft's sign-off (the cited
+  facts with their review states, the If lines, the notices and the
+  Approve label), or an mcpd card's rendering. A row Home settles carries
+  where it opens (ontic.attention.remote_home_actions): a bw ticket's
+  `ref`, `board`, `link` and `project_slug`, a Slack conversation's `link`
+  and `kind`, a question's or a quota-ended turn's `chat_slug`, and a
+  note's, conflict's, change's or handover's `project_slug` and `path`,
+  with `restore` on a change Restore undoes. Nil for a row whose object
+  needs nothing more than its title. Plain JSON, so its digest
+  (`Ontic.Fleet.Remote.digest/1`) reads the same on both machines.
+  """
+  @spec detail(Row.t()) :: map() | nil
+  def detail(%Row{kind: :draft, data: %{hold: %Hold{} = hold} = data} = row) do
+    view = Attention.signoff(hold, data[:card], row.who[:name])
+
+    %{
+      "hold" => hold_json(hold),
+      "signoff" => %{
+        "facts" => Enum.map(view.facts, &fact_json/1),
+        "approve" => view.approve,
+        "if_approve" => view.if_approve,
+        "if_deny" => view.if_deny,
+        "notices" => view.notices,
+        "line" => view.line,
+        "high" => view.high?,
+        "short_name" => view.short_name
+      }
+    }
+  end
+
+  def detail(%Row{kind: kind, data: %{hold: %Hold{} = hold}})
+      when kind in [:ask, :cross_domain, :tool_hold, :field_change],
+      do: %{"hold" => hold_json(hold)}
+
+  def detail(%Row{kind: :card, data: %{card: %{} = card}}),
+    do: %{"card" => Map.take(card, @card_keys)}
+
+  def detail(%Row{kind: :bw, data: %{ticket: ticket}}) do
+    project = Tickets.board_project(ticket.board)
+
+    compact(%{
+      "ref" => ticket.id,
+      "board" => Path.basename(ticket.board),
+      "link" => ticket.link,
+      "project_slug" => project && project.slug
+    })
+  end
+
+  def detail(%Row{kind: :slack, data: %{conversation: c}}),
+    do: %{"link" => Attention.slack_link(c), "kind" => to_string(c.kind)}
+
+  def detail(%Row{kind: :question, data: %{hold: %Hold{} = hold} = data}) do
+    base = %{"hold" => hold_json(hold)}
+
+    case data[:path] do
+      "/chat/" <> slug -> Map.put(base, "chat_slug", slug)
+      _other -> base
+    end
+  end
+
+  def detail(%Row{kind: :question, data: %{path: "/chat/" <> slug}}),
+    do: %{"chat_slug" => slug}
+
+  def detail(%Row{kind: :quota, data: %{session: session, agent: agent}}),
+    do: %{"chat_slug" => session.thread_id || agent.slug}
+
+  def detail(%Row{kind: kind, data: %{item: item}})
+      when kind in [:conflict, :agent_changed, :note, :handover] do
+    project = item.project_id && Repo.get(Project, item.project_id)
+
+    compact(%{
+      "project_slug" => project && project.slug,
+      "path" => if(is_binary(item.refs["path"]), do: item.refs["path"]),
+      "restore" => kind == :agent_changed and not is_binary(item.refs["fact_id"])
+    })
+  end
+
+  def detail(%Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}}}}),
+    do: %{"local_only" => true}
+
+  def detail(_row), do: nil
+
+  defp compact(map), do: Map.reject(map, fn {_key, value} -> value in [nil, false] end)
+
+  defp hold_json(hold) do
+    %{
+      "ref" => hold.ref,
+      "kind" => to_string(hold.kind),
+      "tool" => hold.tool,
+      "target" => hold.target,
+      "class" => hold.class && to_string(hold.class),
+      "payload" => Map.take(hold.payload || %{}, @payload_keys),
+      "inserted_at" => hold.inserted_at && DateTime.to_iso8601(hold.inserted_at)
+    }
+  end
+
+  defp fact_json(fact) do
+    %{
+      "ref" => fact.ref,
+      "statement" => Attention.statement(fact),
+      "label" => FactComponents.review_label(fact, nil),
+      "unreviewed" => Attention.unreviewed?(fact),
+      "marks" => fact |> FactComponents.marks() |> Enum.map(&to_string/1)
+    }
+  end
+
+  defp mcpd_ready(%Row{kind: kind}) when kind in [:card, :draft] do
+    if match?(:ok, Poller.status()), do: :ok, else: {:error, :no_mcpd}
+  end
+
+  defp mcpd_ready(_row), do: :ok
+
+  # mcpd records who decided a card by name; the ledger records the actor.
+  defp run(%Row{kind: kind, data: %{hold: hold}}, decision, actor, _peer, params)
+       when kind in [:ask, :cross_domain] do
+    case decision do
+      "deny" -> Holds.deny(actor, hold.ref, params["note"])
+      "allow_session" -> Holds.approve(actor, hold.ref, scope: :session)
+      "allow_once" -> Holds.approve(actor, hold.ref, scope: :once)
+    end
+  end
+
+  defp run(%Row{kind: kind, data: %{hold: hold}}, decision, actor, _peer, params)
+       when kind in [:tool_hold, :field_change] do
+    case decision do
+      "deny" -> Holds.deny(actor, hold.ref, params["note"])
+      "approve" -> Holds.approve(actor, hold.ref)
+    end
+  end
+
+  defp run(%Row{kind: :question, data: %{hold: hold}}, decision, actor, _peer, params) do
+    case decision do
+      "dismiss" ->
+        Holds.dismiss_question(actor, hold.ref)
+
+      "answer" ->
+        case params["answers"] do
+          %{} = answers -> Holds.answer_question(actor, hold.ref, answers)
+          _missing -> {:error, :unanswered}
+        end
+    end
+  end
+
+  defp run(%Row{kind: :draft, data: %{hold: hold, card: card}}, decision, _actor, peer, params) do
+    case decision do
+      "deny" -> Attention.deny_draft(hold.ref, mcpd_actor(peer))
+      "approve" -> Attention.approve_draft(hold.ref, mcpd_actor(peer), card, params["confirm"])
+    end
+  end
+
+  defp run(%Row{kind: :card, data: %{card: card}}, decision, _actor, peer, params) do
+    case decision do
+      "deny" -> Attention.deny_card(card, mcpd_actor(peer))
+      "approve" -> Attention.approve_card(card, mcpd_actor(peer), params["confirm"])
+    end
+  end
+
+  defp run(%Row{kind: kind, data: %{item: item}}, "thumbs_up", actor, _peer, _params)
+       when kind in [:report, :digest],
+       do: Attention.thumbs_up(item.id, actor: actor)
+
+  defp run(%Row{kind: :proposal, data: %{item: item}}, "approve", actor, _peer, params) do
+    domain = if params["domain"] == "work", do: :work, else: :personal
+    Attention.approve_proposal(item.id, domain, actor: actor)
+  end
+
+  defp run(%Row{kind: kind} = row, "mark_handled", actor, _peer, _params)
+       when kind in [:bw, :slack, :quota],
+       do: Attention.ack(row, actor: actor)
+
+  defp run(%Row{data: %{item: item}}, "settle", actor, _peer, _params),
+    do: Attention.settle(item.id, actor: actor)
+
+  defp run(%Row{kind: :agent_changed, data: %{item: item}}, "restore", actor, _peer, params),
+    do:
+      Attention.agent_change(item.id, :restore,
+        actor: actor,
+        confirm_run_free: params["confirm_run_free"] == true
+      )
+
+  defp mcpd_actor(peer), do: "ontic-peer-" <> peer
+
+  defp outcome({:ok, _result}) do
+    :ok = Attention.broadcast()
+    {200, %{outcome: "decided"}}
+  end
+
+  defp outcome({:error, reason})
+       when reason in [:decided, :settled] or (is_tuple(reason) and elem(reason, 0) == :decided),
+       do: {200, %{outcome: "already"}}
+
+  defp outcome({:error, :gone}), do: {410, %{error: "gone"}}
+  defp outcome({:error, :confirm_run_free}), do: {422, %{error: "confirm_run_free"}}
+  defp outcome({:error, :short_name}), do: {422, %{error: "short_name"}}
+  defp outcome({:error, :no_mcpd}), do: {409, %{error: "no_mcpd"}}
+
+  defp outcome({:error, :changed}),
+    do: {409, %{error: "It changed since you saw it. Look at it again before you decide."}}
+
+  defp outcome({:error, :wrong_kind}),
+    do: {422, %{error: "That item changed kind. Open it again."}}
+
+  defp outcome({:error, :not_offered}),
+    do: {422, %{error: "You can’t approve this for the session. Choose Allow once or Deny."}}
+
+  defp outcome({:error, :wrong_decision}),
+    do: {422, %{error: "That decision does not fit this item."}}
+
+  defp outcome({:error, :unanswered}),
+    do: {422, %{error: "Answer every question before sending."}}
+
+  defp outcome({:error, {:refused, text}}) when is_binary(text), do: {409, %{error: text}}
+  defp outcome({:error, {:refused, _code, text}}), do: {409, %{error: "mcpd refused it: #{text}"}}
+  defp outcome({:error, {:failing, text}}), do: {409, %{error: "mcpd did not answer: #{text}"}}
+
+  defp outcome({:error, :draining}),
+    do: {409, %{error: "Ontic is updating. Try again after the update."}}
+
+  defp outcome({:error, :not_live}),
+    do: {409, %{error: "Its session did not answer in time. Try again in a moment."}}
+
+  defp outcome({:error, reason}) do
+    Logger.warning("peer operator decision changed nothing: #{inspect(reason)}")
+    {409, %{error: "Nothing changed. Open it on that machine to see why."}}
+  end
+end

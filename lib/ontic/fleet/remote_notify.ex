@@ -1,0 +1,344 @@
+defmodule Ontic.Fleet.RemoteNotify do
+  @moduledoc """
+  Tracks `notify: true` workers started on a remote peer (`instance`) and
+  delivers one durable completion notice back to the local starter session when
+  the remote worker goes idle, finishes, merges, stops, or fails.
+
+  Driven by `Ontic.Fleet.Peer` snapshots (`on_snapshot/2`), so it works even
+  against peers that have not yet been upgraded to push worker completion
+  callbacks back over the wire.
+  """
+  use Ontic, :schema
+
+  import Ecto.Query, only: [from: 2]
+
+  require Logger
+
+  alias Ontic.Holds.Notify
+  alias Ontic.Repo
+  alias Ontic.Sessions.Session
+
+  @type t :: %__MODULE__{}
+
+  @hint_table :ontic_remote_notify_hint
+  @terminal_states ~w(idle failed ended_early ended merged stopped dequeued)
+
+  @doc false
+  @spec init() :: :ok
+  def init do
+    if :ets.whereis(@hint_table) == :undefined do
+      :ets.new(@hint_table, [:named_table, :public, :set, read_concurrency: true])
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc """
+  Fast hint indicating whether this scope may have active remote worker watches.
+  Starts true in prod/dev until an empty scan clears it, and starts false per
+  async test owner until `register/4` inserts a watch.
+  """
+  @spec maybe_active?() :: boolean()
+  def maybe_active? do
+    case :ets.whereis(@hint_table) do
+      :undefined ->
+        true
+
+      _ ->
+        case :ets.lookup(@hint_table, hint_scope()) do
+          [{_, flag}] -> flag
+          [] -> hint_scope() == :global
+        end
+    end
+  end
+
+  @doc false
+  @spec note_empty() :: :ok
+  def note_empty do
+    if :ets.whereis(@hint_table) != :undefined do
+      :ets.insert(@hint_table, {hint_scope(), false})
+    end
+
+    :ok
+  end
+
+  defp mark_active do
+    if :ets.whereis(@hint_table) != :undefined do
+      :ets.insert(@hint_table, {hint_scope(), true})
+    end
+
+    :ok
+  end
+
+  defp hint_scope, do: Ontic.Env.async_owner() || :global
+
+  schema "remote_worker_watches" do
+    field :peer, :string
+    field :ticket_ref, :string
+    field :starter_session_id, Ecto.UUID
+    field :starter_agent_id, Ecto.UUID
+    field :starter_thread_id, Ecto.UUID
+    field :project_id, Ecto.UUID
+    field :domain, Ecto.Enum, values: [:work, :personal], default: :work
+    field :last_state, :string
+    field :status, Ecto.Enum, values: [:active, :notified, :cancelled], default: :active
+    field :notified_at, :utc_datetime_usec
+    timestamps()
+  end
+
+  @doc """
+  Registers (or refreshes) a remote worker completion watch for `session` on
+  `{peer, ticket_ref}`.
+  """
+  @spec register(String.t(), String.t(), Session.t(), String.t() | nil) ::
+          {:ok, t()} | {:error, term()}
+  def register(peer, ticket_ref, %Session{} = session, initial_state \\ nil)
+      when is_binary(peer) and is_binary(ticket_ref) do
+    existing =
+      Repo.one(
+        from w in __MODULE__,
+          where:
+            w.peer == ^peer and w.ticket_ref == ^ticket_ref and
+              w.starter_session_id == ^session.id and w.status == :active,
+          limit: 1
+      )
+
+    result =
+      case existing do
+        %__MODULE__{} = watch ->
+          watch
+          |> Ecto.Changeset.change(last_state: initial_state || watch.last_state)
+          |> Repo.update()
+
+        nil ->
+          %__MODULE__{
+            peer: peer,
+            ticket_ref: ticket_ref,
+            starter_session_id: session.id,
+            starter_agent_id: session.agent_id,
+            starter_thread_id: session.thread_id,
+            project_id: session.project_id,
+            domain: session.domain || :work,
+            last_state: initial_state,
+            status: :active
+          }
+          |> Repo.insert()
+      end
+
+    if match?({:ok, _}, result), do: mark_active()
+    result
+  end
+
+  @doc """
+  Evaluates active remote worker watches for `peer` against a freshly fetched
+  `snapshot`. Any worker that transitioned to an idle/terminal state wakes its
+  local starter once via `Ontic.Holds.Notify.deliver_or_enqueue/4`.
+  """
+  @spec on_snapshot(String.t(), map()) :: :ok
+  def on_snapshot(peer, %{} = snapshot) when is_binary(peer) do
+    watches =
+      Repo.all(from w in __MODULE__, where: w.peer == ^peer and w.status == :active)
+
+    if watches != [] do
+      by_ref =
+        for %{"ref" => ref} = w <- List.wrap(snapshot["workers"]),
+            is_binary(ref),
+            into: %{},
+            do: {ref, w}
+
+      Enum.each(watches, &check_watch(&1, Map.get(by_ref, &1.ticket_ref)))
+    end
+
+    :ok
+  rescue
+    error ->
+      Logger.warning("RemoteNotify.on_snapshot failed for #{peer}: #{Exception.message(error)}")
+      :ok
+  end
+
+  def on_snapshot(_peer, _snapshot), do: :ok
+
+  @doc "All active remote worker watches, oldest first."
+  @spec list_active() :: [t()]
+  def list_active do
+    Repo.all(from w in __MODULE__, where: w.status == :active, order_by: [asc: w.inserted_at])
+  end
+
+  @default_stale_seconds 900
+  @default_offline_seconds 21_600
+
+  @doc """
+  Reconciles active remote worker watches that may have been stranded by missed
+  SSE snapshots, workers rolling out of snapshot windows, or long-disconnected
+  peers (called by `Ontic.Jobs.ReliabilitySweep`).
+
+  Pass `peer_lookup: (String.t() -> map() | nil)` (for example
+  `&Ontic.Fleet.Store.get/1` from a non-tool caller) so this module never
+  references the fleet store directly. Returns reconciled watch ids.
+  """
+  @spec reconcile_stale(DateTime.t(), keyword()) :: [String.t()]
+  def reconcile_stale(now \\ DateTime.utc_now(), opts \\ []) do
+    if not maybe_active?() do
+      []
+    else
+      case list_active() do
+        [] ->
+          note_empty()
+          []
+
+        watches ->
+          stale_seconds = Keyword.get(opts, :stale_seconds, @default_stale_seconds)
+          offline_seconds = Keyword.get(opts, :offline_seconds, @default_offline_seconds)
+          peer_lookup = Keyword.get(opts, :peer_lookup, fn _ -> nil end)
+
+          watches
+          |> Enum.group_by(& &1.peer)
+          |> Enum.flat_map(fn {peer, peer_watches} ->
+            reconcile_peer_watches(
+              peer,
+              peer_watches,
+              now,
+              stale_seconds,
+              offline_seconds,
+              peer_lookup
+            )
+          end)
+      end
+    end
+  end
+
+  defp reconcile_peer_watches(
+         peer,
+         peer_watches,
+         now,
+         stale_seconds,
+         offline_seconds,
+         peer_lookup
+       ) do
+    case peer_lookup.(peer) do
+      %{status: :online, snapshot: %{} = snapshot} ->
+        on_snapshot(peer, snapshot)
+
+        present_refs =
+          snapshot
+          |> Map.get("workers", [])
+          |> List.wrap()
+          |> Enum.map(& &1["ref"])
+          |> Enum.filter(&is_binary/1)
+          |> MapSet.new()
+
+        Enum.reduce(peer_watches, [], fn watch, acc ->
+          case Repo.get(__MODULE__, watch.id) do
+            %__MODULE__{status: :notified} ->
+              [watch.id | acc]
+
+            %__MODULE__{status: :active} = current ->
+              age = DateTime.diff(now, current.updated_at || current.inserted_at, :second)
+
+              if not MapSet.member?(present_refs, current.ticket_ref) and age >= stale_seconds do
+                notify_once(current, "ended", nil)
+                [current.id | acc]
+              else
+                acc
+              end
+
+            _ ->
+              acc
+          end
+        end)
+        |> Enum.reverse()
+
+      _offline_or_missing ->
+        Enum.reduce(peer_watches, [], fn watch, acc ->
+          age = DateTime.diff(now, watch.updated_at || watch.inserted_at, :second)
+
+          if age >= offline_seconds do
+            notify_once(watch, "unreachable", nil)
+            [watch.id | acc]
+          else
+            acc
+          end
+        end)
+        |> Enum.reverse()
+    end
+  end
+
+  @doc "Cancels any active remote worker watch for `{peer, ticket_ref}`."
+  @spec cancel(String.t(), String.t()) :: non_neg_integer()
+  def cancel(peer, ticket_ref) when is_binary(peer) and is_binary(ticket_ref) do
+    now = DateTime.utc_now()
+
+    {count, _} =
+      Repo.update_all(
+        from(w in __MODULE__,
+          where: w.peer == ^peer and w.ticket_ref == ^ticket_ref and w.status == :active
+        ),
+        set: [status: :cancelled, updated_at: now]
+      )
+
+    count
+  end
+
+  defp check_watch(%__MODULE__{} = watch, nil) do
+    # If we previously saw it live/queued and it disappeared from the peer's
+    # active workers snapshot, treat it as ended and notify once.
+    if watch.last_state in ~w(starting running queued waiting) do
+      notify_once(watch, "ended", nil)
+    end
+  end
+
+  defp check_watch(%__MODULE__{} = watch, %{} = worker) do
+    state = normalize_state(worker["state"], worker["stage"])
+
+    cond do
+      state in @terminal_states ->
+        notify_once(watch, state, worker)
+
+      state != watch.last_state ->
+        Repo.update_all(
+          from(w in __MODULE__, where: w.id == ^watch.id and w.status == :active),
+          set: [last_state: state, updated_at: DateTime.utc_now()]
+        )
+
+      true ->
+        :ok
+    end
+  end
+
+  defp normalize_state(_state, "merged"), do: "merged"
+  defp normalize_state(state, _stage) when is_binary(state), do: state
+  defp normalize_state(_, _), do: "running"
+
+  defp notify_once(%__MODULE__{} = watch, state, worker) do
+    now = DateTime.utc_now()
+
+    case Repo.update_all(
+           from(w in __MODULE__, where: w.id == ^watch.id and w.status == :active),
+           set: [status: :notified, last_state: state, notified_at: now, updated_at: now]
+         ) do
+      {1, _} ->
+        text = notice_text(watch, state, worker)
+        msg_id = "remote-worker:#{watch.peer}:#{watch.ticket_ref}:#{watch.id}"
+        Notify.deliver_or_enqueue(watch.starter_session_id, text, "workers.notify", msg_id)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp notice_text(watch, state, worker) do
+    detail =
+      case worker do
+        %{"last_action" => action} when is_binary(action) and action != "" ->
+          " Last action: #{action}."
+
+        _ ->
+          ""
+      end
+
+    "Remote worker #{watch.ticket_ref} on #{watch.peer} is now #{state}.#{detail} " <>
+      "Check it with workers_status(ticket_ref: \"#{watch.ticket_ref}\", instance: \"#{watch.peer}\")."
+  end
+end

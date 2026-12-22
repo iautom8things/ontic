@@ -1,0 +1,342 @@
+defmodule OnticWeb.PaletteTest do
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{Holds, Ledger, Projects, Repo, Search, ToolsHelpers}
+  alias Ontic.Holds.Hold
+  alias Ontic.Workers.Worker
+  alias OnticWeb.{Nav, PaletteComponents}
+
+  setup :register_and_log_in_owner
+
+  def search(_query, _opts), do: raise("test search error")
+
+  @tag spec: ["ontic.web.shell.req.palette", "ontic.ontology.req.search_matches_near_spellings"]
+  test "the palette starts with all places and searches by kind despite a missing letter", %{
+    conn: conn
+  } do
+    ToolsHelpers.seed!()
+    {:ok, view, _html} = live(conn, ~p"/instances")
+
+    for place <- Nav.places() do
+      assert has_element?(view, ~s(#palette [data-palette-row] a[href="#{place.path}"]))
+    end
+
+    # The .Palette hook selects a row; the server draws none selected.
+    assert has_element?(view, "#palette-places-0[aria-selected=false] [data-palette-key]")
+    assert has_element?(view, "#palette-content[phx-hook$='.Palette']")
+
+    assert has_element?(
+             view,
+             "#palette-actions a[href='/workers?start=worker']",
+             "Start a worker"
+           )
+
+    assert has_element?(view, "#palette-options a[href='/look']", "Look")
+    refute has_element?(view, "#palette-actions", "Change the look")
+    assert has_element?(view, "#palette-actions button", "Flip the theme")
+    refute has_element?(view, "#palette-approve")
+
+    assert %{projects: [%{name: "Support triage"} | _]} = Search.search("trage", [])
+
+    search_palette(view, "trage")
+    assert has_element?(view, "#palette-projects-0", "Support triage")
+    assert has_element?(view, "#palette-agents-0", "Triage PM")
+    assert has_element?(view, "#palette-threads-0", "Triage PM")
+
+    search_palette(view, "zzqx")
+    assert has_element?(view, "#palette-no-results")
+  end
+
+  @tag spec: "ontic.web.shell.req.palette"
+  test "a search failure leaves places and actions available", %{conn: conn} do
+    conn = put_session(conn, "palette_search", __MODULE__)
+    {:ok, view, _html} = live(conn, ~p"/instances")
+
+    search_palette(view, "triage")
+
+    assert has_element?(view, "#page-search[aria-controls=palette]")
+    assert has_element?(view, "#palette-cancel[type=button]", "Cancel")
+    assert has_element?(view, "#palette-error-message", "Search failed.")
+    assert has_element?(view, "#palette-places-0")
+    assert has_element?(view, "#palette-actions a", "Start a worker")
+    refute has_element?(view, "#palette-approve")
+  end
+
+  @tag spec: "ontic.web.shell.req.palette"
+  test "approving a tool sign-off updates the hold and shows no Undo", %{conn: conn} do
+    %{pm: pm, triage: project} = ToolsHelpers.seed!()
+    session = ToolsHelpers.session!(pm)
+
+    holds =
+      for {n, attrs} <- [
+            {901, %{target: "Clear the paper review queue"}},
+            {902, %{payload: %{"command" => "Run the cleanup preview"}}}
+          ] do
+        {:ok, {_change, hold}} =
+          Ledger.transact(:owner, "Open a sign-off for the test", fn _change ->
+            {:ok,
+             Repo.insert!(
+               struct!(
+                 %Hold{
+                   kind: :tool,
+                   n: n,
+                   ref: Hold.ref(n),
+                   class: :delete,
+                   tool: "Bash",
+                   project_id: project.id,
+                   session_id: session.id,
+                   agent_id: pm.id
+                 },
+                 attrs
+               )
+             )}
+          end)
+
+        {hold, hold.target || hold.payload["command"]}
+      end
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+
+    assert has_element?(view, "#palette-approve button", "Approve request from Triage PM")
+
+    {hold, _target} =
+      Enum.find(holds, fn {_hold, target} ->
+        has_element?(view, "#palette-approve button", target)
+      end)
+
+    [{other, other_target}] = List.keydelete(holds, hold, 0)
+    search_palette(view, "zzqx")
+    assert has_element?(view, "#palette-approve[aria-selected=false]")
+    refute has_element?(view, "#palette-options [aria-selected=true]")
+    refute has_element?(view, "#palette-query[aria-activedescendant]")
+
+    render_click(view, "palette-approve", %{"row" => "hold-no-longer-waiting"})
+    assert Holds.get(hold.id).status == :pending
+
+    view |> element("#palette-approve button") |> render_click()
+    assert Holds.get(hold.id).status == :approved
+    assert Holds.get(other.id).status == :pending
+    assert has_element?(view, "#toast-info", "Approved.")
+    refute has_element?(view, "#toast-info-undo")
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    assert has_element?(view, "#palette-approve button", other_target)
+  end
+
+  @tag spec: [
+         "ontic.web.shell.req.chords_and_shortcuts",
+         "ontic.web.shell.req.keyboard_actions",
+         "ontic.web.shell.req.row_slide"
+       ]
+  test "the shell mounts the keyboard and motion hooks and draws shortcuts from Nav", %{
+    conn: conn
+  } do
+    {:ok, view, html} = live(conn, ~p"/instances")
+    doc = LazyHTML.from_fragment(html)
+
+    # The places' chords, then the domain focus's (ontic.web.shell.req.domain_switch).
+    focus = for key <- ~w(d D 1 2 3 4 5 6 7), do: %{chord: key}
+
+    assert doc |> LazyHTML.query("#shell-keys") |> LazyHTML.attribute("data-chords") ==
+             [Jason.encode!(Nav.chords() ++ focus)]
+
+    assert has_element?(view, "#shortcuts section h3", "Focus")
+
+    assert has_element?(view, "#shell-keys[phx-hook$='.Keys']")
+    assert has_element?(view, "#rail-frame[phx-hook$='.Reorder']")
+    assert has_element?(view, "#shortcuts section h3", "Go to")
+    assert has_element?(view, "#shortcuts section h3", "Here")
+    assert has_element?(view, "#shortcuts dt", "Jump to the composer")
+    assert has_element?(view, "#shortcuts dt", "Toggle diff")
+    assert has_element?(view, "#shortcuts dt", "Toggle inspector")
+    assert has_element?(view, "#shortcuts dt", "Jump to a thread in the rail")
+    assert has_element?(view, "#shortcuts dt", "Next waiting thread")
+    assert has_element?(view, "#shell-import-cli-link[href='/sessions?import=1']")
+    assert has_element?(view, "#palette-local-threads[phx-update=ignore]")
+    assert has_element?(view, "#palette-actions button", "Import CLI Session...")
+    assert has_element?(view, "#shortcuts-default-look[href='/instances?look=default']")
+
+    palette_hook =
+      OnticWeb.HookSource.read!("lib/ontic_web/components/palette_components.ex", ".Palette")
+
+    assert palette_hook =~ "filterRailThreads(q, synced)"
+    assert palette_hook =~ ~s|data-local-hit|
+  end
+
+  @tag spec: "ontic.web.shell.req.merged_wording"
+  test "the palette calls a merged worker Merged", %{conn: conn} do
+    {:ok, _} =
+      Ledger.transact(:owner, "Set the worker state for the test", fn _change ->
+        {:ok,
+         Repo.insert!(%Worker{
+           ticket_ref: "bw-9k1",
+           title: "Check poller results",
+           stage: :merged,
+           board: "triage",
+           repo: "owner/repo",
+           status: :started
+         })}
+      end)
+
+    assert render_component(PaletteComponents,
+             id: "palette-content",
+             query: nil,
+             pending: [],
+             results: %{}
+           ) =~
+             "Actions"
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    search_palette(view, "poller")
+    assert has_element?(view, "#palette-threads-0 a[href='/chat/bw-9k1']", "Merged")
+  end
+
+  @tag spec: "ontic.ontology.req.search_projects_by_repo"
+  test "a project matches on its repo key and folder name, and a pinned one wins a tie" do
+    folder = Path.join(Ontic.TestTmp.dir!("palette-repos"), "numbat-app")
+
+    {:ok, initiative} =
+      Projects.create(:owner, %{name: "Quokka", domain: :personal, kind: :initiative})
+
+    {:ok, repo_project} =
+      Projects.create(:owner, %{
+        name: "Mobile app",
+        domain: :personal,
+        repo_key: "acme/quokka",
+        workdir: folder,
+        rail_pinned: false
+      })
+
+    assert %{projects: [%{id: first}, %{id: second}]} = Search.search("quokka", [])
+    assert {first, second} == {initiative.id, repo_project.id}
+    assert %{projects: [%{id: id}]} = Search.search("numbat-app", [])
+    assert id == repo_project.id
+  end
+
+  @tag spec: ["ontic.web.shell.req.palette_repos", "ontic.ontology.req.search_unopened_repos"]
+  test "a local repo lists under Projects after tracked projects and opens its preview without writing",
+       %{conn: conn} do
+    entry = catalog!("acme/kangaroo", "kangaroo", DateTime.utc_now())
+    {:ok, _} = Projects.create(:owner, %{name: "Kangaroo board", domain: :personal})
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    search_palette(view, "kangaroo")
+
+    assert has_element?(view, "#palette-projects-0", "Kangaroo board")
+    refute has_element?(view, "#palette-projects-0 [data-domain]")
+    assert has_element?(view, "#palette-projects-0 svg[data-kind=project]")
+
+    href = "/projects?" <> URI.encode_query(%{repo: entry.repo_key})
+    assert has_element?(view, ~s(#palette-projects-1 a[href="#{href}"]), "kangaroo")
+    assert has_element?(view, "#palette-projects-1 [data-domain=personal]")
+    assert has_element?(view, "#palette-projects-1 svg[data-kind=ticket]")
+    assert has_element?(view, "#palette-projects-1", "Repo")
+
+    before = rows_written()
+
+    {:ok, sheet, _html} =
+      view
+      |> element("#palette-projects-1 a")
+      |> render_click()
+      |> follow_redirect(conn, href)
+
+    assert has_element?(sheet, "#repo-sheet #repo-sheet-key", entry.repo_key)
+    assert rows_written() == before
+  end
+
+  defp catalog!(key, name, at) do
+    on_exit(&Ontic.Repos.Catalog.reset!/0)
+
+    entry = %{
+      repo_key: key,
+      remote_owner: nil,
+      basename: name,
+      display_name: name,
+      path: Path.join(Ontic.TestTmp.dir!("palette-repos"), name),
+      alternate_paths: [],
+      domain: :personal,
+      domain_source: :domain_rule,
+      bw_listed?: false,
+      has_bw_board?: false,
+      last_activity_at: at
+    }
+
+    :ok = Ontic.Repos.Catalog.put_for_test(entry)
+    entry
+  end
+
+  defp rows_written do
+    {Repo.aggregate("projects", :count), Repo.aggregate("agents", :count),
+     Repo.aggregate("changes", :count)}
+  end
+
+  @tag spec: "ontic.web.shell.req.palette"
+  test "Skills and MCP servers list 5 catalog matches each, prefix first, and open /instances", %{
+    conn: conn
+  } do
+    skills =
+      for name <- ~w(alpha-jira jira-a jira-b jira-c jira-d jira-e jira-f) do
+        %{name: name, description: nil, path: "/s/" <> name, manual?: false, link: nil}
+      end
+
+    Ontic.HostCatalog.put_for_test(%{
+      skills: skills,
+      mounts: [%{name: "jira", profiles: nil}, %{name: "slack", profiles: nil}]
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/workers")
+    search_palette(view, "JIRA")
+
+    assert has_element?(
+             view,
+             "#palette-skills-0 a[href='/instances?tab=skills&item=jira-a']",
+             "jira-a"
+           )
+
+    assert has_element?(view, "#palette-skills-4", "jira-e")
+    refute has_element?(view, "#palette-skills-5")
+    refute has_element?(view, "#palette-options", "alpha-jira")
+    assert has_element?(view, "#palette-more-skills[data-expand]")
+    view |> element("#palette-more-skills button") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#palette-skills-5", "jira-f")
+    assert has_element?(view, "#palette-skills-6", "alpha-jira")
+    refute has_element?(view, "#palette-more-skills")
+
+    assert has_element?(
+             view,
+             "#palette-mcp-servers-0 a[href='/instances?tab=mcp&item=jira']",
+             "jira"
+           )
+
+    refute has_element?(view, "#palette-options", "slack")
+    assert has_element?(view, "#palette-options [role=group] h3", "MCP servers")
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_streaming"
+  test "more sessions fetches beyond twelve and a new query resets the group", %{conn: conn} do
+    seeded = ToolsHelpers.seed!()
+    for _ <- 1..14, do: ToolsHelpers.session!(seeded.pm, %{status: :ended, end_reason: :idle})
+    {:ok, view, _} = live(conn, ~p"/instances")
+    search_palette(view, "Triage PM")
+    view |> element("#palette-show-all-sessions button") |> render_click()
+    refute has_element?(view, "#palette-sessions-12")
+    view |> element("#palette-more-sessions button") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#palette-sessions-13")
+    assert has_element?(view, "#palette-query[value='Triage PM']")
+    refute has_element?(view, "#palette-more-sessions")
+    search_palette(view, "Triage")
+    refute has_element?(view, "#palette-sessions-5")
+  end
+
+  defp search_palette(view, query) do
+    view |> form("#palette-form", %{"q" => query}) |> render_change()
+    render_async(view)
+    render(view)
+  end
+end

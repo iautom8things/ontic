@@ -1,0 +1,215 @@
+defmodule OnticWeb.RailContextMenuTest do
+  # A rail row's context menu (stage CTXMENU1): the menu at the pointer,
+  # Copy, Pin, Mark unread and read, Settle and Archive with Undo, the
+  # group page, Hand off, and nothing for it in the rail at rest.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Ecto.Query
+  import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 2]
+
+  alias Ontic.{Agents, Repo, Sessions, ThreadGroups, Threads, ToolsHelpers}
+  alias Ontic.Agents.Presence
+  alias Ontic.Sessions.Turn
+  alias OnticWeb.Live.Shell
+
+  setup :register_and_log_in_owner
+
+  setup do
+    owner = self()
+    s = ToolsHelpers.seed!()
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+
+    {:ok, thread} =
+      Threads.create(s.triage, %{title: "Fix login #{System.unique_integer([:positive])}"},
+        by: :owner
+      )
+
+    %{s: s, thread: thread}
+  end
+
+  @tag spec: ["ontic.web.shell.req.context_menus", "ontic.web.shell.req.rail_menu"]
+  test "a right click on a project thread's row opens its menu and Pin, Settle, and Archive act with Undo",
+       %{conn: conn, thread: thread} do
+    view = page(conn, "/projects")
+    row = "thread-row-" <> thread.id
+    refute has_element?(view, "#rail-ctx-menu")
+
+    open_menu(view, row, 300, 420)
+    assert has_element?(view, "#rail-ctx-menu[phx-hook$=Overlay][data-x='300'][data-y='420']")
+    assert has_element?(view, "#rail-ctx-menu[data-opener='#{row}']")
+    assert has_element?(view, "#rail-ctx-menu-menu[role=menu].bg-raised.border-edge.layer-menu")
+
+    assert has_element?(
+             view,
+             "#rail-ctx-copy-id[data-copy-menu='#{thread.id}']",
+             "Copy thread ID"
+           )
+
+    assert has_element?(view, "#rail-ctx-copy-link[data-copy-menu$='/chat/#{thread.id}']")
+
+    for id <- ~w(rename pin settle hour tomorrow monday snooze-at archive group new),
+        do: assert(has_element?(view, "#rail-ctx-#{id}"), id)
+
+    refute has_element?(view, "#rail-ctx-move")
+    refute has_element?(view, "#rail-ctx-handoff")
+
+    refute has_element?(view, "##{row} [data-pinned]")
+    view |> element("#rail-ctx-pin") |> render_click()
+    assert Repo.reload!(thread).pinned_at
+    refute has_element?(view, "#rail-ctx-menu")
+    assert eventually(fn -> has_element?(view, "##{row} [data-pinned]", "Pinned") end, 2_000)
+
+    open_menu(view, row)
+    assert has_element?(view, "#rail-ctx-unpin", "Unpin")
+
+    view |> element("#rail-ctx-settle") |> render_click()
+    assert Repo.reload!(thread).settled_at
+    assert has_element?(view, "#toast-info", "Settled this thread.")
+    view |> element("#toast-info-undo") |> render_click()
+    refute Repo.reload!(thread).settled_at
+    refute has_element?(view, "#toast-info")
+
+    open_menu(view, row)
+    view |> element("#rail-ctx-archive") |> render_click()
+    assert Repo.reload!(thread).archived_at
+    assert has_element?(view, "#toast-info", "Archived this thread.")
+    view |> element("#toast-info-undo[phx-value-id='#{thread.id}']") |> render_click()
+    refute Repo.reload!(thread).archived_at
+
+    open_menu(view, row)
+    view |> with_target("#rail") |> render_hook("ctx_close", %{})
+    refute has_element?(view, "#rail-ctx-menu")
+  end
+
+  @tag spec: "ontic.web.shell.req.rail_menu"
+  test "Add to group files threads and Move to project files standalone threads", %{
+    conn: conn,
+    s: s,
+    thread: thread
+  } do
+    {:ok, loose} = Threads.create_standalone(%{title: "Loose notes"}, by: :owner)
+    view = page(conn, "/projects")
+
+    open_menu(view, "thread-row-" <> thread.id)
+    view |> element("#rail-ctx-group") |> render_click()
+    assert has_element?(view, "#rail-ctx-menu[data-key=group]")
+    assert has_element?(view, "#rail-ctx-group-new", "New group")
+    view |> element("#rail-ctx-group-new") |> render_click()
+    assert ThreadGroups.group_of({:thread, thread.id})
+
+    open_menu(view, "thread-row-" <> loose.id)
+    assert has_element?(view, "#rail-ctx-move", "Move to project")
+    refute has_element?(view, "#rail-ctx-new")
+    view |> element("#rail-ctx-move") |> render_click()
+    assert has_element?(view, "#rail-ctx-project-none[aria-checked=true]")
+    view |> element("#rail-ctx-project-#{s.triage.id}") |> render_click()
+    assert eventually(fn -> Repo.reload!(loose).project_id == s.triage.id end, 2_000)
+  end
+
+  @tag spec: "ontic.web.shell.req.mark_unread"
+  test "Mark unread lights a read chat's row, and Mark read clears it at the turn's end", %{
+    conn: conn
+  } do
+    agent = agent!()
+    session = ToolsHelpers.session!(agent, %{status: :idle})
+    ended = DateTime.add(DateTime.utc_now(), -60, :second)
+    finish!(session, ended)
+    Sessions.visit(agent, ended)
+
+    view = page(conn, "/projects")
+    open_menu(view, "thread-row-" <> agent.slug)
+    refute has_element?(view, "#rail-ctx-read")
+    view |> element("#rail-ctx-unread") |> render_click()
+
+    assert unread?(agent)
+    assert Repo.reload!(session).last_visit_at == ended
+
+    # The rail reads its rows again on the Shell's next tick.
+    assert eventually(
+             fn ->
+               open_menu(view, "thread-row-" <> agent.slug)
+               has_element?(view, "#rail-ctx-read")
+             end,
+             2_000
+           )
+
+    view |> element("#rail-ctx-read") |> render_click()
+
+    refute unread?(agent)
+    assert Repo.reload!(session).last_visit_at == ended
+  end
+
+  @tag spec: "ontic.web.shell.req.thread_pins"
+  test "a pinned thread leads its section and never leaves it", %{s: s, thread: thread} do
+    {:ok, older} = Threads.create(s.triage, %{title: "Older"}, by: :owner)
+    {:ok, _pinned} = Threads.pin(older)
+
+    rows = Presence.threads(Agents.list())
+    assert %{pinned?: true} = Enum.find(rows, &(&1.slug == older.id))
+    assert %{pinned?: false} = Enum.find(rows, &(&1.slug == thread.id))
+
+    # An off pinned thread stands as its own row, not folded under its PM.
+    assert older.id in top_rows()
+    refute thread.id in top_rows()
+
+    now = DateTime.utc_now()
+    newest = %{slug: "a", presence: :stuck, last_active_at: now}
+
+    pinned = %{
+      slug: "b",
+      presence: :waiting,
+      pinned?: true,
+      last_active_at: DateTime.add(now, -60)
+    }
+
+    assert Shell.order("needs-you", [newest, pinned]) == [pinned, newest]
+
+    quiet = %{slug: "c", presence: :idle, unread?: true, last_active_at: now}
+    kept = %{slug: "d", presence: :off, pinned?: true, last_active_at: DateTime.add(now, -60)}
+    assert Shell.order("quiet", [quiet, kept]) == [kept, quiet]
+
+    {:ok, _unpinned} = Threads.unpin(Repo.reload!(older))
+    refute Enum.find(Presence.threads(Agents.list()), &(&1.slug == older.id)).pinned?
+    refute older.id in top_rows()
+  end
+
+  defp top_rows, do: for({_key, rows} <- Shell.threads(), row <- rows, do: row.slug)
+
+  defp open_menu(view, row, x \\ 120, y \\ 200) do
+    view |> with_target("#rail") |> render_hook("ctx_open", %{"row" => row, "x" => x, "y" => y})
+  end
+
+  defp unread?(agent),
+    do: Enum.find(Presence.threads([Agents.get(agent.id)]), &(&1.slug == agent.slug)).unread?
+
+  defp agent! do
+    u = System.unique_integer([:positive])
+
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: "ctx-#{u}",
+        name: "Ctx #{u}",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask
+      })
+
+    agent
+  end
+
+  defp finish!(session, at) do
+    Repo.update_all(from(t in Turn, where: t.session_id == ^session.id and is_nil(t.ended_at)),
+      set: [ended_at: at]
+    )
+  end
+
+  defp page(conn, path) do
+    {:ok, view, _html} = live(conn, path)
+    view
+  end
+end

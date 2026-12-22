@@ -1,0 +1,350 @@
+Code.require_file("../../ontic/worktrees/fixtures.exs", __DIR__)
+
+defmodule OnticWeb.DiffDrawerTest do
+  # DEV3 (ontic.git_diff): the thread header's Diff drawer over the diff
+  # stub, so nothing forks git. Its one boundary test with real git is
+  # test/ontic/worktrees/diff_git_test.exs.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+
+  import Phoenix.LiveViewTest
+  import Ontic.WorktreeFixtures
+
+  alias Ontic.{Ledger, Repo, Threads}
+  alias Ontic.Workers.Worker
+  alias Ontic.Worktrees.Diff
+  alias OnticWeb.{DiffComponents, DiffDrawer}
+  alias OnticWeb.ThreadComponents
+  alias OnticWeb.ThreadLive.Thread
+
+  @a_ex """
+  diff --git a/lib/a.ex b/lib/a.ex
+  --- a/lib/a.ex
+  +++ b/lib/a.ex
+  @@ -1,3 +1,4 @@ defmodule A
+   keep
+  -old
+  +new ghp_live
+  +more
+  """
+
+  setup :register_and_log_in_owner
+
+  setup do
+    repo = repo!()
+    feat = linked!(repo, "app-feat-x", "ref: refs/heads/feat/x")
+    %{project: project} = project!(repo)
+    made!(project, feat)
+    {:ok, thread} = Threads.create_in_worktree(project, feat, %{title: "Login fix"}, by: :owner)
+
+    Ontic.TestEnv.put(Diff,
+      impl: Diff.Stub,
+      notify: self(),
+      answers: %{
+        feat => %{
+          uncommitted: [
+            %{path: "lib/a.ex", added: 2, deleted: 1},
+            %{path: ".env", added: 1, deleted: 1},
+            %{path: "logo.png", hold: :binary}
+          ],
+          branch: [%{path: "lib/c.ex", status: :added, added: 1, deleted: 0}],
+          patches: %{"lib/a.ex" => @a_ex}
+        }
+      }
+    )
+
+    %{thread: thread, feat: feat, project: project}
+  end
+
+  defp worker!(attrs) do
+    {:ok, {_change, worker}} =
+      Ledger.transact({:system, :test}, "A worker for the test", fn _change ->
+        {:ok,
+         Repo.insert!(
+           struct(
+             %Worker{
+               ticket_ref: "dev3-#{System.unique_integer([:positive])}",
+               title: "Fix the login",
+               board: "/boards/app",
+               repo: "/repos/app",
+               status: :started,
+               domain: :personal
+             },
+             attrs
+           )
+         )}
+      end)
+
+    worker
+  end
+
+  defp open!(conn, thread) do
+    {:ok, view, _html} = live(conn, "/chat/#{thread.id}")
+    view |> element("#diff-drawer-toggle") |> render_click()
+    render_async(view)
+    view
+  end
+
+  @tag spec: "ontic.git_diff.on_demand"
+  test "only a ready bound thread or local worker has the drawer, closed reads nothing, and phone opens from Session info",
+       ctx do
+    assert DiffDrawer.available?(%{record: ctx.thread})
+    refute DiffDrawer.available?(%{record: %{ctx.thread | worktree_state: :pending}})
+    refute DiffDrawer.available?(%{record: %{worktree: "/tmp/wt", worktree_branch: "feat/demo"}})
+    refute DiffDrawer.available?(%{kind: :chat, record: nil})
+    refute DiffDrawer.available?(nil)
+
+    local = worker!(%{worktree: ctx.feat})
+    removed = worker!(%{worktree: ctx.feat, worktree_removed_at: DateTime.utc_now()})
+    devbox = worker!(%{worktree: ctx.feat, target: :devbox})
+
+    assert DiffDrawer.available?(%{kind: :worker, ref: local.ticket_ref})
+    refute DiffDrawer.available?(%{kind: :worker, ref: removed.ticket_ref})
+    refute DiffDrawer.available?(%{kind: :worker, ref: devbox.ticket_ref})
+
+    {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
+    assert has_element?(view, "#thread-more #diff-drawer-toggle[aria-expanded=false]")
+    refute has_element?(view, "#diff-sheet")
+    refute_received {:diff_stub, _call, _root}
+
+    closed = render_component(DiffDrawer, id: "diff-drawer", thread: %{record: ctx.thread})
+    button = OnticWeb.DrawerToggle.render(%{id: "diff-trigger", open: false})
+    assert byte_size(closed) + IO.iodata_length(Phoenix.HTML.Safe.to_iodata(button)) < 1_024
+
+    # On the phone the diff opens from Session info inside #page-overlays.
+    refute has_element?(view, "#diff-drawer-phone")
+    view |> element("#thread-info") |> render_click()
+    assert has_element?(view, "#page-overlays #session-info #diff-drawer-phone")
+    view |> element("#diff-drawer-phone") |> render_click()
+    refute has_element?(view, "#session-info")
+    assert has_element?(view, "#page-overlays #diff-sheet")
+    refute has_element?(view, "#main #diff-sheet")
+
+    {:ok, home, _html} = live(ctx.conn, "/")
+    refute has_element?(home, "#diff-drawer-toggle")
+  end
+
+  @tag spec: ["ontic.git_diff.drawer", "ontic.git_diff.scopes", "ontic.git_diff.secret_safety"]
+  test "open, it lists files, holds secrets and binaries, switches scope, and closes on thread move",
+       ctx do
+    {:ok, other} =
+      Threads.create_in_worktree(ctx.project, ctx.feat, %{title: "Other"}, by: :owner)
+
+    view = open!(ctx.conn, ctx.thread)
+
+    assert_received {:diff_stub, :list, _root}
+    assert has_element?(view, "#diff-drawer-toggle[aria-expanded=true]")
+    assert has_element?(view, "#diff-sheet[role=dialog]")
+    assert has_element?(view, "#diff-file-0[aria-expanded=false]", "lib/a.ex")
+    assert has_element?(view, "#diff-file-0", "+2")
+
+    assert has_element?(
+             view,
+             "#diff-file-1[data-hold=secret]",
+             DiffComponents.hold_words(:secret)
+           )
+
+    assert has_element?(
+             view,
+             "#diff-file-2[data-hold=binary]",
+             DiffComponents.hold_words(:binary)
+           )
+
+    assert DiffComponents.hold_words(:secret) == "Hidden (may hold secrets)"
+    assert has_element?(view, "#diff-file-0", DiffComponents.status_word(:modified))
+    refute has_element?(view, "#diff-file-1 button")
+
+    view |> element("#diff-wide") |> render_click()
+    assert has_element?(view, "#diff-sheet.o-diff-wide")
+
+    view |> element("#diff-scope-branch") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-scope-branch", "Branch vs origin/main")
+    assert has_element?(view, "#diff-base", "origin/main as last fetched")
+    assert has_element?(view, "#diff-file-0", "lib/c.ex")
+
+    render_patch(view, "/chat/#{other.id}")
+    assert has_element?(view, "#diff-drawer-toggle[aria-expanded=false]")
+    refute has_element?(view, "#diff-sheet")
+  end
+
+  @tag spec: ["ontic.git_diff.comment_chip", "ontic.git_diff.secret_safety"]
+  @tag :capture_log
+  test "a picked span screens secrets, fails closed on scan error with retry, and adds a diff chip",
+       ctx do
+    Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.FoundSecrets)
+    view = open!(ctx.conn, ctx.thread)
+
+    view |> element("#diff-file-0") |> render_click()
+    render_async(view)
+
+    assert has_element?(view, "#diff-file-0[aria-expanded=true]")
+    assert has_element?(view, "#diff-lines-0-2[data-kind=del]", "old")
+    assert has_element?(view, "#diff-lines-0-3[data-kind=add]", "[redacted]")
+    refute render(view) =~ "ghp_"
+
+    view |> element("#diff-lines-0-1") |> render_click()
+    render_async(view)
+    view |> element("#diff-lines-0-3") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-lines-0-2[aria-current=true]")
+    assert has_element?(view, "#diff-pick", "lib/a.ex:1-2")
+
+    view |> element("#diff-comment") |> render_click()
+    assert has_element?(view, "[id^='chip-diff_line-']", "lib/a.ex:1-2")
+    assert has_element?(view, "#diff-open-0", "Added to your message.")
+    refute has_element?(view, "#diff-pick")
+
+    # Secret screen failure refuses adding a chip until retry succeeds.
+    Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.UnfinishedSecrets)
+    view |> element("#diff-lines-0-2") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-pick-failed", "could not check")
+    assert has_element?(view, "#diff-pick-retry")
+    refute has_element?(view, "#diff-comment")
+
+    Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.Secrets.Clean)
+    view |> element("#diff-pick-retry") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-comment")
+  end
+
+  @tag spec: "ontic.web.threads.req.session_info_in_view"
+  test "session_info shows the bound worktree badge when a thread has a worktree" do
+    thread = %Thread{
+      kind: :chat,
+      slug: "demo-thread",
+      name: "Demo thread",
+      record: %{
+        worktree: "/tmp/wt-demo",
+        worktree_branch: "feat/demo",
+        effort: nil,
+        archived_at: nil
+      },
+      version: %{
+        id: "v-1",
+        skills: [],
+        harness: :claude,
+        model: "claude-sonnet-4-6",
+        profile: "personal",
+        permission: :ask,
+        config: %{}
+      },
+      runs: %{harness: :claude, model: "claude-sonnet-4-6", profile: "personal", effort: nil}
+    }
+
+    html =
+      render_component(&ThreadComponents.session_info/1,
+        thread: thread,
+        session: nil,
+        presence: :off,
+        mode: :ask,
+        pairs: [],
+        watches: []
+      )
+
+    doc = LazyHTML.from_fragment(html)
+    assert Enum.count(LazyHTML.query(doc, "#session-info-worktree")) == 1
+    assert doc |> LazyHTML.query("#session-info-worktree") |> LazyHTML.text() =~ "feat/demo"
+  end
+
+  test "unlocks DiffDrawer for any local git repo thread cwd or subdirectory", ctx do
+    sub = Path.join(ctx.feat, "lib/nested")
+    File.mkdir_p!(sub)
+    non_git = Ontic.TestTmp.dir!("non-git-folder")
+
+    assert DiffDrawer.available?(%{kind: :chat, cwd: ctx.feat})
+    assert DiffDrawer.available?(%{kind: :chat, cwd: sub})
+    assert DiffDrawer.available?(%{kind: :chat}, %{cwd: sub})
+    refute DiffDrawer.available?(%{kind: :chat, cwd: non_git})
+    assert DiffDrawer.git_root(sub) == Path.expand(ctx.feat)
+    assert DiffDrawer.git_root(non_git) == nil
+  end
+
+  test "supports desktop header toggle, multi-file expand/collapse, hide whitespace, split view, and latest turn scope",
+       ctx do
+    ws_patch = """
+    diff --git a/lib/b.ex b/lib/b.ex
+    --- a/lib/b.ex
+    +++ b/lib/b.ex
+    @@ -1,3 +1,3 @@ defmodule B
+    -  def ok, do: :ok
+    +    def ok, do: :ok
+    -old_val
+    +new_val
+    """
+
+    Ontic.TestEnv.put(Diff,
+      impl: Diff.Stub,
+      notify: self(),
+      answers: %{
+        ctx.feat => %{
+          uncommitted: [
+            %{path: "lib/a.ex", added: 2, deleted: 1},
+            %{path: "lib/b.ex", added: 2, deleted: 2}
+          ],
+          branch: [%{path: "lib/c.ex", status: :added, added: 1, deleted: 0}],
+          patches: %{"lib/a.ex" => @a_ex, "lib/b.ex" => ws_patch}
+        }
+      }
+    )
+
+    {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
+    assert has_element?(view, "#header-diff-toggle")
+
+    # Toggle open from desktop header icon button.
+    view |> element("#header-diff-toggle") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-sheet")
+
+    # Expand all opens multiple files at once.
+    view |> element("#diff-expand-all") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-file-0[aria-expanded=true]")
+    assert has_element?(view, "#diff-file-1[aria-expanded=true]")
+    assert has_element?(view, "#diff-lines-0")
+    assert has_element?(view, "#diff-lines-1")
+
+    # Wide view exposes Split / Unified toggle.
+    view |> element("#diff-wide") |> render_click()
+    assert has_element?(view, "#diff-view-split")
+    view |> element("#diff-view-split") |> render_click()
+    assert has_element?(view, "#diff-lines-0[data-view=split]")
+
+    # Hide whitespace turns whitespace-only del/add pair into context.
+    view |> element("#diff-view-unified") |> render_click()
+    assert has_element?(view, "#diff-lines-1-1[data-kind=del]")
+    view |> element("#diff-whitespace") |> render_click()
+    assert has_element?(view, "#diff-whitespace[aria-pressed=true]")
+    refute has_element?(view, "#diff-lines-1-1[data-kind=del]")
+    assert has_element?(view, "#diff-lines-1-2[data-kind=ctx]")
+
+    # Collapse all closes every expanded file.
+    view |> element("#diff-collapse-all") |> render_click()
+    assert has_element?(view, "#diff-file-0[aria-expanded=false]")
+    assert has_element?(view, "#diff-file-1[aria-expanded=false]")
+
+    # Opening from a turn's evidence link scopes DiffDrawer to Last turn files,
+    # and the scope bar wraps cleanly within max-w-full so narrow drawers never clip.
+    render_hook(view, "open_diff_turn", %{"files" => ["lib/b.ex"]})
+    render_async(view)
+    assert has_element?(view, "#diff-scope-turn", "Last turn")
+    assert has_element?(view, "#diff-scope.flex-wrap.max-w-full")
+    assert has_element?(view, "#diff-close[data-overlay-close]")
+    assert has_element?(view, "#diff-file-0", "lib/b.ex")
+    refute has_element?(view, "#diff-files", "lib/a.ex")
+
+    # turn_diff_stats aggregates edit calls cleanly.
+    stats =
+      ThreadComponents.turn_diff_stats(%{
+        calls: [
+          %{kind: :edit, write?: true, target: "lib/a.ex", adds: 5, dels: 2, status: :completed},
+          %{kind: :edit, write?: true, target: "lib/b.ex", adds: 3, dels: 1, status: :completed},
+          %{kind: :read, target: "lib/c.ex", status: :completed}
+        ]
+      })
+
+    assert stats == %{adds: 8, dels: 3, files: ["lib/a.ex", "lib/b.ex"], count: 2}
+  end
+end

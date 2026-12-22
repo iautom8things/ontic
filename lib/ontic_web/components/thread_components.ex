@@ -1,0 +1,10251 @@
+defmodule OnticWeb.ThreadComponents do
+  @moduledoc """
+  The parts of a thread (ontic.web.threads): the header with the harness
+  picker and Session info, the entries (the owner's bubbles, the agent's
+  messages rendered from markdown with citation chips, system lines, day
+  dividers, the new marker, the files an agent showed with
+  `thread.show_file`, and each finished turn's evidence row), the
+  work row while a turn runs, the evidence drawer a row opens, the call
+  detail, the run line the session reader shows (\`activity/1\`), the since
+  card and the composer with its colocated hook.
+
+  The composer's draft lives in the browser (localStorage, keyed by thread)
+  and is never sent to the server until Send; each draft carries a message
+  id, so a repeated submit reaches the session once
+  (ontic.web.threads.req.composer_keys_and_draft, req.message_once).
+  """
+  use OnticWeb, :live_component
+
+  alias Ontic.Activity
+  alias Ontic.Agents.Presence
+  alias Ontic.Harness.Models
+  alias Ontic.Runtime.Launch
+  alias Ontic.Stamp
+
+  alias OnticWeb.{
+    Entities,
+    EvidenceSource,
+    FactComponents,
+    Glyphs,
+    Markdown,
+    ObjectComponents,
+    SessionComponents,
+    ShellComponents
+  }
+
+  alias OnticWeb.ThreadLive.{Entries, Thread}
+
+  ## Header
+
+  @doc """
+  The thread header: on the phone the back link "Threads", or the parent
+  agent's name on a helper's thread, which links back there on the desk
+  as "Helper of <parent>" after the presence word; the agent's mark
+  with its presence ring, its name (a worker's ticket title, its ref muted
+  after) and its presence word, `#thread-state`, which Session info reads
+  too (ontic.web.shell.req.presence_words); then where it runs as
+  `<.runs_on>` tags for a thread with no quick switches in its composer
+  (a worker, a helper): the harness alone on the phone, and on a
+  desktop-width page the harness, model, profile and, for a worker, its
+  permission. From the `panel` breakpoint the line also names the machine
+  (`instance`) and the folder (`cwd`, as `folder/1`), which a narrower page
+  reads in Session info.
+  Usage rings, Inspector and More follow the title. More holds the Run free
+  switch, Jump to a turn and Session info. The phone also keeps Jump to a
+  turn in the composer dock.
+
+  Edit agent (#thread-definition, ontic.web.threads.req.edit_agent_inline)
+  is an icon button (adjustments) beside the agent's name it edits, never a
+  text button across the header: after the title on an agent's own chat,
+  and after the agent's name (#thread-agent) in the line under the title on
+  a project or standalone thread, whose title names the thread instead.
+  On phones, More holds Edit agent and Rename to leave room for the name.
+
+  A project thread's header also draws a Rename button (a pencil) right
+  after its title, which opens `#thread-rename-sheet` over the page, which
+  the browser holds until Save sends the title, then its harness's mark, and its
+  project as a muted link after the presence word. A standalone thread
+  reads "New thread" until its first message names it.
+  """
+  attr :thread, :map, required: true
+  attr :presence, :atom, required: true
+  attr :mode, :atom, default: nil, doc: "the live session's mode, nil with none"
+  attr :pairs, :list, default: []
+  attr :profile_domains, :map, default: %{}
+  attr :confirm, :any, default: nil, doc: "the pick waiting on the mid-turn confirm"
+  attr :info_open, :boolean, default: false
+  attr :find_open, :boolean, default: false, doc: "whether Find in this thread is open"
+
+  attr :fallback, :map,
+    default: nil,
+    doc: "the name and mark to show with no thread, as / does before seeds"
+
+  attr :waiting, :integer,
+    default: 0,
+    doc: "what waits on them across threads, as the phone's back link counts it"
+
+  attr :fresh, :boolean,
+    default: false,
+    doc:
+      "no session has run yet, so a thread with a record leaves Off out of the line under its title, which starts with the agent's name"
+
+  attr :instance, :string, default: nil, doc: "this machine's name"
+  attr :cwd, :string, default: nil, doc: "the folder the thread works in, whole"
+
+  attr :diff_available, :boolean, default: false
+
+  attr :profiles, :list, default: []
+  attr :activity_count, :integer, default: 0
+  attr :activity_waiting, :integer, default: 0
+  attr :activity_failed, :integer, default: 0
+  attr :inspecting, :boolean, default: false
+  attr :inspector_tab, :string, default: nil
+  attr :guard, :map, default: nil
+  attr :autonomy_pill, :map, default: nil
+
+  def thread_header(assigns) do
+    assigns =
+      assign(assigns,
+        state?: assigns.thread != nil and not quiet_start?(assigns),
+        guard_words: guard_words(assigns.guard)
+      )
+
+    ~H"""
+    <%!-- On the phone one opaque 52 px row that never changes height: Back,
+         the mark, the name over its presence word, then Activity, Ledger and
+         More. The guard line and the autonomy pill live in Inspector Context
+         there (docs/design/STYLE.md, Phone shell). --%>
+    <header
+      id="thread-header"
+      class="flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-2 py-2 backdrop-blur-lg desk:gap-2 desk:px-4 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
+    >
+      <.link
+        :if={!(@thread && @thread.parent)}
+        navigate="/threads"
+        id="thread-back"
+        aria-label={ShellComponents.composer_threads_label(@waiting)}
+        class="-ml-1 flex min-h-(--o-hit) min-w-(--o-hit) shrink-0 items-center gap-0.5 rounded-md pr-1.5 text-body font-semibold text-ink desk:hidden"
+      >
+        <.icon name="hero-chevron-left" class="size-5" /><span class="sr-only">Threads</span>
+        <span :if={@waiting > 0} class="ml-1 inline-flex">
+          <ShellComponents.badge id="thread-back-count">{@waiting}</ShellComponents.badge>
+        </span>
+      </.link>
+      <%!-- A helper's thread goes back to its parent's, the way it came. --%>
+      <.link
+        :if={@thread && @thread.parent}
+        patch={@thread.parent.path}
+        id="thread-back"
+        class="-ml-1 flex min-h-(--o-hit) max-w-1/3 shrink-0 items-center gap-0.5 rounded-md pr-1.5 text-body font-semibold text-ink desk:hidden"
+      >
+        <.icon name="hero-chevron-left" class="size-5 shrink-0" />
+        <span class="truncate">{@thread.parent.name}</span>
+      </.link>
+      <.agent_mark
+        :if={@thread}
+        id="thread-mark"
+        mark={@thread.mark}
+        size={32}
+        presence={@presence}
+        harness={mark_harness(@thread)}
+        label={@thread.name}
+      />
+      <.agent_mark :if={!@thread && @fallback} mark={@fallback.mark} size={32} />
+      <div class="min-w-0 flex-1">
+        <h1
+          id="thread-title-line"
+          class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold"
+        >
+          <span id="thread-title" class="truncate">
+            {(@thread && Thread.title(@thread)) || (@fallback && @fallback.name) || "Thread"}
+          </span>
+          <.edit_agent
+            :if={@thread && @thread.kind == :chat && !@thread.record}
+            thread={@thread}
+            icon="hero-pencil-mini"
+          />
+          <.icon_button
+            :if={@thread && @thread.record}
+            id="thread-rename"
+            class="max-desk:hidden"
+            icon="hero-pencil-mini"
+            label="Rename thread"
+            size="xs"
+            aria-haspopup="dialog"
+            aria-controls="thread-rename-sheet"
+            phx-click={open_sheet("thread-rename-sheet")}
+          />
+          <span
+            :if={@thread && @thread.ref && @thread.ref != @thread.name}
+            id="thread-ref"
+            class="max-desk:hidden shrink-0 font-mono text-caption font-medium text-graphite"
+          >
+            {@thread.ref}
+          </span>
+        </h1>
+        <%!-- On the phone the line stays one line and gives way at its end. --%>
+        <div class="flex min-w-0 items-center gap-x-1.5 text-meta text-graphite max-desk:overflow-hidden max-desk:text-caption">
+          <span
+            :if={@state?}
+            id="thread-state"
+            data-presence={@presence}
+            class={["shrink-0 font-semibold", presence_ink(@presence)]}
+          >
+            {Presence.word(@presence)}
+          </span>
+          <span :if={@state? && (@thread.record || @thread.helper_title)} aria-hidden="true">·</span>
+          <span :if={@thread && @thread.helper_title} id="thread-helper-model" class="truncate">
+            {@thread.name}
+          </span>
+          <span :if={@thread && @thread.record} class="flex min-w-0 items-center gap-0.5">
+            <span id="thread-agent" class="truncate font-semibold text-ink-2">
+              {@thread.name}
+            </span>
+            <.edit_agent :if={@thread.agent.slug != "plain"} thread={@thread} />
+          </span>
+          <span :if={@thread && @thread.parent} aria-hidden="true" class="max-desk:hidden">·</span>
+          <.link
+            :if={@thread && @thread.parent}
+            id="thread-parent"
+            patch={@thread.parent.path}
+            class="flex min-w-0 font-semibold text-ink-2 hover:text-ink hover:underline max-desk:hidden"
+          >
+            <span class="truncate">Helper of {@thread.parent.name}</span>
+          </.link>
+          <%!-- The phone's header has no room for the project: Threads goes back. --%>
+          <span
+            :if={@thread && @thread.record && @thread.project}
+            aria-hidden="true"
+            class="max-desk:hidden"
+          >
+            ·
+          </span>
+          <.link
+            :if={@thread && @thread.record && @thread.project}
+            id="thread-project"
+            navigate={"/projects/" <> @thread.project.slug}
+            class="flex min-w-0 items-center gap-1 text-graphite hover:text-ink hover:underline max-desk:hidden"
+          >
+            <Glyphs.kind_glyph kind={:project} class="size-3.5 shrink-0" />
+            <span class="truncate">{@thread.project.name}</span>
+          </.link>
+          <span
+            :if={@thread && @thread.record && @thread.record.archived_at}
+            aria-hidden="true"
+          >
+            ·
+          </span>
+          <span
+            :if={@thread && @thread.record && @thread.record.archived_at}
+            id="thread-archived"
+            class="shrink-0"
+          >
+            Archived
+          </span>
+          <span :if={tuck_words(@thread)} aria-hidden="true" class="max-desk:hidden">·</span>
+          <ShellComponents.lamp
+            :if={tuck = tuck_words(@thread)}
+            id="thread-tucked"
+            kind={tuck_kind(@thread)}
+            variant={:text}
+          >
+            {tuck}
+          </ShellComponents.lamp>
+          <span :if={@guard_words && @guard_words != ""} aria-hidden="true" class="max-desk:hidden">
+            ·
+          </span>
+          <button
+            :if={@guard_words && @guard_words != ""}
+            id="thread-guard"
+            type="button"
+            phx-click="inspect_tab"
+            phx-value-tab="ledger"
+            class="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-sm text-meta text-ink-2 hover:text-ink hover:underline max-desk:hidden"
+          >
+            <.icon name="hero-clock-micro" class="size-3.5 shrink-0 text-icon" />
+            <span class="truncate">
+              Guarded · {@guard_words}<span :if={@guard.next_run_at}> · next {Stamp.at(@guard.next_run_at)} (<.clock
+                  id="thread-guard-countdown"
+                  until={@guard.next_run_at}
+                />)</span>
+            </span>
+          </button>
+          <span
+            :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
+            aria-hidden="true"
+            class="max-desk:hidden"
+          >
+            ·
+          </span>
+          <button
+            :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
+            id="thread-autonomy-pill"
+            type="button"
+            aria-expanded={to_string(@inspector_tab == "context")}
+            aria-label={"Autonomy: #{@autonomy_pill.label}. Open Context inspector"}
+            phx-click="inspect_tab"
+            phx-value-tab="context"
+            class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full bg-well px-2 py-0.5 text-caption font-medium text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink max-desk:hidden"
+          >
+            <.icon
+              name={
+                if @autonomy_pill.run_free?,
+                  do: "hero-bolt-micro",
+                  else: "hero-shield-check-micro"
+              }
+              class="size-3.5 shrink-0 text-icon"
+            />
+            <span class="truncate">{@autonomy_pill.label}</span>
+          </button>
+          <%!-- Under the panel breakpoint the line has no room for these:
+               Session info carries both. --%>
+          <span :if={@thread && @instance} aria-hidden="true" class="max-panel:hidden">·</span>
+          <.instance_tag
+            :if={@thread && @instance}
+            id="thread-machine"
+            name={@instance}
+            class="shrink-0 max-panel:hidden"
+          />
+          <span :if={@thread && @cwd} aria-hidden="true" class="max-panel:hidden">·</span>
+          <.folder :if={@thread && @cwd} id="thread-cwd" path={@cwd} class="max-panel:hidden" />
+          <%!-- A thread with the composer's quick switches shows where it
+               runs there, and a project thread's title carries its mark. --%>
+          <.runs_on
+            :if={@thread && @thread.runs && @pairs == [] && !@thread.parent && !@thread.record}
+            id="thread-runs-phone"
+            variant={:tags}
+            harness={@thread.runs.harness}
+            class="max-[22.5rem]:hidden desk:hidden"
+          />
+          <.runs_on
+            :if={@thread && @thread.runs && @pairs == []}
+            id="thread-runs"
+            variant={:tags}
+            harness={@thread.runs.harness}
+            model={@thread.runs.model}
+            profile={@thread.runs.profile}
+            domain={@thread.runs.domain}
+            permission={@thread.kind == :worker && (mode_pill(@mode) || @thread.runs[:permission])}
+            class="max-desk:hidden"
+          />
+        </div>
+      </div>
+      <.icon_button
+        :if={@thread && @diff_available}
+        id="header-diff-toggle"
+        icon="hero-code-bracket-square"
+        label="Diff"
+        title="Diff (⌘D)"
+        phx-click="toggle_diff"
+        class="max-desk:hidden"
+      />
+      <.button
+        :if={@thread}
+        id="inspector-toggle"
+        intent={:tertiary}
+        size="sm"
+        aria-label={"Activity, #{@activity_count} active"}
+        aria-expanded={to_string(@inspecting)}
+        phx-click={JS.push("toggle_inspector", loading: "#thread-inspector-opening")}
+      >
+        <.icon name="hero-view-columns" class="size-5" />
+        <span class="max-desk:sr-only">Activity</span>
+        <span :if={@activity_count > 0} class="shrink-0 text-graphite tabular-nums">
+          {@activity_count}
+        </span>
+      </.button>
+      <.button
+        :if={@thread && @activity_waiting + @activity_failed > 0}
+        id="ledger-attention"
+        intent={:tertiary}
+        size="sm"
+        aria-label={"Ledger, #{@activity_waiting} waiting, #{@activity_failed} failed"}
+        title={"Ledger, #{@activity_waiting} waiting, #{@activity_failed} failed"}
+        phx-click={
+          JS.push("inspect_tab", value: %{tab: "ledger"}, loading: "#thread-inspector-opening")
+        }
+      >
+        <.icon
+          name={
+            if @activity_failed > 0,
+              do: "hero-exclamation-triangle",
+              else: "hero-clipboard-document-check"
+          }
+          class="size-5 shrink-0"
+        />
+        <ShellComponents.badge>{@activity_waiting + @activity_failed}</ShellComponents.badge>
+      </.button>
+      <.icon_button
+        :if={@thread}
+        id="thread-more-toggle"
+        icon="hero-ellipsis-horizontal"
+        label="More"
+        expanded={false}
+        aria-controls="thread-more"
+        phx-click={open_sheet("thread-more")}
+      />
+    </header>
+    """
+  end
+
+  @doc """
+  What guards a thread in words, such as "1 watch, 2 routines", or nil: the
+  desk header's guard line and Inspector Context on the phone.
+  """
+  @spec guard_words(map() | nil) :: String.t() | nil
+  def guard_words(%{} = g) do
+    watches = (g[:active_watches] || 0) + (g[:paused_watches] || 0) + (g[:quota_held] || 0)
+    routines = g[:routines] || 0
+
+    case [
+           if(watches > 0, do: "#{watches} #{if watches == 1, do: "watch", else: "watches"}"),
+           if(routines > 0,
+             do: "#{routines} #{if routines == 1, do: "routine", else: "routines"}"
+           )
+         ]
+         |> Enum.reject(&is_nil/1) do
+      [] -> nil
+      parts -> Enum.join(parts, ", ")
+    end
+  end
+
+  def guard_words(_), do: nil
+
+  attr :thread, :map, required: true
+  attr :mode, :atom, default: nil
+  attr :info_open, :boolean, required: true
+  attr :find_open, :boolean, required: true
+  attr :diff_available, :boolean, required: true
+
+  attr :profiles, :list,
+    default: [],
+    doc:
+      "the usage rings' profiles: on the phone the header has no room for the ring, so More holds it"
+
+  def thread_more(assigns) do
+    ~H"""
+    <.sheet
+      :if={@thread}
+      id="thread-more"
+      width={:panel}
+      trigger="#thread-more-toggle"
+      anchor="#thread-more-toggle"
+      follow
+      role="dialog"
+      aria-label="More"
+    >
+      <div class="grid gap-1">
+        <.button
+          id="thread-more-search"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2 desk:hidden"
+          aria-haspopup="dialog"
+          aria-controls="palette"
+          phx-click={close_sheet("thread-more") |> open_sheet("palette")}
+        >
+          <.icon name="hero-magnifying-glass-mini" class="size-4" /> Search
+        </.button>
+        <OnticWeb.Inspector.smart_ring
+          :if={@profiles != []}
+          profiles={@profiles}
+          runs={@thread.runs}
+          label="Usage"
+          sheet="thread-more"
+        />
+        <.permission_toggle
+          :if={@thread && @thread.version && @thread.kind in [:chat, :helper]}
+          id="permission-switch"
+          class="pl-10 pr-4"
+          locked={Ontic.Runtime.Profiles.native_policy?(@thread.version.harness)}
+          thread={@thread}
+          mode={@mode}
+        />
+        <.button
+          :if={@thread}
+          intent={:tertiary}
+          class="w-full justify-start! gap-2"
+          id="turn-index-toggle"
+          aria-label="Jump to a turn"
+          aria-haspopup="dialog"
+          aria-controls="turn-index"
+          aria-expanded="false"
+          phx-click={close_sheet("thread-more") |> open_sheet("turn-index")}
+        >
+          <.icon name="hero-queue-list-mini" class="size-4" /> Jump to a turn
+        </.button>
+        <.button
+          :if={@thread && @thread.version}
+          intent={:tertiary}
+          class="w-full justify-start! gap-2"
+          id="thread-find-toggle"
+          aria-label="Find in this thread"
+          phx-click={
+            close_sheet("thread-more")
+            |> JS.push(if(@find_open, do: "find_close", else: "find_open"))
+          }
+          aria-controls="thread-find"
+          aria-expanded={to_string(@find_open)}
+        >
+          <.icon name="hero-document-magnifying-glass-mini" class="size-4" /> Find in this thread
+        </.button>
+        <.button
+          id="thread-tickets"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2 desk:hidden"
+          phx-click={close_sheet("thread-more") |> JS.dispatch("ontic:tickets", to: "#shell-keys")}
+        >
+          <.icon name="hero-ticket-mini" class="size-4" /> Tickets on this screen
+        </.button>
+        <.button
+          :if={@thread.record}
+          id="thread-rename-phone"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2 desk:hidden"
+          phx-click={close_sheet("thread-more") |> open_sheet("thread-rename-sheet")}
+        >
+          <.icon name="hero-pencil-mini" class="size-4" /> Rename thread
+        </.button>
+        <.button
+          :if={if @thread.record, do: @thread.agent.slug != "plain", else: @thread.kind == :chat}
+          id="thread-definition-phone"
+          navigate={"/agents/#{@thread.agent.slug}"}
+          intent={:tertiary}
+          class="w-full justify-start! gap-2 desk:hidden"
+        >
+          <.icon name="hero-adjustments-horizontal-mini" class="size-4" /> Edit agent
+        </.button>
+        <.button
+          :if={@thread && @thread.kind in [:chat, :worker]}
+          id="thread-watch-pr"
+          navigate={
+            case OnticWeb.ThreadGuard.watch_target(@thread) do
+              {:thread, id} -> "/prs?target=thread:" <> id
+              {:agent, id} -> "/prs?target=agent:" <> id
+              {:worker, ref} -> "/prs?target=worker:" <> ref
+              _ -> "/prs"
+            end
+          }
+          intent={:tertiary}
+          class="w-full justify-start! gap-2"
+        >
+          <.icon name="hero-code-bracket-square-mini" class="size-4" /> Watch PR
+        </.button>
+        <.live_component
+          :if={@diff_available}
+          module={OnticWeb.DrawerToggle}
+          id="diff-trigger"
+          look={:button}
+        />
+        <.live_component
+          :if={@thread && @thread.agent}
+          module={OnticWeb.DrawerToggle}
+          id="artifacts-trigger"
+          more={true}
+          look={:button}
+          class="w-full justify-start"
+        />
+        <.tuck_menu
+          :if={@thread && @thread.record && !@thread.record.archived_at}
+          record={@thread.record}
+        />
+        <.button
+          :if={@thread && @thread.version}
+          intent={:tertiary}
+          class="w-full justify-start! gap-2"
+          id="thread-info"
+          data-control
+          aria-label="Session info"
+          phx-click={close_sheet("thread-more") |> JS.push("info")}
+          aria-controls="session-info"
+          aria-expanded={to_string(@info_open)}
+        >
+          <.icon name="hero-information-circle" class="size-4" /> Session info
+        </.button>
+      </div>
+    </.sheet>
+    """
+  end
+
+  attr :thread, :map, required: true
+
+  def thread_sheets(assigns) do
+    ~H"""
+    <.snooze_sheet :if={@thread && @thread.record && !@thread.record.archived_at} id="thread-snooze" />
+    <%!-- Rename opens over the page, so the header never moves. Save sends
+         the title and description; Suggest a name asks Ontic's own model;
+         Cancel, Escape or a tap outside closes it. --%>
+    <.sheet
+      :if={@thread && @thread.record}
+      id="thread-rename-sheet"
+      trigger="#thread-rename"
+      anchor="#thread-rename"
+      follow
+      align={:start}
+      focus="#thread-title-input"
+      role="dialog"
+      aria-label="Rename thread"
+    >
+      <.form
+        for={%{}}
+        id="thread-title-form"
+        phx-submit={JS.push("rename_thread") |> close_sheet("thread-rename-sheet")}
+        class="grid gap-3"
+      >
+        <.input
+          id="thread-title-input"
+          name="title"
+          label="Thread title"
+          value={@thread.record.title}
+          placeholder={@thread.agent.name}
+          autocomplete="off"
+        />
+        <.input
+          id="thread-description-input"
+          name="description"
+          type="textarea"
+          rows="2"
+          label="Description"
+          value={@thread.record.description}
+          placeholder="What this thread is about"
+          maxlength={Ontic.Threads.Thread.description_max()}
+        />
+        <div class="flex flex-wrap items-center gap-2">
+          <.button
+            id="thread-suggest-name"
+            type="button"
+            intent={:tertiary}
+            size="sm"
+            class="mr-auto"
+            phx-click={
+              JS.push("shell_suggest_name", value: %{id: @thread.record.id})
+              |> close_sheet("thread-rename-sheet")
+            }
+          >
+            <.icon name="hero-light-bulb-mini" class="size-4" /> Suggest a name
+          </.button>
+          <.button
+            id="thread-title-cancel"
+            type="button"
+            intent={:tertiary}
+            size="sm"
+            phx-click={close_sheet("thread-rename-sheet")}
+          >
+            Cancel
+          </.button>
+          <.button id="thread-title-save" type="submit" size="sm">Save</.button>
+        </div>
+      </.form>
+    </.sheet>
+    """
+  end
+
+  # Settle and Snooze (ontic.web.threads.req.settle_snooze), on a project or
+  # standalone thread only: one menu, in the header on the desk and in
+  # Session info on the phone, whose header has no room for it. A pick
+  # sends its event; Pick a time opens the sheet with a date and time field.
+  attr :id, :string, default: "thread-snooze"
+  attr :record, :map, required: true
+  attr :phone, :boolean, default: false, doc: "a labeled trigger that opens up, for Session info"
+  attr :class, :any, default: nil
+
+  defp tuck_menu(assigns) do
+    snoozed? = snoozed?(assigns.record)
+    settled? = settled?(assigns.record)
+
+    assigns =
+      assign(assigns,
+        snoozed?: snoozed?,
+        settled?: settled?,
+        sheet: assigns.id <> "-sheet",
+        icon: tuck_icon(settled?, snoozed?),
+        label: tuck_label(settled?, snoozed?),
+        words: tuck_words(%{record: assigns.record}) || "Snooze or settle"
+      )
+
+    ~H"""
+    <div class={@class}>
+      <.menu id={@id} label="Snooze or settle this thread" up={@phone}>
+        <:trigger :if={!@phone} icon={@icon} label={@label} />
+        <:trigger
+          :if={@phone}
+          label={@label}
+          class="flex h-(--o-hit) w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-raised px-3 text-body-sm font-semibold text-ink transition-colors duration-(--o-dur-fast) hover:bg-hover aria-expanded:bg-hover"
+        >
+          <.icon name={@icon} class="size-4 shrink-0 text-icon" />
+          <span class="min-w-0 truncate">{@words}</span>
+        </:trigger>
+        <:item
+          :if={!@settled?}
+          id={@id <> "-settle"}
+          icon="hero-check-circle-mini"
+          on_pick={JS.push("thread_settle")}
+        >
+          Settle thread
+        </:item>
+        <:item
+          :if={@settled?}
+          id={@id <> "-unsettle"}
+          icon="hero-arrow-uturn-left-mini"
+          on_pick={JS.push("thread_unsettle")}
+        >
+          Bring thread back
+        </:item>
+        <:item
+          :if={@snoozed?}
+          id={@id <> "-wake"}
+          icon="hero-bell-alert-mini"
+          on_pick={JS.push("thread_wake")}
+        >
+          Wake thread now
+        </:item>
+        <:item
+          id={@id <> "-hour"}
+          heading="Snooze until"
+          on_pick={JS.push("thread_snooze", value: %{pick: "hour"})}
+        >
+          In 1 hour
+        </:item>
+        <:item id={@id <> "-tomorrow"} on_pick={JS.push("thread_snooze", value: %{pick: "tomorrow"})}>
+          Tomorrow at {Stamp.wall("09:00")}
+        </:item>
+        <:item id={@id <> "-monday"} on_pick={JS.push("thread_snooze", value: %{pick: "monday"})}>
+          Next Monday at {Stamp.wall("09:00")}
+        </:item>
+        <:item id={@id <> "-custom"} on_pick={open_sheet(@sheet)}>
+          Pick a time
+        </:item>
+      </.menu>
+      <.snooze_sheet :if={@phone} id={@id} />
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+
+  defp snooze_sheet(assigns) do
+    assigns = assign(assigns, :sheet, assigns.id <> "-sheet")
+
+    ~H"""
+    <.sheet
+      id={@sheet}
+      anchor={"#" <> @id <> "-button"}
+      follow
+      trigger={"#" <> @id <> "-button"}
+      focus={"#" <> @id <> "-until"}
+      role="dialog"
+      aria-label="Snooze until a time"
+    >
+      <.form
+        for={%{}}
+        id={@id <> "-form"}
+        phx-submit={JS.push("thread_snooze") |> close_sheet(@sheet)}
+        class="grid gap-3"
+      >
+        <.input
+          id={@id <> "-until"}
+          name="until"
+          type="datetime-local"
+          label="Snooze until"
+          value=""
+        />
+        <p class="text-caption text-graphite">
+          The thread leaves your lists until then, or sooner if something waits on you.
+        </p>
+        <div class="grid grid-cols-2 gap-2 desk:flex desk:justify-end">
+          <.button
+            id={@id <> "-cancel"}
+            type="button"
+            intent={:tertiary}
+            size="sm"
+            phx-click={close_sheet(@sheet)}
+          >
+            Cancel
+          </.button>
+          <.button id={@id <> "-save"} type="submit" size="sm">Snooze thread</.button>
+        </div>
+      </.form>
+    </.sheet>
+    """
+  end
+
+  defp snoozed?(%{snoozed_until: %DateTime{} = until}),
+    do: DateTime.compare(until, DateTime.utc_now()) == :gt
+
+  defp snoozed?(_record), do: false
+
+  # Records built before the tuck columns, like test fixtures, carry no settled_at key.
+  defp settled?(record), do: Map.get(record, :settled_at) != nil
+
+  # What the line under the title says about a settled or snoozed thread.
+  defp tuck_words(%{record: %{archived_at: nil} = record}) do
+    cond do
+      snoozed?(record) -> "Snoozed until " <> Stamp.stamp(record.snoozed_until)
+      settled?(record) -> "Settled"
+      true -> nil
+    end
+  end
+
+  defp tuck_words(_thread), do: nil
+
+  # A settled thread's lamp is done's check; a snoozed one's is quiet's ring.
+  defp tuck_kind(%{record: record}), do: if(snoozed?(record), do: "quiet", else: "done")
+
+  # The trigger shows the state the thread is in, so the header reads it
+  # without opening the menu.
+  defp tuck_icon(_settled?, true), do: "hero-clock-mini"
+  defp tuck_icon(true, _snoozed?), do: "hero-check-circle-mini"
+  defp tuck_icon(_settled?, _snoozed?), do: "hero-bell-snooze-mini"
+
+  defp tuck_label(_settled?, true), do: "Snoozed. Wake, settle or snooze this thread again"
+  defp tuck_label(true, _snoozed?), do: "Settled. Bring this thread back or snooze it"
+  defp tuck_label(_settled?, _snoozed?), do: "Snooze or settle this thread"
+
+  # A thread with a record and no session yet reads its agent's name alone
+  # under the title: the off word says nothing before anything has run, and
+  # on the phone it cut the name to a few letters.
+  defp quiet_start?(%{fresh: true, presence: :off, thread: %{record: %{}}}), do: true
+  defp quiet_start?(_assigns), do: false
+
+  # A plain thread's mark is its harness's; every other mark is the agent's
+  # own and takes no harness here.
+  defp mark_harness(%Thread{mark: :harness, runs: %{harness: harness}}), do: harness
+  defp mark_harness(_thread), do: nil
+
+  # Edit agent beside the name it edits (ontic.web.threads.req.edit_agent_inline):
+  # a pencil on an agent's own chat, where nothing else edits, and the
+  # adjustments icon beside a project or standalone thread's Rename pencil.
+  attr :thread, :map, required: true
+  attr :icon, :string, default: "hero-adjustments-horizontal-mini"
+
+  defp edit_agent(assigns) do
+    ~H"""
+    <.icon_button
+      id="thread-definition"
+      navigate={"/agents/#{@thread.agent.slug}"}
+      icon={@icon}
+      label="Edit agent"
+      size="xs"
+      class="shrink-0 max-desk:hidden"
+    />
+    """
+  end
+
+  # A presence word's ink: green working, orange waiting, red stuck, gray
+  # otherwise. The word carries the state; the color repeats the ring.
+  # The live session's mode as its pill reads it: gate-answered runs free.
+  defp mode_pill(:ask), do: :ask
+  defp mode_pill(mode) when mode in [:run_free, :gate_answered], do: :run_free
+  defp mode_pill(_none), do: nil
+
+  defp presence_ink(:working), do: "text-live-ink"
+  defp presence_ink(:waiting), do: "text-turn-ink"
+  defp presence_ink(:stuck), do: "text-stuck-ink"
+  defp presence_ink(_quiet), do: "text-graphite"
+
+  @doc """
+  The harness picker (ontic.web.threads.req.harness_select,
+  ontic.web.threads.req.harness_marks): a button that shows the pair, the
+  harness's mark and name in its color with the profile as a muted tag, and
+  opens a menu of the pairs `Domains.allowed?/2` permits drawn the same
+  way, the current one checked. A pick sends `pick_harness` with
+  "harness:profile". The button shows the pick waiting on the mid-turn
+  confirm, else the saved pair, so a Cancel moves it back.
+
+  It is a `Surfaces.menu/1`, so the shared .Overlay hook runs it: the
+  trigger opens it on the checked pair, the arrows, Home and End move,
+  Enter or Space picks, Escape, Tab or a pointer down outside closes it
+  (never a tap on a toast), and a pick or Escape hands focus back to the
+  button. The list scrolls past the room the viewport leaves. `up` opens
+  it above the button, full width, as Session info's phone sheet needs.
+  """
+  attr :id, :string, required: true
+  attr :pairs, :list, required: true
+  attr :profile_domains, :map, default: %{}
+  attr :thread, :map, required: true
+  attr :picked, :any, default: nil, doc: "a {harness, profile} pick waiting on the confirm"
+  attr :up, :boolean, default: false
+  attr :class, :any, default: nil
+
+  def harness_picker(assigns) do
+    {harness, profile} =
+      assigns.picked || {assigns.thread.version.harness, assigns.thread.version.profile}
+
+    assigns =
+      assign(assigns,
+        harness: harness,
+        profile: profile,
+        current: "#{harness}:#{profile}"
+      )
+
+    ~H"""
+    <.menu id={@id} label={"Run #{@thread.name} on"} title up={@up} class={@class}>
+      <:trigger
+        label={"Runs on #{Thread.pair_label(@harness, @profile)}. Switch harness"}
+        class="flex h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md border border-line-strong bg-raised pr-2 pl-3 text-meta shadow-xs transition-colors duration-(--o-dur-fast) hover:bg-hover aria-expanded:bg-hover max-desk:h-(--o-hit)"
+      >
+        <.pair
+          harness={@harness}
+          profile={@profile}
+          domain={Map.get(@profile_domains, {@harness, @profile}, :work)}
+        />
+      </:trigger>
+      <:item
+        :for={p <- @pairs}
+        value={"#{p.harness}:#{p.profile}"}
+        checked={"#{p.harness}:#{p.profile}" == @current}
+        on_pick={JS.push("pick_harness", value: %{pair: "#{p.harness}:#{p.profile}"})}
+      >
+        <.pair
+          harness={p.harness}
+          profile={p.profile}
+          domain={Map.get(@profile_domains, {p.harness, p.profile}, :work)}
+        />
+      </:item>
+      <:note>Switching ends the live session.</:note>
+    </.menu>
+    """
+  end
+
+  @doc """
+  Where a thread runs now, as its composer's switches read it
+  (ontic.web.threads.req.composer_switch): `picked`, the pick waiting on
+  the mid-turn confirm, else the thread's own harness, profile, model,
+  effort and service tier. A project thread's effort is its own pick; a
+  chat agent's is its definition's, and only a thread picks a tier.
+  """
+  @spec current_runs(Thread.t(), map() | nil) :: %{
+          harness: atom(),
+          profile: String.t(),
+          model: String.t() | nil,
+          effort: atom() | nil,
+          service_tier: String.t() | nil
+        }
+  def current_runs(_thread, %{harness: _} = picked), do: Map.put_new(picked, :service_tier, nil)
+
+  def current_runs(%Thread{version: version} = thread, _picked) do
+    %{
+      harness: version.harness,
+      profile: version.profile,
+      model: version.model,
+      effort: effort_of(thread),
+      service_tier: tier_of(thread)
+    }
+  end
+
+  defp effort_of(%Thread{record: %{effort: effort}}), do: effort
+  defp effort_of(%Thread{version: version}), do: Map.get(version, :effort)
+
+  defp tier_of(%Thread{record: %{service_tier: tier}}), do: tier
+  defp tier_of(_thread), do: nil
+
+  # The effort a thread runs at for its runs_on line: its own pick, its
+  # definition's, or the session's a worker runs on.
+  defp runs_effort(%Thread{record: %{}} = thread), do: effort_of(thread)
+  defp runs_effort(%Thread{version: %{}} = thread), do: effort_of(thread)
+  defp runs_effort(%Thread{runs: runs}), do: runs[:effort]
+
+  @doc """
+  The composer's harness, model and profile switch
+  (ontic.web.threads.req.composer_switch), `#composer-model-picker`: a
+  `Surfaces.menu/1` whose trigger shows the harness's mark, the model's
+  label from the profile's catalog ("Opus 5.5") and the profile's tag (on
+  the phone the short name and the domain's mark alone, the whole
+  sentence in its aria-label). On the phone it opens the model sheet.
+  On the desk it opens upward on, in order:
+
+    * the current models of the thread's harness and profile
+      (`Ontic.Harness.Models.entries/2`), the current one checked;
+    * Older versions (n), a `stay` item that turns the menu to a page of
+      the older versions in place, with Back first;
+    * Profile: every profile of this harness the thread may run on, each
+      as its tag, the current one checked, when there is more than one
+      (never for Antigravity); a pick keeps the model where that profile's
+      catalog has it, else takes its default;
+    * Other harnesses, each other harness this host runs (`harnesses`)
+      that the thread may run on (`pairs`), with the model a move takes.
+
+  Every pick sends `pick_model` with "harness:profile:model". The note
+  names the profiles the domain rule refuses (`refused`), with the rule,
+  and says a switch ends the session when one is `live`.
+  """
+  attr :id, :string, default: "composer-model-picker"
+  attr :thread, :map, required: true
+  attr :pairs, :list, required: true
+  attr :refused, :list, default: [], doc: "{harness, profile, reason} the rule refuses"
+  attr :profile_domains, :map, default: %{}
+  attr :harnesses, :list, required: true, doc: "the harnesses this host runs"
+  attr :picked, :map, default: nil, doc: "the pick waiting on the mid-turn confirm"
+  attr :live, :boolean, default: false, doc: "whether a session runs now"
+
+  attr :headroom, :map,
+    default: nil,
+    doc:
+      "each profile's headroom in percent (`OnticWeb.ThreadLive.Quota`): the Profile group lists the roomiest first, each with what it has left"
+
+  def model_switch(assigns) do
+    runs = current_runs(assigns.thread, assigns.picked)
+    runs = Map.put(runs, :domain, Map.get(assigns.profile_domains, {runs.harness, runs.profile}))
+
+    active? =
+      Enum.any?(assigns.pairs, &(&1.harness == runs.harness and &1.profile == runs.profile))
+
+    {current, older} = if active?, do: choice_entries(runs), else: {[], []}
+    antigravity? = runs.harness == :antigravity
+
+    profiles =
+      if antigravity?, do: [], else: profile_choices(runs, assigns.pairs, assigns.headroom)
+
+    refused =
+      if antigravity?,
+        do: [],
+        else: for({h, p, why} <- assigns.refused, h == runs.harness, do: {p, why})
+
+    assigns =
+      assign(assigns,
+        runs: runs,
+        current: current,
+        older: older,
+        profiles: if(not active? or length(profiles) > 1, do: profiles, else: []),
+        others: other_harnesses(runs, assigns.pairs, assigns.harnesses),
+        note: model_note(refused, assigns.live, agent_name(assigns.thread))
+      )
+
+    ~H"""
+    <.menu
+      id={@id}
+      label="Model"
+      up
+      class="min-w-0"
+      phone_open={JS.push("open_composer_picker", value: %{picker: "model"})}
+      phone_target="composer-model-sheet"
+    >
+      <:trigger
+        label={"Runs on #{model_text(@runs)}. Switch model"}
+        class={switch_trigger()}
+        chevron="hero-chevron-down-micro"
+      >
+        <.harness_mark harness={@runs.harness} />
+        <%!-- The mark already names the family, so the phone drops it: "Opus", "4 Neon". --%>
+        <span class="min-w-0 truncate whitespace-nowrap max-desk:hidden">{model_words(@runs)}</span>
+        <%!-- The short name is a word or two; on the phone's one tools row it
+             still gives way first, so the row never wraps. --%>
+        <span data-model-word class="min-w-0 truncate whitespace-nowrap desk:hidden">
+          {short_model_words(@runs)}
+        </span>
+        <%!-- Open, the trigger's ink fill takes the tag: no well under canvas text. --%>
+        <.profile_tag
+          :if={profile_shown?(@runs)}
+          profile={@runs.profile}
+          domain={@runs.domain}
+          class="whitespace-nowrap group-aria-expanded:bg-transparent max-desk:hidden"
+        />
+        <.domain_mark
+          :if={profile_shown?(@runs) && @runs.domain}
+          domain={@runs.domain}
+          class="desk:hidden"
+        />
+      </:trigger>
+      <:item
+        :for={entry <- @current}
+        value={"#{@runs.harness}:#{@runs.profile}:#{entry.id}"}
+        checked={entry.id == @runs.model}
+        on_pick={
+          pick_option("pick_model", value: %{pick: "#{@runs.harness}:#{@runs.profile}:#{entry.id}"})
+        }
+      >
+        <.harness_mark harness={@runs.harness} />
+        <span class="whitespace-nowrap max-desk:min-w-0 max-desk:truncate">{entry.label}</span>
+      </:item>
+      <:item
+        :if={@older != []}
+        id={@id <> "-older"}
+        value="older"
+        stay
+        on_pick={menu_page(@id, "older")}
+      >
+        <span class="flex w-full items-center gap-2 whitespace-nowrap">
+          Older versions
+          <ShellComponents.badge tone={:quiet}>{length(@older)}</ShellComponents.badge>
+          <.icon name="hero-chevron-right-micro" class="ml-auto size-4 shrink-0 text-icon" />
+        </span>
+      </:item>
+      <:item
+        :if={@older != []}
+        id={@id <> "-back"}
+        value="back"
+        page="older"
+        stay
+        icon="hero-chevron-left-micro"
+        on_pick={menu_page(@id, "main")}
+      >
+        <span class="whitespace-nowrap">Back to current models</span>
+      </:item>
+      <:item
+        :for={entry <- @older}
+        value={"#{@runs.harness}:#{@runs.profile}:#{entry.id}"}
+        page="older"
+        checked={entry.id == @runs.model}
+        on_pick={
+          pick_option("pick_model", value: %{pick: "#{@runs.harness}:#{@runs.profile}:#{entry.id}"})
+        }
+      >
+        <.harness_mark harness={@runs.harness} />
+        <span class="whitespace-nowrap max-desk:min-w-0 max-desk:truncate">{entry.label}</span>
+      </:item>
+      <:item
+        :for={{choice, i} <- Enum.with_index(@profiles)}
+        value={choice.value}
+        heading={i == 0 && "Profile"}
+        checked={choice.profile == @runs.profile}
+        on_pick={pick_option("pick_model", value: %{pick: choice.value})}
+      >
+        <.profile_tag
+          profile={choice.profile}
+          domain={Map.get(@profile_domains, {@runs.harness, choice.profile})}
+          class="whitespace-nowrap"
+        />
+        <span :if={choice.left} class="ml-auto pl-3 whitespace-nowrap text-graphite tabular-nums">
+          {choice.left}% left
+        </span>
+      </:item>
+      <:item
+        :for={{other, i} <- Enum.with_index(@others)}
+        value={other.value}
+        heading={i == 0 && "Other harnesses"}
+        on_pick={pick_option("pick_model", value: %{pick: other.value})}
+      >
+        <.harness_name harness={other.harness} />
+        <span class="whitespace-nowrap text-graphite max-desk:min-w-0 max-desk:truncate">
+          {other.words}
+        </span>
+      </:item>
+      <:note :if={@note != []}>
+        <span :for={line <- @note} class="block">{line}</span>
+      </:note>
+    </.menu>
+    """
+  end
+
+  @doc """
+  The composer's effort switch (ontic.web.threads.req.composer_switch),
+  `#composer-effort-picker`: a `Surfaces.menu/1` beside the model switch
+  whose trigger shows the effort level and opens a phone sheet or a
+  desktop menu with Default and the levels the picked model takes (`Ontic.Harness.Models.efforts/3`), the
+  current one checked. Default names the level it runs at when Ontic can
+  tell ("Default (High)", `Models.default_effort/3`), and the trigger's
+  barbell (`Controls.effort_glyph/1`) carries that level's plates. A model
+  that takes no level shows no switch. A pick sends `pick_effort` with the
+  level, or "" for the model's default.
+  """
+  attr :id, :string, default: "composer-effort-picker"
+  attr :thread, :map, required: true
+  attr :picked, :map, default: nil, doc: "the pick waiting on the mid-turn confirm"
+
+  def effort_switch(assigns) do
+    runs = current_runs(assigns.thread, assigns.picked)
+
+    current = runs.effort && to_string(runs.effort)
+    default = Models.default_effort(runs.harness, runs.profile, runs.model)
+
+    assigns =
+      assign(assigns,
+        current: current,
+        default: default,
+        levels: Models.efforts(runs.harness, runs.profile, runs.model)
+      )
+
+    ~H"""
+    <.menu
+      :if={@levels != []}
+      id={@id}
+      label="Effort"
+      up
+      class="shrink-0"
+      phone_open={JS.push("open_composer_picker", value: %{picker: "effort"})}
+      phone_target="composer-effort-sheet"
+    >
+      <:trigger
+        label={"Effort #{Models.effort_label(@current, @default)}. Change effort"}
+        class={switch_trigger()}
+        chevron="hero-chevron-down-micro"
+      >
+        <%!-- The phone's switch row is short, so the model's label gets the
+             barbell's room, and Default drops the level it names; the
+             label and the menu still name it. --%>
+        <.effort_glyph level={@current || @default} class="size-3.5 text-icon max-desk:hidden" />
+        <span class="whitespace-nowrap max-desk:hidden">
+          {Models.effort_label(@current, @default)}
+        </span>
+        <span class="whitespace-nowrap desk:hidden" data-effort-word>
+          {Models.effort_label(@current)}
+        </span>
+      </:trigger>
+      <:item
+        :for={level <- [nil | @levels]}
+        value={level || "default"}
+        checked={level == @current}
+        on_pick={pick_option("pick_effort", value: %{effort: level || ""})}
+        class="whitespace-nowrap"
+      >
+        <.effort_glyph level={level || @default} class="size-3.5 text-icon" />
+        {Models.effort_label(level, @default)}
+      </:item>
+      <:note>Default runs at the model's own level.</:note>
+    </.menu>
+    """
+  end
+
+  @doc "The phone model picker browses a harness and profile before a model is picked."
+  attr :thread, :map, required: true
+  attr :picked, :map, default: nil
+  attr :harness, :atom, required: true
+  attr :profile, :string, required: true
+  attr :pairs, :list, required: true
+  attr :harnesses, :list, required: true
+  attr :profile_domains, :map, required: true
+  attr :refused, :list, required: true
+  attr :headroom, :map, default: nil
+  attr :live, :boolean, default: false
+
+  def model_sheet(assigns) do
+    runs = current_runs(assigns.thread, assigns.picked)
+    %{harness: harness, profile: profile} = assigns
+    active? = runs.harness == harness
+    selected = if active? and runs.profile == profile, do: runs.model
+    {current, older} = choice_entries(%{harness: harness, profile: profile, model: selected})
+    tabs = Enum.map(assigns.harnesses, &%{value: &1, label: Models.name(&1), harness: &1})
+    profiles = profile_choices(%{runs | harness: harness}, assigns.pairs, assigns.headroom)
+    refused = for {^harness, profile, reason} <- assigns.refused, do: {profile, reason}
+
+    assigns =
+      assign(assigns,
+        tabs: tabs,
+        active?: active?,
+        selected: selected,
+        current: current,
+        older: older,
+        older_id: "composer-older-#{harness}-#{Base.encode16(profile || "", case: :lower)}",
+        profiles: if(harness != :antigravity and length(profiles) > 1, do: profiles, else: []),
+        note: model_note(refused, assigns.live, agent_name(assigns.thread))
+      )
+
+    ~H"""
+    <.composer_picker_sheet id="composer-model-sheet" picker="model" title="Model">
+      <.segmented
+        id="composer-model-harness"
+        label="Harness"
+        options={@tabs}
+        value={@harness}
+        name="harness"
+        on_pick="browse_composer_harness"
+        size="sm"
+        wrap
+      />
+      <div
+        :if={@profiles != []}
+        id="composer-model-profiles"
+        role="group"
+        aria-labelledby="composer-model-profiles-title"
+        class="border-b border-line pb-2"
+      >
+        <h3
+          id="composer-model-profiles-title"
+          class="px-2.5 pt-1 text-caption font-semibold text-ink-2"
+        >
+          Profile
+        </h3>
+        <.composer_choice
+          :for={choice <- @profiles}
+          id={"composer-profile-" <> choice.profile}
+          value={choice.value}
+          checked={choice.profile == @profile}
+          on_pick={
+            if(@active?,
+              do: pick_option("pick_model", value: %{pick: choice.value}),
+              else: JS.push("browse_composer_profile", value: %{profile: choice.profile})
+            )
+          }
+        >
+          <.profile_tag
+            profile={choice.profile}
+            domain={Map.get(@profile_domains, {@harness, choice.profile})}
+            class="min-w-0 shrink! [&>span]:wrap-anywhere"
+          />
+          <span :if={choice.left != nil} class="shrink-0 font-normal text-ink-2 tabular-nums">
+            {choice.left}% left
+          </span>
+        </.composer_choice>
+      </div>
+      <div id="composer-current-models">
+        <.model_sheet_row
+          :for={entry <- @current}
+          entry={entry}
+          harness={@harness}
+          profile={@profile}
+          checked={entry.id == @selected}
+        />
+      </div>
+      <div :if={@older != []} class="border-t border-line pt-1">
+        <.disclosure_button
+          id={@older_id}
+          controls={@older_id <> "-models"}
+          class="group min-h-(--o-hit) w-full justify-start gap-2"
+        >
+          Older versions
+          <ShellComponents.badge tone={:quiet}>{length(@older)}</ShellComponents.badge>
+          <.icon
+            name="hero-chevron-right-micro"
+            class="ml-auto size-4 shrink-0 text-icon group-aria-expanded:rotate-90"
+          />
+        </.disclosure_button>
+        <div id={@older_id <> "-models"} class="hidden">
+          <.model_sheet_row
+            :for={entry <- @older}
+            entry={entry}
+            harness={@harness}
+            profile={@profile}
+            checked={false}
+          />
+        </div>
+      </div>
+      <:note :if={@note != []}>
+        <span :for={line <- @note} class="block">{line}</span>
+      </:note>
+    </.composer_picker_sheet>
+    """
+  end
+
+  attr :entry, :map, required: true
+  attr :harness, :atom, required: true
+  attr :profile, :string, required: true
+  attr :checked, :boolean, required: true
+
+  defp model_sheet_row(assigns) do
+    assigns = assign(assigns, :value, "#{assigns.harness}:#{assigns.profile}:#{assigns.entry.id}")
+
+    ~H"""
+    <.composer_choice
+      value={@value}
+      checked={@checked}
+      on_pick={pick_option("pick_model", value: %{pick: @value})}
+    >
+      <.harness_mark harness={@harness} />
+      {@entry.label}
+    </.composer_choice>
+    """
+  end
+
+  @doc "The phone effort picker lists the levels the current model takes."
+  attr :thread, :map, required: true
+  attr :picked, :map, default: nil
+
+  def effort_sheet(assigns) do
+    runs = current_runs(assigns.thread, assigns.picked)
+
+    assigns =
+      assign(assigns,
+        current: runs.effort && to_string(runs.effort),
+        default: Models.default_effort(runs.harness, runs.profile, runs.model),
+        levels: Models.efforts(runs.harness, runs.profile, runs.model)
+      )
+
+    ~H"""
+    <.composer_picker_sheet id="composer-effort-sheet" picker="effort" title="Effort">
+      <div id="composer-effort-levels">
+        <.composer_choice
+          :for={level <- [nil | @levels]}
+          value={level || "default"}
+          checked={level == @current}
+          on_pick={pick_option("pick_effort", value: %{effort: level || ""})}
+        >
+          <.effort_glyph level={level || @default} class="size-4 text-icon" />
+          {Models.effort_label(level, @default)}
+        </.composer_choice>
+      </div>
+      <:note>Default runs at the model's own level.</:note>
+    </.composer_picker_sheet>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :picker, :string, required: true
+  attr :title, :string, required: true
+  slot :inner_block, required: true
+  slot :note
+
+  defp composer_picker_sheet(assigns) do
+    assigns = assign(assigns, :trigger, "composer-#{assigns.picker}-picker-button")
+
+    ~H"""
+    <.sheet
+      id={@id}
+      desk={:none}
+      width={:panel}
+      trigger={"#" <> @trigger}
+      data-opener={@trigger}
+      close="close_composer_picker"
+      header_clear
+      pad={false}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={@id <> "-title"}
+    >
+      <h2 id={@id <> "-title"} class="shrink-0 px-4 pt-2 pb-3 text-lead font-semibold text-ink">
+        {@title}
+      </h2>
+      <div class="min-h-0 space-y-2 overflow-y-auto overscroll-contain px-3 pb-safe-sheet">
+        {render_slot(@inner_block)}
+        <p
+          :if={@note != []}
+          class="border-t border-line px-2.5 pt-2 text-meta text-pretty text-graphite"
+        >
+          {render_slot(@note)}
+        </p>
+      </div>
+    </.sheet>
+    """
+  end
+
+  defp pick_option(event, opts) do
+    JS.dispatch("composer:resume", to: "#composer-input") |> JS.push(event, opts)
+  end
+
+  attr :id, :string, default: nil
+  attr :value, :string, required: true
+  attr :checked, :boolean, required: true
+  attr :on_pick, :any, required: true
+  slot :inner_block, required: true
+
+  defp composer_choice(assigns) do
+    ~H"""
+    <.button
+      id={@id}
+      type="button"
+      intent={:tertiary}
+      size="xs"
+      data-value={@value}
+      aria-current={@checked && "true"}
+      phx-click={@on_pick}
+      class={[
+        current_bar(:row),
+        "w-full min-h-(--o-hit) justify-start gap-2 wrap-anywhere whitespace-normal text-left"
+      ]}
+    >
+      {render_slot(@inner_block)}
+      <.icon :if={@checked} name="hero-check-mini" class="ml-auto size-4 shrink-0 text-icon" />
+    </.button>
+    """
+  end
+
+  @doc """
+  The composer's Fast control (ontic.web.threads.req.fast_tier),
+  `#composer-fast`, right of the effort switch: shown only when the
+  thread's model offers a service tier beside its default
+  (`Ontic.Harness.Models.tiers/3`), and absent, never disabled, when it
+  offers none. A bolt marks it, since it trades for speed. One tier is a
+  pressed toggle named by the tier ("Fast") at
+  every width, a bordered pill while off and an ink pill while on; two or
+  more are a menu with Default first. A pick sends `pick_tier` with the
+  tier's id, or "" for the default.
+  """
+  attr :id, :string, default: "composer-fast"
+  attr :thread, :map, required: true
+  attr :picked, :map, default: nil
+
+  def fast_switch(assigns) do
+    runs = current_runs(assigns.thread, assigns.picked)
+    assigns = assign(assigns, runs: runs, tiers: thread_tiers(assigns.thread, runs))
+
+    ~H"""
+    <%= case @tiers do %>
+      <% [] -> %>
+      <% [tier] -> %>
+        <%!-- A bordered pill off and an ink pill on, its name shown at every
+             width, so it never reads as a bare glyph or as Send. type="button"
+             keeps a click from submitting the composer form around it. --%>
+        <.button
+          id={@id}
+          type="button"
+          intent={:secondary}
+          size="xs"
+          pressed={@runs.service_tier == tier.id}
+          phx-click={
+            JS.push("pick_tier",
+              value: %{tier: if(@runs.service_tier == tier.id, do: "", else: tier.id)}
+            )
+          }
+          class="shrink-0 gap-1"
+        >
+          <.icon name="hero-bolt-micro" class="size-3.5 shrink-0 max-desk:hidden" />
+          <span>{tier.name}</span>
+        </.button>
+      <% tiers -> %>
+        <.menu id={@id} label="Speed" up class="shrink-0">
+          <:trigger
+            label={"Speed #{tier_name(tiers, @runs.service_tier)}. Change speed"}
+            class={switch_trigger()}
+            chevron="hero-chevron-down-micro"
+          >
+            <.icon name="hero-bolt-micro" class="size-3.5 shrink-0 text-icon" />
+            <span class="max-desk:hidden">{tier_name(tiers, @runs.service_tier)}</span>
+          </:trigger>
+          <:item
+            :for={tier <- [%{id: nil, name: "Default"} | tiers]}
+            value={tier.id || "default"}
+            checked={tier.id == @runs.service_tier}
+            on_pick={JS.push("pick_tier", value: %{tier: tier.id || ""})}
+          >
+            {tier.name}
+          </:item>
+        </.menu>
+    <% end %>
+    """
+  end
+
+  # Only a thread picks a tier; a chat agent's own chat runs at the default.
+  defp thread_tiers(%Thread{record: %{}}, runs),
+    do: Models.tiers(runs.harness, runs.profile, runs.model)
+
+  defp thread_tiers(_thread, _runs), do: []
+
+  defp tier_name(tiers, id),
+    do: Enum.find_value(tiers, "Default", &(&1.id == id && &1.name))
+
+  # The note under the model menu: who the rule refuses and why, then that
+  # a switch ends the live session. The rule for an agent with no project
+  # names the agent on screen, not how Ontic files it.
+  defp model_note(refused, live, agent) do
+    no_project = Ontic.Domains.no_project_rule()
+
+    refusals =
+      refused
+      |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
+      |> Enum.map(fn
+        {^no_project, names} when is_binary(agent) ->
+          "#{agent} reads both domains, so work profiles (#{Enum.join(names, ", ")}) can't run this thread."
+
+        {why, [name]} ->
+          if String.starts_with?(why, name <> " "),
+            do: why,
+            else: "#{name} can't run this thread. #{why}"
+
+        {why, names} ->
+          "#{and_list(names)} can't run this thread. #{why}"
+      end)
+
+    refusals ++ if(live, do: ["Switching ends this session."], else: [])
+  end
+
+  defp agent_name(%{agent: %{name: name}}) when is_binary(name), do: name
+  defp agent_name(_thread), do: nil
+
+  defp and_list(names) do
+    {init, [last]} = Enum.split(names, -1)
+    Enum.join(init, ", ") <> " and " <> last
+  end
+
+  defp profile_shown?(%{harness: :antigravity}), do: false
+  defp profile_shown?(%{profile: profile}), do: is_binary(profile)
+
+  # Open, the trigger takes the ink fill, and its mark, icon and chevron
+  # go canvas with the text. A button sizes to its content, so w-full lets
+  # the model's label truncate when its menu shrinks on a narrow card.
+  defp switch_trigger,
+    do:
+      "group flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md pr-1.5 pl-2 max-desk:gap-1 max-desk:px-1.5 text-meta font-semibold text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink aria-expanded:bg-ink aria-expanded:text-canvas aria-expanded:hover:bg-ink-press aria-expanded:*:text-canvas max-desk:h-(--o-hit)"
+
+  # The current and older models of the thread's harness and profile, its
+  # own model kept with the current ones, even when it is older.
+  defp choice_entries(%{harness: harness, profile: profile, model: model}) do
+    {older, current} =
+      harness |> Models.entries(profile) |> Enum.split_with(&(&1.older? and &1.id != model))
+
+    if model == nil or Enum.any?(current, &(&1.id == model)),
+      do: {current, older},
+      else: {current ++ [%{id: model, label: Models.label(model)}], older}
+  end
+
+  # Each profile of the thread's harness it may run on, with the model a
+  # move there takes: the thread's own when that profile's catalog has it,
+  # else that profile's default.
+  defp profile_choices(runs, pairs, headroom) do
+    choices =
+      for %{harness: harness, profile: profile} <- pairs, harness == runs.harness do
+        models = Models.models(harness, profile)
+
+        model =
+          if profile == runs.profile or runs.model in models,
+            do: runs.model || List.first(models),
+            else: List.first(models) || runs.model
+
+        left = headroom && Map.get(headroom, profile)
+        %{profile: profile, value: "#{harness}:#{profile}:#{model}", left: left}
+      end
+
+    if headroom, do: Enum.sort_by(choices, &(&1.left || -1), :desc), else: choices
+  end
+
+  # Each other harness the host runs that the thread may run on: the
+  # thread's profile when the rule allows it there, else that harness's
+  # first allowed one, and the model a move there takes.
+  defp other_harnesses(runs, pairs, enabled) do
+    for harness <- Models.harnesses(),
+        harness != runs.harness and harness in enabled,
+        profile = other_profile(harness, runs, pairs),
+        profile != nil do
+      model = Models.default_model(harness)
+
+      %{
+        harness: harness,
+        model: model,
+        # The name already leads the row: "Claude Opus", not "Claude Claude Opus".
+        words: String.replace_prefix(Models.label(model), Models.name(harness) <> " ", ""),
+        value: "#{harness}:#{profile}:#{model}"
+      }
+    end
+  end
+
+  defp other_profile(harness, runs, pairs) do
+    if Enum.any?(pairs, &(&1.harness == harness and &1.profile == runs.profile)),
+      do: runs.profile,
+      else: Enum.find_value(pairs, &(&1.harness == harness && &1.profile))
+  end
+
+  defp model_words(%{model: nil, harness: harness}), do: harness_text(harness)
+
+  defp model_words(%{model: model} = runs),
+    do: Models.label(runs.harness, Map.get(runs, :profile), model)
+
+  defp short_model_words(%{model: nil} = runs), do: model_words(runs)
+
+  # The phone's room is short, so a versioned name keeps its family word:
+  # "Opus" for Opus 5.5, "Sol" for GPT-6.2 Sol, "4 Neon" for Gemini 4 Neon.
+  defp short_model_words(runs) do
+    words = model_words(runs)
+
+    cond do
+      match = Regex.run(~r/^(?:Claude )?([A-Z][a-z]+) \d+(?:\.\d+)?$/, words) -> List.last(match)
+      match = Regex.run(~r/^GPT-[\d.]+[- ]([A-Za-z]+)$/, words) -> List.last(match)
+      true -> String.replace(words, ~r/^(?:Claude |Gemini |Grok |GPT-)/, "")
+    end
+  end
+
+  # The whole sentence the trigger's aria-label reads:
+  # "Claude Opus 5.5, work, work".
+  defp model_text(runs) do
+    model =
+      case runs.model do
+        nil ->
+          harness_text(runs.harness)
+
+        _model ->
+          words = model_words(runs)
+          name = harness_text(runs.harness)
+          if String.starts_with?(words, name <> " "), do: words, else: "#{name} #{words}"
+      end
+
+    domain = Map.get(runs, :domain)
+
+    if profile_shown?(runs),
+      do: Enum.join([model, runs.profile] ++ if(domain, do: [to_string(domain)], else: []), ", "),
+      else: model
+  end
+
+  @doc """
+  How a switch divider names where the thread moved: the model and, when
+  it names them, the effort level and the service tier ("Opus 5.5 · High",
+  "GPT-6.2 Sol · Medium · Fast").
+  """
+  @spec switch_label(map()) :: String.t()
+  def switch_label(run) do
+    effort = run[:effort] && Models.effort_label(run.effort)
+    Enum.join([model_words(run)] ++ Enum.reject([effort, tier_label(run)], &is_nil/1), " · ")
+  end
+
+  defp tier_label(%{service_tier: tier} = run) when is_binary(tier) do
+    run.harness
+    |> Models.tiers(run[:profile], run.model)
+    |> Enum.find_value(String.capitalize(tier), &(&1.id == tier && &1.name))
+  end
+
+  defp tier_label(_run), do: nil
+
+  @doc """
+  The permission control (ontic.web.threads.req.permission_toggle): one
+  `switch/1`, on for Run free and off for Ask me, whose label is part of
+  the hit area, so a pick is one tap. It reads the live session's mode when
+  one runs, so a session the floor narrowed to ask-first reads off, and else
+  the definition's permission. A tap sends `pick_permission` with the other
+  choice. `help` lays it out as Session info's phone row, with a line
+  saying what the choice means.
+  """
+  attr :id, :string, required: true
+  attr :thread, :map, required: true
+  attr :mode, :atom, default: nil
+  attr :help, :boolean, default: false
+  attr :locked, :boolean, default: false
+  attr :lock_reason, :string, default: nil
+  attr :class, :any, default: nil
+
+  def permission_toggle(assigns) do
+    assigns = assign(assigns, :on, run_free?(assigns.thread, assigns.mode))
+
+    ~H"""
+    <div class={[
+      "flex items-center",
+      if(@help, do: "justify-between gap-4", else: "shrink-0 gap-2"),
+      @class
+    ]}>
+      <div class="min-w-0">
+        <label
+          for={@id}
+          class={[
+            "text-meta font-semibold",
+            !@locked && "cursor-pointer",
+            if(@help, do: "text-ink", else: "text-ink-2")
+          ]}
+        >
+          Run free
+        </label>
+        <p :if={@locked} id={@id <> "-reason"} class="text-caption text-graphite">
+          {@lock_reason || permission_lock_reason(@on)}
+        </p>
+        <p :if={@help} id={@id <> "-help"} class="text-caption text-graphite">
+          {if @on,
+            do: "Tools run without asking you. Slack and Jira posts still come to you as drafts.",
+            else:
+              "Tool calls wait for you to allow them. Ontic's own calls, and ones you allowed for this session, go ahead."}
+        </p>
+      </div>
+      <.switch
+        id={@id}
+        on={@on}
+        label="Run free"
+        disabled={@locked}
+        aria-describedby={@locked && @id <> "-reason"}
+        phx-click="pick_permission"
+        phx-value-permission={if @on, do: "ask", else: "run_free"}
+      />
+    </div>
+    """
+  end
+
+  def permission_lock_reason(true), do: "This harness requires Run free."
+  def permission_lock_reason(false), do: "This harness requires Ask me."
+
+  @doc """
+  Whether a thread runs free: its live session's mode (gate-answered counts,
+  since Ontic answers each request), else its definition's permission.
+  """
+  @spec run_free?(map(), atom() | nil) :: boolean()
+  def run_free?(%{version: version}, mode),
+    do: (mode || displayed_permission(version)) in [:run_free, :gate_answered]
+
+  @doc "A starter Codex lock reflects Ask even when a saved version predates that policy."
+  def displayed_permission(%{harness: :codex, permission: saved}) do
+    if Ontic.Runtime.Profiles.native_policy?(:codex), do: :ask, else: saved
+  end
+
+  def displayed_permission(%{permission: saved}), do: saved
+
+  @doc """
+  A harness and profile pair as the picker draws it: the mark and name in
+  the harness's color, then the profile with its domain mark and tint. The
+  project page's New thread list draws the same.
+  """
+  attr :harness, :atom, required: true
+  attr :profile, :string, required: true
+  attr :domain, :atom, required: true
+
+  def pair(assigns) do
+    assigns = assign(assigns, :tag, Thread.pair_tag(assigns.harness, assigns.profile))
+
+    ~H"""
+    <span class="flex min-w-0 items-center gap-2">
+      <.harness_name harness={@harness} />
+      <.profile_tag :if={@tag} profile={@tag} domain={@domain} />
+    </span>
+    """
+  end
+
+  @doc """
+  The folder a thread works in, under its title: the path cut short
+  (`Ontic.Paths.condense/1`), whole on hover, and a click copies it whole.
+  Copied shows for a moment as a tip under the path, which stays put.
+  On a tight line the folder gives way before any name or tag beside it, and
+  its parents before its own name.
+  """
+  attr :id, :string, required: true
+  attr :path, :string, required: true
+  attr :class, :any, default: nil
+
+  def folder(assigns) do
+    {parents, name} = split_name(Ontic.Paths.condense(assigns.path))
+    assigns = assign(assigns, parents: parents, name: name)
+
+    ~H"""
+    <button
+      id={@id}
+      type="button"
+      data-copy={@path}
+      title={@path}
+      aria-label={"Copy folder " <> @path}
+      class={[
+        "relative flex min-w-0 shrink-9999 cursor-pointer rounded-xs font-mono text-caption leading-caption text-graphite hover:text-ink hover:underline",
+        @class
+      ]}
+      phx-no-format
+    ><span :if={@parents != ""} class="shrink-9999 truncate">{@parents}</span><span class="truncate">{@name}</span><span class="pointer-events-none absolute top-full left-0 mt-1 rounded-sm bg-safe-ink px-2 py-0.5 font-sans font-semibold whitespace-nowrap text-safe-canvas shadow-tip empty:hidden" data-copy-label aria-live="polite"></span></button>
+    """
+  end
+
+  # "/srv/app" as {"/srv", "/app"}, and a home alone as {"", "~"}.
+  defp split_name(path) do
+    name = path |> String.split("/") |> List.last()
+    name = if name == path, do: name, else: "/" <> name
+    {String.replace_suffix(path, name, ""), name}
+  end
+
+  @doc """
+  Session info's Folder row: the whole path, which wraps after its slashes,
+  Copy, and an Open in editor picker on local threads.
+  """
+  attr :path, :string, required: true
+  attr :open_in_editor, :boolean, default: true
+
+  def folder_row(assigns) do
+    editors = if assigns.open_in_editor, do: Ontic.Host.Editors.available(), else: []
+    preferred = if editors != [], do: Ontic.Host.Editors.preferred_editor() || List.first(editors)
+
+    assigns = assign(assigns, editors: editors, preferred: preferred)
+
+    ~H"""
+    <dt class="text-graphite">Folder</dt>
+    <dd id="session-info-folder" class="grid min-w-0 justify-items-start gap-1 text-ink">
+      <code class="font-mono wrap-anywhere" phx-no-format><%= for part <- String.split(@path, ~r{(?<=/)}) do %>{part}<wbr /><% end %></code>
+      <div class="flex flex-wrap items-center gap-1">
+        <.button
+          id="session-info-folder-copy"
+          intent={:tertiary}
+          size="xs"
+          type="button"
+          data-copy={@path}
+          class="-ml-2.5"
+        >
+          <.icon name="hero-document-duplicate-micro" class="size-3.5" />
+          <span data-copy-label>Copy</span>
+        </.button>
+        <.menu
+          :if={@open_in_editor && @editors != []}
+          id="session-info-folder-open"
+          label="Open folder in editor"
+        >
+          <:trigger
+            label="Open folder in editor"
+            chevron="hero-chevron-down-micro"
+            class="inline-flex min-h-(--o-control-xs) items-center gap-1 rounded-md px-2 text-caption font-semibold text-graphite hover:bg-hover hover:text-ink max-desk:min-h-(--o-hit)"
+          >
+            <.icon name="hero-arrow-top-right-on-square-micro" class="size-3.5 text-icon" />
+            <span>{if(@preferred, do: "Open in #{@preferred.label}", else: "Open")}</span>
+          </:trigger>
+          <:item
+            :for={ed <- @editors}
+            id={"session-info-editor-#{ed.id}"}
+            icon={editor_icon(ed.kind)}
+            checked={@preferred && @preferred.id == ed.id}
+            on_pick={
+              JS.push("open_in_editor",
+                value: %{path: @path, editor: ed.id, remember: true}
+              )
+            }
+          >
+            {ed.label}
+          </:item>
+        </.menu>
+      </div>
+    </dd>
+    """
+  end
+
+  defp editor_icon(:terminal), do: "hero-command-line-micro"
+  defp editor_icon(:finder), do: "hero-folder-open-micro"
+  defp editor_icon(_), do: "hero-code-bracket-micro"
+
+  @doc """
+  Session info: where the agent runs, the machine and the folder it works
+  in (`folder_row/1`), the session with a link to its
+  record, while it is live its MCP servers with Refresh
+  (`SessionComponents.mcp_servers/1`), the skills it pins
+  (`SessionComponents.skills/1`) and End session, the harness and profile
+  picker, Refresh models, which reads the models the thread's Claude or
+  Codex profile offers again (`Ontic.Harness.Models.Catalog.refresh/2`),
+  and on the phone the Run free switch, in a `Surfaces.sheet/1` that
+  More's #thread-info toggles: a popover under #thread-info on the desk, a
+  sheet over the composer on the phone. The popover takes
+  the layout-panel width and lays where it runs out as `runs_on` tags,
+  which wrap, so nothing in it runs past its box.
+  """
+  attr :thread, :map, required: true
+  attr :mode, :atom, default: nil, doc: "the live session's mode, nil with none"
+  attr :session, :map, default: nil
+
+  attr :instance, :string, default: nil, doc: "this machine's name"
+  attr :cwd, :string, default: nil, doc: "the folder the thread works in, whole"
+
+  attr :live, :boolean,
+    default: true,
+    doc: "whether the session runs, so End session has one to end"
+
+  attr :presence, :atom, required: true, doc: "the header's presence, so the two agree"
+  attr :pairs, :list, default: []
+  attr :profile_domains, :map, default: %{}
+  attr :confirm, :any, default: nil, doc: "the pick waiting on the mid-turn confirm"
+  attr :mcp, :map, default: nil, doc: "the live session's MCP report, or nil"
+  attr :missing, :list, default: [], doc: "pinned skills the harness did not load"
+  attr :refreshing, :boolean, default: false
+
+  attr :watches, :list,
+    default: [],
+    doc: "the thread's active watches, which ThreadLive loads only as Session info opens"
+
+  attr :groups, :map,
+    default: nil,
+    doc: "the thread groups and the thread's own, or nil for a thread that joins none"
+
+  attr :projects, :map,
+    default: nil,
+    doc: "the projects a thread can move to and its own, or nil for one that stays put"
+
+  attr :whole_usage, :map,
+    default: nil,
+    doc: "the whole thread's usage once Whole thread was tapped (`Thread.whole_usage/1`)"
+
+  attr :diff_available, :boolean, default: false
+
+  attr :running_version, :integer, default: nil
+
+  def session_info(assigns) do
+    thread = assigns.thread
+
+    worktree_name =
+      case thread.record do
+        %{worktree_branch: "" <> branch} -> branch
+        %{worktree: "" <> dir} -> Path.basename(dir)
+        _none -> nil
+      end
+
+    assigns =
+      assign(assigns,
+        pins: (thread.version.skills || []) -- Launch.hidden_skills(),
+        runs: Map.put_new(thread.runs, :effort, effort_of(thread)),
+        worktree_name: worktree_name,
+        description:
+          case thread.record do
+            %{description: "" <> description} -> description
+            _none -> nil
+          end
+      )
+
+    ~H"""
+    <.sheet
+      id="session-info"
+      close="close_info"
+      keep="#thread-info, #inspector-toggle, #usage-rings, #toolbar-rings"
+      desk={:drawer}
+      detents={[:large]}
+      class="o-inspector"
+      pad={false}
+      width={:panel}
+      role="dialog"
+      aria-label="Session info"
+    >
+      <OnticWeb.Inspector.tabs tab="context" close="close_info" />
+      <div class="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto px-4 pb-safe-sheet">
+        <div class="-ml-2 flex items-center">
+          <.button
+            id="session-info-back"
+            type="button"
+            size="xs"
+            intent={:tertiary}
+            phx-click="inspect_tab"
+            phx-value-tab="context"
+          >
+            <.icon name="hero-arrow-left-micro" class="size-3.5" /> Back to Context
+          </.button>
+        </div>
+        <dl class="grid grid-cols-rows items-baseline gap-x-4 gap-y-2 text-meta">
+          <dt :if={@description} class="text-graphite">About</dt>
+          <dd :if={@description} id="session-info-description" class="min-w-0 text-pretty text-ink">
+            {@description}
+          </dd>
+          <dt class="text-graphite">Runs on</dt>
+          <dd id="session-info-runs" class="min-w-0 text-ink">
+            <.runs_on {@runs} variant={:tags} id="session-info-runs-line" />
+          </dd>
+          <dt :if={@instance} class="text-graphite">Machine</dt>
+          <dd :if={@instance} id="session-info-machine" class="min-w-0 text-ink wrap-anywhere">
+            {@instance}
+          </dd>
+          <.folder_row :if={@cwd} path={@cwd} />
+          <dt :if={@worktree_name} class="text-graphite">Worktree</dt>
+          <dd :if={@worktree_name} id="session-info-worktree" class="min-w-0 text-ink">
+            <OnticWeb.WorktreeComponents.badge name={@worktree_name} />
+          </dd>
+          <dt class="text-graphite">Session</dt>
+          <dd id="session-info-state" class="min-w-0 text-ink">
+            <%= if @session do %>
+              {Presence.word(@presence)}. Started {Stamp.stamp(@session.started_at)}.
+              <.link
+                navigate={"/sessions/#{@session.id}"}
+                id="session-info-record"
+                class="font-semibold underline underline-offset-2"
+              >
+                Open session
+              </.link>
+              <%!-- A fresh session after a switch or an end it could not
+                 resume opens with a handoff from the one before it
+                 (ontic.runtime.session.req.handoff). --%>
+              <span :if={@session.handoff_from_id} id="session-info-handoff" class="mt-1 block">
+                Continued from the one before.
+                <.link
+                  navigate={"/sessions/#{@session.handoff_from_id}"}
+                  id="session-info-handoff-link"
+                  class="font-semibold underline underline-offset-2"
+                >
+                  Open previous session
+                </.link>
+              </span>
+            <% else %>
+              No live session. Your next message starts one.
+            <% end %>
+          </dd>
+          <dt :if={@session} class="text-graphite">Usage</dt>
+          <dd
+            :if={@session}
+            id="session-info-usage"
+            class="grid min-w-0 justify-items-start gap-1 text-ink"
+          >
+            <span id="session-info-usage-line">{usage_line(@session)}</span>
+            <span class="-ml-2.5 flex flex-wrap items-center gap-x-1">
+              <.disclosure_button
+                :if={breakdown?(@session.usage)}
+                id="session-info-usage-toggle"
+                controls="session-info-usage-breakdown"
+                display="grid"
+              />
+              <.button
+                :if={continued?(@session) && !@whole_usage}
+                id="session-info-whole"
+                type="button"
+                intent={:tertiary}
+                size="xs"
+                phx-click="whole_usage"
+              >
+                Whole thread
+              </.button>
+            </span>
+            <dl
+              :if={breakdown?(@session.usage)}
+              id="session-info-usage-breakdown"
+              class="hidden grid-cols-rows gap-x-3 gap-y-0.5 tabular-nums"
+            >
+              <%= for {label, value} <- breakdown(@session.usage) do %>
+                <dt class="text-graphite">{label}</dt>
+                <dd class="text-ink">{value}</dd>
+              <% end %>
+            </dl>
+            <span :if={@whole_usage} id="session-info-whole-line">
+              Whole thread, {sessions_words(@whole_usage.sessions)}: {usage_line(@whole_usage.usage)}
+            </span>
+          </dd>
+          <dt :if={@session && @live} class="text-graphite">MCP servers</dt>
+          <dd :if={@session && @live} class="min-w-0 text-ink">
+            <SessionComponents.mcp_servers
+              id="session-info-mcp"
+              status={@mcp}
+              session_id={@session.id}
+              harness={@thread.version.harness}
+              refresh="refresh_mcp"
+              refreshing={@refreshing}
+            />
+          </dd>
+          <dt class="text-graphite">Skills</dt>
+          <dd class="min-w-0">
+            <SessionComponents.skills id="session-info-skills" pins={@pins} missing={@missing} />
+          </dd>
+          <dt :if={@projects} class="text-graphite">Project</dt>
+          <dd :if={@projects} class="min-w-0">
+            <.project_picker projects={@projects} />
+          </dd>
+          <dt :if={@groups} class="text-graphite">Group</dt>
+          <dd :if={@groups} class="min-w-0">
+            <.group_picker groups={@groups} />
+          </dd>
+          <dt :if={@thread.kind in [:chat, :worker]} class="text-graphite">Active watches</dt>
+          <dd :if={@thread.kind in [:chat, :worker]} class="min-w-0">
+            <.watches id="session-info-watches" watches={@watches} thread={@thread} />
+          </dd>
+        </dl>
+        <.permission_toggle
+          :if={@thread.kind in [:chat, :helper]}
+          id="permission-switch-phone"
+          locked={Ontic.Runtime.Profiles.native_policy?(@thread.version.harness)}
+          thread={@thread}
+          mode={@mode}
+          help
+          class="desk:hidden"
+        />
+        <%!-- The phone header has no room for Find, so it opens from here. --%>
+        <.button
+          id="thread-find-phone"
+          type="button"
+          size="sm"
+          phx-click="find_open"
+          aria-controls="thread-find"
+          class="desk:hidden"
+        >
+          Find in this thread
+        </.button>
+        <.button
+          :if={@diff_available}
+          id="diff-drawer-phone"
+          size="sm"
+          phx-click={JS.push("close_info") |> JS.push("open", target: "#diff-drawer")}
+          aria-controls="diff-sheet"
+          class="desk:hidden"
+        >
+          Open the diff
+        </.button>
+        <.button
+          :if={@thread.agent}
+          id="artifacts-phone"
+          type="button"
+          size="sm"
+          phx-click={JS.push("close_info") |> JS.push("open", target: "#artifacts-drawer")}
+          class="desk:hidden"
+        >
+          Open Artifacts
+        </.button>
+        <.tuck_menu
+          :if={@thread.record && !@thread.record.archived_at}
+          id="thread-snooze-phone"
+          record={@thread.record}
+          phone
+          class="desk:hidden"
+        />
+        <%!-- The row wraps inside the popover's width, so the picker and
+           its buttons never push the card wider than its border. --%>
+        <div
+          :if={@pairs != [] || (@session && @live) || @thread.record}
+          class="grid gap-2 desk:flex desk:flex-wrap desk:justify-end"
+        >
+          <.harness_picker
+            :if={@pairs != []}
+            id="harness-select-phone"
+            pairs={@pairs}
+            profile_domains={@profile_domains}
+            thread={@thread}
+            picked={@confirm && {@confirm.harness, @confirm.profile}}
+            up
+            class="desk:mr-auto"
+          />
+          <.button
+            :if={@pairs != [] && @thread.version.harness in [:claude, :codex]}
+            id="refresh-models"
+            type="button"
+            size="sm"
+            intent={:tertiary}
+            phx-click="refresh_models"
+          >
+            <.icon name="hero-arrow-path-micro" class="size-4" /> Refresh models
+          </.button>
+          <p
+            :if={@running_version && @session && @session.status != :ended && @session.kind == :chat}
+            id="session-version-notice"
+            class="w-full text-meta text-ink"
+          >
+            Running version {@running_version}. Version {@thread.version.n} is saved.
+          </p>
+          <.button
+            :if={@session && (@live || @session.status == :idle)}
+            id="session-rotate"
+            type="button"
+            size="sm"
+            intent={:secondary}
+            phx-click="rotate_session"
+            phx-disable-with="Rotating"
+          >
+            Fresh session (keep memory)
+          </.button>
+          <.button
+            :if={@thread.record && !@thread.record.archived_at}
+            id="archive-thread"
+            type="button"
+            size="sm"
+            intent={:secondary}
+            phx-click="archive_thread"
+          >
+            Archive thread
+          </.button>
+          <.button
+            :if={@thread.record && @thread.record.archived_at}
+            id="unarchive-thread"
+            type="button"
+            size="sm"
+            intent={:secondary}
+            phx-click="unarchive_thread"
+            phx-value-id={@thread.record.id}
+          >
+            Bring back thread
+          </.button>
+        </div>
+        <div
+          :if={@session && @live}
+          id="session-info-danger"
+          class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3"
+        >
+          <span class="text-caption text-graphite">
+            Ends the session and stops its active watches.
+          </span>
+          <.button
+            id="end-session"
+            type="button"
+            size="sm"
+            intent={:tertiary}
+            phx-click="end_session"
+          >
+            End and stop watches
+          </.button>
+        </div>
+      </div>
+    </.sheet>
+    """
+  end
+
+  # "412k in, 38k out, $1.24", or the words for no usage yet.
+  defp usage_line(%Ontic.Sessions.Session{usage: usage} = session),
+    do: with_cost(SessionComponents.usage(session), usage)
+
+  defp usage_line(usage), do: with_cost(SessionComponents.usage(usage), usage)
+
+  defp with_cost(words, usage) do
+    case SessionComponents.cost(usage) do
+      nil -> words
+      cost -> words <> ", " <> cost
+    end
+  end
+
+  defp breakdown?(usage), do: is_map(usage) and usage != %{}
+
+  defp breakdown(usage) do
+    for {key, label} <- [
+          {"input", "Uncached input"},
+          {"cache_read", "Cache read"},
+          {"cache_write", "Cache write"},
+          {"output", "Output"}
+        ] do
+      {label, SessionComponents.token_count(usage[key])}
+    end
+  end
+
+  defp sessions_words(1), do: "1 session"
+  defp sessions_words(n), do: "#{n} sessions"
+
+  defp continued?(session), do: session.handoff_from_id != nil or session.parent_session_id != nil
+
+  @doc """
+  The thread's project in Session info (ontic.web.threads.req.project_picker),
+  #session-info-project: a menu of No project and each project with its
+  glyph and domain tag, the thread's own checked. A pick sends
+  attach_project with the project's id, empty for No project, which
+  ThreadLive handles. Only a thread whose agent belongs to no project
+  shows it: a standalone thread, or one filed under a project from there.
+  """
+  attr :projects, :map,
+    required: true,
+    doc: "projects (id, name and domain) and current, the thread's project id"
+
+  def project_picker(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :current,
+        Enum.find(assigns.projects.projects, &(&1.id == assigns.projects.current))
+      )
+
+    ~H"""
+    <.menu id="session-info-project" label="Project">
+      <:trigger
+        label={if(@current, do: "Project: " <> @current.name, else: "Project: none")}
+        class="flex h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-raised pr-2 pl-3 text-meta text-ink transition-colors duration-(--o-dur-fast) hover:bg-hover aria-expanded:bg-hover max-desk:h-(--o-hit)"
+      >
+        <Glyphs.kind_glyph kind={:project} class="size-4 shrink-0" />
+        <span class="min-w-0 truncate">{if(@current, do: @current.name, else: "No project")}</span>
+        <.domain_tag :if={@current && @current.domain} domain={@current.domain} class="shrink-0" />
+      </:trigger>
+      <:item
+        id="session-info-project-none"
+        checked={@projects.current == nil}
+        on_pick={JS.push("attach_project", value: %{id: ""})}
+      >
+        <span class="min-w-0 truncate">No project</span>
+      </:item>
+      <:item
+        :for={project <- @projects.projects}
+        id={"session-info-project-" <> project.id}
+        checked={project.id == @projects.current}
+        on_pick={JS.push("attach_project", value: %{id: project.id})}
+      >
+        <Glyphs.kind_glyph kind={:project} class="size-4 shrink-0" />
+        <span class="min-w-0 flex-1 truncate">{project.name}</span>
+        <.domain_tag :if={project.domain} domain={project.domain} class="shrink-0" />
+      </:item>
+    </.menu>
+    """
+  end
+
+  @doc """
+  The thread's group in Session info (ontic.web.threads.req.group_picker),
+  #session-info-group: a menu of the groups, the thread's own checked, then
+  New group, which makes one named after the thread with it inside, and
+  Remove from group while it sits in one. ThreadLive handles put_group,
+  new_group and leave_group.
+  """
+  attr :groups, :map,
+    required: true,
+    doc: "groups (id and name) and current, the thread's group id"
+
+  def group_picker(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :current,
+        Enum.find(assigns.groups.groups, &(&1.id == assigns.groups.current))
+      )
+
+    ~H"""
+    <.menu id="session-info-group" label="Group">
+      <:trigger
+        label={if(@current, do: "Group: " <> @current.name, else: "Group: none")}
+        class="flex h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-raised pr-2 pl-3 text-meta text-ink transition-colors duration-(--o-dur-fast) hover:bg-hover aria-expanded:bg-hover max-desk:h-(--o-hit)"
+      >
+        <.icon name="hero-rectangle-group-mini" class="size-4 shrink-0 text-icon" />
+        <span class="min-w-0 truncate">{if(@current, do: @current.name, else: "No group")}</span>
+      </:trigger>
+      <:item
+        :for={group <- @groups.groups}
+        id={"session-info-group-" <> group.id}
+        checked={group.id == @groups.current}
+        on_pick={JS.push("put_group", value: %{id: group.id})}
+      >
+        <span class="min-w-0 truncate">{group.name}</span>
+      </:item>
+      <:item id="session-info-group-new" icon="hero-plus-mini" on_pick="new_group">
+        New group
+      </:item>
+      <:item
+        :if={@current}
+        id="session-info-group-leave"
+        icon="hero-minus-mini"
+        on_pick="leave_group"
+      >
+        Remove from group
+      </:item>
+    </.menu>
+    """
+  end
+
+  @doc """
+  A thread's active watches in Session info
+  (ontic.web.threads.req.session_info_watches): each one's label, then
+  when it runs and how many runs it has had, and what it waits for.
+  """
+  attr :id, :string, required: true
+  attr :watches, :list, required: true
+  attr :thread, :map, required: true
+
+  def watches(assigns) do
+    ~H"""
+    <div id={@id} class="grid min-w-0 gap-2">
+      <p :if={@watches == []} class="text-ink">
+        None. Ask {ask(@thread)} to check back on something.
+      </p>
+      <div :for={watch <- @watches} id={@id <> "-" <> watch.id} class="grid min-w-0 gap-0.5">
+        <p class="min-w-0 font-semibold text-ink wrap-anywhere">{watch.label}</p>
+        <p class="min-w-0 text-graphite">
+          {OnticWeb.Components.ScheduleComponents.watch_when(watch)}
+        </p>
+        <p :if={watch.stop_condition} class="min-w-0 text-graphite wrap-anywhere">
+          Until {watch.stop_condition}.
+        </p>
+      </div>
+    </div>
+    """
+  end
+
+  defp ask(%Thread{slug: "diagnose"}), do: "Diagnose"
+  defp ask(thread), do: Thread.the(thread)
+
+  @doc """
+  Calm continuity divider at the top of a handed-off session (`handoff_from_id`),
+  styled like switch dividers on `line` and `ink-2` with no box. Summarizes the
+  world memory carried across sessions and opens the Inspector `Context` tab.
+  """
+  attr :session, :map, required: true
+  attr :stats, :map, default: %{}
+
+  def continuity_divider(assigns) do
+    summary = continuity_summary(assigns.stats)
+    assigns = assign(assigns, :summary, summary)
+
+    ~H"""
+    <div
+      :if={@session && @session.handoff_from_id}
+      id="continuity-divider"
+      data-continuity-from={@session.handoff_from_id}
+      role="region"
+      aria-label="Session continuity"
+      class="flex items-center gap-2 py-2 text-graphite"
+    >
+      <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-line"></span>
+      <span class="flex min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-meta text-ink-2">
+        <span id="continuity-summary" class="min-w-0 truncate tabular-nums">{@summary}</span>
+        <.button
+          id="continuity-view-memory"
+          type="button"
+          intent={:tertiary}
+          size="xs"
+          phx-click="inspect_tab"
+          phx-value-tab="context"
+        >
+          View memory
+        </.button>
+      </span>
+      <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-line"></span>
+    </div>
+    """
+  end
+
+  defp continuity_summary(stats) when is_map(stats) do
+    facts = stat_int(stats, :facts)
+    commitments = stat_int(stats, :commitments)
+    watches = stat_int(stats, :watches) + stat_int(stats, :pr_watches)
+
+    parts =
+      [
+        facts > 0 && "#{facts} #{if facts == 1, do: "fact", else: "facts"}",
+        commitments > 0 &&
+          "#{commitments} #{if commitments == 1, do: "commitment", else: "commitments"}",
+        watches > 0 && "#{watches} #{if watches == 1, do: "watch", else: "watches"}"
+      ]
+      |> Enum.filter(&is_binary/1)
+
+    case parts do
+      [] -> "Continued with memory"
+      list -> "Carried " <> Enum.join(list, " · ")
+    end
+  end
+
+  defp continuity_summary(_), do: "Continued with memory"
+
+  defp stat_int(stats, key) do
+    case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> 0
+    end
+  end
+
+  ## Entries
+
+  @doc """
+  One entry of the thread's stream, by its type. `href` turns a call id
+  into the link that opens its detail, and `selected` is the call open in
+  the drawer. A run draws its evidence row: `evidence` turns a run id
+  into the link that opens its drawer, or nil into the one that closes it,
+  and `drawer` is the run whose drawer is open. `tickets` maps each ticket
+  id the page knows to its board and title, or nil (`ticket_ref/1`).
+  """
+  attr :steer_turn, :integer, default: nil
+  attr :steer_session, :string, default: nil
+  attr :diff_available, :boolean, default: false
+  attr :entry, :map, required: true
+  attr :thread, :map, default: nil
+  attr :facts, :map, default: %{}
+  attr :tickets, :map, default: %{}
+  attr :links, :map, default: nil
+  attr :holds, :map, default: %{}
+  attr :href, :any, default: nil
+  attr :selected, :string, default: nil
+  attr :evidence, :any, default: nil
+  attr :ref_sheet, :string, default: nil
+  attr :drawer, :string, default: nil
+  attr :compact, :any, default: nil, doc: "a compaction id to the path that opens its summary"
+
+  def entry(%{entry: %{type: :day}} = assigns) do
+    ~H"""
+    <div data-entry="divider" class="flex items-center gap-3 text-caption font-semibold text-graphite">
+      <span class="h-px flex-1 bg-line"></span>
+      <span>{@entry.label}</span>
+      <span class="h-px flex-1 bg-line"></span>
+    </div>
+    """
+  end
+
+  # Where the thread moved to another harness, model or effort
+  # (ontic.web.threads.req.switch_dividers): soft hairlines in the new
+  # harness's color fade in toward its mark, the model and effort, and the
+  # time it took over, as quiet history rather than a control.
+  def entry(%{entry: %{type: :switch}} = assigns) do
+    assigns = assign(assigns, :label, switch_label(assigns.entry))
+
+    ~H"""
+    <div
+      data-entry="switch-divider"
+      data-harness={@entry.harness}
+      data-label={@label}
+      data-stamp={Stamp.stamp(@entry.at)}
+      role="separator"
+      aria-label={"Switched to #{harness_text(@entry.harness)}, #{@label}, #{Stamp.at(@entry.at)}"}
+      class={["flex items-center gap-2", harness_color(@entry.harness)]}
+    >
+      <span aria-hidden="true" class="o-switch-line h-px min-w-4 flex-1"></span>
+      <span class="flex min-w-0 items-center gap-1.5 text-meta">
+        <.harness_mark harness={@entry.harness} />
+        <span class="min-w-0 truncate font-semibold text-ink-2">{@label}</span>
+        <.profile_tag
+          :if={@entry[:profile] && @entry.harness != :antigravity}
+          profile={@entry.profile}
+          class="shrink-0"
+        />
+        <span aria-hidden="true" class="text-graphite">·</span>
+        <span class="shrink-0 text-graphite tabular-nums">{Stamp.stamp(@entry.at)}</span>
+      </span>
+      <span aria-hidden="true" class="o-switch-line h-px min-w-4 flex-1 -scale-x-100"></span>
+    </div>
+    """
+  end
+
+  # Where the harness compacted the context
+  # (ontic.web.threads.req.compact_divider): the switch divider's shape in
+  # graphite, since nothing about the harness changed, with the tokens
+  # before and after and the time. With a summary to read, the words are a
+  # button that opens it in a drawer; without one, the divider is history.
+  def entry(%{entry: %{type: :compact}} = assigns) do
+    entry = assigns.entry
+    summary = entry.summary? && assigns.compact && assigns.compact.(entry.compact_id)
+
+    assigns =
+      assign(assigns,
+        summary: summary,
+        counts: compact_counts(entry),
+        label: compact_label(entry)
+      )
+
+    ~H"""
+    <div
+      data-entry="compact-divider"
+      data-compact={@entry.compact_id}
+      role={if(!@summary, do: "separator")}
+      aria-label={if(!@summary, do: @label)}
+      class="flex items-center gap-2 text-graphite"
+    >
+      <span aria-hidden="true" class="o-switch-line h-px min-w-4 flex-1"></span>
+      <%= if @summary do %>
+        <.button
+          id={"compact-open-" <> @entry.compact_id}
+          patch={@summary}
+          intent={:tertiary}
+          size="xs"
+          aria-label={"#{@label}. Read the summary"}
+          class="o-ghost min-w-0 shrink!"
+        >
+          <.compact_words entry={@entry} counts={@counts} />
+          <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 text-icon" />
+        </.button>
+      <% else %>
+        <span class="flex min-w-0 items-center gap-1.5 text-meta">
+          <.compact_words entry={@entry} counts={@counts} />
+        </span>
+      <% end %>
+      <span aria-hidden="true" class="o-switch-line h-px min-w-4 flex-1 -scale-x-100"></span>
+    </div>
+    """
+  end
+
+  def entry(%{entry: %{type: :new}} = assigns) do
+    ~H"""
+    <div data-entry="divider" class="flex items-center gap-3 text-meta font-semibold text-graphite">
+      <span>New since {Stamp.stamp(@entry.from)}</span>
+      <span class="h-px flex-1 bg-line"></span>
+    </div>
+    """
+  end
+
+  def entry(%{entry: %{type: :you}} = assigns) do
+    assigns =
+      assign(assigns,
+        brief: Ontic.Diagnose.fold(assigns.entry.text),
+        context: assigns.entry[:annotation],
+        prose: assigns.entry[:prose] || assigns.entry.text
+      )
+
+    ~H"""
+    <div
+      data-entry="you"
+      data-stamp={!@entry.queued && @entry.at && Stamp.stamp(@entry.at)}
+      class="flex flex-col items-end gap-1"
+      data-queued={@entry.queued && "true"}
+    >
+      <%!-- Diagnose's brief is the agent's input: folded to what failed and the error --%>
+      <details
+        :if={@brief}
+        id={@entry.id <> "-brief"}
+        data-brief
+        phx-mounted={JS.ignore_attributes(["open"])}
+        class={[
+          "group/brief grid max-w-(--o-layout-bubble) rounded-bubble rounded-br-tail bg-bubble px-4 py-2.5 text-on-bubble",
+          @entry.queued && "opacity-70"
+        ]}
+      >
+        <summary class="grid cursor-pointer list-none gap-1 [&::-webkit-details-marker]:hidden">
+          <span class="flex items-start gap-1.5 text-body-sm font-semibold wrap-anywhere">
+            <.icon name="hero-magnifying-glass-mini" class="mt-0.5 size-4 shrink-0" />
+            <span id={@entry.id <> "-brief-what"} data-bubble class="min-w-0">
+              Diagnose: {@brief.what}
+            </span>
+          </span>
+          <span
+            id={@entry.id <> "-brief-error"}
+            class="line-clamp-2 text-body-sm wrap-anywhere group-open/brief:hidden"
+          >
+            {@brief.error}
+          </span>
+          <span class="inline-flex min-h-(--o-control-xs) items-center gap-1 text-meta font-semibold underline underline-offset-2 max-desk:min-h-(--o-hit)">
+            <.icon
+              name="hero-chevron-right-micro"
+              class="size-3.5 transition-transform duration-(--o-dur-quick) group-open/brief:rotate-90"
+            />
+            <span class="group-open/brief:hidden">Show brief</span>
+            <span class="hidden group-open/brief:inline">Hide brief</span>
+          </span>
+        </summary>
+        <p
+          id={@entry.id <> "-brief-text"}
+          phx-no-format
+          class="mt-1.5 text-body-sm whitespace-pre-wrap wrap-anywhere"
+        >{@entry.text}</p>
+      </details>
+      <p
+        :if={!@brief && @prose != ""}
+        data-bubble
+        phx-no-format
+        class={[
+          "max-w-(--o-layout-bubble) rounded-bubble rounded-br-tail bg-bubble px-4 py-2.5 text-prose whitespace-pre-wrap text-on-bubble wrap-anywhere",
+          @entry.queued && "opacity-70"
+        ]}
+      >{@prose}</p>
+      <.image_list id={@entry.id <> "-images"} images={@entry[:attachments] || []} align_end />
+      <.disclosure_button
+        :if={@context}
+        id={@entry.id <> "-context-toggle"}
+        controls={@entry.id <> "-context"}
+        show="Show annotation details"
+        hide="Hide annotation details"
+      />
+      <p
+        :if={@context}
+        id={@entry.id <> "-context"}
+        data-annotation
+        phx-no-format
+        class="hidden max-w-(--o-layout-bubble) rounded-md bg-well px-3 py-2 text-meta whitespace-pre-wrap text-graphite wrap-anywhere"
+      >{@context}</p>
+      <.button
+        :if={@entry[:clipped]}
+        id={@entry.id <> "-show"}
+        type="button"
+        intent={:tertiary}
+        phx-click="show_prompt"
+        phx-value-id={@entry.id}
+        data-show-all
+      >
+        Show all
+      </.button>
+      <p class="flex flex-wrap items-center justify-end gap-x-2 text-caption text-graphite tabular-nums">
+        <span :if={@entry[:from]} data-from>From {@entry.from}</span>
+        <span :if={@entry.queued} class="inline-flex items-center gap-1 font-semibold text-ink-2">
+          <.icon name="hero-clock-micro" class="size-3.5" /> Sends after this turn
+        </span>
+        <span :if={@entry.queued} class="inline-flex flex-wrap items-center justify-end gap-2">
+          <.button
+            :if={@steer_turn}
+            type="button"
+            id={"steer-" <> @entry.message_id}
+            intent={:tertiary}
+            size="xs"
+            phx-click="steer"
+            phx-value-turn={@steer_turn}
+            phx-value-session={@steer_session}
+            phx-value-message_id={@entry.message_id}
+          >
+            Steer
+          </.button>
+          <.button
+            type="button"
+            id={"send-now-" <> @entry.message_id}
+            intent={:tertiary}
+            size="xs"
+            phx-click="send_now"
+            phx-value-message_id={@entry.message_id}
+          >
+            Stop and send
+          </.button>
+          <.button
+            type="button"
+            id={"cancel-queued-" <> @entry.message_id}
+            intent={:tertiary}
+            size="xs"
+            phx-click="cancel_queued"
+            phx-value-message_id={@entry.message_id}
+          >
+            Cancel
+          </.button>
+        </span>
+        <span :if={@entry[:steered]} data-steered>Steered</span>
+        <span :if={!@entry.queued && @entry.at}>{Stamp.clock(@entry.at)}</span>
+      </p>
+    </div>
+    """
+  end
+
+  def entry(%{entry: %{type: :sent}} = assigns) do
+    %{sender: sender, text: text} = assigns.entry
+
+    command =
+      if is_nil(sender.via) and Ontic.Runtime.Inbox.command?(text),
+        do: List.first(String.split(text))
+
+    preview = if sender.by == :system, do: text |> String.split("\n", parts: 2) |> hd()
+    assigns = assign(assigns, command: command, preview: preview)
+
+    ~H"""
+    <details
+      id={@entry.id <> "-fold"}
+      data-entry="sent"
+      data-sender={@entry.sender.by}
+      data-author={if @entry.sender.by == :peer, do: @entry.sender.name, else: "Ontic"}
+      data-stamp={@entry.at && Stamp.stamp(@entry.at)}
+      phx-mounted={JS.ignore_attributes(["open"])}
+      class="group/sent min-w-0"
+    >
+      <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-2 rounded-md text-meta text-graphite hover:bg-hover desk:min-h-(--o-control-sm) [&::-webkit-details-marker]:hidden">
+        <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 group-open/sent:hidden" />
+        <.icon
+          name="hero-chevron-down-micro"
+          class="hidden size-3.5 shrink-0 group-open/sent:block"
+        />
+        <.who actor={@entry.mark}>
+          <%= if @entry.sender.by == :peer do %>
+            <span class="min-w-0 wrap-anywhere" phx-no-format>From <span class="font-semibold text-ink">{@entry.sender.name}</span><span :if={@entry.sender[:instance]}> on <.instance_tag id={@entry.id <> "-instance"} name={@entry.sender.instance} class="align-middle" /></span><span :if={@command}>: <code>{@command}</code></span></span>
+          <% else %>
+            <span class="font-semibold text-ink">Ontic</span>
+            <span :if={@preview != ""} class="line-clamp-1 min-w-0 wrap-anywhere">{@preview}</span>
+          <% end %>
+        </.who>
+        <time :if={@entry.at} class="ml-auto shrink-0 pr-1 tabular-nums">
+          {Stamp.clock(@entry.at)}
+        </time>
+      </summary>
+      <div class="grid justify-items-start gap-(--o-gap-item) pt-(--o-gap-item)">
+        <p
+          data-sent-body
+          phx-no-format
+          class={[
+            "max-w-(--o-measure) whitespace-pre-wrap text-ink wrap-anywhere",
+            if(@command, do: "font-mono text-code", else: "text-body")
+          ]}
+        >{@entry.text}</p>
+        <.link
+          :if={@entry.sender.by == :peer and is_binary(@entry.sender[:session_id])}
+          {sender_link(@entry.sender)}
+          class="inline-flex min-h-(--o-control-sm) items-center text-meta font-semibold text-ink underline underline-offset-2 max-desk:min-h-(--o-hit)"
+        >
+          Open sender’s session
+        </.link>
+      </div>
+    </details>
+    <OnticWeb.Components.PrComponents.inline_receipt
+      :if={@entry[:pr_receipt] && (!@thread || @thread.kind != :worker)}
+      id={@entry.id <> "-pr-receipt"}
+      group={@entry.pr_receipt}
+      show_header={true}
+    />
+    """
+  end
+
+  def entry(%{entry: %{type: :thought}} = assigns) do
+    preview =
+      if assigns.entry.live? and is_binary(assigns.entry.text) do
+        assigns.entry.text
+        |> String.split("\n", trim: true)
+        |> List.last()
+        |> then(&(&1 && String.trim(&1)))
+      end
+
+    assigns = assign(assigns, :preview, preview)
+
+    ~H"""
+    <div id={@entry.id} data-entry="thought" class="min-w-0">
+      <.disclosure_button
+        id={@entry.id <> "-toggle"}
+        controls={@entry.id <> "-body"}
+        class="group min-h-(--o-hit) max-w-full gap-1.5 text-graphite"
+      >
+        <.icon
+          name="hero-chevron-right-micro"
+          class="size-4 shrink-0 text-icon group-aria-expanded:rotate-90"
+        />
+        <span class="shrink-0">{if @entry.live?, do: "Thinking", else: "Thoughts"}</span>
+        <span
+          :if={@preview && @preview != ""}
+          id={@entry.id <> "-preview"}
+          class="min-w-0 truncate text-caption font-normal text-graphite group-aria-expanded:hidden"
+        >
+          · {@preview}
+        </span>
+      </.disclosure_button>
+      <div
+        id={@entry.id <> "-body"}
+        class="hidden max-h-64 overflow-y-auto pb-3 text-meta wrap-anywhere text-graphite"
+      >
+        <span class="whitespace-pre-wrap">{@entry.text}</span>
+      </div>
+    </div>
+    """
+  end
+
+  def entry(%{entry: %{type: :agent, render_blocks: true}} = assigns) do
+    ~H"""
+    <.live_component
+      module={__MODULE__}
+      id={@entry.id}
+      message={@entry}
+      thread={@thread}
+      facts={@facts}
+      tickets={@tickets}
+      links={@links}
+      ref_sheet={@ref_sheet}
+    />
+    """
+  end
+
+  def entry(%{entry: %{type: :agent}} = assigns) do
+    ~H"""
+    <%!-- The article and its head line carry ids, so each release patches
+         the message in place: an element LiveView cannot match by id is
+         replaced, and the prose under it would be moved and fade in again
+         (ontic.web.threads.req.paced_page). --%>
+    <article id={@entry.id} data-entry="agent" data-head={@entry[:head?]} class="min-w-0">
+      <.agent_head
+        :if={@entry[:head?] || @entry[:reply_run]}
+        id={@entry.id <> "-head"}
+        thread={@thread}
+        at={@entry.at}
+        reply={@entry.id}
+        run={@entry[:reply_run]}
+      />
+      <.message_text
+        text={@entry.text}
+        parts={@entry[:parts]}
+        facts={@facts}
+        tickets={@tickets}
+        links={@links}
+        id={@entry.id}
+        open={!Map.get(@entry, :done, true)}
+        streaming={@entry[:streaming] == true}
+        evidence={:row}
+        ref_sheet={@ref_sheet}
+      />
+    </article>
+    """
+  end
+
+  # A finished turn's run, under its last message: the failure nothing came
+  # after and one evidence row naming what the turn holds. A turn that
+  # wrote nothing heads it with the
+  # agent's name. A run that arrived live fades in (data-fresh) over
+  # dur-block-in, so nothing above it moves (ontic.web.threads.req.evidence_fold).
+  def entry(%{entry: %{type: :run}} = assigns) do
+    run = assigns.entry
+    folded = Entries.visible_calls(run)
+
+    assigns =
+      assign(assigns,
+        tally:
+          Entries.tally(run) || (receipt?(run[:receipt]) && %{refs: 0, commands: 0, facts: 0}),
+        diff_stats: turn_diff_stats(run),
+        sent: Enum.filter(folded, &Map.has_key?(&1, :recipient_id)),
+        pinned: run.pinned && Enum.find(folded, &(&1.call_id == run.pinned)),
+        open: assigns.drawer == run.id
+      )
+
+    ~H"""
+    <div
+      data-entry="run"
+      data-head={@entry.head?}
+      data-bare={
+        !@tally && !(@diff_available && @diff_stats) && !@pinned && @sent == [] && !@entry.head? &&
+          !@entry[:command] && "true"
+      }
+      data-fresh={@entry[:fresh] && "true"}
+      class="grid min-w-0 grid-cols-1"
+    >
+      <.agent_head :if={@entry.head?} thread={@thread} at={@entry.at} />
+      <.call_line :for={call <- @sent} call={call} />
+      <.call_line :if={@pinned} call={@pinned} href={@href} selected={@selected} pinned />
+      <div
+        :if={(@tally && @evidence) || (@diff_available && @diff_stats)}
+        class="flex min-w-0 max-w-(--o-measure) flex-wrap items-center gap-x-3 gap-y-0.5 [[data-activity=zen]_&]:hidden"
+      >
+        <.evidence_row
+          :if={@tally && @evidence}
+          id={@entry.id <> "-evidence"}
+          tally={@tally}
+          receipt={@entry[:receipt]}
+          command={@entry[:command]}
+          open={@open}
+          href={@evidence.(if(@open, do: nil, else: @entry.id))}
+        />
+        <button
+          :if={@diff_available && @diff_stats}
+          id={@entry.id <> "-diff"}
+          type="button"
+          phx-click="open_diff_turn"
+          phx-value-files={Jason.encode!(@diff_stats.files)}
+          class="inline-flex min-h-(--o-control-sm) cursor-pointer items-center gap-1.5 rounded-md font-mono text-caption text-graphite hover:text-ink hover:underline max-desk:min-h-(--o-hit)"
+        >
+          <span :if={@diff_stats.adds > 0} class="text-diff-add-ink">+{@diff_stats.adds}</span>
+          <span :if={@diff_stats.dels > 0} class="text-diff-del-ink">-{@diff_stats.dels}</span>
+          <span class="font-sans text-graphite">
+            {"#{@diff_stats.count} #{plural("file", @diff_stats.count)}"}
+          </span>
+        </button>
+      </div>
+      <p
+        :if={@entry[:command] && !(@tally && @evidence)}
+        id={@entry.id <> "-command"}
+        data-command={@entry.command}
+        class="flex min-w-0 items-center gap-2 text-body-sm text-graphite"
+      >
+        <.icon name="hero-command-line-micro" class="size-4 shrink-0 text-icon" />
+        <span class="min-w-0 truncate">Ran /{@entry.command}</span>
+      </p>
+      <OnticWeb.Components.PrComponents.inline_receipt
+        :for={
+          group <- if(@thread && @thread.kind == :worker, do: [], else: @entry[:pr_receipts] || [])
+        }
+        id={@entry.id <> "-pr-" <> group.id}
+        group={group}
+      />
+    </div>
+    """
+  end
+
+  def entry(%{entry: %{type: :part}} = assigns) do
+    ~H"""
+    <div data-entry="part" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
+      <.agent_head :if={@entry.head?} id={@entry.id <> "-head"} thread={@thread} at={@entry.at} />
+      <OnticWeb.PartComponents.part entry={@entry} />
+    </div>
+    """
+  end
+
+  # The files a thread.show_file call showed, right where it ran
+  # (shown_files/1). A turn that opens with it takes the agent's head line.
+  def entry(%{entry: %{type: :images}} = assigns) do
+    ~H"""
+    <div data-entry="images" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
+      <.agent_head :if={@entry.head?} id={@entry.id <> "-head"} thread={@thread} at={@entry.at} />
+      <.shown_images entry={@entry} />
+    </div>
+    """
+  end
+
+  def entry(%{entry: %{type: :files}} = assigns) do
+    ~H"""
+    <div data-entry="files" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
+      <.agent_head :if={@entry.head?} id={@entry.id <> "-head"} thread={@thread} at={@entry.at} />
+      <.shown_files entry={@entry} />
+    </div>
+    """
+  end
+
+  # A line that is a failure, such as a session that stopped with no end
+  # recorded, reads in stuck-ink with Diagnose (Controls.failure/1).
+  def entry(%{entry: %{type: :system, failure: %{}}} = assigns) do
+    ~H"""
+    <div data-entry="system">
+      <.failure id={"failure-" <> @entry.id} failure={@entry.failure}>{@entry.text}</.failure>
+    </div>
+    """
+  end
+
+  def entry(%{entry: %{type: :system}} = assigns) do
+    ~H"""
+    <p
+      data-entry="system"
+      class="flex items-start gap-2 text-meta text-graphite"
+      data-tone={@entry[:tone]}
+    >
+      <.icon
+        name={@entry[:icon] || "hero-information-circle-micro"}
+        class="mt-0.5 size-4 shrink-0 text-icon"
+      />
+      <span data-system-body class="min-w-0 wrap-anywhere">{@entry.text}</span>
+    </p>
+    """
+  end
+
+  def entry(%{entry: %{type: type}} = assigns) when type in [:ask, :question, :hold, :ended] do
+    ~H"""
+    <div data-entry="object">
+      <OnticWeb.ObjectComponents.object entry={@entry} thread={@thread} />
+    </div>
+    """
+  end
+
+  @doc """
+  How a chip in prose reads: its outside source and day ("Slack
+  #support-triage, Dec 4"), else the agent that asserted it and the day, else
+  its value cut at 28 characters.
+  """
+  @spec prose_label(map() | nil) :: String.t() | nil
+  def prose_label(%{source: %{label: label, at: %DateTime{} = at}}), do: "#{label}, #{day(at)}"
+  def prose_label(%{agent: agent, at: at}) when is_binary(agent), do: "#{agent}, #{day(at)}"
+
+  def prose_label(%{fact: fact}) when is_map(fact) do
+    value = fact_value(fact)
+    if String.length(value) > 28, do: String.slice(value, 0, 27) <> "…", else: value
+  end
+
+  def prose_label(_fact), do: nil
+
+  defp day(%DateTime{} = at), do: Calendar.strftime(Ontic.Stamp.local(at), "%b %-d")
+  defp day(%NaiveDateTime{} = at), do: Calendar.strftime(Ontic.Stamp.local(at), "%b %-d")
+  defp day(_at), do: ""
+
+  @doc "Images below a prompt or at the place where an agent showed them."
+  attr :entry, :map, required: true
+
+  def shown_images(assigns) do
+    ~H"""
+    <figure class="grid min-w-0 gap-(--o-gap-block-phone) desk:gap-(--o-gap-block)">
+      <figcaption :if={@entry[:caption] not in [nil, ""]} class="text-body-sm text-ink wrap-anywhere">
+        {@entry.caption}
+      </figcaption>
+      <.image_list id={@entry.id <> "-images"} images={@entry.images} />
+    </figure>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :images, :list, required: true
+
+  attr :align_end, :boolean, default: false
+
+  def image_list(assigns) do
+    ~H"""
+    <div
+      :if={@images != []}
+      id={@id}
+      class={["flex w-full min-w-0 flex-wrap gap-2", @align_end && "justify-end"]}
+    >
+      <.image_thumbnail
+        :for={{image, n} <- Enum.with_index(@images)}
+        id={"#{@id}-#{n}"}
+        image={image}
+      />
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :image, :map, required: true
+  attr :draft, :boolean, default: false
+
+  defp image_thumbnail(%{image: %{mime: "image/svg+xml"}} = assigns) do
+    ~H"""
+    <.button
+      href={Ontic.Attachments.href(@image)}
+      download={@image.name}
+      size="sm"
+      class="min-w-0 max-w-full"
+    >
+      <.icon name="hero-arrow-down-tray" class="size-4 shrink-0" />
+      <span class="truncate">Download {@image.name}</span>
+    </.button>
+    """
+  end
+
+  defp image_thumbnail(%{image: %{mime: "image/" <> _}} = assigns) do
+    %{width: width, height: height} = assigns.image
+    scale = min(1, 512 / max(width, height))
+
+    assigns =
+      assign(assigns,
+        id: "lightbox-" <> Base.url_encode64(assigns.id, padding: false),
+        url: Ontic.Attachments.href(assigns.image),
+        width: max(1, round(width * scale)),
+        height: max(1, round(height * scale))
+      )
+
+    ~H"""
+    <div class={if @draft, do: "size-12 shrink-0", else: "min-w-0 max-w-full"}>
+      <.button
+        id={@id <> "-open"}
+        type="button"
+        class="max-w-full overflow-hidden p-0 px-0!"
+        aria-label={"Open #{@image.name}"}
+        aria-haspopup="dialog"
+        phx-click={
+          JS.set_attribute({"src", @url}, to: "#" <> @id <> "-full")
+          |> open_sheet(@id)
+        }
+      >
+        <img
+          src={@url <> "?thumb=1"}
+          loading="lazy"
+          alt={@image.name}
+          width={@width}
+          height={@height}
+          class={
+            if @draft,
+              do: "size-12 rounded-md object-cover",
+              else: "h-auto max-w-full rounded-md object-contain max-desk:max-h-60 max-desk:w-auto"
+          }
+        />
+      </.button>
+      <.sheet
+        id={@id}
+        desk={:drawer}
+        role="dialog"
+        aria-modal="true"
+        aria-label={@image.name}
+        trigger={"#" <> @id <> "-open"}
+        focus={"#" <> @id <> "-close"}
+        pad={false}
+        class="max-h-dvh gap-2 px-4 pb-safe-sheet desk:p-4 desk:inset-0! desk:m-auto desk:h-fit desk:w-fit! desk:max-w-full desk:rounded-xl"
+      >
+        <div class="flex shrink-0 items-center gap-2">
+          <p class="min-w-0 flex-1 truncate text-body-sm font-semibold">{@image.name}</p>
+          <.button id={@id <> "-reset"} type="button" size="sm" intent={:tertiary} hidden>
+            Reset
+          </.button>
+          <.icon_button
+            id={@id <> "-close"}
+            icon="hero-x-mark"
+            label="Close image"
+            tone={:quiet}
+            phx-click={close_sheet(@id)}
+          />
+        </div>
+        <div
+          id={@id <> "-pan"}
+          phx-hook=".ImageZoom"
+          class="mx-auto min-h-0 max-w-full touch-manipulation overflow-auto overscroll-contain"
+        >
+          <img
+            id={@id <> "-full"}
+            phx-mounted={JS.ignore_attributes(["src"])}
+            alt={@image.name}
+            draggable="false"
+            class="o-viewer-image block h-auto max-w-full cursor-zoom-in"
+          />
+        </div>
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".ImageZoom">
+          export default {
+            mounted() {
+              const image = this.el.firstElementChild
+              const sheet = this.el.closest(".o-sheet")
+              const reset = document.getElementById(sheet.id + "-reset")
+              const fit = () => {
+                this.tap = null
+                reset.hidden = true
+                this.el.style.removeProperty("width")
+                this.el.style.removeProperty("height")
+                for (const key of ["width", "max-width", "max-block-size", "cursor"]) image.style.removeProperty(key)
+              }
+              reset.addEventListener("click", fit)
+              this.watch = new MutationObserver(() => { if (sheet.dataset.state !== "open") fit() })
+              this.watch.observe(sheet, {attributes: true, attributeFilter: ["data-state"]})
+              image.addEventListener("click", e => {
+                const {clientX: x, clientY: y, timeStamp: at} = e
+                const last = this.tap
+                this.tap = {x, y, at}
+                if (!last || at - last.at > 350 || Math.hypot(last.x - x, last.y - y) > 28) return
+                this.tap = null
+                if (!reset.hidden) return fit()
+                const box = image.getBoundingClientRect()
+                this.el.style.width = box.width + "px"
+                this.el.style.height = box.height + "px"
+                image.style.maxBlockSize = "none"
+                image.style.maxWidth = "none"
+                image.style.width = box.width * 3 + "px"
+                image.style.cursor = "zoom-out"
+                reset.hidden = false
+                this.el.scrollLeft = (x - box.left) * 3 - this.el.clientWidth / 2
+                this.el.scrollTop = (y - box.top) * 3 - this.el.clientHeight / 2
+              })
+            },
+            destroyed() { this.watch.disconnect() }
+          }
+        </script>
+      </.sheet>
+    </div>
+    """
+  end
+
+  # Any other file they sent reads as its name and downloads on a tap
+  # (ontic.web.threads.req.file_attachments).
+  defp image_thumbnail(assigns) do
+    ~H"""
+    <.button
+      id={@id}
+      href={Ontic.Attachments.href(@image)}
+      download={@image.name}
+      size="sm"
+      data-file-attachment
+      aria-label={"Download " <> @image.name}
+      class="min-w-0 max-w-full"
+    >
+      <.icon name={file_icon(@image.mime)} class="size-4 shrink-0" />
+      <span class="truncate">{@image.name}</span>
+    </.button>
+    """
+  end
+
+  @doc """
+  The files a `thread.show_file` call showed (ontic.web.threads.req.shown_files),
+  in the thread and in the session reader: its caption, then one block per
+  file, read where it lies as the block is drawn, and a quiet line for
+  each file it could not show.
+  """
+  attr :entry, :map, required: true, doc: "a `:files` entry of `OnticWeb.ThreadLive.Entries`"
+
+  def shown_files(assigns) do
+    blocks =
+      case assigns.entry do
+        %{file_blocks: blocks} -> blocks
+        entry -> hd(prepare_files([entry])).file_blocks
+      end
+
+    assigns = assign(assigns, :blocks, blocks)
+
+    ~H"""
+    <div id={@entry.id} class="md-prose text-body text-ink">
+      <p :if={@entry[:caption]}>{@entry.caption}</p>
+      <.file_block :for={block <- @blocks} block={block} />
+      <p :for={line <- @entry.missed} class="text-meta text-graphite">Could not show {line}</p>
+    </div>
+    """
+  end
+
+  # A shown file's lines, as OnticWeb.Markdown draws a fence: past 30
+  # lines it shows 20 and Show all.
+  @fold_at 30
+  @fold_to 20
+
+  @doc false
+  def prepare_files(entries) do
+    excerpts =
+      for %{files: files} <- entries,
+          file <- files,
+          uniq: true,
+          do: {file.path, file.from, file.to}
+
+    excerpts =
+      Map.new(excerpts, fn {path, from, to} = key ->
+        {key, Ontic.Tools.Thread.excerpt(path, from, to)}
+      end)
+
+    paths = for {{path, _, _}, {:ok, _excerpt}} <- excerpts, do: path
+    writers = Ontic.Shared.writer_actors(paths)
+
+    Enum.map(entries, fn entry ->
+      blocks =
+        Enum.with_index(entry.files, fn file, index ->
+          excerpt = excerpts[{file.path, file.from, file.to}]
+          shown_file(file, "#{entry.id}-#{index}", excerpt, writers[file.path])
+        end)
+
+      Map.put(entry, :file_blocks, blocks)
+    end)
+  end
+
+  defp shown_file(file, id, excerpt, writer) do
+    case excerpt do
+      {:ok, %{lines: lines, from: from, to: to, total: total}} ->
+        n = length(lines)
+
+        %{
+          id: id,
+          name: file.name,
+          range: range_words(from, to, total),
+          lang: Ontic.Tools.Thread.language(file.path),
+          writer: writer,
+          count: n,
+          long?: n > @fold_at,
+          lines:
+            for {line, k} <- Enum.with_index(lines, 1) do
+              %{
+                text: if(line == "", do: "\n", else: line),
+                indent: line_indent(line, 0),
+                hidden?: n > @fold_at and k > @fold_to
+              }
+            end
+        }
+
+      {:error, why} ->
+        %{id: id, name: file.name, error: why}
+    end
+  end
+
+  defp range_words(1, 1, 1), do: "1 line"
+  defp range_words(1, total, total), do: "#{delimit(total)} lines"
+
+  defp range_words(from, to, total),
+    do: "lines #{delimit(from)}-#{delimit(to)} of #{delimit(total)}"
+
+  # 2095 reads 2,095.
+  defp delimit(n) when n >= 1000,
+    do:
+      "#{delimit(div(n, 1000))},#{n |> rem(1000) |> Integer.to_string() |> String.pad_leading(3, "0")}"
+
+  defp delimit(n), do: Integer.to_string(n)
+
+  # Leading spaces, a tab counting 2.
+  defp line_indent(<<?\s, rest::binary>>, n), do: line_indent(rest, n + 1)
+  defp line_indent(<<?\t, rest::binary>>, n), do: line_indent(rest, n + 2)
+  defp line_indent(_line, n), do: n
+
+  attr :block, :map, required: true
+
+  # One shown file: the fence's bar with its path, range and language and
+  # Copy, over its lines, each hanging inside its own indent.
+  defp file_block(%{block: %{error: _why}} = assigns) do
+    ~H"""
+    <p id={@block.id} class="break-words text-meta text-graphite">
+      Could not show {@block.name}: {@block.error}
+    </p>
+    """
+  end
+
+  defp file_block(assigns) do
+    ~H"""
+    <div id={@block.id} class="md-code" data-file data-long={@block.long?}>
+      <div class="md-code-bar layer-sticky">
+        <span class="min-w-0 break-words">
+          <span data-path class="font-mono text-ink-2">{@block.name}</span>
+          <span data-range>{" · " <> @block.range}</span>
+          <span :if={@block.lang} data-lang>{" · " <> @block.lang}</span>
+        </span>
+        <.button :if={@block.long?} type="button" intent={:tertiary} size="xs" data-collapse-code>
+          Collapse
+        </.button>
+        <.button
+          type="button"
+          intent={:tertiary}
+          size="xs"
+          data-copy-code
+          aria-label={"Copy " <> @block.name}
+        >
+          <span data-copy-label>Copy</span>
+        </.button>
+      </div>
+      <p
+        :if={@block.writer}
+        data-shared-writer
+        class="min-w-0 break-words px-3 text-meta text-graphite"
+      >
+        <%= case @block.writer do %>
+          <% {:written, agent, at} -> %>
+            <span phx-no-format>Written by <.who actor={writer_mark(agent)} class="max-w-full align-middle"><span class="min-w-0 break-words">{agent.name}</span></.who> {Stamp.at(at, DateTime.utc_now())}</span>
+          <% :changed -> %>
+            Changed since it was shared.
+        <% end %>
+      </p>
+      <pre phx-no-format><code class={@block.lang && "language-" <> @block.lang}><span :for={line <- @block.lines} class={["l", line.hidden? && "md-x"]} style={"--i:#{line.indent}"}>{line.text}</span></code></pre>
+      <button :if={@block.long?} type="button" class="md-code-more" data-show-all>
+        Show all {@block.count} lines
+      </button>
+    </div>
+    """
+  end
+
+  defp writer_mark(%{pick: :template}), do: %{kind: :worker_template}
+  defp writer_mark(%{pick: pick}), do: pick
+  defp writer_mark(agent), do: agent
+
+  attr :id, :string, required: true
+  attr :run, :string, default: nil
+
+  defp reply_actions(assigns) do
+    ~H"""
+    <div
+      :if={@run}
+      class="o-copy-row ml-auto flex shrink-0 items-center gap-1 max-desk:gap-5 max-desk:pr-2"
+    >
+      <.icon_button
+        id={@id <> "-copy"}
+        icon="hero-document-duplicate-micro"
+        label="Copy reply"
+        size="xs"
+        phx-hook=".CopyReply"
+        data-run={@run}
+      />
+      <.icon_button
+        id={@id <> "-more"}
+        icon="hero-ellipsis-horizontal-micro"
+        label="More actions"
+        size="xs"
+        expanded={false}
+        aria-haspopup="menu"
+        data-msg-more={@run}
+      />
+      <span
+        data-copy-label
+        aria-live="polite"
+        class="absolute right-0 top-full rounded-md bg-raised px-2 text-caption font-semibold text-graphite empty:hidden"
+      >
+      </span>
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".CopyReply">
+      export default {
+        mounted() {
+          this.copy = async () => {
+            const label = this.el.parentElement.querySelector("[data-copy-label]")
+            const text = this.pushEvent("copy_reply", {id: this.el.dataset.run}).then(reply => {
+              if (typeof reply.text === "string") return reply.text
+              throw new Error()
+            })
+            try {
+              // Start the write within the click, before the server sends the reply.
+              if (window.ClipboardItem && navigator.clipboard?.write) {
+                const blob = text.then(value => new Blob([value], {type: "text/plain"}))
+                await navigator.clipboard.write([new ClipboardItem({"text/plain": blob})])
+              } else {
+                await navigator.clipboard.writeText(await text)
+              }
+              label.textContent = "Copied"
+            } catch {
+              label.textContent = "Try copying again"
+            }
+            clearTimeout(this.resetLabel)
+            this.resetLabel = setTimeout(() => { label.textContent = "" }, 1400)
+          }
+          this.el.addEventListener("click", this.copy)
+        },
+        destroyed() {
+          this.el.removeEventListener("click", this.copy)
+          clearTimeout(this.resetLabel)
+        },
+      }
+    </script>
+    """
+  end
+
+  attr :id, :string, default: nil
+  attr :thread, :map, default: nil
+  attr :at, :any, default: nil
+
+  attr :reply, :string, default: nil
+  attr :run, :string, default: nil
+
+  # The agent's head line, on the thread's one text edge: its
+  # name and time, gap-head-after above the first line. From the hang
+  # breakpoint the 24 px mark hangs in the margin, 12 px left of the text;
+  # narrower, where the lane leaves no room for it, and on the phone, a
+  # 20 px mark sits in the line. Its time reads the clock alone, since the
+  # thread's day dividers name the day.
+  defp agent_head(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class="relative mb-(--o-gap-head-after) flex min-w-0 max-w-(--o-measure) items-center gap-2 text-prose"
+    >
+      <span class="absolute top-1/2 right-full mr-3 hidden -translate-y-1/2 hang:block">
+        <.agent_mark :if={@thread} mark={@thread.mark} size={24} harness={mark_harness(@thread)} />
+      </span>
+      <span class="shrink-0 hang:hidden">
+        <.agent_mark :if={@thread} mark={@thread.mark} size={20} harness={mark_harness(@thread)} />
+      </span>
+      <b class="min-w-0 truncate text-body-sm font-semibold">{@thread && @thread.name}</b>
+      <time :if={@at} class="shrink-0 text-caption text-graphite tabular-nums">
+        {Stamp.clock(@at)}
+      </time>
+      <.reply_actions :if={@run} id={@reply} run={@run} />
+    </div>
+    """
+  end
+
+  @doc """
+  An agent message's text as rendered markdown (\`OnticWeb.Markdown\`), with
+  every [[f-...]] marker outside code drawn as a citation chip: dashed for
+  an unreviewed fact, solid for a confirmed one, linking to the fact's
+  panel. No marker's raw text shows. \`open\` marks a message still
+  streaming, which renders with its open syntax closed. \`streaming\` marks a
+  message whose text reached this page live: its new blocks fade in
+  (ontic.web.threads.req.paced_page), and a fence's Show all or a fold they
+  opened stays open through each release. \`evidence\` :fold folds a
+  trailing Evidence section in place; :row leaves it out, for the turn's
+  evidence row to show. `parts` are the message's parts already rendered
+  (`reply_parts/3`), so a message drawn again for its chips is not parsed
+  again.
+  """
+  attr :text, :string, required: true
+  attr :parts, :list, default: nil
+  attr :facts, :map, default: %{}
+  attr :tickets, :map, default: %{}
+
+  attr :links, :map,
+    default: nil,
+    doc: "`OnticWeb.Entities.links/0`: turns on links to projects, agents, threads and sessions"
+
+  attr :id, :string, required: true
+  attr :open, :boolean, default: false
+  attr :streaming, :boolean, default: false
+  attr :evidence, :atom, default: :fold, values: [:fold, :row]
+  attr :ref_sheet, :string, default: nil
+
+  def message_text(assigns) do
+    parts =
+      assigns.parts ||
+        parts(
+          assigns.text,
+          assigns.id,
+          assigns.open,
+          assigns.evidence,
+          assigns.ref_sheet,
+          assigns.links
+        )
+
+    assigns = assign(assigns, :parts, parts)
+
+    ~H"""
+    <div
+      id={@id <> "-text"}
+      class="md-prose text-body text-ink"
+      data-streaming={@streaming}
+      phx-hook={@streaming && "#{inspect(__MODULE__)}.KeepOpen"}
+      phx-no-format
+    ><.prose_parts id={@id} parts={@parts} facts={@facts} tickets={@tickets} links={@links} /></div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".KeepOpen">
+      // A message patched on each release keeps what the owner opened in it: a
+      // fence's Show all and an opened fold, matched by their place, since a
+      // release only adds blocks after them.
+      export default {
+        beforeUpdate() {
+          this.kept = {
+            all: [...this.el.querySelectorAll(".md-code")].map(c => c.hasAttribute("data-all")),
+            open: [...this.el.querySelectorAll("details")].map(d => d.open),
+          }
+        },
+        updated() {
+          if (!this.kept) return
+          this.el.querySelectorAll(".md-code").forEach((c, i) => { if (this.kept.all[i]) c.setAttribute("data-all", "") })
+          this.el.querySelectorAll("details").forEach((d, i) => { if (this.kept.open[i]) d.open = true })
+        },
+      }
+    </script>
+    """
+  end
+
+  @doc """
+  A finished thread message's parts as `message_text/1` draws them in the
+  thread, its Evidence left for the turn's row: what a page keeps for a
+  message it may draw again.
+  """
+  @spec reply_parts(String.t(), String.t(), String.t() | nil, Entities.links() | nil) ::
+          [Markdown.part()]
+  def reply_parts(text, id, ref_sheet, links \\ nil),
+    do: parts(text, id, false, :row, ref_sheet, links)
+
+  defp parts(text, id, open?, evidence, ref_sheet, links) do
+    text = if evidence == :row, do: elem(Markdown.evidence(text), 0), else: text
+
+    Markdown.parts(
+      text,
+      [open: open?, id: id, evidence: evidence == :fold, ref_sheet: ref_sheet] ++
+        entities(links)
+    )
+  end
+
+  @doc "The `OnticWeb.Markdown` option that turns on a page's links, none without them."
+  @spec entities(Entities.links() | nil) :: keyword()
+  def entities(nil), do: []
+  def entities(%{vocab: vocab}), do: [entities: vocab]
+
+  # The outer stream row is inserted on each release. A component keeps the
+  # keyed block diffs between inserts, so only the changed tail goes on the wire.
+  @impl Phoenix.LiveComponent
+  def update(%{message: message} = assigns, socket) do
+    open? = !message.done
+    source = {message.text, open?}
+
+    socket =
+      if socket.assigns[:source] == source or (socket.assigns[:finished?] == true and !open?) do
+        socket
+      else
+        {blocks, cache} =
+          Markdown.reply_blocks(
+            message.text,
+            message.id,
+            open?,
+            socket.assigns[:cache],
+            [ref_sheet: assigns.ref_sheet] ++ entities(assigns[:links])
+          )
+
+        assign(socket,
+          blocks: blocks,
+          source: if(open?, do: source),
+          cache: if(open?, do: cache),
+          finished?: !open?
+        )
+      end
+
+    shown =
+      assigns
+      |> Map.take([:id, :facts, :tickets, :thread])
+      |> Map.merge(Map.take(message, [:at, :head?, :streaming]))
+      |> Map.put(:links, found(assigns[:links]))
+      |> Map.put(:reply_run, message[:reply_run])
+
+    {:ok, assign(socket, shown)}
+  end
+
+  # A key the page looked up and found nothing for draws as before, so it
+  # never redraws a streaming reply's settled blocks.
+  defp found(nil), do: nil
+  defp found(links), do: %{links | known: Map.reject(links.known, &is_nil(elem(&1, 1)))}
+
+  @impl Phoenix.LiveComponent
+  def render(assigns) do
+    ~H"""
+    <article id={@id} data-entry="agent" data-head={@head?} phx-hook=".ReplyRefs" class="min-w-0">
+      <.agent_head
+        :if={@head? || @reply_run}
+        id={@id <> "-head"}
+        thread={@thread}
+        at={@at}
+        reply={@id}
+        run={@reply_run}
+      />
+      <div id={@id <> "-text"} class="md-prose text-body text-ink" data-streaming={@streaming}>
+        <div
+          :for={{id, parts} <- @blocks}
+          :key={id}
+          id={id}
+          class="contents reply-block"
+          phx-no-format
+        ><.prose_parts id={id} parts={parts} facts={@facts} tickets={@tickets} links={@links} /></div>
+      </div>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".ReplyRefs">
+        export default {
+          mounted() { this.labelPaths() },
+          updated() { this.labelPaths() },
+          labelPaths() {
+            const refs = this.el.querySelectorAll("[data-ref-file]")
+            const paths = new Map()
+            for (const ref of refs) {
+              const {refFile, proseRef} = ref.dataset
+              if (!paths.has(refFile)) paths.set(refFile, new Set())
+              paths.get(refFile).add(proseRef.replace(/:\d+(?:-\d+)?$/, ""))
+            }
+            for (const ref of refs) {
+              const {refFile, refShort, refParent} = ref.dataset
+              const label = paths.get(refFile).size > 1 ? refParent : refShort
+              if (ref.textContent !== label) ref.textContent = label
+            }
+          },
+        }
+      </script>
+    </article>
+    """
+  end
+
+  @doc false
+  def reference_sheet(assigns) do
+    ~H"""
+    <div id="thread-reference-host" phx-hook=".ReferenceSheet" class="relative h-0">
+      <.sheet id="thread-reference" align={:start} follow role="dialog" aria-label="Reference">
+        <div id="thread-reference-content" phx-update="ignore" class="grid gap-3">
+          <p class="text-caption font-semibold text-graphite" data-ref-label>Reference</p>
+          <code class="font-mono text-body-sm text-ink wrap-anywhere" data-ref-value></code>
+          <div class="flex flex-wrap justify-end gap-1.5">
+            <.button
+              intent={:tertiary}
+              size="sm"
+              type="button"
+              data-ref-open
+              hidden
+            >
+              <.icon name="hero-arrow-top-right-on-square-micro" class="size-3.5" />
+              <span>Open in editor</span>
+            </.button>
+            <.button intent={:tertiary} size="sm" type="button" data-copy="">
+              <.icon name="hero-document-duplicate-micro" class="size-3.5" />
+              <span data-copy-label>Copy</span>
+            </.button>
+          </div>
+        </div>
+      </.sheet>
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".ReferenceSheet">
+      export default {
+        mounted() {
+          this.currentPath = null
+          this.openBtn = this.el.querySelector("[data-ref-open]")
+          this.onOpenEditor = () => {
+            if (!this.currentPath) return
+            this.pushEvent("open_in_editor", {path: this.currentPath})
+          }
+          this.openBtn?.addEventListener("click", this.onOpenEditor)
+          this.open = event => {
+            const ref = event.target.closest("button[data-prose-ref]")
+            const sheet = this.el.querySelector("#thread-reference")
+            if (!ref || ref.getAttribute("aria-controls") !== sheet.id) return
+
+            // The shared overlay handles positioning, Escape, and focus return.
+            const anchor = "#" + CSS.escape(ref.id)
+            const value = ref.dataset.proseRef
+            const isPath = "refPath" in ref.dataset
+            const label = isPath ? "Full path" : "Full ID"
+            this.el.querySelector("[data-ref-label]").textContent = label
+            this.el.querySelector("[data-ref-value]").textContent = value
+            this.el.querySelector("[data-copy]").dataset.copy = value
+            if (this.openBtn) {
+              const openable = isPath && typeof value === "string" && value.startsWith("/")
+              this.currentPath = openable ? value : null
+              this.openBtn.hidden = !openable
+            }
+            this.js().setAttribute(sheet, "data-trigger", anchor)
+            this.js().setAttribute(sheet, "data-anchor", anchor)
+            this.js().setAttribute(sheet, "aria-label", label)
+            this.js().setAttribute(sheet, "data-state", "open")
+          }
+          document.addEventListener("click", this.open)
+        },
+        destroyed() {
+          document.removeEventListener("click", this.open)
+          this.openBtn?.removeEventListener("click", this.onOpenEditor)
+        },
+      }
+    </script>
+    """
+  end
+
+  @doc false
+  def reply_block_styles(assigns) do
+    ~H"""
+    <style phx-no-curly-interpolation>
+      .md-prose > .reply-block > :not(.md-table, .md-code) {
+        max-width: var(--o-measure);
+      }
+      .reply-block > * + *, .reply-block + .reply-block > :first-child {
+        margin-top: var(--o-gap-para);
+      }
+      .reply-block > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table),
+      .reply-block > :is(.md-code, .md-table) + *,
+      .reply-block + .reply-block > :first-child:is(.md-code, .md-table),
+      .reply-block:has(> :last-child:is(.md-code, .md-table)) + .reply-block > :first-child {
+        margin-top: var(--o-gap-block);
+      }
+      @media (width < 47.5625rem) {
+        .reply-block > * + *, .reply-block + .reply-block > :first-child {
+          margin-top: var(--o-gap-para-phone);
+        }
+        .reply-block > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table),
+        .reply-block > :is(.md-code, .md-table) + *,
+        .reply-block + .reply-block > :first-child:is(.md-code, .md-table),
+        .reply-block:has(> :last-child:is(.md-code, .md-table)) + .reply-block > :first-child {
+          margin-top: var(--o-gap-block-phone);
+        }
+      }
+      .reply-block > :is(h1, h2, h3, h4, h5, h6):not(:first-child),
+      .reply-block + .reply-block > :first-child:is(h1, h2, h3, h4, h5, h6) {
+        margin-top: var(--o-gap-head);
+      }
+      .reply-block > :is(h1, h2, h3, h4, h5, h6) + * {
+        margin-top: var(--o-gap-head-after);
+      }
+      .md-prose > .reply-block { margin-top: 0; }
+      @media (prefers-reduced-motion: no-preference) {
+        .md-prose[data-streaming] > .reply-block > *,
+        .md-prose[data-streaming] > .reply-block > :is(ul, ol) > li {
+          transition: opacity var(--o-dur-block-in) var(--o-ease-out);
+          @starting-style { opacity: 0; }
+        }
+      }
+    </style>
+    """
+  end
+
+  # One component per part with nothing between them, so no whitespace
+  # lands between a chip and the punctuation after it. The session reader's
+  # turns carry one map, so it passes a ticket in `facts` under
+  # {:ticket, id}.
+  attr :id, :string, required: true
+  attr :parts, :list, required: true
+  attr :facts, :map, default: %{}
+  attr :tickets, :map, default: %{}
+  attr :links, :map, default: nil
+
+  defp prose_parts(assigns) do
+    ~H"""
+    <.prose_part
+      :for={part <- @parts}
+      part={part}
+      id={@id}
+      facts={@facts}
+      tickets={@tickets}
+      links={@links}
+    />
+    """
+  end
+
+  defp prose_part(%{part: {:html, html}} = assigns) do
+    assigns = assign(assigns, :html, html)
+    ~H"{raw(@html)}"
+  end
+
+  defp prose_part(%{part: {:ref, ref, i}} = assigns) do
+    assigns = assign(assigns, ref: ref, i: i, fact: assigns.facts[ref])
+
+    ~H"""
+    <FactComponents.chip
+      ref={@ref}
+      id={"#{@id}-chip-#{@i}"}
+      fact={@fact && @fact.fact}
+      href={@fact && @fact.href}
+      patch={@fact && @fact[:patch] == true}
+      label={prose_label(@fact)}
+      now={replacement_value(@fact)}
+    />
+    """
+  end
+
+  defp prose_part(%{part: {:ticket_ref, ref, form, i}} = assigns) do
+    assigns =
+      assign(assigns,
+        ref: Markdown.ticket_id(ref),
+        form: form,
+        i: i,
+        ticket: assigns.tickets[ref] || assigns.facts[{:ticket, ref}]
+      )
+
+    ~H"""
+    <.ticket_ref id={"#{@id}-ticket-#{@i}"} ref={@ref} form={@form} ticket={@ticket} />
+    """
+  end
+
+  defp prose_part(%{part: {:entity, kind, key, label, i}} = assigns) do
+    entity = Entities.lookup(assigns.links, kind, key)
+    entity = if entity == :unknown, do: nil, else: entity
+
+    assigns =
+      assign(assigns,
+        i: i,
+        label: entity_label(entity, key, label),
+        entity: entity
+      )
+
+    ~H"""
+    <.entity_ref :if={@entity != :hidden} id={"#{@id}-entity-#{@i}"} entity={@entity} label={@label} />
+    """
+  end
+
+  # Each clause renders with no whitespace around it, so the punctuation
+  # after an id stays against it.
+  defp prose_part(%{part: {:uuid_ref, id, html, i}} = assigns) do
+    case Entities.lookup(assigns.links, :uuid, id) do
+      :hidden ->
+        ~H""
+
+      :unknown ->
+        assigns = assign(assigns, :html, html)
+        ~H"{raw(@html)}"
+
+      entity ->
+        assigns = assign(assigns, i: i, entity: entity)
+
+        ~H"""
+        <.entity_ref id={"#{@id}-uuid-#{@i}"} entity={@entity} label={@entity.name} />
+        """
+    end
+  end
+
+  # Names before ids: a project or agent written as its bare slug reads as
+  # its name; words the agent chose for a link read as written.
+  defp entity_label(%{name: name}, key, key), do: name
+  defp entity_label(_entity, _key, label), do: label
+
+  @doc """
+  A project, agent, thread or session named in prose
+  (ontic.web.threads.req.entity_links). A project reads as the words the
+  agent wrote after its glyph, an agent after its mark, and as its name
+  when the agent wrote only its slug, both in semibold
+  ink over a hairline that turns ink on hover or focus, with no fill. A
+  thread or session reads as a chip: its agent's mark with its presence
+  ring, its title, a text lamp while it waits on the owner or is stuck, and
+  for a session that ended, when. Each opens its page in Ontic through
+  `<.link navigate>`, never a new tab, with a 44 px ring on the phone. A
+  thing the page does not know reads as the words alone.
+  """
+  attr :id, :string, required: true
+  attr :entity, :map, default: nil, doc: "what `OnticWeb.Entities` knows, nil for nothing"
+  attr :label, :string, required: true
+
+  def entity_ref(%{entity: nil} = assigns), do: ~H"{@label}"
+
+  def entity_ref(%{entity: %{kind: kind}} = assigns) when kind in [:project, :agent] do
+    ~H"""
+    <.link
+      navigate={@entity.href}
+      id={@id}
+      class="md-entity"
+      data-entity={@entity.kind}
+      data-entity-name={@entity.name}
+      phx-no-format
+    ><%= if @entity.kind == :project do %><Glyphs.kind_glyph kind={:project} class="size-3" /><% else %><.agent_mark mark={@entity.mark} size={14} /><% end %><span>{@label}</span></.link>
+    """
+  end
+
+  def entity_ref(assigns) do
+    assigns =
+      assign(assigns,
+        lamp: entity_lamp(assigns.entity[:presence]),
+        ended_at: assigns.entity[:ended_at]
+      )
+
+    ~H"""
+    <.link
+      navigate={@entity.href}
+      id={@id}
+      class="o-chip relative text-ink"
+      data-entity={@entity.kind}
+      data-entity-name={@entity.name}
+      data-entity-id={@entity.id}
+      phx-no-format
+    ><.agent_mark mark={@entity.mark} size={14} presence={@entity[:presence]} harness={@entity[:harness]} /><span class="md-entity-title">{@entity.name}</span><ShellComponents.lamp :if={@lamp} kind={elem(@lamp, 0)} variant={:text} class="md-entity-meta">{elem(@lamp, 1)}</ShellComponents.lamp><span :if={@ended_at} class="md-entity-meta text-graphite">ended {Stamp.at(@ended_at)}</span></.link>
+    """
+  end
+
+  defp entity_lamp(:waiting), do: {"turn", Presence.word(:waiting)}
+  defp entity_lamp(:stuck), do: {"stuck", Presence.word(:stuck)}
+  defp entity_lamp(_presence), do: nil
+
+  @doc """
+  A ticket id in prose (ontic.web.threads.req.ticket_chips). A ticket the
+  page knows reads as a chip: the ticket glyph and the id as written, in
+  the line's own height, with a 44 px ring on the phone. With an `href`
+  (the session reader, the Tickets page) it links to the ticket's page;
+  without one it opens the thread's ticket drawer. An id no board holds
+  reads as it was written, text or code. A linked ticket keeps its label
+  or falls back to the sanitized anchor when the board is hidden or missing.
+  """
+  attr :id, :string, required: true
+  attr :ref, :string, required: true
+  attr :form, :any, default: false, doc: "Inline code flag or sanitized Markdown link"
+  attr :ticket, :map, default: nil, doc: "%{board: slug, title: title} with an optional href"
+
+  def ticket_ref(%{ticket: nil, form: {:link, _, anchor}} = assigns) do
+    assigns = assign(assigns, :anchor, anchor)
+    ~H"{raw(@anchor)}"
+  end
+
+  def ticket_ref(%{ticket: nil, form: true} = assigns) do
+    ~H"<code>{@ref}</code>"
+  end
+
+  def ticket_ref(%{ticket: nil} = assigns) do
+    ~H"{@ref}"
+  end
+
+  def ticket_ref(assigns) do
+    {label, title} =
+      case assigns.form do
+        {:link, id, _} when id == assigns.ref -> {nil, assigns.ticket.title}
+        {:link, label, _} -> {label, assigns.ref}
+        _ -> {nil, nil}
+      end
+
+    ticket_chip(assign(assigns, label: label, title: title))
+  end
+
+  defp ticket_chip(%{ticket: %{href: href}} = assigns) when is_binary(href) do
+    ~H"""
+    <.link
+      navigate={@ticket.href}
+      id={@id}
+      class="o-chip relative text-ink"
+      data-ticket={@ref}
+      aria-label={"#{@label || @ticket.title}, #{@ref}"}
+      title={@title}
+      phx-no-format
+    ><Glyphs.kind_glyph kind={:ticket} class="size-3" /><span class={@label && "wrap-anywhere"}>{@label || @ref}</span></.link>
+    """
+  end
+
+  defp ticket_chip(assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={@id}
+      class="o-chip relative cursor-pointer text-ink"
+      data-ticket={@ref}
+      aria-haspopup="dialog"
+      aria-controls="ticket-drawer"
+      aria-label={"#{@label || @ticket.title}, #{@ref}"}
+      title={@title}
+      phx-click="open_ticket"
+      phx-value-board={@ticket.board}
+      phx-value-id={@ref}
+      phx-no-format
+    ><Glyphs.kind_glyph kind={:ticket} class="size-3" /><span class={@label && "wrap-anywhere"}>{@label || @ref}</span></button>
+    """
+  end
+
+  @doc """
+  The work row while a turn runs (ontic.web.threads.req.one_line_tool_rows):
+  one line after the open message with a breathing dot, the running
+  call's words, Writing, the last step or Thinking, and the turn's clock.
+  The step count opens the running turn's Evidence drawer. While waiting
+  on the owner it shows a turn lamp and a muted clock. It never changes height
+  and gives way to the turn's evidence row when the turn ends.
+  While the socket is down past the reconnect grace (the offline variant)
+  the page cannot see the turn, so the row steps aside and the reconnect
+  banner speaks for it.
+  """
+  attr :live, :map, required: true
+  attr :progress, :map, default: nil
+  attr :evidence, :string, default: nil
+  attr :expanded, :boolean, default: false
+  attr :waiting, :boolean, required: true
+  attr :since, :any, default: nil
+
+  def work_row(assigns) do
+    last = assigns.progress && assigns.progress.last
+    assigns = assign(assigns, :last, if(assigns.live.text == "Thinking", do: last))
+
+    ~H"""
+    <div
+      id="work-row"
+      class="o-row flex min-w-0 items-center gap-2 text-body-sm text-graphite offline:hidden"
+    >
+      <span
+        :if={!@waiting}
+        class="o-row-glyph grid size-4 shrink-0 place-items-center"
+        aria-hidden="true"
+      >
+        <span class="o-live-dot size-2 rounded-round bg-live shadow-glow-live"></span>
+      </span>
+      <span
+        id="work-row-text"
+        class={["min-w-0", !@waiting && "truncate"]}
+        aria-live="polite"
+      >
+        <%= if @waiting do %>
+          <ShellComponents.lamp
+            kind="turn"
+            variant={:text}
+            size="body"
+            class="pl-1 hang:pl-0 hang:[&>i]:absolute hang:[&>i]:left-3"
+          >
+            {Presence.word(:waiting)}
+          </ShellComponents.lamp>
+        <% else %>
+          <%= if @last do %>
+            Last · {Activity.words(@last)}<span :if={@last.status != :completed}> ({@last.status})</span>
+          <% else %>
+            {@live.text}<span
+              :if={@live.call && @live.call[:target]}
+              class="max-desk:hidden"
+            > {target_words(@live.call)}</span>
+          <% end %>
+        <% end %>
+      </span>
+      <.link
+        :if={@progress}
+        id="work-evidence"
+        patch={@evidence}
+        aria-expanded={to_string(@expanded)}
+        aria-label={"#{if @expanded, do: "Close", else: "Open"} Evidence, #{@progress.done} #{plural("step", @progress.done)} finished"}
+        class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 text-meta text-ink-2 tabular-nums hover:bg-hover max-desk:min-h-(--o-hit)"
+      >
+        <%= if @progress.done > 0 do %>
+          {@progress.done} {plural("step", @progress.done)}
+        <% else %>
+          Work
+        <% end %>
+        <.icon name="hero-chevron-right-micro" class="size-4" />
+      </.link>
+      <span
+        :if={@since}
+        class={[
+          "shrink-0 text-caption font-semibold",
+          if(!@waiting, do: "text-live-ink", else: "text-ink-2")
+        ]}
+      >
+        <.clock id="work-row-clock" since={@since} />
+      </span>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".Clock">
+        const clocks = new Set()
+        let timer
+
+        function schedule() {
+          if (timer || clocks.size === 0 || document.hidden) return
+          timer = setTimeout(() => {
+            timer = undefined
+            try {
+              redraw()
+            } finally {
+              schedule()
+            }
+          }, 1000 - Date.now() % 1000)
+        }
+
+        function redraw() {
+          const now = Date.now()
+          for (const clock of clocks) clock.tick(now)
+        }
+
+        function stop() {
+          clearTimeout(timer)
+          timer = undefined
+        }
+
+        function visibilityChanged() {
+          if (document.hidden) {
+            stop()
+          } else {
+            schedule()
+            redraw()
+          }
+        }
+
+        function targetsFor(binding) {
+          const root = document.getElementById(binding.id)
+          if (!root) return []
+          if (!binding.selector) return [root]
+
+          try {
+            return root.querySelectorAll(binding.selector)
+          } catch (error) {
+            if (error.name !== "SyntaxError") throw error
+            return []
+          }
+        }
+
+        function workerDuration(minutes) {
+          if (minutes < 60) return minutes + " min"
+          const hours = Math.floor(minutes / 60)
+          const remaining = minutes % 60
+          if (hours < 10 && remaining) return hours + " h " + remaining + " min"
+          if (minutes < 2880) return hours + " h"
+          return Math.floor(minutes / 1440) + " days"
+        }
+
+        function countdown(remaining) {
+          if (remaining <= 0) return "due now"
+          const seconds = Math.ceil(remaining / 1000)
+          if (seconds < 60) return "in " + seconds + "s"
+          const minutes = Math.ceil(remaining / 60000)
+          if (minutes < 60) return "in " + minutes + " min"
+          const hours = Math.floor(minutes / 60)
+          const rem = minutes % 60
+          if (hours < 24 && rem) return "in " + hours + " h " + rem + " min"
+          if (hours < 48) return "in " + hours + " h"
+          return "in " + Math.floor(hours / 24) + " days"
+        }
+
+        function words(format, elapsed) {
+          const minutes = Math.floor(elapsed / 60000)
+          const age = minutes ? minutes + " min ago" : "just now"
+
+          switch (format) {
+            case "age": return age
+            case "checked": return "Checked " + age
+            case "checked_phone": return "Checked " + age + "."
+            case "running": return "Running for " + workerDuration(minutes)
+            case "waiting": return "Waiting on you for " + workerDuration(minutes)
+            default: {
+              const seconds = Math.round(elapsed / 1000)
+              if (seconds < 60) return seconds + "s"
+              if (seconds < 600) return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
+              return Math.round(seconds / 60) + " min"
+            }
+          }
+        }
+
+        export default {
+          mounted() {
+            if (clocks.size === 0) document.addEventListener("visibilitychange", visibilityChanged)
+            this.checks = {}
+            const event = this.el.dataset.clockEvent
+            if (event) {
+              this.handleEvent(event, checks => {
+                this.checks = checks
+                this.tick(Date.now())
+              })
+            }
+            clocks.add(this)
+            schedule()
+            this.updated()
+          },
+          updated() {
+            this.targets = JSON.parse(this.el.dataset.clockTargets || "[]")
+            this.tick(Date.now())
+          },
+          destroyed() {
+            clocks.delete(this)
+            if (clocks.size === 0) {
+              stop()
+              document.removeEventListener("visibilitychange", visibilityChanged)
+            }
+          },
+          tick(now) {
+            if (this.el.dataset.since) {
+              const text = words("clock", Math.max(0, now - Date.parse(this.el.dataset.since)))
+              if (this.el.textContent !== text) this.el.textContent = text
+            }
+            if (this.el.dataset.until) {
+              const text = countdown(Date.parse(this.el.dataset.until) - now)
+              if (this.el.textContent !== text) this.el.textContent = text
+            }
+            for (const binding of this.targets) {
+              const update = this.checks[binding.source]
+              const since = Math.max(Date.parse(binding.since), Date.parse(update || binding.since))
+              const text = words(binding.format, Math.max(0, now - since))
+
+              for (const target of targetsFor(binding)) {
+                if (target.textContent !== text) target.textContent = text
+              }
+            }
+          },
+        }
+      </script>
+    </div>
+    """
+  end
+
+  @doc """
+  The subagents running for the thread (ontic.web.threads.req.subagent_strip),
+  one row each, under the work row while their turn runs and under the
+  thread after it ends, until each finishes. It sits outside the entries,
+  so a subagent's progress never redraws one. While the socket is down
+  past the reconnect grace it steps aside, as the work row does.
+
+  `href` turns a subagent's id into the link that opens its transcript
+  (ontic.web.threads.req.subagent_transcript), and `selected` is the one
+  open, which carries the current bar.
+  """
+  attr :subagents, :list, required: true
+  attr :href, :any, default: nil
+  attr :selected, :string, default: nil
+
+  def subagent_strip(assigns) do
+    ~H"""
+    <div
+      :if={@subagents != []}
+      id="subagent-strip"
+      role="status"
+      aria-live="polite"
+      class="grid min-w-0 offline:hidden"
+    >
+      <.subagent_row
+        :for={item <- @subagents}
+        item={item}
+        href={@href && @href.(item.work_id)}
+        selected={@selected == item.work_id}
+      />
+    </div>
+    """
+  end
+
+  @doc """
+  One running subagent: the breathing dot, its name, then on the desk its
+  type and what it does now in words, then its tool count, its tokens on
+  the desk and its clock. The phone keeps the name, tool count and clock.
+  With `href` the row is a link that opens its transcript, with a chevron,
+  and the open one carries the 2 px ink bar.
+  """
+  attr :item, :map, required: true
+  attr :href, :string, default: nil
+  attr :selected, :boolean, default: false
+
+  def subagent_row(%{href: href} = assigns) when is_binary(href) do
+    ~H"""
+    <.link
+      id={"subagent-" <> @item.work_id}
+      data-subagent={@item.work_id}
+      patch={@href}
+      aria-current={@selected && "true"}
+      class={[
+        "o-row o-row-link flex min-w-0 items-center gap-2 rounded-md text-body-sm text-graphite transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink",
+        current_bar(:row)
+      ]}
+    >
+      <.subagent_row_parts item={@item} />
+      <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 text-icon" />
+    </.link>
+    """
+  end
+
+  def subagent_row(assigns) do
+    ~H"""
+    <div
+      id={"subagent-" <> @item.work_id}
+      data-subagent={@item.work_id}
+      class="o-row flex min-w-0 items-center gap-2 text-body-sm text-graphite"
+    >
+      <.subagent_row_parts item={@item} />
+    </div>
+    """
+  end
+
+  attr :item, :map, required: true
+
+  defp subagent_row_parts(assigns) do
+    action = assigns.item.last_action && doing(assigns.item.last_action)
+
+    assigns =
+      assign(assigns,
+        action: action,
+        uses: assigns.item.tool_uses || 0,
+        model: subagent_words(assigns.item)
+      )
+
+    ~H"""
+    <span class="o-row-glyph grid size-4 shrink-0 place-items-center" aria-hidden="true">
+      <span class="o-live-dot size-2 rounded-round bg-live shadow-glow-live"></span>
+    </span>
+    <span class="min-w-0 flex-1">
+      <span class="block truncate">
+        <span class="font-semibold text-ink">{@item.name || "Subagent"}</span><span
+          :if={@item.agent_type}
+          class="max-desk:hidden"
+        > · {@item.agent_type}</span><span
+          :if={@model}
+          data-model
+          class="max-desk:hidden"
+        > · {@model}</span><span
+          :if={@action}
+          data-doing
+          class="max-desk:hidden"
+        > · {@action}</span>
+      </span>
+      <span
+        :if={@action}
+        data-doing-phone
+        class="block truncate text-caption text-graphite desk:hidden"
+      >
+        {@action}
+      </span>
+    </span>
+    <span class="ml-auto flex shrink-0 items-center gap-2 text-caption tabular-nums">
+      <span :if={@uses > 0}>{@uses} {plural("tool", @uses)}</span>
+      <span :if={(@item.tokens || 0) > 0} class="max-desk:hidden">
+        {tokens(@item.tokens)} tokens
+      </span>
+      <.clock
+        id={"subagent-" <> @item.work_id <> "-clock"}
+        since={@item.started_at}
+        class="font-semibold text-live-ink"
+      />
+    </span>
+    """
+  end
+
+  # What a subagent does now, from the bare name of its latest tool, with
+  # no input to name a target: the words that stand alone without one. A
+  # tool Ontic does not know shows nothing, never its wire name.
+  defp doing(tool) do
+    case Activity.call(tool, %{}) do
+      %{plumbing?: true} -> nil
+      %{family: :other} -> nil
+      %{shell?: true} -> "Running a command"
+      %{family: :code} -> "Searching the code"
+      %{family: :agent} -> "Delegating"
+      %{running: running} -> String.trim(running)
+    end
+  end
+
+  attr :entry, :map, required: true
+  attr :counts, :string, default: nil
+
+  defp compact_words(assigns) do
+    ~H"""
+    <.icon name="hero-arrows-pointing-in-micro" class="size-3.5 shrink-0 text-icon" />
+    <span class="min-w-0 truncate font-semibold text-ink-2">Context compacted</span>
+    <%= if @counts do %>
+      <span aria-hidden="true">·</span>
+      <span data-tokens class="shrink-0 tabular-nums">{@counts}</span>
+    <% end %>
+    <%= if @entry[:at] do %>
+      <span aria-hidden="true" class="max-desk:hidden">·</span>
+      <span class="shrink-0 tabular-nums max-desk:hidden">{Stamp.stamp(@entry.at)}</span>
+    <% end %>
+    """
+  end
+
+  # "182k → 24k" when the context's size after is known, "182k" when only
+  # before is, nothing when neither.
+  defp compact_counts(%{pre_tokens: pre, post_tokens: post})
+       when is_integer(pre) and is_integer(post),
+       do: "#{tokens(pre)} → #{tokens(post)}"
+
+  defp compact_counts(%{pre_tokens: pre}) when is_integer(pre), do: tokens(pre)
+  defp compact_counts(_entry), do: nil
+
+  defp compact_label(entry) do
+    Enum.join(
+      Enum.reject(
+        [
+          "Context compacted",
+          is_integer(entry[:pre_tokens]) && "#{tokens(entry.pre_tokens)} tokens before",
+          is_integer(entry[:post_tokens]) && "#{tokens(entry.post_tokens)} after",
+          entry[:at] && Stamp.at(entry.at)
+        ],
+        &(&1 in [nil, false])
+      ),
+      ", "
+    )
+  end
+
+  attr :drawer, :map,
+    required: true,
+    doc: "%{id, state, trigger, pre_tokens, post_tokens, at, summary}"
+
+  attr :close, :string, required: true
+
+  @doc """
+  The summary Claude wrote when it compacted the context
+  (ontic.web.threads.req.compact_divider), in a drawer from the right on
+  the desk and a sheet on the phone: what caused it, then the summary as
+  the thread's prose. It loads on open, from the harness's storage only.
+  """
+  def compact_drawer(assigns) do
+    ~H"""
+    <.sheet
+      id="compact-drawer"
+      close={JS.patch(@close)}
+      desk={:drawer}
+      detents={[:large]}
+      key={@drawer.id}
+      pad={false}
+      role="dialog"
+      aria-labelledby="compact-drawer-title"
+    >
+      <header class="flex shrink-0 items-start gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+        <span class="grid size-7 shrink-0 place-items-center rounded-md bg-well text-icon">
+          <.icon name="hero-arrows-pointing-in-micro" class="size-4" />
+        </span>
+        <div class="grid min-w-0 flex-1 gap-0.5">
+          <h2 id="compact-drawer-title" class="text-body leading-body-sm font-semibold text-ink">
+            Context compacted
+          </h2>
+          <.compact_cause drawer={@drawer} />
+        </div>
+        <.icon_button
+          patch={@close}
+          id="compact-close"
+          icon="hero-x-mark"
+          label="Close"
+          class="-mt-2 -mr-2"
+        />
+      </header>
+      <div
+        id="compact-drawer-body"
+        data-state={@drawer.state}
+        class="grid min-h-0 min-w-0 flex-1 content-start gap-3 overflow-y-auto overscroll-contain px-4 pt-3 pb-safe-sheet"
+      >
+        <%= case @drawer.state do %>
+          <% :loading -> %>
+            <p
+              id="compact-loading"
+              class="flex items-center gap-2 text-meta text-graphite"
+              aria-busy="true"
+            >
+              <.spinner /> Loading the summary
+            </p>
+          <% :ok -> %>
+            <div id="compact-summary" class="md-prose text-body text-ink">
+              {raw(Markdown.to_html(@drawer.summary))}
+            </div>
+          <% _gone -> %>
+            <p id="compact-gone" class="text-meta text-graphite">
+              The summary is no longer saved for this session.
+            </p>
+        <% end %>
+      </div>
+    </.sheet>
+    """
+  end
+
+  attr :drawer, :map, required: true
+
+  # What caused it, when, and the context's size before and after:
+  # "[Claude] compacted on its own at 23:10 · 182k → 24k tokens". Only
+  # Claude keeps a summary, so the drawer names it with its mark.
+  defp compact_cause(assigns) do
+    assigns =
+      assign(assigns,
+        at: compact_at(assigns.drawer[:at]),
+        counts: compact_counts(assigns.drawer)
+      )
+
+    ~H"""
+    <p
+      :if={@drawer[:trigger] || @at || @counts}
+      id="compact-drawer-cause"
+      class="text-caption text-graphite"
+    >
+      <%= case @drawer[:trigger] do %>
+        <% :auto -> %>
+          <.harness_name harness={:claude} /> compacted on its own
+        <% :manual -> %>
+          After /compact
+        <% _unknown -> %>
+          Compacted
+      <% end %>
+      <span :if={@at} class="tabular-nums">{Stamp.at(@at)}</span>
+      <span :if={@counts} class="tabular-nums">· {@counts} tokens</span>
+    </p>
+    """
+  end
+
+  defp compact_at(%DateTime{} = at), do: at
+
+  defp compact_at(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, at, _offset} -> at
+      _error -> nil
+    end
+  end
+
+  defp compact_at(_at), do: nil
+
+  # A subagent's model and effort in words, as the harness's own picker
+  # reads them: "Haiku 5.5", "GPT-6.2 Sol, High" (ontic.web.threads.req.subagent_model).
+  # A Claude model drops the harness's name, which the thread already says.
+  defp subagent_words(%{model: model} = item) when is_binary(model) and model != "" do
+    harness =
+      if String.starts_with?(model, "claude-") or model in ["fable" | Models.models(:claude)],
+        do: :claude
+
+    model_words(harness, model, item[:effort])
+  end
+
+  defp subagent_words(_item), do: nil
+
+  # A token count in a glance: "840", "17.2k", "1.4M".
+  defp tokens(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000, 1)}M"
+  defp tokens(n) when n >= 10_000, do: "#{round(n / 1_000)}k"
+  defp tokens(n) when n >= 1_000, do: "#{Float.round(n / 1_000, 1)}k"
+  defp tokens(n), do: "#{n}"
+
+  @doc """
+  A finished turn's evidence row (ontic.web.threads.req.evidence_fold): one
+  quiet line under its reply naming only what the turn holds, "Evidence ·
+  6 refs · 11 commands · 2 facts", a patch link that opens the turn's
+  drawer. A turn Ontic started with a leading command leads with it, "Ran
+  /implement · Evidence · 6 refs" (ontic.web.threads.req.slash_menu). Open,
+  it reads aria-expanded.
+  """
+  attr :id, :string, required: true
+  attr :receipt, :map, default: nil
+  attr :tally, :map, required: true
+  attr :command, :string, default: nil
+  attr :href, :string, required: true
+  attr :open, :boolean, default: false
+
+  def evidence_row(assigns) do
+    ~H"""
+    <.link
+      id={@id}
+      patch={@href}
+      aria-expanded={to_string(@open)}
+      aria-current={@open && "true"}
+      data-activity-row
+      class="flex min-h-(--o-control-sm) min-w-0 max-w-(--o-measure) items-center gap-2 rounded-md text-prose max-desk:min-h-(--o-hit) text-graphite underline-offset-4 hover:underline aria-expanded:underline [[data-activity=zen]_&]:hidden"
+    >
+      <span :if={@command} class="text-meta">{"Ran /#{@command} · "}</span>
+      <span
+        :if={receipt?(@receipt)}
+        data-citation-receipt
+        class="inline-flex items-center gap-1 text-caption"
+      >
+        <span class="sr-only">
+          {receipt_label(@receipt)}<span :if={@receipt.changed_context_refs != []}> · {length(@receipt.changed_context_refs)} changed in context</span>
+        </span>
+        <.icon :if={@receipt.cited > 0} name="hero-bookmark-micro" class="size-4" />
+        {if @receipt.cited > 0, do: @receipt.cited}
+        <.icon :if={@receipt.changed > 0} name="hero-arrow-path-micro" class="size-4" />
+        {if @receipt.changed > 0, do: @receipt.changed}
+      </span>
+      <span class="sr-only">{evidence_label(@tally)}</span>
+      <span
+        :for={
+          {field, icon} <- [
+            refs: "hero-link-micro",
+            commands: "hero-command-line-micro",
+            facts: "hero-document-text-micro",
+            subagents: "hero-users-micro"
+          ]
+        }
+        :if={Map.get(@tally, field, 0) > 0}
+        aria-hidden="true"
+        class="inline-flex items-center gap-1 text-caption"
+      >
+        <.icon name={icon} class="size-4" />{@tally[field]}
+      </span>
+    </.link>
+    """
+  end
+
+  defp receipt?(nil), do: false
+  defp receipt?(receipt), do: receipt.cited > 0 or receipt.changed > 0
+
+  defp receipt_label(receipt) do
+    count = length(receipt.changed_cited_refs)
+
+    label =
+      "#{receipt.cited} #{plural("fact", receipt.cited)} cited (#{receipt.decisions} #{plural("decision", receipt.decisions)})"
+
+    if count > 0, do: label <> " · #{count} changed since", else: label
+  end
+
+  @doc """
+  Summarizes file edits recorded in a finished run's tool calls:
+  `%{adds: n, dels: m, files: paths, count: k}` or `nil` when none.
+  """
+  @spec turn_diff_stats(map() | nil) ::
+          %{
+            adds: non_neg_integer(),
+            dels: non_neg_integer(),
+            files: [String.t()],
+            count: pos_integer()
+          }
+          | nil
+  def turn_diff_stats(%{calls: calls}) when is_list(calls) do
+    edits =
+      Enum.filter(calls, fn call ->
+        (call[:kind] == :edit or call[:write?] == true) and
+          call[:status] not in [:denied, :failed]
+      end)
+
+    if edits == [] do
+      nil
+    else
+      adds = Enum.sum(for c <- edits, is_integer(c[:adds]), do: c.adds)
+      dels = Enum.sum(for c <- edits, is_integer(c[:dels]), do: c.dels)
+
+      files =
+        edits
+        |> Enum.map(&(&1[:target] || &1[:file]))
+        |> Enum.filter(&(is_binary(&1) and &1 != ""))
+        |> Enum.uniq()
+
+      multi_count = Enum.sum(for c <- edits, is_integer(c[:files]), do: c.files)
+      count = max(length(files), multi_count)
+
+      if count > 0 or adds > 0 or dels > 0 do
+        %{adds: adds, dels: dels, files: files, count: max(count, 1)}
+      else
+        nil
+      end
+    end
+  end
+
+  def turn_diff_stats(_run), do: nil
+
+  @doc ~s(What an evidence row says: "Evidence · 6 refs · 1 subagent · 11 commands", naming only what the turn holds.)
+  @spec evidence_label(map()) :: String.t()
+  def evidence_label(%{refs: refs, commands: commands, facts: facts} = tally) do
+    subagents = Map.get(tally, :subagents, 0)
+
+    [{refs, "ref"}, {subagents, "subagent"}, {commands, "command"}, {facts, "fact"}]
+    |> Enum.reject(&(elem(&1, 0) == 0))
+    |> Enum.map(fn {n, noun} -> "#{n} #{plural(noun, n)}" end)
+    |> then(&Enum.join(["Evidence" | &1], " · "))
+  end
+
+  @doc """
+  A finished turn's drawer (ontic.web.threads.req.evidence_fold), in
+  `Surfaces.sheet/1`: over the page from its right edge on the desk, a sheet
+  at the 92 percent detent on the phone. It lists citations, sources,
+  copyable details and written facts before subagents and work.
+  Escape returns from a file or call to the list, then closes the drawer.
+
+  `run` is the turn's :run entry with its holds attached, `detail` the
+  call open inside the drawer or nil, `href` turns a call id into its link
+  inside the drawer, `back` is the list's path and `close` the page's.
+  `subagent` is the subagent transcript open inside the drawer, which
+  `subagent_parts/1` draws with Back as a call's detail does, and
+  `subagent_href` turns a subagent's id into the link that opens it.
+  """
+  attr :links, :map, default: nil
+  attr :tickets, :map, default: %{}
+  attr :domain_focus, :any, default: :all
+  attr :remote, :any, default: nil
+  attr :preview, :map, default: nil
+  attr :run, :map, required: true
+  attr :thread, :map, default: nil
+  attr :facts, :map, default: %{}
+  attr :detail, :map, default: nil
+  attr :subagent, :map, default: nil
+  attr :subagent_href, :any, default: nil
+  attr :href, :any, required: true
+  attr :back, :string, required: true
+  attr :close, :string, required: true
+
+  def evidence_drawer(assigns) do
+    run = assigns.run
+    {sources, copies} = EvidenceSource.rows(Map.get(run, :evidence, []), assigns)
+    calls = Entries.evidence_calls(run)
+
+    assigns =
+      assign(assigns,
+        calls: calls,
+        subagents: Map.get(run, :subagents, []),
+        refs: Entries.run_refs(run),
+        sources: sources,
+        copies: copies,
+        holds: Map.get(run, :holds, %{}),
+        since: Map.get(run, :since) || run.at
+      )
+
+    ~H"""
+    <.sheet
+      id="evidence-drawer"
+      class="o-inspector"
+      keep="#inspector-toggle, #usage-rings, #toolbar-rings"
+      close={JS.patch(if(@detail || @subagent || @preview, do: @back, else: @close))}
+      back={!!(@detail || @subagent || @preview)}
+      desk={:drawer}
+      detents={[:large]}
+      key={@run.id}
+      pad={false}
+      role="dialog"
+      aria-labelledby={
+        cond do
+          @detail -> "call-detail-title"
+          @subagent -> "subagent-drawer-title"
+          @preview -> "file-title"
+          true -> "evidence-drawer-title"
+        end
+      }
+    >
+      <OnticWeb.Inspector.tabs tab="evidence" close_id="evidence-close" close={JS.patch(@close)} />
+      <%= cond do %>
+        <% @detail -> %>
+          <.detail_parts detail={@detail} close={@close} back={@back} />
+        <% @subagent -> %>
+          <.subagent_parts drawer={@subagent} close={@close} back={@back} />
+        <% @preview -> %>
+          <header class="flex shrink-0 items-center gap-2 px-3 py-2">
+            <.button
+              id="file-back"
+              phx-click={JS.focus(to: "#evidence-drawer")}
+              patch={@back}
+              intent={:tertiary}
+              size="xs"
+              class="o-ghost"
+            >
+              <.icon name="hero-chevron-left-micro" class="size-4" /> Back
+            </.button>
+            <h2 id="file-title" class="min-w-0 truncate text-body font-semibold text-ink">
+              {@preview.file.name}
+            </h2>
+          </header>
+          <div id="file-body" class="md-prose min-h-0 min-w-0 flex-1 overflow-auto px-4 pb-safe-sheet">
+            <p :if={!@preview.result} id="file-loading" role="status">Loading excerpt…</p>
+            <.file_block
+              :if={@preview.result}
+              block={shown_file(@preview.file, "file-excerpt", @preview.result, nil)}
+            />
+          </div>
+        <% true -> %>
+          <header class="flex shrink-0 items-center gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+            <.agent_mark :if={@thread} mark={@thread.mark} size={20} harness={mark_harness(@thread)} />
+            <h2
+              id="evidence-drawer-title"
+              class="min-w-0 flex-1 truncate text-body leading-body-sm font-semibold text-ink"
+            >
+              {@thread && @thread.name}<span :if={@since} class="font-normal text-graphite">, {Stamp.stamp(@since)}</span>
+            </h2>
+          </header>
+          <div
+            id="evidence-drawer-body"
+            class="grid min-h-0 min-w-0 flex-1 content-start gap-5 overflow-y-auto overscroll-contain px-4 pt-3 pb-safe-sheet"
+          >
+            <section :if={@run[:receipt]} id="citation-receipt" class="grid min-w-0 gap-1">
+              <% receipt = @run.receipt %>
+              <h3 class="text-meta font-semibold text-ink">{receipt_label(receipt)}</h3>
+              <.source_facts
+                refs={receipt.cited_refs}
+                changed={receipt.changed_cited_refs}
+                facts={@facts}
+                id="cited"
+              />
+              <details id="citation-context" class="min-w-0 text-meta text-graphite">
+                <summary class="cursor-pointer py-2 max-desk:min-h-(--o-hit)">
+                  How the agent knew<span :if={receipt.changed_context_refs != []}> · {length(receipt.changed_context_refs)} changed in context</span>
+                </summary>
+                <p>
+                  <span data-brief>{receipt.brief}</span>
+                  in brief · <span data-retained>{receipt.retained}</span>
+                  retained · <span data-read>{receipt.read}</span>
+                  read
+                </p>
+                <p :if={receipt.context_refs != []} class="mt-2">Other facts in context</p>
+                <.source_facts
+                  refs={receipt.context_refs}
+                  changed={receipt.changed_context_refs}
+                  facts={@facts}
+                  id="context"
+                />
+              </details>
+            </section>
+            <section
+              :if={@sources != [] or @copies != []}
+              id="evidence-refs"
+              class="grid min-w-0 gap-1"
+            >
+              <h3 class="text-caption font-semibold text-graphite">
+                Sources · {length(@sources) + length(@copies)}
+              </h3>
+              <div
+                :for={item <- @sources}
+                id={item.id}
+                class="grid min-w-0 gap-1 border-t border-line py-2 text-meta wrap-anywhere"
+              >
+                <span :if={item.what} class="text-ink-2">{plain(item.what)}</span>
+                <div class={["min-w-0", elem(item.action, 0) in [:entity, :ticket] && "md-prose"]}>
+                  <%= case item.action do %>
+                    <% {:facts,refs} -> %>
+                      <.source_facts refs={refs} facts={@facts} id={item.id} />
+                    <% {:entity,entity} -> %>
+                      <.entity_ref entity={entity} id={item.id <> "-link"} label={entity.name} />
+                    <% {:ticket,ref,ticket} -> %>
+                      <.ticket_ref ref={ref} ticket={ticket} id={item.id <> "-ticket"} />
+                    <% {:external,url} -> %>
+                      <.link
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center text-ink underline underline-offset-4 max-desk:min-h-(--o-hit)"
+                      >
+                        {item.label} <.icon name="hero-arrow-up-right-micro" class="size-4" />
+                      </.link>
+                    <% {:file,_} -> %>
+                      <.link
+                        phx-click={JS.focus(to: "#evidence-drawer")}
+                        patch={@back <> "&file=#{item.index}"}
+                        class="inline-flex items-center font-mono text-ink underline underline-offset-4 max-desk:min-h-(--o-hit)"
+                      >
+                        {item.label}
+                      </.link>
+                  <% end %>
+                </div>
+              </div>
+              <details :if={@copies != []} id="copy-details" class="min-w-0">
+                <summary class="cursor-pointer py-2 text-meta text-graphite max-desk:min-h-(--o-hit)">
+                  Copy details · {length(@copies)}
+                </summary>
+                <ul class="grid min-w-0 border-t border-line">
+                  <li
+                    :for={item <- @copies}
+                    id={item.id}
+                    class="flex min-w-0 items-start gap-2.5 border-b border-line py-2"
+                  >
+                    <span class="grid min-w-0 flex-1 gap-0.5">
+                      <span :if={item.what} class="text-body-sm text-ink">{plain(item.what)}</span>
+                      <code
+                        class={[
+                          "font-mono wrap-anywhere",
+                          if(item.what, do: "text-caption text-graphite", else: "text-meta text-ink")
+                        ]}
+                        phx-no-format
+                      ><%= for part <- breaks(item.ref) do %>{part}<wbr /><% end %></code>
+                    </span>
+                    <.button
+                      id={item.id <> "-copy"}
+                      type="button"
+                      intent={:tertiary}
+                      size="xs"
+                      data-copy={item.ref}
+                      aria-label={"Copy " <> item.ref}
+                      class="o-ghost shrink-0"
+                    >
+                      <.icon name="hero-document-duplicate-micro" class="size-3.5" />
+                      <span data-copy-label>Copy</span>
+                    </.button>
+                  </li>
+                </ul>
+              </details>
+            </section>
+            <section :if={@refs != []} id="evidence-facts" class="grid min-w-0 gap-2">
+              <h3 class="text-caption font-semibold text-graphite">Facts written</h3>
+              <div class="flex min-w-0 flex-wrap gap-3">
+                <FactComponents.chip
+                  :for={ref <- @refs}
+                  ref={ref}
+                  id={"evidence-fact-" <> ref}
+                  fact={@facts[ref] && @facts[ref].fact}
+                  href={@facts[ref] && @facts[ref].href}
+                  label={fact_label(@facts[ref])}
+                  now={replacement_value(@facts[ref])}
+                  glyph={fact_glyph(@facts[ref])}
+                />
+              </div>
+            </section>
+            <section :if={@subagents != []} id="evidence-subagents" class="grid min-w-0 gap-1">
+              <h3 class="text-caption font-semibold text-graphite">
+                Subagents · {length(@subagents)}
+              </h3>
+              <ol class="grid min-w-0 border-t border-line">
+                <.evidence_subagent
+                  :for={item <- @subagents}
+                  item={item}
+                  href={@subagent_href && @subagent_href.(item.work_id)}
+                />
+              </ol>
+            </section>
+            <section :if={@calls != []} id="evidence-work" class="grid min-w-0 gap-1">
+              <h3 class="text-caption font-semibold text-graphite">
+                Work<span :if={@run[:done?] == false}> · In progress</span>
+              </h3>
+              <p
+                :if={@run[:done?] != false}
+                class="flex min-w-0 items-start gap-2 text-meta font-semibold text-ink-2"
+              >
+                <span class="min-w-0 flex-1">{Activity.run_text(@calls)}</span>
+                <span class="shrink-0 text-caption font-normal whitespace-nowrap text-graphite tabular-nums">
+                  <.run_meta calls={@calls} />
+                </span>
+              </p>
+              <.activity_fold id={"evidence-work-" <> @run.id} calls={@calls}>
+                <%= for {call, inner} <- script_groups(@calls) do %>
+                  <.call_line
+                    call={call}
+                    href={@href}
+                    owner={Map.get(call, :owner?, false) and Map.has_key?(@holds, call.call_id)}
+                    hold={@holds[call.call_id]}
+                    fold
+                  />
+                  <div
+                    :if={inner != []}
+                    id={"script-" <> call.call_id <> "-calls"}
+                    role="group"
+                    aria-label="Calls the script ran"
+                    class="ml-3 min-w-0 border-l border-line pl-2"
+                  >
+                    <.call_line
+                      :for={call <- inner}
+                      call={call}
+                      href={@href}
+                      owner={Map.get(call, :owner?, false) and Map.has_key?(@holds, call.call_id)}
+                      hold={@holds[call.call_id]}
+                      fold
+                    />
+                  </div>
+                <% end %>
+              </.activity_fold>
+            </section>
+          </div>
+      <% end %>
+    </.sheet>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :refs, :list, required: true
+  attr :changed, :list, default: []
+  attr :facts, :map, required: true
+
+  defp source_facts(assigns) do
+    ~H"""
+    <div :if={@refs != []} id={@id <> "-facts"} class="flex min-w-0 flex-wrap gap-2">
+      <span :for={ref <- @refs} class="min-w-0 wrap-anywhere">
+        <FactComponents.chip
+          id={@id <> "-" <> ref}
+          ref={ref}
+          fact={@facts[ref] && @facts[ref].fact}
+          href={@facts[ref] && @facts[ref].href}
+          label={fact_label(@facts[ref])}
+          now={replacement_value(@facts[ref])}
+          glyph={fact_glyph(@facts[ref])}
+        />
+        <span :if={ref in @changed} data-changed class="text-caption text-graphite">Changed</span>
+      </span>
+    </div>
+    """
+  end
+
+  # One subagent in a turn's drawer: its name and state, then its type,
+  # time, tool count and tokens, then what it reported. With `href` it is a
+  # link that opens its transcript in the drawer.
+  attr :item, :map, required: true
+  attr :href, :string, default: nil
+
+  defp evidence_subagent(assigns) do
+    item = assigns.item
+    uses = item.tool_uses || 0
+
+    meta =
+      Enum.reject(
+        [
+          item.agent_type,
+          (model = subagent_words(item)) && {:desk, model},
+          item.status != :running && Activity.duration(item.duration_ms),
+          uses > 0 && "#{uses} #{plural("tool", uses)}",
+          (item.tokens || 0) > 0 && "#{tokens(item.tokens)} tokens"
+        ],
+        &(&1 in [nil, false])
+      )
+
+    assigns = assign(assigns, meta: meta_parts(meta))
+
+    ~H"""
+    <li
+      id={"evidence-subagent-" <> @item.work_id}
+      data-status={@item.status}
+      class="min-w-0 border-b border-line"
+    >
+      <.link
+        :if={@href}
+        id={"evidence-subagent-" <> @item.work_id <> "-open"}
+        patch={@href}
+        class="o-row-link -mx-2 flex min-w-0 items-center gap-2 rounded-md px-2 py-2 transition-colors duration-(--o-dur-fast) hover:bg-hover"
+      >
+        <.evidence_subagent_parts item={@item} meta={@meta} />
+        <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 text-icon" />
+      </.link>
+      <div :if={!@href} class="flex min-w-0 py-2">
+        <.evidence_subagent_parts item={@item} meta={@meta} />
+      </div>
+    </li>
+    """
+  end
+
+  # Each fact with the dot before it: a desk-only fact (the model) hides
+  # with its dot on the phone, and a fact after it alone takes a desk-only
+  # dot, so the phone never leads with one.
+  defp meta_parts(meta) do
+    {parts, _shown} =
+      Enum.map_reduce(meta, {false, false}, fn
+        {:desk, words}, {phone?, desk?} ->
+          {{words, if(phone? or desk?, do: " · ", else: ""), true}, {phone?, true}}
+
+        words, {phone?, desk?} ->
+          sep =
+            cond do
+              phone? -> " · "
+              desk? -> :desk
+              true -> ""
+            end
+
+          {{words, sep, false}, {true, desk?}}
+      end)
+
+    parts
+  end
+
+  attr :item, :map, required: true
+  attr :meta, :list, required: true
+
+  defp evidence_subagent_parts(assigns) do
+    ~H"""
+    <span class="grid min-w-0 flex-1 gap-0.5">
+      <span class="flex min-w-0 items-center gap-2">
+        <span class="min-w-0 flex-1 truncate text-body-sm font-semibold text-ink">
+          {@item.name || "Subagent"}
+        </span>
+        <span class="flex shrink-0 items-center gap-2">
+          <ShellComponents.lamp kind={subagent_lamp(@item.status)} variant={:text}>
+            {subagent_word(@item.status)}
+          </ShellComponents.lamp>
+          <.clock
+            :if={@item.status == :running}
+            id={"evidence-subagent-" <> @item.work_id <> "-clock"}
+            since={@item.started_at}
+            class="text-caption font-semibold text-live-ink"
+          />
+        </span>
+      </span>
+      <span
+        :if={@meta != []}
+        class="text-caption text-graphite tabular-nums"
+        phx-no-format
+      ><%= for {words, sep, desk?} <- @meta do %><span :if={desk?} data-model class="max-desk:hidden">{sep}{words}</span><span :if={!desk?}><span :if={sep == :desk} class="max-desk:hidden"> · </span>{if sep == " · ", do: sep}{words}</span><% end %></span>
+      <span :if={@item.summary} class="line-clamp-2 text-meta text-ink-2 wrap-anywhere">
+        {@item.summary}
+      </span>
+    </span>
+    """
+  end
+
+  defp subagent_lamp(:running), do: "live"
+  defp subagent_lamp(:completed), do: "done"
+  defp subagent_lamp(:failed), do: "stuck"
+  defp subagent_lamp(_stopped), do: "quiet"
+
+  defp subagent_word(:running), do: "Running"
+  defp subagent_word(:completed), do: "Done"
+  defp subagent_word(:failed), do: "Failed"
+  defp subagent_word(_stopped), do: "Stopped"
+
+  @doc """
+  A subagent's transcript on its own (ontic.web.threads.req.subagent_transcript),
+  opened from its row in the strip: in `Surfaces.sheet/1`, 360 px over the
+  page from the right edge on the desk and a sheet at the 92 percent detent
+  on the phone. Escape, the X, a drag down and a scrim tap close it through
+  `close`. From a turn's drawer the same parts draw inside
+  `evidence_drawer/1`, with Back to its list.
+  """
+  attr :drawer, :map, required: true
+  attr :close, :string, required: true
+
+  def subagent_drawer(assigns) do
+    ~H"""
+    <.sheet
+      id="subagent-drawer"
+      close={JS.patch(@close)}
+      desk={:drawer}
+      detents={[:large]}
+      key={@drawer.work_id}
+      pad={false}
+      role="dialog"
+      aria-labelledby="subagent-drawer-title"
+    >
+      <.subagent_parts drawer={@drawer} close={@close} />
+    </.sheet>
+    """
+  end
+
+  attr :drawer, :map, required: true
+  attr :close, :string, required: true
+  attr :back, :string, default: nil, doc: "the evidence list's path, inside the drawer"
+
+  @doc """
+  A subagent transcript's head and body. The head reads its name, its
+  state in words, then its type, time, tool count and tokens, with Refresh
+  while it runs and Close. The body says it is loading; or, with nothing
+  saved yet, its summary and what comes next; or a failure with Retry and
+  Diagnose; or the transcript: the brief, each reply in the thread's prose
+  and each call one line that opens to its input and output, clipped.
+  `drawer` is `%{work_id, state, messages, truncated?, error, meta}`, its
+  `meta` the subagent's record or nil.
+  """
+  def subagent_parts(assigns) do
+    drawer = assigns.drawer
+    meta = drawer[:meta] || %{}
+    status = Map.get(meta, :status)
+    uses = Map.get(meta, :tool_uses) || 0
+    tokens = Map.get(meta, :tokens) || 0
+
+    facts =
+      Enum.reject(
+        [
+          Map.get(meta, :agent_type),
+          status not in [nil, :running] && Activity.duration(Map.get(meta, :duration_ms)),
+          uses > 0 && "#{uses} #{plural("tool", uses)}",
+          tokens > 0 && "#{tokens(tokens)} tokens"
+        ],
+        &(&1 in [nil, false, ""])
+      )
+
+    assigns =
+      assign(assigns,
+        meta: meta,
+        status: status,
+        running?: status == :running,
+        model: subagent_words(%{model: meta[:model] || drawer[:model], effort: meta[:effort]}),
+        facts: facts,
+        summary: Map.get(meta, :summary),
+        messages: transcript_lines(drawer.messages)
+      )
+
+    ~H"""
+    <div :if={@back} class="shrink-0 px-2 pt-1 desk:pt-2">
+      <.button id="subagent-back" patch={@back} intent={:tertiary} size="xs" class="o-ghost">
+        <.icon name="hero-chevron-left-micro" class="size-3.5" /> Evidence
+      </.button>
+    </div>
+    <header
+      id="subagent-drawer-head"
+      class="flex shrink-0 items-start gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4"
+    >
+      <.agent_mark :if={@drawer[:parent]} mark={@drawer.parent.mark} size={24} />
+      <div class="grid min-w-0 flex-1 gap-0.5">
+        <h2
+          id="subagent-drawer-title"
+          class="text-body leading-body-sm font-semibold text-ink wrap-anywhere"
+        >
+          {@meta[:name] || "Subagent"}
+        </h2>
+        <p
+          id="subagent-drawer-caption"
+          class="flex min-w-0 flex-wrap items-center gap-x-2 text-caption text-graphite tabular-nums"
+        >
+          <ShellComponents.lamp :if={@status} kind={subagent_lamp(@status)} variant={:text}>
+            {subagent_word(@status)}
+          </ShellComponents.lamp>
+          <.clock
+            :if={@running? and @meta[:started_at] != nil}
+            id="subagent-drawer-clock"
+            since={@meta.started_at}
+            class="font-semibold text-live-ink"
+          />
+          <ShellComponents.badge :if={@model not in [nil, ""]} tone={:quiet}>
+            {@model}
+          </ShellComponents.badge>
+          <span :if={@facts != []} class="min-w-0">{Enum.join(@facts, " · ")}</span>
+        </p>
+      </div>
+      <.icon_button
+        :if={@running?}
+        id="subagent-refresh"
+        icon="hero-arrow-path"
+        label="Refresh transcript"
+        phx-click="refresh_subagent"
+        class="-mt-2"
+      />
+      <.icon_button
+        patch={@close}
+        id="subagent-close"
+        icon="hero-x-mark"
+        label="Close"
+        class="-mt-2 -mr-2"
+      />
+    </header>
+    <div
+      id="subagent-drawer-body"
+      data-state={@drawer.state}
+      class="grid min-h-0 min-w-0 flex-1 content-start gap-3 overflow-y-auto overscroll-contain px-4 pt-3 pb-safe-sheet text-meta text-ink-2"
+    >
+      <%= case @drawer.state do %>
+        <% :loading -> %>
+          <p id="subagent-loading" class="flex items-center gap-2 text-graphite" aria-busy="true">
+            <.spinner /> Loading transcript
+          </p>
+        <% :error -> %>
+          <.failure
+            id="subagent-failure"
+            failure={
+              %{
+                what: "A subagent's transcript",
+                error: @drawer.error,
+                records: [{"subagent", @drawer.work_id}],
+                modules: ["Ontic.Harness.Subagent", "OnticWeb.ThreadLive"]
+              }
+            }
+          >
+            {@drawer.error}
+            <:retry>
+              <.button id="subagent-retry" size="sm" phx-click="refresh_subagent">Retry</.button>
+            </:retry>
+          </.failure>
+        <% state when state in [:unavailable, :empty] -> %>
+          <p :if={@summary} id="subagent-summary" class="text-body-sm text-ink wrap-anywhere">
+            {@summary}
+          </p>
+          <p id="subagent-unavailable" class="text-graphite">
+            {if(@running?,
+              do: "The transcript shows here once the subagent saves it.",
+              else: "No saved transcript for this subagent."
+            )}
+          </p>
+          <div :if={@running?}>
+            <.button
+              id="subagent-check"
+              type="button"
+              size="sm"
+              intent={:secondary}
+              phx-click="refresh_subagent"
+            >
+              <.icon name="hero-arrow-path-micro" class="size-4" /> Refresh transcript
+            </.button>
+          </div>
+        <% :ok -> %>
+          <p :if={@drawer.truncated?} id="subagent-truncated" class="text-caption text-graphite">
+            Showing the latest part of a longer transcript.
+          </p>
+          <ol id="subagent-messages" class="grid min-w-0 gap-4">
+            <li
+              :for={{message, label, i} <- @messages}
+              id={"subagent-message-#{i}"}
+              data-role={message.role}
+              class="grid min-w-0 gap-1.5"
+            >
+              <p :if={label} class="text-caption font-semibold text-graphite">{label}</p>
+              <div
+                :if={message.text != ""}
+                class={["md-prose min-w-0 text-ink wrap-anywhere", prompt_box(message.role)]}
+              >
+                {raw(Markdown.to_html(message.text))}
+              </div>
+              <div :if={message.tools != []} class="grid min-w-0">
+                <.subagent_tool
+                  :for={{tool, j} <- Enum.with_index(message.tools)}
+                  id={"subagent-message-#{i}-tool-#{j}"}
+                  tool={tool}
+                />
+              </div>
+            </li>
+          </ol>
+      <% end %>
+    </div>
+    """
+  end
+
+  # A prompt sits in a well box so it reads apart from the replies.
+  defp prompt_box(:user), do: "rounded-md bg-well px-3 py-2"
+  defp prompt_box(_role), do: nil
+
+  # Each message with the label it reads under: the first prompt is the
+  # brief, a later one a prompt, and a run of replies reads "Subagent" once.
+  defp transcript_lines(messages) do
+    messages
+    |> Enum.with_index()
+    |> Enum.map_reduce({false, nil}, fn {message, i}, {briefed?, last} ->
+      label =
+        case message.role do
+          :user -> if(briefed?, do: "Prompt", else: "Brief")
+          _assistant -> if(last != :assistant, do: "Subagent")
+        end
+
+      {{message, label, i}, {briefed? or message.role == :user, message.role}}
+    end)
+    |> elem(0)
+  end
+
+  attr :id, :string, required: true
+  attr :tool, :map, required: true
+
+  # One call in a transcript: what it did in words, failed in stuck-ink
+  # with its icon and word, opening to its input as rows and its output.
+  defp subagent_tool(assigns) do
+    tool = assigns.tool
+    words = Activity.call(tool[:name], tool[:input])
+    output = tool[:output]
+
+    assigns =
+      assign(assigns,
+        words: words,
+        failed?: tool[:error] == true,
+        output: if(is_binary(output) and output != "", do: output)
+      )
+
+    ~H"""
+    <details id={@id} data-failed={@failed? && "true"} class="group/tool min-w-0">
+      <summary class="o-ghost flex min-h-(--o-hit) cursor-pointer list-none items-center gap-2 rounded-sm text-meta text-ink-2 hover:bg-hover desk:min-h-(--o-control-xs) [&::-webkit-details-marker]:hidden">
+        <.icon
+          name={if(@failed?, do: "hero-exclamation-circle-micro", else: @words.icon)}
+          class={["size-4 shrink-0", if(@failed?, do: "text-stuck-ink", else: "text-icon")]}
+        />
+        <span class="min-w-0 flex-1 truncate">
+          {@words.verb}<span :if={@words[:target]} class="text-graphite">
+            {" "}<code
+              :if={@words[:mono?]}
+              class="font-mono text-code"
+            >{@words.target}</code><span :if={!@words[:mono?]}>{@words.target}</span>
+          </span>
+        </span>
+        <span :if={@failed?} class="shrink-0 text-caption font-semibold text-stuck-ink">Failed</span>
+        <.icon
+          name="hero-chevron-down-micro"
+          class="size-3.5 shrink-0 text-icon group-open/tool:rotate-180"
+        />
+      </summary>
+      <div class="grid min-w-0 gap-2 pt-1 pb-2 pl-6">
+        <.asked id={@id <> "-input"} name={@tool[:name]} input={@tool[:input]} words={@words} />
+        <section :if={@output} id={@id <> "-output"} class="grid min-w-0 gap-1.5">
+          <p class="text-caption font-semibold text-graphite">Output</p>
+          <pre class="max-h-64 overflow-y-auto rounded-md bg-well px-3 py-2 font-mono text-caption whitespace-pre-wrap text-ink wrap-anywhere">{@output}</pre>
+        </section>
+      </div>
+    </details>
+    """
+  end
+
+  # A reference in pieces, each ending after a / . _ or ::, so a long path
+  # breaks where it reads, and an id with none of them wraps anywhere.
+  defp breaks(ref), do: String.split(ref, ~r{(?<=::|[/._])}, trim: true)
+
+  # What an Evidence item shows, as plain words: its inline code marks and
+  # bold dropped, since the drawer shows the reference itself under it.
+  defp plain(what), do: what |> String.replace("**", "") |> String.replace("`", "")
+
+  ## Activity
+
+  @doc """
+  A run of tool calls as one quiet line (ontic.web.threads.req.one_line_tool_rows):
+  the summary of a `<details>` whose glyph, sentence, meta and chevron come
+  from `Ontic.Activity`. A done run reads its clauses ("Checked Jira,
+  searched the graph, and 3 more steps") with "1 failed" and its time; an
+  open run is the live line, one row that never changes height, with the
+  oldest running call ("Searching Slack messages") or "Thinking" and a
+  count and clock. One folded call draws its call line in place of the run
+  line; none draws nothing. Opened, it lists a call line per call on a
+  rail, each a link that patches ?call=. Under the line: the facts its
+  calls wrote as chips, each call that owns an ask or hold as its owner
+  line with the object right under it, and once the turn ended on a failed
+  call, that call's pinned line. The open state survives every patch.
+
+  `run` is an `OnticWeb.ThreadLive.Entries` :run entry. `holds` maps a
+  call id to its hold entry, `href` turns a call id into its link, or nil
+  for no links, and `selected` is the call open in the drawer.
+  """
+  attr :run, :map, required: true
+  attr :thread, :map, default: nil
+  attr :facts, :map, default: %{}
+  attr :holds, :map, default: %{}
+  attr :href, :any, default: nil
+  attr :selected, :string, default: nil
+  attr :reader, :boolean, default: false
+
+  def activity(assigns) do
+    run = assigns.run
+    calls = Enum.reject(run.calls, &Map.get(&1, :plumbing?, false))
+    folded = Enum.reject(calls, &Map.get(&1, :owner?, false))
+    owners = Enum.filter(calls, &Map.get(&1, :owner?, false))
+    pinned = run.done? && run.pinned && Enum.find(folded, &(&1.call_id == run.pinned))
+    open? = run.open? and not run.done?
+
+    shape =
+      cond do
+        folded == [] -> :none
+        open? -> :live
+        match?([_], folded) -> :one
+        true -> :run
+      end
+
+    assigns =
+      assign(assigns,
+        folded: folded,
+        owners: owners,
+        pinned: if(shape == :one, do: nil, else: pinned),
+        shape: shape,
+        refs: Entries.run_refs(run),
+        live: if(open?, do: Activity.live_text(folded)),
+        since: run_since(folded)
+      )
+
+    ~H"""
+    <div :if={@shape != :none or @owners != []} class="grid min-w-0 grid-cols-1">
+      <%= case @shape do %>
+        <% :none -> %>
+        <% :one -> %>
+          <div id={@run.id <> "-line"} class="min-w-0">
+            <.call_line
+              call={hd(@folded)}
+              href={@href}
+              selected={@selected}
+              run_line
+            />
+          </div>
+        <% _line -> %>
+          <details
+            id={@run.id}
+            data-run={if @shape == :live, do: "live", else: "done"}
+            phx-mounted={JS.ignore_attributes(["open"])}
+            class="group/run min-w-0"
+          >
+            <summary
+              id={@run.id <> "-line"}
+              class="o-line flex min-w-0 cursor-pointer list-none items-start gap-2 rounded-md px-1 py-line text-meta text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover desk:py-line-desk [&::-webkit-details-marker]:hidden"
+            >
+              <span class="o-glyph grid size-4 shrink-0 place-items-center">
+                <span :if={@shape == :run} class="size-1.5 rounded-round bg-icon"></span>
+                <span
+                  :if={@shape == :live}
+                  class="o-live-dot size-2 rounded-round bg-live shadow-glow-live"
+                >
+                </span>
+              </span>
+              <%= if @shape == :live do %>
+                <span class="min-w-0 flex-1 truncate">
+                  {@live.text}<span
+                    :if={@live.call && @live.call[:target]}
+                    class="text-graphite max-desk:hidden"
+                  > {target_words(@live.call)}</span>
+                </span>
+                <span class="o-meta shrink-0 text-caption whitespace-nowrap text-graphite tabular-nums">
+                  {live_count(@live)}<.clock
+                    :if={@since}
+                    id={@run.id <> "-clock"}
+                    since={@since}
+                    class="font-semibold text-live-ink"
+                  />
+                </span>
+              <% else %>
+                <span class="o-run-text min-w-0 flex-1 desk:truncate">
+                  {Activity.run_text(@folded)}
+                </span>
+                <span class="o-meta shrink-0 text-caption whitespace-nowrap text-graphite tabular-nums">
+                  <.run_meta calls={@folded} />
+                </span>
+              <% end %>
+              <.icon
+                name="hero-chevron-right-micro"
+                class="o-chev size-3.5 shrink-0 text-icon transition-transform duration-(--o-dur-quick) group-open/run:rotate-90"
+              />
+            </summary>
+            <div class="mb-1 ml-3 min-w-0 border-l border-line pl-2">
+              <.activity_fold id={@run.id <> "-calls"} calls={@folded}>
+                <.call_line
+                  :for={call <- @folded}
+                  call={call}
+                  href={@href}
+                  selected={@selected}
+                  fold
+                />
+              </.activity_fold>
+            </div>
+          </details>
+      <% end %>
+      <div
+        :if={@refs != []}
+        id={@run.id <> "-facts"}
+        class="mb-2 flex min-w-0 flex-wrap gap-3 pt-1 pl-7"
+      >
+        <FactComponents.chip
+          :for={ref <- if(length(@refs) > 5, do: Enum.take(@refs, 4), else: @refs)}
+          ref={ref}
+          id={@run.id <> "-fact-" <> ref}
+          fact={@facts[ref] && @facts[ref].fact}
+          href={@facts[ref] && @facts[ref].href}
+          label={fact_label(@facts[ref])}
+          now={replacement_value(@facts[ref])}
+          glyph={fact_glyph(@facts[ref])}
+        />
+        <%!-- The rest wait in place, hidden, until Show reveals them. --%>
+        <span :if={length(@refs) > 5} id={@run.id <> "-facts-rest"} class="contents" hidden>
+          <FactComponents.chip
+            :for={ref <- Enum.drop(@refs, 4)}
+            ref={ref}
+            id={@run.id <> "-fact-" <> ref}
+            fact={@facts[ref] && @facts[ref].fact}
+            href={@facts[ref] && @facts[ref].href}
+            label={fact_label(@facts[ref])}
+            now={replacement_value(@facts[ref])}
+            glyph={fact_glyph(@facts[ref])}
+          />
+        </span>
+        <.button
+          :if={length(@refs) > 5}
+          id={@run.id <> "-facts-more"}
+          type="button"
+          size="xs"
+          phx-click={
+            JS.remove_attribute("hidden", to: "#" <> @run.id <> "-facts-rest")
+            |> JS.hide()
+          }
+        >
+          Show {length(@refs) - 4} more facts
+        </.button>
+      </div>
+      <%= for call <- @owners do %>
+        <.call_line call={call} href={@href} selected={@selected} owner hold={@holds[call.call_id]} />
+        <div :if={@holds[call.call_id] && !@reader} class="pt-1 pb-2">
+          <OnticWeb.ObjectComponents.object entry={@holds[call.call_id]} thread={@thread} />
+        </div>
+        <p
+          :if={@reader && @holds[call.call_id]}
+          class="mb-2 ml-7 border-l-2 border-line-strong pl-3 text-meta text-ink-2"
+        >
+          {OnticWeb.ObjectComponents.receipt_text(@holds[call.call_id].hold)}
+        </p>
+      <% end %>
+      <.call_line :if={@pinned} call={@pinned} href={@href} selected={@selected} pinned />
+    </div>
+    """
+  end
+
+  # Routine calls by tool name only (ontic.web.shell.req.activity_mode):
+  # reads, searches and listings. Anything else, an unknown tool or a
+  # Codex shell call included, stays in view.
+  @routine ~w(
+    Read Glob Grep LS NotebookRead TodoRead TodoWrite
+    ontology.get ontology.search ontology.facts ontology.neighbors ontology.explain
+    bw.list bw.show bw.history
+    status.agents status.project status.sessions status.since status.waiting status.workers
+    archive.search archive.read_chunk conversations.read watches.list pr.status look.tokens
+  )
+
+  @doc """
+  Whether a call is routine: a read, search or listing by its tool's name,
+  that neither failed nor owns a hold. Quiet and Zen fold these.
+  """
+  @spec routine?(map()) :: boolean()
+  def routine?(call) do
+    Map.get(call, :tool) in @routine and Map.get(call, :status) != :failed and
+      not Map.get(call, :owner?, false)
+  end
+
+  # A routine call hides under Quiet and Zen while its list is folded.
+  defp routine_fold,
+    do: [
+      "[[data-activity=quiet]_[data-fold=closed]_&]:hidden",
+      "[[data-activity=zen]_[data-fold=closed]_&]:hidden"
+    ]
+
+  @doc """
+  A list of calls whose routine ones (`routine?/1`) fold under the Quiet
+  and Zen activity modes (ontic.web.shell.req.activity_mode). html's
+  data-activity, from the activity cookie, decides what shows, so the
+  mode costs no assign. Under Quiet or Zen, with any routine call in the
+  list, a one-tap toggle under it reads "Show 3 routine calls" and opens
+  the fold in place; its hook keeps the fold open across patches. Under
+  All the toggle never shows and nothing folds.
+  """
+  attr :id, :string, required: true
+  attr :calls, :list, required: true
+  slot :inner_block, required: true
+
+  def activity_fold(assigns) do
+    assigns = assign(assigns, :routine, Enum.count(assigns.calls, &routine?/1))
+
+    ~H"""
+    <div id={@id} data-fold="closed" phx-hook=".ActivityFold" class="grid min-w-0 grid-cols-1">
+      {render_slot(@inner_block)}
+      <div
+        :if={@routine > 0}
+        class="hidden [[data-activity=quiet]_&]:block [[data-activity=zen]_&]:block"
+      >
+        <.button
+          id={@id <> "-fold"}
+          type="button"
+          intent={:tertiary}
+          size="xs"
+          data-fold-toggle
+          aria-controls={@id}
+          aria-expanded="false"
+        >
+          <span class="[[data-fold=open]_&]:hidden">
+            Show {@routine} routine {plural("call", @routine)}
+          </span>
+          <span class="hidden [[data-fold=open]_&]:inline">Hide routine calls</span>
+        </.button>
+      </div>
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".ActivityFold">
+      // Opens and closes a turn's folded routine calls in one tap, and
+      // keeps the list open across the patches a live turn sends.
+      export default {
+        mounted() {
+          this.open = false
+          this.el.addEventListener("click", event => {
+            if (!event.target.closest("[data-fold-toggle]")) return
+            this.open = !this.open
+            this.apply()
+          })
+        },
+        updated() { this.apply() },
+        apply() {
+          this.el.dataset.fold = this.open ? "open" : "closed"
+          this.el.querySelector("[data-fold-toggle]")?.setAttribute("aria-expanded", String(this.open))
+        },
+      }
+    </script>
+    """
+  end
+
+  @doc """
+  A run's calls as `{call, calls it ran}`: each Code Mode script with the
+  calls that name it by `script_id`, in order under it, and every other
+  call with none. A call whose script is not in the list stands alone.
+  """
+  @spec script_groups([map()]) :: [{map(), [map()]}]
+  def script_groups(calls) do
+    scripts = for %{script?: true, call_id: id} <- calls, into: MapSet.new(), do: id
+    {inner, top} = Enum.split_with(calls, &MapSet.member?(scripts, &1[:script_id]))
+    by_script = Enum.group_by(inner, & &1.script_id)
+
+    for call <- top, do: {call, Map.get(by_script, call.call_id, [])}
+  end
+
+  attr :calls, :list, required: true
+
+  # A script that failed with the call it ran counts once, as that call,
+  # the way the run's line and its Evidence row count it.
+  defp run_meta(assigns) do
+    calls = assigns.calls
+    named = Activity.named(calls)
+
+    assigns =
+      assign(assigns,
+        failed: Enum.count(named, &(&1.status == :failed)),
+        stopped: Enum.count(named, &(&1.status == :stopped)),
+        took: run_duration(calls)
+      )
+
+    ~H"""
+    <b :if={@failed > 0} class="font-semibold text-stuck-ink">{@failed} failed</b><span :if={
+      @failed > 0 and (@stopped > 0 or @took)
+    }> · </span><span :if={@stopped > 0}>{@stopped} stopped</span><span :if={@stopped > 0 and @took}> · </span>{@took}
+    """
+  end
+
+  @doc ~s(A run's time: from its first call's start to its last call's end, or nil when an end is unknown.)
+  @spec run_duration([map()]) :: String.t() | nil
+  def run_duration(calls) do
+    starts = calls |> Enum.map(&Map.get(&1, :started_at)) |> Enum.reject(&is_nil/1)
+    ends = Enum.map(calls, &Map.get(&1, :ended_at))
+
+    if starts != [] and ends != [] and Enum.all?(ends, &match?(%DateTime{}, &1)) do
+      from = Enum.min(starts, DateTime)
+      to = Enum.max(ends, DateTime)
+      Activity.duration(DateTime.diff(to, from, :millisecond))
+    end
+  end
+
+  defp run_since([]), do: nil
+
+  defp run_since(calls) do
+    case calls |> Enum.map(&Map.get(&1, :started_at)) |> Enum.reject(&is_nil/1) do
+      [] -> nil
+      starts -> Enum.min(starts, DateTime)
+    end
+  end
+
+  defp live_count(%{running: n}) when n > 1, do: "#{n} running · "
+  defp live_count(%{done: n}) when n > 0, do: "#{n} done · "
+  defp live_count(_live), do: ""
+
+  defp target_words(%{target: target} = call) when is_binary(target),
+    do: Enum.join(Enum.reject([call[:prep], target], &is_nil/1), " ")
+
+  defp target_words(_call), do: ""
+
+  @doc false
+  def fact_label(%{fact: %{subject: %{name: subject}} = fact}) when is_binary(subject),
+    do: "#{subject}: #{fact_value(fact)}"
+
+  def fact_label(%{fact: fact}) when is_map(fact), do: fact_value(fact)
+  def fact_label(_fact), do: nil
+
+  defp replacement_value(%{replacement: value}), do: value
+  defp replacement_value(_), do: nil
+
+  defp fact_value(%{value_text: text}) when is_binary(text) and text != "", do: text
+
+  defp fact_value(%{object_node: %{name: name}}) when is_binary(name), do: name
+  defp fact_value(%{value: value}) when is_binary(value), do: value
+  defp fact_value(%{ref: ref}), do: ref
+
+  @doc false
+  def fact_glyph(%{fact: %{subject: %{kind_key: key}}}) when is_binary(key) do
+    Enum.find(OnticWeb.Glyphs.kinds(), :note, &(Atom.to_string(&1) == key))
+  end
+
+  def fact_glyph(_fact), do: :source
+
+  @doc """
+  One call's line: inside an opened run, as an owner line above its ask or
+  hold object, or pinned under its run when it failed and ended the turn.
+  On the phone the verb sits over the target, each one line; on the desk
+  it reads "{verb} {prep} {target}" with a shell call's command head in
+  mono, then "hint · duration". A link that patches ?call= opens the
+  detail; the call whose detail is open (`selected`) carries aria-current
+  and the 2 px leading ink bar (`current_bar(:row)`), never a hover's
+  fill (ontic.web.shell.req.current_state).
+  """
+  attr :call, :map, required: true
+  attr :href, :any, default: nil
+  attr :selected, :string, default: nil
+  attr :owner, :boolean, default: false
+  attr :pinned, :boolean, default: false
+  attr :run_line, :boolean, default: false
+  attr :hold, :map, default: nil
+
+  attr :fold, :boolean,
+    default: false,
+    doc: "a routine call folds under Quiet and Zen while its list is closed (`activity_fold/1`)"
+
+  # A message to an agent on another machine names the machine and, until
+  # it arrives, where it stands as a lamp: quiet while it waits on that
+  # machine or after the owner denied it, turn while it waits on them, stuck
+  # with Diagnose when it broke. It opens the recipient's session there
+  # once that machine said which session took it.
+  def call_line(%{call: %{recipient_id: recipient_id} = call} = assigns) do
+    instance = call[:recipient_instance]
+
+    path =
+      cond do
+        !recipient_id -> nil
+        instance -> remote_session_path(instance, recipient_id)
+        true -> ~p"/sessions/#{recipient_id}"
+      end
+
+    id = if assigns.href, do: "evidence-sent-" <> call.call_id, else: "sent-" <> call.call_id
+    assigns = assign(assigns, id: id, path: path, instance: instance)
+
+    ~H"""
+    <div
+      id={@id}
+      data-instance={@instance}
+      data-outbox={@call[:recipient_state] && @call.recipient_state.kind}
+      class="min-w-0 break-words"
+    >
+      <.live_component module={OnticWeb.SentMessage} id={@id <> "-message"} call={@call} path={@path}>
+        <%= if @instance do %>
+          <.remote_sent call={@call} instance={@instance} />
+        <% else %>
+          <.icon name={@call.icon} class="size-4 shrink-0 text-icon" />
+          <span class="min-w-0 flex-1 truncate">
+            {@call.verb}
+            <span class="inline-flex align-middle">
+              <.agent_mark mark={@call.recipient_mark} size={20} />
+            </span>
+            {@call.target}
+          </span>
+        <% end %>
+      </.live_component>
+      <.diagnose
+        :if={@call[:recipient_state] && @call.recipient_state.kind == :failed}
+        id={@id <> "-diagnose"}
+        failure={remote_failure(@call, @instance)}
+      />
+    </div>
+    """
+  end
+
+  def call_line(assigns) do
+    call = assigns.call
+    said? = (assigns.owner or assigns.pinned or call.status == :failed) and call[:said] != nil
+
+    said? =
+      said? and
+        (call.status in [:waiting, :held, :failed, :denied] or
+           (assigns.hold != nil and assigns.hold.hold.status == :pending))
+
+    # A described shell call shows its command head beside the verb, in
+    # place of the target. A Codex read or search says nothing, so its
+    # path or query stays.
+    head = if(call[:shell?] and call[:said], do: call[:head])
+
+    assigns =
+      assign(assigns,
+        id: (assigns.pinned && "pinned-" <> call.call_id) || "call-" <> call.call_id,
+        verb:
+          cond do
+            said? -> call.said
+            call.status == :running -> call.running
+            true -> call.verb
+          end,
+        target: if(said? or head != nil, do: nil, else: call[:target]),
+        head: head,
+        error: call.status == :failed && (call[:error] || "No error message."),
+        link: assigns.href && assigns.href.(call.call_id)
+      )
+
+    assigns = assign(assigns, :routine, assigns.fold and routine?(call))
+
+    ~H"""
+    <.link
+      id={@id}
+      patch={@link}
+      data-status={@call.status}
+      data-activity-row
+      data-routine={@routine}
+      aria-current={@selected == @call.call_id && "true"}
+      class={[
+        "o-line o-call flex min-w-0 items-start gap-2 rounded-md px-1 text-meta text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover",
+        @routine && routine_fold(),
+        current_bar(:row),
+        if(@run_line, do: "py-line desk:py-line-desk", else: "o-call-row"),
+        @call.status == :failed && "o-bad"
+      ]}
+    >
+      <span class="o-glyph grid size-4 shrink-0 place-items-center">
+        <.call_glyph call={@call} run_line={@run_line} />
+      </span>
+      <span class="o-stack grid min-w-0 flex-1">
+        <span class="o-v min-w-0 truncate">
+          {@verb}<code
+            :if={@head}
+            class="o-hd ml-1.5 font-mono text-code text-graphite max-desk:hidden"
+          >{@head}</code>
+        </span>
+        <span :if={@target} class="o-tg min-w-0 truncate text-graphite">
+          <span :if={@call[:prep]} class="max-desk:hidden">{@call.prep <> " "}</span><code
+            :if={@call[:mono?]}
+            class="font-mono text-code"
+          >{@target}</code><span :if={!@call[:mono?]}>{@target}</span>
+        </span>
+        <span :if={@error} id={@id <> "-error"} class="o-er line-clamp-2 text-graphite">
+          {@error}
+        </span>
+      </span>
+      <span class="o-meta shrink-0 text-caption whitespace-nowrap text-graphite tabular-nums">
+        <.call_meta call={@call} hold={@hold} />
+      </span>
+      <.icon name="hero-chevron-right-micro" class="o-chev size-3.5 shrink-0 text-icon" />
+    </.link>
+    """
+  end
+
+  attr :call, :map, required: true
+  attr :run_line, :boolean, default: false
+
+  defp call_glyph(%{call: %{status: :running}} = assigns) do
+    ~H"""
+    <span class="o-live-dot size-2 rounded-round bg-live shadow-glow-live"></span>
+    """
+  end
+
+  defp call_glyph(%{call: %{status: :failed}} = assigns) do
+    ~H"""
+    <.icon name="hero-x-mark-micro" class="size-3.5 text-stuck" />
+    """
+  end
+
+  defp call_glyph(%{call: %{status: :denied}} = assigns) do
+    ~H"""
+    <.icon name="hero-no-symbol-micro" class="size-3.5 text-icon" />
+    """
+  end
+
+  defp call_glyph(%{call: %{status: :stopped}} = assigns) do
+    ~H"""
+    <.icon name="hero-stop-micro" class="size-3.5 text-icon" />
+    """
+  end
+
+  defp call_glyph(%{call: %{status: status}} = assigns) when status in [:waiting, :held] do
+    ~H"""
+    <.icon name="hero-pause-micro" class="size-3.5 text-icon" />
+    """
+  end
+
+  defp call_glyph(%{run_line: true} = assigns) do
+    ~H"""
+    <span class="size-1.5 rounded-round bg-icon"></span>
+    """
+  end
+
+  defp call_glyph(assigns) do
+    ~H"""
+    <.icon name={@call[:icon] || "hero-wrench-micro"} class="size-3.5 text-icon" />
+    """
+  end
+
+  attr :call, :map, required: true
+  attr :hold, :map, default: nil
+
+  defp call_meta(%{hold: %{hold: %{status: status} = hold}} = assigns) when status != :pending do
+    assigns = assign(assigns, word: settled(hold, assigns.call))
+
+    ~H"""
+    {@word}
+    """
+  end
+
+  defp call_meta(%{call: %{status: :running}} = assigns) do
+    ~H"""
+    <.clock
+      :if={@call[:started_at]}
+      id={"call-" <> @call.call_id <> "-clock"}
+      since={@call.started_at}
+      class="font-semibold text-live-ink"
+    />
+    """
+  end
+
+  defp call_meta(%{call: %{status: :waiting}} = assigns) do
+    ~H"""
+    <b class="font-semibold text-ink-2">{Presence.word(:waiting)}</b>
+    """
+  end
+
+  defp call_meta(%{call: %{status: :held}} = assigns) do
+    ~H"""
+    <b class="font-semibold text-ink-2">{@call[:hint] || "Held"}</b>
+    """
+  end
+
+  defp call_meta(%{call: %{status: :failed}} = assigns) do
+    ~H"""
+    <b class="font-semibold text-stuck-ink">Failed</b>
+    """
+  end
+
+  defp call_meta(%{call: %{status: :denied}} = assigns) do
+    ~H"""
+    Denied
+    """
+  end
+
+  defp call_meta(%{call: %{status: :stopped}} = assigns) do
+    ~H"""
+    Stopped
+    """
+  end
+
+  defp call_meta(assigns) do
+    assigns = assign(assigns, took: call_duration(assigns.call))
+
+    ~H"""
+    {@call[:hint]}<span :if={@took} class="max-desk:hidden">{if @call[:hint], do: " · "}{@took}</span>
+    <span
+      :if={!@call[:hint] && @took}
+      class="desk:hidden"
+    >
+      {@took}
+    </span>
+    """
+  end
+
+  # A settled hold's word on its owner line.
+  defp settled(%{status: :sent}, _call), do: "Sent"
+  defp settled(%{status: :denied}, _call), do: "Denied"
+  defp settled(%{status: :withdrawn}, _call), do: "Withdrawn"
+  defp settled(%{status: :failed}, _call), do: "Failed"
+  defp settled(_hold, call), do: call_duration(call) || "Allowed"
+
+  @doc """
+  A finished call's time in the clock's format, or nil without both times.
+  A call a Code Mode script ran has none: Claude stamps it with the
+  script's end.
+  """
+  @spec call_duration(map()) :: String.t() | nil
+  def call_duration(%{script_id: id}) when is_binary(id), do: nil
+
+  def call_duration(%{started_at: %DateTime{} = from, ended_at: %DateTime{} = to}),
+    do: Activity.duration(DateTime.diff(to, from, :millisecond))
+
+  def call_duration(_call), do: nil
+
+  @doc "A running clock from `since` or live countdown to `until`."
+  attr :id, :string, required: true
+  attr :since, :any, default: nil
+  attr :until, :any, default: nil
+  attr :class, :any, default: nil
+  attr :targets, :list, default: []
+  attr :clock_event, :string, default: nil
+
+  def clock(%{until: %DateTime{}} = assigns) do
+    ~H"""
+    <time
+      id={@id}
+      phx-hook=".Clock"
+      data-until={DateTime.to_iso8601(@until)}
+      datetime={DateTime.to_iso8601(@until)}
+      phx-update="ignore"
+      class={["tabular-nums offline:hidden", @class]}
+    >
+      {OnticWeb.ThreadGuard.countdown_words(@until)}
+    </time>
+    """
+  end
+
+  def clock(%{since: nil} = assigns) do
+    ~H"""
+    <span
+      :if={@targets != []}
+      hidden
+      id={@id}
+      phx-hook=".Clock"
+      phx-update="ignore"
+      data-clock-targets={Jason.encode!(@targets)}
+      data-clock-event={@clock_event}
+    />
+    """
+  end
+
+  def clock(assigns) do
+    ~H"""
+    <time
+      id={@id}
+      phx-hook=".Clock"
+      data-since={DateTime.to_iso8601(@since)}
+      phx-update="ignore"
+      class={["tabular-nums offline:hidden", @class]}
+    >
+    </time>
+    """
+  end
+
+  ## Councils
+
+  @doc """
+  A council in its parent's thread, right where its `helpers.council` call
+  ran (ontic.web.threads.req.council_card): one quiet card on raised, its
+  topic and how the council stands, then one row per member in seat order
+  with its harness mark, role and label. A running member counts its time
+  on the client's clock behind the live dot, one held on the owner shows the
+  turn lamp, an answered one a check, and one that ended without an answer
+  says why with Diagnose. It holds no prose and parses no Markdown; a row,
+  with a chevron at its end, opens the member's answer in the council
+  drawer (`council_drawer/1`) through `href`, a function of the member's
+  id, and the open member's row carries the current bar. It reports its
+  markup's bytes on `[:ontic, :council, :render]`.
+  """
+  attr :entry, :map, required: true
+  attr :href, :any, required: true
+
+  def council(assigns) do
+    members = assigns.entry.members
+    assigns = assign(assigns, members: members, rollup: council_rollup(members))
+    rendered = assigns |> council_card() |> Phoenix.HTML.Safe.to_iodata()
+
+    :telemetry.execute([:ontic, :council, :render], %{bytes: IO.iodata_length(rendered)}, %{
+      members: length(members)
+    })
+
+    assigns = assign(assigns, :rendered, {:safe, rendered})
+
+    ~H"""
+    {@rendered}
+    """
+  end
+
+  defp council_card(%{members: []} = assigns) do
+    ~H"""
+    <p id={@entry.id} data-entry="council" class="text-meta text-graphite">
+      This council's members are gone.
+    </p>
+    """
+  end
+
+  # Its layout lives in app.css's .o-council rules and its rows are written
+  # tight, so four members stay well under 4 KB (req.council_budget).
+  defp council_card(assigns) do
+    ~H"""
+    <section
+      id={@entry.id}
+      data-entry="council"
+      class="o-council"
+      style={"contain-intrinsic-size: auto #{council_height(@members)}px"}
+    >
+      <header>
+        <h3 class="line-clamp-2">
+          <.link
+            patch={@href.(nil)}
+            class="underline underline-offset-2 max-desk:flex max-desk:items-center max-desk:min-h-(--o-hit)"
+            title="Open Council Room"
+          >
+            Council on {council_preview(hd(@members).topic, 120)}
+          </.link>
+        </h3>
+        <ShellComponents.lamp kind={@rollup.kind} variant={:text}>
+          {@rollup.word}
+        </ShellComponents.lamp>
+      </header>
+      <ul phx-no-format><li :for={m <- @members}><.link
+        id={"seat-" <> m.id}
+        patch={@href.(m.id)}
+        aria-current={@entry[:open] == m.id && "true"}
+        class={["o-council-row", @entry[:open] == m.id && current_bar(:row)]}
+      ><.harness_mark harness={m.harness} /><span><b>{council_preview(m.role || m.label, 96)}</b><i :if={m.role}>{council_preview(m.label, 48)}</i></span><.council_seat member={m} /><span class="hero-chevron-right-micro"></span></.link><.failure
+        :if={m.failure}
+        id={"seat-" <> m.id <> "-failure"}
+        failure={m.failure}
+        class="px-3 pb-2"
+      >{m.why}</.failure><p
+        :if={m.why && !m.failure}
+        id={"seat-" <> m.id <> "-why"}
+        class="px-3 pb-2 text-meta text-graphite"
+      >{m.why}</p></li></ul>
+    </section>
+    """
+  end
+
+  # Budget the escaped bytes, since even a short run of quotes can fill the card.
+  defp council_preview(nil, _limit), do: nil
+
+  defp council_preview(text, limit) do
+    prefix = String.byte_slice(text, 0, limit)
+    {:safe, escaped} = Phoenix.HTML.html_escape(prefix)
+
+    cond do
+      IO.iodata_length(escaped) > limit -> String.byte_slice(prefix, 0, div(limit, 6)) <> "…"
+      prefix != text -> prefix <> "…"
+      true -> text
+    end
+  end
+
+  attr :member, :map, required: true
+
+  # How one seat stands: the turn lamp while it waits on the owner, the live
+  # dot and its running time while it works, a check once it answered, and
+  # nothing here for one that ended, whose reason reads under the row: as
+  # a failure with Diagnose, or a quiet line when the owner ended it.
+  defp council_seat(%{member: %{outcome: :running, presence: :waiting}} = assigns) do
+    ~H"""
+    <ShellComponents.lamp kind="turn" variant={:text}>{Presence.word(:waiting)}</ShellComponents.lamp>
+    """
+  end
+
+  defp council_seat(%{member: %{outcome: :running}} = assigns) do
+    ~H"""
+    <ShellComponents.lamp kind="live" variant={:text}>
+      <.clock
+        id={"seat-" <> @member.id <> "-clock"}
+        since={@member.since}
+      />
+    </ShellComponents.lamp>
+    """
+  end
+
+  defp council_seat(%{member: %{outcome: :answered}} = assigns) do
+    ~H"""
+    <span class="hero-check-micro" role="img" aria-label="Answered"></span>
+    """
+  end
+
+  defp council_seat(assigns), do: ~H""
+
+  # How the council stands, in one lamp: while a member runs, the most
+  # urgent running member's presence word; once all have settled, how
+  # many answered.
+  defp council_rollup(members) do
+    case Enum.filter(members, &(&1.outcome == :running)) do
+      [] ->
+        answered = Enum.count(members, &(&1.outcome == :answered))
+
+        %{
+          kind: if(answered > 0, do: "done", else: "quiet"),
+          word: "#{answered} of #{length(members)} answered"
+        }
+
+      running ->
+        presence = Enum.min_by(Enum.map(running, & &1.presence), &council_urgency/1)
+        %{kind: presence_kind(presence), word: Presence.word(presence)}
+    end
+  end
+
+  defp council_urgency(presence),
+    do: Enum.find_index([:waiting, :stuck, :working, :idle, :off], &(&1 == presence))
+
+  defp presence_kind(:waiting), do: "turn"
+  defp presence_kind(:working), do: "live"
+  defp presence_kind(:stuck), do: "stuck"
+  defp presence_kind(_presence), do: "quiet"
+
+  # The card's height before it draws, for content-visibility: the header
+  # and a row per member, a failed one with its reason under it.
+  defp council_height(members),
+    do: 46 + Enum.reduce(members, 8, &(&2 + if(&1.failure, do: 92, else: 44)))
+
+  @doc """
+  One council member's answer in the drawer over the page
+  (ontic.web.threads.req.council_reader), on `Surfaces.sheet/1` with
+  `desk={:drawer}`: the council's topic, a `<.segmented>` switch between
+  its members and where the open one runs, then its answer, read from its
+  harness's storage only when it opens and drawn from the parts the page
+  keeps for it. Open thread patches to the member's own thread and Copy
+  copies the answer as written. `answer` is nil while the member works,
+  `:loading`, `:none`, `{:failed, failure}` or `%{text:, parts:}`.
+  """
+  attr :council, :map, required: true
+  attr :answer, :any, default: nil
+  attr :facts, :map, default: %{}
+  attr :tickets, :map, default: %{}
+  attr :links, :map, default: nil
+  attr :close, :string, required: true
+
+  def council_drawer(assigns) do
+    assigns = assign(assigns, :member, assigns.council.member)
+
+    ~H"""
+    <.sheet
+      id="council-drawer"
+      close={JS.patch(@close)}
+      desk={:drawer}
+      detents={[:medium, :large]}
+      key={@member.id}
+      pad={false}
+      role="dialog"
+      aria-labelledby="council-drawer-title"
+    >
+      <header class="grid shrink-0 grid-cols-1 gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+        <div class="flex items-start gap-2">
+          <.icon name="hero-user-group-micro" class="mt-1 size-4 shrink-0 text-icon" />
+          <h2
+            id="council-drawer-title"
+            class="line-clamp-2 min-w-0 flex-1 text-body leading-body-sm font-semibold wrap-anywhere text-ink"
+          >
+            Council on {@council.topic}
+          </h2>
+          <.icon_button
+            id="council-drawer-close"
+            icon="hero-x-mark"
+            label="Close"
+            phx-click={JS.patch(@close)}
+            class="-my-2 -mr-2"
+          />
+        </div>
+        <.segmented
+          id="council-members"
+          label="Member"
+          value={@member.id}
+          name="member"
+          on_pick="council_member"
+          size="sm"
+          class="max-h-32 flex-wrap overflow-y-auto overscroll-contain"
+          options={for m <- @council.members, do: %{value: m.id, label: m.role || m.label}}
+        />
+        <.runs_on
+          id="council-drawer-runs"
+          variant={:tags}
+          harness={@member.harness}
+          model={@member.model}
+          effort={@member.effort}
+          profile={@member.profile}
+          domain={@member.domain}
+        />
+      </header>
+      <div
+        id="council-drawer-body"
+        class="grid min-h-0 min-w-0 flex-1 content-start gap-3 overflow-y-auto overscroll-contain px-4 pt-3 pb-4"
+      >
+        <.council_answer
+          member={@member}
+          answer={@answer}
+          facts={@facts}
+          tickets={@tickets}
+          links={@links}
+        />
+      </div>
+      <footer class="flex shrink-0 flex-wrap items-center gap-2 border-t border-line px-4 pt-3 pb-safe-sheet desk:pb-3">
+        <.button
+          id="council-drawer-open"
+          intent={:secondary}
+          size="sm"
+          patch={Ontic.Helpers.thread_path(@member.id)}
+        >
+          Open thread
+        </.button>
+        <.button
+          :if={is_map(@answer)}
+          id="council-drawer-copy"
+          intent={:tertiary}
+          size="sm"
+          type="button"
+          data-copy={Markdown.copy_text(@answer.text)}
+        >
+          <.icon name="hero-document-duplicate-micro" class="size-3.5" />
+          <span data-copy-label>Copy</span>
+        </.button>
+      </footer>
+    </.sheet>
+    """
+  end
+
+  def council_room(assigns) do
+    assigns = assign(assigns, :rollup, council_rollup(assigns.council.members))
+
+    ~H"""
+    <.sheet
+      id="council-room"
+      close={JS.patch(@close)}
+      desk={:drawer}
+      detents={[:large]}
+      key={@council.id}
+      pad={false}
+      role="dialog"
+      aria-labelledby="room-title"
+      class="desk:w-full!"
+    >
+      <header class="flex shrink-0 items-center gap-3 border-b border-line px-4 pb-3 desk:pt-4">
+        <div class="min-w-0 flex-1">
+          <h2 id="room-title" class="line-clamp-2 text-lead font-semibold wrap-anywhere text-ink">
+            Council on {@council.topic}
+          </h2>
+          <ShellComponents.lamp kind={@rollup.kind} variant={:text}>
+            {@rollup.word}
+          </ShellComponents.lamp>
+        </div>
+        <.icon_button
+          id="room-close"
+          icon="hero-x-mark"
+          label="Close Council Room"
+          phx-click={JS.patch(@close)}
+        />
+      </header>
+      <div
+        id={"room-" <> @council.id}
+        phx-hook=".CouncilRoom"
+        class="flex min-h-0 flex-1 flex-col pb-safe-sheet desk:pb-0"
+      >
+        <.segmented
+          id="room-seats"
+          label="Go to member"
+          value={hd(@council.members).id}
+          lit_by={:aria}
+          class="m-2 shrink-0 overflow-x-auto overscroll-contain [&>button]:max-w-48 [&>button]:shrink-0"
+          options={
+            for {m, i} <- Enum.with_index(@council.members, 1),
+                do: %{
+                  value: m.id,
+                  label: "#{i} · #{council_preview(m.role || m.label, 96)}",
+                  tooltip: m.role || m.label
+                }
+          }
+        />
+        <div
+          data-panes
+          phx-mounted={JS.ignore_attributes("data-focused")}
+          class="flex min-h-0 flex-1 snap-x snap-mandatory overflow-x-auto overscroll-x-contain"
+        >
+          <.room_pane
+            :for={m <- @council.members}
+            :key={m.id}
+            member={m}
+            pane={@council.panes[m.id]}
+            answer={@council.answers[m.id]}
+            facts={@facts}
+            tickets={@tickets}
+            links={@links}
+          />
+        </div>
+      </div>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".CouncilRoom">
+        export default {
+          mounted() {
+            const strip = this.el.querySelector("[data-panes]")
+            const tabs = Array.from(this.el.querySelectorAll("#room-seats button"))
+            const panes = Array.from(strip.children)
+            let selected = 0
+            let focused = false
+            this.restore = () => {
+              strip.toggleAttribute("data-focused", focused)
+              panes.forEach(p => {
+                const button = p.querySelector("[data-expand]")
+                button.textContent = focused ? "Compare" : "Focus"
+                button.setAttribute("aria-expanded", String(focused))
+              })
+              tabs.forEach((tab, n) => tab.setAttribute("aria-checked", String(selected === n)))
+            }
+            const select = i => {
+              selected = i
+              tabs.forEach((tab, n) => tab.setAttribute("aria-checked", String(i === n)))
+              tabs[i].scrollIntoView({block:"nearest", inline:"nearest"})
+            }
+            const go = i => {
+              select(i)
+              panes[i].scrollIntoView({block:"nearest", inline:"nearest"})
+            }
+            tabs.forEach((tab, i) => tab.onclick = () => go(i))
+            panes.forEach((pane, i) => {
+              const button = pane.querySelector("[data-expand]")
+              button.onclick = () => {
+                focused = !focused
+                this.restore()
+                go(i)
+              }
+            })
+            this.restore()
+            strip.onscroll = () => {
+              const width = panes[0].offsetWidth
+              if (!width) return
+              const left = Math.round(strip.scrollLeft / width)
+              const end = left + Math.round(strip.clientWidth / width)
+              if (selected < left || selected >= end) select(Math.max(0, Math.min(left, tabs.length - 1)))
+            }
+          },
+          updated() { this.restore() }
+        }
+      </script>
+    </.sheet>
+    """
+  end
+
+  defp room_pane(assigns) do
+    ~H"""
+    <article
+      id={"pane-" <> @member.id}
+      class="flex min-w-0 shrink-0 basis-full snap-start flex-col border-r border-line last:border-0 desk:basis-1/2 panel:basis-1/3 only:basis-full"
+    >
+      <header class="shrink-0 border-b border-line p-3">
+        <div class="flex items-center gap-2">
+          <.harness_mark harness={@member.harness} />
+          <h3
+            class="min-w-0 flex-1 truncate text-body font-semibold text-ink"
+            title={@member.role || @member.label}
+          >
+            {@member.role || @member.label}
+          </h3>
+          <.button data-expand intent={:tertiary} size="sm" class="max-desk:hidden">Focus</.button>
+        </div>
+        <p :if={@member.role} class="truncate text-meta text-graphite">{@member.label}</p>
+        <.link
+          patch={Ontic.Helpers.thread_path(@member.id)}
+          class="inline-flex min-h-(--o-hit) items-center text-meta font-semibold text-ink underline underline-offset-2"
+        >
+          Open thread
+        </.link>
+      </header>
+      <div
+        id={"pane-body-" <> @member.id}
+        phx-hook=".CouncilFollow"
+        data-live={@member.outcome == :running}
+        class="min-h-0 flex-1 overflow-y-auto overscroll-y-contain p-4 wrap-anywhere"
+      >
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".CouncilFollow">
+          export default {
+            mounted() {
+              if (this.el.hasAttribute("data-live")) this.el.scrollTop = this.el.scrollHeight
+            },
+            beforeUpdate() {
+              const el = this.el
+              this.live = el.hasAttribute("data-live")
+              this.follow = el.scrollHeight - el.scrollTop - el.clientHeight <= 1
+            },
+            updated() {
+              if (!this.live || !this.follow) return
+              this.el.scrollTop = this.el.hasAttribute("data-live") ? this.el.scrollHeight : 0
+            }
+          }
+        </script>
+        <%= cond do %>
+          <% @member.outcome == :answered -> %>
+            <.council_answer
+              member={@member}
+              answer={@answer || :loading}
+              facts={@facts}
+              tickets={@tickets}
+              links={@links}
+              suffix={"-" <> @member.id}
+            />
+          <% @member.failure -> %>
+            <.failure id={"pane-failure-" <> @member.id} failure={@member.failure}>
+              {@member.why}
+            </.failure>
+          <% @member.outcome == :ended -> %>
+            <p class="text-graphite">{@member.why}</p>
+          <% @member.presence in [:off, :stuck] -> %>
+            <ShellComponents.lamp kind={presence_kind(@member.presence)} variant={:text}>
+              {Presence.word(@member.presence)}
+            </ShellComponents.lamp>
+          <% @pane -> %>
+            <p :if={@pane.incomplete?} class="text-meta text-graphite">
+              Some earlier activity is unavailable.
+            </p>
+            <p :if={@pane.earlier > 0} class="text-meta text-graphite">
+              {@pane.earlier} earlier {if @pane.earlier == 1, do: "step", else: "steps"}
+            </p>
+            <p :for={call <- @pane.calls} class="text-meta text-graphite">
+              {Activity.words(call, if(call.status == :running, do: :running, else: :done))}
+            </p>
+            <p :if={@pane.draft} class="mt-2 whitespace-pre-wrap text-body text-ink">
+              {@pane.draft.text}
+            </p>
+            <% live = Entries.live(@pane.state) %>
+            <% waiting = live.waiting? or @member.presence == :waiting %>
+            <ShellComponents.lamp
+              :if={waiting or is_nil(live.call)}
+              kind={if waiting, do: "turn", else: "live"}
+              variant={:text}
+            >
+              {if waiting, do: Presence.word(:waiting), else: live.text}
+            </ShellComponents.lamp>
+          <% true -> %>
+            <.spinner />
+        <% end %>
+      </div>
+    </article>
+    """
+  end
+
+  attr :member, :map, required: true
+  attr :answer, :any, required: true
+  attr :suffix, :string, default: ""
+  attr :facts, :map, required: true
+  attr :tickets, :map, required: true
+  attr :links, :map, default: nil
+
+  defp council_answer(%{answer: %{parts: _}} = assigns) do
+    ~H"""
+    <div
+      id={"council-answer-" <> @member.id}
+      class="md-prose min-w-0 wrap-anywhere"
+      phx-no-format
+    ><.prose_parts id={"council-answer-" <> @member.id} parts={@answer.parts} facts={@facts} tickets={@tickets} links={@links} /></div>
+    """
+  end
+
+  defp council_answer(%{answer: :loading} = assigns) do
+    ~H"""
+    <p
+      id={"council-answer-loading" <> @suffix}
+      role="status"
+      class="flex items-center gap-2 text-graphite"
+    >
+      <.spinner /> Loading the answer
+    </p>
+    """
+  end
+
+  defp council_answer(%{answer: {:failed, failure}} = assigns) do
+    assigns = assign(assigns, :failure, failure)
+
+    ~H"""
+    <.failure id={"council-answer-failure" <> @suffix} failure={@failure}>
+      Could not read this answer.
+      <:retry>
+        <.button size="sm" type="button" phx-click="council_retry" phx-value-member={@member.id}>
+          Retry
+        </.button>
+      </:retry>
+    </.failure>
+    """
+  end
+
+  defp council_answer(%{answer: :none} = assigns) do
+    ~H"""
+    <p id={"council-answer-none" <> @suffix} class="text-body-sm text-graphite">
+      Its answer is not in its thread any more. Open the thread to read what it said.
+    </p>
+    """
+  end
+
+  defp council_answer(%{member: %{outcome: :ended}} = assigns) do
+    ~H"""
+    <p id="council-answer-none" class="text-body-sm text-graphite">{@member.why}</p>
+    """
+  end
+
+  defp council_answer(assigns) do
+    ~H"""
+    <p id="council-answer-pending" class="text-body-sm text-graphite">
+      {@member.role || @member.label} is still working. Its answer shows here when it finishes.
+    </p>
+    """
+  end
+
+  ## The call detail
+
+  @doc """
+  One call in full (ontic.web.threads.req.call_detail), in a
+  `Surfaces.sheet/1`: on the phone a bottom sheet at 64 percent of the
+  screen that drags to 92, on the desk a drawer over the page's right edge
+  at every width, so the
+  thread's centered column never moves or rewraps under the line the owner
+  clicked. The header stays pinned and the body is the only scroller.
+  Back, Esc, the X, a drag down and a scrim tap close it through `close`.
+
+  `detail` is `%{id, state, words, raw, reader}`: `state` is :loading,
+  :running, :done or :gone; `words` the call's `Ontic.Activity` words and
+  status; `raw` its name, input, output, times and status from the
+  session's call cache or the harness's storage; `reader` the link to the
+  session reader's turn. Asked shows the input as rows, never JSON;
+  Returned tests the output for JSON first and digests it, with the raw
+  text one tap away.
+  """
+  attr :detail, :map, required: true
+  attr :close, :string, required: true
+
+  def call_detail(assigns) do
+    ~H"""
+    <.sheet
+      id="call-detail"
+      close={JS.patch(@close)}
+      desk={:drawer}
+      detents={[:medium, :large]}
+      key={@detail.id}
+      pad={false}
+      role="dialog"
+      aria-labelledby="call-detail-title"
+    >
+      <.detail_parts detail={@detail} close={@close} />
+    </.sheet>
+    """
+  end
+
+  attr :detail, :map, required: true
+  attr :close, :string, required: true
+
+  attr :back, :string,
+    default: nil,
+    doc: "the evidence list's path, for a detail inside the drawer"
+
+  # A call's detail: its head (Back to the evidence list inside the
+  # drawer, what it did, when and how it ended, Close) and its body.
+  defp detail_parts(assigns) do
+    detail = assigns.detail
+    raw = detail[:raw] || %{}
+    words = detail[:words] || Activity.call(raw[:name], raw[:input])
+
+    assigns =
+      assign(assigns,
+        words: words,
+        raw: raw,
+        title: detail_title(words, detail.state),
+        caption: detail_caption(raw, words, detail.state)
+      )
+
+    ~H"""
+    <div :if={@back} class="shrink-0 px-2 pt-1 desk:pt-2">
+      <.button id="call-back" patch={@back} intent={:tertiary} size="xs" class="o-ghost">
+        <.icon name="hero-chevron-left-micro" class="size-3.5" /> Evidence
+      </.button>
+    </div>
+    <header class="flex shrink-0 items-start gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+      <span class="grid size-7 shrink-0 place-items-center rounded-md bg-well text-icon">
+        <.icon name={@words[:icon] || "hero-wrench-micro"} class="size-4" />
+      </span>
+      <div class="grid min-w-0 flex-1 gap-0.5">
+        <h2
+          id="call-detail-title"
+          class="text-body leading-body-sm font-semibold text-ink wrap-anywhere"
+        >
+          {@title}
+        </h2>
+        <p id="call-detail-caption" class="text-caption text-graphite tabular-nums">
+          {@caption}
+        </p>
+      </div>
+      <.icon_button
+        patch={@close}
+        id="call-close"
+        icon="hero-x-mark"
+        label="Close"
+        class="-mt-2 -mr-2"
+      />
+    </header>
+    <div
+      id="call-detail-body"
+      phx-hook=".CallOutputScroll"
+      data-live={to_string(@detail.state == :running)}
+      class="grid min-h-0 min-w-0 flex-1 grid-cols-1 content-start gap-2 overflow-y-auto overscroll-contain px-4 pt-3 pb-safe-sheet text-meta text-ink-2"
+    >
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".CallOutputScroll">
+        const LIVE_EDGE_PX = 4
+        export default {
+          mounted() {
+            this.locked = true
+            this.prevTop = 0
+            this.onScroll = () => {
+              const gap = this.el.scrollHeight - this.el.clientHeight - this.el.scrollTop
+              this.locked = gap <= LIVE_EDGE_PX
+              this.prevTop = this.el.scrollTop
+            }
+            this.el.addEventListener("scroll", this.onScroll, {passive: true})
+          },
+          beforeUpdate() {
+            const gap = this.el.scrollHeight - this.el.clientHeight - this.el.scrollTop
+            this.locked = gap <= LIVE_EDGE_PX
+            this.prevTop = this.el.scrollTop
+          },
+          updated() {
+            if (this.el.dataset.live === "true" && this.locked) {
+              this.el.scrollTop = this.el.scrollHeight
+            } else if (typeof this.prevTop === "number") {
+              this.el.scrollTop = this.prevTop
+            }
+          },
+          destroyed() {
+            this.el.removeEventListener("scroll", this.onScroll)
+          }
+        }
+      </script>
+      <%= case @detail.state do %>
+        <% :loading -> %>
+          <p id="call-detail-loading" class="flex items-center gap-2 text-graphite" aria-busy="true">
+            <.spinner /> Loading
+          </p>
+        <% :gone -> %>
+          <p id="call-detail-gone" class="text-graphite">
+            Ontic can't find this call in the session history.
+          </p>
+        <% _state -> %>
+          <.asked id="call-detail-asked" name={@raw[:name]} input={@raw[:input]} words={@words} />
+          <.bounded_returned :if={@detail[:bounded]} detail={@detail} />
+          <.returned
+            :if={!@detail[:bounded]}
+            id="call-detail-returned"
+            state={@detail.state}
+            raw={@raw}
+            words={@words}
+          />
+          <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 border-t border-line pt-1">
+            <button
+              :if={copyable_output?(@detail, @raw)}
+              id="call-detail-copy"
+              type="button"
+              data-copy-from="call-detail-raw"
+              class="o-ghost inline-flex min-h-(--o-hit) cursor-pointer items-center gap-1.5 rounded-sm text-meta font-semibold text-ink hover:bg-hover desk:min-h-(--o-control-xs)"
+            >
+              <.icon name="hero-document-duplicate-micro" class="size-3.5 text-icon" />
+              <span data-copy-label>Copy output</span>
+            </button>
+            <.link
+              :if={@detail[:reader]}
+              navigate={@detail.reader}
+              id="call-detail-reader"
+              class="o-ghost inline-flex min-h-(--o-hit) items-center gap-1.5 rounded-sm text-meta font-semibold text-ink hover:bg-hover desk:min-h-(--o-control-xs)"
+            >
+              <.icon name="hero-arrow-top-right-on-square-micro" class="size-3.5 text-icon" />
+              Open in the session reader
+            </.link>
+            <%!-- The harness's own name for the tool, such as an MCP id, is
+                   for debugging: the title already says what it did. --%>
+            <details :if={@raw[:name]} id="call-detail-raw-name" class="group/raw basis-full">
+              <summary class="o-ghost inline-flex min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 rounded-sm text-meta font-semibold text-ink desk:min-h-(--o-control-xs) [&::-webkit-details-marker]:hidden">
+                <.icon name="hero-code-bracket-micro" class="size-3.5 text-icon" />
+                <span class="group-open/raw:hidden">Show raw</span>
+                <span class="hidden group-open/raw:inline">Hide raw</span>
+              </summary>
+              <p
+                id="call-detail-name"
+                class="pt-1 font-mono text-caption break-words text-graphite"
+              >
+                {dotted(@raw.name)}
+              </p>
+            </details>
+          </div>
+          <pre :if={!@detail[:bounded]} id="call-detail-raw" hidden>{@raw[:output]}</pre>
+      <% end %>
+    </div>
+    """
+  end
+
+  defp copyable_output?(detail, raw) do
+    is_binary(raw[:output]) and raw.output != "" and
+      (!detail[:output] or !detail.output.large? or detail[:output_loaded])
+  end
+
+  @output_limit 64 * 1024
+
+  @doc false
+  def summarize_output(raw, words) do
+    output = raw[:output] || ""
+    failed? = raw[:status] == :failed or words[:status] == :failed
+    large? = !failed? and byte_size(output) > @output_limit
+    tail? = words[:shell?] == true
+    digest = if !failed?, do: Activity.json_digest(output)
+
+    {preview, clipped_lines?} =
+      if !failed? and is_nil(digest) do
+        lines = output |> output_slice(tail?) |> String.trim_trailing() |> String.split("\n")
+
+        preview =
+          lines
+          |> Enum.take(if(tail?, do: -12, else: 12))
+          |> Enum.map_join("\n", fn line ->
+            if words[:tool] in ["Read", "NotebookRead"],
+              do: Regex.replace(~r/^\s*\d+→/u, line, ""),
+              else: line
+          end)
+
+        {preview, length(lines) > 12}
+      else
+        {nil, false}
+      end
+
+    %{
+      size: size(output),
+      large?: large?,
+      failed?: failed?,
+      empty?: output == "",
+      image?: output == "[image]",
+      truncated?: large? or clipped_lines?,
+      preview: if(large? && preview, do: bounded_html(preview), else: preview),
+      digest: output_digest(digest)
+    }
+  end
+
+  defp bounded_html(text) do
+    escaped = text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+    preview = String.byte_slice(escaped, 0, @output_limit)
+
+    # An escaped character is at most six bytes. Drop a partial entity at the cut.
+    {:safe,
+     if(byte_size(escaped) > @output_limit, do: drop_partial_entity(preview), else: preview)}
+  end
+
+  defp drop_partial_entity(text) do
+    start = max(0, byte_size(text) - 5)
+
+    case List.last(:binary.matches(text, "&", scope: {start, byte_size(text) - start})) do
+      {pos, 1} ->
+        if :binary.match(text, ";", scope: {pos, byte_size(text) - pos}) == :nomatch,
+          do: binary_part(text, 0, pos),
+          else: text
+
+      nil ->
+        text
+    end
+  end
+
+  defp output_slice(text, true) when byte_size(text) > @output_limit,
+    do: String.byte_slice(text, byte_size(text) - @output_limit, @output_limit)
+
+  defp output_slice(text, _tail), do: String.byte_slice(text, 0, @output_limit)
+
+  defp output_digest(%{items: items} = digest),
+    do: %{
+      count: digest.count,
+      lines: Enum.map(Activity.preview(items), &String.byte_slice(&1, 0, 512))
+    }
+
+  defp output_digest(%{rows: rows}),
+    do: %{
+      rows:
+        Enum.map(rows, fn {key, value} ->
+          {String.byte_slice(key, 0, 128), String.byte_slice(value, 0, 512), false}
+        end)
+    }
+
+  defp output_digest(nil), do: nil
+
+  attr :detail, :map, required: true
+
+  defp bounded_returned(assigns) do
+    output = assigns.detail.output
+    detail = assigns.detail
+    json = if output.digest && !output.large? && detail.output_shown, do: detail[:pretty_json]
+    assigns = assign(assigns, output: output, pretty_json: json)
+
+    ~H"""
+    <section id="call-detail-returned" class="grid min-w-0 gap-1.5">
+      <p class="mt-2 text-caption font-semibold text-graphite">Output</p>
+      <%= cond do %>
+        <% @output.empty? -> %>
+          <p class="text-graphite">
+            {if(@detail.state == :running, do: "Running.", else: "No output.")}
+          </p>
+        <% @output.image? -> %>
+          <p class="text-graphite">Image</p>
+        <% !@output.failed? && (@output.digest || !@detail.output_shown) -> %>
+          <%= case @output.digest do %>
+            <% %{count: count, lines: lines} -> %>
+              <p id="call-detail-returned-count" class="text-ink">
+                {count} {if(count == 1, do: "result", else: "results")}{if(count > 3,
+                  do: ". The first 3:",
+                  else: ":"
+                )}
+              </p>
+              <ul class="grid gap-1.5">
+                <li
+                  :for={line <- lines}
+                  class="line-clamp-2 font-mono text-code text-ink-2 wrap-anywhere"
+                >
+                  {line}
+                </li>
+              </ul>
+            <% %{rows: rows} -> %>
+              <.rows id="call-detail-returned-rows" rows={rows} full />
+            <% nil -> %>
+              <pre
+                id="call-detail-returned-text"
+                class="font-mono text-code whitespace-pre-wrap text-ink-2 wrap-anywhere"
+              >{@output.preview}</pre>
+          <% end %>
+        <% true -> %>
+      <% end %>
+      <pre
+        :if={!@output.large? || @detail[:output_loaded]}
+        id="call-detail-raw"
+        hidden={!@output.failed? && (!@detail.output_shown || @pretty_json != nil)}
+        class="font-mono text-code whitespace-pre-wrap text-ink-2 wrap-anywhere"
+      >{@detail.raw[:output]}</pre>
+      <pre
+        :if={@pretty_json}
+        id="call-detail-pretty-json"
+        class="font-mono text-code whitespace-pre-wrap text-ink-2 wrap-anywhere"
+      >{@pretty_json}</pre>
+      <.button
+        :if={
+          !@output.failed? &&
+            ((@output.truncated? && !@detail.output_shown) || @output.digest)
+        }
+        id="call-detail-show-output"
+        type="button"
+        intent={:secondary}
+        size="sm"
+        phx-click="load_call_output"
+        phx-value-id={@detail.id}
+        aria-expanded={to_string(@detail.output_shown)}
+        class="w-fit max-w-full"
+        disabled={@detail[:output_request] != nil}
+      >
+        {cond do
+          @detail.output_shown -> "Hide raw JSON"
+          @output.large? -> "Show full output (#{@output.size})"
+          @output.digest -> "Show raw JSON"
+          true -> "Show full output"
+        end}
+      </.button>
+    </section>
+    """
+  end
+
+  defp detail_title(words, :loading), do: Activity.words(words)
+
+  defp detail_title(words, _state) do
+    case words[:hint] do
+      nil -> Activity.words(words)
+      hint -> "#{Activity.words(words)}: #{hint}"
+    end
+  end
+
+  defp detail_caption(raw, words, state) do
+    at = raw[:started_at] && Stamp.stamp(raw.started_at)
+    took = call_duration(raw)
+
+    status =
+      case {state, words[:status] || raw[:status]} do
+        {:loading, _} -> "Loading"
+        {:running, _} -> "Running"
+        {_, :failed} -> "Failed"
+        {_, :denied} -> "Denied"
+        {_, :stopped} -> "Stopped"
+        {_, s} when s in [:waiting, :held] -> Presence.word(:waiting)
+        _ -> "Done"
+      end
+
+    Enum.join(Enum.reject([at, took, status], &is_nil/1), " · ")
+  end
+
+  attr :id, :string, required: true
+  attr :name, :string, default: nil
+  attr :input, :any, default: nil
+  attr :words, :map, required: true
+
+  # A Code Mode script reads as the code it ran; its calls have rows of their own.
+  defp asked(%{words: %{script?: true}} = assigns) do
+    assigns = assign(assigns, code: (assigns.input || %{})["code"] || "")
+
+    ~H"""
+    <section id={@id} class="grid min-w-0 gap-1.5">
+      <p class="text-caption font-semibold text-graphite">Script</p>
+      <pre
+        id={@id <> "-script"}
+        class="rounded-md bg-well px-3 py-2 font-mono text-code whitespace-pre-wrap text-ink wrap-anywhere"
+      >{@code}</pre>
+    </section>
+    """
+  end
+
+  # The input as rows, never as JSON: a shell call's description then its
+  # command, an edit its diff, anything else one row per key.
+  defp asked(%{words: %{shell?: true}} = assigns) do
+    input = assigns.input || %{}
+    command = input["command"] || input["CommandLine"] || input["cmd"] || ""
+
+    assigns =
+      assign(assigns,
+        description: input["description"],
+        command: if(is_list(command), do: Enum.join(command, " "), else: command)
+      )
+
+    ~H"""
+    <section id={@id} class="grid min-w-0 gap-1.5">
+      <p class="text-caption font-semibold text-graphite">Input</p>
+      <p :if={@description} class="text-ink">{@description}</p>
+      <pre class="rounded-md bg-well px-3 py-2 font-mono text-code whitespace-pre-wrap text-ink wrap-anywhere">{@command}</pre>
+    </section>
+    """
+  end
+
+  defp asked(%{input: %{"old_string" => old, "new_string" => new}} = assigns)
+       when is_binary(old) and is_binary(new) do
+    lines =
+      Enum.map(String.split(old, "\n"), &{:removed, &1}) ++
+        Enum.map(String.split(new, "\n"), &{:added, &1})
+
+    assigns = assign(assigns, lines: lines, path: assigns.input["file_path"])
+
+    ~H"""
+    <section id={@id} class="grid min-w-0 gap-1.5">
+      <p class="text-caption font-semibold text-graphite">Input</p>
+      <p :if={@path} class="font-mono text-code text-ink-2 wrap-anywhere">{@path}</p>
+      <.diff lines={@lines} />
+    </section>
+    """
+  end
+
+  defp asked(%{input: %{"changes" => changes}} = assigns)
+       when is_list(changes) or is_map(changes) do
+    files =
+      for {path, change} <- changed_files(changes) do
+        diff = (is_map(change) && (change["diff"] || change["unified_diff"])) || ""
+
+        lines =
+          for line <- String.split(diff, "\n"),
+              String.starts_with?(line, ["+", "-"]) and
+                not String.starts_with?(line, ["+++", "---"]),
+              do:
+                {if(String.starts_with?(line, "+"), do: :added, else: :removed),
+                 String.slice(line, 1..-1//1)}
+
+        {path, lines}
+      end
+
+    assigns = assign(assigns, files: files)
+
+    ~H"""
+    <section id={@id} class="grid min-w-0 gap-1.5">
+      <p class="text-caption font-semibold text-graphite">Input</p>
+      <div :for={{path, lines} <- @files} class="grid min-w-0 gap-1">
+        <p class="font-mono text-code text-ink-2 wrap-anywhere">{path}</p>
+        <.diff :if={lines != []} lines={lines} />
+      </div>
+    </section>
+    """
+  end
+
+  defp asked(assigns) do
+    assigns = assign(assigns, rows: Activity.rows(assigns.input || %{}))
+
+    ~H"""
+    <section id={@id} class="grid min-w-0 gap-1.5">
+      <p class="text-caption font-semibold text-graphite">Input</p>
+      <p :if={@rows == []} class="text-graphite">No input.</p>
+      <.rows :if={@rows != []} id={@id <> "-rows"} rows={@rows} />
+    </section>
+    """
+  end
+
+  defp changed_files(changes) when is_list(changes),
+    do: for(%{"path" => path} = c <- changes, do: {path, c})
+
+  defp changed_files(changes) when is_map(changes), do: Enum.to_list(changes)
+
+  @doc """
+  Rows of an input (`Ontic.Activity.rows/2`) as a two-column list: the key
+  in graphite, the value as written, paths, URLs and patterns in mono, a
+  value past 300 characters cut with Show all unless `full`.
+  """
+  attr :id, :string, required: true
+  attr :rows, :list, required: true
+  attr :full, :boolean, default: false
+
+  def rows(assigns) do
+    ~H"""
+    <dl
+      id={@id}
+      class="grid min-w-0 grid-cols-rows gap-x-3 gap-y-1 text-meta"
+    >
+      <%= for {{key, value, mono?}, i} <- Enum.with_index(@rows) do %>
+        <dt class="min-w-0 max-w-36 break-words text-graphite">{dotted(key)}</dt>
+        <dd
+          :if={@full or String.length(value) <= 300}
+          class={[
+            "min-w-0 text-ink wrap-anywhere whitespace-pre-wrap",
+            mono? && "font-mono text-code"
+          ]}
+          phx-no-format
+        >{value}</dd>
+        <dd
+          :if={!@full and String.length(value) > 300}
+          class={["min-w-0 text-ink wrap-anywhere", mono? && "font-mono text-code"]}
+        >
+          <details id={"#{@id}-#{i}-more"} class="group/val">
+            <summary class="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+              <span class="whitespace-pre-wrap group-open/val:hidden" phx-no-format>{String.slice(value, 0, 300)}…</span>
+              <span class="ml-1 font-sans text-caption font-semibold text-ink-2 group-open/val:hidden">
+                Show all
+              </span>
+            </summary>
+            <span class="whitespace-pre-wrap" phx-no-format>{value}</span>
+          </details>
+        </dd>
+      <% end %>
+    </dl>
+    """
+  end
+
+  # A dotted key or name that breaks after its dots, never mid-word:
+  # "fields.<wbr>summary", each part escaped.
+  defp dotted(text) do
+    text
+    |> to_string()
+    |> String.split(".")
+    |> Enum.map_join(
+      ".<wbr>",
+      &(&1 |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string())
+    )
+    |> Phoenix.HTML.raw()
+  end
+
+  attr :lines, :list, required: true
+
+  defp diff(assigns) do
+    ~H"""
+    <ul class="grid min-w-0 gap-0.5 rounded-md bg-well px-3 py-2 font-mono text-code">
+      <li
+        :for={{kind, text} <- @lines}
+        data-diff={kind}
+        class={[
+          "flex gap-2 whitespace-pre-wrap",
+          if(kind == :removed, do: "text-stuck-ink", else: "text-live-ink")
+        ]}
+      >
+        <span aria-hidden="true" class="shrink-0">{if kind == :removed, do: "−", else: "+"}</span>
+        <span class="sr-only">{if kind == :removed, do: "Removed: ", else: "Added: "}</span>
+        <span class="min-w-0 wrap-anywhere">{text}</span>
+      </li>
+    </ul>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :state, :atom, required: true
+  attr :raw, :map, required: true
+  attr :words, :map, required: true
+
+  # What came back, JSON first: a collection's count and first three, one
+  # object's rows, then the raw JSON behind a tap; a shell's last lines,
+  # other text's first lines, an error in full.
+  defp returned(assigns) do
+    output = assigns.raw[:output] || ""
+    json = json_term(output)
+    lines = output |> String.trim_trailing() |> String.split("\n")
+
+    lines =
+      if assigns.words[:tool] in ["Read", "NotebookRead"],
+        do: Enum.map(lines, &Regex.replace(~r/^\s*\d+→/u, &1, "")),
+        else: lines
+
+    assigns =
+      assign(assigns,
+        output: output,
+        digest: json && Activity.json_digest(output),
+        json: json,
+        lines: lines,
+        failed?: assigns.raw[:status] == :failed,
+        tail?: assigns.words[:shell?] == true
+      )
+
+    ~H"""
+    <section id={@id} class="grid min-w-0 gap-1.5">
+      <p class="mt-2 text-caption font-semibold text-graphite">Output</p>
+      <%= cond do %>
+        <% @state == :running and @output == "" -> %>
+          <p id={@id <> "-running"} class="text-graphite">Running.</p>
+        <% String.trim(@output) == "" -> %>
+          <p id={@id <> "-empty"} class="text-graphite">No output.</p>
+        <% @output == "[image]" -> %>
+          <p class="text-graphite">Image</p>
+        <% @failed? and !@json -> %>
+          <pre
+            id={@id <> "-error"}
+            class="font-mono text-code whitespace-pre-wrap text-ink-2 wrap-anywhere"
+          >{@output}</pre>
+        <% @digest -> %>
+          <%= if @digest[:count] do %>
+            <p id={@id <> "-count"} class="text-ink">
+              {@digest.count} {if @digest.count == 1, do: "result", else: "results"}{if @digest.count >
+                                                                                          3,
+                                                                                        do:
+                                                                                          ". The first 3:",
+                                                                                        else: ":"}
+            </p>
+            <ul class="grid gap-1.5">
+              <li
+                :for={line <- Activity.preview(@digest.items)}
+                class="line-clamp-2 font-mono text-code text-ink-2 wrap-anywhere"
+              >
+                {line}
+              </li>
+            </ul>
+          <% else %>
+            <.rows
+              id={@id <> "-rows"}
+              rows={Enum.map(@digest.rows, fn {k, v} -> {k, v, false} end)}
+            />
+          <% end %>
+          <details id={@id <> "-json"} class="group/json min-w-0">
+            <summary class="o-ghost inline-flex min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 text-meta font-semibold text-ink desk:min-h-(--o-control-xs) [&::-webkit-details-marker]:hidden">
+              <.icon name="hero-code-bracket-micro" class="size-3.5 text-icon" />
+              <span class="group-open/json:hidden">Show raw JSON</span>
+              <span class="hidden group-open/json:inline">Hide raw JSON</span>
+              <span class="font-normal text-graphite">{size(@output)}</span>
+            </summary>
+            <.long_text id={@id <> "-json-body"} lines={pretty_lines(@json)} first={200} />
+          </details>
+        <% @tail? -> %>
+          <.long_text id={@id <> "-text"} lines={@lines} last={12} />
+        <% true -> %>
+          <.long_text id={@id <> "-text"} lines={@lines} first={12} />
+      <% end %>
+    </section>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :lines, :list, required: true
+  attr :first, :integer, default: nil
+  attr :last, :integer, default: nil
+
+  # Wrapped mono lines: the first or the last few, with Show all n lines
+  # above a tail and below a head.
+  defp long_text(assigns) do
+    n = length(assigns.lines)
+    keep = assigns.first || assigns.last
+
+    shown =
+      cond do
+        n <= keep -> assigns.lines
+        assigns.last -> Enum.take(assigns.lines, -keep)
+        true -> Enum.take(assigns.lines, keep)
+      end
+
+    assigns =
+      assign(assigns,
+        n: n,
+        long?: n > keep,
+        shown: Enum.join(shown, "\n"),
+        all: Enum.join(assigns.lines, "\n")
+      )
+
+    ~H"""
+    <pre
+      :if={!@long?}
+      id={@id}
+      class="font-mono text-code whitespace-pre-wrap text-ink-2 wrap-anywhere"
+    >{@all}</pre>
+    <details :if={@long?} id={@id <> "-more"} class="group/all grid min-w-0">
+      <summary class="grid min-w-0 cursor-pointer list-none gap-1 [&::-webkit-details-marker]:hidden">
+        <span
+          :if={@last}
+          class="o-ghost inline-flex min-h-(--o-hit) items-center text-meta font-semibold text-ink group-open/all:hidden desk:min-h-(--o-control-xs)"
+        >
+          Show all {@n} lines
+        </span>
+        <pre
+          id={@id}
+          class="font-mono text-code whitespace-pre-wrap text-ink-2 wrap-anywhere group-open/all:hidden"
+        >{@shown}</pre>
+        <span
+          :if={@first}
+          class="o-ghost inline-flex min-h-(--o-hit) items-center text-meta font-semibold text-ink group-open/all:hidden desk:min-h-(--o-control-xs)"
+        >
+          Show all {@n} lines
+        </span>
+      </summary>
+      <pre class="font-mono text-code whitespace-pre-wrap text-ink-2 wrap-anywhere">{@all}</pre>
+    </details>
+    """
+  end
+
+  defp json_term(text) do
+    trimmed = String.trim(text)
+
+    with true <- String.starts_with?(trimmed, ["{", "["]),
+         {:ok, term} when is_map(term) or is_list(term) <-
+           Jason.decode(trimmed, objects: :ordered_objects) do
+      term
+    else
+      _ -> nil
+    end
+  end
+
+  defp pretty_lines(json), do: json |> Jason.encode!(pretty: true) |> String.split("\n")
+
+  defp size(text) do
+    bytes = byte_size(text)
+
+    cond do
+      bytes < 1024 -> "#{bytes} B"
+      true -> "#{round(bytes / 1024)} KB"
+    end
+  end
+
+  ## The since card
+
+  @doc """
+  The items of a since list as the since card shows them, each with a DOM
+  id and a line: new facts by kind, changed facts, opened conflicts,
+  workers, items waiting and quota-ended turns, the same data the context
+  block reads (ontic.web.threads.req.since_card_before_session). A worker
+  named by its ticket's title carries the ticket's ref, drawn muted after.
+  """
+  @spec since_items(map()) :: [
+          %{:id => String.t(), :text => String.t(), optional(:ref) => String.t() | nil}
+        ]
+  def since_items(since) do
+    Enum.map(since.kinds, fn k ->
+      %{id: "since-kind-#{k.kind}", text: "#{k.count} new #{k.kind} #{plural("fact", k.count)}"}
+    end) ++
+      changed(since.changed) ++
+      conflicts(since.conflicts) ++
+      Enum.map(since.workers, fn w ->
+        %{
+          id: "since-worker-#{w.ticket_ref}",
+          text: worker_line(w),
+          ref: w[:title] && w.ticket_ref
+        }
+      end) ++
+      waiting(since.pending) ++
+      Enum.map(since.quota_turns, fn t ->
+        %{
+          id: "since-quota-#{t.seq}",
+          text: "A reply stopped #{Stamp.at(t.ended_at)} because its profile ran out of quota."
+        }
+      end)
+  end
+
+  defp changed([]), do: []
+
+  defp changed(list),
+    do: [%{id: "since-changed", text: "#{length(list)} #{plural("fact", length(list))} changed"}]
+
+  defp conflicts([]), do: []
+
+  defp conflicts(list),
+    do: [
+      %{id: "since-conflicts", text: "#{length(list)} #{plural("conflict", length(list))} opened"}
+    ]
+
+  # "The worker on Fix the backfill start finished.", its ref drawn muted
+  # after; "Worker app-y6v finished." when the ticket has no title.
+  defp worker_line(w) do
+    who =
+      if w[:title],
+        do: "The worker on #{w.title}",
+        else: "Worker #{w.ticket_ref}"
+
+    case {w.state, w.reason} do
+      {"finished", _} ->
+        "#{who} finished."
+
+      {"stuck", _} ->
+        "#{who} is stuck."
+
+      {_ended, :ended_by_owner} ->
+        "#{who} was ended by you."
+
+      {_ended, :idle} ->
+        "#{who} ended after sitting idle."
+
+      _ended ->
+        "#{who} ended."
+    end
+  end
+
+  defp waiting([]), do: []
+
+  defp waiting(list) do
+    counts = list |> Enum.frequencies_by(& &1.kind) |> Enum.sort_by(&(-elem(&1, 1)))
+    verb = if length(list) == 1, do: "waits", else: "wait"
+    [%{id: "since-pending", text: "#{kinds_line(counts)} #{verb} on you"}]
+  end
+
+  @doc """
+  Counts by pending item kind in words, the count first and the most first:
+  "2 reports, 1 conflict and 1 hold".
+  """
+  @spec kinds_line([{atom() | String.t(), pos_integer()}]) :: String.t()
+  def kinds_line(counts) do
+    parts = Enum.map(counts, fn {kind, n} -> "#{n} #{plural(kind_noun(kind), n)}" end)
+
+    case parts do
+      [one] -> one
+      parts -> Enum.join(Enum.drop(parts, -1), ", ") <> " and " <> List.last(parts)
+    end
+  end
+
+  defp kind_noun(kind) when is_atom(kind), do: kind_noun(Atom.to_string(kind))
+  defp kind_noun("agent_changed"), do: "agent change"
+  defp kind_noun("grade_run"), do: "grade run"
+  defp kind_noun("handover_step"), do: "handover step"
+
+  defp kind_noun(kind) when kind in ~w(report digest conflict proposal hold note),
+    do: kind
+
+  defp kind_noun(_kind), do: "item"
+
+  defp plural(word, 1), do: word
+  defp plural(word, _n), do: word <> "s"
+
+  @doc """
+  The since card, rendered from Ontic's records before any session starts:
+  what changed since the last visit, then the last session's reader link.
+  At phone width it folds to one line that opens to the full list. With
+  nothing since and no earlier session the thread is empty, and it shows
+  a calm centered state over the composer instead (`#thread-empty`): the
+  agent's mark, its name, where it runs and `first_line/2`. Home passes
+  `centered={false}`, since its index already fills the page, and keeps
+  the one line.
+  """
+  attr :since, :map, required: true
+  attr :thread, :map, required: true
+  attr :centered, :boolean, default: true
+
+  def since_card(assigns) do
+    items = since_items(assigns.since.list)
+
+    assigns =
+      assign(assigns,
+        items: items,
+        summary: Enum.map_join(Enum.take(items, 3), ", ", & &1.text),
+        from: assigns.since.list.from
+      )
+
+    if empty_since?(assigns.since) and assigns.centered,
+      do: empty_thread(assigns),
+      else: since_box(assigns)
+  end
+
+  @doc """
+  Whether a since has nothing to say: no items and no earlier session, so
+  the thread is empty and `since_card/1` shows `#thread-empty`.
+  """
+  @spec empty_since?(map()) :: boolean()
+  def empty_since?(since), do: is_nil(since.last) and since_items(since.list) == []
+
+  defp empty_thread(assigns) do
+    ~H"""
+    <section
+      id="thread-empty"
+      aria-label="New conversation"
+      class="flex flex-1 flex-col items-center justify-center gap-1.5 px-4 py-10 text-center"
+    >
+      <.agent_mark
+        mark={@thread.mark}
+        size={56}
+        harness={@thread.runs && @thread.runs.harness}
+        class="mb-2"
+      />
+      <p class="text-body font-semibold text-ink">
+        {if Thread.plain?(@thread), do: Thread.title(@thread), else: @thread.name}
+      </p>
+      <.runs_on
+        :if={@thread.runs}
+        id="thread-empty-runs"
+        harness={@thread.runs.harness}
+        model={@thread.runs.model}
+        effort={runs_effort(@thread)}
+        profile={@thread.runs.profile}
+        domain={@thread.runs.domain}
+        class="text-meta text-graphite"
+      />
+      <p id="since-first" class="mt-2 max-w-(--o-measure) text-body-sm text-ink-2">
+        {first_line(@thread, @since.project)}
+      </p>
+    </section>
+    """
+  end
+
+  defp since_box(assigns) do
+    ~H"""
+    <section id="since-card" aria-label="Since you were here" class="py-2">
+      <div class="overflow-hidden rounded-obj border border-line bg-raised shadow-xs">
+        <div :if={@items != []} class="max-desk:hidden">
+          <p class="flex items-center gap-2 border-b border-line bg-tray px-4 py-2.5 text-meta font-semibold text-ink">
+            <.icon name="hero-clock-micro" class="size-4 text-icon" /> Since you were here
+            <span :if={@from} class="font-normal text-graphite">
+              {Stamp.stamp(@from)}
+            </span>
+          </p>
+          <ul class="grid gap-1 px-4 py-3 text-body-sm">
+            <li :for={item <- @items} id={item.id} class="flex items-center gap-2">
+              <span class="size-1.5 shrink-0 rounded-round bg-icon" aria-hidden="true"></span>
+              <span class="min-w-0 wrap-anywhere">
+                {item.text} <ObjectComponents.ref_after :if={item[:ref]} ref={item.ref} />
+              </span>
+            </li>
+          </ul>
+        </div>
+        <details :if={@items != []} id="since-fold" class="group/since desk:hidden">
+          <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-2 px-4 text-meta [&::-webkit-details-marker]:hidden">
+            <.icon name="hero-clock-micro" class="size-4 shrink-0 text-icon" />
+            <span class="min-w-0 flex-1 truncate">
+              <b class="font-semibold">Since you were here:</b> {@summary}
+            </span>
+            <.icon
+              name="hero-chevron-down-micro"
+              class="size-4 shrink-0 text-icon transition-transform group-open/since:rotate-180"
+            />
+          </summary>
+          <ul class="grid gap-1 border-t border-line px-4 py-3 text-body-sm">
+            <li :for={item <- @items} id={"fold-" <> item.id} class="flex items-center gap-2">
+              <span class="size-1.5 shrink-0 rounded-round bg-icon" aria-hidden="true"></span>
+              <span class="min-w-0 wrap-anywhere">
+                {item.text} <ObjectComponents.ref_after :if={item[:ref]} ref={item.ref} />
+              </span>
+            </li>
+          </ul>
+        </details>
+        <p
+          :if={@since.last}
+          class={[
+            "flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3 text-meta text-graphite",
+            @items != [] && "border-t border-line"
+          ]}
+        >
+          <.icon name="hero-clock-micro" class="size-4 text-icon" />
+          <span>Last session:</span>
+          <.link
+            navigate={"/sessions/#{@since.last.id}"}
+            id="since-last-session"
+            class="font-semibold text-ink underline underline-offset-2"
+          >
+            <.harness_name harness={@since.last.harness} />, {Stamp.stamp(
+              @since.last.started_at || @since.last.inserted_at
+            )}
+          </.link>
+        </p>
+        <p
+          :if={!@since.last}
+          id="since-first"
+          class={[
+            "flex items-center gap-2 px-4 py-3 text-body-sm text-ink-2",
+            @items != [] && "border-t border-line"
+          ]}
+        >
+          <.icon name="hero-chat-bubble-left-ellipsis-micro" class="size-4 text-icon" />
+          {first_line(@thread, @since.project)}
+        </p>
+      </div>
+    </section>
+    """
+  end
+
+  @doc """
+  The line a thread with no earlier session reads: "No sessions with Env PM
+  yet. Your first message starts one." A project or standalone thread is
+  one of several with its agent, so it invites the first message, and an
+  untitled standalone one says that message names it.
+  """
+  @spec first_line(map(), String.t() | nil) :: String.t()
+  def first_line(%Thread{agent: %{slug: "plain"}, project: nil}, _project),
+    do: "Ask anything. If it turns into project work, it can move into that project."
+
+  def first_line(%{record: %{project_id: nil, title: nil}}, _project),
+    do: "Start a conversation. Your first message names this thread."
+
+  def first_line(%{record: %{}} = thread, _project),
+    do: "Start a conversation with #{Thread.the(thread)}."
+
+  def first_line(thread, _project),
+    do: "No sessions with #{thread.name} yet. Your first message starts one."
+
+  @doc """
+  The line an archived project thread reads above the composer, #thread-archived-line:
+  what the archive means for the next message, and Bring back thread.
+  """
+  attr :record, :map, required: true
+
+  def archived_line(assigns) do
+    ~H"""
+    <p
+      id="thread-archived-line"
+      class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-obj border border-line bg-tray px-4 py-2.5 text-body-sm text-ink-2"
+    >
+      <.icon name="hero-archive-box-micro" class="size-4 shrink-0 text-icon" />
+      <span class="min-w-0 flex-1 basis-56">
+        This thread is archived. Your next message brings it back.
+      </span>
+      <.button
+        id="archived-bring-back"
+        type="button"
+        size="sm"
+        intent={:secondary}
+        phx-click="unarchive_thread"
+        phx-value-id={@record.id}
+      >
+        Bring back thread
+      </.button>
+    </p>
+    """
+  end
+
+  @doc """
+  The composer's quota gauge (ontic.web.threads.req.composer_quota),
+  `#composer-quota`: one compact switch right after the composer's
+  switches, shown while the thread's own profile is near a limit, used
+  up, or ahead of pace on its weekly window. It draws
+  `Controls.quota_meter/1` for the window closest to its limit ("81% 7d",
+  stuck-ink at "100% 5h") and opens `quota_sheet/1` over the page, so it
+  needs no dismiss. It takes no height of its own: on the desk it follows
+  the switches on the card's bottom row, and on the phone it shares the
+  one tools row under the field with them.
+
+  `#composer-quota-anchor`, a zero-size mark at the card's top edge under
+  the gauge's left edge, is what the desk popover follows, so it opens
+  above the whole card, as the model and effort menus do, never over the
+  field.
+  """
+  attr :window, :map, required: true, doc: "the warning window `OnticWeb.ThreadLive.Quota` read"
+
+  def quota_gauge(assigns) do
+    ~H"""
+    <button
+      id="composer-quota"
+      type="button"
+      data-level={Ontic.Usage.Pace.level(@window)}
+      aria-haspopup="dialog"
+      aria-controls="composer-quota-sheet"
+      aria-expanded="false"
+      aria-label={"#{@window.window} limit #{gauge_percent(@window)}% used. Show limits"}
+      phx-click={open_sheet("composer-quota-sheet")}
+      class={[String.replace(switch_trigger(), "w-full min-w-0", "w-auto"), "shrink-0"]}
+    >
+      <%!-- Absolute with no inset, it sits at the card's top edge
+           (#composer-card positions) and the gauge's own left. --%>
+      <span
+        id="composer-quota-anchor"
+        aria-hidden="true"
+        class="pointer-events-none absolute top-0 -ml-2 block size-0"
+      >
+      </span>
+      <.quota_meter
+        id="composer-quota-meter"
+        window={@window}
+        reset={false}
+        variant={:inline}
+      />
+    </button>
+    """
+  end
+
+  defp gauge_percent(%{used: used}) when is_number(used), do: round(used)
+  defp gauge_percent(_window), do: 100
+
+  @doc """
+  What the quota gauge opens (ontic.web.threads.req.composer_quota),
+  `#composer-quota-sheet` on `<.sheet width={:panel}>`, anchored to the
+  gauge and held by the browser: the profile's tag, a `quota_meter/1` for
+  each of its default windows with its pace tick and reset, then one
+  Switch row for each profile of the thread's harness the thread may run
+  on with more headroom, roomiest first with what it has left, and a link
+  to /usage. A row sends `pick_model` as the model switch's Profile group
+  does and closes the sheet.
+  """
+  attr :quota, :map,
+    required: true,
+    doc: "`OnticWeb.ThreadLive.Quota.read/3`'s map with the `pair` it was read for"
+
+  attr :thread, :map, required: true
+  attr :pairs, :list, required: true
+  attr :profile_domains, :map, default: %{}
+  attr :picked, :map, default: nil
+
+  def quota_sheet(assigns) do
+    # The pair the quota was read for: a worker's own session, never its template.
+    {harness, profile} = assigns.quota.pair
+    runs = %{current_runs(assigns.thread, assigns.picked) | harness: harness, profile: profile}
+
+    roomier =
+      for choice <-
+            OnticWeb.ThreadLive.Quota.roomier(
+              assigns.pairs,
+              runs.harness,
+              runs.profile,
+              assigns.quota.headroom
+            ) do
+        models = Models.models(runs.harness, choice.profile)
+        model = if runs.model in models, do: runs.model, else: List.first(models) || runs.model
+        Map.put(choice, :value, "#{runs.harness}:#{choice.profile}:#{model}")
+      end
+
+    assigns = assign(assigns, runs: runs, roomier: roomier)
+
+    ~H"""
+    <.sheet
+      id="composer-quota-sheet"
+      trigger="#composer-quota"
+      anchor="#composer-quota-anchor"
+      follow
+      align={:start}
+      width={:panel}
+      role="dialog"
+      aria-labelledby="composer-quota-title"
+    >
+      <p id="composer-quota-title" class="flex flex-wrap items-center gap-2 text-meta text-graphite">
+        <.harness_mark harness={@runs.harness} />
+        <.profile_tag profile={@runs.profile} domain={@quota.domain} />
+        <span>Limits</span>
+      </p>
+      <ul id="composer-quota-windows" class="grid gap-2">
+        <li :for={window <- @quota.windows} id={"composer-quota-" <> window.window}>
+          <.quota_meter id={"composer-quota-" <> window.window <> "-meter"} window={window} />
+        </li>
+      </ul>
+      <div
+        :if={@roomier != []}
+        id="composer-quota-switch"
+        class="grid gap-1 border-t border-line pt-3"
+      >
+        <p class="text-meta font-semibold text-graphite">Switch to a profile with more room</p>
+        <.button
+          :for={choice <- @roomier}
+          id={"composer-quota-switch-" <> choice.profile}
+          type="button"
+          intent={:tertiary}
+          size="sm"
+          phx-click={
+            JS.push("pick_model", value: %{pick: choice.value})
+            |> close_sheet("composer-quota-sheet")
+          }
+          class="-mx-3 justify-start gap-2 text-start"
+        >
+          <.profile_tag
+            profile={choice.profile}
+            domain={Map.get(@profile_domains, {@runs.harness, choice.profile})}
+            class="whitespace-nowrap"
+          />
+          <span class="ml-auto pl-3 whitespace-nowrap tabular-nums">{choice.left}% left</span>
+        </.button>
+      </div>
+      <.link
+        id="composer-quota-usage"
+        navigate="/usage"
+        class="justify-self-start text-meta font-semibold text-ink underline decoration-line underline-offset-4 hover:decoration-ink"
+      >
+        Open Usage
+      </.link>
+    </.sheet>
+    """
+  end
+
+  ## The composer
+
+  @doc """
+  The composer row: the field, Send or Stop, and the card's tools. On the
+  phone the card is two rows, the field with Send, then the switches, the
+  quota gauge, commands and Attach, and nothing stands beside it: the
+  header's back link goes to Threads with the waiting count, and its More
+  carries Jump to a turn and Session info, so the card keeps the dock's
+  whole width. The dock is opaque canvas with a fade a full line tall above it,
+  so what scrolls under it never ends in a hard cut, and the ask pill stands in the
+  dock's own flow above the card, so it never covers an entry. Enter sends except on narrow touch
+  screens. Shift+Enter adds a line. Cmd+Enter or Ctrl+Enter sends everywhere.
+  An empty draft sends nothing (the .Composer hook). A send
+  while the socket is down sends nothing and keeps the text. Past the
+  reconnect banner's grace (html's data-offline, the \`offline\` variant)
+  Send dims and the row reads "Send is off until the connection is back.
+  Your text stays here." The draft and its message id live in the browser;
+  the server clears them by pushing \`composer:sent\` once the session took
+  the message.
+  """
+  attr :slug, :string, required: true
+  attr :running, :boolean, default: false
+  attr :placeholder, :string, required: true
+  attr :error, :string, default: nil
+  attr :failure, :map, default: nil, doc: "a failed start's Diagnose, with the error"
+
+  attr :refusal, :string,
+    default: nil,
+    doc:
+      "a switch the domain rule refused, as `<.refusal>` inside the card above the switches; never a toast"
+
+  attr :waiting, :integer,
+    default: 0,
+    doc:
+      "unused: the thread header's back link carries the count; a remote thread still passes it"
+
+  attr :images, :list, default: []
+  attr :image_upload, :any, default: nil
+  attr :image_error, :string, default: nil
+
+  attr :chips, :list,
+    default: nil,
+    doc:
+      "the quotes and files above the field (`Controls.composer_chips/1`); nil leaves out chips, the selection's Quote pill and file attachments"
+
+  attr :file_upload, :any,
+    default: nil,
+    doc: "the other files' upload, beside the images', once the page allowed it"
+
+  attr :harness, :atom, default: nil, doc: "the thread's harness, for the PDF chip's note"
+  attr :quote_author, :string, default: nil, doc: "the agent's name a quote of its reply carries"
+  attr :quote_mark, :any, default: nil, doc: "the agent's mark a quote of its reply wears"
+
+  attr :slash, :boolean,
+    default: false,
+    doc:
+      "draws the slash menu (#slash-menu) over the field, its options from the page's slash:catalog push, and on the phone its / button"
+
+  attr :in_thread, :boolean,
+    default: true,
+    doc:
+      "false on a page outside a thread: no threads link or Session info, no safe-area pad, since the tab bar holds it, and a send hands the draft to the thread (composer:handoff)"
+
+  slot :controls,
+    doc:
+      "the quick switches (`model_switch/1`, `effort_switch/1`), in #composer-switch on the card's bottom edge under the field"
+
+  attr :off, :string,
+    default: nil,
+    doc:
+      "why sending is off, as its reason line: the field dims to half strength, Send is disabled, the Enter hint goes, and the draft stays"
+
+  attr :hint, :boolean,
+    default: true,
+    doc:
+      "draws the desk's Enter hint under the card; a thread passes false once it holds a message, since they have seen it work"
+
+  attr :quota, :map,
+    default: nil,
+    doc:
+      "the thread's own warning window (`OnticWeb.ThreadLive.Quota`), drawn as the quota gauge in the card's bottom row"
+
+  attr :collapse_on_scroll, :boolean, default: false
+  attr :session, :map, default: nil
+  attr :live, :boolean, default: false
+  slot :above_card
+
+  attr :size, :atom, default: :full, values: [:full, :compact]
+  attr :submit, :string, default: nil, doc: "the compact composer's submit event"
+  attr :accepted, :string, default: nil, doc: "the compact composer's event to clear its field"
+  attr :field_name, :string, default: "text"
+
+  def composer(%{size: :compact} = assigns) do
+    ~H"""
+    <.form
+      for={to_form(%{}, as: nil)}
+      id={@slug <> "-form"}
+      phx-submit={@submit}
+      phx-hook=".CompactComposer"
+      data-accepted={@accepted}
+      data-placeholder={@placeholder}
+      class="shrink-0 border-t border-line px-4 pt-3 pb-safe-sheet"
+    >
+      <.composer_card id={@slug <> "-card"}>
+        <.composer_field id={@slug} name={@field_name} placeholder={@placeholder} />
+        <.composer_send id={@slug <> "-send"} disabled={@off != nil} />
+      </.composer_card>
+    </.form>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".CompactComposer">
+      const phoneKeys = () => document.documentElement.hasAttribute("data-phone-keys")
+
+      export default {
+        mounted() {
+          this.input = this.el.querySelector("textarea")
+          this.grower = this.el.querySelector("[data-value]")
+          this.input.addEventListener("input", () => this.grow())
+          this.input.addEventListener("keydown", e => {
+            if (e.isComposing || e.keyCode === 229) return
+            if (e.key !== "Enter" || e.altKey) return
+            if (!e.metaKey && !e.ctrlKey && (e.shiftKey || phoneKeys())) return
+            e.preventDefault()
+            const button = this.el.querySelector("button[type=submit]")
+            if (!button.disabled && this.input.value.trim()) this.el.requestSubmit(button)
+          })
+          this.handleEvent(this.el.dataset.accepted, () => {
+            this.input.value = ""
+            this.grow()
+          })
+        },
+        updated() {
+          this.input.placeholder = this.el.dataset.placeholder
+          this.input.setAttribute("aria-label", this.el.dataset.placeholder)
+        },
+        grow() { this.grower.dataset.value = this.input.value },
+      }
+    </script>
+    """
+  end
+
+  def composer(assigns) do
+    ~H"""
+    <div
+      id="composer-dock"
+      phx-hook={@collapse_on_scroll && "#{inspect(__MODULE__)}.ComposerDock"}
+      data-band="bottom"
+      data-drop-active="false"
+      class={[
+        "sticky bottom-0 layer-sticky pt-2 desk:pb-4",
+        "desk:draft-viewer-open:layer-sheet",
+        if(@in_thread,
+          do: [
+            "bg-canvas px-3 pb-safe desk:px-6",
+            "before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-8 before:bg-linear-to-t before:from-canvas before:to-transparent"
+          ],
+          else: [
+            "bg-linear-to-t from-canvas from-70% to-transparent pt-4 pb-2",
+            SessionComponents.tabbar_fill()
+          ]
+        )
+      ]}
+    >
+      <%!-- The dock's band: the ask pill in the dock's own flow above the
+           composer, on the thread column, so it covers neither the field
+           nor an entry. The toasts stand above it from Layouts.app, on the
+           top layer (Surfaces.toasts/1, dock :composer; docs/design/STYLE.md,
+           Placement). --%>
+      <%!-- The band also runs the selection's Quote pill (.SelectionQuote),
+           cloned from the same template: the ask pill stays its first child. --%>
+      <div
+        id="dock-band"
+        phx-hook=".SelectionQuote"
+        data-quote-author={@chips && @quote_author}
+        class="pointer-events-none mx-auto flex max-w-(--o-layout-column) flex-col items-center"
+      >
+        <div
+          id="ask-pill"
+          phx-hook=".AskPill"
+          phx-update="ignore"
+          class="hidden w-full justify-center pb-2 has-[button]:flex"
+        >
+          <template><.ask_pill /><.selection_quote /></template>
+        </div>
+      </div>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".AskPill">
+        // While an object waiting on the owner (an ask, a hold, a sign-off) is
+        // out of view, a pill above the composer names the oldest hidden one
+        // in the thread by its action (data-pill, "Allow git push") and
+        // points toward it; two or more read "n waiting on you". In view means inside the band they read,
+        // between the sticky top ([data-band=top]) and the dock
+        // ([data-band=bottom]), not behind either. While any waiting object
+        // shows in that band (in the thread, pinned or on Home) the pill
+        // stays away, so it never sits on that object's title or its
+        // actions. The pill is Surfaces.ask_pill/1, cloned from the
+        // template. A tap hands the object to the one Reveal hook
+        // (#ask-reveal below), which sends ontic:reveal before it scrolls,
+        // so .ThreadScroll lets go and a stream never pulls it back, lands
+        // it in the band, focuses it and flashes it once the scroll arrives.
+        // The tap raises phx:ask:reveal on window, the event a
+        // push_event("ask:reveal") would raise, which Reveal's on= listens
+        // for. With nothing pending it measures nothing, so a delta or a
+        // keystroke forces no layout here
+        // (ontic.web.threads.req.typing_off_layout).
+        const PENDING = "section[data-pill][data-status='pending']"
+        const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 }
+        const edges = (selector, side) => [...document.querySelectorAll(selector)].filter(shown).map(el => el.getBoundingClientRect()[side])
+        export default {
+          mounted() {
+            this.template = this.el.querySelector("template")
+            this.scroller = document.getElementById("main") || document.scrollingElement
+            this.queue = () => { this.frame ||= requestAnimationFrame(() => { this.frame = null; this.draw() }) }
+            this.mo = new MutationObserver(this.queue)
+            const thread = document.getElementById("thread")
+            if (thread) this.mo.observe(thread, {childList: true, subtree: true, attributes: true, attributeFilter: ["data-status"]})
+            this.scroller.addEventListener("scroll", this.queue, {passive: true})
+            window.addEventListener("resize", this.queue)
+            this.draw()
+          },
+          destroyed() {
+            this.mo.disconnect()
+            this.scroller.removeEventListener("scroll", this.queue)
+            window.removeEventListener("resize", this.queue)
+            if (this.frame) cancelAnimationFrame(this.frame)
+          },
+          band() {
+            return {
+              top: Math.max(0, ...edges("[data-band=top]", "bottom")),
+              bottom: Math.min(window.innerHeight, ...edges("[data-band=bottom]", "top")),
+            }
+          },
+          draw() {
+            if (!document.querySelector(PENDING)) {
+              this.target = null
+              this.el.querySelector("#ask-pill-button")?.remove()
+              return
+            }
+            const {top, bottom} = this.band()
+            const seen = el => { const r = el.getBoundingClientRect(); return r.bottom > top && r.top < bottom }
+            const objects = [...document.querySelectorAll(PENDING)].filter(shown)
+            const hidden = objects.filter(el => el.closest("#entries, #thread-asks") && !seen(el))
+            const first = objects.some(seen) ? null : hidden[0]
+            const words = first && (hidden.length > 1 ? hidden.length + " waiting on you" : first.dataset.pill)
+            const dir = first && (first.getBoundingClientRect().bottom <= top ? "up" : "down")
+            this.target = first
+            const now = this.el.querySelector("#ask-pill-button")
+            if (now && first && now.dataset.dir === dir && now.dataset.words === words) return
+            now?.remove()
+            if (!first) return
+            const button = this.template.content.firstElementChild.cloneNode(true)
+            button.dataset.dir = dir
+            button.dataset.words = words
+            button.querySelector("[data-pill-text]").textContent = words
+            button.addEventListener("click", () => this.reveal())
+            this.el.append(button)
+          },
+          reveal() {
+            if (this.target) window.dispatchEvent(new CustomEvent("phx:ask:reveal", {detail: {id: this.target.id}}))
+          },
+        }
+      </script>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".SelectionQuote">
+        const MESSAGE = "#entries [data-entry=agent], #entries [data-entry=you]"
+        const GAP = 8
+        const within = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest(MESSAGE)
+        // A message's context menu (ontic.web.threads.req.message_menu): a
+        // right click on their prompt or on a finished reply, or a tap on a
+        // reply's More actions, asks the page for #msg-ctx-menu at the
+        // point. A reply's messages open their turn's run, so a turn still
+        // running has none. Text selected in the message, or Shift, keeps
+        // the browser's own menu, as the Quote pill serves a selection.
+        const ENTRY = "#entries > [id^=entry-]"
+        const runOf = wrapper => {
+          for (let el = wrapper; el; el = el.nextElementSibling) {
+            if (el !== wrapper && el.querySelector(":scope > [data-entry=you]")) return null
+            const more = el.querySelector(":scope > :is([data-entry=agent], [data-entry=run]) [data-msg-more]")
+            if (more) return more.dataset.msgMore
+          }
+          return null
+        }
+        export default {
+          mounted() {
+            this.onMenu = e => {
+              if (e.shiftKey) return
+              const message = e.target.closest?.("#entries [data-entry=you], #entries [data-entry=agent], #entries [data-entry=run]")
+              const wrapper = message?.closest(ENTRY)
+              if (!wrapper) return
+              const selection = document.getSelection()
+              if (selection && !selection.isCollapsed && selection.toString().trim() !== "" && within(selection.anchorNode)) return
+              const at = {x: Math.round(e.clientX), y: Math.round(e.clientY)}
+              // A link the reply drew to a project, agent, thread or session
+              // leads the menu with its own items, named by its href.
+              const entity = e.target.closest?.("a[data-entity]")?.getAttribute("href")
+              if (entity) at.entity = entity
+              if (message.dataset.entry === "you") {
+                const text = (message.querySelector("p[data-bubble]") || message.querySelector("[data-brief] > p") || message.querySelector("[data-annotation]"))?.textContent || ""
+                e.preventDefault()
+                this.pushEvent("msg_ctx_open", {kind: "you", id: wrapper.id.slice(6), text, ...at})
+              } else {
+                const run = runOf(wrapper)
+                if (!run && !entity) return
+                e.preventDefault()
+                this.pushEvent("msg_ctx_open", {kind: "run", id: run, ...at})
+              }
+            }
+            this.onMore = e => {
+              const more = e.target.closest?.("[data-msg-more]")
+              // A tap on a lit More closes its menu, as the pointer down did.
+              if (!more || more.getAttribute("aria-expanded") === "true") return
+              const r = more.getBoundingClientRect()
+              this.pushEvent("msg_ctx_open", {kind: "run", id: more.dataset.msgMore, opener: more.id, x: Math.round(r.left), y: Math.round(r.bottom + 4), up: Math.round(r.top - 4)})
+            }
+            document.addEventListener("contextmenu", this.onMenu)
+            document.addEventListener("click", this.onMore)
+            // The pill lives on the page, outside what LiveView patches, as
+            // a clone of the dock template's <.button>.
+            this.pill = this.el.querySelector("#ask-pill > template").content.querySelector("#selection-quote-pill").cloneNode(true)
+            document.body.append(this.pill)
+            this.queue = () => { this.frame ||= requestAnimationFrame(() => { this.frame = null; this.place() }) }
+            document.addEventListener("selectionchange", this.queue)
+            this.scroller = document.getElementById("main") || window
+            this.scroller.addEventListener("scroll", this.onScroll = () => { if (!this.pill.hidden) this.queue() }, {passive: true})
+            // A press on the pill can clear the selection before the click
+            // lands, so the pill keeps what it quotes while the pointer is on it.
+            this.pill.addEventListener("pointerover", () => { this.over = true })
+            this.pill.addEventListener("pointerout", () => { this.over = false })
+            this.pill.addEventListener("click", () => this.quote())
+          },
+          destroyed() {
+            document.removeEventListener("contextmenu", this.onMenu)
+            document.removeEventListener("click", this.onMore)
+            document.removeEventListener("selectionchange", this.queue)
+            this.scroller.removeEventListener("scroll", this.onScroll)
+            cancelAnimationFrame(this.frame)
+            this.pill.remove()
+          },
+          picked() {
+            if (!this.el.dataset.quoteAuthor) return null
+            const selection = document.getSelection()
+            if (!selection || selection.isCollapsed || !selection.rangeCount) return null
+            const range = selection.getRangeAt(0)
+            const entry = within(range.startContainer)
+            if (!entry || entry !== within(range.endContainer)) return null
+            const text = selection.toString().trim()
+            return text ? {range, text, entry} : null
+          },
+          hide() {
+            this.current = null
+            if (!this.pill.hidden) this.pill.hidden = true
+          },
+          place() {
+            const picked = this.picked()
+            if (!picked && this.over && this.current) return
+            if (!picked) return this.hide()
+            this.current = picked
+            const box = picked.range.getBoundingClientRect()
+            this.pill.hidden = false
+            const {offsetWidth: w, offsetHeight: h} = this.pill
+            const touch = matchMedia("(pointer: coarse)").matches
+            let top = touch || box.top - h - GAP < GAP ? box.bottom + GAP : box.top - h - GAP
+            top = Math.max(GAP, Math.min(top, innerHeight - h - GAP))
+            const left = Math.max(GAP, Math.min(box.left + box.width / 2 - w / 2, innerWidth - w - GAP))
+            this.pill.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`
+          },
+          quote() {
+            const picked = this.current
+            if (!picked) return
+            const by = picked.entry.dataset.entry === "you" ? "owner" : "agent"
+            const label = by === "owner" ? "You" : this.el.dataset.quoteAuthor
+            this.pushEvent("chip-add", {kind: "quote", label, by, body: picked.text})
+            document.getSelection()?.removeAllRanges()
+            this.hide()
+            const input = document.getElementById("composer-input")
+            input?.dispatchEvent(new CustomEvent("composer:reopen", {bubbles: true}))
+            input?.focus({preventScroll: true})
+          },
+        }
+      </script>
+      <.reveal id="ask-reveal" on="ask:reveal" />
+      <%!-- One minmax(0, 1fr) column: a long switch label truncates instead
+           of widening the dock past a 390 px screen. --%>
+      <form
+        id="composer"
+        phx-hook=".Composer"
+        data-thread={@slug}
+        data-placeholder={@placeholder}
+        data-in-thread={to_string(@in_thread)}
+        data-running={to_string(@running)}
+        data-session={to_string(@live)}
+        data-off={@off && "true"}
+        data-image-budget={@image_upload && Ontic.Attachments.max_bytes()}
+        data-files={@chips && "true"}
+        class="mx-auto grid max-w-(--o-layout-column) grid-cols-1 gap-1.5"
+      >
+        <div
+          :if={@image_upload}
+          id="composer-image-drop"
+          class="hidden items-center gap-2 rounded-lg border border-edge bg-raised px-3 py-2 text-body-sm text-ink in-data-[drop-active=true]:flex"
+        >
+          <.icon name={if @chips, do: "hero-paper-clip", else: "hero-photo"} class="size-5" />
+          {if @chips, do: "Drop images or files to attach", else: "Drop images to attach"}
+        </div>
+        <div
+          id="composer-shelf"
+          class="o-edge-fade flex min-w-0 gap-2 overflow-x-auto overscroll-x-contain"
+        >
+          <template id="preparing-slot">
+            <li class="flex items-center gap-2 rounded-lg border border-edge bg-raised px-2">
+              <div class="grid min-w-0 flex-1 gap-1">
+                <span class="truncate text-meta font-semibold text-ink"></span>
+                <span class="text-caption text-graphite" role="status">Preparing</span>
+                <progress aria-label="Preparing"></progress>
+              </div>
+              <.icon_button icon="hero-x-mark" label="Remove" size="sm" />
+            </li>
+          </template>
+          <ul id="composer-preparing" class="contents" phx-update="ignore" aria-label="Preparing">
+          </ul>
+          <ul
+            :if={@image_upload && (@images != [] || @image_upload.entries != [])}
+            id="composer-images"
+            class="contents"
+            aria-label="Attached images"
+          >
+            <li
+              :for={image <- @images}
+              id={"draft-" <> image.id}
+              data-draft-image
+              class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-edge bg-raised p-1.5"
+            >
+              <.image_thumbnail
+                :if={image.mime != "image/svg+xml"}
+                id={"draft-#{image.id}"}
+                image={image}
+                draft
+              />
+              <.icon :if={image.mime == "image/svg+xml"} name="hero-document" class="size-5 shrink-0" />
+              <div class="grid min-w-0 gap-0.5">
+                <span data-image-name class="truncate text-meta font-semibold text-ink">
+                  {image.name}
+                </span>
+                <span class="text-caption text-graphite">{image_size(image.bytes)}</span>
+              </div>
+              <.icon_button
+                id={"remove-" <> image.id}
+                icon="hero-x-mark"
+                label={"Remove #{image.name}"}
+                size="sm"
+                phx-click="remove_image"
+                phx-value-id={image.id}
+              />
+            </li>
+            <li
+              :for={entry <- @image_upload.entries}
+              data-uploading-image
+              class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-edge bg-raised p-1.5"
+            >
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-meta font-semibold text-ink">{entry.client_name}</p>
+                <p
+                  :for={error <- upload_errors(@image_upload, entry)}
+                  role="alert"
+                  class="text-meta text-stuck-ink"
+                >
+                  {Ontic.Attachments.message(error)}
+                </p>
+                <progress
+                  :if={upload_errors(@image_upload, entry) == []}
+                  max="100"
+                  value={entry.progress}
+                  aria-label={"Upload #{entry.client_name}"}
+                  class="max-w-full"
+                />
+              </div>
+              <.icon_button
+                icon="hero-x-mark"
+                label={"Remove #{entry.client_name}"}
+                size="sm"
+                phx-click="cancel_image"
+                phx-value-ref={entry.ref}
+              />
+            </li>
+          </ul>
+          <.composer_chips
+            :if={@chips}
+            chips={@chips}
+            upload={@file_upload}
+            harness={@harness}
+            mark={@quote_mark}
+          />
+          <p
+            :if={@image_error}
+            id="composer-image-error"
+            role="alert"
+            class="flex items-center gap-1 rounded-lg border border-edge bg-raised px-2 text-caption text-stuck-ink"
+          >
+            <span class="max-h-full overflow-y-auto">{@image_error}</span>
+            <.icon_button
+              icon="hero-x-mark"
+              label="Remove error"
+              size="sm"
+              phx-click="validate_images"
+            />
+          </p>
+          <p
+            :for={error <- (@image_upload && upload_errors(@image_upload)) || []}
+            role="alert"
+            class="text-meta text-stuck-ink"
+          >
+            {image_upload_error(error)}
+          </p>
+        </div>
+        <div id="composer-recovery" phx-update="ignore" hidden>
+          <div class="flex w-fit items-center gap-1 rounded-lg bg-well pl-3 text-meta text-ink">
+            <span role="status"></span>
+            <.button id="composer-restore" type="button" intent={:tertiary} size="sm">
+              Restore
+            </.button>
+            <.icon_button id="composer-dismiss" icon="hero-x-mark" label="Dismiss" size="sm" />
+          </div>
+        </div>
+        <div id="composer-stash-note" phx-update="ignore" hidden>
+          <p class="px-1 text-caption text-graphite">
+            Stashed prompt ready · press ⌘S on an empty field to restore
+          </p>
+        </div>
+        <template id="composer-pending">
+          <div class="flex flex-col items-end gap-1" role="status" aria-label="Sending">
+            <div
+              data-pending-attachments
+              class="hidden max-w-(--o-layout-bubble) flex-wrap justify-end gap-1.5"
+            >
+            </div>
+            <p
+              data-bubble
+              class="max-w-(--o-layout-bubble) rounded-bubble rounded-br-tail bg-bubble px-4 py-2.5 text-prose whitespace-pre-wrap text-on-bubble wrap-anywhere"
+            >
+            </p>
+            <span class="flex items-center gap-1.5 text-caption text-graphite">
+              <.icon name="hero-clock" class="size-4 text-graphite" />
+              <span data-pending-note hidden></span>
+            </span>
+          </div>
+        </template>
+        <%!-- On the phone what stands above the card (the workers) leads the
+             dock, so the attachments sit right on the card they go with. --%>
+        <div :if={@above_card != []} id="composer-above" class="min-w-0 max-desk:-order-1">
+          {render_slot(@above_card)}
+        </div>
+        <div class="relative flex items-end gap-2">
+          <.combobox
+            :if={@slash}
+            id="slash-menu"
+            label="Commands"
+            for="#composer-input"
+            prefix="/"
+            anywhere
+            sigils={if(@harness == :codex, do: "/$", else: "/")}
+            event="slash:catalog"
+            empty="No command matches."
+            loading="Loading commands"
+            up
+            class="absolute inset-x-0 top-0"
+          />
+          <.composer_card
+            id="composer-card"
+            data-controls={@controls != []}
+            class={[
+              "desk:pl-5.75",
+              @controls != [] && "flex-wrap",
+              @off && "opacity-50"
+            ]}
+          >
+            <.composer_field id="composer" name="text" placeholder={@placeholder} />
+            <.refusal :if={@refusal} id="composer-refusal" class="mr-2.5 basis-full">
+              {@refusal}
+            </.refusal>
+            <%!-- The tools draw no box of their own on the desk, where they
+                 sit on the card's bottom row as before. On the phone they
+                 are one row under the field and Send that never wraps: the
+                 model's name truncates first (app.css). --%>
+            <div id="composer-tools" class="contents">
+              <%!-- The field's row is whole while the switches show (app.css),
+                   so the field's ignored container never changes its class. --%>
+              <div
+                :if={@controls != []}
+                id="composer-switch"
+                class="-ml-2.5 flex min-w-0 flex-auto items-center gap-0.5 self-center"
+              >
+                {render_slot(@controls)}
+              </div>
+              <div :if={@quota} id="composer-quota-slot" class="flex shrink-0 self-center">
+                <.quota_gauge window={@quota} />
+              </div>
+              <OnticWeb.Components.ThreadTrustComponents.context_headroom
+                :if={@session}
+                session={@session}
+                live={@live}
+              />
+              <input
+                :if={@image_upload}
+                id="composer-image-picker"
+                type="file"
+                accept={if(!@chips, do: "image/*,.heic,.heif")}
+                multiple
+                hidden
+              />
+              <.icon_button
+                :if={@slash}
+                id="composer-slash"
+                icon="hero-command-line"
+                label="Show commands"
+                tone={:secondary}
+                aria-controls="slash-menu-list"
+                expanded={false}
+                phx-click={JS.dispatch("combobox:open", to: "#slash-menu")}
+                class="desk:hidden aria-expanded:border-ink aria-expanded:bg-ink aria-expanded:text-canvas"
+              />
+              <.icon_button
+                :if={@image_upload}
+                id="composer-add-image"
+                icon={if @chips, do: "hero-paper-clip", else: "hero-photo"}
+                label={if @chips, do: "Attach images or files", else: "Attach images"}
+                tone={:secondary}
+                phx-click={JS.dispatch("click", to: "#composer-image-picker")}
+              />
+            </div>
+            <.composer_send id="composer-send" disabled={@off != nil} />
+            <.icon_button
+              id="composer-stop"
+              icon="hero-stop-mini"
+              label="Stop"
+              tone={:secondary}
+              phx-click="stop"
+            />
+          </.composer_card>
+        </div>
+        <p
+          id="composer-offline"
+          role="status"
+          class="hidden px-1 text-meta font-semibold text-ink-2 offline:block"
+        >
+          Send is off until the connection is back. Your text stays here.
+        </p>
+        <p
+          :if={@off}
+          id="composer-off"
+          role="status"
+          class="px-1 text-meta font-semibold text-ink-2 offline:hidden"
+        >
+          {@off}
+        </p>
+        <.failure :if={@error && @failure} id="composer-error" failure={@failure} class="px-1">
+          {@error}
+        </.failure>
+        <p
+          :if={@error && !@failure}
+          id="composer-error"
+          role="alert"
+          class="flex items-start gap-1.5 px-1 text-meta font-semibold text-stuck-ink"
+        >
+          <.icon name="hero-exclamation-circle-micro" class="mt-0.5 size-4 shrink-0" />
+          <span class="min-w-0 wrap-anywhere">{@error}</span>
+        </p>
+        <%!-- Where Return adds a line (app.js's data-phone-keys) the keys it
+             names do not act, and the phone has no Stop turn here, so the
+             line goes. --%>
+        <p
+          :if={!@off && @running}
+          id="composer-running-hint"
+          class="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-caption text-graphite offline:hidden phone-keys:hidden"
+        >
+          <span>
+            {if Ontic.Harness.can_steer?(@harness),
+              do: "Enter queues, ⌘Enter steers now, ⌥↑ edits queued.",
+              else: "Enter queues for when this turn finishes, ⌥↑ edits queued."}
+          </span>
+          <.button
+            id="composer-stop-inline"
+            type="button"
+            size="xs"
+            intent={:tertiary}
+            phx-click="stop"
+            class="max-desk:hidden"
+          >
+            <.icon name="hero-stop-mini" class="size-3.5" /> Stop turn
+          </.button>
+        </p>
+        <p
+          :if={!@off && !@running && @hint}
+          id="composer-hint"
+          class="px-1 text-caption text-graphite max-desk:hidden offline:hidden phone-keys:hidden"
+        >
+          Enter sends, Shift Enter adds a line.
+        </p>
+      </form>
+      <.button
+        :if={@collapse_on_scroll}
+        id="composer-reopen"
+        type="button"
+        aria-controls="composer-card"
+        class="hidden rounded-full shadow-xs"
+      >
+        <.icon name="hero-pencil-square" class="size-4 text-icon" /> Message
+      </.button>
+      <form :if={@image_upload} id="composer-image-upload" phx-change="validate_images" hidden>
+        <.live_file_input upload={@image_upload} />
+        <.live_file_input :if={@file_upload} upload={@file_upload} />
+      </form>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".Composer">
+        // The draft lives here, never on the server: localStorage keeps it
+        // per thread with its message id, so a reload or a reconnect keeps
+        // the text and a resend carries the same id. Typing starts nothing:
+        // a session starts on the first send, so a draft never leaves a
+        // session record behind.
+        // The field's container is phx-update="ignore", which keeps only
+        // data-* attributes current, so the placeholder follows the thread
+        // from the form's data-placeholder. The field grows with its text
+        // through #composer-grow's data-value, which app.css copies into a
+        // hidden twin that sizes the grid row: each keystroke writes and
+        // never reads layout (ontic.web.threads.req.typing_off_layout).
+        //
+        // A page outside a thread (the session page) hands a sent draft to
+        // its thread: the server answers with composer:handoff once the
+        // session is live and opens the thread, and the thread's composer
+        // sends the draft on load as its own send, within HANDOFF ms. It
+        // sends one frame after load, so the thread's opening scroll lands
+        // before composer:sent pins their message. Any other page drops the
+        // mark, so the draft only waits as a draft.
+        const HANDOFF = 60000
+        const FOLD_BYTES = 32768
+        const touch = () => matchMedia("(hover: none) and (pointer: coarse)").matches
+        const phoneKeys = () => document.documentElement.hasAttribute("data-phone-keys")
+        const newId = () => (crypto.randomUUID ? crypto.randomUUID() : "m-" + Date.now() + "-" + Math.random().toString(16).slice(2))
+
+        export default {
+          mounted() {
+            this.input = this.el.querySelector("#composer-input")
+            this.grower = this.el.querySelector("#composer-grow")
+            this.input.addEventListener("composer:pause", () => {
+              if (document.activeElement !== this.input) return
+              const {selectionStart, selectionEnd, selectionDirection, scrollTop} = this.input
+              this.edit = {selectionStart, selectionEnd, selectionDirection, scrollTop}
+            })
+            this.input.addEventListener("composer:resume", () => {
+              if (!this.edit) return
+              const {selectionStart, selectionEnd, selectionDirection, scrollTop} = this.edit
+              this.edit = null
+              this.input.focus({preventScroll: true})
+              this.input.setSelectionRange(selectionStart, selectionEnd, selectionDirection)
+              this.input.scrollTop = scrollTop
+            })
+            this.error = this.el.querySelector("#composer-error")?.textContent
+            this.main = document.getElementById("main")
+            this.js().ignoreAttributes(this.main, ["style"])
+            const dock = this.el.closest("#composer-dock")
+            const top = document.getElementById("thread-top")
+            this.dockObserver = new ResizeObserver(entries => {
+              for (const entry of entries) {
+                const name = entry.target === dock ? "--o-dock-h" : "--o-thread-top-h"
+                this.main.style.setProperty(name, entry.borderBoxSize[0].blockSize + "px")
+              }
+            })
+            if (top) this.dockObserver.observe(top, {box: "border-box"})
+            this.dockObserver.observe(dock, {box: "border-box"})
+            let start
+            const touchStart = e => {
+              start = null
+              if (!touch() || e.touches.length !== 1 || document.activeElement !== this.input ||
+                  !document.getSelection()?.isCollapsed || this.input.selectionStart !== this.input.selectionEnd ||
+                  e.target.closest("#composer-dock, pre, table, [data-state=open], [role=dialog], [role=menu]")) return
+              for (let el = e.target; el && el !== this.main; el = el.parentElement) {
+                if (el.scrollWidth > el.clientWidth) return
+              }
+              start = e.touches[0]
+            }
+            const touchMove = e => {
+              if (e.touches.length !== 1) start = null
+              if (!start) return
+              const dx = e.touches[0].clientX - start.clientX
+              const dy = e.touches[0].clientY - start.clientY
+              if (dy >= 36 && dy > Math.abs(dx) * 1.6) {
+                start = null
+                this.input.blur()
+              }
+            }
+            this.touchListeners = [["touchstart", touchStart], ["touchmove", touchMove]]
+            for (const [event, listen] of this.touchListeners) {
+              this.main.addEventListener(event, listen, {passive: true})
+            }
+            this.pending = new Map()
+            this.entries = new MutationObserver(() => this.reconcile())
+            const entries = document.getElementById("entries")
+            if (entries) this.entries.observe(entries, {
+              childList: true, subtree: true, attributeFilter: ["data-provisional"]
+            })
+            this.recovery = this.el.querySelector("#composer-recovery")
+            this.el.querySelector("#composer-restore").addEventListener("click", () => {
+              const at = this.input.selectionStart
+              this.input.setRangeText(this.recoveries[0].text, at, at, "end")
+              this.input.dispatchEvent(new Event("input", {bubbles: true}))
+              this.input.focus({preventScroll: true})
+              this.dismiss()
+            })
+            this.el.querySelector("#composer-dismiss").addEventListener("click", () => this.dismiss())
+            this.sendButton = this.el.querySelector("#composer-send")
+            this.sendButton.onpointerdown = e => e.preventDefault()
+            this.el.querySelector("#composer-stop").addEventListener("click", e => {
+              if (performance.now() < this.stopAfter) {
+                e.preventDefault()
+                e.stopImmediatePropagation()
+              }
+            })
+            this.load()
+            if (this.el.querySelector("#composer-image-picker")) this.bindImages(dock)
+            // Snap and draw's annotated image and comment (Surfaces'
+            // .Annotator) come in through the same path as a pasted image,
+            // and Annotate page's (OnticWeb.PageSnap) with the chip that
+            // says where it was taken.
+            this.onAttach = e => {
+              const {thread, files, text, chip} = e.detail || {}
+              if (thread !== this.thread) return
+              if (chip) this.pushEvent("chip-add", chip)
+              if (files?.length && this.el.querySelector("#composer-image-picker")) this.addImages(files)
+              if (text) this.prefill(text, false)
+            }
+            window.addEventListener("ontic:attach", this.onAttach)
+            this.onComposerAction = e => {
+              const action = e.detail?.action
+              if (action === "model") {
+                const btn = document.querySelector("#composer-model-picker-button, #composer-model-picker button")
+                btn?.click()
+              } else if (action === "effort") {
+                const btn = document.querySelector("#composer-effort-picker-button, #composer-effort-picker button")
+                btn?.click()
+              } else if (action === "permission") {
+                const btn = document.querySelector("#permission-switch [role=switch], #permission-switch button, #permission-switch-phone [role=switch]")
+                if (btn) btn.click()
+              }
+            }
+            window.addEventListener("ontic:composer-action", this.onComposerAction)
+            this.stashNote = this.el.querySelector("#composer-stash-note")
+            this.historyIdx = -1
+            this.historyDraft = ""
+            this.syncStashNote()
+            this.input.addEventListener("input", () => {
+              this.historyIdx = -1
+              this.save()
+              this.grow()
+              this.syncButtons()
+            })
+            this.input.addEventListener("keydown", e => {
+              if (e.isComposing || e.keyCode === 229) return
+              const mod = e.metaKey || e.ctrlKey
+              const running = this.el.dataset.running === "true"
+              // Cmd+S / Ctrl+S stashes non-empty text+chips or pops stash when empty.
+              if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") {
+                e.preventDefault()
+                this.toggleStash()
+                return
+              }
+              // Option+Up while running pulls latest queued message back into composer.
+              if (running && e.altKey && !mod && !e.shiftKey && e.key === "ArrowUp") {
+                e.preventDefault()
+                this.pushEvent("pull_latest_queued", {})
+                return
+              }
+              // Prompt history recall with ArrowUp / ArrowDown when empty or cycling.
+              const slashOpen = !!this.el.querySelector("#slash-menu[data-state=open]")
+              if (!slashOpen && !mod && !e.altKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                if (this.stepHistory(e.key === "ArrowUp" ? -1 : 1)) {
+                  e.preventDefault()
+                  return
+                }
+              }
+              if (e.key !== "Enter" || e.altKey) return
+              // Cmd+Shift+Enter while running steers the oldest queued message now.
+              if (running && mod && e.shiftKey) {
+                e.preventDefault()
+                this.pushEvent("steer_oldest_queued", {})
+                return
+              }
+              if (!mod && (e.shiftKey || phoneKeys())) return
+              e.preventDefault()
+              this.send({steer: running && mod && !e.shiftKey})
+            })
+            this.el.addEventListener("submit", e => { e.preventDefault(); this.send() })
+            this.handleEvent("composer:sent", ({message_id}) => this.accept(message_id))
+            this.handleEvent("composer:refused", ({message_id}) => this.finish(message_id, true))
+            this.handleEvent("composer:restore", ({thread, text}) => {
+              if (thread === this.thread && text) this.recover({text, reason: "Cancelled"})
+            })
+            // The chips live on the server; this copy only brings them back
+            // after a reload or a reconnect (chip-restore), so they survive
+            // as their text does.
+            this.handleEvent("composer:chips", ({thread, chips}) => {
+              const key = "ontic:chips:" + thread
+              if (chips.length) localStorage.setItem(key, JSON.stringify(chips))
+              else localStorage.removeItem(key)
+            })
+            // A message menu's Ask in side chat (ontic:prefill on the field)
+            // and Send to another agent's note (composer:prefill) put words
+            // in the field for them to finish: the side chat's /btw leads
+            // what they had typed, and a note follows it. A note for a thread
+            // the page has not opened yet waits in that thread's draft.
+            this.input.addEventListener("ontic:prefill", e => this.prefill(e.detail.text, true))
+            this.handleEvent("composer:prefill", ({thread, text}) => {
+              if (thread === this.thread) return this.prefill(text, false)
+              let saved = null
+              try { saved = JSON.parse(localStorage.getItem("ontic:draft:" + thread) || "null") } catch (_e) {}
+              const draft = saved && saved.id ? saved : {id: newId(), text: ""}
+              draft.text = draft.text ? draft.text + "\n\n" + text : text
+              localStorage.setItem("ontic:draft:" + thread, JSON.stringify(draft))
+            })
+            this.handleEvent("composer:handoff", ({message_id}) => {
+              if (this.draft.id !== message_id) return
+              this.draft.handoff = Date.now()
+              this.save()
+            })
+            // A message of a thread the page left went to its session after all.
+            this.handleEvent("draft:sent", ({thread, message_id}) => {
+              if (thread === this.thread) return this.accept(message_id)
+              const key = "ontic:draft:" + thread
+              try {
+                if (JSON.parse(localStorage.getItem(key) || "null")?.id === message_id) localStorage.removeItem(key)
+                const saved = JSON.parse(sessionStorage.getItem(key + ":restore") || "null")
+                if (Array.isArray(saved)) {
+                  const remaining = saved.filter(item => item.id !== message_id)
+                  if (remaining.length) sessionStorage.setItem(key + ":restore", JSON.stringify(remaining))
+                  else sessionStorage.removeItem(key + ":restore")
+                }
+              } catch (_e) {}
+            })
+            this.take()
+          },
+          updated() {
+            if (this.el.dataset.thread !== this.thread) {
+              this.leave()
+              this.reopenDock()
+              this.save()
+              this.load()
+              this.take()
+            }
+            else if (this.input.placeholder !== this.el.dataset.placeholder) {
+              this.input.placeholder = this.el.dataset.placeholder
+              this.input.setAttribute("aria-label", this.el.dataset.placeholder)
+            }
+            const error = this.el.querySelector("#composer-error")?.textContent
+            this.syncButtons()
+            if (error && error !== this.error) {
+              this.inFlight = null
+              if (this.pending.size === 1) this.finish(this.pending.keys().next().value, true)
+            }
+            this.error = error
+          },
+          reopenDock() { this.el.dispatchEvent(new CustomEvent("composer:reopen", {bubbles: true})) },
+          // A send while the socket is down keeps the text and shows
+          // nothing: the page shows a drop only past the reconnect banner's
+          // grace, from html's data-offline.
+          disconnected() {
+            this.offline = true
+            for (const id of this.pending.keys()) this.finish(id, true)
+          },
+          reconnected() {
+            this.offline = false
+            this.uploadCallbacks = new Set()
+            const dock = this.el.closest("#composer-dock")
+            const top = document.getElementById("thread-top")
+            if (this.dockObserver && dock) {
+              this.dockObserver.unobserve(dock)
+              this.dockObserver.observe(dock, {box: "border-box"})
+            }
+            if (this.dockObserver && top) {
+              this.dockObserver.unobserve(top)
+              this.dockObserver.observe(top, {box: "border-box"})
+            }
+            this.syncButtons()
+            this.restoreChips()
+            const pending = this.inFlight
+            this.inFlight = null
+            if (pending?.id === this.draft.id && pending.text === this.input.value) {
+              this.pushEvent("send", pending.payload, () => {})
+            }
+          },
+          bindImages(dock) {
+            const area = this.el.closest("#thread")
+            // Live patches keep the hook when moving to a different thread.
+            this.imageListeners = new AbortController()
+            const options = {signal: this.imageListeners.signal}
+            this.el.addEventListener("change", e => {
+              if (e.target.id !== "composer-image-picker") return
+              this.addImages([...e.target.files])
+              e.target.value = ""
+            }, options)
+            this.input.addEventListener("paste", e => {
+              const items = [...(e.clipboardData?.items || [])]
+              const files = items.filter(item => item.kind === "file").map(item => item.getAsFile()).filter(Boolean)
+              const text = e.clipboardData?.getData("text/plain") || ""
+              // 32 KiB or more of pasted text rides as pasted.txt, never in
+              // the field (ontic.web.threads.req.paste_fold).
+              if (this.el.dataset.files === "true" && !files.length && new TextEncoder().encode(text).length >= FOLD_BYTES) {
+                e.preventDefault()
+                this.uploadFiles([new File([text], "pasted.txt", {type: "text/plain"})])
+                return
+              }
+              if (!files.length) return
+              if (!text) e.preventDefault()
+              this.addImages(files)
+            }, options)
+            area.addEventListener("dragover", e => {
+              if (!e.dataTransfer.types.includes("Files")) return
+              e.preventDefault()
+              e.dataTransfer.dropEffect = "copy"
+              dock.dataset.dropActive = "true"
+            }, options)
+            area.addEventListener("dragleave", e => {
+              if (!area.contains(e.relatedTarget)) dock.dataset.dropActive = "false"
+            }, options)
+            area.addEventListener("drop", e => {
+              if (!e.dataTransfer.files.length) return
+              e.preventDefault()
+              dock.dataset.dropActive = "false"
+              this.addImages([...e.dataTransfer.files])
+            }, options)
+          },
+          preparing(file) {
+            const slot = this.el.querySelector("#preparing-slot").content.firstElementChild.cloneNode(true)
+            slot.querySelector("span").textContent = file.name
+            const remove = slot.querySelector("button")
+            remove.setAttribute("aria-label", "Remove " + file.name)
+            remove.addEventListener("click", () => {
+              slot.remove()
+              this.syncButtons()
+            })
+            this.el.querySelector("#composer-preparing").append(slot)
+            return slot
+          },
+          // LiveView drops an empty file without a word.
+          refuseEmpty(slot) {
+            slot.querySelector("progress").remove()
+            const error = slot.querySelector("[role=status]")
+            error.setAttribute("role", "alert")
+            error.className = "text-caption text-stuck-ink"
+            error.textContent = "Empty file"
+            this.syncButtons()
+          },
+          // A picture goes as image input, prepared here. Any other file, and
+          // a picture that cannot be prepared, attaches as it is.
+          async addImages(files) {
+            const isImage = f => f.type.startsWith("image/") || /\.(heic|heif|svg)$/i.test(f.name)
+            const documents = files.filter(f => !isImage(f))
+            if (documents.length) this.uploadFiles(documents)
+            files = files.filter(isImage)
+            if (!files.length) return
+            const thread = this.thread
+            const slots = files.map(file => this.preparing(file))
+            this.syncButtons()
+            const prepared = new Map(), originals = new Map()
+            for (const [i, file] of files.entries()) {
+              const slot = slots[i]
+              if (!slot.isConnected) continue
+              const image = await this.prepareImage(file).catch(() => null)
+              if (slot.isConnected) image ? prepared.set(slot, image) : originals.set(slot, file)
+            }
+            if (!this.el.isConnected || thread !== this.thread) return
+            this.startUpload("images", prepared)
+            if (originals.size) this.uploadFiles([...originals.values()], [...originals.keys()])
+          },
+          prepareUpload() {
+            const ready = () => {
+              if (this.uploadCallbacks.delete(ready)) this.syncButtons()
+            }
+            this.uploadCallbacks.add(ready)
+            this.syncButtons()
+            return ready
+          },
+          // Bridge the gap between handing files to LiveView and the first progress patch.
+          startUpload(name, pending) {
+            const slots = [...pending.keys()].filter(slot => slot.isConnected)
+            if (!slots.length) return
+            const input = document.querySelector('#composer-image-upload input[name="' + name + '"]')
+            if (!input) return
+            const ready = this.prepareUpload()
+            const cancel = name === "images" ? "cancel_image" : "cancel_file"
+            const cancelled = new Set()
+            for (const slot of slots) {
+              slot.querySelector("button").addEventListener("click", () => {
+                const ref = pending.get(slot)._phxRef
+                cancelled.add(ref)
+                this.pushEvent(cancel, {ref})
+              })
+            }
+            input.addEventListener("phx:live-file:updated", () => {
+              // Validation can echo a removed file before Cancel lands. Keep it
+              // out of auto-upload preflight, which would register it again.
+              if (cancelled.size) {
+                const refs = input.dataset.phxActiveRefs.split(",")
+                input.dataset.phxActiveRefs = refs.filter(ref => !cancelled.has(ref)).join(",")
+                for (const ref of cancelled) {
+                  const row = this.el.querySelector('[phx-click="' + cancel + '"][phx-value-ref="' + ref + '"]')
+                  if (row) row.closest("li").hidden = true
+                }
+              }
+              slots.forEach(slot => slot.remove())
+              ready()
+            }, {once: true})
+            this.upload(name, slots.map(slot => pending.get(slot)))
+          },
+          uploadFiles(files, slots = files.map(file => this.preparing(file))) {
+            const pending = new Map()
+            slots.forEach((slot, i) => files[i].size ? pending.set(slot, files[i]) : this.refuseEmpty(slot))
+            if (!pending.size) return
+            const ready = this.prepareUpload()
+            const thread = this.thread
+            this.pushEvent("allow_files", {}, () => {
+              if (this.el.isConnected && thread === this.thread) this.startUpload("files", pending)
+              ready()
+            })
+          },
+          // The picture as image input, or null when it is empty or over the budget.
+          async prepareImage(file) {
+            const budget = Number(this.el.dataset.imageBudget)
+            if (file.type === "image/svg+xml" || /\.svg$/i.test(file.name)) {
+              return !file.size || file.size > budget ? null : file
+            }
+            let source, url
+            try {
+              try { source = await createImageBitmap(file, {imageOrientation: "from-image"}) }
+              catch (_error) {
+                url = URL.createObjectURL(file)
+                source = new Image()
+                source.src = url
+                await source.decode()
+              }
+              const gif = file.type === "image/gif"
+              // Drawing a GIF smaller would keep only its first frame.
+              if (gif && (file.size > budget || Math.max(source.width, source.height) > 8192)) return null
+              const thumb = await this.resizeImage(source, 512, "image/jpeg", 0.82)
+              let mime = file.type === "image/png" ? "image/png" : "image/jpeg"
+              let full = gif ? file : await this.resizeImage(source, 4096, mime, 0.9)
+              let name = file.name || "Pasted image"
+              if (!gif && full.size > budget) {
+                mime = "image/jpeg"
+                full = await this.resizeImage(source, 3072, mime, 0.8)
+              }
+              if (full.size > budget) return null
+              if (!gif) name = name.replace(/\.[^.]+$/, "") + (mime === "image/png" ? ".png" : ".jpg")
+              const header = new Uint8Array(12)
+              header.set(new TextEncoder().encode("ONTICIMG"))
+              new DataView(header.buffer).setUint32(8, thumb.size)
+              return new File([header, thumb, full], name, {type: full.type})
+            } finally {
+              source?.close?.()
+              if (url) URL.revokeObjectURL(url)
+            }
+          },
+          resizeImage(image, edge, mime, quality) {
+            const scale = Math.min(1, edge / Math.max(image.width, image.height))
+            const canvas = document.createElement("canvas")
+            canvas.width = Math.max(1, Math.round(image.width * scale))
+            canvas.height = Math.max(1, Math.round(image.height * scale))
+            const ctx = canvas.getContext("2d")
+            if (mime === "image/jpeg") {
+              ctx.fillStyle = "white"
+              ctx.fillRect(0, 0, canvas.width, canvas.height)
+            }
+            ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+            return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(), mime, quality))
+          },
+          prefill(text, lead, focus = true) {
+            this.reopenDock()
+            const now = this.input.value
+            this.input.value = !now ? text : lead ? text + now : now + "\n\n" + text
+            this.save()
+            this.grow()
+            this.syncButtons()
+            if (!focus) return
+            this.input.focus({preventScroll: true})
+            const end = lead ? text.length : this.input.value.length
+            this.input.setSelectionRange(end, end)
+          },
+          payload(text, message_id, opts = {}) {
+            return opts.steer ? {text, message_id, steer: true} : {text, message_id}
+          },
+          key() { return "ontic:draft:" + this.thread },
+          historyKey() { return "ontic:history:" + this.thread },
+          stashKey() { return "ontic:stash:" + this.thread },
+          loadHistory() {
+            try {
+              const list = JSON.parse(localStorage.getItem(this.historyKey()) || "[]")
+              return Array.isArray(list) ? list : []
+            } catch (_e) { return [] }
+          },
+          recordHistory(text) {
+            const clean = text.trim()
+            if (!clean) return
+            const list = this.loadHistory()
+            if (list[list.length - 1] === clean) return
+            list.push(clean)
+            if (list.length > 50) list.splice(0, list.length - 50)
+            try { localStorage.setItem(this.historyKey(), JSON.stringify(list)) } catch (_e) {}
+          },
+          stepHistory(dir) {
+            const list = this.loadHistory()
+            if (!list.length) return false
+            if (dir < 0) {
+              if (this.historyIdx === -1) {
+                if (this.input.value.trim() !== "") return false
+                this.historyDraft = this.input.value
+                this.historyIdx = list.length - 1
+              } else if (this.historyIdx > 0) {
+                this.historyIdx -= 1
+              }
+            } else {
+              if (this.historyIdx === -1) return false
+              if (this.historyIdx < list.length - 1) {
+                this.historyIdx += 1
+              } else {
+                this.historyIdx = -1
+                this.input.value = this.historyDraft
+                this.save()
+                this.grow()
+                this.syncButtons()
+                return true
+              }
+            }
+            this.input.value = list[this.historyIdx] || ""
+            this.save()
+            this.grow()
+            this.syncButtons()
+            const end = this.input.value.length
+            this.input.setSelectionRange(end, end)
+            return true
+          },
+          syncStashNote() {
+            if (!this.stashNote) return
+            let has = false
+            try { has = !!localStorage.getItem(this.stashKey()) } catch (_e) {}
+            this.stashNote.hidden = !has
+          },
+          toggleStash() {
+            const text = this.input.value
+            if (text.trim() !== "") {
+              let chips = []
+              try { chips = JSON.parse(localStorage.getItem("ontic:chips:" + this.thread) || "[]") } catch (_e) {}
+              try { localStorage.setItem(this.stashKey(), JSON.stringify({text, chips})) } catch (_e) {}
+              this.clear()
+              this.syncStashNote()
+              return
+            }
+            let stashed = null
+            try { stashed = JSON.parse(localStorage.getItem(this.stashKey()) || "null") } catch (_e) {}
+            if (!stashed || typeof stashed.text !== "string") return
+            try { localStorage.removeItem(this.stashKey()) } catch (_e) {}
+            this.input.value = stashed.text
+            this.save()
+            this.grow()
+            this.syncButtons()
+            if (Array.isArray(stashed.chips) && stashed.chips.length && this.el.dataset.files === "true") {
+              this.pushEvent("chip-restore", {chips: stashed.chips})
+            }
+            const end = this.input.value.length
+            this.input.setSelectionRange(end, end)
+            this.syncStashNote()
+          },
+          load() {
+            this.inFlight = null
+            this.thread = this.el.dataset.thread
+            this.edit = null
+            this.historyIdx = -1
+            this.historyDraft = ""
+            this.el.querySelector("#composer-preparing")?.replaceChildren()
+            this.uploadCallbacks = new Set()
+            this.recoveries = []
+            try {
+              const saved = JSON.parse(sessionStorage.getItem(this.key() + ":restore"))
+              if (Array.isArray(saved)) this.recoveries = saved.filter(item => item?.text && !this.delivered(item.id))
+            } catch (_e) {}
+            this.showRecovery()
+            this.input.placeholder = this.el.dataset.placeholder
+            this.input.setAttribute("aria-label", this.el.dataset.placeholder)
+            let saved = null
+            try { saved = JSON.parse(localStorage.getItem(this.key()) || "null") } catch (_e) {}
+            this.draft = saved && saved.id ? saved : {text: "", id: newId()}
+            this.input.value = this.draft.text || ""
+            this.reconcileDraft()
+            this.grow()
+            this.syncButtons()
+            this.restoreChips()
+            this.syncStashNote()
+          },
+          restoreChips() {
+            if (this.el.dataset.files !== "true" || this.el.querySelector("[data-chip]")) return
+            let chips = null
+            try { chips = JSON.parse(localStorage.getItem("ontic:chips:" + this.thread) || "null") } catch (_e) {}
+            if (Array.isArray(chips) && chips.length) this.pushEvent("chip-restore", {chips})
+          },
+          save(submitted = false) {
+            const text = this.input.value
+            // An answer to a submitted draft can still arrive after an edit.
+            if (this.draft.submitted && text !== this.draft.text) {
+              this.draft = {id: newId(), text}
+              this.inFlight = null
+            } else {
+              this.draft.text = text
+            }
+            if (submitted) this.draft.submitted = true
+            if (this.draft.text) localStorage.setItem(this.key(), JSON.stringify(this.draft))
+            else localStorage.removeItem(this.key())
+          },
+          take() {
+            const at = this.draft.handoff
+            if (!at) return
+            delete this.draft.handoff
+            this.save()
+            if (this.el.dataset.inThread !== "true" || Date.now() - at >= HANDOFF) return
+            const thread = this.thread
+            cancelAnimationFrame(this.taking)
+            this.taking = requestAnimationFrame(() => { if (this.thread === thread) this.send() })
+          },
+          destroyed() {
+            this.entries.disconnect()
+            this.leave()
+            this.imageListeners?.abort()
+            window.removeEventListener("ontic:attach", this.onAttach)
+            window.removeEventListener("ontic:composer-action", this.onComposerAction)
+            cancelAnimationFrame(this.taking)
+            this.dockObserver.disconnect()
+            this.main.style.removeProperty("--o-dock-h")
+            this.main.style.removeProperty("--o-thread-top-h")
+            this.js().ignoreAttributes(this.main, [])
+            for (const [event, listen] of this.touchListeners) this.main.removeEventListener(event, listen)
+          },
+          clear() {
+            this.inFlight = null
+            this.historyIdx = -1
+            this.historyDraft = ""
+            this.input.value = ""
+            this.draft = {text: "", id: newId()}
+            this.el.querySelector("#slash-menu")?.dispatchEvent(new Event("combobox:close"))
+            localStorage.removeItem(this.key())
+            this.grow()
+            this.syncButtons()
+          },
+          grow() { this.grower.dataset.value = this.input.value },
+          syncButtons() {
+            const attached = !!this.el.querySelector("[data-draft-image], [data-chip]")
+            this.preparingImages = this.el.querySelectorAll("#composer-preparing progress").length
+            const uploading = this.preparingImages > 0 || this.uploadCallbacks.size > 0 ||
+              !!this.el.querySelector("[data-uploading-image], [data-uploading-file]")
+            const sendable = !!this.input.value.trim() || attached
+            const stop = this.el.dataset.running === "true" && !sendable && !uploading
+            if (stop && this.showingStop === false) this.stopAfter = performance.now() + 600
+            this.showingStop = stop
+            this.el.dataset.sendable = String(sendable)
+            this.el.dataset.uploading = String(uploading)
+            this.sendButton.disabled = uploading || this.el.dataset.off === "true"
+            return {attached, uploading, sendable}
+          },
+          recover(item) {
+            const {attached, uploading} = this.syncButtons()
+            if (!this.input.value && !attached && !uploading && !this.inFlight && !this.pending.size) {
+              if (item.id) this.draft = {id: item.id, text: item.text, submitted: true, prior: item.prior}
+              this.prefill(item.text, false, false)
+              this.reconcileDraft()
+            } else {
+              this.recoveries.push(item)
+              this.showRecovery()
+              this.reopenDock()
+            }
+          },
+          dismiss() {
+            this.recoveries.shift()
+            this.showRecovery()
+          },
+          showRecovery() {
+            this.recovery.hidden = !this.recoveries.length
+            this.recovery.querySelector("[role=status]").textContent = this.recoveries[0]?.reason || ""
+            this.storeRecovery()
+          },
+          // A reload before acknowledgment must leave a copy behind in this tab.
+          storeRecovery() {
+            const key = this.key() + ":restore"
+            const items = this.recoveries.concat(Array.from(this.pending.values(), p => p.item))
+            try {
+              if (items.length) sessionStorage.setItem(key, JSON.stringify(items))
+              else sessionStorage.removeItem(key)
+            } catch (_e) {}
+          },
+          accept(id) {
+            if (this.draft.id === id) this.clear()
+            this.finish(id)
+            this.dropRecoveries(item => item.id === id)
+          },
+          dropRecoveries(matches) {
+            const remaining = this.recoveries.filter(item => !matches(item))
+            if (remaining.length === this.recoveries.length) return
+            this.recoveries = remaining
+            this.showRecovery()
+          },
+          messageEntry(id) {
+            return id && (document.getElementById("entry-you-" + id) || document.getElementById("entry-you-s-" + id))
+          },
+          delivered(id) {
+            const entry = this.messageEntry(id)
+            return entry && !entry.hasAttribute("data-provisional")
+          },
+          confirmedOwners(text) {
+            const ids = []
+            const owner = "#entries > :not([data-provisional]) > [data-entry=you]"
+            for (const body of document.querySelectorAll(owner + " :is(p[data-bubble], [data-brief] > p)")) {
+              if (body.textContent.trim() === text.trim()) ids.push(body.closest("#entries > *").id)
+            }
+            return ids
+          },
+          reconcileDraft() {
+            const {submitted, id, text, prior} = this.draft
+            if (!submitted || this.input.value !== text) return
+            // A harness can replace the id. Ignore identical prompts already present at send.
+            if (this.delivered(id) || (prior && this.confirmedOwners(text).some(key => !prior.includes(key)))) this.clear()
+          },
+          reconcile() {
+            this.reconcileDraft()
+            for (const [id, pending] of this.pending) {
+              const entry = this.messageEntry(id)
+              // A peer echo replaces the bubble but can still be refused.
+              if (entry?.hasAttribute("data-provisional")) pending.bubble.remove()
+              else if (entry) this.finish(id)
+            }
+            this.dropRecoveries(item => this.delivered(item.id))
+          },
+          leave() {
+            for (const id of this.pending.keys()) {
+              this.recoveries.push(this.pending.get(id).item)
+              this.finish(id)
+            }
+            this.showRecovery()
+          },
+          finish(id, failed = false) {
+            const pending = this.pending.get(id)
+            if (!pending) return
+            clearTimeout(pending.timer)
+            pending.bubble.remove()
+            this.pending.delete(id)
+            if (failed) this.recover(pending.item)
+            this.storeRecovery()
+          },
+          collectAttachmentPreviews() {
+            const previews = []
+            for (const li of this.el.querySelectorAll("[data-draft-image]")) {
+              const name = li.querySelector("[data-image-name]")?.textContent?.trim() || "Image"
+              const img = li.querySelector("img")
+              previews.push({kind: "image", label: name, src: img?.getAttribute("src") || null})
+            }
+            for (const chip of this.el.querySelectorAll("[data-chip]")) {
+              const label = chip.textContent?.trim() || "Attachment"
+              previews.push({kind: "chip", label})
+            }
+            return previews
+          },
+          send(opts = {}) {
+            const {attached, sendable} = this.syncButtons()
+            if (this.offline || this.sendButton.disabled || !sendable) return
+            this.save(true)
+            const {text, id: message_id} = this.draft
+            const trimmed = text.trim()
+            const payload = this.payload(text, message_id, opts)
+            const isBtw = /^\/btw(?:\s|$)/.test(trimmed)
+            const isDecide = /^\/decide(?:\s|$)/.test(trimmed)
+            const localCommand = isBtw || isDecide
+            const coldStart = this.el.dataset.session === "false" && !localCommand
+            const slot = document.getElementById("thread-pending")
+            this.recordHistory(text)
+            if (slot) {
+              const bubble = this.el.querySelector("#composer-pending").content.firstElementChild.cloneNode(true)
+              const p = bubble.querySelector("p[data-bubble]")
+              if (trimmed) {
+                p.textContent = text
+              } else {
+                p.hidden = true
+              }
+              const attSlot = bubble.querySelector("[data-pending-attachments]")
+              if (attached && attSlot) {
+                const previews = this.collectAttachmentPreviews()
+                if (previews.length) {
+                  attSlot.classList.remove("hidden")
+                  attSlot.classList.add("flex")
+                  for (const item of previews) {
+                    const tag = document.createElement("span")
+                    tag.className = "inline-flex max-w-full items-center gap-1.5 rounded-md border border-edge bg-raised px-2 py-1 text-caption text-ink"
+                    if (item.src) {
+                      const img = document.createElement("img")
+                      img.src = item.src
+                      img.alt = ""
+                      img.className = "size-5 rounded-sm object-cover"
+                      tag.append(img)
+                    }
+                    const label = document.createElement("span")
+                    label.className = "truncate"
+                    label.textContent = item.label
+                    tag.append(label)
+                    attSlot.append(tag)
+                  }
+                }
+              }
+              const note = bubble.querySelector("[data-pending-note]")
+              if (note) {
+                const label = isBtw
+                  ? "Asking on the side…"
+                  : isDecide
+                    ? "Saving decision…"
+                    : coldStart
+                      ? "Starting session…"
+                      : opts.steer
+                        ? "Steering…"
+                        : ""
+                if (label) {
+                  note.textContent = label
+                  note.hidden = false
+                }
+              }
+              slot.append(bubble)
+              const timer = setTimeout(() => this.finish(message_id, !localCommand), 8000)
+              const item = {id: message_id, text, prior: this.confirmedOwners(text), reason: "Not sent"}
+              this.pending.set(message_id, {bubble, timer, item})
+              this.storeRecovery()
+              this.clear()
+            } else {
+              this.inFlight = {id: message_id, text, payload}
+            }
+            this.main.dispatchEvent(new CustomEvent("thread:send", {detail: {message_id}}))
+            // The same refusal can be returned again without a DOM patch.
+            this.pushEvent("send", payload, () => {
+              if (!this.el.querySelector("#composer-error")) return
+              if (this.inFlight?.id === message_id) this.inFlight = null
+              this.finish(message_id, true)
+            })
+          },
+        }
+      </script>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".ComposerDock">
+        // Scroll measurements stay here so the draft hook can grow the field
+        // without reading layout.
+        const phone = () => matchMedia("(width < 47.5625rem)").matches
+        const DOCK_PAUSE = 250
+
+        export default {
+          mounted() {
+            this.main = document.getElementById("main")
+            this.form = this.el.querySelector("#composer")
+            this.input = this.form.querySelector("#composer-input")
+            this.resetScroll()
+            this.dockUntil = 0
+            this.listeners = new AbortController()
+            const signal = this.listeners.signal
+            this.js().ignoreAttributes(this.el, ["data-collapsed"])
+            this.main.addEventListener("thread:scroll", e => this.scrollDock(e.detail.readerDown), {signal})
+            window.addEventListener("resize", () => {
+              if (!phone()) this.collapse(false)
+            }, {signal})
+            window.addEventListener("ontic:layers", () => this.reopenIfBusy(), {signal})
+            // Unfold before the message menu runs its focus command.
+            document.addEventListener("click", e => {
+              if (e.target.closest?.("#msg-ctx-quote"))
+                this.input.dispatchEvent(new CustomEvent("composer:reopen", {bubbles: true}))
+            }, {capture: true, signal})
+            this.el.addEventListener("composer:reopen", () => {
+              this.collapse(false)
+              this.resetScroll()
+            }, {signal})
+            this.el.querySelector("#composer-reopen").addEventListener("click", () => {
+              this.collapse(false)
+              // Safari only opens the keyboard if focus happens in this tap.
+              this.input.focus({preventScroll: true})
+            }, {signal})
+          },
+          updated() { this.reopenIfBusy() },
+          reconnected() {
+            this.collapse(false)
+            this.resetScroll()
+          },
+          destroyed() {
+            clearTimeout(this.dockRestore)
+            this.listeners.abort()
+          },
+          reopenIfBusy() {
+            if (this.el.hasAttribute("data-collapsed") && this.busy()) this.collapse(false)
+          },
+          busy() {
+            return document.activeElement === this.input || this.input.value.length > 0 ||
+              this.form.querySelector("#composer-recovery:not([hidden]), #composer-images, #composer-chips, #composer-error, #composer-refusal, [role=alert], [data-state=open], [aria-expanded=true]") ||
+              document.querySelector("#switch-confirm, #session-info, #composer-quota-sheet[data-state=open], #composer-model-sheet, #composer-effort-sheet, #turn-index[data-state=open]")
+          },
+          resetScroll() {
+            this.lastTop = this.scrollFloor = Math.max(0, this.main.scrollTop)
+          },
+          collapse(collapsed) {
+            if (this.el.hasAttribute("data-collapsed") === collapsed) return
+            clearTimeout(this.dockRestore)
+            this.el.toggleAttribute("data-collapsed", collapsed)
+            this.dockUntil = performance.now() + DOCK_PAUSE
+            this.resetScroll()
+          },
+          scrollDock(readerDown = false) {
+            if (!phone()) return
+            const {scrollTop: top, clientHeight, scrollHeight} = this.main
+            const movingDown = top > this.lastTop
+            this.lastTop = top
+            if (top < 0 || top + clientHeight >= scrollHeight - 2) {
+              this.resetScroll()
+              return
+            }
+            const remaining = this.dockUntil - performance.now()
+            if (this.el.hasAttribute("data-collapsed")) {
+              if (top <= 16 && document.querySelector("#thread-body[data-top=true]")) {
+                clearTimeout(this.dockRestore)
+                if (remaining > 0) this.dockRestore = setTimeout(() => this.scrollDock(), remaining)
+                else this.collapse(false)
+              }
+              return
+            }
+            if (!readerDown || !movingDown || remaining > 0 || this.busy()) {
+              this.scrollFloor = top
+              return
+            }
+            if (top > 48 && top - this.scrollFloor > 12) this.collapse(true)
+          },
+        }
+      </script>
+    </div>
+    """
+  end
+
+  @doc """
+  The Quote pill (ontic.web.threads.req.selection_quote), which the
+  `.SelectionQuote` hook on the composer's #dock-band clones from the dock's
+  template onto the page. Text they select inside one of the thread's
+  messages, an agent's reply or their own, shows it beside the selection:
+  above it on the desk, under it on a touch screen so the system's own menu
+  keeps its place. A tap sends `chip-add` with the quoted text and its
+  author, the band's `data-quote-author` and `by` agent for a reply, You
+  and `by` owner for their own,
+  clears the selection and puts the cursor in the field. No key quotes, so
+  typing never does. The pill is fixed on layer-menu with an opaque fill,
+  and the hook reads layout only while text is selected. A composer with no
+  chips leaves the author out, and the hook shows nothing.
+  """
+  def selection_quote(assigns) do
+    ~H"""
+    <.button
+      id="selection-quote-pill"
+      type="button"
+      intent={:secondary}
+      size="sm"
+      hidden
+      class="fixed top-0 left-0 layer-menu rounded-full shadow-raise"
+    >
+      <.icon name="hero-chat-bubble-bottom-center-text-mini" class="size-4" /> Quote
+    </.button>
+    """
+  end
+
+  defp image_size(bytes) when bytes < 1_000, do: "#{bytes} B"
+  defp image_size(bytes) when bytes < 1_000_000, do: "#{Float.round(bytes / 1_000, 1)} KB"
+  defp image_size(bytes), do: "#{Float.round(bytes / 1_000_000, 1)} MB"
+
+  defp image_upload_error(:too_many_files), do: "Add up to 20 images at a time."
+  defp image_upload_error(error), do: Ontic.Attachments.message(error)
+
+  # Only a helper's message opens a thread on this socket, its own at
+  # /chat/<id>; any other sender's opens its session record.
+  defp sender_link(%{via: "helpers.answer", session_id: id}),
+    do: [patch: Ontic.Helpers.thread_path(id)]
+
+  defp sender_link(%{instance: instance, session_id: id}) when is_binary(instance),
+    do: [navigate: remote_session_path(instance, id)]
+
+  defp sender_link(%{session_id: id}), do: [navigate: ~p"/sessions/#{id}"]
+
+  attr :call, :map, required: true
+  attr :instance, :string, required: true
+
+  defp remote_sent(assigns) do
+    ~H"""
+    <.icon name={remote_icon(@call.recipient_state)} class="o-row-glyph size-4 shrink-0 text-icon" />
+    <span class="min-w-0 flex-1 break-words py-1">
+      {@call.verb}
+      <span class="inline-flex align-middle">
+        <.agent_mark mark={@call.recipient_mark} size={20} />
+      </span>
+      {@call.target} on <.instance_tag name={@instance} class="align-middle" />
+      <ShellComponents.lamp
+        :if={@call.recipient_state}
+        kind={remote_lamp(@call.recipient_state.kind)}
+        variant={:text}
+        data-state={@call.recipient_state.kind}
+        class="ml-1 align-middle whitespace-normal!"
+      >
+        {@call.recipient_state.words}
+      </ShellComponents.lamp>
+    </span>
+    """
+  end
+
+  defp remote_icon(%{kind: kind}) when kind in [:queued, :held], do: "hero-clock-micro"
+  defp remote_icon(%{kind: :failed}), do: "hero-exclamation-circle-micro"
+  defp remote_icon(%{kind: :denied}), do: "hero-no-symbol-micro"
+  defp remote_icon(nil), do: "hero-paper-airplane-micro"
+
+  defp remote_lamp(:held), do: "turn"
+  defp remote_lamp(:failed), do: "stuck"
+  defp remote_lamp(_kind), do: "quiet"
+
+  defp remote_failure(call, instance) do
+    %{
+      what: "A message to #{call.target} on #{instance} was not delivered",
+      error: call.recipient_state.words,
+      at: call[:sent_at],
+      records: [{"peer_outbox", call[:outbox_id]}],
+      modules: ["Ontic.Fleet.Outbox", "Ontic.Fleet.Peer", "Ontic.Messages"]
+    }
+  end
+
+  # A session on another of the owner's machines opens on /instances.
+  defp remote_session_path(instance, id),
+    do: "/instances/#{URI.encode(instance)}/sessions/#{URI.encode(id)}"
+
+  ## Turn spine and turn index
+
+  @doc """
+  Find in this thread (ontic.web.threads.req.thread_find): an opaque bar
+  that hangs under the thread's header over the prose, so opening it moves
+  nothing, and that stays put as they scroll. It holds the field, the count
+  ("2 of 14", "No matches"), Older match (Enter) and Newer match
+  (Shift+Enter), and Close (Escape in the field). Matches count from the
+  newest. The `.ThreadFind` hook keeps Enter and Shift+Enter in the field
+  and marks the words that matched in the entry the page lands on (the
+  `thread-find` CSS highlight), and the bar carries `data-band="top"`, so
+  the Reveal hook lands a match under it.
+  """
+  attr :find, :map, required: true
+
+  def thread_find(assigns) do
+    assigns = assign(assigns, form: to_form(%{"q" => assigns.find.query}, as: :find))
+
+    ~H"""
+    <div
+      id="thread-find"
+      data-band="top"
+      phx-hook=".ThreadFind"
+      role="search"
+      aria-label="Find in this thread"
+      class="absolute inset-x-0 top-full border-b border-line bg-canvas"
+    >
+      <div class="mx-auto flex max-w-(--o-layout-column) items-center gap-2 px-3 py-1 desk:px-6">
+        <.form
+          for={@form}
+          id="thread-find-form"
+          phx-change="find"
+          phx-submit="find_step"
+          class="flex min-w-0 flex-1 items-center gap-2"
+        >
+          <.icon name="hero-document-magnifying-glass-mini" class="size-4 shrink-0 text-icon" />
+          <.input
+            field={@form[:q]}
+            id="thread-find-input"
+            type="text"
+            size="sm"
+            bare
+            placeholder="Find in this thread"
+            autocomplete="off"
+            enterkeyhint="search"
+            phx-debounce="200"
+            phx-keydown="find_close"
+            phx-key="Escape"
+            phx-mounted={JS.focus()}
+            aria-describedby="thread-find-count"
+            class="min-w-0 flex-1"
+          />
+          <input type="hidden" name="dir" value="older" data-find-dir />
+        </.form>
+        <span
+          id="thread-find-count"
+          role="status"
+          aria-live="polite"
+          class="flex shrink-0 items-center gap-1.5 pl-1 text-meta tabular-nums text-graphite"
+        >
+          <.spinner :if={@find.searching} size="sm" />{find_count(@find)}
+        </span>
+        <.icon_button
+          id="thread-find-older"
+          icon="hero-chevron-up-mini"
+          label="Older match"
+          phx-click="find_step"
+          phx-value-dir="older"
+          disabled={@find.matches == []}
+        />
+        <.icon_button
+          id="thread-find-newer"
+          icon="hero-chevron-down-mini"
+          label="Newer match"
+          phx-click="find_step"
+          phx-value-dir="newer"
+          disabled={@find.matches == []}
+        />
+        <.icon_button
+          id="thread-find-close"
+          icon="hero-x-mark-mini"
+          label="Close find"
+          phx-click="find_close"
+        />
+      </div>
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".ThreadFind">
+      // The words that matched, marked in the entry the page landed on, read
+      // case-insensitively from its text nodes. The marks touch no element,
+      // so the thread's stream patches the entry as before.
+      const ranges = (root, query) => {
+        const found = []
+        const needle = query.toLocaleLowerCase()
+        if (!root || !needle) return found
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const text = node.data.toLocaleLowerCase()
+          for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
+            const range = new Range()
+            range.setStart(node, at)
+            range.setEnd(node, at + needle.length)
+            found.push(range)
+          }
+        }
+        return found
+      }
+      export default {
+        mounted() {
+          this.input = this.el.querySelector("#thread-find-input")
+          this.main = this.el.closest("#main")
+          this.band = new ResizeObserver(([entry]) => {
+            this.main.style.setProperty("--o-thread-find-h", entry.borderBoxSize[0].blockSize + "px")
+          })
+          this.band.observe(this.el, {box: "border-box"})
+          this.js().setAttribute(this.input, "data-preserve-focus", "thread-find-reveal")
+          // LiveView blurs the active field on form submit. Use the same
+          // step controls for Enter as for a tap, without submitting.
+          this.input.addEventListener("keydown", e => {
+            if (e.key !== "Enter" || e.isComposing) return
+            e.preventDefault()
+            this.el.querySelector(e.shiftKey ? "#thread-find-newer" : "#thread-find-older").click()
+          })
+          for (const button of this.el.querySelectorAll("#thread-find-older, #thread-find-newer")) {
+            button.onmousedown = e => e.preventDefault()
+          }
+          this.entries = document.getElementById("entries")
+          this.input.addEventListener("input", () => {
+            this.query = ""
+            this.mark()
+          })
+          this.observer = new MutationObserver(() => this.mark())
+          this.observer.observe(this.entries, {childList: true, subtree: true, characterData: true, attributeFilter: ["open"]})
+          this.handleEvent("thread-find:reveal", ({id, query}) => {
+            if (this.input.value.trim() !== query) return
+            this.current = id
+            this.query = query
+            this.mark()
+          })
+        },
+        mark() {
+          if (!window.CSS || !CSS.highlights) return
+          const current = new Highlight()
+          const others = new Highlight()
+          const entry = document.getElementById(this.current)
+          if (this.query) {
+            const bodies = "[data-entry=you] [data-bubble], [data-entry=agent] .md-prose, " +
+              "[data-entry=sent][open] [data-sent-body], [data-system-body]"
+            for (const message of this.entries.querySelectorAll(bodies)) {
+              const group = entry?.contains(message) ? current : others
+              for (const range of ranges(message, this.query)) group.add(range)
+            }
+          }
+          CSS.highlights.set("thread-find-other", others)
+          CSS.highlights.set("thread-find", current)
+        },
+        destroyed() {
+          this.observer.disconnect()
+          this.band.disconnect()
+          this.main.style.removeProperty("--o-thread-find-h")
+          window.CSS?.highlights?.delete("thread-find")
+          window.CSS?.highlights?.delete("thread-find-other")
+        }
+      }
+    </script>
+    """
+  end
+
+  defp find_count(%{query: query}) when byte_size(query) < 2, do: nil
+  defp find_count(%{searching: ref, matches: []}) when ref != nil, do: "Searching"
+  defp find_count(%{matches: []}), do: "No matches"
+
+  defp find_count(%{matches: matches, index: index, more?: more?}),
+    do: "#{(index || 0) + 1} of #{length(matches)}#{if more?, do: "+"}"
+
+  @doc """
+  Cmd+F or Ctrl+F in a thread opens Find in this thread
+  (`thread_find/1`); pressed again while it is open, it goes to the
+  browser's own find.
+  """
+  attr :open, :boolean, required: true
+
+  def find_keys(assigns) do
+    ~H"""
+    <span id="thread-find-keys" phx-hook=".FindKeys" data-open={to_string(@open)} hidden></span>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".FindKeys">
+      export default {
+        mounted() {
+          this.onKey = e => {
+            const find = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f"
+            if (!find || this.el.dataset.open === "true") return
+            e.preventDefault()
+            this.pushEvent("find_open", {})
+          }
+          window.addEventListener("keydown", this.onKey)
+        },
+        destroyed() { window.removeEventListener("keydown", this.onKey) }
+      }
+    </script>
+    """
+  end
+
+  @doc """
+  The turn index (ontic.web.threads.req.turn_jump): `#turn-index`, a
+  `<.sheet>` the browser holds, opened by More's `#turn-index-toggle`. On
+  the desk it is a popover under the toggle; on the phone a
+  bottom sheet at the 64 percent detent whose rows are 44 px tall. A
+  pending ask or hold's row wraps its action to two lines with its lamp
+  under it, since they act on it. It renders no rows: the `.ThreadRail` hook (`thread_rail/1`) fills
+  `#turn-index-rows` from `#turn-index-proto` each time it opens, one row
+  per prompt, switch divider and pending ask or hold in `#entries`, with
+  "Earlier messages" first while `#show-earlier` shows. The row for the
+  turn in view carries aria-current and the 2 px ink bar, and takes focus.
+  A pick closes the sheet and reveals that entry (`#rail-reveal`).
+  """
+  def turn_index(assigns) do
+    ~H"""
+    <.sheet
+      id="turn-index"
+      trigger="#turn-index-toggle"
+      anchor="#thread-more-toggle"
+      follow
+      focus="#turn-index-rows [aria-current=true]"
+      detents={[:medium, :large]}
+      pad={false}
+      role="dialog"
+      aria-labelledby="turn-index-title"
+    >
+      <%!-- The title stays put over an opaque fill and a hairline, so no
+           scrolled row shows behind it. --%>
+      <p
+        id="turn-index-title"
+        class="shrink-0 border-b border-line bg-raised px-4 pt-1 pb-2 text-meta font-semibold text-graphite desk:px-3.5 desk:pt-3"
+      >
+        Jump to a turn
+      </p>
+      <ol
+        id="turn-index-rows"
+        phx-update="ignore"
+        class="o-turn-index grid min-h-0 flex-1 content-start overflow-y-auto overscroll-contain px-2 pt-1"
+      >
+      </ol>
+      <%!-- Every row leads with one mark column, so the text starts on one
+           edge: empty on their own prompts, the sender on deliveries, the
+           harness on a switch and the turn diamond on what waits on them. --%>
+      <template id="turn-index-proto">
+        <li data-proto="row" class="min-w-0">
+          <.button
+            type="button"
+            intent={:tertiary}
+            size="sm"
+            class={["w-full justify-start text-left", current_bar(:row)]}
+          >
+            <span data-slot="mark" class="flex w-4 shrink-0 items-center justify-center"></span>
+            <span data-slot="text" class="min-w-0 flex-1 truncate font-regular text-ink"></span>
+            <span data-slot="at" class="shrink-0 text-caption text-graphite tabular-nums"></span>
+          </.button>
+        </li>
+        <li data-proto="hold-row" class="min-w-0">
+          <.button
+            type="button"
+            intent={:tertiary}
+            size="sm"
+            class={["w-full items-start justify-start py-1.5 text-left", current_bar(:row)]}
+          >
+            <span
+              data-slot="mark"
+              class="flex h-(--o-lh-meta) w-4 shrink-0 items-center justify-center"
+            >
+            </span>
+            <span class="grid min-w-0 flex-1 gap-0.5">
+              <span
+                data-slot="text"
+                class="line-clamp-2 font-regular whitespace-normal text-ink wrap-anywhere"
+              >
+              </span>
+              <span class="flex items-center gap-2 text-caption">
+                <b class="font-semibold text-turn-ink">{Presence.word(:waiting)}</b>
+                <span data-slot="at" class="text-graphite tabular-nums empty:hidden"></span>
+              </span>
+            </span>
+          </.button>
+        </li>
+        <li data-proto="empty" class="px-2 py-3 text-meta text-graphite">
+          No turns yet. Your first message starts one.
+        </li>
+        <span data-proto="hold">
+          <ShellComponents.lamp kind="turn" variant={:text} class="[&>b]:absolute">
+            <span class="sr-only">{Presence.word(:waiting)}</span>
+          </ShellComponents.lamp>
+        </span>
+        <span data-proto="earlier"><.icon name="hero-arrow-up-mini" class="size-4 text-icon" /></span>
+      </template>
+    </.sheet>
+    """
+  end
+
+  @doc """
+  The turn spine (ontic.web.threads.req.turn_spine): `#thread-rail`, a
+  sticky strip in the margin left of the thread's lane, with one tick per
+  prompt, switch divider and pending ask or hold in `#entries`. A peer or
+  system tick is half as wide as a human tick. A switch gets a longer line
+  in its harness's color and a pending ask or hold an outlined turn-ink
+  diamond. The tick in view grows and turns ink. Past 80 ticks prompts are sampled, never a
+  switch or a hold. It needs two landmarks and 32 px clear of
+  the agent's hanging mark, so it is gone on the phone and on narrow
+  desks. With a pointer that hovers, a tick shows one opaque card beside
+  it: who or what, its time and its first words. A click reveals that
+  entry through `#rail-reveal`. The strip is pointer only and
+  aria-hidden: the turn index (`turn_index/1`) carries the same jumps for
+  the keyboard, screen readers and the phone.
+
+  The `.ThreadRail` hook builds the ticks from the DOM the server already
+  sent, so the page holds no assign and runs no query for them. It reads
+  layout only on a scroll frame (`#main`'s passive scroll listener, one
+  requestAnimationFrame per frame, the turn in view found from the last
+  one's neighbors or by binary search), when `#main` or the lane changes
+  width, and on hover. A keystroke or a streamed delta reads none
+  (ontic.web.threads.req.typing_off_layout).
+  """
+  def thread_rail(assigns) do
+    ~H"""
+    <div
+      id="thread-rail"
+      phx-hook=".ThreadRail"
+      phx-update="ignore"
+      aria-hidden="true"
+      class="pointer-events-none sticky top-(--o-row-lg) layer-sticky h-0"
+    >
+      <div data-rail hidden class="o-rail">
+        <div
+          data-track
+          class="o-rail-track pointer-events-auto absolute top-(--o-sp-4) left-1 flex w-7 flex-col justify-center"
+        >
+        </div>
+        <%!-- Sized to its words up to 18rem; a switch's model and effort
+             never wrap, and an empty slot takes no room. --%>
+        <div
+          data-peek
+          hidden
+          class="absolute left-10 layer-menu w-max max-w-72 rounded-lg border border-line bg-raised px-3 py-2 shadow-raise"
+        >
+          <p class="flex min-w-0 items-start gap-1.5 text-meta">
+            <span
+              data-slot="mark"
+              class="flex min-h-(--o-lh-meta) shrink-0 items-center empty:hidden"
+            >
+            </span>
+            <b
+              data-slot="title"
+              class="line-clamp-2 min-w-0 flex-1 font-semibold text-ink wrap-anywhere data-[kind=hold]:text-turn-ink data-[kind=switch]:whitespace-nowrap"
+            >
+            </b>
+            <span data-slot="at" class="ml-auto shrink-0 text-caption text-graphite tabular-nums">
+            </span>
+          </p>
+          <p
+            data-slot="text"
+            class="mt-1 line-clamp-2 text-meta text-ink-2 wrap-anywhere empty:hidden"
+          >
+          </p>
+        </div>
+      </div>
+    </div>
+    <.reveal id="rail-reveal" on="rail:reveal" />
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".ThreadRail">
+      // The turn spine and the turn index (ThreadComponents.thread_rail/1,
+      // turn_index/1). Landmarks are prompts, helper and council outcomes,
+      // switch dividers and pending asks and holds in #entries. Ticks
+      // rebuild one frame after #entries or #thread-body gain or lose a
+      // child, so .ThreadScroll has restored the reader's place after Show
+      // earlier first, and when a pending object's data-status changes. No
+      // observer watches a subtree, so a streamed delta rebuilds nothing.
+      // The turn in view is the last landmark whose top sits above a line a
+      // quarter down the band under the header, or the last one on screen
+      // at the thread's end. It is found on a scroll frame from the last
+      // one's neighbors, else by binary search. A tick or a row closes the
+      // index, lets .ThreadScroll go (ontic:reveal) and hands the entry to
+      // the one Reveal hook (#rail-reveal), which lands, focuses and
+      // flashes it.
+      const MAX = 80
+      const LANDMARK = ":scope > [data-entry=you], :scope > [data-entry=sent], :scope > [data-entry=system][data-helper], :scope > [data-entry=switch-divider], section[data-pill][data-status=pending]"
+      const words = el => (el?.textContent || "").replace(/\s+/g, " ").trim()
+      export default {
+        mounted() {
+          this.main = document.getElementById("main")
+          this.body = document.getElementById("thread-body")
+          this.entries = document.getElementById("entries")
+          this.top = document.getElementById("thread-top")
+          this.sheet = document.getElementById("turn-index")
+          this.rows = document.getElementById("turn-index-rows")
+          this.protos = document.getElementById("turn-index-proto")?.content
+          this.rail = this.el.querySelector("[data-rail]")
+          this.track = this.el.querySelector("[data-track]")
+          this.peekCard = this.el.querySelector("[data-peek]")
+          if (!this.main || !this.body || !this.entries || !this.protos) return
+          this.marks = []
+          this.tickOf = []
+          this.current = -1
+          this.room = false
+          this.shown = false
+          this.widths = new Map()
+          this.heights = new Map()
+          this.hovers = matchMedia("(hover: hover)")
+          this.queue = () => { this.frame ||= requestAnimationFrame(() => { this.frame = null; this.sync() }) }
+          this.rebuild = () => { this.dirty ||= requestAnimationFrame(() => { this.dirty = null; this.build() }) }
+          this.ro = new ResizeObserver(entries => this.measure(entries))
+          for (const el of [this.main, this.body, this.top]) if (el) this.ro.observe(el)
+          this.mo = new MutationObserver(this.rebuild)
+          this.mo.observe(this.entries, {childList: true})
+          this.mo.observe(this.body, {childList: true})
+          this.held = new MutationObserver(this.rebuild)
+          this.state = new MutationObserver(() => this.index())
+          if (this.sheet) this.state.observe(this.sheet, {attributes: true, attributeFilter: ["data-state"]})
+          const over = e => { const row = e.target.closest?.("[data-i]"); row ? this.peek(row) : this.unpeek() }
+          const pick = e => { const row = e.target.closest?.("[data-i]"); if (row) this.jump(+row.dataset.i) }
+          const choose = e => {
+            const row = e.target.closest?.("[data-i]")
+            if (row) row.dataset.i === "earlier" ? this.earlier() : this.jump(+row.dataset.i)
+          }
+          this.listeners = [
+            [this.main, "scroll", this.queue], [this.track, "pointermove", over],
+            [this.track, "pointerleave", () => this.unpeek()], [this.track, "click", pick],
+            [this.rows, "click", choose],
+          ]
+          for (const [target, type, fun] of this.listeners) target?.addEventListener(type, fun, {passive: true})
+          this.build()
+        },
+        destroyed() {
+          this.ro?.disconnect()
+          this.mo?.disconnect()
+          this.held?.disconnect()
+          this.state?.disconnect()
+          for (const [target, type, fun] of this.listeners || []) target?.removeEventListener(type, fun)
+          if (this.frame) cancelAnimationFrame(this.frame)
+          if (this.dirty) cancelAnimationFrame(this.dirty)
+        },
+        // The spine shows only when the lane's text edge leaves the 24 px
+        // hanging mark (36 px left of it) 32 px clear of #main's left edge
+        // and #main actually scrolls. Only a change of width moves the lane;
+        // a height change queues one sync frame so the spine appears once the
+        // thread overflows and hides again if it stops scrolling.
+        measure(entries) {
+          let moved = false, resized = false
+          for (const e of entries) {
+            const w = e.contentRect.width, h = e.contentRect.height
+            if (e.target === this.top || this.widths.get(e.target) !== w) moved = true
+            if (this.heights.get(e.target) !== h) resized = true
+            this.widths.set(e.target, w)
+            this.heights.set(e.target, h)
+          }
+          if (!moved) {
+            if (resized) this.queue()
+            return
+          }
+          const m = this.main.getBoundingClientRect(), b = this.body.getBoundingClientRect()
+          const edge = b.left + (parseFloat(getComputedStyle(this.body).paddingLeft) || 0)
+          this.band = this.top ? this.top.getBoundingClientRect().bottom : m.top
+          // The track hugs the hung mark's column, 12 px clear of it, so it
+          // reads as the thread's own map; its card follows it. The track
+          // is 28 px wide (w-7), read as a constant since it may be hidden.
+          const x = Math.max(4, Math.round(edge - this.el.getBoundingClientRect().left - 36 - 12 - 28))
+          this.track.style.left = x + "px"
+          this.peekCard.style.left = x + 36 + "px"
+          this.room = edge - m.left - 36 >= 32
+          this.queue()
+        },
+        show(on) {
+          if (on === this.shown) return
+          this.shown = on
+          this.rail.hidden = !on
+          if (!on) this.unpeek()
+        },
+        landmarks() {
+          const marks = []
+          for (const row of this.entries.children) {
+            for (const el of row.querySelectorAll(LANDMARK)) {
+              const entry = el.dataset.entry
+              if (entry === "you") {
+                marks.push({el: row, kind: "you", text: words(el.querySelector("[data-bubble]")), at: el.dataset.stamp || ""})
+              } else if (entry === "sent" || el.hasAttribute("data-helper")) {
+                const mark = el.querySelector("[data-who] [data-mark]")
+                const author = el.dataset.author?.trim() || "Ontic"
+                const text = (el.dataset.preview || words(el.querySelector("[data-sent-body]"))).slice(0, 180)
+                marks.push({el: row, kind: "sent", author, mark, text, at: el.dataset.stamp || ""})
+              } else if (entry === "switch-divider") {
+                const mark = el.querySelector("svg[data-harness]")
+                marks.push({el: row, kind: "switch", harness: el.dataset.harness, mark, text: el.dataset.label || "", at: el.dataset.stamp || ""})
+              } else if (el.id) {
+                marks.push({el, kind: "hold", text: el.dataset.pill || "", at: ""})
+              }
+            }
+          }
+          return marks
+        },
+        build() {
+          this.marks = this.landmarks()
+          const marks = this.marks
+          this.held.disconnect()
+          for (const m of marks) if (m.kind === "hold") this.held.observe(m.el, {attributes: true, attributeFilter: ["data-status"]})
+          // Reserve switches and holds, then human prompts. Spread the
+          // remaining places across deliveries, including the latest one.
+          const keep = new Set(marks.filter(m => m.kind === "switch" || m.kind === "hold"))
+          for (const kind of ["you", "sent"]) {
+            const group = marks.filter(m => m.kind === kind)
+            const slots = Math.min(group.length, MAX - keep.size)
+            for (let i = 0; i < slots; i++) {
+              const fraction = slots === 1 ? 1 : i / (slots - 1)
+              keep.add(group[Math.round(fraction * (group.length - 1))])
+            }
+          }
+          const ticks = []
+          let last = 0
+          this.tickOf = marks.map((m, i) => {
+            if (keep.has(m)) {
+              const row = document.createElement("span")
+              row.className = "o-rail-row group/tick"
+              row.dataset.i = i
+              const tick = document.createElement("i")
+              tick.dataset.kind = m.kind
+              if (m.kind === "sent") tick.className = "origin-left scale-x-50 group-data-current/tick:scale-x-100"
+              if (m.harness) tick.dataset.harness = m.harness
+              row.append(tick)
+              ticks.push(row)
+              last = ticks.length - 1
+            }
+            return last
+          })
+          this.ticks = ticks
+          this.track.replaceChildren(...ticks)
+          this.current = -1
+          this.unpeek()
+          if (this.open()) this.fill()
+          this.queue()
+        },
+        open() { return this.sheet?.dataset.state === "open" },
+        // The landmark in view: the last whose top is above the reading
+        // line, found from the last pick's neighbors before a search.
+        sync() {
+          const s = this.main
+          const scrollable = s.scrollHeight - s.clientHeight > 2
+          this.show(this.room && scrollable && this.marks.length >= 2)
+          if ((!this.shown && !this.open()) || !this.marks.length) return
+          const marks = this.marks, n = marks.length
+          if (!marks[0].el.isConnected) return this.rebuild()
+          const end = s.scrollHeight - s.clientHeight - s.scrollTop < 2
+          const line = end ? window.innerHeight : this.band + (window.innerHeight - this.band) / 4
+          const top = i => marks[i].el.getBoundingClientRect().top
+          const fits = i => i >= 0 && i < n && top(i) <= line && (i + 1 === n || top(i + 1) > line)
+          let i = this.current
+          if (!fits(i)) {
+            if (fits(i + 1)) i += 1
+            else if (fits(i - 1)) i -= 1
+            else {
+              let low = 0, high = n
+              while (low < high) {
+                const mid = (low + high) >> 1
+                if (top(mid) <= line) low = mid + 1
+                else high = mid
+              }
+              i = low - 1
+            }
+          }
+          this.light(i)
+        },
+        light(i) {
+          if (i === this.current) return
+          const was = this.ticks[this.tickOf[this.current]]
+          this.current = i
+          const now = this.ticks[this.tickOf[i]]
+          if (was && was !== now) delete was.dataset.current
+          if (now) now.dataset.current = ""
+          if (this.open()) this.mark()
+        },
+        // The card beside a hovered tick: who or what, its time and its first words.
+        peek(row) {
+          if (!this.hovers.matches) return
+          const m = this.marks[+row.dataset.i]
+          if (!m) return
+          const card = this.peekCard
+          const title = m.author || (m.kind === "you" ? "You" : m.kind === "switch" ? m.text : words(this.proto("hold")))
+          this.put(card, m, title, m.kind === "switch" ? "" : m.text)
+          card.hidden = false
+          const room = this.track.offsetTop + this.track.offsetHeight - card.offsetHeight
+          const y = this.track.offsetTop + row.offsetTop + row.offsetHeight / 2 - card.offsetHeight / 2
+          card.style.top = Math.round(Math.max(this.track.offsetTop, Math.min(room, y))) + "px"
+        },
+        unpeek() { if (this.peekCard) this.peekCard.hidden = true },
+        proto(name) { return this.protos.querySelector(`[data-proto="${name}"]`)?.cloneNode(true) },
+        put(el, m, title, text) {
+          const mark = el.querySelector("[data-slot=mark]")
+          // A switch wears the harness mark its divider already draws, and
+          // what waits the turn diamond; their own prompts need no mark.
+          const glyph = m.kind === "you" ? null : m.mark?.cloneNode(true) || this.proto(m.kind)
+          mark.replaceChildren(...[glyph].filter(Boolean))
+          const head = el.querySelector("[data-slot=title]")
+          if (head) { head.textContent = title; head.hidden = !title; head.dataset.kind = m.kind }
+          const body = el.querySelector("[data-slot=text]")
+          body.textContent = text
+          body.hidden = !text
+          el.querySelector("[data-slot=at]").textContent = m.at
+        },
+        // The index opens: fill its rows and light the turn in view.
+        index() {
+          if (!this.open()) return
+          this.sync()
+          this.fill()
+        },
+        fill() {
+          if (!this.rows) return
+          const rows = []
+          if (document.getElementById("show-earlier")) rows.push(this.row({kind: "earlier", at: ""}, "earlier", "Earlier messages"))
+          this.marks.forEach((m, i) => {
+            const text = m.author ? [m.author, m.text].filter(Boolean).join(" · ") : m.text
+            rows.push(this.row(m, i, m.kind === "switch" ? "Switched to " + m.text : text || "You"))
+          })
+          if (!this.marks.length) rows.push(this.proto("empty"))
+          this.rows.replaceChildren(...rows)
+          this.mark()
+        },
+        row(m, i, text) {
+          // A pending object's row wraps its action and puts its lamp under it.
+          const li = this.proto(m.kind === "hold" ? "hold-row" : "row")
+          const button = li.querySelector("button")
+          button.dataset.i = i
+          this.put(button, m, "", text)
+          return li
+        },
+        // The row of the turn in view carries aria-current, its ink bar,
+        // and sits in view inside the list.
+        mark() {
+          for (const b of this.rows.querySelectorAll("[aria-current]")) b.removeAttribute("aria-current")
+          const now = this.rows.querySelector(`[data-i="${this.current}"]`)
+          if (!now) return
+          now.setAttribute("aria-current", "true")
+          const list = this.rows, li = now.parentElement
+          if (li.offsetTop < list.scrollTop || li.offsetTop + li.offsetHeight > list.scrollTop + list.clientHeight)
+            list.scrollTop = li.offsetTop - list.clientHeight / 2
+        },
+        close() { if (this.open()) this.js().setAttribute(this.sheet, "data-state", "closed") },
+        jump(i) {
+          const m = this.marks[i]
+          if (!m?.el.isConnected || !m.el.id) return
+          this.close()
+          this.unpeek()
+          window.dispatchEvent(new CustomEvent("ontic:reveal"))
+          window.dispatchEvent(new CustomEvent("phx:rail:reveal", {detail: {id: m.el.id}}))
+        },
+        earlier() {
+          this.close()
+          const button = document.getElementById("show-earlier")
+          if (button && !button.disabled) button.click()
+        },
+      }
+    </script>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :class, :any, default: nil
+  attr :rest, :global
+  slot :inner_block, required: true
+
+  defp composer_card(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class={[
+        "flex min-w-0 flex-1 items-end gap-2 rounded-xl border border-edge bg-raised py-1.5 pr-1.5 pl-4 shadow-xs transition-shadow duration-(--o-dur-fast) focus-within:border-focus focus-within:shadow-raise",
+        @class
+      ]}
+      {@rest}
+    >
+      {render_slot(@inner_block)}
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :name, :string, required: true
+  attr :placeholder, :string, required: true
+  attr :class, :any, default: nil
+
+  defp composer_field(assigns) do
+    ~H"""
+    <div id={@id <> "-field"} phx-update="ignore" class={["min-w-0 flex-1 self-center", @class]}>
+      <div id={@id <> "-grow"} class="o-grow text-body" data-value="">
+        <textarea
+          id={@id <> "-input"}
+          name={@name}
+          rows="1"
+          autocomplete="off"
+          placeholder={@placeholder}
+          aria-label={@placeholder}
+          class="block w-full resize-none border-0 bg-transparent text-body text-ink outline-none placeholder:text-graphite focus:ring-0"
+        ></textarea>
+      </div>
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :disabled, :boolean, required: true
+
+  defp composer_send(assigns) do
+    ~H"""
+    <.icon_button
+      id={@id}
+      type="submit"
+      icon="hero-arrow-up-mini"
+      label="Send"
+      tone={:primary}
+      disabled={@disabled}
+      class="offline:pointer-events-none offline:opacity-40"
+    />
+    """
+  end
+end

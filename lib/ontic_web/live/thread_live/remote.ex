@@ -1,0 +1,1339 @@
+defmodule OnticWeb.ThreadLive.Remote do
+  @moduledoc """
+  A live thread on another of the owner's machines
+  (ontic.web.threads.req.remote_thread), both ends of it.
+
+  On the machine that runs the thread, `page/2` reads a page of it the way
+  `OnticWeb.ThreadLive` reads its own (the stored window, the live ring,
+  the queued messages) and `entry_json/1` turns each entry into JSON for
+  `OnticWeb.Peer.OperatorController`'s thread routes: the owner's bubbles,
+  the agent's messages, messages from Ontic or another agent, system lines
+  and each finished turn's evidence line. Holds and asks stay out of the
+  page: they reach the other machine as waiting items in the snapshot.
+
+  On the machine the owner looks from, `/instances/:instance/chat/:slug`
+  (`ThreadLive :remote_show`) keeps its state in `@remote` and its
+  entries in the page's `:entries` stream. `open/3` draws the agent from
+  the peer's snapshot at once, then reads the thread's stream
+  (`Ontic.Fleet.Remote.stream_thread/3`): its first event is the newest
+  page (at most 50 entries), then each new or changed entry and each
+  status change as it happens. A stream that ends reconnects with backoff
+  and starts again from a fresh page, so a reconnect never replays a
+  whole transcript. Show earlier reads the page before the oldest shown.
+
+  The composer sends through `POST .../send`, Stop through `.../stop` and
+  the Run free switch through `.../permission`. The peer's waiting items
+  that the thread's session raised stand in the thread as their objects,
+  decided through Home's `att_` taps (ontic.attention.remote_approvals).
+  While the peer is out of reach a calm strip says so under the header
+  and the composer is off with its reason line; nothing on this machine
+  broke, so it carries no red.
+  """
+  use OnticWeb, :html
+
+  import Phoenix.LiveView,
+    only: [
+      connected?: 1,
+      push_event: 3,
+      put_flash: 3,
+      start_async: 3,
+      stream: 4,
+      stream_insert: 3,
+      stream_insert: 4
+    ]
+
+  import OnticWeb.ThreadComponents,
+    only: [
+      entry: 1,
+      composer: 1,
+      folder: 1,
+      folder_row: 1,
+      permission_toggle: 1,
+      work_row: 1
+    ]
+
+  import OnticWeb.ObjectComponents, only: [home_object: 1]
+  import OnticWeb.ShellComponents, only: [lamp: 1]
+
+  alias Ontic.{Attention, Runtime, Stamp}
+  alias Ontic.Agents.Presence
+  alias Ontic.Attention.Row
+  alias Ontic.Fleet.Remote, as: Fleet
+  alias Ontic.Fleet.Store
+  alias Ontic.Runtime.Inbox
+  alias OnticWeb.ThreadComponents
+  alias OnticWeb.ThreadLive
+  alias OnticWeb.ThreadLive.{Entries, Thread}
+
+  @limit 50
+  @limit_max 200
+  @backoff [1_000, 2_000, 5_000, 15_000, 30_000]
+
+  # The waiting items that stand in a thread where their call ran.
+  @inline ~w(ask tool_hold cross_domain field_change draft)a
+
+  ## The machine that runs the thread
+
+  @doc """
+  A page of the local thread `thread` as another machine reads it: at
+  most `:limit` entries (50 unless given, never over 200) before the
+  `:before` cursor, newest last. Answers the JSON map (`thread`,
+  `entries`, `cursor`, the opaque cursor of the page before it or nil,
+  `status` and `mode`), the `Entries` state its live events go on from,
+  and the live session's id.
+  """
+  @spec page(Thread.t(), keyword()) :: {map(), Entries.t(), String.t() | nil}
+  def page(%Thread{} = thread, opts \\ []) do
+    limit = opts |> Keyword.get(:limit, @limit) |> max(1) |> min(@limit_max)
+    {window, upto} = decode_cursor(opts[:before])
+    id = Runtime.lookup(thread.key)
+    read = read(thread, id, window)
+
+    entries = Enum.flat_map(read.entries, &entry_json/1)
+    upto = min(upto || length(entries), length(entries))
+    from = max(upto - limit, 0)
+
+    cursor =
+      cond do
+        from > 0 -> encode_cursor({window, from})
+        read.cursor != nil -> encode_cursor({read.cursor, nil})
+        true -> nil
+      end
+
+    json = %{
+      "thread" => thread_json(thread, read.session),
+      "entries" => Enum.slice(entries, from, upto - from),
+      "cursor" => cursor,
+      "session_id" => id || (read.session && read.session.id),
+      "status" => read.status && to_string(read.status),
+      "mode" => read.mode && to_string(read.mode)
+    }
+
+    {json, read.state, id}
+  end
+
+  # What the thread holds: the stored window at `window` (nil for the
+  # newest) and, for the newest, the live session's ring and queued
+  # messages, as ThreadLive's own history read builds them.
+  defp read(thread, id, window) do
+    session = session(thread, id)
+
+    info =
+      with true <- window == nil and is_binary(id) and session != nil,
+           true <- session.status != :ended,
+           %{} = info <- Runtime.info(id) do
+        info
+      else
+        _none -> nil
+      end
+
+    live? = is_map(info)
+    page = Thread.window(session, window, nil)
+    chain = Thread.resume_chain(session)
+    before = ThreadLive.window_offset(session, page, chain)
+    history = ThreadLive.prompt_senders(page.messages, chain)
+    ring = if live?, do: info.ring, else: []
+    running = ThreadLive.running_prompt(session, info, chain)
+
+    holds = if session, do: Thread.holds(chain, page.messages, ring, thread: thread), else: []
+
+    work =
+      if live?,
+        do: %{live: Map.get(info, :work, []), finished: Map.get(info, :finished_work, [])},
+        else: %{live: [], finished: []}
+
+    {entries, state} =
+      Entries.reattach(history, ring, running && running - before, holds, before, work)
+
+    working = live? and info.status in [:running, :waiting]
+
+    queued =
+      if live? do
+        for row <- Inbox.waiting(id), row.by == :owner, is_binary(row.text) do
+          %{
+            id: "you-" <> row.message_id,
+            type: :you,
+            message_id: row.message_id,
+            text: row.text,
+            at: row.inserted_at,
+            queued: working
+          }
+        end
+      else
+        []
+      end
+
+    %{
+      entries: entries ++ queued,
+      session: session,
+      cursor: page.cursor,
+      state: if(live?, do: %{state | seq: max(state.seq, info.seq)}, else: state),
+      status: if(live?, do: info.status, else: session && session.status == :ended && :ended),
+      mode: live? && Map.get(info, :mode)
+    }
+  end
+
+  @doc "The session the thread's page shows: the live one, `id`, or its newest."
+  @spec session(Thread.t(), String.t() | nil) :: Ontic.Sessions.Session.t() | nil
+  def session(_thread, id) when is_binary(id), do: Thread.session(id)
+  def session(%Thread{kind: :helper} = thread, nil), do: Thread.session(thread.slug)
+  def session(thread, nil), do: Thread.history_session(thread)
+
+  @doc "What the other machine draws in the thread's header, with `session`'s folder."
+  @spec thread_json(Thread.t(), Ontic.Sessions.Session.t() | nil) :: map()
+  def thread_json(%Thread{} = thread, session) do
+    runs = thread.runs || %{}
+    permission = permission(thread)
+    fixed = Runtime.Session.fixed_permission(session && session.id, runs[:harness])
+    locked = not is_nil(fixed)
+
+    free =
+      if session && session.status != :ended,
+        do: fixed == :run_free,
+        else: permission == "run_free"
+
+    %{
+      "slug" => thread.slug,
+      "kind" => to_string(thread.kind),
+      "name" => Thread.title(thread),
+      "helper_label" => if(thread.kind == :helper, do: thread.name),
+      "ref" => thread.ref,
+      "mark" => mark_json(thread.mark),
+      "harness" => runs[:harness] && to_string(runs[:harness]),
+      "model" => runs[:model],
+      "profile" => runs[:profile],
+      "domain" => runs[:domain] && to_string(runs[:domain]),
+      "permission" => permission,
+      "permission_locked" => locked,
+      "permission_lock_reason" => if(locked, do: ThreadComponents.permission_lock_reason(free)),
+      "cwd" => Thread.cwd(thread, session)
+    }
+  end
+
+  defp permission(%Thread{version: %{permission: _} = version}),
+    do: to_string(ThreadComponents.displayed_permission(version))
+
+  defp permission(%Thread{runs: %{permission: _} = runs}),
+    do: to_string(ThreadComponents.displayed_permission(runs))
+
+  defp permission(_thread), do: nil
+
+  defp mark_json(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
+  defp mark_json(_tile), do: nil
+
+  @doc """
+  An entry as the other machine draws it, or nothing for an entry it
+  leaves out (a day line, a chart, a council, a hold, which arrives as a
+  waiting item).
+  """
+  @spec entry_json(map()) :: [map()]
+  def entry_json(%{type: :you} = entry),
+    do: [
+      base(entry, "you")
+      |> Map.merge(%{
+        "text" => entry.text,
+        "queued" => Map.get(entry, :queued, false),
+        "message_id" => entry[:message_id]
+      })
+    ]
+
+  def entry_json(%{type: :agent} = entry),
+    do: [
+      base(entry, "agent")
+      |> Map.merge(%{
+        "text" => entry.text,
+        "head" => Map.get(entry, :head?, false) == true,
+        "done" => Map.get(entry, :done, true) != false
+      })
+    ]
+
+  def entry_json(%{type: :sent, sender: sender} = entry),
+    do: [
+      base(entry, "sent")
+      |> Map.merge(%{
+        "text" => entry.text,
+        "sender" => %{
+          "by" => to_string(sender[:by] || :system),
+          "name" => sender[:name],
+          "instance" => sender[:instance],
+          "session_id" => sender[:session_id],
+          "via" => sender[:via]
+        }
+      })
+    ]
+
+  def entry_json(%{type: :system, text: text} = entry) when is_binary(text),
+    do: [Map.put(base(entry, "system"), "text", text)]
+
+  def entry_json(%{type: :run} = run) do
+    label =
+      case Entries.tally(run) do
+        nil ->
+          run[:command] && "Ran /#{run.command}"
+
+        tally ->
+          "#{if run[:command], do: "Ran /#{run.command} · "}#{ThreadComponents.evidence_label(tally)}"
+      end
+
+    if label || run[:head?],
+      do: [base(run, "run") |> Map.merge(%{"head" => run[:head?] == true, "label" => label})],
+      else: []
+  end
+
+  def entry_json(_entry), do: []
+
+  defp base(entry, type), do: %{"id" => entry.id, "type" => type, "at" => entry[:at]}
+
+  @doc "Folds one stamped session event into `state`: the entries it adds or changes, as JSON."
+  @spec step(Entries.t(), map()) :: {Entries.t(), [map()]}
+  def step(state, stamped) do
+    {state, changed} = Entries.step(state, stamped)
+    {state, Enum.flat_map(changed, &entry_json/1)}
+  end
+
+  @doc "Ends the open turn in `state` as the session goes idle: its run and closed messages."
+  @spec finish(Entries.t()) :: {Entries.t(), [map()]}
+  def finish(state) do
+    {state, changed} = Entries.finish(state, DateTime.utc_now())
+    {state, Enum.flat_map(changed, &entry_json/1)}
+  end
+
+  @doc "What the work row says while a turn runs: what the agent does now, and whether it waits."
+  @spec live(Entries.t()) :: map()
+  def live(state) do
+    live = Entries.live(state)
+    %{"text" => live.text, "waiting" => live.waiting? == true}
+  end
+
+  defp encode_cursor(cursor),
+    do: cursor |> :erlang.term_to_binary() |> Base.url_encode64(padding: false)
+
+  defp decode_cursor(text) when is_binary(text) and text != "" do
+    with {:ok, binary} <- Base.url_decode64(text, padding: false),
+         {window, upto} when is_nil(upto) or is_integer(upto) <-
+           :erlang.binary_to_term(binary, [:safe]) do
+      {window, upto}
+    else
+      _bad -> {nil, nil}
+    end
+  rescue
+    ArgumentError -> {nil, nil}
+  end
+
+  defp decode_cursor(_none), do: {nil, nil}
+
+  ## The machine the owner looks from
+
+  @doc """
+  Opens the peer `instance`'s thread `slug` on the page: draws its agent
+  from the snapshot at once and, on a connected page, opens its stream.
+  """
+  @spec open(Phoenix.LiveView.Socket.t(), String.t(), String.t()) :: Phoenix.LiveView.Socket.t()
+  def open(socket, instance, slug) do
+    agent = Enum.find(Fleet.agents(), &(&1.instance == instance and &1.slug == slug))
+
+    remote = %{
+      decisions: %{},
+      instance: instance,
+      slug: slug,
+      key: Fleet.key(instance, slug),
+      thread: seed(agent, slug),
+      session_id: agent && agent.session_id,
+      presence: (agent && agent.presence) || :off,
+      status: nil,
+      mode: nil,
+      cursor: nil,
+      loaded: false,
+      earlier: false,
+      ref: nil,
+      pid: nil,
+      buffer: "",
+      attempt: 0,
+      retry: nil,
+      offline: Fleet.down?(Store.get(instance) || %{}),
+      live: nil,
+      info: false,
+      usage: false,
+      selected_profile: nil,
+      usage_reveal: 0,
+      turn_at: nil,
+      error: nil
+    }
+
+    socket =
+      socket
+      |> assign(remote: remote, path: Fleet.thread_path(instance, slug))
+      |> OnticWeb.Live.Shell.refocus_usage()
+      |> refresh_worker()
+      |> stream(:entries, [], reset: true)
+
+    if connected?(socket), do: connect(socket), else: socket
+  end
+
+  # The header's facts from the snapshot, until the stream's page names them.
+  defp seed(nil, slug),
+    do: %{name: slug, kind: :chat, ref: nil, mark: :unknown, runs: %{}, permission: nil}
+
+  defp seed(agent, _slug),
+    do: %{
+      name: agent.name,
+      kind: if(agent.ref, do: :worker, else: :chat),
+      ref: agent.ref,
+      mark: agent.mark || :unknown,
+      runs: %{harness: agent.harness},
+      permission: nil,
+      domain: agent.domain
+    }
+
+  @doc "Leaves the remote thread: closes its stream. A page with none is unchanged."
+  @spec close(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def close(%{assigns: %{remote: %{} = remote}} = socket) do
+    stop_stream(remote)
+    if remote.retry, do: Process.cancel_timer(remote.retry)
+    assign(socket, remote: nil)
+  end
+
+  def close(socket), do: socket
+
+  defp stop_stream(%{pid: pid}) when is_pid(pid) do
+    Process.unlink(pid)
+    Process.exit(pid, :kill)
+  end
+
+  defp stop_stream(_remote), do: :ok
+
+  defp connect(%{assigns: %{remote: remote}} = socket) do
+    case Fleet.stream_thread(remote.instance, remote.slug) do
+      {:ok, ref, pid} ->
+        put(socket, ref: ref, pid: pid, buffer: "", retry: nil)
+
+      {:error, _offline} ->
+        socket |> put(offline: true, ref: nil, pid: nil) |> reconnect_later()
+    end
+  end
+
+  defp reconnect_later(%{assigns: %{remote: remote}} = socket) do
+    backoff = Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :thread_backoff, @backoff)
+    delay = Enum.at(backoff, min(remote.attempt, length(backoff) - 1))
+    timer = Process.send_after(self(), {:remote_reconnect, remote.key}, delay)
+    put(socket, retry: timer, attempt: remote.attempt + 1)
+  end
+
+  defp refresh_worker(%{assigns: %{remote: remote}} = socket) do
+    worker =
+      with %{kind: :worker, ref: ref} when is_binary(ref) <- remote.thread,
+           %{} = worker <- Fleet.worker(remote.instance, ref),
+           true <- Fleet.in_focus?(worker.domain, socket.assigns.domain_focus) do
+        worker
+      else
+        _ -> nil
+      end
+
+    put(socket, worker: worker)
+  end
+
+  defp put(socket, fields),
+    do: assign(socket, remote: Map.merge(socket.assigns.remote, Map.new(fields)))
+
+  ## Messages
+
+  @doc "Handles a message the remote thread's page gets."
+  @spec handle_info(term(), Phoenix.LiveView.Socket.t()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  def handle_info(
+        {:remote_thread, ref, {:data, data}},
+        %{assigns: %{remote: %{ref: ref}}} = socket
+      ) do
+    {events, rest} = Fleet.parse_events(socket.assigns.remote.buffer <> data)
+    socket = put(socket, buffer: rest)
+    {:noreply, Enum.reduce(events, socket, &on_event/2)}
+  end
+
+  # The stream ended: back on a fresh page after the backoff.
+  def handle_info(
+        {:remote_thread, ref, {:closed, _why}},
+        %{assigns: %{remote: %{ref: ref}}} = socket
+      ),
+      do: {:noreply, socket |> put(ref: nil, pid: nil) |> reconnect_later()}
+
+  def handle_info({:remote_thread, _old, _payload}, socket), do: {:noreply, socket}
+
+  def handle_info({:remote_reconnect, key}, %{assigns: %{remote: %{key: key}}} = socket),
+    do: {:noreply, socket |> put(retry: nil) |> connect()}
+
+  # A peer that comes back or drops out moves the strip at once.
+  def handle_info({:domain_focus_changed, _focus}, socket), do: {:noreply, refresh_worker(socket)}
+
+  def handle_info(:fleet_refreshed, %{assigns: %{remote: remote}} = socket) do
+    peer = Store.get(remote.instance)
+    offline = Fleet.down?(peer || %{})
+
+    socket =
+      cond do
+        offline ->
+          put(socket, offline: true)
+
+        remote.offline and remote.pid == nil ->
+          socket |> cancel_retry() |> put(attempt: 0) |> connect()
+
+        true ->
+          socket
+      end
+
+    {:noreply, refresh_worker(socket)}
+  end
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp cancel_retry(%{assigns: %{remote: %{retry: nil}}} = socket), do: socket
+
+  defp cancel_retry(%{assigns: %{remote: %{retry: timer}}} = socket) do
+    Process.cancel_timer(timer)
+    put(socket, retry: nil)
+  end
+
+  defp on_event({"page", page}, socket) do
+    entries = page |> Map.get("entries", []) |> decode_entries(socket)
+
+    socket
+    |> put(
+      thread: thread(page["thread"], socket.assigns.remote.thread),
+      cursor: page["cursor"],
+      loaded: true,
+      offline: false,
+      attempt: 0,
+      error: nil
+    )
+    |> refresh_worker()
+    |> status(page)
+    |> stream(:entries, entries, reset: true)
+  end
+
+  defp on_event({"entries", %{"entries" => entries} = data}, socket) do
+    socket = if data["live"], do: put(socket, live: data["live"]), else: socket
+
+    entries
+    |> decode_entries(socket)
+    |> Enum.reduce(socket, &stream_insert(&2, :entries, &1))
+  end
+
+  defp on_event({"status", data}, socket), do: status(socket, data)
+
+  defp on_event({"unsaid", %{"message_id" => mid}}, socket),
+    do: Phoenix.LiveView.stream_delete_by_dom_id(socket, :entries, "entry-you-" <> mid)
+
+  defp on_event({"thread", data}, socket),
+    do: socket |> put(thread: thread(data, socket.assigns.remote.thread)) |> refresh_worker()
+
+  defp on_event(_event, socket), do: socket
+
+  defp status(socket, data) do
+    remote = socket.assigns.remote
+    status = atom(data["status"], [:starting, :idle, :running, :waiting, :ended])
+    mode = atom(data["mode"], [:ask, :run_free, :gate_answered]) || remote.mode
+    running? = status in [:running, :waiting]
+
+    put(socket,
+      status: status,
+      session_id: data["session_id"] || remote.session_id,
+      mode: mode,
+      live: if(running?, do: data["live"] || remote.live),
+      turn_at: if(running?, do: remote.turn_at || DateTime.utc_now()),
+      presence: presence(status, remote.presence)
+    )
+  end
+
+  defp presence(:running, _was), do: :working
+  defp presence(:starting, _was), do: :working
+  defp presence(:waiting, _was), do: :waiting
+  defp presence(:idle, _was), do: :idle
+  defp presence(_status, was), do: was
+
+  defp thread(%{} = json, was) do
+    %{
+      name: json["name"] || was.name,
+      helper_label: json["helper_label"],
+      kind: atom(json["kind"], [:chat, :worker, :helper]) || was.kind,
+      ref: json["ref"],
+      mark: Fleet.mark_of(json["mark"]) || was.mark,
+      runs: %{
+        harness: atom(json["harness"], [:claude, :codex, :antigravity, :grok]),
+        model: json["model"],
+        profile: json["profile"],
+        domain: atom(json["domain"], [:work, :personal])
+      },
+      permission: atom(json["permission"], [:ask, :run_free]),
+      permission_locked: json["permission_locked"] == true,
+      permission_lock_reason: json["permission_lock_reason"],
+      cwd: cwd(json["cwd"]),
+      domain: atom(json["domain"], [:work, :personal]) || was[:domain]
+    }
+  end
+
+  defp thread(_json, was), do: was
+
+  # nil from a machine whose Ontic does not send it yet.
+  defp cwd("/" <> _ = cwd), do: cwd
+  defp cwd(_none), do: nil
+
+  # A peer's entries as the thread's components draw them. A sender on
+  # the peer itself reads as on that machine, and opens its session there.
+  defp decode_entries(entries, socket) do
+    instance = socket.assigns.remote.instance
+
+    for %{"id" => id, "type" => type} = json <- entries,
+        is_binary(id),
+        entry = decode(type, json, instance),
+        do: entry
+  end
+
+  defp decode("you", json, _instance),
+    do: %{
+      id: json["id"],
+      type: :you,
+      text: json["text"] || "",
+      at: time(json["at"]),
+      queued: json["queued"] == true,
+      message_id: json["message_id"] || json["id"]
+    }
+
+  defp decode("agent", json, _instance),
+    do: %{
+      id: json["id"],
+      type: :agent,
+      text: json["text"] || "",
+      at: time(json["at"]),
+      head?: json["head"] == true,
+      done: json["done"] != false,
+      streaming: json["done"] == false
+    }
+
+  defp decode("sent", %{"sender" => %{} = sender} = json, instance) do
+    by = if sender["by"] == "peer", do: :peer, else: :system
+
+    %{
+      id: json["id"],
+      type: :sent,
+      text: json["text"] || "",
+      at: time(json["at"]),
+      mark: if(by == :peer, do: :unknown, else: :system),
+      sender: %{
+        by: by,
+        name: sender["name"],
+        via: if(sender["via"] != "helpers.answer", do: sender["via"]),
+        session_id: sender["session_id"],
+        instance: if(by == :peer, do: sender["instance"] || instance)
+      }
+    }
+  end
+
+  defp decode("system", json, _instance),
+    do: %{id: json["id"], type: :system, text: json["text"] || "", at: time(json["at"])}
+
+  defp decode("run", json, _instance),
+    do: %{
+      id: json["id"],
+      type: :remote_run,
+      label: json["label"],
+      head?: json["head"] == true,
+      at: time(json["at"])
+    }
+
+  defp decode(_type, _json, _instance), do: nil
+
+  ## Taps
+
+  @doc "Handles a tap on the remote thread's page."
+  @spec handle_event(String.t(), map(), Phoenix.LiveView.Socket.t()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  def handle_event("send", %{"text" => text, "message_id" => mid}, socket)
+      when is_binary(text) and is_binary(mid) and mid != "" do
+    remote = socket.assigns.remote
+
+    cond do
+      String.trim(text) == "" ->
+        {:noreply, socket}
+
+      remote.offline ->
+        {:noreply, put(socket, error: offline_line(remote.instance))}
+
+      true ->
+        entry = %{
+          id: "you-" <> mid,
+          provisional: true,
+          type: :you,
+          message_id: mid,
+          text: text,
+          at: DateTime.utc_now(),
+          queued: remote.status in [:running, :waiting]
+        }
+
+        {instance, slug} = {remote.instance, remote.slug}
+
+        {:noreply,
+         socket
+         |> put(error: nil)
+         |> stream_insert(:entries, entry)
+         |> start_async({:remote, :send, mid}, fn ->
+           Fleet.thread_action(instance, slug, :send, %{"text" => text, "message_id" => mid})
+         end)}
+    end
+  end
+
+  def handle_event("cancel_queued", %{"message_id" => mid}, socket) when is_binary(mid),
+    do: {:noreply, action(socket, :cancel, %{"message_id" => mid})}
+
+  def handle_event("stop", _params, socket), do: {:noreply, action(socket, :stop, %{})}
+
+  def handle_event(
+        "pick_permission",
+        _params,
+        %{assigns: %{remote: %{thread: %{permission_locked: true}}}} = socket
+      ),
+      do: {:noreply, socket}
+
+  def handle_event("pick_permission", %{"permission" => value}, socket)
+      when value in ~w(run_free ask) do
+    {:noreply, action(socket, :permission, %{"permission" => value})}
+  end
+
+  def handle_event("show_earlier", _params, %{assigns: %{remote: %{cursor: cursor}}} = socket)
+      when is_binary(cursor) do
+    %{instance: instance, slug: slug} = socket.assigns.remote
+
+    {:noreply,
+     socket
+     |> put(earlier: true)
+     |> start_async({:remote, :earlier, cursor}, fn ->
+       Fleet.get_thread(instance, slug, before: cursor, limit: @limit)
+     end)}
+  end
+
+  def handle_event("inspect_tab", %{"tab" => "usage", "profile" => key}, socket) do
+    socket =
+      put(socket,
+        usage: true,
+        selected_profile: key,
+        usage_reveal: System.unique_integer(),
+        info: false
+      )
+
+    {:noreply, ThreadLive.maybe_refresh_quota(socket)}
+  end
+
+  def handle_event("close_inspector", _, socket), do: {:noreply, put(socket, usage: false)}
+
+  def handle_event("info", _params, %{assigns: %{remote: remote}} = socket),
+    do: {:noreply, put(socket, info: not remote.info, usage: false)}
+
+  def handle_event("close_info", _params, socket), do: {:noreply, put(socket, info: false)}
+
+  def handle_event("end_session", _params, socket),
+    do: {:noreply, socket |> put(info: false) |> action(:end, %{})}
+
+  def handle_event("remote_" <> action, %{"instance" => name, "ticket" => ref}, socket)
+      when action in ~w(stop retry start_now) do
+    with %{instance: ^name, ref: ^ref, down: false} = worker <- socket.assigns.remote.worker,
+         true <- Fleet.in_focus?(worker.domain, socket.assigns.domain_focus) do
+      {:noreply, OnticWeb.WorkerCards.operate(socket, name, action, ref)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("remote_retry", _params, %{assigns: %{remote: remote}} = socket) do
+    _ = Ontic.Fleet.Peer.retry(remote.instance)
+    {:noreply, socket |> cancel_retry() |> put(attempt: 0) |> stop_and_connect()}
+  end
+
+  def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp stop_and_connect(%{assigns: %{remote: remote}} = socket) do
+    stop_stream(remote)
+    socket |> put(ref: nil, pid: nil) |> connect()
+  end
+
+  defp action(%{assigns: %{remote: %{offline: true} = remote}} = socket, _action, _body),
+    do: put_flash(socket, :error, offline_line(remote.instance))
+
+  defp action(socket, action, body) do
+    %{instance: instance, slug: slug} = socket.assigns.remote
+
+    key = if action == :cancel, do: {socket.assigns.remote.key, body["message_id"]}
+
+    start_async(socket, {:remote, action, key}, fn ->
+      Fleet.thread_action(instance, slug, action, body)
+    end)
+  end
+
+  @doc "Handles the answer of a call the remote thread's page made."
+  @spec handle_async(term(), term(), Phoenix.LiveView.Socket.t()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  def handle_async({:remote, :send, mid}, {:ok, {:ok, _answer}}, socket),
+    do: {:noreply, push_event(socket, "composer:sent", %{message_id: mid})}
+
+  def handle_async({:remote, :send, mid}, result, socket) do
+    {:noreply,
+     socket
+     |> Phoenix.LiveView.stream_delete_by_dom_id(:entries, "entry-you-" <> mid)
+     |> push_event("composer:refused", %{message_id: mid})
+     |> put(error: refused(result, socket.assigns.remote.instance))}
+  end
+
+  def handle_async(
+        {:remote, :earlier, cursor},
+        {:ok, {:ok, page}},
+        %{assigns: %{remote: %{cursor: cursor}}} = socket
+      ) do
+    entries = page |> Map.get("entries", []) |> decode_entries(socket)
+
+    socket =
+      entries
+      |> Enum.reverse()
+      |> Enum.reduce(socket, &stream_insert(&2, :entries, &1, at: 0))
+
+    {:noreply, put(socket, cursor: page["cursor"], earlier: false)}
+  end
+
+  def handle_async({:remote, :earlier, _cursor}, result, socket) do
+    socket = put(socket, earlier: false)
+
+    case result do
+      {:ok, {:ok, _stale}} ->
+        {:noreply, socket}
+
+      _failed ->
+        {:noreply, put_flash(socket, :error, refused(result, socket.assigns.remote.instance))}
+    end
+  end
+
+  def handle_async({:remote, :cancel, {key, _}}, _, socket)
+      when socket.assigns.remote == nil or socket.assigns.remote.key != key,
+      do: {:noreply, socket}
+
+  def handle_async(
+        {:remote, :cancel, {key, mid}},
+        {:ok, {:ok, %{"outcome" => "cancelled", "text" => text}}},
+        %{assigns: %{remote: %{key: key}}} = socket
+      ) do
+    thread = "peer:" <> key
+
+    {:noreply,
+     socket
+     |> Phoenix.LiveView.stream_delete_by_dom_id(:entries, "entry-you-" <> mid)
+     |> push_event("composer:restore", %{thread: thread, text: text})}
+  end
+
+  def handle_async({:remote, :cancel, _}, {:ok, {:ok, %{"outcome" => "gone"}}}, socket),
+    do: {:noreply, put_flash(socket, :info, "That message is no longer queued.")}
+
+  def handle_async({:remote, :permission, _}, {:ok, {:ok, answer}}, socket) do
+    remote = socket.assigns.remote
+    permission = atom(answer["permission"], [:ask, :run_free])
+    mode = atom(answer["mode"], [:ask, :run_free, :gate_answered])
+
+    {:noreply,
+     put(socket,
+       thread: %{remote.thread | permission: permission || remote.thread.permission},
+       mode: mode || remote.mode
+     )}
+  end
+
+  def handle_async({:remote, action, _}, {:ok, {:ok, _answer}}, socket)
+      when action in [:stop, :end],
+      do: {:noreply, socket}
+
+  def handle_async({:remote, _action, _}, result, socket),
+    do: {:noreply, put_flash(socket, :error, refused(result, socket.assigns.remote.instance))}
+
+  defp refused({:ok, {:error, reason}}, instance), do: refused_text(reason, instance)
+  defp refused(_exit, instance), do: refused_text(:timeout, instance)
+
+  defp refused_text(reason, instance) when reason in [:offline, :timeout],
+    do: "#{instance} did not answer, so nothing was sent. Try again once it is back."
+
+  defp refused_text(:updating, instance),
+    do: "#{instance} is updating to a newer release. Try again in a minute."
+
+  defp refused_text({:refused, text}, _instance) when is_binary(text), do: text
+  defp refused_text(_reason, instance), do: "#{instance} did not take that. Try again."
+
+  defp offline_line(instance),
+    do: "#{instance} is offline. Your text stays here until it is back."
+
+  ## Reading values
+
+  defp atom(value, allowed) when is_binary(value),
+    do: Enum.find(allowed, &(Atom.to_string(&1) == value))
+
+  defp atom(_value, _allowed), do: nil
+
+  defp time(text) when is_binary(text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _offset} -> at
+      _other -> nil
+    end
+  end
+
+  defp time(_none), do: nil
+
+  ## The page
+
+  @doc """
+  The waiting items of the peer that stand in this thread: the asks,
+  holds and sign-offs from the snapshot that its session raised, each
+  drawn as its object. The session decides, never the name: a worker's
+  hold reads "The bw-ev4 worker" and a project thread's its PM's name.
+  """
+  @spec holds(Attention.t() | nil, map()) :: [Row.t()]
+  def holds(%{rows: rows}, %{instance: instance, session_id: id}) when is_binary(id) do
+    for %Row{source: :peer, kind: kind, data: %{instance: ^instance, session_id: ^id}} = row <-
+          rows,
+        kind in @inline,
+        do: row
+  end
+
+  def holds(_attention, _remote), do: []
+
+  @doc "Whether the quiet note shows: a personal thread opened on a work-only host."
+  @spec note?(map()) :: boolean()
+  def note?(%{thread: thread}),
+    do: thread[:domain] == :personal and Ontic.Instances.work_default?()
+
+  @doc "The remote thread's page."
+  def render(assigns) do
+    remote = assigns.remote
+
+    holds = holds(assigns[:attention], remote)
+
+    # A pending hold wins, as on every page: the thread waits on the owner.
+    assigns =
+      assign(assigns,
+        holds: holds,
+        presence: if(holds != [], do: :waiting, else: remote.presence),
+        running: remote.status in [:running, :waiting],
+        permission?: remote.thread.kind in [:chat, :helper] and remote.thread.permission != nil
+      )
+
+    ~H"""
+    <Layouts.app
+      chief_pick={@chief_pick}
+      chords={@chords}
+      flash={@flash}
+      look={@look}
+      nav_active={@nav_active}
+      current_path={@current_path}
+      threads={@threads}
+      waiting={@waiting}
+      dock={:composer}
+    >
+      <:overlays>
+        <.sheet
+          :if={@remote.usage}
+          id="thread-inspector"
+          class="o-inspector"
+          keep="#usage-rings, #toolbar-rings"
+          desk={:drawer}
+          pad={false}
+          detents={[:large]}
+          close="close_inspector"
+          role="dialog"
+          aria-label="Inspector"
+        >
+          <div class="flex shrink-0 items-center justify-between px-3">
+            <h2 id="inspector-title" class="text-body font-semibold">Usage on this machine</h2>
+            <.icon_button
+              id="inspector-close"
+              label="Close"
+              icon="hero-x-mark"
+              phx-click="close_inspector"
+            />
+          </div>
+          <OnticWeb.Inspector.usage
+            now={@usage_now}
+            profiles={@visible_profiles}
+            selected={@remote.selected_profile}
+            reveal={@remote.usage_reveal}
+          />
+        </.sheet>
+        <.remote_info
+          :if={@remote.info}
+          profiles={@visible_profiles}
+          remote={@remote}
+          presence={@presence}
+          permission?={@permission?}
+        />
+      </:overlays>
+      <div
+        id="thread"
+        data-instance={@remote.instance}
+        data-inspector-open={@remote.usage}
+        class="flex min-h-full flex-col"
+      >
+        <div id="thread-top" data-band="top" class="sticky top-0 layer-header">
+          <.remote_header
+            remote={@remote}
+            presence={@presence}
+            permission?={@permission?}
+          />
+          <OnticWeb.WorkerComponents.thread_worker :if={@remote.worker} identity={@remote.worker.key}>
+            <OnticWeb.WorkerComponents.remote_worker_object worker={@remote.worker} in_thread />
+          </OnticWeb.WorkerComponents.thread_worker>
+        </div>
+        <section
+          :if={@remote.offline}
+          id="remote-offline"
+          role="status"
+          data-instance={@remote.instance}
+          class="mx-auto mt-3 grid w-full max-w-(--o-layout-column) gap-2 px-4 desk:px-6"
+        >
+          <div class="flex flex-col gap-2 rounded-obj border border-line bg-raised px-4 py-3 desk:flex-row desk:items-center desk:gap-3">
+            <div class="flex min-w-0 flex-1 items-baseline gap-3">
+              <.lamp id="remote-offline-lamp" kind="quiet" variant={:text} class="shrink-0">
+                Offline
+              </.lamp>
+              <p id="remote-offline-words" class="min-w-0 text-body-sm text-ink">
+                Can't reach {@remote.instance}. Running turns keep going there.
+              </p>
+            </div>
+            <.button
+              id="remote-retry"
+              type="button"
+              size="sm"
+              intent={:secondary}
+              phx-click="remote_retry"
+              class="self-start desk:self-auto"
+            >
+              <.icon name="hero-arrow-path-mini" class="size-4" /> Retry {@remote.instance}
+            </.button>
+          </div>
+        </section>
+        <div id="thread-cols" class="grid flex-1 grid-cols-1">
+          <div id="thread-col" class="flex min-w-0 flex-col">
+            <div
+              id="thread-body"
+              phx-hook="OnticWeb.ThreadLive.ThreadScroll"
+              data-thread={"peer:" <> @remote.key}
+              data-earlier="0"
+              data-history-seq={if(@remote.loaded, do: "1", else: "0")}
+              data-loading={to_string(!@remote.loaded && !@remote.offline)}
+              data-centered="false"
+              data-rejoining="false"
+              class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-2 desk:px-6"
+            >
+              <p
+                :if={!@remote.loaded && !@remote.offline}
+                id="loading-history"
+                role="status"
+                class="flex items-center gap-2 text-meta text-graphite"
+              >
+                <.spinner size="sm" /> Loading messages from {@remote.instance}
+              </p>
+              <div :if={@remote.cursor} class="flex justify-center pb-3">
+                <.button
+                  id="show-earlier"
+                  type="button"
+                  intent={:secondary}
+                  phx-click="show_earlier"
+                  disabled={@remote.earlier}
+                  aria-busy={to_string(@remote.earlier)}
+                >
+                  <.spinner :if={@remote.earlier} size="sm" /> Show earlier
+                </.button>
+              </div>
+              <%!-- The peer reader has only the actions on each message. --%>
+              <div
+                id="entries"
+                phx-update="stream"
+                data-no-menu
+                data-thread-ready={if(!@remote.loaded && !@remote.offline, do: "false", else: "true")}
+                class="grid grid-cols-1"
+              >
+                <div
+                  :for={{dom_id, entry} <- @streams.entries}
+                  id={dom_id}
+                  data-provisional={entry[:provisional]}
+                  class="min-w-0"
+                >
+                  <.run_line :if={entry.type == :remote_run} entry={entry} thread={@remote.thread} />
+                  <.entry :if={entry.type != :remote_run} entry={entry} thread={@remote.thread} />
+                </div>
+              </div>
+              <div id="thread-pending" phx-update="ignore"></div>
+              <div :if={@holds != []} id="remote-holds" class="grid gap-3 pt-(--o-gap-block)">
+                <.home_object
+                  :for={row <- @holds}
+                  row={row}
+                  open
+                  name={@home_names[row.id]}
+                  decision={
+                    if is_reference(@remote.decisions[row.id]),
+                      do: :sending,
+                      else: @remote.decisions[row.id]
+                  }
+                  down={@remote.offline or Attention.down?(@attention, row)}
+                  now={nil}
+                />
+              </div>
+              <.work_row
+                :if={@running && @remote.loaded}
+                live={work_line(@remote)}
+                waiting={@remote.status == :waiting}
+                since={@remote.turn_at}
+              />
+              <div id="thread-end" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
+            </div>
+            <ThreadLive.return_live running={@running && @remote.status == :running} />
+            <%!-- The composer comes with the page, which names the agent
+                 its placeholder reads. --%>
+            <.composer
+              :if={@remote.loaded or @remote.offline}
+              slug={"peer:" <> @remote.key}
+              running={@running}
+              placeholder={"Message #{@remote.thread.name}"}
+              error={@remote.error}
+              waiting={@waiting}
+              off={if(@remote.offline, do: "Send is off until #{@remote.instance} is back.")}
+            />
+          </div>
+        </div>
+      </div>
+    </Layouts.app>
+    """
+  end
+
+  defp work_line(%{live: %{"text" => text} = live}) when is_binary(text),
+    do: %{text: text, call: nil, waiting?: live["waiting"] == true}
+
+  defp work_line(_remote), do: %{text: Presence.word(:working), call: nil, waiting?: false}
+
+  attr :remote, :map, required: true
+  attr :presence, :atom, required: true
+  attr :permission?, :boolean, required: true
+
+  defp remote_header(assigns) do
+    helper_label = assigns.remote.thread[:helper_label]
+
+    assigns =
+      assign(assigns,
+        helper_label: helper_label,
+        helper_model?: helper_label not in [nil, assigns.remote.thread.name]
+      )
+
+    ~H"""
+    <%!-- On the phone the side padding matches the local thread header's, so
+    Waiting on you and the machine name fit on one line. --%>
+    <header
+      id="thread-header"
+      class="flex min-h-(--o-row-lg) items-center gap-1.5 border-b border-line bg-glass px-2 py-2 backdrop-blur-lg desk:gap-3 desk:px-6 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
+    >
+      <.link
+        navigate="/threads"
+        id="thread-back"
+        class="-ml-1 flex min-h-(--o-hit) min-w-(--o-hit) shrink-0 items-center rounded-md text-ink desk:hidden"
+      >
+        <.icon name="hero-chevron-left" class="size-5" /><span class="sr-only">Threads</span>
+      </.link>
+      <.agent_mark
+        id="thread-mark"
+        mark={@remote.thread.mark}
+        size={32}
+        presence={@presence}
+        label={@remote.thread.name}
+      />
+      <%!-- On the phone a helper's model joins the status line, so the
+      header keeps two lines in its 52 px row. Only then does the status line
+      give up half its width. --%>
+      <div class="min-w-0 flex-1 max-desk:flex max-desk:flex-wrap max-desk:items-center max-desk:gap-x-1.5">
+        <h1
+          id="thread-title-line"
+          class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold max-desk:basis-full"
+        >
+          <span id="thread-title" class="truncate">{@remote.thread.name}</span>
+          <span
+            :if={@remote.thread.ref && @remote.thread.ref != @remote.thread.name}
+            id="thread-ref"
+            class="shrink-0 font-mono text-caption font-medium text-graphite max-desk:hidden"
+          >
+            {@remote.thread.ref}
+          </span>
+        </h1>
+        <span
+          :if={@helper_model?}
+          id="thread-helper-model"
+          class="block truncate text-meta text-graphite max-desk:order-last max-desk:min-w-0 max-desk:flex-1 max-desk:text-caption"
+        >
+          {@helper_label}
+        </span>
+        <div class={[
+          "flex min-w-0 items-center gap-x-1.5 text-meta text-graphite max-desk:overflow-hidden max-desk:text-caption",
+          @helper_model? && "max-desk:max-w-1/2"
+        ]}>
+          <span
+            id="thread-state"
+            data-presence={@presence}
+            class={["shrink-0 font-semibold", presence_ink(@presence)]}
+          >
+            {Presence.word(@presence)}
+          </span>
+          <.instance_tag
+            :if={!note?(@remote)}
+            id="thread-instance"
+            name={@remote.instance}
+            class="min-w-0 max-desk:shrink"
+          />
+          <span :if={note?(@remote)} aria-hidden="true">·</span>
+          <span :if={note?(@remote)} id="remote-note" class="flex min-w-0 items-center gap-1.5">
+            <span class="shrink-0">Runs on</span>
+            <.instance_tag name={@remote.instance} class="min-w-0 shrink" />
+          </span>
+          <.folder
+            :if={@remote.thread[:cwd]}
+            id="thread-cwd"
+            path={@remote.thread.cwd}
+            class="max-panel:hidden"
+          />
+          <.runs_on
+            :if={@remote.thread.runs[:harness]}
+            id="thread-runs"
+            variant={:tags}
+            harness={@remote.thread.runs[:harness]}
+            model={unless @helper_label, do: @remote.thread.runs[:model]}
+            profile={@remote.thread.runs[:profile]}
+            domain={@remote.thread.runs[:domain]}
+            class="max-desk:hidden"
+          />
+        </div>
+      </div>
+      <.permission_toggle
+        :if={@permission?}
+        id="permission-switch"
+        thread={%{version: %{permission: @remote.thread.permission}}}
+        locked={@remote.thread[:permission_locked] == true}
+        lock_reason={@remote.thread[:permission_lock_reason]}
+        mode={@remote.mode}
+        class="max-desk:hidden"
+      />
+      <.icon_button
+        id="thread-info"
+        icon="hero-information-circle"
+        label="Session info"
+        phx-click="info"
+        aria-controls="session-info"
+        expanded={@remote.info}
+      />
+    </header>
+    """
+  end
+
+  attr :remote, :map, required: true
+  attr :presence, :atom, required: true
+  attr :permission?, :boolean, required: true
+  attr :profiles, :list, required: true
+
+  # Session info for another machine's thread: where it runs, its state,
+  # on the phone its usage and Run free, and End session while a session
+  # runs there. Usage opens the Inspector, which shuts this sheet.
+  defp remote_info(assigns) do
+    ~H"""
+    <.sheet
+      id="session-info"
+      close="close_info"
+      keep="#thread-info"
+      anchor="#thread-info"
+      follow
+      class="max-desk:max-h-11/12 max-desk:overflow-y-auto"
+      width={:panel}
+      role="dialog"
+      aria-label="Session info"
+    >
+      <dl class="grid grid-cols-rows items-baseline gap-x-4 gap-y-2 text-meta">
+        <dt class="text-graphite">Runs on</dt>
+        <dd id="session-info-runs" class="flex min-w-0 flex-wrap items-center gap-1.5 text-ink">
+          <.instance_tag name={@remote.instance} />
+          <.runs_on
+            :if={@remote.thread.runs[:harness]}
+            variant={:tags}
+            id="session-info-runs-line"
+            harness={@remote.thread.runs[:harness]}
+            model={@remote.thread.runs[:model]}
+            profile={@remote.thread.runs[:profile]}
+            domain={@remote.thread.runs[:domain]}
+          />
+        </dd>
+        <.folder_row :if={@remote.thread[:cwd]} path={@remote.thread.cwd} open_in_editor={false} />
+        <dt class="text-graphite">Session</dt>
+        <dd id="session-info-state" class="min-w-0 text-ink">
+          {if live?(@remote),
+            do: "#{Presence.word(@presence)}.",
+            else: "No live session. Your next message starts one."}
+        </dd>
+      </dl>
+      <OnticWeb.Inspector.smart_ring
+        :if={@profiles != []}
+        profiles={@profiles}
+        runs={@remote.thread.runs}
+        label="Usage"
+      />
+      <.permission_toggle
+        :if={@permission?}
+        id="permission-switch-phone"
+        thread={%{version: %{permission: @remote.thread.permission}}}
+        locked={@remote.thread[:permission_locked] == true}
+        lock_reason={@remote.thread[:permission_lock_reason]}
+        mode={@remote.mode}
+        help
+        class="desk:hidden"
+      />
+      <div :if={live?(@remote)} class="grid gap-2 desk:flex desk:justify-end">
+        <.button
+          id="end-session"
+          type="button"
+          size="sm"
+          disabled={@remote.offline}
+          phx-click="end_session"
+        >
+          End session
+        </.button>
+      </div>
+    </.sheet>
+    """
+  end
+
+  defp live?(%{status: status}), do: status in [:starting, :idle, :running, :waiting]
+
+  defp presence_ink(:working), do: "text-live-ink"
+  defp presence_ink(:waiting), do: "text-turn-ink"
+  defp presence_ink(:stuck), do: "text-stuck-ink"
+  defp presence_ink(_quiet), do: "text-graphite"
+
+  attr :entry, :map, required: true
+  attr :thread, :map, required: true
+
+  # A finished turn's one line on the other machine: what its evidence
+  # holds. The drawer it opens lives on that machine.
+  defp run_line(assigns) do
+    ~H"""
+    <div data-entry="run" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
+      <p
+        :if={@entry.head?}
+        class="mb-(--o-gap-head-after) flex min-w-0 items-center gap-2 text-body-sm"
+      >
+        <.agent_mark mark={@thread.mark} size={20} />
+        <b class="min-w-0 truncate font-semibold">{@thread.name}</b>
+        <time :if={@entry.at} class="shrink-0 text-caption text-graphite tabular-nums">
+          {Stamp.clock(@entry.at)}
+        </time>
+      </p>
+      <p
+        :if={@entry.label}
+        id={@entry.id <> "-evidence"}
+        class="flex min-w-0 items-center gap-2 text-body-sm text-graphite"
+      >
+        <.icon name="hero-list-bullet-micro" class="size-4 shrink-0 text-icon" />
+        <span class="min-w-0 truncate">{@entry.label}</span>
+      </p>
+    </div>
+    """
+  end
+end

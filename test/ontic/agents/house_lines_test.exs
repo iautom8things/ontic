@@ -1,0 +1,102 @@
+defmodule Ontic.Agents.HouseLinesTest do
+  # Where each harness is told to publish a page (ontic.artifacts.house_lines).
+  use ExUnit.Case, async: true
+
+  @moduletag :agents
+
+  alias Ontic.Agents.HouseLines
+
+  setup do
+    Ontic.TestEnv.mark_async()
+    :ok
+  end
+
+  @cli "`exoterm artifacts publish <file>`"
+  @tool "`mcp__exoterm_artifacts__artifact_publish`"
+
+  @tag spec: "ontic.artifacts.house_lines"
+  test "Antigravity and Grok publish pages to Exoterm, by its tools when the session mounts them" do
+    for harness <- [:antigravity, :grok] do
+      text = HouseLines.text([], harness: harness)
+      assert text =~ "publish it to their own Exoterm service with #{@cli}"
+      assert text =~ "Ontic collects it in this thread's and your Artifacts pane"
+      refute text =~ @tool
+
+      mounted = HouseLines.text([], harness: harness, exoterm?: true)
+      assert mounted =~ "publish it to their own Exoterm service with #{@tool}"
+    end
+  end
+
+  @tag spec: "ontic.artifacts.house_lines"
+  test "Claude keeps its own Artifact tool, and Exoterm only when they ask" do
+    text = HouseLines.text([], harness: :claude, exoterm?: true)
+    assert text =~ "publish it with your Artifact tool, or to their Exoterm service when they ask"
+    refute text =~ @tool
+  end
+
+  @tag spec: "ontic.tools.house_lines"
+  test "workers.start, capability lines, and live autonomy summary order before provenance without typing/make-gates bloat" do
+    workers = HouseLines.text(["workers.start"])
+
+    assert workers =~
+             "Code work on a bw ticket goes to `workers_start`. So does a one-off job or work on a repo with no bw board: pass the brief as `prompt` with its `repo` or `project`."
+
+    assert workers =~
+             "Prefer `workers_start` as the primary path for isolated code work (it handles stack-less worktrees and Docker fallback automatically); inspect failures with `workers_read` or retry with `stack: false` before falling back."
+
+    assert workers =~ "Call `workers_read` to inspect live worker output"
+
+    refute workers =~ "Do not serialize full `make gates`"
+    refute workers =~ "Typing into another session"
+    refute workers =~ "helpers_ask`."
+    refute workers =~ "from a shell"
+
+    lines = String.split(workers, "\n")
+    notify = Enum.find_index(lines, &(&1 =~ "pass `notify: true` to `workers_start`"))
+    fallback = Enum.find_index(lines, &(&1 =~ "Prefer `workers_start` as the primary path"))
+    provenance = Enum.find_index(lines, &(&1 =~ "[Ontic:"))
+
+    assert is_integer(notify) and is_integer(fallback) and is_integer(provenance)
+    assert notify < fallback and fallback < provenance
+    assert List.last(lines) == "- " <> HouseLines.provenance()
+
+    without_workers = HouseLines.text(["helpers.*", "thread.*", "shared.*"])
+    refute without_workers =~ "Prefer `workers_start` as the primary path"
+
+    thread_shared = HouseLines.text(["thread.*", "shared.*"])
+    assert [handoff, prov] = thread_shared |> String.split("\n") |> Enum.take(-2)
+    assert handoff =~ "`shared_write`"
+    assert prov == "- " <> HouseLines.provenance()
+
+    with_caps =
+      HouseLines.text(["decisions.*", "commitments.*", "routines.*"],
+        autonomy: %{"slack_reply" => true, "slack_channels" => ["C1"]}
+      )
+
+    assert with_caps =~ "`decisions_ask`"
+    assert with_caps =~ "`commitments_track`"
+    assert with_caps =~ "`routines_propose`"
+    assert with_caps =~ "Slack replies (in C1)"
+  end
+
+  test "WritingRule allows inline file:line and code snippets; tool schemas strip dead approval params and helpers cap is 200" do
+    rule = Ontic.Agents.WritingRule.text()
+    assert rule =~ "file:line"
+    assert rule =~ "optional"
+    refute rule =~ "phone screen"
+    refute rule =~ "3 sentences"
+
+    for spec <- Ontic.Tools.Helpers.tools() do
+      refute Map.has_key?(spec.input_schema["properties"], "approval"), spec.name
+      refute spec.description =~ "needs owner approval", spec.name
+    end
+
+    thread_open = Enum.find(Ontic.Tools.Thread.tools(), &(&1.name == "thread.open"))
+    refute Map.has_key?(thread_open.input_schema["properties"], "approval")
+    refute thread_open.description =~ "needs owner approval"
+
+    assert Ontic.Helpers.max_helpers() == 200
+    assert Ontic.Settings.Schema.limit?("helper_cap", 200)
+    refute Ontic.Settings.Schema.limit?("helper_cap", 201)
+  end
+end

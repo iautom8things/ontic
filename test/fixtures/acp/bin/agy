@@ -1,0 +1,288 @@
+#!/usr/bin/python3
+"""A fake `agy acp` for the Antigravity and ACP client tests. No model call.
+
+It speaks ACP v1 as agy 1.5.24 does in the S0a recordings beside it: the
+initialize reply of agy_initialize_reply.json and the session/new result of
+agy_request_permission_unanswered_then_cancel.jsonl. A session/load replays
+the updates of agy_session_load_replay.jsonl before it answers.
+
+A prompt's lines that start with "!" are directives, run in order; with none
+the turn replies "ok" and ends:
+
+  !reply TEXT           one agent_message_chunk
+  !chunks N             N agent_message_chunks, "1" through "N"
+  !thought              one agent_thought_chunk
+  !variant NAME         a session/update whose sessionUpdate is NAME
+  !shell CMD            a run_command tool call, then session/request_permission;
+                        waits for the answer, then completes or fails the call
+  !mcp SERVER TOOL      the same for the MCP tool mcp_SERVER_TOOL
+  !callmcp SERVER TOOL  the same for agy's lazy call_mcp_tool naming SERVER and TOOL
+  !ran CMD              a run_command tool call that completes with no request
+  !usage IN OUT         a usage_update carrying token counts
+  !error CODE MESSAGE   answers the prompt with that JSON-RPC error
+  !hang                 the prompt stays open until session/cancel
+  !exit N               exits with status N at once
+
+Environment:
+
+  FAKE_AGY_LOG          one JSON line per start ({"start": {...}}) and per line
+                        read ({"stdin": <the decoded line>})
+  FAKE_AGY_INIT         a JSON file holding the initialize result to answer
+  FAKE_AGY_NEW_ERROR    answer session/new, load and resume with -32000
+  FAKE_AGY_SESSION      the session id session/new answers
+  FAKE_AGY_CANARY       a file holding a string; the start entry lists the env
+                        names and argv words that contain it
+"""
+import json
+import os
+import sys
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FIXTURES = os.path.dirname(HERE)
+LOG = os.environ.get("FAKE_AGY_LOG")
+
+
+def log(entry):
+    if LOG:
+        with open(LOG, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def out(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+
+def records(name):
+    with open(os.path.join(FIXTURES, name)) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def init_result():
+    path = os.environ.get("FAKE_AGY_INIT")
+    if path:
+        with open(path) as f:
+            return json.load(f)
+    with open(os.path.join(FIXTURES, "agy_initialize_reply.json")) as f:
+        return json.load(f)["msg"]["result"]
+
+
+def new_result():
+    for r in records("agy_request_permission_unanswered_then_cancel.jsonl"):
+        msg = r.get("msg") or {}
+        if r.get("dir") == "in" and msg.get("id") == 2 and "result" in msg:
+            return msg["result"]
+    return {}
+
+
+def replay_updates():
+    updates = []
+    for r in records("agy_session_load_replay.jsonl"):
+        msg = r.get("msg") or {}
+        if r.get("dir") == "in" and msg.get("id") == 2:
+            break
+        if r.get("dir") == "in" and msg.get("method") == "session/update":
+            updates.append(msg)
+    return updates
+
+
+class Agy:
+    def __init__(self):
+        self.session = None
+        self.prompt = None
+        self.pending = []
+        self.waiting = None
+        self.next_request = 0
+        self.tool = 0
+
+    def update(self, update):
+        out({"jsonrpc": "2.0", "method": "session/update",
+             "params": {"sessionId": self.session, "update": update}})
+
+    def handle(self, msg):
+        method = msg.get("method")
+        if method is None:
+            if self.waiting and msg.get("id") == self.waiting["id"]:
+                self.answered(msg)
+            return
+        params = msg.get("params") or {}
+        rid = msg.get("id")
+        if method == "initialize":
+            out({"jsonrpc": "2.0", "id": rid, "result": init_result()})
+        elif method in ("session/new", "session/load", "session/resume"):
+            if os.environ.get("FAKE_AGY_NEW_ERROR"):
+                out({"jsonrpc": "2.0", "id": rid,
+                     "error": {"code": -32000, "message": "Authentication required"}})
+                return
+            if method == "session/new":
+                self.session = os.environ.get("FAKE_AGY_SESSION") or str(uuid.uuid4())
+            else:
+                self.session = params.get("sessionId")
+            if method == "session/load":
+                for upd in replay_updates():
+                    upd["params"]["sessionId"] = self.session
+                    out(upd)
+            result = dict(new_result())
+            result["sessionId"] = self.session
+            out({"jsonrpc": "2.0", "id": rid, "result": result})
+        elif method == "session/set_config_option":
+            out({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": []}})
+        elif method == "session/prompt":
+            self.prompt = rid
+            text = "".join(b.get("text", "") for b in params.get("prompt") or [])
+            self.pending = [l.strip() for l in text.splitlines() if l.strip().startswith("!")]
+            if not self.pending:
+                self.pending = ["!reply ok"]
+            self.run()
+        elif method == "session/cancel":
+            if self.waiting:
+                self.finish_tool(self.waiting["call"], "failed")
+                self.waiting = None
+            if self.prompt is not None:
+                self.pending = []
+                self.end("cancelled")
+        elif method == "session/close":
+            out({"jsonrpc": "2.0", "id": rid, "result": {}})
+        elif rid is not None:
+            out({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown"}})
+
+    def end(self, stop):
+        out({"jsonrpc": "2.0", "id": self.prompt, "result": {
+            "stopReason": stop,
+            "usage": {"inputTokens": 1200, "outputTokens": 340, "cachedReadTokens": 0,
+                      "cachedWriteTokens": 0, "thoughtTokens": 12, "totalTokens": 1552}}})
+        self.prompt = None
+
+    def run(self):
+        while self.pending and not self.waiting and self.prompt is not None:
+            name, _, arg = self.pending.pop(0)[1:].partition(" ")
+            getattr(self, "d_" + name, lambda a: None)(arg.strip())
+        if not self.pending and not self.waiting and self.prompt is not None:
+            self.end("end_turn")
+
+    def call(self, name, kind, raw, title):
+        self.tool += 1
+        call = {"toolCallId": "call_%d" % self.tool, "name": name, "args": raw, "kind": kind,
+                "title": title, "rawInput": raw}
+        self.update(dict(call, sessionUpdate="tool_call", status="in_progress"))
+        return call
+
+    def ask(self, call):
+        self.update(dict(call, sessionUpdate="tool_call_update", status="pending"))
+        self.next_request += 1
+        rid = str(self.next_request)
+        out({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
+            "sessionId": self.session,
+            "toolCall": dict(call, sessionUpdate="tool_call", status="pending"),
+            "options": [
+                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "allow-always", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+                {"optionId": "deny-always", "name": "Always deny", "kind": "reject_always"},
+            ]}})
+        self.waiting = {"id": rid, "call": call}
+
+    def answered(self, msg):
+        call = self.waiting["call"]
+        self.waiting = None
+        outcome = (msg.get("result") or {}).get("outcome") or {}
+        allowed = outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow"
+        self.finish_tool(call, "completed" if allowed else "failed")
+        self.run()
+
+    def finish_tool(self, call, status):
+        text = "ran" if status == "completed" else ""
+        self.update(dict(call, sessionUpdate="tool_call_update", status=status,
+                         content=[{"type": "content", "content": {"type": "text", "text": text}}]))
+
+    def d_reply(self, arg):
+        self.update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": arg}})
+
+    def d_chunks(self, arg):
+        for i in range(1, int(arg) + 1):
+            self.d_reply(str(i))
+
+    def d_thought(self, arg):
+        self.update({"sessionUpdate": "agent_thought_chunk",
+                     "content": {"type": "text", "text": arg or "thinking"}})
+
+    def d_variant(self, arg):
+        self.update({"sessionUpdate": arg, "frame": 1})
+
+    def d_shell(self, arg):
+        call = self.call("run_command", "execute",
+                         {"CommandLine": arg, "WaitMsBeforeAsync": 5000, "toolSummary": "Run"}, arg)
+        self.ask(call)
+
+    def d_mcp(self, arg):
+        server, _, tool = arg.partition(" ")
+        call = self.call("mcp_%s_%s" % (server, tool), "other", {"text": "hi"},
+                         "Run mcp_%s_%s" % (server, tool))
+        self.ask(call)
+
+    def d_callmcp(self, arg):
+        server, _, tool = arg.partition(" ")
+        raw = {"ServerName": server, "ToolName": tool, "Arguments": {"text": "hi"}}
+        call = self.call("call_mcp_tool", "other", raw, "call_mcp_tool")
+        self.ask(call)
+
+    def d_ran(self, arg):
+        call = self.call("run_command", "execute", {"CommandLine": arg}, arg)
+        self.finish_tool(call, "completed")
+
+    def d_usage(self, arg):
+        parts = (arg.split() + ["0", "0"])[:2]
+        self.update({"sessionUpdate": "usage_update", "used": 100, "size": 1048576,
+                     "inputTokens": int(parts[0]), "outputTokens": int(parts[1])})
+
+    def d_error(self, arg):
+        code, _, message = arg.partition(" ")
+        out({"jsonrpc": "2.0", "id": self.prompt, "error": {"code": int(code), "message": message}})
+        self.prompt = None
+        self.pending = []
+
+    def d_hang(self, arg):
+        self.pending = []
+        self.waiting = {"id": None, "call": None}
+
+    def d_exit(self, arg):
+        sys.stdout.flush()
+        os._exit(int(arg or 1))
+
+
+def start():
+    canary = None
+    path = os.environ.get("FAKE_AGY_CANARY")
+    if path:
+        with open(path) as f:
+            canary = f.read().strip()
+    entry = {"argv": sys.argv[1:], "cwd": os.getcwd(), "pid": os.getpid(),
+             "env": {k: os.environ.get(k) for k in
+                     ("ONTIC_SESSION", "ONTIC_MCP_URL", "ONTIC_GATE_URL", "AGENT_REALM_PROFILE")}}
+    if canary:
+        entry["canary_env"] = sorted(k for k, v in os.environ.items() if canary in v)
+        entry["canary_argv"] = [a for a in sys.argv if canary in a]
+    log({"start": entry})
+
+
+def main():
+    start()
+    agy = Agy()
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            log({"stdin": raw})
+            continue
+        log({"stdin": msg})
+        if agy.waiting and agy.waiting.get("id") is None and msg.get("method") == "session/cancel":
+            agy.waiting = None
+        agy.handle(msg)
+
+
+if __name__ == "__main__":
+    main()

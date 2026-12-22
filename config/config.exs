@@ -1,0 +1,131 @@
+# This file is responsible for configuring your application
+# and its dependencies with the aid of the Config module.
+#
+# This configuration file is loaded before any dependency and
+# is restricted to this project.
+
+# General application configuration
+import Config
+
+config :ontic,
+  ecto_repos: [Ontic.Repo],
+  generators: [timestamp_type: :utc_datetime_usec, binary_id: true]
+
+# Repo defaults. Keys are UUIDv7 generated in Elixir (use Ontic, :schema), so
+# migrations create uuid keys with no database default. Timestamps keep
+# microseconds. Enums are text columns with a check constraint.
+config :ontic, Ontic.Repo,
+  migration_primary_key: [type: :binary_id],
+  migration_foreign_key: [type: :binary_id],
+  migration_timestamps: [type: :utc_datetime_usec]
+
+# Oban OSS on the Basic engine. Cron jobs join plugins in the stages that add
+# them; config/test.exs runs Oban with testing: :manual. The backfill queue
+# runs at most 4 jobs at once, source chunks (priority 1) ahead of archive
+# chunks (priority 2), so a small backfill never waits an hour behind
+# another project's long archive; the watches queue runs 5 watch ticks
+# (Ontic.Jobs.WatchTick), and the pr_watcher queue one PR poll per GitHub
+# account at a time (Ontic.Jobs.PrWatchPoll, which schedules itself, so it
+# needs no cron). Recovery requeues the backfill jobs a
+# stopped node left executing at the next boot (Ontic.Backfill.Reconcile), so
+# Lifeline is the backstop: it rescues a job left executing only after 90
+# minutes, longer than an extractor turn may run
+# (Ontic.Backfill.Extractor.turn_timeout/0, 60 minutes), so a rescued chunk
+# runs in one new session (ontic.backfill.interrupted_chunk_runs_once).
+config :ontic, Oban,
+  engine: Oban.Engines.Basic,
+  repo: Ontic.Repo,
+  queues: [
+    default: 10,
+    delivery: 8,
+    orchestration: 4,
+    fleet: 4,
+    backfill: 4,
+    watches: 5,
+    pr_watcher: 2,
+    sources_refresh: 1,
+    house: 1
+  ],
+  lifeline: [rescue_after: {90, :minutes}],
+  plugins: [
+    Oban.Plugins.Pruner,
+    {Oban.Plugins.Cron, crontab: [{"*/2 * * * *", Ontic.Jobs.ReliabilitySweep}]}
+  ]
+
+# The GitHub account that reads each domain's repos for the PR watcher
+# (Ontic.PrWatcher), through `gh auth token --user <account>`. A domain with
+# no account gets no PR watch.
+config :ontic, :github_accounts, %{}
+config :ontic, :hidden_skills, []
+
+# Children that reach outside systems (the profiles watcher, the mcpd poller,
+# Recovery) start only when this is true. config/test.exs turns it off.
+config :ontic, :start_background, true
+
+# Claude sessions run in Code Mode: the model batches tool calls into one
+# script, so a chat takes fewer round trips and keeps outputs out of its
+# context (Ontic.Runtime.Launch). False turns it off.
+config :ontic, :claude_code_mode, true
+
+# Options every Req request starts from. config/test.exs routes them to
+# Req.Test, so an unstubbed request raises instead of opening a socket.
+config :ontic, :req_options, []
+
+# Configure the endpoint
+config :ontic, OnticWeb.Endpoint,
+  url: [host: "localhost"],
+  adapter: Bandit.PhoenixAdapter,
+  render_errors: [
+    formats: [html: OnticWeb.ErrorHTML, json: OnticWeb.ErrorJSON],
+    layout: false
+  ],
+  pubsub_server: Ontic.PubSub,
+  live_view: [signing_salt: "pvBAsMyU"]
+
+# Configure the mailer
+#
+# By default it uses the "Local" adapter which stores the emails
+# locally. You can see the emails in your browser, at "/dev/mailbox".
+#
+# For production it's recommended to configure a different adapter
+# at the `config/runtime.exs`.
+config :ontic, Ontic.Mailer, adapter: Swoosh.Adapters.Local
+
+# Configure esbuild (the version is required)
+config :esbuild,
+  version: "0.25.4",
+  ontic: [
+    args:
+      ~w(js/app.js --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
+    cd: "assets",
+    env: %{
+      "NODE_PATH" => [
+        "../deps",
+        Path.relative_to(Mix.Project.build_path(), Path.expand("../assets", __DIR__), force: true)
+      ]
+    }
+  ]
+
+# Configure tailwind (the version is required)
+config :tailwind,
+  version: "4.1.12",
+  ontic: [
+    args: ~w(
+      --input=assets/css/app.css
+      --output=priv/static/assets/css/app.css
+    ),
+    cd: "."
+  ]
+
+# Configure Elixir's Logger
+config :logger, :default_formatter,
+  format: "$time $metadata[$level] $message\n",
+  metadata: [:request_id]
+
+# Use Jason for JSON parsing in Phoenix and keep setup claim codes out of logs
+config :phoenix, :json_library, Jason
+config :phoenix, :filter_parameters, ["password", "token", "code"]
+
+# Import environment specific config. This must remain at the bottom
+# of this file so it overrides the configuration defined above.
+import_config "#{config_env()}.exs"

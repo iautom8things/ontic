@@ -1,0 +1,315 @@
+defmodule Ontic.HouseTest do
+  # Ontic's own model on a stub runner: which messages count, what a turn
+  # queues, whose titles and descriptions it may rewrite, the daily cap,
+  # Suggest a name with its Undo, and what a personal-to-work switch
+  # clears. Every thread and project is new to this test.
+  use Ontic.DataCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
+
+  @moduletag :runtime
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Agents, ClaudeTranscript, House, Projects, Repo, Threads}
+  alias Ontic.House.Run
+  alias Ontic.Jobs.House, as: HouseJob
+  alias Ontic.Sessions.Session
+
+  setup do
+    Ontic.TestEnv.put(Ontic.House, enabled: true, runner: runner(%{}))
+    :ok
+  end
+
+  # A runner that answers `answer` as JSON and tells the test it ran.
+  defp runner(answer, error \\ nil) do
+    test = self()
+
+    fn pick, _system, prompt ->
+      send(test, {:ran, pick, prompt})
+      if error, do: {:error, error}, else: {:ok, %{text: Jason.encode!(answer), usage: %{}}}
+    end
+  end
+
+  defp thread!(attrs \\ %{}) do
+    {:ok, thread} =
+      Threads.create_standalone(%{profile: "personal", harness: :claude}, by: :owner)
+
+    thread
+    |> Ecto.Changeset.change(attrs)
+    |> Repo.update!()
+  end
+
+  # A live chat session of `thread` whose Claude transcript holds `prompts`.
+  defp session!(thread, prompts) do
+    records =
+      prompts
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {text, i} ->
+        at = "2026-12-11T10:0#{i}:00Z"
+        [ClaudeTranscript.prompt(text, at), ClaudeTranscript.said("m#{i}", "Sure.", at)]
+      end)
+
+    {id, pointer} = ClaudeTranscript.write!(records, "house")
+    version = Agents.current_version(Agents.get(thread.agent_id))
+
+    Repo.insert!(%Session{
+      agent_id: thread.agent_id,
+      agent_version_id: version.id,
+      thread_id: thread.id,
+      kind: :chat,
+      harness: :claude,
+      model: "opus",
+      profile: thread.profile,
+      domain: :personal,
+      status: :idle,
+      started_at: DateTime.utc_now(),
+      harness_session_id: id,
+      pointer: pointer
+    })
+  end
+
+  describe "substantive?/2" do
+    @tag spec: "ontic.house.req.substantive"
+    test "greetings and filler never count, a real ask or an attached file does" do
+      for text <- ["hi", "hey", "thanks", "ok", "test", "hey there, thanks so much!", "", nil],
+          do: refute(House.substantive?(text), inspect(text))
+
+      assert House.substantive?("Plan the Lisbon trip in March with the kids")
+      assert House.substantive?("hi", attachments: [%{name: "notes.pdf"}])
+      refute House.substantive?("fix the bug now")
+
+      thread = thread!()
+      assert {:ok, %{title: nil}} = Threads.name_from_message(thread, "hi")
+
+      assert {:ok, %{title: "Plan the Lisbon trip in March", title_source: :first_message}} =
+               Threads.name_from_message(thread, "Plan the Lisbon trip in March")
+    end
+  end
+
+  describe "message_sent/3" do
+    @tag spec: "ontic.house.req.jobs"
+    @tag spec: "ontic.house.scn.greeting_then_ask"
+    test "hi and thanks queue nothing; a message that says something queues naming once" do
+      thread = thread!()
+      session = session!(thread, [])
+
+      :ok = House.message_sent(session.id, "hi")
+      :ok = House.message_sent(session.id, "thanks")
+      refute_enqueued(worker: HouseJob)
+
+      :ok = House.message_sent(session.id, "Plan the Lisbon trip in March with the kids")
+      assert_enqueued(worker: HouseJob, args: %{task: "name_thread", id: thread.id})
+      refute_enqueued(worker: HouseJob, args: %{task: "describe_thread"})
+
+      :ok = House.message_sent(session.id, "Find flights under 600 euros for four people")
+      assert [_one] = all_enqueued(worker: HouseJob, args: %{task: "name_thread"})
+      assert_enqueued(worker: HouseJob, args: %{task: "describe_thread", id: thread.id})
+      assert Repo.reload!(thread).substantive_turns == 2
+    end
+
+    @tag spec: "ontic.house.req.jobs"
+    test "after a description, describing waits 8 more messages" do
+      Ontic.TestEnv.put(Ontic.House, enabled: true, runner: runner(%{description: "A trip."}))
+      thread = thread!(%{title: "Mine", title_source: :manual, substantive_turns: 1})
+      session = session!(thread, ["Plan the Lisbon trip in March with the kids"])
+      ask = "Find flights under 600 euros for four people"
+
+      :ok = House.message_sent(session.id, ask)
+      assert_enqueued(worker: HouseJob, args: %{task: "describe_thread", id: thread.id})
+      assert :ok = perform_job(HouseJob, %{task: "describe_thread", id: thread.id})
+      assert %{described_turn: 2, description: "A trip."} = Repo.reload!(thread)
+      Repo.delete_all(Oban.Job)
+
+      for _turn <- 3..9, do: :ok = House.message_sent(session.id, ask)
+      refute_enqueued(worker: HouseJob, args: %{task: "describe_thread"})
+
+      :ok = House.message_sent(session.id, ask)
+      assert [_one] = all_enqueued(worker: HouseJob, args: %{task: "describe_thread"})
+    end
+  end
+
+  describe "the jobs" do
+    @tag spec: "ontic.house.req.jobs"
+    test "naming writes Ontic's title and description from the thread's own prose" do
+      Ontic.TestEnv.put(Ontic.House,
+        enabled: true,
+        runner: runner(%{title: "Lisbon trip in March", description: "Planning a family trip."})
+      )
+
+      thread = thread!(%{substantive_turns: 1})
+      session!(thread, ["Plan the Lisbon trip in March with the kids"])
+
+      assert :ok = perform_job(HouseJob, %{task: "name_thread", id: thread.id})
+      assert_received {:ran, %{model: "haiku", profile: "personal"}, prompt}
+      assert prompt =~ "Owner: Plan the Lisbon trip"
+
+      thread = Repo.reload!(thread)
+      assert {thread.title, thread.title_source} == {"Lisbon trip in March", :ontic}
+
+      assert {thread.description, thread.description_source} ==
+               {"Planning a family trip.", :ontic}
+
+      assert [%Run{task: "name_thread", error: nil}] = runs(thread.id)
+    end
+
+    @tag spec: "ontic.house.req.jobs"
+    test "a tool's output never reaches the model, however many lines it runs to" do
+      Ontic.TestEnv.put(Ontic.House, enabled: true, runner: runner(%{title: "Lisbon in March"}))
+      thread = thread!(%{substantive_turns: 1})
+      at = "2026-12-11T10:00:00Z"
+
+      records = [
+        ClaudeTranscript.prompt("Plan the Lisbon trip in March with the kids", at),
+        ClaudeTranscript.thinks_and_calls("m0", "Look.", "c0", "Bash", %{}, at),
+        ClaudeTranscript.result("c0", "exit 0\nsecret line two\nsecret line three", at),
+        ClaudeTranscript.said("m1", "Flights are cheapest midweek.", at)
+      ]
+
+      {id, pointer} = ClaudeTranscript.write!(records, "house")
+      session = session!(thread, [])
+      Repo.update!(Ecto.Changeset.change(session, harness_session_id: id, pointer: pointer))
+
+      assert {:ok, _} = House.name_thread(Repo.reload!(thread))
+      assert_received {:ran, _pick, prompt}
+      assert prompt =~ "Owner: Plan the Lisbon trip"
+      assert prompt =~ "Agent: Flights are cheapest midweek."
+      refute prompt =~ "secret line"
+      refute prompt =~ "exit 0"
+    end
+
+    @tag spec: "ontic.house.req.sources"
+    test "a title or description the owner or an agent wrote is never touched" do
+      Ontic.TestEnv.put(Ontic.House,
+        enabled: true,
+        runner: runner(%{title: "Other", description: "Other."})
+      )
+
+      for source <- [:manual, :agent] do
+        thread =
+          thread!(%{
+            title: "Kept",
+            title_source: source,
+            description: "Kept too.",
+            description_source: source,
+            substantive_turns: 1
+          })
+
+        session!(thread, ["Plan the Lisbon trip in March with the kids"])
+
+        assert :ok = perform_job(HouseJob, %{task: "name_thread", id: thread.id})
+        assert :ok = perform_job(HouseJob, %{task: "describe_thread", id: thread.id})
+        assert %{title: "Kept", description: "Kept too."} = Repo.reload!(thread)
+      end
+
+      refute_received {:ran, _pick, _prompt}
+
+      {:ok, project} =
+        Projects.create(:owner, %{
+          name: "House #{System.unique_integer([:positive])}",
+          domain: :personal,
+          description: "Owner's words."
+        })
+
+      assert project.description_source == :manual
+      assert :ok = perform_job(HouseJob, %{task: "describe_project", id: project.id})
+      assert Repo.reload!(project).description == "Owner's words."
+    end
+
+    @tag spec: "ontic.house.req.daily_cap"
+    test "once today's runs reach the cap a job snoozes until midnight" do
+      Ontic.TestEnv.put(Ontic.House, enabled: true, daily_cap: 1, runner: runner(%{}))
+      thread = thread!()
+
+      Repo.insert!(%Run{task: "name_thread", harness: :claude, model: "haiku", profile: "p"})
+
+      before_run = House.until_midnight()
+
+      assert {:snooze, seconds} =
+               HouseJob.perform(%Oban.Job{args: %{"task" => "name_thread", "id" => thread.id}})
+
+      assert seconds in House.until_midnight()..before_run
+      refute_received {:ran, _pick, _prompt}
+    end
+  end
+
+  describe "Suggest a name" do
+    @tag spec: "ontic.house.req.suggest_name"
+    test "renames over the owner's title, and Undo puts theirs back" do
+      Ontic.TestEnv.put(Ontic.House, enabled: false, runner: runner(%{title: "Lisbon in March"}))
+      thread = thread!(%{title: "Mine", title_source: :manual})
+      session!(thread, ["Plan the Lisbon trip in March with the kids"])
+
+      assert {:ok, named} = House.name_thread(thread, force: true)
+      assert {named.title, named.title_source} == {"Lisbon in March", :ontic}
+
+      assert {:ok, back} = Threads.restore_title(named, thread.title, "manual")
+      assert {back.title, back.title_source} == {"Mine", :manual}
+    end
+  end
+
+  @tag spec: "ontic.house.req.wall_clear"
+  test "a switch from a personal profile to a work one clears only what Ontic wrote" do
+    thread =
+      thread!(%{
+        title: "Ontic's title",
+        title_source: :ontic,
+        description: "Mine.",
+        description_source: :manual
+      })
+
+    assert {:ok, moved} = Threads.update(thread, %{profile: "work"}, by: :owner)
+    assert {moved.title, moved.title_source} == {nil, nil}
+    assert {moved.description, moved.description_source} == {"Mine.", :manual}
+  end
+
+  defp runs(subject_id),
+    do: Repo.all(from r in Run, where: r.subject_id == ^subject_id)
+
+  @tag spec: "ontic.house.req.domain_guard"
+  test "Auto skips the disabled default and pinned tasks cannot run" do
+    Ontic.TestEnv.put(Ontic.Domains, defaults: %{personal: {:claude, "opus", "trial"}})
+    Ontic.TestEnv.put(Ontic.Runtime.Profiles, check_installed: false)
+    pair = {:claude, "trial"}
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, pair, :personal)
+    assert %{profile: "trial"} = pick = House.default_pick()
+    {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, pair, true)
+    refute House.serves?(pick, :work)
+    refute House.default_pick().profile == "trial"
+  end
+
+  @tag spec: "ontic.house.req.daily_cap"
+  test "House.reconcile_interrupted excludes stale unfinished runs from runs_today and requeues executing jobs" do
+    now = DateTime.utc_now()
+    before = DateTime.add(now, -60)
+
+    Repo.insert!(%Run{
+      task: "name_thread",
+      harness: :claude,
+      model: "haiku",
+      profile: "p",
+      error: "The run did not finish.",
+      inserted_at: DateTime.add(before, -30)
+    })
+
+    job =
+      Repo.insert!(%Oban.Job{
+        worker: inspect(HouseJob),
+        queue: "house",
+        state: "executing",
+        args: %{"task" => "sweep"},
+        attempt: 1,
+        max_attempts: 1,
+        attempted_at: DateTime.add(before, -30),
+        scheduled_at: before
+      })
+
+    assert House.runs_today(now) == 1
+
+    assert %{requeued_jobs: [requeued_id], reconciled_runs: 1} =
+             House.reconcile_interrupted(before: before, now: now)
+
+    assert requeued_id == job.id
+    assert House.runs_today(now) == 0
+    assert %{state: "available", attempt: 0} = Repo.reload!(job)
+  end
+end

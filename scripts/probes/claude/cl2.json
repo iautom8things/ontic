@@ -1,0 +1,15 @@
+{
+  "cwd": "runs/cl2",
+  "args": [
+    "--forward-subagent-text"
+  ],
+  "prompts": [
+    "Use the Agent tool, in the background, to run `sleep 60` then say hi."
+  ],
+  "stopOn": "local_agent",
+  "stopDelayMs": 6000,
+  "maxResults": 2,
+  "lingerMs": 5000,
+  "timeoutMs": 120000,
+  "log": "logs/cl2.jsonl"
+}

@@ -1,0 +1,226 @@
+defmodule Ontic.Usage.Summary do
+  @moduledoc """
+  What Ontic's sessions on this Mac spent over a range, from its own turns
+  (ontic.web.shell.req.usage_summary): totals, a row per harness and
+  profile, the projects that used the most tokens and the recent quota
+  pauses. Peers keep their sessions in their own databases, so nothing here
+  counts another machine.
+
+  It sums only the turn usage keys `Ontic.Runtime.Session.Core` adds up:
+  `input` (uncached input), `cache_read`, `cache_write`, `output` and
+  `cost_usd`. It never sums `context_used`, a change that can be negative.
+  A harness that reports no usage, as Antigravity does, reads
+  `reported?: false`, so a page shows Not reported instead of zero.
+  """
+
+  import Ecto.Query
+
+  alias Ontic.Agents.{Agent, Icon}
+  alias Ontic.Projects.Project
+  alias Ontic.Repo
+  alias Ontic.Sessions.{Session, Turn}
+
+  @ranges %{day: 1, week: 7, month: 30}
+  @top_projects 15
+  @pauses 10
+
+  @type range :: :day | :week | :month
+  @type focus :: :all | :work | :personal
+
+  @type tokens :: %{
+          turns: non_neg_integer(),
+          sessions: non_neg_integer(),
+          input: non_neg_integer(),
+          cache_read: non_neg_integer(),
+          cache_write: non_neg_integer(),
+          output: non_neg_integer(),
+          cost_usd: float() | nil,
+          reported?: boolean()
+        }
+
+  @doc "The ranges a page offers, shortest first."
+  @spec ranges() :: [range()]
+  def ranges, do: [:day, :week, :month]
+
+  @doc """
+  The summary for `range` under the domain focus: `%{totals, by_profile,
+  by_project, pauses, since}`. `now:` sets the end of the range. A pause
+  carries its agent's mark and `cleared?`, true once its reset time has
+  passed.
+  """
+  @spec load(range(), focus(), keyword()) :: map()
+  def load(range, focus, opts \\ []) when is_map_key(@ranges, range) do
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    since = DateTime.add(now, -@ranges[range], :day)
+
+    {by_profile, by_project, pauses} =
+      Repo.read_many([
+        fn -> by_profile(since, focus) end,
+        fn -> by_project(since, focus) end,
+        fn -> pauses(since, now, focus) end
+      ])
+
+    %{
+      since: since,
+      totals: totals(by_profile),
+      by_profile: by_profile,
+      by_project: by_project,
+      pauses: pauses
+    }
+  end
+
+  defmacrop usage(turn, key) do
+    quote do
+      fragment(
+        "CASE WHEN jsonb_typeof(?->?) = 'number' THEN (?->>?)::numeric END",
+        unquote(turn).usage,
+        unquote(key),
+        unquote(turn).usage,
+        unquote(key)
+      )
+    end
+  end
+
+  defmacrop tokens(turn) do
+    quote do
+      coalesce(usage(unquote(turn), "input"), 0) +
+        coalesce(usage(unquote(turn), "cache_read"), 0) +
+        coalesce(usage(unquote(turn), "cache_write"), 0) +
+        coalesce(usage(unquote(turn), "output"), 0)
+    end
+  end
+
+  defp turns(since, focus) do
+    from t in Turn,
+      join: s in Session,
+      on: s.id == t.session_id,
+      as: :session,
+      where: t.started_at >= ^since,
+      where: ^domain(focus)
+  end
+
+  defp by_profile(since, focus) do
+    from([t, s] in turns(since, focus),
+      group_by: [s.harness, s.profile, s.domain],
+      order_by: [desc: sum(tokens(t)), asc: s.harness, asc: s.profile],
+      select: %{
+        harness: s.harness,
+        profile: s.profile,
+        domain: s.domain,
+        turns: count(t.id),
+        sessions: count(s.id, :distinct),
+        input: sum(usage(t, "input")),
+        cache_read: sum(usage(t, "cache_read")),
+        cache_write: sum(usage(t, "cache_write")),
+        output: sum(usage(t, "output")),
+        cost_usd: sum(usage(t, "cost_usd")),
+        reported:
+          filter(
+            count(t.id),
+            fragment(
+              "jsonb_exists_any(?, ARRAY['input', 'output', 'cache_read', 'cache_write'])",
+              t.usage
+            )
+          )
+      }
+    )
+    |> Repo.all()
+    |> Enum.map(&numbers/1)
+  end
+
+  defp by_project(since, focus) do
+    from([t, s] in turns(since, focus),
+      left_join: p in Project,
+      on: p.id == s.project_id,
+      group_by: [s.project_id, p.slug, p.name, p.domain],
+      order_by: [desc: sum(tokens(t)), asc: p.name],
+      limit: @top_projects,
+      select: %{
+        slug: p.slug,
+        name: p.name,
+        domain: p.domain,
+        turns: count(t.id),
+        sessions: count(s.id, :distinct),
+        input: sum(usage(t, "input")),
+        cache_read: sum(usage(t, "cache_read")),
+        cache_write: sum(usage(t, "cache_write")),
+        output: sum(usage(t, "output")),
+        cost_usd: sum(usage(t, "cost_usd")),
+        reported:
+          filter(
+            count(t.id),
+            fragment(
+              "jsonb_exists_any(?, ARRAY['input', 'output', 'cache_read', 'cache_write'])",
+              t.usage
+            )
+          )
+      }
+    )
+    |> Repo.all()
+    |> Enum.map(&numbers/1)
+  end
+
+  defp pauses(since, now, focus) do
+    from(s in Session,
+      as: :session,
+      left_join: a in Agent,
+      on: a.id == s.agent_id,
+      left_join: p in Project,
+      on: p.id == s.project_id,
+      where: s.end_reason == :quota and s.ended_at >= ^since,
+      where: ^domain(focus),
+      order_by: [desc: s.ended_at],
+      limit: @pauses,
+      select: %{
+        id: s.id,
+        harness: s.harness,
+        profile: s.profile,
+        domain: s.domain,
+        ended_at: s.ended_at,
+        reset_at: s.reset_at,
+        agent: a,
+        project: p.name
+      }
+    )
+    |> Repo.all()
+    |> Enum.map(fn %{agent: agent, reset_at: reset_at} = pause ->
+      Map.merge(pause, %{
+        agent: agent && agent.name,
+        mark: Icon.mark_for(agent),
+        cleared?: match?(%DateTime{}, reset_at) and DateTime.after?(now, reset_at)
+      })
+    end)
+  end
+
+  defp domain(focus) when focus in [:work, :personal],
+    do: dynamic([session: s], s.domain == ^focus)
+
+  defp domain(_all), do: dynamic(true)
+
+  defp numbers(row) do
+    row
+    |> Map.merge(%{
+      input: whole(row.input),
+      cache_read: whole(row.cache_read),
+      cache_write: whole(row.cache_write),
+      output: whole(row.output),
+      cost_usd: row.cost_usd && Decimal.to_float(row.cost_usd),
+      reported?: row.reported > 0
+    })
+    |> Map.delete(:reported)
+  end
+
+  defp totals(rows) do
+    keys = [:turns, :sessions, :input, :cache_read, :cache_write, :output]
+    base = Map.new(keys, &{&1, rows |> Enum.map(fn row -> Map.fetch!(row, &1) end) |> Enum.sum()})
+    costs = for %{cost_usd: cost} when is_number(cost) <- rows, do: cost
+
+    Map.merge(base, %{
+      cost_usd: if(costs != [], do: Enum.sum(costs)),
+      reported?: Enum.any?(rows, & &1.reported?)
+    })
+  end
+
+  defp whole(nil), do: 0
+  defp whole(%Decimal{} = n), do: n |> Decimal.round(0) |> Decimal.to_integer()
+end

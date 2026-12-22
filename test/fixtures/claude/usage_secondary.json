@@ -1,0 +1,15 @@
+[
+  {"tool": "claude", "profile": "personal", "limit": "default", "window": "5h", "state": "inactive", "used_percent": null},
+  {"tool": "claude", "profile": "personal", "limit": "default", "window": "7d", "state": "ok", "used_percent": 0},
+  {"tool": "claude", "profile": "personal", "limit": "sonnet", "window": "7d", "state": "inactive", "used_percent": null},
+  {"tool": "claude", "profile": "personal", "limit": "opus", "window": "7d", "state": "inactive", "used_percent": null},
+  {"tool": "claude", "profile": "personal", "limit": "oauth apps", "window": "7d", "state": "inactive", "used_percent": null},
+  {"tool": "claude", "profile": "personal", "limit": "cowork", "window": "7d", "state": "inactive", "used_percent": null},
+  {"tool": "claude", "profile": "personal", "limit": "omelette", "window": "7d", "state": "inactive", "used_percent": null},
+  {"tool": "claude", "profile": "personal", "limit": "on-demand", "window": "7d", "state": "inactive", "used_percent": 0},
+  {"tool": "claude", "profile": "personal", "limit": "3p", "window": "5h", "state": "inactive", "used_percent": 0},
+  {"tool": "claude", "profile": "personal", "limit": "3p", "window": "7d", "state": "ok", "used_percent": 31},
+  {"tool": "claude", "profile": "personal", "limit": "extra credits", "window": "monthly", "state": "inactive", "used_percent": 0, "detail": "$12 left"},
+  {"tool": "antigravity", "profile": "", "limit": "3p", "window": "5h", "state": "inactive", "used_percent": 0.0},
+  {"tool": "antigravity", "profile": "", "limit": "3p", "window": "7d", "state": "inactive", "used_percent": 0.0}
+]

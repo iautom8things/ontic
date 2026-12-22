@@ -1,0 +1,275 @@
+Code.require_file("helpers.exs", __DIR__)
+
+defmodule Ontic.Workers.ReliabilityTest do
+  # async: false -- drives global Workers.Server singleton and shared ticket_ref state
+  use Ontic.RuntimeCase, async: false
+  use Oban.Testing, repo: Ontic.Repo
+
+  @moduletag :workers
+
+  import Ontic.WorkersHelpers
+
+  alias Ontic.{Repo, Runtime, Threads, ToolsHelpers, Workers}
+  alias Ontic.Jobs.WorkerNotify
+  alias Ontic.Runtime.{Inbox, Records}
+  alias Ontic.Sessions.Session
+  alias Ontic.Workers.Server
+
+  setup %{seeded: s} do
+    t = boards!(%{"triage" => [project: "triage", make: true, tickets: ~w(bw-r1 bw-r2 bw-r3)]})
+    %{bearer: bearer, session: pm} = caller!(s.pm)
+    workers_supervisor!()
+    _ = :sys.get_state(Ontic.Workers.Server)
+
+    on_exit(fn ->
+      eventually(fn ->
+        case Process.whereis(Ontic.Workers.Tasks) do
+          nil -> true
+          _pid -> Task.Supervisor.children(Ontic.Workers.Tasks) == []
+        end
+      end)
+    end)
+
+    {:ok, t: t, bearer: bearer, pm: pm, s: s}
+  end
+
+  defp notices(session_id),
+    do: Enum.filter(Inbox.waiting(session_id), &(&1.text =~ "Worker notice:"))
+
+  test "WorkerNotify enqueues durably in :oban mode and delivers via perform_job", %{
+    bearer: bearer,
+    pm: pm
+  } do
+    put_env(Workers, notify_mode: :oban)
+    answer = start_worker!(bearer, "bw-r1", %{"notify" => true})
+    id = follow_idle!(answer["session_id"])
+
+    assert eventually(fn ->
+             all_enqueued(worker: WorkerNotify) != []
+           end)
+
+    assert notices(pm.id) == []
+    [job | _] = all_enqueued(worker: WorkerNotify)
+    assert :ok = perform_job(WorkerNotify, job.args)
+    assert [%{sender_session_id: ^id, via: "workers.notify"}] = notices(pm.id)
+  end
+
+  test "F8b: archived starter thread routes workers.notify to active project lead PM", %{
+    t: t,
+    s: s
+  } do
+    {:ok, retired} = Threads.create(s.triage, %{title: "Retired PM thread"}, by: :owner)
+    retired_session = ToolsHelpers.session!(s.pm, %{thread_id: retired.id, status: :ended})
+    {:ok, _} = Threads.archive(retired)
+
+    live_lead = start!(s.pm)
+    worker_row = worker_session!("bw-r1", %{status: :ended, end_reason: :finished})
+
+    insert_worker!(%{
+      ticket_ref: "bw-r1",
+      board: t.boards["triage"],
+      repo: t.boards["triage"],
+      project_id: s.triage.id,
+      status: :started,
+      session_id: worker_row.id,
+      session_ids: [worker_row.id],
+      notify_starter: true,
+      started_by_session_id: retired_session.id,
+      started_by_agent_id: s.pm.id
+    })
+
+    assert :ok = Workers.notify_starter("bw-r1", {:ended, worker_row.id, :finished})
+    # Delivered to active lead PM, not to the archived retired thread.
+    assert Repo.exists?(
+             from r in Inbox.Row,
+               where: r.session_id == ^live_lead and r.via == "workers.notify"
+           )
+
+    refute Repo.exists?(
+             from r in Inbox.Row,
+               where: r.session_id == ^retired_session.id and r.via == "workers.notify"
+           )
+  end
+
+  test "Workers.Server preserves DB on {:shutdown, _} exit and reconciles Recovery-ended notices",
+       %{t: t, pm: pm} do
+    # 1. {:shutdown, :stopping} must NOT mark the live worker session :crashed.
+    session = worker_session!("bw-r1", %{status: :running})
+
+    insert_worker!(%{
+      ticket_ref: "bw-r1",
+      board: t.boards["triage"],
+      repo: t.boards["triage"],
+      status: :started,
+      session_id: session.id,
+      session_ids: [session.id],
+      notify_starter: true,
+      started_by_session_id: pm.id
+    })
+
+    fake_pid =
+      spawn(fn ->
+        {:ok, _} = Registry.register(Ontic.Runtime.Registry, {:worker, "bw-r1"}, session.id)
+        receive do: (:stop -> exit({:shutdown, :stopping}))
+      end)
+
+    assert eventually(fn -> Runtime.lookup({:worker, "bw-r1"}) == session.id end)
+    :ok = Server.watch(session.id, "bw-r1")
+
+    ref = Process.monitor(fake_pid)
+    send(fake_pid, :stop)
+    assert_receive {:DOWN, ^ref, :process, ^fake_pid, {:shutdown, :stopping}}
+    _ = :sys.get_state(Server)
+
+    assert Repo.reload!(session).status == :running
+    assert is_nil(Repo.reload!(session).end_reason)
+
+    # 2. Simulate Recovery ending the session silently, then Workers.Server booting.
+    Records.end_row!(session, :host_restarted, DateTime.utc_now())
+    :ok = stop_supervised(Workers.Supervisor)
+    workers_supervisor!()
+
+    assert eventually(fn ->
+             Enum.any?(notices(pm.id), &(&1.text =~ "ended (host restarted)"))
+           end)
+  end
+
+  test "F2: Workers.message wakes a Recovery-idle worker instead of failing not running", %{
+    bearer: bearer,
+    log: log
+  } do
+    answer = start_worker!(bearer, "bw-r1")
+    id = follow_idle!(answer["session_id"])
+
+    # Simulate Recovery leaving an idle DB row with no live GenServer process.
+    pid = Runtime.whereis(id)
+    mon = Process.monitor(pid)
+    :ok = DynamicSupervisor.terminate_child(Ontic.Runtime.SessionSupervisor, pid)
+    assert_receive {:DOWN, ^mon, :process, ^pid, _}
+    assert is_nil(Runtime.whereis(id))
+    assert Repo.get!(Session, id).status == :idle
+
+    assert {:ok, %{"delivery" => "delivered"}} =
+             call!(bearer, "workers.message", %{
+               "ticket_ref" => "bw-r1",
+               "text" => "Continue after restart"
+             })
+
+    assert eventually(fn ->
+             Enum.any?(
+               Ontic.FakeHarness.prompts(log),
+               &(&1["text"] =~ "Continue after restart")
+             )
+           end)
+  end
+
+  @tag :capture_log
+  test "reserves :starting row before Worktrees.ensure and cancels cleanly on workers.stop", %{
+    t: t,
+    bearer: bearer
+  } do
+    ready_file = Path.join(t.root, "make-ready")
+    wait_file = Path.join(t.root, "make-go")
+
+    fake_env!([
+      {"FAKE_MAKE_READY_FILE", ready_file},
+      {"FAKE_MAKE_WAIT_FILE", wait_file}
+    ])
+
+    put_env(Workers, Keyword.put(Ontic.Env.get(Workers, []), :sync_start_wait_ms, 50))
+
+    # Returns immediately as "starting" once sync wait expires, with :starting row reserved & counted!
+    answer = start_worker!(bearer, "bw-r1")
+    assert answer["status"] == "starting"
+    assert eventually(fn -> File.exists?(ready_file) end)
+    assert worker!("bw-r1").status == :starting
+    assert Workers.active_count() >= 1
+
+    # Stopping while :starting cancels worktree setup gracefully (no orphan :starting row).
+    assert {:ok, %{"status" => "stopped"}} =
+             call!(bearer, "workers.stop", %{"ticket_ref" => "bw-r1"})
+
+    File.touch!(wait_file)
+    assert eventually(fn -> not Workers.starter_live?("bw-r1") end)
+    assert worker!("bw-r1").status == :dequeued
+    assert Workers.active_count() == 0
+  end
+
+  @tag :capture_log
+  test "async handoff notifies starter on both :ok (started) and {:error, ...} (failed)", %{
+    t: t,
+    bearer: bearer,
+    pm: pm
+  } do
+    ready_ok = Path.join(t.root, "ok-ready")
+    wait_ok = Path.join(t.root, "ok-go")
+
+    fake_env!([
+      {"FAKE_MAKE_READY_FILE", ready_ok},
+      {"FAKE_MAKE_WAIT_FILE", wait_ok}
+    ])
+
+    put_env(Workers, Keyword.put(Ontic.Env.get(Workers, []), :sync_start_wait_ms, 40))
+
+    assert %{"status" => "starting"} = start_worker!(bearer, "bw-r1")
+    assert eventually(fn -> File.exists?(ready_ok) end)
+    File.touch!(wait_ok)
+
+    assert eventually(fn ->
+             Enum.any?(notices(pm.id), &(&1.text =~ "bw-r1" and &1.text =~ "finished setting up"))
+           end)
+
+    # Now verify async failure also sends a Worker notice.
+    ready_fail = Path.join(t.root, "fail-ready")
+    wait_fail = Path.join(t.root, "fail-go")
+
+    fake_env!([
+      {"FAKE_MAKE_READY_FILE", ready_fail},
+      {"FAKE_MAKE_WAIT_FILE", wait_fail},
+      {"FAKE_MAKE_STACK_EXIT", "2"}
+    ])
+
+    assert %{"status" => "starting"} = start_worker!(bearer, "bw-r2")
+    assert eventually(fn -> File.exists?(ready_fail) end)
+    File.touch!(wait_fail)
+
+    assert eventually(fn ->
+             Enum.any?(notices(pm.id), &(&1.text =~ "bw-r2" and &1.text =~ "did not start"))
+           end)
+
+    assert worker!("bw-r2").status == :failed
+    assert worker!("bw-r2").setup_log =~ "No such image"
+  end
+
+  test "launch_error surfaces actionable reason when worktree is already busy", %{
+    t: t,
+    bearer: bearer,
+    s: s
+  } do
+    # Pre-create the worktree path and occupy it with another live session.
+    wt_path = Path.join(t.root, "triage-bw-r3")
+    File.mkdir_p!(wt_path)
+    repo = t.boards["triage"]
+    name = Path.basename(wt_path)
+    File.mkdir_p!(Path.join([repo, ".git", "worktrees", name]))
+    File.write!(Path.join([repo, ".git", "worktrees", name, "HEAD"]), "ref: refs/heads/bw-r3\n")
+    File.write!(Path.join([repo, ".git", "worktrees", name, "gitdir"]), "#{wt_path}/.git\n")
+    File.write!(Path.join(wt_path, ".git"), "gitdir: #{repo}/.git/worktrees/#{name}\n")
+
+    other_id =
+      start!(s.worker,
+        kind: :worker,
+        ticket_ref: "bw-other-occupant",
+        project: s.triage,
+        worktree: wt_path
+      )
+
+    assert is_binary(other_id)
+
+    assert {:tool_error, message} = call!(bearer, "workers.start", %{"ticket_ref" => "bw-r3"})
+    assert message =~ "Another live session"
+    assert message =~ "bw-other-occupant"
+    assert message =~ wt_path
+    refute message =~ "Ontic could not start"
+  end
+end

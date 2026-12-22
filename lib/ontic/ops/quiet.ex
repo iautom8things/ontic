@@ -1,0 +1,254 @@
+defmodule Ontic.Ops.Quiet do
+  @moduledoc """
+  What a restart would cut off right now (ontic.deploy.req.ship_waits_for_quiet).
+  bin/ontic-ship reads it from GET /ops/quiet and waits until nothing is
+  busy before it hands the restart to launchd.
+
+  Busy means one of:
+
+    * a chat or worker session whose process is live with a turn running,
+      presence Working (`Ontic.Agents.Presence.of/2`), a live chat still
+      `:starting` (when not draining), or a live chat/worker with undelivered
+      `session_inbox` rows queued for dispatch (when not draining). A session
+      waiting on the owner does not count: its hold outlives the restart.
+    * a worker record in `status: :starting` (actively provisioning its
+      worktree or launching).
+    * a helper that owes its answer or is working on a follow-up. A pending
+      council seat counts even after its process exits.
+    * an in-flight `Ontic.Workers.Tasks` child (worker notifications or
+      promotions).
+    * an executing critical Oban job (`WatchTick`, `WorktreeCreate`,
+      `ScheduleTick`, `PrWatchPoll`, `WorkerNotify`, `HelperDeliver`,
+      `Holds.Notify`).
+    * an acceptance run (`Ontic.Evals.running?/0`), reported on its own as
+      `acceptance_running` because `bin/ontic-ship --force` ships through one.
+
+  Extractor and eval sessions are left out: backfill picks up after a
+  restart, and an acceptance run's sessions count through
+  `acceptance_running`. `:except` names a session that never counts, the
+  one the ship runs from, so a worker that ships never waits on its own turn.
+
+  It only reads.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Evals, Helpers, Repo, Runtime}
+  alias Ontic.Agents.Presence
+  alias Ontic.Runtime.Inbox
+  alias Ontic.Sessions.Session
+  alias Ontic.Workers.Worker
+
+  @critical_jobs [
+    "Ontic.Jobs.WatchTick",
+    "Ontic.Jobs.WorktreeCreate",
+    "Ontic.Jobs.ScheduleTick",
+    "Ontic.Jobs.PrWatchPoll",
+    "Ontic.Jobs.WorkerNotify",
+    "Ontic.Jobs.HelperDeliver",
+    "Ontic.Holds.Notify"
+  ]
+
+  # Register before inspecting the launcher’s atomic marker. Once the marker
+  # exists, a quiet check sees either the admission or its committed session.
+  def admit(fun, deferred) do
+    key = Ontic.Env.test_topic("turn-admission")
+    ref = make_ref()
+    {:ok, _} = Registry.register(__MODULE__, key, ref)
+
+    try do
+      if draining?(), do: deferred.(), else: fun.()
+    after
+      Registry.unregister_match(__MODULE__, key, ref)
+    end
+  end
+
+  def drain_file, do: Path.join(Ontic.Paths.state_dir(), "update-drain-#{System.pid()}")
+
+  def deploy_drain_file(deploy_id) when is_binary(deploy_id),
+    do: Path.join(Ontic.Paths.state_dir(), "update-drain-deploy-#{deploy_id}")
+
+  def draining? do
+    case File.stat(drain_file()) do
+      {:ok, _} -> true
+      {:error, :enoent} -> deploy_draining?()
+      _ -> true
+    end
+  end
+
+  defp deploy_draining? do
+    case File.ls(Ontic.Paths.state_dir()) do
+      {:ok, entries} ->
+        Enum.any?(entries, &String.starts_with?(&1, "update-drain-deploy-"))
+
+      _ ->
+        false
+    end
+  end
+
+  @type report :: %{
+          quiet: boolean(),
+          waiting_on: [String.t()],
+          acceptance_running: boolean()
+        }
+
+  @doc """
+  Report counts only. The ship copies these words into the caller's receipt.
+  """
+  @spec report(keyword()) :: report()
+  def report(opts \\ []) do
+    draining = draining?()
+    except = Keyword.get(opts, :except)
+
+    admitting =
+      draining and Registry.lookup(__MODULE__, Ontic.Env.test_topic("turn-admission")) != []
+
+    live = candidates(except)
+    waiting_inbox = if draining, do: MapSet.new(), else: waiting_inbox_session_ids(live)
+
+    busy_session_rows =
+      Enum.filter(live, fn s ->
+        s.kind in [:chat, :worker] and
+          (Presence.of(s) == :working or
+             (not draining and s.kind == :chat and s.status == :starting) or
+             MapSet.member?(waiting_inbox, s.id))
+      end)
+
+    busy_sessions = length(busy_session_rows)
+
+    busy_helpers =
+      Enum.count(live, fn s ->
+        s.kind == :helper and (Presence.of(s) == :working or Helpers.owed?(s))
+      end)
+
+    excluded_worker_sessions =
+      busy_session_rows
+      |> MapSet.new(& &1.id)
+      |> then(fn set -> if except, do: MapSet.put(set, except), else: set end)
+
+    starting_workers_count = starting_workers_count(excluded_worker_sessions)
+    worker_tasks_count = worker_tasks_count(Keyword.get(opts, :worker_tasks, Ontic.Workers.Tasks))
+    executing_jobs_count = executing_critical_jobs_count()
+
+    waiting_on =
+      sessions(busy_sessions + if(admitting, do: 1, else: 0)) ++
+        helpers(busy_helpers) ++
+        starting_workers(starting_workers_count) ++
+        background_tasks(worker_tasks_count) ++
+        background_jobs(executing_jobs_count)
+
+    acceptance = Evals.running?()
+
+    %{
+      quiet: waiting_on == [] and not acceptance,
+      waiting_on: waiting_on,
+      acceptance_running: acceptance
+    }
+  end
+
+  defp candidates(except) do
+    Repo.all(
+      from s in Session,
+        where:
+          (s.status != :ended and s.kind in [:chat, :worker, :helper]) or
+            s.council_outcome == :running
+    )
+    |> Enum.filter(fn s ->
+      s.id != except and (s.council_outcome == :running or Runtime.whereis(s.id) != nil)
+    end)
+  end
+
+  # Only live sessions registered under their logical Runtime key (real Session
+  # processes) or still `:starting` count undelivered inbox rows as pending
+  # dispatch; during drain, Session intentionally defers inbox dispatch until
+  # after the restart.
+  defp waiting_inbox_session_ids(live) do
+    ids =
+      live
+      |> Enum.filter(fn s ->
+        s.kind in [:chat, :worker] and
+          s.status in [:starting, :idle] and
+          (s.status == :starting or registered_logical?(s))
+      end)
+      |> Enum.map(& &1.id)
+
+    if ids == [] do
+      MapSet.new()
+    else
+      Repo.all(
+        from r in Inbox.Row,
+          where: r.session_id in ^ids and is_nil(r.delivered_at) and not is_nil(r.text),
+          distinct: true,
+          select: r.session_id
+      )
+      |> MapSet.new()
+    end
+  end
+
+  defp registered_logical?(%Session{id: id, kind: :worker, ticket_ref: ref})
+       when is_binary(ref),
+       do: Runtime.lookup({:worker, ref}) == id
+
+  defp registered_logical?(%Session{id: id, kind: :chat, thread_id: tid})
+       when is_binary(tid),
+       do: Runtime.lookup({:thread, tid}) == id
+
+  defp registered_logical?(%Session{id: id, kind: :chat, agent_id: aid})
+       when is_binary(aid),
+       do: Runtime.lookup({:chat, aid}) == id
+
+  defp registered_logical?(_), do: false
+
+  defp starting_workers_count(excluded_session_ids) do
+    Repo.all(from w in Worker, where: w.status == :starting, select: w.session_id)
+    |> Enum.count(fn sid -> is_nil(sid) or not MapSet.member?(excluded_session_ids, sid) end)
+  end
+
+  defp worker_tasks_count(supervisor) do
+    pid =
+      cond do
+        is_pid(supervisor) -> if Process.alive?(supervisor), do: supervisor
+        is_atom(supervisor) -> Process.whereis(supervisor)
+        true -> nil
+      end
+
+    case pid do
+      nil ->
+        0
+
+      sup ->
+        try do
+          length(Task.Supervisor.children(sup))
+        catch
+          :exit, _ -> 0
+        end
+    end
+  end
+
+  defp executing_critical_jobs_count do
+    Repo.one(
+      from j in Oban.Job,
+        where: j.worker in ^@critical_jobs and j.state == "executing",
+        select: count(j.id)
+    ) || 0
+  end
+
+  defp sessions(0), do: []
+  defp sessions(1), do: ["1 session still busy"]
+  defp sessions(n), do: ["#{n} sessions still busy"]
+
+  defp helpers(0), do: []
+  defp helpers(1), do: ["1 helper running"]
+  defp helpers(n), do: ["#{n} helpers running"]
+
+  defp starting_workers(0), do: []
+  defp starting_workers(1), do: ["1 worker starting"]
+  defp starting_workers(n), do: ["#{n} workers starting"]
+
+  defp background_tasks(0), do: []
+  defp background_tasks(1), do: ["1 background task running"]
+  defp background_tasks(n), do: ["#{n} background tasks running"]
+
+  defp background_jobs(0), do: []
+  defp background_jobs(1), do: ["1 background job running"]
+  defp background_jobs(n), do: ["#{n} background jobs running"]
+end

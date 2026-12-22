@@ -1,0 +1,187 @@
+defmodule Ontic.Ops.StarterRuntimeConfigTest do
+  # Verifies config/runtime.exs in :prod for a starter instance: empty hidden
+  # skills, zero hardcoded employer repo roots/owners, zero private boards,
+  # zero dotfiles agent shims, no external mcpd URL, and no devbox.
+  # async: false -- moves OS HOME to read config/runtime.exs in :prod
+  use ExUnit.Case, async: false
+
+  @moduletag :ops
+
+  @starter_id "0193a000-0000-7000-8000-000000000303"
+
+  defp read_prod_runtime(home, opts \\ []) do
+    Ontic.InstanceFixture.runtime(home, %{
+      "ONTIC_REPOS_ROOTS" => opts[:repos_roots],
+      "ONTIC_LOCAL_DATABASE" => opts[:local_database]
+    })[:ontic]
+  end
+
+  defp write_starter_home!(dir) do
+    config_dir = Path.join(dir, ".config/ontic")
+    File.mkdir_p!(config_dir)
+
+    Ontic.InstanceFixture.write!(dir, %{
+      "id" => @starter_id,
+      "domains" => ["personal"],
+      "seed_set" => "starter",
+      "enabled_harnesses" => ["claude"],
+      "tailnet_opt_in" => false
+    })
+
+    File.write!(Path.join(config_dir, "ontic_app.password"), "starter-app-pw\n")
+    File.write!(Path.join(config_dir, "secret_key_base"), String.duplicate("a", 64) <> "\n")
+    dir
+  end
+
+  @tag spec: "ontic.platform.instance_config"
+  @tag spec: "ontic.ontology.req.starter_vocabulary_phase"
+  test "starter runtime keeps private config empty, gates launcher setup on local DB, and preserves home config" do
+    home = Ontic.TestTmp.dir!("starter-runtime") |> write_starter_home!()
+    ontic = read_prod_runtime(home)
+
+    refute Keyword.has_key?(ontic, :setup_mode)
+    assert ontic[Ontic.Repo][:database] == "ontic_prod"
+    assert ontic[Ontic.Jobs.Backup][:database] == "ontic_prod"
+    assert ontic[Ontic.Instances.Config][:seed_set] == :starter
+    assert ontic[Ontic.Instances.Config][:domains] == [:personal]
+    assert ontic[:default_domain_focus] == :personal
+    assert ontic[:hidden_skills] == []
+    assert ontic[:github_accounts] == %{}
+    assert ontic[Ontic.Repos] == [roots: [], domain_rules: [], work_owners: []]
+    assert ontic[Ontic.Bw] == [boards: []]
+    refute ontic[Ontic.Runtime.Profiles][:root]
+    refute ontic[Ontic.Runtime.Launch][:shim_dir]
+    assert ontic[Ontic.Ops.Health][:shims] == []
+    refute Keyword.has_key?(ontic[Ontic.Ops.Health], :mcpd_url)
+    refute Keyword.has_key?(ontic, Ontic.Diagnose)
+    assert ontic[Ontic.Workers][:devbox] == false
+
+    launcher =
+      read_prod_runtime(home,
+        local_database: "ontic_local",
+        repos_roots: "/tmp/projects:/tmp/work"
+      )
+
+    assert launcher[:setup_mode] == :launcher
+    assert launcher[Ontic.Repo][:database] == "ontic_local"
+    assert launcher[Ontic.Jobs.Backup][:database] == "ontic_local"
+
+    assert launcher[Ontic.Repos] == [
+             roots: ["/tmp/projects", "/tmp/work"],
+             domain_rules: [],
+             work_owners: []
+           ]
+
+    Ontic.InstanceFixture.write!(home, %{
+      "id" => @starter_id,
+      "domains" => ["work", "personal"],
+      "seed_set" => "home",
+      "enabled_harnesses" => ["claude", "codex"],
+      "tailnet_opt_in" => false
+    })
+
+    legacy = read_prod_runtime(home, local_database: "ontic_local")
+    refute Keyword.has_key?(legacy, :setup_mode)
+    assert legacy[Ontic.Repo][:database] == "ontic_prod"
+    assert length(legacy[Ontic.Bw][:boards]) == 3
+    assert legacy[Ontic.Ops.Health][:mcpd_url] == "http://127.0.0.1:7425/healthz"
+    assert legacy[Ontic.Diagnose][:repo] == Path.join(home, "src/ontic")
+  end
+
+  @tag spec: "ontic.deploy.req.local_install"
+  @tag spec: "ontic.deploy.req.healthz_fields"
+  @tag spec: "ontic.domains.req.starter_no_private_profiles"
+  @tag spec: "ontic.runtime.session.req.launch_executable"
+  test "starter reads personal registry, boards, explicit pins, and healthz shim probes" do
+    home = Ontic.TestTmp.dir!("starter-profiles") |> write_starter_home!()
+
+    Ontic.InstanceFixture.write!(home, %{
+      "id" => @starter_id,
+      "domains" => ["personal"],
+      "seed_set" => "starter",
+      "enabled_harnesses" => ["claude", "codex", "antigravity"],
+      "tailnet_opt_in" => false
+    })
+
+    root = Path.join(home, "my profiles")
+    dir = Path.join(root, "claude-profiles")
+    File.mkdir_p!(dir)
+
+    File.write!(
+      Path.join(dir, "config.json"),
+      Jason.encode!(%{profiles: %{private: %{config_dir: home}}})
+    )
+
+    env = %{
+      "ONTIC_PROFILES_ROOT" => root,
+      "ONTIC_CLAUDE_BIN" => "",
+      "ONTIC_CODEX_BIN" => "/bin/sh",
+      "ONTIC_ANTIGRAVITY_BIN" => "/bin/sh",
+      "ONTIC_SHIM_DIR" => "/opt/my shims",
+      "ONTIC_BW_BOARDS" => "/src/one:/src/two words:/src/one"
+    }
+
+    config = Ontic.InstanceFixture.runtime(home, env)[:ontic]
+    assert config[Ontic.Bw][:boards] == [{"/src/one", :personal}, {"/src/two words", :personal}]
+    assert config[Ontic.Ops.Health][:shims] == ["/opt/my shims/claude"]
+
+    for key <- [
+          Ontic.Instances.Config,
+          Ontic.Runtime.Profiles,
+          Ontic.Runtime.Launch,
+          Ontic.Runtime.Executables,
+          Ontic.Ops.Health
+        ] do
+      Ontic.TestEnv.put(key, config[key])
+    end
+
+    refute Ontic.Runtime.Profiles.native?()
+    assert {:ok, %{home: ^home}} = Ontic.Runtime.Profiles.Registry.fetch(:claude, "private")
+    assert {:ok, "/opt/my shims/claude"} = Ontic.Runtime.Executables.resolve(:claude)
+    assert Ontic.Runtime.Profiles.list(:antigravity) == ["default"]
+    assert Ontic.Runtime.Profiles.installed?(:antigravity, "default")
+
+    assert {:ok, expected} = Ontic.Ops.Disk.realpath("/bin/sh")
+    assert {:ok, ^expected} = Ontic.Runtime.Executables.resolve(:antigravity)
+    Ontic.TestEnv.put(Ontic.Runtime.Executables, antigravity: Path.join(home, "missing"))
+    assert Ontic.Runtime.Profiles.list(:antigravity) == []
+  end
+
+  @tag spec: "ontic.platform.trusted_proxy"
+  test "release boot reads proxy and journal settings and uses the Linux XDG instance" do
+    home = Ontic.TestTmp.dir!("proxy-runtime") |> write_starter_home!()
+    dir = Path.join([home, ".config", "ontic"])
+    File.write!(Path.join(dir, "proxy_token"), String.duplicate("t", 32))
+    custom = Path.join(home, "config with spaces")
+
+    if :os.type() == {:unix, :linux} do
+      File.mkdir!(custom)
+      File.rename!(dir, Path.join(custom, "ontic"))
+    end
+
+    env = %{
+      "HOME" => home,
+      "ONTIC_ACCESS_MODE" => "trusted_proxy",
+      "ONTIC_LOCAL_DATABASE" => "ontic_local",
+      "ONTIC_PROXY_ORIGINS" => "https://phone.example",
+      "ONTIC_LOG_FORMAT" => "journal",
+      "XDG_CONFIG_HOME" => custom
+    }
+
+    config = Ontic.InstanceFixture.runtime(home, env)
+    assert config[:ontic][Ontic.Repo][:database] == "ontic_local"
+    assert config[:ontic][Ontic.Jobs.Backup][:database] == "ontic_local"
+    assert config[:logger][:default_formatter][:colors] == [enabled: false]
+
+    assert config[:ontic][OnticWeb.Plugs.TailnetUser][:trusted_proxy].origins == [
+             "https://phone.example"
+           ]
+
+    assert "https://phone.example" in config[:ontic][OnticWeb.Endpoint][:check_origin]
+
+    if :os.type() == {:unix, :linux} do
+      assert config[:ontic][Ontic.Paths][:config] == Path.join(custom, "ontic")
+      assert config[:ontic][:service_path] =~ Path.join(home, ".local/bin")
+    end
+  end
+end
