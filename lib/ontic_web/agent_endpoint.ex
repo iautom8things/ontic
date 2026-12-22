@@ -25,7 +25,13 @@ defmodule OnticWeb.AgentEndpoint do
                 pass: ["*/*"],
                 json_decoder: JSON
               )
-  @parser Plug.Parsers.init(parsers: [:json], pass: ["*/*"], json_decoder: Phoenix.json_library())
+  # The gate hook blocks a call whose POST fails, so /gate takes large tool input.
+  @parser Plug.Parsers.init(
+            length: 8_000_000,
+            parsers: [:json],
+            pass: ["*/*"],
+            json_decoder: Phoenix.json_library()
+          )
 
   plug :parse_body
   plug Plug.Head

@@ -212,6 +212,11 @@ defmodule Ontic.Runtime.Gate.GateEndpointTest do
     assert count(Hold) == 1
   end
 
+  test "a multi-megabyte tool call reaches the gate instead of a 413" do
+    call = %{"tool" => "Write", "input" => %{"content" => String.duplicate("a", 7_900_000)}}
+    assert post("/gate", call, nil).status == 401
+  end
+
   @tag spec: "ontic.runtime.floor.gate_bearer"
   @tag spec: "ontic.runtime.floor.scenario.wrong_bearer_refused"
   test "a missing, foreign or revoked bearer gets 401 and records nothing", %{seeded: s, log: log} do
