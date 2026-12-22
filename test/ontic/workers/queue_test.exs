@@ -34,11 +34,13 @@ defmodule Ontic.Workers.QueueTest do
     end
   end
 
+  # A queued worker's kickoff reads the ticket from the board store.
   defp hang_ticket!(t, ref) do
-    File.write!(
-      Path.join([t.boards["triage"], ".fake-bw", ref <> ".json"]),
-      Jason.encode!(%{id: ref, title: "Ticket " <> ref, status: "open", description: "!hang"})
-    )
+    on_exit(&Ontic.Bw.Store.reset!/0)
+
+    Ontic.Bw.Store.put_for_test(%{path: t.boards["triage"], domain: :work, sha: "abc"}, [
+      %{"id" => ref, "title" => "Ticket " <> ref, "status" => "open", "description" => "!hang"}
+    ])
   end
 
   defp live?(ref), do: Workers.live_session(ref) != nil
@@ -96,7 +98,8 @@ defmodule Ontic.Workers.QueueTest do
   @tag spec: "ontic.workers.scenario.slot_frees_oldest_starts"
   test "when a worker session ends, the oldest queued worker starts into the slot", %{
     t: t,
-    bearer: bearer
+    bearer: bearer,
+    log: log
   } do
     cap!(4)
     hang_ticket!(t, "bw-5t1")
@@ -110,7 +113,11 @@ defmodule Ontic.Workers.QueueTest do
     await_status(ids["bw-7q2"], :ended)
     assert Repo.get!(Session, ids["bw-7q2"]).end_reason == :finished
 
-    assert eventually(fn -> live?("bw-5t1") end)
+    # Its kickoff carries the ticket's summary, which keeps this one busy.
+    assert eventually(fn ->
+             Enum.any?(Ontic.FakeHarness.prompts(log), &(&1["text"] =~ "Ticket summary:\n!hang"))
+           end)
+
     assert worker!("bw-6h3").status == :queued
 
     assert [%{"position" => 1}] =

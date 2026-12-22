@@ -1075,7 +1075,7 @@ defmodule Ontic.Workers do
     do: desc
 
   defp ticket_description(%Worker{board: board} = worker, _ctx) when is_binary(board) do
-    case Bw.Store.get_summary(board, worker.ticket_id || worker.ticket_ref) do
+    case Bw.Store.get_detail(board, worker.ticket_id || worker.ticket_ref) do
       %{"description" => desc} when is_binary(desc) -> desc
       _ -> nil
     end
