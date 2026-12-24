@@ -13,7 +13,7 @@ defmodule OnticWeb.PrsLive do
   """
   use OnticWeb, :live_view
 
-  import Ecto.Query, only: [from: 2, where: 3]
+  import Ecto.Query, only: [from: 2, subquery: 1, where: 3]
   import OnticWeb.ShellComponents, only: [badge: 1, page: 1, page_head: 1]
   import OnticWeb.Components.PrComponents
 
@@ -208,7 +208,8 @@ defmodule OnticWeb.PrsLive do
           from w in Watch,
             where: w.status in [:merged, :closed, :stopped],
             where: coalesce(w.state_changed_at, coalesce(w.updated_at, w.inserted_at)) >= ^cutoff,
-            select: count(fragment("DISTINCT (lower(?), ?)", w.repo_slug, w.pr_number))
+            distinct: true,
+            select: %{repo: fragment("lower(?)", w.repo_slug), number: w.pr_number}
 
         base =
           case domain_wall do
@@ -216,7 +217,7 @@ defmodule OnticWeb.PrsLive do
             _ -> base
           end
 
-        Repo.one(base) || 0
+        Repo.one(from pr in subquery(base), select: count())
       end
 
     remote_count =

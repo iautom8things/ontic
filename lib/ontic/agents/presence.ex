@@ -512,13 +512,12 @@ defmodule Ontic.Agents.Presence do
   defp tucked_rows(threads, now) do
     ids = Enum.map(threads, fn {thread, _agent} -> thread.id end)
 
+    newest_ids =
+      from(s in Session, where: s.kind == :chat and s.thread_id in ^ids)
+      |> Repo.newest([:thread_id])
+
     newest =
-      Repo.all(
-        from s in Session,
-          where: s.kind == :chat and s.thread_id in ^ids,
-          distinct: s.thread_id,
-          order_by: [desc: s.inserted_at]
-      )
+      Repo.all(from s in Session, where: s.id in subquery(newest_ids))
       |> Map.new(&{&1.thread_id, &1})
 
     counts = %{held: held(), children: %{}, helpers: %{}, delegated: %{}, activity: %{}}
@@ -698,26 +697,28 @@ defmodule Ontic.Agents.Presence do
 
   # The newest session of each canonical chat (no thread) and of each
   # project thread, in one pass. Its last_visit_at is the newest visit on
-  # any chat session of that thread, computed by a window function before
-  # DISTINCT ON rather than a correlated subquery per row.
+  # any chat session of that thread, computed by a window function rather
+  # than a correlated subquery per row.
   defp newest_chat_sessions do
-    Repo.all(
+    ranked =
       from s in Session,
         where: s.kind == :chat,
-        distinct: [s.agent_id, s.thread_id],
-        order_by: [asc: s.agent_id, asc: s.thread_id, desc: s.inserted_at],
-        select_merge: %{
-          last_visit_at:
-            type(
-              fragment(
-                "max(?) OVER (PARTITION BY ?, ?)",
-                s.last_visit_at,
-                s.agent_id,
-                s.thread_id
-              ),
-              :utc_datetime_usec
-            )
+        windows: [
+          thread: [partition_by: [s.agent_id, s.thread_id]],
+          newest: [partition_by: [s.agent_id, s.thread_id], order_by: [desc: s.inserted_at]]
+        ],
+        select: %{
+          id: s.id,
+          last_visit_at: over(max(s.last_visit_at), :thread),
+          place: over(row_number(), :newest)
         }
+
+    Repo.all(
+      from s in Session,
+        join: r in subquery(ranked),
+        on: r.id == s.id,
+        where: r.place == 1,
+        select_merge: %{last_visit_at: r.last_visit_at}
     )
   end
 
@@ -734,7 +735,7 @@ defmodule Ontic.Agents.Presence do
 
   # Each worker's newest session, kept when it is live, stuck and neither
   # merged nor stopped (`of_worker/3`), or its thread has a pending hold. Only
-  # candidate refs with a live, stuck or held session enter the DISTINCT ON
+  # candidate refs with a live, stuck or held session enter the newest-row
   # pass so historical finished workers are never scanned or transferred.
   defp worker_sessions(held) do
     held_refs = for {:worker, ref} <- Map.keys(held), do: ref
@@ -744,20 +745,17 @@ defmodule Ontic.Agents.Presence do
         where:
           s.kind == :worker and not is_nil(s.ticket_ref) and
             (s.status != :ended or s.end_reason in ^@stuck_ends or s.ticket_ref in ^held_refs),
-        distinct: s.ticket_ref,
         select: s.ticket_ref
 
-    latest_ids =
-      from s in Session,
-        where: s.kind == :worker and s.ticket_ref in subquery(candidate_refs),
-        distinct: s.ticket_ref,
-        order_by: [asc: s.ticket_ref, desc: s.inserted_at],
-        select: %{id: s.id}
+    newest =
+      from(s in Session,
+        where: s.kind == :worker and s.ticket_ref in subquery(candidate_refs)
+      )
+      |> Repo.newest([:ticket_ref])
 
     Repo.all(
       from s in Session,
-        join: latest in subquery(latest_ids),
-        on: latest.id == s.id,
+        where: s.id in subquery(newest),
         left_join: w in Worker,
         on: w.ticket_ref == s.ticket_ref,
         where:
@@ -1202,13 +1200,21 @@ defmodule Ontic.Agents.Presence do
 
     query =
       if Enum.any?(workers, &(&1.status != :idle or Map.has_key?(held, key(&1)))) do
+        newest =
+          from(watch in Ontic.PrWatcher.Watch,
+            where: watch.target_kind == :worker and watch.status == :active
+          )
+          |> Repo.newest([:target_ref, :pr_number], desc: :inserted_at, asc: :repo_slug)
+
+        watches =
+          from watch in Ontic.PrWatcher.Watch,
+            where: watch.id in subquery(newest),
+            select: map(watch, [:target_ref, :pr_number, :checks_state])
+
         from [w, p, starter, ww, wpw] in query,
-          left_join: watch in Ontic.PrWatcher.Watch,
-          on:
-            watch.target_kind == :worker and watch.target_ref == w.ticket_ref and
-              watch.pr_number == w.pr_number and watch.status == :active,
-          distinct: w.ticket_ref,
-          order_by: [desc: watch.inserted_at, asc: watch.repo_slug],
+          left_join: watch in subquery(watches),
+          on: watch.target_ref == w.ticket_ref and watch.pr_number == w.pr_number,
+          order_by: w.ticket_ref,
           select: {
             w,
             p.name,

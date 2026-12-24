@@ -114,11 +114,11 @@ defmodule Ontic.Domains.Parity do
   LEFT JOIN profile_domains m ON m.harness = v.harness AND m.profile = v.profile
   LEFT JOIN access a ON a.id = m.id
   UNION ALL
-  SELECT 'peer_routes', o.sender_domain = ANY(peer.allowed), o.domain_id = ANY(peer.ids)
+  SELECT 'peer_routes',
+         (peer.work AND o.sender_domain = 'work') OR (peer.personal AND o.sender_domain = 'personal'),
+         (peer.work AND o.domain_id = keys.work) OR (peer.personal AND o.domain_id = keys.personal)
   FROM peer_outbox o CROSS JOIN keys
-  CROSS JOIN LATERAL (VALUES (ARRAY['work'], ARRAY[keys.work]),
-                             (ARRAY['personal'], ARRAY[keys.personal]),
-                             (ARRAY['work','personal'], ARRAY[keys.work,keys.personal])) peer(allowed, ids)
+  CROSS JOIN (VALUES (true, false), (false, true), (true, true)) peer(work, personal)
   """
 
   @doc "Aggregate comparison counts only. Peer routes cover each supported domain allowlist."

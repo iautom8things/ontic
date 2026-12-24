@@ -819,12 +819,9 @@ defmodule Ontic.Context.Snapshot do
   defp latest_schedule_runs([]), do: %{}
 
   defp latest_schedule_runs(ids) do
-    from(r in Run,
-      where: r.schedule_id in ^ids,
-      distinct: r.schedule_id,
-      order_by: [asc: r.schedule_id, desc: r.inserted_at]
-    )
-    |> Repo.all()
+    newest = Repo.newest(from(r in Run, where: r.schedule_id in ^ids), [:schedule_id])
+
+    Repo.all(from r in Run, where: r.id in subquery(newest))
     |> Map.new(&{&1.schedule_id, &1})
   end
 

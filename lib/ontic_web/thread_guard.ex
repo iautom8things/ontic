@@ -127,16 +127,15 @@ defmodule OnticWeb.ThreadGuard do
                 ($3::uuid IS NULL AND $4::uuid IS NOT NULL AND agent_id = $4::uuid)
               )),
              (SELECT count(*) FROM schedules s
-              JOIN LATERAL (
+              WHERE s.deleted_at IS NULL AND s.enabled = true AND (
+                ($3::uuid IS NOT NULL AND s.thread_id = $3::uuid) OR
+                ($3::uuid IS NULL AND $4::uuid IS NOT NULL AND s.agent_id = $4::uuid)
+              ) AND (
                 SELECT r.status FROM schedule_runs r
                 WHERE r.schedule_id = s.id
                 ORDER BY r.started_at DESC
                 LIMIT 1
-              ) lr ON lr.status = 'failed'
-              WHERE s.deleted_at IS NULL AND s.enabled = true AND (
-                ($3::uuid IS NOT NULL AND s.thread_id = $3::uuid) OR
-                ($3::uuid IS NULL AND $4::uuid IS NOT NULL AND s.agent_id = $4::uuid)
-              )),
+              ) = 'failed'),
              (SELECT count(*) FROM workers w
               WHERE w.stopped_at IS NULL AND w.merged_at IS NULL AND (
                 w.status IN ('queued', 'starting') OR
@@ -561,18 +560,21 @@ defmodule OnticWeb.ThreadGuard do
             h.kind in [:ask, :tool],
         select: 1
 
+    active =
+      from s in Session,
+        as: :session,
+        where:
+          s.kind == :worker and s.ticket_ref == parent_as(:worker).ticket_ref and
+            (s.status in [:starting, :running, :waiting] or
+               (s.status == :idle and exists(subquery(pending)))),
+        select: 1
+
     from w in Worker,
       as: :worker,
-      left_join: s in Session,
-      as: :session,
-      on: s.kind == :worker and s.ticket_ref == w.ticket_ref and s.status != :ended,
       where:
         is_nil(w.stopped_at) and is_nil(w.merged_at) and
           (w.status in [:queued, :starting] or
-             (w.status == :started and
-                (s.status in [:starting, :running, :waiting] or
-                   (s.status == :idle and exists(subquery(pending)))))),
-      distinct: w.id
+             (w.status == :started and exists(subquery(active))))
   end
 
   defp target_to_thread_key(:agent, id), do: {:chat, id}
@@ -594,7 +596,10 @@ defmodule OnticWeb.ThreadGuard do
            SELECT
              (SELECT count(*) FROM watches WHERE status = 'active' AND ($1::text IS NULL OR domain = $1)),
              (SELECT count(*) FROM watches WHERE status = 'paused' AND ($1::text IS NULL OR domain = $1)),
-             (SELECT count(DISTINCT (lower(repo_slug), pr_number)) FROM pr_watches WHERE status = 'active' AND ($1::text IS NULL OR domain = $1)),
+             (SELECT count(*) FROM (
+                SELECT DISTINCT lower(repo_slug), pr_number FROM pr_watches
+                WHERE status = 'active' AND ($1::text IS NULL OR domain = $1)
+              ) prs),
              (SELECT count(*) FROM schedules WHERE enabled AND deleted_at IS NULL AND ($1::text IS NULL OR domain = $1)),
              (SELECT count(*) FROM workers w
               WHERE w.stopped_at IS NULL AND w.merged_at IS NULL
@@ -1001,13 +1006,12 @@ defmodule OnticWeb.ThreadGuard do
   defp hydrate_worker_views(workers, now) do
     refs = Enum.map(workers, & &1.ticket_ref)
 
+    newest =
+      from(s in Session, where: s.kind == :worker and s.ticket_ref in ^refs)
+      |> Repo.newest([:ticket_ref])
+
     sessions =
-      Repo.all(
-        from s in Session,
-          where: s.kind == :worker and s.ticket_ref in ^refs,
-          distinct: s.ticket_ref,
-          order_by: [desc: s.inserted_at]
-      )
+      Repo.all(from s in Session, where: s.id in subquery(newest))
       |> Map.new(&{&1.ticket_ref, &1})
 
     session_ids = for w <- workers, s = sessions[w.ticket_ref], do: s.id

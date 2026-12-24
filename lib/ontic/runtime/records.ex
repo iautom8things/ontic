@@ -280,7 +280,7 @@ defmodule Ontic.Runtime.Records do
                   """
                   (SELECT coalesce(jsonb_object_agg(u.key, u.total), '{}'::jsonb)
                    FROM (SELECT e.key, sum(e.value::numeric) AS total
-                         FROM turns t CROSS JOIN LATERAL jsonb_each(t.usage) e
+                         FROM turns t CROSS JOIN jsonb_each(t.usage) e
                          WHERE t.session_id = ? AND jsonb_typeof(e.value) = 'number'
                          GROUP BY e.key) u)
                   """,

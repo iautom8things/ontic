@@ -286,12 +286,11 @@ defmodule OnticWeb.Entities do
   defp newest_chats([]), do: %{}
 
   defp newest_chats(thread_ids) do
-    Repo.all(
-      from s in Session,
-        where: s.thread_id in ^thread_ids and s.kind == :chat,
-        distinct: s.thread_id,
-        order_by: [asc: s.thread_id, desc: s.inserted_at]
-    )
+    newest =
+      from(s in Session, where: s.thread_id in ^thread_ids and s.kind == :chat)
+      |> Repo.newest([:thread_id])
+
+    Repo.all(from s in Session, where: s.id in subquery(newest))
     |> Map.new(&{&1.thread_id, &1})
   end
 
