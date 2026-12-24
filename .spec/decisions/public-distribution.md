@@ -6,7 +6,7 @@ affects:
   - ontic.platform
 ---
 
-# Publish a source snapshot
+# Develop in the public repository
 
 ## Context
 
@@ -15,11 +15,14 @@ and their tests describe hosts that a new installation does not have.
 
 ## Decision
 
-Track neutral host defaults, tests and specs. Export committed source without
-the files on the reviewed list. Audit the candidate and verify a disposable copy before handing it off.
+Track neutral host defaults, tests and specs, and develop in the public
+repository. It began as an audited export of the private one, and no export
+step remains. Operator files live outside it, and their owner checks each push
+for private text.
 Measure the signed download through the authenticated browser flow.
 
 ## Consequences
 
-Publishing requires a separate decision. Keep private history and the
-operator deployment commands out of the public repository.
+A pushed commit is published for good, even when a later one removes the text.
+Keep private history and the operator deployment commands out of the public
+repository.

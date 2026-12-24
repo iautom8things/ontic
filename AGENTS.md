@@ -10,6 +10,16 @@ Ontic is a Phoenix / LiveView Elixir application. Keep changes focused, additive
 - Put object action rows in `<.object_card>`'s actions slot (small buttons, at most one non-tertiary, `text-meta` vs `text-body` title). Home draws each waiting item once (folded as its row, open as its object in place).
 - Verify screenshots light + dark at 1440 and 390 px (including open sheets/popovers) and run `mix test test/lint test/ontic/look`. When the owner flags a UI nit, fix it and add a Lessons entry, rule, shared component, and lint check.
 
+## Public repository
+
+This repository is public. A push publishes every commit it carries, including files a later commit removes.
+
+- Before the first push, rename a worker branch to `type/slug`, such as `fix/thread-scroll`: `git branch -m fix/thread-scroll`. The repository refuses `ont-*` and `adhoc-*` branches.
+- Keep ticket ids, ticket links, local paths, host names and private screenshots out of commits, branch names, tags, PR titles, PR bodies and PR comments. Say what changed and why in words an outside reader can follow.
+- Put the PR link on the ticket. Never put the ticket on the PR.
+- Never run `bw init` in this checkout. It creates a ticket branch here, and tickets live on a private board.
+- If a push hook refuses a commit, fix that commit and push again. Never pass `--no-verify`. A later commit that removes the text still publishes it.
+
 ## Test suite rules (enforced by `mix ontic.lint.tests`)
 
 - Default every new test file to `async: true` (precommit suite must stay >= 75% `async: true`, aim for 80%+). Only use `async: false` when mutating a global singleton (`Mcpd.Poller`, `Workers.Server`, `Look.Cache`, `Logger`, OS `HOME`/`PATH`, or `config/runtime.exs`), with a `# async: false -- <reason>` comment directly above `use ...`.
