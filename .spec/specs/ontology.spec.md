@@ -214,6 +214,22 @@ decisions:
     agent and domain. Each seeded link kind is approved and records its from
     kinds, its to kinds and a cardinality of one or many. Running the seeds a
     second time adds no kind and no link kind.
+- id: ontic.ontology.req.decision_records
+  priority: must
+  statement: >-
+    A decision can say who decided, why and what it replaced. decided_by links
+    it to each person who decided, because holds each reason as text, and
+    supersedes links it to each earlier decision it replaces. Seeds add the
+    three to an existing install the next time they run, which every release
+    migration does. Agents record each one only when a source states it and
+    leave out the rest. supersedes only records the link: the earlier decision
+    keeps its facts and its state, and its row, its panel and its line in an
+    agent's context say "superseded by" with the replacement's name while the
+    link stands and the replacement has a claim of its own. A context block with no
+    project names a replacement only when it reads that replacement's facts,
+    which leaves out unreviewed ones dated over 30 days ago. A quiet
+    provisional choice hides its own three until the decision has another
+    claim or one of them needs review.
 - id: ontic.ontology.req.predicate_is_approved_link_kind
   priority: must
   statement: >-
@@ -692,9 +708,9 @@ decisions:
     Undo, Unmerge, Retract or Override. The acyclic check first takes a lock
     on the predicate, so links A to B and B to A written at once never both
     land. A node merge never refuses a link: a loop it closes opens one
-    report item naming the links on it. The seeded blocked_by and part_of
-    are acyclic and irreflexive. A ledgered migration sets that on existing
-    rows and opens a report item for a loop the data already held instead of
+    report item naming the links on it. The seeded blocked_by, part_of
+    and supersedes are acyclic and irreflexive. A ledgered migration sets that
+    on the blocked_by and part_of rows that predate it and opens a report item for a loop the data already held instead of
     failing.
 - id: ontic.ontology.req.search_whole_graph
   priority: must
@@ -740,7 +756,9 @@ decisions:
     qualifiers say. They are set once: an assert or a replace that lands on
     an equal standing fact with other qualifiers answers
     `{:error, {:qualifiers_differ, ref}}` and writes nothing, and one with
-    none only adds its sources. An agent's qualifier values pass the secret
+    none, or with only another note, adds its sources and keeps the fact's
+    own. A note can say that an agent sent a source message for a person. That
+    is information only and changes no write, review state or sign-off. An agent's qualifier values pass the secret
     screen as `Ledger.transact` texts, like a value. A replacement carries
     the qualifiers it was given, a correction keeps the old fact's, a node
     merge moves a fact with its own, and a fold or a merge keeps the
@@ -1347,6 +1365,7 @@ decisions:
     - ontic.ontology.req.scribe
     - ontic.ontology.req.starter_confirmation
     - ontic.ontology.req.core_kinds_seeded
+    - ontic.ontology.req.decision_records
     - ontic.ontology.req.predicate_is_approved_link_kind
     - ontic.ontology.req.agents_propose_owner_approves
     - ontic.ontology.req.equal_fact_gains_sources

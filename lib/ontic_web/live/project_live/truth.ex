@@ -23,7 +23,7 @@ defmodule OnticWeb.ProjectLive.Truth do
     rows =
       for f <- facts,
           String.contains?(String.downcase(Facts.decision_statement(f, labels)), query),
-          do: {f, Resolver.reason(f)}
+          do: {f, Facts.decision_mark(f)}
 
     %{
       impact: nil,

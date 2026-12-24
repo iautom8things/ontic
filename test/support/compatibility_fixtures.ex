@@ -447,8 +447,10 @@ defmodule Ontic.CompatibilityFixtures do
       ],
       link_kinds: [
         "agreement",
+        "because",
         "belongs_to",
         "blocked_by",
+        "decided_by",
         "decided_in",
         "in_channel",
         "in_repo",
@@ -460,6 +462,7 @@ defmodule Ontic.CompatibilityFixtures do
         "relates_to",
         "stakeholder_of",
         "status",
+        "supersedes",
         "works_on"
       ]
     }

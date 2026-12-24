@@ -249,9 +249,10 @@ defmodule Ontic.Context.Snapshot do
 
   ## Facts
 
+  # Old decisions come too, since they can replace one still shown.
+  # select_decisions/3 drops their own lines.
   defp fetch_facts(%Project{} = project, domain, now) do
     node_ids = Projects.node_ids(project)
-    cutoff = DateTime.add(now, -@decision_days * 86_400, :second)
 
     from(
       [fact: f, subject: s, object: o] in Ontic.Tools.Visible.domain_facts(%{
@@ -264,10 +265,7 @@ defmodule Ontic.Context.Snapshot do
         f.project_id == ^project.id or f.subject_id in ^node_ids or
           f.object_node_id in ^node_ids,
       where: is_nil(f.retired_at) and is_nil(s.retired_at) and is_nil(o.retired_at),
-      where: f.inserted_at <= ^now and f.status != :replaced,
-      where:
-        s.kind_key != "decision" or is_nil(f.valid_from) or f.valid_from >= ^cutoff or
-          f.review in [:confirmed, :corrected]
+      where: f.inserted_at <= ^now and f.status != :replaced
     )
     |> line_rows()
     |> filter_and_format_facts()
@@ -299,11 +297,19 @@ defmodule Ontic.Context.Snapshot do
   end
 
   defp filter_and_format_facts(rows) do
-    rows
-    |> Enum.reject(&Resolver.quiet?(&1.fact))
-    |> Enum.reject(&Resolver.activity?(&1.kind, &1.fact))
-    |> Enum.reject(&(&1.predicate == "belongs_to" or &1.status == :replaced))
-    |> Enum.map(&format_fact_line/1)
+    rows =
+      rows
+      |> Enum.reject(&Resolver.activity?(&1.kind, &1.fact))
+      |> Enum.reject(&(&1.predicate == "belongs_to" or &1.status == :replaced))
+      |> Resolver.without_quiet(& &1.fact)
+
+    replacements = Resolver.replacements(for row <- rows, do: {row.fact, row.subject})
+
+    for row <- rows do
+      line = format_fact_line(row)
+      by = Resolver.superseded_words(Map.get(replacements, row.subject_id, []))
+      if by, do: %{line | text: "#{line.text} (superseded by #{by})"}, else: line
+    end
   end
 
   @doc false

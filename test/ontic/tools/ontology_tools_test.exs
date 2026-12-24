@@ -119,6 +119,39 @@ defmodule Ontic.Tools.OntologyToolsTest do
     assert Enum.any?(sources_of(fact), &(&1.locator["session_id"] == session.id))
   end
 
+  @tag spec: "ontic.ontology.req.decision_records"
+  @tag spec: "ontic.ontology.req.links_never_loop"
+  test "an agent records who decided, why and what a decision replaced", ctx do
+    b = bearer!(session!(ctx.pm, turn: 1))
+    u = System.unique_integer([:positive])
+    {old, new} = {"Queue in Redis #{u}", "Queue in Postgres #{u}"}
+
+    record = fn subject, args ->
+      call_tool(
+        b,
+        "ontology.assert",
+        Map.merge(%{"subject_kind" => "decision", "subject_name" => subject}, args)
+      )
+    end
+
+    replaces = &%{"predicate" => "supersedes", "object_kind" => "decision", "object_name" => &1}
+
+    assert {:ok, %{"fact" => %{"review" => "unreviewed", "qualifiers" => %{"note" => _}}}} =
+             record.(new, %{
+               "predicate" => "decided_by",
+               "object_kind" => "person",
+               "object_name" => "Ana Diaz #{u}",
+               "qualifiers" => %{"note" => "Sent using Claude"}
+             })
+
+    assert {:ok, %{"fact" => %{"value" => "One store to back up"}}} =
+             record.(new, %{"predicate" => "because", "value" => "One store to back up"})
+
+    assert {:ok, %{"outcome" => "created"}} = record.(new, replaces.(old))
+    assert {:tool_error, _} = record.(old, replaces.(new))
+    assert {:tool_error, _} = record.(new, replaces.(new))
+  end
+
   @tag spec: "ontic.ontology.req.project_truth"
   test "an agent with fresh external evidence cannot replace an owner agreement", ctx do
     {:ok, %{fact: owner}} =

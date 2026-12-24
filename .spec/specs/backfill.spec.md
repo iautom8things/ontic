@@ -174,6 +174,9 @@ decisions:
 - id: ontic.backfill.kind_definitions_in_prompt
   priority: must
   statement: "The extractor prompt lists approved kinds in key order with their definitions, or the approved label when a kind has no definition. Starter prompts and candidate tools use generic examples. Home and Work keep their familiar examples. It explains that pane names mark sessions and that an @ followed by a Slack id names an account. It asks for a person only when the text gives their name. The inbox stamps the prompt \"[Ontic: backfill extractor]\"."
+- id: ontic.backfill.decision_records_extracted
+  priority: must
+  statement: "The extractor prompt asks for decided_by, because and supersedes on a decision only when the text states them, and says to leave out the rest and never guess. When a message carries a marker that an agent sent it for a person, the extractor passes sent_by_agent, and a fact the merge writes from it carries a note qualifier saying so. The flag is information only: the candidate folds, replaces or conflicts like any other, and a fact that already stands keeps its own qualifiers."
 - id: ontic.backfill.merge_skips_refused_links
   priority: must
   statement: "The merge writes no fact the link kind's rules refuse (ontic.ontology.req.typed_values and links_never_loop): a value that does not fit its type, a link from a node to itself, or a link that would close a loop. Those candidates skip with a note that names the rule, and the rest of the run goes on."
@@ -846,5 +849,6 @@ decisions:
     - ontic.backfill.sources_search_live
     - ontic.backfill.merge_skips_retracted
     - ontic.backfill.kind_definitions_in_prompt
+    - ontic.backfill.decision_records_extracted
     - ontic.backfill.merge_checks_link_kinds
 ```

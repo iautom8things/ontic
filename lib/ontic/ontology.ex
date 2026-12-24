@@ -529,8 +529,8 @@ defmodule Ontic.Ontology do
     * `qualifiers` - how the statement holds, flat strings under the keys
       `Ontic.Ontology.Qualifiers` lists. They are set once: an equal
       standing fact with other qualifiers answers
-      `{:error, {:qualifiers_differ, ref}}`, and an assert without them
-      only adds sources;
+      `{:error, {:qualifiers_differ, ref}}`, and an assert without them,
+      or with only another `note`, adds sources and keeps the fact's own;
     * `replaces` - a fact id: the assert is `replace/4` with its sources as
       the evidence;
     * `derived_from` - refs or ids of the standing facts this one was
@@ -829,10 +829,15 @@ defmodule Ontic.Ontology do
   # Qualifiers are set once: an assert that names other qualifiers for a
   # standing statement is refused rather than changing them on a merge, so
   # a merge never rewrites a fact and Undo never has to. One that names
-  # none only adds its sources.
-  defp same_qualifiers(_fact, qualifiers) when qualifiers == %{}, do: :ok
-  defp same_qualifiers(%Fact{qualifiers: qualifiers}, qualifiers), do: :ok
-  defp same_qualifiers(%Fact{ref: ref}, _qualifiers), do: {:error, {:qualifiers_differ, ref}}
+  # none only adds its sources. A note is commentary, so a note alone never
+  # refuses a write: the fact keeps the note it had.
+  defp same_qualifiers(%Fact{ref: ref} = fact, qualifiers) do
+    given = Map.delete(qualifiers, "note")
+
+    if given == %{} or given == Map.delete(fact.qualifiers || %{}, "note"),
+      do: :ok,
+      else: {:error, {:qualifiers_differ, ref}}
+  end
 
   defp initial_review(actor, "note", %{"applies_to" => "protect:" <> _}) do
     if owner?(actor), do: :confirmed, else: :unreviewed

@@ -107,6 +107,66 @@ defmodule Ontic.Backfill.StandingTest do
     assert Repo.aggregate(Conflict, :count) == 0
   end
 
+  @tag spec: "ontic.backfill.decision_records_extracted"
+  @tag spec: "ontic.ontology.req.decision_records"
+  test "a decision's record lands, and an agent-sent message only adds a note", seeded do
+    {session, chunk} = running_chunk!(seeded)
+    context = ctx(session)
+    name = "Queue in Postgres #{System.unique_integer([:positive])}"
+
+    propose = fn predicate, value, extra ->
+      assert {:ok, _} =
+               Tools.call(
+                 context,
+                 "candidates.propose",
+                 Map.merge(
+                   %{
+                     "subject" => name,
+                     "subject_kind" => "decision",
+                     "predicate" => predicate,
+                     "value" => value,
+                     "from" => uuid(1)
+                   },
+                   extra
+                 )
+               )
+    end
+
+    propose.("decided_by", "Ana Diaz", %{"object_kind" => "person", "sent_by_agent" => true})
+    propose.("because", "One store to back up", %{})
+    propose.("supersedes", "Queue in Redis", %{"object_kind" => "decision"})
+    # A single-valued fact written by replacing the one before it.
+    propose.("status", "proposed", %{"valid_from" => "2026-10-01T00:00:00Z"})
+    propose.("status", "agreed", %{"sent_by_agent" => true})
+
+    status!(chunk, :done)
+    assert {:ok, %{skipped: 0}} = Merge.run(Repo.get!(Run, chunk.run_id))
+
+    facts =
+      from(f in Fact, join: n in assoc(f, :subject), where: n.name == ^name)
+      |> Repo.all()
+      |> Repo.preload(:object_node)
+
+    note = %{"note" => "An agent sent a source message for a person"}
+
+    assert [
+             {"because", "One store to back up", :current, %{}},
+             {"decided_by", "Ana Diaz", :current, ^note},
+             {"status", "agreed", :current, ^note},
+             {"status", "proposed", :replaced, %{}},
+             {"supersedes", "Queue in Redis", :current, %{}}
+           ] =
+             facts
+             |> Enum.map(
+               &{&1.predicate, (&1.object_node && &1.object_node.name) || &1.value_text,
+                &1.status, &1.qualifiers}
+             )
+             |> Enum.sort()
+
+    assert Enum.all?(facts, &(&1.review == :unreviewed))
+    assert Repo.aggregate(Conflict, :count) == 0
+  end
+
   defp put_standing! do
     {:ok, project} = Projects.create(:owner, %{name: "Earlier backfill", domain: :work})
     run = run!(project)

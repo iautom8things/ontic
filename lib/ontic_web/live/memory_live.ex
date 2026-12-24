@@ -925,15 +925,9 @@ defmodule OnticWeb.MemoryLive do
       ])
 
     total =
-      if ctx.q == "" and ctx.kind_filter == "" and ctx.review_filter == "" and
+      if tab == "facts" and ctx.q == "" and ctx.kind_filter == "" and ctx.review_filter == "" and
            is_nil(ctx.subject_filter) do
-        scope_opts = [domain: ctx.domain, project_id: ctx.project_filter]
-
-        if tab == "decisions" do
-          Ontology.decision_counts(scope_opts).total
-        else
-          Ontology.memory_tab_counts(scope_opts).facts
-        end
+        Ontology.memory_tab_counts(domain: ctx.domain, project_id: ctx.project_filter).facts
       else
         count_filtered_facts(ctx)
       end
@@ -1041,7 +1035,7 @@ defmodule OnticWeb.MemoryLive do
      }}
   end
 
-  defp filtered_facts_query(ctx) do
+  defp standing_facts do
     from(f in Fact,
       as: :fact,
       join: s in Node,
@@ -1055,13 +1049,21 @@ defmodule OnticWeb.MemoryLive do
       on: p.id == f.project_id,
       where: is_nil(f.retired_at) and is_nil(s.retired_at) and f.status != :replaced
     )
+  end
+
+  defp filtered_facts_query(ctx) do
+    in_scope =
+      standing_facts() |> filter_domain(ctx.domain) |> filter_project(ctx.project_filter)
+
+    in_scope
     |> then(fn query ->
       if ctx.tab == "decisions",
-        do: where(query, [subject: s], s.kind_key == "decision"),
+        do:
+          query
+          |> where([subject: s], s.kind_key == "decision")
+          |> Resolver.without_record(in_scope),
         else: query
     end)
-    |> filter_domain(ctx.domain)
-    |> filter_project(ctx.project_filter)
     |> filter_kind(ctx.tab, ctx.kind_filter)
     |> filter_review(ctx.review_filter)
     |> filter_subject(ctx.subject_filter)
@@ -1117,6 +1119,11 @@ defmodule OnticWeb.MemoryLive do
 
     changers = Facts.changers(facts)
 
+    replacing =
+      if tab == "decisions",
+        do: facts |> Enum.map(& &1.subject_id) |> Enum.uniq() |> Resolver.replacing(:personal),
+        else: %{}
+
     rows =
       for fact <- facts do
         project = fact.project_id && projects_by_id[fact.project_id]
@@ -1127,7 +1134,8 @@ defmodule OnticWeb.MemoryLive do
             else: Facts.statement(fact, labels)
 
         scope_label = if project, do: project.name, else: "Global"
-        sub = "#{scope_label} · #{Stamp.stamp(fact.inserted_at)}"
+        by = for {name, _ref} <- Map.get(replacing, fact.subject_id, []), do: name
+        mark = Facts.superseded_mark(by) || Stamp.stamp(fact.inserted_at)
 
         %{
           fact:
@@ -1145,7 +1153,7 @@ defmodule OnticWeb.MemoryLive do
             |> Map.put(:project_slug, project && project.slug),
           statement: statement,
           glyph: Map.get(glyphs, fact.subject.kind_key, :note),
-          sub: sub,
+          sub: "#{scope_label} · #{mark}",
           changed_by: changers[fact.id],
           open: ctx.fact_ref == fact.ref,
           href: memory_href(ctx, %{"fact" => fact.ref})
@@ -1348,6 +1356,8 @@ defmodule OnticWeb.MemoryLive do
           decision:
             if(p.fact.subject.kind_key == "decision" or p.fact.needs_review,
               do: %{
+                record:
+                  Facts.record_links(p.record, ref, &memory_href(socket.assigns, %{"fact" => &1})),
                 applies: (project && project.name) || "Global",
                 reason: Resolver.reason(p.fact),
                 dependents:
@@ -1389,7 +1399,7 @@ defmodule OnticWeb.MemoryLive do
           links:
             p.neighbors
             |> Facts.name_conversations()
-            |> Enum.reject(&(Map.get(&1, :ref) == ref))
+            |> Facts.other_links(ref)
             |> Enum.map(&link_entry(&1, socket.assigns)),
           map_center: %{
             label: p.fact.subject.name,

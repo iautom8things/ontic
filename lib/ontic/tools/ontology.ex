@@ -62,7 +62,7 @@ defmodule Ontic.Tools.Ontology do
     "type" => "object",
     "additionalProperties" => %{"type" => "string"},
     "description" =>
-      "How the statement holds, as short text under these keys: #{Enum.join(Ontic.Ontology.Qualifiers.keys(), ", ")}. Such as role: reviewer, or via: #triage. Set once per fact."
+      "How the statement holds, as short text under these keys: #{Enum.join(Ontic.Ontology.Qualifiers.keys(), ", ")}. Such as role: reviewer, or via: #triage. Set once per fact. When a source message carries a marker that an agent sent it for a person, such as 'Sent using Claude', say so in note. That is information only: record the fact as you would without it."
   }
 
   @time_filters %{
@@ -149,7 +149,7 @@ defmodule Ontic.Tools.Ontology do
       ),
       tool(
         "ontology.assert",
-        "Record a fact: subject, predicate (an approved link kind) and an object node or a value, with its sources. An equal fact gains your sources instead of a copy. A different value for a single-valued predicate keeps both and opens a conflict for #{Ontic.Identity.display_name()}. For a single-valued predicate such as status, read the slot first with ontology.facts. Reuse its wording when you mean the same state, or pass replaces when the state changed. A status is a short state, and details go in note. The fact cites this turn as a source. For a new advisory agreement use predicate agreement, subject_name for the topic, value for the choice and qualifiers.role provisional for an inference or delegated for your own authorized choice with qualifiers.note explaining why. Never infer owner approval. Do not report agreements.",
+        "Record a fact: subject, predicate (an approved link kind) and an object node or a value, with its sources. An equal fact gains your sources instead of a copy. A different value for a single-valued predicate keeps both and opens a conflict for #{Ontic.Identity.display_name()}. For a single-valued predicate such as status, read the slot first with ontology.facts. Reuse its wording when you mean the same state, or pass replaces when the state changed. A status is a short state, and details go in note. The fact cites this turn as a source. For a new advisory agreement use predicate agreement, subject_name for the topic, value for the choice and qualifiers.role provisional for an inference or delegated for your own authorized choice with qualifiers.note explaining why. Never infer owner approval. Do not report agreements. On a decision node, also record who decided (decided_by, a person), why (because, a value) and the earlier decision it replaces (supersedes, a decision), each only when a source states it. Leave out what no source states, and never guess.",
         Map.merge(Map.merge(@node_props, @object_props), %{
           "predicate" => str("An approved link kind, such as stakeholder_of, owns or status."),
           "sources" => @sources,

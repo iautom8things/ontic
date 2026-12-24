@@ -74,6 +74,97 @@ defmodule Ontic.Ontology.Resolver do
 
   def quiet?(_), do: false
 
+  # Who decided, why and what a decision replaced.
+  @record ~w(decided_by because supersedes)
+
+  @doc """
+  Drops quiet inferences, and with one the record of who decided, why and
+  what it replaced, unless the decision has another claim or the record needs
+  review. `fact` reads the fact from a row. When `rows` are only some of a
+  decision's facts, `standing` holds the rows to judge it by.
+  """
+  def without_quiet(rows, fact \\ & &1, standing \\ nil) do
+    {quiet, claims} = (standing || rows) |> Enum.map(fact) |> Enum.split_with(&quiet?/1)
+    alone = MapSet.difference(MapSet.new(quiet, & &1.subject_id), claimed(claims))
+
+    Enum.reject(rows, fn row ->
+      f = fact.(row)
+      quiet?(f) or (settled_record?(f) and f.subject_id in alone)
+    end)
+  end
+
+  defp settled_record?(fact), do: fact.predicate in @record and is_nil(reason(fact))
+
+  # The subjects with a claim of their own beside the record.
+  defp claimed(facts) do
+    for f <- facts, f.predicate not in ["belongs_to" | @record], into: MapSet.new() do
+      f.subject_id
+    end
+  end
+
+  @doc """
+  Leaves the settled record of each decision out of a query with a `:fact`
+  binding, unless the decision has no other claim among the facts `standing`
+  selects. The SQL form of `without_record/1`, for a list read in pages.
+  """
+  def without_record(query, standing) do
+    claimed =
+      from [fact: f] in standing,
+        where: f.predicate not in ^["belongs_to" | @record],
+        select: f.subject_id
+
+    review = from r in subquery(Ontology.needs_review_subquery()), select: r.fact_id
+
+    where(
+      query,
+      [fact: f],
+      f.predicate not in @record or f.status == :conflict or
+        (f.agent_changed and f.review == :unreviewed) or f.id in subquery(review) or
+        f.subject_id not in subquery(claimed)
+    )
+  end
+
+  @doc """
+  The `{name, ref}` of each decision that replaced one of `ids` and of the
+  fact that says so, by the replaced decision's node id.
+  """
+  def replacing([], _domain), do: %{}
+
+  def replacing(ids, domain) do
+    standing =
+      from [fact: f, subject: s, object: o] in Ontology.project_history_query(domain),
+        where: is_nil(f.retired_at) and f.status != :replaced,
+        where: is_nil(s.retired_at) and is_nil(o.retired_at)
+
+    replacing =
+      from [fact: f] in standing,
+        where: f.predicate == "supersedes" and f.object_node_id in ^ids,
+        select: f.subject_id
+
+    from([fact: f] in standing, where: f.subject_id in subquery(replacing), preload: :subject)
+    |> Ontology.with_needs_review()
+    |> Repo.all()
+    |> without_quiet()
+    |> then(fn facts -> replacements(for f <- facts, do: {f, {f.subject.name, f.ref}}) end)
+  end
+
+  @doc """
+  The names of the decisions that replaced each decision, by its node id, from
+  `{fact, subject name}` pairs. A replacement with no claim left, such as one
+  the owner retired, counts for nothing.
+  """
+  def replacements(named) do
+    claimed = named |> Enum.map(&elem(&1, 0)) |> claimed()
+
+    named
+    |> Enum.filter(fn {f, _} -> f.predicate == "supersedes" and f.subject_id in claimed end)
+    |> Enum.group_by(fn {fact, _} -> fact.object_node_id end, fn {_, name} -> name end)
+  end
+
+  @doc "The names of the decisions that replaced one, in words, or nil for none."
+  def superseded_words([]), do: nil
+  def superseded_words(names), do: names |> Enum.sort() |> Enum.join(", ")
+
   def reason(%{needs_review: true}), do: "A premise changed. Revisit this plan."
   def reason(%{status: :conflict}), do: "Two claims disagree. Review both."
 
@@ -132,20 +223,33 @@ defmodule Ontic.Ontology.Resolver do
             is_nil(reason(&1)))
       )
 
-    if claims == [], do: group, else: claims
+    if Enum.all?(claims, &(&1.predicate in @record)), do: group, else: claims
+  end
+
+  # The record reads in the decision's panel, so it takes no row beside the
+  # decision's own claim.
+  defp without_record(claims) do
+    rest = Enum.reject(claims, &settled_record?/1)
+    if rest == [], do: claims, else: rest
   end
 
   def project(rows) do
+    rows =
+      rows
+      |> Enum.reject(&activity?(&1.subject.kind_key, &1))
+      |> Enum.reject(
+        &(&1.predicate == "belongs_to" or &1.status == :replaced or &1.retired_at != nil)
+      )
+      |> without_quiet()
+
+    replacements = replacements(for f <- rows, do: {f, f.subject.name})
+
     rows
-    |> Enum.reject(&quiet?/1)
-    |> Enum.reject(&activity?(&1.subject.kind_key, &1))
-    |> Enum.reject(
-      &(&1.predicate == "belongs_to" or &1.status == :replaced or &1.retired_at != nil)
-    )
+    |> Enum.map(&%{&1 | superseded_by: Map.get(replacements, &1.subject_id, [])})
     |> Enum.group_by(& &1.subject_id)
     |> Enum.flat_map(fn {_, group} ->
       if hd(group).subject.kind_key == "decision" do
-        claims(group)
+        group |> claims() |> without_record()
       else
         [
           Enum.min_by(

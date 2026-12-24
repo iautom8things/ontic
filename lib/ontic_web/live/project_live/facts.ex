@@ -76,6 +76,12 @@ defmodule OnticWeb.ProjectLive.Facts do
   @sources_page 25
   @review_page 50
   @named_sections for {id, _title, keys} <- @sections, key <- keys, into: %{}, do: {key, id}
+  @decision_record [
+    {"decided_by", "Decided by"},
+    {"because", "Because"},
+    {"supersedes", "Supersedes"},
+    {:superseded_by, "Superseded by"}
+  ]
   # A link pointing at a decision is a reference. Only agreements fill Active decisions.
   @reference_sections Map.put(@named_sections, "decision", "reference")
 
@@ -422,6 +428,14 @@ defmodule OnticWeb.ProjectLive.Facts do
         do: %{id: id, title: title, facts: rows}
   end
 
+  @doc "The line under a decision's row: what needs attention, or what superseded it."
+  def decision_mark(f), do: Resolver.reason(f) || superseded_mark(f.superseded_by)
+
+  @doc "What superseded a decision, from the names of its replacements, or nil."
+  def superseded_mark(names) do
+    if by = Resolver.superseded_words(names), do: "Superseded by #{by}"
+  end
+
   defp decision_row(f) do
     Map.merge(Map.from_struct(f), %{
       subject_name: f.subject.name,
@@ -430,7 +444,7 @@ defmodule OnticWeb.ProjectLive.Facts do
       object_session: nil,
       kind_key: f.subject.kind_key,
       section: :agreement,
-      reason: Resolver.reason(f),
+      reason: decision_mark(f),
       compact: f.predicate == "status" and f.value_text in ["active", "accepted", "decided"]
     })
   end
@@ -894,8 +908,9 @@ defmodule OnticWeb.ProjectLive.Facts do
   @doc """
   A fact's panel by ref: `{:ok, panel}` with the fact, its sources, what
   replaced it, its open conflict, the current value of a retired fact, the
-  agent that changed it, its History and its Links, or `:error` for a ref
-  no fact holds. The fact's subject and object carry their read-time state
+  agent that changed it, its History and its Links, and for a decision its
+  `record` of who decided, why, what it supersedes and what superseded it, or
+  `:error` for a ref no fact holds. The fact's subject and object carry their read-time state
   (`Ontic.Ontology.with_live/2`): a pull request's live GitHub state and a
   person's linked accounts.
   """
@@ -912,12 +927,48 @@ defmodule OnticWeb.ProjectLive.Facts do
            fact: Ontology.with_live(fact, opts),
            now: visible_successor(fact, domain),
            changed_by: changed_by(fact),
-           neighbors: Ontology.neighbors(fact.subject_id, opts)
+           neighbors: Ontology.neighbors(fact.subject_id, opts),
+           record: decision_record(fact.subject, domain)
          })}
 
       {:error, _} ->
         :error
     end
+  end
+
+  # Who decided, why, what the decision replaced and what replaced it:
+  # `{label, [{value, ref}]}` for each one the ontology holds.
+  defp decision_record(%Node{kind_key: "decision", id: id}, domain) do
+    facts =
+      id
+      |> Ontology.facts_for(as: {:agent, domain})
+      |> Enum.filter(&(&1.subject_id == id and Fact.standing?(&1)))
+      |> Enum.reverse()
+      |> Enum.group_by(& &1.predicate, &{value(&1), &1.ref})
+
+    facts = Map.merge(facts, %{superseded_by: Resolver.replacing([id], domain)[id]})
+
+    for {predicate, label} <- @decision_record, values = facts[predicate], do: {label, values}
+  end
+
+  defp decision_record(_subject, _domain), do: []
+
+  @doc "A decision's record with a link to each fact in it but the `open` one."
+  def record_links(record, open, href) do
+    for {label, values} <- record do
+      {label, for({value, ref} <- values, do: {value, if(ref != open, do: href.(ref))})}
+    end
+  end
+
+  @doc """
+  The links a panel lists: all but the `open` fact and an incoming
+  supersedes, which the record tells as "Superseded by".
+  """
+  def other_links(neighbors, open) do
+    Enum.reject(
+      neighbors,
+      &(Map.get(&1, :ref) == open or match?(%{predicate: "supersedes", direction: :in}, &1))
+    )
   end
 
   defp visible_successor(fact, domain) do

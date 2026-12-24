@@ -11,7 +11,9 @@ defmodule Ontic.Backfill.Candidate do
   same value. `archive` marks a candidate drawn from the triage-chief
   archive, whose text the screen refuses on a finding (the old-secrets
   floor); `redacted` marks one from another source whose text the screen
-  stored with [redacted].
+  stored with [redacted]. `sent_by_agent` says the source message carried a
+  marker that an agent sent it for a person. The merge notes that on the
+  fact and treats the candidate like any other.
   """
   use Ontic, :schema
 
@@ -49,6 +51,7 @@ defmodule Ontic.Backfill.Candidate do
     field :excerpt, :string
     field :archive, :boolean, default: false
     field :redacted, :boolean, default: false
+    field :sent_by_agent, :boolean, default: false
     field :status, Ecto.Enum, values: [:pending, :merged, :skipped], default: :pending
     field :fact_id, Ecto.UUID
     field :note, :string

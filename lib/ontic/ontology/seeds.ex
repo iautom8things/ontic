@@ -53,6 +53,9 @@ defmodule Ontic.Ontology.Seeds do
      ["project"], :node, :many},
     {"decided_in", "decided in", ["decision"],
      ["meeting", "conversation", "slack_thread", "ticket"], :node, :many},
+    {"decided_by", "decided by", ["decision"], ["person"], :node, :many},
+    {"because", "because", ["decision"], [], :value, :many},
+    {"supersedes", "supersedes", ["decision"], ["decision"], :node, :many},
     {"blocked_by", "blocked by", ["ticket", "pull_request", "project"],
      ["ticket", "pull_request", "person"], :node, :many},
     {"relates_to", "relates to", [], [], :node, :many},
@@ -67,7 +70,7 @@ defmodule Ontic.Ontology.Seeds do
   ]
 
   # Link kinds whose links never loop back or point at their own subject.
-  @never_loop ~w(blocked_by part_of)
+  @never_loop ~w(blocked_by part_of supersedes)
 
   @doc """
   Runs every step in one transaction. Concurrent runs take turns on an

@@ -92,6 +92,98 @@ defmodule OnticWeb.ProjectTruthTest do
     assert has_element?(view, "#fact-panel a[href*='#{plan.ref}']", "Rollout")
   end
 
+  @tag spec: ["ontic.web.project.req.fact_panel", "ontic.ontology.req.decision_records"]
+  test "a decision's panel shows who decided, why and what it supersedes once recorded", %{
+    conn: conn
+  } do
+    {:ok, project} = Projects.create(:owner, %{name: "Queue plans", domain: :work})
+    old = agreement(project, "Queue", "Use Redis")
+    new = agreement(project, "Job store", "Use Postgres")
+
+    {:ok, ana} =
+      Ontology.create_node(:owner, %{kind: :person, name: "Ana Diaz", project_id: project.id})
+
+    for attrs <- [
+          %{predicate: "decided_by", object_id: ana.id},
+          %{predicate: "because", value: "One store to back up"},
+          %{predicate: "supersedes", object_id: old.subject_id}
+        ] do
+      {:ok, _} =
+        Ontology.assert(
+          :owner,
+          Map.merge(attrs, %{subject_id: new.subject_id, project_id: project.id})
+        )
+    end
+
+    {:ok, view, _} = live(conn, "/projects/#{project.slug}?tab=truth&fact=#{new.ref}")
+    render_async(view)
+
+    assert has_element?(view, "#truth-rows", "Use Postgres")
+    refute has_element?(view, "#truth-rows", "One store to back up")
+    assert has_element?(view, "#fact-row-#{old.ref}", "Superseded by Job store")
+    refute has_element?(view, "#fact-row-#{new.ref}", "Superseded by")
+
+    for {label, value} <- [
+          {"Decided by", "Ana Diaz"},
+          {"Because", "One store to back up"},
+          {"Supersedes", "Queue"}
+        ] do
+      assert has_element?(view, "#fact-panel h3", label)
+      assert has_element?(view, "#fact-panel h3 + ul a", value)
+    end
+
+    {:ok, view, _} = live(conn, "/projects/#{project.slug}?tab=truth&fact=#{old.ref}")
+    render_async(view)
+    assert has_element?(view, "#fact-panel h3", "Applies to")
+    refute has_element?(view, "#fact-panel h3", "Because")
+
+    {:ok, view, _} = live(conn, "/memory?tab=decisions&fact=#{new.ref}")
+    render_async(view)
+    assert has_element?(view, "#fact-panel h3 + ul a", "One store to back up")
+  end
+
+  @tag spec: ["ontic.web.project.req.fact_panel", "ontic.ontology.req.decision_records"]
+  test "a replaced decision's panel names its replacement once, while the link stands", %{
+    conn: conn
+  } do
+    {:ok, project} = Projects.create(:owner, %{name: "Queue plans", domain: :work})
+    old = agreement(project, "Queue", "Use Redis")
+    name = "Job store " <> String.duplicate("kept beside the rest of the data ", 4) <> "for good"
+    new = agreement(project, name, "Use Postgres")
+
+    {:ok, %{fact: link}} =
+      Ontology.assert(:owner, %{
+        subject_id: new.subject_id,
+        predicate: "supersedes",
+        object_id: old.subject_id,
+        project_id: project.id
+      })
+
+    open = fn path ->
+      {:ok, view, _} = live(conn, path)
+      render_async(view)
+      view
+    end
+
+    paths = ["/projects/#{project.slug}?tab=truth&fact=#{old.ref}", "/memory?fact=#{old.ref}"]
+
+    for path <- paths do
+      view = open.(path)
+      assert has_element?(view, "#fact-panel h3", "Superseded by")
+      assert has_element?(view, "#fact-panel h3 + ul a[href*='#{link.ref}']", name)
+      refute has_element?(view, "#fact-links")
+    end
+
+    {:ok, _} = Ontology.retract(:owner, link.id)
+
+    for path <- paths do
+      view = open.(path)
+      assert has_element?(view, "#fact-panel h3", "Applies to")
+      refute has_element?(view, "#fact-panel h3", "Superseded by")
+      refute has_element?(view, "#fact-panel", "Job store")
+    end
+  end
+
   @tag spec: ["ontic.attention.conflict_object", "ontic.evals.answers_inline"]
   test "Work conflict labels and Keep buttons omit Personal and projectless citations", %{
     conn: conn
