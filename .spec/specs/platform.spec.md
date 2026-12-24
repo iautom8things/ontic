@@ -68,6 +68,7 @@ surface:
   - config/config.exs
   - lib/ontic/paths.ex
   - lib/ontic/env.ex
+  - lib/ontic/repo.ex
   - lib/ontic/instances.ex
   - lib/ontic/fleet/store.ex
   - lib/ontic/fleet/transport.ex
@@ -235,6 +236,17 @@ decisions:
     release keep ontic_dev, ontic_test, 4000 and 4001. ONTIC_LANE,
     ONTIC_DEV_DATABASE, PORT and AGENT_PORT still win, and MIX_TEST_PARTITION
     still goes on the end of the test database's name.
+  priority: must
+  stability: evolving
+- id: ontic.platform.slow_transactions
+  statement: >-
+    Ontic.Repo shall log one info line for each outermost transaction whose
+    function runs for 100 ms or more, whether it commits, rolls back or raises.
+    The line holds the time, the function that opened the transaction, even
+    when that was its last call or it went through Ontic.Ledger, and up to
+    three Ontic callers. It holds no arguments and no data. A nested
+    transaction logs nothing of its own, and an Ecto.Multi runs untimed.
+    The slow_transaction_ms key under :ontic overrides the limit.
   priority: must
   stability: evolving
 - id: ontic.platform.test_helper_tripwire
@@ -1128,6 +1140,15 @@ decisions:
     - both save and a subsequent transaction rolls back
   then:
     - one edit wins, the other reports a stale version and rollback sends no notice
+- id: ontic.platform.scenario.slow_transaction_names_opener
+  covers:
+    - ontic.platform.slow_transactions
+  given:
+    - a function whose last call opens a transaction that runs past the limit and holds a nested one
+  when:
+    - the transaction commits, rolls back or raises
+  then:
+    - one info line names that function and the time, and the caller gets the same result as before
 - id: ontic.platform.scenario.compatibility_fixtures_catch_drift
   covers:
     - ontic.platform.compatibility_fixtures
@@ -1156,6 +1177,7 @@ decisions:
     - ontic.platform.bounded_commands
     - ontic.platform.paths_single_source
     - ontic.platform.worktree_databases
+    - ontic.platform.slow_transactions
     - ontic.platform.paths_prod_layout
     - ontic.platform.test_roots_in_tmp
     - ontic.platform.test_helper_tripwire
