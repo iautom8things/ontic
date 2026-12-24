@@ -104,12 +104,11 @@ defmodule Ontic.Workers.Commitment do
   def latest(%Project{id: id}), do: latest(id)
 
   def latest(project_id) when is_binary(project_id) do
-    Repo.all(
-      from c in __MODULE__,
-        where: c.project_id == ^project_id,
-        distinct: c.ticket,
-        order_by: [asc: c.ticket, desc: c.revision]
-    )
+    newest =
+      from(c in __MODULE__, where: c.project_id == ^project_id)
+      |> Repo.newest([:ticket], desc: :revision)
+
+    Repo.all(from c in __MODULE__, where: c.id in subquery(newest), order_by: c.ticket)
   end
 
   @spec pending(Project.t()) :: [t()]

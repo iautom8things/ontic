@@ -373,12 +373,11 @@ defmodule Ontic.Evals do
   """
   @spec latest(Project.t(), set()) :: %{atom() => Run.t()}
   def latest(%Project{id: id}, set) do
-    from(r in Run,
-      where: r.project_id == ^id and r.set == ^set,
-      distinct: r.harness,
-      order_by: [asc: r.harness, desc: r.started_at, desc: r.inserted_at]
-    )
-    |> Repo.all()
+    newest =
+      from(r in Run, where: r.project_id == ^id and r.set == ^set)
+      |> Repo.newest([:harness], desc: :started_at, desc: :inserted_at)
+
+    Repo.all(from r in Run, where: r.id in subquery(newest))
     |> Map.new(&{&1.harness, &1})
   end
 

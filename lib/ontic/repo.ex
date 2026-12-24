@@ -3,6 +3,8 @@ defmodule Ontic.Repo do
     otp_app: :ontic,
     adapter: Ecto.Adapters.Postgres
 
+  import Ecto.Query, only: [from: 2, subquery: 1]
+
   require Logger
 
   # Logs an outermost transaction whose function runs for `:slow_transaction_ms`
@@ -57,6 +59,25 @@ defmodule Ontic.Repo do
           do: Exception.format_stacktrace_entry(frame)
 
     if frames == [], do: "", else: ", called from " <> Enum.join(Enum.take(frames, 3), " < ")
+  end
+
+  @doc """
+  The id of the first row of `query` per `fields` in `order`, for an `in`:
+
+      newest = Repo.newest(from(s in Session, where: s.kind == :chat), [:thread_id])
+      from s in Session, where: s.id in subquery(newest)
+
+  Null fields make one group. Rows that tie on `order` still give one id,
+  but which one is open, so name a further field where it matters.
+  """
+  @spec newest(Ecto.Queryable.t(), [atom()], keyword()) :: Ecto.Query.t()
+  def newest(query, fields, order \\ [desc: :inserted_at]) do
+    ranked =
+      from r in query,
+        windows: [group: [partition_by: ^fields, order_by: ^order]],
+        select: %{id: r.id, place: over(row_number(), :group)}
+
+    from r in subquery(ranked), where: r.place == 1, select: r.id
   end
 
   defp scoped(key) do

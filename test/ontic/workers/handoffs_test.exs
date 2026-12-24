@@ -215,6 +215,43 @@ defmodule Ontic.Workers.HandoffsTest do
   end
 
   @tag spec: "ontic.workers.req.pm_handoffs"
+  test "a deploy receipt is forwarded only when it follows the newest acceptance", ctx do
+    assert {:ok, first} = command(ctx, "accept bw-9x1 0 Review")
+    assert {:ok, second} = command(ctx, "accept bw-9x1 1 Review again")
+
+    for {row, seconds} <- [{first, -600}, {second, -60}] do
+      at = DateTime.add(DateTime.utc_now(), seconds)
+      Repo.update_all(from(c in Commitment, where: c.id == ^row.id), set: [inserted_at: at])
+    end
+
+    insert_worker!(%{
+      ticket_ref: "bw-9x1",
+      board: second.board,
+      repo: second.board,
+      project_id: ctx.project.id,
+      status: :started
+    })
+
+    session = worker_session!("bw-9x1", %{project_id: ctx.project.id, status: :ended})
+
+    for {mid, seconds} <- [{"ship-old", -300}, {"ship-new", -30}] do
+      Repo.insert!(%Inbox.Row{
+        session_id: session.id,
+        by: :system,
+        via: "deploy",
+        text: "Deployed",
+        message_id: mid,
+        inserted_at: DateTime.add(DateTime.utc_now(), seconds)
+      })
+    end
+
+    test = self()
+    Handoffs.reconcile(fn _to, _text, _from, mid -> send(test, {:sent, mid}) end)
+    assert_received {:sent, "ship-new"}
+    refute_received {:sent, "ship-old"}
+  end
+
+  @tag spec: "ontic.workers.req.pm_handoffs"
   test "proposal and stale approval cannot start a worker and rollback keeps the hold", ctx do
     assert {:ok, _} = command(ctx, "propose bw-9x1 0 Review")
     assert {:error, _} = Workers.start(ctx.caller, "bw-9x1", pm_revision: "1")

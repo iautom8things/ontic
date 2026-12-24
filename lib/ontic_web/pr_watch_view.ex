@@ -18,7 +18,7 @@ defmodule OnticWeb.PrWatchView do
     * Keeps database queries strictly out of render functions.
   """
 
-  import Ecto.Query, only: [from: 2, dynamic: 2, where: 3]
+  import Ecto.Query, only: [from: 2, dynamic: 2, subquery: 1, where: 3]
 
   alias Ontic.{Diagnose, Instances, PrWatcher, Repo, Workers}
   alias Ontic.Agents.{Agent, Icon, Version}
@@ -677,13 +677,15 @@ defmodule OnticWeb.PrWatchView do
   """
   @spec count_for_agent(String.t()) :: non_neg_integer()
   def count_for_agent(agent_id) when is_binary(agent_id) do
-    Repo.one(
+    prs =
       from w in Watch,
         where:
           w.target_kind == :agent and w.target_ref == ^agent_id and
             w.status in [:active, :paused, :errored],
-        select: count(fragment("DISTINCT (?, ?)", w.repo_slug, w.pr_number))
-    ) || 0
+        distinct: true,
+        select: %{repo: w.repo_slug, number: w.pr_number}
+
+    Repo.one(from pr in subquery(prs), select: count())
   end
 
   def count_for_agent(_), do: 0

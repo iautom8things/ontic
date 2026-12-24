@@ -2843,10 +2843,12 @@ defmodule Ontic.Workers do
   end
 
   defp latest_sessions do
+    newest =
+      from(s in Session, where: s.kind == :worker and not is_nil(s.ticket_ref))
+      |> Repo.newest([:ticket_ref])
+
     from s in Session,
-      where: s.kind == :worker and not is_nil(s.ticket_ref),
-      distinct: s.ticket_ref,
-      order_by: [desc: s.inserted_at],
+      where: s.id in subquery(newest),
       select: %{
         id: s.id,
         ticket_ref: s.ticket_ref,
@@ -3373,13 +3375,12 @@ defmodule Ontic.Workers do
   defp views(workers, now) do
     refs = Enum.map(workers, & &1.ticket_ref)
 
+    newest =
+      from(s in Session, where: s.kind == :worker and s.ticket_ref in ^refs)
+      |> Repo.newest([:ticket_ref])
+
     sessions =
-      Repo.all(
-        from s in Session,
-          where: s.kind == :worker and s.ticket_ref in ^refs,
-          distinct: s.ticket_ref,
-          order_by: [desc: s.inserted_at]
-      )
+      Repo.all(from s in Session, where: s.id in subquery(newest))
       |> Map.new(&{&1.ticket_ref, &1})
 
     entries = Enum.map(workers, &{&1, sessions[&1.ticket_ref], false})

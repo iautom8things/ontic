@@ -77,12 +77,11 @@ defmodule Ontic.Schedules do
   def latest_runs([]), do: %{}
 
   def latest_runs(ids) do
-    from(r in Run,
-      where: r.schedule_id in ^ids,
-      distinct: r.schedule_id,
-      order_by: [asc: r.schedule_id, desc: r.started_at]
-    )
-    |> Repo.all()
+    newest =
+      from(r in Run, where: r.schedule_id in ^ids)
+      |> Repo.newest([:schedule_id], desc: :started_at)
+
+    Repo.all(from r in Run, where: r.id in subquery(newest))
     |> Map.new(&{&1.schedule_id, &1})
   end
 

@@ -457,25 +457,18 @@ defmodule Ontic.Ontology do
   project or be among those ids. At most `:limit` pairs (200).
 
   It reads from that scoped side: each of its nodes finds its close names
-  through the `nodes_name_trgm` index in a LATERAL join, and each pair is
+  through the `nodes_name_trgm` index, and each pair is
   read once, lower id first, as Keep separate stores it.
   """
   @spec near_matches(keyword()) :: [%{a: Node.t(), b: Node.t(), similarity: float()}]
   def near_matches(opts \\ []) do
-    close =
-      from b in Node,
-        where:
-          b.kind_key == parent_as(:a).kind_key and b.domain == parent_as(:a).domain and
-            b.id != parent_as(:a).id and is_nil(b.retired_at) and
-            fragment("? % ?", b.name_key, parent_as(:a).name_key),
-        select: %{id: b.id, name_key: b.name_key}
-
     pairs =
       from(a in Node,
-        as: :a,
-        inner_lateral_join: b in subquery(close),
-        on: true,
-        where: is_nil(a.retired_at),
+        join: b in Node,
+        on:
+          b.kind_key == a.kind_key and b.domain == a.domain and b.id != a.id and
+            fragment("? % ?", b.name_key, a.name_key),
+        where: is_nil(a.retired_at) and is_nil(b.retired_at),
         distinct: true,
         select: %{
           lo: type(fragment("least(?, ?)", a.id, b.id), a.id),
@@ -2556,16 +2549,14 @@ defmodule Ontic.Ontology do
             fragment("?->>'retired_at' IS NULL", row.old),
         order_by: [desc: row.at],
         limit: 1,
-        select: %{publisher: change.actor_kind == :system and change.actor_id == "truth_snapshot"}
+        select: change.actor_kind == :system and change.actor_id == "truth_snapshot"
 
     retired_at =
       Repo.one(
         from f in retraction_scope(predicate, subject_id),
-          left_lateral_join: r in subquery(retirement),
-          on: true,
           where:
             f.predicate == ^predicate and f.object_key == ^key and f.end_reason == :retracted and
-              not coalesce(r.publisher, false),
+              not coalesce(subquery(retirement), false),
           order_by: [desc: f.retired_at],
           limit: 1,
           select: f.retired_at
@@ -4634,16 +4625,20 @@ defmodule Ontic.Ontology do
 
   # The fact rows as Ontic held them at `as_of`: the facts recorded by then,
   # each with its first ledger update after then undone by reading that
-  # update's old values, in one DISTINCT ON query. Agent views drop a fact
-  # the owner corrected by its review now, never the one it had then.
+  # update's old values, in one query. Agent views drop a fact the owner
+  # corrected by its review now, never the one it had then.
   defp fact_rows(_scope, nil), do: Fact
 
   defp fact_rows(scope, %DateTime{} = as_of) do
+    first =
+      from(r in "change_rows",
+        where: r.table_name == "facts" and r.op == "UPDATE" and r.at > ^as_of
+      )
+      |> Repo.newest([:row_id], asc: :at)
+
     first_update =
       from r in "change_rows",
-        where: r.table_name == "facts" and r.op == "UPDATE" and r.at > ^as_of,
-        distinct: r.row_id,
-        order_by: [asc: r.row_id, asc: r.at],
+        where: r.id in subquery(first),
         select: %{row_id: r.row_id, old: r.old}
 
     query =

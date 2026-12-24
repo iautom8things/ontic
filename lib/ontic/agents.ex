@@ -510,8 +510,7 @@ defmodule Ontic.Agents do
         from v in Version,
           join: a in Agent,
           on: a.id == v.agent_id and a.version == v.n,
-          where: v.agent_id in ^ids,
-          distinct: v.agent_id
+          where: v.agent_id in ^ids
       ),
       &{&1.agent_id, &1}
     )

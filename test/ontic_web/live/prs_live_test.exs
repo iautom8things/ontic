@@ -390,6 +390,21 @@ defmodule OnticWeb.PrsLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.prs_page"
+  test "a merged PR two targets watched counts once in the folded Ended list, in any slug case",
+       %{
+         conn: conn
+       } do
+    for {repo, number} <- [{"demo/app", 1}, {"Demo/App", 1}, {"demo/app", 2}],
+        kind <- [:agent, :thread] do
+      insert_watch!(%{repo_slug: repo, pr_number: number, target_kind: kind, status: :merged})
+    end
+
+    {:ok, view, _html} = live(conn, ~p"/prs")
+    render_async(view)
+    assert view |> element("#prs-ended-toggle") |> render() =~ ~r/>\s*2\s*</
+  end
+
+  @tag spec: "ontic.web.shell.req.prs_page"
   test "strict readiness rules and stable sorting by state_changed_at (ignoring updated_at)", %{
     conn: conn
   } do

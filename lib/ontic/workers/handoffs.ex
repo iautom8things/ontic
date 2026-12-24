@@ -337,13 +337,17 @@ defmodule Ontic.Workers.Handoffs do
     tickets = Enum.map(rows, & &1.ticket)
 
     # A hold delays forwarding. Releasing it keeps the original acceptance date.
-    approvals =
-      from c in Commitment,
+    newest =
+      from(c in Commitment,
         where:
           c.project_id == ^project.id and c.owner_id == ^project.lead_agent_id and
-            c.ticket in ^tickets and c.instruction == "accept",
-        distinct: c.ticket,
-        order_by: [asc: c.ticket, desc: c.revision],
+            c.ticket in ^tickets and c.instruction == "accept"
+      )
+      |> Repo.newest([:ticket], desc: :revision)
+
+    approvals =
+      from c in Commitment,
+        where: c.id in subquery(newest),
         select: map(c, [:board, :ticket, :inserted_at])
 
     received =

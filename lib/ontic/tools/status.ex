@@ -667,12 +667,11 @@ defmodule Ontic.Tools.Status do
   # The newest chat session of each canonical chat and project thread, any
   # status, by `{agent_id, thread_id}`.
   defp newest_chats(now) do
-    Repo.all(
-      from s in Session,
-        where: s.kind == :chat and s.inserted_at <= ^now,
-        distinct: [s.agent_id, s.thread_id],
-        order_by: [desc: s.inserted_at]
-    )
+    newest =
+      from(s in Session, where: s.kind == :chat and s.inserted_at <= ^now)
+      |> Repo.newest([:agent_id, :thread_id])
+
+    Repo.all(from s in Session, where: s.id in subquery(newest))
     |> Map.new(&{{&1.agent_id, &1.thread_id}, &1})
   end
 
@@ -680,14 +679,19 @@ defmodule Ontic.Tools.Status do
   # neither merged nor stopped, or its thread has a pending hold, as the
   # sidebar lists workers, with its worker row, project and agent.
   defp workers(now, held) do
+    newest =
+      from(s in Session,
+        where: s.kind == :worker and not is_nil(s.ticket_ref) and s.inserted_at <= ^now
+      )
+      |> Repo.newest([:ticket_ref])
+
     sessions =
       Repo.all(
         from s in Session,
           left_join: w in Worker,
           on: w.ticket_ref == s.ticket_ref,
-          where: s.kind == :worker and not is_nil(s.ticket_ref) and s.inserted_at <= ^now,
-          distinct: s.ticket_ref,
-          order_by: [desc: s.inserted_at],
+          where: s.id in subquery(newest),
+          order_by: s.ticket_ref,
           select: {s, %{stopped_at: w.stopped_at, stage: w.stage}}
       )
       |> Enum.filter(fn {s, worker} ->
@@ -1122,18 +1126,7 @@ defmodule Ontic.Tools.Status do
 
   @fact_keys ["fact_id", "fact_a_id", "fact_b_id", "previous_fact_id"]
 
-  # The facts a pending item's refs name, one id per row: under each of
-  # @fact_keys, and in the list under fact_ids. Text that is not a uuid
-  # names no fact.
-  @item_fact_ids """
-  SELECT v.id::uuid AS id
-  FROM jsonb_each(?) AS e(key, value),
-    jsonb_array_elements_text(
-      CASE jsonb_typeof(e.value) WHEN 'array' THEN e.value ELSE jsonb_build_array(e.value) END
-    ) AS v(id)
-  WHERE e.key = ANY(?)
-    AND v.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-  """
+  @uuid "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
   # The facts the changes in `window`, a query of change ids, are about, as
   # %{change_id, id}: those they wrote, and those named by the source links,
@@ -1163,13 +1156,31 @@ defmodule Ontic.Tools.Status do
         )
       end
 
+    # The facts a pending item's refs name, one id per row: under each of
+    # @fact_keys, and in the list under fact_ids. Text that is not a uuid
+    # names no fact.
     items =
       from(r in rows,
         join: i in Item,
         on: i.id == key(r, "pending_items"),
-        inner_lateral_join: f in fragment(@item_fact_ids, i.refs, ^["fact_ids" | @fact_keys]),
-        on: true,
-        select: %{change_id: type(r.change_id, Ecto.UUID), id: type(f.id, Ecto.UUID)}
+        join: e in fragment("jsonb_each(?)", i.refs),
+        on: e.key in ^["fact_ids" | @fact_keys],
+        join:
+          v in fragment(
+            """
+            jsonb_array_elements_text(
+              CASE jsonb_typeof(?) WHEN 'array' THEN ? ELSE jsonb_build_array(?) END
+            )
+            """,
+            e.value,
+            e.value,
+            e.value
+          ),
+        on: fragment("? ~* ?", v.value, @uuid),
+        select: %{
+          change_id: type(r.change_id, Ecto.UUID),
+          id: type(fragment("?::uuid", v.value), Ecto.UUID)
+        }
       )
 
     Enum.reduce([sources | conflicts] ++ [items], wrote, &union_all(&2, ^&1))

@@ -423,7 +423,7 @@ decisions:
     first, in the audited node_merge_rejections table; saying it again writes
     nothing. near_matches/1 reads from its scoped side (the project's nodes
     or the touched ids, else every standing node), finds each node's close
-    names through the existing nodes_name_trgm index in a LATERAL join,
+    names through the existing nodes_name_trgm index,
     reads each pair once as least and greatest id, so a rejection recorded
     for either order leaves the pair out, and returns at most 200 pairs
     unless its limit option names another number.
@@ -785,7 +785,7 @@ decisions:
     the facts as Ontic held them at that time, independent of valid_at's
     world time: only facts inserted at or before it, each with the status,
     review, end_reason, world time, retirement and replaced_by it had then,
-    read in one DISTINCT ON query from the old values of its first facts
+    read in one query from the old values of its first facts
     UPDATE in change_rows after that time, or its row as it is now when no
     update followed. A fact whose review is corrected now never reaches an
     agent view, whatever it was then, and nodes are read with their domains

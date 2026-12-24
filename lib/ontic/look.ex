@@ -107,7 +107,11 @@ defmodule Ontic.Look do
   defp latest_versions do
     revisions = from(v in @revisions, select: v)
     all = Ecto.Query.subquery(from v in Version, union_all: ^revisions)
-    Ecto.Query.subquery(from v in all, distinct: v.n, order_by: [desc: v.revision])
+
+    newer =
+      from r in @revisions, where: r.n == parent_as(:v).n and r.revision > parent_as(:v).revision
+
+    Ecto.Query.subquery(from v in all, as: :v, where: not exists(newer))
   end
 
   @doc "The newest versions first."

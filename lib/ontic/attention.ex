@@ -261,17 +261,19 @@ defmodule Ontic.Attention do
           )
         end,
         fn ->
+          active =
+            from s in Session,
+              where:
+                s.kind == :worker and s.ticket_ref == parent_as(:worker).ticket_ref and
+                  s.status in [:starting, :running, :waiting]
+
           Repo.all(
             from w in Worker,
-              left_join: s in Session,
-              on:
-                s.kind == :worker and s.ticket_ref == w.ticket_ref and
-                  s.status in [:starting, :running, :waiting],
+              as: :worker,
               where:
                 is_nil(w.stopped_at) and is_nil(w.merged_at) and
                   (w.status in [:queued, :starting] or
-                     (w.status == :started and not is_nil(s.id))),
-              distinct: w.id,
+                     (w.status == :started and exists(active))),
               select: w.domain
           )
         end,
@@ -1548,15 +1550,13 @@ defmodule Ontic.Attention do
   end
 
   defp failed_routine_pairs do
-    latest =
-      from r in Ontic.Schedules.Run,
-        distinct: r.schedule_id,
-        order_by: [asc: r.schedule_id, desc: r.started_at]
+    newest = Repo.newest(Ontic.Schedules.Run, [:schedule_id], desc: :started_at)
 
     Repo.all(
       from s in Ontic.Schedules.Schedule,
-        join: r in subquery(latest),
+        join: r in Ontic.Schedules.Run,
         on: r.schedule_id == s.id,
+        where: r.id in subquery(newest),
         where: s.enabled and is_nil(s.deleted_at) and r.status == :failed,
         order_by: [asc: s.inserted_at],
         select: {s, r}
