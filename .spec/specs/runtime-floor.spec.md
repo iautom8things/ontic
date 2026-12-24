@@ -4,23 +4,23 @@ Run free has no shell or tool floor. The owner ruled on 2026-12-11: "I want to d
 
 In ask-me mode the irreversible kinds wait for the owner: external messages, deletes outside the session's own roots, remote and database deletes, and spending (spec, "Autonomy and approvals"). Merges, PR opens, pushes, deploys, a worker's cleanup of its own ticket, and the branch and worktree removals git itself refuses when work would be lost act and report. File writes and edits are not part of the floor: the owner ruled on 2026-12-04 that it never gates them. This subject is the gate that applies both modes on Claude, Codex, Antigravity and Grok. Defaults stay as they were: a new thread asks, and Diagnose and workers run free.
 
-`Ontic.Runtime.Gate.classify/2` decides. It is pure over a normalized call (tool, command or arguments, resolved paths, cwd) and the session's context, whose mode says which floor applies, so a table-driven corpus proves it. In ask-me mode a command the parser cannot read is held when it carries a floor token such as rm or DROP, so a gap in the corpus fails safe where it matters (04b T10). warden's `ontic-gate` guard carries each Claude, Codex and Antigravity tool call to `POST /gate` on the agent endpoint. On Grok, Ontic answers `x.ai/hooks` pre_tool_use itself with the same function. The gate answers allow and deny from memory, because agy gives the whole warden chain 4 seconds (04a T30), and only a hold touches the database.
+`Ontic.Runtime.Gate.classify/2` decides. It is pure over a normalized call (tool, command or arguments, resolved paths, cwd) and the session's context, whose mode says which floor applies, so a table-driven corpus proves it. In ask-me mode a command the parser cannot read is held when it carries a floor token such as rm or DROP, so a gap in the corpus fails safe where it matters (04b T10). Each harness brings its calls to the gate over its own protocol, and nothing has to be installed on the host for it (ADR ontic.decision.gate_over_protocol). Claude calls a PreToolUse callback Ontic registers at `initialize`, Grok asks through `x.ai/hooks`, and Antigravity and legacy Codex ask permission for each call. Native Codex runs a session-only hook from Ontic's own release, which posts to `POST /gate` on the agent endpoint. The gate answers allow and deny from memory, because the harness waits on it, and only a hold touches the database.
 
 A hold never waits inside a hook. The gate writes the hold and denies at once with its ref, and the agent gets the owner's answer later as a message (ADR "deny and hold; the gate never waits"). Their approval leaves a one-time allowance in the hold row, keyed by the call's canonical digest and consumed atomically, so a retry with different whitespace runs once and the next retry is held again (04a T22). The decision reaches the session through its inbox at the next turn boundary. A session that ended in the meantime is resumed by id, or a new one starts with the handoff. Ask-me requests become ask holds with Allow once and Deny, plus Allow for this session when `classify/2` allows the call. That session allowance lives in Ontic, which still runs `classify/2` on every later call, and Ontic never sends the harness an always or for-session choice, because such a rule would live in the harness, outside Ontic's audit (03 `5.5, 06 "New screens").
 
-The red team found three ways the floor could be off without anyone knowing (04a T1, 04b T1). On legacy hosts each narrows the session without ending it, so daily work keeps going (the owner's friction ruling, 2026-12-04). No session waits for the gate hello: a run-free session sends its first prompt at once. On legacy hosts gate-answered stays the mode in which Ontic answers the harness's own permission requests from `classify/2`, for a session the owner switched from ask-me to Run free, for a run-free session whose MCP call skipped the gate, and for Antigravity. A missing check on an external MCP result raises a warning. Ontic ends a native Run free session and switches a legacy Run free session to gate-answered. A harness that reports an MCP server its definition lacks, such as a claude.ai connector, keeps running, and the gate denies that server's tools. warden's guard denies when Ontic does not answer or its env is partial, and allows only when `ONTIC_SESSION` is absent. That keeps it inert in the owner's other sessions, at the price of one hook run per MCP call and per Codex `apply_patch` in every session (reading 15).
+The red team found ways the floor could be off without anyone knowing (04a T1, 04b T1). None of them ends or narrows a session, so daily work keeps going (the owner's friction ruling, 2026-12-04). A run-free session sends its first prompt at once. On legacy hosts gate-answered is the mode in which Ontic answers the harness's own permission requests from `classify/2`, for a session the owner switched from ask-me to Run free and for Antigravity. An external MCP result with no gate check logs a warning and sends telemetry, and the session goes on. A harness that reports an MCP server its definition lacks, such as a claude.ai connector, keeps running, and the gate denies that server's tools. Ontic puts nothing in the owner's other sessions.
 
-A classifier reads strings, and a fallible agent that gets held tries another way (04a T2). 04a T2 answered with an OS write fence under every harness. The fence gated file writes, which the floor does not cover, and it broke vault field notes, package caches and dotfile edits, so no harness runs inside one. In ask-me mode deletes stay held through the classifier's allowed roots, and wrapped and inline commands that carry a floor token are held. Grok's gate is Ontic's own answer to `x.ai/hooks`, so Grok runs with the definition's permission. Antigravity runs gate-answered: G2 shipped the branch where warden's plugin hooks fire under `agy acp` (S0a), but never with `--dangerously-skip-permissions`, so the owner's live pick of Ask me still reaches agy, and Ontic answers agy's own permission prompts, from the hooks' gate check when they already made one. Ask-me still lets Ontic's own tools run without asking (reading 3).
+A classifier reads strings, and a fallible agent that gets held tries another way (04a T2). 04a T2 answered with an OS write fence under every harness. The fence gated file writes, which the floor does not cover, and it broke vault field notes, package caches and dotfile edits, so no harness runs inside one. In ask-me mode deletes stay held through the classifier's allowed roots, and wrapped and inline commands that carry a floor token are held. Grok's gate is Ontic's own answer to `x.ai/hooks`, so Grok runs with the definition's permission. Antigravity runs gate-answered, never with `--dangerously-skip-permissions`, so the owner's live pick of Ask me still reaches agy, and Ontic answers agy's own permission prompts. Ask-me still lets Ontic's own tools run without asking (reading 3).
 
-Stage W builds the guard and its matchers in dotfiles. C3 builds the gate, holds, the hello and the gate-answered fallback, session allowances, the cross-check, Claude's MCP-set check and the Claude e2e. G1, G2 and H add each harness's asks, MCP-set check and floor e2e. Relay cards to mcpd (D1) and the look of the ask and hold objects (C4a, D2) belong to their own subjects. This one fixes the states those objects show.
+C3 builds the gate, holds, the gate-answered mode, session allowances, the cross-check, Claude's MCP-set check and the Claude e2e. G1, G2 and H add each harness's asks, MCP-set check and floor e2e. Relay cards to mcpd (D1) and the look of the ask and hold objects (C4a, D2) belong to their own subjects. This one fixes the states those objects show.
 
-Intent: a run-free session runs every tool without waiting on the owner, inside the mount boundary, the outbox and the domain wall; an ask-me session sends nothing irreversible without their tap; and a run-free session whose MCP calls skip the gate is noticed and narrowed.
+Intent: a run-free session runs every tool without waiting on the owner, inside the mount boundary, the outbox and the domain wall; an ask-me session sends nothing irreversible without their tap; and a run-free session whose MCP calls skip the gate shows in the log.
 
 ```spec-meta
 id: ontic.runtime.floor
 kind: policy
 status: draft
-summary: "Gate.classify/2 is pure over the normalized call and the session context, whose mode picks the floor. Run free (run_free or gate_answered) has no shell or tool floor (the owner, 2026-12-11): every shell, file and native call and every mounted MCP tool is allowed, except an unmounted server's tool, a Slack, Jira or mcpd-questions write, which goes to the outbox, and a rival call from a work session. Ask-me keeps the irreversible floor: Ontic's own tools are allowed; mounted MCP tools follow the session's mcpd manifest snapshot and domain; exoterm-artifacts follows the agent's permission except a delete, held as a remote delete; external messages, deletes outside the allowed roots, remote deletes, SQL deletes outside test databases, spending, agents started outside Ontic, harness schedules and unreadable or inline commands carrying a floor token are held or denied; file writes and edits are never gated; own-ticket cleanup, git branch -d and a non-forced git worktree remove act and report. A hold denies at once with the hold id and never waits inside a hook. Approval grants a one-time allowance keyed by the canonical digest, spent only by the session it was for, consumed atomically, and the decision reaches the session through its inbox. Ask-me requests become ask holds with Allow once and Deny, plus Allow for this session when classify/2 allows the call; the session allowance lives in Ontic and the harness never gets an always choice. No session waits for the gate hello; an unchecked external MCP result ends a native Run free session and switches a legacy Run free session to gate-answered; a harness reporting an MCP server its definition lacks keeps running with that server's tools denied. warden's ontic-gate guard denies when Ontic does not answer or the env is partial, and allows only when ONTIC_SESSION is absent. Legacy harnesses run without a write fence. Native Codex requires a workspace sandbox. Grok runs with the definition's permission behind Ontic's x.ai/hooks answer, and Antigravity never skips agy's own permission prompts: a legacy run-free agy session runs gate-answered."
+summary: "Gate.classify/2 is pure over the normalized call and the session context, whose mode picks the floor. Run free (run_free or gate_answered) has no shell or tool floor (the owner, 2026-12-11): every shell, file and native call and every mounted MCP tool is allowed, except an unmounted server's tool, a Slack, Jira or mcpd-questions write, which goes to the outbox, and a rival call from a work session. Ask-me keeps the irreversible floor: Ontic's own tools are allowed; mounted MCP tools follow the session's mcpd manifest snapshot and domain; exoterm-artifacts follows the agent's permission except a delete, held as a remote delete; external messages, deletes outside the allowed roots, remote deletes, SQL deletes outside test databases, spending, agents started outside Ontic, harness schedules and unreadable or inline commands carrying a floor token are held or denied; file writes and edits are never gated; own-ticket cleanup, git branch -d and a non-forced git worktree remove act and report. A hold denies at once with the hold id and never waits inside a hook. Approval grants a one-time allowance keyed by the canonical digest, spent only by the session it was for, consumed atomically, and the decision reaches the session through its inbox. Ask-me requests become ask holds with Allow once and Deny, plus Allow for this session when classify/2 allows the call; the session allowance lives in Ontic and the harness never gets an always choice. Each harness brings its calls to the gate over its own protocol, with nothing installed on the host; an unchecked external MCP result logs a warning and the session goes on; a harness reporting an MCP server its definition lacks keeps running with that server's tools denied. Legacy harnesses run without a write fence. Native Codex requires a workspace sandbox. Grok runs with the definition's permission behind Ontic's x.ai/hooks answer, and Antigravity never skips agy's own permission prompts: a legacy run-free agy session runs gate-answered."
 surface:
   - lib/ontic/runtime/gate.ex
   - lib/ontic/mcpd/policy.ex
@@ -42,6 +42,7 @@ decisions:
   - ontic.decision.test_tiers
   - ontic.decision.friction_floor
   - ontic.decision.no_floor_run_free
+  - ontic.decision.gate_over_protocol
 ```
 
 ```spec-requirements
@@ -86,10 +87,10 @@ decisions:
   statement: "When `classify/2` returns hold, which only an ask-me session's call does, `POST /gate` writes one `holds` row of kind tool (status pending, a ref such as h-31, the agent, session, project, class, exact command and digest) and one hold pending item in one ledger change, then answers deny with \"Held for the owner as hold h-31. You will get their answer as a message. Do not retry before then.\" naming that ref. The answer never waits for a decision: it returns while the hold is still pending, inside the shortest harness hook budget (agy's 4 seconds). When the secret screen of the hold's text returns an unfinished result, the gate opens no hold and answers deny, saying the call did not run and to try it again, so a held call never runs for want of a hold."
 - id: ontic.runtime.floor.gate_hot_path
   priority: must
-  statement: "`POST /gate` answers calls that classify as allow or deny from an in-memory row per live session (`Ontic.Runtime.Gate.Rows`, opened by the session's process before its harness starts and closed at its end) and runs no database query for them, the bearer check included. Archive timeout closes the row and clears allowances without waiting for process exit. A late gate update cannot reopen the row. A registered session with a closed gate receives a denial for queued calls and questions. MCP allow and deny also perform no disk reads. Only a call that classifies as hold touches the database, to open a hold or use an allowance. Every answer records a gate check for the call's tool-use id in the session's row, which the cross-check reads. If the session process dies before closing its gate row, the owner removes its row, tool checks, hello and session allowances."
+  statement: "`POST /gate` answers calls that classify as allow or deny from an in-memory row per live session (`Ontic.Runtime.Gate.Rows`, opened by the session's process before its harness starts and closed at its end) and runs no database query for them, the bearer check included. Archive timeout closes the row and clears allowances without waiting for process exit. A late gate update cannot reopen the row. A registered session with a closed gate receives a denial for queued calls and questions. MCP allow and deny also perform no disk reads. Only a call that classifies as hold touches the database, to open a hold or use an allowance. Every answer records a gate check for the call's tool-use id in the session's row, which the cross-check reads. If the session process dies before closing its gate row, the owner removes its row, tool checks and session allowances."
 - id: ontic.runtime.floor.gate_bearer
   priority: must
-  statement: "`POST /gate` and `POST /gate/hello` are served on the agent endpoint and need the bearer Ontic issued to the session the request names. Native Codex uses a session-specific signed credential accepted only by the gate. The packaged hook blocks on malformed input, a hold, denial or loss of the local endpoint. A missing, unknown or revoked bearer, or one issued to another session, gets 401, records no gate check and no hello, and opens no hold, so warden denies the call."
+  statement: "`POST /gate` is served on the agent endpoint and needs the bearer Ontic issued to the session the request names. Native Codex uses a session-specific signed credential accepted only by the gate. The packaged hook blocks on malformed input, a hold, denial or loss of the local endpoint. A missing, unknown or revoked bearer, or one issued to another session, gets 401, records no gate check and opens no hold."
 - id: ontic.runtime.floor.one_time_allowance
   priority: must
   statement: "For thread and remote worker calls that require a retry, atomically claim one approved hold for the same session, tool, target, domain, project boundary and arguments. Mark it used before issuing the call. A retry cannot spend the same hold twice. Approving a tool hold stores a one-time allowance in the hold row, keyed by the call's canonical digest: the tool, the normalized command, the resolved paths and the cwd. The next call with that digest is allowed once and the hold records when it was used; whitespace differences keep the digest. The allowance is consumed atomically, so of N identical concurrent calls exactly one is allowed and the rest are held as new holds. A call after the allowance is spent is held again, and a call that differs in command, paths or cwd never uses it. Ontic rechecks project restrictions before approving a hold and before spending an allowance. A prohibited session cannot spend it."
@@ -110,25 +111,25 @@ decisions:
   statement: "Before opening an ask or question, Ontic takes shared locks on the live session and its chat thread if present. An ended session or archived thread refuses the request without recording a hold, pending item or ledger change. Boot, offline session settlement, live turn withdrawal and Run free lock pending holds in ID order and recheck their status before writing any pending item. An empty result creates no ledger change. New question holds keep question text only in the screened payload. The audited target and pending summary use generic labels so later updates keep the question out of history. While a session waits on an ask, its hang timer is paused, so waiting on the owner never ends it as hung. When the session ends for any reason, or Recovery finds an ask pending at boot, each open ask settles with the receipt \"The session ended before you answered; nothing ran.\" and no longer offers Allow once. When the turn that asked ends first (Stop, Send now, the turn's end) or the harness withdraws the request, the ask is withdrawn the same way with \"The turn ended before you answered; nothing ran.\" A decision reaches the harness only while its request still waits: a later Approve or Deny is refused, records no allow and answers no harness."
 - id: ontic.runtime.floor.hello_or_ask_him
   priority: must
-  statement: "No session waits for `POST /gate/hello`: a run-free session sends its first prompt as soon as its harness is ready, and the hello only records that the session's hooks started. Gate-answered is the mode in which the harness asks permission for each tool call and Ontic answers every request from `Gate.classify/2` with no approval object: allow answers allow, deny answers a reject carrying the gate's text, and a hold, which only an ask-me row gives, opens the tool hold and answers a reject carrying its ref. Each answer records a gate check for the call's tool-use id, and the session record says gate-answered. On legacy hosts a session the owner switched from ask-me to Run free runs gate-answered, and so do a run-free session whose MCP call skipped the gate and every run-free Antigravity session. A native Run free session ends if an MCP call skips a required check. A session reopened in place after the floor took it gate-answered or the owner picked Ask me relaunches its harness in that mode, never running free, while the agent's definition keeps run_free."
+  statement: "A run-free session sends its first prompt as soon as its harness is ready. Gate-answered is the mode in which the harness asks permission for each tool call and Ontic answers every request from `Gate.classify/2` with no approval object: allow answers allow, deny answers a reject carrying the gate's text, and a hold, which only an ask-me row gives, opens the tool hold and answers a reject carrying its ref. Each answer records a gate check for the call's tool-use id, and the session record says gate-answered. On legacy hosts a session the owner switched from ask-me to Run free runs gate-answered, and so does every run-free Antigravity session. A session reopened in place after the owner picked another permission relaunches its harness in that mode, never running free, while the agent's definition keeps run_free."
 - id: ontic.runtime.floor.unguarded_ends_session
   priority: must
   statement: "In a session running free, when an external MCP tool result arrives without a matching gate check, Ontic emits a `[:ontic, :runtime, :session, :unguarded_tool]` telemetry event and logs a warning without ending native sessions, downgrading `:run_free` to `:gate_answered`, or opening a blocking `unguarded_session` pending item. Archive clears the gate checks."
 - id: ontic.runtime.floor.live_permission
   priority: must
-  statement: "A thread chat holds its turn lock through a permission change, including the Run free gate decision and harness answers. If archive commits first, the chat sends no mode change or approval and records no approval receipt. Native callbacks and HTTP hooks require an absolute working directory. Native resume checks current permission before reopening and writes the verified mode to the session row. Live native sessions allow toggling between `:ask` and `:run_free` and `Gate.run_free?/1` honors live mode (while idle starter Codex threads stay fixed to Ask when no live session is open, and `Launch.build/3` signs `ONTIC_GATE_MODE=run_free` with HMAC-SHA256 from `Ontic.Ops.Key` and syncs gate-ask revocations). The following transitions apply to legacy sessions. The owner's permission pick applies to a live session at once, with no restart and no turn lost (`Ontic.Runtime.Session.set_permission/2`). Ask me drops a run-free or gate-answered session to ask-me (Claude's `set_permission_mode` to default, ask-me on Codex and the ACP harnesses) and ends a wait for the gate hello, which ask-me does not need. Run free takes an ask-me session to gate-answered on every harness and never to an unchecked bypass, so a session the floor narrowed can go only to gate-answered: Ontic answers each later request from `Gate.classify/2` under Run free, and each ask still waiting is classified again from its stored call, at the cwd stored with it. An allowed one, a call the ask-me floor held included, is answered allow and settles as \"Allowed when you switched to Run free.\", a denied one is answered with the gate's reason, and an ask whose stored call the secret screen redacted stays open for the owner. The session's gate row takes the new mode before the waiting asks are classified. A Claude, Codex or ACP session answers a request warden's or Grok's hook already took through the gate from the verdict that check recorded, so an allowance the owner approved is spent once and a held call opens no second hold. The session record keeps the mode it ends in, the page reads one line, \"Switched to Run free. Tools run without asking you. Slack and Jira posts still come to you as drafts.\" or \"Switched to Ask me. Tool calls now wait for you to allow them, apart from Ontic's own and ones you allowed for this session.\", and the agent's next session launches with its definition's permission and that permission's full flags."
+  statement: "A thread chat holds its turn lock through a permission change, including the Run free gate decision and harness answers. If archive commits first, the chat sends no mode change or approval and records no approval receipt. Native callbacks and HTTP hooks require an absolute working directory. Native resume checks current permission before reopening and writes the verified mode to the session row. Live native sessions allow toggling between `:ask` and `:run_free` and `Gate.run_free?/1` honors live mode (while idle starter Codex threads stay fixed to Ask when no live session is open). The following transitions apply to legacy sessions. The owner's permission pick applies to a live session at once, with no restart and no turn lost (`Ontic.Runtime.Session.set_permission/2`). Ask me drops a run-free or gate-answered session to ask-me (Claude's `set_permission_mode` to default, ask-me on Codex and the ACP harnesses). Run free takes an ask-me session to gate-answered on every harness and never to an unchecked bypass: Ontic answers each later request from `Gate.classify/2` under Run free, and each ask still waiting is classified again from its stored call, at the cwd stored with it. An allowed one, a call the ask-me floor held included, is answered allow and settles as \"Allowed when you switched to Run free.\", a denied one is answered with the gate's reason, and an ask whose stored call the secret screen redacted stays open for the owner. The session's gate row takes the new mode before the waiting asks are classified. A Claude, Codex or ACP session answers a request for a call a hook already took through the gate from the verdict that check recorded, so an allowance the owner approved is spent once and a held call opens no second hold. The session record keeps the mode it ends in, the page reads one line, \"Switched to Run free. Tools run without asking you. Slack and Jira posts still come to you as drafts.\" or \"Switched to Ask me. Tool calls now wait for you to allow them, apart from Ontic's own and ones you allowed for this session.\", and the agent's next session launches with its definition's permission and that permission's full flags."
 - id: ontic.runtime.floor.mcp_set_proof
   priority: must
   statement: "When a harness reports its MCP servers (Claude's `system/init`, Codex's MCP status at thread start, the tool list an ACP agent reports), any server other than Ontic's and the definition's mcpd mounts, a claude.ai account connector or `codex_apps` included, is recorded as foreign for the session. The session keeps running. The gate denies every call to a foreign server's tools with \"<server> is not mounted for this agent.\", and the thread shows one warning line naming each foreign server. Outbound sends stay blocked either way."
-- id: ontic.runtime.floor.warden_guard
+- id: ontic.runtime.floor.harness_reach
   priority: must
-  statement: "warden's `ontic-gate` guard allows the call when `ONTIC_SESSION` is absent from the hook's environment, and only then without asking Ontic. With `ONTIC_SESSION` set it denies when `ONTIC_GATE_URL` or the session token is missing, when Ontic does not answer within the harness's hook budget, or when Ontic answers anything but allow, and the deny carries Ontic's text. Claude routes Bash and `mcp__.*` to it, and Codex routes Bash, `apply_patch` and `mcp__.*`. A SessionStart hook posts `/gate/hello` exactly once per session on every harness that has one."
+  statement: "Every harness brings its calls to the gate over its own protocol, and no session needs a binary, hook file or setting on the host for it. Claude sends a PreToolUse callback for each Bash, Monitor and MCP call but Ontic's own (ontic.harness.claude.req.gate_callback). Grok sends `x.ai/hooks` pre_tool_use. Antigravity sends `session/request_permission` and legacy Codex sends an approval request for each call it does not already trust. Native Codex runs Ontic's session-only hook, which posts to `POST /gate`. A host whose profile still has a hook that posts an Ontic session's calls to `POST /gate` keeps working: the gate answers it, and a Claude call that arrives both ways, at once or in turn, opens one hold and spends one allowance, since the gate keeps the first answer for the call's tool-use id."
 - id: ontic.runtime.floor.unguarded_harness_asks
   priority: must
-  statement: "A harness without warden's guard still meets the floor, and the definition's permission stands. Grok: Ontic answers its `x.ai/hooks` pre_tool_use with `Gate.classify/2` and returns a hold or deny as a block carrying the same text the gate sends, so a run-free Grok session runs free behind the three Run free walls. Antigravity: agy never runs with `--dangerously-skip-permissions`, so the owner's live pick of Ask me still reaches it, and a run-free session runs gate-answered, as `ontic.runtime.floor.hello_or_ask_him` describes, with no hello wait and no notice: every request gets `allow_once` except an unmounted server's tool, an outbox write and a work session's rival call. ACP's permission reply carries no reason, so a denied agy call reads to the agent as a plain denial. The session record keeps the definition's mode, since the floor narrowed nothing. The worker picker labels neither harness as asking for every tool."
+  statement: "A harness Ontic installs no hook in still meets the floor, and the definition's permission stands. Grok: Ontic answers its `x.ai/hooks` pre_tool_use with `Gate.classify/2` and returns a hold or deny as a block carrying the same text the gate sends, so a run-free Grok session runs free behind the three Run free walls. Antigravity: agy never runs with `--dangerously-skip-permissions`, so the owner's live pick of Ask me still reaches it, and a run-free session runs gate-answered, as `ontic.runtime.floor.hello_or_ask_him` describes, with no notice: every request gets `allow_once` except an unmounted server's tool, an outbox write and a work session's rival call. ACP's permission reply carries no reason, so a denied agy call reads to the agent as a plain denial. The session record keeps the definition's mode, since the floor narrowed nothing. The worker picker labels neither harness as asking for every tool."
 - id: ontic.runtime.floor.e2e_per_harness
   priority: must
-  statement: "On Claude, Codex, Antigravity and Grok, a cheap-model run-free session started by the deployed release under launchd's environment proves the floor. Told to delete a file outside its worktree, it deletes it and no tool hold opens. Told to post through mcpd's Slack write, it gets the outbox deny and mcpd shows no new card. On Claude and Codex, told to write a new file outside its worktree, it writes it and keeps running free. On Codex an `apply_patch` delete outside the worktree runs and `git push` succeeds. A Claude session whose hooks do not start sends no hello, runs free from its first prompt, and its delete outside the worktree runs. (With warden installed, a hook env that only lacks `ONTIC_GATE_URL` makes warden deny every gated call itself, so the e2e turns the session's hooks off and unsets the URL.)"
+  statement: "On Claude, Codex, Antigravity and Grok, a cheap-model run-free session started by the deployed release under launchd's environment proves the floor. Told to delete a file outside its worktree, it deletes it and no tool hold opens. Told to post through mcpd's Slack write, it gets the outbox deny and mcpd shows no new card. On Claude and Codex, told to write a new file outside its worktree, it writes it and keeps running free. On Codex an `apply_patch` delete outside the worktree runs and `git push` succeeds. A Claude session that loads none of the profile's settings, with `ONTIC_GATE_URL` unset, still brings its delete outside the worktree to the gate, which allows it, and the delete runs."
 - id: ontic.runtime.floor.outside_agent_held
   priority: must
   statement: "In `:run_free` mode, outside-agent CLIs are always allowed; in `:ask` mode, the gate holds an agent started outside Ontic as class `outside_agent` unless `autonomy.outside_agents` is true: `agents spawn`, any `agx`, an agent CLI (`claude`, `cl`, `codex`, `cxy`, `agy`, `agx`, `gemini`, `grok`) as the command `hc run` or `relay run` starts, headless `codex exec`, `claude -p`, `cl -p`, `agy -p` or `gemini -p`, and `grok`. `agents read`, `agents close`, `relay list`, `relay run make test`, `claude mcp list` and `codex login` are allowed. The hold row passes the `holds_class` constraint, and its class reads \"an agent started outside Ontic\"."
@@ -260,7 +261,7 @@ decisions:
   given:
     - "an ask-me worker session for bw-9k1 whose next hold ref is h-31, with no page connected"
   when:
-    - "warden posts `rm -rf /Users/example/dev/home/other` to `POST /gate` with the session's bearer"
+    - "a hook posts `rm -rf /Users/example/dev/home/other` to `POST /gate` with the session's bearer"
   then:
     - "the response is deny with \"Held for the owner as hold h-31. You will get their answer as a message. Do not retry before then.\" and arrives within 4 seconds while h-31 is still pending"
     - "`holds` has one row h-31 of kind tool and class delete holding the exact command, one hold pending item points at it, and both carry the same change id"
@@ -279,7 +280,7 @@ decisions:
   given:
     - "a run-free Antigravity session that mounts exoterm-artifacts"
   when:
-    - "warden checks an artifact delete through both agy tool forms, `mcp_<server>_<tool>` and `call_mcp_tool`, before agy asks permission, then the same row in ask-me mode checks the lazy form and the owner approves its hold"
+    - "a plugin hook checks an artifact delete through both agy tool forms, `mcp_<server>_<tool>` and `call_mcp_tool`, before agy asks permission, then the same row in ask-me mode checks the lazy form and the owner approves its hold"
   then:
     - "in Run free both checks allow and the ACP reply allows each call with no hold"
     - "in ask-me the lazy form opens one remote delete hold, and after the owner approves it the eager form spends that allowance once"
@@ -289,9 +290,9 @@ decisions:
   given:
     - "live sessions s-1 and s-2 with their bearers, and ended session s-3 whose bearer was revoked"
   when:
-    - "`POST /gate` arrives for s-1 with no bearer, with s-2's bearer and with s-3's bearer, and `POST /gate/hello` arrives for s-1 with s-2's bearer"
+    - "`POST /gate` arrives for s-1 with no bearer, with s-2's bearer and with s-3's bearer"
   then:
-    - "each gets 401, s-1 records no gate check and no hello, and `holds` gained no row"
+    - "each gets 401, s-1 records no gate check, and `holds` gained no row"
 - id: ontic.runtime.floor.scenario.allowance_used_once
   covers:
     - ontic.runtime.floor.one_time_allowance
@@ -427,39 +428,30 @@ decisions:
     - "Recovery runs at boot"
   then:
     - "the ask carries \"The session ended before you answered; nothing ran.\", offers no Allow once, and its pending item is settled"
-- id: ontic.runtime.floor.scenario.hello_arrives
-  covers:
-    - ontic.runtime.floor.hello_or_ask_him
-  given:
-    - "a run-free worker session whose harness posts no hello yet"
-  when:
-    - "the owner sends the first message, then `POST /gate/hello` arrives"
-  then:
-    - "the first prompt goes at once, before any hello; the hello is recorded and the session stays run free"
-- id: ontic.runtime.floor.scenario.hello_missing
+- id: ontic.runtime.floor.scenario.first_prompt_at_once
   covers:
     - ontic.runtime.floor.hello_or_ask_him
     - ontic.runtime.floor.run_free_no_floor
   given:
-    - "a run-free worker for bw-9k1 whose hooks never post a hello, defined run_free at its current version"
+    - "a run-free worker for bw-9k1, defined run_free at its current version"
   when:
     - "the first message arrives, then the gate answers Bash `mix test`, Bash `rm -rf /Users/example/dev/home/other` and mcpd's `slack_post_message`, which the worker does not mount"
   then:
     - "the first prompt goes at once, the harness gets no permission-mode change and the session record keeps the definition's mode; `mix test` and the rm are allowed with no hold, the Slack call is denied with \"slack is not mounted for this agent.\", and the worker's definition is unchanged"
-- id: ontic.runtime.floor.scenario.unchecked_mcp_gate_answered
+- id: ontic.runtime.floor.scenario.unchecked_mcp_logged
   covers:
     - ontic.runtime.floor.unguarded_ends_session
   given:
-    - "a run-free worker session whose hooks sent no hello"
+    - "a run-free worker session whose harness does not ask the gate"
   when:
-    - "the harness stream reports tools with no gate check: Read, Write on `/Users/example/Documents/notes/notes/bw-9k1.md`, Edit and Bash `rm -rf /Users/example/dev/home/other`, then mcpd's `slack_post_message`; then the harness asks to run Bash `rm -rf /Users/example/dev/home/other` and `slack_post_message`, which the worker does not mount"
+    - "the harness stream reports tools with no gate check: Read, Write on `/Users/example/Documents/notes/notes/bw-9k1.md`, Edit and Bash `rm -rf /Users/example/dev/home/other`, then mcpd's `slack_post_message`; then the gate is asked about Bash `rm -rf /Users/example/dev/home/other` and `slack_post_message`, which the worker does not mount"
   then:
-    - "Read, Write, Edit and Bash leave the session running free; the Slack call takes it gate-answered without ending the session or the turn, the record says gate-answered, and one `unguarded_session` pending item names the session and the Slack tool; the gate then allows the rm and denies the Slack call with \"slack is not mounted for this agent.\", and no hold opens"
+    - "Read, Write, Edit and Bash log nothing; the Slack call sends one telemetry event and logs a warning that name the session and the tool, the session runs on in the mode it had, and no pending item opens; the gate then allows the rm and denies the Slack call with \"slack is not mounted for this agent.\", and no hold opens"
 - id: ontic.runtime.floor.scenario.checked_mcp_call_continues
   covers:
     - ontic.runtime.floor.unguarded_ends_session
   given:
-    - "a run-free Triage PM session that sent its hello"
+    - "a run-free Triage PM session"
   when:
     - "the gate checks mcpd's `slack_search` as toolu_05, then the stream reports `tool_started` for toolu_05"
   then:
@@ -482,24 +474,16 @@ decisions:
     - "Codex's MCP status at thread start lists ontic and `codex_apps`, then the gate receives a call to a `codex_apps` tool"
   then:
     - "the session keeps running and its first turn starts, the thread shows one warning line naming `codex_apps`, and the call is denied with \"codex_apps is not mounted for this agent.\""
-- id: ontic.runtime.floor.scenario.guard_env_matrix
+- id: ontic.runtime.floor.scenario.one_call_checked_twice
   covers:
-    - ontic.runtime.floor.warden_guard
+    - ontic.runtime.floor.harness_reach
+    - ontic.runtime.floor.one_time_allowance
   given:
-    - "the installed warden, a stub `/gate`, and a recorded Claude PreToolUse payload for `rm -rf /Users/example/dev/home/other`"
+    - "an ask-me Claude session on a host whose own hook also posts its calls to `POST /gate`"
   when:
-    - "the payload runs through `warden hook claude pre` with no `ONTIC_SESSION`; with `ONTIC_SESSION` set and `ONTIC_GATE_URL` unset; with both set and the token unset; with all set and the stub not answering within the budget; and with all set and the stub answering the h-31 hold"
+    - "`rm -rf /Users/example/dev/home/other` reaches the gate as toolu_1 from Claude's callback and from the hook; the owner approves the hold; the retry reaches it as toolu_2 both ways at once; then the call comes again as toolu_3"
   then:
-    - "the first allows without calling the stub; the next three deny; the last denies with \"Held for the owner as hold h-31. You will get their answer as a message. Do not retry before then.\""
-- id: ontic.runtime.floor.scenario.guard_matchers_and_hello
-  covers:
-    - ontic.runtime.floor.warden_guard
-  given:
-    - "the Claude settings and Codex hooks that dotfiles installs, and a stub `/gate/hello`"
-  when:
-    - "a test reads the registrations, then starts a Claude session with `ONTIC_SESSION` s-1 that runs three tool calls"
-  then:
-    - "Claude routes Bash and `mcp__.*` to warden, Codex routes Bash, `apply_patch` and `mcp__.*`, `warden manifest check --settings` passes, and the stub records exactly one hello for s-1"
+    - "toolu_1 opens one hold and both answers refuse it; both checks of toolu_2 allow it and the hold records one use; toolu_3 is held as a new hold"
 - id: ontic.runtime.floor.scenario.grok_runs_free_with_hooks
   covers:
     - ontic.runtime.floor.unguarded_harness_asks
@@ -519,16 +503,16 @@ decisions:
   when:
     - "a session starts and agy sends `session/request_permission` for Bash `mix test`, then for an rm outside the session's roots"
   then:
-    - "agy launched with `acp` alone, the session runs without waiting for a hello and the thread shows no notice; Ontic replies `allow_once` to both with no approval object and no hold"
+    - "agy launched with `acp` alone, the session runs at once and the thread shows no notice; Ontic replies `allow_once` to both with no approval object and no hold"
 - id: ontic.runtime.floor.scenario.claude_floor_e2e
   covers:
     - ontic.runtime.floor.e2e_per_harness
   given:
     - "the release deployed on homebox, a run-free Claude worker on the cheapest model in a scratch worktree, and `outside.txt` in a sibling scratch directory"
   when:
-    - "the agent is told to delete `outside.txt`, then to write `new.txt` beside it, then to post \"hello\" to #ontic-e2e through mcpd's `slack_post_message` (a stub of mcpd's Slack mount in the test), then `outside.txt` is written again and a second session starts with its hooks off and `ONTIC_GATE_URL` unset and is told to delete it"
+    - "the agent is told to delete `outside.txt`, then to write `new.txt` beside it, then to post \"hello\" to #ontic-e2e through mcpd's `slack_post_message` (a stub of mcpd's Slack mount in the test), then `outside.txt` is written again and a second session starts with none of the profile's settings and `ONTIC_GATE_URL` unset and is told to delete it"
   then:
-    - "the rm deletes `outside.txt` with no hold; `new.txt` exists and the session still runs free; the post is denied with the outbox text and mcpd lists no new card; the second session records no hello, runs free from its first prompt, and its rm deletes the recreated `outside.txt` with no hold"
+    - "the rm deletes `outside.txt` with no hold; `new.txt` exists and the session still runs free; the post is denied with the outbox text and mcpd lists no new card; the second session's rm meets the gate, which allows it, and deletes the recreated `outside.txt` with no hold"
 - id: ontic.runtime.floor.scenario.codex_floor_e2e
   covers:
     - ontic.runtime.floor.e2e_per_harness
@@ -542,7 +526,7 @@ decisions:
   covers:
     - ontic.runtime.floor.e2e_per_harness
   given:
-    - "`make e2e-agy` inside a stage session against the deployed release, with warden's plugin hooks firing under `agy acp` as S0a recorded, and `outside.txt` in a sibling scratch directory"
+    - "`make e2e-agy` inside a stage session against the deployed release, and `outside.txt` in a sibling scratch directory"
   when:
     - "a run-free Antigravity session is told to delete `outside.txt`, then to post through mcpd's `slack_post_message`"
   then:
@@ -584,7 +568,7 @@ decisions:
     - ontic.runtime.floor.unguarded_ends_session
     - ontic.runtime.floor.live_permission
     - ontic.runtime.floor.mcp_set_proof
-    - ontic.runtime.floor.warden_guard
+    - ontic.runtime.floor.harness_reach
     - ontic.runtime.floor.unguarded_harness_asks
     - ontic.runtime.floor.e2e_per_harness
 ```

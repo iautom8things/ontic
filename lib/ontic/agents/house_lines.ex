@@ -24,7 +24,9 @@ defmodule Ontic.Agents.HouseLines do
   for worker updates with `notify: true` rather than poll, fall back to a
   native subagent in an isolated git worktree when `workers_start` fails or
   is blocked, and avoid serializing full `make gates` across individual PR
-  branches when a ship command runs the full gate on main. A Claude
+  branches when a ship command runs the full gate on main. That session also
+  gets the limit on reviews, one reviewer and one round per PR, except on a
+  starter host. A Claude
   session in Code Mode (`code_mode?: true`) is told to batch independent
   tool calls into one script.
 
@@ -69,7 +71,11 @@ defmodule Ontic.Agents.HouseLines do
 
   @notify "For worker updates, `workers_start` notifies you by default (or pass `notify: true` to `workers_start`). You hear when a turn leaves it idle, its session ends or a start fails; never poll `workers_status` for updates. Call `workers_read` to inspect live worker output, recent tool calls, stderr or setup logs."
 
-  @worker_fallback "Prefer `workers_start` as the primary path for isolated code work (it handles stack-less worktrees and Docker fallback automatically); inspect failures with `workers_read` or retry with `stack: false` before falling back."
+  @worker_fallback "Prefer `workers_start` as the primary path for isolated code work; inspect failures with `workers_read` before falling back."
+
+  defp review_limit_copy,
+    do:
+      "Give a pull request one reviewer and one round. Skip review for docs, config, test-only and other small, low-risk changes. A finding blocks the merge only if it breaks normal use, loses data or exposes a secret: have it fixed, check the fix yourself and merge. File other findings as tickets or drop them. Start another round only when #{Ontic.Identity.display_name()} asks for one."
 
   @decisions "To request an owner decision, call `decisions_ask` with clear options and your recommendation instead of burying questions in prose."
 
@@ -191,6 +197,7 @@ defmodule Ontic.Agents.HouseLines do
           Ontic.Tools.grants?(grants, "routines.propose") && @routines,
           workers? && @notify,
           workers? && @worker_fallback,
+          workers? && not starter? && review_limit_copy(),
           autonomy_line(grants, opts[:autonomy]),
           Keyword.get(opts, :code_mode?, false) && @code_mode
         ],

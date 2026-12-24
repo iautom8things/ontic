@@ -75,7 +75,7 @@ defmodule Ontic.Workers.DevboxTest do
   defp nothing_written!(t, ref) do
     assert Repo.get_by(Worker, ticket_ref: ref) == nil
     refute Repo.exists?(from x in Session, where: x.ticket_ref == ^ref)
-    assert calls(t.log, "git") == [] and calls(t.log, "make") == []
+    assert calls(t.log, "git") == []
     refute File.exists?(Paths.worker_scratch(ref))
   end
 
@@ -95,12 +95,11 @@ defmodule Ontic.Workers.DevboxTest do
 
     assert %{"target" => "devbox", "lane" => "bw-9k1", "worktree" => ^scratch} = answer
     assert answer["message"] =~ "in the devbox lane bw-9k1"
-    refute answer["message"] =~ "stack"
 
     worker = worker!("bw-9k1")
     assert {worker.target, worker.worktree} == {:devbox, scratch}
     assert File.ls(scratch) == {:ok, []}
-    assert calls(t.log, "git") == [] and calls(t.log, "make") == []
+    assert calls(t.log, "git") == []
 
     id = answer["session_id"]
     assert Repo.get!(Session, id).cwd == scratch

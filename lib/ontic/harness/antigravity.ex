@@ -20,19 +20,19 @@ defmodule Ontic.Harness.Antigravity do
   with `session/set_config_option` before the first prompt, split into
   model and thinking level when it names both (gemini-4-neon-xhigh).
 
-  The floor (ontic.runtime.floor). S0a recorded that warden's plugin hooks
-  fire under `agy acp`: agy's PreToolUse hook carries every tool call to
-  `POST /gate` and its SessionStart hook posts the gate hello, which arms
-  the cross-check when it arrives; no session waits for it. Ontic never
-  passes `--dangerously-skip-permissions`, so the owner's live pick of Ask me
-  still reaches agy: agy asks permission for each tool call (its default
-  mode), and Ontic answers a run-free or gate-answered session's requests
-  at once from `Gate.answer/2`. Run free has no shell floor
+  The floor (ontic.runtime.floor). Ontic never passes
+  `--dangerously-skip-permissions`, so agy asks permission for each tool
+  call (its default mode) and the owner's live pick of Ask me still reaches
+  it. That request is where the gate checks the call: Ontic answers a
+  run-free or gate-answered session's requests at once from
+  `Gate.answer/2`. Run free has no shell floor
   (ontic.runtime.floor.run_free_no_floor), so every request gets
   `allow_once` except an unmounted server's tool, a Slack, Jira or
   mcpd-questions write and a rival call from a work session, which get
-  `reject_once`. A call the PreToolUse hook already took through the gate
-  is answered from that check instead of a second one. No request reaches
+  `reject_once`. The reply carries no reason, so the agent reads only that
+  the call was rejected. A plugin hook of the owner's that posts to `POST /gate`
+  runs before agy asks (S0a), and a call it took through the gate is answered
+  from that check instead of a second one. No request reaches
   the owner unless the session asks them. Ask-first sessions turn each request
   into an ask hold; Ontic's own tools get `allow_once` at once in every
   mode.
@@ -41,7 +41,7 @@ defmodule Ontic.Harness.Antigravity do
   events named as the gate reads them: `run_command` as Bash,
   `mcp_<server>_<tool>` as `mcp__<server>__<tool>`, and `call_mcp_tool`,
   agy's lazy MCP call, as `mcp__<ServerName>__<ToolName>` with its
-  Arguments, as warden names it. An MCP server the definition does not
+  Arguments. An MCP server the definition does not
   mount keeps the session running with its tools denied and one warning
   line.
 
@@ -61,8 +61,8 @@ defmodule Ontic.Harness.Antigravity do
   subagent's own tool calls and permission requests arrive on the parent's
   stream with ids `<conversation uuid>:<call id>` (`subagent_child/1`).
   A conversation's calls find their launch in the parent's store
-  (`AgyStore.call_id_for_subagent/2`) when the file is there, while warden's
-  hook checks each one under its bare call id.
+  (`AgyStore.call_id_for_subagent/2`) when the file is there, while a
+  plugin hook sees each one under its bare call id.
 
   Config, `config :ontic, Ontic.Harness.Antigravity`: `:home` (the agy
   home, default `.gemini` in Ontic's home),

@@ -85,7 +85,7 @@ defmodule Ontic.Threads do
   `create/3`. `worktree` is either the path of one of the repo's worktrees
   (`Ontic.Worktrees.Inventory.list/1`) that Ontic made
   (`Ontic.Worktrees.ontic_made/1`), bound ready at once, or `{:new,
-  branch, stack?}`: the thread is bound pending to that branch and
+  branch}`: the thread is bound pending to that branch and
   `Ontic.Jobs.WorktreeCreate` makes the worktree in the same transaction,
   so the page never waits on git. A new branch must pass
   `Ontic.Worktrees.valid_branch?/1` and must not exist yet, nor be set up
@@ -96,7 +96,7 @@ defmodule Ontic.Threads do
   """
   @spec create_in_worktree(
           Project.t(),
-          Path.t() | {:new, String.t(), boolean()},
+          Path.t() | {:new, String.t()},
           map(),
           keyword()
         ) ::
@@ -108,7 +108,7 @@ defmodule Ontic.Threads do
     end
   end
 
-  defp bind(project, repo, {:new, branch, stack?}, attrs, opts) do
+  defp bind(project, repo, {:new, branch}, attrs, opts) do
     cond do
       not Worktrees.valid_branch?(branch) ->
         {:error, Worktrees.refusal(:bad_branch, branch)}
@@ -121,7 +121,7 @@ defmodule Ontic.Threads do
 
       true ->
         bind = %{worktree_branch: branch, worktree_state: :pending}
-        job = %{repo: repo, branch: branch, stack: stack? == true}
+        job = %{repo: repo, branch: branch}
         attrs = titled(attrs, branch)
 
         Repo.transact(fn ->
@@ -175,15 +175,20 @@ defmodule Ontic.Threads do
 
   @doc """
   Records how `Ontic.Jobs.WorktreeCreate` ended for `thread`: ready with the
-  worktree's path, or failed with the setup's words, and broadcasts
-  `{:thread_worktree, id, state}` on `worktree_topic/1` of its project.
+  worktree's path and what its setup said went wrong, if anything, or failed
+  with the setup's words, and broadcasts `{:thread_worktree, id, state}` on
+  `worktree_topic/1` of its project.
   """
-  @spec worktree_made(Thread.t(), {:ok, Path.t()} | {:error, String.t()}) ::
+  @spec worktree_made(
+          Thread.t(),
+          {:ok, Path.t()} | {:ok, Path.t(), String.t() | nil} | {:error, String.t()}
+        ) ::
           {:ok, Thread.t()} | {:error, term()}
   def worktree_made(%Thread{} = thread, result) do
     changes =
       case result do
         {:ok, path} -> [worktree: path, worktree_state: :ready, worktree_error: nil]
+        {:ok, path, note} -> [worktree: path, worktree_state: :ready, worktree_error: note]
         {:error, text} -> [worktree_state: :failed, worktree_error: text]
       end
 
@@ -363,7 +368,6 @@ defmodule Ontic.Threads do
                  Ontic.Jobs.WorktreeCreate.new(%{
                    repo: repo,
                    branch: branch,
-                   stack: false,
                    thread_id: thread.id
                  })
                ) do

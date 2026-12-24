@@ -628,7 +628,7 @@ defmodule Ontic.Helpers do
   it at once (`Ontic.Runtime.Session.set_permission/2`), and a helper with
   none keeps it on its record for its next start, as a live session takes
   it: Run free on a helper that did not run free already is gate-answered,
-  so its next start checks each call and never skips the gate hello.
+  so its next start checks each call.
   Answers the mode it runs in.
   """
   @spec set_permission(String.t(), :run_free | :ask) :: {:ok, atom()} | {:error, term()}

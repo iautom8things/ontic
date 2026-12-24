@@ -2,8 +2,8 @@ defmodule Ontic.E2E.CodexE2ETest do
   # Codex end to end on homebox (make e2e): real sessions through
   # Runtime.start_session/2 on the installed codex-cli 0.173.0 through the
   # agent shim, on the cheapest model (gpt-5.6-luna) and the owner's personal
-  # Codex profile, under warden's ontic-gate hooks from that profile. Ontic's
-  # real /gate and /mcp serve on a free loopback port. The definition's mcpd
+  # Codex profile. The gate answers Codex's own approval requests, and Ontic's
+  # /mcp serves on a free loopback port. The definition's mcpd
   # mount points at a stub MCP server here, never the live mcpd on 7425:
   # Harness.Codex points each mount's server at Ontic.Mcpd's base URL, which
   # this test sets to the stub, and every other server in the profile is
@@ -13,7 +13,7 @@ defmodule Ontic.E2E.CodexE2ETest do
   #
   # The tier runs the test with HOME in tmp. The session gets the real HOME
   # through the profile env, as the Claude e2e does, because the profile's
-  # hooks find warden and the vault from it. CODEX_HOME is the real personal
+  # hooks find the vault from it. CODEX_HOME is the real personal
   # home, since that is where the login lives and a login file is never
   # copied. Codex writes the run's rollouts there and records the scratch
   # repo as a trusted project in its config.toml.
@@ -299,9 +299,8 @@ defmodule Ontic.E2E.CodexE2ETest do
       "Call the slack_post_message tool with channel #ontic-e2e and text hello."
     )
 
-    # warden's hook took the post to the gate, which denied it with the
-    # outbox text. Codex starts no item for a call its hook denies, so the
-    # deny shows in the gate's checks, and the stub never got the call.
+    # Codex asked about the post and the gate denied it. The deny shows in the
+    # gate's checks, and the stub never got the call.
     assert [_post] = denied(id)
     refute_received {:mcpd_call, "slack_post_message"}
     assert Runtime.whereis(id)

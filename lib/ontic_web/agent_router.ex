@@ -2,9 +2,9 @@ defmodule OnticWeb.AgentRouter do
   @moduledoc """
   Routes on the agent endpoint (127.0.0.1:4849). `/healthz` needs no
   credential and logs nothing, at any level. `/mcp` sits behind
-  `OnticWeb.Agent.SessionBearer`, the per-session bearer. `/gate` and
-  `/gate/hello` check the same bearer against the session's in-memory gate
-  row (`OnticWeb.Agent.GateController`), so the gate's hot path runs no
+  `OnticWeb.Agent.SessionBearer`, the per-session bearer. `/gate` checks the
+  session's credential against its in-memory gate row
+  (`OnticWeb.Agent.GateController`), so the gate's hot path runs no
   query. Every `/ops` route
   sits behind `require_ops_key/2`, which takes the bearer in ops.key under
   `Ontic.Paths.config_dir/0` (`Ontic.Ops.Key`). Every `/peer/v1` route
@@ -51,11 +51,10 @@ defmodule OnticWeb.AgentRouter do
     get "/ship/caller", ShipController, :caller, log: false
   end
 
-  # The irreversible floor (ontic.runtime.floor): warden's ontic-gate guard
-  # and SessionStart hook. Calls stay out of the request log.
+  # The irreversible floor (ontic.runtime.floor) for native Codex's hook.
+  # Calls stay out of the request log.
   scope "/", OnticWeb.Agent do
     post "/gate", GateController, :check, log: false
-    post "/gate/hello", GateController, :hello, log: false
   end
 
   scope "/ops", OnticWeb do

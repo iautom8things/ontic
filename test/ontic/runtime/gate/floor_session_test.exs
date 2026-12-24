@@ -1,8 +1,8 @@
 defmodule Ontic.Runtime.Gate.FloorSessionTest do
-  # The floor's session side on fake-harness turns: a run-free start that
-  # waits for no hello, the cross-check that takes a run-free session
-  # gate-answered, foreign MCP servers reported mid-session, and the commands
-  # Runtime exposes for C3 (permission_mode, a deny's note).
+  # The floor's session side on fake-harness turns: a run-free start, the
+  # cross-check that logs an unchecked MCP call, foreign MCP servers reported
+  # mid-session, and the commands Runtime exposes for C3 (permission_mode, a
+  # deny's note).
   use Ontic.RuntimeCase, async: true
 
   @moduletag :runtime
@@ -29,8 +29,6 @@ defmodule Ontic.Runtime.Gate.FloorSessionTest do
     worktree = Ontic.TestTmp.dir!("wt-" <> ticket)
     {start!(s.worker, kind: :worker, ticket_ref: ticket, worktree: worktree), worktree}
   end
-
-  defp hello!(id, log), do: post("/gate/hello", %{"session" => id}, token(log, id))
 
   defp native_claude!(s) do
     exe = Path.join(Ontic.TestTmp.dir!("native-floor"), "claude")
@@ -105,9 +103,9 @@ defmodule Ontic.Runtime.Gate.FloorSessionTest do
   end
 
   @tag spec: "ontic.runtime.floor.hello_or_ask_him"
-  @tag spec: "ontic.runtime.floor.scenario.hello_missing"
+  @tag spec: "ontic.runtime.floor.scenario.first_prompt_at_once"
   @tag spec: "ontic.runtime.floor.run_free_no_floor"
-  test "a run-free session with no hello runs free from its first prompt, and the gate holds nothing",
+  test "a run-free session runs free from its first prompt, and the gate holds nothing",
        %{seeded: s, log: log} do
     version = Agents.current_version(s.worker)
     {id, worktree} = worker!(s)
@@ -136,7 +134,7 @@ defmodule Ontic.Runtime.Gate.FloorSessionTest do
   end
 
   @tag spec: "ontic.runtime.floor.unguarded_ends_session"
-  @tag spec: "ontic.runtime.floor.scenario.unchecked_mcp_gate_answered"
+  @tag spec: "ontic.runtime.floor.scenario.unchecked_mcp_logged"
   test "an MCP tool with no gate check logs telemetry without downgrading Run free; Bash, writes and reads do not",
        %{seeded: s, log: log} do
     {id, worktree} = worker!(s)
@@ -200,7 +198,6 @@ defmodule Ontic.Runtime.Gate.FloorSessionTest do
   @tag spec: "ontic.runtime.floor.scenario.checked_mcp_call_continues"
   test "a gated MCP call the gate checked keeps the session running free", %{seeded: s, log: log} do
     {id, _worktree} = worker!(s)
-    hello!(id, log)
 
     post(
       "/gate",

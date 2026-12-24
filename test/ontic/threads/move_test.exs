@@ -150,7 +150,7 @@ defmodule Ontic.Threads.MoveTest do
 
     assert_enqueued(
       worker: WorktreeCreate,
-      args: %{repo: repo, branch: branch, stack: false, thread_id: thread.id}
+      args: %{repo: repo, branch: branch, thread_id: thread.id}
     )
   end
 

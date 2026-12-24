@@ -24,6 +24,8 @@ By default Ontic manages PostgreSQL 17. For a database in Docker, use
 
 Read the [platform matrix](docs/platform-matrix.md) and
 [native CLI guide](docs/native-harnesses.md) before choosing a model.
+[Worktrees](docs/worktrees.md) says where workers run and what puts their
+folders away.
 Keep a [verified backup](docs/backup-restore.md) before
 [updating or rolling back](docs/updates-rollback.md).
 
@@ -44,6 +46,9 @@ under `tmp/dev` and prints a single-use owner code. Keep the terminal private.
 Open http://127.0.0.1:4000/setup within ten minutes. Enter the code, an email
 and a password. If the code expires, stop the server and run `mix setup` again.
 Keep the instance config with its database.
+
+A linked git worktree has its own databases and port. Run `mix setup` there
+once before `mix phx.server`, which prints its address. `mix test` needs no setup.
 
 In Projects, select a local Git repository with a commit. Review the folder
 and add a local board. The public checkout uses the built-in secret scanner.

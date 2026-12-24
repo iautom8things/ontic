@@ -657,7 +657,7 @@ defmodule Ontic.Runtime.LaunchTest do
     end
   end
 
-  @tag spec: "ontic.workers.worktree_by_repo_workflow"
+  @tag spec: "ontic.workers.worktree_made_by_wt_or_git"
   test "Worktrees.run whitelist-passes safe host runtime env vars without leaking secret tokens",
        %{
          root: root

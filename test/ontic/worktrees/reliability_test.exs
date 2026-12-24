@@ -1,12 +1,18 @@
+Code.require_file("fixtures.exs", __DIR__)
+
 defmodule Ontic.Worktrees.ReliabilityTest do
   use Ontic.DataCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :ops
 
-  import Ontic.ToolsHelpers, only: [put_env: 2]
+  import Ontic.RuntimeCase, only: [eventually: 1]
+  import Ontic.ToolsHelpers, only: [session!: 2]
+  import Ontic.WorktreeFixtures
 
   alias Ontic.{Repo, Threads, ToolsHelpers, Worktrees}
-  alias Ontic.Jobs.WorktreeCreate
+  alias Ontic.Jobs.{WorktreeCreate, WorktreeSweep}
+  alias Ontic.Repos.Catalog
 
   defp init_git_repo!(dir) do
     File.mkdir_p!(dir)
@@ -17,31 +23,6 @@ defmodule Ontic.Worktrees.ReliabilityTest do
     {_, 0} = System.cmd("git", ["add", "."], cd: dir)
     {_, 0} = System.cmd("git", ["commit", "-q", "-m", "init"], cd: dir)
     dir
-  end
-
-  @tag spec: "ontic.workers.failed_setup_cleans_up"
-  @tag :capture_log
-  test "a Git tracking lock retries up to 3 attempts with the same stack setting and leaves no orphan" do
-    put_env(Worktrees, env: [{"LC_ALL", "C"}], lock_retry_ms: 1)
-    root = Ontic.TestTmp.physical_dir!("wt-config-lock")
-    repo = init_git_repo!(Path.join(root, "repo"))
-    File.mkdir_p!(Path.join(repo, "make"))
-    File.write!(Path.join(repo, "make/worktree.mk"), "WORKTREE_NEW_STACK ?= 1\n")
-
-    File.write!(Path.join(repo, "Makefile"), """
-    worktree-new:
-    \t@echo "$(BRANCH) $(STACK)" >> calls
-    \t@if [ ! -f attempted ] || [ "$(BRANCH)" = stuck ]; then touch attempted .git/config.lock; fi
-    \t@trap 'rm -f .git/config.lock' EXIT; git -c branch.autoSetupMerge=always worktree add "../repo-$(BRANCH)" -b "$(BRANCH)" HEAD
-    """)
-
-    assert {:ok, path} = Worktrees.ensure(repo, "brief", stack: true)
-    assert Worktrees.registered(repo, "brief") == path
-    assert {:error, message} = Worktrees.ensure(repo, "stuck", stack: false)
-    assert message =~ "error: unable to write upstream branch configuration"
-    refute message =~ "hint:"
-    refute Worktrees.branch_exists?(repo, "stuck")
-    assert File.read!(Path.join(repo, "calls")) == "brief \nbrief \nstuck 0\nstuck 0\nstuck 0\n"
   end
 
   test "WorktreeCreate.reconcile_boot requeues interrupted jobs and fails orphaned pending threads" do
@@ -90,141 +71,153 @@ defmodule Ontic.Worktrees.ReliabilityTest do
     assert reloaded_orphan.worktree_error =~ "restarted"
   end
 
-  @tag spec: "ontic.workers.stack_only_when_needed"
-  test "legacy make/worktree.mk without WORKTREE_NEW_STACK skips make on stack: false" do
-    put_env(Worktrees, env: [{"LC_ALL", "C"}])
-    root = Ontic.TestTmp.physical_dir!("wt-legacy-mk")
-    repo = init_git_repo!(Path.join(root, "cedar"))
-    File.mkdir_p!(Path.join(repo, "make"))
-    File.write!(Path.join(repo, "make/worktree.mk"), "# module=docker-compose-elixir v0.41.0\n")
+  @tag spec: ["ontic.workers.worktree_made_by_wt_or_git", "ontic.workers.setup_never_blocks"]
+  @tag :capture_log
+  test "wt makes the worktree when it is there, and a failure after git has it is no error" do
+    repo = repo!()
+    path = Path.join(Path.dirname(repo), "app-feat-x")
 
-    File.write!(Path.join(repo, "Makefile"), """
-    worktree-new:
-    \t@echo "SHOULD_NOT_RUN" >&2
-    \t@exit 99
-    """)
+    log =
+      fake_wt!(%{
+        "new" => """
+        case "$2" in
+          feat/x) echo '[{"path":"#{path}","branch":"feat/x","created":true,"warm":true}]' ;;
+          feat-x) echo '[{"path":"#{path}","branch":"feat/x"}]' ;;
+        esac
+        """
+      })
 
-    assert %{module?: true, supports_stack_zero?: false, requires_docker?: true} =
-             Worktrees.worktree_mk_caps(repo)
+    assert Worktrees.ensure_detailed(repo, "feat/x", new: true) == {:ok, path, %{}}
+    assert git_calls(log) == ["new feat/x --json"]
 
-    assert {:ok, path, %{}} = Worktrees.ensure_detailed(repo, "review-1", stack: false)
-    assert path == Path.join(root, "cedar-review-1")
-    assert Worktrees.registered(repo, "review-1") == path
+    # A folder another branch holds is not a new worktree.
+    assert {:error, "The folder app-feat-x is taken." <> _} =
+             Worktrees.ensure(repo, "feat-x", new: true)
+
+    # Git has this one, so the start goes on.
+    half = linked!(repo, "app-half", "ref: refs/heads/main")
+    head = Path.join(repo, ".git/worktrees/app-half/HEAD")
+    File.rename!(half, half <> ".tmp")
+    File.write!(head, "ref: refs/heads/half\n")
+
+    log =
+      fake_wt!(%{"new" => "/bin/mv #{half}.tmp #{half}; echo 'wt: stopped' >&2; exit 1"})
+
+    assert {:ok, ^half, %{setup_log: "It failed with “stopped”."}} =
+             Worktrees.ensure_detailed(repo, "half")
+
+    assert git_calls(log) == ["new half --json"]
   end
 
-  @tag spec: "ontic.workers.stack_only_when_needed"
+  @tag spec: ["ontic.workers.worktree_made_by_wt_or_git", "ontic.workers.setup_never_blocks"]
   @tag :capture_log
-  test "docker-compose-elixir falls back cleanly when Docker is down and auto-starts when configured" do
-    put_env(Worktrees, env: [{"LC_ALL", "C"}])
-    root = Ontic.TestTmp.physical_dir!("wt-docker-preflight")
-    repo = init_git_repo!(Path.join(root, "cedar"))
-    File.mkdir_p!(Path.join(repo, "make"))
-    File.write!(Path.join(repo, "make/worktree.mk"), "# module=docker-compose-elixir v0.41.0\n")
-
-    File.write!(Path.join(repo, "Makefile"), """
-    worktree-new:
-    \t@echo "docker-stack $(BRANCH)" >> calls
-    \t@git worktree add -b "$(BRANCH)" "../cedar-$(BRANCH)" HEAD
-    \t@printf 'Worktree: %s\\n' "$$(cd "../cedar-$(BRANCH)" && pwd -P)"
-    """)
-
-    # 1. Docker down + auto_start_docker: false -> never fails or deletes; returns degraded git worktree.
-    assert {:ok, degraded_path, meta} =
-             Worktrees.ensure_detailed(repo, "bw-nodocker",
-               stack: true,
-               docker_check: fn -> false end,
-               auto_start_docker: false
-             )
-
-    assert degraded_path == Path.join(root, "cedar-bw-nodocker")
-    assert Worktrees.registered(repo, "bw-nodocker") == degraded_path
-    assert meta.degraded == :docker_unavailable
-    assert meta.note =~ "Docker is not running"
-    assert meta.setup_log =~ "Docker daemon is not running"
-    refute File.exists?(Path.join(repo, "calls"))
-
-    # 2. Docker down + auto_start_docker: true -> starts Docker, polls until ready, then runs full stack.
-    started = :atomics.new(1, [])
-    checks = :atomics.new(1, [])
-
-    assert {:ok, stack_path, %{}} =
-             Worktrees.ensure_detailed(repo, "bw-autostart",
-               stack: true,
-               auto_start_docker: true,
-               docker_poll_ms: 1,
-               docker_start_timeout: 500,
-               docker_start: fn ->
-                 :atomics.put(started, 1, 1)
-                 :ok
-               end,
-               docker_check: fn ->
-                 count = :atomics.add_get(checks, 1, 1)
-                 :atomics.get(started, 1) == 1 and count >= 3
-               end
-             )
-
-    assert stack_path == Path.join(root, "cedar-bw-autostart")
-    assert File.read!(Path.join(repo, "calls")) =~ "docker-stack bw-autostart"
-  end
-
-  @tag spec: "ontic.worktrees.existing_branch"
-  @tag :capture_log
-  test "existing branch respects stack: true, falls back when Docker is down, and preserves branch on bootstrap failure" do
-    put_env(Worktrees, env: [{"LC_ALL", "C"}])
-    root = Ontic.TestTmp.physical_dir!("wt-existing-stack")
-    repo = init_git_repo!(Path.join(root, "quarry"))
-    File.mkdir_p!(Path.join(repo, "make"))
-    File.write!(Path.join(repo, "make/worktree.mk"), "WORKTREE_NEW_STACK ?= 1\n")
-
-    File.write!(Path.join(repo, "Makefile"), """
-    worktree-bootstrap:
-    \t@if [ -f ../fail_boot ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
-    \t@echo "bootstrapped" > .bootstrapped
-    """)
-
-    {_, 0} = System.cmd("git", ["add", "."], cd: repo)
-    {_, 0} = System.cmd("git", ["commit", "-q", "-m", "add makefile"], cd: repo)
-    {_, 0} = System.cmd("git", ["branch", "feat/existing"], cd: repo)
-    {_, 0} = System.cmd("git", ["branch", "feat/broken"], cd: repo)
-
-    assert {:ok, path, %{}} = Worktrees.ensure_detailed(repo, "feat/existing", stack: true)
-    assert File.read!(Path.join(path, ".bootstrapped")) == "bootstrapped\n"
-
-    # Failed bootstrap on existing branch removes the worktree, captures setup_log + hint, and keeps the branch.
-    File.write!(Path.join(root, "fail_boot"), "1")
-
-    assert {:error, message, meta} = Worktrees.ensure_detailed(repo, "feat/broken", stack: true)
-    assert message =~ "Checking out the branch and setting up the repo's stack failed"
-    assert meta.setup_log =~ "Hint: Docker daemon is not running"
-    assert meta.setup_log =~ "Cannot connect to the Docker daemon"
-    assert Worktrees.registered(repo, "feat/broken") == nil
-    assert Worktrees.branch_exists?(repo, "feat/broken")
-  end
-
-  @tag spec: "ontic.workers.failed_setup_cleans_up"
-  @tag :capture_log
-  test "candidate_dir cleanup removes short-name dirs from make/worktree.mk and retries transient index.lock" do
-    put_env(Worktrees, env: [{"LC_ALL", "C"}], lock_retry_ms: 1)
-    root = Ontic.TestTmp.physical_dir!("wt-short-and-lock")
+  test "git makes the worktree when wt fails and left none, as another program called wt does" do
+    root = Ontic.TestTmp.physical_dir!("other-wt")
     repo = init_git_repo!(Path.join(root, "app"))
-    File.mkdir_p!(Path.join(repo, "make"))
-    File.write!(Path.join(repo, "make/worktree.mk"), "WORKTREE_NEW_STACK ?= 1\n")
 
-    # 1. make creates short dir ../app-foo for branch feat/foo then fails before registering.
-    File.write!(Path.join(repo, "Makefile"), """
-    worktree-new:
-    \t@if [ "$(BRANCH)" = "feat/foo" ]; then mkdir -p ../app-foo; echo "boom" >&2; exit 2; fi
-    \t@if [ ! -f tried ]; then touch tried; echo "fatal: Unable to create '.git/index.lock': File exists." >&2; exit 128; fi
-    \t@git worktree add -b "$(BRANCH)" "../app-$(BRANCH)" HEAD
-    \t@printf 'Worktree: %s\\n' "$$(cd "../app-$(BRANCH)" && pwd -P)"
-    """)
+    log =
+      fake_wt!(%{
+        "new" => """
+        [ "$2" = half ] && git branch half
+        echo "error: unrecognized subcommand 'new'" >&2; exit 2
+        """
+      })
 
-    assert {:error, _msg, meta} = Worktrees.ensure_detailed(repo, "feat/foo", stack: true)
-    refute File.exists?(Path.join(root, "app-foo"))
-    assert meta.setup_log =~ "boom"
+    path = Path.join(root, "app-feat-x")
+    assert Worktrees.ensure_detailed(repo, "feat/x", new: true) == {:ok, path, %{}}
+    assert Worktrees.registered(repo, "feat/x") == path
+    assert git_calls(log) == ["new feat/x --json"]
 
-    # 2. Transient index.lock retries and succeeds.
-    assert {:ok, path, %{}} = Worktrees.ensure_detailed(repo, "bw-lock", stack: true)
-    assert Worktrees.registered(repo, "bw-lock") == path
+    # A wt that stopped halfway can have made the branch.
+    assert Worktrees.ensure(repo, "half") == {:ok, Path.join(root, "app-half")}
+
+    File.write!(Path.join(root, "app-full"), "")
+
+    assert {:error, "Ontic could not make the worktree. It failed with “fatal: " <> _} =
+             Worktrees.ensure(repo, "full")
+  end
+
+  @tag spec: ["ontic.workers.worktree_made_by_wt_or_git", "ontic.workers.setup_never_blocks"]
+  @tag :capture_log
+  test "without wt, git starts from the remote's default branch, and a failing hook keeps the worktree" do
+    root = Ontic.TestTmp.physical_dir!("wt-git")
+    origin = init_git_repo!(Path.join(root, "origin"))
+    {_, 0} = System.cmd("git", ["clone", "-q", origin, "app"], cd: root)
+    repo = Path.join(root, "app")
+    {_, 0} = System.cmd("git", ["checkout", "-q", "-b", "mine"], cd: repo)
+
+    # The remote moves on after the clone, and the primary checkout does not.
+    File.write!(Path.join(origin, "new.txt"), "new\n")
+    {_, 0} = System.cmd("git", ["add", "."], cd: origin)
+    {_, 0} = System.cmd("git", ["commit", "-q", "-m", "new"], cd: origin)
+
+    assert {:ok, path, %{}} = Worktrees.ensure_detailed(repo, "feat/x")
+    assert path == Path.join(root, "app-feat-x")
+    assert File.exists?(Path.join(path, "new.txt"))
+    assert {_, 1} = System.cmd("git", ["config", "branch.feat/x.merge"], cd: repo)
+
+    # Someone deleted the folder and git still lists it.
+    File.rm_rf!(path)
+    assert Worktrees.ensure(repo, "feat/x") == {:ok, path}
+
+    hook = Path.join(repo, ".git/hooks/post-checkout")
+    File.mkdir_p!(Path.dirname(hook))
+    File.write!(hook, "#!/bin/sh\necho 'the hook said no' >&2\nexit 3\n")
+    File.chmod!(hook, 0o755)
+
+    assert {:ok, hooked, %{setup_log: "It failed with “the hook said no”."}} =
+             Worktrees.ensure_detailed(repo, "hooked")
+
+    assert File.exists?(Path.join(hooked, "README.md"))
+  end
+
+  @tag spec: "ontic.worktrees.put_away"
+  test "the daily sweep puts away what wt calls unused, except where a session is live" do
+    repo = repo!()
+    used = linked!(repo, "app-used", "ref: refs/heads/used")
+    unused = linked!(repo, "app-unused", "ref: refs/heads/unused")
+    %{pm: pm} = project!(repo)
+    session!(pm, %{cwd: used, status: :idle})
+
+    # Without wt it runs nothing.
+    log = fake_git!()
+    assert :ok = perform_job(WorktreeSweep, %{})
+    assert git_calls(log) == []
+
+    log =
+      fake_wt!(%{
+        "sweep" => """
+        [ "$2" = --days ] && { echo null; exit 0; }
+        echo '[{"path":"#{used}","state":"idle"},{"path":"#{unused}","state":"idle"}]'
+        """,
+        "rm" => "echo '[]'"
+      })
+
+    # The list is empty until the job asks for it, as after a restart.
+    job = self()
+
+    scan =
+      Task.async(fn ->
+        assert eventually(fn -> {job, nil} in Registry.lookup(Ontic.PubSub, "repos:catalog") end)
+
+        :ok =
+          Catalog.put_for_test(%{
+            repo_key: "me/app",
+            display_name: "app",
+            domain: :personal,
+            path: repo
+          })
+
+        send(job, {:repos_catalog_updated, 1})
+      end)
+
+    assert :ok = perform_job(WorktreeSweep, %{})
+    Task.await(scan)
+
+    assert git_calls(log) == [
+             "sweep --json",
+             "rm #{unused} --json",
+             "sweep --days 36500 --apply --json"
+           ]
   end
 end

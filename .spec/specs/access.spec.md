@@ -10,9 +10,9 @@ A tailnet node of its own, because homebox's OS tailscaled sits on the Northwind
 
 One owner signs in with a password (phx.gen.auth with registration, email change and magic links removed). The cookie and the token both last 60 days, so the phone stays signed in (04d M2). A signed-out deep link, such as a card link from mcpd or Slack, lands on its target after sign-in. There is no rate limit and no lockout. Behind tailscale serve every request comes from 127.0.0.1, so a per-IP limit would put the owner in one bucket with every local process (04c B2). A request that came through tailscale serve must carry the configured `Tailscale-User-Login`, and the refusal names the missing or wrong header in one line (04d L6). A request straight to loopback skips that check and still needs the password, because local agents can reach 127.0.0.1.
 
-Homebrew's Postgres trusts every local connection, and every agent runs as the same OS user, a superuser (04a T3). bin/ontic-db-setup puts ontic_prod lines ahead of the trust lines: scram-sha-256 for ontic_owner and ontic_app, then reject for every other role, over the socket and 127.0.0.1. ontic_app runs the release and is neither superuser nor table owner, since an owner can disable its own triggers. Dev and test keep trust. Boundary: a superuser can still alter ontic_prod from another database. The threat model is cooperative, fallible agents, and warden's Bash clause flags commands that name ontic_prod (stage W).
+Homebrew's Postgres trusts every local connection, and every agent runs as the same OS user, a superuser (04a T3). bin/ontic-db-setup puts ontic_prod lines ahead of the trust lines: scram-sha-256 for ontic_owner and ontic_app, then reject for every other role, over the socket and 127.0.0.1. ontic_app runs the release and is neither superuser nor table owner, since an owner can disable its own triggers. Dev and test keep trust. Boundary: a superuser can still alter ontic_prod from another database. The threat model is cooperative, fallible agents.
 
-Keys and passwords live in ~/.config/ontic/ (mode 600, a warden guarded path). The sign-in password lives in 1Password, and `users` holds only its bcrypt hash. The release runs no `op` at boot, so a reboot needs no Touch ID.
+Keys and passwords live in ~/.config/ontic/ (mode 600). The sign-in password lives in 1Password, and `users` holds only its bcrypt hash. The release runs no `op` at boot, so a reboot needs no Touch ID.
 
 Intent: a coworker, a device without their tailnet login, or a local process without the right credential gets nothing. The owner signs in once on their phone, without switching tailnets, and stays signed in for 60 days.
 
@@ -48,6 +48,7 @@ decisions:
   - ontic.decision.postgres
   - ontic.decision.split_endpoints
   - ontic.decision.fleet_transport
+  - ontic.decision.gate_over_protocol
   - ontic.decision.test_tiers
 ```
 

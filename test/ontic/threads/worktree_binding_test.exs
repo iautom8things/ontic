@@ -36,10 +36,10 @@ defmodule Ontic.Threads.WorktreeBindingTest do
       end
 
       assert {:error, "A branch name starts with" <> _} =
-               Threads.create_in_worktree(project, {:new, "-x", false}, %{}, by: :owner)
+               Threads.create_in_worktree(project, {:new, "-x"}, %{}, by: :owner)
 
       assert {:error, "A branch named taken already exists" <> _} =
-               Threads.create_in_worktree(project, {:new, "taken", false}, %{}, by: :owner)
+               Threads.create_in_worktree(project, {:new, "taken"}, %{}, by: :owner)
 
       refute_enqueued(worker: WorktreeCreate)
 
@@ -61,13 +61,13 @@ defmodule Ontic.Threads.WorktreeBindingTest do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Threads.worktree_topic(project.id))
 
       assert {:ok, %{worktree: nil, worktree_state: :pending} = thread} =
-               Threads.create_in_worktree(project, {:new, "feat/new", false}, %{}, by: :owner)
+               Threads.create_in_worktree(project, {:new, "feat/new"}, %{}, by: :owner)
 
-      args = %{thread_id: thread.id, repo: repo, branch: "feat/new", stack: false}
+      args = %{thread_id: thread.id, repo: repo, branch: "feat/new"}
       assert_enqueued(worker: WorktreeCreate, args: args)
 
       assert {:error, "A worktree for feat/new is already being set up."} =
-               Threads.create_in_worktree(project, {:new, "feat/new", false}, %{}, by: :owner)
+               Threads.create_in_worktree(project, {:new, "feat/new"}, %{}, by: :owner)
 
       # It never starts while the worktree is being made.
       assert Runtime.start_session(pm, thread_id: thread.id) == {:error, :worktree_pending}
@@ -83,21 +83,94 @@ defmodule Ontic.Threads.WorktreeBindingTest do
   describe "launch" do
     @tag spec: "ontic.worktrees.bound_launch"
     @tag spec: "ontic.worktrees.scenario.bound_thread_gone"
-    test "a worktree that is gone refuses the start and is never made again" do
+    @tag :capture_log
+    test "a worktree that is gone comes back on its branch before the session starts, or the start is refused" do
       repo = repo!()
       feat = linked!(repo, "app-feat-x", "ref: refs/heads/feat/x")
       %{project: project, pm: pm} = project!(repo)
       made!(project, feat)
       {:ok, thread} = Threads.create_in_worktree(project, feat, %{}, by: :owner)
+      branch!(repo, "feat/x")
       File.rm_rf!(feat)
 
+      fake_git!(128)
       assert Runtime.start_session(pm, thread_id: thread.id) == {:error, :worktree_gone}
       assert rows(thread) == []
       refute File.exists?(feat)
 
-      # A folder that came back as something else is not the worktree either.
+      # A folder that came back as something else is not the worktree.
       File.mkdir_p!(feat)
       assert Runtime.start_session(pm, thread_id: thread.id) == {:error, :worktree_gone}
+      File.rmdir!(feat)
+
+      log = fake_git!()
+      id = start!(pm, thread_id: thread.id)
+      assert git_calls(log) == ["worktree add #{feat} feat/x"]
+      assert Repo.get!(Session, id).cwd == feat
+      assert Ontic.Worktrees.registered(repo, "feat/x") == feat
+    end
+
+    @tag spec: ["ontic.worktrees.bound_launch", "ontic.worktrees.put_away"]
+    test "a worktree wt put away comes back by its path, with what its setup said",
+         %{log: harness_log} do
+      repo = repo!()
+      %{project: project, pm: pm} = project!(repo)
+      {:ok, thread} = Threads.create_in_worktree(project, {:new, "feat/x"}, %{}, by: :owner)
+      feat = linked!(repo, "app-feat-x", "ref: refs/heads/feat/x")
+      {:ok, _} = Threads.worktree_made(thread, {:ok, feat, "mix deps.get failed"})
+
+      # The agent had switched to fix/y when wt moved the folder.
+      File.rename!(feat, feat <> ".1")
+
+      log =
+        fake_wt!(%{
+          "undo" => """
+          /bin/mv #{feat}.1 #{feat}
+          echo '[{"path":"#{feat}","branch":"fix/y","restored":true}]'
+          """
+        })
+
+      id = start!(pm, thread_id: thread.id)
+      assert git_calls(log) == ["undo #{feat} --json"]
+      assert Repo.get!(Session, id).cwd == feat
+      :ok = Runtime.send_system(id, "hello", "test")
+
+      assert eventually(fn ->
+               Enum.any?(
+                 Ontic.FakeHarness.prompts(harness_log),
+                 &(&1["text"] =~ "Making your worktree reported a problem: mix deps.get failed")
+               )
+             end)
+    end
+
+    @tag spec: ["ontic.worktrees.bound_launch", "ontic.worktrees.put_away"]
+    @tag :capture_log
+    test "a detached worktree comes back by its path, and one that is gone for good refuses the start" do
+      repo = repo!()
+      loose = linked!(repo, "app-loose", String.duplicate("b", 40))
+      %{project: project, pm: pm} = project!(repo)
+      made!(project, loose)
+      {:ok, thread} = Threads.create_in_worktree(project, loose, %{}, by: :owner)
+      assert thread.worktree_branch == nil
+      File.rename!(loose, loose <> ".1")
+
+      log = fake_git!()
+      assert Runtime.start_session(pm, thread_id: thread.id) == {:error, :worktree_gone}
+      assert git_calls(log) == []
+
+      log = fake_wt!(%{"undo" => "echo 'wt: nothing put away from there' >&2; exit 1"})
+      assert Runtime.start_session(pm, thread_id: thread.id) == {:error, :worktree_gone}
+      assert git_calls(log) == ["undo #{loose} --json"]
+
+      fake_wt!(%{
+        "undo" => """
+        /bin/mv #{loose}.1 #{loose}
+        echo '[{"path":"#{loose}","restored":true}]'
+        """
+      })
+
+      id = start!(pm, thread_id: thread.id)
+      assert Repo.get!(Session, id).cwd == loose
     end
 
     @tag spec: "ontic.worktrees.one_live_session"

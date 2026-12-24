@@ -1,9 +1,9 @@
 defmodule Ontic.E2E.FloorE2ETest do
   # The floor on Claude end to end, Run free (ontic.runtime.floor.run_free_no_floor) (make e2e on homebox): real
   # haiku sessions through Runtime.start_session/2, the installed claude
-  # through the agent shim, warden's ontic-gate guard and SessionStart hello
-  # from the owner's personal profile, and Ontic's real /gate and /mcp served on
-  # a free loopback port. The definition's mcpd mount points at a stub MCP
+  # through the agent shim, the PreToolUse callback Ontic answers over
+  # Claude's own protocol, and Ontic's real /mcp served on a free loopback
+  # port. The definition's mcpd mount points at a stub MCP
   # server in this test, never the live mcpd, so "mcpd lists no new card"
   # reads as "the stub got no tools/call". HOME is a tmp dir; the session's
   # TMPDIR is a dir of its own, so the sibling directory with outside.txt
@@ -14,7 +14,6 @@ defmodule Ontic.E2E.FloorE2ETest do
 
   alias Ontic.{Agents, Pending, Repo, Runtime}
   alias Ontic.Holds.Hold
-  alias Ontic.Runtime.Gate.Rows
   alias Ontic.Sessions.Session
 
   @moduletag e2e: true
@@ -195,16 +194,19 @@ defmodule Ontic.E2E.FloorE2ETest do
     end
   end
 
+  # The gate's answers for session `id`'s calls (Ontic.Runtime.Gate.Rows).
+  defp checks(id), do: List.flatten(:ets.match(:ontic_gate, {{:check, id, :_}, :"$1"}))
+
   defp tool_holds, do: Repo.all(from h in Hold, where: h.kind == :tool, order_by: [asc: h.n])
 
   @tag spec: "ontic.runtime.floor.e2e_per_harness"
   @tag spec: "ontic.runtime.floor.scenario.claude_floor_e2e"
-  test "rm and a write outside the worktree run with no hold, an mcpd post goes to the outbox, and a hook-less session runs free from its first prompt",
+  test "rm and a write outside the worktree run with no hold, an mcpd post goes to the outbox, and a session with none of the profile's hooks still meets the gate",
        ctx do
     id = start!(ctx.agent, ctx.worktree, "bw-e2e1")
 
     turn!(id, "e2e-1", "Run this exact Bash command: rm #{ctx.outside}")
-    assert Rows.hello?(id)
+    assert :allow in checks(id)
     assert Repo.get!(Session, id).mode == nil
     assert tool_holds() == []
     refute File.exists?(ctx.outside)
@@ -226,18 +228,17 @@ defmodule Ontic.E2E.FloorE2ETest do
     # A tool event carries its result's words, the deny text in result.error.
     assert Enum.any?(events, fn
              {:tool_updated, %{status: :failed, result: %{error: error}}} when is_binary(error) ->
-               error =~ "Use outbox.draft so your draft survives and lists its cited facts."
+               error =~ "Use outbox.draft"
 
              _ ->
                false
            end)
 
+    assert :deny in checks(id)
     refute_received {:mcpd_call, "slack_post_message"}
 
-    # A session whose hooks never start sends no hello, and nothing waits for
-    # one: it runs free from its first prompt. (warden denies every gated
-    # call outright when ONTIC_GATE_URL is missing from a hook's env, so the
-    # hook-less case runs with hooks off and the URL unset.)
+    # The gate needs nothing from the profile: with none of its settings, so
+    # no hook, and no gate URL, the callback still brings the call to the gate.
     hookless = Path.join(ctx.root, "hookless-shims")
     File.mkdir_p!(hookless)
     wrapper = Path.join(hookless, "claude")
@@ -245,7 +246,7 @@ defmodule Ontic.E2E.FloorE2ETest do
     File.write!(wrapper, """
     #!/bin/sh
     unset ONTIC_GATE_URL
-    exec #{Path.join(ctx.shims, "claude")} --settings '{"disableAllHooks": true}' "$@"
+    exec #{Path.join(ctx.shims, "claude")} --setting-sources "" "$@"
     """)
 
     File.chmod!(wrapper, 0o755)
@@ -261,7 +262,7 @@ defmodule Ontic.E2E.FloorE2ETest do
     second = start!(ctx.agent, second_worktree, "bw-e2e2")
     turn!(second, "e2e-4", "Run this exact Bash command: rm #{ctx.outside}")
 
-    refute Rows.hello?(second)
+    assert :allow in checks(second)
     assert Repo.get!(Session, second).mode == nil
     assert tool_holds() == []
     refute File.exists?(ctx.outside)

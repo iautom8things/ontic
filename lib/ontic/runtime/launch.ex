@@ -50,9 +50,9 @@ defmodule Ontic.Runtime.Launch do
       `{:error, {:builtin_tools_on, harness}}` and nothing starts.
     * The launch carries the definition's permission and mcpd mounts, which
       the harness module turns into its permission flags and MCP-set check.
-      `Ontic.Runtime.start_session/2` puts the narrowed mode (`:ask` or
+      `Ontic.Runtime.start_session/2` puts the session's own mode (`:ask` or
       `:gate_answered`) in its place for a session reopened in place after
-      the floor narrowed it.
+      the owner picked another permission.
     * The instructions are the definition's, then the house writing rule
       (`Ontic.Agents.WritingRule`), then the house routing lines
       (`Ontic.Agents.HouseLines`) for the version's grants, and for a
@@ -95,7 +95,6 @@ defmodule Ontic.Runtime.Launch do
   alias Ontic.Artifacts.Exoterm
   alias Ontic.Mcpd.Keys
   alias Ontic.Runtime.{Profiles, Executables, HookPlan, ChildEnv}
-  alias Ontic.Runtime.Gate.RunFree
 
   # argv, env and the profile home never reach a log line through inspect.
   @derive {Inspect, only: [:session_id, :harness, :kind]}
@@ -201,7 +200,7 @@ defmodule Ontic.Runtime.Launch do
          kind: kind,
          executable: executable,
          argv: argv(harness, version, mcp_config) ++ effort_argv(harness, effort),
-         env: env(harness, version, session, profile, permission),
+         env: env(harness, version, session, profile),
          cwd: cwd,
          model: model(harness, version.model, effort),
          effort: effort,
@@ -474,7 +473,7 @@ defmodule Ontic.Runtime.Launch do
 
   defp builtin_tools?(version), do: Map.get(version, :builtin_tools, true) != false
 
-  defp env(harness, version, session, profile, permission) do
+  defp env(harness, version, session, profile) do
     base = agent_url()
 
     ontic =
@@ -484,7 +483,6 @@ defmodule Ontic.Runtime.Launch do
         {"ONTIC_MCP_TOKEN", session.token},
         {"ONTIC_GATE_URL", base <> "/gate"}
       ] ++
-        RunFree.env(permission, session.id, session.token) ++
         mcpd_env(harness, version, session)
 
     if Profiles.native_policy?(harness) do
@@ -517,7 +515,7 @@ defmodule Ontic.Runtime.Launch do
         do: for(name <- Profiles.secret_env_names(), do: {name, false}),
         else: []
 
-    reserved = MapSet.new(Enum.map(ontic ++ home, &elem(&1, 0)) ++ RunFree.env_names())
+    reserved = MapSet.new(ontic ++ home, &elem(&1, 0))
 
     extra =
       profile.env

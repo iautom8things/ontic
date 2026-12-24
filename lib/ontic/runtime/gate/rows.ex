@@ -10,7 +10,7 @@ defmodule Ontic.Runtime.Gate.Rows do
   The row holds the session's gate context (`Ontic.Runtime.Gate.context/1`),
   its domain and MCP tool snapshot, its ids, its pid and the hash of its
   bearer. Beside it live the gate
-  checks by tool-use id, which the cross-check reads, the hello, and the
+  checks by tool-use id, which the cross-check reads, and the
   session allowances the owner grants with Allow for this session.
 
   The session also publishes here what its harness reports
@@ -46,7 +46,7 @@ defmodule Ontic.Runtime.Gate.Rows do
   @spec open(String.t(), map()) :: :ok
   def open(session_id, row), do: GenServer.call(__MODULE__, {:open, session_id, row})
 
-  @doc "Closes a session's row with its checks, hello and allowances."
+  @doc "Closes a session's row with its checks and allowances."
   @spec close(String.t()) :: :ok
   def close(session_id), do: GenServer.call(__MODULE__, {:close, session_id})
 
@@ -182,7 +182,6 @@ defmodule Ontic.Runtime.Gate.Rows do
 
   defp clear(session_id) do
     :ets.delete(@table, {:row, session_id})
-    :ets.delete(@table, {:hello, session_id})
     :ets.match_delete(@table, {{:check, session_id, :_}, :_})
     :ets.match_delete(@table, {{:allow, session_id, :_}, :_})
     :ets.delete(@table, {:commands, session_id})
@@ -343,21 +342,14 @@ defmodule Ontic.Runtime.Gate.Rows do
     :ok
   end
 
+  @doc "The gate's recorded answer for a tool-use id, or nil."
+  @spec verdict(String.t(), String.t()) :: atom()
+  def verdict(session_id, tool_use_id),
+    do: :ets.lookup_element(@table, {:check, session_id, tool_use_id}, 2, nil)
+
   @doc "Whether the gate answered for a tool-use id."
   @spec checked?(String.t(), String.t()) :: boolean()
-  def checked?(session_id, tool_use_id),
-    do: :ets.member(@table, {:check, session_id, tool_use_id})
-
-  @doc "Records the session's hello."
-  @spec hello!(String.t()) :: :ok
-  def hello!(session_id) do
-    :ets.insert(@table, {{:hello, session_id}, true})
-    :ok
-  end
-
-  @doc "Whether the session's hello arrived."
-  @spec hello?(String.t()) :: boolean()
-  def hello?(session_id), do: :ets.member(@table, {:hello, session_id})
+  def checked?(session_id, tool_use_id), do: verdict(session_id, tool_use_id) != nil
 
   @doc "Records Allow for this session for a session key (`Ontic.Runtime.Gate.session_key/1`)."
   @spec allow_session!(String.t(), String.t() | {:cross_domain, atom()}) :: :ok

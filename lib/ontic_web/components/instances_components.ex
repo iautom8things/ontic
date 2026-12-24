@@ -644,7 +644,6 @@ defmodule OnticWeb.InstancesComponents do
       when is_binary(state) do
     cond do
       String.starts_with?(state, "needs #{Ontic.Compat.HostDefaults.owner()}") -> "Update ready"
-      String.contains?(state, "warden") -> "Updates wait for a newer warden"
       String.starts_with?(state, "blocked") -> "Updates on hold"
       String.starts_with?(state, "paused") -> "Updates paused"
       true -> nil

@@ -77,7 +77,7 @@ defmodule Ontic.WorktreeFixtures do
     branch = "made-#{System.unique_integer([:positive])}"
 
     {:ok, thread} =
-      Ontic.Threads.create_in_worktree(project, {:new, branch, false}, %{}, by: :owner)
+      Ontic.Threads.create_in_worktree(project, {:new, branch}, %{}, by: :owner)
 
     {:ok, thread} = Ontic.Threads.worktree_made(thread, {:ok, path})
     {:ok, _thread} = Ontic.Threads.archive(thread)
@@ -86,8 +86,9 @@ defmodule Ontic.WorktreeFixtures do
 
   @doc """
   A fake git on a PATH of its own that logs each call and answers `exit`.
-  With exit 0, `worktree add -b BRANCH PATH` makes PATH and registers it
-  in the repo it runs in, as git would.
+  With exit 0, `worktree add -b BRANCH PATH` and `worktree add PATH BRANCH`
+  make PATH and register it in the repo it runs in, as git would. It leaves
+  `worktree prune` out of the log.
   """
   def fake_git!(exit_status \\ 0) do
     bin = Ontic.TestTmp.dir!("fake-git")
@@ -95,15 +96,18 @@ defmodule Ontic.WorktreeFixtures do
 
     File.write!(Path.join(bin, "git"), """
     #!/bin/sh
+    [ "$1 $2" = "worktree prune" ] && exit 0
     printf '%s\\n' "$*" >> #{log}
     [ #{exit_status} -ne 0 ] && exit #{exit_status}
-    if [ "$1 $2 $3" = "worktree add -b" ]; then
-      name=${5##*/}
-      /bin/mkdir -p "$5" ".git/worktrees/$name"
+    if [ "$1 $2" = "worktree add" ]; then
+      path=$3
+      [ "$3" = -b ] && path=$5
+      name=${path##*/}
+      /bin/mkdir -p "$path" ".git/worktrees/$name"
       printf 'ref: refs/heads/%s\\n' "$4" > ".git/worktrees/$name/HEAD"
-      printf '%s/.git\\n' "$5" > ".git/worktrees/$name/gitdir"
+      printf '%s/.git\\n' "$path" > ".git/worktrees/$name/gitdir"
       printf '../..\\n' > ".git/worktrees/$name/commondir"
-      printf 'gitdir: %s/.git/worktrees/%s\\n' "$(pwd)" "$name" > "$5/.git"
+      printf 'gitdir: %s/.git/worktrees/%s\\n' "$(pwd)" "$name" > "$path/.git"
     fi
     exit 0
     """)
@@ -113,7 +117,30 @@ defmodule Ontic.WorktreeFixtures do
     log
   end
 
-  @doc "The calls the fake git logged."
+  @doc """
+  A fake wt on the PATH, ahead of the system's git. It logs each call and
+  runs the shell text `answers` holds for its first argument, which prints
+  what wt would.
+  """
+  def fake_wt!(answers) do
+    bin = Ontic.TestTmp.dir!("fake-wt")
+    log = Path.join(bin, "wt.log")
+    cases = for {command, sh} <- answers, do: "#{command})\n#{sh}\n;;\n"
+
+    File.write!(Path.join(bin, "wt"), """
+    #!/bin/sh
+    printf '%s\\n' "$*" >> #{log}
+    case "$1" in
+    #{cases}
+    esac
+    """)
+
+    File.chmod!(Path.join(bin, "wt"), 0o755)
+    Ontic.TestEnv.put(Ontic.Worktrees, env: [{"PATH", "#{bin}:/usr/bin:/bin"}])
+    log
+  end
+
+  @doc "The calls the fake git or wt logged."
   def git_calls(log) do
     case File.read(log) do
       {:ok, text} -> String.split(text, "\n", trim: true)

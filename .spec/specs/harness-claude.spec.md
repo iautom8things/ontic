@@ -2,7 +2,7 @@
 
 `Ontic.Harness.Claude` runs an agent's turns on Claude Code 2.1.337 (the binary S0b found auto-updated from 2.1.336) as `claude -p` with stream-json in and out. Claude has no ACP mode, and its stream-json control messages have no published contract, so the module is pinned to fixtures recorded in spike S0b and in C2 under test/fixtures/claude, and a model-free canary checks that the installed binary still answers the way the recording does (03 §5.5, 04b T6).
 
-The launch uses the agent shim by absolute path, the profile's home in `CLAUDE_CONFIG_DIR`, `--strict-mcp-config` and an MCP config file of mode 0600 that names Ontic's server and the definition's mcpd mounts. The MCP bearer never sits in argv (04a T18). Three exchanges ride on `control_request` and `control_response`: `can_use_tool` for ask-me and gate-answered modes, `interrupt` for Stop and `mcp_status` for the canary. The first `system/init` checks the MCP set (04a T1 fix 3). A claude.ai connector, or any server the definition lacks, no longer ends the session: the gate denies that server's tools and the thread shows a warning line (the owner's friction ruling, 2026-12-04).
+The launch uses the agent shim by absolute path, the profile's home in `CLAUDE_CONFIG_DIR`, `--strict-mcp-config` and an MCP config file of mode 0600 that names Ontic's server and the definition's mcpd mounts. The MCP bearer never sits in argv (04a T18). Four exchanges ride on `control_request` and `control_response`: `hook_callback` for the gate's check before each Bash, Monitor and MCP call, `can_use_tool` for ask-me and gate-answered modes, `interrupt` for Stop and `mcp_status` for the canary. The first `system/init` checks the MCP set (04a T1 fix 3). A claude.ai connector, or any server the definition lacks, no longer ends the session: the gate denies that server's tools and the thread shows a warning line (the owner's friction ruling, 2026-12-04).
 
 A quota hit or an expired login ends the turn with its reason, and a quota end carries the reset time `agent-usage` reports through `Ontic.Usage` (spec Must Have "the turn ends with the reason and the reset time"; 03 §5.7). A process that dies mid-turn ends the turn as crashed. After a BEAM kill mid-turn, Recovery relaunches with `--resume` on the same profile home and the conversation goes on in the same Claude session (04a S3, S8).
 
@@ -36,6 +36,7 @@ decisions:
   - ontic.decision.test_tiers
   - ontic.decision.friction_floor
   - ontic.decision.no_floor_run_free
+  - ontic.decision.gate_over_protocol
   - ontic.decision.raw_transcripts
 ```
 
@@ -57,7 +58,7 @@ decisions:
   statement: "`Harness.Claude.handle_line/2` turns the stream-json lines S0b recorded into `Ontic.Harness.Event`s in stream order, each `tool_started` with the call's raw input and each tool result's `tool_updated` with its text as `output`, capped at 64 KB, which Session.Core turns into words: `system/init` gives `session_started` with Claude's session id, model and MCP servers; partial text gives `text_delta`; a finished assistant message gives `message_done`; a tool use gives `tool_started`; the `result` line gives `usage` (input, output, cache read and `total_cost_usd`) and then `turn_done`. Every event from an assistant message carries the message id Claude gave that message. A line whose type the fixtures lack yields no event and leaves the session running. Message and tool deduplication lasts through the turn and is cleared at its result. A thinking_delta in an open thinking block yields thinking_delta text with the API message id. Signatures stay out."
 - id: ontic.harness.claude.req.can_use_tool
   priority: must
-  statement: "In ask mode a `control_request` of subtype `can_use_tool` goes to `Gate.ask/2`: a call a session allowance covers, and that `Gate.classify/2` still allows, is answered allow at once with no event; any other becomes one ask hold and one `approval_requested` event with Claude's request id, the tool and a summary of its input. Ontic answers it with exactly one `control_response` carrying that request id and allow, or deny with the owner's note, and never a permission update, Allow for this session included. In gate-answered mode Ontic answers each request at once from `Gate.classify/2` with no `approval_requested` event: allow, or deny carrying the gate's text. A request for a tool-use id warden's PreToolUse hook already took through POST /gate is answered from the verdict that check recorded, never a second check: a recorded allow allows, so an allowance the owner approved is spent once, and a recorded hold or deny denies, so no second hold opens. If a request omits the server name, the longest matching MCP server name wins when names share a prefix. A second answer to a request already answered writes nothing to Claude's stdin."
+  statement: "In ask mode a `control_request` of subtype `can_use_tool` goes to `Gate.ask/2`: a call a session allowance covers, and that `Gate.classify/2` still allows, is answered allow at once with no event; any other becomes one ask hold and one `approval_requested` event with Claude's request id, the tool and a summary of its input. Ontic answers it with exactly one `control_response` carrying that request id and allow, or deny with the owner's note, and never a permission update, Allow for this session included. In gate-answered mode Ontic answers each request at once from `Gate.classify/2` with no `approval_requested` event: allow, or deny carrying the gate's text. A request for a tool-use id the PreToolUse callback already took through the gate is answered from the verdict that check recorded, never a second check: a recorded allow allows, so an allowance the owner approved is spent once, and a recorded hold or deny denies, so no second hold opens. If a request omits the server name, the longest matching MCP server name wins when names share a prefix. A second answer to a request already answered writes nothing to Claude's stdin."
 - id: ontic.harness.claude.req.ontic_tools_run_free
   priority: must
   statement: "A `can_use_tool` request for a tool of Ontic's own MCP server (`mcp__ontic__*`) is answered allow at once in every mode. It raises no `approval_requested` event and opens no approval object."
@@ -138,7 +139,10 @@ decisions:
   statement: "Claude's stream never carries a Code Mode script's REPL call. Each call the script makes comes as a synthetic assistant message (model `<synthetic>`) with its own tool_use, id `toolu_cc_...`, then a user tool_result, so `handle_line/2` gives a `tool_started` and a `tool_updated` for each, as for a direct call (test/fixtures/claude/probe_cm_floor.jsonl). The session JSONL keeps the REPL call with its `code`, and each inner call as a virtual record whose `ranByToolUseId` names the script, so a turn read back from storage holds the script and the calls it made. There an inner call's result has empty content and its output in `toolUseResult`, in the tool's own shape: `stdout` and `stderr` for Bash, `file.content` for Read, the text or text blocks for an MCP tool, nothing for an image, and the whole map, as JSON, for any other tool. The script's result wraps what it returned in `<repl-output>` framing beside `toolUseResult.result`: `History.Claude` reads each call's output from `toolUseResult`, the script's as what it returned, and gives each inner call the script's id as `script_id` (probe_cm_transcript.jsonl)."
 - id: ontic.harness.claude.req.code_mode_floor
   priority: must
-  statement: "Every call inside a Code Mode script meets the floor as a direct call does: warden's PreToolUse hook posts it to POST /gate under its own tool-use id, and in ask mode Claude sends `can_use_tool` for it with that id, which becomes the same `approval_requested`. In an ask-me session the recorded delete outside the working folders inside a script opens the same tool hold, class delete, as the recorded direct delete, and the script's allowed command runs (probe_cm_floor.jsonl beside probe_cm_direct.jsonl). In Run free the gate holds neither (ontic.runtime.floor.run_free_no_floor)."
+  statement: "Every call inside a Code Mode script meets the floor as a direct call does: Claude sends the PreToolUse callback for it under its own tool-use id (probe_hook_callback_cm.jsonl), and in ask mode Claude sends `can_use_tool` for it with that id, which becomes the same `approval_requested`. In an ask-me session the recorded delete outside the working folders inside a script opens the same tool hold, class delete, as the recorded direct delete, and the script's allowed command runs (probe_cm_floor.jsonl beside probe_cm_direct.jsonl). In Run free the gate holds neither (ontic.runtime.floor.run_free_no_floor)."
+- id: ontic.harness.claude.req.gate_callback
+  priority: must
+  statement: "The handshake's `initialize` registers one PreToolUse callback, `ontic_gate`, with the matcher `Bash|Monitor|mcp__(?!ontic__).*`. Before each matching call Claude sends a `control_request` of subtype `hook_callback` with the tool, its input, its tool-use id and the shell's directory, in every permission mode, for a Code Mode script's and a subagent's calls too (test/fixtures/claude/probe_hook_callback.jsonl and probe_hook_callback_cm.jsonl, Claude Code 2.1.357 on haiku). Ontic answers it at once, in the session's own process, from `Gate.answer/2`, the check `POST /gate` makes: `{}` when the gate allows, so Claude's own permission flow goes on, and `permissionDecision: deny` with the gate's reason when it denies or holds. When the gate raises or exits, a session running free is answered `{}` and an ask-me session is answered deny with \"Ontic's gate could not check this call, so it did not run.\" The callback needs no binary, file, HTTP call or profile setting. A Claude that stops sending it shows up in the cross-check's warning (ontic.runtime.floor.unguarded_ends_session)."
 - id: ontic.harness.claude.req.ontic_tools_wire_names
   priority: must
   statement: "Claude lists Ontic's tools as `mcp__ontic__<wire name>` and calls them by it (ontic.tools.wire_names), so a Claude agent sees the same tool names it saw before the wire names and the same ones agy and Codex see. The probe test/fixtures/claude/probe_ag_ontic_tools.jsonl, through Ontic's own launch path on Claude Code 2.1.339, proves it: `system/init` lists only names that match ^[a-zA-Z0-9_-]{1,64}$, and ontology_search completes."
@@ -176,6 +180,24 @@ decisions:
     - "the executable is the absolute path of the agent shim named claude and not `cl`"
     - "argv holds `-p`, `--input-format stream-json`, `--output-format stream-json`, `--verbose`, `--include-partial-messages`, `--replay-user-messages`, `--model sonnet`, `--strict-mcp-config`, `--mcp-config` with the session's config path, `--append-system-prompt` with v4's instructions, `--session-id 0193f1c2-7a4e-7b10-9c3d-5e6f7a8b9c0d` and `--permission-mode default --permission-prompts host --permission-prompt-tool stdio`"
     - "argv holds no `--resume` and no `bypassPermissions`, and the env sets CLAUDE_CONFIG_DIR to <tmp>/claude-work"
+- id: ontic.harness.claude.scn.callback_answers
+  covers:
+    - ontic.harness.claude.req.gate_callback
+  given:
+    - "the recorded ask-me turn and the recorded run-free Code Mode script, each with an allowed and a refused Bash call, an allowed and a refused call to a mounted MCP server, and a call to Ontic's own server"
+  when:
+    - "the module writes its handshake, then reads each recorded `hook_callback`"
+  then:
+    - "the handshake is the recorded one; each callback gets the recorded answer, `{}` or a deny with the gate's reason, and Claude sent none for Ontic's own tool"
+- id: ontic.harness.claude.scn.callback_gate_fails
+  covers:
+    - ontic.harness.claude.req.gate_callback
+  given:
+    - "a gate that raises on Bash calls and exits on MCP calls"
+  when:
+    - "Claude sends the recorded callbacks to a run-free session and to an ask-me session"
+  then:
+    - "every callback is answered: `{}` in the run-free session, and a deny that says the gate could not check the call in the ask-me one"
 - id: ontic.harness.claude.scn.argv_resume_run_free
   covers:
     - ontic.harness.claude.req.argv
@@ -549,6 +571,7 @@ decisions:
     - ontic.harness.claude.req.mcp_config_file
     - ontic.harness.claude.req.stream_events
     - ontic.harness.claude.req.can_use_tool
+    - ontic.harness.claude.req.gate_callback
     - ontic.harness.claude.req.ontic_tools_run_free
     - ontic.harness.claude.req.interrupt
     - ontic.harness.claude.req.mcp_set_exact

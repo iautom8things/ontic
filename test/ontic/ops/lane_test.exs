@@ -88,4 +88,42 @@ defmodule Ontic.Ops.LaneTest do
              Ontic.Application.children(false) ++
                [Ontic.Runtime.Recovery, Ontic.Ops.FileServerWatch]
   end
+
+  @tag spec: "ontic.platform.worktree_databases"
+  test "a linked worktree gets its own databases and ports, unless a lane or an override names them" do
+    for name <- ~w(ONTIC_LANE ONTIC_DEV_DATABASE MIX_TEST_PARTITION PORT AGENT_PORT),
+        do: env(name, nil)
+
+    runtime = Path.expand("config/runtime.exs")
+    dir = Ontic.TestTmp.dir!("linked")
+    git = Path.join(dir, "main/.git/worktrees/x")
+    File.mkdir_p!(git)
+
+    read = fn mode ->
+      config =
+        File.cd!(dir, fn -> Config.Reader.read!(runtime, env: mode, target: :host)[:ontic] end)
+
+      {config[Ontic.Repo][:database], config[OnticWeb.Endpoint][:http][:port],
+       config[OnticWeb.AgentEndpoint][:http][:port]}
+    end
+
+    assert read.(:dev) == {"ontic_dev", 4000, 4001}
+    assert read.(:test) == {nil, nil, 4003}
+
+    File.write!(Path.join(dir, ".git"), "gitdir: #{git}\n")
+    assert {"ontic_dev_wt" <> <<number::binary-size(9)>>, port, agent_port} = read.(:dev)
+    assert port in 20_000..29_998//2 and agent_port == port + 1
+    assert read.(:test) == {"ontic_test_wt" <> number, nil, 4003}
+
+    env("MIX_TEST_PARTITION", "2")
+    assert {"ontic_test_wt" <> ^number <> "2", _, _} = read.(:test)
+
+    env("ONTIC_DEV_DATABASE", "mine")
+    env("PORT", "4100")
+    env("AGENT_PORT", "4101")
+    assert read.(:dev) == {"mine", 4100, 4101}
+
+    env("ONTIC_LANE", "abc_12")
+    assert {nil, _, _} = read.(:test)
+  end
 end

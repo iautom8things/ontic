@@ -1,51 +1,44 @@
 defmodule Ontic.Worktrees do
   @moduledoc """
-  A worker's git worktree, made the way its repo makes them
-  (ontic.workers.worktree_by_repo_workflow):
+  The git worktrees workers and threads run in: making one, bringing one
+  back and putting one away (ontic.workers.worktree_made_by_wt_or_git).
 
-    * a worktree already registered for the ticket's branch is reused, read
-      from git's own metadata, so no command runs;
-    * a repo that vendors the agentic worktree module (make/worktree.mk) gets
-      `make worktree-new BRANCH=<ticket_ref>` in its primary checkout, with
-      `STACK=0` when the worker needs no running stack
-      (ontic.workers.stack_only_when_needed), and the path is the command's
-      last output line (the module prints "Worktree: <path>");
-    * any other repo gets `git worktree add -b <ticket_ref>
-      <root>/<repo>-<ticket_ref>`, where root is the board's worktree root,
-      by default the primary checkout's parent directory, and each `/` of
-      the branch reads `-` in the folder name, so `feat/x` never nests;
-    * a branch that already exists with no worktree is checked out as it
-      is, `git worktree add <path> <branch>` with no `-b`, in any repo
-      (ontic.worktrees.existing_branch), and a failed checkout of it never
-      deletes the branch, since its commits are not the setup's.
+  With a `wt` command on the tool path (`wt?/0`), it does all three:
 
-  `ensure/3` refuses a branch name outside `valid_branch?/1` before any
-  command runs, so `make worktree-new BRANCH=...` never expands `$(...)`
-  and git never reads a name as a flag (ontic.worktrees.branch_names).
-  With `new: true` it also refuses a branch that already exists, so a new
-  worktree never takes over the owner's commits.
+    * `wt new <branch> --json` makes the worktree and copies a finished
+      build into it, or brings back one that was put away on that branch;
+    * `wt rm <path> --json` puts one away, files included, for 14 days;
+    * `wt undo <path> --json` brings back what was put away from a path, on
+      the branch it had, or on its commit when it had none;
+    * `wt sweep --json` lists the clean ones nobody has used for 3 days.
 
-  One setup per repo and branch runs at a time, so a second start of the
-  same ticket waits for the first and then reuses what it made.
+  Each prints one JSON list of worktrees. Without `wt`, a new worktree is
+  `git worktree add` from the remote's default branch, in the folder
+  `<root>/<repo>-<branch>` with each `/` as `-`, and nothing is put away
+  unless the owner removes it. Git also makes it when `wt new` fails and left
+  none, since another program called `wt` can be on the path.
 
-  A setup that fails removes what it made (ontic.workers.failed_setup_cleans_up).
-  A worktree registered for the branch after the failure is the setup's own,
-  since none was registered when it began: the module's `make
-  worktree-cleanup DIR=<path> FORCE=1` removes it with its branch, and
-  `git worktree remove --force` and `git branch -D` remove whatever is left.
-  The error says in words which setup ran and whether its worktree is gone,
-  then quotes the last setup line after skipping Git hints and make reports.
-  Diagnose reads the command and its status from the log. Past that, this module removes a
-  worktree only through `remove/2`, the owner's Remove on a project's
-  Worktrees tab, and never deletes a branch: a worker's own cleanup is the
-  worker's (ontic.workers.own_cleanup_reported).
+  `ensure/3` reuses a worktree already registered for the branch, read from
+  git's own files, so no command runs. A branch that exists with no worktree
+  is checked out as it is (ontic.worktrees.existing_branch). It refuses a
+  branch name outside `valid_branch?/1` before any command, and with
+  `new: true` a branch that exists. One setup per repo and branch runs at a
+  time, so a second start waits for the first and reuses what it made.
+
+  A setup that goes wrong never deletes anything
+  (ontic.workers.setup_never_blocks). When git has the worktree, the start
+  goes on and is told the problem. No function here deletes a branch.
+
+  A start, a removal and the daily sweep take the same lock on the path, and
+  the last two leave a worktree in which a session is live, so no session's
+  folder ever moves under it (ontic.worktrees.put_away).
 
   `create/4` is the behaviour's one callback, so tests can put a fake in its
   place. Config, `config :ontic, Ontic.Worktrees`: `:impl` (default this
-  module), `:env` (`[{name, value}]` for make and git; its PATH decides
-  which make and git run) and `:timeout` (ms, default 10 minutes, since the
-  module's bootstrap can compile). A command past its timeout is stopped
-  with its process group.
+  module), `:env` (`[{name, value}]` for wt and git; its PATH decides
+  which ones run) and `:timeout` (ms, default 10 minutes, since the first
+  build in a repo compiles everything). A command past its timeout is
+  stopped with its process group.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -54,8 +47,8 @@ defmodule Ontic.Worktrees do
 
   @doc """
   Makes the worktree for `branch` in `repo` under `root`: `{:ok, path}` or
-  `{:error, message}`. Option `:stack` (default true) false skips the
-  repo's stack.
+  `{:error, message}`, each with an optional map that can hold `:setup_log`,
+  what the setup said went wrong.
   """
   @callback create(repo :: Path.t(), branch :: String.t(), root :: Path.t(), opts :: keyword()) ::
               {:ok, Path.t()}
@@ -64,77 +57,53 @@ defmodule Ontic.Worktrees do
               | {:error, String.t(), map()}
 
   @default_timeout to_timeout(minute: 10)
+  @fetch_timeout to_timeout(second: 10)
   @remove_timeout to_timeout(minute: 1)
-  @docker_info_timeout 3_000
-  @docker_start_timeout 20_000
-  @docker_poll_ms 500
-  @lock_retry_attempts 3
   @branch ~r/\A[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}\z/
   @bad_branch "A branch name starts with a letter or digit, then takes letters, digits and . _ / - up to 100 characters, with no .. and no .lock at the end."
-  @module "make/worktree.mk"
   @tail_lines 200
-  @log_tail_lines 120
+  @log_tail_lines 20
   @tail_bytes 64 * 1024
   @setup_log_bytes 4096
   @stopped "The setup stopped before it finished."
-  @git_lock_pattern ~r/(?:could not lock config file .*\.git\/config|Unable to create ['"].*?(?:index|packed-refs|HEAD|config)\.lock['"]: File exists|Another git process seems to be running|cannot lock ref .*?(?:File exists|Unable to create))/i
 
   @doc """
   The worktree of `branch` in `repo`: the registered one, or a new one
   from the configured implementation. Options: `:root` sets where the git
-  fallback puts it (default: `repo`'s parent directory), and `:stack`
-  false makes it without the repo's stack.
+  fallback puts it (default: `repo`'s parent directory), and `new: true`
+  refuses a branch that exists.
   """
   @spec ensure(Path.t(), String.t(), keyword()) :: {:ok, Path.t()} | {:error, String.t()}
   def ensure(repo, branch, opts \\ []) do
-    case ensure_detailed(repo, branch, Keyword.put(opts, :details, false)) do
+    case ensure_detailed(repo, branch, opts) do
       {:ok, path, _meta} -> {:ok, path}
       {:error, message, _meta} -> {:error, message}
     end
   end
 
   @doc """
-  Like `ensure/3`, returning `{:ok, path, meta}` or `{:error, message, meta}`
-  with degraded-setup metadata (`:degraded`, `:note`, `:setup_log`) and bounded
-  secret-screened setup logs on failure.
+  Like `ensure/3`, returning `{:ok, path, meta}` or `{:error, message, meta}`.
+  `meta.setup_log`, when set, is what the setup said went wrong, bounded and
+  screened for secrets.
   """
   @spec ensure_detailed(Path.t(), String.t(), keyword()) ::
           {:ok, Path.t(), map()} | {:error, String.t(), map()}
   def ensure_detailed(repo, branch, opts \\ []) do
     root = opts[:root] || Path.dirname(Path.expand(repo))
+    new? = opts[:new] == true
 
     if valid_branch?(branch) do
       :global.trans(
         {{__MODULE__, Path.expand(repo), branch}, self()},
         fn ->
           existing? = branch_exists?(repo, branch)
-          new? = opts[:new] == true
 
           case registered(repo, branch) do
-            _path_or_nil when new? and existing? ->
+            path_or_nil when new? and (existing? or path_or_nil != nil) ->
               {:error, taken(branch), %{}}
 
             nil ->
-              create_opts =
-                opts
-                |> Keyword.take([
-                  :stack,
-                  :new,
-                  :details,
-                  :auto_start_docker,
-                  :docker_check,
-                  :docker_start,
-                  :docker_start_timeout,
-                  :docker_poll_ms,
-                  :lock_retry_ms
-                ])
-                |> Keyword.put_new(:details, true)
-                |> Keyword.put(:existing, existing?)
-
-              normalize_create(impl().create(repo, branch, root, create_opts))
-
-            _path when new? ->
-              {:error, taken(branch), %{}}
+              normalize_create(impl().create(repo, branch, root, new: new?))
 
             path ->
               {:ok, path, %{}}
@@ -186,14 +155,13 @@ defmodule Ontic.Worktrees do
   @spec branch_exists?(Path.t(), String.t()) :: boolean()
   def branch_exists?(repo, branch) do
     case common_dir(repo) do
-      {:ok, common} ->
-        File.regular?(Path.join([common, "refs", "heads", branch])) or
-          packed?(Path.join(common, "packed-refs"), "refs/heads/" <> branch)
-
-      :error ->
-        false
+      {:ok, common} -> ref?(common, "refs/heads/" <> branch)
+      :error -> false
     end
   end
+
+  defp ref?(common, ref),
+    do: File.regular?(Path.join(common, ref)) or packed?(Path.join(common, "packed-refs"), ref)
 
   defp packed?(file, ref) do
     case File.read(file) do
@@ -211,41 +179,157 @@ defmodule Ontic.Worktrees do
     do: "#{Path.basename(Path.expand(repo))}-#{String.replace(branch, "/", "-")}"
 
   @doc """
-  Removes the linked worktree at `path` with `git worktree remove`, run in
-  its repo's primary checkout (ontic.worktrees.safe_remove). Git refuses a
-  tree with changes or untracked files, and its words come back in the
-  error; `force: true`, the owner's confirmed force remove, passes `--force`.
-  It refuses the primary checkout and a worktree any live session (a
-  thread or a worker) runs in, and it never deletes the branch. A worker
-  whose worktree it was gets `worktree_removed_at`.
+  Puts away the linked worktree at `path` for the owner's Remove
+  (ontic.worktrees.safe_remove): `wt rm`, or `git worktree remove` without
+  `wt`, which refuses a tree with changes, and its words come back in the
+  error. `force: true`, the owner's confirmed force remove, is `git worktree
+  remove --force`. It refuses the primary checkout and a worktree any live
+  session (a thread or a worker) runs in, and it never deletes the branch. A
+  worker whose worktree it was gets `worktree_removed_at`.
   """
   @spec remove(Path.t(), keyword()) :: :ok | {:error, String.t()}
   def remove(path, opts \\ []) do
     path = Path.expand(path)
 
-    :global.trans(
-      {{__MODULE__, path}, self()},
-      fn ->
-        with {:ok, common} <- linked(path),
-             :ok <- idle(path) do
-          args =
-            ["worktree", "remove"] ++
-              if(opts[:force] == true, do: ["--force"], else: []) ++ [path]
-
-          case run("git worktree remove", "git", args, Path.dirname(common), @remove_timeout) do
-            {:ok, _output} ->
-              removed!(path)
-
-            {:error, failure} ->
-              Logger.warning("worktree remove of #{path} failed: #{failure.log}")
-              {:error, Enum.join(["Git kept the worktree." | List.wrap(git_said(failure))], " ")}
-          end
-        end
-      end,
-      [node()],
-      :infinity
-    )
+    locked(path, fn ->
+      with :ok <- take_away(path, opts[:force] == true),
+           do: record!(path, DateTime.utc_now(), :owner, "Removed")
+    end)
   end
+
+  @doc """
+  Puts away the worktrees of `repo` nobody has used for 3 days
+  (ontic.worktrees.put_away). `wt sweep` names them: clean, not locked, with
+  no process inside and no commit or checkout for 3 days. Each one then goes
+  through the lock and the live session check of `remove/2`, since a session
+  can start in one after `wt` looked, and one that Recovery left idle has no
+  process to see. The last call empties what was put away over 14 days ago,
+  and no worktree is old enough for it to pick.
+  """
+  @spec sweep(Path.t()) :: :ok
+  def sweep(repo) do
+    result =
+      with {:ok, unused} <- wt(["sweep"], repo) do
+        for %{"path" => path} <- unused, do: locked(path, fn -> take_away(path, false) end)
+        wt(["sweep", "--days", "36500", "--apply"], repo)
+      end
+
+    with {:error, failure} <- result,
+         do: Logger.warning("worktree sweep of #{repo} failed: #{failure.log}")
+
+    :ok
+  end
+
+  @doc """
+  Brings back what `wt` put away from `path`, with every file, on the branch
+  it had, or on its commit when it had none: `{:ok, meta}` with meta as
+  `ensure_detailed/3` gives it. `:none` when something is at `path`, nothing
+  was put away from there or there is no `wt`. The caller holds the lock on
+  the path (`locked/2`).
+  """
+  @spec undo(Path.t(), Path.t()) :: {:ok, map()} | :none
+  def undo(path, repo) do
+    with false <- File.exists?(path),
+         true <- wt?(),
+         {:ok, [%{"path" => ^path} = tree]} <- wt(["undo", path], repo) do
+      record!(path, nil, {:system, :worktrees}, "Brought back")
+      {:ok, meta(tree["problem"])}
+    else
+      {:error, failure} ->
+        Logger.warning(
+          Enum.join(["wt undo brought nothing back to #{path}." | reason(failure)], " ")
+        )
+
+        :none
+
+      _nothing_to_undo ->
+        :none
+    end
+  end
+
+  @doc """
+  Puts a worktree back at `path`, where one was before: the one `wt` put away
+  (`undo/2`), or a new one from `branch`. One that is gone for good and had no
+  branch (nil) does not come back. The caller holds the lock on the path
+  (`locked/2`).
+  """
+  @spec bring_back(Path.t(), Path.t(), String.t() | nil) :: :ok | {:error, String.t()}
+  def bring_back(path, repo, branch) do
+    case undo(path, repo) do
+      {:ok, %{setup_log: problem}} -> Logger.warning("worktree #{path} came back, but #{problem}")
+      {:ok, _meta} -> :ok
+      :none when is_nil(branch) -> {:error, "It had no branch to make it from."}
+      :none -> make_again(path, repo, branch)
+    end
+  end
+
+  defp make_again(path, repo, branch) do
+    with nil <- registered(repo, branch),
+         {:ok, made} <- ensure(repo, branch, root: Path.dirname(path)),
+         :ok <- move(repo, branch, made, path) do
+      record!(path, nil, {:system, :worktrees}, "Brought back")
+    else
+      {:error, message} -> {:error, message}
+      elsewhere -> {:error, "#{branch} is checked out in #{elsewhere}."}
+    end
+  end
+
+  # A worktree made again can land in another folder than the one its thread
+  # or worker names. One that was there before, on another branch, stays put.
+  defp move(repo, branch, made, path) do
+    cond do
+      File.dir?(path) ->
+        :ok
+
+      registered(repo, branch) == made ->
+        case run("git worktree move", "git", ["worktree", "move", made, path], repo) do
+          {:ok, _output} -> :ok
+          {:error, failure} -> {:error, failure.log}
+        end
+
+      true ->
+        {:error, "The folder #{Path.basename(made)} holds another branch."}
+    end
+  end
+
+  @doc "Whether `path` is in the folder `wt` keeps put-away worktrees in."
+  @spec put_away?(Path.t()) :: boolean()
+  def put_away?(path),
+    do: String.starts_with?(path, Path.join(home(env()), ".cache/wt/trash") <> "/")
+
+  @doc """
+  Runs `fun` under the lock on the worktree at `path` that a session's start
+  holds from its live session check until its row says it is live.
+  """
+  @spec locked(Path.t(), (-> result)) :: result when result: var
+  def locked(path, fun),
+    do: :global.trans({{__MODULE__, path}, self()}, fun, [node()], :infinity)
+
+  defp take_away(path, force?) do
+    with {:ok, common} <- linked(path),
+         :ok <- idle(path) do
+      repo = Path.dirname(common)
+
+      result =
+        cond do
+          force? -> git_remove(["--force", path], repo)
+          wt?() -> wt(["rm", path], repo, @remove_timeout)
+          true -> git_remove([path], repo)
+        end
+
+      # wt moves the folder first, then empties what is over 14 days old.
+      with {:error, failure} <- result,
+           true <- File.dir?(path) do
+        Logger.warning("worktree remove of #{path} failed: #{failure.log}")
+        {:error, Enum.join(["Git kept the worktree." | List.wrap(git_said(failure))], " ")}
+      else
+        _gone -> :ok
+      end
+    end
+  end
+
+  defp git_remove(args, repo),
+    do: run("git worktree remove", "git", ["worktree", "remove" | args], repo, @remove_timeout)
 
   # The common git dir a linked worktree's .git file points into.
   defp linked(path) do
@@ -297,22 +381,20 @@ defmodule Ontic.Worktrees do
   end
 
   # Workers are audited, so their rows change inside a ledger change.
-  defp removed!(path) do
-    now = DateTime.utc_now()
-
+  defp record!(path, removed_at, actor, verb) do
     query =
-      from w in Ontic.Workers.Worker,
-        where: w.worktree == ^path and is_nil(w.worktree_removed_at)
+      if removed_at,
+        do: from(w in Ontic.Workers.Worker, where: is_nil(w.worktree_removed_at)),
+        else: from(w in Ontic.Workers.Worker, where: not is_nil(w.worktree_removed_at))
+
+    query = from w in query, where: w.worktree == ^path
 
     if Ontic.Repo.exists?(query) do
       {:ok, _} =
-        Ontic.Ledger.transact(
-          :owner,
-          "Removed the worktree #{Path.basename(path)}",
-          fn _change ->
-            {:ok, Ontic.Repo.update_all(query, set: [worktree_removed_at: now, updated_at: now])}
-          end
-        )
+        Ontic.Ledger.transact(actor, "#{verb} the worktree #{Path.basename(path)}", fn _change ->
+          set = [worktree_removed_at: removed_at, updated_at: DateTime.utc_now()]
+          {:ok, Ontic.Repo.update_all(query, set: set)}
+        end)
     end
 
     :ok
@@ -353,72 +435,6 @@ defmodule Ontic.Worktrees do
         _ -> false
       end
   end
-
-  @doc "Whether `repo` vendors the agentic worktree module, make/worktree.mk."
-  @spec module?(Path.t()) :: boolean()
-  def module?(repo), do: File.regular?(Path.join(Path.expand(repo), @module))
-
-  @doc """
-  Inspects `make/worktree.mk` in `repo` for capabilities:
-    * `:module?` — whether `make/worktree.mk` exists
-    * `:supports_stack_zero?` — whether it implements `WORKTREE_NEW_STACK` (`STACK=0`)
-    * `:requires_docker?` — whether it uses a `docker-compose-elixir` (or `docker-compose-*`) profile
-  """
-  @spec worktree_mk_caps(Path.t()) :: %{
-          module?: boolean(),
-          supports_stack_zero?: boolean(),
-          requires_docker?: boolean()
-        }
-  def worktree_mk_caps(repo) do
-    path = Path.join(Path.expand(repo), @module)
-
-    case File.read(path) do
-      {:ok, contents} ->
-        %{
-          module?: true,
-          supports_stack_zero?: String.contains?(contents, "WORKTREE_NEW_STACK"),
-          requires_docker?:
-            String.contains?(contents, "docker-compose-elixir") or
-              Regex.match?(~r/module=docker-compose/, contents)
-        }
-
-      {:error, _} ->
-        %{module?: false, supports_stack_zero?: false, requires_docker?: false}
-    end
-  end
-
-  @doc """
-  Checks whether the Docker daemon is reachable (`docker info --format '{{.ServerVersion}}'`,
-  3s timeout). Injectable via `config :ontic, Ontic.Worktrees, docker_check: fn -> bool end`
-  or `opts[:docker_check]`.
-  """
-  @spec docker_ready?(keyword()) :: boolean()
-  def docker_ready?(opts \\ []) do
-    config = Ontic.Env.get(__MODULE__, [])
-
-    case Keyword.get(opts, :docker_check, config[:docker_check]) do
-      fun when is_function(fun, 0) ->
-        fun.() == true
-
-      fun when is_function(fun, 1) ->
-        fun.(opts) == true
-
-      _ ->
-        timeout = Keyword.get(opts, :timeout, @docker_info_timeout)
-        cd = opts[:cd] || existing_dir(Ontic.Paths.home())
-
-        case run("docker info", "docker", ["info", "--format", "{{.ServerVersion}}"], cd, timeout) do
-          {:ok, out} -> String.trim(out) != ""
-          {:error, _} -> false
-        end
-    end
-  end
-
-  defp existing_dir(path) when is_binary(path) do
-    if File.dir?(path), do: path, else: System.tmp_dir!()
-  end
-
-  defp existing_dir(_), do: System.tmp_dir!()
 
   @doc """
   The path of the linked worktree registered in `repo` on `branch`, read
@@ -476,441 +492,162 @@ defmodule Ontic.Worktrees do
     end
   end
 
+  @doc "Whether a `wt` command is on the tool path, so worktrees go through it."
+  @spec wt?() :: boolean()
+  def wt? do
+    {path, _env} = command_env()
+    executable("wt", path) != false
+  end
+
   @doc false
-  # The real implementation: make worktree-new when the repo vendors a
-  # compatible module, else git worktree add. A failure removes what it made.
+  # The real implementation: wt new, else git worktree add, also when wt made
+  # nothing. A setup that was stopped (workers.stop) makes nothing more.
   @spec create(Path.t(), String.t(), Path.t(), keyword()) ::
-          {:ok, Path.t()}
-          | {:ok, Path.t(), map()}
-          | {:error, String.t()}
-          | {:error, String.t(), map()}
+          {:ok, Path.t(), map()} | {:error, String.t(), map()}
   def create(repo, branch, root, opts \\ []) do
     repo = Path.expand(repo)
+    # Git adds no worktree in a folder it still lists after someone deleted it.
+    _ = run("git worktree prune", "git", ["worktree", "prune"], repo)
 
-    {setup, degraded} =
-      plan_setup(repo, Keyword.get(opts, :stack, true), opts[:existing] == true, opts)
+    by_wt =
+      if wt?(),
+        do: repo |> wt_new(branch, opts) |> kept(repo, branch),
+        else: {:error, %{why: "There is no wt."}}
 
-    result = attempt(repo, branch, root, opts, setup, degraded, @lock_retry_attempts)
+    made =
+      case by_wt do
+        {:error, %{why: why}} when why != @stopped ->
+          repo |> git_add(branch, root) |> kept(repo, branch)
 
-    if opts[:details] == true do
-      result
-    else
-      case result do
-        {:ok, path, _meta} -> {:ok, path}
-        {:error, message, _meta} -> {:error, message}
+        made_or_stopped ->
+          made_or_stopped
+      end
+
+    with {:error, failure} <- made do
+      said = said(failure)
+      meta = if said == "", do: %{}, else: %{setup_log: said}
+      {:error, Enum.join(["Ontic could not make the worktree." | reason(failure)], " "), meta}
+    end
+  end
+
+  # Whatever went wrong, a worktree git has is one a session can work in.
+  defp kept({:error, %{log: log} = failure}, repo, branch) do
+    Logger.warning("worktree setup for #{branch} in #{repo} failed: #{log}\n#{said(failure)}")
+
+    case registered(repo, branch) do
+      nil -> {:error, failure}
+      path -> {:ok, path, %{setup_log: screened(Enum.join(reason(failure), " "))}}
+    end
+  end
+
+  defp kept(result, _repo, _branch), do: result
+
+  defp said(failure),
+    do: screened(Enum.join(Enum.take(failure.lines, -@log_tail_lines), "\n"))
+
+  defp wt_new(repo, branch, opts) do
+    case wt(["new", branch], repo) do
+      # Two branches can want one folder, as feat/x and feat-x do.
+      {:ok, [%{"path" => path} = tree]} ->
+        if opts[:new] && !(tree["created"] || tree["restored"]),
+          do: {:error, "The folder #{Path.basename(path)} is taken. Pick another name.", %{}},
+          else: {:ok, path, meta(tree["problem"])}
+
+      {:ok, _none} ->
+        {:error, failure("wt new named no worktree", why: "wt named no worktree.")}
+
+      error ->
+        error
+    end
+  end
+
+  defp meta("" <> problem) when problem != "", do: %{setup_log: screened(problem)}
+  defp meta(_none), do: %{}
+
+  # wt prints one JSON list, or null for an empty one.
+  defp wt(args, repo, timeout \\ nil) do
+    label = "wt " <> hd(args)
+
+    with {:ok, out} <- run(label, "wt", args ++ ["--json"], repo, timeout, max_bytes: 1_000_000) do
+      case Jason.decode(out) do
+        {:ok, trees} when is_list(trees) or is_nil(trees) -> {:ok, trees || []}
+        _ -> {:error, failure("#{label} printed no JSON list", why: "wt gave no answer.")}
       end
     end
   end
 
-  defp plan_setup(repo, stack?, existing_branch?, opts) do
-    caps = worktree_mk_caps(repo)
-
-    cond do
-      existing_branch? and stack? and caps.module? ->
-        if caps.requires_docker? do
-          case ensure_docker(repo, opts) do
-            :ok ->
-              {:checkout_stack, nil}
-
-            {:error, :docker_unavailable} ->
-              Logger.warning(
-                "worktree setup in #{repo}: Docker daemon unavailable; checking out branch without Docker stack"
-              )
-
-              {:checkout, :docker_unavailable}
-          end
-        else
-          {:checkout_stack, nil}
-        end
-
-      existing_branch? ->
-        {:checkout, nil}
-
-      not caps.module? ->
-        {:git, nil}
-
-      not stack? ->
-        # Legacy make/worktree.mk (without WORKTREE_NEW_STACK) ignores STACK=0
-        # and runs full worktree-bootstrap unconditionally; skip make entirely.
-        if caps.supports_stack_zero?, do: {:no_stack, nil}, else: {:git, nil}
-
-      caps.requires_docker? ->
-        case ensure_docker(repo, opts) do
-          :ok ->
-            {:stack, nil}
-
-          {:error, :docker_unavailable} ->
-            Logger.warning(
-              "worktree setup in #{repo}: Docker daemon unavailable; falling back to stack-less worktree"
-            )
-
-            fallback = if caps.supports_stack_zero?, do: :no_stack, else: :git
-            {fallback, :docker_unavailable}
-        end
-
-      true ->
-        {:stack, nil}
-    end
-  end
-
-  defp ensure_docker(repo, opts) do
-    check_opts = Keyword.put_new(opts, :cd, repo)
-
-    if docker_ready?(check_opts) do
-      :ok
-    else
-      config = Ontic.Env.get(__MODULE__, [])
-
-      auto_start? =
-        Keyword.get(opts, :auto_start_docker, Keyword.get(config, :auto_start_docker, false))
-
-      if auto_start? and try_start_docker(repo, opts, config) do
-        poll_docker(check_opts, opts, config)
-      else
-        {:error, :docker_unavailable}
-      end
-    end
-  end
-
-  defp try_start_docker(repo, opts, config) do
-    case Keyword.get(opts, :docker_start, config[:docker_start]) do
-      fun when is_function(fun, 0) ->
-        fun.() in [:ok, true]
-
-      _ ->
-        home = Ontic.Paths.home()
-        orb = Path.join(home, ".orbstack/bin/orb")
-        orbctl = Path.join(home, ".orbstack/bin/orbctl")
-
-        cond do
-          File.exists?(orbctl) or File.exists?(orb) ->
-            Logger.info("Docker unavailable; attempting OrbStack start")
-            cmd = if File.exists?(orb), do: orb, else: orbctl
-            match?({:ok, _}, run("orb start", cmd, ["start"], repo, 10_000))
-
-          File.dir?("/Applications/Docker.app") ->
-            Logger.info("Docker unavailable; attempting Docker Desktop start")
-
-            match?(
-              {:ok, _},
-              run("open Docker", "/usr/bin/open", ["-g", "-a", "Docker"], repo, 5_000)
-            )
-
-          true ->
-            false
-        end
-    end
-  end
-
-  defp poll_docker(check_opts, opts, config) do
-    timeout =
-      Keyword.get(
-        opts,
-        :docker_start_timeout,
-        Keyword.get(config, :docker_start_timeout, @docker_start_timeout)
-      )
-
-    poll_ms =
-      Keyword.get(opts, :docker_poll_ms, Keyword.get(config, :docker_poll_ms, @docker_poll_ms))
-
-    deadline = System.monotonic_time(:millisecond) + timeout
-    do_poll_docker(check_opts, deadline, max(poll_ms, 1))
-  end
-
-  defp do_poll_docker(check_opts, deadline, poll_ms) do
-    if docker_ready?(check_opts) do
-      :ok
-    else
-      remaining = deadline - System.monotonic_time(:millisecond)
-
-      if remaining <= 0 do
-        {:error, :docker_unavailable}
-      else
-        receive do
-        after
-          min(poll_ms, remaining) -> do_poll_docker(check_opts, deadline, poll_ms)
-        end
-      end
-    end
-  end
-
-  defp attempt(repo, branch, root, opts, setup, degraded, attempts_left) do
-    existing_branch? = opts[:existing] == true
-    dirs = candidate_dirs(repo, branch, root)
-    existing_dirs = MapSet.new(Enum.filter(dirs, &File.exists?/1))
-
-    before = %{
-      existing_branch?: existing_branch?,
-      candidate_dirs: dirs,
-      existing_dirs: existing_dirs
-    }
-
-    case make_worktree(setup, repo, branch, root) do
-      {:ok, path} ->
-        {:ok, path, degraded_meta(degraded, path)}
-
-      {:error, failure} ->
-        {outcome, retryable?} = cleanup_failure(setup, repo, branch, failure, before)
-
-        clean_state? =
-          (existing_branch? or not branch_exists?(repo, branch)) and
-            is_nil(registered(repo, branch)) and
-            Enum.all?(dirs, fn dir ->
-              MapSet.member?(existing_dirs, dir) or not File.exists?(dir)
-            end)
-
-        if attempts_left > 1 and retryable? and clean_state? do
-          lock_retry_wait(opts)
-          attempt(repo, branch, root, opts, setup, degraded, attempts_left - 1)
-        else
-          meta = if is_binary(failure.setup_log), do: %{setup_log: failure.setup_log}, else: %{}
-          {:error, failed(setup, outcome, failure, opts[:new] == true), meta}
-        end
-    end
-  end
-
-  defp degraded_meta(:docker_unavailable, path) do
-    note =
-      "Docker is not running (start OrbStack or Docker Desktop, then run `make worktree-bootstrap` in #{path} if you need containers)."
-
-    %{
-      degraded: :docker_unavailable,
-      note: note,
-      setup_log:
-        "Docker daemon is not running; skipped docker-compose bootstrap and created a git worktree at #{path}."
-    }
-  end
-
-  defp degraded_meta(nil, _path), do: %{}
-
-  defp candidate_dirs(repo, branch, root) do
-    root = Path.expand(root)
-    base = Path.basename(Path.expand(repo))
-    full = Path.join(root, folder(repo, branch))
-
-    short =
-      case String.split(branch, "/") do
-        [_single] -> []
-        parts -> [Path.join(root, "#{base}-#{List.last(parts)}")]
-      end
-
-    Enum.uniq([full | short])
-  end
-
-  defp lock_retry_wait(opts) do
-    config = Ontic.Env.get(__MODULE__, [])
-    ms = Keyword.get(opts, :lock_retry_ms, config[:lock_retry_ms]) || 40 + :rand.uniform(80)
-
-    if ms > 0 do
-      receive do
-      after
-        ms -> :ok
-      end
-    end
-  end
-
-  defp make_worktree(git, repo, branch, root) when git in [:git, :checkout] do
+  defp git_add(repo, branch, root) do
     path = Path.join(Path.expand(root), folder(repo, branch))
 
     args =
-      if git == :checkout,
-        do: ["worktree", "add", path, branch],
-        else: ["worktree", "add", "-b", branch, path]
-
-    with {:ok, _output} <- run("git worktree add", "git", args, repo) do
-      {:ok, path}
-    end
-  end
-
-  defp make_worktree(:checkout_stack, repo, branch, root) do
-    path = Path.join(Path.expand(root), folder(repo, branch))
-
-    with {:ok, _output} <- run("git worktree add", "git", ["worktree", "add", path, branch], repo),
-         {:ok, _output} <- run("make worktree-bootstrap", "make", ["worktree-bootstrap"], path) do
-      {:ok, path}
-    end
-  end
-
-  defp make_worktree(setup, repo, branch, _root) do
-    {label, args} =
-      case setup do
-        :stack ->
-          {"make worktree-new", ["worktree-new", "BRANCH=" <> branch]}
-
-        :no_stack ->
-          {"make worktree-new STACK=0", ["worktree-new", "BRANCH=" <> branch, "STACK=0"]}
+      cond do
+        branch_exists?(repo, branch) -> [path, branch]
+        base = base(repo) -> ["--no-track", "-b", branch, path, base]
+        true -> ["-b", branch, path]
       end
 
-    with {:ok, output} <- run(label, "make", args, repo) do
-      case {last_line(output), registered(repo, branch)} do
-        {"/" <> _ = path, _registered} ->
-          {:ok, path}
+    with {:ok, _output} <- run("git worktree add", "git", ["worktree", "add" | args], repo),
+         do: {:ok, path, %{}}
+  end
 
-        {_other, path} when is_binary(path) ->
-          {:ok, path}
+  # The remote's default branch, fetched first when the remote answers, or
+  # nil without a remote.
+  defp base(repo) do
+    base = Ontic.Worktrees.Diff.base(repo)
 
-        {_other, nil} ->
-          {:error,
-           failure("#{label} printed no worktree path",
-             why: "The setup ended without saying where the worktree is."
-           )}
-      end
+    with {:ok, common} <- common_dir(repo),
+         true <- ref?(common, "refs/remotes/" <> base) do
+      _ = run("git fetch", "git", ["fetch", "-q", "origin"], repo, @fetch_timeout)
+      base
+    else
+      _ -> nil
     end
   end
 
-  # The module's last line reads "Worktree: <path>"; a bare path counts too.
-  defp last_line(output) do
-    output
-    |> lines()
-    |> List.last("")
-    |> String.replace_prefix("Worktree: ", "")
-  end
-
-  # What went wrong with a command: words for the log, the last line it
-  # printed, how long it ran when it timed out, and a sentence for the error
+  # What went wrong with a command: words for the log, the lines it printed
+  # last, how long it ran when it timed out, and a sentence for the error
   # when it printed nothing to quote.
-  defp failure(log, fields) do
-    Map.merge(
-      %{
-        log: log,
-        last: nil,
-        timeout: nil,
-        why: nil,
-        git_locked?: false,
-        cancelled?: false,
-        log_tail: nil,
-        setup_log: nil,
-        hint: nil
-      },
-      Map.new(fields)
-    )
-  end
+  defp failure(log, fields),
+    do: Map.merge(%{log: log, lines: [], timeout: nil, why: nil}, Map.new(fields))
 
-  defp cleanup_failure(setup, repo, branch, failure, before) do
-    hint_line = if is_binary(failure.hint), do: "\n#{failure.hint}", else: ""
+  # A failure in words: how long it took, or the last line it printed, past
+  # git's hints.
+  defp reason(%{timeout: ms}) when is_integer(ms), do: ["It did not finish in #{span(ms)}."]
 
-    tail_block =
-      if is_binary(failure.log_tail) and failure.log_tail != "",
-        do: "\n#{failure.log_tail}",
-        else: ""
-
-    Logger.warning(
-      "worktree setup for #{branch} in #{repo} failed: #{failure.log}#{hint_line}#{tail_block}"
-    )
-
-    case registered(repo, branch) do
-      nil ->
-        # Concurrent git/worktree operations can race on lock files
-        # (.git/config.lock, index.lock, packed-refs.lock, HEAD.lock).
-        retry? = match?(%{git_locked?: true, timeout: nil, cancelled?: false}, failure)
-
-        outcome = clean_unregistered(setup, repo, branch, before, failure.timeout)
-        {outcome, retry? and outcome in [:removed, :not_made]}
-
-      path ->
-        outcome = if clean(setup, repo, branch, path) == :ok, do: :removed, else: {:kept, path}
-        {outcome, false}
+  defp reason(failure) do
+    case last_line(failure) do
+      nil -> List.wrap(failure.why)
+      line -> ["It failed with “#{line}”."]
     end
   end
 
-  defp failed(setup, outcome, failure, new?) do
-    Enum.join(
-      [headline(setup, outcome, failure.timeout, new?) | List.wrap(quoted(failure, new?))],
-      " "
-    )
-  end
-
-  # When setup created a branch or partial folder before git registered the
-  # worktree, remove only what did not exist beforehand so a retry runs the
-  # full stack setup instead of falling into :checkout on an orphan branch.
-  defp clean_unregistered(setup, repo, branch, before, timeout) do
-    created_branch? =
-      setup not in [:checkout, :checkout_stack] and not before.existing_branch? and
-        branch_exists?(repo, branch)
-
-    created_dirs =
-      Enum.filter(before.candidate_dirs, fn dir ->
-        not MapSet.member?(before.existing_dirs, dir) and File.exists?(dir)
-      end)
-
-    cond do
-      not created_branch? and created_dirs == [] ->
-        if timeout, do: :stopped, else: :not_made
-
-      true ->
-        if created_dirs != [] do
-          Enum.each(created_dirs, &File.rm_rf/1)
-          _ = run("git worktree prune", "git", ["worktree", "prune"], repo)
-        end
-
-        if created_branch? do
-          _ = run("git branch", "git", ["branch", "-D", branch], repo)
-        end
-
-        branch_gone? = not created_branch? or not branch_exists?(repo, branch)
-        leftover_dir = Enum.find(created_dirs, &File.exists?/1)
-
-        cond do
-          branch_gone? and is_nil(leftover_dir) -> :removed
-          not is_nil(leftover_dir) -> {:kept, leftover_dir}
-          timeout -> :stopped
-          true -> :not_made
-        end
+  defp git_said(failure) do
+    case last_line(failure) do
+      nil -> failure.why
+      line -> "Git said “#{line}”."
     end
   end
 
-  defp headline(_setup, :not_made, _timeout, true), do: "Ontic could not make this worktree."
-  defp headline(_setup, :not_made, _timeout, false), do: "Ontic could not make the worktree."
-
-  defp headline(setup, :stopped, timeout, new?),
-    do: "#{doing(setup, new?)} did not finish in #{span(timeout)}, so Ontic stopped it."
-
-  defp headline(_setup, :removed, nil, true),
-    do: "Ontic could not make this worktree and removed the branch."
-
-  defp headline(setup, :removed, timeout, true),
-    do:
-      "#{doing(setup, true)} did not finish in #{span(timeout)}, so Ontic stopped it and removed the branch."
-
-  defp headline(setup, :removed, timeout, false) do
-    stopped = if timeout, do: "stopped it and ", else: ""
-    "#{doing(setup)} #{ended(timeout)}, so Ontic #{stopped}removed the worktree and its branch."
+  defp last_line(%{lines: lines}) do
+    case lines |> Enum.reject(&String.starts_with?(&1, "hint:")) |> List.last() do
+      nil -> nil
+      "wt: " <> line -> cut(line)
+      line -> cut(line)
+    end
   end
 
-  defp headline(setup, {:kept, path}, _timeout, true),
-    do:
-      "Ontic could not make this worktree or remove what it made. " <>
-        "Run #{remover(setup, path)}, then try again."
+  defp cut(line) when byte_size(line) > 200, do: String.slice(line, 0, 199) <> "…"
+  defp cut(line), do: line
 
-  defp headline(setup, {:kept, path}, timeout, false),
-    do:
-      "#{doing(setup)} #{ended(timeout)}, and Ontic could not remove what it made. " <>
-        "Run #{remover(setup, path)}, then try again."
+  defp screened(text) do
+    text = text |> byte_tail(@setup_log_bytes) |> String.replace_invalid()
 
-  defp ended(nil), do: "failed"
-  defp ended(timeout), do: "did not finish in #{span(timeout)}"
-
-  defp doing(_setup, true), do: "Setup"
-  defp doing(setup, false), do: doing(setup)
-
-  defp doing(:stack), do: "Setting up the worktree with the repo's stack"
-  defp doing(:no_stack), do: "Setting up the worktree without the repo's stack"
-  defp doing(:git), do: "Making the worktree"
-  defp doing(:checkout), do: "Checking out the branch in a new worktree"
-  defp doing(:checkout_stack), do: "Checking out the branch and setting up the repo's stack"
-
-  defp remover(git, path) when git in [:git, :checkout, :checkout_stack],
-    do: "git worktree remove --force #{path}"
-
-  defp remover(_make, path), do: "make worktree-cleanup DIR=#{path} FORCE=1"
-
-  defp git_said(%{last: nil, why: why}), do: why
-  defp git_said(%{last: last}), do: "Git said “#{last}”."
-
-  defp quoted(%{last: nil, why: why}, _new?), do: why
-  defp quoted(%{last: last, timeout: nil}, true), do: "Setup failed with “#{last}”."
-  defp quoted(%{last: last}, true), do: "It last printed “#{last}”."
-  defp quoted(%{last: last}, false), do: "The setup's last line was “#{last}”."
+    case text != "" and Ontic.Secrets.screen(text) do
+      {:found, findings} -> Ontic.Secrets.redact(text, findings)
+      {:error, _} -> ""
+      _clean -> text
+    end
+  end
 
   defp span(ms) do
     {n, unit} =
@@ -919,37 +656,6 @@ defmodule Ontic.Worktrees do
         else: {max(div(ms, 1000), 1), "second"}
 
     "#{n} #{unit}#{if n == 1, do: "", else: "s"}"
-  end
-
-  # A checkout of an existing branch removes only its worktree: the
-  # branch and its commits were there before the setup.
-  defp clean(checkout, repo, branch, path) when checkout in [:checkout, :checkout_stack] do
-    _ = run("git worktree remove", "git", ["worktree", "remove", "--force", path], repo)
-    if registered(repo, branch), do: :error, else: :ok
-  end
-
-  # The module's own cleanup first, which also stops what the profile
-  # started; git removes whatever it left. The branch is the setup's own:
-  # git worktree add -b refuses a branch that already exists.
-  defp clean(_setup, repo, branch, path) do
-    cleaned? =
-      module?(repo) and
-        match?(
-          {:ok, _},
-          run(
-            "make worktree-cleanup",
-            "make",
-            ["worktree-cleanup", "DIR=" <> path, "FORCE=1"],
-            repo
-          )
-        )
-
-    if not cleaned? do
-      _ = run("git worktree remove", "git", ["worktree", "remove", "--force", path], repo)
-      _ = run("git branch", "git", ["branch", "-D", branch], repo)
-    end
-
-    if registered(repo, branch), do: :error, else: :ok
   end
 
   @doc false
@@ -961,12 +667,12 @@ defmodule Ontic.Worktrees do
   # the answer is `{:error, failure}` with `capped: true` and the stdout
   # read so far, so a huge diff never lands in memory whole.
   def run(label, name, args, cd, timeout \\ nil, opts \\ []) do
-    config = Ontic.Env.get(__MODULE__, [])
-    env = Map.new(Keyword.get(config, :env, []))
-    timeout = timeout || Keyword.get(config, :timeout, @default_timeout)
-    {path, env} = command_env(env)
+    timeout =
+      timeout || Keyword.get(Ontic.Env.get(__MODULE__, []), :timeout, @default_timeout)
 
-    case :os.find_executable(String.to_charlist(name), String.to_charlist(path)) do
+    {path, env} = command_env()
+
+    case executable(name, path) do
       false ->
         {:error,
          failure("#{name} is not on the PATH #{path}",
@@ -978,6 +684,9 @@ defmodule Ontic.Worktrees do
     end
   end
 
+  defp executable(name, path),
+    do: :os.find_executable(String.to_charlist(name), String.to_charlist(path))
+
   @keep ~w(SHELL SSH_AUTH_SOCK ONTIC_LANE ONTIC_LANE_HOME ONTIC_LANE_ROOT
            GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
            GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_SSH_COMMAND
@@ -988,8 +697,9 @@ defmodule Ontic.Worktrees do
            XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
            SSL_CERT_FILE NODE_EXTRA_CA_CERTS NO_PROXY)
 
-  defp command_env(env) do
-    home = Map.get(env, "HOME", Ontic.Paths.home())
+  defp command_env do
+    env = env()
+    home = home(env)
     base = Ontic.Env.get(:service_path) || System.get_env("PATH", "")
     root = Map.get(env, "RELEASE_ROOT") || System.get_env("RELEASE_ROOT")
 
@@ -1005,6 +715,9 @@ defmodule Ontic.Worktrees do
 
     {path, Ontic.Runtime.ChildEnv.cleared(Map.to_list(entries), @keep)}
   end
+
+  defp env, do: Map.new(Keyword.get(Ontic.Env.get(__MODULE__, []), :env, []))
+  defp home(env), do: Map.get(env, "HOME", Ontic.Paths.home())
 
   defp run_exec(exe, args, cd, env, label, {timeout, cap} = limits, retry_setpgid?) do
     caller = self()
@@ -1066,12 +779,12 @@ defmodule Ontic.Worktrees do
       {:cancel, _cancel_ref} ->
         Process.exit(runner, :shutdown)
         Process.demonitor(runner_mon, [:flush])
-        {:error, failure("#{label} was cancelled", why: @stopped, cancelled?: true)}
+        {:error, failure("#{label} was cancelled", why: @stopped)}
 
       {:EXIT, _from, :shutdown} ->
         Process.exit(runner, :shutdown)
         Process.demonitor(runner_mon, [:flush])
-        {:error, failure("#{label} was cancelled", why: @stopped, cancelled?: true)}
+        {:error, failure("#{label} was cancelled", why: @stopped)}
     end
   end
 
@@ -1280,127 +993,16 @@ defmodule Ontic.Worktrees do
   defp ended(_label, _timeout, {reason, acc}) when reason in [:normal, :noproc],
     do: {:ok, acc.stdout}
 
-  defp ended(label, _timeout, {:cancelled, acc}) do
-    heard = [acc.lines, acc.partial.stdout, acc.partial.stderr]
-    {log_tail, setup_log, hint} = diagnostics(heard)
-
-    {:error,
-     failure("#{label} was cancelled",
-       last: said(heard),
-       cancelled?: true,
-       why: @stopped,
-       log_tail: log_tail,
-       setup_log: setup_log,
-       hint: hint
-     )}
-  end
-
   defp ended(label, timeout, {reason, acc}) do
     {log, why} = how(reason, timeout)
     heard = [acc.lines, acc.partial.stdout, acc.partial.stderr]
-    last = said(heard)
-    combined = IO.iodata_to_binary(heard)
-    {log_tail, setup_log, hint} = diagnostics(heard)
 
     {:error,
      failure("#{label} #{log}",
-       last: last,
-       git_locked?: Regex.match?(@git_lock_pattern, combined),
+       lines: Enum.flat_map(heard, &lines/1),
        timeout: if(reason == :timeout, do: timeout),
-       why: why,
-       log_tail: log_tail,
-       setup_log: setup_log,
-       hint: hint
+       why: why
      )}
-  end
-
-  defp diagnostics(heard) do
-    cleaned_lines =
-      heard
-      |> Enum.flat_map(&lines(String.replace_invalid(&1)))
-      |> Enum.take(-@log_tail_lines)
-
-    raw_tail = Enum.join(cleaned_lines, "\n")
-    hint = diagnostic_hint(raw_tail)
-    log_tail = screen_utf8_tail(raw_tail, 16 * 1024)
-
-    setup_log =
-      case {hint, log_tail} do
-        {nil, ""} ->
-          nil
-
-        {nil, tail} ->
-          utf8_tail(tail, @setup_log_bytes)
-
-        {h, ""} ->
-          h
-
-        {h, tail} ->
-          budget = max(@setup_log_bytes - byte_size(h) - 2, 0)
-
-          if budget > 0,
-            do: h <> "\n\n" <> utf8_tail(tail, budget),
-            else: utf8_tail(h, @setup_log_bytes)
-      end
-
-    {log_tail, setup_log, hint}
-  end
-
-  defp screen_utf8_tail("", _max_bytes), do: ""
-
-  defp screen_utf8_tail(text, max_bytes) do
-    bounded = utf8_tail(text, max_bytes)
-
-    case Ontic.Secrets.screen(bounded) do
-      :clean -> bounded
-      {:found, findings} -> Ontic.Secrets.redact(bounded, findings)
-      {:error, _} -> ""
-    end
-  end
-
-  defp utf8_tail(text, max_bytes) when byte_size(text) <= max_bytes, do: text
-
-  defp utf8_tail(text, max_bytes) do
-    text
-    |> byte_tail(max_bytes)
-    |> drop_leading_utf8_continuations()
-    |> String.replace_invalid()
-  end
-
-  defp drop_leading_utf8_continuations(<<byte, rest::binary>>) when byte >= 0x80 and byte <= 0xBF,
-    do: drop_leading_utf8_continuations(rest)
-
-  defp drop_leading_utf8_continuations(bin), do: bin
-
-  defp diagnostic_hint(text) when is_binary(text) do
-    cond do
-      Regex.match?(
-        ~r/Cannot connect to the Docker daemon|Is the docker daemon running|docker\.sock|error during connect/i,
-        text
-      ) ->
-        "Hint: Docker daemon is not running or unreachable. Start OrbStack or Docker Desktop, or retry with stack: false."
-
-      Regex.match?(~r/No such image|is missing or stale|make web-rebuild/i, text) ->
-        "Hint: Required Docker image is missing or stale. Verify Docker is running and rebuild the image in the main checkout, or retry with stack: false."
-
-      Regex.match?(
-        ~r/no basic auth credentials|dkr\.ecr|ExpiredToken|aws sso login|AWS_PROFILE/i,
-        text
-      ) ->
-        "Hint: AWS/ECR authentication failed. Refresh AWS/ECR login (e.g. aws sso login) or retry with stack: false."
-
-      Regex.match?(~r/op inject|1password|op: command not found|not signed in|biometric/i, text) ->
-        "Hint: 1Password CLI (op) failed or needs interactive sign-in. Ensure .env is present in the main checkout or sign in to 1Password."
-
-      Regex.match?(
-        ~r/worktree-health-wait|https?:\/\/\S+\/health\b|health check.*failed|Failed to connect/i,
-        text
-      ) ->
-        "Hint: Worktree stack health check timed out (Traefik/proxy or container may be down). Check container logs or retry with stack: false."
-
-      true ->
-        nil
-    end
   end
 
   # How a command ended: words for the log, and a sentence for the error
@@ -1412,24 +1014,13 @@ defmodule Ontic.Worktrees do
     end
   end
 
+  defp how(:cancelled, _timeout), do: {"was cancelled", @stopped}
   defp how(:timeout, timeout), do: {"did not finish within #{timeout} ms", nil}
   defp how(reason, _timeout), do: {"stopped: #{inspect(reason)}", @stopped}
 
-  # Git hints and make's failed-target reports can follow the actual error.
-  defp said(heard) do
-    case heard
-         |> Enum.flat_map(&lines(String.replace_invalid(&1)))
-         |> Enum.reject(&String.starts_with?(&1, "hint:"))
-         |> Enum.reject(&Regex.match?(~r/^make(\[\d+\])?: /, &1))
-         |> List.last() do
-      nil -> nil
-      line when byte_size(line) > 200 -> String.slice(line, 0, 199) <> "…"
-      line -> line
-    end
-  end
-
   defp lines(text) do
     text
+    |> String.replace_invalid()
     |> String.replace(~r/\e\[[0-9;]*m/, "")
     |> String.split("\n")
     |> Enum.map(&String.trim/1)

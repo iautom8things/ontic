@@ -5,7 +5,7 @@ defmodule Ontic.Worktrees.Inventory do
   and each linked one from `<common>/worktrees/<name>/HEAD`, `gitdir` and
   `locked`. A detached checkout reads `branch: nil` with its short sha. A
   bare repo, which has no checkout of its own, lists nothing, and a
-  registration whose folder is gone is left out. Nothing is cached, so a
+  registration whose folder is gone or put away is left out. Nothing is cached, so a
   worktree made in a terminal shows on the next read.
 
   `for_project/1` lists the worktrees of a project's repo with what runs in
@@ -81,7 +81,7 @@ defmodule Ontic.Worktrees.Inventory do
   defp registration(dir) do
     with {:ok, gitdir} <- File.read(Path.join(dir, "gitdir")),
          path = gitdir |> String.trim() |> Path.expand(dir) |> Path.dirname(),
-         true <- File.dir?(path),
+         true <- File.dir?(path) and not Worktrees.put_away?(path),
          %{} = entry <- head(Path.join(dir, "HEAD"), %{path: path, name: Path.basename(path)}) do
       [Map.merge(entry, %{primary?: false, locked?: File.exists?(Path.join(dir, "locked"))})]
     else

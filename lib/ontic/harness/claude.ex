@@ -23,7 +23,8 @@ defmodule Ontic.Harness.Claude do
   spot (S0b; C2's drop_to_ask recording shows the drop).
 
   The handshake (ontic.harness.claude.req.handshake_reports) writes
-  `initialize`. Its reply lists Claude's commands and skills, which go out
+  `initialize`, which also registers the gate's PreToolUse callback. Its
+  reply lists Claude's commands and skills, which go out
   as one `commands` event, and Ontic then asks `mcp_status` at once:
   probe S3 (test/fixtures/claude/probe_s3_two_block_turn1.jsonl) shows
   Claude answers it before any prompt, with each server's status, tools
@@ -61,12 +62,20 @@ defmodule Ontic.Harness.Claude do
       In Code Mode Claude never writes the script's REPL call; each call the
       script makes comes as a synthetic message with its own tool use, so
       it reads as a direct call (probe_cm_floor.jsonl);
+    * `hook_callback` for the gate's PreToolUse callback, which Claude sends
+      before each Bash, Monitor and MCP call but Ontic's own, a subagent's
+      and a Code Mode script's included, whatever the permission mode
+      (probe_hook_callback.jsonl, probe_hook_callback_cm.jsonl). It is
+      answered at once from the gate's `answer/2`: `{}` when the call may
+      go on to Claude's own permission flow, or a deny with the gate's
+      reason. A gate that fails answers `{}` in Run free and denies in ask
+      mode, so no call waits on it;
     * `can_use_tool` for one of Ontic's own tools (`mcp__ontic__*`) is
       allowed at once. For the tool of any server outside the mounts, in
       gate-answered mode and in run free, it is answered at once from the
-      gate, or from the verdict warden's PreToolUse hook already recorded
-      for the same tool-use id through POST /gate, so an approved
-      allowance is spent once and a held call opens no second hold. In ask
+      gate, or from the verdict the PreToolUse callback already recorded
+      for the same tool-use id, so an approved allowance is spent once and
+      a held call opens no second hold. In ask
       mode the gate's `ask/2` answers a call a session allowance
       covers at once, and otherwise opens the ask hold, and the request
       becomes one `approval_requested`, which `command/2` answers with
@@ -102,12 +111,11 @@ defmodule Ontic.Harness.Claude do
   module knows on its own: a foreign server's tool is denied with "<server>
   is not mounted for this agent." and anything else is allowed.
 
-  Claude's hooks post the gate hello, which arms the cross-check; no
-  session waits for it. Run free has no shell floor
-  (ontic.runtime.floor.run_free_no_floor): warden's hook still carries
-  each Bash and MCP call to `POST /gate`, which allows every call but an
-  unmounted server's tool, a Slack, Jira or mcpd-questions write and a
-  rival call from a work session.
+  The callback lives in this protocol alone: no hook file, binary or HTTP
+  call, and nothing in the profile's settings. Run free has no shell floor
+  (ontic.runtime.floor.run_free_no_floor), so the gate allows every call
+  but an unmounted server's tool, a Slack, Jira or mcpd-questions write and
+  a rival call from a work session.
 
   Config, `config :ontic, Ontic.Harness.Claude`: `:gate` and `:usage` (the
   `Ontic.Usage` implementation).
@@ -139,6 +147,12 @@ defmodule Ontic.Harness.Claude do
   @prompt_tool ["--permission-prompt-tool", "stdio"]
   @c3_gate Ontic.Runtime.Gate
   @gate_checks :ontic_gate
+  @gate_hook "ontic_gate"
+  @hooks %{
+    "PreToolUse" => [
+      %{"matcher" => "Bash|Monitor|mcp__(?!ontic__).*", "hookCallbackIds" => [@gate_hook]}
+    ]
+  }
   @login ~r/Please run \/login|Login expired|Not logged in|authentication_failed/i
   @quota ~r/hit your (?:session |weekly |usage )?limit|rate[ _-]?limit|usage limit|quota exceeded|too many requests|(?:HTTP|status)[: ]+429/i
   @context_exhausted ~r/context[_ ]?(?:length|window|limit)s?[_ ]?(?:exceeded|reached|full|exhausted)|exceeds? (?:the )?(?:maximum )?context|maximum context length|prompt is too long|input is too long|too many tokens|contextWindowExceeded/i
@@ -263,7 +277,9 @@ defmodule Ontic.Harness.Claude do
       checked?: false
     }
 
-    {line, state} = request(%{"subtype" => "initialize"}, :initialize, state)
+    {line, state} =
+      request(%{"subtype" => "initialize", "hooks" => @hooks}, :initialize, state)
+
     {[line], state}
   end
 
@@ -1015,8 +1031,11 @@ defmodule Ontic.Harness.Claude do
     end
   end
 
-  # A host with no SDK hooks or SDK MCP servers gets no other request; an
-  # unknown one is answered with an error, so Claude never waits on it.
+  defp control_request("hook_callback", id, %{"callback_id" => @gate_hook} = request, state),
+    do: {[], [control_response(id, hook_output(hook_gate(request["input"], state)))], state}
+
+  # A host with no SDK MCP servers gets no other request; an unknown one is
+  # answered with an error, so Claude never waits on it.
   defp control_request(subtype, id, _request, state) do
     reply =
       line(%{
@@ -1141,12 +1160,49 @@ defmodule Ontic.Harness.Claude do
   defp ask_gate(call, state),
     do: hooked(call, state) || state.gate.answer(call, gate_context(state))
 
-  # The verdict of the gate check warden's PreToolUse hook made for this call
-  # through POST /gate, before Claude asked about the same tool-use id.
-  # Asking the gate again would spend an allowance the owner approved and open
-  # a second hold, so a recorded allow allows and a recorded hold or deny
-  # denies. nil when the hook never reached the gate, which then checks the
-  # call itself.
+  # The gate's answer to the PreToolUse callback, at the directory Claude's
+  # shell stands in. A gate that fails never keeps a call waiting: Run free
+  # goes on, and ask mode denies.
+  defp hook_gate(input, state) do
+    call = %{
+      tool: input["tool_name"],
+      input: input["tool_input"],
+      tool_use_id: input["tool_use_id"],
+      server: server_of(input, input["tool_name"], state)
+    }
+
+    state.gate.answer(call, %{gate_context(state) | cwd: input["cwd"] || state.cwd})
+  rescue
+    error -> gate_failed(error.__struct__, state)
+  catch
+    kind, _reason -> gate_failed(kind, state)
+  end
+
+  defp gate_failed(why, state) do
+    Logger.error("Ontic's gate failed for Claude session #{state.session}: #{inspect(why)}")
+
+    if state.mode == :ask,
+      do: {:deny, "Ontic's gate could not check this call, so it did not run."},
+      else: :allow
+  end
+
+  defp hook_output(:allow), do: %{}
+
+  defp hook_output({:deny, reason}) do
+    %{
+      "hookSpecificOutput" => %{
+        "hookEventName" => "PreToolUse",
+        "permissionDecision" => "deny",
+        "permissionDecisionReason" => reason
+      }
+    }
+  end
+
+  # The verdict the PreToolUse callback recorded for this call before Claude
+  # asked about the same tool-use id. Asking the gate again would spend an
+  # allowance the owner approved and open a second hold, so a recorded allow
+  # allows and a recorded hold or deny denies. nil when the gate has not seen
+  # the call, which it then checks itself.
   defp hooked(%{tool_use_id: id}, %{session: session})
        when is_binary(id) and id != "" and is_binary(session) do
     case :ets.lookup(@gate_checks, {:check, session, id}) do

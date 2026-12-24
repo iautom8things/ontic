@@ -102,17 +102,6 @@ defmodule Ontic.Runtime.NativeMatrixTest do
     assert Enum.any?(free_effects, &match?({:harness, {:permission_mode, :gate_answered}}, &1))
   end
 
-  @tag spec: "ontic.runtime.floor.unguarded_ends_session"
-  test "a missed gate check keeps a native session running without downgrading mode" do
-    state = Core.new(native?: true, native_mode: :run_free, mode: :run_free)
-
-    assert {^state, []} =
-             Core.handle(
-               state,
-               {:command, {:unguarded, "mcp__external__write"}, DateTime.utc_now()}
-             )
-  end
-
   @tag spec: "ontic.harness.acp.req.grok_hooks_floor"
   test "Grok hooks and Antigravity permission requests allow legitimate calls and reject foreign tools",
        %{dir: dir} do

@@ -1,7 +1,7 @@
 defmodule Ontic.WorkersHelpers do
   @moduledoc """
   Setup for the worker tests: temp boards whose repos live under one
-  physical tmp root, the fake bw, make, git and gh from bin/ on the PATH
+  physical tmp root, the fake bw, git and gh from bin/ on the PATH
   Ontic.Bw.CLI and Ontic.Worktrees use, and readers for the fakes' log.
   Each test file loads it with Code.require_file/2, since test/support is
   another stage's.
@@ -25,8 +25,7 @@ defmodule Ontic.WorkersHelpers do
 
   @doc """
   Boards for one test, from `%{name => opts}`: `:project` (the slug of the
-  project that holds the board), `:make` (vendors make/worktree.mk),
-  `:tickets` (refs, {ref, title} or {ref, title, description}), `:prefix` (its entry in bw's
+  project that holds the board), `:tickets` (refs, {ref, title} or {ref, title, description}), `:prefix` (its entry in bw's
   registry) and `:listed` (on the configured list, default true).
   Returns the root, the tools log and each board's path by name.
   """
@@ -41,39 +40,6 @@ defmodule Ontic.WorkersHelpers do
         path = Path.join(root, name)
         Ontic.TestTmp.board!(path)
         File.mkdir_p!(Path.join(path, ".fake-bw"))
-
-        case opts[:make] do
-          true ->
-            File.mkdir_p!(Path.join(path, "make"))
-
-            File.write!(
-              Path.join(path, "make/worktree.mk"),
-              "# the agentic worktree module\nWORKTREE_NEW_STACK ?= 1\n"
-            )
-
-          :legacy ->
-            File.mkdir_p!(Path.join(path, "make"))
-            File.write!(Path.join(path, "make/worktree.mk"), "# legacy worktree module\n")
-
-          :docker ->
-            File.mkdir_p!(Path.join(path, "make"))
-
-            File.write!(
-              Path.join(path, "make/worktree.mk"),
-              "# module=docker-compose-elixir\nWORKTREE_NEW_STACK ?= 1\n"
-            )
-
-          :legacy_docker ->
-            File.mkdir_p!(Path.join(path, "make"))
-            File.write!(Path.join(path, "make/worktree.mk"), "# module=docker-compose-elixir\n")
-
-          contents when is_binary(contents) ->
-            File.mkdir_p!(Path.join(path, "make"))
-            File.write!(Path.join(path, "make/worktree.mk"), contents)
-
-          _ ->
-            :ok
-        end
 
         for ticket <- opts[:tickets] || [] do
           {ref, fields} =
@@ -139,7 +105,7 @@ defmodule Ontic.WorkersHelpers do
     )
   end
 
-  @doc "Adds env entries the fakes read (such as FAKE_MAKE_EXIT) for this test."
+  @doc "Adds env entries the fakes read (such as FAKE_GIT_EXIT) for this test."
   def fake_env!(entries) do
     for key <- [Ontic.Worktrees, Ontic.Bw.CLI] do
       config = Ontic.Env.get(key, [])

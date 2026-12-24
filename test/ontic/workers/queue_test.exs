@@ -155,7 +155,6 @@ defmodule Ontic.Workers.QueueTest do
     start_worker!(bearer, "bw-5t1")
     assert worker!("bw-5t1").status == :queued
     assert Rows.get(id).pid == pid
-    :ok = Rows.hello!(id)
     :ok = Rows.checked!(id, "a-tool", :allow)
     :ok = Rows.allow_session!(id, "a-command")
 
@@ -170,7 +169,6 @@ defmodule Ontic.Workers.QueueTest do
     assert :error = Tokens.session_for(token)
     assert eventually(fn -> live?("bw-5t1") and is_nil(Rows.get(id)) end)
     refute Map.has_key?(Ontic.Workers.Server.last_actions(), "bw-7q2")
-    refute Rows.hello?(id)
     refute Rows.checked?(id, "a-tool")
     refute Rows.session_allowed?(id, "a-command")
   end

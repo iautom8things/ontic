@@ -1,0 +1,33 @@
+# Worktrees
+
+Ontic makes a git worktree for each worker and for a thread that asks for one.
+It needs only git: a new worktree starts from the remote's default branch, in
+`<repo>-<branch>` beside the main checkout. A thread or worker whose folder is
+gone gets a new one there on its branch when it starts again.
+
+A setup problem never stops a worker. Its first message says what went wrong.
+
+## With a `wt` command
+
+If a command named `wt` is on Ontic's tool path, Ontic uses it in place of git.
+Any program that answers these calls, run in the repo, will do:
+
+| Call | What Ontic expects |
+| --- | --- |
+| `wt new BRANCH --json` | Makes the worktree, or brings back one that was put away. |
+| `wt rm PATH --json` | Puts one away with its files and keeps its branch. |
+| `wt undo PATH --json` | Brings back what was put away from there, on the branch it had, or on its commit when it had none. Fails when there is nothing. |
+| `wt sweep --json` | Names the clean worktrees nobody has used for 3 days, and changes nothing. |
+| `wt sweep --days 36500 --apply --json` | Empties what was put away over 14 days ago. |
+
+Each prints one JSON list of objects with a `path`, or `null` for none. `new`
+adds `created` or `restored` when it did either, and can add `problem`, which
+goes into the first message. If `new` fails and left no worktree, Ontic uses git,
+and if `undo` fails, it makes a new worktree on the branch. Ontic leaves folders
+in `~/.cache/wt/trash` out of a project's worktrees.
+
+With `wt`, Ontic puts away unused worktrees every day at 04:40 local time, in
+every repo it lists, including worktrees you made yourself. It skips one with
+changes, with a process or a live session inside, or used in the last 3 days.
+The branch always stays. To keep a worktree for good, run
+`git worktree lock PATH`. Without `wt`, Ontic puts nothing away.

@@ -14,11 +14,6 @@ defmodule Ontic.Workers do
       keyed `{:worker, ticket_ref}` with the caller's session as parent.
       A harness, model or profile the call names applies to that session
       only and writes no agent version.
-    * A worker gets the repo's running stack only when its ticket needs one
-      (ontic.workers.stack_only_when_needed): a review-only ticket, by its
-      contract (`stack?/1`), or a call with `stack: false` gets a worktree
-      made with `STACK=0`. The row keeps the choice, so a queued worker
-      starts the same way.
     * At most `cap/0` worker sessions run at once (`config :ontic,
       Ontic.Workers, cap:`, default 8). The next one queues as a row, so the
       queue survives a restart in its order, and `promote/0` starts the
@@ -39,8 +34,7 @@ defmodule Ontic.Workers do
       brief, screened through `Ontic.Secrets`, waits in a 0600 file
       (`Ontic.Paths.worker_brief/1`) while the worker is queued, starting
       or failed, so Start now and Retry find it, and goes once the kickoff
-      reaches the session's inbox or the worker leaves the queue. It runs
-      without the repo's stack unless the start asks for it. `retry/3`
+      reaches the session's inbox or the worker leaves the queue. `retry/3`
       starts any worker again the way it first ran.
     * A start may ask for the devbox target (ontic.workers.devbox_target):
       the worker's code then lives in a lane on the shared devbox, named
@@ -55,7 +49,8 @@ defmodule Ontic.Workers do
       (`Ontic.Workers.Track`) from the worker's own events, forward only.
 
   Nothing here removes a worktree, deletes a branch, runs gh or asks
-  GitHub anything; a failed setup's own cleanup is `Ontic.Worktrees`'s.
+  GitHub anything. `Ontic.Jobs.WorktreeSweep` puts away worktrees nobody
+  uses, and a worker's comes back when it starts again.
   """
   import Ecto.Query,
     only: [from: 2, dynamic: 2, with_cte: 3, union_all: 2, subquery: 1]
@@ -90,8 +85,6 @@ defmodule Ontic.Workers do
 
   require Logger
 
-  @review_override ~r/\breview|\breport|\bno code\b|\bread-only\b/i
-  @review_deliverable ~r/\breview[- ]only\b|\bno code\b/i
   @ref ~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/
   @harnesses ~w(claude codex antigravity grok)a
   @system {:system, :workers}
@@ -147,17 +140,15 @@ defmodule Ontic.Workers do
 
   @doc """
   Starts a worker on `ticket_ref` (ontic.workers.start_runs_worker).
-  Options: `:harness`, `:model`, `:profile`, `:stack` (true or
-  false; by default, false for a review-only ticket, `stack?/1`) and
-  `:target` (`:local`, the default, or `:devbox`).
+  Options: `:harness`, `:model`, `:profile` and `:target` (`:local`, the
+  default, or `:devbox`).
   `notify: true` sends the calling session a notice when the worker goes idle
   after a turn, ends or fails to start from the queue
   (`notify_starter/2`). Answers
   `{:ok, answer}` with status starting or running (the ticket, harness,
   model, profile, worktree and session id), queued (its position and "All 8
   worker slots are busy, so it starts when one frees up."), or the existing
-  worker's state; or `{:error, message}`. A worker without the stack says
-  so in its answer.
+  worker's state; or `{:error, message}`.
 
   Before anything else it asks whether another of the owner's machines runs
   or queues a worker on the same ref (`Ontic.Fleet.Remote.live_worker/2`,
@@ -253,7 +244,6 @@ defmodule Ontic.Workers do
          :ok <- devbox(target, ticket_domain(ticket), ref) do
       key = Bw.TicketKey.claim!(identity, ref, not is_nil(opts[:board]))
       ref = key.worker_ref
-      {stack, why} = stack(opts[:stack], ticket)
 
       # A ticket on no project runs in its board's domain, which the row
       # keeps for the launch, a resume and the work-only reads.
@@ -263,7 +253,6 @@ defmodule Ontic.Workers do
           pm_instruction_id: instruction,
           ticket_key_id: key.id,
           ticket_id: key.ticket_id,
-          stack: stack,
           target: target,
           notify: opts[:notify] == true,
           domain: if(ticket.project, do: Map.get(ticket, :domain), else: ticket_domain(ticket))
@@ -283,23 +272,19 @@ defmodule Ontic.Workers do
           end
         end)
 
-      result =
-        case reserved do
-          {:error, {:existing, worker}} ->
-            existing_answer(caller, worker)
+      case reserved do
+        {:error, {:existing, worker}} ->
+          existing_answer(caller, worker)
 
-          {:error, message} ->
-            {:error, message}
+        {:error, message} ->
+          {:error, message}
 
-          {:queued, worker} ->
-            queued(worker)
+        {:queued, worker} ->
+          queued(worker)
 
-          {:go, worker} ->
-            start_taken_bounded(worker, caller, %{description: ticket[:description]})
-        end
-
-      # A devbox lane has no local stack to go without.
-      if target == :devbox, do: result, else: without_stack(result, why)
+        {:go, worker} ->
+          start_taken_bounded(worker, caller, %{description: ticket[:description]})
+      end
     end
   end
 
@@ -398,72 +383,6 @@ defmodule Ontic.Workers do
   @spec ticket_domain(%{project: Project.t() | nil, board: String.t()}) :: :work | :personal
   def ticket_domain(%{project: %Project{domain: :personal}}), do: :personal
   def ticket_domain(ticket), do: Bw.Boards.domain(ticket.board)
-
-  # The call's stack: true or false wins; else the ticket's contract.
-  defp stack(stack, _ticket) when is_boolean(stack), do: {stack, if(stack, do: nil, else: :asked)}
-
-  defp stack(_none, ticket) do
-    if stack?(ticket[:description]), do: {true, nil}, else: {false, :review_only}
-  end
-
-  # A worker that runs without the stack says so and why.
-  defp without_stack({:ok, %{status: status} = answer}, why)
-       when why != nil and status in ["starting", "running", "queued"] do
-    because =
-      case why do
-        :review_only -> "the ticket is review-only"
-        :asked -> "the start asked for none"
-        :brief -> "an ad-hoc brief starts without it unless asked"
-      end
-
-    {:ok,
-     answer
-     |> Map.put(:stack, false)
-     |> Map.update(:message, "", &(&1 <> " It runs without the repo's stack, since #{because}."))}
-  end
-
-  defp without_stack(result, _why), do: result
-
-  @doc """
-  Whether a ticket's body (its bw description) needs the repo's running
-  stack (ontic.workers.stack_only_when_needed). It does not when the ticket
-  is review-only: a `Contract-override:` line that names a review, a
-  report, read-only work or no code, or a `Deliverable:` section that says
-  it is review-only or has no code. Every other ticket, and one with no
-  body, needs it.
-  """
-  @spec stack?(String.t() | nil) :: boolean()
-  def stack?(body) when is_binary(body) do
-    lines = String.split(body, "\n")
-
-    override? =
-      Enum.any?(lines, fn line ->
-        case String.trim(line) do
-          "Contract-override:" <> reason -> Regex.match?(@review_override, reason)
-          _other -> false
-        end
-      end)
-
-    not (override? or Regex.match?(@review_deliverable, deliverable(lines)))
-  end
-
-  def stack?(_body), do: true
-
-  # The Deliverable section: its heading line's rest and the lines after it,
-  # up to the next section heading ("Verification:", "Allowed touches:").
-  defp deliverable(lines) do
-    lines
-    |> Enum.drop_while(&(not String.starts_with?(&1, "Deliverable:")))
-    |> case do
-      [] ->
-        ""
-
-      [first | rest] ->
-        rest
-        |> Enum.take_while(&(not Regex.match?(~r/^[A-Z][A-Za-z ()-]*:\s*$|^[A-Z][a-z-]+:\s/, &1)))
-        |> then(&Enum.join([String.replace_prefix(first, "Deliverable:", "") | &1], "\n"))
-    end
-  end
 
   # The harness, model and profile the call names, checked, and the ones the
   # session runs on: the Worker template's where the call names none.
@@ -645,7 +564,6 @@ defmodule Ontic.Workers do
         harness: run.requested.harness,
         model: run.requested.model,
         profile: run.requested.profile,
-        stack: Map.get(ticket, :stack, true),
         mode: Map.get(ticket, :mode, :ticket),
         domain: Map.get(ticket, :domain),
         target: Map.get(ticket, :target, :local),
@@ -660,7 +578,6 @@ defmodule Ontic.Workers do
         stopped_at: nil,
         stopped_by_agent_id: nil,
         error: nil,
-        setup_degraded: nil,
         setup_log: nil
       }
       |> Map.merge(starter_fields(caller, brief_domain(ticket.project, ticket.domain)))
@@ -865,12 +782,6 @@ defmodule Ontic.Workers do
           :ok ->
             session = Repo.get(Session, id)
 
-            degraded_note =
-              case kickoff_ctx[:degraded_note] do
-                note when is_binary(note) and note != "" -> " " <> note
-                _ -> ""
-              end
-
             {:ok,
              %{
                ticket: worker.ticket_ref,
@@ -884,11 +795,12 @@ defmodule Ontic.Workers do
                lane: worker.target == :devbox && Worker.lane(worker.ticket_ref),
                session_id: id,
                stage: worker.stage,
-               setup_degraded: worker.setup_degraded,
                message:
-                 "Started a worker on #{worker.ticket_ref}: #{Harness.label(session.harness)}, " <>
-                   "#{session.model} on #{session.profile}, #{launched_in(worker)}." <>
-                   degraded_note
+                 String.trim_trailing(
+                   "Started a worker on #{worker.ticket_ref}: #{Harness.label(session.harness)}, " <>
+                     "#{session.model} on #{session.profile}, #{launched_in(worker)}. " <>
+                     setup_problem(worker)
+                 )
              }
              |> Map.reject(fn {_k, v} -> v in [nil, false] end)}
 
@@ -946,6 +858,9 @@ defmodule Ontic.Workers do
         "Another live session (#{who}) is already running in #{worker.worktree}. End or stop it before starting #{worker.ticket_ref}."
     end
   end
+
+  defp launch_error(:worktree_gone, _harness, _profile, _worker),
+    do: "The worktree is gone and could not be brought back. The log says why."
 
   defp launch_error(:no_worktree, _harness, _profile, _worker),
     do: "No worktree path was ready for this worker. Retry to recreate the worktree."
@@ -1107,35 +1022,22 @@ defmodule Ontic.Workers do
   end
 
   defp where(worker),
-    do:
-      "Your worktree is #{worker.worktree}, on branch #{worker.ticket_ref}. " <> bootstrap(worker)
+    do: "Your worktree is #{worker.worktree}, #{checked_out(worker)}. " <> setup_problem(worker)
 
   # copy: agent
-  defp bootstrap(%Worker{setup_degraded: "docker_unavailable", worktree: path}) do
-    "Docker was not running when this worktree was created, so it was made as a git worktree without starting containers. " <>
-      "Do not run make worktree-bootstrap while Docker is stopped; if containers are needed, report that OrbStack or Docker Desktop must be started first (then bootstrap in #{path}). "
-  end
-
-  defp bootstrap(%Worker{stack: false, repo: repo, worktree: path}) when is_binary(repo) do
-    caps = Worktrees.worktree_mk_caps(repo)
-
-    cond do
-      not caps.module? ->
-        ""
-
-      caps.requires_docker? and not Worktrees.docker_ready?(cd: repo) ->
-        "It was made without the repo's stack, and Docker is currently not running. Do not run make worktree-bootstrap while Docker is stopped. "
-
-      true ->
-        "It was made without the repo's stack. If the work needs it, run make worktree-bootstrap in #{path}. "
+  defp checked_out(%Worker{worktree: path} = worker) do
+    case Enum.find(Worktrees.Inventory.list(worker.repo), &(&1.path == path)) do
+      %{branch: nil, sha: sha} -> "on commit #{sha} with no branch"
+      %{branch: branch} -> "on branch #{branch}"
+      nil -> "on branch #{worker.ticket_ref}"
     end
   end
 
-  defp bootstrap(%Worker{stack: true, repo: repo}) when is_binary(repo) do
-    if Worktrees.module?(repo), do: "Its repo stack is ready. ", else: ""
-  end
+  # copy: agent
+  defp setup_problem(%Worker{setup_log: "" <> problem}) when problem != "",
+    do: "Setting it up reported a problem: #{String.trim_trailing(problem, ".")}. "
 
-  defp bootstrap(_worker), do: ""
+  defp setup_problem(_worker), do: ""
 
   @doc """
   The owner's Start now anyway (ontic.workers.cap_queues_extra): a queued
@@ -1326,24 +1228,13 @@ defmodule Ontic.Workers do
             else
               case Repo.reload(worker) do
                 %Worker{status: :starting} = current ->
-                  degraded = degraded_value(meta[:degraded])
-
-                  ctx =
-                    if is_binary(meta[:note]),
-                      do: Map.put(kickoff_ctx, :degraded_note, meta[:note]),
-                      else: kickoff_ctx
-
                   current
                   |> then(
                     &write!(@system, "#{&1.ticket_ref} has its worktree", &1, fn _ ->
-                      %{
-                        worktree: path,
-                        setup_degraded: degraded,
-                        setup_log: meta[:setup_log]
-                      }
+                      %{worktree: path, worktree_removed_at: nil, setup_log: meta[:setup_log]}
                     end)
                   )
-                  |> launch(direct?, template, project, pick, ctx)
+                  |> launch(direct?, template, project, pick, kickoff_ctx)
 
                 _cancelled ->
                   {:error, "#{worker.ticket_ref} was stopped before its session started."}
@@ -1378,10 +1269,6 @@ defmodule Ontic.Workers do
     {:error, message}
   end
 
-  defp degraded_value(nil), do: nil
-  defp degraded_value(atom) when is_atom(atom), do: Atom.to_string(atom)
-  defp degraded_value(bin) when is_binary(bin), do: bin
-
   defp worker_pick(worker, version) do
     harness = worker.harness || version.harness
 
@@ -1405,9 +1292,17 @@ defmodule Ontic.Workers do
 
   defp workspace(%Worker{target: :devbox, ticket_ref: ref}), do: scratch(ref)
 
+  # The worktree this worker had comes back as it was, since its agent can have
+  # switched branches there. Only then does its branch name one.
   defp workspace(worker) do
     %{repo: repo, root: root} = locate(worker)
-    Worktrees.ensure_detailed(repo, worker.ticket_ref, root: root, stack: worker.stack != false)
+
+    with "/" <> _ = path <- worker.worktree,
+         {:ok, meta} <- Worktrees.locked(path, fn -> Worktrees.undo(path, repo) end) do
+      {:ok, path, meta}
+    else
+      _none -> Worktrees.ensure_detailed(repo, worker.ticket_ref, root: root)
+    end
   end
 
   # A brief's worktree sits beside its repo's checkout; a ticket's where its
@@ -1424,7 +1319,7 @@ defmodule Ontic.Workers do
   too, the repo must be the project's own), `:title` (by default the
   opening words of the brief), `:name` (the words its ref takes, by
   default the title's given or the repo's),
-  `:harness`, `:model`, `:profile`, `:stack` (false by default) and
+  `:harness`, `:model`, `:profile` and
   `:target` (`:local` or `:devbox`, as `start/3` takes it). With
   neither a repo nor a project, the caller's project's repo serves. A brief that
   names no repo Ontic lists answers an
@@ -1444,9 +1339,6 @@ defmodule Ontic.Workers do
          :ok <- devbox(on, brief_domain(target.project, target.domain), nil),
          {:ok, prompt, note} <- screen_brief(prompt),
          :ok <- authorize_brief(caller, target, prompt, run, opts) do
-      {stack, why} =
-        if is_boolean(opts[:stack]), do: stack(opts[:stack], nil), else: {false, :brief}
-
       title = blank(opts[:title])
       words = blank(opts[:name]) || title || Path.basename(target.repo)
 
@@ -1457,12 +1349,10 @@ defmodule Ontic.Workers do
         title: title || brief_title(prompt),
         auto_title: is_nil(title),
         prompt: prompt,
-        stack: stack,
         target: on,
         notify: opts[:notify] == true
       })
       |> then(&claim(caller, &1, run))
-      |> then(&if(on == :devbox, do: &1, else: without_stack(&1, why)))
       |> screened(note)
     end
   end
@@ -1534,7 +1424,7 @@ defmodule Ontic.Workers do
 
   @doc """
   Starts `ticket_ref`'s worker again the way it first ran: a ticket's
-  through `start/3`, a brief's on its repo, project, stack and brief file
+  through `start/3`, a brief's on its repo, project and brief file
   (ontic.workers.prompt_workers), with the call's harness, model or profile
   in place of its own. A devbox worker stays on the devbox unless the call
   names a target. /workers' Retry on a turn that ended early calls it.
@@ -1551,8 +1441,6 @@ defmodule Ontic.Workers do
              :ok <- domain(project || worker.domain, run),
              :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), project),
              :ok <- devbox(on, brief_domain(project, worker.domain), ticket_ref) do
-          stack = if is_boolean(opts[:stack]), do: opts[:stack], else: worker.stack
-
           claim(
             caller,
             %{
@@ -1563,7 +1451,6 @@ defmodule Ontic.Workers do
               repo: worker.repo,
               domain: worker.domain,
               mode: :prompt,
-              stack: stack,
               target: on,
               prompt: nil,
               notify: opts[:notify] == true
@@ -2280,15 +2167,9 @@ defmodule Ontic.Workers do
 
   # copy: agent
   defp notice(worker, {:started, id}, target) do
-    degraded =
-      if is_binary(worker.setup_degraded) and worker.setup_degraded != "" do
-        " Note: worktree setup fell back without Docker (#{worker.setup_degraded})."
-      else
-        ""
-      end
-
-    {"Worker notice: #{subject(worker.ticket_ref)} finished setting up its worktree and started (session #{id}).#{degraded} " <>
-       others(worker, target), "worker-#{worker.ticket_ref}-#{id}-started", id}
+    {"Worker notice: #{subject(worker.ticket_ref)} finished setting up its worktree and started (session #{id}). " <>
+       setup_problem(worker) <> others(worker, target),
+     "worker-#{worker.ticket_ref}-#{id}-started", id}
   end
 
   # copy: agent
@@ -3175,7 +3056,6 @@ defmodule Ontic.Workers do
             worktree: worker.worktree,
             last_action: output? && view.last && Enum.join(Tuple.to_list(view.last), " "),
             error: worker.error,
-            setup_degraded: worker.setup_degraded,
             setup_log: worker.setup_log,
             stderr_tail: stderr_tail,
             prose_tail: prose_tail,
@@ -3678,8 +3558,6 @@ defmodule Ontic.Workers do
       pr: w.pr_number,
       position: view.position,
       worktree: w.worktree,
-      setup: w.stack == false && "worktree only, no stack",
-      setup_degraded: w.setup_degraded,
       setup_log: w.setup_log && status_tail(w.setup_log, 1024),
       stderr_tail: s && s.stderr_tail,
       brief: w.mode == :prompt && "ad-hoc, no bw ticket",

@@ -693,7 +693,7 @@ defmodule Ontic.Tools.Thread do
   @env_templates ~w(example sample template dist tpl defaults)
   @secret_exts ~w(.pem .key .p12 .pfx .jks .keystore .kdbx .tfstate .gpg .asc)
   # The fleet's SSH tunnel sockets (Ontic.Fleet.Transport.SshTunnel), which
-  # reach a peer's agent endpoint. The warden guards the same prefix.
+  # reach a peer's agent endpoint.
   @tunnel_roots ["/tmp/ontic-", "/private/tmp/ontic-"]
 
   @doc """

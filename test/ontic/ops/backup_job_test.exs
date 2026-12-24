@@ -173,6 +173,7 @@ defmodule Ontic.Ops.BackupJobTest do
     {Oban.Plugins.Cron, cron} = List.keyfind(plugins, Oban.Plugins.Cron, 0)
     assert {"30 3 * * *", Backup} in cron[:crontab]
     assert {"50 3 * * *", Ontic.Jobs.ProtocolCanary} in cron[:crontab]
+    assert {"40 4 * * *", Ontic.Jobs.WorktreeSweep} in cron[:crontab]
     assert cron[:timezone] == LocalZone.name()
     assert prod[:elixir][:time_zone_database] == LocalZone
 

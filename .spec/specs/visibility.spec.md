@@ -17,9 +17,9 @@ secret never lands in the ontology. The database keeps pointers to harness
 storage, never copies of conversations. Launch keeps the MCP bearer out of argv
 and out of the logs.
 
-The spec's Technical Constraints kept warden's transcript guard, so agents
+The spec's Technical Constraints kept a transcript guard on the host, so agents
 read transcripts only redacted. The owner's ruling of 2026-12-06 drops that for
-Ontic's own readers; warden's guard on their machine is their separate call. The
+Ontic's own readers, and Ontic relies on no guard on their machine. The
 page shows them past conversations as stored. Open Question 8 adds that
 agents' ontology tools never return a corrected value, because the corrected
 value may be the leaked secret. The backfill never sees the acceptance

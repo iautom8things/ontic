@@ -279,6 +279,18 @@ defmodule Ontic.Workers.TrackTest do
   end
 
   @tag spec: "ontic.workers.own_cleanup_reported"
+  test "a worker that puts its own worktree away is recorded, and one that puts away another is not" do
+    worker = %{ticket_ref: "bw-3m8", worktree: "/w/triage-bw-3m8"}
+
+    for {path, moves} <- [{worker.worktree, [:worktree_removed]}, {"/w/triage-bw-9k1", []}] do
+      started = {:tool_started, %{call_id: "w1", name: "Bash", summary: "wt rm " <> path}}
+      {calls, []} = Ontic.Workers.Track.step(%{}, started, worker)
+      done = {:tool_updated, %{call_id: "w1", status: :completed}}
+      assert {_, ^moves} = Ontic.Workers.Track.step(calls, done, worker)
+    end
+  end
+
+  @tag spec: "ontic.workers.own_cleanup_reported"
   @tag spec: "ontic.workers.scenario.ontic_never_removes"
   test "Ontic removes no worktree and deletes no branch on a stop or a session's end", %{
     t: t,
@@ -298,7 +310,6 @@ defmodule Ontic.Workers.TrackTest do
              "worktree add"
            ]
 
-    assert calls(t.log, "make") == []
     assert File.dir?(Path.join(t.root, "triage-bw-7q2"))
     assert File.dir?(Path.join(t.root, "triage-bw-9k1"))
   end

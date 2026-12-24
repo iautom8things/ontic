@@ -3,9 +3,9 @@ defmodule Ontic.E2E.ClaudeE2ETest do
   # Runtime.start_session/2 on the installed claude, through the agent shim,
   # on the cheapest model (haiku) and the owner's personal profile, whose
   # account has claude.ai connectors. The agent endpoint serves /mcp on a
-  # free loopback port beside a stub /gate that allows every call (stage
-  # C3 builds the real one), and the definition's mcpd mount points at a
-  # closed port, never the live mcpd. HOME is a tmp dir; the real home is
+  # free loopback port beside a stub /gate that allows every call a hook of
+  # that profile posts, and the definition's mcpd mount points at a closed
+  # port, never the live mcpd. HOME is a tmp dir; the real home is
   # only where the shim and the profile live.
   use Ontic.DataCase, async: false
 
@@ -21,9 +21,8 @@ defmodule Ontic.E2E.ClaudeE2ETest do
 
   defmodule GateStub do
     @moduledoc false
-    # Stands in for stage C3's /gate, which warden's ontic-gate guard asks
-    # about every Bash and MCP call in a session with ONTIC_SESSION set: it
-    # allows everything. Every other path goes to the agent endpoint.
+    # Stands in for /gate, which a hook in the profile may ask about a call:
+    # it allows everything. Every other path goes to the agent endpoint.
     @behaviour Plug
 
     @impl Plug

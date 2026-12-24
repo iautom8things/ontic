@@ -260,15 +260,13 @@ defmodule Ontic.Workers.PromptTest do
 
     ref = answer["ticket"]
     assert ref =~ ~r/\Aadhoc-review-retry-[0-9a-f]{4}\z/
-    assert answer["message"] =~ "without the repo's stack"
 
     worker = worker!(ref)
 
     assert {worker.mode, worker.board, worker.repo, worker.domain, worker.project_id} ==
              {:prompt, nil, api, :work, nil}
 
-    assert {worker.title, worker.stack, worker.status} ==
-             {"Review the retry logic", false, :started}
+    assert {worker.title, worker.status} == {"Review the retry logic", :started}
 
     # The work repo's domain stands in for a project, so a work profile runs it.
     row = session_of(ref)

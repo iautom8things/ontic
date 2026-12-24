@@ -3,6 +3,20 @@ import Config
 # config/runtime.exs runs in every env, at boot in the release and after
 # compilation under Mix. Nothing here is compile-time config.
 
+# A linked git worktree gets its own databases and ports. Its .git is a file that
+# names a folder on this machine, which is false in the main checkout, CI, a
+# container and a release. It stays out of dev.exs and test.exs, where a value
+# that differs per folder would recompile everything.
+worktree =
+  with true <- config_env() in [:dev, :test],
+       {:ok, "gitdir: " <> dir = link} <- File.read(".git"),
+       true <- dir =~ "/worktrees/" and File.dir?(String.trim(dir)) do
+    <<n::28, _::bitstring>> = :erlang.md5(link)
+    %{db: "_wt" <> String.pad_leading("#{n}", 9, "0"), port: 20_000 + 2 * rem(n, 5_000)}
+  else
+    _ -> %{db: "", port: 4000}
+  end
+
 # The release's LaunchAgent sets PHX_SERVER, so both endpoints serve.
 if config_env() != :test && System.get_env("PHX_SERVER") do
   config :ontic, OnticWeb.Endpoint, server: true
@@ -16,7 +30,7 @@ end
 agent_port =
   case config_env() do
     :prod -> String.to_integer(System.get_env("AGENT_PORT", "4849"))
-    :dev -> String.to_integer(System.get_env("AGENT_PORT", "4001"))
+    :dev -> String.to_integer(System.get_env("AGENT_PORT", "#{worktree.port + 1}"))
     :test -> 4003
   end
 
@@ -27,12 +41,19 @@ config :ontic, OnticWeb.AgentEndpoint,
   render_errors: [formats: [json: OnticWeb.ErrorJSON], layout: false]
 
 if config_env() == :dev do
-  if db = System.get_env("ONTIC_DEV_DATABASE") do
-    config :ontic, Ontic.Repo, database: db
+  cond do
+    db = System.get_env("ONTIC_DEV_DATABASE") -> config :ontic, Ontic.Repo, database: db
+    System.get_env("ONTIC_LANE") -> :ok
+    true -> config :ontic, Ontic.Repo, database: "ontic_dev#{worktree.db}"
   end
 
   config :ontic, OnticWeb.Endpoint,
-    http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+    http: [port: String.to_integer(System.get_env("PORT", "#{worktree.port}"))]
+end
+
+if config_env() == :test and worktree.db != "" and !System.get_env("ONTIC_LANE") do
+  config :ontic, Ontic.Repo,
+    database: "ontic_test#{worktree.db}#{System.get_env("MIX_TEST_PARTITION")}"
 end
 
 if config_env() == :dev do
@@ -382,9 +403,10 @@ if config_env() == :prod do
       :ok
   end
 
-  # The nightly backup at 03:30, the Claude protocol canary at 03:50 and
-  # Ontic's own model's project sweep at 04:10 (Ontic.House.sweep/0),
-  # host local time, and home's bw and Slack refresh every 5 minutes
+  # The nightly backup at 03:30, the Claude protocol canary at 03:50,
+  # Ontic's own model's project sweep at 04:10 (Ontic.House.sweep/0) and the
+  # worktree sweep at 04:40 (ontic.worktrees.put_away), host local time, and
+  # home's bw and Slack refresh every 5 minutes
   # (ontic.attention.refresh_cadence). Ontic.Ops.LocalZone reads the OS's
   # zone, DST included, with no tz dependency.
   config :elixir, :time_zone_database, Ontic.Ops.LocalZone
@@ -407,7 +429,8 @@ if config_env() == :prod do
            [
              {"*/2 * * * *", Ontic.Jobs.ReliabilitySweep},
              {"*/5 * * * *", Ontic.Jobs.AttentionRefresh},
-             {"10 4 * * *", Ontic.Jobs.House, args: %{task: "sweep"}}
+             {"10 4 * * *", Ontic.Jobs.House, args: %{task: "sweep"}},
+             {"40 4 * * *", Ontic.Jobs.WorktreeSweep}
            ],
        timezone: Ontic.Ops.LocalZone.name()}
     ]

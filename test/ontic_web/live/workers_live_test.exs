@@ -727,16 +727,12 @@ defmodule OnticWeb.WorkersLiveTest do
     view |> element("#start-worker") |> render_click()
     assert has_element?(view, "#worker-setup-target-local[aria-checked=true]")
 
-    # The brief's no-stack note holds for Local only; a devbox lane runs its own stack.
     view |> element("#worker-setup-mode-prompt") |> render_click()
-    assert has_element?(view, "#worker-setup-brief-help", "without the repo's stack")
     view |> element("#worker-setup-target-devbox") |> render_click()
-    refute has_element?(view, "#worker-setup-brief-help", "stack")
 
     # A personal repo's brief cannot go to the devbox, and says why.
     view |> form("#worker-setup-form", %{"repo" => "octocat/notes"}) |> render_change()
     assert has_element?(view, "#worker-setup-target-devbox[disabled]")
-    assert has_element?(view, "#worker-setup-brief-help", "without the repo's stack")
 
     assert has_element?(
              view,
@@ -995,31 +991,24 @@ defmodule OnticWeb.WorkersLiveTest do
   end
 
   @tag spec: [
-         "ontic.workers.failed_setup_cleans_up",
-         "ontic.workers.stack_only_when_needed",
+         "ontic.workers.setup_never_blocks",
          "ontic.workers.scenario.failed_setup_on_object"
        ]
   @tag :capture_log
-  test "a failed setup reads in words on its object, and a worker without the stack says so", %{
+  test "a worktree that could not be made reads in words on its object, with Try again", %{
     conn: conn,
     bearer: bearer
   } do
-    review = "Contract-override: review-only, a report and one bw comment."
+    boards!(%{"triage" => [project: "triage", tickets: ["bw-c1"]]})
 
-    t =
-      boards!(%{
-        "triage" => [
-          project: "triage",
-          make: true,
-          tickets: ["bw-c1", {"bw-r1", "Review the poller PR", review}]
-        ]
-      })
+    fake_env!([
+      {"FAKE_GIT_EXIT", "128"},
+      {"FAKE_GIT_SAYS", "fatal: No space left on device"}
+    ])
 
-    fake_env!([{"FAKE_MAKE_STACK_EXIT", "2"}])
     cap!(0)
     start_worker!(bearer, "bw-c1")
     cap!(4)
-    start_worker!(bearer, "bw-r1")
 
     {:ok, view, _html} = live(conn, ~p"/workers")
     render_async(view)
@@ -1029,13 +1018,11 @@ defmodule OnticWeb.WorkersLiveTest do
     assert has_element?(
              view,
              "#worker-bw-c1-error-message",
-             "Setting up the worktree with the repo's stack failed, so Ontic removed the worktree and its branch"
+             "Ontic could not make the worktree. It failed with “fatal: No space left on device”."
            )
 
     assert has_element?(view, "#worker-bw-c1-start-now", "Try again")
-    refute File.exists?(Path.join(t.root, "triage-bw-c1"))
-    assert has_element?(view, "#worker-bw-r1-details", "Worktree only, no stack")
-    refute has_element?(view, "#worker-bw-c1-details", "Worktree only")
+    refute has_element?(view, "#worker-bw-c1-setup-problem")
   end
 
   @tag spec: "ontic.workers.worker_object"

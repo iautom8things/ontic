@@ -141,8 +141,7 @@ defmodule OnticWeb.ProjectWorktreesTest do
     perform_job(WorktreeCreate, %{
       thread_id: thread.id,
       repo: repo,
-      branch: "feat/new",
-      stack: false
+      branch: "feat/new"
     })
 
     render_async(view)
@@ -150,7 +149,7 @@ defmodule OnticWeb.ProjectWorktreesTest do
     assert has_element?(view, "#worktree-app-feat-new #worktree-thread-#{thread.id}")
 
     {:ok, failed} =
-      Threads.create_in_worktree(project, {:new, "feat/bad", false}, %{}, by: :owner)
+      Threads.create_in_worktree(project, {:new, "feat/bad"}, %{}, by: :owner)
 
     {:ok, _} = Threads.worktree_made(failed, {:error, "Ontic could not make the worktree."})
     failed_view = tab(conn, project)

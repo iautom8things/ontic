@@ -37,14 +37,9 @@ defmodule Ontic.Runtime.Session.Core do
       before is dropped. Stop cancels the turn and leaves the session idle;
       Send now does the same and puts that message first.
     * the floor's mode (ontic.runtime.floor): a session runs as its
-      definition says (`:run_free` or `:ask`) until the floor narrows it. A
-      run-free session sends its first prompt at once and never waits for
-      the gate hello. An MCP tool that ran with
-      no gate check (`{:command, {:unguarded, tool}}`) ends a native run-free
-      session and takes a legacy run-free session to `:gate_answered`, where the harness asks before each call
-      and the gate answers, so it still runs free. Each change tells the harness
-      (`{:permission_mode, mode}`), records the mode, broadcasts it and says
-      why on the page.
+      definition says (`:run_free` or `:ask`) until the owner picks another
+      permission. Each change tells the harness (`{:permission_mode, mode}`),
+      records the mode, broadcasts it and says why on the page.
     * the first prompt's wait for the harness's MCP report
       (ontic.runtime.session.req.mcp_before_first_turn). A harness that
       reports its MCP servers in its handshake (`:mcp_wait_ms`, Claude's
@@ -247,7 +242,6 @@ defmodule Ontic.Runtime.Session.Core do
           | {:permission_mode, :ask | :gate_answered}
           | {:permission, :run_free | :ask}
           | {:gate_answers, [{term(), :allow | :deny, String.t() | nil}]}
-          | {:unguarded, String.t()}
           | {:work, {:work_started | :work_done, map()}}
           | :end
           | :close
@@ -317,12 +311,6 @@ defmodule Ontic.Runtime.Session.Core do
   @spec side_chat_text() :: String.t()
   def side_chat_text,
     do: "/btw opens a side chat from the thread page, so this message did not go to the agent."
-
-  @doc "What the page reads when an MCP tool ran with no gate check."
-  @spec unguarded_text() :: String.t()
-  def unguarded_text,
-    do:
-      "A tool ran without the safety check, so Ontic now checks each tool before it runs. This session still runs free."
 
   @doc "What the page reads when the owner picks Run free for a live session."
   @spec run_free_text() :: String.t()
@@ -941,10 +929,6 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp on_command(acc, {:permission, :run_free}, now),
     do: stamp(acc, {:notice, %{text: run_free_text(), severity: :info}}, now)
-
-  # Cross-check misses emit telemetry warnings in Session rather than silently
-  # downgrading :run_free or terminating native sessions.
-  defp on_command(acc, {:unguarded, _tool}, _now), do: acc
 
   # A helper's work item: tracked like a subagent's, never stamped.
   defp on_command(acc, {:work, event}, now), do: on_event(acc, event, now)

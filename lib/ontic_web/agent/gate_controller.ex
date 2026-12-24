@@ -1,15 +1,16 @@
 defmodule OnticWeb.Agent.GateController do
   @moduledoc """
-  The gate on the agent endpoint (ontic.runtime.floor). warden's `ontic-gate`
-  guard posts each Bash, `apply_patch` and MCP call of an Ontic session to
-  `POST /gate`, and its SessionStart hook posts `POST /gate/hello` once per
-  session.
+  The gate on the agent endpoint (ontic.runtime.floor). Native Codex's
+  session-only hook (`Ontic.Runtime.HookPlan`, priv/bin/ontic-gate) posts
+  each tool call to `POST /gate`. Claude, Grok, Antigravity and legacy Codex
+  ask over their own protocols, and come here only from a hook the host's
+  profile still has.
 
-  Both need the bearer Ontic issued to the session the body names
+  It needs the credential Ontic issued to the session the body names
   (`"session"`). The check reads the session's in-memory gate row
-  (`Ontic.Runtime.Gate.Rows`), so a missing, unknown or revoked bearer, or
-  another session's, gets 401 with no database query, no gate check, no
-  hello and no hold, and warden denies the call.
+  (`Ontic.Runtime.Gate.Rows`), so a missing, unknown or revoked one, or
+  another session's, gets 401 with no database query, no gate check and no
+  hold.
 
   `POST /gate` answers `{"decision": "allow" | "deny" | "hold", "reason": text}`
   from `Ontic.Runtime.Gate.check/2`: allow and deny from memory, a hold
@@ -26,14 +27,6 @@ defmodule OnticWeb.Agent.GateController do
     with {:ok, row} <- authorize(conn, params) do
       {decision, reason} = Gate.check(row, params)
       json(conn, %{decision: decision, reason: reason || ""})
-    end
-  end
-
-  @doc "POST /gate/hello: the session's hooks are live. Nothing waits for it."
-  def hello(conn, params) do
-    with {:ok, row} <- authorize(conn, params) do
-      Rows.hello!(row.session_id)
-      json(conn, %{ok: true})
     end
   end
 

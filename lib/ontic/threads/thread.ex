@@ -11,7 +11,9 @@ defmodule Ontic.Threads.Thread do
   for life (ontic.worktrees.thread_binding): `worktree` is its path,
   `worktree_branch` its branch (nil for a detached checkout), and
   `worktree_state` follows the setup, pending while `Ontic.Jobs.WorktreeCreate`
-  makes a new one, then ready or failed with `worktree_error` in words.
+  makes a new one, then ready or failed with `worktree_error` in words. A
+  ready one keeps there what its setup said went wrong, which the thread's
+  first message tells the agent.
   These are set by `Ontic.Threads.create_in_worktree/3` and the job, never cast.
 
   `settled_at` marks a thread the owner is done with for now, and

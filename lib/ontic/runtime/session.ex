@@ -24,8 +24,7 @@ defmodule Ontic.Runtime.Session do
   and cross-checks every gated tool (an
   MCP tool that is not Ontic's) of a run-free session against the gate
   checks when the tool's result arrives. A tool that ran with no check
-  raises one `unguarded_session` item. A native session ends with an error.
-  A legacy session continues in gate-answered mode.
+  logs a warning and sends telemetry, and the session goes on.
   At each turn's end it runs `Ontic.Turns.check/4`
   and broadcasts the turn's report, and it withdraws an ask whose request
   the turn left unanswered (`Ontic.Holds.withdraw_asks/2`). An ask hold's
@@ -62,7 +61,7 @@ defmodule Ontic.Runtime.Session do
   alias Ontic.Mcpd.{Client, Policy, Poller, SessionTasks}
   alias Ontic.Ontology.Impact
   alias Ontic.Runtime.{Asks, Gate, Inbox, Reaper, Records}
-  alias Ontic.Runtime.Gate.{Rows, RunFree}
+  alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Session.Core
   alias Ontic.Sessions.McpToken
   alias Ontic.Sessions.Session, as: SessionRow
@@ -239,8 +238,6 @@ defmodule Ontic.Runtime.Session do
       gate_row(args.session, launch, args[:side_project], args[:test_callers])
     )
 
-    if launch.permission == :run_free, do: RunFree.clear_revocation(args.session.id)
-
     with :ok <- check_module(module),
          :ok <- write_mcp_config(launch.mcp_config),
          :ok <- check_executable(launch.executable),
@@ -279,7 +276,6 @@ defmodule Ontic.Runtime.Session do
     else
       {:error, reason} ->
         Rows.close(args.session.id)
-        RunFree.clear_revocation(args.session.id)
         delete_mcp_config(launch.mcp_config)
         {:stop, {:launch_failed, reason}}
     end
@@ -956,9 +952,8 @@ defmodule Ontic.Runtime.Session do
   defp store_images(event, _s), do: event
 
   # The cross-check (ontic.runtime.floor.unguarded_ends_session): in a
-  # run-free session every gated tool (an MCP tool that is not Ontic's) must
-  # have met the gate, hello or not, so a session whose hooks never started
-  # is caught at its first unchecked MCP call instead of held at its start.
+  # run-free session every gated tool (an MCP tool that is not Ontic's)
+  # should have met the gate, so a harness that stops asking shows in the log.
   # Claude streams a tool's start before its hooks run, so the check waits
   # for the tool's result.
   defp cross_check(%{core: %{mode: :run_free, turn: %{tools: tools}}} = s, event) do
@@ -1520,21 +1515,8 @@ defmodule Ontic.Runtime.Session do
 
   # The gate reads the mode from the row, so a live pick or a drop changes
   # its answers from the next call (ontic.runtime.floor.run_free_no_floor).
-  # Dropping to :ask also writes the gate-ask revocation marker so warden
-  # disables the signed run_free fast-path immediately; switching back clears it.
   defp effect({:record, {:mode, mode}} = record, s) do
     Rows.update(s.session.id, &Map.put(&1, :mode, mode))
-
-    case RunFree.sync_mode(s.session.id, mode) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning(
-          "Ontic.Runtime.Session: could not sync gate-ask revocation marker for #{s.session.id} (#{mode}): #{inspect(reason)}"
-        )
-    end
-
     Records.apply!(s.session, elem(record, 1))
     s
   end
@@ -1746,7 +1728,6 @@ defmodule Ontic.Runtime.Session do
     kill_group(s)
     Tokens.revoke(s.session.id)
     Rows.close(s.session.id)
-    RunFree.clear_revocation(s.session.id)
     Asks.settle([s.session.id])
     Asks.withdraw_messages(s.session.id)
     delete_mcp_config(s.launch.mcp_config)

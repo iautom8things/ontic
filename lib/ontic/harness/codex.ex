@@ -23,8 +23,7 @@ defmodule Ontic.Harness.Codex do
   it. ChatGPT's connectors are turned off with
   `features.apps=false`. Legacy turns run without an OS write fence:
   threads start with sandbox `danger-full-access` (ontic.decision.friction_floor),
-  and the floor on Codex is warden's ontic-gate guard on Bash, `apply_patch`
-  and `mcp__.*`.
+  and the floor is the answer to each approval request below.
 
   The legacy handshake is `initialize`, `initialized`, then `thread/start` (cwd,
   the definition's instructions as developer instructions, the approval
@@ -102,12 +101,12 @@ defmodule Ontic.Harness.Codex do
   time from the error's text, else from `Ontic.Usage` (`agent-usage --tool
   codex`), else none, and as `login_expired` on a 401 or `unauthorized`.
 
-  Codex posts the gate hello from its SessionStart hook only after the first
-  `turn/start` (S0c), and the hello arms the floor's cross-check when it
-  lands; no session waits for it. Codex runs warden's PreToolUse hook
-  before it starts the item and asks, under the same item id, so a
-  run-free request is answered from the gate check the hook made, and from
-  the gate itself when the hook never reached it. Run free has no shell
+  A legacy thread has no hook of Ontic's, so the gate checks each call when
+  Codex asks about it. A PreToolUse hook that posts to `POST /gate` runs
+  before Codex starts the item and asks, under the same item id, so a
+  request for a call a hook already took through the gate is answered from
+  that check. A decline carries no reason, so the agent reads only that the
+  call was declined. Run free has no shell
   floor (ontic.runtime.floor.run_free_no_floor): the gate allows every
   command and patch, and denies only an unmounted server's tool, a Slack,
   Jira or mcpd-questions write and a rival call from a work session. The
@@ -1865,12 +1864,12 @@ defmodule Ontic.Harness.Codex do
   defp gate_answer(call, state),
     do: hooked(call, state) || state.gate.answer(call, gate_context(call, state))
 
-  # The verdict of the gate check warden's PreToolUse hook made for this
-  # item through POST /gate. Codex runs the hook before it starts the item
+  # The verdict of the gate check a PreToolUse hook made for this item
+  # through POST /gate. Codex runs the hook before it starts the item
   # and asks, under the same item id (S0c, the 0.173 probe). Asking the gate
   # again would spend an allowance the owner approved and open a second hold,
   # so a recorded allow accepts and a recorded hold or deny declines. nil
-  # when the hook never reached the gate, which then checks the call itself.
+  # when no hook reached the gate, which then checks the call itself.
   defp hooked(%{tool_use_id: id}, %{session: session})
        when is_binary(id) and id != "" and is_binary(session) do
     case :ets.lookup(@gate_checks, {:check, session, id}) do
@@ -1918,7 +1917,7 @@ defmodule Ontic.Harness.Codex do
     |> Map.get("id")
   end
 
-  # A file change as the apply_patch text warden and the gate read.
+  # A file change as the apply_patch text the gate reads.
   defp patch_text(%{"changes" => changes}) when is_list(changes) do
     body =
       Enum.map(changes, fn change ->

@@ -295,10 +295,10 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
           {@w.error}
         </.failure>
 
-        <%!-- Degraded setup note (e.g. Docker unavailable fallback) --%>
+        <%!-- What the worktree's setup said went wrong --%>
         <p
-          :if={note = setup_degraded_note(Map.get(@w, :setup_degraded))}
-          id={"worker-peek-setup-degraded-" <> @peek.ref}
+          :if={note = WorkerComponents.setup_problem(@w)}
+          id={"worker-peek-setup-problem-" <> @peek.ref}
           class="rounded-md bg-well px-3 py-2 text-caption text-graphite"
         >
           {note}
@@ -763,14 +763,6 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
 
   defp fallback_last_line(%{last: t}) when is_binary(t) and t != "", do: t
   defp fallback_last_line(_), do: nil
-
-  defp setup_degraded_note("docker_unavailable"),
-    do: "Started without Docker. Worktree only, no local stack."
-
-  defp setup_degraded_note(reason) when is_binary(reason) and reason != "",
-    do: "Started with degraded setup (" <> String.replace(reason, "_", " ") <> ")."
-
-  defp setup_degraded_note(_), do: nil
 
   defp peek_failure(worker) do
     Diagnose.failure(

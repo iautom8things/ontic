@@ -1,10 +1,10 @@
 defmodule Ontic.Runtime.Gate.Normalize do
-  # The gate answers within agy's 4 s for the whole warden chain, so one
-  # lookup that stalls gives up well inside it.
+  # A harness waits on the gate's answer, so one lookup that stalls gives up
+  # well inside its budget.
   @lookup_timeout 1_000
 
   @moduledoc """
-  The one normalizer behind the gate: it turns a call as warden or a harness
+  The one normalizer behind the gate: it turns a call as a harness
   sends it into an `Ontic.Runtime.Gate.Call`, and both `Gate.classify/2`
   and the canonical digest read its output.
 

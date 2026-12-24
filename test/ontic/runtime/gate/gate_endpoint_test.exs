@@ -1,8 +1,7 @@
 defmodule Ontic.Runtime.Gate.GateEndpointTest do
-  # POST /gate and POST /gate/hello on the agent endpoint, for live sessions
-  # on the fake harness: the hot path from memory, the bearer, a hold that
-  # answers at once in an ask-me session, Run free's walls, and the hello,
-  # which no first prompt waits for.
+  # POST /gate on the agent endpoint, for live sessions on the fake harness:
+  # the hot path from memory, the bearer, a hold that answers at once in an
+  # ask-me session, and Run free's walls.
   use Ontic.RuntimeCase, async: true
 
   @moduletag :runtime
@@ -128,8 +127,7 @@ defmodule Ontic.Runtime.Gate.GateEndpointTest do
   @tag spec: "ontic.runtime.floor.scenario.exoterm_publish_allowed"
   @tag spec: "ontic.runtime.floor.run_free_no_floor"
   @tag spec: "ontic.runtime.floor.hello_or_ask_him"
-  @tag spec: "ontic.runtime.floor.scenario.hello_arrives"
-  test "a run-free agent starts without waiting on hello, publishes and deletes on Exoterm, denies Slack/Jira writes to outbox, and holds delete after Ask me",
+  test "a run-free agent starts at once, publishes and deletes on Exoterm, denies Slack/Jira writes to outbox, and holds delete after Ask me",
        %{seeded: s, log: log} do
     {:ok, %{agent: pm, version: %{permission: :run_free}}} =
       Agents.create(:owner, %{
@@ -148,13 +146,6 @@ defmodule Ontic.Runtime.Gate.GateEndpointTest do
     bearer = token(log, id)
     say!(id, "m-1", "Start.")
     assert eventually(fn -> length(FakeHarness.prompts(log)) == 1 end)
-    refute Rows.hello?(id)
-
-    assert %{"ok" => true} =
-             post("/gate/hello", %{"session" => id, "harness" => "claude"}, bearer)
-             |> Phoenix.ConnTest.json_response(200)
-
-    assert Rows.hello?(id)
     assert Repo.get!(Session, id).mode == nil
     assert FakeHarness.entries(log, "permission_mode") == []
     await_status(id, :idle)
@@ -233,12 +224,10 @@ defmodule Ontic.Runtime.Gate.GateEndpointTest do
       assert gate(s1, bearer, bash("rm -rf #{@other}", "toolu_09")).status == 401
     end
 
-    assert post("/gate/hello", %{"session" => s1}, b2).status == 401
     assert GateController.check(OnticWeb.ConnCase.build_conn(), %{"session" => s1}).status == 401
     assert gate(s3, b3, bash("rm -rf #{@other}", "toolu_10")).status == 401
 
     refute Rows.checked?(s1, "toolu_09")
-    refute Rows.hello?(s1)
     assert count(Hold) == 0
   end
 

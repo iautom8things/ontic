@@ -80,12 +80,13 @@ defmodule Ontic.Runtime.Gate do
   test/ontic/runtime/gate/classify_test.exs, one expected class per command.
 
   The rest of this module runs the floor for live sessions. `check/2` answers
-  `POST /gate` and a gate-answered harness's permission requests from the
-  session's in-memory row (`Ontic.Runtime.Gate.Rows`): allow and deny touch
-  no database, and only a hold does, to use an approved one-time allowance
-  or to open a tool hold (`Ontic.Holds`). Every answer records a gate check
-  for the call's tool-use id, which the session's cross-check reads.
-  `answer/2` and `ask/2` are the seams `Ontic.Harness.Claude` calls.
+  native Codex's hook on `POST /gate`, Claude's PreToolUse callback and a
+  gate-answered harness's permission requests from the session's in-memory
+  row (`Ontic.Runtime.Gate.Rows`): allow and deny touch no database, and
+  only a hold does, to use an approved one-time allowance or to open a tool
+  hold (`Ontic.Holds`). Every answer records a gate check for the call's
+  tool-use id, which the session's cross-check reads.
+  `answer/2` and `ask/2` are the seams the harness modules call.
   """
 
   alias Ontic.{Autonomy, Holds, Ledger}
@@ -1168,7 +1169,8 @@ defmodule Ontic.Runtime.Gate do
   is unspent, and answers allow; otherwise it opens a tool hold and answers
   at once with its ref. A hold that cannot open (a secret screen cut short
   twice) answers deny, so the call does not run. Every answer records a
-  gate check for the call's tool-use id.
+  gate check for the call's tool-use id. A Claude call spends one allowance
+  or opens one hold, however often its id arrives.
   """
   @spec check(map(), map()) :: {:allow | :deny | :hold, String.t() | nil}
   def check(%{native?: true}, %{"cwd" => _, cwd: _}), do: {:deny, "Ambiguous working directory."}
@@ -1209,7 +1211,7 @@ defmodule Ontic.Runtime.Gate do
 
         {:hold, class} ->
           call = if mcp?, do: Normalize.call(raw, row), else: call
-          hold(row, call, class)
+          hold_once(row, call, class)
       end
 
     Rows.checked!(row.session_id, call.tool_use_id, elem(answer, 0))
@@ -1280,8 +1282,8 @@ defmodule Ontic.Runtime.Gate do
 
   defp hook_tool(_row, raw, "mcp__" <> _ = tool), do: {tool, raw}
 
-  # Warden sends agy's tool name before ACP translates it. Both checks must
-  # read the same MCP call, including the arguments used by the allowance.
+  # A hook can send agy's own tool name, before ACP translates it. Both checks
+  # must read the same MCP call, including the arguments used by the allowance.
   defp hook_tool(%{harness: :antigravity} = row, raw, tool) do
     case tool do
       "mcp_" <> _ -> agy_mcp(row, raw, tool)
@@ -1306,6 +1308,37 @@ defmodule Ontic.Runtime.Gate do
 
     {canonical, raw}
   end
+
+  # A host's own hook can post a Claude call to `POST /gate` while Claude's
+  # callback asks about it. Claude never reuses a tool-use id, so the first
+  # answer stands for the second.
+  defp hold_once(%{harness: :claude, session_id: session} = row, %{tool_use_id: id} = call, class)
+       when is_binary(id) do
+    :global.trans(
+      {{__MODULE__, session, id}, self()},
+      fn ->
+        case Rows.verdict(session, id) do
+          nil ->
+            answer = hold(row, call, class)
+            Rows.checked!(session, id, elem(answer, 0))
+            answer
+
+          :allow ->
+            {:allow, nil}
+
+          :hold ->
+            {:hold,
+             "This call is already held. You will get the answer as a message. Do not retry before then."}
+
+          :deny ->
+            {:deny, "Ontic's gate already denied this call, so it did not run."}
+        end
+      end,
+      [node()]
+    )
+  end
+
+  defp hold_once(row, call, class), do: hold(row, call, class)
 
   defp hold(row, call, class) do
     digest = Call.digest(call)
@@ -1337,10 +1370,10 @@ defmodule Ontic.Runtime.Gate do
   end
 
   @doc """
-  The gate as a harness asks it (`Ontic.Harness.Claude`): a permission request
-  in gate-answered or run-free mode, or for a foreign server's tool. Allow
-  answers allow; deny and hold answer a reject with the gate's text, the
-  hold opened first.
+  The gate as a harness module asks it: Claude's PreToolUse callback, or a
+  permission request in gate-answered or run-free mode or for a foreign
+  server's tool. Allow answers allow; deny and hold answer a reject with the
+  gate's text, the hold opened first.
   """
   @spec answer(map(), map()) :: :allow | {:deny, String.t()}
   def answer(call, context) do

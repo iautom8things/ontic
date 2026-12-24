@@ -17,7 +17,7 @@ runs put HOME and the XDG roots in tmp, and test_helper refuses to start when
 anything still points at the real home or at mcpd. Each outside system sits
 behind a behaviour so CI runs on fakes and homebox checks the real tool once.
 
-CI has no harnesses, warden, bw or mcpd, so the host and e2e tiers run on
+CI has no harnesses, bw or mcpd, so the host and e2e tiers run on
 homebox. A tier that ran zero tests proves nothing, so it fails. Each tier runs
 once, where it can run, and reviewers cite that run.
 
@@ -234,6 +234,17 @@ decisions:
     directory under System.tmp_dir!/0 whose name carries the OS pid of the
     test run, so two concurrent runs never share a root and no root sits under
     the real home. Keep this directory outside the protected Fleet socket prefix.
+  priority: must
+  stability: evolving
+- id: ontic.platform.worktree_databases
+  statement: >-
+    In dev and test, a linked git worktree shall use its own databases and
+    default ports, worked out in config/runtime.exs from the text of its .git
+    file: ontic_dev_wt and ontic_test_wt with nine digits, and an even port from
+    20000 with the agent endpoint on the next one. The main checkout, CI and a
+    release keep ontic_dev, ontic_test, 4000 and 4001. ONTIC_LANE,
+    ONTIC_DEV_DATABASE, PORT and AGENT_PORT still win, and MIX_TEST_PARTITION
+    still goes on the end of the test database's name.
   priority: must
   stability: evolving
 - id: ontic.platform.test_helper_tripwire
@@ -1154,6 +1165,7 @@ decisions:
     - ontic.platform.repo_board_project
     - ontic.platform.bounded_commands
     - ontic.platform.paths_single_source
+    - ontic.platform.worktree_databases
     - ontic.platform.paths_prod_layout
     - ontic.platform.test_roots_in_tmp
     - ontic.platform.test_helper_tripwire

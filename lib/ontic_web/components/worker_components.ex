@@ -371,8 +371,8 @@ defmodule OnticWeb.WorkerComponents do
         />
 
         <p
-          :if={note = setup_degraded_notice(@view.worker)}
-          id={@id <> "-setup-degraded"}
+          :if={note = setup_problem(@view.worker)}
+          id={@id <> "-setup-problem"}
           class={[
             "rounded-md bg-well px-3 py-2 text-caption text-graphite",
             @row? && "max-desk:relative"
@@ -934,20 +934,15 @@ defmodule OnticWeb.WorkerComponents do
             autocomplete="off"
             phx-debounce="300"
           />
-          <div class="grid gap-1">
-            <.input
-              field={@form[:brief]}
-              id="worker-setup-brief"
-              type="textarea"
-              label="Brief"
-              rows="6"
-              placeholder="What to do, and how you will know it is done."
-              phx-debounce="300"
-            />
-            <p :if={@target == :local} id="worker-setup-brief-help" class="text-caption text-graphite">
-              It runs without the repo's stack.
-            </p>
-          </div>
+          <.input
+            field={@form[:brief]}
+            id="worker-setup-brief"
+            type="textarea"
+            label="Brief"
+            rows="6"
+            placeholder="What to do, and how you will know it is done."
+            phx-debounce="300"
+          />
         </div>
 
         <div :if={@mode == :ticket} class="grid gap-1.5">
@@ -1744,7 +1739,6 @@ defmodule OnticWeb.WorkerComponents do
       w.mode == :prompt && {"Repo", w.repo},
       w.target == :devbox && {"Devbox lane", Worker.lane(w.ticket_ref)},
       w.target != :devbox && w.worktree && {"Worktree", w.worktree},
-      setup_detail(w),
       {"Branch", w.ticket_ref},
       {"Track", Workers.stage_label(w.stage)},
       w.pr_number && {"PR", "##{w.pr_number}"},
@@ -1826,36 +1820,14 @@ defmodule OnticWeb.WorkerComponents do
 
   defp pr_watch_line(_view), do: nil
 
-  defp setup_degraded_notice(%{target: :devbox}), do: nil
+  @doc """
+  What a started worker's card says of a worktree whose setup named a
+  problem, or nil. A worker that failed to start shows its error instead.
+  """
+  def setup_problem(%{status: :started, setup_log: "" <> problem}) when problem != "",
+    do: "Its worktree setup reported a problem: #{String.slice(problem, 0, 300)}"
 
-  defp setup_degraded_notice(w) do
-    case Map.get(w, :setup_degraded) do
-      "docker_unavailable" ->
-        "Worktree only, Docker unavailable. Started without a local stack."
-
-      reason when is_binary(reason) and reason != "" ->
-        "Worktree only. Started with degraded setup (" <>
-          String.replace(reason, "_", " ") <> ")."
-
-      _none ->
-        nil
-    end
-  end
-
-  defp setup_detail(%{target: :devbox}), do: nil
-
-  defp setup_detail(w) do
-    case Map.get(w, :setup_degraded) do
-      "docker_unavailable" ->
-        {"Setup", "Worktree only, Docker unavailable"}
-
-      reason when is_binary(reason) and reason != "" ->
-        {"Setup", "Worktree only, " <> String.replace(reason, "_", " ")}
-
-      _none ->
-        if Map.get(w, :stack) == false, do: {"Setup", "Worktree only, no stack"}
-    end
-  end
+  def setup_problem(_worker), do: nil
 
   defp removed(%{target: :devbox}), do: "Lane"
   defp removed(_worker), do: "Worktree"

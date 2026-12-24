@@ -55,6 +55,13 @@ defmodule Ontic.Worktrees.InventoryTest do
       new = linked!(repo, "app-new", "ref: refs/heads/new")
       assert new in Enum.map(Inventory.list(feat), & &1.path)
 
+      # One that wt put away is still git's, and is no place to work.
+      trash = Path.join(Ontic.Paths.home(), ".cache/wt/trash/app-new.1")
+      File.write!(Path.join(repo, ".git/worktrees/app-new/gitdir"), trash <> "/.git\n")
+      assert Ontic.Worktrees.put_away?(trash)
+      refute Ontic.Worktrees.put_away?(new)
+      refute "app-new.1" in Enum.map(Inventory.list(repo), & &1.name)
+
       # A bare repo has no checkout of its own.
       bare = Ontic.TestTmp.dir!("bare")
       File.write!(Path.join(bare, "HEAD"), "ref: refs/heads/main\n")

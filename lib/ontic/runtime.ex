@@ -13,14 +13,14 @@ defmodule Ontic.Runtime do
 
   require Logger
 
-  alias Ontic.{Agents, Context, Domains, Harness, Instances, Repo}
+  alias Ontic.{Agents, Context, Domains, Harness, Instances, Repo, Worktrees}
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Harness.{Codex, Models}
   alias Ontic.Mcpd.Keys
   alias Ontic.Ontology.Impact
   alias Ontic.Projects.Project
   alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Recovery, Records}
-  alias Ontic.Runtime.Gate.{Normalize, RunFree}
+  alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Runtime.Gate.Rows, as: GateRows
   alias Ontic.Runtime.Session, as: SessionProcess
   alias Ontic.Sessions.{Session, Turn}
@@ -385,7 +385,6 @@ defmodule Ontic.Runtime do
             if current do
               Tokens.revoke(session_id)
               GateRows.close(session_id)
-              RunFree.clear_revocation(session_id)
               Launch.delete_mcp_config(current)
 
               if Session.ended?(current) do
@@ -1029,7 +1028,6 @@ defmodule Ontic.Runtime do
         {nil, %Session{status: status} = current} when status != :ended ->
           Tokens.revoke(id)
           GateRows.close(id)
-          RunFree.clear_revocation(id)
           Launch.delete_mcp_config(current)
           Asks.settle([id])
           Asks.withdraw_messages(id)
@@ -1669,7 +1667,7 @@ defmodule Ontic.Runtime do
                 thread_id: opts[:thread_id],
                 tools: version.tools
               ] ++
-                if(bound && bound.worktree, do: [worktree: bound.worktree], else: [])
+                worktree_context(bound)
             )
         end
 
@@ -1706,7 +1704,7 @@ defmodule Ontic.Runtime do
           previous: nil,
           thread_id: opts[:thread_id],
           tools: version.tools
-        ] ++ if(bound && bound.worktree, do: [worktree: bound.worktree], else: [])
+        ] ++ worktree_context(bound)
       )
 
     header = takeover_orientation_lines(agent, project, version, opts[:thread_id])
@@ -1756,6 +1754,11 @@ defmodule Ontic.Runtime do
       _ -> "<ontic-context>\n\n" <> section <> "\n\n" <> block <> "\n\n</ontic-context>"
     end
   end
+
+  defp worktree_context(%Thread{worktree: "/" <> _ = path, worktree_error: problem}),
+    do: [worktree: path, worktree_problem: problem]
+
+  defp worktree_context(_unbound), do: []
 
   # A chat in a thread bound to a worktree (ontic.worktrees.thread_binding).
   defp bound_thread(:chat, opts) do
@@ -1967,22 +1970,46 @@ defmodule Ontic.Runtime do
         error
 
       {path, owner} ->
-        :global.trans(
-          {{Ontic.Worktrees, path}, self()},
-          fn ->
-            if Ontic.Worktrees.live_in?(path, owner),
-              do: {:error, :worktree_busy},
-              else: start_in(agent, kind, version, project, plan, now, opts)
-          end,
-          [node()],
-          :infinity
-        )
+        Worktrees.locked(path, fn ->
+          cond do
+            Worktrees.live_in?(path, owner) -> {:error, :worktree_busy}
+            there?(path, owner, plan) -> start_in(agent, kind, version, project, plan, now, opts)
+            true -> {:error, :worktree_gone}
+          end
+        end)
     end
   end
 
-  # A bound thread runs in its worktree only while that is still a checkout
-  # of its project's repo: a folder that is gone or now holds something else
-  # is never made again, and the thread never falls back to another cwd.
+  # A folder that was put away or deleted comes back first
+  # (ontic.worktrees.bound_launch). A bound thread runs there only when that
+  # is a checkout of its project's repo, and never falls back to another cwd.
+  defp there?(path, {:thread, _id}, %{bound: %Thread{project_id: project_id} = thread}) do
+    with %Project{} = project <- project_id && Repo.get(Project, project_id),
+         "/" <> _ = repo <- Worktrees.Inventory.repo(project),
+         {:ok, common} <- Worktrees.common_dir(repo) do
+      back?(path, repo, thread.worktree_branch) and Worktrees.checkout_of?(path, common)
+    else
+      _ -> false
+    end
+  end
+
+  defp there?(path, {:worker, ref}, _plan) do
+    case ref && Ontic.Workers.get(ref) do
+      %{target: :local, repo: "/" <> _ = repo} -> back?(path, repo, ref)
+      _devbox_or_none -> true
+    end
+  end
+
+  defp back?(path, repo, branch) do
+    with false <- File.exists?(path),
+         {:error, message} <- Worktrees.bring_back(path, repo, branch) do
+      Logger.warning("worktree #{path} did not come back: #{message}")
+      false
+    else
+      _there -> true
+    end
+  end
+
   defp in_worktree(:chat, %{bound: %Thread{} = thread}, _opts) do
     case thread do
       %Thread{worktree_state: :pending} ->
@@ -1992,7 +2019,7 @@ defmodule Ontic.Runtime do
         {:error, :worktree_failed}
 
       %Thread{worktree: path, id: id} ->
-        if gone?(path, thread), do: {:error, :worktree_gone}, else: {path, {:thread, id}}
+        {path, {:thread, id}}
     end
   end
 
@@ -2007,16 +2034,6 @@ defmodule Ontic.Runtime do
 
   defp worker_ref(plan, opts),
     do: opts[:ticket_ref] || (plan.row || opts[:resume] || %{ticket_ref: nil}).ticket_ref
-
-  defp gone?(path, %Thread{project_id: project_id}) do
-    with %Project{} = project <- project_id && Repo.get(Project, project_id),
-         "/" <> _ = repo <- Ontic.Worktrees.Inventory.repo(project),
-         {:ok, common} <- Ontic.Worktrees.common_dir(repo) do
-      not Ontic.Worktrees.checkout_of?(path, common)
-    else
-      _ -> true
-    end
-  end
 
   defp start_in(agent, kind, version, project, plan, now, opts) do
     worktree = opts[:worktree] || (plan.row && plan.row.worktree)
@@ -2261,14 +2278,14 @@ defmodule Ontic.Runtime do
 
   defp follow_worker(_session), do: :ok
 
-  # A session reopened in place keeps the mode the floor narrowed it to, so
-  # its harness relaunches asking the owner or gate-answered, never running free
-  # with its floor off. The definition keeps its own permission.
+  # A session reopened in place keeps the mode the owner picked for it, so its
+  # harness relaunches asking the owner or gate-answered. The definition keeps
+  # its own permission.
   defp narrowed(%Launch{native?: true} = launch, _, _), do: launch
 
   defp narrowed(launch, %Session{mode: mode}, %{row: %Session{}})
        when mode in [:ask, :gate_answered],
-       do: %{launch | permission: mode, env: RunFree.strip_env(launch.env)}
+       do: %{launch | permission: mode}
 
   defp narrowed(launch, _session, _plan), do: launch
 
@@ -2361,10 +2378,9 @@ defmodule Ontic.Runtime do
     _ -> :ok
   end
 
-  # The floor's start (ontic.runtime.floor.hello_or_ask_him). No session
-  # waits for the gate hello: a run-free session sends its first prompt at
-  # once. A session reopened in place runs in the mode it had dropped to
-  # (`narrowed/3`).
+  # The floor's start (ontic.runtime.floor.hello_or_ask_him): a run-free
+  # session sends its first prompt at once. A session reopened in place runs
+  # in the mode it had dropped to (`narrowed/3`).
   defp floor(launch, _plan), do: [mode: launch.permission]
 
   defp launch_error({:launch_failed, reason}), do: reason

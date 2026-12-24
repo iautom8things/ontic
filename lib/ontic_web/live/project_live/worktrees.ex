@@ -11,12 +11,10 @@ defmodule OnticWeb.ProjectLive.Worktrees do
       It shows only on worktrees Ontic made (`Ontic.Worktrees.ontic_made/1`),
       so ending the thread's session never reaps the owner's own processes in
       their main checkout or a worktree from their terminal.
-    * New worktree takes a branch name (and, in a repo that vendors the
-      worktree module, whether to start its stack) and opens a thread bound
-      to it while `Ontic.Jobs.WorktreeCreate` makes the worktree; the row
-      reads Setting up until the job broadcasts on
-      `Ontic.Threads.worktree_topic/1`, then the thread shows under its
-      worktree.
+    * New worktree takes a branch name and opens a thread bound to it while
+      `Ontic.Jobs.WorktreeCreate` makes the worktree; the row reads Setting
+      up until the job broadcasts on `Ontic.Threads.worktree_topic/1`, then
+      the thread shows under its worktree.
     * A setup that failed shows its words with Diagnose and Archive thread.
     * Remove runs `Ontic.Worktrees.remove/2` on a linked worktree no session
       runs in. When git keeps it because of changes, the row says so and
@@ -48,7 +46,6 @@ defmodule OnticWeb.ProjectLive.Worktrees do
           state: :loading,
           rows: [],
           pending: [],
-          stack: false,
           form: branch_form(""),
           refused: %{},
           error: nil,
@@ -72,7 +69,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
   defp apply_inventory(socket, result) do
     previous =
       socket.assigns[:wt] ||
-        %{stack: false, form: branch_form(""), refused: %{}, error: nil}
+        %{form: branch_form(""), refused: %{}, error: nil}
 
     wt =
       case result do
@@ -82,7 +79,6 @@ defmodule OnticWeb.ProjectLive.Worktrees do
             repo: repo,
             rows: rows,
             pending: pending,
-            module?: Worktrees.module?(repo),
             status: nil
           })
 
@@ -127,14 +123,10 @@ defmodule OnticWeb.ProjectLive.Worktrees do
   def handle_event("wt-validate", %{"worktree" => %{"branch" => branch}}, socket),
     do: {:halt, update_wt(socket, form: branch_form(branch), error: nil)}
 
-  def handle_event("wt-stack", _params, socket),
-    do: {:halt, update_wt(socket, stack: not socket.assigns.wt.stack)}
-
   def handle_event("wt-new", %{"worktree" => %{"branch" => branch}}, socket) do
     branch = String.trim(branch)
-    new = {:new, branch, socket.assigns.wt.stack}
 
-    case Threads.create_in_worktree(socket.assigns.project, new, %{}, by: :owner) do
+    case Threads.create_in_worktree(socket.assigns.project, {:new, branch}, %{}, by: :owner) do
       {:ok, thread} ->
         thread_changed(thread)
 
@@ -345,15 +337,6 @@ defmodule OnticWeb.ProjectLive.Worktrees do
             autocomplete="off"
             required
           />
-          <div :if={@wt.module?} class="flex items-center gap-3">
-            <.switch
-              id="worktree-stack"
-              on={@wt.stack}
-              label="Start the repo's stack"
-              phx-click="wt-stack"
-            />
-            <span class="text-body-sm text-ink">Start the repo's stack</span>
-          </div>
           <.refusal :if={@wt.error} id="worktree-new-refused">{@wt.error}</.refusal>
           <p class="text-meta text-graphite">
             Ontic makes the branch, then a thread with {(@lead && @lead.name) || "the PM"} that works in it.

@@ -16,7 +16,7 @@ defmodule Ontic.Workers.ReliabilityTest do
   alias Ontic.Workers.Server
 
   setup %{seeded: s} do
-    t = boards!(%{"triage" => [project: "triage", make: true, tickets: ~w(bw-r1 bw-r2 bw-r3)]})
+    t = boards!(%{"triage" => [project: "triage", tickets: ~w(bw-r1 bw-r2 bw-r3)]})
     %{bearer: bearer, session: pm} = caller!(s.pm)
     workers_supervisor!()
     _ = :sys.get_state(Ontic.Workers.Server)
@@ -134,7 +134,9 @@ defmodule Ontic.Workers.ReliabilityTest do
            end)
   end
 
-  test "F2: Workers.message wakes a Recovery-idle worker instead of failing not running", %{
+  @tag spec: "ontic.worktrees.put_away"
+  test "F2: Workers.message wakes a Recovery-idle worker, and its worktree comes back first", %{
+    t: t,
     bearer: bearer,
     log: log
   } do
@@ -149,6 +151,9 @@ defmodule Ontic.Workers.ReliabilityTest do
     assert is_nil(Runtime.whereis(id))
     assert Repo.get!(Session, id).status == :idle
 
+    worktree = worker!("bw-r1").worktree
+    File.rm_rf!(worktree)
+
     assert {:ok, %{"delivery" => "delivered"}} =
              call!(bearer, "workers.message", %{
                "ticket_ref" => "bw-r1",
@@ -161,6 +166,8 @@ defmodule Ontic.Workers.ReliabilityTest do
                &(&1["text"] =~ "Continue after restart")
              )
            end)
+
+    assert Ontic.Worktrees.registered(t.boards["triage"], "bw-r1") == worktree
   end
 
   @tag :capture_log
@@ -168,12 +175,12 @@ defmodule Ontic.Workers.ReliabilityTest do
     t: t,
     bearer: bearer
   } do
-    ready_file = Path.join(t.root, "make-ready")
-    wait_file = Path.join(t.root, "make-go")
+    ready_file = Path.join(t.root, "git-ready")
+    wait_file = Path.join(t.root, "git-go")
 
     fake_env!([
-      {"FAKE_MAKE_READY_FILE", ready_file},
-      {"FAKE_MAKE_WAIT_FILE", wait_file}
+      {"FAKE_GIT_READY_FILE", ready_file},
+      {"FAKE_GIT_WAIT_FILE", wait_file}
     ])
 
     put_env(Workers, Keyword.put(Ontic.Env.get(Workers, []), :sync_start_wait_ms, 50))
@@ -205,8 +212,8 @@ defmodule Ontic.Workers.ReliabilityTest do
     wait_ok = Path.join(t.root, "ok-go")
 
     fake_env!([
-      {"FAKE_MAKE_READY_FILE", ready_ok},
-      {"FAKE_MAKE_WAIT_FILE", wait_ok}
+      {"FAKE_GIT_READY_FILE", ready_ok},
+      {"FAKE_GIT_WAIT_FILE", wait_ok}
     ])
 
     put_env(Workers, Keyword.put(Ontic.Env.get(Workers, []), :sync_start_wait_ms, 40))
@@ -224,9 +231,10 @@ defmodule Ontic.Workers.ReliabilityTest do
     wait_fail = Path.join(t.root, "fail-go")
 
     fake_env!([
-      {"FAKE_MAKE_READY_FILE", ready_fail},
-      {"FAKE_MAKE_WAIT_FILE", wait_fail},
-      {"FAKE_MAKE_STACK_EXIT", "2"}
+      {"FAKE_GIT_READY_FILE", ready_fail},
+      {"FAKE_GIT_WAIT_FILE", wait_fail},
+      {"FAKE_GIT_EXIT", "128"},
+      {"FAKE_GIT_SAYS", "fatal: No space left on device"}
     ])
 
     assert %{"status" => "starting"} = start_worker!(bearer, "bw-r2")
@@ -238,7 +246,7 @@ defmodule Ontic.Workers.ReliabilityTest do
            end)
 
     assert worker!("bw-r2").status == :failed
-    assert worker!("bw-r2").setup_log =~ "No such image"
+    assert worker!("bw-r2").setup_log =~ "No space left"
   end
 
   test "launch_error surfaces actionable reason when worktree is already busy", %{

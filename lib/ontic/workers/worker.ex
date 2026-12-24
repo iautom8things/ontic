@@ -5,10 +5,9 @@ defmodule Ontic.Workers.Worker do
   asked for (nil takes the Worker template's), its status, when it joined
   the queue, who started it and from which session, its session ids, its
   worktree, the track's stage, the PR number, when it merged, who stopped
-  it and when, the own-ticket cleanup times, whether its worktree got the
-  repo's running stack (`stack`, false for a worktree made with STACK=0,
-  ontic.workers.stack_only_when_needed), and the starter's mark
-  (`icon_shape` and `icon_hue`, nil without a parent pick).
+  it and when, the own-ticket cleanup times, what its worktree's setup said
+  went wrong (`setup_log`), and the starter's mark (`icon_shape` and
+  `icon_hue`, nil without a parent pick).
 
   Its `mode` says what it works from (ontic.workers.prompt_workers):
   `ticket`, a bw ticket on a configured board, or `prompt`, an ad-hoc brief
@@ -60,7 +59,6 @@ defmodule Ontic.Workers.Worker do
       :worktree,
       :stage,
       :error,
-      :setup_degraded,
       :setup_log,
       :icon_shape,
       :icon_hue,
@@ -98,7 +96,6 @@ defmodule Ontic.Workers.Worker do
     field :session_id, Ecto.UUID
     field :session_ids, {:array, Ecto.UUID}, default: []
     field :worktree, :string
-    field :stack, :boolean, default: true
     field :stage, Ecto.Enum, values: @stages
     field :pr_number, :integer
     field :merged_at, :utc_datetime_usec
@@ -107,7 +104,6 @@ defmodule Ontic.Workers.Worker do
     field :worktree_removed_at, :utc_datetime_usec
     field :branch_deleted_at, :utc_datetime_usec
     field :error, :string
-    field :setup_degraded, :string
     field :setup_log, :string
     field :icon_shape, :string
     field :icon_hue, :string

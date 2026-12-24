@@ -2,8 +2,8 @@ defmodule Ontic.E2E.AgyE2ETest do
   # Antigravity end to end (make e2e-agy, by hand inside a stage session
   # the owner started; never nightly or unattended): real agy sessions on the
   # cheapest Gemini model through Runtime.start_session/2, the installed agy
-  # through the agent shim with the owner's one Antigravity home, warden's
-  # plugin hooks, and Ontic's real /gate and /mcp on a free loopback port.
+  # through the agent shim with the owner's one Antigravity home, and Ontic's
+  # real /gate and /mcp on a free loopback port.
   # The definition's mcpd mount points at a stub MCP server in this test,
   # never the live mcpd, so "mcpd lists no new card" reads as "the stub got
   # no tools/call". The session's TMPDIR is a dir of its own, so the sibling

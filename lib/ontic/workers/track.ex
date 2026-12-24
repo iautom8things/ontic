@@ -19,10 +19,9 @@ defmodule Ontic.Workers.Track do
       watcher also moves a worker to Merged when GitHub reads its PR
       merged (`Ontic.PrWatcher.Poller`), which no event of its own shows
       when the owner merges on GitHub.
-    * The worker's own cleanup when `git worktree remove` of its worktree,
-      `git branch -d` or `-D` of its ticket's branch, or the agentic
-      module's `make worktree-cleanup` of its worktree completes, or a
-      devbox worker's `devbox rm` of its own lane (`Worker.lane/1` of its
+    * The worker's own cleanup when `git worktree remove` or `wt rm` of its
+      worktree, or `git branch -d` or `-D` of its ticket's branch completes,
+      or a devbox worker's `devbox rm` of its own lane (`Worker.lane/1` of its
       ticket), which counts as its worktree removed.
 
   A failed call moves nothing. Whether a stage move is forward is the
@@ -143,9 +142,6 @@ defmodule Ontic.Workers.Track do
       branch_delete?(segment, worker) ->
         [:branch_deleted]
 
-      module_cleanup?(segment, worker) ->
-        [:worktree_removed, :branch_deleted]
-
       true ->
         []
     end
@@ -193,7 +189,7 @@ defmodule Ontic.Workers.Track do
   defp lane_remove?(_segment, _worker), do: false
 
   defp worktree_remove?(segment, %{worktree: worktree}) when is_binary(worktree) do
-    case Regex.run(~r/\bgit\b(?:\s+-C\s+\S+)?\s+worktree\s+remove\b(.*)$/, segment) do
+    case Regex.run(~r/\b(?:git(?:\s+-C\s+\S+)?\s+worktree\s+remove|wt\s+rm)\b(.*)$/, segment) do
       [_, args] -> args |> words() |> Enum.any?(&same_worktree?(&1, worktree))
       nil -> false
     end
@@ -208,26 +204,6 @@ defmodule Ontic.Workers.Track do
 
         Enum.any?(words, &(&1 in ~w(-d -D --delete) or &1 =~ ~r/^-[a-zA-Z]*[dD]/)) and
           ref in words
-
-      nil ->
-        false
-    end
-  end
-
-  # The agentic module's cleanup removes the worktree and deletes its branch,
-  # and exits non-zero unless both are gone.
-  defp module_cleanup?(segment, %{worktree: worktree, ticket_ref: ref}) do
-    case Regex.run(~r/\bmake\b.*\bworktree-cleanup\b(.*)$/, segment) do
-      [_, args] ->
-        Enum.any?(words(args), fn word ->
-          case String.split(word, "=", parts: 2) do
-            [key, value] when key in ["NAME", "DIR"] ->
-              (is_binary(worktree) and same_worktree?(value, worktree)) or value == ref
-
-            _ ->
-              false
-          end
-        end)
 
       nil ->
         false

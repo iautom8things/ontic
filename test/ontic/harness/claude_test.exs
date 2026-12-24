@@ -1319,6 +1319,138 @@ defmodule Ontic.Harness.ClaudeTest do
   @two_block "probe_s3_two_block_turn1.jsonl"
   @slash "probe_s3_slash_turn1.jsonl"
 
+  describe "the gate's PreToolUse callback" do
+    defmodule ProbeGate do
+      @moduledoc false
+      # Answers as the probe's host did: a call that says "denied" is held.
+      def answer(call, context) do
+        send(self(), {:gate, call, context})
+
+        if inspect(call.input) =~ "denied",
+          do: {:deny, "Ontic held this call as h-1."},
+          else: :allow
+      end
+    end
+
+    defmodule BrokenGate do
+      @moduledoc false
+      def answer(%{tool: "Bash"}, _context), do: raise("gate down")
+      def answer(_call, _context), do: exit(:noproc)
+    end
+
+    defp callbacks(probe) do
+      for %{"dir" => "in", "msg" => %{"request" => %{"subtype" => "hook_callback"}} = msg} <-
+            records(probe),
+          do: msg
+    end
+
+    # The answer to each callback, by request id: what the probe's host wrote.
+    defp answers(probe) do
+      for %{"dir" => "out", "msg" => %{"type" => "control_response"} = msg} <- records(probe),
+          into: %{},
+          do: {msg["response"]["request_id"], msg}
+    end
+
+    @tag spec: "ontic.harness.claude.req.gate_callback"
+    @tag spec: "ontic.harness.claude.scn.callback_answers"
+    test "the handshake registers it, and Claude's Bash and MCP calls, a script's included, get the recorded answers" do
+      put_env(Claude, gate: ProbeGate)
+
+      for {probe, permission} <- [
+            {"probe_hook_callback.jsonl", :ask},
+            {"probe_hook_callback_cm.jsonl", :run_free}
+          ] do
+        {[init], state} =
+          launch(%{permission: permission, mcpd_mounts: ["probe"]}) |> Claude.handshake()
+
+        assert %{"msg" => registered} =
+                 Enum.find(records(probe), &(&1["dir"] == "out" and &1["msg"]["request_id"]))
+
+        assert Jason.decode!(IO.iodata_to_binary(init)) == registered
+
+        callbacks = callbacks(probe)
+        tools = for %{"request" => %{"input" => input}} <- callbacks, do: input["tool_name"]
+        assert tools == ["Bash", "Bash", "mcp__probe__echo", "mcp__probe__echo"]
+
+        for msg <- callbacks do
+          assert {[], [reply], ^state} = feed([Jason.encode!(msg)], state)
+          assert reply == answers(probe)[msg["request_id"]]
+          assert_received {:gate, call, %{cwd: "/private/tmp/hook-probe/run"}}
+          assert call.tool_use_id == msg["request"]["tool_use_id"]
+        end
+      end
+    end
+
+    @tag spec: "ontic.harness.claude.req.gate_callback"
+    @tag spec: "ontic.runtime.floor.harness_reach"
+    test "a live ask-me session answers it itself: a delete outside the roots is held, and the turn goes on",
+         %{seeded: _s} do
+      [init | _] =
+        Enum.filter(claude_lines("turn_text_tool.jsonl"), &(&1 =~ ~s("subtype":"init")))
+
+      result = Enum.find(claude_lines("turn_text_tool.jsonl"), &(&1 =~ ~s("type":"result")))
+
+      callback = %{
+        "type" => "control_request",
+        "request_id" => "hook_1",
+        "request" => %{
+          "subtype" => "hook_callback",
+          "callback_id" => "ontic_gate",
+          "input" => %{
+            "tool_name" => "Bash",
+            "tool_input" => %{"command" => "rm -rf /Users/example/dev/home/other"},
+            "tool_use_id" => "toolu_hook_1",
+            "cwd" => "/Users/example/dev/home"
+          }
+        }
+      }
+
+      turn = [
+        out_record(),
+        in_record(Jason.decode!(init)),
+        in_record(callback),
+        out_record(),
+        in_record(Jason.decode!(result))
+      ]
+
+      log = fake_claude!(script!(init_exchange() ++ turn))
+      id = start!(agent!(%{}))
+      say!(id, "m-1", "Clean up.")
+      await_event(id, {:turn_done, _})
+
+      assert [%{kind: :tool, class: :delete, status: :pending} = hold] =
+               Repo.all(from h in Ontic.Holds.Hold, where: h.session_id == ^id)
+
+      assert [%{"request_id" => "hook_1", "response" => %{"hookSpecificOutput" => output}}] =
+               for(%{"type" => "control_response"} = r <- stdin(log), do: r["response"])
+
+      assert output["permissionDecision"] == "deny"
+      assert output["permissionDecisionReason"] == Ontic.Holds.held_text(hold)
+    end
+
+    @tag spec: "ontic.harness.claude.req.gate_callback"
+    @tag spec: "ontic.harness.claude.scn.callback_gate_fails"
+    test "a gate that fails leaves no call waiting: Run free goes on, and ask mode denies" do
+      put_env(Claude, gate: BrokenGate)
+      lines = Enum.map(callbacks("probe_hook_callback.jsonl"), &Jason.encode!/1)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        {[], replies, _state} = feed(lines, state(%{permission: :run_free}))
+        assert [%{}, %{}, %{}, %{}] = bodies = Enum.map(replies, & &1["response"]["response"])
+        assert Enum.uniq(bodies) == [%{}]
+
+        {[], replies, _state} = feed(lines, state())
+
+        for reply <- replies do
+          assert %{"permissionDecision" => "deny", "permissionDecisionReason" => reason} =
+                   reply["response"]["response"]["hookSpecificOutput"]
+
+          assert reason == "Ontic's gate could not check this call, so it did not run."
+        end
+      end)
+    end
+  end
+
   describe "handshake reports" do
     @tag spec: "ontic.harness.claude.req.handshake_reports"
     @tag spec: "ontic.runtime.session.req.mcp_before_first_turn"

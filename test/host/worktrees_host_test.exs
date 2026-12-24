@@ -1,10 +1,18 @@
-defmodule Ontic.Host.WorktreesHostTest do
-  # Ontic.Worktrees with the real git and make on homebox (make gates-host),
-  # in temp repos with no remote. HOME is the tier's tmp HOME, so git reads
-  # no user config; each commit names its author on the command line.
-  use ExUnit.Case, async: false
+Code.require_file("../ontic/worktrees/fixtures.exs", __DIR__)
+Code.require_file("../ontic/workers/helpers.exs", __DIR__)
 
-  alias Ontic.Worktrees
+defmodule Ontic.Host.WorktreesHostTest do
+  # Ontic.Worktrees with the real git, and the real wt where the host has
+  # it (make gates-host), in temp repos with no remote. HOME is the tier's
+  # tmp HOME, so git reads no user config; each commit names its author on
+  # the command line. Sessions run on the fake harness.
+  use Ontic.RuntimeCase, async: false
+
+  import Ontic.WorkersHelpers, only: [boards!: 1]
+  import Ontic.WorktreeFixtures, only: [made!: 2, project!: 1]
+
+  alias Ontic.{Repo, Threads, Workers, Worktrees}
+  alias Ontic.Sessions.Session
 
   @moduletag :host
   @moduletag timeout: 180_000
@@ -64,11 +72,9 @@ defmodule Ontic.Host.WorktreesHostTest do
     end)
   end
 
-  @tag spec: "ontic.workers.worktree_by_repo_workflow"
+  @tag spec: "ontic.workers.worktree_made_by_wt_or_git"
   @tag spec: "ontic.workers.scenario.git_fallback_on_host"
-  @tag spec: "ontic.workers.scenario.make_module_on_host"
-  test "worktrees fall back to git worktree add without the module and use make worktree-new when vendored",
-       %{root: root} do
+  test "without wt, git worktree add makes the worktree once", %{root: root} do
     demo = repo!(root, "demo", %{"README.md" => "demo\n"})
     path = Path.join(root, "demo-ont-12")
 
@@ -77,57 +83,102 @@ defmodule Ontic.Host.WorktreesHostTest do
     assert Worktrees.registered(demo, "ont-12") == path
     assert Worktrees.ensure(demo, "ont-12") == {:ok, path}
     assert length(worktrees(demo)) == 2
-
-    module = Ontic.TestHost.worktree_mk()
-
-    demo2 =
-      repo!(root, "demo2", %{
-        "Makefile" => "include make/worktree.mk\n",
-        "make/worktree.mk" => File.read!(module),
-        "README.md" => "demo2\n"
-      })
-
-    assert {:ok, mod_path} = Worktrees.ensure(demo2, "ont-13")
-    assert mod_path == Path.join(root, "demo2-ont-13")
-    assert {mod_path, "refs/heads/ont-13"} in worktrees(demo2)
   end
 
-  @tag spec: "ontic.workers.failed_setup_cleans_up"
-  @tag spec: "ontic.workers.stack_only_when_needed"
-  @tag :capture_log
-  test "a failed bootstrap goes through the module's own cleanup, and STACK=0 skips the bootstrap",
-       %{
-         root: root
-       } do
-    module = Ontic.TestHost.worktree_mk()
+  @wt System.find_executable("wt")
 
-    # The host-shell profile's bootstrap syntax-checks every shell script,
-    # so one broken script fails it after the worktree exists.
-    demo3 =
-      repo!(root, "demo3", %{
-        "Makefile" => "include make/worktree.mk\n",
-        "make/worktree.mk" => File.read!(module),
-        "bin/broken.sh" => "#!/bin/bash\nif then\n"
-      })
+  # wt keeps what it puts away under its HOME.
+  defp real_wt!(home) do
+    Ontic.TestEnv.put(Worktrees,
+      env: [{"HOME", home}, {"PATH", "#{Path.dirname(@wt)}:/usr/bin:/bin"}]
+    )
+  end
 
-    path = Path.join(root, "demo3-ont-14")
+  @tag spec: "ontic.workers.worktree_made_by_wt_or_git"
+  @tag spec: "ontic.worktrees.put_away"
+  @tag spec: "ontic.workers.scenario.wt_on_host"
+  if is_nil(@wt), do: @tag(skip: "no wt on this host")
 
-    assert {:error, message} = Worktrees.ensure(demo3, "ont-14")
+  test "wt makes a worktree, puts it away and brings it back with its branch and files", %{
+    root: root
+  } do
+    real_wt!(root)
+    demo = repo!(root, "demo", %{"README.md" => "demo\n"})
+    path = Path.join(root, "demo-ont-13")
 
-    # git prints "Preparing worktree" on stderr before the bootstrap runs; the
-    # bootstrap's syntax error reaches stdout after it, and the error quotes it.
-    assert message =~
-             ~r/^Setting up the worktree with the repo's stack failed, so Ontic removed the worktree and its branch\. The setup's last line was “bin\/broken\.sh: line 2: [^”]+”\.$/u
+    assert Worktrees.ensure(demo, "ont-13") == {:ok, path}
+    git!(path, ["checkout", "-q", "-b", "fix/other"])
+    File.write!(Path.join(path, "notes.txt"), "mine\n")
 
-    refute Enum.any?(worktrees(demo3), fn {p, _branch} -> p == path end)
+    # wt leaves a worktree somebody used today.
+    assert :ok = Worktrees.sweep(demo)
+    assert File.dir?(path)
+
+    assert :ok = Worktrees.remove(path)
+    refute File.exists?(path)
+    assert [%{path: ^demo}] = Worktrees.Inventory.list(demo)
+
+    assert :ok = Worktrees.bring_back(path, demo, "ont-13")
+    assert {path, "refs/heads/fix/other"} in worktrees(demo)
+    assert File.read!(Path.join(path, "notes.txt")) == "mine\n"
+
+    # Nothing was put away this time, so it is made again from the branch given.
+    git!(demo, ["worktree", "remove", "--force", path])
+    assert :ok = Worktrees.bring_back(path, demo, "ont-13")
+    assert {path, "refs/heads/ont-13"} in worktrees(demo)
+    refute File.exists?(Path.join(path, "notes.txt"))
+  end
+
+  @tag spec: "ontic.worktrees.bound_launch"
+  @tag spec: "ontic.worktrees.scenario.detached_thread_wakes"
+  if is_nil(@wt), do: @tag(skip: "no wt on this host")
+
+  test "a thread in a detached worktree starts again on its commit after wt put it away", %{
+    root: root
+  } do
+    real_wt!(root)
+    demo = repo!(root, "demo", %{"README.md" => "demo\n"})
+    %{project: project, pm: pm} = project!(demo)
+
+    {:ok, path} = Worktrees.ensure(demo, "ont-14")
+    git!(path, ["checkout", "-q", "--detach"])
+    git!(path, ["commit", "-q", "--allow-empty", "-m", "on no branch"])
+    head = git!(path, ["rev-parse", "HEAD"])
+
+    made!(project, path)
+    {:ok, thread} = Threads.create_in_worktree(project, path, %{}, by: :owner)
+    assert thread.worktree_branch == nil
+
+    assert :ok = Worktrees.remove(path)
     refute File.exists?(path)
 
-    assert {_, 1} =
-             System.cmd("git", ["show-ref", "--verify", "--quiet", "refs/heads/ont-14"],
-               cd: demo3
-             )
+    id = start!(pm, thread_id: thread.id)
+    assert Repo.get!(Session, id).cwd == path
+    assert {path, nil} in worktrees(demo)
+    assert git!(path, ["rev-parse", "HEAD"]) == head
+  end
 
-    assert Worktrees.ensure(demo3, "ont-14", stack: false) == {:ok, path}
-    assert {path, "refs/heads/ont-14"} in worktrees(demo3)
+  @tag spec: "ontic.workers.worktree_made_by_wt_or_git"
+  @tag spec: "ontic.workers.scenario.switched_branch_comes_back"
+  if is_nil(@wt), do: @tag(skip: "no wt on this host")
+
+  test "a ticket's worker started again gets the branch its agent had switched to" do
+    %{root: root, boards: %{"triage" => repo}} =
+      boards!(%{"triage" => [project: "triage", tickets: ["ont-15"]]})
+
+    real_wt!(root)
+
+    assert {:ok, %{worktree: path}} = Workers.start(Workers.owner(), "ont-15")
+    assert {path, "refs/heads/ont-15"} in worktrees(repo)
+    git!(path, ["checkout", "-q", "-b", "fix/other"])
+    File.write!(Path.join(path, "notes.txt"), "mine\n")
+
+    assert {:ok, _} = Workers.stop(Workers.owner(), "ont-15")
+    assert :ok = Worktrees.remove(path)
+    refute File.exists?(path)
+
+    assert {:ok, %{worktree: ^path}} = Workers.start(Workers.owner(), "ont-15")
+    assert {path, "refs/heads/fix/other"} in worktrees(repo)
+    assert File.read!(Path.join(path, "notes.txt")) == "mine\n"
   end
 end

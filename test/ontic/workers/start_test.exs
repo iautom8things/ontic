@@ -44,7 +44,7 @@ defmodule Ontic.Workers.StartTest do
     cap!(1)
     Workers.promote()
     assert %{status: :failed, session_id: nil, error: "Peer policy" <> _} = worker!(ref)
-    assert calls(t.log, "git") ++ calls(t.log, "make") == []
+    assert calls(t.log, "git") == []
   end
 
   @tag spec: "ontic.ontology.req.runtime_impact"
@@ -76,7 +76,7 @@ defmodule Ontic.Workers.StartTest do
     Workers.promote()
     assert %{status: :failed, session_id: nil, error: error} = worker!(ref)
     assert error =~ "agreement"
-    assert calls(t.log, "git") ++ calls(t.log, "make") == []
+    assert calls(t.log, "git") == []
   end
 
   @tag spec: "ontic.workers.work_profile_default"
@@ -179,7 +179,7 @@ defmodule Ontic.Workers.StartTest do
     replacement = Ontic.Bw.TicketKey.claim!(board, "swap-1", false)
     refute replacement.board_uuid == original.id
     refute replacement.worker_ref == handle
-    assert calls(t.log, "git") ++ calls(t.log, "make") == []
+    assert calls(t.log, "git") == []
   end
 
   @tag spec: "ontic.worktrees.board_identity"
@@ -198,7 +198,7 @@ defmodule Ontic.Workers.StartTest do
     cap!(1)
     assert {:tool_error, message} = call!(bearer, "workers.start", %{"ticket_ref" => "bw-11"})
     assert message =~ "Ambiguous"
-    assert calls(t.log, "git") ++ calls(t.log, "make") == []
+    assert calls(t.log, "git") == []
     refute Workers.get("bw-11")
 
     left = start_worker!(bearer, "bw-11", %{"board" => t.boards["left"] <> "/"})
@@ -342,7 +342,7 @@ defmodule Ontic.Workers.StartTest do
 
     assert {:tool_error, message} = call!(bearer, "workers.start", %{"ticket_ref" => "zz-1"})
     assert message =~ "zz-1"
-    assert calls(t.log, "make") ++ calls(t.log, "git") == []
+    assert calls(t.log, "git") == []
     refute Enum.any?(calls(t.log, "bw"), &(&1.args =~ scratch))
     refute Repo.exists?(from w in Worker, where: w.ticket_ref == "zz-1")
     refute Repo.exists?(from x in Session, where: x.ticket_ref == "zz-1")
@@ -441,26 +441,12 @@ defmodule Ontic.Workers.StartTest do
              start_worker!(bearer, "bw-5t1", %{"harness" => "claude"})
 
     assert {count(Session), count(Worker)} == {sessions, workers}
-    assert calls(t.log, "make") ++ calls(t.log, "git") == []
+    assert calls(t.log, "git") == []
     assert length(FakeHarness.starts(harness_log)) == starts
     assert worker_session("bw-9k1").id == s_w1
   end
 
-  @tag spec: "ontic.workers.worktree_by_repo_workflow"
-  @tag spec: "ontic.workers.scenario.make_workflow"
-  test "a repo with make/worktree.mk gets make worktree-new in its primary checkout", %{
-    bearer: bearer
-  } do
-    t = boards!(%{"triage" => [project: "triage", make: true, tickets: ["bw-9k1"]]})
-    start_worker!(bearer, "bw-9k1")
-
-    triage = t.boards["triage"]
-    assert [%{cwd: ^triage, args: "worktree-new BRANCH=bw-9k1"}] = calls(t.log, "make")
-    assert calls(t.log, "git") == []
-    assert worker_session("bw-9k1").cwd == Path.join(t.root, "triage-bw-9k1")
-  end
-
-  @tag spec: "ontic.workers.worktree_by_repo_workflow"
+  @tag spec: "ontic.workers.worktree_made_by_wt_or_git"
   @tag spec: "ontic.workers.scenario.reuse_after_stop"
   test "a stopped worker's registered worktree is reused and no command runs", %{bearer: bearer} do
     t = boards!(%{"triage" => [project: "triage", tickets: ["bw-9k1"]]})
@@ -476,28 +462,28 @@ defmodule Ontic.Workers.StartTest do
     %{"session_id" => second} = start_worker!(bearer, "bw-9k1")
 
     assert second != first
-    assert calls(t.log, "make") ++ calls(t.log, "git") == []
+    assert calls(t.log, "git") == []
     assert Repo.get!(Session, second).cwd == path
   end
 
-  @tag spec: "ontic.workers.worktree_by_repo_workflow"
+  @tag spec: "ontic.workers.worktree_made_by_wt_or_git"
   @tag spec: "ontic.workers.scenario.worktree_command_fails"
   test "a worktree command that fails says so in words, logs the command and its status, and writes nothing",
        %{
          bearer: bearer
        } do
     boards!(%{
-      "triage" => [project: "triage", make: true, tickets: ~w(bw-7q2 bw-9k1 bw-3m8 bw-2x8)]
+      "triage" => [project: "triage", tickets: ~w(bw-7q2 bw-9k1 bw-3m8 bw-2x8)]
     })
 
     for ref <- ~w(bw-7q2 bw-9k1 bw-3m8), do: start_worker!(bearer, ref)
-    fake_env!([{"FAKE_MAKE_EXIT", "2"}])
+    fake_env!([{"FAKE_GIT_EXIT", "128"}])
 
     {result, log} =
       with_log(fn -> call!(bearer, "workers.start", %{"ticket_ref" => "bw-2x8"}) end)
 
     assert {:tool_error, "Ontic could not make the worktree."} = result
-    assert log =~ "make worktree-new ended with exit status 2"
+    assert log =~ "git worktree add ended with exit status 128"
     refute Repo.exists?(from x in Session, where: x.ticket_ref == "bw-2x8")
     assert worker!("bw-2x8").status == :failed
     assert worker!("bw-2x8").error == "Ontic could not make the worktree."
@@ -540,7 +526,7 @@ defmodule Ontic.Workers.StartTest do
     assert {:tool_error, "Work profiles never run personal projects."} =
              call!(bearer, "workers.start", Map.put(target, "profile", "personal"))
 
-    assert calls(t.log, "make") ++ calls(t.log, "git") == []
+    assert calls(t.log, "git") == []
     refute File.exists?(Path.join(t.root, "agent-env-ae-4k2"))
     assert counts.() == before
 

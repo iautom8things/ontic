@@ -86,6 +86,10 @@ config :ontic, Ontic.Bw, impl: Ontic.Bw.Forbidden
 # on the PATH it gives through Ontic.TestEnv.put/2.
 config :ontic, Ontic.Usage, env: [{"PATH", ""}]
 
+# Worktree commands see the system's git and no wt from the shell that runs
+# the tests; a test that wants one puts its own PATH here.
+config :ontic, Ontic.Worktrees, env: [{"PATH", "/usr/bin:/bin"}]
+
 # A project's Worktrees tab reads each worktree's status from an in-memory
 # stub, so no test forks git status; a test sets answers with
 # Ontic.TestEnv.put/2 (ontic.worktrees.status).

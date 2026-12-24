@@ -1,10 +1,15 @@
 #!/bin/sh
 # A fake git for the worker tests, logged like the fake bw.
 #
-#   worktree add -b B PATH  exits FAKE_GIT_EXIT when set; otherwise makes
-#                           PATH and registers it as git would
+#   worktree add -b B PATH  makes PATH and registers it as git would, for a
+#   worktree add PATH B     new branch or one that exists. With
+#                           FAKE_GIT_READY_FILE set it touches that file and
+#                           waits for FAKE_GIT_WAIT_FILE; with FAKE_GIT_EXIT
+#                           set it then prints FAKE_GIT_SAYS and exits so,
+#                           having made nothing
 #   worktree remove --force PATH
 #                           removes PATH and its registration
+#   worktree prune          exits 0 and is not logged
 #   anything else           exits 0
 log() {
   [ -n "${FAKE_TOOLS_LOG:-}" ] && printf '%s\t%s\t%s\n' "$(basename "$0")" "$(pwd -P)" "$*" >>"$FAKE_TOOLS_LOG"
@@ -21,10 +26,21 @@ register() {
   printf 'gitdir: %s/.git/worktrees/%s\n' "$1" "$name" >"$3/.git"
 }
 
+[ "$1 $2" = "worktree prune" ] && exit 0
 log "$@"
 if [ "$1" = "worktree" ] && [ "$2" = "add" ]; then
-  [ -n "${FAKE_GIT_EXIT:-}" ] && exit "$FAKE_GIT_EXIT"
-  register "$(pwd -P)" "$4" "$5"
+  if [ -n "${FAKE_GIT_READY_FILE:-}" ]; then
+    touch "$FAKE_GIT_READY_FILE"
+    while [ ! -f "$FAKE_GIT_WAIT_FILE" ]; do sleep 0.02; done
+  fi
+  if [ -n "${FAKE_GIT_EXIT:-}" ]; then
+    echo "${FAKE_GIT_SAYS:-}" >&2
+    exit "$FAKE_GIT_EXIT"
+  fi
+  case "$3" in
+    -b) register "$(pwd -P)" "$4" "$5" ;;
+    *) register "$(pwd -P)" "$4" "$3" ;;
+  esac
 fi
 if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then
   for path; do :; done

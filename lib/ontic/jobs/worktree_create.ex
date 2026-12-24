@@ -1,10 +1,11 @@
 defmodule Ontic.Jobs.WorktreeCreate do
   @moduledoc """
   Makes the new worktree a thread is bound to (ontic.worktrees.async_create),
-  so no page waits on git or the repo's stack. `Ontic.Threads.create_in_worktree/3`
+  so no page waits on git or a build. `Ontic.Threads.create_in_worktree/3`
   inserts it with the pending thread, in one transaction. It runs
-  `Ontic.Worktrees.ensure/3` with `new: true`, then marks the thread ready
-  with the path, or failed with the setup's words, and broadcasts
+  `Ontic.Worktrees.ensure_detailed/3` with `new: true`, then marks the thread
+  ready with the path and any problem the setup named, or failed with the
+  setup's words, and broadcasts
   `{:thread_worktree, thread_id, state}` on `Ontic.Threads.worktree_topic/1`
   for the thread's project.
 
@@ -85,13 +86,16 @@ defmodule Ontic.Jobs.WorktreeCreate do
   end
 
   @impl Oban.Worker
-  def perform(
-        %Oban.Job{args: %{"thread_id" => id, "repo" => repo, "branch" => branch} = args} = job
-      ) do
+  def perform(%Oban.Job{args: %{"thread_id" => id, "repo" => repo, "branch" => branch}} = job) do
     case Threads.get(id) do
       %{worktree_state: :pending} = thread ->
         try do
-          result = Worktrees.ensure(repo, branch, stack: Map.get(args, "stack", false), new: true)
+          result =
+            case Worktrees.ensure_detailed(repo, branch, new: true) do
+              {:ok, path, meta} -> {:ok, path, meta[:setup_log]}
+              {:error, message, _meta} -> {:error, message}
+            end
+
           {:ok, _thread} = Threads.worktree_made(thread, result)
           :ok
         rescue

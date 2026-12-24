@@ -42,9 +42,11 @@ defmodule Ontic.Agents.HouseLinesTest do
              "Code work on a bw ticket goes to `workers_start`. So does a one-off job or work on a repo with no bw board: pass the brief as `prompt` with its `repo` or `project`."
 
     assert workers =~
-             "Prefer `workers_start` as the primary path for isolated code work (it handles stack-less worktrees and Docker fallback automatically); inspect failures with `workers_read` or retry with `stack: false` before falling back."
+             "Prefer `workers_start` as the primary path for isolated code work; inspect failures with `workers_read` before falling back."
 
     assert workers =~ "Call `workers_read` to inspect live worker output"
+    assert workers =~ "Give a pull request one reviewer and one round."
+    refute HouseLines.text(["helpers.*"]) =~ "one reviewer and one round"
 
     refute workers =~ "Do not serialize full `make gates`"
     refute workers =~ "Typing into another session"

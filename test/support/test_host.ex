@@ -13,7 +13,4 @@ defmodule Ontic.TestHost do
 
   @doc "The work login's profile name in the real registries."
   def work_profile, do: System.get_env("ONTIC_TEST_WORK_PROFILE", "work")
-
-  @doc "The shared worktree make module, which has no default."
-  def worktree_mk, do: System.fetch_env!("ONTIC_TEST_WORKTREE_MK")
 end

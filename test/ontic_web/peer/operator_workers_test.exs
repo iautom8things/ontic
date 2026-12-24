@@ -173,7 +173,7 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
              post("operator-key", "start_now", %{"ticket_ref" => handle}) |> json_response(422)
 
     assert %{status: :failed, worktree: nil} = worker!(handle)
-    assert calls(t.log, "git") ++ calls(t.log, "make") == []
+    assert calls(t.log, "git") == []
   end
 
   @tag spec: ["ontic.workers.remote_operator", "ontic.domains.req.remote_operator_launch"]

@@ -1,7 +1,7 @@
 defmodule Ontic.Workers.LivePmE2ETest do
   # The PM starts two workers end to end (make e2e on homebox): a real
   # haiku PM through Runtime.start_session/2 and the installed claude behind
-  # its agent shim, the owner's personal profile with warden's hooks, Ontic's
+  # its agent shim, the owner's personal profile, Ontic's
   # /mcp and /gate on a free loopback port, the real bw on a scratch board
   # in a temp repo with no remote, and the real git for the worktrees.
   # HOME is the tier's tmp HOME; the claude profile reads the real one.

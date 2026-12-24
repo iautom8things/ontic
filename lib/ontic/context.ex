@@ -80,6 +80,7 @@ defmodule Ontic.Context do
         Enum.any?(handoff.carried, &(&1 == "### Session checkpoint"))
 
     history = [
+      setup_section(Keyword.get(opts, :worktree_problem)),
       since_section(Since.build(agent, now, domain, thread_id, previous: previous)),
       handoff_section(handoff),
       previous && [previous_line(previous, grants)]
@@ -109,6 +110,11 @@ defmodule Ontic.Context do
 
     {render, handoff}
   end
+
+  defp setup_section(nil), do: nil
+
+  defp setup_section(problem),
+    do: ["## Worktree setup", "Making your worktree reported a problem: #{problem}"]
 
   @doc false
   def wrap(sections) do

@@ -109,7 +109,7 @@ defmodule Ontic.Runtime.LivePermissionTest do
   @tag spec: "ontic.runtime.floor.live_permission"
   @tag spec: "ontic.runtime.floor.one_time_allowance"
   @tag spec: "ontic.harness.claude.req.can_use_tool"
-  test "Claude gate-answered after the switch answers a call warden's hook checked from that check: an approved rm runs once, and a held one opens no second hold" do
+  test "Claude gate-answered after the switch answers a call the callback checked from that check: an approved rm runs once, and a held one opens no second hold" do
     %{agent: agent} = env_pm!()
     id = start!(agent)
     await_event(id, {:session_started, _})
@@ -117,8 +117,8 @@ defmodule Ontic.Runtime.LivePermissionTest do
     rm = %{tool: "Bash", input: %{"command" => @outside_rm}, cwd: row.cwd}
     state = claude_gate_answered!(id, row.cwd)
 
-    # warden's hook held the rm, the owner approved it, and the retry passed the
-    # hook on that allowance before Claude asked about it.
+    # The callback held the rm, the owner approved it, and the retry passed the
+    # callback on that allowance before Claude asked about it.
     assert {:hold, _} = Gate.check(row, Map.put(rm, :tool_use_id, "toolu_1"))
     [held] = tool_holds()
     {:ok, _} = Holds.approve(:owner, held)
@@ -127,12 +127,74 @@ defmodule Ontic.Runtime.LivePermissionTest do
     assert {"allow", state} = can_use_tool(state, "req-2", "toolu_2", @outside_rm)
     assert [%Hold{status: :approved, used_at: %DateTime{}}] = tool_holds()
 
-    # With the allowance spent, the hook's check of the next rm opens a hold.
-    # A hook that timed out after that check lets Claude ask anyway: the
-    # recorded hold denies, and no second hold opens.
+    # With the allowance spent, the callback's check of the next rm opens a
+    # hold. Claude asking anyway reads the recorded hold, and no second hold
+    # opens.
     assert {:hold, _} = Gate.check(row, Map.put(rm, :tool_use_id, "toolu_3"))
     assert {"deny", _state} = can_use_tool(state, "req-3", "toolu_3", @outside_rm)
     assert [%Hold{status: :approved}, %Hold{status: :pending}] = tool_holds()
+  end
+
+  @tag spec: "ontic.runtime.floor.harness_reach"
+  @tag spec: "ontic.runtime.floor.scenario.one_call_checked_twice"
+  @tag spec: "ontic.harness.claude.req.gate_callback"
+  test "a Claude call the gate gets from the callback and from a host's hook opens one hold and spends one allowance" do
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    row = Rows.get(id)
+    state = claude_state!(id, row.cwd)
+    posted = &%{"tool" => "Bash", "command" => @outside_rm, "cwd" => row.cwd, "tool_use_id" => &1}
+
+    assert {:deny, held} = callback(state, "toolu_1", @outside_rm, row.cwd)
+    [hold] = tool_holds()
+    assert held == Holds.held_text(hold)
+    assert {:hold, "This call is already held." <> _} = Gate.check(row, posted.("toolu_1"))
+    assert [%Hold{status: :pending}] = tool_holds()
+
+    {:ok, _} = Holds.approve(:owner, hold)
+
+    # Claude runs its hooks side by side, so the two checks can race.
+    checks =
+      for check <- [
+            fn -> callback(state, "toolu_2", @outside_rm, row.cwd) end,
+            fn -> row |> Gate.check(posted.("toolu_2")) |> elem(0) end
+          ],
+          do: Task.async(check)
+
+    assert Task.await_many(checks) == [:allow, :allow]
+    assert [%Hold{status: :approved, used_at: %DateTime{}}] = tool_holds()
+
+    # The next rm is a new call, so it is held again.
+    assert {:deny, _held} = callback(state, "toolu_3", @outside_rm, row.cwd)
+    assert [%Hold{status: :approved}, %Hold{status: :pending}] = tool_holds()
+  end
+
+  # What Ontic answers Claude's PreToolUse callback for a Bash command.
+  defp callback(state, tool_use_id, command, cwd) do
+    request =
+      Jason.encode!(%{
+        "type" => "control_request",
+        "request_id" => "hook-" <> tool_use_id,
+        "request" => %{
+          "subtype" => "hook_callback",
+          "callback_id" => "ontic_gate",
+          "tool_use_id" => tool_use_id,
+          "input" => %{
+            "tool_name" => "Bash",
+            "tool_input" => %{"command" => command},
+            "tool_use_id" => tool_use_id,
+            "cwd" => cwd
+          }
+        }
+      })
+
+    {[], [reply], _state} = Claude.handle_line(request, state)
+
+    case reply |> IO.iodata_to_binary() |> Jason.decode!() |> get_in(["response", "response"]) do
+      answer when answer == %{} -> :allow
+      %{"hookSpecificOutput" => output} -> {:deny, output["permissionDecisionReason"]}
+    end
   end
 
   defp tool_holds, do: Repo.all(from h in Hold, where: h.kind == :tool, order_by: h.n)
@@ -140,24 +202,27 @@ defmodule Ontic.Runtime.LivePermissionTest do
   # A Claude harness state for live session `session_id` that started ask-me
   # and went gate-answered, as the owner's Run free takes it.
   defp claude_gate_answered!(session_id, cwd) do
-    state =
-      %Launch{
-        session_id: session_id,
-        harness: :claude,
-        executable: "/shims/claude",
-        argv: [],
-        env: [],
-        cwd: cwd,
-        profile: "work",
-        profile_home: "/tmp/claude-work",
-        permission: :ask,
-        mcpd_mounts: []
-      }
-      |> Claude.handshake()
-      |> elem(1)
+    {:write, _line, state} =
+      Claude.command({:permission_mode, :gate_answered}, claude_state!(session_id, cwd))
 
-    {:write, _line, state} = Claude.command({:permission_mode, :gate_answered}, state)
     state
+  end
+
+  defp claude_state!(session_id, cwd) do
+    %Launch{
+      session_id: session_id,
+      harness: :claude,
+      executable: "/shims/claude",
+      argv: [],
+      env: [],
+      cwd: cwd,
+      profile: "work",
+      profile_home: "/tmp/claude-work",
+      permission: :ask,
+      mcpd_mounts: []
+    }
+    |> Claude.handshake()
+    |> elem(1)
   end
 
   # Claude's can_use_tool for a Bash command; the behavior Ontic answered.

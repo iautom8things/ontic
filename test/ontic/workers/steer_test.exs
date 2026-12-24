@@ -299,16 +299,14 @@ defmodule Ontic.Workers.SteerTest do
       status: :started,
       session_id: early_session.id,
       stage: :working,
-      setup_degraded: "docker_unavailable",
-      setup_log: "Hint: Docker daemon is not running."
+      setup_log: "mix deps.get failed: no route to host"
     })
 
     assert {:ok, %{"workers" => [early_row]}} =
              call!(bearer, "workers.status", %{"ticket_ref" => "bw-3m8"})
 
     assert early_row["state"] == "ended_early"
-    assert early_row["setup_degraded"] == "docker_unavailable"
-    assert early_row["setup_log"] =~ "Docker daemon is not running"
+    assert early_row["setup_log"] =~ "mix deps.get failed"
 
     # Failed-to-start worker exposes setup_log via workers.read.
     insert_worker!(%{
@@ -318,7 +316,7 @@ defmodule Ontic.Workers.SteerTest do
       project_id: s.triage.id,
       status: :failed,
       error: "Setting up the worktree failed.",
-      setup_log: "make: *** [worktree-new] Error 2"
+      setup_log: "fatal: Error 2"
     })
 
     assert {:ok, failed_read} = call!(bearer, "workers.read", %{"ticket_ref" => "bw-7q2"})

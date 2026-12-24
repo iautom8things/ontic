@@ -9,7 +9,7 @@ defmodule Ontic.WorktreesTest do
 
   setup do: Ontic.TestEnv.mark_async()
 
-  @tag spec: "ontic.workers.worktree_by_repo_workflow"
+  @tag spec: "ontic.workers.worktree_made_by_wt_or_git"
   test "worktree commands use the repo tools and leave the release behind" do
     root = Ontic.TestTmp.dir!("release")
     erts = Path.join(root, "erts-16.2/bin")

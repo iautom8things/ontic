@@ -10,8 +10,8 @@ defmodule OnticWeb.Peer.AgentController do
   provenance only.
 
     * `POST /peer/v1/agent/workers/start` - a worker on `ticket_ref`, or
-      on an ad-hoc brief (`prompt` with `repo`, `project`, `title`, `name`,
-      `stack`), as `workers.start` takes them. A work key reads no
+      on an ad-hoc brief (`prompt` with `repo`, `project`, `title`,
+      `name`), as `workers.start` takes them. A work key reads no
       personal board or repo (`Ontic.Bw.scope/1`).
     * `GET /peer/v1/agent/workers/status` - every worker, or `ticket_ref`'s;
       a work key sees work workers only.
@@ -58,9 +58,7 @@ defmodule OnticWeb.Peer.AgentController do
   def start(conn, params) do
     caller = Workers.remote_caller(actor(conn))
 
-    run =
-      for(key <- @run, do: {String.to_existing_atom(key), text(params[key])}) ++
-        [stack: stack(params["stack"])]
+    run = for key <- @run, do: {String.to_existing_atom(key), text(params[key])}
 
     case {params["mode"], text(params["ticket_ref"]), text(params["prompt"])} do
       {mode, ref, nil} when mode in [nil, "ticket"] and is_binary(ref) ->
@@ -258,9 +256,4 @@ defmodule OnticWeb.Peer.AgentController do
   end
 
   defp text(_value), do: nil
-
-  defp stack(value) when is_boolean(value), do: value
-  defp stack("true"), do: true
-  defp stack("false"), do: false
-  defp stack(_value), do: nil
 end

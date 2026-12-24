@@ -10,25 +10,9 @@ defmodule Ontic.Ops.Key do
   every request, an empty bearer included.
   """
 
-  @max_key_bytes 4096
-
   @doc "Where the key lives."
   @spec path() :: Path.t()
   def path, do: Path.join(Ontic.Paths.config_dir(), "ops.key")
-
-  @doc """
-  Computes an HMAC-SHA256 digest of `message` using the trimmed contents of
-  `ops.key`, returning `{:ok, digest}` or `:error` when `ops.key` is missing,
-  unreadable, empty, oversized, or not a regular file (matching warden's key
-  loader). The raw key never leaves this module.
-  """
-  @spec hmac_sha256(iodata()) :: {:ok, binary()} | :error
-  def hmac_sha256(message) do
-    case read_regular() do
-      {:ok, key} -> {:ok, :crypto.mac(:hmac, :sha256, key, message)}
-      :error -> :error
-    end
-  end
 
   @doc """
   `:ok` when the request's Authorization headers carry the ops key as a
@@ -41,19 +25,6 @@ defmodule Ontic.Ops.Key do
       if Plug.Crypto.secure_compare(presented, key),
         do: :ok,
         else: {:error, "wrong ops bearer"}
-    end
-  end
-
-  defp read_regular do
-    file_path = path()
-
-    with {:ok, %File.Stat{type: :regular, size: size}} when size > 0 and size <= @max_key_bytes <-
-           File.lstat(file_path),
-         {:ok, contents} when byte_size(contents) <= @max_key_bytes <- File.read(file_path),
-         trimmed when byte_size(trimmed) > 0 <- String.trim(contents) do
-      {:ok, trimmed}
-    else
-      _ -> :error
     end
   end
 

@@ -37,7 +37,7 @@ defmodule OnticWeb.Peer.OperatorController do
   `Ontic.Runtime.start_session/2` and this machine's domain rule, cap and
   one-worker rule. A start takes `ticket_ref`, or a brief (`mode` prompt,
   `prompt`, `repo`, `project`, `title`, `name`), with `harness`, `model`,
-  `profile`, `target`, `stack` and `anyway` (past the cross-host
+  `profile`, `target` and `anyway` (past the cross-host
   duplicate check). A Retry that names no pair runs on the pair this
   machine's own Retry offers first (`OnticWeb.ThreadLive.Thread.retry/2`),
   never the one that ended, and its answer names it as `pair`. Each
@@ -126,7 +126,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
     run =
       for(key <- @run, do: {String.to_existing_atom(key), text(params[key])}) ++
-        [stack: stack(params["stack"]), anyway: params["anyway"] in [true, "true"]]
+        [anyway: params["anyway"] in [true, "true"]]
 
     case {params["mode"], text(params["ticket_ref"]), text(params["prompt"])} do
       {mode, ref, nil} when mode in [nil, "ticket"] and is_binary(ref) ->
@@ -226,11 +226,6 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp text(_value), do: nil
-
-  defp stack(value) when is_boolean(value), do: value
-  defp stack("true"), do: true
-  defp stack("false"), do: false
-  defp stack(_value), do: nil
 
   ## PR Watches
 

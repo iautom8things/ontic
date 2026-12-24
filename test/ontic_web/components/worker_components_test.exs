@@ -233,11 +233,11 @@ defmodule OnticWeb.WorkerComponentsTest do
   end
 
   @tag spec: "ontic.workers.worker_object"
-  test "setup_degraded renders a visible top-level notice on /workers cards outside More details" do
+  test "a problem the worktree's setup named shows on a started worker's card" do
     view = %{
       worker: %Ontic.Workers.Worker{
         ticket_ref: "bw-deg-1",
-        title: "Fallback without Docker",
+        title: "Report on Docker",
         repo: "org/repo",
         mode: :ticket,
         target: :local,
@@ -245,7 +245,7 @@ defmodule OnticWeb.WorkerComponentsTest do
         harness: :claude,
         stage: :working,
         status: :started,
-        setup_degraded: "docker_unavailable",
+        setup_log: "mix deps.get failed: no route to host",
         session_ids: [],
         inserted_at: DateTime.utc_now(),
         started_at: DateTime.utc_now()
@@ -279,15 +279,15 @@ defmodule OnticWeb.WorkerComponentsTest do
 
     html = doc(render_component(&WorkerComponents.worker_object/1, view: view, cap: 4))
 
-    assert LazyHTML.query(html, "#worker-bw-deg-1-setup-degraded") |> LazyHTML.text() =~
-             "Worktree only, Docker unavailable"
+    assert LazyHTML.query(html, "#worker-bw-deg-1-setup-problem") |> LazyHTML.text() =~
+             "Its worktree setup reported a problem: mix deps.get failed: no route to host"
 
     # Must NOT be buried inside collapsed <details> More details, and stays
     # on the phone row as a hold or a failure does.
-    assert LazyHTML.query(html, "#worker-bw-deg-1-more #worker-bw-deg-1-setup-degraded")
+    assert LazyHTML.query(html, "#worker-bw-deg-1-more #worker-bw-deg-1-setup-problem")
            |> Enum.empty?()
 
-    refute LazyHTML.query(html, "#worker-bw-deg-1-setup-degraded[class*='max-desk:hidden']")
+    refute LazyHTML.query(html, "#worker-bw-deg-1-setup-problem[class*='max-desk:hidden']")
            |> Enum.any?()
   end
 end

@@ -1143,7 +1143,7 @@ defmodule Ontic.Fleet.Remote do
   `:stop`, `:start_now` or `:retry`, as `POST
   /peer/v1/operator/workers/<action>` with `body` (`ticket_ref`, or a
   brief's `mode`, `prompt`, `repo`, `project`, `title` and `name`, and
-  `harness`, `model`, `profile`, `target`, `stack` and `anyway`), within 5
+  `harness`, `model`, `profile`, `target` and `anyway`), within 5
   seconds and never retried. Nil values stay out of the body.
 
   Answers `{:ok, answer}`, the peer's `Ontic.Workers` answer with string
