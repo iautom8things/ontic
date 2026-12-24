@@ -2,6 +2,16 @@ These instructions are for agents that change code; a project manager reads them
 
 Ontic is a Phoenix / LiveView Elixir application. Keep changes focused, additive, and verified with targeted tests.
 
+## Public repository
+
+This repository is public. A push publishes every commit it carries, including files a later commit removes.
+
+- Before the first push, rename a worker branch to `type/slug`, such as `fix/thread-scroll`: `git branch -m fix/thread-scroll`. The repository refuses `ont-*` and `adhoc-*` branches.
+- Keep ticket ids, ticket links, local paths, host names and private screenshots out of commits, branch names, tags, PR titles, PR bodies and PR comments. Say what changed and why in words an outside reader can follow.
+- Put the PR link on the ticket. Never put the ticket on the PR.
+- Never run `bw init` in this checkout. It creates a ticket branch here, and tickets live on a private board.
+- If a push hook refuses a commit, fix that commit and push again. Never pass `--no-verify`. A later commit that removes the text still publishes it.
+
 ## UI changes
 
 - Before any UI change, read `docs/design/STYLE.md`. Its rules are orders: tokens and contrast floors, shared components (`OnticWeb.Components.Controls`, `OnticWeb.CoreComponents`, `OnticWeb.HarnessComponents`), identity marks, and copy.

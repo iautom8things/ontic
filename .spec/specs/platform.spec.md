@@ -60,12 +60,11 @@ summary: >-
   file server once and reports it on /healthz.
 surface:
   - lib/ontic/compat/host_defaults.ex
-  - packaging/audit_public.py
   - .github/workflows/ci.yml
   - packaging/build_paths.py
-  - packaging/export_public.py
   - packaging/cold_trial.py
-  - packaging/test_public.py
+  - packaging/verify.py
+  - test/host/test_packaging.py
   - config/config.exs
   - lib/ontic/paths.ex
   - lib/ontic/env.ex
@@ -106,28 +105,19 @@ decisions:
 ```yaml spec-requirements
 - id: ontic.platform.public_distribution
   statement: >-
-    Source exports shall read HEAD, carry its public host defaults, tests and
-    specs, and exclude operator files and the private overlay. Strict audit rejects missing notices or guides,
-    private identifiers, unexpected media and unreviewed built-in scanner hits
-    without printing matched content. Optional history checks cover author and
-    committer identities, paths and messages. An export must compile without
-    warnings and pass migration, literal, fixture and starter checks.
-    The export carries the CI workflow, which runs the same lints and the full
-    precommit suite in shards, and the release workflow, which builds the
-    checkout when the exporter is absent. A private copy of the repository runs
-    CI only by hand. Before a push, the audit can check every commit it carries:
-    changed files, messages, identities and the branch or tag name.
-    The export defaults to Starter, the built-in scanner and no hidden skills.
+    The public repository shall hold the source, its public host defaults,
+    tests and specs, and no operator files. CI runs the lints, the packaging
+    tests and the full precommit suite in shards on every pull request and on
+    main. A private copy of the repository runs CI only by hand. The release
+    workflow builds the checkout it runs on.
+    The source defaults to Starter, the built-in scanner and no hidden skills.
     Public mix setup builds pinned Beadwork, reconciles the instance before
     seeding and issues the first owner code. Verify setup on a fresh socket-only
     database. A contributor can claim ownership, sign in and create a local
-    board without host tools. A fixed SOURCE_DATE_EPOCH fixes both commit dates.
-    Release builds consume the audited snapshot and omit build account paths
-    from Linux runtime tools, libraries and generated modules. Archive checks
-    distinguish reviewed upstream credits and binary strings from private
-    defaults without exempting other content in the same files. Release
-    verification rejects account paths, builder names and private keys in both
-    archives before signing. The audit also reads the published update tarball.
+    board without host tools. Release builds take SOURCE_DATE_EPOCH from the
+    commit and omit build account paths from Linux runtime tools, libraries and
+    generated modules. Release verification rejects account paths, builder
+    names and private keys in both archives before signing.
     Cold trials shall verify the signed archive and use disposable homes,
     bundled PostgreSQL 17 and local repositories. Time unpack, healthy boot,
     owner claim through authenticated Home, board readability and a cited
@@ -798,11 +788,11 @@ decisions:
   covers:
     - ontic.platform.public_distribution
   given:
-    - a private checkout with legacy hosts
+    - a release built from the public source
   when:
-    - the maintainer exports the public source and times twenty installs
+    - the maintainer times twenty installs
   then:
-    - the snapshot uses neutral owner and profile settings and passes strict audit
+    - each install starts with neutral owner and profile settings
     - every trial recovers its confirmed decision from the project brief
 - id: ontic.platform.scenario.paths_follow_config
   covers:
