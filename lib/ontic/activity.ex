@@ -220,7 +220,7 @@ defmodule Ontic.Activity do
             status.waiting status.agents status.workers status.sessions status.since status.project status.instances
             workers.status workers.start workers.stop workers.message workers.propose bw.list bw.show bw.create
             bw.update bw.label bw.comment bw.close bw.reopen bw.dep bw.history conversations.read archive.search archive.read_chunk sources.read
-            sources.refresh sources.propose_list projects.create projects.update agents.create
+            sources.search sources.refresh sources.propose_list projects.create projects.update agents.create
             agents.update agents.restore_version look.set_tokens look.tokens candidates.propose
             candidates.standing thread.show_file watches.create watches.list watches.cancel
             pr.watch pr.unwatch pr.status helpers.council
@@ -808,6 +808,16 @@ defmodule Ontic.Activity do
       target: source,
       clause: "read a source",
       many: "read %n sources"
+    )
+  end
+
+  defp describe({:ontic, "sources.search"}, input, _raw) do
+    base(:source, :source, "Searched Slack", "Searching Slack", "hero-document-text-micro",
+      prep: "for",
+      target: quote_query(query(input)),
+      noun: "matches",
+      clause: "searched Slack",
+      many: "searched Slack %n times"
     )
   end
 

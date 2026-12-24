@@ -164,7 +164,8 @@ defmodule Ontic.ActivityTest do
           {"ontology.search", "ontology_search", %{"q" => "poller"}},
           {"helpers.ask", "helpers_ask", %{"brief" => "Check it.", "harness" => "antigravity"}},
           {"look.set_tokens", "look_set_tokens", %{}},
-          {"archive.read_chunk", "archive_read_chunk", %{"chunk" => 0}}
+          {"archive.read_chunk", "archive_read_chunk", %{"chunk" => 0}},
+          {"sources.search", "sources_search", %{"q" => "poller"}}
         ] do
       stored = Activity.call("mcp__ontic__" <> dotted, input)
 

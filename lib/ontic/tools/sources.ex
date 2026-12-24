@@ -7,6 +7,10 @@ defmodule Ontic.Tools.Sources do
       (ontic.domains.req.scoped_reads): a file only under an approved
       artifact location. Jira reads run only for a session on a work
       profile.
+    * `sources.search` searches the Slack channels on a project's approved
+      list live and stores nothing (ontic.backfill.sources_search_live). Its
+      message names each channel it could not search ahead of the count, so
+      a failed search never reads as no match.
     * `sources.refresh` adds what is newer than each approved source's
       high-water mark and reports it; only a session's call runs it
       (ontic.backfill.refresh_on_ask_only). Its message names each source
@@ -44,6 +48,19 @@ defmodule Ontic.Tools.Sources do
           "path" =>
             str("A .md, .txt or .vtt file's absolute path, under an approved artifact location.")
         }
+      ),
+      tool(
+        "sources.search",
+        "Search the Slack channels on a project's approved source list, live, with Slack's own search. Nothing is stored. Each match shows only the first 160 characters of its message, so the words you searched for may not be in the text: cut says when there is more. To read a match in full, call sources.read with kind slack and its channel, ts and thread_ts. Leave ts out to read its whole thread. Use the few plain words the message would hold.",
+        %{
+          "q" => str("The words to look for. in: is ignored; use channel."),
+          "project" => str("The project's slug or id. Default: this session's project."),
+          "channel" =>
+            str("Search only this channel, by the id it has on the list. Default: all of them."),
+          "before" => str("Only messages before this date, such as 2026-12-04."),
+          "after" => str("Only messages after this date, such as 2026-12-04.")
+        },
+        ["q"]
       ),
       tool(
         "sources.refresh",
@@ -88,6 +105,16 @@ defmodule Ontic.Tools.Sources do
 
     with {:ok, read} <- Sources.read(spec, scope: ctx.scope, profile: ctx.session.profile) do
       {:ok, Map.put(read, :message, "Read live; nothing was stored.")}
+    end
+  end
+
+  def call("sources.search", args, ctx) do
+    opts = for key <- [:channel, :before, :after], do: {key, optional(args, "#{key}")}
+
+    with {:ok, q} <- required(args, "q"),
+         {:ok, project} <- project(ctx, args),
+         {:ok, found} <- Sources.search(project, q, opts) do
+      {:ok, Map.put(found, :message, search_message(found))}
     end
   end
 
@@ -154,14 +181,29 @@ defmodule Ontic.Tools.Sources do
     end
   end
 
-  defp refresh_message(%{added: added, failed: failed}) do
-    failures =
-      case length(failed) do
-        0 -> []
-        1 -> ["1 source failed:"]
-        n -> ["#{n} sources failed:"]
+  defp search_message(%{matches: matches, total: total, failed: failed}) do
+    count =
+      case {length(matches), failed} do
+        {0, []} ->
+          ["No message matched."]
+
+        {0, _failed} ->
+          []
+
+        {n, _failed} when n < total ->
+          ["#{n} of #{total} matches. Narrow the search for the rest."]
+
+        {1, _failed} ->
+          ["1 match."]
+
+        {n, _failed} ->
+          ["#{n} matches."]
       end
 
+    Enum.join(failure_lines(failed) ++ count, "\n")
+  end
+
+  defp refresh_message(%{added: added, failed: failed}) do
     news =
       case {length(added), failed} do
         {0, []} -> ["Nothing new since the last look."]
@@ -170,10 +212,16 @@ defmodule Ontic.Tools.Sources do
         {n, _failed} -> ["#{n} new sources."]
       end
 
-    Enum.join(
-      failures ++ Enum.map(failed, &"#{&1.source}: #{Render.error(&1.reason)}") ++ news,
-      "\n"
-    )
+    Enum.join(failure_lines(failed) ++ news, "\n")
+  end
+
+  defp failure_lines([]), do: []
+
+  defp failure_lines(failed) do
+    heading =
+      if match?([_], failed), do: "1 source failed:", else: "#{length(failed)} sources failed:"
+
+    [heading | Enum.map(failed, &"#{&1.source}: #{Render.error(&1.reason)}")]
   end
 
   defp project(%Context{} = ctx, args) do

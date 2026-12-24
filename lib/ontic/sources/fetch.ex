@@ -174,6 +174,94 @@ defmodule Ontic.Sources.Fetch do
   defp reply?(%{thread_ts: thread_ts, ts: ts}), do: is_binary(thread_ts) and thread_ts != ts
   defp reply?(_message), do: false
 
+  @search_page 20
+
+  # A search row's permalink names its channel's id, and its thread's ts
+  # when the message is a reply.
+  @permalink ~r{^https://[^/\s]+/archives/([CDG][A-Z0-9]+)/p\d+(?:\?(?:\S*&)?thread_ts=(\d+\.\d+))?}
+
+  # How mcpd cuts a row's text: its first 159 characters and an ellipsis.
+  @search_text 160
+
+  @type match :: %{
+          ts: String.t(),
+          thread_ts: String.t() | nil,
+          user: String.t(),
+          text: String.t(),
+          cut: boolean(),
+          link: String.t()
+        }
+
+  @doc """
+  Slack's own search for `query` in the conversation with the id `channel`:
+  the first #{@search_page} matches in Slack's order, and how many there are
+  in all. Options `:before` and `:after` are ISO dates.
+
+  The filter is written `<#ID>`. Slack answers a bare id with no results
+  and no error. The filter only narrows the search: a row counts only when
+  the channel id in its permalink is `channel`, whatever the query holds.
+  When Slack returned messages and none of them count, the search fails
+  rather than read as no match. Slack also answers no results and no error
+  for an id it does not know, so a search with none reads the channel's
+  newest message, and an error there fails the search. A rate limit answers
+  `{:error, {:rate_limited, why}}`.
+  """
+  @spec slack_search(String.t(), String.t(), keyword()) ::
+          {:ok, [match()], non_neg_integer()}
+          | {:error, String.t() | {:rate_limited, String.t()}}
+  def slack_search(channel, query, opts \\ []) do
+    args =
+      %{
+        "search_query" => query,
+        "filter_in_channel" => "<##{channel}>",
+        "filter_date_before" => opts[:before],
+        "filter_date_after" => opts[:after],
+        "limit" => @search_page
+      }
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
+
+    with {:ok, text} <- "slack_search_messages" |> call(args) |> rate_limited(),
+         {:ok, total, returned} <- search_counts(text),
+         :ok <- if(returned == 0, do: readable(channel), else: :ok) do
+      case search_rows(text, channel) do
+        [] when returned > 0 ->
+          {:error, "Slack's search returned messages, but none that name this channel."}
+
+        rows ->
+          {:ok, rows, max(total - (returned - length(rows)), length(rows))}
+      end
+    end
+  end
+
+  defp readable(channel) do
+    args = %{"channel_id" => channel, "limit" => 1}
+
+    with {:ok, _text} <- "slack_conversations_history" |> call(args) |> rate_limited(), do: :ok
+  end
+
+  defp search_counts(text) do
+    case Regex.run(~r/^search\.messages .*total=(\d+) returned=(\d+)/, text) do
+      [_, total, returned] -> {:ok, String.to_integer(total), String.to_integer(returned)}
+      nil -> {:error, "Ontic could not read the answer from Slack's search."}
+    end
+  end
+
+  # One row per match: ts, #channel, @user, text and permalink.
+  defp search_rows(text, channel) do
+    for line <- String.split(text, "\n"),
+        [ts, _name, user, text, link] <- [String.split(line, "\t")],
+        [_, ^channel | thread] <- [Regex.run(@permalink, link)] do
+      %{
+        ts: ts,
+        thread_ts: List.first(thread),
+        user: String.trim_leading(user, "@"),
+        text: text,
+        cut: String.length(text) == @search_text and String.ends_with?(text, "…"),
+        link: link
+      }
+    end
+  end
+
   @rate_limited ~r/rate_limited|ratelimited|\b429\b/i
 
   # mcpd retries a 429 once after Slack's Retry-After; a second one comes
