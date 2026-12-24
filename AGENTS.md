@@ -2,6 +2,14 @@ These instructions are for agents that change code; a project manager reads them
 
 Ontic is a Phoenix / LiveView Elixir application. Keep changes focused, additive, and verified with targeted tests.
 
+## UI changes
+
+- Before any UI change, read `docs/design/STYLE.md`. Its rules are orders: tokens and contrast floors, shared components (`OnticWeb.Components.Controls`, `OnticWeb.CoreComponents`, `OnticWeb.HarnessComponents`), identity marks, and copy.
+- Register new color pairs in `Ontic.Look.Pairs` with their floor in the same PR.
+- Use `<.page width={:read | :work | :wide}>`, `<.empty_state>`, `<.failure>` (brings Diagnose), `<.sheet width={:panel}>` for definition lists/pickers, `<.row_menus>` for scannable lists, `<.filter_bar>` / `<.picker>` / `<.time_field>` (no native `<select>` or `type="time"`), and `Ontic.Stamp` (24-hour clock, never AM/PM).
+- Put object action rows in `<.object_card>`'s actions slot (small buttons, at most one non-tertiary, `text-meta` vs `text-body` title). Home draws each waiting item once (folded as its row, open as its object in place).
+- Verify screenshots light + dark at 1440 and 390 px (including open sheets/popovers) and run `mix test test/lint test/ontic/look`. When the owner flags a UI nit, fix it and add a Lessons entry, rule, shared component, and lint check.
+
 ## Public repository
 
 This repository is public. A push publishes every commit it carries, including files a later commit removes.
@@ -11,14 +19,6 @@ This repository is public. A push publishes every commit it carries, including f
 - Put the PR link on the ticket. Never put the ticket on the PR.
 - Never run `bw init` in this checkout. It creates a ticket branch here, and tickets live on a private board.
 - If a push hook refuses a commit, fix that commit and push again. Never pass `--no-verify`. A later commit that removes the text still publishes it.
-
-## UI changes
-
-- Before any UI change, read `docs/design/STYLE.md`. Its rules are orders: tokens and contrast floors, shared components (`OnticWeb.Components.Controls`, `OnticWeb.CoreComponents`, `OnticWeb.HarnessComponents`), identity marks, and copy.
-- Register new color pairs in `Ontic.Look.Pairs` with their floor in the same PR.
-- Use `<.page width={:read | :work | :wide}>`, `<.empty_state>`, `<.failure>` (brings Diagnose), `<.sheet width={:panel}>` for definition lists/pickers, `<.row_menus>` for scannable lists, `<.filter_bar>` / `<.picker>` / `<.time_field>` (no native `<select>` or `type="time"`), and `Ontic.Stamp` (24-hour clock, never AM/PM).
-- Put object action rows in `<.object_card>`'s actions slot (small buttons, at most one non-tertiary, `text-meta` vs `text-body` title). Home draws each waiting item once (folded as its row, open as its object in place).
-- Verify screenshots light + dark at 1440 and 390 px (including open sheets/popovers) and run `mix test test/lint test/ontic/look`. When the owner flags a UI nit, fix it and add a Lessons entry, rule, shared component, and lint check.
 
 ## Test suite rules (enforced by `mix ontic.lint.tests`)
 
