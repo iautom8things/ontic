@@ -89,10 +89,6 @@ overrides:
     code: change/uncovered_file
     severity: info
     reason: "The OTP application callback; every test runs under the tree it starts, and test/lint/test_children_test.exs asserts which children that tree holds in test."
-  - file: lib/ontic/repo.ex
-    code: change/uncovered_file
-    severity: info
-    reason: "The Ecto repo module; test/lint/repo_defaults_test.exs reads its migration defaults and test/lint/db_setup_host_test.exs migrates a scratch ontic_prod through it."
   - file: lib/ontic/mailer.ex
     code: change/uncovered_file
     severity: info

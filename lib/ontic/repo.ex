@@ -3,6 +3,62 @@ defmodule Ontic.Repo do
     otp_app: :ontic,
     adapter: Ecto.Adapters.Postgres
 
+  require Logger
+
+  # Logs an outermost transaction whose function runs for `:slow_transaction_ms`
+  # or more. A nested one is part of its outer one's time.
+  @impl true
+  def prepare_transaction(fun, opts) when is_function(fun) do
+    if in_transaction?(), do: {fun, opts}, else: {timed(fun), opts}
+  end
+
+  def prepare_transaction(multi, opts), do: {multi, opts}
+
+  defp timed(fun) do
+    {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
+
+    if is_function(fun, 1),
+      do: fn repo -> measure(fn -> fun.(repo) end, fun, stack) end,
+      else: fn -> measure(fun, fun, stack) end
+  end
+
+  # `after` runs on a rollback too, which throws.
+  defp measure(run, fun, stack) do
+    started = System.monotonic_time(:millisecond)
+
+    try do
+      run.()
+    after
+      ms = System.monotonic_time(:millisecond) - started
+
+      if ms >= Ontic.Env.get(:slow_transaction_ms, 100) do
+        Logger.info("slow transaction: #{ms} ms in #{opener(fun)}#{callers(stack)}")
+      end
+    end
+  end
+
+  # The stack misses a function that opens the transaction as its last call, so
+  # name the function the caller passed. `transaction/2` and `Ontic.Ledger` wrap
+  # it in a closure of their own, which holds it in its environment.
+  defp opener(fun) do
+    info = Function.info(fun)
+    inner = info[:module] in [__MODULE__, Ontic.Ledger] && Enum.find(info[:env], &is_function/1)
+
+    if inner,
+      do: opener(inner),
+      else: Exception.format_mfa(info[:module], info[:name], info[:arity])
+  end
+
+  defp callers(stack) do
+    frames =
+      for {module, _, _, _} = frame <- stack,
+          module not in [__MODULE__, Ontic.Ledger],
+          String.starts_with?(Atom.to_string(module), "Elixir.Ontic"),
+          do: Exception.format_stacktrace_entry(frame)
+
+    if frames == [], do: "", else: ", called from " <> Enum.join(Enum.take(frames, 3), " < ")
+  end
+
   defp scoped(key) do
     case Ontic.Env.async_owner() do
       nil -> key
