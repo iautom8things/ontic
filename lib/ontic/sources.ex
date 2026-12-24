@@ -21,6 +21,8 @@ defmodule Ontic.Sources do
       missing (ontic.domains.req.scoped_reads), and a file is read only
       under an approved artifact location, so no read reaches a transcript,
       the archive or a key file.
+    * `search/3` - Slack's own search over the channels on a project's
+      approved list, which stores nothing (ontic.backfill.sources_search_live).
     * `refresh/2` - adds a sources row for each item newer than the
       source's high-water mark in `source_marks` and moves the mark
       (ontic.backfill.refresh_on_ask_only), Slack thread replies included.
@@ -685,6 +687,141 @@ defmodule Ontic.Sources do
     0..min(3, byte_size(text))
     |> Enum.map(&binary_part(text, 0, byte_size(text) - &1))
     |> Enum.find(text, &String.valid?/1)
+  end
+
+  ## Search
+
+  @search_channels 10
+  @search_matches 40
+
+  @doc """
+  Searches the Slack channels on the project's approved source list for
+  `query`, live through Slack's own search, and stores nothing. Options:
+
+    * `:channel` - the id of one listed channel to search alone.
+    * `:before`, `:after` - ISO dates.
+
+  Each channel is one search, in list order, and one with no match is read
+  once to tell it from a channel Slack does not know. Matches are taken in
+  turn, each in Slack's order, #{@search_matches} at most, so one busy
+  channel does not crowd out the rest. A list with more than
+  #{@search_channels} channels needs `:channel`. The query's own `in:`
+  terms are dropped, and a match counts only when its permalink names the
+  channel searched (`Ontic.Sources.Fetch.slack_search/3`).
+
+  Returns `{:ok, %{matches:, total:, failed:}}`. `failed` names each
+  channel not searched and why. A rate limit stops the search there and
+  keeps what it found.
+  """
+  @spec search(Project.t(), String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
+  def search(%Project{} = project, query, opts \\ []) do
+    with {:ok, query} <- search_query(query),
+         :ok <- search_date("before", opts[:before]),
+         :ok <- search_date("after", opts[:after]),
+         {:ok, channels, unsearchable} <- search_channels(project, opts[:channel]) do
+      {found, failed} = search_each(channels, query, Keyword.take(opts, [:before, :after]))
+
+      {:ok,
+       %{
+         matches: found |> Enum.map(&elem(&1, 0)) |> take_in_turn(),
+         total: found |> Enum.map(&elem(&1, 1)) |> Enum.sum(),
+         failed: unsearchable ++ failed
+       }}
+    end
+  end
+
+  # The query without its own channel filters: in:#name, in:<#ID>,
+  # in:"a name", and the same with a minus.
+  defp search_query(query) do
+    ~r/(?<!\S)-?in:(?:"[^"]*"|<[^>]*>|\S*)/i
+    |> Regex.replace(query, " ")
+    |> String.split()
+    |> case do
+      [] -> {:error, "Name words to search for. Pick a channel with channel, not in:."}
+      words -> {:ok, Enum.join(words, " ")}
+    end
+  end
+
+  defp search_date(_key, nil), do: :ok
+
+  defp search_date(key, date) do
+    case Date.from_iso8601(date) do
+      {:ok, _date} -> :ok
+      {:error, _why} -> {:error, "#{key} must be a date, such as 2026-12-04."}
+    end
+  end
+
+  defp search_channels(project, only) do
+    list = approved_list(project)
+    slack = if list, do: Enum.filter(list.sources, &(&1["kind"] == "slack")), else: []
+    {listed, nameless} = Enum.split_with(slack, &searchable_id/1)
+    channels = Enum.uniq_by(listed, &searchable_id/1)
+
+    cond do
+      slack == [] ->
+        {:error, "#{project.name} has no Slack channel on an approved source list."}
+
+      only != nil ->
+        case Enum.find(channels, &(searchable_id(&1) == only)) do
+          nil -> {:error, "#{only} is not an approved channel. #{channel_choices(channels)}"}
+          channel -> {:ok, [channel], []}
+        end
+
+      length(channels) > @search_channels ->
+        {:error,
+         "The list has #{length(channels)} Slack channels, too many for one search. #{channel_choices(channels)}"}
+
+      true ->
+        reason = "The list has no channel id for it, so it cannot be searched."
+        {:ok, channels, Enum.map(nameless, &%{source: &1["name"], reason: reason})}
+    end
+  end
+
+  # The id a search filters by. An entry with no id can hold it as its name.
+  defp searchable_id(entry) do
+    Enum.find(
+      [entry["id"], entry["name"]],
+      &(is_binary(&1) and &1 =~ ~r/\A[CDG](?=[A-Z0-9]*\d)[A-Z0-9]{8,}\z/)
+    )
+  end
+
+  defp channel_choices([]), do: "No listed channel has an id."
+
+  defp channel_choices(channels) do
+    "Set channel to one of: " <>
+      Enum.map_join(channels, ", ", &"#{searchable_id(&1)} (#{&1["name"]})") <> "."
+  end
+
+  @search_slowed "Slack asked Ontic to slow down. Search again in a minute."
+
+  defp search_each(channels, query, opts) do
+    {found, failed, _limited?} =
+      Enum.reduce(channels, {[], [], false}, fn channel, {found, failed, limited?} ->
+        id = searchable_id(channel)
+
+        case if(limited?, do: :limited, else: Fetch.slack_search(id, query, opts)) do
+          {:ok, rows, total} ->
+            rows = Enum.map(rows, &Map.merge(&1, %{channel: id, title: slack_title(channel)}))
+            {[{rows, total} | found], failed, false}
+
+          {:error, why} when is_binary(why) ->
+            {found, [%{source: channel["name"], reason: why} | failed], false}
+
+          _limited ->
+            {found, [%{source: channel["name"], reason: @search_slowed} | failed], true}
+        end
+      end)
+
+    {Enum.reverse(found), Enum.reverse(failed)}
+  end
+
+  # Every channel's first match, then every channel's second, and so on.
+  defp take_in_turn(channels) do
+    channels
+    |> Enum.flat_map(&Enum.with_index/1)
+    |> Enum.sort_by(&elem(&1, 1))
+    |> Enum.take(@search_matches)
+    |> Enum.map(&elem(&1, 0))
   end
 
   ## Refresh

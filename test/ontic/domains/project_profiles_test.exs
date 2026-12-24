@@ -155,6 +155,7 @@ defmodule Ontic.Domains.ProjectProfilesTest do
         {mod, tool, attrs} <- [
           {Ontic.Tools.Archive, "archive.search", %{"q" => "private"}},
           {Ontic.Tools.Archive, "archive.read_chunk", %{"chunk" => 1}},
+          {Ontic.Tools.Sources, "sources.search", %{"q" => "private"}},
           {Ontic.Tools.Sources, "sources.refresh", %{}},
           {Ontic.Tools.Sources, "sources.propose_list", %{"sources" => []}},
           {Ontic.Tools.Ontology, "ontology.accounts", %{}}

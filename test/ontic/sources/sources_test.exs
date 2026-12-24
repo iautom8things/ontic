@@ -1,7 +1,7 @@
 Code.require_file("../backfill/backfill_helper.exs", __DIR__)
 
 defmodule Ontic.SourcesTest do
-  # The source list a PM proposes and only the owner approves, and the two
+  # The source list a PM proposes and only the owner approves, and the
   # on-demand source tools, against a fake mcpd client.
   use OnticWeb.ConnCase, async: true
 
@@ -135,6 +135,209 @@ defmodule Ontic.SourcesTest do
     assert_received {:mcpd_call, "slack_conversations_replies", _}
     assert rows() == before
     assert Repo.aggregate(Ontic.Ledger.Change, :count) == changes
+  end
+
+  # Slack's search as mcpd prints it: a header, then one row per match.
+  defp found(rows, total \\ nil) do
+    Enum.join(
+      ["search.messages — total=#{total || length(rows)} returned=#{length(rows)}" | rows],
+      "\n"
+    )
+  end
+
+  defp row(channel, ts, text, query \\ "") do
+    link = "https://example.slack.com/archives/#{channel}/p#{String.replace(ts, ".", "")}#{query}"
+    Enum.join([ts, "#some-name", "@U01", text, link], "\t")
+  end
+
+  # Answers each search by the channel its filter names, and each history
+  # read with `history`.
+  defp answer_searches(by_filter, history \\ {:ok, ""}) do
+    put_env(FakeMcpd,
+      test: self(),
+      answer: fn
+        "slack_search_messages", args ->
+          by_filter
+          |> Map.fetch!(args["filter_in_channel"])
+          |> then(&with(t when is_binary(t) <- &1, do: {:ok, t}))
+
+        "slack_conversations_history", _args ->
+          history
+      end
+    )
+  end
+
+  @tag spec: "ontic.backfill.sources_search_live"
+  @tag spec: "ontic.backfill.scn.search_stays_on_list"
+  test "sources.search keeps only rows whose permalink names the listed channel, and writes nothing",
+       %{pm: pm, triage: triage} do
+    approved_sources!(triage, [Enum.at(@five, 0)])
+
+    answer_searches(%{
+      "<#C07TRIAGE>" =>
+        found([
+          row("C07TRIAGE", "1795883400.000400", "the poller moved"),
+          row("C07OTHERS", "1795883401.000400", "OFF-LIST poller"),
+          Enum.join(["1795883402.000400", "#triage", "@U01", "NO-LINK poller", ""], "\t")
+        ])
+    })
+
+    before = rows()
+    changes = Repo.aggregate(Ontic.Ledger.Change, :count)
+
+    assert {:ok, found} =
+             Tools.call(pm, "sources.search", %{
+               "q" => "poller in:#other -in:<#C07TRIAGE> in:\"two words\"",
+               "after" => "2026-11-01"
+             })
+
+    assert [
+             %{channel: "C07TRIAGE", title: "#triage", user: "U01", text: "the poller moved"} =
+               hit
+           ] =
+             found.matches
+
+    assert %{ts: "1795883400.000400", thread_ts: nil, cut: false} = hit
+    assert %{total: 1, failed: [], message: "1 match."} = found
+    assert rows() == before
+    assert Repo.aggregate(Ontic.Ledger.Change, :count) == changes
+
+    # Slack answers a bare channel id with no results and no error.
+    assert_received {:mcpd_call, "slack_search_messages", args}
+
+    assert args == %{
+             "search_query" => "poller",
+             "filter_in_channel" => "<#C07TRIAGE>",
+             "filter_date_after" => "2026-11-01",
+             "limit" => 20
+           }
+  end
+
+  @tag spec: "ontic.backfill.sources_search_live"
+  test "sources.search takes channels in turn, reads a reply's thread and marks a cut message",
+       %{pm: pm, triage: triage} do
+    dm = %{"kind" => "slack", "name" => "Ana Diaz", "id" => "D07ANADIAZ", "reason" => "Asked"}
+    nameless = %{"kind" => "slack", "name" => "triage-old", "reason" => "Named once"}
+    capitals = %{"kind" => "slack", "name" => "DEPLOYMENTS", "reason" => "Not an id"}
+    approved_sources!(triage, [Enum.at(@five, 0), dm, nameless, capitals])
+    long = String.duplicate("x", 159) <> "…"
+
+    answer_searches(%{
+      "<#C07TRIAGE>" =>
+        found(
+          for(n <- 1..20, do: row("C07TRIAGE", "179588340#{rem(n, 10)}.000400", "triage #{n}")),
+          31
+        ),
+      "<#D07ANADIAZ>" =>
+        found([
+          row(
+            "D07ANADIAZ",
+            "1795883500.000400",
+            long,
+            "?thread_ts=1795883400.000400&cid=D07ANADIAZ"
+          )
+        ])
+    })
+
+    assert {:ok, found} = Tools.call(pm, "sources.search", %{"q" => "poller"})
+    assert [%{text: "triage 1"}, reply, %{text: "triage 2"} | _] = found.matches
+    assert %{title: "Ana Diaz", cut: true, thread_ts: "1795883400.000400"} = reply
+    assert [%{source: "triage-old"}, %{source: "DEPLOYMENTS"}] = found.failed
+
+    assert found.message =~
+             ~r/^2 sources failed:\ntriage-old: .+\nDEPLOYMENTS: .+\n21 of 32 matches\./
+
+    assert {:ok, %{matches: [_], failed: []}} =
+             Tools.call(pm, "sources.search", %{"q" => "poller", "channel" => "D07ANADIAZ"})
+  end
+
+  @tag spec: "ontic.backfill.sources_search_live"
+  test "a rate limit keeps the channels already searched and names the rest",
+       %{pm: pm, triage: triage} do
+    third = %{"kind" => "slack", "name" => "#ops", "id" => "C07OPSROOM", "reason" => "Alerts"}
+    approved_sources!(triage, Enum.take(@five, 2) ++ [third])
+
+    answer_searches(%{
+      "<#C07TRIAGE>" => found([row("C07TRIAGE", "1795883400.000400", "the poller moved")]),
+      "<#C07TRIENG>" => {:error, "mcpd's slack_search_messages failed: Error: ratelimited"}
+    })
+
+    assert {:ok, found} = Tools.call(pm, "sources.search", %{"q" => "poller"})
+    assert [%{channel: "C07TRIAGE"}] = found.matches
+    assert Enum.map(found.failed, & &1.source) == ["#triage-eng", "#ops"]
+    assert found.message =~ "Slack asked Ontic to slow down"
+  end
+
+  @tag spec: "ontic.backfill.sources_search_live"
+  test "a search that cannot be trusted reads as failed, never as no match",
+       %{pm: pm, triage: triage} do
+    approved_sources!(triage, Enum.take(@five, 1))
+
+    for text <- [found([row("C07OTHERS", "1795883400.000400", "OFF-LIST")]), "something else"] do
+      answer_searches(%{"<#C07TRIAGE>" => text})
+      assert {:ok, found} = Tools.call(pm, "sources.search", %{"q" => "poller"})
+      assert %{matches: [], total: 0, failed: [%{source: "#triage"}]} = found
+      refute found.message =~ "No message matched"
+      refute inspect(found) =~ "OFF-LIST"
+    end
+
+    answer_searches(%{"<#C07TRIAGE>" => found([])})
+
+    assert {:ok, %{matches: [], message: "No message matched."}} =
+             Tools.call(pm, "sources.search", %{"q" => "poller"})
+  end
+
+  # Slack answers a search in a channel it does not know with no results and
+  # no error. A history read of the same id fails.
+  @tag spec: "ontic.backfill.sources_search_live"
+  test "a search with no results fails when Slack cannot read the channel",
+       %{pm: pm, triage: triage} do
+    approved_sources!(triage, Enum.take(@five, 1))
+    unknown = "mcpd's slack_conversations_history failed: channel_not_found"
+
+    for {why, shown} <- [{unknown, "channel_not_found"}, {"Error: ratelimited", "slow down"}] do
+      answer_searches(%{"<#C07TRIAGE>" => found([])}, {:error, why})
+      assert {:ok, found} = Tools.call(pm, "sources.search", %{"q" => "poller"})
+      assert %{matches: [], total: 0, failed: [%{source: "#triage", reason: reason}]} = found
+      assert reason =~ shown
+      refute found.message =~ "No message matched"
+
+      assert_received {:mcpd_call, "slack_conversations_history",
+                       %{"channel_id" => "C07TRIAGE", "limit" => 1}}
+    end
+  end
+
+  @tag spec: "ontic.backfill.sources_search_live"
+  @tag spec: "ontic.domains.req.scoped_reads"
+  test "sources.search refuses a proposed list, a personal project, an unlisted channel and a long list, and asks Slack nothing",
+       %{pm: pm, triage: triage} do
+    answer_searches(%{})
+    search = &Tools.call(pm, "sources.search", Map.merge(%{"q" => "poller"}, &1))
+
+    {:ok, _proposed} = Sources.propose_list(pm.actor, triage, Enum.take(@five, 2))
+    assert {:error, why} = search.(%{})
+    assert why =~ "has no Slack channel on an approved source list"
+
+    {:ok, env} =
+      Projects.create(:owner, %{name: "Agent environment", slug: "agent-env", domain: :personal})
+
+    approved_sources!(env, Enum.take(@five, 1))
+    assert {:error, why} = search.(%{"project" => env.id})
+    assert why =~ "is visible to this session"
+
+    many =
+      for n <- 10..20,
+          do: %{"kind" => "slack", "name" => "#c#{n}", "id" => "C07CHAN#{n}", "reason" => "One"}
+
+    approved_sources!(triage, many)
+    assert {:error, why} = search.(%{})
+    assert why =~ "The list has 11 Slack channels"
+    assert {:error, why} = search.(%{"channel" => "C07OTHERS"})
+    assert why =~ "C07OTHERS is not an approved channel. Set channel to one of: C07CHAN10 (#c10)"
+
+    assert {:error, _why} = search.(%{"q" => "in:#other"})
+    assert {:error, "before must be a date" <> _} = search.(%{"before" => "last week"})
+    refute_received {:mcpd_call, _tool, _args}
   end
 
   # Row counts of every table in the public schema.

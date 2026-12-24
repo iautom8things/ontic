@@ -168,6 +168,9 @@ decisions:
 - id: ontic.backfill.sources_read_live
   priority: must
   statement: "`sources.read` fetches a Slack, Jira, bw or upload source's text live when called and returns it without storing it: the call inserts no row and commits no change, except that a read naming a sources row counts toward its gone mark: a definite not-found read with the source's own domain goes to `Ontic.Ontology.source_gone/4`, and a successful read of a source with a mark clears it. A work profile or the default work profile on a profileless host can read Jira under `ontic.domains.req.jira_work_only`."
+- id: ontic.backfill.sources_search_live
+  priority: must
+  statement: "`sources.search` (`Sources.search/3`) searches the Slack channels on a project's approved source list live, through mcpd's `slack_search_messages`, and inserts no row and commits no change. The project is read in the session's scope, so a work session cannot name a personal project. A proposed list is not enough. Each listed channel with an id is one search whose channel filter is written `<#ID>`, since Slack answers a bare id with no results and no error. The filter only narrows the search: a match counts only when the channel id in its permalink is the channel searched, and `in:` terms in the query are dropped. An answer that holds messages none of which count fails that channel rather than read as no match. Slack also answers no results and no error for an id it does not know, so a channel with no match is read once through `slack_conversations_history`, and an error there fails that channel. Each match carries its channel, ts, the thread_ts its permalink names, its author, link and the first 160 characters of its message, marked cut when there is more. One call returns 20 matches a channel and 40 in all, the channels taken in turn, over 10 channels at most; a longer list needs `channel`. A channel that could not be searched is named with why, ahead of the count. A rate limit stops the channels after it and keeps what was found."
 - id: ontic.backfill.kind_definitions_in_prompt
   priority: must
   statement: "The extractor prompt lists approved kinds in key order with their definitions, or the approved label when a kind has no definition. Starter prompts and candidate tools use generic examples. Home and Work keep their familiar examples. It explains that pane names mark sessions and that an @ followed by a Slack id names an account. It asks for a person only when the text gives their name. The inbox stamps the prompt \"[Ontic: backfill extractor]\"."
@@ -768,6 +771,16 @@ decisions:
   then:
     - "the response holds READ-LIVE-4410"
     - "the call inserts no row in any table and commits no change"
+- id: ontic.backfill.scn.search_stays_on_list
+  covers:
+    - ontic.backfill.sources_search_live
+  given:
+    - "triage's approved list names #triage (C07TRIAGE), and Slack answers a search with one message from it, one from a channel off the list and one with no permalink"
+  when:
+    - "a Triage PM session on Claude work calls sources.search for 'poller in:#other'"
+  then:
+    - "the call to Slack has the words 'poller' and the channel filter '<#C07TRIAGE>'"
+    - "only the #triage message returns, no row is inserted in any table and no change is committed"
 - id: ontic.backfill.scn.prompt_defines_kinds
   covers:
     - ontic.backfill.kind_definitions_in_prompt
@@ -830,6 +843,7 @@ decisions:
     - ontic.backfill.refresh_scheduled
     - ontic.backfill.slack_sources_titled
     - ontic.backfill.sources_read_live
+    - ontic.backfill.sources_search_live
     - ontic.backfill.merge_skips_retracted
     - ontic.backfill.kind_definitions_in_prompt
     - ontic.backfill.merge_checks_link_kinds
