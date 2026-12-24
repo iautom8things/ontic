@@ -22,7 +22,7 @@ defmodule Ontic.Context.Since do
 
   alias Ontic.Agents.Agent
   alias Ontic.{Context, Projects}
-  alias Ontic.Ontology.{Conflict, Fact}
+  alias Ontic.Ontology.{Conflict, Fact, Resolver}
   alias Ontic.Pending.Item
   alias Ontic.Projects.Project
   alias Ontic.Repo
@@ -148,21 +148,24 @@ defmodule Ontic.Context.Since do
       where(query, [x], field(x, ^field) > ^from and field(x, ^field) <= ^to)
     end
 
+    read = &(&1 |> in_project(project_id, node_ids) |> Context.fact_lines(domain, to))
+
+    lines = fn query ->
+      rows = query |> read.() |> Enum.reject(&activity?/1)
+      Resolver.without_quiet(rows, & &1.fact, standing(rows, read))
+    end
+
     {new_facts, changed, conflicts, workers, pending, quota_turns} =
       Repo.read_many([
         fn ->
           from(f in Fact, as: :fact)
           |> window.(:inserted_at)
-          |> in_project(project_id, node_ids)
-          |> Context.fact_lines(domain, to)
-          |> Enum.reject(&activity?/1)
+          |> lines.()
         end,
         fn ->
           from(f in Fact, as: :fact, where: f.status == :replaced or f.agent_changed)
           |> window.(:updated_at)
-          |> in_project(project_id, node_ids)
-          |> Context.fact_lines(domain, to)
-          |> Enum.reject(&activity?/1)
+          |> lines.()
         end,
         fn -> conflicts(from(c in Conflict) |> window.(:inserted_at), project_id, domain, to) end,
         fn ->
@@ -199,10 +202,22 @@ defmodule Ontic.Context.Since do
     }
   end
 
+  # Everything that stands about the decisions in `rows`, also from before
+  # the window.
+  defp standing(rows, read) do
+    case for(%{kind: "decision", subject_id: id} <- rows, uniq: true, do: id) do
+      [] ->
+        []
+
+      ids ->
+        read.(from f in Fact, as: :fact, where: f.subject_id in ^ids and f.status != :replaced)
+    end
+  end
+
   defp activity?(row) do
-    Ontic.Ontology.Resolver.quiet?(row.fact) or row.predicate == "belongs_to" or
+    row.predicate == "belongs_to" or
       (row.predicate == "status" and row.value_text in ["accepted", "active"]) or
-      Ontic.Ontology.Resolver.activity?(row.kind, row.fact)
+      Resolver.activity?(row.kind, row.fact)
   end
 
   # A project's facts: those it concerns and those about its node or its

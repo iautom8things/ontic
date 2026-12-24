@@ -77,6 +77,17 @@ defmodule Ontic.Backfill.JobsTest do
              "An @ followed by an id, such as @U0123ABCD, is a Slack account. Name a person only when the text gives the name."
   end
 
+  @tag spec: "ontic.backfill.decision_records_extracted"
+  test "the prompt asks for a decision's record only as the text states it" do
+    prompt = Ontic.Backfill.Prompt.source(%Chunk{source: :slack, target: "#triage"}, [], 1, 1)
+
+    assert prompt =~ "decided_by (node, many)"
+    assert prompt =~ "because (value, many)"
+    assert prompt =~ "supersedes (node, many)"
+    assert prompt =~ "each only when the text states it. Leave out what the text does not state."
+    assert prompt =~ "pass sent_by_agent true. It is information only"
+  end
+
   @tag spec: "ontic.backfill.chunk_status_idempotence"
   @tag spec: "ontic.backfill.scn.done_chunk_skipped"
   test "a job for a done chunk finishes without a session or a candidate", %{triage: triage} do

@@ -117,7 +117,7 @@ defmodule Ontic.Backfill.Candidates do
   @doc """
   Writes one candidate as `actor` for `chunk`. `attrs` takes subject,
   subject_kind, predicate, value, object_kind, from (the item id), valid_from,
-  equivalents and excerpt. Returns `{:ok, candidate}` or `{:error, reason}`,
+  equivalents, excerpt and sent_by_agent. Returns `{:ok, candidate}` or `{:error, reason}`,
   where an archive candidate the screen refused answers
   `{:error, {:archive_text_refused, fields, why}}`.
   """
@@ -158,7 +158,8 @@ defmodule Ontic.Backfill.Candidates do
              equivalents: t[:equivalents] || [],
              excerpt: excerpt(t[:excerpt]),
              archive: archive?,
-             redacted: change.redacted_fields != []
+             redacted: change.redacted_fields != [],
+             sent_by_agent: attrs[:sent_by_agent] == true
            })}
         end,
         texts: texts,

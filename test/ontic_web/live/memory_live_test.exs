@@ -63,6 +63,73 @@ defmodule OnticWeb.MemoryLiveTest do
     {node, fact}
   end
 
+  defp say!(node, predicate, attrs) do
+    {:ok, %{fact: fact}} =
+      Ontology.assert(
+        :owner,
+        Map.merge(attrs, %{subject_id: node.id, predicate: predicate, project_id: node.project_id})
+      )
+
+    fact
+  end
+
+  @tag spec: ["ontic.web.shell.req.memory_place", "ontic.ontology.req.decision_records"]
+  test "Decisions draws who decided, why and what it replaced only when they need a row", %{
+    conn: conn
+  } do
+    project = create_project!(:work)
+    {_node, premise} = assert_fact!(project, value: "One database")
+    {old, old_claim} = assert_fact!(project, kind: "decision", value: "Use Redis", confirm?: true)
+    {new, claim} = assert_fact!(project, kind: "decision", value: "Use Postgres", confirm?: true)
+
+    {:ok, bare} =
+      Ontology.create_node(:owner, %{
+        kind: :decision,
+        name: unique("Bare"),
+        project_id: project.id
+      })
+
+    link = say!(new, "supersedes", %{object_id: old.id})
+    alone = say!(bare, "because", %{value: "Nothing else is known"})
+    shaky = say!(new, "because", %{value: "It is one store", derived_from: [premise.ref]})
+    # More than a page, all newer than the decision's own claim.
+    reasons = for n <- 1..51, do: say!(new, "because", %{value: "Reason #{n}"})
+    reason = List.last(reasons)
+
+    row? = fn view, fact -> has_element?(view, "#fact-row-#{fact.ref}") end
+
+    open = fn query ->
+      {:ok, view, _} = live(conn, "/memory?tab=decisions&project=#{project.id}#{query}")
+      render_async(view)
+      view
+    end
+
+    view = open.("")
+    assert row?.(view, claim) and row?.(view, old_claim) and row?.(view, alone)
+    refute row?.(view, link) or row?.(view, shaky) or row?.(view, reason)
+    refute has_element?(view, "#memory-load-more")
+
+    assert has_element?(view, "#fact-row-#{old_claim.ref}", "Superseded by #{new.name}")
+    refute has_element?(view, "#fact-row-#{claim.ref}", "Superseded by")
+
+    # A filter that leaves the claim out draws no hidden fact in its place.
+    refute row?.(open.("&review=needs_review"), reason)
+
+    # The hidden reason opens from the decision's panel and takes a review there.
+    view |> element("#fact-row-#{claim.ref}") |> render_click()
+    view |> element("#fact-panel a[href*='#{reason.ref}']", reason.value) |> render_click()
+    view |> element("#fact-confirm") |> render_click()
+    assert Repo.reload!(reason).review == :confirmed
+
+    {:ok, _} = Ontology.retract(:owner, premise.id)
+    assert row?.(open.(""), shaky)
+
+    {:ok, _} = Ontology.retract(:owner, claim.id)
+    view = open.("")
+    assert row?.(view, reason)
+    refute has_element?(view, "#fact-row-#{old_claim.ref}", "Superseded by")
+  end
+
   @tag spec: [
          "ontic.web.shell.req.memory_place",
          "ontic.web.project.req.fact_authoring_and_autonomy"

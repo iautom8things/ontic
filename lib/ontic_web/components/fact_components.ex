@@ -437,22 +437,44 @@ defmodule OnticWeb.FactComponents do
           </p>
         </section>
 
-        <section :if={@panel[:decision]} class="mt-5 space-y-2 wrap-anywhere">
-          <h3 class="text-meta font-semibold text-graphite">Applies to</h3>
-          <p>{@panel.decision.applies}</p>
-          <h3 class="text-meta font-semibold text-graphite">What depends on this</h3>
-          <p :if={@panel.decision.dependents == []} class="text-body-sm text-ink-2">
-            No recorded dependencies.
-          </p>
-          <.link
-            :for={{name, href} <- @panel.decision.dependents}
-            patch={href}
-            class="flex min-h-(--o-hit) items-center underline"
-          >
-            {name}
-          </.link>
-          <h3 :if={@panel.decision.reason} class="text-meta font-semibold text-graphite">Why</h3>
-          <p :if={@panel.decision.reason}>{@panel.decision.reason}</p>
+        <section :if={@panel[:decision]} class="mt-5 space-y-5 wrap-anywhere">
+          <div :for={{label, values} <- @panel.decision.record}>
+            <h3 class="text-meta font-semibold text-graphite">{label}</h3>
+            <ul class="-mx-2">
+              <li :for={{value, href} <- values}>
+                <.link
+                  :if={href}
+                  patch={href}
+                  class="flex min-h-(--o-control) items-center gap-2 rounded-md px-2 py-1 text-ink transition-colors duration-(--o-dur-fast) hover:bg-hover max-desk:min-h-(--o-hit)"
+                >
+                  <span class="min-w-0 flex-1">{value}</span>
+                  <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
+                </.link>
+                <p :if={!href} class="px-2 py-1">{value}</p>
+              </li>
+            </ul>
+          </div>
+          <div class="space-y-1">
+            <h3 class="text-meta font-semibold text-graphite">Applies to</h3>
+            <p>{@panel.decision.applies}</p>
+          </div>
+          <div class="space-y-1">
+            <h3 class="text-meta font-semibold text-graphite">What depends on this</h3>
+            <p :if={@panel.decision.dependents == []} class="text-body-sm text-ink-2">
+              No recorded dependencies.
+            </p>
+            <.link
+              :for={{name, href} <- @panel.decision.dependents}
+              patch={href}
+              class="flex min-h-(--o-hit) items-center underline"
+            >
+              {name}
+            </.link>
+          </div>
+          <div :if={@panel.decision.reason} class="space-y-1">
+            <h3 class="text-meta font-semibold text-graphite">Why</h3>
+            <p>{@panel.decision.reason}</p>
+          </div>
         </section>
         <section class="mt-5" aria-labelledby="fact-sources-h">
           <h3
@@ -530,14 +552,14 @@ defmodule OnticWeb.FactComponents do
         </section>
 
         <section
-          :if={@panel.links != [] or @panel[:map_nodes] not in [nil, []]}
+          :if={@panel.links != []}
           id="fact-links"
           class="mt-5"
           aria-labelledby="fact-links-h"
         >
           <h3 id="fact-links-h" class="mb-1.5 text-meta font-semibold text-graphite">
             Links
-            <span :if={@panel.links != []} class="tabular-nums">
+            <span class="tabular-nums">
               {Enum.sum_by(@panel.links, &Map.get(&1, :count, 1))}
             </span>
           </h3>

@@ -1444,6 +1444,7 @@ defmodule OnticWeb.ProjectLive do
           decision:
             if(p.fact.subject.kind_key == "decision" or p.fact.needs_review,
               do: %{
+                record: Facts.record_links(p.record, ref, &href(socket.assigns, %{"fact" => &1})),
                 applies: socket.assigns.project.name,
                 reason: Resolver.reason(p.fact),
                 dependents:
@@ -1483,7 +1484,7 @@ defmodule OnticWeb.ProjectLive do
           links:
             p.neighbors
             |> Facts.name_conversations()
-            |> Enum.reject(&(Map.get(&1, :ref) == ref))
+            |> Facts.other_links(ref)
             |> Enum.map(&link_entry(&1, socket.assigns)),
           map_center: %{label: item.name, glyph: Map.get(glyphs, item.kind_key, :note)},
           map_nodes:

@@ -83,6 +83,23 @@ defmodule Ontic.Ontology.QualifiersTest do
   end
 
   @tag spec: "ontic.ontology.req.statement_qualifiers"
+  test "a note alone never refuses a source, and the fact keeps the note it had",
+       %{zuri: zuri, case_triage: case_triage} do
+    sent = %{"note" => "Sent using Claude"}
+    {:ok, %{fact: fact}} = stakeholder(zuri, case_triage, %{qualifiers: %{"role" => "reviewer"}})
+
+    for {qualifiers, ts} <- [{sent, "4.1"}, {Map.put(sent, "role", "reviewer"), "4.2"}] do
+      assert {:ok, %{fact: %{id: id}, outcome: :merged}} =
+               stakeholder(zuri, case_triage, %{qualifiers: qualifiers, sources: [slack(ts)]})
+
+      assert id == fact.id
+    end
+
+    assert Repo.reload!(fact).qualifiers == %{"role" => "reviewer"}
+    assert Repo.aggregate(from(fs in FactSource, where: fs.fact_id == ^fact.id), :count) == 2
+  end
+
+  @tag spec: "ontic.ontology.req.statement_qualifiers"
   test "replace, a node merge and a combine carry qualifiers without a union", %{
     zuri: zuri,
     case_triage: case_triage,

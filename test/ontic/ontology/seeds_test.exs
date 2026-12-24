@@ -63,4 +63,33 @@ defmodule Ontic.Ontology.SeedsTest do
       assert link_kind.cardinality in [:one, :many]
     end
   end
+
+  @tag spec: "ontic.ontology.req.decision_records"
+  test "an install seeded before the decision predicates gains them on the next run" do
+    {:ok, held} =
+      Ontology.propose_link_kind(:owner, %{
+        key: "note",
+        label: "the install's own note",
+        object: :value,
+        cardinality: :many
+      })
+
+    assert :ok = Ontology.Seeds.run!()
+
+    assert %LinkKind{status: :approved, to_kinds: ["person"], cardinality: :many} =
+             Repo.get_by!(LinkKind, key: "decided_by")
+
+    assert %LinkKind{status: :approved, object: :value, value_type: :text} =
+             Repo.get_by!(LinkKind, key: "because")
+
+    assert %LinkKind{
+             status: :approved,
+             from_kinds: ["decision"],
+             to_kinds: ["decision"],
+             acyclic: true,
+             irreflexive: true
+           } = Repo.get_by!(LinkKind, key: "supersedes")
+
+    assert Repo.reload!(held).label == held.label
+  end
 end

@@ -36,7 +36,11 @@ defmodule Ontic.Backfill.CandidateTools do
           "valid_from" => str("When it became true, ISO 8601, when the text says."),
           "equivalent_to" =>
             strs("Other wordings from the text or candidates.standing that mean the same value."),
-          "excerpt" => str("The words that support it, at most 280 characters.")
+          "excerpt" => str("The words that support it, at most 280 characters."),
+          "sent_by_agent" =>
+            bool(
+              "True when the message carries a marker that an agent sent it for a person, such as 'Sent using Claude'. Information only."
+            )
         },
         ["subject", "subject_kind", "predicate", "value", "from"]
       ),
@@ -71,7 +75,8 @@ defmodule Ontic.Backfill.CandidateTools do
         from: from,
         valid_from: valid_from,
         equivalents: strings(args, "equivalent_to") || [],
-        excerpt: optional(args, "excerpt")
+        excerpt: optional(args, "excerpt"),
+        sent_by_agent: args["sent_by_agent"] == true
       }
 
       case Candidates.propose(ctx.actor, chunk, attrs) do

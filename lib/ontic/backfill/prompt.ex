@@ -105,6 +105,8 @@ defmodule Ontic.Backfill.Prompt do
     For every fact you find, call candidates.propose once: the subject's name and kind, the predicate, and the value (for a predicate that links to a node, the other node's name, with object_kind). Write facts as the text states them for every other predicate; do not guess. When the text says when something became true, pass valid_from. When two wordings in this text mean the same value, pass the others in equivalent_to. You never write facts yourself: the backfill merge commits candidates later.
 
     Before proposing a value for a single-valued predicate (one), call candidates.standing for that subject and predicate. When your wording means the same state as a standing or proposed value, propose it with that value in equivalent_to.
+    For a decision, also propose who decided (decided_by, a person), why (because, the reason as a value) and the earlier decision it replaces (supersedes, a decision), each only when the text states it. Leave out what the text does not state. Never guess: writing a message about a decision does not make its author the one who decided, and a later decision on the same topic does not by itself replace an earlier one.
+    When the message a fact comes from carries a marker that an agent sent it for a person, such as "Sent using Claude", pass sent_by_agent true. It is information only: propose the same facts as you would without it.
     A status is a short state, such as live, idle or blocked on review. Put dates, counts, coverage, who can use it and causes in separate note facts on the same subject, each citing its item.
 
     Kinds:

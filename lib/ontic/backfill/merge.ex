@@ -52,6 +52,9 @@ defmodule Ontic.Backfill.Merge do
        replaces the current one, which keeps its row with valid_to set; an
        older value arriving after a newer one lands already replaced by it;
        two different values at the same world time open one conflict.
+       A fact written from a message an agent sent for a person says so in
+       its note qualifier. That changes nothing else: the candidate folds,
+       replaces or conflicts like any other.
     6. Each committed candidate records the fact it landed in, so a second
        merge over the same candidates writes nothing. A candidate is marked
        merged only after its sources are cited on that fact.
@@ -423,6 +426,7 @@ defmodule Ontic.Backfill.Merge do
           valid_from: valid_from,
           sources: Enum.map(members, &source(&1, titles)),
           candidates: members,
+          qualifiers: qualifiers(members),
           other_starts: others
         }
 
@@ -431,6 +435,12 @@ defmodule Ontic.Backfill.Merge do
         {:error, note} -> {classes, [{members, note} | unplaced]}
       end
     end)
+  end
+
+  defp qualifiers(members) do
+    if Enum.any?(members, & &1.sent_by_agent),
+      do: %{"note" => "An agent sent a source message for a person"},
+      else: %{}
   end
 
   # A single-valued slot's members of one value, split where another value
@@ -617,6 +627,7 @@ defmodule Ontic.Backfill.Merge do
         predicate: link_kind.key,
         project_id: run.project_id,
         valid_from: class.valid_from,
+        qualifiers: class.qualifiers,
         sources: class.sources
       })
     )
@@ -637,7 +648,11 @@ defmodule Ontic.Backfill.Merge do
     new =
       class.object
       |> object_attrs()
-      |> Map.merge(%{valid_from: class.valid_from, project_id: run.project_id})
+      |> Map.merge(%{
+        valid_from: class.valid_from,
+        qualifiers: class.qualifiers,
+        project_id: run.project_id
+      })
 
     case Ontology.replace(actor, Enum.map(current, & &1.id), new, class.sources) do
       {:ok, %{fact: fact, outcome: :landed_replaced}} ->
