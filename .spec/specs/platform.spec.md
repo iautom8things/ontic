@@ -250,6 +250,14 @@ decisions:
     The slow_transaction_ms key under :ontic overrides the limit.
   priority: must
   stability: evolving
+- id: ontic.platform.after_commit
+  statement: >-
+    Ontic.Repo.after_commit/1 shall run a function once the process's
+    outermost transaction commits, in the order given, and at once when no
+    transaction is open. A rollback or a raise drops it. A function that raises
+    after the commit is logged and never changes the transaction's result.
+  priority: must
+  stability: evolving
 - id: ontic.platform.test_helper_tripwire
   statement: >-
     test/test_helper.exs shall refuse to start ExUnit, exiting non-zero before
@@ -1195,6 +1203,7 @@ decisions:
     - ontic.platform.paths_single_source
     - ontic.platform.worktree_databases
     - ontic.platform.slow_transactions
+    - ontic.platform.after_commit
     - ontic.platform.paths_prod_layout
     - ontic.platform.test_roots_in_tmp
     - ontic.platform.test_helper_tripwire

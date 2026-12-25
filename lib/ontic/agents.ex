@@ -584,17 +584,19 @@ defmodule Ontic.Agents do
     )
   end
 
+  # A wake that finds nothing left to do rolls its own ledger change back, so
+  # it waits until the caller's transaction, and the message in it, is safe.
   defp untuck(query) do
     tucked = from a in query, where: not is_nil(a.settled_at) or not is_nil(a.snoozed_until)
 
-    if agent = Repo.one(tucked) do
-      {:ok, _agent} =
-        tuck({:system, :presence}, agent, "Brought back", fn _current ->
-          [settled_at: nil, snoozed_until: nil]
-        end)
-    end
-
-    :ok
+    Repo.after_commit(fn ->
+      if agent = Repo.one(tucked) do
+        {:ok, _agent} =
+          tuck({:system, :presence}, agent, "Brought back", fn _current ->
+            [settled_at: nil, snoozed_until: nil]
+          end)
+      end
+    end)
   end
 
   @doc """
@@ -633,11 +635,14 @@ defmodule Ontic.Agents do
     end)
     |> case do
       {:ok, {_change, agent}} ->
-        Phoenix.PubSub.broadcast(
-          Ontic.PubSub,
-          Ontic.Agents.Presence.topic(),
-          {:thread_changed, {:chat, id}}
-        )
+        :ok =
+          Repo.after_commit(fn ->
+            Phoenix.PubSub.broadcast(
+              Ontic.PubSub,
+              Ontic.Agents.Presence.topic(),
+              {:thread_changed, {:chat, id}}
+            )
+          end)
 
         {:ok, agent}
 

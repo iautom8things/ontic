@@ -11,7 +11,7 @@ defmodule Ontic.Agents.SettleSnoozeTest do
   alias Ontic.{Agents, Holds, Ledger, Repo, Runtime, Threads, Tools}
   alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Jobs.SnoozeWake
-  alias Ontic.Runtime.Records
+  alias Ontic.Runtime.{Inbox, Records}
 
   setup do
     {:ok, %{agent: pm}} =
@@ -146,6 +146,73 @@ defmodule Ontic.Agents.SettleSnoozeTest do
     send.()
     assert count(Ontic.Runtime.Inbox.Row) == waiting + 1
     assert Repo.reload!(pm).settled_at == nil
+  end
+
+  @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
+  test "a message queued in a transaction wakes the chat once it commits", %{pm: pm, key: key} do
+    session = session!(pm, %{status: :idle})
+    {:ok, _settled} = Agents.settle(pm)
+    flush()
+
+    assert {:error, :no} =
+             Repo.transaction(fn ->
+               {:ok, _row} = Inbox.system(session.id, "lost", "recovery")
+               Repo.rollback(:no)
+             end)
+
+    assert Inbox.waiting(session.id) == []
+    assert Repo.reload!(pm).settled_at
+    refute_received {:thread_changed, ^key}
+
+    assert {:ok, _row} =
+             Repo.transaction(fn ->
+               {:ok, row} = Inbox.system(session.id, "kept", "recovery")
+               refute_received {:thread_changed, ^key}
+               row
+             end)
+
+    assert_received {:thread_changed, ^key}
+    assert [_kept] = Inbox.waiting(session.id)
+    assert Repo.reload!(pm).settled_at == nil
+  end
+
+  @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
+  test "a chat woken by someone else mid-wake never costs the queued message", %{pm: pm} do
+    session = session!(pm, %{status: :idle})
+    {:ok, settled} = Agents.settle(pm)
+    wake_after_next_read!(settled)
+
+    assert {:ok, _row} =
+             Repo.transaction(fn ->
+               {:ok, row} = Inbox.system(session.id, "kept", "recovery")
+               row
+             end)
+
+    assert_received :woken_elsewhere
+    assert [_kept] = Inbox.waiting(session.id)
+    assert Repo.reload!(pm).settled_at == nil
+  end
+
+  # Wakes the chat right after the next read that looks for a tucked agent,
+  # before that reader takes its lock. The query event runs in the reader.
+  defp wake_after_next_read!(agent) do
+    test = self()
+    id = {__MODULE__, test}
+
+    :telemetry.attach(
+      id,
+      [:ontic, :repo, :query],
+      fn _event, _measures, meta, _config ->
+        if self() == test and meta.query =~ "SELECT" and meta.query =~ ~s("settled_at" IS NULL) do
+          :telemetry.detach(id)
+          {:ok, _awake} = Agents.unsettle(agent)
+          send(test, :woken_elsewhere)
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
   end
 
   @tag spec: "ontic.runtime.session.req.chat_settle_snooze"

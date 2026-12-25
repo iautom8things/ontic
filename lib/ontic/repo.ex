@@ -24,6 +24,52 @@ defmodule Ontic.Repo do
       else: fn -> measure(fun, fun, stack) end
   end
 
+  @after_commit {__MODULE__, :after_commit}
+
+  @doc """
+  Runs `fun` once this process's outermost transaction commits, in the order
+  given, or at once when none is open. A rollback or a raise drops it. Use it
+  for a broadcast, or a write that must not roll the caller's back. The
+  transaction's result stands whatever `fun` does: one that raises is logged.
+  """
+  @spec after_commit((-> term())) :: :ok
+  def after_commit(fun) when is_function(fun, 0) do
+    case in_transaction?() && Process.get(@after_commit) do
+      waiting when is_list(waiting) -> Process.put(@after_commit, [fun | waiting])
+      _none_open -> fun.()
+    end
+
+    :ok
+  end
+
+  # `transaction/2` goes through here too.
+  defoverridable transact: 2
+
+  @impl true
+  def transact(work, opts) do
+    if in_transaction?() do
+      super(work, opts)
+    else
+      Process.put(@after_commit, [])
+
+      {result, waiting} =
+        try do
+          {super(work, opts), Process.get(@after_commit)}
+        after
+          Process.delete(@after_commit)
+        end
+
+      if match?({:ok, _}, result), do: waiting |> Enum.reverse() |> Enum.each(&committed/1)
+      result
+    end
+  end
+
+  defp committed(fun) do
+    fun.()
+  rescue
+    error -> Logger.error("after commit: " <> Exception.format(:error, error, __STACKTRACE__))
+  end
+
   # `after` runs on a rollback too, which throws.
   defp measure(run, fun, stack) do
     started = System.monotonic_time(:millisecond)
