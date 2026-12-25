@@ -1,10 +1,11 @@
 defmodule Ontic.Ledger.SchemaTest do
-  # What Postgres holds for the ledger, checked in the SQL sandbox: the
-  # pg_trigger and field declaration checks, append-only history, the grants
+  # What the database holds for the ledger: the trigger and field declaration checks, append-only history, the grants
   # the migration helper sets, change_rows and the commit notice.
   use Ontic.DataCase, async: true
 
   @moduletag :ledger
+
+  import Ontic.Repo.Dialect, only: [query_error: 0]
 
   alias Ontic.Ledger
   alias Ontic.Ledger.{Change, Listener}
@@ -36,11 +37,9 @@ defmodule Ontic.Ledger.SchemaTest do
     end
   end
 
-  defp probe_table!(table, columns, opts \\ []) do
-    Repo.query!("CREATE TABLE #{table} (id uuid PRIMARY KEY, #{columns})")
-    for {up, _down} <- Ontic.Ledger.Migration.audit_sql(table, opts), do: Repo.query!(up)
-    :ok
-  end
+  @drop_history if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
+                  do: "DROP TRIGGER ontic_change_rows_ledger_probe_half_update",
+                  else: "DROP TRIGGER ontic_change_rows ON ledger_probe_half"
 
   defp change_row!(change_id) do
     Repo.one!(
@@ -50,7 +49,7 @@ defmodule Ontic.Ledger.SchemaTest do
           op: r.op,
           table_name: r.table_name,
           row_id: r.row_id,
-          old: r.old,
+          old: type(r.old, :map),
           project_id: type(r.project_id, Ecto.UUID)
         }
     )
@@ -68,9 +67,8 @@ defmodule Ontic.Ledger.SchemaTest do
     assert "look_versions" in Ledger.audited_tables()
     assert Ledger.check_triggers() == :ok
 
-    Repo.query!("CREATE TABLE ledger_probe_half (id uuid PRIMARY KEY)")
-    [require_change | _] = Ontic.Ledger.Migration.audit_sql("ledger_probe_half")
-    Repo.query!(elem(require_change, 0))
+    :ok = probe_table!("ledger_probe_half", [])
+    Repo.query!(@drop_history, [], write: true)
 
     assert Ledger.check_triggers(["look_tokens", "ledger_probe_half"]) ==
              {:error, [{"ledger_probe_half", "ontic_change_rows"}]}
@@ -89,23 +87,22 @@ defmodule Ontic.Ledger.SchemaTest do
   test "changes refuses UPDATE and DELETE" do
     {change, _} = ledgered!(fn -> {:ok, nil} end)
 
-    for sql <- [
-          "UPDATE changes SET reason = 'edited' WHERE id = $1",
-          "DELETE FROM changes WHERE id = $1"
-        ] do
+    row = from(c in Change, where: c.id == ^change.id)
+
+    for edit <- [&Repo.update_all(&1, set: [reason: "edited"]), &Repo.delete_all/1] do
       error =
-        assert_raise Postgrex.Error, fn ->
-          Ledger.transact({:system, :ops}, "edit history", fn _ ->
-            {:ok, Repo.query!(sql, [Ecto.UUID.dump!(change.id)])}
-          end)
+        assert_raise query_error(), fn ->
+          Ledger.transact({:system, :ops}, "edit history", fn _ -> {:ok, edit.(row)} end)
         end
 
-      assert error.postgres.message =~ "changes is append-only"
+      assert Exception.message(error) =~ "changes is append-only"
     end
 
     assert Repo.get!(Change, change.id).reason == "fixture"
   end
 
+  # A SQLite build has no roles.
+  @tag skip: only(:postgres)
   @tag spec: "ontic.ledger.app_role_cannot_erase"
   test "under bin/ontic-db-setup's default grants, the ledger's revokes leave ontic_app no way to erase" do
     Repo.query!("""
@@ -125,7 +122,7 @@ defmodule Ontic.Ledger.SchemaTest do
     for {up, _} <- Ontic.Ledger.Migration.append_only_sql("ledger_probe_history"),
         do: Repo.query!(up)
 
-    probe_table!("ledger_probe_audited", "name text")
+    probe_table!("ledger_probe_audited", name: :text)
 
     may = fn table, privilege ->
       Repo.query!("SELECT has_table_privilege('ontic_app', $1, $2)", [table, privilege]).rows
@@ -145,7 +142,7 @@ defmodule Ontic.Ledger.SchemaTest do
   test "change_rows records null old on insert, old values on update, and omits excluded payload" do
     project_id = Ecto.UUID.generate()
 
-    probe_table!("ledger_probe_holds", "project_id uuid, status text, payload jsonb",
+    probe_table!("ledger_probe_holds", [project_id: :uuid, status: :text, payload: :map],
       exclude: [:payload]
     )
 
@@ -173,8 +170,8 @@ defmodule Ontic.Ledger.SchemaTest do
   @tag spec: "ontic.ledger.broadcast_only_after_commit"
   test "the commit notice names touched tables and projects, and Listener maps them to topics" do
     project_id = Ecto.UUID.generate()
-    probe_table!("ledger_probe_holds", "project_id uuid, status text, payload jsonb")
-    probe_table!("ledger_probe_notes", "title text, notes text, tags text[], count int")
+    probe_table!("ledger_probe_holds", project_id: :uuid, status: :text, payload: :map)
+    probe_table!("ledger_probe_notes", title: :text, notes: :text, tags: :texts, count: :int)
 
     {change, _} =
       ledgered!(fn ->

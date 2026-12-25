@@ -134,13 +134,21 @@ config :ontic, :db, Ontic.MixProject.db()
 # Ontic's engine for a SQLite one, and would pick Postgres's prefix, notifier
 # and peer.
 if Ontic.MixProject.db() == :sqlite do
-  config :ontic, Ontic.Repo, pool: Ontic.Repo.Pool, busy_timeout: 5_000
+  config :ontic, Ontic.Repo,
+    pool: Ontic.Repo.Pool,
+    busy_timeout: 5_000,
+    priv: "priv/sqlite"
 
   config :ontic, Oban,
     engine: Ontic.Oban.LiteEngine,
     prefix: false,
     notifier: Oban.Notifiers.PG,
     peer: Oban.Peers.Isolated
+end
+
+# A Postgres build has the adapter in its tests only.
+if Ontic.MixProject.db() == :sqlite or config_env() == :test do
+  config :ecto_sqlite3, json_library: Ontic.Repo.SqliteJson
 end
 
 # Import environment specific config. This must remain at the bottom

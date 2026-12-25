@@ -259,17 +259,14 @@ defmodule Ontic.Threads.Lifecycle do
       |> Map.merge(Map.take(before, fields))
       |> Map.put(:new, Map.take(after_row, fields))
 
-    {1, _} =
-      Repo.insert_all("change_rows", [
-        %{
-          change_id: Dialect.stored_id(change.id),
-          table_name: before.__meta__.source,
-          row_id: before.id,
-          op: "UPDATE",
-          old: old,
-          project_id: before.project_id && Dialect.stored_id(before.project_id)
-        }
-      ])
+    Ledger.record!(%{
+      change_id: Dialect.stored_id(change.id),
+      table_name: before.__meta__.source,
+      row_id: before.id,
+      op: "UPDATE",
+      old: old,
+      project_id: before.project_id && Dialect.stored_id(before.project_id)
+    })
   end
 
   # Only a local thread.open brief proves who started a shared PM's session.

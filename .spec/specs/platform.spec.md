@@ -71,6 +71,10 @@ surface:
   - lib/ontic/repo.ex
   - lib/ontic/repo/dialect.ex
   - lib/ontic/repo/pool.ex
+  - lib/ontic/repo/sqlite_json.ex
+  - lib/ontic/release.ex
+  - lib/mix/tasks/ontic.sqlite.baseline.ex
+  - priv/sqlite
   - lib/ontic/oban/lite_engine.ex
   - mix.exs
   - test/lint/postgres_sql.txt
@@ -303,6 +307,72 @@ decisions:
     with Repo.query shall be refused when it writes without `write: true`, and a
     transaction with `write: false` shall use a reader. Ecto's migrator shall
     work on this pool, except for schema changes outside a transaction.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_locks
+  statement: >-
+    On SQLite, a query's row lock shall be dropped before it is sent, and
+    Ontic.Repo's transaction locks shall check that a transaction is open and
+    raise when none is. The one writer already runs transactions one at a time.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_null_json
+  statement: >-
+    On SQLite, a nil map, list or embed shall be stored as NULL and never as the
+    JSON text null, whether an insert, an update, an update_all or an insert_all
+    writes it, so a null check, coalesce and a partial index see it.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_baseline
+  statement: >-
+    mix ontic.sqlite.baseline shall write priv/sqlite/baseline.sql, the tables,
+    indexes and starting rows that the Postgres migrations make, from a scratch
+    database it creates, migrates and drops. The same migrations shall give the
+    same file on any server, whatever its collation. A column with a length limit
+    keeps it as a check. The file holds no triggers, no search indexes and no Oban tables,
+    and the task stops at an expression it has no SQLite form for. The first
+    SQLite migration loads the file and carries the version of the newest
+    Postgres migration in it. A Postgres test run fails when the file is stale.
+    Once the file is marked frozen, the run fails instead when a later migration
+    lacks a twin with its version in the other folder, or an older Postgres
+    migration is not among those the file lists as covered, and the task writes
+    nothing. A file brought up from the baseline shall have the tables, columns,
+    keys, checks and indexes the Postgres migrations make now.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_upgrade
+  statement: >-
+    A SQLite build shall run priv/sqlite/migrations on one connection with
+    foreign keys off, raise when a row then points at a missing one, and make
+    every trigger again from the live tables, also when no migration was pending.
+    So a new column shows in history, and a table built again to change a check
+    keeps the rows that point at it. Ontic.Release.migrate/0, mix ecto.migrate
+    and the test helper shall all go this way. Dropping the triggers with foreign
+    keys on raises, and a SQLite dev server has no button that migrates.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_triggers
+  statement: >-
+    Ontic.Ledger.Triggers shall hold the audited tables with their key, project
+    key, left out columns and refused updates, as the Postgres triggers have
+    them. A test compares the two, and fails when Postgres gains a trigger
+    function the SQLite triggers do not cover. Every connection that writes has
+    recursive_triggers on, so a REPLACE is refused as the delete it is.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_column_types
+  statement: >-
+    A SQLite column shall be declared BOOL when its audited Ecto field is a
+    boolean, JSON_TEXT for a map or a list and JSON_TEXT_LIST for a list of maps,
+    since the history triggers write a column's JSON by that type.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_test_files
+  statement: >-
+    On a SQLite build, each test shall use a database file of its own, copied from
+    one that was migrated as a release is and then seeded, behind Ontic.Repo.Pool.
+    A process with no test behind it is refused. Tests need no database server
+    and keep their async setting.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_unique_jobs
@@ -637,6 +707,14 @@ decisions:
     tables, add nullable or defaulted columns, widen a column (one already
     NOT NULL included) or add indexes, and it ignores down/0 and the
     functions only down/0 calls.
+  priority: must
+  stability: evolving
+- id: ontic.platform.migration_lint_rebuild
+  statement: >-
+    ontic.lint.migrations shall read priv/repo/migrations and
+    priv/sqlite/migrations, and pass dropping table x only when the same
+    migration renames new_x to x, which is how SQLite changes a check. It does
+    not compare the columns of the two.
   priority: must
   stability: evolving
 - id: ontic.platform.migration_delayed_drop
@@ -1280,6 +1358,12 @@ decisions:
     - ontic.platform.portable_sql
     - ontic.platform.database_setting
     - ontic.platform.sqlite_write_gate
+    - ontic.platform.sqlite_locks
+    - ontic.platform.sqlite_null_json
+    - ontic.platform.sqlite_baseline
+    - ontic.platform.sqlite_upgrade
+    - ontic.platform.sqlite_triggers
+    - ontic.platform.sqlite_column_types
     - ontic.platform.sqlite_unique_jobs
     - ontic.platform.reference_checks
     - ontic.platform.postgres_sql_counts
@@ -1306,6 +1390,7 @@ decisions:
     - ontic.platform.seed_sets
     - ontic.platform.enabled_harnesses
     - ontic.platform.migration_lint_refuses
+    - ontic.platform.migration_lint_rebuild
     - ontic.platform.migration_delayed_drop
     - ontic.platform.migration_lint_in_precommit
     - ontic.platform.test_hygiene_lint

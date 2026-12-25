@@ -36,6 +36,20 @@ defmodule Ontic.Compat.LegacyOwner do
   @doc "The old spelling of `current`, for a migration that names it."
   def old(current), do: Map.fetch!(@old, current)
 
+  @doc "`sql` with a placeholder for each quoted old spelling, for a generated file."
+  def hide_old(sql) do
+    Enum.reduce(@old, sql, fn {current, old}, sql ->
+      String.replace(sql, "'#{old}'", "'{old:#{current}}'")
+    end)
+  end
+
+  @doc "The SQL `hide_old/1` was given."
+  def show_old(sql) do
+    Enum.reduce(@old, sql, fn {current, old}, sql ->
+      String.replace(sql, "'{old:#{current}}'", "'#{old}'")
+    end)
+  end
+
   @doc "Both stored spellings of `current`, for a query."
   def spellings(current), do: [current, old(current)]
 
@@ -56,20 +70,14 @@ defmodule Ontic.Compat.LegacyOwner do
   @doc "In a query: `field` holds the owner's tag in either spelling."
   defmacro by_owner?(field) do
     quote do
-      fragment("?", unquote(field)) in type(
-        ^Ontic.Compat.LegacyOwner.spellings("owner"),
-        {:array, :string}
-      )
+      fragment("?", unquote(field)) in ^Ontic.Compat.LegacyOwner.spellings("owner")
     end
   end
 
   @doc "In a query: `field` holds the owner's end reason in either spelling."
   defmacro ended_by_owner?(field) do
     quote do
-      fragment("?", unquote(field)) in type(
-        ^Ontic.Compat.LegacyOwner.spellings("ended_by_owner"),
-        {:array, :string}
-      )
+      fragment("?", unquote(field)) in ^Ontic.Compat.LegacyOwner.spellings("ended_by_owner")
     end
   end
 

@@ -104,6 +104,37 @@ defmodule Ontic.Lint.MigrationsLintTest do
       )
     end
 
+    @tag spec: "ontic.platform.migration_lint_rebuild"
+    test "passes a table built again under its own name, and no other drop or rename" do
+      passes(
+        migration("rebuild", """
+        def up do
+          create table(:new_kinds), do: add(:key, :text)
+          execute("CREATE TABLE new_facts (id TEXT)")
+          drop table(:kinds)
+          rename table(:new_kinds), to: table(:kinds)
+          execute("DROP TABLE facts")
+          execute(~s(ALTER TABLE "new_facts" RENAME TO "facts"))
+        end
+        """)
+      )
+
+      for {body, operation} <- [
+            {"drop(table(:kinds)); rename(table(:other_kinds), to: table(:kinds))",
+             "drops a table: drop(table(:kinds))"},
+            {"drop(table(:nodes)); rename(table(:new_kinds), to: table(:kinds))",
+             "drops a table: drop(table(:nodes))"},
+            {~s|execute("DROP TABLE facts"); execute("ALTER TABLE new_fact RENAME TO fact")|,
+             "runs SQL that drops a table"},
+            {~s|execute("ALTER TABLE new_facts RENAME TO claims")|, "renames a table or column"},
+            {~s|execute("DROP TABLE facts; ALTER TABLE new_facts RENAME TO facts; DROP TABLE nodes")|,
+             "runs SQL that drops a table"}
+          ] do
+        assert refusal(migration("bad", "def up do\n#{String.replace(body, "; ", "\n")}\nend")) =~
+                 operation
+      end
+    end
+
     @tag spec: "ontic.platform.migration_lint_refuses"
     test "passes the repo's own migrations and names a missing path" do
       assert capture_io(fn -> Migrations.run([]) end) =~ "none destructive"

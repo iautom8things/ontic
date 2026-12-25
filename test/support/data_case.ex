@@ -16,6 +16,8 @@ defmodule Ontic.DataCase do
 
   use ExUnit.CaseTemplate
 
+  @db Application.compile_env(:ontic, :db, :postgres)
+
   using do
     quote do
       alias Ontic.Repo
@@ -33,6 +35,12 @@ defmodule Ontic.DataCase do
   end
 
   @doc """
+  For a test of one database's own parts: `@tag skip: only(:postgres)`. A tag to
+  exclude would not do, since `--only` with the subsystem's tag runs it again.
+  """
+  def only(db), do: if(db == @db, do: false, else: "needs a #{db} build")
+
+  @doc """
   Sets up the sandbox based on the test tags. A test that is not async
   stops every live session before its sandbox goes, wherever the session
   started (the test, a page's launch, a hold's relaunch), so no session
@@ -42,7 +50,7 @@ defmodule Ontic.DataCase do
     owner = self()
     if tags[:async], do: Ontic.TestEnv.mark_async(owner)
     Ontic.TestEnv.put(Ontic.Settings.Resolve, Ontic.TestEnv.cache_slot())
-    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Ontic.Repo, shared: not tags[:async])
+    db_owner = start_db!(owner, shared: not (tags[:async] || false))
 
     on_exit(fn ->
       if tags[:async] do
@@ -58,8 +66,20 @@ defmodule Ontic.DataCase do
         Ontic.HostCatalog.reset!()
       end
 
-      Ecto.Adapters.SQL.Sandbox.stop_owner(pid)
+      stop_db(db_owner)
     end)
+  end
+
+  if @db == :sqlite do
+    defp start_db!(owner, opts) do
+      Ontic.TestPool.start_owner!(owner, opts)
+      owner
+    end
+
+    defp stop_db(owner), do: Ontic.TestPool.stop_owner(owner)
+  else
+    defp start_db!(_owner, opts), do: Ecto.Adapters.SQL.Sandbox.start_owner!(Ontic.Repo, opts)
+    defp stop_db(pid), do: Ecto.Adapters.SQL.Sandbox.stop_owner(pid)
   end
 
   @doc """
@@ -67,29 +87,68 @@ defmodule Ontic.DataCase do
   rolled-back sandbox transaction, for the small set of tests that assert on
   an empty database or test `Ontic.Ontology.Seeds.run!/0` from scratch.
   """
-  def truncate_seeds! do
-    Ontic.Repo.query!("""
-    TRUNCATE TABLE
-      pending_items,
-      holds,
-      sessions,
-      turns,
-      agents,
-      agent_versions,
-      projects,
-      nodes,
-      facts,
-      fact_sources,
-      sources,
-      conflicts,
-      kinds,
-      link_kinds,
-      profile_domains,
-      instances
-    CASCADE
-    """)
+  if @db == :sqlite do
+    def truncate_seeds!, do: Ontic.TestPool.empty!(self())
+  else
+    def truncate_seeds! do
+      Ontic.Repo.query!("""
+      TRUNCATE TABLE
+        pending_items,
+        holds,
+        sessions,
+        turns,
+        agents,
+        agent_versions,
+        projects,
+        nodes,
+        facts,
+        fact_sources,
+        sources,
+        conflicts,
+        kinds,
+        link_kinds,
+        profile_domains,
+        instances
+      CASCADE
+      """)
 
-    :ok
+      :ok
+    end
+  end
+
+  @doc """
+  Makes a table under the ledger for one test, in either database's types.
+  `opts` are those of `Ontic.Ledger.Migration.audit_table/2`.
+  """
+  if @db == :sqlite do
+    @types %{uuid: "TEXT", text: "TEXT", int: "INTEGER", map: "JSON_TEXT", texts: "JSON_TEXT"}
+
+    def probe_table!(table, columns, opts \\ []) do
+      create_probe!(table, columns)
+      opts = for {key, value} <- opts, do: {key, value |> List.wrap() |> Enum.map(&to_string/1)}
+      Ontic.Ledger.Triggers.audit!(Ontic.Repo, table, opts)
+    end
+  else
+    @types %{uuid: "uuid", text: "text", int: "integer", map: "jsonb", texts: "text[]"}
+
+    def probe_table!(table, columns, opts \\ []) do
+      create_probe!(table, columns)
+
+      for {up, _down} <- Ontic.Ledger.Migration.audit_sql(table, opts),
+          do: Ontic.Repo.query!(up)
+
+      :ok
+    end
+  end
+
+  defp create_probe!(table, columns) do
+    columns = for {name, type} <- [id: :uuid] ++ columns, do: "#{name} #{@types[type]}"
+
+    Ontic.Repo.query!(
+      "CREATE TABLE #{table} (#{Enum.join(columns, ", ")}, PRIMARY KEY (id))",
+      [],
+      write: true
+    )
   end
 
   @doc "Live session pids launched by `owner` (used by async tests)."

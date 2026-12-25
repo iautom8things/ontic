@@ -189,9 +189,10 @@ defmodule Ontic.IdentityTest do
   end
 
   defp stored(table, column, id) do
-    %{rows: [[value]]} =
-      Repo.query!("SELECT #{column} FROM #{table} WHERE id = $1", [Ecto.UUID.dump!(id)])
-
-    value
+    Repo.one!(
+      from r in table,
+        where: r.id == type(^id, Ecto.UUID),
+        select: field(r, ^String.to_existing_atom(column))
+    )
   end
 end

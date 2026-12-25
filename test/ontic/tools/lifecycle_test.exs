@@ -639,7 +639,9 @@ defmodule Ontic.Tools.LifecycleTest do
   defp audit_text(cid) do
     rows =
       Repo.all(
-        from r in "change_rows", where: r.change_id == type(^cid, Ecto.UUID), select: r.old
+        from r in "change_rows",
+          where: r.change_id == type(^cid, Ecto.UUID),
+          select: type(r.old, :map)
       )
 
     Jason.encode!([Repo.get!(Change, cid).reason | rows])
@@ -668,7 +670,7 @@ defmodule Ontic.Tools.LifecycleTest do
         where:
           r.change_id == type(^change_id, Ecto.UUID) and r.table_name == ^table and
             r.row_id == ^id,
-        select: r.old
+        select: type(r.old, :map)
     )
   end
 

@@ -20,6 +20,11 @@ defmodule Ontic.People do
   alias Ontic.People.Account
   alias Ontic.Projects.Project
 
+  # SQLite has no NULLS NOT DISTINCT, so its index holds a missing workspace as ''.
+  @account_key if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
+                 do: {:unsafe_fragment, "(system, coalesce(workspace, ''), external_id)"},
+                 else: [:system, :workspace, :external_id]
+
   @doc """
   The account key `{system, raw}` an author of a `source` kind (slack or
   jira, as an atom or a string) names, or nil: a Slack id is a user or a
@@ -86,7 +91,7 @@ defmodule Ontic.People do
         first_seen: first,
         last_seen: last
       },
-      conflict_target: [:system, :workspace, :external_id],
+      conflict_target: @account_key,
       on_conflict: extend_times,
       allow_stale: true
     )

@@ -35,9 +35,13 @@ defmodule Ontic.Ledger do
   writes are not screened.
 
   The audited list is every schema that declares itself with
-  `use Ontic.Ledger.Schema`; `check_triggers/1` checks it against
-  `pg_trigger`, and migrations attach the triggers with
+  `use Ontic.Ledger.Schema`; `check_triggers/1` checks it against the
+  database's triggers, and migrations attach them with
   `Ontic.Ledger.Migration`.
+
+  A SQLite build holds the same rule with the triggers of
+  `Ontic.Ledger.Triggers`, and the one row of `current_change` in place of the
+  setting. It has no roles, so a process that opens the file can do anything.
   """
   import Ecto.Query, only: [from: 2]
 
@@ -47,9 +51,9 @@ defmodule Ontic.Ledger do
   alias Ontic.{Repo, Secrets}
   alias Ontic.Repo.Dialect
 
+  @db Application.compile_env(:ontic, :db, :postgres)
   @marker {__MODULE__, :change}
   @collected {__MODULE__, :collected}
-  @required_triggers ["ontic_change_rows", "ontic_require_change"]
 
   @type actor ::
           :owner
@@ -153,30 +157,61 @@ defmodule Ontic.Ledger do
   def audited_tables, do: Schema.audited_tables()
 
   @doc """
-  The schema check over `pg_trigger`: `:ok` when every table carries
-  `ontic_require_change` and `ontic_change_rows`, enabled, or
+  The schema check over the database's own triggers: `:ok` when every table
+  carries `ontic_require_change` and `ontic_change_rows`, enabled, or
   `{:error, [{table, missing_trigger}]}`.
   """
   @spec check_triggers([String.t()]) :: :ok | {:error, [{String.t(), String.t()}]}
   def check_triggers(tables \\ audited_tables()) do
-    %{rows: rows} =
-      Repo.query!(
-        """
-        SELECT t.name, p.proname
-        FROM unnest($1::text[]) AS t(name)
-        LEFT JOIN pg_trigger g
-          ON g.tgrelid = to_regclass(t.name) AND NOT g.tgisinternal AND g.tgenabled <> 'D'
-        LEFT JOIN pg_proc p ON p.oid = g.tgfoid
-        """,
-        [tables]
-      )
-
-    present = Enum.group_by(rows, &hd/1, &List.last/1)
-
-    case for(t <- tables, f <- @required_triggers, f not in Map.get(present, t, []), do: {t, f}) do
+    case missing_triggers(tables) do
       [] -> :ok
       missing -> {:error, missing}
     end
+  end
+
+  if @db == :sqlite do
+    defp missing_triggers(tables), do: Ontic.Ledger.Triggers.missing(Repo, tables)
+  else
+    @required_triggers ["ontic_change_rows", "ontic_require_change"]
+
+    defp missing_triggers(tables) do
+      %{rows: rows} =
+        Repo.query!(
+          """
+          SELECT t.name, p.proname
+          FROM unnest($1::text[]) AS t(name)
+          LEFT JOIN pg_trigger g
+            ON g.tgrelid = to_regclass(t.name) AND NOT g.tgisinternal AND g.tgenabled <> 'D'
+          LEFT JOIN pg_proc p ON p.oid = g.tgfoid
+          """,
+          [tables]
+        )
+
+      present = Enum.group_by(rows, &hd/1, &List.last/1)
+      for t <- tables, f <- @required_triggers, f not in Map.get(present, t, []), do: {t, f}
+    end
+  end
+
+  @doc """
+  Writes one `change_rows` row, with `old` as a map, for a table that has no
+  ledger trigger. Call it inside `transact/4`.
+  """
+  @spec record!(map()) :: :ok
+  def record!(row) do
+    {1, _} = Repo.insert_all("change_rows", [stored(row)])
+    :ok
+  end
+
+  if @db == :sqlite do
+    # The table is named by a string, so no type turns the map into JSON.
+    defp stored(row) do
+      at =
+        from c in "current_change", select: fragment(unquote(Ontic.Ledger.Triggers.next_at_sql()))
+
+      Map.merge(row, %{old: Jason.encode!(row.old), at: at})
+    end
+  else
+    defp stored(row), do: row
   end
 
   @doc """
@@ -288,13 +323,25 @@ defmodule Ontic.Ledger do
             inspect(other)
   end
 
-  defp setting do
-    %{rows: [[value]]} = Repo.query!("SELECT current_setting('ontic.change_id', true)")
-    value || ""
-  end
+  if @db == :sqlite do
+    # One row in place of the setting. A rollback restores it, and only the
+    # connection that writes can see it change.
+    defp setting do
+      %{rows: [[value]]} = Repo.query!("SELECT change_id FROM current_change")
+      value || ""
+    end
 
-  defp put_setting(value),
-    do: Repo.query!("SELECT set_config('ontic.change_id', $1, true)", [value])
+    defp put_setting(value),
+      do: Repo.query!("UPDATE current_change SET change_id = nullif(?, '')", [value])
+  else
+    defp setting do
+      %{rows: [[value]]} = Repo.query!("SELECT current_setting('ontic.change_id', true)")
+      value || ""
+    end
+
+    defp put_setting(value),
+      do: Repo.query!("SELECT set_config('ontic.change_id', $1, true)", [value])
+  end
 
   # After a failed statement the transaction only accepts a rollback, and the
   # rollback restores the setting itself.

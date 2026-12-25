@@ -13,7 +13,7 @@ defmodule Mix.Tasks.Ontic.Lint.Migrations do
       mix ontic.lint.migrations [PATH...]
 
   Each PATH is a migration file or a directory of them; the default is
-  priv/repo/migrations. SQL given to `execute`, as a string or a `~s` or
+  priv/repo/migrations and priv/sqlite/migrations. SQL given to `execute`, as a string or a `~s` or
   `~S` sigil, is checked for the same operations. Widening a column that is
   already NOT NULL passes, and `default: nil` is no default.
 
@@ -21,11 +21,15 @@ defmodule Mix.Tasks.Ontic.Lint.Migrations do
   it. Such a migration says so with `@delayed_drop "0.3.0"`, naming that
   release, and passes. An empty name does not count.
 
+  SQLite cannot change a check or a type, so a migration there builds the table
+  again. Dropping table `x` passes when the same migration renames `new_x` to
+  `x`. This task does not compare the two tables' columns.
+
   `mix precommit` runs this task, so a refused migration fails CI.
   """
   use Mix.Task
 
-  @default_path "priv/repo/migrations"
+  @default_paths ["priv/repo/migrations", "priv/sqlite/migrations"]
   @destructive_sql [
     {~r/\bDROP\s+TABLE\b/i, "drops a table"},
     {~r/\bDROP\s+INDEX\b/i, "drops an index"},
@@ -57,7 +61,7 @@ defmodule Mix.Tasks.Ontic.Lint.Migrations do
   end
 
   # A project with no migrations directory has nothing to check.
-  defp paths([]), do: if(File.dir?(@default_path), do: [@default_path], else: [])
+  defp paths([]), do: Enum.filter(@default_paths, &File.dir?/1)
   defp paths(paths), do: paths
 
   defp migration_files(path) do
@@ -80,7 +84,7 @@ defmodule Mix.Tasks.Ontic.Lint.Migrations do
           if empty_or_missing == :empty, do: " (its @delayed_drop names no release)", else: ""
 
         bodies = forward_bodies(ast)
-        ctx = %{alter?: false, tables: table_vars(bodies)}
+        ctx = %{alter?: false, tables: table_vars(bodies), rebuilt: rebuilt(bodies)}
 
         for body <- bodies, {line, what, node} <- scan(body, ctx), uniq: true do
           "#{file}:#{line}: #{what}: #{Macro.to_string(node)}#{note}"
@@ -206,6 +210,40 @@ defmodule Mix.Tasks.Ontic.Lint.Migrations do
     vars
   end
 
+  # The tables a migration builds again: each `x` it renames `new_x` to.
+  defp rebuilt(bodies) do
+    {_ast, names} =
+      Macro.prewalk(bodies, [], fn
+        {:rename, _, [{:table, _, [from | _]}, [to: {:table, _, [to | _]}]]} = node, acc ->
+          {node, if("#{from}" == "new_#{to}", do: ["#{to}" | acc], else: acc)}
+
+        {:execute, _, [sql | _]} = node, acc ->
+          found = Regex.scan(rename_sql("(\\w+)"), sql_text(sql) || "", capture: :all_but_first)
+          {node, List.flatten(found) ++ acc}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    names
+  end
+
+  defp rename_sql(name), do: ~r/\bALTER\s+TABLE\s+"?new_#{name}"?\s+RENAME\s+TO\s+"?\1"?(?!\w)/i
+
+  defp rebuilt?({:table, _, [name | _]}, ctx) when is_atom(name) or is_binary(name),
+    do: "#{name}" in ctx.rebuilt
+
+  defp rebuilt?(_table, _ctx), do: false
+
+  # The SQL without the drop and the rename of each table built again.
+  defp without_rebuilds(sql, ctx) do
+    Enum.reduce(ctx.rebuilt, sql, fn name, sql ->
+      sql
+      |> String.replace(rename_sql("(#{name})"), "")
+      |> String.replace(~r/\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?"?#{name}"?(?!\w)/i, "")
+    end)
+  end
+
   defp table?({:table, _, _}, _ctx), do: true
 
   defp table?({var, _, context}, ctx) when is_atom(var) and is_atom(context),
@@ -233,14 +271,18 @@ defmodule Mix.Tasks.Ontic.Lint.Migrations do
        do: [{line, "drops an index", node}]
 
   defp check(drop, [table | _], ctx, line, node) when drop in [:drop, :drop_if_exists] do
-    if table?(table, ctx), do: [{line, "drops a table", node}], else: []
+    if table?(table, ctx) and not rebuilt?(table, ctx),
+      do: [{line, "drops a table", node}],
+      else: []
   end
 
   defp check(remove, _args, _ctx, line, node) when remove in [:remove, :remove_if_exists],
     do: [{line, "removes a column", node}]
 
-  defp check(:rename, [table, [to: _]], ctx, line, node) do
-    if table?(table, ctx), do: [{line, "renames a table", node}], else: []
+  defp check(:rename, [table, [to: to]], ctx, line, node) do
+    if table?(table, ctx) and not rebuilt?(to, ctx),
+      do: [{line, "renames a table", node}],
+      else: []
   end
 
   defp check(:rename, [table, _column, [to: _]], ctx, line, node) do
@@ -275,10 +317,14 @@ defmodule Mix.Tasks.Ontic.Lint.Migrations do
       else: []
   end
 
-  defp check(:execute, [sql | _], _ctx, line, node) do
+  defp check(:execute, [sql | _], ctx, line, node) do
     case sql_text(sql) do
-      nil -> []
-      text -> for what <- sql_refusals(text), do: {line, "runs SQL that #{what}", node}
+      nil ->
+        []
+
+      text ->
+        for what <- text |> without_rebuilds(ctx) |> sql_refusals(),
+            do: {line, "runs SQL that #{what}", node}
     end
   end
 

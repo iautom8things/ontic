@@ -31,6 +31,9 @@ defmodule Ontic.Repo.Pool do
 
   @reads [:all, :stream, :preload, :reload]
 
+  # So a REPLACE runs the ledger's DELETE triggers for the rows it removes.
+  @writer_pragmas [recursive_triggers: 1]
+
   # The queue refuses a caller that has waited for twice its target.
   @queue_target to_timeout(second: 30)
   @longest_wait 2 * @queue_target
@@ -42,18 +45,27 @@ defmodule Ontic.Repo.Pool do
   def default_options(operation) when operation in @reads, do: []
   def default_options(_operation), do: [write: true]
 
+  @doc """
+  A repo's query without its row lock, which SQLite has no form for. A
+  transaction that writes holds the only writer, so no row changes under it.
+  """
+  @spec prepare_query(atom(), Ecto.Query.t(), keyword()) :: {Ecto.Query.t(), keyword()}
+  def prepare_query(_operation, query, opts), do: {%{query | lock: nil}, opts}
+
   def start_link({module, %SensitiveData{data: opts}}),
     do: Supervisor.start_link(__MODULE__, {module, opts}, Keyword.take(opts, [:name]))
 
   @impl Supervisor
   def init({module, opts}) do
     writer =
-      Keyword.merge(opts,
+      opts
+      |> Keyword.merge(
         pool_size: 1,
         queue_target: @queue_target,
         journal_mode: :wal,
         default_transaction_mode: :immediate
       )
+      |> Keyword.update(:custom_pragmas, @writer_pragmas, &(&1 ++ @writer_pragmas))
 
     # The file keeps its journal mode, and a reader may not set it.
     reader =

@@ -113,6 +113,9 @@ decisions:
 - id: ontic.access.req.app_role_limited
   priority: must
   statement: "ontic_app is not a superuser and owns no table in ontic_prod. ontic_owner owns the tables and runs migrations, and the running release connects as ontic_app. ontic_app may use ontic_prod's public schema but create nothing in it, so it can never come to own a table: bin/ontic-db-setup builds ontic_prod from template0 and exits 1 when ontic_app could create there. As ontic_app, `ALTER TABLE ... DISABLE TRIGGER` and `SET session_replication_role = replica` fail."
+- id: ontic.access.req.sqlite_no_owner
+  priority: must
+  statement: "A SQLite build has no database roles. `Ontic.Release.migrate/0` and `Ontic.Release.bootstrap_claim/1` read no ontic_owner.password there, the release boots without ontic_app.password, and its store is the file ontic.db in Ontic's state directory."
 - id: ontic.access.req.db_setup_idempotent
   priority: must
   statement: "bin/ontic-db-setup is idempotent. A second run exits 0, leaves pg_hba.conf byte for byte as the first run left it, with one copy of Ontic's ontic_prod lines, and leaves both password files unchanged. The password files, ~/.config/ontic/ontic_owner.password and ~/.config/ontic/ontic_app.password, have mode 600, and the script never prints a password to stdout, stderr or a log. When a role exists and its password file is missing, the script exits 1 without setting a password unless it is given --reset-passwords, which sets a new password on both roles and writes each file once its role has it. ontic_app gets read and write on the tables ontic_owner creates through default privileges only, so a second run leaves table privileges as it found them and a REVOKE a migration made stays in force. A PGPASSWORD in the environment does not replace the password files."
@@ -404,6 +407,7 @@ decisions:
 - id: ontic.access.vrf.tagged_tests
   kind: tagged_tests
   covers:
+    - ontic.access.req.sqlite_no_owner
     - ontic.access.req.loopback_listeners
     - ontic.access.req.browser_refuses_agent_paths
     - ontic.access.req.credentials_stay_on_their_endpoint

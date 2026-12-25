@@ -35,16 +35,23 @@ if manifest = System.get_env("ONTIC_GATE_SINGLE") do
   end
 end
 
-Ecto.Adapters.SQL.Sandbox.mode(Ontic.Repo, :manual)
-
 # Commit the immutable baseline seeds and default owner once per test DB
 # before any sandbox opens. Every async test that calls Ontology.Seeds.run!/0
 # or AccountsFixtures.owner_fixture/0 then finds the rows already committed
 # and does zero writes or unique-index locks on users_single_owner_index.
-Ecto.Adapters.SQL.Sandbox.unboxed_run(Ontic.Repo, fn ->
-  Ontic.Ontology.Seeds.run!()
-  Ontic.AccountsFixtures.seed_owner!()
-end)
+# A SQLite build copies them into each test's file instead.
+if Application.fetch_env!(:ontic, :db) == :sqlite do
+  Ontic.TestPool.template!(:empty, &Ontic.AccountsFixtures.seed_owner!/0)
+  Ontic.TestPool.template!(:seeded, &Ontic.Ontology.Seeds.run!/0)
+  Ontic.TestPool.seal!()
+else
+  Ecto.Adapters.SQL.Sandbox.mode(Ontic.Repo, :manual)
+
+  Ecto.Adapters.SQL.Sandbox.unboxed_run(Ontic.Repo, fn ->
+    Ontic.Ontology.Seeds.run!()
+    Ontic.AccountsFixtures.seed_owner!()
+  end)
+end
 
 test_root = Ontic.TestTmp.run_root()
 ExUnit.after_suite(fn _ -> File.rm_rf(test_root) end)
