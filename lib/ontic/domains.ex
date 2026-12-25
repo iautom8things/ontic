@@ -22,7 +22,6 @@ defmodule Ontic.Domains do
       pending item (`set_profile_domain/3`). The owner's change applies at once.
   """
   import Ecto.Query, only: [from: 2]
-  require Logger
 
   alias Ontic.{Ledger, Pending, Repo}
   alias Ontic.Domains.ProfileDomain
@@ -86,9 +85,13 @@ defmodule Ontic.Domains do
 
   defp read_mapping({harness, name}) do
     with {:ok, harness} <- harness(harness),
-         {legacy, granted, disabled} <- Ontic.Domains.Parity.mapping(harness, name) do
-      if legacy != granted, do: Logger.warning("Profile grants disagree with the stored domain")
-      %{domain: legacy, disabled: disabled}
+         %{} = mapping <-
+           Repo.one(
+             from p in ProfileDomain,
+               where: p.harness == ^harness and p.profile == ^name,
+               select: %{domain: p.domain, disabled: p.disabled}
+           ) do
+      mapping
     else
       _ -> %{domain: nil, disabled: false}
     end
