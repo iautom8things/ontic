@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Ontic.Dev.Setup do
   use Mix.Task
 
-  alias Ontic.{Bootstrap, Bw, Paths, Release, Repo}
+  alias Ontic.{Bootstrap, Bw, Instances, Paths, Release, Repo}
 
   @shortdoc "Initialize the development instance and issue a one-time owner code"
   @impl Mix.Task
@@ -39,16 +39,7 @@ defmodule Mix.Tasks.Ontic.Dev.Setup do
   end
 
   defp self_id do
-    {:ok, id, _} =
-      Ecto.Migrator.with_repo(Repo, fn repo ->
-        if repo.query!("SELECT to_regclass('public.instances') IS NOT NULL").rows == [[true]] do
-          case repo.query!("SELECT id::text FROM instances WHERE self").rows do
-            [] -> nil
-            [[id]] -> id
-          end
-        end
-      end)
-
+    {:ok, id, _} = Ecto.Migrator.with_repo(Repo, fn _repo -> Instances.self_id() end)
     id
   end
 

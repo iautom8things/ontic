@@ -268,6 +268,10 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
       (call in [:query, :query!] and List.last(names) in [:Repo, :SQL]) or
         (call in [:dump, :dump!, :load, :load!] and List.last(names) == :UUID)
 
+  # A repo passed as an argument, as Ecto.Migrator.with_repo/2 does.
+  defp postgres_site?({{:., _, [{:repo, _, context}, call]}, _, _}, _) when is_atom(context),
+    do: call in [:query, :query!]
+
   defp postgres_site?({call, _, [{:<<>>, _, _} | _]}, _) when call in [:query, :query!], do: true
   defp postgres_site?({call, _, [sql | _]}, _) when call in [:query, :query!], do: is_binary(sql)
   defp postgres_site?({call, _, [_, _]}, _) when call in [:like, :ilike], do: true

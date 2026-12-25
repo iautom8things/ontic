@@ -9,7 +9,7 @@ defmodule Ontic.PortableSqlTest do
   import Ontic.Repo.Dialect
 
   alias Ontic.Backfill.Audit
-  alias Ontic.{Ledger, Ontology, Projects, Spaces, ThreadGroups}
+  alias Ontic.{Instances, Ledger, Ontology, Projects, Spaces, ThreadGroups}
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.Project
@@ -272,6 +272,14 @@ defmodule Ontic.PortableSqlTest do
     assert Dialect.missing_table?(missing)
     refute Dialect.missing_table?(%RuntimeError{message: "no"})
     refute Dialect.transaction_failed?(missing)
+  end
+
+  @tag spec: "ontic.platform.portable_sql"
+  test "the self row's id reads as text, and as nil before the table exists" do
+    assert Instances.self_id() == Instances.local!().id
+
+    Repo.query!("SET LOCAL search_path TO pg_temp")
+    assert Instances.self_id() == nil
   end
 
   @tag spec: "ontic.platform.portable_sql"
