@@ -101,6 +101,17 @@ defmodule Ontic.Backfill.JobsTest do
   end
 
   @tag spec: "ontic.backfill.chunk_status_idempotence"
+  test "a job for a failed chunk leaves it for Retry", %{triage: triage} do
+    run = started!(triage, 1)
+    chunk = chunk_n(run, 0)
+    status!(chunk, :failed)
+
+    assert :ok = perform_job(ArchiveChunk, %{"chunk_id" => chunk.id})
+    refute_received {:extractor_started, _, _}
+    assert Repo.reload!(chunk).status == :failed
+  end
+
+  @tag spec: "ontic.backfill.chunk_status_idempotence"
   @tag spec: "ontic.backfill.digest_contents"
   @tag spec: "ontic.backfill.scn.retry_replaces_candidates"
   test "a retried chunk's live candidates are its last attempt's, and only they become facts",

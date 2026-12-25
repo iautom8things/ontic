@@ -30,8 +30,9 @@ config :ontic, Ontic.Repo,
 # stopped node left executing at the next boot (Ontic.Backfill.Reconcile), so
 # Lifeline is the backstop: it rescues a job left executing only after 90
 # minutes, longer than an extractor turn may run
-# (Ontic.Backfill.Extractor.turn_timeout/0, 60 minutes), so a rescued chunk
-# runs in one new session (ontic.backfill.interrupted_chunk_runs_once).
+# (Ontic.Backfill.Extractor.turn_timeout/0, 60 minutes). A chunk of many
+# turns can still outlast it, so a rescued attempt leaves a chunk that is
+# still being read alone (ontic.backfill.interrupted_chunk_runs_once).
 config :ontic, Oban,
   engine: Oban.Engines.Basic,
   repo: Ontic.Repo,
