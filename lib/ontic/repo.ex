@@ -25,19 +25,33 @@ defmodule Ontic.Repo do
   end
 
   @after_commit {__MODULE__, :after_commit}
+  @notices {__MODULE__, :notices}
 
   @doc """
   Runs `fun` once this process's outermost transaction commits, in the order
   given, or at once when none is open. A rollback or a raise drops it. Use it
   for a broadcast, or a write that must not roll the caller's back. The
   transaction's result stands whatever `fun` does: one that raises is logged.
+
+  Any other term is a message for `Ontic.Ledger.Listener`, sent when Ecto
+  reports that commit, or at once outside a transaction. A rollback, a raise
+  or a failed commit drops it. A send that fails is logged and never reaches
+  the caller. Another OS process has no listener, so its messages go nowhere.
   """
-  @spec after_commit((-> term())) :: :ok
+  @spec after_commit((-> term()) | term()) :: :ok
   def after_commit(fun) when is_function(fun, 0) do
     case in_transaction?() && Process.get(@after_commit) do
       waiting when is_list(waiting) -> Process.put(@after_commit, [fun | waiting])
       _none_open -> fun.()
     end
+
+    :ok
+  end
+
+  def after_commit(message) do
+    if in_transaction?(),
+      do: Process.put(@notices, [message | Process.get(@notices, [])]),
+      else: deliver(message)
 
     :ok
   end
@@ -107,23 +121,6 @@ defmodule Ontic.Repo do
     if frames == [], do: "", else: ", called from " <> Enum.join(Enum.take(frames, 3), " < ")
   end
 
-  @after_commit {__MODULE__, :after_commit}
-
-  @doc """
-  Sends `message` to `Ontic.Ledger.Listener` once this process's outermost
-  transaction commits, or at once outside a transaction. A rollback, a raise
-  or a failed commit drops it. A send that fails is logged and never reaches
-  the caller. Another OS process has no listener, so its messages go nowhere.
-  """
-  @spec after_commit(term()) :: :ok
-  def after_commit(message) do
-    if in_transaction?(),
-      do: Process.put(@after_commit, [message | Process.get(@after_commit, [])]),
-      else: deliver(message)
-
-    :ok
-  end
-
   @doc "Attaches the handler that sends queued messages when Ecto reports a commit."
   @spec attach_after_commit() :: :ok | {:error, :already_exists}
   def attach_after_commit do
@@ -139,13 +136,13 @@ defmodule Ontic.Repo do
   # that ran the transaction. Telemetry drops a handler for good once it raises.
   @doc false
   def handle_query(_event, _measurements, %{query: "commit", result: {:ok, _}}, _config) do
-    messages = Process.delete(@after_commit) || []
+    messages = Process.delete(@notices) || []
     messages |> Enum.reverse() |> Enum.each(&deliver/1)
   end
 
   def handle_query(_event, _measurements, %{query: query}, _config)
       when query in ["begin", "commit", "rollback"],
-      do: Process.delete(@after_commit)
+      do: Process.delete(@notices)
 
   def handle_query(_event, _measurements, _metadata, _config), do: :ok
 
