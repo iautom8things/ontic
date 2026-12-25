@@ -137,22 +137,9 @@ defmodule Ontic.Backfill.Merge do
     {:ok, stats}
   end
 
-  # Runs `fun` holding the run's merge lock on one checked-out connection.
-  # The lock is the session's, so it spans the pass's many ledger changes;
-  # a connection that drops with its process releases it.
-  defp locked(%Run{id: id}, fun) do
-    key = "backfill_merge:" <> id
-
-    Repo.checkout(fn ->
-      Repo.query!("SELECT pg_advisory_lock(hashtextextended($1, 0))", [key], timeout: :infinity)
-
-      try do
-        fun.()
-      after
-        Repo.query!("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [key])
-      end
-    end)
-  end
+  # The lock spans the pass's many ledger changes, and goes when its process ends.
+  defp locked(%Run{id: id}, fun),
+    do: Repo.with_session_lock("backfill_merge:" <> id, fun, wait: :infinity)
 
   @doc "The candidates a merge of `run` would read: pending, from finished chunks' last attempts."
   @spec pending(Run.t()) :: [Candidate.t()]

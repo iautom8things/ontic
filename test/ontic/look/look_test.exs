@@ -8,6 +8,7 @@ defmodule Ontic.LookTest do
 
   import Phoenix.Component, only: [sigil_H: 2]
   import Phoenix.LiveViewTest, only: [rendered_to_string: 1]
+  import Ontic.Repo.Dialect, only: [query_error: 0]
 
   alias Ontic.Ledger.Change
   alias Ontic.Look
@@ -227,14 +228,13 @@ defmodule Ontic.LookTest do
     assert Look.undo(2, 1) == {:error, {:stale, 2}}
     assert Look.restore(1, 1) == {:error, {:stale, 2}}
 
-    Repo.query!("SELECT set_config('ontic.change_id', $1, true)", [change.id])
-
-    assert_raise Postgrex.Error, ~r/append-only, UPDATE refused/, fn ->
-      Repo.query!("UPDATE look_versions SET what = 'x' WHERE n = 2")
-    end
-
-    assert_raise Postgrex.Error, ~r/append-only, DELETE refused/, fn ->
-      Repo.query!("DELETE FROM look_versions WHERE n = 2")
+    for {op, sql} <- [
+          {"UPDATE", "UPDATE look_versions SET what = 'x' WHERE n = 2"},
+          {"DELETE", "DELETE FROM look_versions WHERE n = 2"}
+        ] do
+      assert_raise query_error(), ~r/append-only, #{op} refused/, fn ->
+        Ontic.Ledger.transact(:owner, "rewrite", fn _ -> {:ok, Repo.query!(sql)} end)
+      end
     end
   end
 

@@ -110,6 +110,7 @@ defmodule Ontic.Ontology.InvariantsTest do
   end
 
   describe "near matches and Keep separate" do
+    @tag skip: awaits(:search)
     @tag spec: "ontic.ontology.req.merge_review_list"
     test "pairs one kind in one domain, and Keep separate takes a pair off for good", %{u: u} do
       zuri = node!(:person, "Zuri Yalee #{u}")

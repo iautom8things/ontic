@@ -240,7 +240,8 @@ defmodule Ontic.ContextTest do
 
     {:ok, _} =
       Ledger.transact({:system, :test}, "Bulk facts", fn _ ->
-        {:ok, Repo.insert_all(Fact, rows)}
+        # SQLite takes 32,766 values in one statement.
+        {:ok, rows |> Enum.chunk_every(1_000) |> Enum.each(&Repo.insert_all(Fact, &1))}
       end)
 
     lines =

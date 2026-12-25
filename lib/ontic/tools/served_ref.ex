@@ -44,4 +44,20 @@ defmodule Ontic.Tools.ServedRef do
       }
     end
   end
+
+  # Five bind parameters a row. SQLite takes 32,766 a statement.
+  @chunk 6_000
+
+  @doc "Records `entries/4`, skipping a ref the turn already has."
+  @spec insert!([map()]) :: :ok
+  def insert!(entries) do
+    entries
+    |> Enum.chunk_every(@chunk)
+    |> Enum.each(
+      &Ontic.Repo.insert_all(__MODULE__, &1,
+        on_conflict: :nothing,
+        conflict_target: [:session_id, :turn_seq, :ref]
+      )
+    )
+  end
 end

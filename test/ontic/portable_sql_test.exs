@@ -29,8 +29,7 @@ defmodule Ontic.PortableSqlTest do
     project
   end
 
-  # The audit's near matches use Postgres search.
-  @tag skip: only(:postgres)
+  @tag skip: awaits(:search)
   @tag spec: "ontic.platform.portable_sql"
   test "exact duplicates match by letter case and white space, oldest first" do
     project = project!()

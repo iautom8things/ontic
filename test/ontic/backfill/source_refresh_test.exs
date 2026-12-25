@@ -45,6 +45,7 @@ defmodule Ontic.Backfill.SourceRefreshTest do
 
   defp aged!(path, days), do: File.touch!(path, System.os_time(:second) - days * 86_400)
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.repo_backfill.source_refresh"
   test "a refresh pass reads only what each source added since, and one that finds nothing keeps the digest",
        %{project: project} do

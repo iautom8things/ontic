@@ -38,11 +38,12 @@ defmodule Ontic.Projects.ProjectsTest do
 
   # The project_id each change_rows entry for a row recorded.
   defp recorded(table, id) do
-    Repo.query!(
-      "SELECT DISTINCT project_id FROM change_rows WHERE table_name = $1 AND row_id = $2",
-      [table, id]
-    ).rows
-    |> Enum.map(fn [project] -> project && Ecto.UUID.load!(project) end)
+    Repo.all(
+      from r in "change_rows",
+        where: r.table_name == ^table and r.row_id == ^id,
+        distinct: true,
+        select: type(r.project_id, Ecto.UUID)
+    )
   end
 
   @tag spec: "ontic.domains.req.scoped_reads"

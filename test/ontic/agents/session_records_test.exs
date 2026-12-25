@@ -7,6 +7,8 @@ defmodule Ontic.Agents.SessionRecordsTest do
 
   @moduletag :agents
 
+  import Ontic.Repo.Dialect, only: [query_error: 0, stored_id: 1]
+
   alias Ontic.{Agents, Ontology}
   alias Ontic.Sessions.{McpToken, Session, Turn}
 
@@ -16,11 +18,7 @@ defmodule Ontic.Agents.SessionRecordsTest do
   end
 
   defp columns(table) do
-    Repo.query!(
-      "SELECT column_name FROM information_schema.columns WHERE table_name = $1 ORDER BY column_name",
-      [table]
-    ).rows
-    |> List.flatten()
+    Enum.sort(Repo.query!("SELECT * FROM #{table} LIMIT 0").columns)
   end
 
   defp session! do
@@ -95,10 +93,12 @@ defmodule Ontic.Agents.SessionRecordsTest do
     assert Repo.get!(Session, session.id).usage ==
              %{"in" => 15, "out" => 2, "cost_usd" => 0.25}
 
-    assert_raise Postgrex.Error, ~r/sessions_end_reason/, fn ->
-      Repo.query!("UPDATE sessions SET end_reason = 'vanished' WHERE id = $1", [
-        Ecto.UUID.dump!(session.id)
-      ])
+    assert_raise query_error(), ~r/sessions_end_reason/, fn ->
+      Repo.query!(
+        "UPDATE sessions SET end_reason = 'vanished' WHERE id = $1",
+        [stored_id(session.id)],
+        write: true
+      )
     end
 
     bearer = "ontic-bearer-#{System.unique_integer([:positive])}"

@@ -340,12 +340,13 @@ defmodule Ontic.SourcesTest do
     refute_received {:mcpd_call, _tool, _args}
   end
 
-  # Row counts of every table in the public schema.
+  @tables if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
+            do: "SELECT name FROM sqlite_schema WHERE type = 'table'",
+            else: "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+
+  # Row counts of every table.
   defp rows do
-    %{rows: tables} =
-      Repo.query!(
-        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename"
-      )
+    %{rows: [_ | _] = tables} = Repo.query!(@tables)
 
     for [table] <- tables, into: %{} do
       %{rows: [[n]]} = Repo.query!(~s|SELECT count(*) FROM "#{table}"|)

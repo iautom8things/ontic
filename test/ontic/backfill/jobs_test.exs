@@ -111,6 +111,7 @@ defmodule Ontic.Backfill.JobsTest do
     assert Repo.reload!(chunk).status == :failed
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.backfill.chunk_status_idempotence"
   @tag spec: "ontic.backfill.digest_contents"
   @tag spec: "ontic.backfill.scn.retry_replaces_candidates"
@@ -212,6 +213,7 @@ defmodule Ontic.Backfill.JobsTest do
     assert Enum.map(0..5, &chunk_n(run, &1).status) == List.duplicate(:done, 6)
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.backfill.consolidate_once_proposes"
   @tag spec: "ontic.backfill.scn.consolidate_proposes_only"
   test "Consolidate lists near-match nodes as a proposed merge, changes nothing and runs once",

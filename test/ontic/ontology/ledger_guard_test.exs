@@ -6,6 +6,8 @@ defmodule Ontic.Ontology.LedgerGuardTest do
 
   @moduletag :ontology
 
+  import Ontic.Repo.Dialect, only: [query_error: 0, stored_id: 1]
+
   alias Ontic.{Agents, Ledger, Ontology, Projects}
   alias Ontic.Ontology.{Fact, Node}
 
@@ -17,13 +19,11 @@ defmodule Ontic.Ontology.LedgerGuardTest do
   end
 
   defp change_row(table, row_id, op) do
-    %{rows: [[change_id, old, project_id]]} =
-      Repo.query!(
-        "SELECT change_id, old, project_id FROM change_rows WHERE table_name = $1 AND row_id = $2 AND op = $3",
-        [table, row_id, op]
-      )
-
-    %{change_id: change_id, old: old, project_id: project_id && Ecto.UUID.load!(project_id)}
+    Repo.one!(
+      from r in "change_rows",
+        where: r.table_name == ^table and r.row_id == ^row_id and r.op == ^op,
+        select: %{old: type(r.old, :map), project_id: type(r.project_id, Ecto.UUID)}
+    )
   end
 
   @tag spec: "ontic.ledger.audited_tables_carry_triggers"
@@ -44,21 +44,21 @@ defmodule Ontic.Ontology.LedgerGuardTest do
     {:ok, %{fact: %Fact{} = fact}} =
       Ontology.assert(:owner, %{subject_id: node.id, predicate: "note", value: "ledgered"})
 
-    assert_raise Postgrex.Error, ~r/write to facts without a change record/, fn ->
+    assert_raise query_error(), ~r/write to facts without a change record/, fn ->
       Repo.insert!(%{fact | id: nil, ref: "f-0000000", object_key: "raw"})
     end
 
-    assert_raise Postgrex.Error, ~r/facts is append-only, DELETE refused/, fn ->
+    assert_raise query_error(), ~r/facts is append-only, DELETE refused/, fn ->
       Ledger.transact(:owner, "erase", fn _ -> {:ok, Repo.delete!(fact)} end)
     end
 
     version = Agents.current_version(Agents.get("triage-pm"))
 
-    assert_raise Postgrex.Error, ~r/agent_versions is append-only/, fn ->
+    assert_raise query_error(), ~r/agent_versions is append-only/, fn ->
       Ledger.transact(:owner, "rewrite history", fn _ ->
         {:ok,
          Repo.query!("UPDATE agent_versions SET model = 'haiku' WHERE id = $1", [
-           Ecto.UUID.dump!(version.id)
+           stored_id(version.id)
          ])}
       end)
     end

@@ -524,7 +524,7 @@ defmodule Ontic.Ontology.AssertTest do
           sources: [slack("1732799999.000300", String.duplicate("y", 400))]
         })
 
-      assert Repo.one!(from fs in FactSource, select: max(fragment("char_length(?)", fs.excerpt))) ==
+      assert Repo.one!(from fs in FactSource, select: max(fragment("length(?)", fs.excerpt))) ==
                280
 
       exactly = String.duplicate("z", 280)
@@ -549,13 +549,13 @@ defmodule Ontic.Ontology.AssertTest do
           object_id: ctx.case_triage.id
         })
 
-      %{rows: [[change_id]]} =
-        Repo.query!(
-          "SELECT change_id FROM change_rows WHERE table_name = 'facts' AND row_id = $1 AND op = 'INSERT'",
-          [fact.id]
+      change =
+        Repo.one!(
+          from c in Change,
+            join: r in "change_rows",
+            on: r.change_id == c.id,
+            where: r.table_name == "facts" and r.row_id == ^fact.id and r.op == "INSERT"
         )
-
-      change = Repo.get!(Change, Ecto.UUID.load!(change_id))
 
       assert %Change{
                actor_kind: :agent,

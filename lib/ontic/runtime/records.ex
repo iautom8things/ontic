@@ -137,6 +137,7 @@ defmodule Ontic.Runtime.Records do
 
   def apply!(session, {:tools, %{turn_seq: seq, tools: tools}}) do
     now = DateTime.utc_now()
+    tools = Dialect.stored_list(tools)
 
     Repo.insert_all(
       "turn_tools",
@@ -169,7 +170,7 @@ defmodule Ontic.Runtime.Records do
     Repo.one(
       from t in "turn_tools",
         where: t.session_id == type(^session_id, Ecto.UUID),
-        select: %{turn_seq: t.turn_seq, tools: t.tools}
+        select: %{turn_seq: t.turn_seq, tools: type(t.tools, {:array, :string})}
     )
   end
 

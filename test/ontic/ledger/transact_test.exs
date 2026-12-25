@@ -278,6 +278,104 @@ defmodule Ontic.Ledger.TransactTest do
     end
   end
 
+  describe "a session lock" do
+    # The Postgres sandbox has one connection, whose own locks never refuse it.
+    @describetag skip: only(:sqlite)
+    @describetag spec: "ontic.platform.sqlite_locks"
+
+    @busy {:error, :publication_busy}
+
+    # Holds the lock in another process until told to go.
+    defp hold!(key, opts \\ []) do
+      test = self()
+
+      task =
+        Task.async(fn ->
+          Repo.with_session_lock(
+            key,
+            fn ->
+              send(test, :held)
+              receive(do: (:go -> :released))
+            end,
+            opts
+          )
+        end)
+
+      assert_receive :held
+      task
+    end
+
+    defp release!(task) do
+      send(task.pid, :go)
+      assert Task.await(task) == :released
+    end
+
+    test "keeps others out, and lets go after a return, a raise and a kill" do
+      holder = hold!("a")
+      assert Repo.with_session_lock("a", fn -> :in end) == @busy
+      assert Repo.with_session_lock("a", fn -> :in end, shared: true) == @busy
+      assert Repo.with_session_lock("b", fn -> :in end) == :in
+      release!(holder)
+
+      assert_raise RuntimeError, "no", fn -> Repo.with_session_lock("a", fn -> raise "no" end) end
+      assert other(fn -> Repo.with_session_lock("a", fn -> :in end) end) == :in
+
+      holder = hold!("a")
+      Task.shutdown(holder, :brutal_kill)
+      assert Repo.with_session_lock("a", fn -> :in end, wait: true) == :in
+    end
+
+    test "is shared only among shared holders, until the last one goes" do
+      [one, two] = [hold!("a", shared: true), hold!("a", shared: true)]
+      release!(one)
+      assert Repo.with_session_lock("a", fn -> :in end) == @busy
+      assert Repo.with_session_lock("a", fn -> :in end, shared: true) == :in
+      assert Repo.with_session_lock("a", fn -> :in end) == @busy
+      release!(two)
+      assert Repo.with_session_lock("a", fn -> :in end) == :in
+    end
+
+    test "waits when asked" do
+      for wait <- [true, :infinity] do
+        holder = hold!("a")
+        waiter = Task.async(fn -> Repo.with_session_lock("a", fn -> :in end, wait: wait) end)
+        refute Task.yield(waiter, 100)
+        release!(holder)
+        assert Task.await(waiter) == :in
+      end
+    end
+
+    test "is refused to a process that holds it, which keeps others out" do
+      for outer <- [false, true], inner <- [false, true], wait <- [false, true] do
+        assert Repo.with_session_lock(
+                 "a",
+                 fn ->
+                   assert_raise RuntimeError, ~r/already held here/, fn ->
+                     Repo.with_session_lock("a", fn -> :in end, shared: inner, wait: wait)
+                   end
+
+                   assert Repo.with_session_lock("b", fn -> :in end) == :in
+                   other(fn -> Repo.with_session_lock("a", fn -> :in end) end)
+                 end,
+                 shared: outer
+               ) == @busy
+
+        assert Repo.with_session_lock("a", fn -> :in end) == :in
+      end
+    end
+
+    test "is refused inside a transaction, and is each async test's own" do
+      assert {:ok, _} =
+               Repo.transaction(fn ->
+                 assert_raise RuntimeError, ~r/"test:.*:a" inside a transaction/, fn ->
+                   Repo.with_session_lock("a", fn -> :in end)
+                 end
+               end)
+    end
+
+    defp other(fun), do: fun |> Task.async() |> Task.await()
+  end
+
   @tag spec: "ontic.visibility.agent_text_screened"
   test "the transact boundary screens an agent's declared text and never the owner's" do
     {:ok, {_, _}} =

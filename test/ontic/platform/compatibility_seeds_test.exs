@@ -8,6 +8,8 @@ defmodule Ontic.Platform.CompatibilitySeedsTest do
   @moduletag :ops
   @moduletag :platform
 
+  import Ontic.Repo.Dialect, only: [stored_id: 1]
+
   alias Ontic.{Agents, CompatibilityFixtures, Domains, Ontology, Pending, Projects}
   alias Ontic.Projects.Instance
 
@@ -201,7 +203,7 @@ defmodule Ontic.Platform.CompatibilitySeedsTest do
     assert diff["permission"].after.value == "run_free"
 
     rows =
-      Repo.query!("SELECT old FROM change_rows WHERE change_id = $1", [Ecto.UUID.dump!(change.id)]).rows
+      Repo.query!("SELECT old FROM change_rows WHERE change_id = $1", [stored_id(change.id)]).rows
 
     assert length(rows) == 2
 

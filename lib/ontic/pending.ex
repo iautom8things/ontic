@@ -104,7 +104,7 @@ defmodule Ontic.Pending do
       from i in Item,
         where:
           i.kind == :agent_changed and i.status == :open and
-            fragment("?->>'fact_id'", i.refs) in type(^fact_ids, {:array, :string}),
+            type(fragment("?->>'fact_id'", i.refs), :string) in ^fact_ids,
         order_by: [asc: i.inserted_at]
     )
   end

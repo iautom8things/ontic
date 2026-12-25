@@ -3,23 +3,11 @@ defmodule Ontic.Tools.LifecycleLockTest do
   use Ontic.DataCase, async: false
 
   @moduletag :tools
-  alias Ontic.{Agents, Helpers, Threads, Tools, ToolsHelpers}
+  alias Ontic.{Agents, Helpers, LockWait, Threads, Tools, ToolsHelpers}
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Runtime.{Asks, Inbox}
 
-  setup do
-    database = "#{Repo.config()[:database]}_lifecycle_#{System.unique_integer([:positive])}"
-    config = Keyword.merge(Repo.config(), database: database, pool: DBConnection.ConnectionPool)
-    adapter = Repo.__adapter__()
-    :ok = adapter.storage_up(config)
-    on_exit(fn -> :ok = adapter.storage_down(config) end)
-    repo = start_supervised!({Repo, Keyword.put(config, :name, nil)})
-    Ecto.Migrator.run(Repo, :up, all: true, dynamic_repo: repo, log: false)
-    Repo.put_dynamic_repo(repo)
-    Ontic.Ontology.Seeds.run!()
-
-    %{repo: repo}
-  end
+  setup do: %{repo: LockWait.start!()}
 
   @tag spec: "ontic.tools.watches"
   @tag spec: "ontic.runtime.session.req.watch_wake"
@@ -192,7 +180,7 @@ defmodule Ontic.Tools.LifecycleLockTest do
 
         task = blocked_task(repo, fun)
 
-        assert [] = Repo.all(from m in profiles, lock: "FOR NO KEY UPDATE SKIP LOCKED")
+        assert LockWait.held?(Repo.all(from m in profiles, lock: "FOR NO KEY UPDATE SKIP LOCKED"))
         before_release.()
         task
       end)
@@ -201,26 +189,7 @@ defmodule Ontic.Tools.LifecycleLockTest do
   end
 
   defp blocked_task(repo, fun) do
-    owner = self()
-
-    task =
-      Task.async(fn ->
-        Repo.put_dynamic_repo(repo)
-
-        Repo.checkout(fn ->
-          [[pid]] = Repo.query!("SELECT pg_backend_pid()").rows
-          send(owner, {:backend, pid})
-          fun.()
-        end)
-      end)
-
-    assert_receive {:backend, pid}, 5_000
-
-    assert Ontic.RuntimeCase.eventually(fn ->
-             Repo.query!("SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", [pid]).rows ==
-               [[true]]
-           end)
-
+    {task, _backend} = LockWait.waiting(repo, LockWait.backend(), fun)
     task
   end
 end

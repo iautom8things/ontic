@@ -37,6 +37,22 @@ defmodule Ontic.Ops.BootSecretsTest do
     {:ok, home: home, config: config, bin: bin, op_log: op_log}
   end
 
+  # The secrets a boot cannot do without, and how it reaches the database.
+  if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
+    @required ["secret_key_base"]
+    defp database(home), do: %{database: Path.join(home, ".local/state/ontic/ontic.db")}
+  else
+    @required ["secret_key_base", "ontic_app.password"]
+
+    defp database(_home) do
+      Map.put(
+        %{username: "ontic_app", database: "ontic_prod"},
+        :password,
+        @values["ontic_app.password"]
+      )
+    end
+  end
+
   defp read_prod(home, bin) do
     Ontic.InstanceFixture.runtime(home, %{"PATH" => bin <> ":" <> System.fetch_env!("PATH")})
   end
@@ -69,9 +85,10 @@ defmodule Ontic.Ops.BootSecretsTest do
       ontic = prod[:ontic]
 
       assert ontic[OnticWeb.Endpoint][:secret_key_base] == @values["secret_key_base"]
-      assert ontic[Ontic.Repo][:password] == "CANARY-PG-APP"
-      assert ontic[Ontic.Repo][:username] == "ontic_app"
-      assert ontic[Ontic.Repo][:database] == "ontic_prod"
+
+      assert Map.new(Keyword.take(ontic[Ontic.Repo], [:username, :password, :database])) ==
+               database(home)
+
       assert ontic[OnticWeb.Plugs.TailnetUser][:login] == "owner@example.com"
       refute File.exists?(op_log)
 
@@ -109,7 +126,7 @@ defmodule Ontic.Ops.BootSecretsTest do
   @tag spec: "ontic.platform.instance_config"
   test "missing secrets or a missing/invalid instance file fail closed without leaking values",
        %{home: home, config: config, bin: bin} do
-    for name <- ["secret_key_base", "ontic_app.password"] do
+    for name <- @required do
       path = Path.join(config, name)
       saved = File.read!(path)
       File.rm!(path)

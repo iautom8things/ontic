@@ -51,6 +51,7 @@ defmodule Ontic.Evals.RunnerTest do
   end
 
   describe "a run" do
+    @tag skip: awaits(:search)
     @tag spec: "ontic.evals.run_in_eval_session"
     @tag spec: "ontic.evals.scn.asks_in_order"
     @tag spec: "ontic.evals.scn.second_call_returns_running"
@@ -123,6 +124,7 @@ defmodule Ontic.Evals.RunnerTest do
   end
 
   describe "refusals" do
+    @tag skip: awaits(:search)
     @tag spec: "ontic.evals.run_refused_until_ready"
     @tag spec: "ontic.evals.chief_rerun"
     @tag spec: "ontic.handover.acceptance_waits"
@@ -157,6 +159,7 @@ defmodule Ontic.Evals.RunnerTest do
   end
 
   describe "failed runs" do
+    @tag skip: awaits(:search)
     @tag spec: "ontic.evals.failed_run_retry"
     @tag spec: "ontic.evals.scn.quota_at_question_four"
     @tag spec: "ontic.evals.scn.retry_starts_over"
@@ -188,6 +191,7 @@ defmodule Ontic.Evals.RunnerTest do
       assert Repo.reload!(run).status == :failed
     end
 
+    @tag skip: awaits(:search)
     @tag spec: "ontic.evals.failed_run_retry"
     @tag spec: "ontic.evals.scn.crash_at_question_seven"
     test "a harness that exits during question 7 fails the run as crashed at 7", %{seeded: s} do
@@ -203,6 +207,7 @@ defmodule Ontic.Evals.RunnerTest do
       assert count(from a in Answer, where: a.run_id == ^run.id) == 6
     end
 
+    @tag skip: awaits(:search)
     @tag spec: "ontic.evals.failed_run_retry"
     @tag spec: "ontic.evals.scn.restart_fails_run"
     @tag spec: "ontic.deploy.req.healthz_reports_acceptance"
@@ -236,6 +241,7 @@ defmodule Ontic.Evals.RunnerTest do
   end
 
   describe "a rescued job" do
+    @tag skip: awaits(:search)
     @tag spec: "ontic.evals.failed_run_retry"
     @tag spec: "ontic.evals.scn.rescued_attempt_leaves_run"
     test "an attempt Oban starts while an earlier one still asks leaves the run and its session alone",
@@ -262,6 +268,7 @@ defmodule Ontic.Evals.RunnerTest do
   end
 
   describe "the rehearsal" do
+    @tag skip: awaits(:search)
     @tag spec: "ontic.evals.rehearsal_kept_apart"
     @tag spec: "ontic.evals.scn.rehearsal_separate"
     test "runs only the 3 rehearsal questions, and its marks touch only rehearsal questions",

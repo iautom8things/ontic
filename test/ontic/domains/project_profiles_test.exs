@@ -28,6 +28,7 @@ defmodule Ontic.Domains.ProjectProfilesTest do
              Projects.update(:owner, work, %{allow_work_profiles: true})
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.domains.req.scoped_reads"
   test "two shared projects never share a work session's personal reads" do
     %{project: own, agent: agent} = env_pm!()

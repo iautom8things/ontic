@@ -6,6 +6,8 @@ defmodule Ontic.Agents.AgentsTest do
 
   @moduletag :agents
 
+  import Ontic.Repo.Dialect, only: [query_error: 0, stored_id: 1]
+
   alias Ontic.{Agents, Ledger, Ontology, Pending}
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Holds.Hold
@@ -128,17 +130,17 @@ defmodule Ontic.Agents.AgentsTest do
 
     [v3, v2, v1] = before
 
-    assert_raise Postgrex.Error, ~r/agent_versions is append-only/, fn ->
+    assert_raise query_error(), ~r/agent_versions is append-only/, fn ->
       Ledger.transact(:owner, "rewrite", fn _ ->
         {:ok,
          Repo.query!("UPDATE agent_versions SET model = 'haiku' WHERE id = $1", [
-           Ecto.UUID.dump!(v1.id)
+           stored_id(v1.id)
          ])}
       end)
     end
 
-    assert_raise Postgrex.Error, ~r/agent_versions is append-only/, fn ->
-      Repo.query!("DELETE FROM agent_versions WHERE id = $1", [Ecto.UUID.dump!(v2.id)])
+    assert_raise query_error(), ~r/agent_versions is append-only/, fn ->
+      Repo.query!("DELETE FROM agent_versions WHERE id = $1", [stored_id(v2.id)], write: true)
     end
 
     assert Enum.map(tl(Agents.versions(pm)), &Version.definition/1) ==
