@@ -1,6 +1,7 @@
 defmodule Ontic.PortableSqlTest do
-  # The values Ontic.Repo.Dialect's forms give, and the checks and rescues that
-  # stand in for a database's own errors.
+  # The queries that use Ontic.Repo.Dialect, and the checks and rescues that stand
+  # in for a database's own errors. test/ontic/repo/dialect_test.exs has the
+  # values each form gives.
   use Ontic.DataCase, async: true
 
   @moduletag :ledger
@@ -14,7 +15,6 @@ defmodule Ontic.PortableSqlTest do
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.Project
   alias Ontic.Repo.Dialect
-  alias Ontic.Workers.Worker
 
   setup {Ontic.ToolsHelpers, :clean_secrets}
 
@@ -23,132 +23,6 @@ defmodule Ontic.PortableSqlTest do
       Projects.create(:owner, Map.merge(%{name: "Queue plans", domain: :work}, attrs))
 
     project
-  end
-
-  # One row whose json column holds the given value.
-  defp json(value) do
-    from o in fragment("(SELECT 1)"), select: %{json: type(^value, :map)}
-  end
-
-  defp text(value), do: from(o in fragment("(SELECT 1)"), select: %{text: type(^value, :string)})
-
-  describe "a dialect form" do
-    @describetag spec: "ontic.platform.portable_sql"
-
-    test "finds text by its letter case, or in any case with escapes" do
-      for {value, part, found} <- [
-            {"a__B%", "__B", true},
-            {"a__B%", "__b", false},
-            {"axxB", "__B", false},
-            {"a%", "%", true},
-            {nil, "a", nil}
-          ] do
-        assert Repo.one(from t in subquery(text(value)), select: contains(t.text, ^part)) == found
-      end
-
-      for {value, pattern, found} <- [
-            {"Ete 100%", "%ETE 100\\%", true},
-            {"ete 1000", "%ete 100\\%", false},
-            {"a_b", "A\\_B", true},
-            {"axb", "A\\_B", false}
-          ] do
-        assert Repo.one(from t in subquery(text(value)), select: matches(t.text, ^pattern)) ==
-                 found
-      end
-
-      squeezed = from t in subquery(text("  A \n\tb ")), select: squeezed(t.text)
-      assert Repo.one(squeezed) == "a b"
-    end
-
-    test "reads a json number and boolean as text, and only a number as a number" do
-      value = %{"n" => 3, "f" => 1.5, "b" => true, "s" => "3", "null" => nil}
-
-      assert Repo.one(
-               from j in subquery(json(value)),
-                 select:
-                   {json_text(j.json, "n"), json_text(j.json, "b"), json_text(j.json, "s"),
-                    json_text(j.json, "null"), json_text(j.json, "gone")}
-             ) == {"3", "true", "3", nil, nil}
-
-      assert Repo.one(
-               from j in subquery(json(value)),
-                 select:
-                   {json_number(j.json, "n"), json_number(j.json, "f"), json_number(j.json, "s"),
-                    json_number(j.json, "b"), json_number(j.json, "gone")}
-             ) == {Decimal.new("3"), Decimal.new("1.5"), nil, nil, nil}
-
-      for {part, held} <- [{%{"n" => 3}, true}, {%{"n" => "3"}, false}, {%{"gone" => nil}, false}] do
-        assert Repo.one(
-                 from j in subquery(json(value)),
-                   select: boolean(json_has(j.json, type(^part, :map)))
-               ) == held
-      end
-    end
-
-    test "merges and drops keys of one object, a nested value whole and a null kept" do
-      value = %{"a" => 1, "deep" => %{"x" => 1}, "gone" => 1}
-      marks = %{"a" => nil, "deep" => %{"y" => 2}}
-
-      assert Repo.one(
-               from j in subquery(json(value)),
-                 select: type(json_drop(json_merge(j.json, type(^marks, :map)), "gone"), :map)
-             ) == %{"a" => nil, "deep" => %{"y" => 2}}
-    end
-
-    test "gives a row per item of a json list, and one for a value that is no list" do
-      value = %{"list" => ["a", 2, nil], "one" => "b", "none" => []}
-
-      rows =
-        Repo.all(
-          from j in subquery(json(value)),
-            join: e in json_each(j.json),
-            on: true,
-            join: v in json_items(e.value),
-            on: true,
-            select: {e.key, v.value}
-        )
-
-      assert Enum.sort(rows) == [{"list", nil}, {"list", "2"}, {"list", "a"}, {"one", "b"}]
-
-      for {value, uuid?} <- [
-            {String.upcase(Ecto.UUID.generate()), true},
-            {String.replace(Ecto.UUID.generate(), "-", ""), false},
-            {"nope", false}
-          ] do
-        assert Repo.one(from t in subquery(text(value)), select: uuid?(t.text)) == uuid?
-      end
-    end
-
-    test "reads lists by an item they share and by their first object" do
-      [a, b, c] = for _ <- 1..3, do: Ecto.UUID.generate(version: 7)
-
-      worker = %Worker{
-        ticket_ref: "list-1",
-        title: "t",
-        repo: "r",
-        status: :queued,
-        session_ids: [a, b]
-      }
-
-      {:ok, _} = Ledger.transact({:system, :fixture}, "fixture", fn _ -> Repo.insert(worker) end)
-
-      for {ids, found} <- [{[b, c], ["list-1"]}, {[c], []}, {[], []}] do
-        assert Repo.all(
-                 from w in Worker,
-                   where: overlaps(w.session_ids, type(^ids, {:array, Ecto.UUID})),
-                   select: w.ticket_ref
-               ) == found
-      end
-
-      items = [%{"file_id" => "f1"}, %{"file_id" => "f2"}]
-
-      list = from o in fragment("(SELECT 1)"), select: %{items: type(^items, {:array, :map})}
-
-      assert Repo.one(
-               from l in subquery(list),
-                 select: {first_item(l.items, "file_id"), first_item(l.items, "id")}
-             ) == {"f1", nil}
-    end
   end
 
   @tag spec: "ontic.platform.portable_sql"

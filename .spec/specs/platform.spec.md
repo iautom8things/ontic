@@ -70,6 +70,9 @@ surface:
   - lib/ontic/env.ex
   - lib/ontic/repo.ex
   - lib/ontic/repo/dialect.ex
+  - lib/ontic/repo/pool.ex
+  - lib/ontic/oban/lite_engine.ex
+  - mix.exs
   - test/lint/postgres_sql.txt
   - lib/ontic/instances.ex
   - lib/ontic/fleet/store.ex
@@ -272,6 +275,42 @@ decisions:
     JSON number or boolean as text only through the Dialect. A fact value
     shall read back with the type it was written with, so the text 123 never
     becomes a number, and a value stored by an earlier release reads the same.
+    Each Ontic.Repo.Dialect form shall give the same value for the same input on
+    Postgres and on SQLite, with these exceptions. SQLite folds letter case for
+    ASCII only and adds fractions as floats. The text of a nested JSON value may
+    differ in spacing, and the text of a very large or small number in notation.
+    json_has gives the same value only for a part without nested values and
+    without integers over 64 bits.
+  priority: must
+  stability: evolving
+- id: ontic.platform.database_setting
+  statement: >-
+    ONTIC_DB shall pick the database a build is for: postgres, also when it is
+    unset, or sqlite. Any other value stops Mix. A SQLite build has the build
+    folder _build/sqlite and a Postgres build keeps _build, so the two share no
+    compiled code. A Postgres build has the SQLite adapter in its tests only, so
+    its release neither carries nor starts it. The adapter's native library is
+    a download checked against the checksums in the locked package, or is built
+    from that package's own source.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_write_gate
+  statement: >-
+    Ontic.Repo.Pool shall give a SQLite repo one connection that writes and
+    several that only read. Each insert, update, delete and transaction shall
+    wait its turn for the writer, outside SQLite, while reads go on. It may wait
+    about a minute before it is refused, on top of its own timeout. SQL sent
+    with Repo.query shall be refused when it writes without `write: true`, and a
+    transaction with `write: false` shall use a reader. Ecto's migrator shall
+    work on this pool, except for schema changes outside a transaction.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_unique_jobs
+  statement: >-
+    On SQLite, Oban shall insert each job through Ontic.Oban.LiteEngine in one
+    write transaction, so that unique jobs asked for at once give one row. It
+    shall cancel and delete jobs in one write transaction too, so that no queue
+    claims a job between the read and the write.
   priority: must
   stability: evolving
 - id: ontic.platform.reference_checks
@@ -1239,6 +1278,9 @@ decisions:
     - ontic.platform.slow_transactions
     - ontic.platform.after_commit
     - ontic.platform.portable_sql
+    - ontic.platform.database_setting
+    - ontic.platform.sqlite_write_gate
+    - ontic.platform.sqlite_unique_jobs
     - ontic.platform.reference_checks
     - ontic.platform.postgres_sql_counts
     - ontic.platform.paths_prod_layout

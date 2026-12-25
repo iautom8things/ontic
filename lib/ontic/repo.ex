@@ -1,11 +1,18 @@
 defmodule Ontic.Repo do
+  @db Application.compile_env(:ontic, :db, :postgres)
+
   use Ecto.Repo,
     otp_app: :ontic,
-    adapter: Ecto.Adapters.Postgres
+    adapter: if(@db == :sqlite, do: Ecto.Adapters.SQLite3, else: Ecto.Adapters.Postgres)
 
   import Ecto.Query, only: [from: 2, subquery: 1]
 
   require Logger
+
+  if @db == :sqlite do
+    @impl true
+    defdelegate default_options(operation), to: Ontic.Repo.Pool
+  end
 
   # Logs an outermost transaction whose function runs for `:slow_transaction_ms`
   # or more. A nested one is part of its outer one's time.
