@@ -9,6 +9,7 @@ defmodule Ontic.Ontology.TruthSnapshot do
   alias Ontic.Fleet.Peer
   alias Ontic.Ontology.{Fact, Ref, Source, TruthImport, TruthRevision}
   alias Ontic.Ontology.TruthSnapshot.Files
+  alias Ontic.Projects.Project
 
   @limit 4_194_304
   @snapshot_file ".ontic/truth.jsonl"
@@ -110,6 +111,11 @@ defmodule Ontic.Ontology.TruthSnapshot do
     Repo.transaction(fn ->
       Repo.advisory_shared_lock!(Ontic.Ontology.decision_key(project.id))
       Repo.advisory_lock!("truth_publish:" <> project.id)
+
+      # The caller authorized this slug and domain. Either can change during a scan.
+      project =
+        Repo.get_by(Project, id: project.id, slug: project.slug, domain: project.domain) ||
+          Repo.rollback(:forbidden)
 
       case payloads(project, %{peer => grant}, seed) do
         %{^peer => {scope, claims, digest}} ->

@@ -152,6 +152,26 @@ defmodule OnticWeb.Peer.TruthTest do
   end
 
   @tag spec: "ontic.ontology.req.signed_truth"
+  test "a project that changes domain during the scan is not published" do
+    FleetStub.use_stub!()
+    {:ok, project} = Projects.create(:owner, %{slug: "moving", name: "Moving", domain: :work})
+    publisher!(project, [])
+
+    SecretsProbe.use!(fn text ->
+      if text =~ ~s("domain":"work") do
+        assert {:ok, %{domain: :personal}} =
+                 Projects.update(:owner, project, %{domain: :personal})
+      end
+
+      :clean
+    end)
+
+    assert {:error, :forbidden} = TruthSnapshot.for_peer("receiver", project)
+    assert_received {:scanned, _, false}
+    assert Repo.all(TruthRevision) == []
+  end
+
+  @tag spec: "ontic.ontology.req.signed_truth"
   test "the publisher is asked with nothing imported, and a stale answer or a stop leaves nothing" do
     FleetStub.use_stub!()
     Ontic.TestEnv.put(Instances.Config, name: "receiver")
