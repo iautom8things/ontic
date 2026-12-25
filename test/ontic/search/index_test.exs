@@ -240,9 +240,7 @@ defmodule Ontic.Search.IndexTest do
           "\t\n",
           "日本語、テスト"
         ] do
-      %{rows: [[spread]]} =
-        Sqlite.query!("SELECT #{Index.spread_sql("t.text")} FROM (SELECT ? AS text) t", [text])
-
+      spread = spread(text)
       assert spread == Index.spread(text)
       assert Trigram.trigrams(spread) == Trigram.trigrams(text)
 
@@ -254,6 +252,26 @@ defmodule Ontic.Search.IndexTest do
     end
 
     for range <- Index.breaks(), code <- range, do: refute(<<code::utf8>> =~ ~r/[\p{L}\p{N}]/u)
+  end
+
+  test "a long text outside ASCII is cut in parts only once" do
+    # As long as the blocks it is cut in, and longer.
+    for text <- [String.duplicate("日本語、", 2_500), String.duplicate("Ship it 🚀 now, ", 3_000)],
+        do: assert(spread(text) == Index.spread(text))
+
+    # Cut again for each letter, a text of 80,000 characters takes 20 seconds.
+    %{rows: plan} =
+      Sqlite.query!(
+        "EXPLAIN QUERY PLAN SELECT #{Index.spread_sql("t.text")} FROM (SELECT '—' AS text) t"
+      )
+
+    assert Enum.any?(plan, &(List.last(&1) == "MATERIALIZE parts"))
+  end
+
+  defp spread(text) do
+    sql = "SELECT #{Index.spread_sql("t.text")} FROM (SELECT ? AS text) t"
+    %{rows: [[spread]]} = Sqlite.query!(sql, [text])
+    spread
   end
 
   defp flush(found \\ []) do

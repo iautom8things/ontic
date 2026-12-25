@@ -375,7 +375,8 @@ decisions:
     shall make and fill a search table only when its definition changed or one
     of its triggers is missing, and otherwise read the schema and write nothing.
     They hold only the index, never the text. SQLite shall split a text into the
-    words Ontic.Search.Trigram splits it into.
+    words Ontic.Search.Trigram splits it into, in time that grows with its length
+    and not with its square.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_column_types

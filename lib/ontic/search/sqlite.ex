@@ -69,7 +69,14 @@ defmodule Ontic.Search.Sqlite do
   # What to look for: the text as typed, its key for spelling, which is its lower
   # case form, and the lowest near score.
   defp search(text, key, threshold) do
-    cut = &(&1 |> String.replace_invalid("") |> String.slice(0, @longest))
+    # A letter may carry any number of marks, so this counts code points.
+    cut =
+      &(&1
+        |> String.replace_invalid("")
+        |> String.codepoints()
+        |> Enum.take(@longest)
+        |> Enum.join())
+
     %{text: cut.(text), key: cut.(key), threshold: threshold}
   end
 
@@ -82,7 +89,7 @@ defmodule Ontic.Search.Sqlite do
 
     # A trigram table finds no part shorter than a trigram, so that reads each row.
     {parts, scans} =
-      if String.length(part) >= 3,
+      if length(String.codepoints(part)) >= 3,
         do: {[["{#{Enum.join(columns, " ")}} : #{quoted(part)}", loose(search.key)]], []},
         else: {[], search.key |> letter_cases() |> Enum.map(&like/1)}
 
@@ -146,12 +153,14 @@ defmodule Ontic.Search.Sqlite do
   end
 
   # One match for each column, since a row must hold all the words in one of them.
+  # SQLite ends a word at most marks, as in Hindi, and looks for what it splits as
+  # a phrase. Words side by side must all match, less any it finds no letter in.
   defp words(table, text) do
     words =
       for [word] <- Regex.scan(~r/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/u, text), uniq: true, do: word
 
     columns = if words == [], do: [], else: Keyword.keys(Index.tables()[table][:words])
-    for column <- columns, do: "{#{column}} : (#{Enum.map_join(words, " AND ", &quoted/1)})"
+    for column <- columns, do: "{#{column}} : (#{Enum.map_join(words, " ", &quoted/1)})"
   end
 
   defp quoted(text), do: ~s("#{String.replace(text, ~s("), ~s(""))}")
@@ -163,13 +172,14 @@ defmodule Ontic.Search.Sqlite do
   defp loose(key),
     do: Regex.replace(~r/[^\x00-\x7F]/u, like(key), &if(&1 =~ ~r/\p{L}/u, do: "_", else: &1))
 
-  # A key too short for a trigram has at most two letters.
+  # A key too short for a trigram has at most two letters. A mark can have an upper
+  # case too, but there is no limit to those.
   defp letter_cases(key) do
     key
     |> String.codepoints()
     |> Enum.reduce([""], fn letter, texts ->
       cases =
-        if letter =~ ~r/[^\x00-\x7F]/u,
+        if letter =~ ~r/[^\x00-\x7F\p{M}]/u,
           do: Enum.uniq([letter, String.upcase(letter)]),
           else: [letter]
 
@@ -187,8 +197,7 @@ defmodule Ontic.Search.Sqlite do
     ties = for {way, field} <- order, do: {way, dynamic([row: r], field(r, ^field))}
 
     from(r in query, as: :row)
-    |> page(:row, candidates(source, search), search, limit, ties, label)
-    |> elem(0)
+    |> top(:row, candidates(source, search), search, limit, ties, label)
   end
 
   for {name, source} <- [agent_labels: "agents", project_labels: "projects"] do
@@ -249,7 +258,7 @@ defmodule Ontic.Search.Sqlite do
 
     ties = [desc: dynamic([thread: t], t.inserted_at)]
 
-    matched =
+    rows =
       from([agent: a, project: p] in query,
         left_join: ah in subquery(candidates(:agents, search, [], 1)),
         as: :agent_hit,
@@ -258,12 +267,12 @@ defmodule Ontic.Search.Sqlite do
         as: :project_hit,
         on: ph.id == p.id
       )
-      |> matched(:thread, candidates(:threads, search, others), search, ties, texts, shared)
+      |> rows(:thread, candidates(:threads, search, others), search, ties, shared)
 
     from([thread: t, agent: a, project: p] in query,
       select: %{thread: t, agent: a, project: p}
     )
-    |> load(:thread, best(matched, search, limit, texts), limit, ties)
+    |> load(:thread, best(rows, search, limit, texts), limit, ties)
   end
 
   @doc "Workers by title, ticket or the folder of their worktree."
@@ -273,8 +282,7 @@ defmodule Ontic.Search.Sqlite do
     ties = [desc: dynamic([worker: w], w.inserted_at)]
 
     from(w in Worker, as: :worker)
-    |> page(:worker, candidates(:workers, search), search, limit, ties, &worker_labels/1)
-    |> elem(0)
+    |> top(:worker, candidates(:workers, search), search, limit, ties, &worker_labels/1)
   end
 
   worker_label = Index.text("workers", :label, "t")
@@ -292,8 +300,9 @@ defmodule Ontic.Search.Sqlite do
 
     nodes =
       from(n in Node, as: :node, where: is_nil(n.retired_at) and is_nil(n.merged_into_id))
-      |> matched(:node, candidates(:node_names, search), search, [], &name_keys/1)
-      |> Enum.map(&elem(&1, 0))
+      |> rows(:node, candidates(:node_names, search), search, [])
+      |> matching(search, &name_keys/1)
+      |> Enum.map(& &1.id)
       |> ids()
 
     others = [
@@ -315,7 +324,7 @@ defmodule Ontic.Search.Sqlite do
       as: :fact,
       where: not is_nil(f.project_id) and f.status != :replaced and is_nil(f.retired_at)
     )
-    |> page(
+    |> top(
       :fact,
       candidates(:facts, search, others),
       search,
@@ -324,7 +333,6 @@ defmodule Ontic.Search.Sqlite do
       &values/1,
       &preload(&1, [:subject, :object_node])
     )
-    |> elem(0)
   end
 
   ## The ontology
@@ -334,7 +342,7 @@ defmodule Ontic.Search.Sqlite do
   def nodes(query, text, limit) do
     search = search(text, Node.normalize(text), 0.6)
     ties = [desc: dynamic([node: n], n.inserted_at)]
-    page(query, :node, candidates(:nodes, search), search, limit, ties, &name_keys/1)
+    page(query, :node, candidates(:nodes, search), search, limit, ties, &name_keys/1, & &1)
   end
 
   @doc """
@@ -462,69 +470,84 @@ defmodule Ontic.Search.Sqlite do
   # A page of `query`'s matches, best first, and how many more there are.
   # `name` is the binding of the rows, `ties` orders those with one score, and
   # `texts` gives for a query of ids the text to match and the one to score.
-  defp page(query, name, candidates, search, limit, ties, texts, prepare \\ & &1) do
-    matched = matched(query, name, candidates, search, ties, texts)
-    rows = query |> prepare.() |> load(name, best(matched, search, limit, texts), limit, ties)
-    {rows, max(length(matched) - length(rows), 0)}
+  defp page(query, name, candidates, search, limit, ties, texts, prepare) do
+    matching = query |> rows(name, candidates, search, ties) |> matching(search, texts)
+    scores = best(matching, search, limit, texts)
+    rows = query |> prepare.() |> load(name, scores, limit, ties)
+    {rows, max(length(matching) - length(rows), 0)}
   end
 
-  # The ids that match, each with how many trigrams it shares, most first.
-  defp matched(
-         query,
-         name,
-         candidates,
-         search,
-         ties,
-         texts,
-         shared \\ dynamic([hit: h], h.shared)
-       ) do
+  # The page alone. With no count to give, it reads only the texts that can place.
+  defp top(query, name, candidates, search, limit, ties, texts, prepare \\ & &1) do
+    scores = query |> rows(name, candidates, search, ties) |> best(search, limit, texts)
+    query |> prepare.() |> load(name, scores, limit, ties)
+  end
+
+  # The rows that may match, those that share the most trigrams first.
+  defp rows(query, name, candidates, search, ties, shared \\ dynamic([hit: h], h.shared)) do
     # A row with more than all of them has no higher ceiling, only later ties.
     wanted = length(uniq_grams(search.key))
 
-    rows =
-      from(q in query,
-        join: h in subquery(candidates),
-        as: :hit,
-        on: h.id == as(^name).id,
-        order_by: ^[{:desc, dynamic(least(^shared, ^wanted))} | ties],
-        select: %{id: h.id, sure: h.sure}
-      )
-      |> select_merge(^%{shared: shared})
-      |> Repo.all()
+    from(q in query,
+      join: h in subquery(candidates),
+      as: :hit,
+      on: h.id == as(^name).id,
+      order_by: ^[{:desc, dynamic(least(^shared, ^wanted))} | ties],
+      select: %{id: h.id, sure: h.sure}
+    )
+    |> select_merge(^%{shared: shared})
+    |> Repo.all()
+  end
 
-    unsure = for %{id: id, sure: 0} <- rows, do: id
+  # Those of `rows` that do match.
+  defp matching(rows, search, texts) do
     wanted = Trigram.set(search.key)
 
     near =
-      for {id, text, _scored} <- texts(unsure, texts),
-          Trigram.word_similarity(wanted, text || "") >= search.threshold,
+      for {id, text, _scored} <- texts(for(%{id: id, sure: 0} <- rows, do: id), texts),
+          near?(wanted, text, search),
           into: MapSet.new(),
           do: id
 
-    for row <- rows, row.sure == 1 or MapSet.member?(near, row.id), do: {row.id, row.shared}
+    for row <- rows, row.sure == 1 or MapSet.member?(near, row.id), do: %{row | sure: 1}
   end
 
-  # The scores of enough rows to hold the best `limit`. A run of a text's
+  defp near?(wanted, text, search),
+    do: Trigram.word_similarity(wanted, text || "") >= search.threshold
+
+  # The scores of enough matching rows to hold the best `limit`. A run of a text's
   # trigrams never scores over the part of the search's trigrams it shares.
-  defp best(matched, search, limit, texts) do
+  defp best(rows, search, limit, texts) do
     wanted = Trigram.set(search.key)
-    ceiling = &Trigram.ceiling(&1, map_size(wanted))
-    score_from(matched, @first_page, [], limit, ceiling, wanted, texts)
+    ceiling = &Trigram.ceiling(&1.shared, map_size(wanted))
+
+    score = fn row, text, scored ->
+      found = Trigram.word_similarity(wanted, scored || "")
+
+      # The two texts are often one, which its score has checked already.
+      if row.sure == 1 or (text == scored and found >= search.threshold) or
+           (text != scored and near?(wanted, text, search)),
+         do: [{row.id, found, ceiling.(row)}],
+         else: []
+    end
+
+    score_from(rows, @first_page, [], limit, ceiling, score, texts)
   end
 
-  defp score_from(matched, count, done, limit, ceiling, wanted, texts) do
-    {now, later} = Enum.split(matched, count)
-    shared = Map.new(now)
+  defp score_from(rows, count, done, limit, ceiling, score, texts) do
+    {now, later} = Enum.split(rows, count)
+    now = Map.new(now, &{&1.id, &1})
 
     scored =
-      for {id, _text, text} <- texts(Enum.map(now, &elem(&1, 0)), texts),
-          do: {id, Trigram.word_similarity(wanted, text || ""), ceiling.(shared[id])}
+      for {id, text, scored} <- texts(Map.keys(now), texts),
+          found <- score.(now[id], text, scored),
+          do: found
 
     done = scored ++ done
 
-    if later == [] or settled?(done, ceiling.(elem(hd(later), 1)), limit),
+    if later == [] or settled?(done, ceiling.(hd(later)), limit),
       do: Map.new(done, fn {id, score, _ceiling} -> {id, score} end),
-      else: score_from(later, count * 4, done, limit, ceiling, wanted, texts)
+      else: score_from(later, count * 2, done, limit, ceiling, score, texts)
   end
 
   # Rows with one ceiling come in the order of the ties, so one that reached it

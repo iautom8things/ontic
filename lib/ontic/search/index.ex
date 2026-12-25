@@ -177,7 +177,7 @@ defmodule Ontic.Search.Index do
   defp create(table, kind, columns) do
     options =
       case kind do
-        :words -> "tokenize = 'unicode61 remove_diacritics 0', detail = column"
+        :words -> "tokenize = 'unicode61 remove_diacritics 0'"
         :grams -> "tokenize = 'trigram'"
       end
 
@@ -224,16 +224,19 @@ defmodule Ontic.Search.Index do
     """
   end
 
-  # SQLite has no regular expressions, so this looks at each character. It cuts
-  # the text in parts first, since finding a character counts from the start.
+  # SQLite has no regular expressions, so this looks at each character. Finding
+  # one counts from the start of its text, so this cuts the text in blocks and
+  # those in parts. A part that is not materialized is cut again for each letter.
   defp by_character(text) do
     """
     (WITH RECURSIVE
-      starts(start) AS (SELECT 0 UNION ALL SELECT start + 100 FROM starts WHERE start + 100 < length(#{text})),
-      parts(start, part) AS (SELECT start, substr(#{text}, start + 1, 100) FROM starts),
-      places(place) AS (SELECT 1 UNION ALL SELECT place + 1 FROM places WHERE place < 100),
-      letters(at, letter) AS (SELECT start + place, substr(part, place, 1)
-        FROM parts CROSS JOIN places WHERE place <= length(part))
+      blocks(start, block) AS (SELECT 0, substr(#{text}, 1, 10000) UNION ALL
+        SELECT start + 10000, substr(#{text}, start + 10001, 10000) FROM blocks WHERE length(block) = 10000),
+      places(place) AS (SELECT 0 UNION ALL SELECT place + 1 FROM places WHERE place < 99),
+      parts(start, part) AS MATERIALIZED (SELECT start + place * 100, substr(block, place * 100 + 1, 100)
+        FROM blocks CROSS JOIN places WHERE place * 100 < length(block)),
+      letters(at, letter) AS (SELECT start + place, substr(part, place + 1, 1)
+        FROM parts CROSS JOIN places WHERE place < length(part))
     SELECT group_concat(CASE WHEN letter GLOB '[#{@break_class}]' THEN '  ' ELSE letter END, '' ORDER BY at)
     FROM letters)\
     """

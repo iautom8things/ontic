@@ -6,6 +6,7 @@ defmodule Ontic.Search.SearchTest do
   @moduletag :ontology
 
   alias Ontic.{Agents, Ontology, Projects, Search, SearchTerms, Threads}
+  alias Ontic.Search.Trigram
 
   setup {Ontic.ToolsHelpers, :clean_secrets}
 
@@ -77,6 +78,18 @@ defmodule Ontic.Search.SearchTest do
     "🚀",
     "—",
     "é",
+    "हिन्दी",
+    "हिन्दी - not -the",
+    "தமிழ்",
+    "น้ำ",
+    "ខ្មែរ",
+    "مُحَمَّد",
+    "שָׁלוֹם",
+    "3️⃣quokka",
+    "\u19B0",
+    "quokka \u1B44",
+    # A mark with an upper case of its own.
+    "a" <> String.duplicate("\u0345", 40),
     "\t",
     "a\nb",
     "; DROP TABLE nodes",
@@ -111,7 +124,14 @@ defmodule Ontic.Search.SearchTest do
   test "SQLite takes text that is not valid or far too long", %{work: work} do
     fact!(node!(work, "Harbor"), "Quokka")
 
-    for q <- [<<0>>, "a\0b", <<255>>, <<"quokka", 255>>, String.duplicate("a%", 60_000)] do
+    for q <- [
+          <<0>>,
+          "a\0b",
+          <<255>>,
+          <<"quokka", 255>>,
+          String.duplicate("a%", 60_000),
+          "e" <> String.duplicate("\u0301", 60_000)
+        ] do
       assert is_list(Search.search(q, only: [:threads, :projects, :facts, :sessions]).facts)
       assert is_list(values(q))
     end
@@ -153,6 +173,20 @@ defmodule Ontic.Search.SearchTest do
     for q <- ["café", "CAFÉ", "zoë", "ZOË", "é", "Ë"] do
       assert values(q) == ["Lunch at Café Zoë"]
     end
+  end
+
+  @tag spec: "ontic.ontology.req.search_any_text"
+  test "words with marks inside them find their rows", %{work: work} do
+    node = node!(work, "Harbor")
+
+    for value <- ["Teach हिन्दी at noon", "Ask مُحَمَّد about lunch", "Buy น้ำ today"],
+        do: fact!(node, value)
+
+    assert values("हिन्दी") == ["Teach हिन्दी at noon"]
+    assert values("noon हिन्दी") == ["Teach हिन्दी at noon"]
+    assert values("مُحَمَّد") == ["Ask مُحَمَّد about lunch"]
+    assert values("น้ำ") == ["Buy น้ำ today"]
+    assert palette("हिन्दी") == ["Teach हिन्दी at noon"]
   end
 
   # A Postgres database with the C locale folds only ASCII.
@@ -244,6 +278,80 @@ defmodule Ontic.Search.SearchTest do
     # The agent of that name comes first.
     found = Search.search("bilby", only: [:threads], limit: 5).threads
     assert for(%{thread: thread} <- found, do: thread.id) == newest
+  end
+
+  @tag skip: only(:sqlite)
+  @tag spec: "ontic.ontology.req.search_matches_near_spellings"
+  test "the palette's page is the best of all matches and reads few of them", %{work: work} do
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: "xyz",
+        name: "Xyz",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask,
+        project_id: work.id
+      })
+
+    # Few syllables, so most titles share trigrams with the text and few match it.
+    :rand.seed(:exsss, {1, 2, 3})
+    word = fn -> Enum.map_join(1..3, fn _ -> Enum.random(~w(ka ten ro bar el mi)) end) end
+    start = ~U[2026-12-01 00:00:00.000000Z]
+
+    rows =
+      for n <- 1..3_000 do
+        at = DateTime.add(start, n)
+
+        %{
+          id: Ecto.UUID.generate(version: 7),
+          agent_id: agent.id,
+          title: Enum.map_join(1..4, " ", fn _ -> word.() end),
+          harness: :claude,
+          profile: "work",
+          permission: :ask,
+          inserted_at: at,
+          updated_at: at
+        }
+      end
+
+    for some <- Enum.chunk_every(rows, 500), do: Repo.insert_all(Threads.Thread, some)
+    test = self()
+
+    :telemetry.attach(
+      {__MODULE__, test},
+      [:ontic, :repo, :query],
+      fn _event, _times, %{query: sql, result: result}, _config ->
+        with true <- self() == test and sql =~ "concat_ws(' ', t0.\"title\"",
+             {:ok, %{num_rows: read}} <- result,
+             do: send(test, {:read, read})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach({__MODULE__, test}) end)
+
+    for q <- ["tenrok", "barroeel", "karomi elbar", "mikaten"] do
+      best =
+        for row <- rows,
+            near = Trigram.word_similarity(q, row.title),
+            near >= 0.4 or String.contains?(row.title, q),
+            do: {Trigram.word_similarity(q, "#{row.title} Xyz"), row.inserted_at, row.id}
+
+      best = best |> Enum.sort(:desc) |> Enum.take(5) |> Enum.map(&elem(&1, 2))
+      found = Search.search(q, only: [:threads], limit: 5).threads
+      assert for(%{thread: thread} <- found, do: thread.id) == best
+      assert read() in 1..1_499
+    end
+  end
+
+  defp read(sum \\ 0) do
+    receive do
+      {:read, read} -> read(sum + read)
+    after
+      0 -> sum
+    end
   end
 
   @tag spec: "ontic.ontology.req.agent_domain_scope"

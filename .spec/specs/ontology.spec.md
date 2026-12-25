@@ -607,16 +607,19 @@ decisions:
     query missing one letter still finds the thing it names. A SQLite build has
     no pg_trgm, so Ontic.Search.Trigram gives the same scores there, for this
     search, Ontic.Ontology.search/2 at 0.6, near matches at 0.3 and the
-    duplicate audit. A Postgres database with the C locale splits words at an
+    duplicate audit. The palette shows no count there, so it scores only the rows
+    that can still place. A Postgres database with the C locale splits words at an
     accented letter and scores those apart.
 - id: ontic.ontology.req.search_any_text
   priority: must
   statement: >-
     Any text is safe to search for. Quotes, stars, colons, brackets and words
     such as NEAR, AND and OR are looked for as they are and never read as search
-    syntax or as a pattern, and none raises. A blank text finds nothing in the
-    palette. SQLite takes a hyphen or a slash as the end of a word where Postgres
-    also reads the whole as one, so a search there can count more matches.
+    syntax or as a pattern, and none raises. Words of any script find their rows,
+    also those with marks inside that SQLite splits them at. A blank text finds
+    nothing in the palette. SQLite takes a hyphen or a slash as the end of a word
+    where Postgres also reads the whole as one, so a search there can count more
+    matches.
 - id: ontic.ontology.req.search_short_text
   priority: must
   statement: >-
