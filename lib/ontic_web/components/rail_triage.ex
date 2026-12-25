@@ -15,7 +15,7 @@ defmodule OnticWeb.RailTriage do
   """
   use OnticWeb, :html
 
-  import Phoenix.LiveView, only: [start_async: 3]
+  import Phoenix.LiveView, only: [put_private: 3, start_async: 3]
 
   alias Ontic.{Agents, Threads, Workers}
   alias Ontic.Agents.Agent
@@ -132,8 +132,9 @@ defmodule OnticWeb.RailTriage do
 
   @doc """
   Handles a `triage` event for the rail or a page: a quick action runs at
-  once, a slow one in `start_async` under `:triage`, whose result goes to
-  `finished/1`. Both end in a toast.
+  once, a slow one in `start_async` under `{:triage, {instance, slug}}`, whose
+  result goes to `finished/3`. Both end in a toast. Until a row's slow action
+  ends, that row's other clicks do nothing, so a double click acts once.
   """
   @spec handle(map(), Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def handle(params, socket) do
@@ -142,23 +143,40 @@ defmodule OnticWeb.RailTriage do
         socket
 
       {action, slug, instance} = asked ->
-        if slow?(asked) do
-          start_async(socket, {:triage, slug}, fn ->
-            run(action, slug, instance)
-          end)
-        else
-          say(run(action, slug, instance))
-          socket
+        row = {instance, slug}
+
+        cond do
+          row in pending(socket) ->
+            socket
+
+          slow?(asked) ->
+            socket
+            |> put_private(:triage, MapSet.put(pending(socket), row))
+            |> start_async({:triage, row}, fn -> run(action, slug, instance) end)
+
+          true ->
+            say(run(action, slug, instance))
+            socket
         end
     end
   end
 
-  @doc "Puts up what a slow action answered."
-  @spec finished({:ok, toast()} | {:exit, term()}) :: :ok
-  def finished({:ok, {kind, message}}), do: say({kind, message})
+  defp pending(socket), do: socket.private[:triage] || MapSet.new()
 
-  def finished({:exit, _reason}),
-    do: say({:error, "That did not finish. Open the thread to see where it stands."})
+  @doc "Puts up what `row`'s slow action answered and lets the row act again."
+  @spec finished(
+          Phoenix.LiveView.Socket.t(),
+          {String.t() | nil, String.t()},
+          {:ok, toast()} | {:exit, term()}
+        ) :: Phoenix.LiveView.Socket.t()
+  def finished(socket, row, result) do
+    case result do
+      {:ok, toast} -> say(toast)
+      {:exit, _} -> say({:error, "That did not finish. Open the thread to see where it stands."})
+    end
+
+    put_private(socket, :triage, MapSet.delete(pending(socket), row))
+  end
 
   defp say({kind, message}) do
     Shell.flash(kind, message)
@@ -169,14 +187,11 @@ defmodule OnticWeb.RailTriage do
   @spec run(action(), String.t(), String.t() | nil) :: toast()
   def run(action, slug, instance \\ nil)
 
-  # Stopping a worker whose session ended marks it stopped, which is a dismissal.
   def run(action, ref, instance)
       when is_binary(instance) and action in [:stop, :dismiss, :retry] do
-    verb = if action == :retry, do: :retry, else: :stop
-
-    {:remote, verb, instance, ref}
+    {:remote, action, instance, ref}
     |> WorkerCards.outcome(
-      {:ok, Ontic.Fleet.Remote.operate_worker(instance, verb, %{"ticket_ref" => ref})}
+      {:ok, Ontic.Fleet.Remote.operate_worker(instance, action, %{"ticket_ref" => ref})}
     )
   end
 
@@ -311,7 +326,7 @@ defmodule OnticWeb.RailTriage do
           {agent, nil, {version.harness, version.profile}}
       end
 
-    case OnticWeb.ThreadLive.Thread.retry_on(agent, thread_id, pair) do
+    case OnticWeb.ThreadLive.Thread.retry_on(agent, thread_id, pair, only_stuck: true) do
       {:ok, _session} -> {:info, "Running “#{name(record)}” again."}
       {:error, {:refused, text}} when is_binary(text) -> {:error, text}
       {:error, _reason} -> {:error, "Ontic could not run it again. Open the thread to see why."}

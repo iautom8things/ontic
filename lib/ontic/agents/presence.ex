@@ -414,7 +414,8 @@ defmodule Ontic.Agents.Presence do
   end
 
   # A stuck end the owner settled after it happened is one they have seen, so
-  # it no longer holds the row in the lists. A later end does again.
+  # it no longer holds the row in the lists. A later end does again, and a settle
+  # that is not theirs never dates after it (`Ontic.Threads.quiet_settle_at/1`).
   defp unseen(:stuck, %{settled_at: %DateTime{} = settled}, %{ended_at: %DateTime{} = ended}),
     do: if(DateTime.compare(settled, ended) == :gt, do: :off, else: :stuck)
 

@@ -1166,26 +1166,33 @@ defmodule Ontic.Fleet.Remote do
     )
   end
 
-  @worker_actions %{start: "start", stop: "stop", start_now: "start_now", retry: "retry"}
+  @worker_actions %{
+    start: "start",
+    stop: "stop",
+    dismiss: "dismiss",
+    start_now: "start_now",
+    retry: "retry"
+  }
 
   @doc """
   Runs one of the owner's worker actions on the peer `instance`: `:start`,
-  `:stop`, `:start_now` or `:retry`, as `POST
+  `:stop`, `:dismiss`, `:start_now` or `:retry`, as `POST
   /peer/v1/operator/workers/<action>` with `body` (`ticket_ref`, or a
   brief's `mode`, `prompt`, `repo`, `project`, `title` and `name`, and
   `harness`, `model`, `profile`, `target` and `anyway`), within 5
-  seconds and never retried. Nil values stay out of the body.
+  seconds and never retried. Nil values stay out of the body. A peer whose
+  release has no `/dismiss` answers `:updating` and changes nothing.
 
   Answers `{:ok, answer}`, the peer's `Ontic.Workers` answer with string
   keys, or `{:error, reason}` as `decide_approval/3` does: `:offline`,
   `:timeout`, `:updating` or `{:refused, text}` with the peer's words.
   """
-  @spec operate_worker(String.t(), :start | :stop | :start_now | :retry, map()) ::
+  @spec operate_worker(String.t(), :start | :stop | :dismiss | :start_now | :retry, map()) ::
           {:ok, map()} | {:error, term()}
   def operate_worker(instance, action, body) do
     path = "/peer/v1/operator/workers/" <> Map.fetch!(@worker_actions, action)
     body = Map.reject(body, fn {_key, value} -> is_nil(value) end)
-    timeout = if action == :stop, do: @decide_ms, else: worker_operate_timeout()
+    timeout = if action in [:stop, :dismiss], do: @decide_ms, else: worker_operate_timeout()
 
     with {:ok, req} <- Peer.rpc(instance) do
       req

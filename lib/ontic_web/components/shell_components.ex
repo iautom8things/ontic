@@ -72,7 +72,7 @@ defmodule OnticWeb.ShellComponents do
   attr :waiting, :integer, default: 0
   attr :chief_pick, :map, default: nil
 
-  attr :threads, :map,
+  attr :threads, :any,
     default: nil,
     doc:
       "rows per group key (needs-you, working, quiet), as OnticWeb.Live.Shell.threads/0 gives them"
@@ -1491,7 +1491,7 @@ defmodule OnticWeb.ShellComponents do
           if (event.key === primary || !held) this.setCmdHeld(false)
         },
         nextWaiting() {
-          const waiting = pick(document, "#rail-scroll [data-presence=waiting], #rail-fleet [data-presence=waiting]")
+          const waiting = pick(document, "#rail-scroll [data-presence=waiting]")
           if (!waiting.length) return false
           const current = waiting.findIndex(
             row => row.getAttribute("aria-current") === "page" || row.dataset.optimisticCurrent === "true"

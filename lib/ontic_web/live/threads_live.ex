@@ -149,10 +149,8 @@ defmodule OnticWeb.ThreadsLive do
      |> sync_view_state()}
   end
 
-  def handle_async({:triage, _slug}, result, socket) do
-    RailTriage.finished(result)
-    {:noreply, socket}
-  end
+  def handle_async({:triage, row}, result, socket),
+    do: {:noreply, RailTriage.finished(socket, row, result)}
 
   # A thread refresh can add a group before the next fleet snapshot arrives.
   @impl Phoenix.LiveView
@@ -374,7 +372,7 @@ defmodule OnticWeb.ThreadsLive do
       look={@look}
       nav_active={@nav_active}
       current_path={@current_path}
-      threads={%{}}
+      threads={false}
       waiting={@waiting}
     >
       <%!-- A tab root: the bar holds the title, New thread and Search. --%>

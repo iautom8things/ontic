@@ -151,6 +151,12 @@ defmodule OnticWeb.Peer.OperatorController do
          do: worker_reply(conn, Workers.stop(operator(conn), ref))
   end
 
+  # Never ends a live session or a queue entry, unlike a stop.
+  def dismiss_worker(conn, params) do
+    with {:ok, ref} <- ref(conn, params),
+         do: worker_reply(conn, Workers.dismiss(operator(conn), ref))
+  end
+
   def start_now(conn, params) do
     with {:ok, ref} <- ref(conn, params),
          do: worker_reply(conn, Workers.start_now(operator(conn).actor, ref))

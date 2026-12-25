@@ -51,7 +51,7 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
 
   @tag spec: "ontic.workers.remote_operator"
   test "an agent's peer key gets 403 on every operator worker route and starts nothing" do
-    for action <- ~w(start stop start_now retry), key <- ~w(work-key personal-key) do
+    for action <- ~w(start stop dismiss start_now retry), key <- ~w(work-key personal-key) do
       assert post(key, action, %{"ticket_ref" => "bw-5t1"}).status == 403
     end
 
@@ -77,6 +77,35 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
              post("operator-key", "stop", %{"ticket_ref" => "bw-5t1"}) |> json_response(200)
 
     assert actor_of("Stopped the worker on bw-5t1") == @actor
+  end
+
+  @tag spec: ["ontic.workers.remote_operator", "ontic.workers.stop"]
+  test "dismiss from another machine leaves a worker that runs or waits in the queue again, and clears an ended one" do
+    start = %{"ticket_ref" => "bw-5t1", "profile" => "work"}
+    %{"session_id" => id} = post("operator-key", "start", start) |> json_response(200)
+    dismiss = fn ref -> post("operator-key", "dismiss", %{"ticket_ref" => ref}) end
+
+    assert %{"error" => text} = dismiss.("bw-5t1") |> json_response(422)
+    assert text =~ "running or queued again"
+    assert Repo.get!(Session, id).status != :ended
+    refute Workers.get("bw-5t1").stopped_at
+
+    insert_worker!(%{
+      ticket_ref: "bw-ev4",
+      title: "Waits its turn",
+      repo: "/tmp/triage",
+      worktree: "/tmp/triage-bw-ev4",
+      domain: :work,
+      status: :queued
+    })
+
+    assert dismiss.("bw-ev4").status == 422
+    assert Workers.get("bw-ev4").status == :queued
+
+    :ok = Ontic.Runtime.end_session(id)
+    assert eventually(fn -> Repo.get!(Session, id).status == :ended end)
+    assert %{"status" => "dismissed"} = dismiss.("bw-5t1") |> json_response(200)
+    assert Workers.get("bw-5t1").stopped_at
   end
 
   @tag spec: [

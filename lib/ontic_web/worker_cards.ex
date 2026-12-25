@@ -165,6 +165,9 @@ defmodule OnticWeb.WorkerCards do
   defp remote_done(:stop, name, ref, _answer),
     do: "Stopped #{ref} on #{name}. Its worktree stays as it was."
 
+  defp remote_done(:dismiss, name, ref, _answer),
+    do: "Dismissed #{ref} on #{name}. Its worktree stays as it was."
+
   defp remote_done(_action, name, ref, %{"status" => "queued", "position" => n} = answer),
     do: "Queued #{ref} on #{name}, #{ordinal(n)} in line. #{answer["message"]}"
 

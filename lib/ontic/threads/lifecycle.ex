@@ -219,7 +219,7 @@ defmodule Ontic.Threads.Lifecycle do
   defp apply_action("thread.settle", thread, _, _, change) do
     update(
       thread,
-      %{settled_at: thread.settled_at || DateTime.utc_now(), snoozed_until: nil},
+      %{settled_at: thread.settled_at || Threads.quiet_settle_at(thread.id), snoozed_until: nil},
       change
     )
   end

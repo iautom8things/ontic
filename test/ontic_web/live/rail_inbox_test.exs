@@ -9,7 +9,7 @@ defmodule OnticWeb.RailInboxTest do
   import Ecto.Query
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, Repo, Sessions, Threads, ToolsHelpers}
+  alias Ontic.{Agents, FleetStub, Repo, Sessions, Threads, ToolsHelpers}
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
   alias OnticWeb.{MachineStrip, Rail, RailTriage}
@@ -151,6 +151,53 @@ defmodule OnticWeb.RailInboxTest do
       here = list(sections, peers: peers, machine: Ontic.Instances.name())
       assert here.working == nil
       assert Enum.flat_map(here.days, &slugs/1) |> Enum.sort() == ~w(here open)
+    end
+  end
+
+  @tag spec: ["ontic.web.shell.req.federated_views", "ontic.web.shell.req.row_triage"]
+  test "a machine out of reach leaves no live row and no button, and comes back with them", %{
+    conn: conn
+  } do
+    ToolsHelpers.seed!()
+    FleetStub.use_stub!()
+    FleetStub.online!("annex", FleetStub.snapshot())
+    row = "#peer-thread-annex--bw-ev4"
+
+    for {path, prefix} <- [{"/projects", "rail"}, {"/threads", "threads"}] do
+      view = page(conn, path)
+      assert has_element?(view, "##{prefix}-working #{row}")
+      assert has_element?(view, row <> "-stop")
+
+      Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
+      fleet_read(view)
+      assert has_element?(view, "##{prefix}-machines-offline", "1 offline")
+      refute has_element?(view, "##{prefix} [id^='peer-thread-annex--']")
+
+      Ontic.Fleet.Store.update("annex", &%{&1 | status: :online})
+      fleet_read(view)
+      assert has_element?(view, "##{prefix}-working #{row}")
+    end
+  end
+
+  @tag spec: "ontic.web.shell.req.put_away"
+  test "an inbox with nothing left still counts and opens what was put away", %{conn: conn} do
+    ToolsHelpers.seed!()
+
+    [first | rest] =
+      for %{kind: :chat} = a <- Agents.list(), {:ok, a} <- [Agents.settle(a)], do: a
+
+    {:ok, _} = Agents.snooze(first, DateTime.add(DateTime.utc_now(), 3600))
+    rows = OnticWeb.Live.Shell.threads()
+    assert Enum.all?(OnticWeb.Live.Shell.groups(), fn {key, _} -> rows[key] in [nil, []] end)
+
+    for {path, prefix} <- [{"/projects", "rail"}, {"/", "rail"}, {"/threads", "threads"}] do
+      view = page(conn, path)
+      assert has_element?(view, "##{prefix}-snoozed-count", "1")
+      assert has_element?(view, "##{prefix}-older-count", "#{length(rest)}")
+
+      tick(view)
+      view |> element("##{prefix}-snoozed-toggle") |> render_click()
+      assert has_element?(view, "##{prefix}-snoozed-rows #thread-row-#{first.slug}-wake")
     end
   end
 
@@ -340,6 +387,86 @@ defmodule OnticWeb.RailInboxTest do
       assert {:error, text} = RailTriage.run(:stop, "bw-far", "nowhere")
       assert text =~ "nowhere"
     end
+
+    @tag spec: ["ontic.web.shell.req.row_triage", "ontic.workers.remote_operator"]
+    test "Dismiss on another machine never asks it to stop, even when its release has no dismiss" do
+      test = self()
+      FleetStub.use_stub!()
+
+      FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+        send(test, {:posted, conn.request_path})
+
+        case conn.request_path do
+          "/peer/v1/operator/workers/dismiss" -> Req.Test.json(conn, %{"status" => "dismissed"})
+          _other -> Plug.Conn.send_resp(conn, 404, "")
+        end
+      end)
+
+      assert {:info, "Dismissed bw-e1 on annex." <> _} =
+               RailTriage.run(:dismiss, "bw-e1", "annex")
+
+      assert_received {:posted, "/peer/v1/operator/workers/dismiss"}
+
+      FleetStub.serve(&FleetStub.snapshot_json(&1, FleetStub.snapshot()), fn conn ->
+        send(test, {:posted, conn.request_path})
+        Plug.Conn.send_resp(conn, 404, "")
+      end)
+
+      assert {:error, "annex is updating" <> _} = RailTriage.run(:dismiss, "bw-e1", "annex")
+      assert_received {:posted, "/peer/v1/operator/workers/dismiss"}
+      refute_received {:posted, "/peer/v1/operator/workers/stop"}
+    end
+
+    @tag spec: "ontic.web.shell.req.row_triage"
+    test "a second click on a row does nothing while its first is in flight", %{conn: conn} do
+      test = self()
+      ToolsHelpers.seed!()
+      FleetStub.use_stub!()
+
+      FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test, {:posted, Jason.decode!(body)["ticket_ref"], self()})
+
+        receive do
+          :answer -> Req.Test.json(conn, %{"status" => "starting"})
+        end
+      end)
+
+      for {path, target} <- [{"/projects", "#rail"}, {"/threads", nil}] do
+        view = page(conn, path)
+        on = if target, do: with_target(view, target), else: view
+
+        click = fn slug, verb ->
+          render_hook(on, "triage", %{"do" => verb, "slug" => slug, "instance" => "annex"})
+        end
+
+        click.("bw-1", "retry")
+        assert_receive {:posted, "bw-1", first}, 2_000
+        click.("bw-1", "retry")
+        click.("bw-1", "dismiss")
+        # Another row is free to act.
+        click.("bw-2", "retry")
+        assert_receive {:posted, "bw-2", second}, 2_000
+        refute_received {:posted, "bw-1", _again}
+
+        Enum.each([first, second], &send(&1, :answer))
+        render_async(view, 2_000)
+        click.("bw-1", "retry")
+        assert_receive {:posted, "bw-1", third}, 2_000
+        send(third, :answer)
+        render_async(view, 2_000)
+        refute_received {:posted, _slug, _pid}
+      end
+    end
+  end
+
+  # Plays the armed 200 ms read of the fleet.
+  defp fleet_read(view) do
+    send(view.pid, {:fleet_changed, "annex", :status})
+    {token, _timer} = :sys.get_state(view.pid).socket.private[:ontic_fleet]
+    send(view.pid, {:shell_fleet, token})
+    _ = :sys.get_state(view.pid)
+    render(view)
   end
 
   defp page(conn, path) do

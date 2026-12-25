@@ -64,6 +64,35 @@ defmodule Ontic.Threads.SettleSnoozeTest do
              for(r <- Presence.threads(Agents.list()), r.key == {:thread, thread.id}, do: r)
   end
 
+  @tag spec: [
+         "ontic.web.threads.req.settle_snooze",
+         "ontic.runtime.session.req.thread_settle_snooze"
+       ]
+  test "only the owner's own settle puts a stuck thread away", %{seeded: s, thread: thread} do
+    ended = DateTime.add(DateTime.utc_now(), -60)
+
+    session!(s.pm, %{
+      thread_id: thread.id,
+      status: :ended,
+      end_reason: :crashed,
+      ended_at: ended
+    })
+
+    # A merged PR's settle, then an agent's.
+    {:ok, quiet} = Threads.settle_quietly(thread)
+    assert quiet.settled_at
+    assert listed?(thread)
+
+    {:ok, _} = Threads.unsettle(quiet)
+    ctx = Ontic.ToolsHelpers.ctx(session!(s.pm, %{project_id: s.triage.id, domain: :work}))
+    args = %{"thread" => "thread:" <> thread.id}
+    assert {:ok, %{settled: true}} = Ontic.Tools.call(ctx, "thread.settle", args)
+    assert listed?(thread)
+
+    {:ok, _} = Threads.settle(Repo.get!(Thread, thread.id))
+    refute listed?(thread)
+  end
+
   @tag spec: "ontic.runtime.session.req.thread_settle_snooze"
   test "snooze tucks the thread until its time and SnoozeWake brings it back", %{thread: thread} do
     key = {:thread, thread.id}
@@ -152,5 +181,14 @@ defmodule Ontic.Threads.SettleSnoozeTest do
     assert PrWatcher.merged!(watch, now) == :ok
     assert Repo.get!(Thread, thread.id).settled_at
     assert_receive {:thread_changed, {:thread, id}} when id == thread.id
+    refute listed?(thread)
+
+    # One that crashed before the merge still shows its crash.
+    {:ok, _} = Threads.unsettle(Repo.get!(Thread, thread.id))
+    crashed = [status: :ended, end_reason: :crashed, ended_at: DateTime.utc_now()]
+    Repo.update!(Ecto.Changeset.change(live, crashed))
+    assert PrWatcher.merged!(watch, now) == :ok
+    assert Repo.get!(Thread, thread.id).settled_at
+    assert listed?(thread)
   end
 end

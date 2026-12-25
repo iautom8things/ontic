@@ -669,6 +669,36 @@ defmodule Ontic.Threads do
   def settle(%Thread{} = thread),
     do: put_tuck(thread, settled_at: DateTime.utc_now(), snoozed_until: nil)
 
+  @doc """
+  Settles a thread for Ontic or an agent, not the owner, as a merged PR does.
+  Only the owner's own settle says they saw a stuck end
+  (`Ontic.Agents.Presence.threads/1`), so this one never hides a crash.
+  """
+  @spec settle_quietly(Thread.t()) :: {:ok, Thread.t()}
+  def settle_quietly(%Thread{} = thread),
+    do: put_tuck(thread, settled_at: quiet_settle_at(thread.id), snoozed_until: nil)
+
+  @doc """
+  The `settled_at` of a settle that is not the owner's: now, or the time thread
+  `id`'s newest session got stuck, since only a settle after that time puts a
+  stuck thread away. Now is read before the session, so one that gets stuck
+  meanwhile ends after it.
+  """
+  @spec quiet_settle_at(String.t()) :: DateTime.t()
+  def quiet_settle_at(id) do
+    now = DateTime.utc_now()
+
+    newest =
+      Repo.one(
+        from s in Session,
+          where: s.thread_id == ^id and s.kind == :chat,
+          order_by: [desc: s.inserted_at],
+          limit: 1
+      )
+
+    if Agents.Presence.of(newest) == :stuck, do: newest.ended_at || now, else: now
+  end
+
   @doc "Brings a settled thread back into the lists."
   @spec unsettle(Thread.t()) :: {:ok, Thread.t()}
   def unsettle(%Thread{} = thread), do: put_tuck(thread, settled_at: nil)

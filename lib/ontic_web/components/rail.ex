@@ -340,7 +340,6 @@ defmodule OnticWeb.Rail do
      |> assign_new(:mode, &Shell.rail_mode/0)
      |> assign_new(:anchor, fn -> nil end)
      |> assign_new(:seen, &MapSet.new/0)
-     |> assign(:peer_rows?, assigns[:threads] != %{})
      |> then(&if(Map.has_key?(&1.assigns, :peers), do: &1, else: put_fleet(&1)))
      |> put_chief(assigns[:chief_pick])
      |> assign_new(:places, fn -> places(connected?(socket), preload) end)
@@ -377,7 +376,7 @@ defmodule OnticWeb.Rail do
     Map.merge(now, held)
   end
 
-  defp put_peer_activity(%{assigns: %{peer_rows?: true, thread_groups: index} = assigns} = socket) do
+  defp put_peer_activity(%{assigns: %{rows?: true, thread_groups: index} = assigns} = socket) do
     open = open_thread(assigns.nav_active)
 
     members =
@@ -518,10 +517,8 @@ defmodule OnticWeb.Rail do
   @impl Phoenix.LiveComponent
   def handle_async({:prefetch_thread, _slug}, _result, socket), do: {:noreply, socket}
 
-  def handle_async({:triage, _slug}, result, socket) do
-    RailTriage.finished(result)
-    {:noreply, socket}
-  end
+  def handle_async({:triage, row}, result, socket),
+    do: {:noreply, RailTriage.finished(socket, row, result)}
 
   # Snooze on a row opens its menu on the times alone, over the button.
   defp from_button(%{tuck: %{}} = ctx, %{"page" => "snooze"} = params),
@@ -605,7 +602,7 @@ defmodule OnticWeb.Rail do
   # The thread groups, read once the rail has rows to group and again with
   # each refresh. /threads passes it none and reads the groups itself.
   defp put_thread_groups(socket, preload \\ %{}) do
-    if connected?(socket) and socket.assigns.threads != %{} do
+    if connected?(socket) and socket.assigns.rows? do
       groups =
         case Map.fetch(preload, :thread_groups) do
           {:ok, preloaded} -> preloaded
@@ -682,10 +679,11 @@ defmodule OnticWeb.Rail do
     }
   end
 
-  # How many rows are put away, for the folded lines.
+  # How many rows are put away, for the folded lines. The rail on /threads
+  # draws none; /threads counts them itself.
   defp put_tuck_counts(socket, preload \\ %{}) do
     counts =
-      if connected?(socket) and socket.assigns.threads != %{},
+      if connected?(socket) and Map.get(socket.assigns, :rows?, true),
         do: Map.get_lazy(preload, :tuck_counts, &Presence.tucked_counts/0),
         else: %{settled_count: 0, snoozed_count: 0}
 
@@ -784,10 +782,12 @@ defmodule OnticWeb.Rail do
   defp put_chief(socket, chief), do: assign(socket, :chief, chief)
 
   # The page's own rows when it passes them, else the rail's, read once.
+  # `false` is /threads, which lists the rows itself (`rows?`); a map with none
+  # in it is an inbox with nothing left, whose folds still count.
   defp put_threads(socket, nil, preload),
     do:
       socket
-      |> assign(:own_rows?, true)
+      |> assign(own_rows?: true, rows?: true)
       |> assign_new(:threads, fn ->
         if connected?(socket) do
           Map.get_lazy(preload, :threads, &Shell.threads/0)
@@ -796,7 +796,11 @@ defmodule OnticWeb.Rail do
         end
       end)
 
-  defp put_threads(socket, rows, _preload), do: assign(socket, own_rows?: false, threads: rows)
+  defp put_threads(socket, false, _preload),
+    do: assign(socket, own_rows?: false, rows?: false, threads: %{})
+
+  defp put_threads(socket, rows, _preload),
+    do: assign(socket, own_rows?: false, rows?: true, threads: rows)
 
   # The dock's places, each with its children read once.
   defp places(connected?, preload) do
@@ -860,14 +864,14 @@ defmodule OnticWeb.Rail do
     wall = DomainFocus.wall(assigns.focus)
 
     members =
-      if assigns.peer_rows?,
+      if assigns.rows?,
         do: peer_members(index.remote, assigns.peer_agents, assigns.peers),
         else: []
 
     members_shown = Enum.filter(members, &shown_member?(&1, assigns.focus, open))
 
     peers =
-      if assigns.peer_rows?,
+      if assigns.rows?,
         do:
           assigns.peer_agents
           |> live_ungrouped(members)
@@ -2629,12 +2633,19 @@ defmodule OnticWeb.Rail do
      %{index | by_slug: Map.merge(index.by_slug, Map.new(members, &{&1.slug, &1.group_id}))}}
   end
 
-  @doc "The peers' live agents a thread group does not hold."
+  @doc """
+  The peers' live agents a thread group does not hold. A machine out of reach
+  has none: its last snapshot says what ran then, not what runs now, and
+  nothing here could act on it.
+  """
   @spec live_ungrouped([map()], [map()]) :: [map()]
   def live_ungrouped(agents, members) do
     grouped = MapSet.new(members, & &1.key)
 
-    Enum.reject(agents, &(&1.presence in [:off, :idle] or MapSet.member?(grouped, &1.key)))
+    Enum.reject(
+      agents,
+      &(&1[:down] == true or &1.presence in [:off, :idle] or MapSet.member?(grouped, &1.key))
+    )
   end
 
   @doc """

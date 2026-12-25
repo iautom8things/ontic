@@ -84,6 +84,7 @@ defmodule OnticWeb.AgentRouter do
     # A brief stays out of the request log.
     post "/operator/workers/start", OperatorController, :start_worker, log: false
     post "/operator/workers/stop", OperatorController, :stop_worker
+    post "/operator/workers/dismiss", OperatorController, :dismiss_worker
     post "/operator/workers/start_now", OperatorController, :start_now
     post "/operator/workers/retry", OperatorController, :retry_worker
 
