@@ -106,14 +106,17 @@ defmodule OnticWeb.RemoteGroupMembersTest do
     DomainFocus.set(:work)
     {:ok, work, _html} = live(conn, "/workers")
     render_async(work)
-    assert has_element?(work, member(group, "triage-pm"))
-    refute has_element?(work, member(group, "t-2"))
+
+    # The focus leaves one member, which draws as its own row with no heading.
+    refute has_element?(work, "#thread-group-#{group.id}")
+    assert has_element?(work, "#rail-working #peer-thread-annex--triage-pm")
+    refute has_element?(work, "#peer-thread-annex--t-2")
 
     DomainFocus.set(:personal)
     {:ok, personal, _html} = live(conn, "/threads")
     render_async(personal)
-    refute has_element?(personal, member(group, "triage-pm"))
-    assert has_element?(personal, member(group, "t-2"))
+    refute has_element?(personal, "#peer-thread-annex--triage-pm")
+    assert has_element?(personal, "#threads-quiet #peer-thread-annex--t-2")
   end
 
   @tag spec: [

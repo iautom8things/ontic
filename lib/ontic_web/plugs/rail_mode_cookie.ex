@@ -6,9 +6,10 @@ defmodule OnticWeb.Plugs.RailModeCookie do
   never moves on connect (ontic.web.shell.req.keep_in_place).
 
   The cookie holds flow or fixed, which Keep threads in place in the
-  Preferences group writes. Fixed, the default for a missing cookie or any
-  other value, keeps every row where it is while agents work; flow orders
-  the rail by attention. A flow they picked themselves stays flow.
+  Preferences group writes. Flow, the default for a missing cookie or any
+  other value, draws the inbox: what needs the owner, then what runs, then
+  what is recent. Fixed, once they pick it, keeps every row where it is
+  while agents work.
   """
   @behaviour Plug
 
@@ -33,8 +34,8 @@ defmodule OnticWeb.Plugs.RailModeCookie do
     |> assign(:rail_mode, mode)
   end
 
-  @doc ~s(The rail mode for a cookie or session value: "flow", else "fixed".)
+  @doc ~s(The rail mode for a cookie or session value: "fixed", else "flow".)
   @spec mode(String.t() | nil) :: String.t()
-  def mode("flow"), do: "flow"
-  def mode(_value), do: "fixed"
+  def mode("fixed"), do: "fixed"
+  def mode(_value), do: "flow"
 end

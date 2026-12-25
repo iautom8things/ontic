@@ -51,7 +51,7 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
 
   @tag spec: "ontic.workers.remote_operator"
   test "an agent's peer key gets 403 on every operator worker route and starts nothing" do
-    for action <- ~w(start stop start_now retry), key <- ~w(work-key personal-key) do
+    for action <- ~w(start stop dismiss start_now retry), key <- ~w(work-key personal-key) do
       assert post(key, action, %{"ticket_ref" => "bw-5t1"}).status == 403
     end
 
@@ -77,6 +77,77 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
              post("operator-key", "stop", %{"ticket_ref" => "bw-5t1"}) |> json_response(200)
 
     assert actor_of("Stopped the worker on bw-5t1") == @actor
+  end
+
+  @tag spec: ["ontic.workers.remote_operator", "ontic.workers.stop"]
+  test "dismiss from another machine leaves a worker that runs or waits in the queue again, and clears an ended one" do
+    start = %{"ticket_ref" => "bw-5t1", "profile" => "work"}
+    %{"session_id" => id} = post("operator-key", "start", start) |> json_response(200)
+    dismiss = fn ref -> post("operator-key", "dismiss", %{"ticket_ref" => ref}) end
+
+    assert %{"error" => text} = dismiss.("bw-5t1") |> json_response(422)
+    assert text =~ "running or queued again"
+    assert Repo.get!(Session, id).status != :ended
+    refute Workers.get("bw-5t1").stopped_at
+
+    insert_worker!(%{
+      ticket_ref: "bw-ev4",
+      title: "Waits its turn",
+      repo: "/tmp/triage",
+      worktree: "/tmp/triage-bw-ev4",
+      domain: :work,
+      status: :queued
+    })
+
+    assert dismiss.("bw-ev4").status == 422
+    assert Workers.get("bw-ev4").status == :queued
+
+    :ok = Ontic.Runtime.end_session(id)
+    assert eventually(fn -> Repo.get!(Session, id).status == :ended end)
+    assert %{"status" => "dismissed"} = dismiss.("bw-5t1") |> json_response(200)
+    assert Workers.get("bw-5t1").stopped_at
+  end
+
+  @tag spec: ["ontic.workers.remote_operator", "ontic.web.shell.req.row_triage"]
+  test "a Retry runs a worker only while it is stuck on the session the button was drawn for",
+       %{log: log} do
+    start = %{"ticket_ref" => "bw-5t1", "profile" => "work"}
+    %{"session_id" => first} = post("operator-key", "start", start) |> json_response(200)
+    assert eventually(fn -> length(FakeHarness.starts(log)) == 1 end)
+    crash!(first)
+
+    retry = fn session ->
+      post("operator-key", "retry", Map.merge(start, %{"session_id" => session}))
+    end
+
+    here = fn session -> OnticWeb.RailTriage.run(:retry, "bw-5t1", nil, session) end
+
+    assert %{"session_id" => second} = retry.(first) |> json_response(200)
+    assert second != first
+    assert eventually(fn -> length(FakeHarness.starts(log)) == 2 end)
+
+    # It runs again, then crashes again: the first crash's button is stale.
+    assert retry.(first).status == 422
+    crash!(second)
+    assert retry.(first).status == 422
+    assert {:error, "bw-5t1 is not stuck any more" <> _} = here.(first)
+
+    # Dismissed on another page: no button runs it, named session or not.
+    {:ok, _} = Workers.dismiss(Workers.owner(), "bw-5t1")
+    assert %{"error" => text} = retry.(second) |> json_response(422)
+    assert text =~ "not stuck any more"
+    assert retry.(nil).status == 422
+    assert {:error, _} = here.(second)
+    assert {:error, _} = here.(nil)
+    assert Workers.get("bw-5t1").stopped_at
+    assert length(FakeHarness.starts(log)) == 2
+  end
+
+  defp crash!(id) do
+    _ = Ontic.Runtime.end_session(id)
+    assert eventually(fn -> Repo.get!(Session, id).status == :ended end)
+    assert eventually(fn -> Ontic.Runtime.whereis(id) == nil end)
+    Repo.update!(Ecto.Changeset.change(Repo.get!(Session, id), end_reason: :crashed))
   end
 
   @tag spec: [

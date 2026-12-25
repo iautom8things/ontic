@@ -40,6 +40,7 @@ defmodule OnticWeb.ShellCache do
           waiting_by: %{(DomainFocus.focus() | :everywhere) => non_neg_integer()},
           chords: [map()],
           thread_groups: map(),
+          tuck_counts: %{settled_count: non_neg_integer(), snoozed_count: non_neg_integer()},
           project_children: [Nav.child()],
           toolbar_data: {String.t() | nil, map() | nil},
           entities: map() | nil
@@ -338,6 +339,7 @@ defmodule OnticWeb.ShellCache do
       end,
       &Nav.chords/0,
       &ThreadGroups.index/0,
+      &Presence.tucked_counts/0,
       &Nav.project_children/0,
       fn ->
         if include_toolbar_domains?, do: Nav.toolbar_data(), else: {Nav.workers_count(), nil}
@@ -345,8 +347,8 @@ defmodule OnticWeb.ShellCache do
       fn -> if include_entities?, do: Entities.load(), else: nil end
     ]
 
-    {presence, attention, chords, thread_groups, project_children, toolbar_data, entities} =
-      Repo.read_many(reads)
+    {presence, attention, chords, thread_groups, tuck_counts, project_children, toolbar_data,
+     entities} = Repo.read_many(reads)
 
     waiting_by = compute_waiting_by(attention)
 
@@ -358,6 +360,7 @@ defmodule OnticWeb.ShellCache do
       waiting_by: waiting_by,
       chords: chords,
       thread_groups: thread_groups,
+      tuck_counts: tuck_counts,
       project_children: project_children,
       toolbar_data: toolbar_data,
       entities: entities

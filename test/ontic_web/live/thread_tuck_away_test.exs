@@ -34,7 +34,7 @@ defmodule OnticWeb.ThreadTuckAwayTest do
     open_menu(view, "thread-row-" <> other.id)
     view |> element("#rail-ctx-settle") |> render_click()
     assert Repo.get!(Thread, other.id).settled_at
-    assert has_element?(view, "#toast-info", "Settled this thread.")
+    assert has_element?(view, "#toast-info", "Settled “Billing export”.")
     refute has_element?(view, "#toast-info-undo[phx-value-to]")
     assert has_element?(view, "#thread-snooze-button")
 

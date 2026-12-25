@@ -147,11 +147,12 @@ defmodule OnticWeb.SettingsLiveTest do
     for prefix <- ["", "more-"],
         do: assert(has_element?(view, "##{prefix}alerts-open[data-intent=secondary]"))
 
-    assert has_element?(view, "#rail[data-mode=fixed]")
-    view |> element("#more-rail-mode-toggle") |> render_click()
+    # The inbox is the default; keeping threads in place is a choice.
     assert has_element?(view, "#rail[data-mode=flow]")
-    assert has_element?(view, "#rail-mode-toggle[aria-checked=false]")
-    assert has_element?(view, "#more-rail-mode-toggle[aria-checked=false]")
+    view |> element("#more-rail-mode-toggle") |> render_click()
+    assert has_element?(view, "#rail[data-mode=fixed]")
+    assert has_element?(view, "#rail-mode-toggle[aria-checked=true]")
+    assert has_element?(view, "#more-rail-mode-toggle[aria-checked=true]")
     assert OnticWeb.Preferences.render(%{id: "prefs-lazy", shown?: false})
   end
 

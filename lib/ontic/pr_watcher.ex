@@ -1330,7 +1330,7 @@ defmodule Ontic.PrWatcher do
   worker's own PR (matching its repo, and its PR number or none yet). A
   thread bound to a worktree settles quietly when a watched PR in its
   project's repo merges and no hold waits on the owner there
-  (`Ontic.Threads.settle/1`), which tells every rail. The merge's own wake
+  (`Ontic.Threads.settle_quietly/1`), which tells every rail. The merge's own wake
   reached the thread before this, so it stays settled.
   """
   @spec merged!(Watch.t(), DateTime.t()) :: :ok
@@ -1363,7 +1363,7 @@ defmodule Ontic.PrWatcher do
          true <- is_binary(slug) and slug in project_repo(thread.project_id),
          true <- thread_branch_matches?(thread.worktree_branch, head_ref),
          0 <- Ontic.Agents.Presence.waiting({:thread, thread.id}) do
-      {:ok, _thread} = Threads.settle(thread)
+      {:ok, _thread} = Threads.settle_quietly(thread)
     end
 
     :ok

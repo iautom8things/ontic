@@ -75,8 +75,8 @@ defmodule OnticWeb.ConnCase do
   end
 
   @doc """
-  Turns Keep threads in place off for the test's pages, so the rail and
-  /threads draw Needs you and Working as sections of their own.
+  Pins the default rail mode for the test's pages, Keep threads in place off,
+  so the rail and /threads draw Needs you and Running as sections.
 
       setup [:register_and_log_in_owner, :rail_by_attention]
   """

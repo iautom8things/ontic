@@ -1806,7 +1806,7 @@ defmodule OnticWeb.Components.Surfaces do
           <p
             :if={item[:heading]}
             role="presentation"
-            class="mt-1 border-t border-line px-2.5 pt-2 pb-1 text-caption font-semibold text-graphite"
+            class="border-line px-2.5 pt-2 pb-1 text-caption font-semibold text-graphite not-first:mt-1 not-first:border-t"
           >
             {item.heading}
           </p>
@@ -1958,7 +1958,9 @@ defmodule OnticWeb.Components.Surfaces do
   (`contents`) unless `class` gives it one.
 
   A button in a row marked `data-row-menu` opens the same menu under
-  itself, so a phone, which has no right click, loses nothing.
+  itself, so a phone, which has no right click, loses nothing. A button
+  beside its row names the row's id in `data-row-menu`, and `data-menu-page`
+  opens one page of the menu.
   """
   attr :id, :string, required: true
   attr :rows, :string, required: true, doc: "the CSS selector of the rows that open a menu"
@@ -1994,11 +1996,14 @@ defmodule OnticWeb.Components.Surfaces do
           this.el.addEventListener("click", event => {
             const more = event.target.closest?.("[data-row-menu]")
             if (more?.closest("[data-row-menus]") !== this.el) return
-            const row = more?.closest(this.el.dataset.rows)
+            const row = more.dataset.rowMenu
+              ? document.getElementById(more.dataset.rowMenu)
+              : more.closest(this.el.dataset.rows)
             if (!row || !row.id || !this.el.contains(row)) return
             const r = more.getBoundingClientRect()
             this.pushEventTo(this.el, "ctx_open", {
-              row: row.id, opener: more.id, x: Math.round(r.left), y: Math.round(r.bottom + 4), up: Math.round(r.top - 4)
+              row: row.id, opener: more.id, x: Math.round(r.left), y: Math.round(r.bottom + 4), up: Math.round(r.top - 4),
+              page: more.dataset.menuPage
             })
           })
         },
@@ -2009,28 +2014,23 @@ defmodule OnticWeb.Components.Surfaces do
 
   @doc """
   A handle they drag to size what sits beside it
-  (ontic.web.shell.req.fleet_split, ontic.web.shell.req.rail_width): a
-  separator that takes focus. A drag, or the arrow keys along its `axis`
-  (Home and End too on :y), sets the size of `target`, the DOM id of the
+  (ontic.web.shell.req.rail_width): a separator that takes focus. A drag, or
+  Arrow Left and Arrow Right, sets the width of `target`, the DOM id of the
   box it sizes, between `min` and `max` px; a double click or Enter gives
   the box back its own size. The .Resize hook keeps the size in localStorage
   under `key` and applies it when the handle mounts.
 
-  On :x the box grows as the handle moves right and never passes half the
-  window. On :y the box sits under the handle, grows as it moves up, and
-  leaves `keep`, the box above it, at least `keep_min` px. With `var` the
+  The box grows as the handle moves right and never passes half the
+  window. With `var` the
   size goes to that custom property on the document root instead of the
   box's own style, so everything that reads the token follows it.
   """
   attr :id, :string, required: true
-  attr :axis, :atom, required: true, values: [:x, :y]
   attr :target, :string, required: true, doc: "the DOM id of the box it sizes"
   attr :key, :string, required: true, doc: "the localStorage key that keeps the size"
   attr :label, :string, required: true
   attr :min, :integer, required: true
   attr :max, :integer, default: nil
-  attr :keep, :string, default: nil, doc: "on :y, the DOM id of the box above"
-  attr :keep_min, :integer, default: 0
   attr :var, :string, default: nil, doc: "a root custom property that takes the size"
   attr :class, :any, default: nil
   slot :inner_block
@@ -2042,46 +2042,37 @@ defmodule OnticWeb.Components.Surfaces do
       phx-hook=".Resize"
       phx-mounted={JS.ignore_attributes(["aria-valuenow", "aria-valuemin", "aria-valuemax"])}
       role="separator"
-      aria-orientation={if(@axis == :x, do: "vertical", else: "horizontal")}
+      aria-orientation="vertical"
       aria-controls={@target}
       aria-label={@label}
       tabindex="0"
-      data-axis={@axis}
       data-resize-target={@target}
       data-key={@key}
       data-min={@min}
       data-max={@max}
-      data-keep={@keep}
-      data-keep-min={@keep_min}
       data-var={@var}
-      class={[
-        "touch-none select-none",
-        if(@axis == :x, do: "cursor-col-resize", else: "cursor-row-resize"),
-        @class
-      ]}
+      class={["touch-none select-none cursor-col-resize", @class]}
     >
       {render_slot(@inner_block)}
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Resize">
-      const STEP = {x: 16, y: 24}
+      const STEP = 16
       export default {
         mounted() {
-          const el = this.el, x = el.dataset.axis === "x"
+          const el = this.el
           this.apply(this.saved())
           el.addEventListener("pointerdown", e => {
             if (e.button !== 0 || !e.isPrimary || !this.box()) return
             try { el.setPointerCapture(e.pointerId) } catch (_) { return }
             e.preventDefault()
-            this.drag = {id: e.pointerId, at: x ? e.clientX : e.clientY, size: this.size()}
+            this.drag = {id: e.pointerId, at: e.clientX, size: this.size()}
           })
-          // The box grows as the handle moves right, or up.
-          const sizeAt = e => this.drag.size + (x ? e.clientX - this.drag.at : this.drag.at - e.clientY)
           el.addEventListener("pointermove", e => {
-            if (this.drag?.id === e.pointerId) this.apply(sizeAt(e))
+            if (this.drag?.id === e.pointerId) this.apply(this.drag.size + e.clientX - this.drag.at)
           })
           const end = e => {
             if (this.drag?.id !== e.pointerId) return
-            const moved = this.drag.at !== (x ? e.clientX : e.clientY)
+            const moved = this.drag.at !== e.clientX
             this.drag = null
             if (moved) this.save(this.size())
           }
@@ -2090,10 +2081,8 @@ defmodule OnticWeb.Components.Surfaces do
           el.addEventListener("dblclick", () => this.save(null))
           el.addEventListener("keydown", e => {
             if (e.metaKey || e.ctrlKey || e.altKey || !this.box()) return
-            const size = this.size(), step = STEP[el.dataset.axis]
-            const to = x
-              ? {ArrowLeft: size - step, ArrowRight: size + step}[e.key]
-              : {ArrowUp: size + step, ArrowDown: size - step, Home: Infinity, End: 1}[e.key]
+            const size = this.size()
+            const to = {ArrowLeft: size - STEP, ArrowRight: size + STEP}[e.key]
             if (e.key !== "Enter" && to === undefined) return
             e.preventDefault()
             // A size of nothing would read as a reset, so the least is 1.
@@ -2105,17 +2094,10 @@ defmodule OnticWeb.Components.Surfaces do
         updated() { this.apply(this.kept) },
         destroyed() { window.removeEventListener("resize", this.resized) },
         box() { return document.getElementById(this.el.dataset.resizeTarget) },
-        size() {
-          const box = this.box()
-          return this.el.dataset.axis === "x" ? box.offsetWidth : box.offsetHeight
-        },
+        size() { return this.box().offsetWidth },
         most() {
-          const {axis, max, keep, keepMin} = this.el.dataset
-          const above = keep && document.getElementById(keep)
-          const room = axis === "x"
-            ? window.innerWidth / 2
-            : above ? this.size() + above.offsetHeight - Number(keepMin) : Infinity
-          return Math.max(Number(this.el.dataset.min), Math.min(Number(max) || Infinity, room))
+          const {min, max} = this.el.dataset
+          return Math.max(Number(min), Math.min(Number(max) || Infinity, window.innerWidth / 2))
         },
         saved() {
           try {
@@ -2131,22 +2113,22 @@ defmodule OnticWeb.Components.Surfaces do
           } catch (_) {}
         },
         apply(size) {
-          const box = this.box(), {axis, min} = this.el.dataset, root = document.documentElement
+          const box = this.box(), {min} = this.el.dataset, root = document.documentElement
           if (!box) return
-          const most = this.most(), side = axis === "x" ? "width" : "height"
+          const most = this.most()
           this.kept = size ? Math.round(Math.max(Number(min), Math.min(size, most))) : null
           if (this.el.dataset.var) {
             if (this.kept) root.style.setProperty(this.el.dataset.var, this.kept + "px")
             else root.style.removeProperty(this.el.dataset.var)
           } else if (this.kept) {
-            box.style.setProperty(side, this.kept + "px")
-            box.style.setProperty("max-" + side, "none")
+            box.style.setProperty("width", this.kept + "px")
+            box.style.setProperty("max-width", "none")
           } else {
-            box.style.removeProperty(side)
-            box.style.removeProperty("max-" + side)
+            box.style.removeProperty("width")
+            box.style.removeProperty("max-width")
           }
           this.el.setAttribute("aria-valuemin", min)
-          if (Number.isFinite(most)) this.el.setAttribute("aria-valuemax", Math.round(most))
+          this.el.setAttribute("aria-valuemax", Math.round(most))
           this.el.setAttribute("aria-valuenow", this.size())
         },
       }

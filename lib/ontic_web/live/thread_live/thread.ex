@@ -588,13 +588,24 @@ defmodule OnticWeb.ThreadLive.Thread do
   pages reload. Then the thread's session starts on the saved pick, runs
   the interrupted turn again from its handoff, and the thread's pages and
   remote streams attach to it.
+
+  One retry of a thread runs at a time, and one that finds a turn already
+  running is refused, so two clicks never run the turn twice. With
+  `stuck: session_id`, as a row's own Retry passes (`true` when the row does
+  not know the session), it is also refused once the thread is no longer stuck
+  on that session, or the owner settled it since.
   """
-  @spec retry_on(Agent.t(), String.t() | nil, {atom(), String.t()}) ::
+  @spec retry_on(Agent.t(), String.t() | nil, {atom(), String.t()}, keyword()) ::
           {:ok, String.t()} | {:error, term()}
-  def retry_on(%Agent{} = agent, thread_id, {harness, profile}) do
+  def retry_on(%Agent{} = agent, thread_id, pair, opts \\ []) do
     key = if thread_id, do: {:thread, thread_id}, else: {:chat, agent.id}
 
-    with :ok <- save_retry_pick(agent, thread_id, harness, profile),
+    Runtime.with_launch_lock(key, fn -> locked_retry(agent, thread_id, key, pair, opts) end)
+  end
+
+  defp locked_retry(agent, thread_id, key, {harness, profile}, opts) do
+    with :ok <- retryable(key, last_run(agent, thread_id), opts[:stuck]),
+         :ok <- save_retry_pick(agent, thread_id, harness, profile),
          :ok <- end_elsewhere(key, {harness, profile}),
          :ok <- broadcast(key, :switched),
          {:ok, id} <- Runtime.start_session(agent.id, kind: :chat, thread_id: thread_id) do
@@ -602,6 +613,37 @@ defmodule OnticWeb.ThreadLive.Thread do
       _ = broadcast(key, {:session, id})
       {:ok, id}
     end
+  end
+
+  defp last_run(agent, thread_id) do
+    Repo.one(
+      from s in Session,
+        where: s.agent_id == ^agent.id and s.kind == :chat,
+        where: ^Ontic.Sessions.thread_filter(thread_id),
+        order_by: [desc: s.inserted_at],
+        limit: 1
+    )
+  end
+
+  # A retry that got here first has queued its turn on the session it started,
+  # so for a row any live session means there is nothing left to retry.
+  defp retryable(key, last, stuck) do
+    cond do
+      match?(%Session{status: status} when status in [:starting, :running, :waiting], last) ->
+        {:error, {:refused, "This thread is already running."}}
+
+      stuck && (Runtime.live?(key) or not still_stuck?(key, last, stuck)) ->
+        {:error, {:refused, "This thread is not stuck any more, so nothing ran again."}}
+
+      true ->
+        :ok
+    end
+  end
+
+  # The thread or agent is read again here, since another tab may have settled it.
+  defp still_stuck?({kind, id}, last, stuck) do
+    record = if kind == :thread, do: Ontic.Threads.get(id), else: Repo.get(Agent, id)
+    Presence.unseen_stuck?(record, last) and stuck in [true, last.id]
   end
 
   defp save_retry_pick(agent, nil, harness, profile) do

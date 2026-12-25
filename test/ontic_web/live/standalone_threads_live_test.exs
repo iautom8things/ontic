@@ -192,7 +192,7 @@ defmodule OnticWeb.StandaloneThreadsLiveTest do
     assert has_element?(look, sheet <> " #theme-segment")
     assert has_element?(look, sheet <> " #night-look-ontic[aria-checked=true]")
     assert has_element?(look, sheet <> " #activity-segment")
-    assert has_element?(look, sheet <> " #rail-mode-toggle[aria-checked=true]")
+    assert has_element?(look, sheet <> " #rail-mode-toggle[aria-checked=false]")
     assert has_element?(look, sheet <> " #alerts-switch[role=switch][data-alerts-on]")
 
     links =

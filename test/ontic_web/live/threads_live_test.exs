@@ -68,10 +68,8 @@ defmodule OnticWeb.ThreadsLiveTest do
            } = OnticWeb.Live.Shell.threads()
 
     assert has_element?(view, "#threads #thread-row-triage-pm[href='/chat/triage-pm']")
-    assert has_element?(view, "#threads-workers-toggle[aria-expanded=false]", "1 running")
-    refute has_element?(view, "#thread-row-bw-9k1")
-    view |> element("#threads-workers-toggle") |> render_click()
-    assert has_element?(view, "#threads-fleet #thread-row-bw-9k1[href='/chat/bw-9k1']")
+    assert has_element?(view, "#threads-working h2", "Running")
+    assert has_element?(view, "#threads-working #thread-row-bw-9k1[href='/chat/bw-9k1']")
     refute has_element?(view, "#thread-row-worker")
     refute has_element?(view, "#thread-row-backfill-extractor")
     refute has_element?(view, "#threads-empty")
@@ -105,6 +103,7 @@ defmodule OnticWeb.ThreadsLiveTest do
 
     {:ok, view, _html} = live(conn, ~p"/threads")
     render_async(view)
+    view |> element("#threads-filter-all") |> render_click()
     assert has_element?(view, "#threads-needs-you #thread-row-#{stuck.slug}")
     assert has_element?(view, "#threads-quiet #thread-row-#{pinned.slug}")
     assert has_element?(view, "#threads-quiet #thread-row-triage-pm")
@@ -140,7 +139,8 @@ defmodule OnticWeb.ThreadsLiveTest do
 
     {:ok, view, _html} = live(conn, ~p"/threads")
     render_async(view)
-    assert has_element?(view, "#threads-quiet #thread-row-#{recent.slug}")
+    assert has_element?(view, "#threads-recent #thread-row-#{recent.slug}")
+    refute has_element?(view, "#thread-row-#{older.slug}")
     refute has_element?(view, "#more-rail-mode-toggle")
 
     view |> element("#tab-more") |> render_click()
@@ -149,6 +149,7 @@ defmodule OnticWeb.ThreadsLiveTest do
     assert has_element?(view, "#more-rail-mode-toggle[aria-checked=true]")
     refute has_element?(view, "#threads-quiet")
     assert has_element?(view, "#threads-yesterday #thread-row-#{recent.slug}")
+    view |> element("#threads-filter-all") |> render_click()
     assert has_element?(view, "#threads-earlier #thread-row-#{older.slug}[data-presence=off]")
 
     session =

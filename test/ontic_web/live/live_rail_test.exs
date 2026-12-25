@@ -108,7 +108,6 @@ defmodule OnticWeb.LiveRailTest do
     for route <- [~p"/threads", ~p"/projects"] do
       {:ok, view, _} = live(conn, route)
       render_async(view)
-      if route == "/threads", do: view |> element("#threads-workers-toggle") |> render_click()
 
       assert has_element?(
                view,
@@ -126,11 +125,12 @@ defmodule OnticWeb.LiveRailTest do
 
     {:ok, view, _} = live(conn, ~p"/threads")
     render_async(view)
-    view |> element("#threads-workers-toggle") |> render_click()
     Repo.update_all(from(x in Session, where: x.id == ^session.id), set: [status: :idle])
     Presence.announce(session)
     {token, _} = armed(view)
     send(view.pid, {:shell_threads, token})
+    _ = render(view)
+    view |> element("#threads-older-toggle") |> render_click()
     assert has_element?(view, row <> "[data-presence=idle]")
     refute has_element?(view, row <> " [data-elapsed]")
     refute has_element?(view, row <> " [data-current-activity]")
@@ -148,9 +148,9 @@ defmodule OnticWeb.LiveRailTest do
       {:ok, desk, _html} = live(conn, ~p"/chat/triage-pm")
       {:ok, phone, _html} = live(conn, ~p"/threads")
       render_async(phone)
-      phone |> element("#threads-workers-toggle") |> render_click()
 
-      for view <- [desk, phone] do
+      for {view, prefix} <- [{desk, "rail"}, {phone, "threads"}] do
+        view |> element("##{prefix}-older-toggle") |> render_click()
         assert has_element?(view, "#thread-row-bw-7q2[data-presence=idle]")
         assert armed(view) == nil
       end
@@ -181,14 +181,15 @@ defmodule OnticWeb.LiveRailTest do
         # lines, the chats' and the workers' newest sessions, the live
         # helpers, the projects the agents lead [via subquery], their open
         # project threads, their newest sessions' turns and the workers'
-        # rows), the Workers count and the thread groups.
+        # rows), the Workers count, the thread groups, and the threads and
+        # chats that are put away.
         assert Map.delete(read, nil) == %{
-                 "agents" => 1,
+                 "agents" => 2,
                  "holds" => 1,
                  "lines" => 1,
                  "sessions" => 3,
                  "thread_groups" => 1,
-                 "threads" => 1,
+                 "threads" => 2,
                  "turns" => 1,
                  "workers" => 2
                }
@@ -198,7 +199,7 @@ defmodule OnticWeb.LiveRailTest do
 
         assert has_element?(
                  view,
-                 "#thread-row-bw-7q2 [data-word]:not(.sr-only)",
+                 "#thread-row-bw-7q2 [data-word]",
                  Presence.word(:working)
                )
 
@@ -206,38 +207,37 @@ defmodule OnticWeb.LiveRailTest do
         assert queries(view, fn -> send(view.pid, {:shell_threads, token}) end) == %{}
       end
 
-      assert has_element?(desk, "#rail-fleet #thread-row-bw-7q2")
-      refute has_element?(desk, "#rail-scroll #thread-row-bw-7q2")
-      assert has_element?(phone, "#threads-fleet #thread-row-bw-7q2")
+      assert has_element?(desk, "#rail-working #thread-row-bw-7q2")
+      assert has_element?(phone, "#threads-working #thread-row-bw-7q2")
     end
 
-    @tag spec: ["ontic.web.shell.req.fleet_split", "ontic.web.shell.req.rail_width"]
-    test "the rail splits the Worker fleet from Chats behind a handle that counts it, and tucks it away with no worker",
-         %{conn: conn} do
+    @tag spec: ["ontic.web.shell.req.inbox", "ontic.web.shell.req.rail_width"]
+    test "workers stand among the chats by what they need, with no pane of their own", %{
+      conn: conn
+    } do
       s = ToolsHelpers.seed!()
       {:ok, view, _html} = live(conn, ~p"/workers")
-
-      # No worker: Chats keep the rail, and only the width handle shows.
-      refute has_element?(view, "#rail-split-handle")
-      refute has_element?(view, "#rail-fleet")
       assert has_element?(view, "#rail.\\@container > #rail-width-handle[role=separator]")
       assert has_element?(view, "#rail-width-handle[aria-orientation=vertical][tabindex='0']")
 
       # The rail's own bounds: 260 to 480 px on the layout-side token.
       assert has_element?(
                view,
-               "#rail-width-handle[data-axis=x][data-resize-target=rail][data-min='260'][data-max='480']" <>
+               "#rail-width-handle[data-resize-target=rail][data-min='260'][data-max='480']" <>
                  "[data-var='--o-layout-side'][data-key='ontic:rail-width']"
              )
 
       running = ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-7q2"})
 
-      ToolsHelpers.session!(s.worker, %{
-        kind: :worker,
-        ticket_ref: "bw-9zz",
-        status: :ended,
-        end_reason: :crashed
-      })
+      for {ref, hours} <- [{"bw-9zz", 1}, {"bw-old", 72}] do
+        ToolsHelpers.session!(s.worker, %{
+          kind: :worker,
+          ticket_ref: ref,
+          status: :ended,
+          end_reason: :crashed,
+          ended_at: DateTime.add(DateTime.utc_now(), -hours, :hour)
+        })
+      end
 
       ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-3ii", status: :idle})
 
@@ -246,97 +246,18 @@ defmodule OnticWeb.LiveRailTest do
       send(view.pid, {:shell_threads, token})
       _ = :sys.get_state(view.pid)
 
-      assert has_element?(
-               view,
-               "#rail-split-handle[role=separator][aria-orientation=horizontal][aria-controls=rail-fleet]"
-             )
+      assert has_element?(view, "#rail-needs-you #thread-row-bw-9zz")
+      assert has_element?(view, "#rail-working #thread-row-bw-7q2")
+      assert has_element?(view, "#rail-working-count", "1")
+      refute has_element?(view, "#rail-fleet")
 
-      # The pane never goes under 72 px and leaves Chats 120.
-      assert has_element?(
-               view,
-               "#rail-split-handle[data-axis=y][data-resize-target=rail-fleet][data-keep=rail-scroll]" <>
-                 "[data-min='72'][data-keep-min='120'][data-key='ontic:rail-fleet-height']"
-             )
-
-      # Active means working or waiting, so the stuck worker shows its own count.
-      assert has_element?(view, "#rail-fleet-count", "1")
-      assert has_element?(view, "#rail-fleet-stuck", "1 stuck")
-      refute has_element?(view, "#rail-fleet-working")
-
-      # The stuck worker leads, and neither stands among the chats.
-      assert has_element?(view, "#rail-fleet section > a:first-of-type#thread-row-bw-9zz")
-      assert has_element?(view, "#rail-fleet #thread-row-bw-7q2")
-      refute has_element?(view, "#rail-scroll #thread-row-bw-7q2")
-      refute has_element?(view, "#rail-scroll #thread-row-bw-9zz")
-      assert has_element?(view, "#rail-scroll #nav-home")
-
-      # The idle worker counts nowhere and folds under one closed line.
-      assert has_element?(
-               view,
-               "#rail-fleet details[data-worker-fold]:not([open]) #thread-row-bw-3ii"
-             )
-
-      assert has_element?(view, "#rail-fleet [data-fold-label]", "1 idle")
-      refute has_element?(view, "#rail-fleet section > a#thread-row-bw-3ii")
-
-      # One project, so the pane draws no project heading.
-      refute has_element?(view, "#rail-fleet h2")
-    end
-  end
-
-  describe "the fleet counts what is active" do
-    @tag spec: "ontic.web.shell.req.fleet_split"
-    test "the handle and each project's heading count working and waiting workers, and idle ones fold",
-         %{conn: conn} do
-      ToolsHelpers.seed!()
-      {:ok, view, _html} = live_isolated(conn, OnticWeb.RailProbeLive)
-      now = DateTime.utc_now()
-
-      row = fn ref, presence, project, attrs ->
-        Map.merge(
-          %{
-            slug: ref,
-            label: ref,
-            ref: ref,
-            sub: Presence.word(presence),
-            path: "/chat/" <> ref,
-            mark: :template,
-            presence: presence,
-            harness: :claude,
-            count: 0,
-            project: project,
-            last_active_at: now,
-            created_at: now
-          },
-          Map.new(attrs)
-        )
-      end
-
-      OnticWeb.Rail.refresh(view.pid, %{
-        "working" => [row.("ont-1", :working, "Ontic", [])],
-        "needs-you" => [
-          row.("ont-2", :stuck, "Ontic", []),
-          row.("atl-1", :waiting, "Cedar", count: 1)
-        ],
-        "quiet" => [row.("ont-3", :idle, "Ontic", [])]
-      })
-
-      _ = render(view)
-
-      assert has_element?(view, "#rail-fleet-count", "2")
-      assert has_element?(view, "#rail-fleet-stuck", "1 stuck")
-      assert has_element?(view, "[data-fleet-project=Ontic] [data-fleet-count]", "1")
-      assert has_element?(view, "[data-fleet-project=Cedar] [data-fleet-count]", "1")
-
-      # The stuck worker keeps its row; the idle one folds.
-      assert has_element?(view, "[data-fleet-project=Ontic] > a#thread-row-ont-2")
-
-      assert has_element?(
-               view,
-               "[data-fleet-project=Ontic] details[data-worker-fold] #thread-row-ont-3"
-             )
-
-      refute has_element?(view, "[data-fleet-project=Cedar] details[data-worker-fold]")
+      # The idle one and the one stuck for three days wait under the folded line.
+      refute has_element?(view, "#thread-row-bw-3ii")
+      refute has_element?(view, "#thread-row-bw-old")
+      assert has_element?(view, "#rail-older-count", "2")
+      view |> element("#rail-older-toggle") |> render_click()
+      assert has_element?(view, "#rail-older-rows #thread-row-bw-3ii")
+      assert has_element?(view, "#rail-older-rows #thread-row-bw-old-dismiss")
     end
   end
 
@@ -352,7 +273,7 @@ defmodule OnticWeb.LiveRailTest do
       ToolsHelpers.seed!()
       {:ok, view, _html} = live_isolated(conn, OnticWeb.RailProbeLive)
       assert has_element?(view, "#rail #rail-settings[aria-current=page]")
-      assert has_element?(view, "#rail-threads #thread-row-triage-pm")
+      assert has_element?(view, "#rail-quiet #thread-row-triage-pm")
 
       moves =
         queries(view, fn ->
@@ -380,11 +301,10 @@ defmodule OnticWeb.LiveRailTest do
 
       rows = queries(view, fn -> OnticWeb.Rail.refresh(view.pid, %{"working" => [row]}) end)
 
-      # New rows bring the Workers count and the thread groups, one read each
-      # (ontic.web.shell.req.thread_groups).
-      assert rows == %{"workers" => 1, "thread_groups" => 1}
-      assert has_element?(view, "#rail-fleet #thread-row-bw-7q2")
-      refute has_element?(view, "#rail-threads #thread-row-bw-7q2")
+      # New rows bring the Workers count, the thread groups and how many
+      # threads and chats are put away, one read each.
+      assert rows == %{"workers" => 1, "thread_groups" => 1, "threads" => 1, "agents" => 1}
+      assert has_element?(view, "#rail-working #thread-row-bw-7q2")
       refute has_element?(view, "#thread-row-triage-pm")
     end
 

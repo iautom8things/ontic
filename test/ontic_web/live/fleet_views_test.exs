@@ -320,8 +320,8 @@ defmodule OnticWeb.FleetViewsTest do
     # says; bw-ev4's agent takes its running worker's state and its title.
     assert has_element?(view, "#rail-needs-you #peer-thread-annex--triage-pm-count", "3")
     assert has_element?(view, "#rail-needs-you #peer-thread-annex--triage-pm", "Waiting on you")
-    assert has_element?(view, "#rail-fleet #peer-thread-annex--bw-ev4", "Fix the tunnel")
-    assert has_element?(view, "#rail-fleet #peer-thread-annex--bw-ev4", "bw-ev4")
+    assert has_element?(view, "#rail-working #peer-thread-annex--bw-ev4", "Fix the tunnel")
+    assert has_element?(view, "#rail-working #peer-thread-annex--bw-ev4", "bw-ev4")
 
     assert has_element?(
              view,
@@ -333,9 +333,7 @@ defmodule OnticWeb.FleetViewsTest do
     {:ok, threads, _html} = live(conn, "/threads")
     render_async(threads)
     assert has_element?(threads, "#threads-needs-you #peer-thread-annex--triage-pm")
-    refute has_element?(threads, "#peer-thread-annex--bw-ev4")
-    threads |> element("#threads-workers-toggle") |> render_click()
-    assert has_element?(threads, "#threads-fleet #peer-thread-annex--bw-ev4")
+    assert has_element?(threads, "#threads-working #peer-thread-annex--bw-ev4")
     assert duplicate_ids(threads) == []
   end
 

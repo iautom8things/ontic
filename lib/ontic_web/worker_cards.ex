@@ -141,14 +141,22 @@ defmodule OnticWeb.WorkerCards do
     end)
   end
 
-  def result({:remote, action, name, ref}, {:ok, {:ok, answer}}, socket),
-    do: {:noreply, put_flash(socket, :info, remote_done(action, name, ref, answer))}
+  def result(asked, answer, socket) do
+    {kind, text} = outcome(asked, answer)
+    {:noreply, put_flash(socket, kind, text)}
+  end
 
-  def result({:remote, _action, name, _ref}, {:ok, {:error, reason}}, socket),
-    do: {:noreply, put_flash(socket, :error, peer_error(reason, name))}
+  @doc "What a peer's worker action came to, as a flash's kind and words."
+  @spec outcome({:remote, atom(), String.t(), String.t()}, {:ok, term()} | {:exit, term()}) ::
+          {:info | :error, String.t()}
+  def outcome({:remote, action, name, ref}, {:ok, {:ok, answer}}),
+    do: {:info, remote_done(action, name, ref, answer)}
 
-  def result({:remote, _action, name, _ref}, {:exit, _reason}, socket),
-    do: {:noreply, put_flash(socket, :error, peer_error(:exit, name))}
+  def outcome({:remote, _action, name, _ref}, {:ok, {:error, reason}}),
+    do: {:error, peer_error(reason, name)}
+
+  def outcome({:remote, _action, name, _ref}, {:exit, _reason}),
+    do: {:error, peer_error(:exit, name)}
 
   # What a peer's worker action did, in words.
   defp remote_done(:stop, name, ref, %{"status" => "stopped"}),
@@ -156,6 +164,9 @@ defmodule OnticWeb.WorkerCards do
 
   defp remote_done(:stop, name, ref, _answer),
     do: "Stopped #{ref} on #{name}. Its worktree stays as it was."
+
+  defp remote_done(:dismiss, name, ref, _answer),
+    do: "Dismissed #{ref} on #{name}. Its worktree stays as it was."
 
   defp remote_done(_action, name, ref, %{"status" => "queued", "position" => n} = answer),
     do: "Queued #{ref} on #{name}, #{ordinal(n)} in line. #{answer["message"]}"

@@ -172,14 +172,14 @@ defmodule OnticWeb.ThreadSideChatTest do
              "#thread-snooze-button[aria-label='Settled. Bring this thread back or snooze it']"
            )
 
-    # The settled thread left its PM's row. A folded Settled draws no row,
+    # The settled thread left its PM's row. A folded line draws no row,
     # the open thread's included; opened, it lists it as the current entry.
-    assert has_element?(view, "#rail-settled-toggle[aria-expanded=false]")
-    refute has_element?(view, "#rail-settled-rows")
-    view |> element("#rail-settled-toggle") |> render_click()
-    assert has_element?(view, "#rail-settled-rows #thread-row-#{thread.id}[aria-current=page]")
+    assert has_element?(view, "#rail-older-toggle[aria-expanded=false]")
+    refute has_element?(view, "#rail-older-rows")
+    view |> element("#rail-older-toggle") |> render_click()
+    assert has_element?(view, "#rail-older-rows #thread-row-#{thread.id}[aria-current=page]")
     assert [_one] = view |> render() |> LazyHTML.from_document() |> current_rail_rows()
-    view |> element("#rail-settled-toggle") |> render_click()
+    view |> element("#rail-older-toggle") |> render_click()
 
     view |> element("#thread-snooze-unsettle") |> render_click()
     refute has_element?(view, "#thread-tucked")

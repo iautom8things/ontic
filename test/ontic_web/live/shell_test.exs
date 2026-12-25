@@ -104,7 +104,8 @@ defmodule OnticWeb.ShellTest do
       label: "Triage PM",
       sub: "Idle",
       path: "/chat/triage-pm",
-      mark: %{shape: 7, hue: 5}
+      mark: %{shape: 7, hue: 5},
+      presence: :idle
     }
 
     rail = fn active ->

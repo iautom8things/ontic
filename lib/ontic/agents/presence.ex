@@ -250,8 +250,8 @@ defmodule Ontic.Agents.Presence do
 
   A settled thread, or one snoozed until a time still ahead, gets no row
   while its presence is neither waiting nor stuck (`Ontic.Threads.tucked?/3`):
-  holds and stuck ends always win, and a snooze that has run out shows the
-  row again on the next read (ontic.web.threads.req.settle_snooze). A chat
+  a hold always wins, and so does a stuck end unless the owner settled the
+  thread after it, and a snooze that has run out shows the row again on the next read (ontic.web.threads.req.settle_snooze). A chat
   agent's canonical chat leaves the same way (`Ontic.Agents.tucked?/3`),
   unless a turn runs in it; its delegated workers do not hold it here, since
   each reports with a message that brings it back.
@@ -401,15 +401,30 @@ defmodule Ontic.Agents.Presence do
       |> Map.put(:project, project)
 
     cond do
-      Ontic.Threads.tucked?(thread, row.presence, now) -> nil
+      Ontic.Threads.tucked?(thread, unseen(row.presence, thread, row.session), now) -> nil
       thread.project_id -> row
       true -> Map.put(row, :standalone_profile, {thread.harness, thread.profile})
     end
   end
 
   # The chat's own state, before its helpers and workers word the row.
-  defp shown_row(agent, row, _in_threads, _counts, now),
-    do: if(not Ontic.Agents.tucked?(agent, of(row.session, row.waiting), now), do: row)
+  defp shown_row(agent, row, _in_threads, _counts, now) do
+    presence = row.session |> of(row.waiting) |> unseen(agent, row.session)
+    if not Ontic.Agents.tucked?(agent, presence, now), do: row
+  end
+
+  @doc "Whether `session`, the newest of a thread or chat agent `record`, is stuck and the owner has not settled it since."
+  @spec unseen_stuck?(map() | nil, map() | nil) :: boolean()
+  def unseen_stuck?(record, session),
+    do: record != nil and session |> of() |> unseen(record, session) == :stuck
+
+  # A stuck end the owner settled after it happened is one they have seen, so
+  # it no longer holds the row in the lists. A later end does again, and a settle
+  # that is not theirs never dates after it (`Ontic.Threads.quiet_settle_at/1`).
+  defp unseen(:stuck, %{settled_at: %DateTime{} = settled}, %{ended_at: %DateTime{} = ended}),
+    do: if(DateTime.compare(settled, ended) == :gt, do: :off, else: :stuck)
+
+  defp unseen(presence, _record, _session), do: presence
 
   defp thread_row(agent, %Thread{id: id} = thread, newest, counts) do
     session = if shown?(newest), do: newest
@@ -495,7 +510,7 @@ defmodule Ontic.Agents.Presence do
   (`Ontic.Agents.tucked?/3`), settled or snoozed until a time still ahead,
   the latest change first. Each is a row as `threads/1` builds it, with its
   `settled_at`, its `snoozed_until` and `tuck`, which of the two holds it.
-  The rail reads them only when the owner opens its Settled group, so no page
+  The rail reads them only when the owner opens Snoozed or Older & settled, so no page
   pays for them on mount.
   """
   @spec tucked(DateTime.t()) :: [thread()]
@@ -530,7 +545,7 @@ defmodule Ontic.Agents.Presence do
         }
   def tucked_counts(now \\ DateTime.utc_now()) do
     {entries, _held} =
-      tucked_entries(now, [:id, :kind, :agent_id, :thread_id, :status, :end_reason])
+      tucked_entries(now, [:id, :kind, :agent_id, :thread_id, :status, :end_reason, :ended_at])
 
     counts = Enum.frequencies_by(entries, fn {record, _agent, _session} -> tuck(record, now) end)
     %{settled_count: counts[:settled] || 0, snoozed_count: counts[:snoozed] || 0}
@@ -571,7 +586,8 @@ defmodule Ontic.Agents.Presence do
       entries =
         for {record, agent} <- records,
             key = record_key(record),
-            put_away?(record, of(newest[key], Map.get(held, key, 0)), now),
+            presence = newest[key] |> of(Map.get(held, key, 0)) |> unseen(record, newest[key]),
+            put_away?(record, presence, now),
             do: {record, agent, newest[key]}
 
       {Enum.sort_by(entries, fn {record, _, _} -> record.updated_at end, {:desc, DateTime}), held}

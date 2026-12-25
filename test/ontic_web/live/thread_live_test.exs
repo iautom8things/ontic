@@ -1953,6 +1953,42 @@ defmodule OnticWeb.ThreadLiveTest do
     refute has_element?(view, "#toasts button", "Undo")
   end
 
+  @tag spec: ["ontic.web.threads.req.retry_allowed_profiles", "ontic.web.shell.req.row_triage"]
+  test "two Retry clicks on a stuck row from two tabs run the turn again once",
+       %{conn: conn, log: log} do
+    %{agent: env} = env_pm!()
+    id = start!(env)
+    await_event(id, {:session_started, _})
+    view = page(conn, ~p"/chat/env-pm")
+    say(view, "Plan\n!exit 137", "m-1")
+    await_status(id, :ended)
+
+    retry = fn -> OnticWeb.RailTriage.run(:retry, "env-pm", nil, id) end
+
+    # Another tab dismissed it, then this one is drawn for an older crash.
+    {:ok, settled} = Agents.settle(Agents.get("env-pm"))
+    assert {:error, "This thread is not stuck any more" <> _} = retry.()
+    assert Agents.get("env-pm").settled_at
+    {:ok, _} = Agents.unsettle(settled)
+    older = Ecto.UUID.generate()
+    assert {:error, _} = OnticWeb.RailTriage.run(:retry, "env-pm", nil, older)
+    assert length(starts(log)) == 1
+
+    answers = Task.await_many([Task.async(retry), Task.async(retry)], 15_000)
+
+    assert [{:error, refused}, {:info, "Running " <> _}] = Enum.sort(answers)
+    assert refused =~ "This thread is "
+
+    wait(fn -> length(starts(log)) == 2 end)
+    new = List.last(starts(log))["session"]
+    wait(fn -> Repo.get!(Session, new).status == :idle end)
+
+    # A tab still showing the stuck row, once the turn has ended well.
+    assert {:error, "This thread is not stuck any more" <> _} = retry.()
+    assert Enum.count(prompts(log), &(&1["session"] == new)) == 1
+    assert length(starts(log)) == 2
+  end
+
   @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
   @tag spec: "ontic.web.threads.req.composer_quota"
   test "Retry elsewhere saves the pair, so the composer, ring and quota gauge read it and the object settles",

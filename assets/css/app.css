@@ -2819,6 +2819,49 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 
 .o-chart-table :is(th, td):last-child { text-align: end; }
 
+/* A thread row's one-click actions (OnticWeb.RailTriage.actions/1), beside its
+   link. On the desk they take the place of the row's time and marks while the
+   pointer is on the row, the keyboard is in it or its Snooze menu is open. The
+   link makes room for them, so nothing floats over the name. Holding Cmd shows
+   the jump hints instead. */
+.o-triage-row { position: relative; }
+
+.o-row-actions {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--o-sp-1);
+  display: flex;
+  align-items: center;
+}
+
+@media (width >= 47.5625rem) {
+  .o-row-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  html:not([data-cmd-held="true"]) .o-triage-row:is(:hover, :has(:focus-visible), :has(> .o-row-actions [aria-expanded="true"])) {
+    & > .o-row-actions {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    &:has(> .o-row-actions) > a {
+      padding-inline-end: calc(var(--o-sp-8) + var(--o-sp-1));
+      &:not([aria-current="page"]) { background-color: var(--o-hover); }
+      & > :not([data-mark], [data-mark-slot], [data-row-main], [data-name]) { display: none; }
+    }
+
+    &:has(> .o-row-actions[data-count="2"]) > a { padding-inline-end: calc(var(--o-sp-8) * 2 + var(--o-sp-1)); }
+  }
+}
+
+@media (width < 47.5625rem) {
+  .o-row-actions:not([data-touch]) { display: none; }
+  .o-triage-row:has(> .o-row-actions[data-touch]) > a { padding-inline-end: calc(var(--o-hit) + var(--o-sp-1)); }
+  .o-triage-row:has(> .o-row-actions[data-touch][data-count="2"]) > a { padding-inline-end: calc(var(--o-hit) * 2 + var(--o-sp-1)); }
+}
+
 /* A thread group's rows (OnticWeb.Rail.group_tree/1) hang off one curved
    line on the line token that runs down from under the heading's fold
    control, with an elbow toward the middle of each thread row. The elbow

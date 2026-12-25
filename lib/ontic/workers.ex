@@ -261,6 +261,9 @@ defmodule Ontic.Workers do
       reserved =
         locked(caller.actor, "Started a worker on #{ref}", fn ->
           cond do
+            refused = moved_on(ref, opts[:stuck]) ->
+              {:error, refused}
+
             worker = active(ref) ->
               {:error, {:existing, worker}}
 
@@ -1428,9 +1431,43 @@ defmodule Ontic.Workers do
   (ontic.workers.prompt_workers), with the call's harness, model or profile
   in place of its own. A devbox worker stays on the devbox unless the call
   names a target. /workers' Retry on a turn that ended early calls it.
+
+  `:stuck`, which every Retry button passes, is the id of the session the
+  button was drawn for, or `true` when the page does not know it. The worker
+  must then still be stuck on that session, or have failed to start: one that
+  was dismissed, merged, or runs or waits again answers an error and nothing
+  starts. It is read again under the workers lock, which a dismiss takes too.
   """
   @spec retry(caller(), String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def retry(caller, ticket_ref, opts \\ []) do
+    if refused = moved_on(ticket_ref, opts[:stuck]),
+      do: {:error, refused},
+      else: run_again(caller, ticket_ref, opts)
+  end
+
+  # Why a Retry drawn for `stuck` has nothing left to retry, or nil.
+  defp moved_on(_ref, nil), do: nil
+
+  defp moved_on(ref, stuck) do
+    worker = get(ref)
+
+    session =
+      Repo.one(
+        from s in Session,
+          where: s.kind == :worker and s.ticket_ref == ^ref,
+          order_by: [desc: s.inserted_at],
+          limit: 1
+      )
+
+    drawn_for? = stuck == true or (session != nil and session.id == stuck)
+    failed? = match?(%Worker{status: :failed, stopped_at: nil}, worker)
+
+    unless active(ref) == nil and drawn_for? and
+             (failed? or Presence.of_worker(session, worker) == :stuck),
+           do: "#{ref} is not stuck any more, so nothing ran again."
+  end
+
+  defp run_again(caller, ticket_ref, opts) do
     case get(ticket_ref) do
       %Worker{mode: :prompt} = worker ->
         project = worker.project_id && Repo.get(Project, worker.project_id)
@@ -1453,7 +1490,8 @@ defmodule Ontic.Workers do
               mode: :prompt,
               target: on,
               prompt: nil,
-              notify: opts[:notify] == true
+              notify: opts[:notify] == true,
+              stuck: opts[:stuck]
             },
             run
           )
@@ -1679,7 +1717,10 @@ defmodule Ontic.Workers do
           ref = target.ref || adhoc_ref(target.slug)
           target = %{target | ref: ref, title: Map.get(change.texts, :title, target.title)}
 
-          case active(ref) do
+          case moved_on(ref, target[:stuck]) || active(ref) do
+            refused when is_binary(refused) ->
+              {:error, refused}
+
             %Worker{} = worker ->
               {:error, {:existing, worker}}
 

@@ -79,7 +79,7 @@ defmodule OnticWeb.ThreadGroupsLiveTest do
     assert has_element?(view, "#{g(group)}-toggle[aria-expanded=true]")
     refute has_element?(view, "#{g(group)} [data-rollup]")
 
-    assert ids(view, "#{g(group)}-rows .o-group-member > [id^='thread-row-']") ==
+    assert ids(view, "#{g(group)}-rows .o-group-member > .o-triage-row > [id^='thread-row-']") ==
              ["thread-row-" <> stuck.slug, "thread-row-" <> working.slug]
 
     refute has_element?(view, "#rail-working #thread-row-#{working.slug}")

@@ -1,7 +1,7 @@
 defmodule OnticWeb.RailFlowTest do
-  # The rail's attention flow (stage SIDEBAR1): Needs you, then Quiet with
-  # unread replies on top, then Working folded below; the open thread's row
-  # holding its place while the owner reads it; and Keep threads in place,
+  # The rail's attention flow: Needs you, unread replies among them, then
+  # Running, then Recent; the open thread's row holding its place while the
+  # owner reads it; and Keep threads in place,
   # one list in the order the threads were made. The tests play the
   # Shell's 200 ms clock: they announce a session and send its tick.
   use OnticWeb.ConnCase, async: true
@@ -39,7 +39,7 @@ defmodule OnticWeb.RailFlowTest do
 
   describe "attention flow" do
     @tag spec: "ontic.web.shell.req.attention_flow"
-    test "the open thread holds its place while background work folds under Quiet and returns unread",
+    test "the open thread holds its place while background work runs above Recent and returns to Needs you unread",
          %{conn: conn, a: a, b: b, c: c} do
       {:ok, view, _html} = live(conn, "/chat/" <> b.slug)
       assert order(view, "quiet", [a, b, c]) == ids([c, b, a])
@@ -55,13 +55,13 @@ defmodule OnticWeb.RailFlowTest do
       assert order(view, "quiet", [a, b, c]) == ids([c, b, a])
       refute has_element?(view, "#thread-row-#{b.slug}-unread")
 
-      # Alpha, in the background, runs under a Working fold below Quiet,
-      # and its reply brings it back to the top of Quiet with its dot.
+      # Alpha, in the background, runs under Running, above Recent, and its
+      # reply brings it to Needs you with its dot.
       start!(a.session, 2)
       tick(view, a.session)
 
       groups = Enum.filter(sections(view), &(&1 in ~w(rail-needs-you rail-quiet rail-working)))
-      assert Enum.take(groups, -2) == ~w(rail-quiet rail-working)
+      assert Enum.take(groups, -2) == ~w(rail-working rail-quiet)
 
       fold = "#rail-working details#rail-working-fold[open][phx-mounted*=ignore_attrs]"
       assert has_element?(view, fold <> " summary #rail-working-count", "1")
@@ -70,12 +70,13 @@ defmodule OnticWeb.RailFlowTest do
 
       finish!(a.session, DateTime.utc_now())
       tick(view, a.session)
-      assert order(view, "quiet", [a, b, c]) == ids([a, c, b])
-      assert has_element?(view, "#rail-quiet #thread-row-#{a.slug}-unread[data-unread]")
+      assert order(view, "quiet", [a, b, c]) == ids([c, b])
+      assert has_element?(view, "#rail-needs-you #thread-row-#{a.slug}-unread[data-unread]")
 
       # Opening Alpha clears its dot where it stands; Beta takes its newer reply's place.
       render_patch(view, "/chat/" <> a.slug)
-      assert order(view, "quiet", [a, b, c]) == ids([a, b, c])
+      assert order(view, "needs-you", [a, b, c]) == ids([a])
+      assert order(view, "quiet", [a, b, c]) == ids([b, c])
       refute has_element?(view, "#thread-row-#{a.slug}-unread")
       refute has_element?(view, "#thread-row-#{b.slug}-unread")
     end
@@ -114,7 +115,8 @@ defmodule OnticWeb.RailFlowTest do
       render_patch(view, "/chat/" <> c.slug)
       refute has_element?(view, "#thread-row-#{b.slug}-unread")
 
-      assert has_element?(view, "#thread-row-bw-dot")
+      view |> element("#rail-older-toggle") |> render_click()
+      assert has_element?(view, "#rail-older-rows #thread-row-bw-dot")
       refute has_element?(view, "#thread-row-bw-dot [data-unread]")
     end
   end
@@ -138,6 +140,7 @@ defmodule OnticWeb.RailFlowTest do
       {:ok, view, _html} = live(fixed_conn, "/chat/" <> c.slug)
       assert has_element?(view, "#rail[data-mode=fixed] #rail-threads")
       refute has_element?(view, "#rail-quiet")
+      view |> element("#rail-filter-all") |> render_click()
       assert order(view, "threads", [a, b, c]) == ids([c, b, a])
       assert order(view, "earlier", [a]) == ids([a])
 

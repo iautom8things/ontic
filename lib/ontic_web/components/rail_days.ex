@@ -44,6 +44,8 @@ defmodule OnticWeb.RailDays do
       (the older project managers of `Ontic.Agents.Presence.fold/2`)
     * `peers` - other machines' live agents, which join Today
     * `now` - what today is read against
+    * `recent?` - one Recent heading over them all, for the inbox, whose rows
+      are all of the last two days
   """
   @spec split([OnticWeb.Rail.entry()], keyword()) :: {[day()], non_neg_integer()}
   def split(entries, opts \\ []) do
@@ -72,6 +74,20 @@ defmodule OnticWeb.RailDays do
           theirs = if(day == :today, do: peers, else: []),
           rows != [] or theirs != [],
           do: %{key: Atom.to_string(day), label: label, entries: rows, peers: theirs}
+
+    days =
+      if opts[:recent?] == true and days != [] do
+        [
+          %{
+            key: "recent",
+            label: "Recent",
+            entries: Enum.flat_map(days, & &1.entries),
+            peers: Enum.flat_map(days, & &1.peers)
+          }
+        ]
+      else
+        days
+      end
 
     {days, length(left)}
   end

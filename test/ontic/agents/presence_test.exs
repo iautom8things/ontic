@@ -349,10 +349,13 @@ defmodule Ontic.Agents.PresenceTest do
       |> LazyHTML.from_fragment()
     end
 
-    quiet = rail.(:home) |> LazyHTML.query("#rail-threads [id^=thread-row-]") |> ids()
-    assert Enum.all?(older, &(("thread-row-" <> &1) not in quiet))
-    assert Enum.all?(recent, &(("thread-row-" <> &1.slug) in quiet))
-    assert ("thread-row-" <> pinned.slug) in quiet
+    # All holds the older ones behind Show more.
+    sections = for {key, _} <- OnticWeb.Live.Shell.groups(), do: {key, groups[key] || []}
+    all = OnticWeb.Rail.list(sections, view: :all, index: Ontic.ThreadGroups.empty())
+    listed = for day <- all.days, {:row, row} <- day.entries, do: row.slug
+    assert all.more == length(older)
+    assert Enum.all?(older, &(&1 not in listed))
+    assert Enum.all?([pinned | recent], &(&1.slug in listed))
 
     opened = rail.({:thread, oldest})
 
@@ -361,8 +364,6 @@ defmodule Ontic.Agents.PresenceTest do
 
     assert opened |> LazyHTML.query("#rail [aria-current=page]") |> Enum.count() == 1
   end
-
-  defp ids(nodes), do: LazyHTML.attribute(nodes, "id")
 
   # Chat agents that lead unpinned repo projects, oldest first.
   describe "a thread's last turn and its unread reply" do

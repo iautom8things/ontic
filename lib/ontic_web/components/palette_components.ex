@@ -1023,19 +1023,15 @@ defmodule OnticWeb.PaletteComponents do
             }
             const seen = new Set()
             const matches = []
-            for (const rootId of ["rail-scroll", "rail-fleet"]) {
-              const root = document.getElementById(rootId)
-              if (!root) continue
-              for (const row of root.querySelectorAll(railRowSelector)) {
-                if (!row.id || seen.has(row.id)) continue
-                const nameEl = row.querySelector("[data-name]")
-                const label = (nameEl ? nameEl.textContent : row.textContent || "").replace(/\s+/g, " ").trim()
-                if (!label) continue
-                const lower = label.toLowerCase()
-                if (!lower.includes(q)) continue
-                seen.add(row.id)
-                matches.push({id: row.id, label, prefix: lower.startsWith(q)})
-              }
+            for (const row of document.querySelectorAll("#rail-scroll " + railRowSelector.split(",").join(", #rail-scroll "))) {
+              if (!row.id || seen.has(row.id)) continue
+              const nameEl = row.querySelector("[data-name]")
+              const label = (nameEl ? nameEl.textContent : row.textContent || "").replace(/\s+/g, " ").trim()
+              if (!label) continue
+              const lower = label.toLowerCase()
+              if (!lower.includes(q)) continue
+              seen.add(row.id)
+              matches.push({id: row.id, label, prefix: lower.startsWith(q)})
             }
             matches.sort((a, b) => Number(b.prefix) - Number(a.prefix) || a.label.localeCompare(b.label))
             const top = matches.slice(0, 5)

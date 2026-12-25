@@ -309,8 +309,16 @@ defmodule OnticWeb.NavTest do
     {:ok, view, _html} = live(conn, ~p"/projects/triage")
     assert current.(view) == {["nav-projects-triage"], ["nav-projects-triage"]}
 
-    # The oldest of seven off project managers folds out of Quiet, until its
+    # A project manager quiet for three days leaves the inbox, until its
     # thread is open, on a mount or on a patch from another thread.
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Backdate", fn _change ->
+        {:ok,
+         Ontic.Repo.update_all(from(a in Ontic.Agents.Agent, where: a.id == ^oldest.id),
+           set: [inserted_at: DateTime.add(DateTime.utc_now(), -3, :day)]
+         )}
+      end)
+
     {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
     refute has_element?(view, "#rail-quiet #thread-row-#{oldest.slug}")
     assert has_element?(view, "#rail-quiet #thread-row-#{List.last(pms).slug}")

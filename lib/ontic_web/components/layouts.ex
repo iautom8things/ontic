@@ -49,9 +49,10 @@ defmodule OnticWeb.Layouts do
     values: [:tabbar, :composer, :save_bar],
     doc: "what sits at the bottom of the page, which the toasts stand above"
 
-  attr :threads, :map,
+  attr :threads, :any,
     default: nil,
-    doc: "the rail's thread rows by group; nil reads them (OnticWeb.Live.Shell.threads/0)"
+    doc:
+      "the rail's thread rows by group; nil reads them (OnticWeb.Live.Shell.threads/0), false draws none"
 
   slot :inner_block, required: true
   slot :overlays
