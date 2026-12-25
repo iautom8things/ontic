@@ -87,6 +87,6 @@ defmodule Ontic.Ledger.AfterCommitTest do
              "trying {:change, \"not a uuid\"} again"
 
     assert_receive {:retry, ^message}
-    assert_raise ArgumentError, fn -> Listener.handle_info({:retry, message}, %{}) end
+    assert_raise Ecto.Query.CastError, fn -> Listener.handle_info({:retry, message}, %{}) end
   end
 end

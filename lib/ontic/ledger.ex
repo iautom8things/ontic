@@ -39,10 +39,13 @@ defmodule Ontic.Ledger do
   `pg_trigger`, and migrations attach the triggers with
   `Ontic.Ledger.Migration`.
   """
+  import Ecto.Query, only: [from: 2]
+
   require Logger
 
   alias Ontic.Ledger.{Change, Schema}
   alias Ontic.{Repo, Secrets}
+  alias Ontic.Repo.Dialect
 
   @marker {__MODULE__, :change}
   @collected {__MODULE__, :collected}
@@ -187,18 +190,24 @@ defmodule Ontic.Ledger do
           project_ids: [String.t()]
         }
   def notice(change_id) do
-    %{rows: [[tables, project_ids]]} =
-      Repo.query!(
-        """
-        SELECT coalesce(array_agg(DISTINCT table_name ORDER BY table_name), '{}'),
-               coalesce(array_agg(DISTINCT project_id::text ORDER BY project_id::text)
-                          FILTER (WHERE project_id IS NOT NULL), '{}')
-        FROM change_rows WHERE change_id = $1
-        """,
-        [Ecto.UUID.dump!(change_id)]
+    # Unnamed, so the plan is made for this change's id and not for one with
+    # as many rows as the largest change.
+    rows =
+      Repo.all(
+        from(r in "change_rows",
+          where: r.change_id == type(^change_id, Ecto.UUID),
+          distinct: true,
+          order_by: r.table_name,
+          select: {r.table_name, type(r.project_id, Ecto.UUID)}
+        ),
+        prepare: :unnamed
       )
 
-    %{change_id: change_id, tables: tables, project_ids: project_ids}
+    %{
+      change_id: change_id,
+      tables: rows |> Enum.map(&elem(&1, 0)) |> Enum.dedup(),
+      project_ids: for({_table, id} when is_binary(id) <- rows, uniq: true, do: id) |> Enum.sort()
+    }
   end
 
   defp join(outer, fun, opts) do
@@ -292,10 +301,8 @@ defmodule Ontic.Ledger do
   defp restore_setting(previous) do
     put_setting(previous)
   rescue
-    error in Postgrex.Error ->
-      if error.postgres[:code] == :in_failed_sql_transaction,
-        do: :ok,
-        else: reraise(error, __STACKTRACE__)
+    error ->
+      if Dialect.transaction_failed?(error), do: :ok, else: reraise(error, __STACKTRACE__)
   end
 
   defp text_entry({key, {schema, field, text}}) do

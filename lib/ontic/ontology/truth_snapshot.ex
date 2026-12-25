@@ -5,6 +5,7 @@ defmodule Ontic.Ontology.TruthSnapshot do
   The receiver supplies the trusted Ed25519 public key independently.
   """
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [list_of: 3]
   alias Ontic.{Paths, Repo, Secrets}
   alias Ontic.Fleet.Peer
   alias Ontic.Ontology.{Fact, Ref, Source, TruthImport, TruthRevision}
@@ -229,9 +230,10 @@ defmodule Ontic.Ontology.TruthSnapshot do
         select:
           {f,
            type(
-             fragment(
-               "ARRAY(SELECT premise_fact_id FROM fact_derivations WHERE derived_fact_id = ? AND retired_at IS NULL)",
-               f.id
+             list_of(
+               "premise_fact_id",
+               "FROM fact_derivations WHERE derived_fact_id = ? AND retired_at IS NULL",
+               [f.id]
              ),
              {:array, Ecto.UUID}
            )},

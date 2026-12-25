@@ -25,6 +25,14 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
   `data-entry`, unless it reads a `--o-gap-` token. Sideways margins and
   the gaps inside a row are the row's own and pass.
 
+  It also counts the Postgres-only SQL each lib file holds against
+  test/lint/postgres_sql.txt, one "COUNT PATH" a line. More than the listed
+  count is refused, and so is less until the line says so, which keeps the
+  counts falling. It counts raw `query` calls on a repo, `Ecto.UUID` dumps and
+  loads, `Postgrex.Error`, `like`, `ilike`, a `distinct` that names fields, and
+  each `fragment` whose text only Postgres reads as meant. `Ontic.Repo.Dialect`
+  is where such SQL belongs, so it is not counted.
+
   It reads lib/**/*.ex, lib/**/*.heex and assets/css/**/*.css. priv/look/ holds
   the token seed and is never read, and the safe-scope file,
   assets/css/safe.css, is skipped.
@@ -69,6 +77,8 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
       |> Enum.map(&Path.relative_to(&1, root))
       |> Enum.reject(&(&1 == @safe_scope))
       |> Enum.sort()
+
+    check_postgres_sql!(root, files)
 
     case Enum.flat_map(files, &(findings(root, &1) ++ gap_findings(&1, read(root, &1)))) do
       [] ->
@@ -175,4 +185,97 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
 
   defp line_at(text, offset),
     do: text |> binary_part(0, offset) |> :binary.matches("\n") |> length() |> Kernel.+(1)
+
+  ## Postgres-only SQL
+
+  @sql_counts "test/lint/postgres_sql.txt"
+  # MergeRejection dumps two ids only to compare them in memory.
+  @uncounted ~w(lib/ontic/repo/dialect.ex lib/mix/tasks/ontic.lint.literals.ex
+                lib/ontic/ontology/merge_rejection.ex)
+  # Casts, arrays, jsonb functions and operators, aggregates, regex, search, date
+  # and clock functions, and LIKE, whose letter case and escapes differ.
+  @postgres_sql ~r/::|\b(?:ANY|ALL|ARRAY|UNNEST|LEFT|GREATEST|LEAST|BOOL_AND|BOOL_OR|STRING_AGG|ARRAY_AGG|TIMEZONE|CLOCK_TIMESTAMP|CURRENT_SETTING|WORD_SIMILARITY|SIMILARITY|TO_TSVECTOR|DATE_TRUNC|TO_CHAR|REGEXP_\w+|NOW)\s*[(\[]|\bINTERVAL\b|\bjsonb_|\]\)?\s*->|\)\[\d|&&|@>|<%|\? % \?|~\*|~\s*['?$]|\) - '|\? - '|\bI?LIKE\b|\bLATERAL\b|\bDISTINCT ON\b/i
+
+  defp check_postgres_sql!(root, files) do
+    allowed = sql_counts(Path.join(root, @sql_counts))
+
+    found =
+      for file <- files,
+          Path.extname(file) == ".ex",
+          file not in @uncounted,
+          count = root |> read(file) |> postgres_sql(),
+          count > 0,
+          into: %{},
+          do: {file, count}
+
+    wrong =
+      for file <- Enum.uniq(Map.keys(allowed) ++ Map.keys(found)) |> Enum.sort(),
+          {has, may} = {Map.get(found, file, 0), Map.get(allowed, file, 0)},
+          has != may do
+        if has > may,
+          do: "#{file} holds #{has} Postgres-only SQL sites, #{may} allowed",
+          else: "#{file} is down to #{has} Postgres-only SQL sites, so lower its #{may}"
+      end
+
+    if wrong != [] do
+      Mix.raise("""
+      ontic.lint.literals: the counts in #{@sql_counts} may only fall:
+      #{Enum.map_join(wrong, "\n", &("  " <> &1))}
+
+      Use plain Ecto, or Ontic.Repo.Dialect where no shared SQL exists.
+      """)
+    end
+  end
+
+  defp sql_counts(path) do
+    if File.exists?(path) do
+      for line <- path |> File.read!() |> String.split("\n", trim: true), into: %{} do
+        [count, file] = String.split(line)
+        {file, String.to_integer(count)}
+      end
+    else
+      %{}
+    end
+  end
+
+  defp postgres_sql(text) do
+    if text =~ ~r/fragment|query|UUID\.(?:dump|load)|Postgrex|like|distinct/ do
+      case Code.string_to_quoted(text) do
+        {:ok, ast} -> count_sites(ast)
+        {:error, _reason} -> 0
+      end
+    else
+      0
+    end
+  end
+
+  defp count_sites(ast) do
+    attributes =
+      for {:@, _, [{name, _, [sql]}]} when is_binary(sql) <- Macro.prewalker(ast),
+          into: %{},
+          do: {name, sql}
+
+    Enum.count(Macro.prewalker(ast), &postgres_site?(&1, attributes))
+  end
+
+  defp postgres_site?({:fragment, _, [{:@, _, [{name, _, _}]} | _]}, attributes),
+    do: Map.get(attributes, name, "::") =~ @postgres_sql
+
+  defp postgres_site?({:fragment, _, [sql | _]}, _), do: is_binary(sql) and sql =~ @postgres_sql
+
+  defp postgres_site?({{:., _, [{:__aliases__, _, names}, call]}, _, _}, _),
+    do:
+      (call in [:query, :query!] and List.last(names) in [:Repo, :SQL]) or
+        (call in [:dump, :dump!, :load, :load!] and List.last(names) == :UUID)
+
+  defp postgres_site?({call, _, [{:<<>>, _, _} | _]}, _) when call in [:query, :query!], do: true
+  defp postgres_site?({call, _, [sql | _]}, _) when call in [:query, :query!], do: is_binary(sql)
+  defp postgres_site?({call, _, [_, _]}, _) when call in [:like, :ilike], do: true
+  defp postgres_site?({:__aliases__, _, [:Postgrex, :Error]}, _), do: true
+  defp postgres_site?({:distinct, value}, _), do: not is_boolean(value)
+
+  defp postgres_site?({:distinct, _, [_ | _] = args}, _),
+    do: not is_boolean(List.last(args))
+
+  defp postgres_site?(_node, _), do: false
 end

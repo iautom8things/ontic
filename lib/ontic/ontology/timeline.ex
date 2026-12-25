@@ -17,6 +17,7 @@ defmodule Ontic.Ontology.Timeline do
   review now), so no read scans the project's whole history.
   """
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [boolean: 1, starts_with: 2]
 
   alias Ontic.Ledger.Change
   alias Ontic.Ontology.Fact
@@ -96,7 +97,7 @@ defmodule Ontic.Ontology.Timeline do
             f.object_node_id in ^node_ids,
         select: %{
           id: f.id,
-          row_id: fragment("?::text", f.id),
+          row_id: type(f.id, :string),
           ref: f.ref,
           subject_id: f.subject_id,
           object_node_id: f.object_node_id,
@@ -257,16 +258,18 @@ defmodule Ontic.Ontology.Timeline do
           object: map(o, [:id, :kind_key, :name]),
           change: map(c, [:actor_kind, :actor_id]),
           # A conflict reason may quote the other domain's assertion.
-          confirmation: like(c.reason, "Confirmed %"),
+          confirmation: boolean(starts_with(c.reason, "Confirmed ")),
           change_id: c.id,
           undo: c.undoes_change_id,
           at: c.at,
           op: pw.op,
           old_review: pw.old_review,
-          review_after: coalesce(rr.next_old_review, fragment("?::text", f.review)),
+          review_after: coalesce(rr.next_old_review, type(f.review, :string)),
           first_decision:
-            pw.op == "INSERT" and (not is_nil(fdf_s.fact_id) or not is_nil(fdf_o.fact_id)),
-          has_more: pw.has_more
+            boolean(
+              pw.op == "INSERT" and (not is_nil(fdf_s.fact_id) or not is_nil(fdf_o.fact_id))
+            ),
+          has_more: type(pw.has_more, :boolean)
         }
       )
       |> with_cte("project_facts", as: ^project_facts)
