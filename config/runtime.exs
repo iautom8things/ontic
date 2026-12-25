@@ -363,7 +363,7 @@ if config_env() == :prod do
 
   proxy =
     if System.get_env("ONTIC_ACCESS_MODE") == "trusted_proxy" and
-         System.get_env("ONTIC_STAGE_MODE") != "1" do
+         System.get_env("ONTIC_STAGE_MODE") not in ["1", "quiet"] do
       OnticWeb.Plugs.TrustedProxy.config!(
         System.fetch_env!("ONTIC_PROXY_ORIGINS"),
         read_secret!.("proxy_token", "Provide the ingress credential.")
@@ -540,7 +540,17 @@ if config_env() == :prod do
 end
 
 lane = config_env() == :dev && System.get_env("ONTIC_LANE")
-stage? = config_env() == :prod and System.get_env("ONTIC_STAGE_MODE") == "1"
+
+# ONTIC_STAGE_MODE=1 boots a candidate beside the live Ontic, with session
+# recovery. ONTIC_STAGE_MODE=quiet boots only what signing in and reading need
+# (Ontic.Application.quiet?/0). A typo must not boot everything.
+stage_mode = config_env() == :prod && System.get_env("ONTIC_STAGE_MODE")
+quiet? = stage_mode == "quiet"
+stage? = quiet? or stage_mode == "1"
+
+unless stage? or stage_mode in [false, nil, "", "0"] do
+  raise "ONTIC_STAGE_MODE is 1 or quiet, not #{inspect(stage_mode)}"
+end
 
 if lane do
   root = System.fetch_env!("ONTIC_LANE_ROOT")
@@ -570,5 +580,10 @@ end
 if stage? do
   # Only the isolated lane rehearsal should recover sessions.
   mode = if System.get_env("ONTIC_LOCAL_DATABASE"), do: false, else: :stage
-  config :ontic, :start_background, mode
+  config :ontic, :start_background, if(quiet?, do: :quiet, else: mode)
+end
+
+if quiet? do
+  config :ontic, Ontic.Ops.Health, shims: []
+  config :req, :default_options, adapter: Ontic.Ops.NoRequests
 end

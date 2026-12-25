@@ -134,6 +134,12 @@ defmodule Ontic.Runtime do
   @spec start_session(Agent.t() | String.t(), keyword()) ::
           {:ok, String.t()} | {:error, {:refused, String.t()} | term()}
   def start_session(agent, opts \\ []) do
+    if Ontic.Application.quiet?(),
+      do: {:error, :quiet},
+      else: start_admitted(agent, opts)
+  end
+
+  defp start_admitted(agent, opts) do
     agent = if is_struct(agent, Agent), do: agent, else: Agents.get(agent)
     kind = (opts[:resume] && opts[:resume].kind) || Keyword.get(opts, :kind, :chat)
 

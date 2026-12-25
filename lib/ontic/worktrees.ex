@@ -666,7 +666,15 @@ defmodule Ontic.Worktrees do
   # bytes. The byte past it stops the command's process group at once, and
   # the answer is `{:error, failure}` with `capped: true` and the stdout
   # read so far, so a huge diff never lands in memory whole.
+  #
+  # A quiet boot runs nothing here (ontic.platform.quiet_boot).
   def run(label, name, args, cd, timeout \\ nil, opts \\ []) do
+    if Ontic.Application.quiet?(),
+      do: {:error, failure("#{label} did not run", why: "Ontic runs quiet, for reading only.")},
+      else: run_found(label, name, args, cd, timeout, opts)
+  end
+
+  defp run_found(label, name, args, cd, timeout, opts) do
     timeout =
       timeout || Keyword.get(Ontic.Env.get(__MODULE__, []), :timeout, @default_timeout)
 

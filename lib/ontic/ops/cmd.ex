@@ -3,17 +3,22 @@ defmodule Ontic.Ops.Cmd do
   Runs bounded OS commands in an unlinked process that watches its caller.
   Use a leaf for a binary that starts no children, and a group for a command
   that can start children. Neither runner logs the command or its output.
+
+  A quiet boot (`Ontic.Application.quiet?/0`) runs only the commands in `@quiet`,
+  which read files or screen text on this machine. Any other gives
+  `{:error, :quiet}`, since it could reach an outside service.
   """
 
   @timeout to_timeout(second: 30)
   @cleanup_ms 500
   @leaf_max_bytes 16 * 1024 * 1024
   @input_chunk 64_000
+  @quiet ~w(sqlite3 secret-scan)
   @setpgid_eperm "Cannot set effective group to 0: Operation not permitted"
 
   @doc "Runs a single executable. Options include :timeout, :max_bytes and :stderr_to_stdout."
   def run_leaf(executable, args, opts) do
-    isolated(fn caller ->
+    isolated(executable, fn caller ->
       case System.find_executable(executable) do
         nil ->
           {:error, :enoent}
@@ -39,7 +44,7 @@ defmodule Ontic.Ops.Cmd do
   Set :retry_sighup? only when the command is safe to repeat.
   """
   def run_group(executable, args, opts) do
-    isolated(fn caller -> group(executable, args, opts, caller, deadline(opts)) end)
+    isolated(executable, fn caller -> group(executable, args, opts, caller, deadline(opts)) end)
   end
 
   @doc """
@@ -51,7 +56,7 @@ defmodule Ontic.Ops.Cmd do
     # Reserve part of the absolute budget to reap descendants after exit.
     run_until = deadline - min(@cleanup_ms, div(remaining(deadline), 4))
 
-    isolated(fn caller ->
+    isolated(executable, fn caller ->
       Process.flag(:trap_exit, true)
       gate = ~S(printf . && IFS= read -r line && [ "$line" = start ] && exec "$@" </dev/null)
       command = ["/bin/sh", "-c", gate, "guard", executable | args]
@@ -151,6 +156,12 @@ defmodule Ontic.Ops.Cmd do
       {_, 0} -> :sent
       {message, _} -> if String.contains?(message, "No such process"), do: :gone, else: :unknown
     end
+  end
+
+  defp isolated(executable, fun) do
+    if Ontic.Application.quiet?() and Path.basename(executable) not in @quiet,
+      do: {:error, :quiet},
+      else: isolated(fun)
   end
 
   defp isolated(fun) do

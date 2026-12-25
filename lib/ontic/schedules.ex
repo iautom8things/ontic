@@ -460,7 +460,7 @@ defmodule Ontic.Schedules do
       case File.ls(dir) do
         {:ok, names} ->
           names
-          |> Enum.filter(&String.match?(&1, ~r/\Anightly-\d{4}-\d{2}-\d{2}\.dump\z/))
+          |> Enum.filter(&Ontic.Jobs.Backup.nightly?/1)
           |> Enum.map(&File.stat!(Path.join(dir, &1), time: :posix).mtime)
           |> Enum.max(fn -> nil end)
 

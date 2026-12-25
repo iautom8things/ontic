@@ -10,6 +10,17 @@ defmodule Ontic.Application do
   @doc "The identity of this Ontic boot."
   def boot_id, do: :persistent_term.get(@boot_id_key)
 
+  @doc """
+  Whether this boot is only for signing in and reading (ONTIC_STAGE_MODE=quiet in
+  config/runtime.exs, ontic.platform.quiet_boot). It starts no background work, and
+  what a page could still start checks this: a session, a worker, an outside command
+  (`Ontic.Ops.Cmd`, `Ontic.Worktrees`), a delivery and a tunnel to a peer. So does
+  `OnticWeb.Peer.PeerAuth`, which answers no other machine. HTTP requests fail in
+  `Ontic.Ops.NoRequests`.
+  """
+  @spec quiet?() :: boolean()
+  def quiet?, do: Ontic.Env.get(:start_background, true) == :quiet
+
   @impl Application
   def start(_type, _args) do
     if path = Ontic.Env.get(:service_path), do: System.put_env("PATH", path)
@@ -160,7 +171,7 @@ defmodule Ontic.Application do
         ] ++ Ontic.Bw.Bridge.Poller.children()
 
   defp background_children(:stage), do: [Ontic.Runtime.Recovery, Ontic.Ops.FileServerWatch]
-  defp background_children(false), do: []
+  defp background_children(mode) when mode in [false, :quiet], do: []
 
   # Tell Phoenix to update the endpoint configuration
   # whenever the application is updated.

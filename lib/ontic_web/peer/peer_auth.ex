@@ -13,6 +13,9 @@ defmodule OnticWeb.Peer.PeerAuth do
   not). A missing or wrong name or key, the ops key and the browser
   cookie get 401; a key whose scope the route does not take gets 403.
   Every key file is read on each request, so a rotated key works at once.
+
+  A quiet boot (`Ontic.Application.quiet?/0`) answers 503 to every request, so
+  the other machine keeps what it has to send and asks again later.
   """
   @behaviour Plug
 
@@ -28,6 +31,12 @@ defmodule OnticWeb.Peer.PeerAuth do
 
   @impl Plug
   def call(conn, allow) do
+    if Ontic.Application.quiet?(),
+      do: refuse(conn, 503, "Ontic runs quiet and answers no other machine"),
+      else: check(conn, allow)
+  end
+
+  defp check(conn, allow) do
     with {:ok, name} <- peer_name(conn),
          {:ok, presented} <- bearer(conn),
          {:ok, scope} <- scope(name, presented) do

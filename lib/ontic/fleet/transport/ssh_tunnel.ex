@@ -32,6 +32,12 @@ defmodule Ontic.Fleet.Transport.SshTunnel do
 
   @impl Transport
   def open(peer, gen) do
+    if Ontic.Application.quiet?(),
+      do: {:error, :offline, "Ontic runs quiet and opens no tunnel"},
+      else: open_tunnel(peer, gen)
+  end
+
+  defp open_tunnel(peer, gen) do
     with {:ok, key} <- key(peer),
          {:ok, socket} <- socket_path(peer, gen) do
       _ = File.rm(socket)

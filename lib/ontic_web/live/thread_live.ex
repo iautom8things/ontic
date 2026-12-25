@@ -4689,6 +4689,7 @@ defmodule OnticWeb.ThreadLive do
   defp start_failure(_socket, :live), do: nil
   defp start_failure(_socket, :not_resumable), do: nil
   defp start_failure(_socket, :deploy_verifying), do: nil
+  defp start_failure(_socket, :quiet), do: nil
 
   defp start_failure(%{assigns: %{thread: thread}} = socket, reason) do
     %{
@@ -4719,6 +4720,9 @@ defmodule OnticWeb.ThreadLive do
 
   defp refusal(_socket, :deploy_verifying),
     do: "Ontic is verifying a deploy right now. Send again in a moment."
+
+  defp refusal(_socket, :quiet),
+    do: "Ontic is running for reading only, so no agent starts. Restart it normally first."
 
   defp refusal(%{assigns: %{thread: thread}}, :not_resumable) do
     words = "#{Thread.harness(thread)} can't resume this helper."

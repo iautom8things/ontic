@@ -6,6 +6,10 @@ defmodule Ontic.Jobs.Backup do
   `Ontic.Paths.backups_dir/0`, then deletes nightly dumps beyond the newest 14.
   A successful run also prunes orphan project uploads.
 
+  A SQLite build writes a checked copy of its own database file there instead,
+  to nightly-<local date>.db (`Ontic.Repo.Snapshot`), and keeps the newest 14 of
+  those. It reads no Postgres option below and leaves the .dump files alone.
+
   A failed dump deletes nothing and fails the job. The job never touches the
   pre-<sha>.dump files bin/ontic-ship writes.
 
@@ -22,9 +26,11 @@ defmodule Ontic.Jobs.Backup do
   use Oban.Worker, queue: :default, max_attempts: 3
 
   alias Ontic.Ops.Cmd
+  alias Ontic.Repo.Snapshot
   alias Ontic.Uploads
 
-  @nightly ~r/\Anightly-\d{4}-\d{2}-\d{2}\.dump\z/
+  @extension if Application.compile_env(:ontic, :db, :postgres) == :sqlite, do: "db", else: "dump"
+  @nightly ~r/\Anightly-\d{4}-\d{2}-\d{2}\.#{@extension}\z/
   @dump_timeout to_timeout(minute: 20)
 
   @impl Oban.Worker
@@ -33,9 +39,20 @@ defmodule Ontic.Jobs.Backup do
     dir = Keyword.get_lazy(opts, :dir, &Ontic.Paths.backups_dir/0)
     File.mkdir_p!(dir)
 
-    with {:ok, _path} <- dump(Path.join(dir, "nightly-#{date(args)}.dump"), opts) do
+    with {:ok, _path} <- save(Path.join(dir, "nightly-#{date(args)}.#{@extension}"), opts) do
       rotate(dir, Keyword.get(opts, :keep, 14))
       Uploads.prune_orphans()
+    end
+  end
+
+  @doc "Whether a file name in the backups folder is one this job wrote on this build."
+  @spec nightly?(String.t()) :: boolean()
+  def nightly?(name), do: Regex.match?(@nightly, name)
+
+  defp save(path, opts) do
+    case Application.fetch_env!(:ontic, :db) do
+      :postgres -> dump(path, opts)
+      :sqlite -> with :ok <- Snapshot.take(Ontic.Repo.config()[:database], path), do: {:ok, path}
     end
   end
 
@@ -134,11 +151,7 @@ defmodule Ontic.Jobs.Backup do
   end
 
   defp rotate(dir, keep) do
-    dir
-    |> File.ls!()
-    |> Enum.filter(&Regex.match?(@nightly, &1))
-    |> Enum.sort(:desc)
-    |> Enum.drop(keep)
-    |> Enum.each(&File.rm!(Path.join(dir, &1)))
+    old = dir |> File.ls!() |> Enum.filter(&nightly?/1) |> Enum.sort(:desc) |> Enum.drop(keep)
+    Enum.each(old, &File.rm!(Path.join(dir, &1)))
   end
 end

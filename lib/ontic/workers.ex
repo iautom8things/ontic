@@ -167,7 +167,8 @@ defmodule Ontic.Workers do
 
     scope = worker_scope(caller)
 
-    with :ok <- valid_ref(ticket_ref),
+    with :ok <- not_quiet(),
+         :ok <- valid_ref(ticket_ref),
          {:ok, ticket} <-
            Tickets.resolve(caller.actor, ticket_ref, caller.project,
              board: board,
@@ -188,6 +189,14 @@ defmodule Ontic.Workers do
           start_new(caller, ticket, identity, opts)
       end
     end
+  end
+
+  # Asked before any row changes, so a queued worker keeps its place for the
+  # next ordinary boot (ontic.platform.quiet_boot).
+  defp not_quiet do
+    if Ontic.Application.quiet?(),
+      do: {:error, "Ontic runs quiet, for reading only, so no worker starts."},
+      else: :ok
   end
 
   # The advisory cross-host check (ontic.workers.cross_host_duplicate). A
@@ -1050,6 +1059,10 @@ defmodule Ontic.Workers do
   """
   @spec start_now(Ledger.actor(), String.t()) :: {:ok, map()} | {:error, String.t()}
   def start_now(actor, ticket_ref) do
+    with :ok <- not_quiet(), do: start_above_cap(actor, ticket_ref)
+  end
+
+  defp start_above_cap(actor, ticket_ref) do
     taken =
       locked(actor, "Started #{ticket_ref} now, above the cap", fn ->
         case get(ticket_ref) do
@@ -1083,6 +1096,10 @@ defmodule Ontic.Workers do
   """
   @spec promote() :: :ok
   def promote do
+    if not_quiet() == :ok, do: promote_next(), else: :ok
+  end
+
+  defp promote_next do
     taken =
       locked(@system, "A slot freed for the queue", fn ->
         with true <- active_count() < cap(),
@@ -1130,7 +1147,7 @@ defmodule Ontic.Workers do
             notify_async(worker.ticket_ref, {:failed, message, failed_stamp(failed)})
         end
 
-        promote()
+        promote_next()
     end
   end
 
@@ -1332,7 +1349,8 @@ defmodule Ontic.Workers do
   """
   @spec start_brief(caller(), String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def start_brief(caller, prompt, opts \\ []) do
-    with {:ok, prompt} <- brief_text(prompt),
+    with :ok <- not_quiet(),
+         {:ok, prompt} <- brief_text(prompt),
          {:ok, run} <- run_on(opts),
          {:ok, on} <- target(opts[:target]),
          {:ok, target} <- brief_target(caller, opts),
@@ -1440,9 +1458,11 @@ defmodule Ontic.Workers do
   """
   @spec retry(caller(), String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def retry(caller, ticket_ref, opts \\ []) do
-    if refused = moved_on(ticket_ref, opts[:stuck]),
-      do: {:error, refused},
-      else: run_again(caller, ticket_ref, opts)
+    with :ok <- not_quiet() do
+      if refused = moved_on(ticket_ref, opts[:stuck]),
+        do: {:error, refused},
+        else: run_again(caller, ticket_ref, opts)
+    end
   end
 
   # Why a Retry drawn for `stuck` has nothing left to retry, or nil.

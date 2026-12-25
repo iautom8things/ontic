@@ -72,6 +72,8 @@ defmodule Ontic.Release do
 
     try do
       {:ok, _, _} = Ecto.Migrator.with_repo(repo, &upgrade_sqlite/1, pool_size: 1)
+      # No password guards the file. SQLite gives the ones beside it the same mode.
+      File.chmod!(config[:database], 0o600)
       :ok
     after
       Application.put_env(@app, repo, config)
@@ -189,5 +191,37 @@ defmodule Ontic.Release do
   def owner_config(config, config_dir \\ Ontic.Paths.config_dir()) do
     password = config_dir |> Path.join("ontic_owner.password") |> File.read!() |> String.trim()
     Keyword.merge(config, username: "ontic_owner", password: password)
+  end
+
+  @doc """
+  Writes a checked copy of a SQLite build's database to `path`, whether Ontic
+  runs or not. Raises when it cannot.
+  """
+  @spec snapshot(Path.t()) :: :ok
+  def snapshot(path) do
+    with {:error, reason} <- Ontic.Repo.Snapshot.take(sqlite_file!(), path), do: raise(reason)
+  end
+
+  @doc """
+  Puts a snapshot in place of a SQLite build's database. Stop Ontic first: it
+  refuses a database that is in use. It prints where the old one is kept. Run
+  `migrate/0` next, since a snapshot can be older than this release.
+  """
+  @spec restore(Path.t()) :: :ok
+  def restore(path) do
+    case Ontic.Repo.Snapshot.restore(path, sqlite_file!()) do
+      {:ok, nil} -> IO.puts("Restored #{path}. There was no database before.")
+      {:ok, kept} -> IO.puts("Restored #{path}. The old database is #{kept}.")
+      {:error, reason} -> raise reason
+    end
+  end
+
+  defp sqlite_file! do
+    Application.load(@app)
+
+    Application.fetch_env!(@app, :db) == :sqlite ||
+      raise "This release runs on Postgres. Use pg_dump and pg_restore."
+
+    Application.fetch_env!(@app, Ontic.Repo)[:database]
   end
 end
