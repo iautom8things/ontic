@@ -586,12 +586,16 @@ defmodule Ontic.Holds do
     end
   end
 
-  # The hold shows on the thread `Ontic.Agents.Presence` counts it toward: a
-  # helper's on its parent's. A settled canonical chat comes back for good.
-  defp stir(%Hold{session_id: nil, agent_id: id}),
+  @doc """
+  Brings back the canonical chat a new hold shows on, the one
+  `Ontic.Agents.Presence` counts it toward: a helper's hold is its parent's.
+  Whoever opens a hold calls it once the hold commits.
+  """
+  @spec stir(Hold.t()) :: :ok
+  def stir(%Hold{session_id: nil, agent_id: id}),
     do: Agents.stir(%{kind: :chat, thread_id: nil, agent_id: id})
 
-  defp stir(%Hold{session_id: id}) do
+  def stir(%Hold{session_id: id}) do
     case Repo.get(Session, id) do
       %Session{kind: :helper, parent_session_id: parent} when is_binary(parent) ->
         Agents.stir(Repo.get(Session, parent))

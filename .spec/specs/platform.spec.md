@@ -632,7 +632,8 @@ decisions:
     its topic only when the 1 minute load, to one decimal, or the band
     changes. A peer's snapshot carries host_load, which
     Ontic.Fleet.Remote.host_load/1 checks and bands again here; an older
-    peer, or numbers that make no sense, read as nil.
+    peer, or a 1 minute load or core count that is negative, not a number or
+    past a sane bound, reads as nil, so no peer can break the rail.
 - id: ontic.platform.repo_catalog
   priority: must
   stability: evolving

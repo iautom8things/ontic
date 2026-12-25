@@ -738,8 +738,11 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp stream(conn, timers) do
     receive do
+      # The snapshot this asks for carries the load too, so a load still
+      # waiting its turn has nothing left to say.
       :peer_flush ->
-        send_event(conn, "event: invalidate\ndata: {}\n\n", %{timers | flush: nil})
+        if timers.load, do: Process.cancel_timer(timers.load)
+        send_event(conn, "event: invalidate\ndata: {}\n\n", %{timers | flush: nil, load: nil})
 
       :peer_heartbeat ->
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
@@ -767,7 +770,7 @@ defmodule OnticWeb.Peer.ReadController do
         load = timers.load || Process.send_after(self(), :peer_load, @load_ms)
         stream(conn, %{timers | load: load})
 
-      :peer_load ->
+      :peer_load when timers.load != nil ->
         stream(conn, queue_flush(%{timers | load: nil}))
 
       message ->

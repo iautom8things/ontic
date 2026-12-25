@@ -56,7 +56,7 @@ defmodule Ontic.Runtime.Session do
   import Ecto.Query, only: [from: 2, recursive_ctes: 2, union: 2, with_cte: 3]
   require Logger
 
-  alias Ontic.{Agents, Holds, Repo, Threads, Turns}
+  alias Ontic.{Holds, Repo, Threads, Turns}
   alias Ontic.Agents.Presence
   alias Ontic.Mcpd.{Client, Policy, Poller, SessionTasks}
   alias Ontic.Ontology.Impact
@@ -510,7 +510,6 @@ defmodule Ontic.Runtime.Session do
       fn ->
         case Inbox.put(s.session.id, msg) do
           {:ok, row} ->
-            :ok = Agents.stir(s.session)
             {:ok, apply_input(s, {:message, Inbox.Row.message(row), DateTime.utc_now()})}
 
           :duplicate ->

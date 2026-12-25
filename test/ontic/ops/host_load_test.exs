@@ -111,14 +111,39 @@ defmodule Ontic.Ops.HostLoadTest do
   end
 
   @tag spec: "ontic.platform.host_load"
-  test "the rail keeps an online peer's load and drops one out of reach" do
-    peer = %{
+  test "numbers no machine reports never reach the rail" do
+    huge = 10 ** 311
+    state = &OnticWeb.Rail.peer_state(online(&1), %{sha: "99283b6b", version: "0.1.0"}).host_load
+
+    for bad <- [
+          %{"load1" => huge, "cores" => 10},
+          %{"load1" => 1.0e300, "cores" => 10},
+          %{"load1" => -huge, "cores" => 10},
+          %{"load1" => 1.0, "cores" => huge},
+          %{"load1" => 1.0, "cores" => 1.5}
+        ],
+        do: assert(state.(bad) == nil)
+
+    # What the peer says of its own ratio and band is never read.
+    odd = %{"load1" => 2, "load5" => huge, "load15" => -1, "cores" => 10}
+
+    assert %{load1: 2.0, load5: nil, load15: nil, ratio: 0.2, band: :calm} =
+             state.(Map.merge(odd, %{"ratio" => huge, "band" => "hot"}))
+  end
+
+  defp online(load) do
+    %{
       name: "annex",
       enabled: true,
       status: :online,
       allowed_domains: [:work],
-      snapshot: %{"host_load" => %{"load1" => 9.0, "cores" => 10}}
+      snapshot: %{"host_load" => load}
     }
+  end
+
+  @tag spec: "ontic.platform.host_load"
+  test "the rail keeps an online peer's load and drops one out of reach" do
+    peer = online(%{"load1" => 9.0, "cores" => 10})
 
     state = &OnticWeb.Rail.peer_state(&1, %{sha: "99283b6b", version: "0.1.0"})
     assert %{host_load: %{load1: 9.0, band: :warm}} = state.(peer)

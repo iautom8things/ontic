@@ -272,6 +272,19 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     refute_received {:flush_timer, _, _, _}
     send(pid, :peer_load)
     assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+
+    # A new band ends the wait of the load before it, so one snapshot is read.
+    load.(13.5)
+    load.(1.0)
+    assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+    send(pid, :peer_load)
+    send(pid, {:outbox_queued, "annex"})
+    assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
+    refute_received {:flush_timer, _, _, _}
 
     Task.shutdown(stream, :brutal_kill)
   end

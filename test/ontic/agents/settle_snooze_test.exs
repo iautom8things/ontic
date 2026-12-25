@@ -8,7 +8,7 @@ defmodule Ontic.Agents.SettleSnoozeTest do
 
   import Ontic.ToolsHelpers, only: [count: 1, ctx: 1, session!: 2]
 
-  alias Ontic.{Agents, Holds, Ledger, Repo, Threads, Tools}
+  alias Ontic.{Agents, Holds, Ledger, Repo, Runtime, Threads, Tools}
   alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Jobs.SnoozeWake
   alias Ontic.Runtime.Records
@@ -22,7 +22,8 @@ defmodule Ontic.Agents.SettleSnoozeTest do
         harness: :claude,
         model: "opus",
         profile: "personal",
-        permission: :ask
+        permission: :ask,
+        tools: ["outbox.*"]
       })
 
     Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
@@ -74,6 +75,95 @@ defmodule Ontic.Agents.SettleSnoozeTest do
 
     assert Agents.snooze(pm, DateTime.add(DateTime.utc_now(), -60)) == {:error, :past}
     refute_enqueued(worker: SnoozeWake)
+  end
+
+  @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
+  test "a second settle keeps the first time and records nothing", %{pm: pm, key: key} do
+    {:ok, first} = Agents.settle(pm)
+    flush()
+    changes = count(Ledger.Change)
+
+    # Both the fresh row and the copy from before the first settle.
+    for copy <- [first, pm] do
+      assert {:ok, %{settled_at: at}} = Agents.settle(copy)
+      assert at == first.settled_at
+    end
+
+    assert count(Ledger.Change) == changes
+    refute_received {:thread_changed, ^key}
+  end
+
+  @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
+  test "eligibility is read from the row, not from the caller's copy", %{pm: pm} do
+    chief = Agents.get("chief-of-staff")
+    calls = [&Agents.settle/1, &Agents.unsettle/1, &Agents.snooze(&1, soon()), &Agents.unsnooze/1]
+
+    {:ok, _archived} = Agents.archive(:owner, pm)
+    assert Agents.tuckable?(pm)
+    changes = count(Ledger.Change)
+
+    for agent <- [pm, chief, Agents.get("worker"), %{chief | slug: "tuck-pm"}], call <- calls do
+      assert call.(agent) == {:error, :not_tuckable}
+    end
+
+    assert count(Ledger.Change) == changes
+    assert %{settled_at: nil, snoozed_until: nil} = Repo.reload!(pm)
+    refute_enqueued(worker: SnoozeWake)
+
+    # The other way round: a copy from while it was archived.
+    archived = Repo.reload!(pm)
+    {:ok, _restored} = Agents.unarchive(:owner, pm)
+    assert {:ok, %{settled_at: %DateTime{}}} = Agents.settle(archived)
+  end
+
+  @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
+  test "a message queued while Recovery still runs brings the chat back", %{pm: pm} do
+    Ontic.TestEnv.put(Ontic.Runtime.Recovery, ready: false)
+    from = %{session_id: Ecto.UUID.generate(), via: "messages.send"}
+
+    # No process holds these sessions, so each message only joins the inbox:
+    # mid turn, idle with its turn still open, and a peer's.
+    running = session!(pm, %{status: :running})
+    assert_queued(pm, fn -> :ok = Runtime.send_system(running.id, "one", "deploy") end)
+
+    Repo.update!(Ecto.Changeset.change(running, status: :idle))
+    assert_queued(pm, fn -> :ok = Runtime.send_system(running.id, "two", "deploy") end)
+
+    assert_queued(pm, fn ->
+      {:ok, :queued} = Runtime.send_peer(running.id, "three", from, report_delivery: true)
+    end)
+
+    {:ok, thread} = Threads.create_standalone(%{agent: pm}, by: :owner)
+    in_thread = session!(pm, %{thread_id: thread.id, status: :running})
+    {:ok, _settled} = Agents.settle(pm)
+    :ok = Runtime.send_system(in_thread.id, "elsewhere", "deploy")
+    assert Repo.reload!(pm).settled_at
+  end
+
+  defp assert_queued(pm, send) do
+    {:ok, _settled} = Agents.settle(pm)
+    waiting = count(Ontic.Runtime.Inbox.Row)
+    send.()
+    assert count(Ontic.Runtime.Inbox.Row) == waiting + 1
+    assert Repo.reload!(pm).settled_at == nil
+  end
+
+  @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
+  test "a draft that waits for sign-off brings the chat back", %{pm: pm, key: key} do
+    session = session!(pm, %{status: :idle})
+    {:ok, _settled} = Agents.settle(pm)
+
+    assert {:ok, %{hold: _ref}} =
+             Tools.call(ctx(session), "outbox.draft", %{
+               "kind" => "slack_reply",
+               "to" => "C0CASETRIAGE",
+               "thread_ts" => "1764838800.000100",
+               "to_label" => "the #support-triage thread",
+               "body" => "On it."
+             })
+
+    assert Repo.reload!(pm).settled_at == nil
+    assert listed?(key)
   end
 
   @tag spec: "ontic.runtime.session.req.chat_settle_snooze"

@@ -43,7 +43,10 @@ defmodule Ontic.Runtime.Inbox do
 
   @doc """
   Adds a message for `session_id`: `{:ok, row}`, or `:duplicate` when the
-  session already has a row with that message id.
+  session already has a row with that message id. Every message passes here,
+  whether the session is live, held for a deploy or waiting on Recovery, so
+  this is where one brings a settled or snoozed canonical chat back
+  (`Ontic.Agents.stir_session/1`).
   """
   @spec put(String.t(), map()) ::
           {:ok, Row.t()} | :duplicate
@@ -84,6 +87,7 @@ defmodule Ontic.Runtime.Inbox do
         if scheduled_wake?(row.via),
           do: Impact.bind_session(row.via, row.message_id, session_id)
 
+        :ok = Ontic.Agents.stir_session(session_id)
         {:ok, row}
 
       {0, []} ->
