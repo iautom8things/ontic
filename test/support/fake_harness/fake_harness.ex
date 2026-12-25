@@ -346,7 +346,9 @@ defmodule Ontic.FakeHarness do
   def entries(log, type) do
     case File.read(log) do
       {:ok, text} ->
-        for line <- String.split(text, "\n", trim: true),
+        # The fake may be midway through its last line, which has no newline yet.
+        for line <- text |> String.split("\n") |> Enum.drop(-1),
+            line != "",
             %{^type => entry} = map <- [Jason.decode!(line)],
             do:
               if(is_map(entry), do: entry, else: %{"value" => entry})
