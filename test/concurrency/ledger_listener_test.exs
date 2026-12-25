@@ -34,15 +34,14 @@ defmodule Ontic.Concurrency.LedgerListenerTest do
 
     [_ | _] = Ecto.Migrator.run(Repo, :up, all: true, dynamic_repo: repo, log: false)
 
-    start_supervised!(
-      {Ontic.Ledger.Listener, name: :gates_listener, repo: repo, connection: [database: db]}
-    )
+    start_supervised!({Ontic.Ledger.Listener, name: :gates_listener, repo: repo})
 
     %{db: db, repo: repo}
   end
 
   setup %{db: db, repo: repo} do
     Repo.put_dynamic_repo(repo)
+    Ontic.TestEnv.put(:change_listener, :gates_listener)
     Phoenix.PubSub.subscribe(Ontic.PubSub, "look")
     %{conn: start_supervised!({Postgrex, connection(database: db)})}
   end
@@ -80,7 +79,7 @@ defmodule Ontic.Concurrency.LedgerListenerTest do
              end)
 
     assert {:ok, {next, _}} = Settings.put(:owner, :workspace, "sandbox", true, 1)
-    # The next committed notification fences earlier messages from this listener.
+    # The next committed change fences earlier messages from this listener.
     assert_receive {:ledger_changed, %{project_ids: []} = notice}
     assert notice.change_id == next.id
     assert Resolve.committed()["sandbox"].version == 2
@@ -156,20 +155,74 @@ defmodule Ontic.Concurrency.LedgerListenerTest do
     id
   end
 
-  @tag spec: "ontic.ledger.broadcast_only_after_commit"
-  test "a change committed on another connection reaches the look topic with its id and tables",
-       %{conn: conn} do
-    id =
-      commit_raw(conn, [
-        {"UPDATE look_tokens SET light = 'oklch(0.56 0.09 345)' WHERE name = 'kind-note'", []}
-      ])
+  # A change the app commits.
+  defp commit(sql_after_change) do
+    {:ok, {change, _}} =
+      Ledger.transact({:system, :gates}, "from the app", fn _change ->
+        Enum.each(sql_after_change, fn {sql, params} -> Repo.query!(sql, params) end)
+        {:ok, nil}
+      end)
 
-    assert_receive {:ledger_changed, %{change_id: ^id, tables: tables, project_ids: []}}, 5_000
-    assert "look_tokens" in tables
+    change.id
   end
 
   @tag spec: "ontic.ledger.broadcast_only_after_commit"
-  test "a change too long for one notification reaches its topics with every table and project",
+  test "a commit outside the app is not announced; a restarted listener loads it and hears the next",
+       %{conn: conn} do
+    next = Look.version() + 1
+
+    commit_raw(conn, [
+      {"UPDATE look_tokens SET light = 'oklch(0.56 0.09 345)' WHERE name = 'kind-note'", []},
+      {"INSERT INTO look_versions (id, n, change_id, who, what, via, diff, inserted_at) " <>
+         "VALUES ($1, $2, current_setting('ontic.change_id')::uuid, 'system:psql', 'note', 'psql', '[]', now())",
+       [Ecto.UUID.bingenerate(), next]}
+    ])
+
+    listener = Process.whereis(:gates_listener)
+    :sys.get_state(listener)
+    refute match?(%{version: ^next}, Cache.current())
+
+    ref = Process.monitor(listener)
+    Process.exit(listener, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^listener, :killed}
+    assert Ontic.RuntimeCase.eventually(fn -> match?(%{version: ^next}, Cache.current()) end)
+
+    id =
+      commit([
+        {"UPDATE look_tokens SET light = 'oklch(0.56 0.09 346)' WHERE name = 'kind-note'", []}
+      ])
+
+    # The first notice to arrive is the app's, so the raw commit sent none.
+    assert_receive {:ledger_changed, notice}
+    assert %{change_id: ^id, tables: ["look_tokens"], project_ids: []} = notice
+  end
+
+  @tag spec: "ontic.ledger.broadcast_only_after_commit"
+  test "a commit that Postgres refuses sends nothing", %{conn: conn} do
+    Postgrex.query!(
+      conn,
+      "CREATE TABLE gates_unique (n int UNIQUE DEFERRABLE INITIALLY DEFERRED)",
+      []
+    )
+
+    assert_raise Postgrex.Error, ~r/gates_unique/, fn ->
+      commit([
+        {"UPDATE look_tokens SET light = 'oklch(0.56 0.09 347)' WHERE name = 'kind-note'", []},
+        {"INSERT INTO gates_unique VALUES (1), (1)", []}
+      ])
+    end
+
+    id =
+      commit([
+        {"UPDATE look_tokens SET light = 'oklch(0.56 0.09 348)' WHERE name = 'kind-note'", []}
+      ])
+
+    assert_receive {:ledger_changed, notice}
+    assert notice.change_id == id
+  end
+
+  @tag spec: "ontic.ledger.broadcast_only_after_commit"
+  test "a change over many projects reaches its topics with every table and project",
        %{conn: conn} do
     Postgrex.query!(
       conn,
@@ -189,15 +242,10 @@ defmodule Ontic.Concurrency.LedgerListenerTest do
       end
 
     id =
-      commit_raw(conn, [
+      commit([
         {"UPDATE look_tokens SET dark = 'oklch(0.75 0.10 310)' WHERE name = 'kind-person'", []}
         | inserts
       ])
-
-    %{rows: [[raw]]} =
-      Postgrex.query!(conn, "SELECT ontic_change_notice($1::uuid)", [Ecto.UUID.dump!(id)])
-
-    assert %{truncated: true, tables: []} = Ledger.decode_notice(raw)
 
     assert_receive {:ledger_changed, %{change_id: ^id} = notice}, 5_000
 
@@ -224,15 +272,14 @@ defmodule Ontic.Concurrency.LedgerListenerTest do
   end
 
   @tag spec: "ontic.look.req.cache_and_broadcast"
-  test "a committed look version refreshes the cache and broadcasts once; a rolled-back one does neither",
-       %{conn: conn} do
+  test "a committed look version refreshes the cache and broadcasts once; a rolled-back one does neither" do
     next = Look.version() + 1
 
     diff = [
       %{"token" => "kind-note", "light" => ["oklch(0.56 0.09 340)", "oklch(0.56 0.09 333)"]}
     ]
 
-    commit_raw(conn, [
+    commit([
       {"UPDATE look_tokens SET light = 'oklch(0.56 0.09 333)' WHERE name = 'kind-note'", []},
       {"INSERT INTO look_versions (id, n, change_id, who, what, via, diff, inserted_at) " <>
          "VALUES ($1, $2, current_setting('ontic.change_id')::uuid, 'system:psql', 'warmer note', 'psql', $3, now())",

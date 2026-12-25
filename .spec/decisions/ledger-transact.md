@@ -10,7 +10,7 @@ affects:
   - ontic.attention
 ---
 
-# Every audited write goes through Ledger.transact; change_rows keep old values; broadcasts come from pg_notify
+# Every audited write goes through Ledger.transact; change_rows keep old values; broadcasts follow the commit
 
 ## Context
 
@@ -34,16 +34,18 @@ Stage A2 names this record as its ADR.
 - `ontic_require_change` runs before every INSERT, UPDATE or DELETE on an audited table. It refuses a write without a change id and refuses every DELETE.
 - An AFTER INSERT OR UPDATE trigger on every audited table writes `change_rows` (change_id, table_name, row_id, op, old jsonb, project_id, at) with the old row, leaving out `holds.payload`.
 - `changes` is insert-only. `agent_versions` and `look_versions` refuse UPDATE.
-- An AFTER INSERT trigger on `changes` calls `pg_notify` with the change id, the tables touched and the project id. `Ontic.Ledger.Listener` holds its own `Postgrex.Notifications` connection and broadcasts on `look`, `project:<id>`, `attention` and the list topics. No other code broadcasts a committed change.
+- Amended 2026-12-25. `transact/3` queues the change id with `Ontic.Repo.after_commit/1`, which sends it to `Ontic.Ledger.Listener` when Ecto reports the outermost commit. The listener reads the change and broadcasts on `look`, `project:<id>`, `attention` and the list topics. No other code broadcasts a committed change.
 - Undo and restore are new writes that point at the change they reverse. Nothing on an audited table is deleted.
+- Before that amendment the listener LISTENed for `pg_notify` from a trigger on `changes`. The trigger stays, so a rollback to an older release still hears every commit. This gives up what 04a T19 asked for, a refresh after a write from outside the running app, because a store without LISTEN/NOTIFY cannot send one.
 
 ## Consequences
 
 - A write that skips the ledger fails at the database, from any connection, role or VM. One CI test writes through the ledger and then does a raw insert in the same test body, which must raise. A schema check over `pg_trigger` fails when an audited table lacks either trigger.
 - The history of any row, a project included, reads its old values from `change_rows`. Agent definitions and the look keep their own version tables on top.
-- Postgres delivers notifications only on commit. A rolled-back change never reaches a page, and a commit from psql, a migration or `POST /ops/look` reaches every page and refreshes the look cache. A3b's live gate uses `POST /ops/look` for this reason.
+- A rolled-back change never reaches a page. A commit in the running app, `POST /ops/look` included, reaches every page and refreshes the look cache. A3b's live gate uses `POST /ops/look` for this reason.
+- A commit from psql, a migration, `bin/ontic eval` or another VM reaches no open page. The caches load it when the listener next starts, as when a deploy starts the new release after its migrations.
 - Draft text lives only in `holds.payload`. History does not copy it.
 - An Oban job cannot wrap `transact/3` in its own `Repo.transaction`. It passes `within:` or calls the ledger once.
 - Every write that carries agent text costs one secret-scan call, and a scan that fails blocks the write.
-- The listener needs a connection of its own, and gates-host tests it outside the sandbox.
+- The listener reads through the Repo pool. gates-host tests it outside the sandbox.
 - `change_rows.project_id` lets a project's history move with it when federation lands.

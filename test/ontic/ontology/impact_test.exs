@@ -37,6 +37,7 @@ defmodule Ontic.Ontology.ImpactTest do
     tmp_dir: dir,
     log: log
   } do
+    Ontic.TestEnv.put(:change_listener, self())
     id = worker(s, dir, "work")
     other_dir = Path.join(dir, "other")
     File.mkdir_p!(other_dir)
@@ -59,7 +60,8 @@ defmodule Ontic.Ontology.ImpactTest do
     decide(s.triage, "deny model claude/sonnet")
     assert [^row] = Inbox.waiting(id)
     assert [_] = Inbox.waiting(other)
-    notice = {:notification, nil, nil, "ontic_impact", id <> "/" <> row.id}
+    row_id = row.id
+    assert_received {:policy_correction, ^id, ^row_id} = notice
     Ontic.Ledger.Listener.handle_info(notice, %{})
     Ontic.Ledger.Listener.handle_info(notice, %{})
     assert [%{"id" => "busy"}] = FakeHarness.prompts(log)

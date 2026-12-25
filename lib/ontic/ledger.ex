@@ -14,10 +14,13 @@ defmodule Ontic.Ledger do
     * `changes` and `change_rows` are append-only, and version tables refuse
       UPDATE;
     * `ontic_app` holds no DELETE or TRUNCATE on an audited table and no
-      UPDATE, DELETE or TRUNCATE on `changes`;
-    * a deferred trigger on `changes` sends `pg_notify` at commit, which
-      `Ontic.Ledger.Listener` turns into page broadcasts. `transact/4`
-      broadcasts nothing itself, so a rollback reaches no page.
+      UPDATE, DELETE or TRUNCATE on `changes`.
+
+  Once the outermost transaction commits, `Ontic.Repo.after_commit/1` hands
+  the change's id to `Ontic.Ledger.Listener`, which turns it into page
+  broadcasts. `transact/4` broadcasts nothing itself, so a rollback reaches no
+  page. The deferred trigger on `changes` still sends `pg_notify` for an
+  older release; nothing here listens to it.
 
   Before it opens the transaction, `transact/4` screens agent text: when the
   actor is an agent (local, or `:remote_agent` on another of the owner's
@@ -174,10 +177,9 @@ defmodule Ontic.Ledger do
   end
 
   @doc """
-  What the commit notification for a change carries, read whole from
+  What `Ontic.Ledger.Listener` announces for a committed change, read from
   `change_rows`: its id, the tables it touched and the projects of the rows
-  it wrote. The listener reads it when a notice was too long for
-  `pg_notify` and came with only the change id.
+  it wrote.
   """
   @spec notice(String.t()) :: %{
           change_id: String.t(),
@@ -197,18 +199,6 @@ defmodule Ontic.Ledger do
       )
 
     %{change_id: change_id, tables: tables, project_ids: project_ids}
-  end
-
-  @doc false
-  def decode_notice(json) do
-    %{"change_id" => id} = map = Jason.decode!(json)
-
-    %{
-      change_id: id,
-      tables: Map.get(map, "tables", []),
-      project_ids: Map.get(map, "project_ids", []),
-      truncated: Map.get(map, "truncated", false)
-    }
   end
 
   defp join(outer, fun, opts) do
@@ -266,6 +256,7 @@ defmodule Ontic.Ledger do
     Repo.transaction(fn ->
       previous = setting()
       change = %{Repo.insert!(change) | texts: texts}
+      Repo.after_commit({:change, change.id})
       put_setting(change.id)
       Process.put(@marker, change)
 

@@ -1,13 +1,13 @@
 defmodule Ontic.Ledger.Listener do
   @moduledoc """
-  Turns committed changes into page broadcasts. It holds its own
-  `Postgrex.Notifications` connection and LISTENs on `ontic_changes`, where
-  a deferred trigger on `changes` sends each change's id, the tables it
-  touched and its projects at commit. Postgres delivers only what commits, so
-  a rolled-back change never reaches a page, and a commit from any connection
-  (psql, a migration, another VM) reaches every page.
+  Turns committed changes into page broadcasts. `Ontic.Ledger.transact/4`
+  queues each change's id with `Ontic.Repo.after_commit/1`, which sends it here
+  once the outermost transaction commits, so a rolled-back change never reaches
+  a page. The listener then reads the tables and projects the change touched.
+  A commit from another OS process (psql, a migration, another VM) is not
+  announced; the caches pick it up when the listener next starts.
 
-  For each notification it:
+  For each change it:
 
     * refreshes `Ontic.Look.Cache` when the change touched the look, then
       broadcasts `{:look_changed, n, who, what, labels}` on `look` for the version
@@ -18,14 +18,17 @@ defmodule Ontic.Ledger.Listener do
       tables declare (`Ontic.Ledger.Schema`), with `project:<id>` for each
       project of a table that declares `:project`.
 
-  It warms the caches once it is listening, so no commit falls between the
-  warm-up and the first notification. No other code broadcasts a committed
-  change. Its connection does not reconnect on its own: when Postgres goes
-  away the listener exits with it, and its supervisor starts it again, which
-  warms the cache over whatever committed while it was gone.
+  `{:policy_correction, session_id, row_id}` goes to that worker's session.
 
-  Options: `:name`, `:repo` (a dynamic repo for `Ontic.Repo`) and
-  `:connection` (Postgrex options over the repo's config).
+  It warms the caches as it starts. Its name is registered before that, so a
+  commit during the warm-up waits in the mailbox, and the warm-up reads any
+  commit from before it. No other code broadcasts a committed change.
+
+  A message that raises, as on a database timeout, is logged and tried once
+  more a second later, so the ones behind it still go out. A second raise
+  crashes the listener, and its supervisor starts it again with warm caches.
+
+  Options: `:name` and `:repo` (a dynamic repo for `Ontic.Repo`).
   """
   use GenServer
 
@@ -35,7 +38,7 @@ defmodule Ontic.Ledger.Listener do
   alias Ontic.Ledger.Schema
   alias OnticWeb.Live.Look, as: LookHook
 
-  @channel "ontic_changes"
+  @retry_ms 1_000
   @look_tables ["look_tokens", "look_versions", "look_preset_revisions"]
 
   def start_link(opts \\ []) do
@@ -46,47 +49,43 @@ defmodule Ontic.Ledger.Listener do
   def init(opts) do
     if repo = opts[:repo], do: Ontic.Repo.put_dynamic_repo(repo)
 
-    connection =
-      Ontic.Repo.config()
-      |> Keyword.drop([:pool, :pool_size, :name])
-      |> Keyword.merge(Keyword.get(opts, :connection, []))
-      |> Keyword.put(:auto_reconnect, false)
-
-    {:ok, conn} = Postgrex.Notifications.start_link(connection)
-    {:ok, _ref} = Postgrex.Notifications.listen(conn, @channel)
-    {:ok, _} = Postgrex.Notifications.listen(conn, "ontic_impact")
     Look.Cache.warm()
     Ontic.Spaces.warm()
     Ontic.Settings.Resolve.warm()
     if Process.whereis(Ontic.Runtime.Registry), do: Ontic.Ontology.Impact.dispatch()
-    {:ok, %{conn: conn}}
+    {:ok, %{}}
   end
 
   @impl GenServer
-  def handle_info({:notification, _conn, _ref, @channel, payload}, state) do
-    payload |> Ontic.Ledger.decode_notice() |> complete() |> dispatch()
+  def handle_info({:retry, message}, state) do
+    handle(message)
     {:noreply, state}
   end
 
-  def handle_info({:notification, _, _, "ontic_impact", payload}, state) do
-    with [session, row] <- String.split(payload, "/"),
-         {:ok, id} <- Ecto.UUID.cast(row),
-         pid when is_pid(pid) <- Ontic.Runtime.whereis(session) do
-      send(pid, {:policy_correction, id})
-    end
-
+  def handle_info(message, state) do
+    handle(message)
     {:noreply, state}
+  catch
+    kind, reason ->
+      Logger.error(
+        "Ontic.Ledger.Listener: trying #{inspect(message)} again: " <>
+          Exception.format(kind, reason, __STACKTRACE__)
+      )
+
+      Process.send_after(self(), {:retry, message}, @retry_ms)
+      {:noreply, state}
   end
 
-  def handle_info(_message, state), do: {:noreply, state}
+  defp handle({:change, id}), do: id |> Ontic.Ledger.notice() |> publish()
 
-  # A notice too long for pg_notify carries only the change id.
-  defp complete(%{truncated: true, change_id: id}), do: Ontic.Ledger.notice(id)
-  defp complete(notice), do: notice
+  defp handle({:policy_correction, session, row}) do
+    if pid = Ontic.Runtime.whereis(session), do: send(pid, {:policy_correction, row})
+  end
 
-  defp dispatch(notice) do
-    notice = Map.delete(notice, :truncated)
+  defp handle(_message), do: :ok
 
+  @doc false
+  def publish(notice) do
     if Enum.any?(notice.tables, &(&1 in @look_tables)) do
       Look.Cache.refresh()
 

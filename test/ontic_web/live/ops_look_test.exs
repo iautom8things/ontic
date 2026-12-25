@@ -25,14 +25,10 @@ defmodule OnticWeb.OpsLookTest do
     :ok
   end
 
-  # Ontic.Ledger.Listener hears of a commit through pg_notify, which never
-  # fires inside the SQL sandbox. This hands the running listener the notice
-  # a commit of `version` sends, so the production path runs from there: the
-  # cache refresh and the look_changed broadcast.
+  # The sandbox sends no change notice. This runs the listener's own path for
+  # the commit of `version`: the cache refresh and the look_changed broadcast.
   defp deliver_commit(%Version{change_id: change_id}) do
-    payload = Jason.encode!(%{change_id: change_id, tables: ["look_tokens", "look_versions"]})
-    send(Listener, {:notification, self(), make_ref(), "ontic_changes", payload})
-    _ = :sys.get_state(Listener)
+    {:noreply, _} = Listener.handle_info({:change, change_id}, %{})
     :ok
   end
 

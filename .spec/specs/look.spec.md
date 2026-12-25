@@ -90,7 +90,7 @@ decisions:
   statement: "Ontic.Look.restore/2 to vN commits a new version whose diff walks every token changed after vN back to its value as of vN, and leaves the rows of earlier versions as they were. Restore to v1 sets the live tokens to the current seed in both themes, including when an older version records a value from before a seed migration."
 - id: ontic.look.req.cache_and_broadcast
   priority: must
-  statement: "Ontic.Look.Cache serves the compiled CSS of the newest committed version from persistent_term (`current/0`). When a look write commits on any database connection, the pg_notify listener refreshes the cache (`refresh/0`) and broadcasts {:look_changed, n, who, what} on the look topic once. A look write that rolls back leaves the cache as it was and broadcasts nothing."
+  statement: "Ontic.Look.Cache serves the compiled CSS of the newest committed version from persistent_term (`current/0`). When the app commits a look write, `Ontic.Ledger.Listener` refreshes the cache (`refresh/0`) and broadcasts {:look_changed, n, who, what} on the look topic once. A look write that rolls back leaves the cache as it was and broadcasts nothing."
 - id: ontic.look.req.css_compile
   priority: must
   statement: "Ontic.Look.CSS.compile/1 emits --o-<name>:<value>; for every token: light and shared values on :root, dark values inside @media (prefers-color-scheme: dark) for :root:not([data-theme=light]), and dark values again on :root[data-theme=dark]. Rendered into a style element, the output keeps every character as compiled, so font-sans keeps its double quotes and never shows &quot;."

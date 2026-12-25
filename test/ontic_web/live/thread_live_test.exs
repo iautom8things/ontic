@@ -226,7 +226,7 @@ defmodule OnticWeb.ThreadLiveTest do
     ]
   end
 
-  # The sandbox never commits. Pass the actual change through the listener.
+  # The sandbox sends no change notice. Publish the actual change by hand.
   defp broadcast_change(fun) do
     {{:ok, _}, [change]} = Ledger.collect(fun)
     broadcast_notice(change)
@@ -235,11 +235,7 @@ defmodule OnticWeb.ThreadLiveTest do
   defp broadcast_notice(change) do
     notice = Ledger.notice(change.id)
 
-    Ontic.Ledger.Listener.handle_info(
-      {:notification, nil, nil, "ontic_changes", Jason.encode!(notice)},
-      %{}
-    )
-
+    Ontic.Ledger.Listener.publish(notice)
     notice
   end
 
