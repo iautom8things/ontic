@@ -144,7 +144,12 @@ defmodule Ontic.Harness.Codex do
   @months ~w(jan feb mar apr may jun jul aug sep oct nov dec)
 
   # Every mode asks: the gate or the owner answers each request (moduledoc).
-  @policy %{"approvalPolicy" => "untrusted", "sandbox" => "danger-full-access"}
+  # Codex 0.180.0 reviews its own requests unless the thread names the user.
+  @policy %{
+    "approvalPolicy" => "untrusted",
+    "approvalsReviewer" => "user",
+    "sandbox" => "danger-full-access"
+  }
 
   # Where Ontic.Runtime.Gate.Rows keeps the gate's verdict for each tool-use
   # id, under {:check, session_id, tool_use_id}.
@@ -333,8 +338,13 @@ defmodule Ontic.Harness.Codex do
   defp policy(%{native?: true, mode: :run_free}),
     do: %{"approvalPolicy" => "never", "sandbox" => "danger-full-access"}
 
-  defp policy(%{native?: true}),
-    do: %{"approvalPolicy" => "on-request", "sandbox" => "workspace-write"}
+  defp policy(%{native?: true}) do
+    %{
+      "approvalPolicy" => "on-request",
+      "approvalsReviewer" => "user",
+      "sandbox" => "workspace-write"
+    }
+  end
 
   defp policy(_), do: @policy
 
@@ -342,8 +352,9 @@ defmodule Ontic.Harness.Codex do
   The params of the `thread/start` a new session sends, or of the
   `thread/resume` a returning one sends (`resume_id`), from the handshake
   state: the cwd, the service tier the thread picked (`serviceTier`, as
-  `turn_params/2` sends it too), `approvalPolicy: untrusted` and sandbox
-  `danger-full-access`, with the instructions only on a new thread.
+  `turn_params/2` sends it too), `approvalPolicy: untrusted`,
+  `approvalsReviewer: user` and sandbox `danger-full-access`, with the
+  instructions only on a new thread.
   """
   @spec thread_params(map()) :: map()
   def thread_params(%{resume_id: id} = state) when is_binary(id) do

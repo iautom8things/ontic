@@ -117,8 +117,11 @@ defmodule Ontic.Runtime.LaunchTest do
 
       {[init], state} = Codex.handshake(launch)
 
-      assert %{"sandbox" => "workspace-write", "approvalPolicy" => "on-request"} =
-               Codex.thread_params(state)
+      assert %{
+               "sandbox" => "workspace-write",
+               "approvalPolicy" => "on-request",
+               "approvalsReviewer" => "user"
+             } = Codex.thread_params(state)
 
       reply = fn request, result ->
         Jason.encode!(%{id: Jason.decode!(request)["id"], result: result})

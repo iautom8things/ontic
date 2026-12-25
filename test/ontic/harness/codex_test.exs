@@ -841,6 +841,7 @@ defmodule Ontic.Harness.CodexTest do
 
       [thread_start] = sent(fake.log, "thread/start")
       assert thread_start["params"]["approvalPolicy"] == "untrusted"
+      assert thread_start["params"]["approvalsReviewer"] == "user"
       assert thread_start["params"]["sandbox"] == "danger-full-access"
       assert thread_start["params"]["cwd"] == worktree
 
