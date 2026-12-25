@@ -69,6 +69,8 @@ surface:
   - lib/ontic/paths.ex
   - lib/ontic/env.ex
   - lib/ontic/repo.ex
+  - lib/ontic/repo/dialect.ex
+  - test/lint/postgres_sql.txt
   - lib/ontic/instances.ex
   - lib/ontic/fleet/store.ex
   - lib/ontic/fleet/transport.ex
@@ -256,6 +258,26 @@ decisions:
     outermost transaction commits, in the order given, and at once when no
     transaction is open. A rollback or a raise drops it. A function that raises
     after the commit is logged and never changes the transaction's result.
+  priority: must
+  stability: evolving
+- id: ontic.platform.portable_sql
+  statement: >-
+    The ontology, ledger and timeline reads shall use plain Ecto, or
+    Ontic.Repo.Dialect where databases share no SQL, except for search, near
+    matches, the ledger's triggers and its change setting. They shall return
+    true or false for a condition, text ids, lists and old values in their
+    column's type, and match a fixed prefix by its letter case. A fact value
+    shall read back with the type it was written with, so the text 123 never
+    becomes a number, and a value stored by an earlier release reads the same.
+  priority: must
+  stability: evolving
+- id: ontic.platform.postgres_sql_counts
+  statement: >-
+    mix ontic.lint.literals shall count each lib file's Postgres-only SQL
+    sites outside Ontic.Repo.Dialect and refuse a file whose count differs from
+    test/lint/postgres_sql.txt. The sites include Ecto.UUID dumps and loads that
+    reach a query and a distinct that names fields. A lower count passes once its
+    line is lowered, so the counts only fall.
   priority: must
   stability: evolving
 - id: ontic.platform.test_helper_tripwire
@@ -1204,6 +1226,8 @@ decisions:
     - ontic.platform.worktree_databases
     - ontic.platform.slow_transactions
     - ontic.platform.after_commit
+    - ontic.platform.portable_sql
+    - ontic.platform.postgres_sql_counts
     - ontic.platform.paths_prod_layout
     - ontic.platform.test_roots_in_tmp
     - ontic.platform.test_helper_tripwire

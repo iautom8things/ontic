@@ -90,4 +90,87 @@ defmodule Ontic.Lint.LiteralsLintTest do
   test "passes the repo's own lib and assets/css" do
     assert capture_io(fn -> Literals.run([]) end) =~ "no literal colors or bracket values"
   end
+
+  @tag spec: "ontic.platform.postgres_sql_counts"
+  test "the count of Postgres-only SQL per file may only fall" do
+    query = fn wheres ->
+      "defmodule Q do\n  import Ecto.Query\n  # a comment on = ANY(x) and ::text\n" <>
+        "  def q, do: from(r in \"t\", where: #{wheres})\nend\n"
+    end
+
+    two = ~S|fragment("?::text = 'a'", r.id) and like(r.name, "a%")|
+    shared = ~S|fragment("?->>'a' = 'b'", r.old) and r.id in ^[1] and is_nil(r.x)|
+
+    root =
+      tree(%{
+        "lib/a.ex" => query.(two),
+        "lib/b.ex" => query.(shared),
+        "lib/ontic/repo/dialect.ex" => query.(two),
+        "test/lint/postgres_sql.txt" => "1 lib/a.ex\n"
+      })
+
+    error = assert_raise Mix.Error, fn -> lint(root) end
+    assert error.message =~ "lib/a.ex holds 2 Postgres-only SQL sites, 1 allowed"
+    refute error.message =~ "lib/b.ex"
+    refute error.message =~ "dialect.ex holds"
+
+    counts = Path.join(root, "test/lint/postgres_sql.txt")
+    File.write!(counts, "2 lib/a.ex\n")
+    assert capture_io(fn -> lint(root) end) =~ "no literal colors"
+
+    File.write!(Path.join(root, "lib/a.ex"), query.(shared))
+
+    assert_raise Mix.Error,
+                 ~r/lib\/a.ex is down to 0 Postgres-only SQL sites, so lower its 2/,
+                 fn ->
+                   lint(root)
+                 end
+
+    raw = ~S|Repo.query!("SELECT 1", [Ecto.UUID.dump!(x)])|
+    File.write!(Path.join(root, "lib/a.ex"), "defmodule R do\n  def r(x), do: #{raw}\nend\n")
+    assert capture_io(fn -> lint(root) end) =~ "no literal colors"
+  end
+
+  @tag spec: "ontic.platform.postgres_sql_counts"
+  test "each Postgres-only form counts once, and a shared form beside it does not" do
+    counted = [
+      ~S/q |> distinct([r], r.owner_id)/,
+      ~S/distinct(q, [r], desc: r.at)/,
+      ~S/from(r in q, distinct: r.owner_id)/,
+      ~S/Ecto.UUID.dump(id)/,
+      ~S/Ecto.UUID.dump!(id)/,
+      ~S/Ecto.UUID.load(id)/,
+      ~S/Ecto.UUID.load!(id)/,
+      ~S/fragment("date_trunc('day', ?)", r.at)/,
+      ~S/fragment("? > now()", r.at)/,
+      ~S/fragment("? - interval '1 day'", r.at)/,
+      ~S/fragment("? ~ '^a'", r.name)/,
+      ~S/fragment("? !~ ?", r.name, ^x)/,
+      ~S/fragment("to_char(?, 'YYYY')", r.at)/,
+      ~S/fragment("regexp_replace(?, 'a', 'b')", r.name)/
+    ]
+
+    shared = [
+      ~S/q |> distinct(true)/,
+      ~S/from(r in q, distinct: true)/,
+      ~S/count(r.id, :distinct)/,
+      ~S/Ecto.UUID.cast(id)/,
+      ~S/fragment("lower(?)", r.name)/
+    ]
+
+    files =
+      for {form, i} <- Enum.with_index(counted ++ shared), into: %{} do
+        {"lib/f#{i}.ex", "defmodule F do\n  def f, do: #{form}\nend\n"}
+      end
+
+    error = assert_raise Mix.Error, fn -> files |> tree() |> lint() end
+
+    for {form, i} <- Enum.with_index(counted) do
+      assert error.message =~ "lib/f#{i}.ex holds 1 Postgres-only", form
+    end
+
+    for {form, i} <- Enum.with_index(shared, length(counted)) do
+      refute error.message =~ "lib/f#{i}.ex ", form
+    end
+  end
 end

@@ -2,6 +2,10 @@ defmodule Ontic.Ontology.JSON do
   @moduledoc """
   An Ecto type for a jsonb column that holds any JSON value: a string, a
   number, a boolean, a list or a map. A fact's value is one of these.
+
+  A string is dumped as the JSON it is stored as, quotes included. Postgres
+  stores the same bytes either way. An adapter that keeps JSON in a text column
+  writes a bare string as it is, and the text `123` would come back a number.
   """
   use Ecto.Type
 
@@ -15,6 +19,7 @@ defmodule Ontic.Ontology.JSON do
   def load(value), do: {:ok, value}
 
   @impl Ecto.Type
+  def dump(value) when is_binary(value), do: {:ok, Jason.Fragment.new(Jason.encode!(value))}
   def dump(value), do: if(json?(value), do: {:ok, value}, else: :error)
 
   defp json?(value) when is_binary(value) or is_number(value) or is_boolean(value), do: true

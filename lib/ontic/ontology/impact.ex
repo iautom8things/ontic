@@ -206,12 +206,12 @@ defmodule Ontic.Ontology.Impact do
     queued =
       from w in Ontic.Workers.Worker,
         where: w.status == :queued,
-        select: fragment("?::text", w.id)
+        select: type(w.id, :string)
 
     holds =
       from h in Ontic.Holds.Hold,
         where: h.status in [:pending, :approved] and is_nil(h.used_at),
-        select: fragment("?::text", h.id)
+        select: type(h.id, :string)
 
     pending =
       from b in RuntimeBinding,

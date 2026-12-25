@@ -4,8 +4,10 @@ defmodule Ontic.Ontology.Resolver do
   never grant permissions. The ledger keeps every supporting and activity row.
   """
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [starts_with: 2]
   alias Ontic.{Ontology, Projects, Repo}
-  alias Ontic.Ontology.Derivation
+  alias Ontic.Compat.LegacyOwner
+  alias Ontic.Ontology.{Derivation, Fact}
 
   def rules(nil, _), do: []
 
@@ -38,16 +40,16 @@ defmodule Ontic.Ontology.Resolver do
       [fact: f],
       (f.predicate == "note" and
          (f.review == :confirmed or
-            fragment("coalesce(?->>'applies_to', '') NOT LIKE 'protect:%'", f.qualifiers) or
+            not starts_with(coalesce(fragment("?->>'applies_to'", f.qualifiers), ""), "protect:") or
             (f.review == :unreviewed and not f.agent_changed and
-               fragment(
-                 """
-                 EXISTS (SELECT 1 FROM change_rows r JOIN changes c ON c.id = r.change_id
-                         WHERE r.table_name = 'facts' AND r.row_id = ?::text
-                           AND r.op = 'INSERT' AND c.actor_kind = ANY(?))
-                 """,
-                 f.id,
-                 type(^Ontic.Compat.LegacyOwner.spellings("owner"), {:array, :string})
+               exists(
+                 from r in "change_rows",
+                   join: c in "changes",
+                   on: c.id == r.change_id,
+                   where: r.table_name == "facts" and r.op == "INSERT",
+                   where: r.row_id == type(parent_as(:fact).id, :string),
+                   where: c.actor_kind in ^LegacyOwner.spellings("owner"),
+                   select: 1
                )))) or
         (f.predicate == "agreement" and f.review == :confirmed and
            fragment("?->>'role' = 'owner'", f.qualifiers))
@@ -187,32 +189,51 @@ defmodule Ontic.Ontology.Resolver do
   def reference_rows(query, project) do
     ids = Projects.node_ids(project)
 
-    latest =
-      from [fact: f] in query,
-        distinct:
-          fragment(
-            "CASE WHEN ? = ANY(?) THEN coalesce(?, ?) ELSE ? END",
-            f.subject_id,
-            type(^ids, {:array, Ecto.UUID}),
-            f.object_node_id,
-            f.subject_id,
-            f.subject_id
-          ),
-        order_by: [desc: f.inserted_at, desc: f.ref],
-        select: f.id
+    ranked =
+      from [subject: s, fact: f] in query,
+        where: s.kind_key not in ["decision", "pull_request"] and f.predicate != "belongs_to",
+        where: not (s.kind_key == "project" and f.predicate == "status"),
+        where: f.id not in ^receipts(project, ids),
+        windows: [
+          item: [
+            partition_by:
+              fragment(
+                "CASE WHEN ? THEN coalesce(?, ?) ELSE ? END",
+                f.subject_id in ^ids,
+                f.object_node_id,
+                f.subject_id,
+                f.subject_id
+              ),
+            order_by: [desc: f.inserted_at, desc: f.ref]
+          ]
+        ],
+        select: %{id: f.id, place: over(row_number(), :item)}
 
-    latest =
-      where(
-        latest,
-        [subject: s, fact: f],
-        s.kind_key not in ["decision", "pull_request"] and f.predicate != "belongs_to" and
-          not (s.kind_key == "project" and
-                 (f.predicate == "status" or
-                    (f.predicate == "note" and
-                       fragment("coalesce(?, '') ~* ?", f.value_text, ^Regex.source(@receipt)))))
-      )
-
+    latest = from r in subquery(ranked), where: r.place == 1, select: r.id
     where(query, [fact: f], f.id in subquery(latest))
+  end
+
+  # The project's live notes that only record a deploy. Matched here because not
+  # every database has regular expressions, so SQL only narrows by how @receipt
+  # may begin. `s` lets one run over several lines.
+  defp receipts(project, ids) do
+    receipt = Regex.compile!(Regex.source(@receipt), "is")
+
+    from(f in Fact,
+      join: s in assoc(f, :subject),
+      where: s.kind_key == "project" and f.predicate == "note",
+      where: is_nil(f.retired_at) and f.status != :replaced,
+      where: f.project_id == ^project.id or f.subject_id in ^ids or f.object_node_id in ^ids,
+      where:
+        starts_with(fragment("lower(?)", f.value_text), "batch ") or
+          starts_with(fragment("lower(?)", f.value_text), "shipped live ") or
+          starts_with(fragment("lower(?)", f.value_text), "deployed to ") or
+          starts_with(fragment("lower(?)", f.value_text), "deploy receipt ") or
+          starts_with(fragment("lower(?)", f.value_text), "live on "),
+      select: {f.id, f.value_text}
+    )
+    |> Repo.all()
+    |> Enum.flat_map(fn {id, text} -> if Regex.match?(receipt, text), do: [id], else: [] end)
   end
 
   def claims(group) do

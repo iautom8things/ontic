@@ -94,6 +94,7 @@ defmodule Ontic.Ontology do
   combined or merged, records a change of belief and is in no snapshot.
   """
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [boolean: 1, greatest: 2, least: 2, list_of: 3, starts_with: 2]
 
   alias Ontic.{Instances, Ledger, Pending, People, PrWatcher, Repo}
 
@@ -372,9 +373,7 @@ defmodule Ontic.Ontology do
   end
 
   defp by_alias(query, name_key) do
-    case Repo.all(
-           from n in query, where: fragment("? = ANY(?)", ^name_key, n.alias_keys), limit: 2
-         ) do
+    case Repo.all(from n in query, where: ^name_key in n.alias_keys, limit: 2) do
       [node] -> node
       _none_or_ambiguous -> nil
     end
@@ -471,8 +470,8 @@ defmodule Ontic.Ontology do
         where: is_nil(a.retired_at) and is_nil(b.retired_at),
         distinct: true,
         select: %{
-          lo: type(fragment("least(?, ?)", a.id, b.id), a.id),
-          hi: type(fragment("greatest(?, ?)", a.id, b.id), a.id),
+          lo: type(least(a.id, b.id), a.id),
+          hi: type(greatest(a.id, b.id), a.id),
           similarity: type(fragment("similarity(?, ?)", a.name_key, b.name_key), :float)
         }
       )
@@ -1448,12 +1447,12 @@ defmodule Ontic.Ontology do
     ids != [] and
       Repo.exists?(
         from s in Source,
+          as: :source,
           where: s.id in ^ids and s.kind in ^@stored_evidence_kinds,
           where:
-            fragment(
-              "NOT EXISTS (SELECT 1 FROM fact_sources fs WHERE fs.source_id = ? AND fs.fact_id = ANY(?))",
-              s.id,
-              type(^protected_ids, {:array, Ecto.UUID})
+            not exists(
+              from fs in FactSource,
+                where: fs.source_id == parent_as(:source).id and fs.fact_id in ^protected_ids
             )
       )
   end
@@ -1809,7 +1808,8 @@ defmodule Ontic.Ontology do
       where: f.id in ^ids,
       where:
         f.predicate == "agreement" or
-          (f.predicate == "note" and fragment("?->>'applies_to' LIKE 'protect:%'", f.qualifiers))
+          (f.predicate == "note" and
+             starts_with(fragment("?->>'applies_to'", f.qualifiers), "protect:"))
   end
 
   defp lock_confirmations!(ids) do
@@ -2979,7 +2979,7 @@ defmodule Ontic.Ontology do
               on: r.change_id == c.id,
               where:
                 r.table_name == "nodes" and r.row_id == ^id and r.op == "UPDATE" and
-                  like(c.reason, "Merged node %"),
+                  starts_with(c.reason, "Merged node "),
               order_by: [desc: c.at],
               limit: 1
           )
@@ -3389,7 +3389,8 @@ defmodule Ontic.Ontology do
       left_join: nr in subquery(needs_review_subquery()),
       on: nr.fact_id == f.id,
       select_merge: %{
-        needs_review: is_nil(f.retired_at) and f.status != :replaced and not is_nil(nr.fact_id)
+        needs_review:
+          boolean(is_nil(f.retired_at) and f.status != :replaced and not is_nil(nr.fact_id))
       }
   end
 
@@ -3421,7 +3422,7 @@ defmodule Ontic.Ontology do
     from(d in Derivation,
       join: p in Fact,
       on: p.id == d.premise_fact_id,
-      where: fragment("? = ANY(?)", d.derived_fact_id, type(^ids, {:array, Ecto.UUID})),
+      where: d.derived_fact_id in ^ids,
       where: is_nil(d.retired_at) and is_nil(d.settled_at),
       where: p.status == :replaced or not is_nil(p.retired_at),
       distinct: true,
@@ -3466,24 +3467,27 @@ defmodule Ontic.Ontology do
     |> with_needs_review()
     |> select_merge([fact: f], %{
       derived_from:
-        fragment(
-          """
-          ARRAY(SELECT p.ref FROM fact_derivations d
-            JOIN facts p ON p.id = d.premise_fact_id
-            JOIN nodes ps ON ps.id = p.subject_id
-            LEFT JOIN nodes po ON po.id = p.object_node_id
-            LEFT JOIN projects pp ON pp.id = p.project_id
-            LEFT JOIN projects psp ON psp.id = ps.project_id
-            LEFT JOIN projects pop ON pop.id = po.project_id
-            WHERE d.derived_fact_id = ? AND d.retired_at IS NULL
-              AND (? OR (ps.domain = 'work' AND (po.id IS NULL OR po.domain = 'work')
-                AND (pp.id IS NULL OR pp.domain = 'work')
-                AND (psp.id IS NULL OR psp.domain = 'work')
-                AND (pop.id IS NULL OR pop.domain = 'work')))
-            ORDER BY p.ref)
-          """,
-          f.id,
-          ^scope.personal
+        type(
+          list_of(
+            "p.ref",
+            """
+            FROM fact_derivations d
+              JOIN facts p ON p.id = d.premise_fact_id
+              JOIN nodes ps ON ps.id = p.subject_id
+              LEFT JOIN nodes po ON po.id = p.object_node_id
+              LEFT JOIN projects pp ON pp.id = p.project_id
+              LEFT JOIN projects psp ON psp.id = ps.project_id
+              LEFT JOIN projects pop ON pop.id = po.project_id
+              WHERE d.derived_fact_id = ? AND d.retired_at IS NULL
+                AND (? OR (ps.domain = 'work' AND (po.id IS NULL OR po.domain = 'work')
+                  AND (pp.id IS NULL OR pp.domain = 'work')
+                  AND (psp.id IS NULL OR psp.domain = 'work')
+                  AND (pop.id IS NULL OR pop.domain = 'work')))
+              ORDER BY p.ref
+            """,
+            [f.id, ^scope.personal]
+          ),
+          {:array, :string}
         )
     })
   end
@@ -3596,23 +3600,6 @@ defmodule Ontic.Ontology do
     Repo.one(query)
   end
 
-  @doc "A fact has at least one visible origin and all visible origins are gone."
-  defmacro missing_origins(fact_id, personal) do
-    quote do
-      fragment(
-        """
-        (SELECT bool_and(s.gone_at IS NOT NULL)
-         FROM fact_sources fs JOIN sources s ON s.id = fs.source_id
-         LEFT JOIN projects p ON p.id = s.project_id
-         WHERE fs.fact_id = ? AND s.kind <> 'harness_turn'
-           AND (? OR p.domain = 'work')) IS TRUE
-        """,
-        unquote(fact_id),
-        ^unquote(personal)
-      )
-    end
-  end
-
   @doc """
   Returns the `MapSet` of fact IDs among `fact_ids` that have at least one
   visible non-turn origin source and whose visible origins are all gone.
@@ -3632,10 +3619,10 @@ defmodule Ontic.Ontology do
         from fs in FactSource,
           join: s in Source,
           on: s.id == fs.source_id,
-          where: fragment("? = ANY(?)", fs.fact_id, type(^ids, {:array, Ecto.UUID})),
+          where: fs.fact_id in ^ids,
           where: s.kind != :harness_turn,
           group_by: fs.fact_id,
-          having: fragment("bool_and(? IS NOT NULL)", s.gone_at),
+          having: count(s.id) == count(s.gone_at),
           select: fs.fact_id
       else
         from fs in FactSource,
@@ -3643,10 +3630,10 @@ defmodule Ontic.Ontology do
           on: s.id == fs.source_id,
           join: p in Project,
           on: p.id == s.project_id,
-          where: fragment("? = ANY(?)", fs.fact_id, type(^ids, {:array, Ecto.UUID})),
+          where: fs.fact_id in ^ids,
           where: s.kind != :harness_turn and p.domain == :work,
           group_by: fs.fact_id,
-          having: fragment("bool_and(? IS NOT NULL)", s.gone_at),
+          having: count(s.id) == count(s.gone_at),
           select: fs.fact_id
       end
 
@@ -3709,7 +3696,7 @@ defmodule Ontic.Ontology do
         on: p.id == f.project_id,
         where:
           is_nil(f.retired_at) and f.status != :replaced and
-            fragment("? = ANY(?)", f.subject_id, type(^ids, {:array, Ecto.UUID})),
+            f.subject_id in ^ids,
         select: %{node_id: f.subject_id, fact_id: f.id}
       )
       |> filter_count_scope(opts)
@@ -3725,7 +3712,7 @@ defmodule Ontic.Ontology do
         on: p.id == f.project_id,
         where:
           is_nil(f.retired_at) and f.status != :replaced and
-            fragment("? = ANY(?)", f.object_node_id, type(^ids, {:array, Ecto.UUID})) and
+            f.object_node_id in ^ids and
             f.object_node_id != f.subject_id,
         select: %{node_id: f.object_node_id, fact_id: f.id}
       )
@@ -4171,10 +4158,8 @@ defmodule Ontic.Ontology do
       dynamic(
         [fact: f, subject: s, object: o],
         fragment(
-          "CASE WHEN (? AND ? = ANY(?)) THEN ? ELSE ? END",
-          ^out?,
-          f.subject_id,
-          type(^origins, {:array, Ecto.UUID}),
+          "CASE WHEN ? THEN ? ELSE ? END",
+          ^out? and f.subject_id in ^origins,
           o.kind_key,
           s.kind_key
         )
@@ -4194,10 +4179,8 @@ defmodule Ontic.Ontology do
         peer:
           type(
             fragment(
-              "CASE WHEN (? AND ? = ANY(?)) THEN ? ELSE ? END",
-              ^out?,
-              f.subject_id,
-              type(^origins, {:array, Ecto.UUID}),
+              "CASE WHEN ? THEN ? ELSE ? END",
+              ^out? and f.subject_id in ^origins,
               f.object_node_id,
               f.subject_id
             ),
@@ -4206,22 +4189,14 @@ defmodule Ontic.Ontology do
         via:
           type(
             fragment(
-              "CASE WHEN (? AND ? = ANY(?)) THEN ? ELSE ? END",
-              ^out?,
-              f.subject_id,
-              type(^origins, {:array, Ecto.UUID}),
+              "CASE WHEN ? THEN ? ELSE ? END",
+              ^out? and f.subject_id in ^origins,
               f.subject_id,
               f.object_node_id
             ),
             f.subject_id
           ),
-        outgoing:
-          fragment(
-            "(? AND ? = ANY(?))",
-            ^out?,
-            f.subject_id,
-            type(^origins, {:array, Ecto.UUID})
-          ),
+        outgoing: boolean(^out? and f.subject_id in ^origins),
         predicate: f.predicate,
         ref: f.ref,
         at: f.inserted_at,
@@ -4264,25 +4239,13 @@ defmodule Ontic.Ontology do
   end
 
   defp link_direction(origins, :out),
-    do:
-      dynamic(
-        [fact: f],
-        fragment("? = ANY(?)", f.subject_id, type(^origins, {:array, Ecto.UUID}))
-      )
+    do: dynamic([fact: f], f.subject_id in ^origins)
 
   defp link_direction(origins, :in),
-    do:
-      dynamic(
-        [fact: f],
-        fragment("? = ANY(?)", f.object_node_id, type(^origins, {:array, Ecto.UUID}))
-      )
+    do: dynamic([fact: f], f.object_node_id in ^origins)
 
   defp link_direction(origins, _both) do
-    dynamic(
-      [fact: f],
-      fragment("? = ANY(?)", f.subject_id, type(^origins, {:array, Ecto.UUID})) or
-        fragment("? = ANY(?)", f.object_node_id, type(^origins, {:array, Ecto.UUID}))
-    )
+    dynamic([fact: f], f.subject_id in ^origins or f.object_node_id in ^origins)
   end
 
   # Fold whole kinds using their full counts, including rows past the SQL cap.
@@ -4619,11 +4582,10 @@ defmodule Ontic.Ontology do
   defmacrop then_time(h, current, key) do
     quote do
       fragment(
-        "CASE WHEN ? IS NULL THEN ? ELSE (?->>?)::timestamp END",
+        "CASE WHEN ? IS NULL THEN ? ELSE ? END",
         unquote(h).row_id,
         unquote(current),
-        unquote(h).old,
-        unquote(key)
+        type(fragment("(?->>?)", unquote(h).old, unquote(key)), :utc_datetime_usec)
       )
     end
   end
@@ -4649,7 +4611,7 @@ defmodule Ontic.Ontology do
     query =
       from f in Fact,
         left_join: h in subquery(first_update),
-        on: h.row_id == fragment("?::text", f.id),
+        on: h.row_id == type(f.id, :string),
         where: f.inserted_at <= ^as_of,
         select_merge: %{
           status: type(then_text(h, f.status, "status"), f.status),
@@ -4661,20 +4623,20 @@ defmodule Ontic.Ontology do
           replaced_by_id:
             type(
               fragment(
-                "CASE WHEN ? IS NULL THEN ? ELSE (?->>'replaced_by_id')::uuid END",
+                "CASE WHEN ? IS NULL THEN ? ELSE ? END",
                 h.row_id,
                 f.replaced_by_id,
-                h.old
+                type(fragment("(?->>'replaced_by_id')", h.old), Ecto.UUID)
               ),
               f.replaced_by_id
             ),
           agent_changed:
             type(
               fragment(
-                "CASE WHEN ? IS NULL THEN ? ELSE (?->>'agent_changed')::boolean END",
+                "CASE WHEN ? IS NULL THEN ? ELSE ? END",
                 h.row_id,
                 f.agent_changed,
-                h.old
+                type(fragment("(?->>'agent_changed')", h.old), :boolean)
               ),
               f.agent_changed
             )
@@ -5121,24 +5083,20 @@ defmodule Ontic.Ontology do
   # `predicate`, at most @loop_depth links deep. UNION, not UNION ALL, so a
   # node reached twice at one depth is walked once.
   defp reaches?(predicate, from, to) do
-    %{rows: [[found]]} =
-      Repo.query!(
-        """
-        WITH RECURSIVE reach(node_id, depth) AS (
-          SELECT $2::uuid, 0
-          UNION
-          SELECT f.object_node_id, r.depth + 1
-          FROM reach r
-          JOIN facts f ON f.subject_id = r.node_id
-          WHERE f.predicate = $1 AND f.retired_at IS NULL AND f.status <> 'replaced'
-            AND f.object_node_id IS NOT NULL AND r.depth < $4
-        )
-        SELECT EXISTS (SELECT 1 FROM reach WHERE node_id = $3::uuid)
-        """,
-        [predicate, Ecto.UUID.dump!(from), Ecto.UUID.dump!(to), @loop_depth]
-      )
+    start = from n in Node, where: n.id == ^from, select: %{node_id: n.id, depth: 0}
 
-    found
+    step =
+      from r in "reach",
+        join: f in Fact,
+        on: f.subject_id == r.node_id,
+        where: f.predicate == ^predicate and is_nil(f.retired_at) and f.status != :replaced,
+        where: not is_nil(f.object_node_id) and r.depth < @loop_depth,
+        select: %{node_id: f.object_node_id, depth: r.depth + 1}
+
+    from(r in "reach", where: r.node_id == type(^to, Ecto.UUID))
+    |> recursive_ctes(true)
+    |> with_cte("reach", as: ^union(start, ^step))
+    |> Repo.exists?()
   end
 
   # A fact that did not stand and stands after `changes` passes the link

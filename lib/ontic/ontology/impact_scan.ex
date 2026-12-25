@@ -67,7 +67,7 @@ defmodule Ontic.Ontology.ImpactScan do
         from b in RuntimeBinding,
           where:
             b.project_id == ^project.id and b.blocked and
-              fragment("jsonb_exists(?, ?)", b.revisions, ^new.ref),
+              not is_nil(fragment("? -> ?", b.revisions, type(^new.ref, :string))),
           select: {b.operation, b.operation_id}
       )
 
