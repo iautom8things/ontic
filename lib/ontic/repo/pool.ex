@@ -12,6 +12,15 @@ defmodule Ontic.Repo.Pool do
   `write: true` to write, or SQLite refuses it. A transaction that only reads
   can say `write: false` to skip the queue. A process must not wait inside a
   transaction for another process that writes.
+
+  A write may wait about a minute for its turn, and the queue then refuses it.
+  That minute is on top of its `:timeout`, which `DBConnection` counts from the
+  moment it joins the queue. So a write that waits less may run for longer than
+  its `:timeout`, by what is left of the minute.
+
+  Ecto's migrator works on this pool, but it cannot mark the schema changes of a
+  migration with `@disable_ddl_transaction`, so SQLite refuses those. Run such a
+  migration on a repo with `DBConnection.ConnectionPool` and one connection.
   """
 
   use Supervisor
@@ -21,6 +30,12 @@ defmodule Ontic.Repo.Pool do
   @behaviour DBConnection.Pool
 
   @reads [:all, :stream, :preload, :reload]
+
+  # The queue refuses a caller that has waited for twice its target.
+  @queue_target to_timeout(second: 30)
+  @longest_wait 2 * @queue_target
+  # What DBConnection takes when a call names no timeout.
+  @default_timeout to_timeout(second: 15)
 
   @doc "The options a repo on this pool gives each operation."
   @spec default_options(atom()) :: keyword()
@@ -32,13 +47,10 @@ defmodule Ontic.Repo.Pool do
 
   @impl Supervisor
   def init({module, opts}) do
-    # A writer waits for as long as the one ahead may run, so the queue's own
-    # limit, meant for many connections, is out of the way.
     writer =
       Keyword.merge(opts,
         pool_size: 1,
-        queue_target: to_timeout(second: 30),
-        queue_interval: to_timeout(second: 30),
+        queue_target: @queue_target,
         journal_mode: :wal,
         default_transaction_mode: :immediate
       )
@@ -61,8 +73,20 @@ defmodule Ontic.Repo.Pool do
 
   @impl DBConnection.Pool
   def checkout(pool, callers, opts) do
-    role = if opts[:write], do: :writer, else: :reader
+    # The migrator marks its own table's statements and gives them no `:write`.
+    {role, opts} =
+      if opts[:write] || opts[:schema_migration],
+        do: {:writer, allow_wait(opts)},
+        else: {:reader, opts}
+
     pool |> GenServer.whereis() |> name(role) |> ConnectionPool.checkout(callers, opts)
+  end
+
+  defp allow_wait(opts) do
+    case Keyword.get(opts, :timeout, @default_timeout) do
+      :infinity -> opts
+      timeout -> Keyword.put(opts, :timeout, timeout + @longest_wait)
+    end
   end
 
   @impl DBConnection.Pool

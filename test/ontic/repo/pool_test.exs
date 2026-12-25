@@ -65,16 +65,56 @@ defmodule Ontic.Repo.PoolTest do
   end
 
   defp await_queued(n) do
-    %{pid: pool} = Ecto.Adapter.lookup_meta(Repo)
-
-    [writer, _readers] = DBConnection.get_connection_metrics(pool, pool: Ontic.Repo.Pool)
-
-    if writer.checkout_queue_length < n do
-      receive do
-      after
-        5 -> await_queued(n)
-      end
+    if queued() < n do
+      pause(5)
+      await_queued(n)
     end
+  end
+
+  defp queued do
+    %{pid: pool} = Ecto.Adapter.lookup_meta(Repo)
+    [writer, _readers] = DBConnection.get_connection_metrics(pool, pool: Ontic.Repo.Pool)
+    writer.checkout_queue_length
+  end
+
+  defp pause(ms) do
+    receive do
+    after
+      ms -> :ok
+    end
+  end
+
+  # Runs `fun` in another process right after this one's next read, and goes on
+  # once it is done or waits for the writer.
+  defp after_next_read(fun) do
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      handler,
+      [:ontic, :repo, :pool_test, :repo, :query],
+      fn _event, _measurements, %{query: query}, _config ->
+        if self() == test and String.starts_with?(query, "SELECT") do
+          :telemetry.detach(handler)
+          task = Task.async(fun)
+          send(test, {:between, task})
+          await_done_or_queued(task)
+        end
+      end,
+      nil
+    )
+  end
+
+  defp await_done_or_queued(task) do
+    if Process.alive?(task.pid) and queued() == 0 do
+      pause(1)
+      await_done_or_queued(task)
+    end
+  end
+
+  defp between do
+    assert_received {:between, task}
+    Task.await(task)
   end
 
   @tag spec: "ontic.platform.sqlite_write_gate"
@@ -98,6 +138,25 @@ defmodule Ontic.Repo.PoolTest do
     release(holder)
     Task.await_many(writers)
     assert count() == 42
+  end
+
+  @tag spec: "ontic.platform.sqlite_write_gate"
+  test "the wait for the writer does not count as run time" do
+    holder = hold_writer()
+    run = fn -> pause(60) end
+
+    writers = [
+      Task.async(fn -> Repo.transaction(fn -> {insert(1), run.()} end, timeout: 100) end),
+      Task.async(fn -> Repo.transaction(fn -> {insert(2), run.()} end, timeout: 100) end),
+      Task.async(fn -> Repo.insert_all("t", [%{v: 3}], timeout: 100) end)
+    ]
+
+    await_queued(3)
+    pause(100)
+    release(holder)
+
+    assert [{:ok, _}, {:ok, _}, {1, nil}] = Task.await_many(writers)
+    assert count() == 5
   end
 
   @tag spec: "ontic.platform.sqlite_write_gate"
@@ -165,14 +224,8 @@ defmodule Ontic.Repo.PoolTest do
   describe "Oban on the wrapped engine" do
     @describetag spec: "ontic.platform.sqlite_unique_jobs"
 
-    setup %{path: path} do
-      # The migrator reads and writes on one connection, so it gets its own.
-      {:ok, migrator} = Repo.start_link(name: nil, database: path, pool_size: 1, log: false)
-      Repo.put_dynamic_repo(migrator)
+    setup do
       :ok = Ecto.Migrator.up(Repo, 1, AddOban, log: false)
-      Repo.put_dynamic_repo(Repo)
-      Supervisor.stop(migrator)
-
       oban = Module.concat(__MODULE__, Oban)
 
       start_supervised!(
@@ -200,6 +253,29 @@ defmodule Ontic.Repo.PoolTest do
       end
 
       assert Repo.aggregate(Oban.Job, :count) == 20
+    end
+
+    test "cancels only the jobs it read", %{oban: oban} do
+      Oban.insert!(oban, Job.new(%{repo: "a"}))
+      after_next_read(fn -> Oban.insert!(oban, Job.new(%{repo: "b"})) end)
+
+      assert {:ok, 1} = Oban.cancel_all_jobs(oban, Oban.Job)
+      assert %{state: "available"} = between()
+
+      assert Repo.all(from j in Oban.Job, order_by: j.id, select: j.state) ==
+               ~w(cancelled available)
+    end
+
+    test "deletes no job that a queue claims meanwhile", %{oban: oban} do
+      for delete <- [&Oban.delete_job/2, &Oban.delete_all_jobs(&1, where(Oban.Job, id: ^&2.id))] do
+        job = Oban.insert!(oban, Job.new(%{repo: "a"}))
+        after_next_read(fn -> Repo.update_all(Oban.Job, set: [state: "executing"]) end)
+        delete.(oban, job)
+
+        # The claim comes after the delete, so it finds no job.
+        assert {0, nil} = between()
+        refute Repo.exists?(Oban.Job)
+      end
     end
 
     test "runs a queue and keeps a job inside its caller's transaction", %{oban: oban} do

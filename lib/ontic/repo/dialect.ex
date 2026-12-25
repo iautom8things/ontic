@@ -7,7 +7,9 @@ defmodule Ontic.Repo.Dialect do
 
   Each form has a Postgres and a SQLite text, and a build uses the one for its
   `:db` setting. On SQLite, letter case folds for ASCII only, sums of fractions
-  are floats, and JSON is text.
+  are floats, and JSON is text. So the text of a nested JSON value has other
+  spacing there, and a very large or small number may read `1.0e-7` where
+  Postgres writes it out.
 
   `mix ontic.lint.literals` counts the Postgres-only SQL left outside this
   module.
@@ -108,14 +110,23 @@ defmodule Ontic.Repo.Dialect do
     "lower(replace(replace(replace(#{spaced}, ' ', char(1, 2)), char(2, 1), ''), char(1, 2), ' '))"
   end
 
-  @doc "Whether a list column and `ids` share an item. Give `ids` the column's type."
+  @doc """
+  Whether a list column and `ids` share an item. Give `ids` the column's type.
+  Null when either is null.
+  """
   defmacro overlaps(list, ids) do
     pick(__CALLER__,
       postgres: quote(do: fragment("(? && ?)", unquote(list), unquote(ids))),
+      # Ecto may store a null list or map as the JSON text `null`, so test the type.
       sqlite:
         quote do
           fragment(
-            "(EXISTS (SELECT 1 FROM json_each(?) a JOIN json_each(?) b ON a.value = b.value))",
+            """
+            (CASE WHEN json_type(?) = 'array' AND json_type(?) = 'array' THEN
+              EXISTS (SELECT 1 FROM json_each(?) a JOIN json_each(?) b ON a.value = b.value) END)
+            """,
+            unquote(list),
+            unquote(ids),
             unquote(list),
             unquote(ids)
           )
@@ -194,7 +205,12 @@ defmodule Ontic.Repo.Dialect do
     )
   end
 
-  @doc "Whether a JSON object holds each key of `part` with the same value. Give `part` the type `:map`."
+  @doc """
+  Whether a JSON object holds each key of `part` with the same value. Give
+  `part` the type `:map`, with only strings, booleans, nulls and numbers in it.
+  Postgres also finds a part of a nested value, and SQLite compares an integer
+  over 64 bits as a float. Null when either is null.
+  """
   defmacro json_has(object, part) do
     pick(__CALLER__,
       postgres: quote(do: fragment("(? @> ?)", unquote(object), unquote(part))),
@@ -202,12 +218,14 @@ defmodule Ontic.Repo.Dialect do
         quote do
           fragment(
             """
-            (NOT EXISTS (
+            (CASE WHEN json_type(?) = 'object' AND json_type(?) = 'object' THEN NOT EXISTS (
               SELECT 1 FROM json_each(?) p WHERE NOT EXISTS (
                 SELECT 1 FROM json_each(?) o
                 WHERE o.key = p.key AND o.value IS p.value
-                  AND replace(o.type, 'real', 'integer') = replace(p.type, 'real', 'integer'))))
+                  AND replace(o.type, 'real', 'integer') = replace(p.type, 'real', 'integer'))) END)
             """,
+            unquote(object),
+            unquote(part),
             unquote(part),
             unquote(object)
           )
@@ -285,8 +303,9 @@ defmodule Ontic.Repo.Dialect do
         sqlite: """
         json_each((
           SELECT json_group_array(CASE WHEN i.type IN ('true', 'false') THEN i.type
-                                       WHEN i.type = 'null' THEN NULL
-                                       ELSE CAST(i.value AS TEXT) END)
+                                       WHEN i.type IN ('integer', 'real')
+                                         THEN (i.json -> i.fullkey) || ''
+                                       ELSE i.value END)
           FROM json_each(CASE json_type(?) WHEN 'array' THEN ? ELSE json_array(json(?)) END) i))
         """
       )

@@ -276,8 +276,11 @@ decisions:
     shall read back with the type it was written with, so the text 123 never
     becomes a number, and a value stored by an earlier release reads the same.
     Each Ontic.Repo.Dialect form shall give the same value for the same input on
-    Postgres and on SQLite, except that SQLite folds letter case for ASCII only
-    and adds fractions as floats.
+    Postgres and on SQLite, with these exceptions. SQLite folds letter case for
+    ASCII only and adds fractions as floats. The text of a nested JSON value may
+    differ in spacing, and the text of a very large or small number in notation.
+    json_has gives the same value only for a part without nested values and
+    without integers over 64 bits.
   priority: must
   stability: evolving
 - id: ontic.platform.database_setting
@@ -295,15 +298,19 @@ decisions:
   statement: >-
     Ontic.Repo.Pool shall give a SQLite repo one connection that writes and
     several that only read. Each insert, update, delete and transaction shall
-    wait its turn for the writer, outside SQLite, while reads go on. SQL sent
+    wait its turn for the writer, outside SQLite, while reads go on. It may wait
+    about a minute before it is refused, on top of its own timeout. SQL sent
     with Repo.query shall be refused when it writes without `write: true`, and a
-    transaction with `write: false` shall use a reader.
+    transaction with `write: false` shall use a reader. Ecto's migrator shall
+    work on this pool, except for schema changes outside a transaction.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_unique_jobs
   statement: >-
     On SQLite, Oban shall insert each job through Ontic.Oban.LiteEngine in one
-    write transaction, so that unique jobs asked for at once give one row.
+    write transaction, so that unique jobs asked for at once give one row. It
+    shall cancel and delete jobs in one write transaction too, so that no queue
+    claims a job between the read and the write.
   priority: must
   stability: evolving
 - id: ontic.platform.reference_checks

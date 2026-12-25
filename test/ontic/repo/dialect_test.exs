@@ -171,6 +171,11 @@ defmodule Ontic.Repo.DialectTest do
         assert @repo.one(from j in json(value), select: boolean(json_has(j.v, type(^part, :map)))) ==
                  held
       end
+
+      for {value, part} <- [{nil, %{}}, {nil, %{"a" => 1}}, {%{"a" => 1}, nil}] do
+        assert @repo.one(from j in json(value), select: boolean(json_has(j.v, type(^part, :map)))) ==
+                 nil
+      end
     end
 
     test "on #{db}, merges one level of keys and keeps a null" do
@@ -208,7 +213,7 @@ defmodule Ontic.Repo.DialectTest do
 
     test "on #{db}, gives a row per item of a json list, and one for any other value" do
       value = %{
-        "list" => ["a", 2, 1.5, nil, true, "[1]"],
+        "list" => ["a", 2, 1.5, nil, true, "[1]", 12_345_678_901_234_567_890],
         "one" => "b",
         "looks" => ~S(["x"]),
         "number" => 4,
@@ -233,6 +238,7 @@ defmodule Ontic.Repo.DialectTest do
                  {"list", nil},
                  {"list", "true"},
                  {"list", "[1]"},
+                 {"list", "12345678901234567890"},
                  {"looks", ~S(["x"])},
                  {"number", "4"},
                  {"one", "b"}
@@ -251,6 +257,15 @@ defmodule Ontic.Repo.DialectTest do
                  from l in list,
                    select: boolean(overlaps(l.ids, type(^ids, {:array, Ecto.UUID})))
                ) == shared
+      end
+
+      for {ids, others} <- [{nil, [a]}, {[a], nil}] do
+        nulls = row(ids: {ids, {:array, Ecto.UUID}})
+
+        assert @repo.one(
+                 from l in nulls,
+                   select: boolean(overlaps(l.ids, type(^others, {:array, Ecto.UUID})))
+               ) == nil
       end
 
       for {items, first} <- [
