@@ -28,6 +28,7 @@ defmodule Ontic.Backfill.Tail do
   words each.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [contains: 2]
 
   alias Ontic.{Archive, Repo}
   alias Ontic.Archive.ArchiveFile
@@ -47,7 +48,7 @@ defmodule Ontic.Backfill.Tail do
   def parts(project_id, {host, harness, profile, id}) do
     Repo.all(
       from f in ArchiveFile,
-        where: f.project_id == ^project_id and like(f.name, ^"%__#{id}%"),
+        where: f.project_id == ^project_id and contains(f.name, ^"__#{id}"),
         select: {f.name, f.size, f.path, f.sha256}
     )
     |> Enum.flat_map(fn {name, size, path, sha} ->

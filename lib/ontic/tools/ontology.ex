@@ -14,6 +14,7 @@ defmodule Ontic.Tools.Ontology do
   @behaviour Ontic.Tools
 
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [json_text: 2]
   import Ontic.Tools.Schema
 
   alias Ontic.{Ledger, Ontology, People, Pending, Projects, Repo, Repos}
@@ -611,7 +612,7 @@ defmodule Ontic.Tools.Ontology do
         where:
           i.kind == :report and i.status == :open and
             fragment("?->>'session_id' = ?", i.refs, ^session_id) and
-            fragment("?->>'turn' = ?", i.refs, ^Integer.to_string(turn)),
+            json_text(i.refs, "turn") == ^Integer.to_string(turn),
         limit: 1
     )
   end

@@ -108,7 +108,7 @@ defmodule Ontic.Backfill.Reconcile do
       from j in Oban.Job,
         where:
           j.queue == @queue and j.state in @incomplete and
-            fragment("?->>'chunk_id' = ?::text", j.args, parent_as(:chunk).id)
+            fragment("?->>'chunk_id'", j.args) == type(parent_as(:chunk).id, :string)
 
     from c in Chunk,
       as: :chunk,

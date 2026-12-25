@@ -185,7 +185,7 @@ defmodule Ontic.Artifacts do
   defp scoped(scope) do
     from n in Node,
       where: n.kind_key == "artifact" and is_nil(n.retired_at),
-      where: not fragment("jsonb_exists(?, 'hold')", n.props),
+      where: fragment("?->'hold' IS NULL", n.props),
       where: ^member(scope)
   end
 
@@ -550,7 +550,7 @@ defmodule Ontic.Artifacts do
     Repo.one(
       from n in Node,
         where: n.id == ^uuid and n.kind_key == "artifact" and is_nil(n.retired_at),
-        where: not fragment("jsonb_exists(?, 'hold')", n.props),
+        where: fragment("?->'hold' IS NULL", n.props),
         select: n.props
     )
   end

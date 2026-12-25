@@ -2480,7 +2480,7 @@ defmodule Ontic.Ontology do
           where:
             f.replaced_by_id == ^fact.id and is_nil(f.retired_at) and f.status == :replaced and
               (is_nil(f.end_reason) or f.end_reason != :merged),
-          order_by: [asc: f.valid_from, asc: f.inserted_at]
+          order_by: [asc_nulls_last: f.valid_from, asc: f.inserted_at]
       )
 
     restored = if standing?, do: stand_again!(earlier), else: hand_on!(earlier, fact)
@@ -3143,7 +3143,7 @@ defmodule Ontic.Ontology do
         from f in Fact,
           where:
             f.subject_id == ^subject_id and f.predicate == ^predicate and is_nil(f.retired_at),
-          order_by: [asc: f.valid_from, asc: f.inserted_at],
+          order_by: [asc_nulls_last: f.valid_from, asc: f.inserted_at],
           preload: [:object_node]
       )
 
@@ -4000,7 +4000,7 @@ defmodule Ontic.Ontology do
           on: s.id == fs.source_id,
           where: fs.fact_id == ^fact.id,
           order_by: [asc: fs.inserted_at],
-          select: %{source: s, excerpt: fs.excerpt, gone: not is_nil(s.gone_at)}
+          select: %{source: s, excerpt: fs.excerpt, gone: boolean(not is_nil(s.gone_at))}
         )
         |> Repo.all()
 

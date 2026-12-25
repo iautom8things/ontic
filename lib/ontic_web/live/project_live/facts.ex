@@ -159,7 +159,7 @@ defmodule OnticWeb.ProjectLive.Facts do
       on: s.id == fs.source_id,
       where: s.kind != :harness_turn,
       group_by: fs.fact_id,
-      having: fragment("bool_and(? IS NOT NULL)", s.gone_at),
+      having: count(s.id) == count(s.gone_at),
       select: %{fact_id: fs.fact_id}
   end
 
@@ -173,7 +173,7 @@ defmodule OnticWeb.ProjectLive.Facts do
       on: p.id == s.project_id,
       where: s.kind != :harness_turn and p.domain == :work,
       group_by: fs.fact_id,
-      having: fragment("bool_and(? IS NOT NULL)", s.gone_at),
+      having: count(s.id) == count(s.gone_at),
       select: %{fact_id: fs.fact_id}
   end
 
@@ -335,13 +335,10 @@ defmodule OnticWeb.ProjectLive.Facts do
       on:
         k.key ==
           fragment(
-            "CASE WHEN ? <> ALL(?) THEN ? WHEN ? IS NOT NULL AND ? <> ALL(?) THEN ? ELSE ? END",
-            s.id,
-            type(^node_ids, {:array, Ecto.UUID}),
+            "CASE WHEN ? THEN ? WHEN ? THEN ? ELSE ? END",
+            s.id not in ^node_ids,
             s.kind_key,
-            o.id,
-            o.id,
-            type(^node_ids, {:array, Ecto.UUID}),
+            not is_nil(o.id) and o.id not in ^node_ids,
             o.kind_key,
             s.kind_key
           )
@@ -351,7 +348,7 @@ defmodule OnticWeb.ProjectLive.Facts do
     dynamic(
       [kind: k],
       fragment(
-        "coalesce(?::jsonb ->> ?, ?::jsonb ->> ?)",
+        "coalesce(? ->> ?, ? ->> ?)",
         type(^@reference_sections, :map),
         k.key,
         type(^@families, :map),
@@ -489,10 +486,8 @@ defmodule OnticWeb.ProjectLive.Facts do
       from(r in subquery(ranked),
         where:
           r.place <=
-            fragment(
-              "coalesce((?::jsonb ->> ?)::integer, ?)",
-              type(^limits, :map),
-              r.section,
+            coalesce(
+              type(fragment("(? ->> ?)", type(^limits, :map), r.section), :integer),
               ^@section_start
             ),
         select: %{id: r.id, section: r.section}

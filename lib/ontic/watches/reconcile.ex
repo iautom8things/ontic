@@ -13,6 +13,7 @@ defmodule Ontic.Watches.Reconcile do
     * then it marks watches ready, and ticks stop snoozing.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [greatest: 2]
 
   require Logger
 
@@ -106,7 +107,7 @@ defmodule Ontic.Watches.Reconcile do
             set: [
               state: "available",
               scheduled_at: ^now,
-              attempt: fragment("GREATEST(? - 1, 0)", j.attempt)
+              attempt: greatest(j.attempt - 1, 0)
             ]
           ]
         ),
@@ -126,7 +127,7 @@ defmodule Ontic.Watches.Reconcile do
       from j in Oban.Job,
         where:
           j.worker == ^inspect(WatchTick) and j.state in @incomplete and
-            fragment("?->>'watch_id' = ?::text", j.args, parent_as(:watch).id)
+            fragment("?->>'watch_id'", j.args) == type(parent_as(:watch).id, :string)
 
     jobless =
       Repo.all(from w in Watch, as: :watch, where: w.status == :active and not exists(waiting))

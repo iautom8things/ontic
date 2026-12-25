@@ -1,6 +1,7 @@
 defmodule Ontic.Watches.Governance do
   @moduledoc "Reserves a repeating wake under the daily cap and records its outcome."
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [json_text: 2]
 
   require Logger
 
@@ -232,7 +233,7 @@ defmodule Ontic.Watches.Governance do
         j.worker == ^inspect(WatchTick) and
           j.state in ["available", "scheduled", "executing", "retryable"] and
           fragment("?->>'watch_id'", j.args) == ^watch.id and
-          fragment("?->>'pending_run'", j.args) == ^to_string(watch.runs_count + 1)
+          json_text(j.args, "pending_run") == ^to_string(watch.runs_count + 1)
   end
 
   def clear_pending(watch) do
@@ -260,7 +261,9 @@ defmodule Ontic.Watches.Governance do
 
   defp pending_recipient(watch) do
     Repo.one(
-      from j in pending_jobs(watch), select: fragment("?->'pending_session'", j.args), limit: 1
+      from j in pending_jobs(watch),
+        select: type(fragment("(?->'pending_session')", j.args), :map),
+        limit: 1
     )
   end
 

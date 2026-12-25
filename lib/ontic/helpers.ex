@@ -443,7 +443,7 @@ defmodule Ontic.Helpers do
   defp pending_answers do
     from s in Session,
       join: audit in "change_rows",
-      on: audit.table_name == "sessions" and audit.row_id == fragment("?::text", s.id),
+      on: audit.table_name == "sessions" and audit.row_id == type(s.id, :string),
       left_join: receipt in Inbox.Row,
       on: receipt.message_id == fragment("?->>'answer_message_id'", audit.old),
       where:

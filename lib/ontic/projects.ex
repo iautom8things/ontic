@@ -23,6 +23,7 @@ defmodule Ontic.Projects do
   """
   import Ecto.Query, only: [from: 2]
   import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
+  import Ontic.Repo.Dialect, only: [current_change_id: 0]
 
   alias Ontic.{Agents, Autonomy, Domains, Instances, Ledger, Ontology, Pending, Repo}
   alias Ontic.Agents.{Agent, Version}
@@ -32,6 +33,7 @@ defmodule Ontic.Projects do
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Gate.Rows, as: GateRows
   alias Ontic.Sessions.Session
+  alias Ontic.Spaces.Space
 
   # The agent-writable text fields, screened before they are stored.
   @texts [:name, :slug, :workdir, :description]
@@ -107,6 +109,7 @@ defmodule Ontic.Projects do
     with {:ok, project} <-
            changeset
            |> Ecto.Changeset.change(Map.put(Map.take(texts, @texts), :node_id, node_id))
+           |> check_references(nil)
            |> Repo.insert(),
          {:ok, project} <- attach_node(project, node_id) do
       # Ontic's own model describes it (ontic.house.req.jobs).
@@ -171,7 +174,7 @@ defmodule Ontic.Projects do
   defp owner_change? do
     Repo.exists?(
       from c in Change,
-        where: c.id == fragment("NULLIF(current_setting(?, true), '')::uuid", "ontic.change_id"),
+        where: c.id == current_change_id(),
         where: by_owner?(c.actor_kind)
     )
   end
@@ -424,6 +427,7 @@ defmodule Ontic.Projects do
          {:ok, updated} <-
            changeset
            |> Ecto.Changeset.change(Map.take(change.texts, @texts))
+           |> check_references(previous)
            |> Repo.update(),
          :ok <- sync_node(updated, changeset) do
       if previous, do: Impact.project_changed(previous, updated, change.id)
@@ -463,6 +467,21 @@ defmodule Ontic.Projects do
         {:ok, updated}
       end
     end
+  end
+
+  # `previous` is the row as it stands when the domain changes, so a space it
+  # joined since the changeset was made is checked too.
+  defp check_references(changeset, previous) do
+    domain = Ecto.Changeset.get_field(changeset, :domain)
+    space_id = Ecto.Changeset.get_change(changeset, :space_id, previous && previous.space_id)
+
+    changeset
+    |> Repo.check_reference(
+      :repo_node_id,
+      Node,
+      Ecto.Changeset.get_change(changeset, :repo_node_id)
+    )
+    |> Repo.check_reference(:space_id, from(s in Space, where: s.domain == ^domain), space_id)
   end
 
   @labels %{

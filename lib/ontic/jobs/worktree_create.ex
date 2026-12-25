@@ -62,7 +62,7 @@ defmodule Ontic.Jobs.WorktreeCreate do
       from j in Oban.Job,
         where:
           j.worker == ^worker and j.state in @incomplete and
-            fragment("?->>'thread_id' = ?::text", j.args, parent_as(:thread).id)
+            fragment("?->>'thread_id'", j.args) == type(parent_as(:thread).id, :string)
 
     orphaned =
       Repo.all(

@@ -32,6 +32,7 @@ defmodule Ontic.PrWatcher do
   bodies, review bodies, or comments.
   """
   import Ecto.Query, only: [from: 2, limit: 2, order_by: 3, select: 3]
+  import Ontic.Repo.Dialect, only: [greatest: 2]
 
   alias Ontic.{Agents, Domains, Repo, Spaces, Threads, Watches, Workers}
   alias Ontic.Agents.Agent
@@ -600,7 +601,7 @@ defmodule Ontic.PrWatcher do
             set: [
               state: "available",
               scheduled_at: ^now,
-              attempt: fragment("GREATEST(? - 1, 0)", j.attempt)
+              attempt: greatest(j.attempt - 1, 0)
             ]
           ]
         ),

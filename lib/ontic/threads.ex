@@ -916,7 +916,10 @@ defmodule Ontic.Threads do
     rows =
       if chain in [[], [id]],
         do: [session],
-        else: Repo.all(from s in Session, where: s.id in ^chain, order_by: [asc: s.started_at])
+        else:
+          Repo.all(
+            from s in Session, where: s.id in ^chain, order_by: [asc_nulls_last: s.started_at]
+          )
 
     case rows do
       [oldest | _] when top? -> changes(List.wrap(before(oldest)) ++ rows)

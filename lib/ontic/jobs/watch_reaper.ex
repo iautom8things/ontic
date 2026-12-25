@@ -28,7 +28,7 @@ defmodule Ontic.Jobs.WatchReaper do
       from s in Session,
         where:
           s.last_visit_at > ^cutoff and
-            fragment("?::text", s.thread_id) == parent_as(:watch).target_id
+            type(s.thread_id, :string) == parent_as(:watch).target_id
 
     stale =
       from w in Watch,

@@ -301,7 +301,7 @@ defmodule Ontic.Workers.Handoffs do
         where:
           s.kind == :worker and s.project_id == ^worker.project_id and
             s.ticket_ref == ^worker.ticket_ref,
-        order_by: [desc: s.inserted_at, desc: s.started_at],
+        order_by: [desc: s.inserted_at, desc_nulls_first: s.started_at],
         limit: 1
     )
   end

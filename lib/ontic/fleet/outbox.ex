@@ -24,6 +24,7 @@ defmodule Ontic.Fleet.Outbox do
   use Ontic, :schema
 
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [json_text: 2]
 
   require Logger
 
@@ -426,7 +427,7 @@ defmodule Ontic.Fleet.Outbox do
             h.session_id == ^row.sender_session_id,
         where: fragment("?->>'message_id'", h.payload) == ^row.message_id,
         where: fragment("?->>'target_domain'", h.payload) == "personal",
-        where: fragment("?->>'crosses_project'", h.payload) == "true"
+        where: json_text(h.payload, "crosses_project") == "true"
     )
   end
 

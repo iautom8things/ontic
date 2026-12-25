@@ -40,6 +40,7 @@ defmodule OnticWeb.DomainFocus do
   use OnticWeb, :live_component
 
   import Ecto.Query, only: [from: 2, union_all: 2]
+  import Ontic.Repo.Dialect, only: [boolean: 1]
 
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Attention.Row
@@ -452,12 +453,12 @@ defmodule OnticWeb.DomainFocus do
         from p in Project,
           where: p.id in ^project_ids,
           select: %{
-            kind: fragment("'project'::text"),
+            kind: type(^"project", :string),
             id: p.id,
-            slug: fragment("NULL::text"),
-            domain: fragment("?::text", p.domain),
+            slug: type(^nil, :string),
+            domain: type(p.domain, :string),
             space_id: p.space_id,
-            has_project: fragment("true")
+            has_project: boolean(true)
           }
       end)
       |> maybe_append_branch(session_ids != [], fn ->
@@ -466,12 +467,12 @@ defmodule OnticWeb.DomainFocus do
           on: p.id == s.project_id,
           where: s.id in ^session_ids,
           select: %{
-            kind: fragment("'session'::text"),
+            kind: type(^"session", :string),
             id: s.id,
-            slug: fragment("NULL::text"),
-            domain: fragment("?::text", s.domain),
+            slug: type(^nil, :string),
+            domain: type(s.domain, :string),
             space_id: p.space_id,
-            has_project: not is_nil(p.id)
+            has_project: boolean(not is_nil(p.id))
           }
       end)
       |> maybe_append_branch(agent_ids != [], fn ->
@@ -486,17 +487,18 @@ defmodule OnticWeb.DomainFocus do
           on: d.harness == v.harness and d.profile == v.profile,
           where: a.id in ^agent_ids,
           select: %{
-            kind: fragment("'agent'::text"),
+            kind: type(^"agent", :string),
             id: a.id,
             slug: a.slug,
             domain:
-              fragment(
-                "COALESCE(?::text, ?::text, CASE WHEN ? = ANY(?) THEN NULL WHEN ?::text = 'personal' THEN 'personal' ELSE NULL END)",
-                p.domain,
-                l.domain,
-                a.slug,
-                ^@own_agents,
-                d.domain
+              type(
+                fragment(
+                  "COALESCE(?, ?, CASE WHEN ? THEN 'personal' END)",
+                  p.domain,
+                  l.domain,
+                  a.slug not in ^@own_agents and d.domain == :personal
+                ),
+                :string
               ),
             space_id:
               type(
@@ -509,7 +511,7 @@ defmodule OnticWeb.DomainFocus do
                 ),
                 :binary_id
               ),
-            has_project: not is_nil(p.domain) or not is_nil(l.domain)
+            has_project: boolean(not is_nil(p.domain) or not is_nil(l.domain))
           }
       end)
 

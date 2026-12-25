@@ -19,6 +19,7 @@ defmodule Ontic.Workers.Tickets do
   `:repo`, `:worktree_root` and `:project` (a slug) for a board.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [contains: 2, starts_with: 2]
 
   require Logger
 
@@ -237,13 +238,15 @@ defmodule Ontic.Workers.Tickets do
       legacy_project(ordered, board)
   end
 
+  # The folders `Path.expand/1` could change: a relative one, or one with an
+  # empty, `.` or `..` part. A dot folder comes too, which
+  # the exact match has ruled out by now.
   defp legacy_project(ordered, board) do
     Repo.all(
       from p in ordered,
         where:
-          not like(p.workdir, "/%") or like(p.workdir, "%/") or like(p.workdir, "%//%") or
-            like(p.workdir, "%/./%") or like(p.workdir, "%/../%") or
-            like(p.workdir, "%/.") or like(p.workdir, "%/..")
+          not starts_with(p.workdir, "/") or contains(fragment("? || '/'", p.workdir), "//") or
+            contains(p.workdir, "/.")
     )
     |> Enum.find(&(Path.expand(&1.workdir) == board))
   end

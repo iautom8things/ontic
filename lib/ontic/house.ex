@@ -25,6 +25,7 @@ defmodule Ontic.House do
       snoozes until midnight once today's runs reach the cap.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [greatest: 2]
 
   require Logger
 
@@ -296,7 +297,7 @@ defmodule Ontic.House do
                 set: [
                   state: "available",
                   scheduled_at: ^now,
-                  attempt: fragment("GREATEST(? - 1, 0)", j.attempt)
+                  attempt: greatest(j.attempt - 1, 0)
                 ]
               ]
             ),
@@ -886,7 +887,7 @@ defmodule Ontic.House do
       Repo.all(
         from s in Session,
           where: s.thread_id == ^thread.id and s.kind == :chat and not is_nil(s.pointer),
-          order_by: [desc: s.started_at],
+          order_by: [desc_nulls_first: s.started_at],
           limit: 3,
           select: s.id
       )

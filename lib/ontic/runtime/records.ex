@@ -11,10 +11,12 @@ defmodule Ontic.Runtime.Records do
   session, never prompt, reply, thinking or tool text.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [json_sums: 4]
 
   alias Ontic.Agents.Presence
   alias Ontic.Compat.LegacyOwner
   alias Ontic.Repo
+  alias Ontic.Repo.Dialect
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.{Asks, Launch}
   alias Ontic.Sessions.{Session, Turn}
@@ -140,8 +142,8 @@ defmodule Ontic.Runtime.Records do
       "turn_tools",
       [
         %{
-          id: Ecto.UUID.dump!(Ecto.UUID.generate(version: 7)),
-          session_id: Ecto.UUID.dump!(session.id),
+          id: Dialect.stored_id(Ecto.UUID.generate(version: 7)),
+          session_id: Dialect.stored_id(session.id),
           turn_seq: seq,
           tools: tools,
           inserted_at: now,
@@ -280,17 +282,7 @@ defmodule Ontic.Runtime.Records do
           where: s.id == ^id,
           update: [
             set: [
-              usage:
-                fragment(
-                  """
-                  (SELECT coalesce(jsonb_object_agg(u.key, u.total), '{}'::jsonb)
-                   FROM (SELECT e.key, sum(e.value::numeric) AS total
-                         FROM turns t CROSS JOIN jsonb_each(t.usage) e
-                         WHERE t.session_id = ? AND jsonb_typeof(e.value) = 'number'
-                         GROUP BY e.key) u)
-                  """,
-                  s.id
-                ),
+              usage: json_sums("t.usage", "turns t", "t.session_id = ?", [s.id]),
               updated_at: ^DateTime.utc_now()
             ]
           ]

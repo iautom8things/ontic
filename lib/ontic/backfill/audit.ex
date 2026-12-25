@@ -13,6 +13,10 @@ defmodule Ontic.Backfill.Audit do
       predicate whose value_text trigram similarity is at least 0.8, each a
       proposed merge in the digest.
   """
+  import Ecto.Query, only: [from: 2, subquery: 1]
+  import Ontic.Repo.Dialect, only: [squeezed: 1]
+
+  alias Ontic.Ontology.{Fact, LinkKind}
   alias Ontic.Repo
 
   @threshold 0.8
@@ -29,68 +33,81 @@ defmodule Ontic.Backfill.Audit do
   """
   @spec run(String.t()) :: map()
   def run(project_id) do
-    id = Ecto.UUID.dump!(project_id)
-
     %{
-      exact_duplicates: exact(id),
-      unapproved_predicates: unapproved(id),
-      near_duplicates: near(id)
+      exact_duplicates: exact(project_id),
+      unapproved_predicates: unapproved(project_id),
+      near_duplicates: near(project_id)
     }
   end
 
-  defp exact(id) do
-    %{rows: rows} =
-      Repo.query!(
-        """
-        SELECT array_agg(f.id::text ORDER BY f.inserted_at)
-        FROM facts f
-        WHERE f.project_id = $1 AND f.retired_at IS NULL AND f.status <> 'replaced'
-        GROUP BY f.subject_id, f.predicate,
-                 coalesce(f.object_node_id::text,
-                          lower(regexp_replace(btrim(f.value_text), '\\s+', ' ', 'g')))
-        HAVING count(*) > 1
-        """,
-        [id]
-      )
+  # The keys are compared in the database, so only duplicates are loaded.
+  defp exact(project_id) do
+    keyed =
+      from f in standing(project_id),
+        select: %{
+          id: f.id,
+          inserted_at: f.inserted_at,
+          subject_id: f.subject_id,
+          predicate: f.predicate,
+          key: coalesce(type(f.object_node_id, :string), squeezed(f.value_text))
+        }
 
-    Enum.map(rows, &hd/1)
+    counted =
+      from f in subquery(keyed),
+        windows: [same: [partition_by: [f.subject_id, f.predicate, f.key]]],
+        select: %{
+          id: f.id,
+          inserted_at: f.inserted_at,
+          subject_id: f.subject_id,
+          predicate: f.predicate,
+          key: f.key,
+          count: over(count(f.id), :same)
+        }
+
+    Repo.all(
+      from f in subquery(counted),
+        where: f.count > 1,
+        order_by: [asc: f.inserted_at],
+        select: {{f.subject_id, f.predicate, f.key}, f.id}
+    )
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Map.values()
   end
 
-  defp unapproved(id) do
-    %{rows: rows} =
-      Repo.query!(
-        """
-        SELECT f.id::text, f.predicate
-        FROM facts f
-        WHERE f.project_id = $1 AND f.retired_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM link_kinds k WHERE k.key = f.predicate AND k.status = 'approved')
-        """,
-        [id]
-      )
-
-    Enum.map(rows, fn [fact_id, predicate] -> %{fact_id: fact_id, predicate: predicate} end)
+  defp standing(project_id) do
+    from f in Fact,
+      where: f.project_id == ^project_id and is_nil(f.retired_at) and f.status != :replaced
   end
 
-  defp near(id) do
-    %{rows: rows} =
-      Repo.query!(
-        """
-        SELECT a.id::text, b.id::text, similarity(a.value_text, b.value_text)::float
-        FROM facts a
-        JOIN facts b
-          ON b.subject_id = a.subject_id AND b.predicate = a.predicate AND a.id < b.id
-        WHERE a.project_id = $1 AND b.project_id = $1
-          AND a.retired_at IS NULL AND b.retired_at IS NULL
-          AND a.status <> 'replaced' AND b.status <> 'replaced'
-          AND a.value_text IS NOT NULL AND b.value_text IS NOT NULL
-          AND similarity(a.value_text, b.value_text) >= $2
-        ORDER BY 3 DESC
-        """,
-        [id, @threshold]
-      )
+  defp unapproved(project_id) do
+    approved =
+      from k in LinkKind, where: k.key == parent_as(:fact).predicate and k.status == :approved
 
-    Enum.map(rows, fn [a, b, similarity] ->
-      %{a: a, b: b, similarity: Float.round(similarity, 2)}
-    end)
+    Repo.all(
+      from f in Fact,
+        as: :fact,
+        where: f.project_id == ^project_id and is_nil(f.retired_at) and not exists(approved),
+        select: %{fact_id: f.id, predicate: f.predicate}
+    )
+  end
+
+  defp near(project_id) do
+    pairs =
+      from a in standing(project_id),
+        join: b in subquery(standing(project_id)),
+        on: b.subject_id == a.subject_id and b.predicate == a.predicate and a.id < b.id,
+        where: not is_nil(a.value_text) and not is_nil(b.value_text),
+        select: %{
+          a: a.id,
+          b: b.id,
+          similarity: type(fragment("similarity(?, ?)", a.value_text, b.value_text), :float)
+        }
+
+    Repo.all(
+      from p in subquery(pairs),
+        where: p.similarity >= ^@threshold,
+        order_by: [desc: p.similarity]
+    )
+    |> Enum.map(&%{&1 | similarity: Float.round(&1.similarity, 2)})
   end
 end

@@ -262,13 +262,25 @@ decisions:
   stability: evolving
 - id: ontic.platform.portable_sql
   statement: >-
-    The ontology, ledger and timeline reads shall use plain Ecto, or
-    Ontic.Repo.Dialect where databases share no SQL, except for search, near
-    matches, the ledger's triggers and its change setting. They shall return
+    Queries in lib shall use plain Ecto, or Ontic.Repo.Dialect where databases
+    share no SQL, except for search, near matches, locks, the ledger's triggers
+    and its change setting. Raw SQL that every database reads, such as a
+    savepoint or the health check's probes, may stay. A query shall return
     true or false for a condition, text ids, lists and old values in their
-    column's type, and match a fixed prefix by its letter case. A fact value
+    column's type, and match a fixed prefix by its letter case. It shall say
+    where nulls sort when it orders by a column that can be null, and compare a
+    JSON number or boolean as text only through the Dialect. A fact value
     shall read back with the type it was written with, so the text 123 never
     becomes a number, and a value stored by an earlier release reads the same.
+  priority: must
+  stability: evolving
+- id: ontic.platform.reference_checks
+  statement: >-
+    A thread group member and a project whose group, agent, thread, repo node
+    or space does not exist shall be refused before the write, with the
+    changeset error the foreign key gives. A rescue that falls back on a failed
+    query, or tells one failure from another, shall name it through
+    Ontic.Repo.Dialect.
   priority: must
   stability: evolving
 - id: ontic.platform.postgres_sql_counts
@@ -1227,6 +1239,7 @@ decisions:
     - ontic.platform.slow_transactions
     - ontic.platform.after_commit
     - ontic.platform.portable_sql
+    - ontic.platform.reference_checks
     - ontic.platform.postgres_sql_counts
     - ontic.platform.paths_prod_layout
     - ontic.platform.test_roots_in_tmp

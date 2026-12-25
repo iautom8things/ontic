@@ -45,6 +45,7 @@ defmodule OnticWeb.Nav do
   """
 
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [query_error: 0]
 
   alias Ontic.Agents
   alias Ontic.Agents.Agent
@@ -500,7 +501,7 @@ defmodule OnticWeb.Nav do
       _ -> @no_pm_thread
     end
   rescue
-    _error in [Postgrex.Error, DBConnection.ConnectionError] -> "/chat/triage-pm"
+    _error in [query_error(), DBConnection.ConnectionError] -> "/chat/triage-pm"
   end
 
   @doc "The place with `key`, or nil."

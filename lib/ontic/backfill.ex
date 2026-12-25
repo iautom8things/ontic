@@ -66,6 +66,7 @@ defmodule Ontic.Backfill do
   listener announces it on `project:<id>`.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [boolean: 1, first_item: 2]
 
   alias Ontic.{Agents, Archive, Domains, Handover, Ledger, Pending, Repo, Sources, Stamp}
   alias Ontic.Backfill.{Audit, Chunk, Chunker, Digest, Headroom, Reader, Run}
@@ -232,7 +233,7 @@ defmodule Ontic.Backfill do
         from c in Chunk,
           where: c.run_id == ^run.id and c.source == :archive,
           distinct: true,
-          select: fragment("(?[1])->>'file_id'", c.items)
+          select: first_item(c.items, "file_id")
       )
 
     legacy =
@@ -801,7 +802,9 @@ defmodule Ontic.Backfill do
     from c in query,
       select_merge: %{
         marker:
-          fragment("(?[1]->>'file_id') IS NOT NULL AND (?[1]->>'id') IS NULL", c.items, c.items)
+          boolean(
+            not is_nil(first_item(c.items, "file_id")) and is_nil(first_item(c.items, "id"))
+          )
       }
   end
 

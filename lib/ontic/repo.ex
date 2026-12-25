@@ -176,6 +176,31 @@ defmodule Ontic.Repo do
     from r in subquery(ranked), where: r.place == 1, select: r.id
   end
 
+  @doc """
+  Refuses a valid changeset whose reference `field` holds an `id` that
+  `query` has no row for, with the error its `foreign_key_constraint/3` gives.
+  Not every database names the key that failed. The constraint still catches a
+  row deleted since on one that does.
+  """
+  @spec check_reference(Ecto.Changeset.t(), atom(), Ecto.Queryable.t(), String.t() | nil) ::
+          Ecto.Changeset.t()
+  def check_reference(%Ecto.Changeset{valid?: true} = changeset, field, query, id)
+      when is_binary(id) do
+    if exists?(from r in query, where: r.id == ^id) do
+      changeset
+    else
+      %{constraint: name, error_message: message} =
+        Enum.find(changeset.constraints, &(&1.type == :foreign_key and &1.field == field))
+
+      Ecto.Changeset.add_error(changeset, field, message,
+        constraint: :foreign,
+        constraint_name: name
+      )
+    end
+  end
+
+  def check_reference(changeset, _field, _query, _id), do: changeset
+
   defp scoped(key) do
     case Ontic.Env.async_owner() do
       nil -> key

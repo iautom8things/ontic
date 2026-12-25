@@ -33,7 +33,10 @@ defmodule Ontic.Agents.Presence do
   (`topic/0`, `announce/1`) once its record holds the new status, and the
   Shell hook reads the rows again (ontic.web.shell.req.live_rail).
   """
-  import Ecto.Query, only: [from: 2, recursive_ctes: 2, subquery: 1, union_all: 2, with_cte: 3]
+  import Ecto.Query,
+    only: [dynamic: 2, from: 2, recursive_ctes: 2, subquery: 1, union_all: 2, with_cte: 3]
+
+  import Ontic.Repo.Dialect, only: [boolean: 1, query_error: 0]
 
   alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Holds.Hold
@@ -732,16 +735,22 @@ defmodule Ontic.Agents.Presence do
   defp leads([]), do: {%{}, %{}, %{}, %{}}
 
   defp leads(ids) do
-    project_leads =
+    led =
       from p in Project,
         where: p.lead_agent_id in ^ids,
-        group_by: p.lead_agent_id,
+        windows: [
+          lead: [partition_by: p.lead_agent_id],
+          oldest: [partition_by: p.lead_agent_id, order_by: p.inserted_at]
+        ],
         select: %{
           lead_agent_id: p.lead_agent_id,
-          repo?: fragment("bool_or(? IS NOT NULL)", p.repo_key),
-          pinned?: fragment("bool_or(?)", p.rail_pinned),
-          name: fragment("(array_agg(? ORDER BY ?))[1]", p.name, p.inserted_at)
+          repo?: boolean(over(count(p.repo_key), :lead) > 0),
+          pinned?: boolean(over(filter(count(p.id), p.rail_pinned), :lead) > 0),
+          name: p.name,
+          place: over(row_number(), :oldest)
         }
+
+    project_leads = from p in subquery(led), where: p.place == 1
 
     agent_watches =
       from w in Ontic.Watches.Watch,
@@ -766,9 +775,9 @@ defmodule Ontic.Agents.Presence do
     projects =
       from pl in subquery(project_leads),
         left_join: aw in subquery(agent_watches),
-        on: aw.target_id == fragment("?::text", pl.lead_agent_id),
+        on: aw.target_id == type(pl.lead_agent_id, :string),
         left_join: apw in subquery(agent_pr_watches),
-        on: apw.target_ref == fragment("?::text", pl.lead_agent_id),
+        on: apw.target_ref == type(pl.lead_agent_id, :string),
         left_join: asc in subquery(agent_schedules),
         on: asc.agent_id == pl.lead_agent_id,
         select:
@@ -808,15 +817,15 @@ defmodule Ontic.Agents.Presence do
         left_join: p in Project,
         on: p.id == t.project_id,
         left_join: tm in subquery(thread_moves),
-        on: tm.thread_id == fragment("?::text", t.id),
+        on: tm.thread_id == type(t.id, :string),
         left_join: tw in subquery(thread_watches),
-        on: tw.target_id == fragment("?::text", t.id),
+        on: tw.target_id == type(t.id, :string),
         left_join: tpw in subquery(thread_pr_watches),
-        on: tpw.target_ref == fragment("?::text", t.id),
+        on: tpw.target_ref == type(t.id, :string),
         left_join: tsc in subquery(thread_schedules),
         on: tsc.thread_id == t.id,
         where: t.agent_id in ^ids and is_nil(t.archived_at),
-        order_by: [asc: t.inserted_at, asc: t.title],
+        order_by: [asc: t.inserted_at, asc_nulls_last: t.title],
         select:
           {t, p.name, coalesce(tm.cnt, 0),
            coalesce(tw.cnt, 0) + coalesce(tpw.cnt, 0) + coalesce(tsc.cnt, 0)}
@@ -844,7 +853,7 @@ defmodule Ontic.Agents.Presence do
         {%{}, %{}, %{}, %{}}
     end
   rescue
-    _error in [Postgrex.Error, DBConnection.ConnectionError] -> {%{}, %{}, %{}, %{}}
+    _error in [query_error(), DBConnection.ConnectionError] -> {%{}, %{}, %{}, %{}}
   end
 
   # The newest session of each canonical chat (no thread) and of each
@@ -1038,7 +1047,7 @@ defmodule Ontic.Agents.Presence do
       []
     end
   rescue
-    _error in [Postgrex.Error, DBConnection.ConnectionError] -> []
+    _error in [query_error(), DBConnection.ConnectionError] -> []
   end
 
   defp decorate_delegated(grouped, held) do
@@ -1234,7 +1243,18 @@ defmodule Ontic.Agents.Presence do
   # The counts, and with them what each thread's newest pending hold asks
   # (`ask_words/3`): one more column on the same statement.
   defp held_asks do
-    Repo.all(
+    thread = [
+      dynamic([h], h.agent_id),
+      dynamic([_h, s], s.kind),
+      dynamic([_h, s], s.ticket_ref),
+      dynamic([_h, s], s.thread_id),
+      dynamic([_h, _s, p], p.agent_id),
+      dynamic([_h, _s, p], p.kind),
+      dynamic([_h, _s, p], p.ticket_ref),
+      dynamic([_h, _s, p], p.thread_id)
+    ]
+
+    waiting =
       from h in Hold,
         left_join: s in Session,
         on: s.id == h.session_id,
@@ -1242,45 +1262,49 @@ defmodule Ontic.Agents.Presence do
         on: p.id == s.parent_session_id and s.kind == :helper,
         where: ^Hold.waiting(),
         where: h.kind in ^@hold_kinds,
-        group_by: [
-          h.agent_id,
-          s.kind,
-          s.ticket_ref,
-          s.thread_id,
-          p.agent_id,
-          p.kind,
-          p.ticket_ref,
-          p.thread_id
+        windows: [
+          thread: [partition_by: ^thread],
+          newest: [partition_by: ^thread, order_by: ^[desc: dynamic([h], h.inserted_at)]]
         ],
+        select: %{
+          id: h.id,
+          own_kind: s.kind,
+          ticket_ref: s.ticket_ref,
+          thread_id: s.thread_id,
+          parent_agent_id: p.agent_id,
+          parent_kind: p.kind,
+          parent_ticket_ref: p.ticket_ref,
+          parent_thread_id: p.thread_id,
+          count: over(count(h.id), :thread),
+          place: over(row_number(), :newest)
+        }
+
+    Repo.all(
+      from h in Hold,
+        join: w in subquery(waiting),
+        on: w.id == h.id,
+        where: w.place == 1,
         select:
           {%{
              agent_id: h.agent_id,
-             kind: s.kind,
-             ticket_ref: s.ticket_ref,
-             thread_id: s.thread_id
+             kind: w.own_kind,
+             ticket_ref: w.ticket_ref,
+             thread_id: w.thread_id
            },
            %{
-             agent_id: p.agent_id,
-             kind: p.kind,
-             ticket_ref: p.ticket_ref,
-             thread_id: p.thread_id
-           }, count(h.id),
-           fragment(
-             "(array_agg(jsonb_build_array(?, ?, ?, ?) ORDER BY ? DESC))[1]",
-             h.inserted_at,
-             h.kind,
-             h.tool,
-             h.target,
-             h.inserted_at
-           )}
+             agent_id: w.parent_agent_id,
+             kind: w.parent_kind,
+             ticket_ref: w.parent_ticket_ref,
+             thread_id: w.parent_thread_id
+           }, w.count, h.inserted_at, [type(h.kind, :string), h.tool, h.target]}
     )
-    |> Enum.reduce({%{}, %{}}, fn {own, parent, n, [at | hold]}, {counts, newest} ->
+    |> Enum.reduce({%{}, %{}}, fn {own, parent, n, at, hold}, {counts, newest} ->
       key = key(if parent.agent_id, do: parent, else: own)
+      stamp = {DateTime.to_unix(at, :microsecond), hold}
 
       # A thread's own holds and its helpers' come as separate rows, so the
-      # newest of them wins here; the stamps are one format and sort as text.
-      {Map.update(counts, key, n, &(&1 + n)),
-       Map.update(newest, key, {at, hold}, &max(&1, {at, hold}))}
+      # newest of them wins here.
+      {Map.update(counts, key, n, &(&1 + n)), Map.update(newest, key, stamp, &max(&1, stamp))}
     end)
     |> then(fn {counts, newest} ->
       {counts,
@@ -1316,7 +1340,7 @@ defmodule Ontic.Agents.Presence do
       {%{}, []}
     end
   rescue
-    _error in [Postgrex.Error, DBConnection.ConnectionError] -> {%{}, []}
+    _error in [query_error(), DBConnection.ConnectionError] -> {%{}, []}
   end
 
   # Quiet rows show no PR. Leave the watch table out when no row needs it.

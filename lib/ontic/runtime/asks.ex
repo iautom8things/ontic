@@ -14,6 +14,7 @@ defmodule Ontic.Runtime.Asks do
   C3 opens ask holds; this module only closes them.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [overlaps: 2]
 
   alias Ontic.{Ledger, Pending, Repo}
   alias Ontic.Agents.Presence
@@ -71,7 +72,7 @@ defmodule Ontic.Runtime.Asks do
             join: s in Ontic.Sessions.Session,
             on:
               (s.id == h.session_id and (s.end_reason != :idle or not is_nil(h.digest))) or
-                fragment("?::text = ?->>'target_session_id'", s.id, h.payload),
+                type(s.id, :string) == fragment("?->>'target_session_id'", h.payload),
             where: s.status == :ended,
             select: h.id
 
@@ -315,7 +316,7 @@ defmodule Ontic.Runtime.Asks do
             from w in Worker,
               where:
                 w.session_id in ^session_ids or
-                  fragment("? && ?", w.session_ids, type(^session_ids, {:array, Ecto.UUID}))
+                  overlaps(w.session_ids, type(^session_ids, {:array, Ecto.UUID}))
           )
 
         true ->
@@ -323,7 +324,7 @@ defmodule Ontic.Runtime.Asks do
             from w in Worker,
               where:
                 w.session_id in ^session_ids or
-                  fragment("? && ?", w.session_ids, type(^session_ids, {:array, Ecto.UUID})) or
+                  overlaps(w.session_ids, type(^session_ids, {:array, Ecto.UUID})) or
                   w.ticket_ref in ^ticket_refs
           )
       end

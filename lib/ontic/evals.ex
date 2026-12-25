@@ -876,8 +876,7 @@ defmodule Ontic.Evals do
       Repo.all(
         from h in Hold,
           join: r in "change_rows",
-          on:
-            r.row_id == fragment("?::text", h.id) and r.table_name == "holds" and r.op == "INSERT",
+          on: r.row_id == type(h.id, :string) and r.table_name == "holds" and r.op == "INSERT",
           join: c in Change,
           on: c.id == r.change_id,
           where: h.kind == :draft and h.session_id == ^session_id,

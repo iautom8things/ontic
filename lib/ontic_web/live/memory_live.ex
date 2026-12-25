@@ -12,6 +12,7 @@ defmodule OnticWeb.MemoryLive do
   require Logger
 
   import Ecto.Query, only: [from: 2, where: 3, order_by: 3, limit: 2, preload: 3]
+  import Ontic.Repo.Dialect, only: [matches: 2]
   import OnticWeb.FactComponents
   import OnticWeb.ProjectComponents, only: [day: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, page: 1, page_head: 1]
@@ -1517,9 +1518,9 @@ defmodule OnticWeb.MemoryLive do
       where(
         query,
         [fact: f, subject: s, object: o],
-        ilike(s.name, ^pattern) or ilike(o.name, ^pattern) or
-          ilike(coalesce(f.value_text, ""), ^pattern) or ilike(f.predicate, ^pattern) or
-          ilike(f.ref, ^pattern)
+        matches(s.name, ^pattern) or matches(o.name, ^pattern) or
+          matches(coalesce(f.value_text, ""), ^pattern) or matches(f.predicate, ^pattern) or
+          matches(f.ref, ^pattern)
       )
     end
   end
@@ -1562,7 +1563,7 @@ defmodule OnticWeb.MemoryLive do
       query
     else
       pattern = "%" <> escape_like(trimmed) <> "%"
-      where(query, [node: n], ilike(n.name, ^pattern))
+      where(query, [node: n], matches(n.name, ^pattern))
     end
   end
 

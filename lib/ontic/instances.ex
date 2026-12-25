@@ -21,6 +21,7 @@ defmodule Ontic.Instances do
   alias Ontic.Ontology.Node
   alias Ontic.Projects.{Instance, Project}
   alias Ontic.Repo
+  alias Ontic.Repo.Dialect
 
   @peer_name ~r/\A[a-z0-9][a-z0-9-]*\z/
   @domains %{"work" => :work, "personal" => :personal}
@@ -76,6 +77,15 @@ defmodule Ontic.Instances do
   end
 
   defp self_row, do: Repo.one(from i in Instance, where: i.self)
+
+  @doc "The `self` row's id, or nil in a database with no such row or not yet migrated."
+  @spec self_id() :: Ecto.UUID.t() | nil
+  def self_id do
+    Repo.one(from i in Instance, where: i.self, select: i.id)
+  rescue
+    error ->
+      if Dialect.missing_table?(error), do: nil, else: reraise(error, __STACKTRACE__)
+  end
 
   @doc "This host's name, as the owner knows it."
   @spec name() :: String.t()

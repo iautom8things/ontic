@@ -11,6 +11,7 @@ defmodule Ontic.Tools.Visible do
   its domain and stands.
   """
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [boolean: 1]
 
   alias Ontic.Ontology.{Fact, Node}
   alias Ontic.Projects.Project
@@ -55,7 +56,8 @@ defmodule Ontic.Tools.Visible do
             {f.id,
              %{
                ref: f.ref,
-               standing?: is_nil(f.retired_at) and is_nil(s.retired_at) and is_nil(o.retired_at)
+               standing?:
+                 boolean(is_nil(f.retired_at) and is_nil(s.retired_at) and is_nil(o.retired_at))
              }}
         )
         |> Repo.all()

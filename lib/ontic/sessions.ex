@@ -7,6 +7,7 @@ defmodule Ontic.Sessions do
   that session unread until the next visit (ontic.web.shell.req.mark_unread).
   """
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [greatest: 2]
 
   alias Ontic.Agents.Agent
   alias Ontic.Repo
@@ -33,7 +34,10 @@ defmodule Ontic.Sessions do
             set: [
               last_visit_at:
                 type(
-                  fragment("greatest(coalesce(?, ?), ?)", s.last_visit_at, ^at, ^at),
+                  greatest(
+                    coalesce(s.last_visit_at, type(^at, s.last_visit_at)),
+                    type(^at, s.last_visit_at)
+                  ),
                   :utc_datetime_usec
                 ),
               unread_mark_at: nil

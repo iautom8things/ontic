@@ -864,7 +864,7 @@ defmodule Ontic.Context.Snapshot do
         left_join: p in Project,
         on: p.id == s.project_id,
         where: s.kind == :worker and s.status != :ended,
-        order_by: [asc: s.started_at, asc: s.ticket_ref],
+        order_by: [asc_nulls_last: s.started_at, asc: s.ticket_ref],
         limit: @list_limit
       )
       |> filter_orphan_worker_session_scope(project, domain)
@@ -1086,7 +1086,7 @@ defmodule Ontic.Context.Snapshot do
       left_join: s in Session,
       on: s.thread_id == t.id and s.status != :ended,
       where: t.project_id == ^pid and is_nil(t.archived_at),
-      order_by: [asc: t.inserted_at, asc: t.title],
+      order_by: [asc: t.inserted_at, asc_nulls_last: t.title],
       select: {t, s.status}
     )
     |> Repo.all()

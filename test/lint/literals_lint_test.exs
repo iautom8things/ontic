@@ -137,6 +137,8 @@ defmodule Ontic.Lint.LiteralsLintTest do
       ~S/q |> distinct([r], r.owner_id)/,
       ~S/distinct(q, [r], desc: r.at)/,
       ~S/from(r in q, distinct: r.owner_id)/,
+      ~S/repo.query!("SELECT 1")/,
+      ~S/repo.query(sql, [])/,
       ~S/Ecto.UUID.dump(id)/,
       ~S/Ecto.UUID.dump!(id)/,
       ~S/Ecto.UUID.load(id)/,
@@ -154,6 +156,7 @@ defmodule Ontic.Lint.LiteralsLintTest do
       ~S/q |> distinct(true)/,
       ~S/from(r in q, distinct: true)/,
       ~S/count(r.id, :distinct)/,
+      ~S/repo.all(q)/,
       ~S/Ecto.UUID.cast(id)/,
       ~S/fragment("lower(?)", r.name)/
     ]
