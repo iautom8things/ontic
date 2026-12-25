@@ -213,6 +213,38 @@ defmodule Ontic.Jobs.WatchTickTest do
   end
 
   @tag spec: "ontic.runtime.session.req.watch_wake"
+  test "a wake its sender never dispatched is freed once the recipient answers", %{seeded: s} do
+    put_env(Ontic.Watches, daily_cap: 2, ready: true)
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    session = Repo.get!(Session, id)
+
+    # The sender commits the recipient, then stops before it sends.
+    pending! = fn label ->
+      watch = create!(session, %{"label" => label, "interval_seconds" => 60})
+      {:ok, :ok} = Repo.transaction(fn -> Governance.reserve(watch, watch.next_run_at) end)
+      pid = Runtime.whereis(id)
+      assert :ok = Governance.prepare_delivery(Repo.reload!(watch), id, pid, watch.next_run_at)
+      Repo.reload!(watch)
+    end
+
+    retried = pending!.("Retried")
+    # Without an answer the wake stays pending. An answer for another run is none.
+    assert %{"id" => ^id} = recipient = Governance.pending_session(retried, nil, nil)
+    assert ^recipient = Governance.pending_session(retried, nil, {1, recipient})
+    assert Governance.drained(retried.id) == {0, recipient}
+    assert :failed_delivery = WatchTick.run(retried.id, retried.next_run_at)
+    assert %{reserved: false, budget_count: 0} = Repo.reload!(retried)
+
+    stopped = pending!.("Stopped")
+
+    assert {:ok, %{status: :cancelled, reserved: false, budget_count: 0}} =
+             Ontic.Watches.cancel_by_owner(stopped.id)
+
+    assert [] = Inbox.message_ids(id)
+  end
+
+  @tag spec: "ontic.runtime.session.req.watch_wake"
   test "an active retry records a delivered run without messaging a replacement session", %{
     seeded: s
   } do

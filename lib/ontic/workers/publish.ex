@@ -33,16 +33,16 @@ defmodule Ontic.Workers.Publish do
       }
 
       if mode == :enforce and refs != [] and is_nil(check_id) do
-        # Let the ledger screen the request before locking the live session.
-        result = request(attrs, session.project_id, candidate.identity)
-        lock_session!(session)
-        result
+        {:request, attrs}
       else
         lock_session!(session)
         reserve(attrs, check_id, candidate.identity)
       end
     end)
     |> case do
+      # The secret scan of the request runs with no transaction open. The
+      # caller's session locks keep the rules checked above as they were.
+      {:ok, {:request, attrs}} -> request(attrs, session, candidate.identity)
       {:ok, result} -> result
       {:error, reason} -> {:error, reason}
     end
@@ -60,14 +60,19 @@ defmodule Ontic.Workers.Publish do
     end
   end
 
-  defp request(attrs, project_id, identity) do
-    check = struct!(TruthCheck, attrs)
+  defp request(attrs, session, identity) do
+    check = struct!(TruthCheck, Map.put(attrs, :id, Ecto.UUID.generate()))
     expires = DateTime.add(DateTime.utc_now(), 600)
     summary = "Apply patch #{check.patch_digest} once before #{DateTime.to_iso8601(expires)}."
-    row = Map.put(attrs, :project_id, project_id)
+    row = Map.put(attrs, :project_id, session.project_id)
 
-    with {:ok, hold} <- Holds.open_patch(row, summary, digest(attrs, expires, identity)) do
-      check = Repo.insert!(%{check | expires_at: expires, hold_id: hold.id})
+    receipt = fn hold ->
+      lock_session!(session)
+      Repo.insert!(%{check | expires_at: expires, hold_id: hold.id})
+    end
+
+    with {:ok, hold} <-
+           Holds.open_patch(row, summary, digest(attrs, expires, identity), receipt) do
       {:held, check.id, hold.ref}
     end
   end

@@ -143,7 +143,7 @@ defmodule Ontic.Holds do
   end
 
   @doc "Requests a one-time decision exception without storing the patch."
-  def open_patch(row, summary, digest) do
+  def open_patch(row, summary, digest, receipt) do
     actor = actor(row)
 
     open(actor, "Held a worker patch", %{
@@ -155,7 +155,8 @@ defmodule Ontic.Holds do
       payload: %{"command" => summary, "cwd" => row.worktree},
       summary: "#{Pending.who(actor)} requests a decision exception. #{clip(summary)}",
       offers: ~w(approve deny),
-      row: row
+      row: row,
+      receipt: receipt
     })
   end
 
@@ -568,6 +569,8 @@ defmodule Ontic.Holds do
           project_id: row.project_id,
           agent_id: row.agent_id
         })
+
+        if receipt = attrs[:receipt], do: receipt.(hold)
 
         {:ok, hold}
       end,

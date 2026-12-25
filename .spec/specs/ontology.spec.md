@@ -103,6 +103,12 @@ decisions:
   statement: >-
     Peer snapshots sign the recipient, ordered revision and policy fingerprint.
     The receiver commits changes only after the publisher accepts the receipt.
+    It applies the import once and undoes it, asks the publisher with no
+    transaction open, then applies it again under the same checks. A stale
+    answer or a stop before that commit leaves nothing. The publisher scans a
+    snapshot before it stores or signs it, with no transaction open, and issues
+    only the exact bytes it scanned. It refuses a project whose slug or domain
+    changed since the caller authorized it.
     Repeating an accepted revision acknowledges it without reapplying it.
     Decisions reads grants, claims and policy in batches across peers.
     Import rejects stale or conflicting revisions under the import lock.

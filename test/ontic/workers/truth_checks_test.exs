@@ -271,6 +271,26 @@ defmodule Ontic.Workers.TruthChecksTest do
   end
 
   @tag spec: "ontic.workers.req.truth_checks"
+  test "a request is scanned with no transaction open, and a session that changed meanwhile gets no hold",
+       %{id: id} do
+    enforce()
+
+    Ontic.SecretsProbe.use!(fn _ ->
+      Repo.update_all(from(s in Ontic.Sessions.Session, where: s.id == ^id),
+        set: [profile: Ecto.UUID.generate()]
+      )
+
+      :clean
+    end)
+
+    assert {:error, :session_changed} = Apply.submit(id, @patch)
+    assert_received {:scanned, text, false}
+    assert text =~ "Apply patch"
+    assert Repo.all(TruthCheck) == []
+    assert Repo.all(Ontic.Holds.Hold) == []
+  end
+
+  @tag spec: "ontic.workers.req.truth_checks"
   test "only one concurrent submission can spend an approval", %{id: id, frozen: file} do
     enforce()
     {:held, check, hold} = Apply.submit(id, @patch)

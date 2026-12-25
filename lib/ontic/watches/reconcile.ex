@@ -155,11 +155,16 @@ defmodule Ontic.Watches.Reconcile do
   defp maybe_release_stranded(%Watch{reserved: false} = watch, released), do: {watch, released}
 
   defp maybe_release_stranded(%Watch{reserved: true, id: id}, released) do
+    drained = Governance.drained(id)
+
     {:ok, updated} =
       Repo.transaction(fn ->
         case Repo.one(from w in Watch, where: w.id == ^id, lock: "FOR UPDATE") do
-          %Watch{reserved: true} = current -> Governance.resolve_reservation(current)
-          other -> other
+          %Watch{reserved: true} = current ->
+            Governance.resolve_reservation(current, nil, drained)
+
+          other ->
+            other
         end
       end)
 

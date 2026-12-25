@@ -121,6 +121,29 @@ defmodule Ontic.Ledger.TransactTest do
   end
 
   @tag spec: "ontic.ledger.screens_before_transaction"
+  test "before: runs after the screen with no transaction open, and its error writes nothing" do
+    before = fn answer ->
+      fn ->
+        assert_received {:screened, false}
+        refute Repo.in_transaction?()
+        answer
+      end
+    end
+
+    agent = {:agent, Ecto.UUID.generate(), Ecto.UUID.generate(), 1}
+    write = fn _ -> {:ok, Repo.insert!(%Fact{status: "current"})} end
+
+    assert {:error, :enospc} =
+             Ledger.transact(agent, "Wrote", write, before: before.({:error, :enospc}))
+
+    assert Repo.all(Fact) == []
+    refute Repo.exists?(from c in Change, where: c.reason == "Wrote")
+
+    assert {:ok, {_change, %Fact{}}} =
+             Ledger.transact(agent, "Wrote", write, before: before.(:ok))
+  end
+
+  @tag spec: "ontic.ledger.screens_before_transaction"
   test "an agent's text with a secret is stored redacted, screened before the transaction opens" do
     assert {:ok, {change, fact}} =
              Ledger.transact(

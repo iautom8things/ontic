@@ -114,6 +114,28 @@ defmodule Ontic.SharedToolsTest do
     assert Repo.all(Doc) == []
   end
 
+  @tag spec: "ontic.tools.shared_write"
+  test "shared.write leaves no record of a failed file write, and a retry works", %{seeded: s} do
+    session = session!(s.pm)
+    root = Paths.shared_dir(s.triage.slug)
+    path = Path.join(root, "a.md")
+    assert {:ok, _} = write(session, "a.md", "First")
+    changes = Repo.aggregate(Ledger.Change, :count)
+    File.chmod!(path, 0o400)
+
+    assert {:error, "Could not write shared/a.md: " <> _} = write(session, "a.md", "Second")
+
+    assert {:error, "Could not write shared/a.md/b.md: " <> _} =
+             write(session, "a.md/b.md", "New")
+
+    assert [%Doc{name: "a.md", bytes: 5}] = Repo.all(Doc)
+    assert Repo.aggregate(Ledger.Change, :count) == changes
+
+    File.chmod!(path, 0o600)
+    assert {:ok, %{bytes: 6}} = write(session, "a.md", "Second")
+    assert [%Doc{bytes: 6}] = Repo.all(Doc)
+  end
+
   @tag spec: "ontic.tools.shared_list"
   test "shared.list is granted to helpers, reports writer metadata, and flags outside edits",
        %{seeded: s} do
