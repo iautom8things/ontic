@@ -13,7 +13,7 @@ defmodule Ontic.Backfill.ReconcileTest do
 
   alias Ontic.{Backfill, Repo}
   alias Ontic.Backfill.{Chunk, Reconcile}
-  alias Ontic.Jobs.Backfill.{ArchiveChunk, Merge}
+  alias Ontic.Jobs.Backfill.{ArchiveChunk, Consolidate, Merge}
 
   setup :clean_secrets
 
@@ -92,5 +92,43 @@ defmodule Ontic.Backfill.ReconcileTest do
     assert {:ok, 1} = Oban.cancel_all_jobs(where(Oban.Job, [j], j.id == ^scheduled_job.id))
     assert %Chunk{status: :failed, reason: ^reason} = Repo.reload!(scheduled)
     assert_enqueued(worker: Merge, args: %{"run_id" => run.id})
+  end
+
+  @tag spec: "ontic.backfill.stopped_merge_retries"
+  @tag spec: "ontic.backfill.scn.stopped_merge_retries"
+  test "a merge no job will finish reads stopped, and Retry commits what is still pending" do
+    %{triage: triage} = fresh_project!()
+    link_kinds!()
+    run = run!(triage)
+    chunk = chunk!(run, :archive, 0, [{uuid(1), ~U[2026-11-20 00:00:00Z]}])
+    candidate = candidate!(chunk, uuid(1), predicate: "poll_interval", value: "30 seconds")
+    status!(chunk, :done)
+
+    assert {:error, :not_stopped} = Backfill.retry_merge(triage)
+    system!(fn -> run |> Ecto.Changeset.change(status: :merging) |> Repo.update!() end)
+
+    # A merge or a Consolidate still on its way is not stopped.
+    for worker <- [Merge, Consolidate], state <- ~w(available scheduled executing retryable) do
+      job =
+        worker.new(%{"run_id" => run.id}) |> Ecto.Changeset.change(state: state) |> Repo.insert!()
+
+      refute Backfill.status(triage).merge_stopped
+      assert {:error, :not_stopped} = Backfill.retry_merge(triage)
+      job |> Ecto.Changeset.change(state: "discarded") |> Repo.update!()
+      assert Backfill.status(triage).merge_stopped
+    end
+
+    # Boot leaves it for the owner.
+    Reconcile.boot()
+    refute_enqueued(worker: Merge, args: %{"run_id" => run.id})
+
+    assert {:ok, _run} = Backfill.retry_merge(triage)
+    assert_enqueued(worker: Merge, args: %{"run_id" => run.id})
+    refute Backfill.status(triage).merge_stopped
+    assert {:error, :not_stopped} = Backfill.retry_merge(triage)
+
+    assert :ok = perform_job(Merge, %{"run_id" => run.id})
+    assert Repo.reload!(candidate).status == :merged
+    assert_enqueued(worker: Consolidate, args: %{"run_id" => run.id})
   end
 end

@@ -288,7 +288,8 @@ defmodule Ontic.BackfillHelper do
     end)
   end
 
-  defp system!(fun) do
+  @doc "Runs a write as the backfill system actor."
+  def system!(fun) do
     {:ok, {_change, result}} =
       Ledger.transact({:system, :test}, "Test setup", fn _ -> {:ok, fun.()} end)
 

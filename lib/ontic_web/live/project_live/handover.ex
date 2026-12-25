@@ -412,6 +412,16 @@ defmodule OnticWeb.ProjectLive.Handover do
     end
   end
 
+  def handle_event("hs-retry-merge", _params, %{assigns: %{project: project}} = socket) do
+    message =
+      case Backfill.retry_merge(project) do
+        {:ok, _run} -> "Adding the rest of the facts."
+        {:error, :not_stopped} -> "It is already running again."
+      end
+
+    {:noreply, socket |> put_flash(:info, message) |> reload()}
+  end
+
   # Add board and retry: the owner adds the board a bw job failed on, then
   # every failed job of the run on that board runs again.
   def handle_event("hs-add-board", %{"chunk" => chunk_id}, socket) do
@@ -1288,6 +1298,7 @@ defmodule OnticWeb.ProjectLive.Handover do
           :done -> if(@run.failed == [], do: :done, else: :call)
           :start_failed -> :call
           :starting -> if(@stalled, do: :call, else: :active)
+          :merging -> if(@run.merge_stopped, do: :call, else: :active)
           nil -> if(@run.missing == [], do: :call, else: :waiting)
           _running -> :active
         end
@@ -1296,6 +1307,8 @@ defmodule OnticWeb.ProjectLive.Handover do
     >
       <:lamp>
         <%= case @status do %>
+          <% :merging when @run.merge_stopped -> %>
+            <.hs_lamp id="hs-backfill-lamp" lamp={:your_call} />
           <% status when status in [:running, :merging] -> %>
             <.run_lamp run={@run} now={@now} />
           <% :starting when not @stalled -> %>
@@ -1396,6 +1409,7 @@ defmodule OnticWeb.ProjectLive.Handover do
             from={@from}
           />
         <% true -> %>
+          <.merge_failure :if={@run.merge_stopped} project={@project} run={@run} />
           <.queued_line run={@run} />
           <.backfill_lines
             project={@project}
@@ -1407,7 +1421,7 @@ defmodule OnticWeb.ProjectLive.Handover do
             from={@from}
           />
           <p
-            :if={@status in [:running, :merging]}
+            :if={@status in [:running, :merging] and not @run.merge_stopped}
             class="mt-3 flex items-start gap-1.5 text-meta text-graphite"
           >
             <.icon name="hero-shield-check-micro" class="mt-0.5 size-3.5 shrink-0" />
