@@ -5,15 +5,38 @@ defmodule Ontic.Repo.Dialect do
   `in` for `= ANY`, `type/2` for a cast, `Ontic.Repo.newest/3` for
   `DISTINCT ON`.
 
+  Each form has a Postgres and a SQLite text, and a build uses the one for its
+  `:db` setting. On SQLite, letter case folds for ASCII only, sums of fractions
+  are floats, and JSON is text.
+
   `mix ontic.lint.literals` counts the Postgres-only SQL left outside this
   module.
   """
 
+  @db Application.compile_env(:ontic, :db, :postgres)
+
+  # A module that sets @dialect picks a database for itself, as the test that
+  # holds both to the same values does.
+  defp pick(env, forms) do
+    open? = env.module != nil and Module.open?(env.module)
+    Keyword.fetch!(forms, (open? && Module.get_attribute(env.module, :dialect)) || @db)
+  end
+
   @doc "The lower of two values, neither null."
-  defmacro least(a, b), do: quote(do: fragment("least(?, ?)", unquote(a), unquote(b)))
+  defmacro least(a, b) do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("least(?, ?)", unquote(a), unquote(b))),
+      sqlite: quote(do: fragment("min(?, ?)", unquote(a), unquote(b)))
+    )
+  end
 
   @doc "The higher of two values, neither null."
-  defmacro greatest(a, b), do: quote(do: fragment("greatest(?, ?)", unquote(a), unquote(b)))
+  defmacro greatest(a, b) do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("greatest(?, ?)", unquote(a), unquote(b))),
+      sqlite: quote(do: fragment("max(?, ?)", unquote(a), unquote(b)))
+    )
+  end
 
   @doc """
   A condition in a `select`, read back as true or false. Without a type, a
@@ -38,89 +61,237 @@ defmodule Ontic.Repo.Dialect do
       type(list_of("d.ref", "FROM docs d WHERE d.owner_id = ? ORDER BY d.ref", [o.id]), {:array, :string})
   """
   defmacro list_of(column, from, args) when is_binary(column) and is_binary(from) do
-    quote(do: fragment(unquote("ARRAY(SELECT #{column} #{from})"), unquote_splicing(args)))
+    sql =
+      pick(__CALLER__,
+        postgres: "ARRAY(SELECT #{column} #{from})",
+        sqlite: "(SELECT json_group_array(item) FROM (SELECT #{column} AS item #{from}))"
+      )
+
+    quote(do: fragment(unquote(sql), unquote_splicing(args)))
   end
 
   @doc "Whether a text column holds `part` somewhere, in the same letter case. Null for a null text."
-  defmacro contains(text, part),
-    do: quote(do: fragment("(strpos(?, ?) > 0)", unquote(text), unquote(part)))
+  defmacro contains(text, part) do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("(strpos(?, ?) > 0)", unquote(text), unquote(part))),
+      sqlite: quote(do: fragment("(instr(?, ?) > 0)", unquote(text), unquote(part)))
+    )
+  end
 
   @doc """
   Whether `text` matches a `LIKE` pattern in any letter case. A backslash in
   the pattern escapes the next character. Null for a null text.
   """
-  defmacro matches(text, pattern),
-    do: quote(do: fragment("(? ILIKE ?)", unquote(text), unquote(pattern)))
+  defmacro matches(text, pattern) do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("(? ILIKE ?)", unquote(text), unquote(pattern))),
+      sqlite: quote(do: fragment("(? LIKE ? ESCAPE '\\')", unquote(text), unquote(pattern)))
+    )
+  end
 
   @doc "`text` in lower case, trimmed, with each run of white space as one space."
   defmacro squeezed(text) do
-    quote do
-      fragment("lower(regexp_replace(btrim(?), '\\s+', ' ', 'g'))", unquote(text))
-    end
+    pick(__CALLER__,
+      postgres:
+        quote do
+          fragment("lower(regexp_replace(btrim(?), '\\s+', ' ', 'g'))", unquote(text))
+        end,
+      sqlite: quote(do: fragment(unquote(squeezed_sql()), unquote(text)))
+    )
+  end
+
+  # SQLite has no regexp_replace. Each space becomes the pair 1, 2, so a run
+  # holds 2, 1 between its spaces, and dropping those leaves one pair a run.
+  defp squeezed_sql do
+    spaced = Enum.reduce(9..13, "trim(?)", &"replace(#{&2}, char(#{&1}), ' ')")
+
+    "lower(replace(replace(replace(#{spaced}, ' ', char(1, 2)), char(2, 1), ''), char(1, 2), ' '))"
   end
 
   @doc "Whether a list column and `ids` share an item. Give `ids` the column's type."
-  defmacro overlaps(list, ids),
-    do: quote(do: fragment("(? && ?)", unquote(list), unquote(ids)))
+  defmacro overlaps(list, ids) do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("(? && ?)", unquote(list), unquote(ids))),
+      sqlite:
+        quote do
+          fragment(
+            "(EXISTS (SELECT 1 FROM json_each(?) a JOIN json_each(?) b ON a.value = b.value))",
+            unquote(list),
+            unquote(ids)
+          )
+        end
+    )
+  end
 
   @doc "The text under `key` in the first item of a column that lists JSON objects."
-  defmacro first_item(items, key) when is_binary(key),
-    do: quote(do: fragment("(?[1]->>?)", unquote(items), unquote(key)))
+  defmacro first_item(items, key) when is_binary(key) do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("(?[1]->>?)", unquote(items), unquote(key))),
+      # Ecto stores each map of a list as a string of JSON here, and `->>` gives
+      # the same text for that and for an object.
+      sqlite:
+        sqlite_text(quote(do: fragment("(? ->> '$[0]')", unquote(items))), "$" <> member(key))
+    )
+  end
 
   @doc """
   The value under `key` of a JSON object as text, so a number reads "3" and a
   boolean "true". A plain `->>` gives those their own type on some databases,
   so use this where the value may not be a string.
   """
-  defmacro json_text(object, key) when is_binary(key),
-    do: quote(do: fragment("(?->>?)", unquote(object), unquote(key)))
+  defmacro json_text(object, key) when is_binary(key) do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("(?->>?)", unquote(object), unquote(key))),
+      sqlite: sqlite_text(object, "$" <> member(key))
+    )
+  end
 
-  @doc "The value under `key` of a JSON object as an exact number, null for any other type."
-  defmacro json_number(object, key) when is_binary(key) do
+  defp member(key), do: ~s(."#{key}")
+
+  # `->` gives the JSON text of any value, so a string needs `->>`.
+  defp sqlite_text(json, path) do
     quote do
       fragment(
-        "CASE WHEN jsonb_typeof(?->?) = 'number' THEN (?->>?)::numeric END",
-        unquote(object),
-        unquote(key),
-        unquote(object),
-        unquote(key)
+        "(CASE json_type(?, ?) WHEN 'text' THEN ? ->> ? WHEN 'null' THEN NULL ELSE ? -> ? END)",
+        unquote(json),
+        unquote(path),
+        unquote(json),
+        unquote(path),
+        unquote(json),
+        unquote(path)
       )
     end
   end
 
+  @doc """
+  The value under `key` of a JSON object as a number, null for any other type.
+  It is exact on Postgres, and an integer or a float on SQLite.
+  """
+  defmacro json_number(object, key) when is_binary(key) do
+    path = "$" <> member(key)
+
+    pick(__CALLER__,
+      postgres:
+        quote do
+          fragment(
+            "CASE WHEN jsonb_typeof(?->?) = 'number' THEN (?->>?)::numeric END",
+            unquote(object),
+            unquote(key),
+            unquote(object),
+            unquote(key)
+          )
+        end,
+      sqlite:
+        quote do
+          fragment(
+            "(CASE WHEN json_type(?, ?) IN ('integer', 'real') THEN ? ->> ? END)",
+            unquote(object),
+            unquote(path),
+            unquote(object),
+            unquote(path)
+          )
+        end
+    )
+  end
+
   @doc "Whether a JSON object holds each key of `part` with the same value. Give `part` the type `:map`."
-  defmacro json_has(object, part),
-    do: quote(do: fragment("(? @> ?)", unquote(object), unquote(part)))
+  defmacro json_has(object, part) do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("(? @> ?)", unquote(object), unquote(part))),
+      sqlite:
+        quote do
+          fragment(
+            """
+            (NOT EXISTS (
+              SELECT 1 FROM json_each(?) p WHERE NOT EXISTS (
+                SELECT 1 FROM json_each(?) o
+                WHERE o.key = p.key AND o.value IS p.value
+                  AND replace(o.type, 'real', 'integer') = replace(p.type, 'real', 'integer'))))
+            """,
+            unquote(part),
+            unquote(object)
+          )
+        end
+    )
+  end
 
   @doc """
   A JSON object with the keys of `marks` set, in the statement that writes it.
   A nested value is replaced whole and a null is stored as null, which
   SQLite's `json_patch` does not do.
   """
-  defmacro json_merge(object, marks),
-    do: quote(do: fragment("(? || ?)", unquote(object), unquote(marks)))
+  defmacro json_merge(object, marks) do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("(? || ?)", unquote(object), unquote(marks))),
+      sqlite:
+        quote do
+          fragment(
+            """
+            (CASE WHEN json_type(?) = 'object' AND json_type(?) = 'object' THEN (
+              SELECT json_group_object(m.key, json(m.item)) FROM (
+                SELECT o.key, o.json -> o.fullkey AS item FROM json_each(?) o
+                WHERE o.key NOT IN (SELECT n.key FROM json_each(?) n)
+                UNION ALL
+                SELECT n.key, n.json -> n.fullkey FROM json_each(?) n) m) END)
+            """,
+            unquote(object),
+            unquote(marks),
+            unquote(object),
+            unquote(marks),
+            unquote(marks)
+          )
+        end
+    )
+  end
 
   @doc "A JSON object without `key`, in the statement that writes it."
-  defmacro json_drop(object, key) when is_binary(key),
-    do: quote(do: fragment("(? - ?)", unquote(object), unquote(key)))
+  defmacro json_drop(object, key) when is_binary(key) do
+    path = "$" <> member(key)
+
+    pick(__CALLER__,
+      postgres: quote(do: fragment("(? - ?)", unquote(object), unquote(key))),
+      sqlite: quote(do: fragment("json_remove(?, ?)", unquote(object), unquote(path)))
+    )
+  end
 
   @doc "A `join` source with a row for each `key` and JSON `value` of an object."
-  defmacro json_each(object), do: quote(do: fragment("jsonb_each(?)", unquote(object)))
+  defmacro json_each(object) do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("jsonb_each(?)", unquote(object))),
+      # A join source reads its neighbors only as a function's argument. The
+      # `|| ''` keeps each value's JSON as text, as `json_items/1` reads it.
+      sqlite:
+        quote do
+          fragment(
+            """
+            json_each((SELECT json_group_object(o.key, (o.json -> o.fullkey) || '')
+                       FROM json_each(?) o))
+            """,
+            unquote(object)
+          )
+        end
+    )
+  end
 
   @doc "A `join` source with a text `value` for each item of a JSON list, or for the one value that is not a list."
   defmacro json_items(json) do
-    quote do
-      fragment(
-        """
+    sql =
+      pick(__CALLER__,
+        postgres: """
         jsonb_array_elements_text(
           CASE jsonb_typeof(?) WHEN 'array' THEN ? ELSE jsonb_build_array(?) END
         )
         """,
-        unquote(json),
-        unquote(json),
-        unquote(json)
+        sqlite: """
+        json_each((
+          SELECT json_group_array(CASE WHEN i.type IN ('true', 'false') THEN i.type
+                                       WHEN i.type = 'null' THEN NULL
+                                       ELSE CAST(i.value AS TEXT) END)
+          FROM json_each(CASE json_type(?) WHEN 'array' THEN ? ELSE json_array(json(?)) END) i))
+        """
       )
-    end
+
+    quote(do: fragment(unquote(sql), unquote(json), unquote(json), unquote(json)))
   end
 
   @doc """
@@ -131,50 +302,86 @@ defmodule Ontic.Repo.Dialect do
   """
   defmacro json_sums(column, from, where, args)
            when is_binary(column) and is_binary(from) and is_binary(where) do
-    sql = """
-    (SELECT coalesce(jsonb_object_agg(u.key, u.total), '{}'::jsonb)
-     FROM (SELECT e.key, sum(e.value::numeric) AS total
-           FROM #{from} CROSS JOIN jsonb_each(#{column}) e
-           WHERE #{where} AND jsonb_typeof(e.value) = 'number'
-           GROUP BY e.key) u)
-    """
+    sql =
+      pick(__CALLER__,
+        postgres: """
+        (SELECT coalesce(jsonb_object_agg(u.key, u.total), '{}'::jsonb)
+         FROM (SELECT e.key, sum(e.value::numeric) AS total
+               FROM #{from} CROSS JOIN jsonb_each(#{column}) e
+               WHERE #{where} AND jsonb_typeof(e.value) = 'number'
+               GROUP BY e.key) u)
+        """,
+        sqlite: """
+        (SELECT json_group_object(u.key, u.total)
+         FROM (SELECT e.key, sum(e.value) AS total
+               FROM #{from} CROSS JOIN json_each(#{column}) e
+               WHERE #{where} AND e.type IN ('integer', 'real')
+               GROUP BY e.key) u)
+        """
+      )
 
     quote(do: fragment(unquote(sql), unquote_splicing(args)))
   end
 
   @doc "Whether a text is a hyphenated uuid, in any letter case."
   defmacro uuid?(text) do
-    quote do
-      fragment(
-        "(? ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')",
-        unquote(text)
+    hex = &String.duplicate("[0-9a-fA-F]", &1)
+    glob = Enum.map_join([8, 4, 4, 4, 12], "-", hex)
+
+    sql =
+      pick(__CALLER__,
+        postgres: "(? ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')",
+        sqlite: "(? GLOB '#{glob}')"
       )
-    end
+
+    quote(do: fragment(unquote(sql), unquote(text)))
   end
 
-  @doc "The database's UTC clock as the row is read, not when the transaction began."
-  defmacro clock_now, do: quote(do: fragment("timezone('UTC', clock_timestamp())"))
+  @doc """
+  The database's UTC clock as the row is read, not when the transaction began.
+  SQLite's has milliseconds, in the text form Ecto stores a time in.
+  """
+  defmacro clock_now do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("timezone('UTC', clock_timestamp())")),
+      sqlite: quote(do: fragment("strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')"))
+    )
+  end
 
-  @doc "The id of the ledger change this transaction is writing, or null."
-  defmacro current_change_id,
-    do: quote(do: fragment("NULLIF(current_setting('ontic.change_id', true), '')::uuid"))
+  @doc """
+  The id of the ledger change this transaction is writing, or null. SQLite has
+  no transaction setting, so there the one row of `current_change` holds it.
+  """
+  defmacro current_change_id do
+    pick(__CALLER__,
+      postgres: quote(do: fragment("NULLIF(current_setting('ontic.change_id', true), '')::uuid")),
+      sqlite: quote(do: fragment("(SELECT change_id FROM current_change)"))
+    )
+  end
 
   @doc """
   `id` as an insert into a table named by a string stores it. Such an insert has
   no schema to give the column's type. A query uses `type/2` instead.
   """
-  @spec stored_id(String.t()) :: binary()
-  def stored_id(id), do: Ecto.UUID.dump!(id)
+  @spec stored_id(String.t(), :postgres | :sqlite) :: binary()
+  def stored_id(id, db \\ @db)
+  def stored_id(id, :postgres), do: Ecto.UUID.dump!(id)
+  def stored_id(id, :sqlite), do: Ecto.UUID.cast!(id)
 
   @doc "The exception a failed query raises, for a `rescue`."
-  defmacro query_error, do: Postgrex.Error
+  defmacro query_error, do: pick(__CALLER__, postgres: Postgrex.Error, sqlite: Exqlite.Error)
 
   @doc "Whether `error` says the query names a table that does not exist."
   @spec missing_table?(Exception.t()) :: boolean()
   def missing_table?(%Postgrex.Error{postgres: %{code: :undefined_table}}), do: true
+  # A Postgres build may not have Exqlite, so name its struct without expanding it.
+  def missing_table?(%{__struct__: Exqlite.Error, message: "no such table: " <> _}), do: true
   def missing_table?(_error), do: false
 
-  @doc "Whether `error` says an earlier statement failed, so the transaction only takes a rollback."
+  @doc """
+  Whether `error` says an earlier statement failed, so the transaction only
+  takes a rollback. A failed statement leaves a SQLite transaction usable.
+  """
   @spec transaction_failed?(Exception.t()) :: boolean()
   def transaction_failed?(%Postgrex.Error{postgres: %{code: :in_failed_sql_transaction}}),
     do: true

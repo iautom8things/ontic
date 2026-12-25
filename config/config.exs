@@ -127,6 +127,22 @@ config :logger, :default_formatter,
 config :phoenix, :json_library, Jason
 config :phoenix, :filter_parameters, ["password", "token", "code"]
 
+# The database this build is for (ONTIC_DB, read in mix.exs).
+config :ontic, :db, Ontic.MixProject.db()
+
+# SQLite takes one writer at a time, so its pool queues them. Oban does not know
+# Ontic's engine for a SQLite one, and would pick Postgres's prefix, notifier
+# and peer.
+if Ontic.MixProject.db() == :sqlite do
+  config :ontic, Ontic.Repo, pool: Ontic.Repo.Pool, busy_timeout: 5_000
+
+  config :ontic, Oban,
+    engine: Ontic.Oban.LiteEngine,
+    prefix: false,
+    notifier: Oban.Notifiers.PG,
+    peer: Oban.Peers.Isolated
+end
+
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
 import_config "#{config_env()}.exs"

@@ -12,6 +12,7 @@ defmodule Ontic.MixProject do
         ]
       ],
       version: "0.1.6",
+      build_path: build_path(db()),
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
@@ -23,6 +24,19 @@ defmodule Ontic.MixProject do
       test_ignore_filters: [&String.starts_with?(&1, "test/lint/probes/")]
     ]
   end
+
+  @doc "The database this build is for, from ONTIC_DB. Postgres when it is unset."
+  def db(name \\ System.get_env("ONTIC_DB")) do
+    case name do
+      name when name in [nil, "", "postgres"] -> :postgres
+      "sqlite" -> :sqlite
+      other -> Mix.raise("ONTIC_DB is postgres or sqlite, not #{inspect(other)}")
+    end
+  end
+
+  @doc "The build folder of a database. The two never share compiled code."
+  def build_path(:postgres), do: "_build"
+  def build_path(:sqlite), do: "_build/sqlite"
 
   # Mix ships the ERTS version but omits the OTP patch level.
   defp stamp_otp(release) do
@@ -78,6 +92,8 @@ defmodule Ontic.MixProject do
       {:phoenix_ecto, "~> 4.5"},
       {:ecto_sql, "~> 3.13"},
       {:postgrex, ">= 0.0.0"},
+      # A Postgres build has SQLite only in its tests, so no release carries it.
+      {:ecto_sqlite3, "~> 0.26", if(db() == :sqlite, do: [], else: [only: :test])},
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.1.0"},
