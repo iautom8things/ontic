@@ -56,14 +56,6 @@ defmodule Ontic.Ledger.SchemaTest do
     )
   end
 
-  # The payload the commit trigger sends through pg_notify.
-  defp raw_notice(change_id) do
-    %{rows: [[json]]} =
-      Repo.query!("SELECT ontic_change_notice($1::uuid)", [Ecto.UUID.dump!(change_id)])
-
-    Ledger.decode_notice(json)
-  end
-
   defp ledgered!(fun) do
     {:ok, {change, result}} = Ledger.transact({:system, :fixture}, "fixture", fn _ -> fun.() end)
     {change, result}
@@ -196,7 +188,6 @@ defmodule Ontic.Ledger.SchemaTest do
       project_ids: [project_id]
     }
 
-    assert raw_notice(change.id) == Map.put(notice, :truncated, false)
     assert Ledger.notice(change.id) == notice
 
     assert Listener.topics(notice, [Hold, Probe]) == [

@@ -138,16 +138,13 @@ defmodule OnticWeb.HandoverTest do
     |> Enum.uniq()
   end
 
-  # The listener's broadcast after a commit, which the sandbox never makes.
+  # The listener's broadcast after a commit, which the sandbox never sends it.
   defp deliver(project_id) do
-    payload =
-      Jason.encode!(%{
-        change_id: Ecto.UUID.generate(),
-        tables: ["backfill_chunks"],
-        project_ids: [project_id]
-      })
-
-    send(Ontic.Ledger.Listener, {:notification, self(), make_ref(), "ontic_changes", payload})
+    Ontic.Ledger.Listener.publish(%{
+      change_id: Ecto.UUID.generate(),
+      tables: ["backfill_chunks"],
+      project_ids: [project_id]
+    })
   end
 
   defp wait(fun, ms \\ 5_000), do: assert(Ontic.RuntimeCase.eventually(fun, ms))

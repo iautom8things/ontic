@@ -5,9 +5,9 @@ an agent or a backfill extractor writes, the call first screens the
 agent-writable text through `Ontic.Secrets`; the owner's own writes skip the
 screen. It then opens one transaction, inserts one `changes` row and runs the
 caller's writes under that change's id. Postgres triggers refuse any write that
-skips the ledger, keep each row's old values in `change_rows`, and announce
-each commit through `pg_notify`. `Ontic.Ledger.Listener` turns those
-notifications into page broadcasts.
+skips the ledger and keep each row's old values in `change_rows`. After the
+commit, `Ontic.Repo.after_commit/1` tells `Ontic.Ledger.Listener`, which
+turns the change into page broadcasts.
 
 The spec asks for an audit log and history of every change, including project
 and agent definitions: who or what made it, when, and from which source. This
@@ -25,11 +25,12 @@ the same triggers.
 id: ontic.ledger
 kind: module
 status: draft
-summary: "Every write to an audited table goes through Ontic.Ledger.transact/3. For agent and backfill actors it screens declared agent-writable text through Ontic.Secrets before opening the transaction: a finding is stored as [redacted] and flags the change, a screen with no verdict writes the text and flags the change as unscreened, an unfinished scan refuses the write, and archive-derived backfill text is refused on any of them; the owner's writes skip the screen. It sets a transaction-local ontic.change_id and restores the previous value on exit, and refuses nesting unless the caller passes within:. Triggers refuse a write without a change id and refuse deletes; changes is insert-only; agent_versions and look_versions refuse UPDATE; an AFTER trigger writes change_rows with the old row and project_id, leaving out holds.payload. Broadcasts come only from the pg_notify listener on its own connection, so a rolled-back change reaches no page and a commit from any connection reaches every page. A ledgered write followed by a raw insert in the same test must raise."
+summary: "Every write to an audited table goes through Ontic.Ledger.transact/3. For agent and backfill actors it screens declared agent-writable text through Ontic.Secrets before opening the transaction: a finding is stored as [redacted] and flags the change, a screen with no verdict writes the text and flags the change as unscreened, an unfinished scan refuses the write, and archive-derived backfill text is refused on any of them; the owner's writes skip the screen. It sets a transaction-local ontic.change_id and restores the previous value on exit, and refuses nesting unless the caller passes within:. Triggers refuse a write without a change id and refuse deletes; changes is insert-only; agent_versions and look_versions refuse UPDATE; an AFTER trigger writes change_rows with the old row and project_id, leaving out holds.payload. Broadcasts come only from Ontic.Ledger.Listener after the outermost commit, so a rolled-back change reaches no page. A commit from outside the running app is not announced. A ledgered write followed by a raw insert in the same test must raise."
 surface:
   - lib/ontic/ledger.ex
   - lib/ontic/ledger/change.ex
   - lib/ontic/ledger/listener.ex
+  - lib/ontic/repo.ex
   - lib/ontic/secrets.ex
 decisions:
   - ontic.decision.postgres
@@ -75,7 +76,10 @@ decisions:
   statement: "Each INSERT or UPDATE on an audited table writes one `change_rows` row with the change id from `ontic.change_id`, the table name, the row id, the operation, the row's values from before the write as jsonb (null for an insert) and the row's project_id. The old values recorded for a `holds` row never include `payload`."
 - id: ontic.ledger.broadcast_only_after_commit
   priority: must
-  statement: "Page broadcasts of ledger changes come only from `Ontic.Ledger.Listener`, which receives the `pg_notify` sent by an AFTER INSERT trigger on `changes` over its own `Postgrex.Notifications` connection. A change that commits on any connection, including psql or another VM, is broadcast with its change id, the tables it touched and its project id (what `Ontic.Ledger.notice/1` reads for a change) on `look`, `project:<id>`, `attention` or the list topic its tables declare. A change that rolls back is never broadcast, and `transact/3` broadcasts nothing itself. The commit notice reads a change's rows with a plan made for that change's id, so after one change of 20,000 rows and ANALYZE a one-row commit's notice still reads only its own rows."
+  statement: "Page broadcasts of ledger changes come only from `Ontic.Ledger.Listener`. `transact/3` queues its change id with `Ontic.Repo.after_commit/1`, which sends it to the listener once, when Ecto reports the commit of the process's outermost transaction. A rollback, a raise or a failed commit sends nothing, then or with a later commit. The listener reads the change with `Ontic.Ledger.notice/1` and broadcasts its change id, the tables it touched and its project ids on `look`, `project:<id>`, `attention` or the list topic its tables declare. `transact/3` broadcasts nothing itself. A commit from another OS process (psql, a migration, `bin/ontic eval`, another VM) is not announced: caches load it when the listener next starts and a page reads it when it next loads. The deferred trigger on `changes` still sends `pg_notify` for an older release, and nothing in this one listens. Its notice reads a change's rows with a plan made for that change's id, so after one change of 20,000 rows and ANALYZE a one-row commit's notice still reads only its own rows."
+- id: ontic.ledger.notice_failure_contained
+  priority: must
+  statement: "A change notice that cannot be sent is logged, the caller keeps its result and the next commit still sends. A notice that raises in the listener is logged and tried once more after a second while the ones behind it go out. A second raise crashes the listener, which restarts with the look, spaces and settings caches reloaded and pending policy corrections sent again."
 ```
 
 ```spec-scenarios
@@ -303,12 +307,15 @@ decisions:
 - id: ontic.ledger.scn.commit_from_other_connection
   covers:
     - ontic.ledger.broadcast_only_after_commit
+    - ontic.ledger.notice_failure_contained
   given:
     - "the listener running outside the SQL sandbox and a process subscribed to the look topic"
+    - "a separate Postgrex connection, not the Repo pool, that committed a new look version"
   when:
-    - "a separate Postgrex connection, not the Repo pool, commits a change and a look_tokens update under it"
+    - "the listener is killed and restarts, and transact/3 then commits a look_tokens update"
   then:
-    - "the subscriber receives a broadcast carrying that change's id, look_tokens among the tables touched, within 5 seconds"
+    - "the look cache holds the version the other connection committed"
+    - "the first broadcast the subscriber receives carries the id of the transact/3 change, with look_tokens the table touched"
 - id: ontic.ledger.scn.rollback_never_broadcast
   covers:
     - ontic.ledger.broadcast_only_after_commit
@@ -335,4 +342,5 @@ decisions:
     - ontic.ledger.app_role_cannot_erase
     - ontic.ledger.change_rows_keep_old_values
     - ontic.ledger.broadcast_only_after_commit
+    - ontic.ledger.notice_failure_contained
 ```

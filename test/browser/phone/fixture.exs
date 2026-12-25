@@ -34,6 +34,8 @@ defmodule Ontic.PhoneProbes do
       File.rm_rf!(TestTmp.run_root())
     end)
 
+    # This app commits for real, so its pages get change notices as in production.
+    TestEnv.put(:change_listener, Ontic.Ledger.Listener)
     {:ok, _} = Application.ensure_all_started(:ontic)
     Ontic.AccountsFixtures.seed_owner!()
     :ok

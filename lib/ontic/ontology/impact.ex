@@ -265,15 +265,16 @@ defmodule Ontic.Ontology.Impact do
              reason <> " Stop work and ask the owner to restart with an allowed configuration."
          }) do
       {:ok, row} ->
-        Repo.query!("SELECT pg_notify('ontic_impact', $1)", [worker.id <> "/" <> row.id])
+        Repo.after_commit({:policy_correction, worker.id, row.id})
 
       :duplicate ->
         :ok
     end
   end
 
-  # Called from the commit listener, including on reconnect. Core deduplicates
-  # against the startup queue and waits for the active turn to finish.
+  # Called when the commit listener starts, a restart included. Core
+  # deduplicates against the startup queue and waits for the active turn to
+  # finish.
   def dispatch do
     query =
       from r in Inbox.Row,

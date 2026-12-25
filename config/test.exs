@@ -151,3 +151,8 @@ config :phoenix_live_view,
 # Sort query params output of verified routes for robust url comparisons
 config :phoenix,
   sort_verified_routes_query_params: true
+
+# A commit inside the sandbox sends no change notice, since the shared
+# listener cannot read a sandboxed row. A test that wants them names a target
+# with Ontic.TestEnv.put/2 (Ontic.Repo.after_commit/1).
+config :ontic, :change_listener, false

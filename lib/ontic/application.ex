@@ -20,6 +20,8 @@ defmodule Ontic.Application do
       :ok = Ontic.Secrets.Builtin.self_test()
     end
 
+    # Sends Ontic.Ledger.Listener each committed change (Ontic.Repo.after_commit/1).
+    Ontic.Repo.attach_after_commit()
     # Ontic.Presence counts pages from LiveView's mount telemetry.
     Ontic.Presence.attach()
     # A backfill job Oban discards or cancels fails its open chunk, for Retry.
@@ -49,8 +51,8 @@ defmodule Ontic.Application do
       {DNSCluster, query: Application.get_env(:ontic, :dns_cluster_query) || :ignore},
       {Oban, Application.fetch_env!(:ontic, Oban)},
       {Phoenix.PubSub, name: Ontic.PubSub},
-      # Turns committed changes into broadcasts and warms the look cache
-      # once it is listening.
+      # Turns committed changes into broadcasts and warms the look,
+      # spaces and settings caches as it starts.
       Ontic.Ledger.Listener,
       {Registry, keys: :duplicate, name: Ontic.Ops.Quiet},
       {Registry, keys: :unique, name: Ontic.Runtime.Registry},

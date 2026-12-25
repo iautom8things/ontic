@@ -45,16 +45,13 @@ defmodule OnticWeb.AcceptanceTest do
     view
   end
 
-  # The listener's broadcast after a commit, which the sandbox never makes.
+  # The listener's broadcast after a commit, which the sandbox never sends it.
   defp deliver(project_id) do
-    payload =
-      Jason.encode!(%{
-        change_id: Ecto.UUID.generate(),
-        tables: ["eval_runs"],
-        project_ids: [project_id]
-      })
-
-    send(Ontic.Ledger.Listener, {:notification, self(), make_ref(), "ontic_changes", payload})
+    Ontic.Ledger.Listener.publish(%{
+      change_id: Ecto.UUID.generate(),
+      tables: ["eval_runs"],
+      project_ids: [project_id]
+    })
   end
 
   defp ready!(triage) do

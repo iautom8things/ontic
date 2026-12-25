@@ -61,6 +61,59 @@ defmodule Ontic.Repo do
     if frames == [], do: "", else: ", called from " <> Enum.join(Enum.take(frames, 3), " < ")
   end
 
+  @after_commit {__MODULE__, :after_commit}
+
+  @doc """
+  Sends `message` to `Ontic.Ledger.Listener` once this process's outermost
+  transaction commits, or at once outside a transaction. A rollback, a raise
+  or a failed commit drops it. A send that fails is logged and never reaches
+  the caller. Another OS process has no listener, so its messages go nowhere.
+  """
+  @spec after_commit(term()) :: :ok
+  def after_commit(message) do
+    if in_transaction?(),
+      do: Process.put(@after_commit, [message | Process.get(@after_commit, [])]),
+      else: deliver(message)
+
+    :ok
+  end
+
+  @doc "Attaches the handler that sends queued messages when Ecto reports a commit."
+  @spec attach_after_commit() :: :ok | {:error, :already_exists}
+  def attach_after_commit do
+    :telemetry.attach(
+      "ontic-after-commit",
+      [:ontic, :repo, :query],
+      &__MODULE__.handle_query/4,
+      nil
+    )
+  end
+
+  # Ecto reports only the outermost begin, commit and rollback, in the process
+  # that ran the transaction. Telemetry drops a handler for good once it raises.
+  @doc false
+  def handle_query(_event, _measurements, %{query: "commit", result: {:ok, _}}, _config) do
+    messages = Process.delete(@after_commit) || []
+    messages |> Enum.reverse() |> Enum.each(&deliver/1)
+  end
+
+  def handle_query(_event, _measurements, %{query: query}, _config)
+      when query in ["begin", "commit", "rollback"],
+      do: Process.delete(@after_commit)
+
+  def handle_query(_event, _measurements, _metadata, _config), do: :ok
+
+  defp deliver(message) do
+    if listener = Ontic.Env.get(:change_listener, Ontic.Ledger.Listener),
+      do: send(listener, message)
+  catch
+    kind, reason ->
+      Logger.warning(
+        "after commit: could not send #{inspect(message)}: " <>
+          Exception.format_banner(kind, reason, __STACKTRACE__)
+      )
+  end
+
   @doc """
   The id of the first row of `query` per `fields` in `order`, for an `in`:
 
