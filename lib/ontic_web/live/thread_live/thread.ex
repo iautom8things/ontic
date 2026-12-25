@@ -25,6 +25,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   import Ecto.Query,
     only: [dynamic: 2, from: 2, recursive_ctes: 2, select: 3, union: 2, with_cte: 3]
 
+  import Ontic.Repo.Dialect, only: [boolean: 1]
+
   import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
 
   alias Ontic.{Agents, Context, Domains, Harness, Holds, Repo, Runtime, Usage}
@@ -462,7 +464,7 @@ defmodule OnticWeb.ThreadLive.Thread do
         as: :history,
         order_by: [desc: s.inserted_at],
         limit: 1,
-        select: {s, exists(refs)}
+        select: {s, boolean(exists(refs))}
     ) || {nil, false}
   end
 
@@ -1502,7 +1504,7 @@ defmodule OnticWeb.ThreadLive.Thread do
 
     {current, ancestors} =
       from(c in {"resume_chain", Session},
-        order_by: [desc: c.started_at],
+        order_by: [desc_nulls_first: c.started_at],
         select: map(c, [:id, :domain, :started_at, :handoff_from_id, :parent_session_id])
       )
       |> recursive_ctes(true)

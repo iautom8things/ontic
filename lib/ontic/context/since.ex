@@ -254,7 +254,7 @@ defmodule Ontic.Context.Since do
     |> then(&if(project_id, do: where(&1, [s], s.project_id == ^project_id), else: &1))
     |> session_domain(domain)
     |> join(:left, [s], w in Worker, on: w.ticket_ref == s.ticket_ref)
-    |> order_by([s], asc: s.ended_at, asc: s.ticket_ref)
+    |> order_by([s], asc_nulls_last: s.ended_at, asc: s.ticket_ref)
     |> select([s, ..., w], {s.ticket_ref, s.end_reason, w.title})
     |> Repo.all()
     |> Enum.map(fn {ticket_ref, end_reason, title} ->
@@ -317,7 +317,7 @@ defmodule Ontic.Context.Since do
     |> then(&if(project_id, do: where(&1, [t], t.project_id == ^project_id), else: &1))
     |> join(:inner, [t], s in Session, as: :session, on: s.id == t.session_id)
     |> session_domain(domain)
-    |> order_by([t], asc: t.ended_at, asc: t.seq)
+    |> order_by([t], asc_nulls_last: t.ended_at, asc: t.seq)
     |> select([t], %{seq: t.seq, ended_at: t.ended_at})
     |> Repo.all()
   end

@@ -637,7 +637,7 @@ defmodule Ontic.Watches do
     Repo.all(
       from s in Ontic.Schedules.Schedule,
         where: s.enabled and is_nil(s.deleted_at),
-        order_by: [asc: s.next_run_at, asc: s.inserted_at]
+        order_by: [asc_nulls_last: s.next_run_at, asc: s.inserted_at]
     )
   end
 
@@ -645,7 +645,7 @@ defmodule Ontic.Watches do
     Repo.all(
       from s in Ontic.Schedules.Schedule,
         where: s.agent_id == ^id and s.enabled and is_nil(s.deleted_at),
-        order_by: [asc: s.next_run_at, asc: s.inserted_at]
+        order_by: [asc_nulls_last: s.next_run_at, asc: s.inserted_at]
     )
   end
 
@@ -653,7 +653,7 @@ defmodule Ontic.Watches do
     Repo.all(
       from s in Ontic.Schedules.Schedule,
         where: s.thread_id == ^id and s.enabled and is_nil(s.deleted_at),
-        order_by: [asc: s.next_run_at, asc: s.inserted_at]
+        order_by: [asc_nulls_last: s.next_run_at, asc: s.inserted_at]
     )
   end
 
@@ -661,7 +661,7 @@ defmodule Ontic.Watches do
     Repo.all(
       from s in Ontic.Schedules.Schedule,
         where: s.project_id == ^id and s.enabled and is_nil(s.deleted_at),
-        order_by: [asc: s.next_run_at, asc: s.inserted_at]
+        order_by: [asc_nulls_last: s.next_run_at, asc: s.inserted_at]
     )
   end
 
