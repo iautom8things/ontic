@@ -150,7 +150,7 @@ decisions:
   statement: "priv/look/presets.json defines the starting day accent and seven night looks, read by Ontic.Look.Presets: Ontic, Catppuccin Mocha, Tokyo Night, Solarized Dark, Cyber Blue, Synth Purple and Phosphor Green. The accent group supplies focus, ref-fill and switch-on. Lit tiles use focus with canvas lettering. Each night look sets the dark value of the same 45 non-safe color tokens and no day value, with Ontic using the starting colors. Each keeps every pair at its floor in both themes and keeps its turn color orange. Each night accent is at least 0.05 from Ontic in OKLab. Ontic.Look.apply_preset/3 calls set with coalesce enabled. A pick within ten minutes of the same actor's first consecutive preset pick appends a ledgered revision to the newest look version, so History and Undo see one entry from the look before browsing to the final pick. Returning to the initial values leaves the entry with no net change. Its toast and History omit Undo. Undo, Restore, cache refresh and live delivery still apply to changes. Presets.active/1 names the preset the look holds exactly, else nil (Custom). Settings and quick preferences draw a split tile with canvas and accent, with a ring and check for the active preset. The Look page leads with preset cards and a live preview. A pick sends look-preset, shows the change with Undo when values differ from the start of the entry, and switches an open day page to dark with the theme cookie."
 - id: ontic.look.req.style_guide
   priority: must
-  statement: "docs/design/STYLE.md holds the rules every UI change follows, the component catalog, the checks, a review checklist and a Lessons log. AGENTS.md opens with a UI section that points to it, and CLAUDE.md imports AGENTS.md, so every harness reads the same file. Each Lessons entry carries a date, what went wrong, the rule, the component and the check, and every repo path its Check line names exists."
+  statement: "docs/design/STYLE.md holds the rules every UI change follows, the component catalog, the checks, a review checklist and a Lessons log. AGENTS.md opens with a UI section that points to it, and the repository has no CLAUDE.md, so every harness reads that one file. Each Lessons entry carries a date, what went wrong, the rule, the component and the check, and every repo path its Check line names exists."
 ```
 
 ```spec-scenarios
@@ -496,7 +496,7 @@ decisions:
   when:
     - "the lessons test reads them"
   then:
-    - "every real entry has its date, What went wrong, Rule, Component and Check, and each file its Check names exists; the probe reports test/lint/gone_test.exs as missing; AGENTS.md's first section is the UI section naming docs/design/STYLE.md, and CLAUDE.md holds @AGENTS.md"
+    - "every real entry has its date, What went wrong, Rule, Component and Check, and each file its Check names exists; the probe reports test/lint/gone_test.exs as missing; AGENTS.md's first section is the UI section naming docs/design/STYLE.md, and there is no CLAUDE.md"
 ```
 
 ```spec-verification

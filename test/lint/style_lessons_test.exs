@@ -63,7 +63,7 @@ defmodule Ontic.Lint.StyleLessonsTest do
     section = "AGENTS.md" |> File.read!() |> String.split(~r/^## /m) |> Enum.at(1)
     assert section =~ ~r/\AUI\b/
     assert section =~ @style
-    assert File.read!("CLAUDE.md") =~ ~r/^@AGENTS\.md$/m
+    refute File.exists?("CLAUDE.md")
   end
 
   @tag spec: "ontic.look.req.style_guide"
