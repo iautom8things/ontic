@@ -1,10 +1,9 @@
-defmodule Ontic.Domains.ParityTest do
+defmodule Ontic.Domains.ProfileGrantsTest do
   use Ontic.DataCase, async: true
 
   @moduletag :domains
 
   alias Ontic.{Agents, CompatibilityFixtures, Domains, Ledger, Projects, Threads, ToolsHelpers}
-  alias Ontic.Domains.Parity
   alias Ontic.Tools.Visible
 
   @tag spec: "ontic.domains.req.grant_parity"
@@ -37,23 +36,6 @@ defmodule Ontic.Domains.ParityTest do
           assert Domains.allowed?(target, {h, name}) == allowed
         end
       end
-
-      profiles = expected.domains.table ++ [{:claude, "default", :work}]
-
-      allowed =
-        for {h, name, domain} <- profiles,
-            target <- [:work, :personal, :plain, nil],
-            Domains.allowed?(target, {h, name}),
-            not (expected.domains.work_default? and (domain == :personal or target == :personal)),
-            do: target
-
-      assert Parity.comparisons()["launches"] == %{
-               checked: length(profiles) * 4,
-               allowed: length(allowed),
-               mismatches: 0
-             }
-
-      assert Parity.mismatches() == %{}
     end
   end
 
@@ -75,7 +57,6 @@ defmodule Ontic.Domains.ParityTest do
     assert Projects.get(private.id, as: ToolsHelpers.ctx(session).scope)
     assert {:ok, _} = Ontic.Ontology.get(private.node_id, as: ToolsHelpers.ctx(session).scope)
     assert grants(:claude, "parity") == ["personal", "work"]
-    assert Parity.mismatches() == %{}
 
     assert {:ok, _} = Domains.set_profile_domain(:owner, profile, :work)
     assert grants(:claude, "parity") == ["work"]
@@ -98,15 +79,12 @@ defmodule Ontic.Domains.ParityTest do
     assert {:error, :not_found} =
              Ontic.Ontology.get(private.node_id, as: ToolsHelpers.ctx(session).scope)
 
-    assert Parity.mismatches() == %{}
-
     assert {:ok, _} = Domains.set_profile_domain(:owner, profile, :personal)
     assert grants(:claude, "parity") == ["personal", "work"]
-    assert Parity.mismatches() == %{}
   end
 
   @tag spec: "ontic.domains.req.grant_parity"
-  test "an extra grant flags each affected decision without widening access or naming the data" do
+  test "an extra grant does not widen access" do
     profile = {:claude, "limited"}
     {:ok, mapping} = Domains.set_profile_domain(:owner, profile, :personal)
     work = Projects.get_by_slug("triage")
@@ -143,14 +121,12 @@ defmodule Ontic.Domains.ParityTest do
     {:ok, _} = Threads.create_standalone(%{harness: :claude, profile: "personal"}, by: :owner)
     session = ToolsHelpers.session!(agent)
     assert Map.has_key?(Visible.facts(ToolsHelpers.ctx(session), [link.id]), link.id)
-    assert Parity.mismatches() == %{}
 
     {:ok, _} = Domains.set_profile_domain(:owner, profile, :work)
     ctx = ToolsHelpers.ctx(session)
     assert Visible.facts(ctx, [link.id]) == %{}
     assert Visible.nodes(ctx, [private.node_id]) == %{}
     assert {:error, {:refused, _}} = Ontic.Schedules.place(agent.id)
-    assert Parity.mismatches() == %{}
 
     {:ok, _} =
       Ledger.transact(:owner, "Simulate a mismatched grant", fn _ ->
@@ -161,21 +137,31 @@ defmodule Ontic.Domains.ParityTest do
          )}
       end)
 
-    assert Parity.mismatches() == %{
-             "profile_grants" => 1,
-             "launches" => 2,
-             "tool_scope" => 1,
-             "nodes_visible" => 1,
-             "facts_visible" => 1,
-             "threads_visible" => 1,
-             "projects_visible" => 1,
-             "schedule_launches" => 1,
-             "schedules_visible" => 1
-           }
+    assert grants(:claude, "limited") == ["personal", "work"]
+    refute Domains.allowed?(:personal, profile)
+    refute Domains.allowed?(nil, profile)
+    assert Visible.facts(ctx, [link.id]) == %{}
+    assert Visible.nodes(ctx, [private.node_id]) == %{}
+    assert {:error, {:refused, _}} = Ontic.Schedules.place(agent.id)
+  end
 
-    assert ExUnit.CaptureLog.capture_log(fn ->
-             refute Domains.allowed?(:personal, profile)
-           end) =~ "Profile grants disagree"
+  @tag spec: "ontic.domains.req.grant_parity"
+  test "a missing grant does not narrow access" do
+    profile = {:claude, "limited"}
+    {:ok, mapping} = Domains.set_profile_domain(:owner, profile, :personal)
+
+    {:ok, _} =
+      Ledger.transact(:owner, "Simulate missing grants", fn _ ->
+        {:ok,
+         Repo.query!(
+           "UPDATE profile_grants SET active = false WHERE profile_domain_id = $1",
+           [Ecto.UUID.dump!(mapping.id)]
+         )}
+      end)
+
+    assert grants(:claude, "limited") == []
+    assert Domains.domain_of(profile) == :personal
+    for target <- [:work, :personal, :plain, nil], do: assert(Domains.allowed?(target, profile))
   end
 
   defp grants(harness, name) do

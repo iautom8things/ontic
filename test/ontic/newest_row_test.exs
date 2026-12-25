@@ -9,7 +9,6 @@ defmodule Ontic.NewestRowTest do
   alias Ontic.{Agents, Attention, Evals, Ledger, Look, Ontology, Pending}
   alias Ontic.{Projects, Schedules, Threads, Tools, ToolsHelpers, Workers}
   alias Ontic.Agents.Presence
-  alias Ontic.Domains.Parity
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias OnticWeb.{Entities, PrWatchView, ThreadGuard}
 
@@ -338,33 +337,5 @@ defmodule Ontic.NewestRowTest do
     open!.(%{"fact_id" => link.id})
     open!.(%{"fact_ids" => ["no id", link.id]})
     assert total.() == before + 1
-  end
-
-  @tag spec: "ontic.domains.req.grant_parity"
-  test "each queued peer message is checked against the three domain lists", %{pm: pm} do
-    before = Parity.comparisons()["peer_routes"] || %{checked: 0, allowed: 0, mismatches: 0}
-
-    sender = session!(pm)
-
-    for domain <- [:work, :personal] do
-      Repo.insert!(%Ontic.Fleet.Outbox{
-        message_id: Ecto.UUID.generate(),
-        sender_name: "Demo",
-        sender_session_id: sender.id,
-        sender_agent_id: pm.id,
-        sender_domain: domain,
-        target_instance: "demo",
-        target_ref: "demo",
-        via: "messages.send",
-        body: "Hello",
-        expires_at: DateTime.add(@at, 3600)
-      })
-    end
-
-    assert Parity.comparisons()["peer_routes"] == %{
-             checked: before.checked + 6,
-             allowed: before.allowed + 4,
-             mismatches: before.mismatches
-           }
   end
 end
