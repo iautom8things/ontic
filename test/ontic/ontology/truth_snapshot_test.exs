@@ -2,7 +2,6 @@ defmodule Ontic.Ontology.TruthSnapshotTest do
   use Ontic.DataCase, async: true
   @moduletag :ontology
   @moduletag :tmp_dir
-  alias Ecto.Adapters.SQL.Sandbox
   alias Ontic.{Ontology, Projects, Repo}
   alias Ontic.Ontology.{Fact, TruthImport, TruthSnapshot}
 
@@ -33,7 +32,6 @@ defmodule Ontic.Ontology.TruthSnapshotTest do
   end
 
   defp publish(n, dir, seed) do
-    :ok = Sandbox.checkout(Repo)
     project = workspace(n)
     private = claim(project, %{value: "hidden premise", qualifiers: %{"scope" => "private"}})
     middle = claim(project, %{value: "hidden inference", derived_from: [private.id]})
@@ -53,7 +51,6 @@ defmodule Ontic.Ontology.TruthSnapshotTest do
     refs = Enum.map([state, local, private, middle, leaf], & &1.ref)
     :ok = TruthSnapshot.write(project, dir, refs, seed)
     {:ok, withdrawal} = TruthSnapshot.export(project, [], seed, [state.ref, local.ref])
-    :ok = Sandbox.checkin(Repo)
     {project, state, person, local, withdrawal}
   end
 
@@ -153,7 +150,8 @@ defmodule Ontic.Ontology.TruthSnapshotTest do
     {public, seed} = :crypto.generate_key(:eddsa, :ed25519)
 
     {remote, state, owner, agreed, withdrawal} =
-      Task.async(fn -> publish(n, dir, seed) end) |> Task.await(to_timeout(second: 15))
+      Task.async(fn -> isolated(fn -> publish(n, dir, seed) end) end)
+      |> Task.await(to_timeout(second: 15))
 
     refute Repo.get(Fact, state.id)
     project = workspace(n)

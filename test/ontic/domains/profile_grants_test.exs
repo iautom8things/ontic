@@ -3,6 +3,8 @@ defmodule Ontic.Domains.ProfileGrantsTest do
 
   @moduletag :domains
 
+  import Ontic.Repo.Dialect, only: [stored_id: 1]
+
   alias Ontic.{Agents, CompatibilityFixtures, Domains, Ledger, Projects, Threads, ToolsHelpers}
   alias Ontic.Tools.Visible
 
@@ -61,16 +63,23 @@ defmodule Ontic.Domains.ProfileGrantsTest do
     assert {:ok, _} = Domains.set_profile_domain(:owner, profile, :work)
     assert grants(:claude, "parity") == ["work"]
 
-    assert [[true, false]] =
-             Repo.query!("""
-             SELECT (grant_change.old->>'active')::boolean, g.active
-             FROM profile_grants g JOIN profile_domains m ON m.id = g.profile_domain_id
-             JOIN change_rows grant_change ON grant_change.row_id = g.id::text
-               AND grant_change.table_name = 'profile_grants' AND grant_change.op = 'UPDATE'
-             JOIN change_rows mapping_change ON mapping_change.change_id = grant_change.change_id
-               AND mapping_change.table_name = 'profile_domains' AND mapping_change.row_id = m.id::text
-             WHERE m.profile = 'parity' AND m.harness = 'claude'
-             """).rows
+    assert [{%{"active" => true}, false}] =
+             Repo.all(
+               from g in "profile_grants",
+                 join: m in "profile_domains",
+                 on: m.id == g.profile_domain_id,
+                 join: grant_change in "change_rows",
+                 on:
+                   grant_change.row_id == type(g.id, :string) and
+                     grant_change.table_name == "profile_grants" and grant_change.op == "UPDATE",
+                 join: mapping_change in "change_rows",
+                 on:
+                   mapping_change.change_id == grant_change.change_id and
+                     mapping_change.table_name == "profile_domains" and
+                     mapping_change.row_id == type(m.id, :string),
+                 where: m.profile == "parity" and m.harness == "claude",
+                 select: {type(grant_change.old, :map), type(g.active, :boolean)}
+             )
 
     refute Domains.allowed?(private, profile)
     assert Threads.domain(chat) == :work
@@ -133,7 +142,7 @@ defmodule Ontic.Domains.ProfileGrantsTest do
         {:ok,
          Repo.query!(
            "UPDATE profile_grants SET active = true WHERE profile_domain_id = $1 AND NOT active",
-           [Ecto.UUID.dump!(mapping.id)]
+           [stored_id(mapping.id)]
          )}
       end)
 
@@ -156,7 +165,7 @@ defmodule Ontic.Domains.ProfileGrantsTest do
         {:ok,
          Repo.query!(
            "UPDATE profile_grants SET active = false WHERE profile_domain_id = $1",
-           [Ecto.UUID.dump!(mapping.id)]
+           [stored_id(mapping.id)]
          )}
       end)
 

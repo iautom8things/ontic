@@ -3,6 +3,8 @@ defmodule Ontic.PeopleTest do
 
   @moduletag :ontology
 
+  import Ontic.Repo.Dialect, only: [query_error: 0]
+
   alias Ontic.{Ledger, People}
   alias Ontic.People.Account
 
@@ -27,26 +29,24 @@ defmodule Ontic.PeopleTest do
 
     assert {:ok, _} =
              Ledger.transact({:system, :test}, "Checked account uniqueness", fn _ ->
-               error =
-                 assert_raise Postgrex.Error, fn ->
-                   Repo.insert_all(
-                     Account,
-                     [
-                       %{
-                         id: Ecto.UUID.generate(version: 7),
-                         system: :slack_user,
-                         external_id: "U0ZURI0001",
-                         first_seen: t1,
-                         last_seen: t2,
-                         inserted_at: t2,
-                         updated_at: t2
-                       }
-                     ],
-                     mode: :savepoint
-                   )
-                 end
+               assert_raise query_error(), ~r/unique_violation|UNIQUE constraint failed/, fn ->
+                 Repo.insert_all(
+                   Account,
+                   [
+                     %{
+                       id: Ecto.UUID.generate(version: 7),
+                       system: :slack_user,
+                       external_id: "U0ZURI0001",
+                       first_seen: t1,
+                       last_seen: t2,
+                       inserted_at: t2,
+                       updated_at: t2
+                     }
+                   ],
+                   mode: :savepoint
+                 )
+               end
 
-               assert error.postgres.code == :unique_violation
                {:ok, :checked}
              end)
   end

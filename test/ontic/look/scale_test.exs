@@ -48,6 +48,8 @@ defmodule Ontic.Look.ScaleTest do
     end
   end
 
+  # A Postgres migration, which no SQLite build runs.
+  @tag skip: only(:postgres)
   @tag spec: ["ontic.look.req.seed_moves", "ontic.look.req.restore"]
   test "an upgraded store keeps a changed size until it restores the current seed" do
     Repo.query!(

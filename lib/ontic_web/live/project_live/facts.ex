@@ -121,8 +121,8 @@ defmodule OnticWeb.ProjectLive.Facts do
       from(f in Fact, where: is_nil(f.retired_at) and f.status != :replaced, select: %{id: f.id})
       |> in_domain(project.domain)
 
-    subject = where(facts, [f], f.subject_id in type(^node_ids, {:array, Ecto.UUID}))
-    object = where(facts, [f], f.object_node_id in type(^node_ids, {:array, Ecto.UUID}))
+    subject = where(facts, [f], f.subject_id in ^node_ids)
+    object = where(facts, [f], f.object_node_id in ^node_ids)
 
     facts
     |> where([f], f.project_id == ^id)

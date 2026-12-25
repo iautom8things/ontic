@@ -3,7 +3,7 @@ defmodule Ontic.Ontology.SourceCompatibilityTest do
   @moduletag :ontology
 
   import Phoenix.LiveViewTest, only: [render_component: 2]
-  alias Ontic.{Attention, Ontology, Projects, Sources}
+  alias Ontic.{Attention, Ledger, Ontology, Projects, Sources}
   alias Ontic.Backfill.Candidate
   alias Ontic.Ontology.{Conflict, Fact, Source}
   alias Ontic.Tools.Ontology, as: Tool
@@ -43,6 +43,40 @@ defmodule Ontic.Ontology.SourceCompatibilityTest do
     Repo.preload(fact, :subject)
   end
 
+  if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
+    # The rows change in the test's own file, past the check on kind, which then holds again.
+    defp read_future_kinds! do
+      {:ok, _} =
+        Ledger.transact({:system, :fixture}, "future kinds", fn _ ->
+          for {{kind, _label}, n} <- Enum.with_index(@future, 1) do
+            Repo.query!("PRAGMA ignore_check_constraints = ON")
+
+            Repo.query!("UPDATE sources SET kind = $1 WHERE locator ->> 'fixture' = $2", [
+              Atom.to_string(kind),
+              n
+            ])
+
+            Repo.query!("PRAGMA ignore_check_constraints = OFF")
+          end
+
+          {:ok, nil}
+        end)
+    end
+  else
+    # Project future enum values on reads only. The real table and its constraint stay intact.
+    defp read_future_kinds! do
+      Repo.query!("""
+      CREATE TEMP VIEW sources AS
+      SELECT (jsonb_populate_record(s, jsonb_build_object('kind',
+        COALESCE((ARRAY['git_commit','git_blob','github_review','github_pull_request','truth_snapshot'])
+          [(s.locator->>'fixture')::integer], s.kind)))).*
+      FROM public.sources s
+      """)
+
+      Repo.query!("SET LOCAL search_path TO pg_temp, public")
+    end
+  end
+
   @tag spec: "ontic.ontology.req.source_read_compatibility"
   @tag spec: "ontic.web.project.req.source_names"
   @tag spec: "ontic.attention.conflict_object"
@@ -63,16 +97,7 @@ defmodule Ontic.Ontology.SourceCompatibilityTest do
         {kind, label, fact}
       end
 
-    # Project future enum values on reads only. The real table and its constraint stay intact.
-    Repo.query!("""
-    CREATE TEMP VIEW sources AS
-    SELECT (jsonb_populate_record(s, jsonb_build_object('kind',
-      COALESCE((ARRAY['git_commit','git_blob','github_review','github_pull_request','truth_snapshot'])
-        [(s.locator->>'fixture')::integer], s.kind)))).*
-    FROM public.sources s
-    """)
-
-    Repo.query!("SET LOCAL search_path TO pg_temp, public")
+    read_future_kinds!()
     rows = Facts.sources_page(p, nil)
 
     for {kind, label, fact} <- fixtures do

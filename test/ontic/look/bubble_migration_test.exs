@@ -30,6 +30,8 @@ defmodule Ontic.Look.BubbleMigrationTest do
 
   defp migrate!, do: :ok = SoftenLightBubbleTokens.soften(Repo)
 
+  # A Postgres migration, which no SQLite build runs.
+  @tag skip: only(:postgres)
   @tag spec: "ontic.look.req.seed_moves"
   test "a store on the old seed's day bubble moves to the new seed, and a changed value stays" do
     assert Seed.get("bubble").light == "#ECEAE6"

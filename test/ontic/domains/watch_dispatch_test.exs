@@ -3,21 +3,13 @@ defmodule Ontic.Domains.WatchDispatchTest do
   use Ontic.DataCase, async: false
 
   @moduletag :domains
-  alias Ontic.{Agents, Domains, ToolsHelpers}
+  alias Ontic.{Agents, Domains, LockWait, ToolsHelpers}
   alias Ontic.Runtime.Inbox
 
   @profile {:codex, "team"}
 
   setup do
-    db = "#{Repo.config()[:database]}_dispatch_#{System.unique_integer([:positive])}"
-    config = Keyword.merge(Repo.config(), database: db, pool: DBConnection.ConnectionPool)
-    adapter = Repo.__adapter__()
-    :ok = adapter.storage_up(config)
-    on_exit(fn -> :ok = adapter.storage_down(config) end)
-    repo = start_supervised!({Repo, Keyword.put(config, :name, nil)})
-    Ecto.Migrator.run(Repo, :up, all: true, dynamic_repo: repo, log: false)
-    Repo.put_dynamic_repo(repo)
-    Ontic.Ontology.Seeds.run!()
+    repo = LockWait.start!()
 
     session =
       ToolsHelpers.session!(Agents.get("triage-pm"), harness: :codex, profile: "team", turn: 0)
@@ -38,21 +30,26 @@ defmodule Ontic.Domains.WatchDispatchTest do
     {:ok, {dispatch, revoke}} =
       Repo.transaction(fn ->
         Repo.one!(from r in Inbox.Row, where: r.id == ^first.id, lock: "FOR UPDATE")
-        {dispatch, reader} = run_on(repo, fn -> Inbox.claim_watch!(session, first.id) end)
-        blocked_by!(reader, backend())
+
+        {dispatch, reader} =
+          LockWait.waiting(repo, LockWait.backend(), fn ->
+            Inbox.claim_watch!(session, first.id)
+          end)
 
         # This lock conflicts with FOR SHARE, but not a foreign key's KEY SHARE.
-        assert [] =
+        assert LockWait.held?(
                  Repo.all(
                    from m in Ontic.Domains.ProfileDomain,
                      where: m.harness == ^session.harness and m.profile == ^session.profile,
                      lock: "FOR NO KEY UPDATE SKIP LOCKED"
                  )
+               )
 
-        {revoke, writer} =
-          run_on(repo, fn -> Domains.set_profile_domain(:owner, @profile, :work) end)
+        {revoke, _writer} =
+          LockWait.waiting(repo, reader, fn ->
+            Domains.set_profile_domain(:owner, @profile, :work)
+          end)
 
-        blocked_by!(writer, reader)
         {dispatch, revoke}
       end)
 
@@ -67,8 +64,12 @@ defmodule Ontic.Domains.WatchDispatchTest do
     {:ok, dispatch} =
       Repo.transaction(fn ->
         {:ok, _} = Domains.set_profile_domain(:owner, @profile, :work)
-        {dispatch, reader} = run_on(repo, fn -> Inbox.claim_watch!(session, second.id) end)
-        blocked_by!(reader, backend())
+
+        {dispatch, _reader} =
+          LockWait.waiting(repo, LockWait.backend(), fn ->
+            Inbox.claim_watch!(session, second.id)
+          end)
+
         dispatch
       end)
 
@@ -84,35 +85,5 @@ defmodule Ontic.Domains.WatchDispatchTest do
       Inbox.put(session.id, %{by: :peer, from: from, message_id: message_id, text: "Private CI"})
 
     row
-  end
-
-  defp backend do
-    [[pid]] = Repo.query!("SELECT pg_backend_pid()").rows
-    pid
-  end
-
-  defp run_on(repo, fun) do
-    owner = self()
-
-    task =
-      Task.async(fn ->
-        Repo.put_dynamic_repo(repo)
-
-        Repo.checkout(fn ->
-          send(owner, {:backend, backend()})
-          fun.()
-        end)
-      end)
-
-    assert_receive {:backend, pid}
-    {task, pid}
-  end
-
-  defp blocked_by!(waiter, holder) do
-    assert Ontic.RuntimeCase.eventually(fn ->
-             Repo.query!("SELECT $1::int = ANY(pg_blocking_pids($2))", [holder, waiter]).rows == [
-               [true]
-             ]
-           end)
   end
 end

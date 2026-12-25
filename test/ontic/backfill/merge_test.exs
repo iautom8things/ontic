@@ -62,6 +62,7 @@ defmodule Ontic.Backfill.MergeTest do
     {"90 seconds", :current, ~U[2026-12-01 00:00:00.000000Z], nil}
   ]
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.backfill.merge_checks_link_kinds"
   test "only valid candidates make nodes and facts, and the digest counts each violation",
        %{run: run} do
@@ -428,6 +429,7 @@ defmodule Ontic.Backfill.MergeTest do
     end
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.backfill.merge_folds_equal_values"
   @tag spec: "ontic.backfill.merge_world_time_order"
   @tag spec: "ontic.backfill.scn.later_pass_node_equivalence"
@@ -459,6 +461,7 @@ defmodule Ontic.Backfill.MergeTest do
              Backfill.digest(Repo.reload!(run)).equivalences
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.backfill.merge_stays_in_domain"
   @tag spec: "ontic.backfill.scn.personal_node_held_back"
   test "a work run writes nothing on a personal node and lists what it held back", %{run: run} do
@@ -529,7 +532,7 @@ defmodule Ontic.Backfill.MergeTest do
       Repo.all(
         from r in "change_rows",
           where: r.table_name == "fact_candidates" and r.op == "UPDATE",
-          select: r.old
+          select: type(r.old, :map)
       )
 
     assert length(olds) >= 2
@@ -594,6 +597,7 @@ defmodule Ontic.Backfill.MergeTest do
     assert change.actor_id == run.id
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.backfill.merge_folds_equal_values"
   @tag spec: "ontic.backfill.scn.declared_equivalence_folds"
   @tag spec: "ontic.backfill.merge_conflicts_same_time_only"
@@ -666,6 +670,7 @@ defmodule Ontic.Backfill.MergeTest do
     refute Repo.exists?(from c in Candidate, where: c.status == :pending)
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.ontology.req.nodes_unique_by_normalized_name"
   @tag spec: "ontic.ontology.scn.one_node_per_name"
   test "merges resolve one node per kind and name, and a close name joins the review list",
@@ -712,6 +717,7 @@ defmodule Ontic.Backfill.MergeTest do
            end)
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.backfill.duplicate_audit"
   @tag spec: "ontic.backfill.scn.audit_counts"
   @tag spec: "ontic.backfill.scn.audit_after_bad_candidates"

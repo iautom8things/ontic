@@ -14,6 +14,20 @@ defmodule Ontic.Ops.LaneTest do
   defp set(name, nil), do: System.delete_env(name)
   defp set(name, value), do: System.put_env(name, value)
 
+  # A SQLite build's tests share no database, so their file has no lane or
+  # partition in its name, and its folder has the run's process id.
+  @sqlite Application.compile_env(:ontic, :db, :postgres) == :sqlite
+
+  if @sqlite do
+    defp test_db(_name),
+      do: Path.join(System.tmp_dir!(), "test-ontic-#{System.pid()}/sqlite/ontic.db")
+
+    defp pool_size(_n), do: 1
+  else
+    defp test_db(name), do: name
+    defp pool_size(n), do: n
+  end
+
   defp read(file, mode),
     do: Config.Reader.read!("config/#{file}.exs", env: mode, target: :host)[:ontic]
 
@@ -39,20 +53,20 @@ defmodule Ontic.Ops.LaneTest do
     env("ONTIC_LANE", nil)
     env("MIX_TEST_PARTITION", nil)
     env("ONTIC_TEST_POOL_SIZE", nil)
-    assert read("test", :test)[Ontic.Repo][:database] == "ontic_test"
+    assert read("test", :test)[Ontic.Repo][:database] == test_db("ontic_test")
     assert read("dev", :dev)[Ontic.Repo][:database] == "ontic_dev"
     env("MIX_TEST_PARTITION", "3")
-    assert read("test", :test)[Ontic.Repo][:database] == "ontic_test3"
+    assert read("test", :test)[Ontic.Repo][:database] == test_db("ontic_test3")
     env("ONTIC_LANE", "abc_12")
     env("MIX_TEST_PARTITION", nil)
-    assert read("test", :test)[Ontic.Repo][:database] == "ontic_test_abc_12_1"
-    assert read("test", :test)[Ontic.Repo][:pool_size] == 8
+    assert read("test", :test)[Ontic.Repo][:database] == test_db("ontic_test_abc_12_1")
+    assert read("test", :test)[Ontic.Repo][:pool_size] == pool_size(8)
     env("ONTIC_TEST_POOL_SIZE", "6")
-    assert read("test", :test)[Ontic.Repo][:pool_size] == 6
+    assert read("test", :test)[Ontic.Repo][:pool_size] == pool_size(6)
 
     for i <- 1..4 do
       env("MIX_TEST_PARTITION", to_string(i))
-      assert read("test", :test)[Ontic.Repo][:database] == "ontic_test_abc_12_#{i}"
+      assert read("test", :test)[Ontic.Repo][:database] == test_db("ontic_test_abc_12_#{i}")
     end
 
     env("MIX_TEST_PARTITION", "5")
@@ -107,16 +121,25 @@ defmodule Ontic.Ops.LaneTest do
        config[OnticWeb.AgentEndpoint][:http][:port]}
     end
 
-    assert read.(:dev) == {"ontic_dev", 4000, 4001}
+    # A checkout's SQLite file is in its own folder, so its name stays the same.
+    file = Path.expand("tmp/ontic_dev.db")
+    assert read.(:dev) == {if(@sqlite, do: file, else: "ontic_dev"), 4000, 4001}
     assert read.(:test) == {nil, nil, 4003}
 
     File.write!(Path.join(dir, ".git"), "gitdir: #{git}\n")
-    assert {"ontic_dev_wt" <> <<number::binary-size(9)>>, port, agent_port} = read.(:dev)
+    assert {database, port, agent_port} = read.(:dev)
     assert port in 20_000..29_998//2 and agent_port == port + 1
-    assert read.(:test) == {"ontic_test_wt" <> number, nil, 4003}
 
-    env("MIX_TEST_PARTITION", "2")
-    assert {"ontic_test_wt" <> ^number <> "2", _, _} = read.(:test)
+    if @sqlite do
+      assert database == file
+      assert read.(:test) == {nil, nil, 4003}
+    else
+      assert "ontic_dev_wt" <> <<number::binary-size(9)>> = database
+      assert read.(:test) == {"ontic_test_wt" <> number, nil, 4003}
+
+      env("MIX_TEST_PARTITION", "2")
+      assert {"ontic_test_wt" <> ^number <> "2", _, _} = read.(:test)
+    end
 
     env("ONTIC_DEV_DATABASE", "mine")
     env("PORT", "4100")

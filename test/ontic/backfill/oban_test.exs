@@ -1,7 +1,7 @@
 Code.require_file("backfill_helper.exs", __DIR__)
 
 defmodule Ontic.Backfill.ObanTest do
-  # The backfill jobs on Oban's Basic engine, not the testing modes (04a
+  # The backfill jobs on the engine a release runs, not the testing modes (04a
   # H4): a real queue with the configured backfill limit and Lifeline with
   # the configured rescue_after, against the sandboxed test database.
   # async: false -- runs a live Oban instance against the shared test DB
@@ -36,7 +36,8 @@ defmodule Ontic.Backfill.ObanTest do
       {Oban,
        name: __MODULE__.Oban,
        repo: Ontic.Repo,
-       engine: Oban.Engines.Basic,
+       engine: config[:engine],
+       prefix: Keyword.get(config, :prefix, "public"),
        queues: if(queues == :backfill, do: [backfill: config[:queues][:backfill]], else: []),
        notifier: Oban.Notifiers.Isolated,
        peer: {Oban.Peers.Isolated, leader?: true},

@@ -21,6 +21,9 @@ defmodule Ontic.Turns.Evidence do
     field :decision, :boolean
   end
 
+  # Eight bind parameters a row. SQLite takes 32,766 a statement.
+  @chunk 4_000
+
   def record(session_id, seq, channel, pins) do
     pins
     |> Enum.map(
@@ -32,7 +35,7 @@ defmodule Ontic.Turns.Evidence do
         retained: channel == :retained
       })
     )
-    |> Enum.chunk_every(8_000)
+    |> Enum.chunk_every(@chunk)
     |> Enum.each(&Repo.insert_all(__MODULE__, &1, on_conflict: :nothing))
   end
 

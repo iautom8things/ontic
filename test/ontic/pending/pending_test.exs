@@ -5,6 +5,8 @@ defmodule Ontic.Pending.PendingTest do
 
   @moduletag :ontology
 
+  import Ontic.Repo.Dialect, only: [query_error: 0, stored_id: 1]
+
   alias Ontic.{Ledger, Ontology, Pending, Projects}
   alias Ontic.Ontology.Node
   alias Ontic.Pending.Item
@@ -128,12 +130,12 @@ defmodule Ontic.Pending.PendingTest do
   test "pending_items refuses a kind outside its check constraint" do
     items = Repo.aggregate(Item, :count)
 
-    assert_raise Postgrex.Error, ~r/pending_items_kind/, fn ->
+    assert_raise query_error(), ~r/pending_items_kind/, fn ->
       Ledger.transact({:system, :fixture}, "bogus", fn _ ->
         {:ok,
          Repo.query!(
-           "INSERT INTO pending_items (id, kind, summary, inserted_at, updated_at) VALUES ($1, 'bogus', 'x', now(), now())",
-           [Ecto.UUID.bingenerate()]
+           "INSERT INTO pending_items (id, kind, summary, inserted_at, updated_at) VALUES ($1, 'bogus', 'x', $2, $2)",
+           [stored_id(Ecto.UUID.generate()), NaiveDateTime.utc_now()]
          )}
       end)
     end

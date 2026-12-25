@@ -76,6 +76,14 @@ defmodule Ontic.TestPool do
     stop(old)
   end
 
+  @doc "How many processes wait for the writer of `owner`'s database."
+  @spec queued_writers(pid()) :: non_neg_integer()
+  def queued_writers(owner) do
+    [{_, {pool, _path}}] = :ets.lookup(__MODULE__, owner)
+    [%{checkout_queue_length: length} | _reader] = Pool.get_connection_metrics(pool)
+    length
+  end
+
   @spec stop_owner(pid()) :: :ok
   def stop_owner(owner) do
     [{_, entry}] = :ets.take(__MODULE__, owner)

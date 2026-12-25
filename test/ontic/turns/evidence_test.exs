@@ -2,8 +2,22 @@ defmodule Ontic.Turns.EvidenceTest do
   use Ontic.RuntimeCase, async: true
   @moduletag :context
 
+  import Ontic.Repo.Dialect, only: [query_error: 0]
+
   alias Ontic.{FakeHarness, Ontology, Repo, Tools, ToolsHelpers, Turns}
+  alias Ontic.Tools.ServedRef
   alias Ontic.Turns.Evidence
+
+  # Refuses the test's own writes to one table. Another test's go through.
+  @refuse_served_refs if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
+                        do: """
+                        CREATE TRIGGER refuse_served_refs BEFORE INSERT ON served_refs
+                        BEGIN SELECT RAISE(ABORT, 'check_violation'); END
+                        """,
+                        else: """
+                        CREATE TEMP TABLE served_refs
+                        (LIKE public.served_refs INCLUDING ALL, CHECK (false)) ON COMMIT DROP
+                        """
 
   setup %{seeded: s} do
     {:ok, node} =
@@ -128,16 +142,27 @@ defmodule Ontic.Turns.EvidenceTest do
 
   @tag spec: "ontic.ontology.req.turn_truth"
   @tag spec: "ontic.tools.served_refs_recorded"
+  test "an answer with thousands of refs is recorded whole", %{seeded: s} do
+    session = ToolsHelpers.session!(s.pm)
+    refs = for n <- 1..7_000, do: "f-#{n}"
+
+    pins = for ref <- refs, do: %{ref: ref, digest: "digest", decision: false}
+    Evidence.record(session.id, 1, :tool, pins)
+    assert Evidence.credited(session.id, 1, refs) == refs
+
+    ServedRef.insert!(ServedRef.entries(session.id, 1, refs, DateTime.utc_now()))
+    assert Tools.served_refs(session.id, 1) == Enum.sort(refs)
+  end
+
+  @tag spec: "ontic.ontology.req.turn_truth"
+  @tag spec: "ontic.tools.served_refs_recorded"
   test "a failed served-ref write rolls back tool evidence", %{seeded: s, fact: fact} do
     session = ToolsHelpers.session!(s.pm)
     ctx = ToolsHelpers.ctx(session)
 
-    # Shadow only this sandbox connection's table, leaving other tests alone.
-    Repo.query!(
-      "CREATE TEMP TABLE served_refs (LIKE public.served_refs INCLUDING ALL, CHECK (false)) ON COMMIT DROP"
-    )
+    Repo.query!(@refuse_served_refs, [], write: true)
 
-    assert_raise Postgrex.Error, ~r/check_violation/, fn ->
+    assert_raise query_error(), ~r/check_violation/, fn ->
       Tools.call(ctx, "ontology_get", %{"id" => fact.ref})
     end
 

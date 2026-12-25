@@ -16,6 +16,11 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
     })[:ontic]
   end
 
+  # A SQLite build has one file in the state folder, whatever the Postgres name.
+  if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
+    do: defp(database(home, _name), do: Path.join(home, ".local/state/ontic/ontic.db")),
+    else: defp(database(_home, name), do: name)
+
   defp write_starter_home!(dir) do
     config_dir = Path.join(dir, ".config/ontic")
     File.mkdir_p!(config_dir)
@@ -40,7 +45,7 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
     ontic = read_prod_runtime(home)
 
     refute Keyword.has_key?(ontic, :setup_mode)
-    assert ontic[Ontic.Repo][:database] == "ontic_prod"
+    assert ontic[Ontic.Repo][:database] == database(home, "ontic_prod")
     assert ontic[Ontic.Jobs.Backup][:database] == "ontic_prod"
     assert ontic[Ontic.Instances.Config][:seed_set] == :starter
     assert ontic[Ontic.Instances.Config][:domains] == [:personal]
@@ -63,7 +68,7 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
       )
 
     assert launcher[:setup_mode] == :launcher
-    assert launcher[Ontic.Repo][:database] == "ontic_local"
+    assert launcher[Ontic.Repo][:database] == database(home, "ontic_local")
     assert launcher[Ontic.Jobs.Backup][:database] == "ontic_local"
 
     assert launcher[Ontic.Repos] == [
@@ -82,7 +87,7 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
 
     legacy = read_prod_runtime(home, local_database: "ontic_local")
     refute Keyword.has_key?(legacy, :setup_mode)
-    assert legacy[Ontic.Repo][:database] == "ontic_prod"
+    assert legacy[Ontic.Repo][:database] == database(home, "ontic_prod")
     assert length(legacy[Ontic.Bw][:boards]) == 3
     assert legacy[Ontic.Ops.Health][:mcpd_url] == "http://127.0.0.1:7425/healthz"
     assert legacy[Ontic.Diagnose][:repo] == Path.join(home, "src/ontic")
@@ -169,7 +174,7 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
     }
 
     config = Ontic.InstanceFixture.runtime(home, env)
-    assert config[:ontic][Ontic.Repo][:database] == "ontic_local"
+    assert config[:ontic][Ontic.Repo][:database] == database(home, "ontic_local")
     assert config[:ontic][Ontic.Jobs.Backup][:database] == "ontic_local"
     assert config[:logger][:default_formatter][:colors] == [enabled: false]
 

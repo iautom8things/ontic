@@ -37,6 +37,7 @@ defmodule Ontic.Ontology.GraphReadsTest do
   end
 
   describe "search" do
+    @tag skip: awaits(:search)
     @tag spec: "ontic.ontology.req.search_whole_graph"
     test "finds facts by the nodes they link and the excerpts they cite, work excerpts only", %{
       triage: triage
@@ -105,6 +106,7 @@ defmodule Ontic.Ontology.GraphReadsTest do
   end
 
   describe "valid_at" do
+    @tag skip: awaits(:search)
     @tag spec: "ontic.ontology.req.world_time_snapshots"
     test "snapshots hold the values true then, never a conflict's loser", %{
       triage: triage,
@@ -181,6 +183,7 @@ defmodule Ontic.Ontology.GraphReadsTest do
     end
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.ontology.req.search_whole_graph"
   @tag spec: "ontic.ontology.req.neighbors_capped_at_twelve"
   @tag spec: "ontic.tools.ontology_reads_filter"

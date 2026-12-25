@@ -63,12 +63,26 @@ defmodule Ontic.Ontology.PortableSqlTest do
       {%{"n" => "1"}, ~s({"n": "1"})}
     ]
 
+    @sqlite Application.compile_env(:ontic, :db, :postgres) == :sqlite
+
+    # Postgres writes a space after each comma and colon of the JSON it stores.
+    if @sqlite,
+      do: defp(stored(json), do: json |> Jason.decode!() |> Jason.encode!()),
+      else: defp(stored(json), do: json)
+
+    @set_value if @sqlite,
+                 do: "UPDATE facts SET value = $1 WHERE ref = $2",
+                 else: "UPDATE facts SET value = $1::text::jsonb WHERE ref = $2"
+
     test "each value is stored as its own JSON and reads back with its type", %{project: p} do
       fact = p |> node!(:ticket, "Values") |> fact!("note", %{value: "x"})
 
       for {value, json} <- @values do
         set!(fact, value: value)
-        assert Repo.one(from f in row(fact), select: fragment("?::text", f.value)) == json
+
+        assert Repo.one(from f in row(fact), select: fragment("CAST(? AS text)", f.value)) ==
+                 stored(json)
+
         assert Repo.reload!(fact).value === value
         assert Repo.exists?(from f in row(fact), where: f.value == ^value)
       end
@@ -79,7 +93,7 @@ defmodule Ontic.Ontology.PortableSqlTest do
 
       for {value, json} <- @values do
         ledger!(fn _ ->
-          Repo.query!("UPDATE facts SET value = $1::text::jsonb WHERE ref = $2", [json, fact.ref])
+          Repo.query!(@set_value, [json, fact.ref])
         end)
 
         assert Repo.reload!(fact).value === value
@@ -353,6 +367,7 @@ defmodule Ontic.Ontology.PortableSqlTest do
              %{agent_changed: false, valid_from: nil, valid_to: from, replaced_by_id: nil}
   end
 
+  @tag skip: awaits(:search)
   test "a near match is one pair with the lower id first", %{project: p} do
     nodes = for name <- ["Quokka migration", "Quokka migrations"], do: node!(p, :ticket, name)
     [low, high] = nodes |> Enum.map(& &1.id) |> Enum.sort()

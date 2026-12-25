@@ -7,6 +7,8 @@ defmodule Ontic.SpacesTest do
 
   @moduletag :domains
 
+  import Ontic.Repo.Dialect, only: [query_error: 0, stored_id: 1]
+
   alias Ontic.{Projects, Repo, Spaces}
   alias OnticWeb.DomainFocus
 
@@ -64,11 +66,12 @@ defmodule Ontic.SpacesTest do
     garden = project!("Garden #{System.unique_integer([:positive])}", :personal)
     {:ok, _} = Spaces.move_project(garden.id, space.id)
 
-    # Moving the project to Work while it sits in a personal space fails in Postgres.
-    assert_raise Postgrex.Error, ~r/projects_space_wall/, fn ->
+    # Moving the project to Work while it sits in a personal space fails in the
+    # database. SQLite does not name the key.
+    assert_raise query_error(), ~r/projects_space_wall|FOREIGN KEY constraint failed/, fn ->
       Ontic.Ledger.transact(:owner, "Moved a project to work", fn _change ->
         Repo.query!("UPDATE projects SET domain = 'work' WHERE id = $1", [
-          Ecto.UUID.dump!(garden.id)
+          stored_id(garden.id)
         ])
 
         {:ok, nil}

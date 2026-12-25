@@ -40,6 +40,26 @@ defmodule Ontic.DataCase do
   """
   def only(db), do: if(db == @db, do: false, else: "needs a #{db} build")
 
+  @doc "For a test whose code has no SQLite form yet: `@tag skip: awaits(:search)`."
+  def awaits(part), do: if(@db == :sqlite, do: "waits for #{part} on SQLite", else: false)
+
+  @doc "Runs `fun` in the calling process on a database of its own, apart from its test's."
+  if @db == :sqlite do
+    def isolated(fun) do
+      Ontic.TestPool.start_owner!(self(), shared: false)
+      fun.()
+    after
+      Ontic.TestPool.stop_owner(self())
+    end
+  else
+    def isolated(fun) do
+      :ok = Ecto.Adapters.SQL.Sandbox.checkout(Ontic.Repo)
+      fun.()
+    after
+      Ecto.Adapters.SQL.Sandbox.checkin(Ontic.Repo)
+    end
+  end
+
   @doc """
   Sets up the sandbox based on the test tags. A test that is not async
   stops every live session before its sandbox goes, wherever the session

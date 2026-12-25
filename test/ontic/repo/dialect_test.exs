@@ -384,6 +384,23 @@ defmodule Ontic.Repo.DialectTest do
       end)
     end
 
+    test "on #{db}, stores a list a typed query reads back" do
+      type = unquote(if db == :postgres, do: "text[]", else: "text")
+
+      @repo.transaction(fn ->
+        @repo.query!("CREATE TEMPORARY TABLE lists (items #{type})", [], write: true)
+
+        for items <- [["Bash"], ["Bash", "Read"], []] do
+          @repo.insert_all("lists", [%{items: Dialect.stored_list(items, unquote(db))}])
+          found = @repo.one(from l in "lists", select: type(l.items, {:array, :string}))
+          assert found == items
+          @repo.delete_all("lists")
+        end
+
+        @repo.rollback(:done)
+      end)
+    end
+
     test "on #{db}, knows a failed query by name" do
       failed = fn query ->
         try do

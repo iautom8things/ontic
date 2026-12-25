@@ -332,7 +332,6 @@ defmodule Ontic.Tools do
   def served_refs(session_id, turn), do: Repo.all(ServedRef.for_turn(session_id, turn))
 
   @ref ~r/\bf-(?:[0-9a-z]){7}\b/
-  @served_chunk 10_000
 
   # Every ref-shaped string in an answer that is the ref of a fact the
   # session sees, recorded once per session, turn and ref.
@@ -358,21 +357,9 @@ defmodule Ontic.Tools do
       {:ok, :ok} =
         Repo.transaction(fn ->
           Ontic.Turns.Evidence.record(ctx.session.id, ctx.turn, :tool, pins)
-          insert_served!(rows)
+          ServedRef.insert!(rows)
         end)
     end
-  end
-
-  defp insert_served!(rows) do
-    # Five bind parameters a row, and Postgres takes 65,535 a statement.
-    rows
-    |> Enum.chunk_every(@served_chunk)
-    |> Enum.each(
-      &Repo.insert_all(ServedRef, &1,
-        on_conflict: :nothing,
-        conflict_target: [:session_id, :turn_seq, :ref]
-      )
-    )
   end
 
   # The fields this call's own writes stored redacted or unscreened, by name.

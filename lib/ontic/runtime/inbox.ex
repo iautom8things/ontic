@@ -911,24 +911,24 @@ defmodule Ontic.Runtime.Inbox do
   defp consume(query, disposition \\ :sent) do
     now = DateTime.utc_now()
 
-    pending =
-      from r in query,
-        join: original in Row,
-        on: original.id == r.id,
-        update: [set: [text: nil, updated_at: ^now]],
-        select: original
+    {:ok, row} =
+      Repo.transaction(fn ->
+        rows = Repo.all(from r in query, lock: "FOR UPDATE")
+        taken = from r in Row, where: r.id in ^Enum.map(rows, & &1.id)
 
-    # A refusal uses its insertion time so it cannot look like the prompt
-    # for a later turn that starts while the same queue drains.
-    query =
-      case disposition do
-        :refused -> from r in pending, update: [set: [delivered_at: r.inserted_at]]
-        :sent -> from r in pending, update: [set: [delivered_at: ^now]]
-      end
+        # A refusal uses its insertion time so it cannot look like the prompt
+        # for a later turn that starts while the same queue drains.
+        taken =
+          case disposition do
+            :refused -> from r in taken, update: [set: [delivered_at: r.inserted_at]]
+            :sent -> from r in taken, update: [set: [delivered_at: ^now]]
+          end
 
-    {_, rows} = Repo.update_all(query, [])
+        Repo.update_all(taken, set: [text: nil, updated_at: now])
+        List.first(rows)
+      end)
 
-    List.first(rows)
+    row
   end
 
   def broadcast_delivery(%Row{by: :owner} = row) do

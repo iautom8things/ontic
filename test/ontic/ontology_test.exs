@@ -91,6 +91,7 @@ defmodule Ontic.Ontology.BatchConfirmationTest do
     assert Repo.get!(Fact, reviewed.id).review == :confirmed
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.ontology.req.work_sessions_never_read_personal"
   @tag spec: "ontic.ontology.req.neighbors_capped_at_twelve"
   test "case-insensitive search obeys domain walls and neighbors past the SQL cap fold by kind",

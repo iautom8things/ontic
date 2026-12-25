@@ -191,7 +191,7 @@ defmodule Ontic.Usage.Summary do
       cache_read: whole(row.cache_read),
       cache_write: whole(row.cache_write),
       output: whole(row.output),
-      cost_usd: row.cost_usd && Decimal.to_float(row.cost_usd),
+      cost_usd: float(row.cost_usd),
       reported?: row.reported > 0
     })
     |> Map.delete(:reported)
@@ -210,4 +210,9 @@ defmodule Ontic.Usage.Summary do
 
   defp whole(nil), do: 0
   defp whole(%Decimal{} = n), do: n |> Decimal.round(0) |> Decimal.to_integer()
+  defp whole(n), do: round(n)
+
+  defp float(nil), do: nil
+  defp float(%Decimal{} = n), do: Decimal.to_float(n)
+  defp float(n), do: n / 1
 end

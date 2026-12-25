@@ -234,7 +234,9 @@ defmodule Ontic.Tools.Projects do
       from i in Item,
         join: r in "change_rows",
         on: r.row_id == type(i.id, :string) and r.table_name == "pending_items",
-        where: r.change_id in type(^ids, {:array, Ecto.UUID}) and i.kind == :agent_changed,
+        where:
+          r.change_id in subquery(from c in Ledger.Change, where: c.id in ^ids, select: c.id),
+        where: i.kind == :agent_changed,
         limit: 1
     )
   end

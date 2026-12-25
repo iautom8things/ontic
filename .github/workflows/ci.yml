@@ -139,4 +139,10 @@ jobs:
       - run: mix deps.get --check-locked
       - run: mix compile --warnings-as-errors
       - name: Test the tags that pass on SQLite
-        run: mix test --only ledger --max-cases 4 --slowest 10
+        run: >-
+          mix test --max-cases 4 --slowest 10
+          --only agents --only attention --only backfill --only bw
+          --only context --only domains --only evals --only holds
+          --only ledger --only lint --only look --only mcpd
+          --only ontology --only ops --only projects --only repos
+          --only secrets --only tools

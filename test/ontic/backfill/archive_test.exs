@@ -123,12 +123,9 @@ defmodule Ontic.Backfill.ArchiveTest do
     drain!()
 
     for table <- ["backfill_chunks", "backfill_runs"] do
-      %{rows: [[n]]} =
-        Repo.query!(
-          "SELECT count(*) FROM #{table} t WHERE row_to_json(t)::text LIKE '%CHUNK-TEXT-7731%'"
-        )
-
-      assert n == 0, "#{table} holds record text"
+      %{rows: [_ | _] = rows} = Repo.query!("SELECT * FROM #{table}")
+      text = inspect(rows, limit: :infinity, printable_limit: :infinity)
+      refute text =~ "CHUNK-TEXT-7731", "#{table} holds record text"
     end
 
     for chunk <- archive_chunks(run) do

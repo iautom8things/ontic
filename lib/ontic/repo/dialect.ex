@@ -387,6 +387,12 @@ defmodule Ontic.Repo.Dialect do
   def stored_id(id, :postgres), do: Ecto.UUID.dump!(id)
   def stored_id(id, :sqlite), do: Ecto.UUID.cast!(id)
 
+  @doc "A list of strings as an insert into a table named by a string stores it, for want of a type."
+  @spec stored_list([String.t()], :postgres | :sqlite) :: [String.t()] | String.t()
+  def stored_list(list, db \\ @db)
+  def stored_list(list, :postgres), do: list
+  def stored_list(list, :sqlite), do: Jason.encode!(list)
+
   @doc "The exception a failed query raises, for a `rescue`."
   defmacro query_error, do: pick(__CALLER__, postgres: Postgrex.Error, sqlite: Exqlite.Error)
 

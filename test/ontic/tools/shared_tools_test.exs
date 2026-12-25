@@ -13,6 +13,8 @@ defmodule Ontic.SharedToolsTest do
       unfinished_secrets: 0
     ]
 
+  import Ontic.Repo.Dialect, only: [query_error: 0]
+
   alias Ontic.{Activity, Ledger, Paths, Projects, Repo, Runtime, Shared, Stamp, Tools}
   alias Ontic.Sessions.Session
   alias Ontic.Shared.Doc
@@ -66,8 +68,8 @@ defmodule Ontic.SharedToolsTest do
     assert %{old: %{"agent_id" => first_agent}} = Enum.find(history(doc), &(&1.op == "UPDATE"))
     assert first_agent == doc.agent_id
 
-    assert_raise Postgrex.Error, fn ->
-      Repo.query!("DELETE FROM shared_docs", [], mode: :savepoint)
+    assert_raise query_error(), fn ->
+      Repo.query!("DELETE FROM shared_docs", [], mode: :savepoint, write: true)
     end
 
     assert Repo.aggregate(Doc, :count) == 1
@@ -190,7 +192,7 @@ defmodule Ontic.SharedToolsTest do
     Repo.all(
       from r in "change_rows",
         where: r.table_name == "shared_docs" and r.row_id == ^doc.id,
-        select: %{op: r.op, old: r.old}
+        select: %{op: r.op, old: type(r.old, :map)}
     )
   end
 end

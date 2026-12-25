@@ -314,6 +314,11 @@ decisions:
     On SQLite, a query's row lock shall be dropped before it is sent, and
     Ontic.Repo's transaction locks shall check that a transaction is open and
     raise when none is. The one writer already runs transactions one at a time.
+    Ontic.Repo.with_session_lock/3 shall hold a lock of this VM there, with the
+    same shared, wait and test scoping rules as on Postgres, and shall raise
+    inside a transaction, since its holder may be waiting for the writer. It
+    shall also raise when its process already holds the key. A transaction that
+    takes the same key does not wait for it.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_null_json

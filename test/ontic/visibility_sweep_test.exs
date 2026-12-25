@@ -358,7 +358,7 @@ defmodule Ontic.VisibilitySweepTest do
 
     assert %{rows: [[n]]} =
              Repo.query!(
-               "SELECT count(*) FROM change_rows WHERE table_name = 'facts' AND old::text LIKE '%CANARY-CORRECTED%'"
+               "SELECT count(*) FROM change_rows WHERE table_name = 'facts' AND CAST(old AS text) LIKE '%CANARY-CORRECTED%'"
              )
 
     assert n > 0
@@ -396,6 +396,7 @@ defmodule Ontic.VisibilitySweepTest do
     look.set_tokens candidates.propose helpers.ask helpers.council pr.watch pr.unwatch
   )
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.visibility.eval_tools_read_only"
   @tag spec: "ontic.visibility.scn.eval_tool_list_read_only"
   @tag spec: "ontic.visibility.scn.eval_write_call_refused"
