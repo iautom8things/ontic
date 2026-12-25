@@ -84,6 +84,7 @@ defmodule OnticWeb.Live.Shell do
   alias Ontic.{Agents, Attention}
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.{Peer, Remote}
+  alias Ontic.Ops.HostLoad
   alias OnticWeb.Plugs.RailModeCookie
 
   alias OnticWeb.{
@@ -166,6 +167,7 @@ defmodule OnticWeb.Live.Shell do
         Phoenix.PubSub.subscribe(Ontic.PubSub, spaces_topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, "profiles")
         Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, HostLoad.topic())
 
         socket =
           if static_changed?(socket), do: push_event(socket, "static:changed", %{}), else: socket
@@ -250,6 +252,7 @@ defmodule OnticWeb.Live.Shell do
       waiting_by: cached_waiting_by,
       chords: chords,
       thread_groups: tg,
+      tuck_counts: tuck_counts,
       project_children: projects,
       toolbar_data: {workers_count, domains},
       entities: entities,
@@ -268,6 +271,7 @@ defmodule OnticWeb.Live.Shell do
 
       Process.put(@rail_preload, %{
         thread_groups: tg,
+        tuck_counts: tuck_counts,
         project_children: projects,
         workers_count: workers_count
       })
@@ -278,6 +282,7 @@ defmodule OnticWeb.Live.Shell do
       Process.put(@rail_preload, %{
         threads: groups,
         thread_groups: tg,
+        tuck_counts: tuck_counts,
         project_children: projects,
         workers_count: workers_count
       })
@@ -515,6 +520,19 @@ defmodule OnticWeb.Live.Shell do
     {:halt, socket |> put_flash(:info, message) |> push_patch(to: "/")}
   end
 
+  # The same for an agent's own chat.
+  defp handle_info(
+         {:shell_flash, :info, %{undo: undo, undo_value: %{agent: id}} = message},
+         %{
+           view: ThreadLive,
+           assigns: %{live_action: :show, thread: %{record: nil, agent: %{id: id}}, slug: slug}
+         } = socket
+       )
+       when undo in @tucks do
+    message = undo_flash(message.text, undo, {:agent, id}, "/chat/" <> slug)
+    {:halt, socket |> put_flash(:info, message) |> push_patch(to: "/")}
+  end
+
   # Ontic's own model answered Suggest a name (ontic.house.req.suggest_name):
   # the new title with Undo, which puts back the one before and who wrote it.
   defp handle_info({:shell_named, before, result}, socket) do
@@ -737,6 +755,17 @@ defmodule OnticWeb.Live.Shell do
     end
   end
 
+  # This machine's CPU load moved, for the machine strip. /threads draws its
+  # own, and the rail is hidden there.
+  defp handle_info({:host_load_changed, load}, socket) do
+    if socket.view == ThreadsLive do
+      {:cont, socket}
+    else
+      OnticWeb.Rail.reload(load)
+      {:halt, socket}
+    end
+  end
+
   # /instances follows the fleet topic itself, so the notice goes on to it.
   defp handle_info({:fleet_changed, _name, _kind}, socket) do
     socket =
@@ -919,14 +948,17 @@ defmodule OnticWeb.Live.Shell do
   # toast stack is on every page. A settle or snooze that took the owner off
   # the thread's page carries its path in `to`, and Undo goes back there
   # (ontic.web.threads.req.settle_inbox_zero).
-  defp handle_event(event, %{"id" => id} = params, socket) when event in @undos do
-    case Ontic.Threads.get(id) do
-      %Ontic.Threads.Thread{} = thread ->
-        {:ok, thread} = undo(event, thread)
-        moved(thread)
+  defp handle_event(event, params, socket)
+       when event in @undos and (is_map_key(params, "id") or is_map_key(params, "agent")) do
+    case params do
+      %{"agent" => id} ->
+        if agent = Agents.get(id), do: undo(event, agent)
 
-      nil ->
-        :ok
+      %{"id" => id} ->
+        if thread = Ontic.Threads.get(id) do
+          {:ok, thread} = undo(event, thread)
+          moved(thread)
+        end
     end
 
     socket = clear_flash(socket, :info)
@@ -976,8 +1008,8 @@ defmodule OnticWeb.Live.Shell do
   end
 
   defp undo("shell_unarchive", thread), do: Ontic.Threads.unarchive(thread)
-  defp undo("shell_unsettle", thread), do: Ontic.Threads.unsettle(thread)
-  defp undo("shell_wake", thread), do: Ontic.Threads.wake(thread)
+  defp undo("shell_unsettle", record), do: OnticWeb.RailTriage.unsettle(record)
+  defp undo("shell_wake", record), do: OnticWeb.RailTriage.wake(record)
 
   @doc """
   Tells every page a thread moved: its open pages read it again and every
@@ -1001,17 +1033,22 @@ defmodule OnticWeb.Live.Shell do
   @doc """
   An info toast with Undo, which `Surfaces.toasts/1` draws: `undo` is one
   of the Shell's undo events, `shell_unarchive`, `shell_unsettle` or
-  `shell_wake`, and it reverses the action on thread `id` from any page.
-  With `to`, the thread's own path, Undo also goes back to it.
+  `shell_wake`, and it reverses the action on thread `id`, or on the own
+  chat of `{:agent, id}`, from any page. With `to`, the thread's own path,
+  Undo also goes back to it.
   """
-  @spec undo_flash(String.t(), String.t(), String.t(), String.t() | nil) :: map()
+  @spec undo_flash(String.t(), String.t(), String.t() | {:agent, String.t()}, String.t() | nil) ::
+          map()
   def undo_flash(text, undo, id, to \\ nil)
 
   def undo_flash(text, undo, id, nil) when undo in @undos,
-    do: %{text: text, undo: undo, undo_value: %{id: id}}
+    do: %{text: text, undo: undo, undo_value: undo_value(id)}
 
   def undo_flash(text, undo, id, "/chat/" <> _ = to) when undo in @undos,
-    do: %{text: text, undo: undo, undo_value: %{id: id, to: to}}
+    do: %{text: text, undo: undo, undo_value: Map.put(undo_value(id), :to, to)}
+
+  defp undo_value({:agent, id}), do: %{agent: id}
+  defp undo_value(id), do: %{id: id}
 
   @doc """
   What the toast says once a settle or snooze took the owner off the thread's
@@ -1444,12 +1481,13 @@ defmodule OnticWeb.Live.Shell do
   end
 
   @doc """
-  The thread groups in rail order, as {key, heading}: Needs you, Quiet,
-  then Working, which runs on its own and folds under Quiet.
+  The thread groups in the order they are read, as {key, heading}: Needs
+  you, Quiet, whose rows the lists draw as Recent or by day, and Running,
+  which the lists draw above Quiet.
   """
   @spec groups() :: [{String.t(), String.t()}]
   def groups,
-    do: [{"needs-you", "Needs you"}, {"quiet", "Quiet"}, {"working", Presence.word(:working)}]
+    do: [{"needs-you", "Needs you"}, {"quiet", "Quiet"}, {"working", "Running"}]
 
   @doc """
   The rail's mode for this page, "flow" or "fixed" (Keep threads in

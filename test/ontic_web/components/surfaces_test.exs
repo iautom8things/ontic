@@ -549,41 +549,25 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert follow =~ ~s|css["overflow-y"] = "auto"|
   end
 
-  @tag spec: ["ontic.web.shell.req.fleet_split", "ontic.web.shell.req.rail_width"]
+  @tag spec: "ontic.web.shell.req.rail_width"
   test "a resize handle is a focusable separator that tells its hook what to size and where to keep it" do
     html =
       render_component(&Surfaces.resize_handle/1,
-        id: "split",
-        axis: :y,
-        target: "pane",
-        keep: "above",
-        keep_min: 120,
-        min: 72,
-        key: "ontic:test-height",
-        label: "Resize the pane"
-      ) <>
-        render_component(&Surfaces.resize_handle/1,
-          id: "edge",
-          axis: :x,
-          target: "rail",
-          var: "--o-layout-side",
-          min: 260,
-          max: 480,
-          key: "ontic:test-width",
-          label: "Resize the sidebar"
-        )
+        id: "edge",
+        target: "rail",
+        var: "--o-layout-side",
+        min: 260,
+        max: 480,
+        key: "ontic:test-width",
+        label: "Resize the sidebar"
+      )
 
     doc = LazyHTML.from_fragment(html)
     found? = fn selector -> doc |> LazyHTML.query(selector) |> Enum.any?() end
 
     assert found?.(
-             "#split[role=separator][aria-orientation=horizontal][tabindex='0'][aria-controls=pane]" <>
-               "[data-axis=y][data-keep=above][data-keep-min='120'][data-min='72'][data-key='ontic:test-height']"
-           )
-
-    assert found?.(
-             "#edge[role=separator][aria-orientation=vertical][aria-controls=rail]" <>
-               "[data-axis=x][data-var='--o-layout-side'][data-min='260'][data-max='480']"
+             "#edge[role=separator][aria-orientation=vertical][tabindex='0'][aria-controls=rail]" <>
+               "[data-key='ontic:test-width'][data-var='--o-layout-side'][data-min='260'][data-max='480']"
            )
 
     assert found?.("#edge[aria-label='Resize the sidebar'][phx-hook]")

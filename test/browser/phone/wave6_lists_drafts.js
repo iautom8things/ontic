@@ -64,20 +64,14 @@ async page => {
       await visible(".phx-connected")
       await mark(peer)
       if (phone) {
-        await visible("#threads-workers-toggle[aria-expanded=false]")
-        const fleet = "#threads-fleet a[id^=thread-row-bw-]"
-        check(await find("#threads-list a[id^=thread-row-]:not(#threads-fleet a)").count() === 3, "Expected three chats")
-        for (const presence of ["waiting", "stuck"]) await visible(fleet + "[data-presence=" + presence + "]")
-        check(!await find("#threads-list a[id^=thread-row-][data-presence=working]").count(), "Running worker outside fold")
+        const worker = "#threads-list a[id^=thread-row-bw-]"
+        check(await find("#threads-list a[id^=thread-row-]:not([id^=thread-row-bw-])").count() === 3, "Expected three chats")
+        for (const presence of ["waiting", "stuck"]) await visible("#threads-needs-you a[id^=thread-row-bw-][data-presence=" + presence + "]")
+        check(await find(worker).count() === 6, "Missing workers")
+        check(await find("#threads-working a[id^=thread-row-bw-][data-presence=working]").count() === 4, "Missing running workers")
         await mark(a)
         await shot("threads")
-        await press("#threads-workers-toggle")
-        await visible("#threads-workers-toggle[aria-expanded=true]")
-        check(await find(fleet).count() === 6, "Incomplete fleet")
-        check(await find(fleet + "[data-presence=working]").count() === 4, "Missing running workers")
-        await mark(a)
         await mark(peer)
-        await shot("expanded")
         await press("#thread-row-diagnose")
       } else {
         await visible(a + "[aria-current=page]")

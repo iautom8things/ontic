@@ -67,7 +67,7 @@ defmodule OnticWeb.RailContextMenuTest do
 
     view |> element("#rail-ctx-settle") |> render_click()
     assert Repo.reload!(thread).settled_at
-    assert has_element?(view, "#toast-info", "Settled this thread.")
+    assert has_element?(view, "#toast-info", "Settled “#{thread.title}”.")
     view |> element("#toast-info-undo") |> render_click()
     refute Repo.reload!(thread).settled_at
     refute has_element?(view, "#toast-info")

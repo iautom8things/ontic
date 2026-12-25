@@ -232,10 +232,10 @@ defmodule OnticWeb.ShellComponents do
   (ontic.web.shell.req.thread_pins).
   A row that shows the count
   drops the orange ring; a stuck row shows the red ring alone. A working
-  row sits under the Working heading, so its word is for screen readers
+  row sits under the Running heading, so its word is for screen readers
   only and a worker's ref takes the second line, beside the machine's tag
   on a remote row, which leaves the title the row's width
-  (ontic.web.shell.req.presence_words). A working row with no Working
+  (ontic.web.shell.req.presence_words). A working row with no Running
   heading over it (`say_working?`, Keep threads in place) shows its word
   like any other row, so its state never rests on the ring's color.
 
@@ -320,7 +320,10 @@ defmodule OnticWeb.ShellComponents do
         ]}>
           {@row.label}
         </span>
-        <span :if={@ref} class="min-w-0 shrink truncate font-mono text-caption text-graphite">
+        <span
+          :if={@ref}
+          class="min-w-0 shrink truncate font-mono text-caption text-graphite @max-sm:hidden"
+        >
           {@ref}
         </span>
       </span>
@@ -336,6 +339,7 @@ defmodule OnticWeb.ShellComponents do
       id={@id}
       current={@active}
       size="thread"
+      class={@size == 32 && "min-h-13! py-1!"}
       data-thread-row
       data-presence={@row[:presence]}
     >
@@ -354,7 +358,7 @@ defmodule OnticWeb.ShellComponents do
           badge={false}
         />
       </span>
-      <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span class="flex min-w-0 flex-1 flex-col gap-0.5" data-row-main>
         <%!-- One line high: a ref that no longer fits beside the title
              wraps onto a second line, out of sight. --%>
         <span
@@ -368,34 +372,36 @@ defmodule OnticWeb.ShellComponents do
             {@ref}
           </span>
         </span>
-        <span
-          :if={@ref && @working? && !@instance}
-          class="truncate font-mono text-caption text-graphite"
-        >
-          {@ref}
-        </span>
-        <span :if={@instance} class="flex min-w-0 items-center gap-1.5">
+        <%!-- One line, however much it says: where it runs, a worker's ref,
+             then what it does now. --%>
+        <span :if={@instance || (@ref && @working?)} class="flex min-w-0 items-center gap-1.5">
+          <.instance_tag
+            :if={@instance}
+            name={@instance}
+            variant={:text}
+            class="shrink-0"
+          />
           <span
             :if={@ref && @working?}
-            class="min-w-0 truncate font-mono text-caption text-graphite"
+            class="max-w-1/2 shrink-0 truncate font-mono text-caption text-graphite"
           >
             {@ref}
           </span>
-          <.instance_tag name={@instance} class="shrink-0" />
           <.lamp :if={@offline} kind="quiet" variant={:text} data-offline>Offline</.lamp>
           <.row_meta
             :if={!@offline}
             row={@row}
             quiet?={@working? or @quiet?}
+            clock_id={@id <> "-elapsed"}
+            bare={@ref != nil and @working? and is_nil(@row[:activity])}
             class="text-meta"
           />
         </span>
         <.row_meta
-          :if={!@instance}
+          :if={!@instance and !(@ref && @working?)}
           row={@row}
           quiet?={@working? or @quiet?}
           clock_id={@id <> "-elapsed"}
-          bare={@working? and @ref != nil and is_nil(@row[:activity])}
           class={["text-meta", is_nil(@row.sub) && "min-h-(--o-lh-meta)"]}
         />
       </span>
@@ -494,6 +500,7 @@ defmodule OnticWeb.ShellComponents do
             true -> row.sub
           end,
         ask: ask,
+        replied?: replied?,
         activity: activity,
         checks: row[:checks],
         hidden?: quiet? or ask != nil,
@@ -506,7 +513,7 @@ defmodule OnticWeb.ShellComponents do
         model: if(full? and is_nil(ask), do: row[:model]),
         pr: if(full?, do: row[:pr]),
         delegated: if(full? and is_nil(ask), do: row[:delegated_count]),
-        tight: if(ask || assigns.brief || row[:why], do: "@max-sm:hidden")
+        tight: if(ask || assigns.brief || row[:why], do: "@max-sm:hidden max-desk:hidden")
       )
 
     ~H"""
@@ -533,17 +540,17 @@ defmodule OnticWeb.ShellComponents do
         data-elapsed
       >{" · "}<OnticWeb.ThreadComponents.clock id={@clock_id} since={@row.turn_start} /></span><span
         :if={@delegated && @delegated > 0}
-        class="shrink-0 whitespace-pre tabular-nums"
+        class={["shrink-0 whitespace-pre tabular-nums", (@activity || @replied?) && "@max-sm:hidden max-desk:hidden"]}
         data-delegated
       ><span :if={@activity || !@hidden?} aria-hidden="true">{" · "}</span>{@delegated} {if(@delegated == 1, do: "worker", else: "workers")}</span><span
         :if={@at}
-        class="shrink-0 whitespace-pre tabular-nums"
+        class={["shrink-0 whitespace-pre tabular-nums", @why && "@max-sm:hidden max-desk:hidden"]}
       ><span :if={!@hidden? or (@delegated || 0) > 0} aria-hidden="true">{" · "}</span><span data-stamp>{Ontic.Stamp.stamp(@at)}</span></span><span
         :if={@project}
         class={["min-w-0 truncate whitespace-pre", @tight]}
       ><span :if={@at || @ask || !@hidden?} aria-hidden="true">{" · "}</span><span data-project>{@project}</span></span><span
         :if={@model}
-        class={["min-w-0 truncate whitespace-pre", (@pr || @activity || @why) && "@max-sm:hidden", @pr && @activity && "max-desk:hidden"]}
+        class={["min-w-0 truncate whitespace-pre", (@pr || @activity || @why) && "@max-sm:hidden", ((@pr && @activity) || @why) && "max-desk:hidden"]}
       ><span aria-hidden="true">{" · "}</span><span data-model>{@model}</span></span><span
         :if={@pr}
         class={["shrink-0 whitespace-pre tabular-nums", @tight]}
@@ -680,7 +687,7 @@ defmodule OnticWeb.ShellComponents do
     do: "min-h-8.5 gap-2.5 rounded-md px-2.5 text-body-sm font-medium"
 
   defp nav_size("thread"), do: "mt-1 min-h-(--o-row-lg) gap-3 rounded-lg px-2.5 py-2"
-  defp nav_size("compact"), do: "mt-0.5 min-h-(--o-row) gap-3 rounded-lg px-2.5 py-1"
+  defp nav_size("compact"), do: "mt-0.5 min-h-9 gap-3 rounded-lg px-2.5 py-1"
 
   defp nav_tone("place", true, _parent), do: "text-ink font-semibold"
   defp nav_tone(size, true, _parent) when size in ["thread", "compact"], do: "text-ink"

@@ -1,0 +1,320 @@
+defmodule OnticWeb.RailTriage do
+  @moduledoc """
+  The one-click actions on a thread row (ontic.web.shell.req.row_triage),
+  which the rail and /threads share: Settle and Snooze on a chat at rest,
+  Dismiss and Retry on a stuck one, Stop on a running worker, and Bring back
+  or Wake on a row that was put away.
+
+  `actions/1` draws the buttons beside a row's link. On the desk they show on
+  hover or keyboard focus, where the row's time and marks were (`.o-triage-row` in
+  app.css). The phone has no hover, so a row there shows its buttons only when
+  it is stuck or put away. Each sends `triage` with `do`, `slug` and, for a
+  row on another machine, `instance`. Snooze opens the row's menu instead.
+
+  `run/3` does the work and answers the toast to put up.
+  """
+  use OnticWeb, :html
+
+  import Phoenix.LiveView, only: [start_async: 3]
+
+  alias Ontic.{Agents, Threads, Workers}
+  alias Ontic.Agents.Agent
+  alias Ontic.Threads.Thread
+  alias OnticWeb.Live.Shell
+  alias OnticWeb.WorkerCards
+
+  @type action :: :settle | :snooze | :dismiss | :retry | :stop | :unsettle | :wake
+  @type toast :: {:info | :error, String.t() | map()}
+
+  @verbs ~w(settle dismiss retry stop unsettle wake)
+
+  @doc "What a row offers, from its presence, its kind and where it runs."
+  @spec for_row(map()) :: [action()]
+  def for_row(%{offline: true}), do: []
+  def for_row(%{tuck: :snoozed}), do: [:wake]
+  def for_row(%{tuck: :settled}), do: [:unsettle]
+
+  def for_row(%{ref: ref, presence: presence}) when is_binary(ref) do
+    case presence do
+      :stuck -> [:dismiss, :retry]
+      :waiting -> []
+      _running_or_idle -> [:stop]
+    end
+  end
+
+  # Another machine's chats are settled there.
+  def for_row(%{instance: name}) when is_binary(name), do: []
+  def for_row(%{presence: :stuck}), do: [:dismiss, :retry]
+  def for_row(%{presence: presence}) when presence in [:idle, :off], do: [:settle, :snooze]
+  def for_row(_row), do: []
+
+  attr :row, :map, required: true
+  attr :dom, :string, required: true, doc: "the id of the row's link"
+  attr :target, :any, default: nil
+
+  attr :menu, :boolean,
+    default: true,
+    doc: "whether a .RowMenu listener is around to open Snooze's menu"
+
+  def actions(assigns) do
+    row = assigns.row
+    actions = for a <- for_row(row), a != :snooze or assigns.menu, do: a
+
+    assigns =
+      assign(assigns,
+        actions: actions,
+        touch?: row[:tuck] != nil or row[:presence] == :stuck
+      )
+
+    ~H"""
+    <div
+      :if={@actions != []}
+      class="o-row-actions"
+      data-touch={@touch?}
+      data-count={length(@actions)}
+    >
+      <.icon_button
+        :for={action <- @actions}
+        id={"#{@dom}-#{action}"}
+        icon={icon_of(action)}
+        label={label(action, @row)}
+        title={word(action, @row)}
+        size="sm"
+        class="desk:size-7 desk:rounded-sm"
+        {wire(action, @row, @dom, @target)}
+      />
+    </div>
+    """
+  end
+
+  defp wire(:snooze, _row, dom, _target),
+    do: %{"data-row-menu" => dom, "data-menu-page" => "snooze", "aria-haspopup" => "menu"}
+
+  defp wire(action, row, _dom, target) do
+    value = %{
+      do: action,
+      slug: if(row[:instance], do: row.ref, else: row.slug),
+      instance: row[:instance]
+    }
+
+    push = if target, do: [value: value, target: target], else: [value: value]
+    %{"phx-click" => JS.push("triage", push)}
+  end
+
+  defp icon_of(:settle), do: "hero-check-mini"
+  defp icon_of(:snooze), do: "hero-clock-mini"
+  defp icon_of(:dismiss), do: "hero-x-mark-mini"
+  defp icon_of(:retry), do: "hero-arrow-path-mini"
+  defp icon_of(:stop), do: "hero-stop-mini"
+  defp icon_of(:unsettle), do: "hero-arrow-uturn-left-mini"
+  defp icon_of(:wake), do: "hero-bell-alert-mini"
+
+  defp word(:settle, _row), do: "Settle"
+  defp word(:snooze, _row), do: "Snooze"
+  defp word(:dismiss, _row), do: "Dismiss"
+  defp word(:retry, _row), do: "Retry"
+  defp word(:stop, _row), do: "Stop worker"
+  defp word(:unsettle, _row), do: "Bring back"
+  defp word(:wake, _row), do: "Wake now"
+
+  defp label(action, row), do: "#{word(action, row)}: #{row.label}"
+
+  @doc "The action a `triage` event names, or nil for one no button sends."
+  @spec parse(map()) :: {action(), String.t(), String.t() | nil} | nil
+  def parse(%{"do" => verb, "slug" => slug} = params) when verb in @verbs and is_binary(slug),
+    do: {String.to_existing_atom(verb), slug, params["instance"]}
+
+  def parse(_params), do: nil
+
+  @doc "Whether an action starts a session or calls another machine, so it runs off the page's process."
+  @spec slow?({action(), String.t(), String.t() | nil}) :: boolean()
+  def slow?({action, _slug, instance}), do: action == :retry or instance != nil
+
+  @doc """
+  Handles a `triage` event for the rail or a page: a quick action runs at
+  once, a slow one in `start_async` under `:triage`, whose result goes to
+  `finished/1`. Both end in a toast.
+  """
+  @spec handle(map(), Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def handle(params, socket) do
+    case parse(params) do
+      nil ->
+        socket
+
+      {action, slug, instance} = asked ->
+        if slow?(asked) do
+          start_async(socket, {:triage, slug}, fn ->
+            run(action, slug, instance)
+          end)
+        else
+          say(run(action, slug, instance))
+          socket
+        end
+    end
+  end
+
+  @doc "Puts up what a slow action answered."
+  @spec finished({:ok, toast()} | {:exit, term()}) :: :ok
+  def finished({:ok, {kind, message}}), do: say({kind, message})
+
+  def finished({:exit, _reason}),
+    do: say({:error, "That did not finish. Open the thread to see where it stands."})
+
+  defp say({kind, message}) do
+    Shell.flash(kind, message)
+    :ok
+  end
+
+  @doc "Does `action` to the thread or worker `slug`, on `instance` when it runs on another machine."
+  @spec run(action(), String.t(), String.t() | nil) :: toast()
+  def run(action, slug, instance \\ nil)
+
+  # Stopping a worker whose session ended marks it stopped, which is a dismissal.
+  def run(action, ref, instance)
+      when is_binary(instance) and action in [:stop, :dismiss, :retry] do
+    verb = if action == :retry, do: :retry, else: :stop
+
+    {:remote, verb, instance, ref}
+    |> WorkerCards.outcome(
+      {:ok, Ontic.Fleet.Remote.operate_worker(instance, verb, %{"ticket_ref" => ref})}
+    )
+  end
+
+  def run(_action, _slug, instance) when is_binary(instance),
+    do: {:error, "Open #{instance} to change this thread."}
+
+  def run(action, slug, nil) do
+    case {action, record(slug)} do
+      {:dismiss, nil} -> dismiss_worker(slug)
+      {:stop, nil} -> stop_worker(slug)
+      {:retry, nil} -> retry_worker(slug)
+      {_action, nil} -> {:error, "That thread is gone."}
+      {:dismiss, record} -> dismiss_chat(record)
+      {:retry, record} -> retry_chat(record)
+      {:settle, record} -> settle(record)
+      {:unsettle, record} -> undone(unsettle(record))
+      {:wake, record} -> undone(wake(record))
+      {:stop, _record} -> {:error, "Open the thread to stop its turn."}
+    end
+  end
+
+  @doc "The project or standalone thread, or the chat agent, a row's slug names; nil for a worker."
+  @spec record(String.t()) :: Thread.t() | Agent.t() | nil
+  def record(slug) do
+    with nil <- Threads.get(slug), do: chat_agent(slug)
+  end
+
+  defp chat_agent(slug) do
+    case Agents.get(slug) do
+      %Agent{kind: :chat} = agent -> agent
+      _other -> nil
+    end
+  end
+
+  @doc "Settles a thread or an agent's own chat, with Undo."
+  @spec settle(Thread.t() | Agent.t()) :: toast()
+  def settle(record) do
+    case put_settled(record) do
+      {:ok, record} -> undo("Settled “#{name(record)}”.", "shell_unsettle", record)
+      {:error, _reason} -> refused(record)
+    end
+  end
+
+  # A chat settled before it got stuck keeps its old time, which its later end
+  # beats, so it is brought back first.
+  defp dismiss_chat(record) do
+    with {:ok, record} <- unsettle(record),
+         {:ok, record} <- put_settled(record) do
+      undo("Dismissed “#{name(record)}”.", "shell_unsettle", record)
+    else
+      {:error, _reason} -> refused(record)
+    end
+  end
+
+  @doc "Snoozes a thread or an agent's own chat until `pick` (`Ontic.Threads.snooze_until/2`), with Undo."
+  @spec snooze(Thread.t() | Agent.t(), String.t()) :: toast()
+  def snooze(record, pick) do
+    with {:ok, until} <- Threads.snooze_until(pick),
+         {:ok, record} <- put_snoozed(record, until) do
+      undo("Snoozed until #{Ontic.Stamp.stamp(record.snoozed_until)}.", "shell_wake", record)
+    else
+      {:error, :not_tuckable} -> refused(record)
+      _past_or_bad -> {:error, "Pick a time still ahead to snooze this thread."}
+    end
+  end
+
+  defp put_settled(%Thread{} = thread), do: Threads.settle(thread)
+  defp put_settled(%Agent{} = agent), do: Agents.settle(agent)
+
+  defp put_snoozed(%Thread{} = thread, until), do: Threads.snooze(thread, until)
+  defp put_snoozed(%Agent{} = agent, until), do: Agents.snooze(agent, until)
+
+  @doc "Brings a settled thread or agent's chat back."
+  @spec unsettle(Thread.t() | Agent.t()) :: {:ok, Thread.t() | Agent.t()} | {:error, term()}
+  def unsettle(%Thread{} = thread), do: Threads.unsettle(thread)
+  def unsettle(%Agent{} = agent), do: Agents.unsettle(agent)
+
+  @doc "Wakes a snoozed thread or agent's chat."
+  @spec wake(Thread.t() | Agent.t()) :: {:ok, Thread.t() | Agent.t()} | {:error, term()}
+  def wake(%Thread{} = thread), do: Threads.wake(thread)
+  def wake(%Agent{} = agent), do: Agents.unsnooze(agent)
+
+  defp undone({:ok, record}), do: {:info, "Brought back “#{name(record)}”."}
+
+  defp undone({:error, _reason}),
+    do: {:error, "Ontic could not bring this thread back. Try again."}
+
+  defp undo(text, event, %Agent{id: id}), do: {:info, Shell.undo_flash(text, event, {:agent, id})}
+  defp undo(text, event, %Thread{id: id}), do: {:info, Shell.undo_flash(text, event, id)}
+
+  defp refused(record), do: {:error, "#{name(record)} always stays in the sidebar."}
+
+  defp name(%Agent{name: name}), do: name
+  defp name(%Thread{title: title}) when title in [nil, ""], do: "this thread"
+  defp name(%Thread{title: title}), do: Thread.display_title(title)
+
+  defp dismiss_worker(ref) do
+    case Workers.dismiss(Workers.owner(), ref) do
+      {:ok, _answer} -> {:info, "Dismissed #{ref}. Its worktree stays as it was."}
+      {:error, message} -> {:error, message}
+    end
+  end
+
+  defp stop_worker(ref) do
+    case Workers.stop(Workers.owner(), ref) do
+      {:ok, %{status: "stopped"}} -> {:info, "#{ref} left the queue."}
+      {:ok, _answer} -> {:info, "Stopped #{ref}. Its worktree stays as it was."}
+      {:error, message} -> {:error, message}
+    end
+  end
+
+  defp retry_worker(ref) do
+    worker = Workers.get(ref)
+    run = if worker, do: [harness: worker.harness, profile: worker.profile], else: []
+
+    case Workers.retry(Workers.owner(), ref, run) do
+      {:ok, %{status: "queued"}} -> {:info, "Queued #{ref} to run again."}
+      {:ok, _answer} -> {:info, "Running #{ref} again."}
+      {:error, message} -> {:error, message}
+    end
+  end
+
+  # The pair the thread already runs on, as its own Retry offers first.
+  defp retry_chat(record) do
+    {agent, thread_id, pair} =
+      case record do
+        %Thread{} = thread ->
+          {Agents.get(thread.agent_id), thread.id, {thread.harness, thread.profile}}
+
+        %Agent{} = agent ->
+          version = Agents.current_version(agent)
+          {agent, nil, {version.harness, version.profile}}
+      end
+
+    case OnticWeb.ThreadLive.Thread.retry_on(agent, thread_id, pair) do
+      {:ok, _session} -> {:info, "Running “#{name(record)}” again."}
+      {:error, {:refused, text}} when is_binary(text) -> {:error, text}
+      {:error, _reason} -> {:error, "Ontic could not run it again. Open the thread to see why."}
+    end
+  end
+end

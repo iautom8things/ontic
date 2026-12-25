@@ -846,7 +846,7 @@ document.addEventListener("click", event => {
 }, true)
 
 // Sidebar Shift-Guard (ported from t3code): tracks [data-thread-row] offsetTop
-// inside #rail-scroll and #rail-fleet across DOM mutations and suppresses stray
+// inside #rail-scroll across DOM mutations and suppresses stray
 // pointer presses for 450ms ONLY on rows displaced >= 0.5x height by background
 // updates, never blocking user-initiated moves or keyboard activation.
 const SHIFT_GUARD_DELAY_MS = 450
@@ -886,12 +886,13 @@ function createRailShiftGuard() {
   let releasedDrop = null
 
   const containers = () =>
-    [document.getElementById("rail-scroll"), document.getElementById("rail-fleet")].filter(Boolean)
+    [document.getElementById("rail-scroll")].filter(Boolean)
 
   const rowOf = target => {
-    const row = target instanceof Element ? target.closest(SHIFT_GUARD_ROW_SEL) : null
-    if (!row) return null
-    return row.closest("#rail-scroll, #rail-fleet") ? row : null
+    if (!(target instanceof Element)) return null
+    // A row's action buttons sit beside its link and move with it.
+    const row = target.closest(SHIFT_GUARD_ROW_SEL) || target.closest(".o-triage-row")?.querySelector(SHIFT_GUARD_ROW_SEL)
+    return row?.closest("#rail-scroll") ? row : null
   }
 
   const keyOf = row => row.id || row
@@ -963,7 +964,7 @@ function createRailShiftGuard() {
   }
 
   const onWheel = event => {
-    if (event.target instanceof Element && event.target.closest("#rail-scroll, #rail-fleet")) {
+    if (event.target instanceof Element && event.target.closest("#rail-scroll")) {
       lastInputAt = performance.now()
     }
   }
@@ -994,7 +995,7 @@ function createRailShiftGuard() {
   const observer = new MutationObserver(records => {
     for (const record of records) {
       const target = record.target instanceof Element ? record.target : record.target?.parentElement
-      if (target?.closest?.("#rail-frame, #rail-scroll, #rail-fleet")) {
+      if (target?.closest?.("#rail-frame, #rail-scroll")) {
         queueSync()
         return
       }

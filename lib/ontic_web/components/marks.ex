@@ -610,9 +610,12 @@ defmodule OnticWeb.Components.Marks do
 
   @doc """
   The same rack and monospace nameplate identify local and peer machines.
+  `variant={:text}` drops the ink fill and the glyph for a line that repeats down a list,
+  such as a thread row's, where a column of ink plates would outweigh the names.
   """
   attr :name, :string, required: true
   attr :id, :string, default: nil
+  attr :variant, :atom, default: :plate, values: [:plate, :text]
   attr :class, :any, default: nil
 
   def instance_tag(assigns) do
@@ -622,11 +625,15 @@ defmodule OnticWeb.Components.Marks do
       data-instance={@name}
       title={@name}
       class={[
-        "inline-flex min-w-0 max-w-full items-center gap-1 rounded-sm bg-ink px-1.5 py-0.5 font-mono text-caption font-medium text-canvas",
+        "inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-caption",
+        if(@variant == :plate,
+          do: "rounded-sm bg-ink px-1.5 py-0.5 font-medium text-canvas",
+          else: "text-ink-2"
+        ),
         @class
       ]}
     >
-      <.icon name="hero-server-stack-micro" class="size-3.5 shrink-0" />
+      <.icon :if={@variant == :plate} name="hero-server-stack-micro" class="size-3.5 shrink-0" />
       <span class="truncate">{@name}</span>
     </span>
     """

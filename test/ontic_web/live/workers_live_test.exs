@@ -589,7 +589,7 @@ defmodule OnticWeb.WorkersLiveTest do
       render_async(thread, 5_000)
       assert has_element?(thread, "#thread-header [data-presence=off]")
       refute has_element?(thread, "#thread-header [data-presence=stuck]")
-      refute has_element?(thread, "#rail-fleet #thread-row-bw-2x8")
+      refute has_element?(thread, "#rail-needs-you #thread-row-bw-2x8")
     end
   end
 

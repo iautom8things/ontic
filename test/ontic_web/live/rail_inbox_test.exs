@@ -1,0 +1,366 @@
+defmodule OnticWeb.RailInboxTest do
+  # The rail as an inbox (ontic.web.shell.req.inbox): what leaves it after two
+  # days and where that waits, the machine strip and its filter, and the
+  # one-click actions on a row.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Ecto.Query
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{Agents, Repo, Sessions, Threads, ToolsHelpers}
+  alias Ontic.Agents.Presence
+  alias Ontic.Ops.HostLoad
+  alias OnticWeb.{MachineStrip, Rail, RailTriage}
+
+  setup :register_and_log_in_owner
+
+  defp row(slug, presence, attrs \\ []) do
+    now = DateTime.utc_now()
+
+    Map.merge(
+      %{
+        slug: slug,
+        label: slug,
+        ref: nil,
+        sub: Presence.word(presence),
+        path: "/chat/" <> slug,
+        mark: :template,
+        presence: presence,
+        harness: :claude,
+        count: 0,
+        helpers: [],
+        last_active_at: now,
+        created_at: now
+      },
+      Map.new(attrs)
+    )
+  end
+
+  defp ago(hours), do: DateTime.add(DateTime.utc_now(), -hours, :hour)
+
+  defp peer(name, status, load \\ nil),
+    do: %{name: name, enabled: true, status: status, host_load: load}
+
+  defp peer_agent(instance, slug, presence, attrs) do
+    Map.merge(
+      %{
+        key: instance <> "--" <> slug,
+        instance: instance,
+        slug: slug,
+        name: slug,
+        label: slug,
+        ref: nil,
+        presence: presence,
+        waiting: 0,
+        domain: nil,
+        last_active_at: DateTime.utc_now()
+      },
+      Map.new(attrs)
+    )
+  end
+
+  defp list(sections, opts \\ []) do
+    sections = for {key, _} <- OnticWeb.Live.Shell.groups(), do: {key, sections[key] || []}
+    Rail.list(sections, Keyword.put_new(opts, :index, Ontic.ThreadGroups.empty()))
+  end
+
+  defp slugs(nil), do: []
+  defp slugs(%{entries: entries}), do: slugs(entries)
+
+  defp slugs(entries) do
+    Enum.map(entries, fn
+      {:row, row} -> row.slug
+      {:group, group} -> {group.id, Enum.map(group.members, & &1.slug)}
+    end)
+  end
+
+  defp grouped(groups) do
+    %{
+      groups: for({id, _} <- groups, do: %{id: id, name: id, collapsed: false}),
+      by_slug: for({id, slugs} <- groups, slug <- slugs, into: %{}, do: {slug, id}),
+      remote: []
+    }
+  end
+
+  describe "what the inbox keeps" do
+    @tag spec: ["ontic.web.shell.req.inbox", "ontic.web.shell.req.put_away"]
+    test "unread replies join Needs you, and old threads, idle workers and stale stuck ones wait aside" do
+      sections = %{
+        "needs-you" => [
+          row("asks", :waiting, count: 1),
+          row("crashed", :stuck, ref: "crashed", ended_at: ago(2)),
+          row("stale", :stuck, ref: "stale", ended_at: ago(72))
+        ],
+        "quiet" => [
+          row("unread", :off, unread?: true),
+          row("fresh", :off),
+          row("old", :off, last_active_at: ago(24 * 14)),
+          row("pinned", :off, pinned?: true, last_active_at: ago(24 * 14)),
+          row("open", :off, last_active_at: ago(24 * 14)),
+          row("rests", :idle, ref: "rests")
+        ],
+        "working" => [row("runs", :working), row("builds", :working, ref: "builds")]
+      }
+
+      list = list(sections, open: "open")
+
+      assert slugs(list.needs) == ~w(asks crashed unread)
+      assert slugs(list.working) == ~w(runs builds)
+      assert [%{key: "recent", label: "Recent"} = recent] = list.days
+      assert Enum.sort(slugs(recent)) == ~w(fresh open pinned)
+      assert ["stale" | rest] = slugs(list.aside.entries)
+      assert Enum.sort(rest) == ~w(old rests)
+
+      # All puts every row back in the list, by day.
+      all = list(sections, open: "open", view: :all)
+      assert all.aside.entries == []
+      assert "stale" in slugs(all.needs)
+      assert Enum.map(all.days, & &1.key) == ~w(pinned today earlier)
+    end
+
+    @tag spec: ["ontic.web.shell.req.inbox", "ontic.web.shell.req.thread_groups"]
+    test "a group with one row in the list draws as that row, in the row's own section" do
+      sections = %{
+        "quiet" => [row("a", :off), row("b", :off)],
+        "working" => [row("c", :working), row("d", :working)]
+      }
+
+      list = list(sections, index: grouped(pair: ["a", "d"], lone: ["c"]))
+      assert slugs(list.working) == ~w(c)
+      assert [recent] = list.days
+      assert Enum.sort(slugs(recent)) == Enum.sort(["b", {:pair, ["d", "a"]}])
+    end
+
+    @tag spec: "ontic.web.shell.req.machine_strip"
+    test "a picked machine keeps its own rows and the open thread's" do
+      sections = %{"quiet" => [row("here", :off), row("open", :off)]}
+
+      peers = %{
+        "working" => [
+          peer_agent("annex", "ev-1", :working, ref: "ev-1"),
+          peer_agent("depot", "ev-2", :working, ref: "ev-2")
+        ]
+      }
+
+      there = list(sections, peers: peers, machine: "annex", open: "open")
+      assert Enum.map(there.working.peers, & &1.slug) == ~w(ev-1)
+      assert Enum.flat_map(there.days, &slugs/1) == ~w(open)
+
+      here = list(sections, peers: peers, machine: Ontic.Instances.name())
+      assert here.working == nil
+      assert Enum.flat_map(here.days, &slugs/1) |> Enum.sort() == ~w(here open)
+    end
+  end
+
+  describe "the machine strip" do
+    @tag spec: "ontic.web.shell.req.machine_strip"
+    test "counts what each online machine runs, hides zeros and folds the ones out of reach" do
+      load = HostLoad.snapshot({9.0, 1.0, 1.0}, 10)
+
+      rows = [
+        row("pm", :idle, threads: [row("t", :working)]),
+        row("w", :working, ref: "w"),
+        row("stale", :stuck, ref: "stale", ended_at: ago(72))
+      ]
+
+      machines =
+        MachineStrip.machines(
+          rows,
+          [peer_agent("annex", "x", :waiting, waiting: 1)],
+          [
+            peer("annex", :online),
+            peer("depot", :offline),
+            %{peer("off", :offline) | enabled: false}
+          ],
+          load
+        )
+
+      assert %{online: [here, annex], offline: ["depot"]} = machines
+      assert %{local?: true, running: 2, blocked: 0, stuck: 0} = here
+      assert %{name: "annex", running: 0, blocked: 1, load: nil} = annex
+      assert MachineStrip.picked("annex", machines) == "annex"
+      assert MachineStrip.picked("depot", machines) == nil
+
+      doc =
+        (&MachineStrip.strip/1)
+        |> render_component(id: "m", machines: machines, picked: "annex")
+        |> LazyHTML.from_fragment()
+
+      text = fn selector -> doc |> LazyHTML.query(selector) |> LazyHTML.text() end
+      found? = fn selector -> doc |> LazyHTML.query(selector) |> Enum.any?() end
+
+      assert text.("#m-#{here.name} [data-running]") =~ "2 run"
+      assert text.("#m-#{here.name} [data-load=warm]") =~ "9.0/10c"
+      refute found?.("#m-#{here.name} [data-blocked]")
+      refute found?.("#m-annex [data-load]")
+      assert found?.("#m-annex[aria-pressed=true]")
+      assert found?.("#m-offline[href='/instances']")
+      assert text.("#m-offline") =~ "1 offline"
+    end
+
+    @tag spec: "ontic.web.shell.req.machine_strip"
+    test "a new load reaches the rail and /threads with no read of the rows", %{conn: conn} do
+      ToolsHelpers.seed!()
+      name = Ontic.Instances.name()
+
+      for {path, prefix} <- [{"/workers", "rail"}, {"/threads", "threads"}] do
+        {:ok, view, _html} = live(conn, path)
+        render_async(view)
+        send(view.pid, {:host_load_changed, HostLoad.snapshot({12.5, 1.0, 1.0}, 10)})
+        _ = render(view)
+        assert has_element?(view, "##{prefix}-machines-#{name} [data-load=hot]", "12.5/10c")
+
+        view |> element("##{prefix}-machines-#{name}") |> render_click()
+        assert has_element?(view, "##{prefix}-machines-#{name}[aria-pressed=true]")
+      end
+    end
+  end
+
+  describe "one-click actions" do
+    @tag spec: "ontic.web.shell.req.row_triage"
+    test "each row offers what it can do" do
+      assert RailTriage.for_row(row("a", :idle)) == [:settle, :snooze]
+      assert RailTriage.for_row(row("a", :stuck)) == [:dismiss, :retry]
+      assert RailTriage.for_row(row("a", :waiting)) == []
+      assert RailTriage.for_row(row("a", :working)) == []
+      assert RailTriage.for_row(row("w", :working, ref: "w")) == [:stop]
+      assert RailTriage.for_row(row("w", :stuck, ref: "w")) == [:dismiss, :retry]
+      assert RailTriage.for_row(row("a", :off, tuck: :settled)) == [:unsettle]
+      assert RailTriage.for_row(row("a", :off, tuck: :snoozed)) == [:wake]
+      assert RailTriage.for_row(row("a", :idle, instance: "annex")) == []
+
+      assert RailTriage.for_row(row("w", :stuck, ref: "w", instance: "annex")) == [
+               :dismiss,
+               :retry
+             ]
+
+      assert RailTriage.for_row(row("w", :off, ref: "w", instance: "annex", offline: true)) == []
+
+      assert RailTriage.parse(%{"do" => "archive", "slug" => "a"}) == nil
+    end
+
+    @tag spec: ["ontic.web.shell.req.row_triage", "ontic.web.shell.req.put_away"]
+    test "Settle on an agent's chat puts it away with Undo, and Snooze opens the times alone", %{
+      conn: conn
+    } do
+      ToolsHelpers.seed!()
+      pm = Agents.get("triage-pm")
+      view = page(conn, "/projects")
+
+      view |> element("#thread-row-triage-pm-settle") |> render_click()
+      assert Repo.reload!(pm).settled_at
+      assert has_element?(view, "#toast-info", "Settled “#{pm.name}”.")
+      tick(view)
+      refute has_element?(view, "#thread-row-triage-pm")
+      assert has_element?(view, "#rail-older-count", "1")
+
+      view |> element("#toast-info-undo[phx-value-agent='#{pm.id}']") |> render_click()
+      refute Repo.reload!(pm).settled_at
+      tick(view)
+      assert has_element?(view, "#rail-quiet #thread-row-triage-pm")
+      refute has_element?(view, "#rail-older")
+
+      assert has_element?(
+               view,
+               "#thread-row-triage-pm-snooze[data-row-menu='thread-row-triage-pm'][data-menu-page=snooze]"
+             )
+
+      view
+      |> with_target("#rail")
+      |> render_hook("ctx_open", %{
+        "row" => "thread-row-triage-pm",
+        "opener" => "thread-row-triage-pm-snooze",
+        "page" => "snooze",
+        "x" => 200,
+        "y" => 300,
+        "up" => 270
+      })
+
+      assert has_element?(view, "#rail-ctx-menu[data-opener='thread-row-triage-pm-snooze']")
+      refute has_element?(view, "#rail-ctx-settle")
+      view |> element("#rail-ctx-tomorrow") |> render_click()
+      assert Repo.reload!(pm).snoozed_until
+      tick(view)
+      assert has_element?(view, "#rail-snoozed-count", "1")
+      view |> element("#rail-snoozed-toggle") |> render_click()
+      assert has_element?(view, "#rail-snoozed-rows #thread-row-triage-pm", "Snoozed until")
+      view |> element("#thread-row-triage-pm-wake") |> render_click()
+      refute Repo.reload!(pm).snoozed_until
+    end
+
+    @tag spec: "ontic.web.shell.req.row_triage"
+    test "Settle on the open agent's chat lands on Home, and Undo goes back", %{conn: conn} do
+      ToolsHelpers.seed!()
+      view = page(conn, "/chat/triage-pm")
+      view |> element("#thread-row-triage-pm-settle") |> render_click()
+      assert_patch(view, "/")
+      view |> element("#toast-info-undo[phx-value-to='/chat/triage-pm']") |> render_click()
+      assert_redirect(view, "/chat/triage-pm")
+      refute Agents.get("triage-pm").settled_at
+    end
+
+    @tag spec: ["ontic.web.shell.req.row_triage", "ontic.web.threads.req.settle_snooze"]
+    test "Dismiss clears a stuck thread until it gets stuck again", %{conn: conn} do
+      s = ToolsHelpers.seed!()
+      {:ok, thread} = Threads.create(s.triage, %{title: "Fix login"}, by: :owner)
+
+      session =
+        ToolsHelpers.session!(s.pm, %{
+          thread_id: thread.id,
+          status: :ended,
+          end_reason: :crashed,
+          ended_at: ago(1)
+        })
+
+      view = page(conn, "/projects")
+      assert has_element?(view, "#rail-needs-you #thread-row-#{thread.id}")
+      view |> element("#thread-row-#{thread.id}-dismiss") |> render_click()
+      assert has_element?(view, "#toast-info", "Dismissed “Fix login”.")
+      tick(view)
+      refute has_element?(view, "#thread-row-#{thread.id}")
+      assert Presence.tucked_counts().settled_count == 1
+
+      Repo.update_all(from(x in Sessions.Session, where: x.id == ^session.id),
+        set: [ended_at: DateTime.add(DateTime.utc_now(), 60)]
+      )
+
+      assert Enum.any?(Presence.threads(Agents.list()), &(&1.slug == thread.id))
+    end
+
+    @tag spec: "ontic.web.shell.req.row_triage"
+    test "a running worker offers Stop, and a peer out of reach says so in words", %{conn: conn} do
+      s = ToolsHelpers.seed!()
+      ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-run"})
+      view = page(conn, "/projects")
+      assert has_element?(view, "#rail-working #thread-row-bw-run-stop[phx-click*=triage]")
+      refute has_element?(view, "#thread-row-bw-run-dismiss")
+
+      assert {:error, text} = RailTriage.run(:stop, "bw-far", "nowhere")
+      assert text =~ "nowhere"
+    end
+  end
+
+  defp page(conn, path) do
+    {:ok, view, _html} = live(conn, path)
+
+    assert Ontic.RuntimeCase.eventually(
+             fn -> :sys.get_state(view.pid).socket.assigns[:loading_history] == nil end,
+             2_000
+           )
+
+    view
+  end
+
+  # Plays the armed 200 ms read of the rows.
+  defp tick(view) do
+    _ = render(view)
+
+    with {token, _timer} <- :sys.get_state(view.pid).socket.private[:ontic_threads],
+         do: send(view.pid, {:shell_threads, token})
+
+    _ = :sys.get_state(view.pid)
+    render(view)
+  end
+end

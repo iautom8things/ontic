@@ -188,7 +188,7 @@ defmodule OnticWeb.RowMenusTest do
 
       {:ok, view, _html} = live(conn, ~p"/workers")
       render_async(view)
-      assert has_element?(view, "#rail-fleet #thread-row-#{first}")
+      assert has_element?(view, "#rail-needs-you #thread-row-#{first}")
       assert has_element?(view, "#worker-#{first}-dismiss", "Dismiss")
       refute has_element?(view, "#worker-#{first}-stop")
 
