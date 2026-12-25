@@ -1963,7 +1963,17 @@ defmodule OnticWeb.ThreadLiveTest do
     say(view, "Plan\n!exit 137", "m-1")
     await_status(id, :ended)
 
-    retry = fn -> OnticWeb.RailTriage.run(:retry, "env-pm") end
+    retry = fn -> OnticWeb.RailTriage.run(:retry, "env-pm", nil, id) end
+
+    # Another tab dismissed it, then this one is drawn for an older crash.
+    {:ok, settled} = Agents.settle(Agents.get("env-pm"))
+    assert {:error, "This thread is not stuck any more" <> _} = retry.()
+    assert Agents.get("env-pm").settled_at
+    {:ok, _} = Agents.unsettle(settled)
+    older = Ecto.UUID.generate()
+    assert {:error, _} = OnticWeb.RailTriage.run(:retry, "env-pm", nil, older)
+    assert length(starts(log)) == 1
+
     answers = Task.await_many([Task.async(retry), Task.async(retry)], 15_000)
 
     assert [{:error, refused}, {:info, "Running " <> _}] = Enum.sort(answers)

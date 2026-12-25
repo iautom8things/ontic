@@ -679,10 +679,11 @@ defmodule Ontic.Threads do
     do: put_tuck(thread, settled_at: quiet_settle_at(thread.id), snoozed_until: nil)
 
   @doc """
-  The `settled_at` of a settle that is not the owner's: now, or the time thread
-  `id`'s newest session got stuck, since only a settle after that time puts a
-  stuck thread away. Now is read before the session, so one that gets stuck
-  meanwhile ends after it.
+  The `settled_at` of a settle that is not the owner's, which never dates after
+  a stuck end, since only a later settle puts a stuck thread away. That is the
+  end of thread `id`'s newest session when it got stuck, and the start of one
+  still live: it may have crashed already with its end not yet written. Else it
+  is now, read before the session, so one that starts meanwhile ends after it.
   """
   @spec quiet_settle_at(String.t()) :: DateTime.t()
   def quiet_settle_at(id) do
@@ -696,7 +697,12 @@ defmodule Ontic.Threads do
           limit: 1
       )
 
-    if Agents.Presence.of(newest) == :stuck, do: newest.ended_at || now, else: now
+    cond do
+      newest == nil -> now
+      newest.status != :ended -> newest.inserted_at
+      Agents.Presence.of(newest) == :stuck -> newest.ended_at || newest.inserted_at
+      true -> now
+    end
   end
 
   @doc "Brings a settled thread back into the lists."

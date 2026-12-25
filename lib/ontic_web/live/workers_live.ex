@@ -670,7 +670,7 @@ defmodule OnticWeb.WorkersLive do
 
       worker ->
         caller = Workers.owner(socket.assigns.project)
-        run = [harness: worker.harness, profile: worker.profile]
+        run = [harness: worker.harness, profile: worker.profile, stuck: true]
 
         {:noreply,
          socket
@@ -1156,7 +1156,7 @@ defmodule OnticWeb.WorkersLive do
        socket
        |> put_flash(:info, "Running #{ref} again on #{Thread.pair_label(harness, profile)}.")
        |> start_async({:start, ref}, fn ->
-         Workers.retry(caller, ref, harness: harness, profile: profile)
+         Workers.retry(caller, ref, harness: harness, profile: profile, stuck: true)
        end)}
     else
       _ -> {:noreply, socket}

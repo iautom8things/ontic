@@ -15,6 +15,7 @@ defmodule Ontic.Threads.SettleSnoozeTest do
   alias Ontic.Holds.Hold
   alias Ontic.Jobs.SnoozeWake
   alias Ontic.PrWatcher.Watch
+  alias Ontic.Runtime.Records
   alias Ontic.Threads.Thread
 
   setup %{seeded: s} do
@@ -90,6 +91,39 @@ defmodule Ontic.Threads.SettleSnoozeTest do
     assert listed?(thread)
 
     {:ok, _} = Threads.settle(Repo.get!(Thread, thread.id))
+    refute listed?(thread)
+  end
+
+  @tag spec: "ontic.runtime.session.req.thread_settle_snooze"
+  test "a settle that is not the owner's never hides a crash, whichever is written first", %{
+    seeded: s,
+    thread: thread
+  } do
+    # The session read its end time, then the settle lands before that end is
+    # written, on a chat's own end path and on Recovery's.
+    for write <- [
+          &Records.apply!(&1, {:status, :ended, %{end_reason: :crashed, ended_at: &2}}),
+          &Records.end_row!(&1, :crashed, &2)
+        ] do
+      live = session!(s.pm, %{thread_id: thread.id, status: :running})
+      ended_at = DateTime.utc_now()
+      {:ok, _} = Threads.settle_quietly(thread)
+      :ok = write.(live, ended_at)
+      assert listed?(thread)
+
+      # The end is written first.
+      {:ok, _} = Threads.settle_quietly(thread)
+      assert listed?(thread)
+
+      # Their own settle, once they saw it, still puts it away.
+      {:ok, _} = Threads.settle(thread)
+      refute listed?(thread)
+    end
+
+    # One that ends well stays settled.
+    live = session!(s.pm, %{thread_id: thread.id, status: :running})
+    {:ok, _} = Threads.settle_quietly(thread)
+    :ok = Records.end_row!(live, :finished, DateTime.utc_now())
     refute listed?(thread)
   end
 

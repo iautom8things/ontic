@@ -1847,6 +1847,7 @@ defmodule OnticWeb.Live.Shell do
       run_free?: session && session.mode == :run_free,
       why: presence == :stuck && session && Presence.why(session.end_reason),
       ended_at: presence == :stuck && session && session.ended_at,
+      stuck_session: presence == :stuck && session && session.id,
       ask: thread[:ask],
       checks: thread[:checks],
       pr: thread[:pr]

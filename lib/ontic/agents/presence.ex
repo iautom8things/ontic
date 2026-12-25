@@ -413,6 +413,11 @@ defmodule Ontic.Agents.Presence do
     if not Ontic.Agents.tucked?(agent, presence, now), do: row
   end
 
+  @doc "Whether `session`, the newest of a thread or chat agent `record`, is stuck and the owner has not settled it since."
+  @spec unseen_stuck?(map() | nil, map() | nil) :: boolean()
+  def unseen_stuck?(record, session),
+    do: record != nil and session |> of() |> unseen(record, session) == :stuck
+
   # A stuck end the owner settled after it happened is one they have seen, so
   # it no longer holds the row in the lists. A later end does again, and a settle
   # that is not theirs never dates after it (`Ontic.Threads.quiet_settle_at/1`).

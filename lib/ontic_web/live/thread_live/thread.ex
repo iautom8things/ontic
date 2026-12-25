@@ -591,8 +591,9 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   One retry of a thread runs at a time, and one that finds a turn already
   running is refused, so two clicks never run the turn twice. With
-  `only_stuck: true`, as a row's own Retry asks, it is also refused once
-  the thread is no longer stuck.
+  `stuck: session_id`, as a row's own Retry passes (`true` when the row does
+  not know the session), it is also refused once the thread is no longer stuck
+  on that session, or the owner settled it since.
   """
   @spec retry_on(Agent.t(), String.t() | nil, {atom(), String.t()}, keyword()) ::
           {:ok, String.t()} | {:error, term()}
@@ -603,7 +604,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   end
 
   defp locked_retry(agent, thread_id, key, {harness, profile}, opts) do
-    with :ok <- retryable(key, last_run(agent, thread_id), opts[:only_stuck]),
+    with :ok <- retryable(key, last_run(agent, thread_id), opts[:stuck]),
          :ok <- save_retry_pick(agent, thread_id, harness, profile),
          :ok <- end_elsewhere(key, {harness, profile}),
          :ok <- broadcast(key, :switched),
@@ -626,17 +627,23 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   # A retry that got here first has queued its turn on the session it started,
   # so for a row any live session means there is nothing left to retry.
-  defp retryable(key, last, only_stuck) do
+  defp retryable(key, last, stuck) do
     cond do
       match?(%Session{status: status} when status in [:starting, :running, :waiting], last) ->
         {:error, {:refused, "This thread is already running."}}
 
-      only_stuck && (Runtime.live?(key) or Presence.of(last) != :stuck) ->
+      stuck && (Runtime.live?(key) or not still_stuck?(key, last, stuck)) ->
         {:error, {:refused, "This thread is not stuck any more, so nothing ran again."}}
 
       true ->
         :ok
     end
+  end
+
+  # The thread or agent is read again here, since another tab may have settled it.
+  defp still_stuck?({kind, id}, last, stuck) do
+    record = if kind == :thread, do: Ontic.Threads.get(id), else: Repo.get(Agent, id)
+    Presence.unseen_stuck?(record, last) and stuck in [true, last.id]
   end
 
   defp save_retry_pick(agent, nil, harness, profile) do

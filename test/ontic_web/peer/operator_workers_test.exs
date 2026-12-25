@@ -108,6 +108,48 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
     assert Workers.get("bw-5t1").stopped_at
   end
 
+  @tag spec: ["ontic.workers.remote_operator", "ontic.web.shell.req.row_triage"]
+  test "a Retry runs a worker only while it is stuck on the session the button was drawn for",
+       %{log: log} do
+    start = %{"ticket_ref" => "bw-5t1", "profile" => "work"}
+    %{"session_id" => first} = post("operator-key", "start", start) |> json_response(200)
+    assert eventually(fn -> length(FakeHarness.starts(log)) == 1 end)
+    crash!(first)
+
+    retry = fn session ->
+      post("operator-key", "retry", Map.merge(start, %{"session_id" => session}))
+    end
+
+    here = fn session -> OnticWeb.RailTriage.run(:retry, "bw-5t1", nil, session) end
+
+    assert %{"session_id" => second} = retry.(first) |> json_response(200)
+    assert second != first
+    assert eventually(fn -> length(FakeHarness.starts(log)) == 2 end)
+
+    # It runs again, then crashes again: the first crash's button is stale.
+    assert retry.(first).status == 422
+    crash!(second)
+    assert retry.(first).status == 422
+    assert {:error, "bw-5t1 is not stuck any more" <> _} = here.(first)
+
+    # Dismissed on another page: no button runs it, named session or not.
+    {:ok, _} = Workers.dismiss(Workers.owner(), "bw-5t1")
+    assert %{"error" => text} = retry.(second) |> json_response(422)
+    assert text =~ "not stuck any more"
+    assert retry.(nil).status == 422
+    assert {:error, _} = here.(second)
+    assert {:error, _} = here.(nil)
+    assert Workers.get("bw-5t1").stopped_at
+    assert length(FakeHarness.starts(log)) == 2
+  end
+
+  defp crash!(id) do
+    _ = Ontic.Runtime.end_session(id)
+    assert eventually(fn -> Repo.get!(Session, id).status == :ended end)
+    assert eventually(fn -> Ontic.Runtime.whereis(id) == nil end)
+    Repo.update!(Ecto.Changeset.change(Repo.get!(Session, id), end_reason: :crashed))
+  end
+
   @tag spec: [
          "ontic.workers.remote_operator",
          "ontic.workers.cross_host_duplicate",

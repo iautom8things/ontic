@@ -24,6 +24,8 @@ defmodule OnticWeb.RailTriage do
   alias OnticWeb.WorkerCards
 
   @type action :: :settle | :snooze | :dismiss | :retry | :stop | :unsettle | :wake
+  @typedoc "The action, the row's slug, its machine when not this one, and the session a Retry was drawn for."
+  @type asked :: {action(), String.t(), String.t() | nil, String.t() | nil}
   @type toast :: {:info | :error, String.t() | map()}
 
   @verbs ~w(settle dismiss retry stop unsettle wake)
@@ -97,6 +99,9 @@ defmodule OnticWeb.RailTriage do
       instance: row[:instance]
     }
 
+    # The crash this row shows, so a Retry never runs after a later one.
+    value = if action == :retry, do: Map.put(value, :session, row[:stuck_session]), else: value
+
     push = if target, do: [value: value, target: target], else: [value: value]
     %{"phx-click" => JS.push("triage", push)}
   end
@@ -120,15 +125,15 @@ defmodule OnticWeb.RailTriage do
   defp label(action, row), do: "#{word(action, row)}: #{row.label}"
 
   @doc "The action a `triage` event names, or nil for one no button sends."
-  @spec parse(map()) :: {action(), String.t(), String.t() | nil} | nil
+  @spec parse(map()) :: asked() | nil
   def parse(%{"do" => verb, "slug" => slug} = params) when verb in @verbs and is_binary(slug),
-    do: {String.to_existing_atom(verb), slug, params["instance"]}
+    do: {String.to_existing_atom(verb), slug, params["instance"], params["session"]}
 
   def parse(_params), do: nil
 
   @doc "Whether an action starts a session or calls another machine, so it runs off the page's process."
-  @spec slow?({action(), String.t(), String.t() | nil}) :: boolean()
-  def slow?({action, _slug, instance}), do: action == :retry or instance != nil
+  @spec slow?(asked()) :: boolean()
+  def slow?({action, _slug, instance, _session}), do: action == :retry or instance != nil
 
   @doc """
   Handles a `triage` event for the rail or a page: a quick action runs at
@@ -142,7 +147,7 @@ defmodule OnticWeb.RailTriage do
       nil ->
         socket
 
-      {action, slug, instance} = asked ->
+      {action, slug, instance, session} = asked ->
         row = {instance, slug}
 
         cond do
@@ -152,10 +157,10 @@ defmodule OnticWeb.RailTriage do
           slow?(asked) ->
             socket
             |> put_private(:triage, MapSet.put(pending(socket), row))
-            |> start_async({:triage, row}, fn -> run(action, slug, instance) end)
+            |> start_async({:triage, row}, fn -> run(action, slug, instance, session) end)
 
           true ->
-            say(run(action, slug, instance))
+            say(run(action, slug, instance, session))
             socket
         end
     end
@@ -183,29 +188,37 @@ defmodule OnticWeb.RailTriage do
     :ok
   end
 
-  @doc "Does `action` to the thread or worker `slug`, on `instance` when it runs on another machine."
-  @spec run(action(), String.t(), String.t() | nil) :: toast()
-  def run(action, slug, instance \\ nil)
+  @doc """
+  Does `action` to the thread or worker `slug`, on `instance` when it runs on
+  another machine. A Retry runs only while the row is still stuck, on `session`
+  when the row named it.
+  """
+  @spec run(action(), String.t(), String.t() | nil, String.t() | nil) :: toast()
+  def run(action, slug, instance \\ nil, session \\ nil)
 
-  def run(action, ref, instance)
+  def run(action, ref, instance, session)
       when is_binary(instance) and action in [:stop, :dismiss, :retry] do
     {:remote, action, instance, ref}
     |> WorkerCards.outcome(
-      {:ok, Ontic.Fleet.Remote.operate_worker(instance, action, %{"ticket_ref" => ref})}
+      {:ok,
+       Ontic.Fleet.Remote.operate_worker(instance, action, %{
+         "ticket_ref" => ref,
+         "session_id" => session
+       })}
     )
   end
 
-  def run(_action, _slug, instance) when is_binary(instance),
+  def run(_action, _slug, instance, _session) when is_binary(instance),
     do: {:error, "Open #{instance} to change this thread."}
 
-  def run(action, slug, nil) do
+  def run(action, slug, nil, session) do
     case {action, record(slug)} do
       {:dismiss, nil} -> dismiss_worker(slug)
       {:stop, nil} -> stop_worker(slug)
-      {:retry, nil} -> retry_worker(slug)
+      {:retry, nil} -> retry_worker(slug, session || true)
       {_action, nil} -> {:error, "That thread is gone."}
       {:dismiss, record} -> dismiss_chat(record)
-      {:retry, record} -> retry_chat(record)
+      {:retry, record} -> retry_chat(record, session || true)
       {:settle, record} -> settle(record)
       {:unsettle, record} -> undone(unsettle(record))
       {:wake, record} -> undone(wake(record))
@@ -303,11 +316,11 @@ defmodule OnticWeb.RailTriage do
     end
   end
 
-  defp retry_worker(ref) do
+  defp retry_worker(ref, stuck) do
     worker = Workers.get(ref)
     run = if worker, do: [harness: worker.harness, profile: worker.profile], else: []
 
-    case Workers.retry(Workers.owner(), ref, run) do
+    case Workers.retry(Workers.owner(), ref, [stuck: stuck] ++ run) do
       {:ok, %{status: "queued"}} -> {:info, "Queued #{ref} to run again."}
       {:ok, _answer} -> {:info, "Running #{ref} again."}
       {:error, message} -> {:error, message}
@@ -315,7 +328,7 @@ defmodule OnticWeb.RailTriage do
   end
 
   # The pair the thread already runs on, as its own Retry offers first.
-  defp retry_chat(record) do
+  defp retry_chat(record, stuck) do
     {agent, thread_id, pair} =
       case record do
         %Thread{} = thread ->
@@ -326,7 +339,7 @@ defmodule OnticWeb.RailTriage do
           {agent, nil, {version.harness, version.profile}}
       end
 
-    case OnticWeb.ThreadLive.Thread.retry_on(agent, thread_id, pair, only_stuck: true) do
+    case OnticWeb.ThreadLive.Thread.retry_on(agent, thread_id, pair, stuck: stuck) do
       {:ok, _session} -> {:info, "Running “#{name(record)}” again."}
       {:error, {:refused, text}} when is_binary(text) -> {:error, text}
       {:error, _reason} -> {:error, "Ontic could not run it again. Open the thread to see why."}

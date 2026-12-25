@@ -672,9 +672,14 @@ defmodule OnticWeb.Rail do
       harness: thread.harness,
       count: thread.waiting,
       helpers: [],
-      # The time at the row's end: when a snooze ends, or when they settled it.
+      # The time at the row's end: when a snooze ends, or when it was settled. A
+      # settle that was not theirs can date from before its last turn.
       last_active_at:
-        if(thread.tuck == :snoozed, do: thread.snoozed_until, else: thread.settled_at),
+        if(thread.tuck == :snoozed,
+          do: thread.snoozed_until,
+          else:
+            Enum.max([thread.settled_at, thread[:last_active_at] || thread.settled_at], DateTime)
+        ),
       tuck: thread.tuck
     }
   end
@@ -2694,7 +2699,8 @@ defmodule OnticWeb.Rail do
           harness: row.harness,
           count: row[:waiting] || 0,
           say_working?: row[:say_working?] == true,
-          instance: row.instance
+          instance: row.instance,
+          stuck_session: row[:session_id]
         }
       )
 

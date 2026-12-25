@@ -164,14 +164,17 @@ defmodule OnticWeb.Peer.OperatorController do
 
   def retry_worker(conn, params) do
     with {:ok, ref} <- ref(conn, params) do
+      # The session the sender's row was stuck on; an older release sends none.
+      stuck = text(params["session_id"]) || true
+
       case {text(params["harness"]), text(params["profile"])} do
         {nil, nil} ->
-          worker_reply(conn, retry_elsewhere(operator(conn), ref))
+          worker_reply(conn, retry_elsewhere(operator(conn), ref, stuck))
 
         {harness, profile} ->
           worker_reply(
             conn,
-            Workers.retry(operator(conn), ref, harness: harness, profile: profile)
+            Workers.retry(operator(conn), ref, harness: harness, profile: profile, stuck: stuck)
           )
       end
     end
@@ -180,7 +183,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # A Retry that names no pair runs on the pair this machine's own Retry
   # offers first for the worker's last session (`Thread.retry/2`): never
   # the pair that ended, most headroom first. The answer names it as `pair`.
-  defp retry_elsewhere(caller, ref) do
+  defp retry_elsewhere(caller, ref, stuck) do
     with %Worker{} = worker <- Workers.get(ref),
          %Session{} = ended <- last_session(ref) do
       project = worker.project_id && Repo.get(Project, worker.project_id)
@@ -188,14 +191,18 @@ defmodule OnticWeb.Peer.OperatorController do
       case Thread.retry(%Thread{project: project, kind: :worker, slug: ref}, ended) do
         %{allowed: [pair | _]} ->
           with {:ok, answer} <-
-                 Workers.retry(caller, ref, harness: pair.harness, profile: pair.profile),
+                 Workers.retry(caller, ref,
+                   harness: pair.harness,
+                   profile: pair.profile,
+                   stuck: stuck
+                 ),
                do: {:ok, Map.put(answer, :pair, pair.label)}
 
         %{allowed: []} ->
           {:error, "The domain rule allows no other profile for #{ref}."}
       end
     else
-      _none -> Workers.retry(caller, ref)
+      _none -> Workers.retry(caller, ref, stuck: stuck)
     end
   end
 
