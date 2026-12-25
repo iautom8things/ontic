@@ -1986,7 +1986,13 @@ defmodule Ontic.Ontology do
       from r in "change_rows",
         where: r.change_id == type(^id, Ecto.UUID) and r.table_name in ^Map.keys(restorable),
         order_by: [desc: r.at, asc: r.table_name, asc: r.row_id, desc: r.op],
-        select: %{table: r.table_name, row_id: r.row_id, op: r.op, old: r.old, at: r.at}
+        select: %{
+          table: r.table_name,
+          row_id: r.row_id,
+          op: r.op,
+          old: type(r.old, :map),
+          at: r.at
+        }
     )
   end
 
@@ -4599,7 +4605,8 @@ defmodule Ontic.Ontology do
   defp fact_rows(scope, %DateTime{} = as_of) do
     first =
       from(r in "change_rows",
-        where: r.table_name == "facts" and r.op == "UPDATE" and r.at > ^as_of
+        where:
+          r.table_name == "facts" and r.op == "UPDATE" and r.at > type(^as_of, :utc_datetime_usec)
       )
       |> Repo.newest([:row_id], asc: :at)
 

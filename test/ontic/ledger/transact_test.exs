@@ -1,10 +1,11 @@
 defmodule Ontic.Ledger.TransactTest do
-  # Ontic.Ledger.transact/4 in the SQL sandbox, on probe tables put under the
-  # ledger with Ontic.Ledger.Migration, since facts, nodes and holds arrive
+  # Ontic.Ledger.transact/4 on probe tables put under the ledger, since facts, nodes and holds arrive
   # with B1.
   use Ontic.DataCase, async: true
 
   @moduletag :ledger
+
+  import Ontic.Repo.Dialect, only: [current_change_id: 0, query_error: 0]
 
   alias Ontic.Ledger
   alias Ontic.Ledger.Change
@@ -63,11 +64,13 @@ defmodule Ontic.Ledger.TransactTest do
 
   setup do
     for table <- ["ledger_probe_facts", "ledger_probe_nodes", "ledger_probe_candidates"] do
-      Repo.query!(
-        "CREATE TABLE #{table} (id uuid PRIMARY KEY, project_id uuid, status text, excerpt text, name text, value text)"
+      probe_table!(table,
+        project_id: :uuid,
+        status: :text,
+        excerpt: :text,
+        name: :text,
+        value: :text
       )
-
-      Enum.each(Ontic.Ledger.Migration.audit_sql(table), fn {up, _down} -> Repo.query!(up) end)
     end
 
     Ontic.TestEnv.put(Ontic.Secrets, impl: FakeSecrets)
@@ -76,8 +79,9 @@ defmodule Ontic.Ledger.TransactTest do
 
   defp agent, do: {:agent, Ecto.UUID.generate(), Ecto.UUID.generate(), 3}
 
-  defp setting,
-    do: Repo.query!("SELECT coalesce(current_setting('ontic.change_id', true), '')").rows
+  defp setting do
+    Repo.one(from o in fragment("(SELECT 1)"), select: type(current_change_id(), Ecto.UUID))
+  end
 
   defp count(table), do: Repo.query!("SELECT count(*) FROM #{table}").rows
 
@@ -181,7 +185,7 @@ defmodule Ontic.Ledger.TransactTest do
 
   @tag spec: "ontic.ledger.change_id_scoped_to_call"
   test "the change id is scoped to the transaction and cleared on return or raise rollback" do
-    assert setting() == [[""]]
+    assert setting() == nil
 
     {:ok, {change, inside}} =
       Ledger.transact({:system, :ops}, "a node", fn _change ->
@@ -189,8 +193,8 @@ defmodule Ontic.Ledger.TransactTest do
         {:ok, setting()}
       end)
 
-    assert inside == [[change.id]]
-    assert setting() == [[""]]
+    assert inside == change.id
+    assert setting() == nil
 
     assert_raise RuntimeError, "boom", fn ->
       Ledger.transact({:system, :ops}, "rolled back", fn _change ->
@@ -200,7 +204,7 @@ defmodule Ontic.Ledger.TransactTest do
     end
 
     assert count("ledger_probe_nodes WHERE name = 'rollback-node'") == [[0]]
-    assert setting() == [[""]]
+    assert setting() == nil
   end
 
   @tag spec: "ontic.ledger.nesting_refused"
@@ -247,17 +251,31 @@ defmodule Ontic.Ledger.TransactTest do
   end
 
   @tag spec: "ontic.ledger.database_refuses_unledgered_writes"
-  test "unledgered inserts and append-only DELETEs are refused by Postgres" do
-    {:ok, {change, fact}} =
+  test "unledgered inserts and append-only DELETEs are refused by the database" do
+    {:ok, {_change, fact}} =
       Ledger.transact({:system, :ops}, "a fact", fn _ -> insert(Fact, status: "current") end)
 
-    error = assert_raise Postgrex.Error, fn -> insert(Node, name: "poller") end
-    assert error.postgres.message == "ontic: write to ledger_probe_nodes without a change record"
+    error = assert_raise query_error(), fn -> insert(Node, name: "poller") end
 
-    Repo.query!("SELECT set_config('ontic.change_id', $1, true)", [change.id])
-    del_error = assert_raise Postgrex.Error, fn -> Repo.delete(fact) end
-    assert del_error.postgres.message =~ "ledger_probe_facts is append-only"
+    assert Exception.message(error) =~
+             "ontic: write to ledger_probe_nodes without a change record"
+
+    error = assert_raise query_error(), fn -> ledgered!(fn -> Repo.delete(fact) end) end
+    assert Exception.message(error) =~ "ledger_probe_facts is append-only"
     assert Repo.get(Fact, fact.id)
+  end
+
+  @tag skip: only(:sqlite)
+  @tag spec: "ontic.platform.sqlite_locks"
+  test "a transaction lock needs an open transaction, and takes nothing more" do
+    for lock <- [
+          fn -> Repo.advisory_lock!("a") end,
+          fn -> Repo.advisory_shared_lock!("a") end,
+          fn -> Repo.advisory_lock_int!(1) end
+        ] do
+      assert_raise RuntimeError, ~r/needs an open transaction/, lock
+      assert {:ok, :ok} = Repo.transaction(lock)
+    end
   end
 
   @tag spec: "ontic.visibility.agent_text_screened"

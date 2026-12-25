@@ -278,7 +278,9 @@ defmodule Ontic.Tools.Status do
       last_change =
         Repo.one(
           from r in "change_rows",
-            where: r.project_id == type(^project.id, Ecto.UUID) and r.at <= ^ctx.now,
+            where:
+              r.project_id == type(^project.id, Ecto.UUID) and
+                r.at <= type(^ctx.now, :utc_datetime_usec),
             select: type(max(r.at), :utc_datetime_usec)
         )
 

@@ -17,6 +17,8 @@ worktree =
     _ -> %{db: "", port: 4000}
   end
 
+sqlite? = Application.get_env(:ontic, :db) == :sqlite
+
 # The release's LaunchAgent sets PHX_SERVER, so both endpoints serve.
 if config_env() != :test && System.get_env("PHX_SERVER") do
   config :ontic, OnticWeb.Endpoint, server: true
@@ -43,6 +45,7 @@ config :ontic, OnticWeb.AgentEndpoint,
 if config_env() == :dev do
   cond do
     db = System.get_env("ONTIC_DEV_DATABASE") -> config :ontic, Ontic.Repo, database: db
+    sqlite? -> config :ontic, Ontic.Repo, database: Path.expand("../tmp/ontic_dev.db", __DIR__)
     System.get_env("ONTIC_LANE") -> :ok
     true -> config :ontic, Ontic.Repo, database: "ontic_dev#{worktree.db}"
   end
@@ -51,7 +54,7 @@ if config_env() == :dev do
     http: [port: String.to_integer(System.get_env("PORT", "#{worktree.port}"))]
 end
 
-if config_env() == :test and worktree.db != "" and !System.get_env("ONTIC_LANE") do
+if config_env() == :test and worktree.db != "" and !System.get_env("ONTIC_LANE") and !sqlite? do
   config :ontic, Ontic.Repo,
     database: "ontic_test#{worktree.db}#{System.get_env("MIX_TEST_PARTITION")}"
 end
@@ -320,20 +323,26 @@ if config_env() == :prod do
       host -> [hostname: host]
     end
 
+  store =
+    if sqlite? do
+      [database: Path.join(roots[:state], "ontic.db")]
+    else
+      database_endpoint ++
+        [
+          port: String.to_integer(System.get_env("PGPORT", "5432")),
+          username: "ontic_app",
+          password:
+            read_secret!.(
+              "ontic_app.password",
+              "bin/ontic-db-setup writes it with the ontic_app role."
+            ),
+          database: database
+        ]
+    end
+
   config :ontic,
          Ontic.Repo,
-         database_endpoint ++
-           [
-             port: String.to_integer(System.get_env("PGPORT", "5432")),
-             username: "ontic_app",
-             password:
-               read_secret!.(
-                 "ontic_app.password",
-                 "bin/ontic-db-setup writes it with the ontic_app role."
-               ),
-             database: database,
-             pool_size: String.to_integer(System.get_env("POOL_SIZE", "20"))
-           ]
+         store ++ [pool_size: String.to_integer(System.get_env("POOL_SIZE", "20"))]
 
   # bin/ontic-tailnet writes the tailnet node's URL and the owner's tailnet
   # login. Neither is a secret, and both may be missing until it runs. An

@@ -1114,7 +1114,7 @@ defmodule OnticWeb.ProjectLive.Facts do
             change_id: type(r.change_id, Ecto.UUID),
             row_id: r.row_id,
             op: r.op,
-            old: r.old
+            old: type(r.old, :map)
           }
       )
 

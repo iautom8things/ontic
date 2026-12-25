@@ -43,5 +43,6 @@ This repository is public. A push publishes every commit it carries, including f
 
 - **HTTP client**: Use `:req` (`Req`); never add `:httpoison`, `:tesla`, or `:httpc`.
 - **Additive migrations**: Generate via `mix ecto.gen.migration <name>` and keep changes strictly additive for rollback safety (checked by `mix ontic.lint.migrations`).
+- **SQLite schema**: After adding a Postgres migration, run `mix ontic.sqlite.baseline` and commit the result. Once `priv/sqlite/baseline.sql` starts with `-- frozen`, write each schema change twice with one version, in `priv/repo/migrations` and `priv/sqlite/migrations`. A newly audited table also needs a line in `Ontic.Ledger.Triggers`. Test a SQLite build with `ONTIC_DB=sqlite mix test --only ledger`, which needs no server, and mark a test of one database's own parts `@tag skip: only(:postgres)`.
 - **Ledger schemas**: Any `use Ontic.Ledger.Schema` table must declare every `:string`, `:map`, enum, and embedded field in either `agent_writable:` or `system_only:`.
 - **Phoenix v1.8 / LiveView / Tailwind v4**: Wrap LiveView templates in `<Layouts.app flash={@flash} ...>`; use `<.icon>` and `to_form/2` (never pass raw changesets into `<.form>`); keep `@import "tailwindcss" source(none);` in `assets/css/app.css` without `@apply`, inline `<script>` tags, or external CDN links.

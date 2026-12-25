@@ -156,3 +156,11 @@ config :phoenix,
 # listener cannot read a sandboxed row. A test that wants them names a target
 # with Ontic.TestEnv.put/2 (Ontic.Repo.after_commit/1).
 config :ontic, :change_listener, false
+
+# A SQLite build's tests each get a file of their own there (Ontic.TestPool).
+if Ontic.MixProject.db() == :sqlite do
+  config :ontic, Ontic.Repo,
+    database: Path.join(test_root, "sqlite/ontic.db"),
+    pool: Ontic.TestPool,
+    pool_size: 1
+end

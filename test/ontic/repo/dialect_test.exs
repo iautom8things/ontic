@@ -55,7 +55,11 @@ defmodule Ontic.Repo.DialectTest do
     )
   end
 
-  for {db, repo} <- [postgres: Ontic.Repo, sqlite: Sqlite] do
+  # A SQLite build has no Postgres to compare with.
+  repos = [postgres: Ontic.Repo, sqlite: Sqlite]
+  built_for = Application.compile_env(:ontic, :db, :postgres)
+
+  for {db, repo} <- if(built_for == :sqlite, do: [sqlite: Sqlite], else: repos) do
     # Ontic.Repo.Dialect reads this in place of the build's own setting.
     @dialect db
     @repo repo

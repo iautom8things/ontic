@@ -36,6 +36,16 @@ defmodule Ontic.Repo.PoolTest do
     %{path: path}
   end
 
+  test "a row lock is dropped, since the writer is the lock" do
+    {:ok, rows} =
+      Repo.transaction(fn ->
+        Repo.all(from(t in "t", select: t.v, lock: "FOR UPDATE"))
+      end)
+
+    assert rows == [0]
+    assert {1, _} = Repo.update_all(from(t in "t", lock: "FOR UPDATE"), set: [v: 1])
+  end
+
   defp insert(v), do: Repo.insert_all("t", [%{v: v}])
   defp count, do: Repo.aggregate("t", :count)
 

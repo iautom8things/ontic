@@ -16,6 +16,10 @@ defmodule Ontic.PortableSqlTest do
   alias Ontic.Projects.Project
   alias Ontic.Repo.Dialect
 
+  @hide_instances if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
+                    do: "ALTER TABLE instances RENAME TO elsewhere",
+                    else: "SET LOCAL search_path TO pg_temp"
+
   setup {Ontic.ToolsHelpers, :clean_secrets}
 
   defp project!(attrs \\ %{}) do
@@ -25,6 +29,8 @@ defmodule Ontic.PortableSqlTest do
     project
   end
 
+  # The audit's near matches use Postgres search.
+  @tag skip: only(:postgres)
   @tag spec: "ontic.platform.portable_sql"
   test "exact duplicates match by letter case and white space, oldest first" do
     project = project!()
@@ -152,7 +158,7 @@ defmodule Ontic.PortableSqlTest do
   test "the self row's id reads as text, and as nil before the table exists" do
     assert Instances.self_id() == Instances.local!().id
 
-    Repo.query!("SET LOCAL search_path TO pg_temp")
+    Repo.query!(@hide_instances, [], write: true)
     assert Instances.self_id() == nil
   end
 

@@ -41,6 +41,20 @@ defmodule Ontic.Ops.BootSecretsTest do
     Ontic.InstanceFixture.runtime(home, %{"PATH" => bin <> ":" <> System.fetch_env!("PATH")})
   end
 
+  @tag skip: Ontic.DataCase.only(:sqlite)
+  @tag spec: "ontic.access.req.sqlite_no_owner"
+  test "a SQLite build boots with no database password, on a file in the state folder", %{
+    home: home,
+    bin: bin,
+    config: config
+  } do
+    File.rm!(Path.join(config, "ontic_app.password"))
+    repo = read_prod(home, bin)[:ontic][Ontic.Repo]
+    assert String.ends_with?(repo[:database], "/.local/state/ontic/ontic.db")
+    refute Keyword.has_key?(repo, :username)
+    refute Keyword.has_key?(repo, :password)
+  end
+
   @tag spec: "ontic.access.req.secrets_at_rest"
   @tag spec: "ontic.deploy.req.healthz_fields"
   @tag spec: "ontic.access.req.loopback_listeners"

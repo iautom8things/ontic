@@ -54,7 +54,11 @@ defmodule OnticWeb.Endpoint do
     socket "/phoenix/live_reload/socket", Phoenix.LiveReloader.Socket
     plug Phoenix.LiveReloader
     plug Phoenix.CodeReloader
-    plug Phoenix.Ecto.CheckRepoStatus, otp_app: :ontic
+
+    # Its button would migrate a SQLite file without Ontic.Release.upgrade_sqlite/2,
+    # and so leave it with old triggers or none. Run mix ecto.migrate there.
+    if Application.compile_env(:ontic, :db) != :sqlite,
+      do: plug(Phoenix.Ecto.CheckRepoStatus, otp_app: :ontic)
   end
 
   plug Phoenix.LiveDashboard.RequestLogger,

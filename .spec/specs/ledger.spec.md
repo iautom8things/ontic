@@ -30,6 +30,7 @@ surface:
   - lib/ontic/ledger.ex
   - lib/ontic/ledger/change.ex
   - lib/ontic/ledger/listener.ex
+  - lib/ontic/ledger/triggers.ex
   - lib/ontic/repo.ex
   - lib/ontic/secrets.ex
 decisions:
@@ -55,25 +56,28 @@ decisions:
   statement: "`Ontic.Secrets` returns clean only when `secret-scan scan --json` returns a JSON verdict with no finding. A finding returns the findings with their spans. Non-JSON output or an unexpected exit status returns a failure with a reason an agent can read. A scan reported as killed by SIGHUP runs once more because erlexec can report some clean exits that way when several scans end together. Another signal, a second SIGHUP, or no answer within the timeout returns `{:error, {:unfinished, reason}}`. A timeout stops the scan and its subprocesses. No result or reason ever contains the screened text. Callers decide what a finding or a failure does; only archive-derived text treats both as a refusal."
 - id: ontic.ledger.change_id_scoped_to_call
   priority: must
-  statement: "While the caller's function runs, the transaction-local setting `ontic.change_id` holds the new change's id. When `transact/3` returns or raises, the setting holds the value it had before the call, or the empty string when it had none, including inside an enclosing transaction or the SQL sandbox."
+  statement: "While the caller's function runs, the transaction-local setting `ontic.change_id` holds the new change's id. When `transact/3` returns or raises, the setting holds the value it had before the call, or the empty string when it had none, including inside an enclosing transaction or the SQL sandbox. On a SQLite build the one row of `current_change` stands in for the setting, with null for none."
 - id: ontic.ledger.nesting_refused
   priority: must
   statement: "A `transact/3` call made while another `transact/3` runs in the same process raises and writes nothing, unless it passes `within:` with the outer change. With `within:`, the inner call's rows are recorded under the outer change's id."
 - id: ontic.ledger.database_refuses_unledgered_writes
   priority: must
-  statement: "Postgres refuses an INSERT or UPDATE on an audited table while `ontic.change_id` is unset or empty, and refuses every DELETE on an audited table, whichever connection, role or VM sends it. In one test body, a write through `transact/3` followed by a raw `Repo.insert` into an audited table raises on the raw insert."
+  statement: "Postgres refuses an INSERT or UPDATE on an audited table while `ontic.change_id` is unset or empty, and refuses every DELETE on an audited table, whichever connection, role or VM sends it. In one test body, a write through `transact/3` followed by a raw `Repo.insert` into an audited table raises on the raw insert. SQLite refuses the same writes with the same words."
 - id: ontic.ledger.audited_tables_carry_triggers
   priority: must
-  statement: "Every table on the ledger's audited list carries both the require-change trigger and the `change_rows` trigger. Once B1 lands, the list holds at least facts, fact_sources, nodes, sources, kinds, link_kinds, conflicts, projects, agents, agent_versions, look_tokens, look_versions, pending_items and holds. A schema check over `pg_trigger` (`Ontic.Ledger.check_triggers/1` over `Ontic.Ledger.audited_tables/0`, the schemas declared with `use Ontic.Ledger.Schema`) fails and names the table when any listed table lacks either trigger."
+  statement: "Every table on the ledger's audited list carries both the require-change trigger and the `change_rows` trigger. Once B1 lands, the list holds at least facts, fact_sources, nodes, sources, kinds, link_kinds, conflicts, projects, agents, agent_versions, look_tokens, look_versions, pending_items and holds. A schema check over the database's triggers (`Ontic.Ledger.check_triggers/1` over `Ontic.Ledger.audited_tables/0`, the schemas declared with `use Ontic.Ledger.Schema`) fails and names the table when any listed table lacks either trigger."
 - id: ontic.ledger.history_is_append_only
   priority: must
   statement: "`changes` accepts INSERT only: an UPDATE or DELETE on it raises. `agent_versions` and `look_versions` refuse UPDATE as well as DELETE, even with a change id set."
 - id: ontic.ledger.app_role_cannot_erase
   priority: must
-  statement: "The `ontic_app` role holds no UPDATE, DELETE or TRUNCATE privilege on `changes` and no DELETE or TRUNCATE privilege on any audited table, so the runtime cannot erase history through a statement that row triggers do not see."
+  statement: "The `ontic_app` role holds no UPDATE, DELETE or TRUNCATE privilege on `changes` and no DELETE or TRUNCATE privilege on any audited table, so the runtime cannot erase history through a statement that row triggers do not see. A SQLite build has no roles, and SQLite has no TRUNCATE."
 - id: ontic.ledger.change_rows_keep_old_values
   priority: must
-  statement: "Each INSERT or UPDATE on an audited table writes one `change_rows` row with the change id from `ontic.change_id`, the table name, the row id, the operation, the row's values from before the write as jsonb (null for an insert) and the row's project_id. The old values recorded for a `holds` row never include `payload`."
+  statement: "Each INSERT or UPDATE on an audited table writes one `change_rows` row with the change id from `ontic.change_id`, the table name, the row id, the operation, the row's values from before the write as jsonb (null for an insert) and the row's project_id. The old values recorded for a `holds` row never include `payload`. A boolean, a map, a list and a generated column read back from the old values as JSON of their own type on Postgres and on SQLite."
+- id: ontic.ledger.history_in_order
+  priority: must
+  statement: "Each `change_rows` row carries a later time than its change and than the row written before it, so undo and past-state reads can order history by time. SQLite's clock has milliseconds, so there the trigger adds a microsecond to the last row's time when the clock has not moved on. `Ontic.Ledger.record!/1` writes the row of a table with no trigger and gives it such a time too."
 - id: ontic.ledger.broadcast_only_after_commit
   priority: must
   statement: "Page broadcasts of ledger changes come only from `Ontic.Ledger.Listener`. `transact/3` queues its change id with `Ontic.Repo.after_commit/1`, which sends it to the listener once, when Ecto reports the commit of the process's outermost transaction. A rollback, a raise or a failed commit sends nothing, then or with a later commit. The listener reads the change with `Ontic.Ledger.notice/1` and broadcasts its change id, the tables it touched and its project ids on `look`, `project:<id>`, `attention` or the list topic its tables declare. `transact/3` broadcasts nothing itself. A commit from another OS process (psql, a migration, `bin/ontic eval`, another VM) is not announced: caches load it when the listener next starts and a page reads it when it next loads. The deferred trigger on `changes` still sends `pg_notify` for an older release, and nothing in this one listens. Its notice reads a change's rows with a plan made for that change's id, so after one change of 20,000 rows and ANALYZE a one-row commit's notice still reads only its own rows."
@@ -341,6 +345,7 @@ decisions:
     - ontic.ledger.history_is_append_only
     - ontic.ledger.app_role_cannot_erase
     - ontic.ledger.change_rows_keep_old_values
+    - ontic.ledger.history_in_order
     - ontic.ledger.broadcast_only_after_commit
     - ontic.ledger.notice_failure_contained
 ```

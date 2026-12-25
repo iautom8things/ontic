@@ -12,6 +12,9 @@ defmodule Ontic.Repo do
   if @db == :sqlite do
     @impl true
     defdelegate default_options(operation), to: Ontic.Repo.Pool
+
+    @impl true
+    defdelegate prepare_query(operation, query, opts), to: Ontic.Repo.Pool
   end
 
   # Logs an outermost transaction whose function runs for `:slow_transaction_ms`
@@ -215,13 +218,26 @@ defmodule Ontic.Repo do
     end
   end
 
-  @doc "Transaction lock, scoped to the sandbox owner in async tests."
-  def advisory_lock!(key) when is_binary(key) do
-    query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [scoped(key)])
-  end
+  if @db == :sqlite do
+    @doc """
+    Checks that a transaction is open. SQLite's one writer already runs them one
+    at a time, so the transaction is the lock.
+    """
+    def advisory_lock!(key) when is_binary(key) or is_integer(key) do
+      in_transaction?() || raise "lock #{inspect(key)} needs an open transaction"
+      :ok
+    end
 
-  def advisory_shared_lock!(key) when is_binary(key) do
-    query!("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [scoped(key)])
+    def advisory_shared_lock!(key) when is_binary(key), do: advisory_lock!(key)
+  else
+    @doc "Transaction lock, scoped to the sandbox owner in async tests."
+    def advisory_lock!(key) when is_binary(key) do
+      query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [scoped(key)])
+    end
+
+    def advisory_shared_lock!(key) when is_binary(key) do
+      query!("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [scoped(key)])
+    end
   end
 
   # Pin the connection across independent transactions. Never wait for a
@@ -311,7 +327,13 @@ defmodule Ontic.Repo do
     def parallel_reads?, do: not in_transaction?()
   end
 
-  if Mix.env() == :test do
+  if @db == :sqlite do
+    @doc "Checks that a transaction is open, as `advisory_lock!/1` does."
+    @spec advisory_lock_int!(integer()) :: term()
+    def advisory_lock_int!(key) when is_integer(key), do: advisory_lock!(key)
+  end
+
+  if @db == :postgres and Mix.env() == :test do
     @doc "Takes a transaction-scoped integer Postgres advisory lock."
     @spec advisory_lock_int!(integer()) :: term()
     def advisory_lock_int!(key) when is_integer(key) do
@@ -325,7 +347,9 @@ defmodule Ontic.Repo do
           ])
       end
     end
-  else
+  end
+
+  if @db == :postgres and Mix.env() != :test do
     @doc "Takes a transaction-scoped integer Postgres advisory lock."
     @spec advisory_lock_int!(integer()) :: term()
     def advisory_lock_int!(key) when is_integer(key) do

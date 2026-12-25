@@ -63,6 +63,8 @@ defmodule Ontic.MixProject do
     ]
   end
 
+  defp migrate_sqlite(_args), do: apply(Ontic.Release, :migrate_sqlite, [Ontic.Repo])
+
   # Specifies which paths to compile per environment.
   defp elixirc_paths(:test), do: ["lib", "test/support"]
 
@@ -131,7 +133,18 @@ defmodule Ontic.MixProject do
   #     $ mix setup
   #
   # See the documentation for `Mix` for more info on aliases.
-  defp aliases do
+  defp aliases, do: aliases(db())
+
+  # The test helper makes a SQLite build's database, and a release migrates one
+  # the same way.
+  defp aliases(:sqlite) do
+    :postgres
+    |> aliases()
+    |> Keyword.delete(:test)
+    |> Keyword.put(:"ecto.migrate", ["app.config", &migrate_sqlite/1])
+  end
+
+  defp aliases(:postgres) do
     [
       setup: ["deps.get", "assets.build", "ontic.dev.setup"],
       "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],

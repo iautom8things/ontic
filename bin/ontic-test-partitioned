@@ -39,29 +39,32 @@ fi
 
 # 2. Ensure each partition's database starts clean and migrated before launching
 # so parallel worktrees on newer migrations or seeds never leak rows across runs.
-prep_pids=()
-for i in $(seq 1 "$PARTITIONS"); do
-  (
-    if [ "${SKIP_DB_DROP:-0}" != "1" ]; then
-      MIX_ENV=test MIX_TEST_PARTITION="$i" mix ecto.drop --quiet --no-compile $drop_opts
-    fi
-    MIX_ENV=test MIX_TEST_PARTITION="$i" mix ecto.create --quiet --no-compile
-    MIX_ENV=test MIX_TEST_PARTITION="$i" mix ecto.migrate --quiet --no-compile
-  ) >"$log_dir/prep-$i.log" 2>&1 &
-  prep_pids+=($!)
-done
+# A SQLite build's test helper makes its own database.
+if [ "${ONTIC_DB:-postgres}" != sqlite ]; then
+  prep_pids=()
+  for i in $(seq 1 "$PARTITIONS"); do
+    (
+      if [ "${SKIP_DB_DROP:-0}" != "1" ]; then
+        MIX_ENV=test MIX_TEST_PARTITION="$i" mix ecto.drop --quiet --no-compile $drop_opts
+      fi
+      MIX_ENV=test MIX_TEST_PARTITION="$i" mix ecto.create --quiet --no-compile
+      MIX_ENV=test MIX_TEST_PARTITION="$i" mix ecto.migrate --quiet --no-compile
+    ) >"$log_dir/prep-$i.log" 2>&1 &
+    prep_pids+=($!)
+  done
 
-prep_rc=0
-for idx in "${!prep_pids[@]}"; do
-  if ! wait "${prep_pids[$idx]}"; then
-    part=$((idx + 1))
-    echo "=== Partition $part database setup failed ===" >&2
-    cat "$log_dir/prep-$part.log" >&2
-    prep_rc=1
+  prep_rc=0
+  for idx in "${!prep_pids[@]}"; do
+    if ! wait "${prep_pids[$idx]}"; then
+      part=$((idx + 1))
+      echo "=== Partition $part database setup failed ===" >&2
+      cat "$log_dir/prep-$part.log" >&2
+      prep_rc=1
+    fi
+  done
+  if [ "$prep_rc" -ne 0 ]; then
+    exit "$prep_rc"
   fi
-done
-if [ "$prep_rc" -ne 0 ]; then
-  exit "$prep_rc"
 fi
 
 # 3. Run all partitions in parallel without recompiling or re-running ecto setup.

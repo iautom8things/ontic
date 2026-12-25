@@ -35,6 +35,7 @@ Stage A2 names this record as its ADR.
 - An AFTER INSERT OR UPDATE trigger on every audited table writes `change_rows` (change_id, table_name, row_id, op, old jsonb, project_id, at) with the old row, leaving out `holds.payload`.
 - `changes` is insert-only. `agent_versions` and `look_versions` refuse UPDATE.
 - Amended 2026-12-25. `transact/3` queues the change id with `Ontic.Repo.after_commit/1`, which sends it to `Ontic.Ledger.Listener` when Ecto reports the outermost commit. The listener reads the change and broadcasts on `look`, `project:<id>`, `attention` and the list topics. No other code broadcasts a committed change.
+- Amended 2026-12-25. A SQLite build keeps the same rule with triggers `Ontic.Ledger.Triggers` makes after each migrate, and the one row of `current_change` in place of the setting.
 - Undo and restore are new writes that point at the change they reverse. Nothing on an audited table is deleted.
 - Before that amendment the listener LISTENed for `pg_notify` from a trigger on `changes`. The trigger stays, so a rollback to an older release still hears every commit. This gives up what 04a T19 asked for, a refresh after a write from outside the running app, because a store without LISTEN/NOTIFY cannot send one.
 

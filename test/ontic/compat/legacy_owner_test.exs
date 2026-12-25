@@ -28,20 +28,35 @@ defmodule Ontic.Compat.LegacyOwnerTest do
   @tables ~w(changes turns session_inbox sessions watches eval_answers eval_runs look_versions look_preset_revisions)
 
   defp stored(table, column, id) do
-    %{rows: [[value]]} =
-      Repo.query!("SELECT #{column} FROM #{table} WHERE id = $1", [Ecto.UUID.dump!(id)])
-
-    value
+    Repo.one!(
+      from r in table,
+        where: r.id == type(^id, Ecto.UUID),
+        select: field(r, ^String.to_existing_atom(column))
+    )
   end
 
-  # Puts the old spelling where the previous release left it. The sandbox
-  # never commits, so the ledger's deferred notices are sent first.
+  # Puts the old spelling where the previous release left it.
   defp age!(table, sets, id) do
-    Repo.query!("SET CONSTRAINTS ALL IMMEDIATE")
-    Repo.query!("ALTER TABLE #{table} DISABLE TRIGGER USER")
-    set = Enum.map_join(sets, ", ", fn {column, value} -> "#{column} = '#{value}'" end)
-    Repo.query!("UPDATE #{table} SET #{set} WHERE id = $1", [Ecto.UUID.dump!(id)])
-    Repo.query!("ALTER TABLE #{table} ENABLE TRIGGER USER")
+    unguarded(table, fn ->
+      Repo.update_all(from(r in table, where: r.id == type(^id, Ecto.UUID)), set: sets)
+    end)
+  end
+
+  if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
+    defp unguarded(_table, fun) do
+      %{rows: rows} = Repo.query!("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+      for [name] <- rows, do: Repo.query!("DROP TRIGGER #{name}", [], write: true)
+      fun.()
+      Ontic.Ledger.Triggers.refresh!(Repo)
+    end
+  else
+    # The sandbox never commits, so the ledger's deferred notices are sent first.
+    defp unguarded(table, fun) do
+      Repo.query!("SET CONSTRAINTS ALL IMMEDIATE")
+      Repo.query!("ALTER TABLE #{table} DISABLE TRIGGER USER")
+      fun.()
+      Repo.query!("ALTER TABLE #{table} ENABLE TRIGGER USER")
+    end
   end
 
   defp snapshot do
@@ -181,6 +196,8 @@ defmodule Ontic.Compat.LegacyOwnerTest do
     refute Thread.delivered_turn_ref(%{row | by: :peer})
   end
 
+  # A Postgres migration.
+  @tag skip: only(:postgres)
   @tag spec: "ontic.access.req.owner_spellings"
   test "the migration renames only the owner's words, keeps the rest of each row, and repeats safely" do
     t = owner_rows!()
