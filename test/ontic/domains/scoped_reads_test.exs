@@ -53,7 +53,6 @@ defmodule Ontic.Domains.ScopedReadsTest do
     ]
   end
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.domains.req.scoped_reads"
   @tag spec: "ontic.ontology.req.work_sessions_never_read_personal"
   test "work sessions read nothing personal (including moved projects), while personal sessions read both",

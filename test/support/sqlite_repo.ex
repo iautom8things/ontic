@@ -31,7 +31,10 @@ defmodule Ontic.SqliteRepo do
     {:ok, pid} = repo.start_link([log: false] ++ alone)
 
     try do
-      Ontic.Release.upgrade_sqlite(repo, [paths: paths, log: false] ++ opts)
+      # Two tests cannot load one migration's module at the same time.
+      :global.trans({__MODULE__, self()}, fn ->
+        Ontic.Release.upgrade_sqlite(repo, [paths: paths, log: false] ++ opts)
+      end)
     after
       Supervisor.stop(pid)
     end

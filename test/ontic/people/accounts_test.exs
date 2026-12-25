@@ -87,7 +87,6 @@ defmodule Ontic.People.AccountsTest do
       %{s: s, u: u, zoe: zoe, account: account}
     end
 
-    @tag skip: awaits(:search)
     @tag spec: "ontic.tools.ontology_accounts"
     @tag spec: "ontic.people.req.accounts_read_in_batch"
     test "ontology.accounts, search and facts batch-read accounts with domain visibility",

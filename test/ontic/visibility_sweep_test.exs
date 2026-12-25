@@ -396,7 +396,6 @@ defmodule Ontic.VisibilitySweepTest do
     look.set_tokens candidates.propose helpers.ask helpers.council pr.watch pr.unwatch
   )
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.visibility.eval_tools_read_only"
   @tag spec: "ontic.visibility.scn.eval_tool_list_read_only"
   @tag spec: "ontic.visibility.scn.eval_write_call_refused"

@@ -6,6 +6,11 @@ defmodule Ontic.Ontology.GraphReadsTest do
 
   @moduletag :ontology
 
+  @fact_columns if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
+                  do: "SELECT name FROM pragma_table_xinfo('facts')",
+                  else:
+                    "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'facts'"
+
   import Ontic.ToolsHelpers, only: [clean_secrets: 1, seed!: 0, session!: 2, ctx: 1]
 
   alias Ontic.{Ontology, Projects}
@@ -37,7 +42,6 @@ defmodule Ontic.Ontology.GraphReadsTest do
   end
 
   describe "search" do
-    @tag skip: awaits(:search)
     @tag spec: "ontic.ontology.req.search_whole_graph"
     test "finds facts by the nodes they link and the excerpts they cite, work excerpts only", %{
       triage: triage
@@ -99,14 +103,12 @@ defmodule Ontic.Ontology.GraphReadsTest do
       assert ids(Ontology.search("recital", as: {:agent, :personal}).facts) == [private.id]
 
       # The match reads indexes, not a column written onto the audited facts.
-      assert Repo.query!(
-               "SELECT 1 FROM information_schema.columns WHERE table_name = 'facts' AND data_type = 'tsvector'"
-             ).rows == []
+      columns = for [column] <- Repo.query!(@fact_columns).rows, do: String.to_atom(column)
+      assert columns -- Fact.__schema__(:fields) == []
     end
   end
 
   describe "valid_at" do
-    @tag skip: awaits(:search)
     @tag spec: "ontic.ontology.req.world_time_snapshots"
     test "snapshots hold the values true then, never a conflict's loser", %{
       triage: triage,
@@ -183,7 +185,6 @@ defmodule Ontic.Ontology.GraphReadsTest do
     end
   end
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.ontology.req.search_whole_graph"
   @tag spec: "ontic.ontology.req.neighbors_capped_at_twelve"
   @tag spec: "ontic.tools.ontology_reads_filter"

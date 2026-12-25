@@ -19,6 +19,8 @@ defmodule Ontic.Backfill.Audit do
   alias Ontic.Ontology.{Fact, LinkKind}
   alias Ontic.Repo
 
+  @db Application.compile_env(:ontic, :db, :postgres)
+
   @threshold 0.8
 
   @doc "The near-duplicate threshold: #{@threshold}."
@@ -91,23 +93,54 @@ defmodule Ontic.Backfill.Audit do
     )
   end
 
-  defp near(project_id) do
-    pairs =
-      from a in standing(project_id),
-        join: b in subquery(standing(project_id)),
-        on: b.subject_id == a.subject_id and b.predicate == a.predicate and a.id < b.id,
-        where: not is_nil(a.value_text) and not is_nil(b.value_text),
-        select: %{
-          a: a.id,
-          b: b.id,
-          similarity: type(fragment("similarity(?, ?)", a.value_text, b.value_text), :float)
-        }
+  if @db == :sqlite do
+    alias Ontic.Search.Trigram
 
-    Repo.all(
-      from p in subquery(pairs),
-        where: p.similarity >= ^@threshold,
-        order_by: [desc: p.similarity]
-    )
-    |> Enum.map(&%{&1 | similarity: Float.round(&1.similarity, 2)})
+    defp near(project_id) do
+      Repo.all(
+        from f in standing(project_id),
+          where: not is_nil(f.value_text),
+          select: {{f.subject_id, f.predicate}, {f.id, f.value_text}}
+      )
+      |> Enum.group_by(&elem(&1, 0), fn {_slot, {id, text}} ->
+        {id, Trigram.set(text)}
+      end)
+      |> Enum.flat_map(fn {_slot, facts} ->
+        facts |> Enum.sort_by(&elem(&1, 0)) |> near_pairs()
+      end)
+      |> Enum.sort_by(& &1.similarity, :desc)
+      |> Enum.map(&%{&1 | similarity: Float.round(&1.similarity, 2)})
+    end
+
+    defp near_pairs([]), do: []
+
+    defp near_pairs([{a, grams} | rest]) do
+      for {b, others} <- rest,
+          similarity = Trigram.similarity(grams, others),
+          similarity >= @threshold,
+          reduce: near_pairs(rest) do
+        pairs -> [%{a: a, b: b, similarity: similarity} | pairs]
+      end
+    end
+  else
+    defp near(project_id) do
+      pairs =
+        from a in standing(project_id),
+          join: b in subquery(standing(project_id)),
+          on: b.subject_id == a.subject_id and b.predicate == a.predicate and a.id < b.id,
+          where: not is_nil(a.value_text) and not is_nil(b.value_text),
+          select: %{
+            a: a.id,
+            b: b.id,
+            similarity: type(fragment("similarity(?, ?)", a.value_text, b.value_text), :float)
+          }
+
+      Repo.all(
+        from p in subquery(pairs),
+          where: p.similarity >= ^@threshold,
+          order_by: [desc: p.similarity]
+      )
+      |> Enum.map(&%{&1 | similarity: Float.round(&1.similarity, 2)})
+    end
   end
 end

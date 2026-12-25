@@ -46,7 +46,6 @@ defmodule Ontic.Evals.DraftingCheckTest do
     start["env"]["ONTIC_MCP_TOKEN"]
   end
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.evals.drafting_check"
   @tag spec: "ontic.evals.scn.codex_draft_hold"
   @tag spec: "ontic.evals.scn.deny_keeps_check"

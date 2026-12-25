@@ -367,7 +367,6 @@ defmodule Ontic.Ontology.PortableSqlTest do
              %{agent_changed: false, valid_from: nil, valid_to: from, replaced_by_id: nil}
   end
 
-  @tag skip: awaits(:search)
   test "a near match is one pair with the lower id first", %{project: p} do
     nodes = for name <- ["Quokka migration", "Quokka migrations"], do: node!(p, :ticket, name)
     [low, high] = nodes |> Enum.map(& &1.id) |> Enum.sort()

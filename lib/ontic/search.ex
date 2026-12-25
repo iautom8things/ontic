@@ -2,12 +2,14 @@ defmodule Ontic.Search do
   @moduledoc "Searches the places and records named in the command palette."
   import Ecto.Query
 
-  alias Ontic.{Ontology, Repo, Repos}
+  alias Ontic.{Repo, Repos}
   alias Ontic.Agents.Agent
   alias Ontic.Bw.Store
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Workers.Worker
+
+  @db Application.compile_env(:ontic, :db, :postgres)
 
   @empty %{
     threads: [],
@@ -22,15 +24,6 @@ defmodule Ontic.Search do
   }
 
   @groups [:threads, :projects, :agents, :facts, :sessions, :tickets, :fleet]
-
-  defmacrop label(bindings, name, alias_name) do
-    quote do
-      dynamic(
-        unquote(bindings),
-        fragment("concat_ws(' ', ?, ?)", unquote(name), unquote(alias_name))
-      )
-    end
-  end
 
   @doc """
   Returns matches by kind, up to :limit in each group. `:only` names the
@@ -55,7 +48,8 @@ defmodule Ontic.Search do
   Threads and workers match through the expression indexes of
   20261211140000_search_indexes, and facts through the union of the
   facts, nodes and fact_sources text indexes, so no group reads a whole
-  table (ontic.web.shell.req.palette_streaming).
+  table (ontic.web.shell.req.palette_streaming). A SQLite build answers the
+  same through `Ontic.Search.Sqlite`.
   """
   def search(query, opts \\ []) do
     case String.trim(query) do
@@ -97,134 +91,261 @@ defmodule Ontic.Search do
 
   defp group(:fleet, text, limit), do: %{fleet: Ontic.Fleet.Remote.search(text, limit)}
 
-  defp chat_agents(text, limit) do
-    agents = from a in Agent, where: a.kind == :chat
-    ranked(agents, label([a], a.name, a.slug), text, limit)
-  end
+  if @db == :sqlite do
+    alias Ontic.Search.Sqlite
 
-  defp projects(text, limit) do
-    ranked(
-      Project,
-      dynamic(
-        [p],
-        fragment(
-          "concat_ws(' ', ?, ?, ?, substring(rtrim(?, '/') from '[^/]*$'), ?)",
-          p.name,
-          p.slug,
-          p.repo_key,
-          p.workdir,
-          p.description
+    defp chat_agents(text, limit),
+      do: Sqlite.named(from(a in Agent, where: a.kind == :chat), :agents, text, limit)
+
+    defp projects(text, limit) do
+      order = [desc: :rail_pinned, desc: :inserted_at]
+      Sqlite.named(Project, :projects, text, limit, order)
+    end
+
+    defp project_threads(text, limit) do
+      agent_ids = text |> name_matches(Agent) |> Enum.map(& &1.id)
+      project_ids = text |> projects(100) |> Enum.map(& &1.id)
+      Sqlite.threads(text, limit, agent_ids, project_ids)
+    end
+
+    defp workers(text, limit), do: Sqlite.workers(text, limit)
+    defp name_matches(text, Agent), do: Sqlite.named(Agent, :agents, text, 100)
+    defp project_facts(text, limit), do: Sqlite.project_facts(text, limit)
+  else
+    alias Ontic.Ontology
+
+    defmacrop label(bindings, name, alias_name) do
+      quote do
+        dynamic(
+          unquote(bindings),
+          fragment("concat_ws(' ', ?, ?)", unquote(name), unquote(alias_name))
         )
-      ),
-      text,
-      limit,
-      desc: :rail_pinned,
-      desc: :inserted_at
-    )
-  end
-
-  # The two expressions match the indexes of 20261211140000_search_indexes
-  # character for character, or Postgres reads the whole table.
-  defmacrop thread_text(t) do
-    quote do
-      fragment(
-        "lower(coalesce(?, '') || ' ' || coalesce(?, ''))",
-        unquote(t).title,
-        unquote(t).worktree_branch
-      )
+      end
     end
-  end
 
-  defmacrop worker_text(w) do
-    quote do
-      fragment(
-        "lower(coalesce(?, '') || ' ' || coalesce(?, '') || ' ' || coalesce(substring(rtrim(?, '/') from '[^/]*$'), ''))",
-        unquote(w).title,
-        unquote(w).ticket_ref,
-        unquote(w).worktree
-      )
+    defp chat_agents(text, limit) do
+      agents = from a in Agent, where: a.kind == :chat
+      ranked(agents, label([a], a.name, a.slug), text, limit)
     end
-  end
 
-  # A thread matches on its own title or branch, or through its PM or its
-  # project, which are few enough to match first. Plain and standalone
-  # threads have no project, so every title the rail shows is found.
-  defp project_threads(text, limit) do
-    key = String.downcase(text)
-    like = like(key)
-    agent_ids = text |> name_matches(Agent) |> Enum.map(& &1.id)
-    project_ids = text |> projects(100) |> Enum.map(& &1.id)
-
-    own =
-      dynamic(
-        [t],
-        fragment("? <% ?", ^key, thread_text(t)) or like(thread_text(t), ^like) or
+    defp projects(text, limit) do
+      ranked(
+        Project,
+        dynamic(
+          [p],
           fragment(
-            "to_tsvector('simple', coalesce(?, '') || ' ' || coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-            t.title,
-            t.worktree_branch,
-            ^text
-          ) or
-          fragment(
-            "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-            t.description,
-            ^text
+            "concat_ws(' ', ?, ?, ?, substring(rtrim(?, '/') from '[^/]*$'), ?)",
+            p.name,
+            p.slug,
+            p.repo_key,
+            p.workdir,
+            p.description
           )
+        ),
+        text,
+        limit,
+        desc: :rail_pinned,
+        desc: :inserted_at
       )
+    end
 
-    trigram(fn ->
-      Repo.all(
-        from t in Ontic.Threads.Thread,
-          join: a in Agent,
-          on: a.id == t.agent_id,
-          left_join: p in Project,
-          on: p.id == t.project_id,
-          where: is_nil(t.archived_at),
-          where: ^dynamic([t], ^own or t.agent_id in ^agent_ids or t.project_id in ^project_ids),
-          order_by: [
-            desc:
-              fragment(
-                "word_similarity(?, lower(concat_ws(' ', ?, ?, ?, ?)))",
-                ^key,
-                t.title,
-                a.name,
-                p.name,
-                t.worktree_branch
-              ),
-            desc: t.inserted_at
-          ],
-          limit: ^limit,
-          select: %{thread: t, agent: a, project: p}
-      )
-    end)
-  end
+    # The two expressions match the indexes of 20261211140000_search_indexes
+    # character for character, or Postgres reads the whole table.
+    defmacrop thread_text(t) do
+      quote do
+        fragment(
+          "lower(coalesce(?, '') || ' ' || coalesce(?, ''))",
+          unquote(t).title,
+          unquote(t).worktree_branch
+        )
+      end
+    end
 
-  defp workers(text, limit) do
-    key = String.downcase(text)
+    defmacrop worker_text(w) do
+      quote do
+        fragment(
+          "lower(coalesce(?, '') || ' ' || coalesce(?, '') || ' ' || coalesce(substring(rtrim(?, '/') from '[^/]*$'), ''))",
+          unquote(w).title,
+          unquote(w).ticket_ref,
+          unquote(w).worktree
+        )
+      end
+    end
 
-    trigram(fn ->
-      Repo.all(
-        from w in Worker,
+    # A thread matches on its own title or branch, or through its PM or its
+    # project, which are few enough to match first. Plain and standalone
+    # threads have no project, so every title the rail shows is found.
+    defp project_threads(text, limit) do
+      key = String.downcase(text)
+      like = like(key)
+      agent_ids = text |> name_matches(Agent) |> Enum.map(& &1.id)
+      project_ids = text |> projects(100) |> Enum.map(& &1.id)
+
+      own =
+        dynamic(
+          [t],
+          fragment("? <% ?", ^key, thread_text(t)) or like(thread_text(t), ^like) or
+            fragment(
+              "to_tsvector('simple', coalesce(?, '') || ' ' || coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
+              t.title,
+              t.worktree_branch,
+              ^text
+            ) or
+            fragment(
+              "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
+              t.description,
+              ^text
+            )
+        )
+
+      trigram(fn ->
+        Repo.all(
+          from t in Ontic.Threads.Thread,
+            join: a in Agent,
+            on: a.id == t.agent_id,
+            left_join: p in Project,
+            on: p.id == t.project_id,
+            where: is_nil(t.archived_at),
+            where:
+              ^dynamic([t], ^own or t.agent_id in ^agent_ids or t.project_id in ^project_ids),
+            order_by: [
+              desc:
+                fragment(
+                  "word_similarity(?, lower(concat_ws(' ', ?, ?, ?, ?)))",
+                  ^key,
+                  t.title,
+                  a.name,
+                  p.name,
+                  t.worktree_branch
+                ),
+              desc: t.inserted_at
+            ],
+            limit: ^limit,
+            select: %{thread: t, agent: a, project: p}
+        )
+      end)
+    end
+
+    defp workers(text, limit) do
+      key = String.downcase(text)
+
+      trigram(fn ->
+        Repo.all(
+          from w in Worker,
+            where:
+              fragment("? <% ?", ^key, worker_text(w)) or like(worker_text(w), ^like(key)) or
+                fragment(
+                  "to_tsvector('simple', coalesce(?, '') || ' ' || coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
+                  w.title,
+                  w.ticket_ref,
+                  ^text
+                ),
+            order_by: [
+              desc: fragment("word_similarity(?, ?)", ^key, worker_text(w)),
+              desc: :inserted_at
+            ],
+            limit: ^limit
+        )
+      end)
+    end
+
+    # Agents of every kind and projects by name, the small tables a session
+    # names through.
+    defp name_matches(text, Agent), do: ranked(Agent, label([a], a.name, a.slug), text, 100)
+
+    # The palette's facts: the ids that match by value, by a matching node
+    # on either end, or by an excerpt they cite, unioned so each arm reads
+    # its own index, then the standing facts among them.
+    defp project_facts(text, limit) do
+      key = Ontology.Node.normalize(text)
+      like = like(key)
+
+      nodes =
+        from n in Ontology.Node,
+          where: is_nil(n.retired_at) and is_nil(n.merged_into_id),
           where:
-            fragment("? <% ?", ^key, worker_text(w)) or like(worker_text(w), ^like(key)) or
-              fragment(
-                "to_tsvector('simple', coalesce(?, '') || ' ' || coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-                w.title,
-                w.ticket_ref,
-                ^text
-              ),
-          order_by: [
-            desc: fragment("word_similarity(?, ?)", ^key, worker_text(w)),
-            desc: :inserted_at
-          ],
-          limit: ^limit
-      )
-    end)
-  end
+            fragment(
+              "to_tsvector('simple', ontic_node_search_text(?, ?)) @@ plainto_tsquery('simple', ?)",
+              n.name,
+              n.alias_keys,
+              ^text
+            ) or fragment("? <% ?", ^key, n.name_key) or like(n.name_key, ^like),
+          select: n.id
 
-  # Agents of every kind and projects by name, the small tables a session
-  # names through.
-  defp name_matches(text, Agent), do: ranked(Agent, label([a], a.name, a.slug), text, 100)
+      by_value =
+        from f in Ontology.Fact,
+          where:
+            fragment(
+              "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
+              f.value_text,
+              ^text
+            ) or fragment("? <% ?", ^key, f.value_text) or ilike(f.value_text, ^like),
+          select: f.id
+
+      by_subject = from f in Ontology.Fact, where: f.subject_id in subquery(nodes), select: f.id
+
+      by_object =
+        from f in Ontology.Fact, where: f.object_node_id in subquery(nodes), select: f.id
+
+      by_excerpt =
+        from fs in Ontology.FactSource,
+          where:
+            fragment(
+              "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
+              fs.excerpt,
+              ^text
+            ),
+          select: fs.fact_id
+
+      ids = by_value |> union(^by_subject) |> union(^by_object) |> union(^by_excerpt)
+
+      trigram(fn ->
+        Repo.all(
+          from f in Ontology.Fact,
+            where: f.id in subquery(ids),
+            where: not is_nil(f.project_id) and f.status != :replaced and is_nil(f.retired_at),
+            order_by: [
+              desc: fragment("word_similarity(?, coalesce(?, ''))", ^key, f.value_text),
+              desc: f.inserted_at
+            ],
+            limit: ^limit,
+            preload: [:subject, :object_node]
+        )
+      end)
+    end
+
+    defp like(key), do: "%" <> String.replace(key, ~w(\\ % _), &("\\" <> &1)) <> "%"
+
+    # `<%` reads pg_trgm.word_similarity_threshold, which only a transaction
+    # can set for its own queries.
+    defp trigram(fun) do
+      {:ok, rows} =
+        Repo.transaction(fn ->
+          Repo.query!("SET LOCAL pg_trgm.word_similarity_threshold = 0.4")
+          fun.()
+        end)
+
+      rows
+    end
+
+    defp ranked(query, label, text, limit, order \\ [desc: :inserted_at]) do
+      key = String.downcase(text)
+
+      match =
+        dynamic(
+          fragment("to_tsvector('simple', ?) @@ plainto_tsquery('simple', ?)", ^label, ^text) or
+            fragment("? <% lower(?)", ^key, ^label) or ilike(^label, ^like(key))
+        )
+
+      rank = dynamic(fragment("word_similarity(?, lower(?))", ^key, ^label))
+
+      trigram(fn ->
+        Repo.all(
+          from row in query, where: ^match, order_by: ^[{:desc, rank} | order], limit: ^limit
+        )
+      end)
+    end
+  end
 
   # A session matches through its agent, its project or its worker, found
   # first, or by its ticket ref typed whole.
@@ -257,64 +378,8 @@ defmodule Ontic.Search do
       select: %{session: s, agent: a, worker: w}
   end
 
-  # The palette's facts: the ids that match by value, by a matching node
-  # on either end, or by an excerpt they cite, unioned so each arm reads
-  # its own index, then the standing facts among them.
   defp facts(text, limit) do
-    key = Ontology.Node.normalize(text)
-    like = like(key)
-
-    nodes =
-      from n in Ontology.Node,
-        where: is_nil(n.retired_at) and is_nil(n.merged_into_id),
-        where:
-          fragment(
-            "to_tsvector('simple', ontic_node_search_text(?, ?)) @@ plainto_tsquery('simple', ?)",
-            n.name,
-            n.alias_keys,
-            ^text
-          ) or fragment("? <% ?", ^key, n.name_key) or like(n.name_key, ^like),
-        select: n.id
-
-    by_value =
-      from f in Ontology.Fact,
-        where:
-          fragment(
-            "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-            f.value_text,
-            ^text
-          ) or fragment("? <% ?", ^key, f.value_text) or ilike(f.value_text, ^like),
-        select: f.id
-
-    by_subject = from f in Ontology.Fact, where: f.subject_id in subquery(nodes), select: f.id
-    by_object = from f in Ontology.Fact, where: f.object_node_id in subquery(nodes), select: f.id
-
-    by_excerpt =
-      from fs in Ontology.FactSource,
-        where:
-          fragment(
-            "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-            fs.excerpt,
-            ^text
-          ),
-        select: fs.fact_id
-
-    ids = by_value |> union(^by_subject) |> union(^by_object) |> union(^by_excerpt)
-
-    facts =
-      trigram(fn ->
-        Repo.all(
-          from f in Ontology.Fact,
-            where: f.id in subquery(ids),
-            where: not is_nil(f.project_id) and f.status != :replaced and is_nil(f.retired_at),
-            order_by: [
-              desc: fragment("word_similarity(?, coalesce(?, ''))", ^key, f.value_text),
-              desc: f.inserted_at
-            ],
-            limit: ^limit,
-            preload: [:subject, :object_node]
-        )
-      end)
+    facts = project_facts(text, limit)
 
     projects =
       Repo.all(from p in Project, where: p.id in ^Enum.map(facts, & &1.project_id))
@@ -352,20 +417,6 @@ defmodule Ontic.Search do
         |> Regex.split(text, include_captures: true, trim: true)
         |> Enum.map(&{&1, Regex.match?(whole, &1)})
     end
-  end
-
-  defp like(key), do: "%" <> String.replace(key, ~w(\\ % _), &("\\" <> &1)) <> "%"
-
-  # `<%` reads pg_trgm.word_similarity_threshold, which only a transaction
-  # can set for its own queries.
-  defp trigram(fun) do
-    {:ok, rows} =
-      Repo.transaction(fn ->
-        Repo.query!("SET LOCAL pg_trgm.word_similarity_threshold = 0.4")
-        fun.()
-      end)
-
-    rows
   end
 
   if Mix.env() == :test do
@@ -526,23 +577,5 @@ defmodule Ontic.Search do
 
   defp tracked_keys(keys) do
     MapSet.new(Repo.all(from p in Project, where: p.repo_key in ^keys, select: p.repo_key))
-  end
-
-  defp ranked(query, label, text, limit, order \\ [desc: :inserted_at]) do
-    key = String.downcase(text)
-
-    match =
-      dynamic(
-        fragment("to_tsvector('simple', ?) @@ plainto_tsquery('simple', ?)", ^label, ^text) or
-          fragment("? <% lower(?)", ^key, ^label) or ilike(^label, ^like(key))
-      )
-
-    rank = dynamic(fragment("word_similarity(?, lower(?))", ^key, ^label))
-
-    trigram(fn ->
-      Repo.all(
-        from row in query, where: ^match, order_by: ^[{:desc, rank} | order], limit: ^limit
-      )
-    end)
   end
 end

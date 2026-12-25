@@ -42,7 +42,6 @@ defmodule Ontic.Ontology.ReadsTest do
 
   defp values(%{facts: facts}), do: Enum.map(facts, & &1.value)
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.ontology.req.agent_reads_skip_retired"
   test "a corrected value and a retired node reach no agent read", %{case_triage: case_triage} do
     {:ok, %{fact: canary}} =
@@ -80,7 +79,6 @@ defmodule Ontic.Ontology.ReadsTest do
              Ontology.explain(canary.ref, as: :owner)
   end
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.ontology.req.work_sessions_never_read_personal"
   test "a work session reads nothing personal, and a personal one reads both", ctx do
     {:ok, cedar} = Projects.create(:owner, %{name: "Cedar UI redesign", domain: :personal})

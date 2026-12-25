@@ -70,7 +70,6 @@ defmodule OnticWeb.AcceptanceTest do
     do: %{message_id: Ecto.UUID.generate(), role: role, text: text, tools: [], at: nil}
 
   describe "before the review" do
-    @tag skip: awaits(:search)
     @tag spec: [
            "ontic.handover.acceptance_waits",
            "ontic.handover.scn.acceptance_before_questions",
@@ -123,7 +122,6 @@ defmodule OnticWeb.AcceptanceTest do
   end
 
   describe "Run and Retry" do
-    @tag skip: awaits(:search)
     @tag spec: ["ontic.evals.acceptance_rows", "ontic.evals.run_in_eval_session"]
     test "Run on Claude starts an eval session on the fake harness and the row runs", %{
       conn: conn,
@@ -145,7 +143,6 @@ defmodule OnticWeb.AcceptanceTest do
       assert has_element?(view, "#hs-acceptance-lamp", "Running")
     end
 
-    @tag skip: awaits(:search)
     @tag spec: [
            "ontic.evals.failed_run_retry",
            "ontic.evals.scn.quota_at_question_four",
@@ -193,7 +190,6 @@ defmodule OnticWeb.AcceptanceTest do
   end
 
   describe "the rows" do
-    @tag skip: awaits(:search)
     @tag spec: [
            "ontic.evals.acceptance_rows",
            "ontic.evals.scn.row_updates_live",
@@ -270,7 +266,6 @@ defmodule OnticWeb.AcceptanceTest do
       %{run: run, answers: answers, fact: f, unknown: unknown, sources: [s1]}
     end
 
-    @tag skip: awaits(:search)
     @tag spec: [
            "ontic.evals.answers_inline",
            "ontic.evals.scn.answers_as_table_rows",
@@ -335,7 +330,6 @@ defmodule OnticWeb.AcceptanceTest do
       assert has_element?(view, "#hs-acceptance-lamp", "9 to grade")
     end
 
-    @tag skip: awaits(:search)
     @tag spec: [
            "ontic.evals.grade_run_item",
            "ontic.evals.scn.grade_item_on_home",
@@ -406,7 +400,6 @@ defmodule OnticWeb.AcceptanceTest do
       view
     end
 
-    @tag skip: awaits(:search)
     @tag spec: [
            "ontic.evals.chief_rerun",
            "ontic.evals.scn.rerun_from_lead_line",

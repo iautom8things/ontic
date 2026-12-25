@@ -271,7 +271,6 @@ defmodule OnticWeb.BackfillTabTest do
     refute has_element?(view, "#bf-filtered")
   end
 
-  @tag skip: awaits(:search)
   @tag spec: ["ontic.repo_backfill.incremental", "ontic.repo_backfill.source_refresh"]
   test "after a done run, new sessions and sources wait for Backfill new inputs", %{
     conn: conn,
