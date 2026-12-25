@@ -13,6 +13,7 @@ defmodule Ontic.People do
       in one query each, for briefs and the ontology tools.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [greatest: 2, least: 2]
 
   alias Ontic.{Ledger, Ontology, Repo}
   alias Ontic.Ontology.{Node, Source}
@@ -71,8 +72,8 @@ defmodule Ontic.People do
         where: a.first_seen > ^first or a.last_seen < ^last,
         update: [
           set: [
-            first_seen: fragment("least(?, EXCLUDED.first_seen)", a.first_seen),
-            last_seen: fragment("greatest(?, EXCLUDED.last_seen)", a.last_seen),
+            first_seen: least(a.first_seen, fragment("EXCLUDED.first_seen")),
+            last_seen: greatest(a.last_seen, fragment("EXCLUDED.last_seen")),
             updated_at: fragment("EXCLUDED.updated_at")
           ]
         ]

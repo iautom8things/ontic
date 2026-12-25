@@ -53,6 +53,7 @@ defmodule Ontic.Mcpd.Poller do
   use GenServer
 
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [json_merge: 2]
 
   alias Ontic.Holds.{Hold, Sender}
   alias Ontic.{Ledger, Repo}
@@ -443,7 +444,7 @@ defmodule Ontic.Mcpd.Poller do
                       digest: ^digest,
                       mcpd_card_id: ^id,
                       updated_at: ^now,
-                      payload: fragment("? || ?", h.payload, type(^marks, :map))
+                      payload: json_merge(h.payload, type(^marks, :map))
                     ]
                   ]
                 ),

@@ -56,10 +56,9 @@ defmodule Ontic.Compat.LegacyOwner do
   @doc "In a query: `field` holds the owner's tag in either spelling."
   defmacro by_owner?(field) do
     quote do
-      fragment(
-        "? = ANY(?)",
-        unquote(field),
-        type(^Ontic.Compat.LegacyOwner.spellings("owner"), {:array, :string})
+      fragment("?", unquote(field)) in type(
+        ^Ontic.Compat.LegacyOwner.spellings("owner"),
+        {:array, :string}
       )
     end
   end
@@ -67,10 +66,9 @@ defmodule Ontic.Compat.LegacyOwner do
   @doc "In a query: `field` holds the owner's end reason in either spelling."
   defmacro ended_by_owner?(field) do
     quote do
-      fragment(
-        "? = ANY(?)",
-        unquote(field),
-        type(^Ontic.Compat.LegacyOwner.spellings("ended_by_owner"), {:array, :string})
+      fragment("?", unquote(field)) in type(
+        ^Ontic.Compat.LegacyOwner.spellings("ended_by_owner"),
+        {:array, :string}
       )
     end
   end

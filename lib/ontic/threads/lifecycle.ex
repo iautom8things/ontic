@@ -4,6 +4,7 @@ defmodule Ontic.Threads.Lifecycle do
   import Ecto.Query, only: [dynamic: 2, from: 2]
 
   alias Ontic.{Domains, Ledger, Repo, Runtime, Secrets, Threads, Workers}
+  alias Ontic.Repo.Dialect
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.Session
@@ -261,12 +262,12 @@ defmodule Ontic.Threads.Lifecycle do
     {1, _} =
       Repo.insert_all("change_rows", [
         %{
-          change_id: Ecto.UUID.dump!(change.id),
+          change_id: Dialect.stored_id(change.id),
           table_name: before.__meta__.source,
           row_id: before.id,
           op: "UPDATE",
           old: old,
-          project_id: before.project_id && Ecto.UUID.dump!(before.project_id)
+          project_id: before.project_id && Dialect.stored_id(before.project_id)
         }
       ])
   end

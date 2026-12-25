@@ -43,6 +43,7 @@ defmodule Ontic.Holds.Sender do
   The profile `ontic-work` rides only on holds of work-domain projects.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [json_drop: 2]
 
   require Logger
 
@@ -641,7 +642,7 @@ defmodule Ontic.Holds.Sender do
           set: [
             card_state: :live,
             updated_at: ^now,
-            payload: fragment("(? - 'refusal') - 'card_error'", h.payload)
+            payload: json_drop(json_drop(h.payload, "refusal"), "card_error")
           ]
         ]
 

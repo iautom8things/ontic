@@ -15,6 +15,7 @@ defmodule Ontic.Schedules.Reconcile do
   same two hours by `Ontic.Jobs.ScheduleTick` when it runs.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [greatest: 2]
 
   alias Ontic.{Repo, Schedules}
   alias Ontic.Jobs.ScheduleTick
@@ -85,7 +86,7 @@ defmodule Ontic.Schedules.Reconcile do
             set: [
               state: "available",
               scheduled_at: ^now,
-              attempt: fragment("GREATEST(? - 1, 0)", j.attempt)
+              attempt: greatest(j.attempt - 1, 0)
             ]
           ]
         ),
@@ -151,7 +152,7 @@ defmodule Ontic.Schedules.Reconcile do
       from j in Oban.Job,
         where:
           j.worker == ^inspect(ScheduleTick) and j.state in @incomplete and
-            fragment("?->>'schedule_id' = ?::text", j.args, parent_as(:schedule).id) and
+            fragment("?->>'schedule_id'", j.args) == type(parent_as(:schedule).id, :string) and
             fragment("?->>'trigger' = 'scheduled'", j.args)
 
     from(s in Schedule,

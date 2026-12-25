@@ -23,6 +23,7 @@ defmodule Ontic.Jobs.SnoozeWake do
     ]
 
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [greatest: 2]
 
   alias Ontic.Agents.Agent
   alias Ontic.Repo
@@ -58,7 +59,7 @@ defmodule Ontic.Jobs.SnoozeWake do
             set: [
               state: "available",
               scheduled_at: ^now,
-              attempt: fragment("GREATEST(? - 1, 0)", j.attempt)
+              attempt: greatest(j.attempt - 1, 0)
             ]
           ]
         ),
@@ -69,7 +70,7 @@ defmodule Ontic.Jobs.SnoozeWake do
       from j in Oban.Job,
         where:
           j.worker == ^inspect(__MODULE__) and j.state in @incomplete and
-            fragment("?->>'thread_id' = ?::text", j.args, parent_as(:thread).id)
+            fragment("?->>'thread_id'", j.args) == type(parent_as(:thread).id, :string)
 
     missing =
       Repo.all(
@@ -82,7 +83,7 @@ defmodule Ontic.Jobs.SnoozeWake do
       from j in Oban.Job,
         where:
           j.worker == ^inspect(__MODULE__) and j.state in @incomplete and
-            fragment("?->>'agent_id' = ?::text", j.args, parent_as(:agent).id)
+            fragment("?->>'agent_id'", j.args) == type(parent_as(:agent).id, :string)
 
     missing_agents =
       Repo.all(

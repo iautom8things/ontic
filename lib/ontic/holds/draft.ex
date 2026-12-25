@@ -57,6 +57,7 @@ defmodule Ontic.Holds.Draft do
   canonical chat.
   """
   import Ecto.Query, only: [from: 2, dynamic: 2]
+  import Ontic.Repo.Dialect, only: [json_merge: 2]
 
   alias Ontic.{Autonomy, Ledger, Pending, Repo, Secrets}
   alias Ontic.Agents.Agent
@@ -763,7 +764,7 @@ defmodule Ontic.Holds.Draft do
           set: [
             card_state: ^state,
             updated_at: ^now,
-            payload: fragment("? || ?", h.payload, type(^marks, :map))
+            payload: json_merge(h.payload, type(^marks, :map))
           ]
         ]
 

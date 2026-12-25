@@ -287,11 +287,15 @@ defmodule Ontic.Projects.Lead do
   end
 
   defp free_slug(base) do
+    prefix = base <> "-"
+
     taken =
       MapSet.new(
         Repo.all(
           from(a in Agent,
-            where: a.slug == ^base or like(a.slug, ^(base <> "-%")),
+            where:
+              a.slug == ^base or
+                fragment("substr(?, 1, ?)", a.slug, ^String.length(prefix)) == ^prefix,
             select: a.slug
           )
         )

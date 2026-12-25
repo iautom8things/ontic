@@ -770,7 +770,7 @@ defmodule Ontic.Workers do
               join: w in Worker,
               on: w.session_id == s.id,
               where: s.id == ^id and is_nil(s.title),
-              update: [set: [title: fragment("left(?, 120)", w.title)]]
+              update: [set: [title: fragment("substr(?, 1, 120)", w.title)]]
             ),
             []
           )
@@ -1179,7 +1179,7 @@ defmodule Ontic.Workers do
     Repo.all(
       from w in Worker,
         where: w.status == :queued,
-        order_by: [asc: w.queued_at, asc: w.inserted_at]
+        order_by: [asc_nulls_last: w.queued_at, asc: w.inserted_at]
     )
     |> Enum.find(&(Ontic.Workers.Commitment.check(&1) != :defer))
   end
@@ -2928,9 +2928,9 @@ defmodule Ontic.Workers do
               fragment(
                 """
                 EXISTS (SELECT 1 FROM pending_items i
-                        WHERE i.kind = 'report' AND i.status = 'open' AND i.refs->>'session_id' = ?::text)
+                        WHERE i.kind = 'report' AND i.status = 'open' AND i.refs->>'session_id' = ?)
                 """,
-                s.id
+                type(s.id, :string)
               ),
               :boolean
             ),
@@ -2950,7 +2950,7 @@ defmodule Ontic.Workers do
                   WHEN ? = 'merged' THEN 'merged'
                   WHEN ? IS NOT NULL THEN 'stopped'
                   WHEN ? IN ('quota', 'login_expired') THEN 'ended_early'
-                  WHEN ? = ANY(?) THEN 'crashed'
+                  WHEN ? THEN 'crashed'
                   ELSE 'ended'
                 END
                 """,
@@ -2965,8 +2965,7 @@ defmodule Ontic.Workers do
                 w.stage,
                 w.stopped_at,
                 s.end_reason,
-                s.end_reason,
-                ^Enum.map(Presence.stuck_ends(), &to_string/1)
+                s.end_reason in ^Enum.map(Presence.stuck_ends(), &to_string/1)
               ),
               :string
             )
@@ -3518,7 +3517,7 @@ defmodule Ontic.Workers do
       from i in Item,
         where:
           i.kind == :report and i.status == :open and
-            fragment("?->>'session_id' = ANY(?)", i.refs, ^session_ids),
+            fragment("?->>'session_id'", i.refs) in ^session_ids,
         select: fragment("?->>'session_id'", i.refs)
     )
     |> MapSet.new()
@@ -3528,7 +3527,7 @@ defmodule Ontic.Workers do
     Repo.all(
       from w in Worker,
         where: w.status == :queued,
-        order_by: [asc: w.queued_at, asc: w.inserted_at],
+        order_by: [asc_nulls_last: w.queued_at, asc: w.inserted_at],
         select: w.ticket_ref
     )
     |> Enum.with_index(1)

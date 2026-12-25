@@ -39,6 +39,7 @@ defmodule Ontic.Sources do
   require Logger
 
   alias Ontic.{Bw, Domains, Ledger, Ontology, Pending, People, Projects, Repo, Uploads}
+  alias Ontic.Repo.Dialect
   alias Ontic.Ontology.Source
   alias Ontic.Ops.Disk
   alias Ontic.Pending.Item
@@ -392,8 +393,8 @@ defmodule Ontic.Sources do
         {mark, count} = if is_tuple(value), do: value, else: {value, nil}
 
         %{
-          id: Ecto.UUID.dump!(Ecto.UUID.generate(version: 7)),
-          project_id: Ecto.UUID.dump!(id),
+          id: Dialect.stored_id(Ecto.UUID.generate(version: 7)),
+          project_id: Dialect.stored_id(id),
           key: key,
           mark: mark,
           count: count,

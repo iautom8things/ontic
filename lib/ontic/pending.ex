@@ -126,7 +126,7 @@ defmodule Ontic.Pending do
   def settle_confirmed_facts!(change, fact_ids, now) do
     from(i in Item,
       join: f in Fact,
-      on: fragment("?->>'fact_id' = ?::text", i.refs, f.id),
+      on: fragment("?->>'fact_id'", i.refs) == type(f.id, :string),
       where: i.kind == :agent_changed and i.status == :open and f.id in ^fact_ids,
       update: [
         set: [

@@ -48,6 +48,7 @@ defmodule Ontic.Holds do
   decided, and then write nothing.
   """
   import Ecto.Query, only: [from: 2, dynamic: 2]
+  import Ontic.Repo.Dialect, only: [clock_now: 0]
   require Logger
 
   alias Ontic.{Agents, Ledger, Messages, Pending, Projects, Repo, Runtime, Schedules}
@@ -733,7 +734,7 @@ defmodule Ontic.Holds do
               h.session_id == ^check.session_id and
               h.agent_id == ^check.agent_id and h.kind == :tool and h.tool == "patch.apply" and
               h.digest == ^digest and h.status == :approved and is_nil(h.used_at) and
-              receipt.expires_at > fragment("timezone('UTC', clock_timestamp())")
+              receipt.expires_at > clock_now()
 
       case Repo.update_all(eligible, set: [used_at: now, updated_at: now]) do
         {1, _} -> {:ok, hold.id}
@@ -1118,7 +1119,7 @@ defmodule Ontic.Holds do
         t.hold_id == ^hold.id and t.session_id == ^hold.session_id and
           t.agent_id == ^hold.agent_id and s.agent_id == t.agent_id and
           s.kind == :worker and s.status != :ended and s.worktree == t.worktree and
-          is_nil(t.published_at) and t.expires_at > fragment("timezone('UTC', clock_timestamp())"),
+          is_nil(t.published_at) and t.expires_at > clock_now(),
       select: t.hold_id
   end
 

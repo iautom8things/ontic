@@ -1,13 +1,14 @@
 defmodule Ontic.Settings.Resolve do
   @moduledoc "Why this choice? Project edits override workspace edits, then built-in defaults."
   alias Ontic.Repo
+  alias Ontic.Repo.Dialect
   alias Ontic.Settings.{Head, Revision, Schema}
 
   def warm do
     refresh()
   rescue
-    error in Postgrex.Error ->
-      if error.postgres[:code] == :undefined_table,
+    error ->
+      if Dialect.missing_table?(error),
         do: :persistent_term.erase(cache_key()),
         else: reraise(error, __STACKTRACE__)
   end
