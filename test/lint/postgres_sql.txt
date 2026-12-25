@@ -1,6 +1,4 @@
-12 lib/ontic/agents/presence.ex
 2 lib/ontic/artifacts.ex
-3 lib/ontic/attention.ex
 2 lib/ontic/backfill.ex
 4 lib/ontic/backfill/audit.ex
 2 lib/ontic/backfill/merge.ex
@@ -41,11 +39,7 @@
 2 lib/ontic/watches/reconcile.ex
 4 lib/ontic/workers.ex
 7 lib/ontic/workers/tickets.ex
-8 lib/ontic_web/domain_focus.ex
-2 lib/ontic_web/entities.ex
 6 lib/ontic_web/live/memory_live.ex
 5 lib/ontic_web/live/project_live/facts.ex
 1 lib/ontic_web/live/sessions_live.ex
-1 lib/ontic_web/nav.ex
 1 lib/ontic_web/pr_watch_view.ex
-7 lib/ontic_web/thread_guard.ex

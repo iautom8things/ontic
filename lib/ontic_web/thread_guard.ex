@@ -8,7 +8,8 @@ defmodule OnticWeb.ThreadGuard do
   and work cleanly in isolation and seamlessly upgrade once backend modules land.
   """
 
-  import Ecto.Query, only: [from: 2, subquery: 1]
+  import Ecto.Query, only: [dynamic: 1, dynamic: 2, from: 2, subquery: 1]
+  import Ontic.Repo.Dialect, only: [boolean: 1, overlaps: 2, query_error: 0]
 
   alias Ontic.{
     Activity,
@@ -26,14 +27,14 @@ defmodule OnticWeb.ThreadGuard do
 
   alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Holds.Hold
-  alias Ontic.Ontology.Resolver
+  alias Ontic.Ontology.{Fact, Node, Resolver}
   alias Ontic.Pending.Item
   alias Ontic.Projects.Project
   alias Ontic.PrWatcher.Watch, as: PrWatch
-  alias Ontic.Schedules.Schedule
+  alias Ontic.Schedules.{Run, Schedule}
   alias Ontic.Sessions.Session
   alias Ontic.Watches.Watch
-  alias Ontic.Workers.{Commitment, Proposal, Server, Worker}
+  alias Ontic.Workers.{Commitment, Promise, Proposal, Server, Worker}
   alias OnticWeb.{DomainFocus, PrWatchView, WorkerComponents}
 
   # Active means a worker still runs or waits on the owner. An idle worker
@@ -84,6 +85,16 @@ defmodule OnticWeb.ThreadGuard do
     end
   end
 
+  # The first fire of `query`'s rows. A subquery's column has no type of its own.
+  defmacrop next_run(query) do
+    quote do
+      type(
+        fragment("?", subquery(from(r in unquote(query), select: min(r.next_run_at)))),
+        :utc_datetime_usec
+      )
+    end
+  end
+
   @doc """
   Lightweight 1-SQL guard counts and next fire time for a thread header/badge
   strip, separated from the full lists loaded lazily when opening the Inspector.
@@ -91,124 +102,187 @@ defmodule OnticWeb.ThreadGuard do
   def guard_counts(nil), do: Map.put(empty_guard(), :counts_only?, true)
 
   def guard_counts(thread) do
-    target = watch_target(thread)
-    {target_type, target_id} = target_params(target)
     record = Map.get(thread, :record)
     agent = Map.get(thread, :agent)
     project = Map.get(thread, :project)
-    thread_id = dump_uuid(record && record.id)
-    agent_id = dump_uuid(agent && agent.id)
-    project_id = dump_uuid(project && project.id)
+    %{thread: thread_id, agent: agent_id, project: project_id} = ids = scope_ids(thread)
 
     is_lead? =
       is_nil(record) and project != nil and agent != nil and project.lead_agent_id == agent.id
 
-    case Repo.query(
-           """
-           SELECT
-             CASE WHEN $1::text IS NOT NULL AND $2::text IS NOT NULL
-               THEN (SELECT count(*) FROM watches WHERE status = 'active' AND held IS NULL AND target_type = $1 AND target_id = $2)
-               ELSE 0 END,
-             CASE WHEN $1::text IS NOT NULL AND $2::text IS NOT NULL
-               THEN (SELECT count(*) FROM watches WHERE status = 'paused' AND target_type = $1 AND target_id = $2)
-               ELSE 0 END,
-             CASE WHEN $1::text IS NOT NULL AND $2::text IS NOT NULL
-               THEN (SELECT count(*) FROM watches WHERE status = 'active' AND held IS NOT NULL AND target_type = $1 AND target_id = $2)
-               ELSE 0 END,
-             CASE WHEN $1::text IS NOT NULL AND $2::text IS NOT NULL
-               THEN (SELECT count(*) FROM pr_watches WHERE status = 'active' AND target_kind = $1 AND target_ref = $2)
-               ELSE 0 END,
-             CASE WHEN $1::text IS NOT NULL AND $2::text IS NOT NULL
-               THEN (SELECT count(*) FROM pr_watches WHERE (status IN ('paused', 'errored') OR (status = 'active' AND error IS NOT NULL AND error <> '')) AND target_kind = $1 AND target_ref = $2)
-               ELSE 0 END,
-             (SELECT count(*) FROM schedules
-              WHERE deleted_at IS NULL AND enabled = true AND (
-                ($3::uuid IS NOT NULL AND thread_id = $3::uuid) OR
-                ($3::uuid IS NULL AND $4::uuid IS NOT NULL AND agent_id = $4::uuid)
-              )),
-             (SELECT count(*) FROM schedules s
-              WHERE s.deleted_at IS NULL AND s.enabled = true AND (
-                ($3::uuid IS NOT NULL AND s.thread_id = $3::uuid) OR
-                ($3::uuid IS NULL AND $4::uuid IS NOT NULL AND s.agent_id = $4::uuid)
-              ) AND (
-                SELECT r.status FROM schedule_runs r
-                WHERE r.schedule_id = s.id
-                ORDER BY r.started_at DESC
-                LIMIT 1
-              ) = 'failed'),
-             (SELECT count(*) FROM workers w
-              WHERE w.stopped_at IS NULL AND w.merged_at IS NULL AND (
-                w.status IN ('queued', 'starting') OR
-                (w.status = 'started' AND EXISTS (
-                  SELECT 1 FROM sessions s
-                  WHERE s.kind = 'worker' AND s.ticket_ref = w.ticket_ref AND s.status <> 'ended'
-                ))
-              ) AND (
-                ($4::uuid IS NOT NULL AND w.started_by_agent_id = $4::uuid) OR
-                ($6::boolean AND $5::uuid IS NOT NULL AND w.project_id = $5::uuid)
-              )),
-             LEAST(
-               CASE WHEN $1::text IS NOT NULL AND $2::text IS NOT NULL
-                 THEN (SELECT min(next_run_at) FROM watches WHERE status = 'active' AND next_run_at IS NOT NULL AND target_type = $1 AND target_id = $2)
-                 ELSE NULL END,
-               (SELECT min(next_run_at) FROM schedules
-                WHERE deleted_at IS NULL AND enabled = true AND next_run_at IS NOT NULL AND (
-                  ($3::uuid IS NOT NULL AND thread_id = $3::uuid) OR
-                  ($3::uuid IS NULL AND $4::uuid IS NOT NULL AND agent_id = $4::uuid)
-                ))
-             ),
-             (SELECT count(*) FROM flow_runs fr
-              WHERE fr.status IN ('queued', 'running') AND (
-                ($3::uuid IS NOT NULL AND fr.parent_thread_id = $3::uuid) OR
-                ($6::boolean AND $5::uuid IS NOT NULL AND fr.project_id = $5::uuid) OR
-                ($4::uuid IS NOT NULL AND EXISTS (
-                  SELECT 1 FROM sessions fs
-                  WHERE fs.id = fr.parent_session_id AND fs.agent_id = $4::uuid
-                ))
-              ))
-           """,
-           [target_type, target_id, thread_id, agent_id, project_id, is_lead?]
-         ) do
-      {:ok,
-       %{
-         rows: [
-           [
-             active_w,
-             paused_w,
-             quota_h,
-             pr_active,
-             errored_pr,
-             routines,
-             failed_r,
-             delegated,
-             next_at,
-             active_flows
-           ]
-         ]
-       }} ->
-        total = active_w + paused_w + quota_h + pr_active + routines
+    watches = target_watches(thread)
+    pr_watches = target_pr_watches(thread)
 
-        %{
-          active_watches: active_w,
-          paused_watches: paused_w,
-          quota_held: quota_h,
-          pr_watches: pr_active,
-          errored_pr_watches: errored_pr,
-          routines: routines,
-          failed_routines: failed_r,
-          delegated_workers: delegated,
-          active_flows: active_flows,
-          next_run_at: to_utc_datetime(next_at),
+    routines =
+      from s in Schedule,
+        as: :schedule,
+        where: is_nil(s.deleted_at) and s.enabled,
+        where: ^if(thread_id, do: owned(:thread_id, thread_id), else: owned(:agent_id, agent_id))
+
+    last_status =
+      from r in Run,
+        where: r.schedule_id == parent_as(:schedule).id,
+        order_by: [desc: r.started_at],
+        limit: 1,
+        select: r.status
+
+    lead_project_id = if is_lead?, do: project_id
+
+    started =
+      from s in Session,
+        where: s.id == parent_as(:flow).parent_session_id,
+        where: ^owned(:agent_id, agent_id)
+
+    flows =
+      from f in Flows.Run,
+        as: :flow,
+        where: f.status in [:queued, :running],
+        where:
+          ^any_of([
+            owned(:parent_thread_id, thread_id),
+            owned(:project_id, lead_project_id),
+            dynamic(exists(started))
+          ])
+
+    counts =
+      from one in fragment("(SELECT 1)"),
+        select: %{
+          active_watches:
+            subquery(
+              from w in watches,
+                where: w.status == :active and is_nil(w.held),
+                select: count(w.id)
+            ),
+          paused_watches:
+            subquery(from w in watches, where: w.status == :paused, select: count(w.id)),
+          quota_held:
+            subquery(
+              from w in watches,
+                where: w.status == :active and not is_nil(w.held),
+                select: count(w.id)
+            ),
+          pr_watches:
+            subquery(from w in pr_watches, where: w.status == :active, select: count(w.id)),
+          errored_pr_watches:
+            subquery(
+              from w in pr_watches,
+                where:
+                  w.status in [:paused, :errored] or
+                    (w.status == :active and not is_nil(w.error) and w.error != ""),
+                select: count(w.id)
+            ),
+          routines: subquery(from s in routines, select: count(s.id)),
+          failed_routines:
+            subquery(
+              from s in routines, where: subquery(last_status) == "failed", select: count(s.id)
+            ),
+          delegated_workers:
+            subquery(from w in live_workers(ids, lead_project_id), select: count(w.id)),
+          active_flows: subquery(from f in flows, select: count(f.id)),
+          watch_at: next_run(from w in watches, where: w.status == :active),
+          routine_at: next_run(routines)
+        }
+
+    case read_one(counts) do
+      {:ok, row} ->
+        {fires, counts} = Map.split(row, [:watch_at, :routine_at])
+
+        total =
+          counts.active_watches + counts.paused_watches + counts.quota_held + counts.pr_watches +
+            counts.routines
+
+        Map.merge(counts, %{
+          next_run_at: earliest(fires),
           watches: [],
           pr_watches_list: [],
           routines_list: [],
           total: total,
           counts_only?: true
-        }
+        })
 
-      _ ->
+      :error ->
         Map.put(empty_guard(), :counts_only?, true)
     end
+  end
+
+  # One row, or `:error` when the read fails, so a page keeps its place.
+  defp read_one(query) do
+    {:ok, Repo.one(query)}
+  rescue
+    _error in [query_error(), DBConnection.ConnectionError] -> :error
+  end
+
+  defp earliest(fires), do: fires |> Map.values() |> Enum.reject(&is_nil/1) |> earliest_time()
+
+  # The thread's record, agent and project ids, each nil when it has none.
+  defp scope_ids(thread) do
+    Map.new([thread: :record, agent: :agent, project: :project], fn {key, field} ->
+      row = Map.get(thread, field)
+      {key, uuid(row && row.id)}
+    end)
+  end
+
+  # A row whose `field` is `id`. No id owns no row.
+  defp owned(_field, nil), do: dynamic(false)
+  defp owned(field, id), do: dynamic([r], field(r, ^field) == ^id)
+
+  defp any_of(conditions), do: Enum.reduce(conditions, &dynamic(^&2 or ^&1))
+
+  # A promise belongs to the thread, or to its agent or project when it names
+  # no thread.
+  defp own_promises(%{thread: thread_id, agent: agent_id, project: project_id}) do
+    loose = any_of([owned(:agent_id, agent_id), owned(:project_id, project_id)])
+    loose = dynamic([p], is_nil(p.thread_id) and ^loose)
+    from p in Promise, where: ^any_of([owned(:thread_id, thread_id), loose])
+  end
+
+  defp own_commitments(%{project: project_id}) do
+    from c in Commitment,
+      where: is_nil(c.cancelled_at) and c.instruction != "verify",
+      where: ^owned(:project_id, project_id)
+  end
+
+  defp open_proposals(project_id) do
+    from p in Proposal, where: is_nil(p.resolved_at), where: ^owned(:project_id, project_id)
+  end
+
+  # A thread with no agent has no holds, whatever its project has.
+  defp own_holds(%{agent: nil}), do: from(h in Hold, where: false)
+
+  defp own_holds(%{agent: agent_id, project: project_id}) do
+    from h in Hold,
+      where: ^Hold.waiting(),
+      where: ^any_of([owned(:agent_id, agent_id), owned(:project_id, project_id)])
+  end
+
+  defp target_watches(thread) do
+    case watch_target(thread) do
+      {type, id} -> from w in Watch, where: w.target_type == ^type and w.target_id == ^id
+      nil -> from w in Watch, where: false
+    end
+  end
+
+  defp target_pr_watches(thread) do
+    case watch_target(thread) do
+      {type, id} -> from w in PrWatch, where: w.target_kind == ^type and w.target_ref == ^id
+      nil -> from w in PrWatch, where: false
+    end
+  end
+
+  # The unfinished workers the agent started, or that sit in `project_id`,
+  # idle ones too.
+  defp live_workers(%{agent: agent_id}, project_id) do
+    live =
+      from s in Session,
+        where:
+          s.kind == :worker and s.ticket_ref == parent_as(:worker).ticket_ref and
+            s.status != :ended
+
+    from w in Worker,
+      as: :worker,
+      where: is_nil(w.stopped_at) and is_nil(w.merged_at),
+      where: w.status in [:queued, :starting] or (w.status == :started and exists(live)),
+      where: ^any_of([owned(:started_by_agent_id, agent_id), owned(:project_id, project_id)])
   end
 
   @doc """
@@ -231,60 +305,46 @@ defmodule OnticWeb.ThreadGuard do
   end
 
   def header_summary(thread) do
-    record = Map.get(thread, :record)
-    agent = Map.get(thread, :agent)
     project = Map.get(thread, :project)
-    thread_id = dump_uuid(record && record.id)
-    agent_id = dump_uuid(agent && agent.id)
-    project_id = dump_uuid(project && project.id)
     has_lead? = project != nil and is_binary(project.lead_agent_id)
+    %{project: project_id} = ids = scope_ids(thread)
+    commitments = own_commitments(ids)
+    promises = own_promises(ids)
 
     {counts, ledger_counts} =
       Repo.read_many([
         fn -> guard_counts(thread) end,
         fn ->
-          case Repo.query(
-                 """
-                 SELECT
-                   CASE WHEN $3::uuid IS NOT NULL AND $4::boolean
-                     THEN (SELECT count(*) FROM pm_proposals WHERE resolved_at IS NULL AND project_id = $3::uuid)
-                     ELSE 0 END,
-                   CASE WHEN $2::uuid IS NOT NULL
-                     THEN (SELECT count(*) FROM holds
-                           WHERE (
-                             status = 'pending' OR
-                             (kind = 'draft' AND backend <> 'mcpd' AND status = 'withdrawn' AND result IS NULL)
-                           ) AND (
-                             agent_id = $2::uuid OR
-                             ($3::uuid IS NOT NULL AND project_id = $3::uuid)
-                           ))
-                     ELSE 0 END,
-                   (CASE WHEN $3::uuid IS NOT NULL
-                      THEN (SELECT count(*) FROM pm_commitments
-                            WHERE cancelled_at IS NULL AND instruction <> 'verify' AND project_id = $3::uuid)
-                      ELSE 0 END) +
-                   (SELECT count(*) FROM agent_promises
-                    WHERE status IN ('open', 'blocked') AND (
-                      ($1::uuid IS NOT NULL AND thread_id = $1::uuid) OR
-                      ($2::uuid IS NOT NULL AND agent_id = $2::uuid AND thread_id IS NULL) OR
-                      ($3::uuid IS NOT NULL AND project_id = $3::uuid AND thread_id IS NULL)
-                    )),
-                   (CASE WHEN $3::uuid IS NOT NULL
-                      THEN (SELECT count(*) FROM pm_commitments
-                            WHERE cancelled_at IS NULL AND instruction <> 'verify'
-                              AND failure IS NOT NULL AND failure <> '' AND project_id = $3::uuid)
-                      ELSE 0 END) +
-                   (SELECT count(*) FROM agent_promises
-                    WHERE status = 'blocked' AND (
-                      ($1::uuid IS NOT NULL AND thread_id = $1::uuid) OR
-                      ($2::uuid IS NOT NULL AND agent_id = $2::uuid AND thread_id IS NULL) OR
-                      ($3::uuid IS NOT NULL AND project_id = $3::uuid AND thread_id IS NULL)
-                    ))
-                 """,
-                 [thread_id, agent_id, project_id, has_lead?]
-               ) do
-            {:ok, %{rows: [[props, holds, commits, failed]]}} -> {props, holds, commits, failed}
-            _ -> {0, 0, 0, 0}
+          counts =
+            from one in fragment("(SELECT 1)"),
+              select: %{
+                proposals:
+                  subquery(
+                    from p in open_proposals(if(has_lead?, do: project_id)), select: count(p.id)
+                  ),
+                holds: subquery(from h in own_holds(ids), select: count(h.id)),
+                commitments: subquery(from c in commitments, select: count(c.id)),
+                promises:
+                  subquery(
+                    from p in promises, where: p.status in [:open, :blocked], select: count(p.id)
+                  ),
+                failed_commitments:
+                  subquery(
+                    from c in commitments,
+                      where: not is_nil(c.failure) and c.failure != "",
+                      select: count(c.id)
+                  ),
+                blocked_promises:
+                  subquery(from p in promises, where: p.status == :blocked, select: count(p.id))
+              }
+
+          case read_one(counts) do
+            {:ok, n} ->
+              {n.proposals, n.holds, n.commitments + n.promises,
+               n.failed_commitments + n.blocked_promises}
+
+            :error ->
+              {0, 0, 0, 0}
           end
         end
       ])
@@ -459,7 +519,7 @@ defmodule OnticWeb.ThreadGuard do
       Repo.all(
         from s in Schedule,
           where: is_nil(s.deleted_at) and s.thread_id == ^thread_id,
-          order_by: [asc: s.next_run_at, asc: s.inserted_at]
+          order_by: [asc_nulls_last: s.next_run_at, asc: s.inserted_at]
       )
 
     attach_latest_runs(schedules)
@@ -470,7 +530,7 @@ defmodule OnticWeb.ThreadGuard do
       Repo.all(
         from s in Schedule,
           where: is_nil(s.deleted_at) and s.agent_id == ^agent_id,
-          order_by: [asc: s.next_run_at, asc: s.inserted_at]
+          order_by: [asc_nulls_last: s.next_run_at, asc: s.inserted_at]
       )
 
     attach_latest_runs(schedules)
@@ -589,52 +649,47 @@ defmodule OnticWeb.ThreadGuard do
   def home_guard_summary(focus \\ :all)
 
   def home_guard_summary(focus) when focus in [:all, :work, :personal] do
-    domain = if focus == :all, do: nil, else: Atom.to_string(focus)
+    in_focus = if focus == :all, do: dynamic(true), else: owned(:domain, focus)
 
-    case Repo.query(
-           """
-           SELECT
-             (SELECT count(*) FROM watches WHERE status = 'active' AND ($1::text IS NULL OR domain = $1)),
-             (SELECT count(*) FROM watches WHERE status = 'paused' AND ($1::text IS NULL OR domain = $1)),
-             (SELECT count(*) FROM (
-                SELECT DISTINCT lower(repo_slug), pr_number FROM pr_watches
-                WHERE status = 'active' AND ($1::text IS NULL OR domain = $1)
-              ) prs),
-             (SELECT count(*) FROM schedules WHERE enabled AND deleted_at IS NULL AND ($1::text IS NULL OR domain = $1)),
-             (SELECT count(*) FROM workers w
-              WHERE w.stopped_at IS NULL AND w.merged_at IS NULL
-                AND ($1::text IS NULL OR COALESCE(w.domain, 'work') = $1)
-                AND (
-                  w.status IN ('queued', 'starting')
-                  OR (w.status = 'started' AND EXISTS (
-                    SELECT 1 FROM sessions s
-                    WHERE s.kind = 'worker' AND s.ticket_ref = w.ticket_ref
-                      AND (s.status IN ('starting', 'running', 'waiting')
-                        OR (s.status = 'idle' AND EXISTS (
-                          SELECT 1 FROM holds h
-                          WHERE h.session_id = s.id AND h.status = 'pending' AND h.kind IN ('ask', 'tool')
-                        )))
-                  ))
-                )),
-             LEAST(
-               (SELECT min(next_run_at) FROM watches WHERE status = 'active' AND next_run_at IS NOT NULL AND ($1::text IS NULL OR domain = $1)),
-               (SELECT min(next_run_at) FROM schedules WHERE enabled AND deleted_at IS NULL AND next_run_at IS NOT NULL AND ($1::text IS NULL OR domain = $1))
-             )
-           """,
-           [domain]
-         ) do
-      {:ok, %{rows: [[watches, paused, prs, routines, workers, next_run_at]]}} ->
-        %{
-          watches: watches,
-          paused_watches: paused,
-          pr_watches: prs,
-          routines: routines,
-          workers: workers,
-          next_run_at: to_utc_datetime(next_run_at),
-          total: watches + prs + routines + workers
+    # A worker with no domain counts as Work.
+    worker_focus =
+      if focus == :work, do: dynamic([w], is_nil(w.domain) or ^in_focus), else: in_focus
+
+    watches = from w in Watch, where: ^in_focus
+
+    prs =
+      from w in PrWatch,
+        where: w.status == :active,
+        where: ^in_focus,
+        distinct: true,
+        select: %{repo: fragment("lower(?)", w.repo_slug), number: w.pr_number}
+
+    routines = from s in Schedule, where: s.enabled and is_nil(s.deleted_at), where: ^in_focus
+
+    counts =
+      from one in fragment("(SELECT 1)"),
+        select: %{
+          watches: subquery(from w in watches, where: w.status == :active, select: count(w.id)),
+          paused_watches:
+            subquery(from w in watches, where: w.status == :paused, select: count(w.id)),
+          pr_watches: subquery(from p in subquery(prs), select: count()),
+          routines: subquery(from s in routines, select: count(s.id)),
+          workers:
+            subquery(from w in active_workers_query(), where: ^worker_focus, select: count(w.id)),
+          watch_at: next_run(from w in watches, where: w.status == :active),
+          routine_at: next_run(routines)
         }
 
-      _ ->
+    case read_one(counts) do
+      {:ok, row} ->
+        {fires, counts} = Map.split(row, [:watch_at, :routine_at])
+
+        Map.merge(counts, %{
+          next_run_at: earliest(fires),
+          total: counts.watches + counts.pr_watches + counts.routines + counts.workers
+        })
+
+      :error ->
         %{
           watches: 0,
           paused_watches: 0,
@@ -703,86 +758,43 @@ defmodule OnticWeb.ThreadGuard do
   def load_all(nil, _focus), do: {nil, [], nil}
 
   def load_all(thread, focus) do
-    target = watch_target(thread)
-    {target_type, target_id} = target_params(target)
-    record = Map.get(thread, :record)
-    agent = Map.get(thread, :agent)
-    project = Map.get(thread, :project)
-    thread_id = dump_uuid(record && record.id)
-    agent_id = dump_uuid(agent && agent.id)
-    project_id = dump_uuid(project && project.id)
+    %{thread: thread_id, agent: agent_id, project: project_id} = ids = scope_ids(thread)
+
+    watches = from w in target_watches(thread), where: w.status in [:active, :paused]
+
+    pr_watches =
+      from w in target_pr_watches(thread), where: w.status in [:active, :paused, :errored]
+
+    main_chat = dynamic([s], is_nil(s.thread_id) and ^owned(:agent_id, agent_id))
+
+    routines =
+      from s in Schedule,
+        where: is_nil(s.deleted_at),
+        where: ^any_of([owned(:thread_id, thread_id), main_chat])
+
+    promises = from p in own_promises(ids), where: p.status in [:open, :blocked]
+
+    decisions =
+      from f in Fact,
+        join: s in Node,
+        on: s.id == f.subject_id,
+        where: f.status == :current and is_nil(f.retired_at) and is_nil(s.retired_at),
+        where: s.kind_key == "decision",
+        where: ^owned(:project_id, project_id)
 
     flags =
-      case Repo.query(
-             """
-             SELECT
-               CASE WHEN $1::text IS NOT NULL AND $2::text IS NOT NULL
-                 THEN EXISTS(SELECT 1 FROM watches WHERE status IN ('active', 'paused') AND target_type = $1 AND target_id = $2)
-                 ELSE false END,
-               CASE WHEN $1::text IS NOT NULL AND $2::text IS NOT NULL
-                 THEN EXISTS(SELECT 1 FROM pr_watches WHERE status IN ('active', 'paused', 'errored') AND target_kind = $1 AND target_ref = $2)
-                 ELSE false END,
-               EXISTS(
-                 SELECT 1 FROM schedules
-                 WHERE deleted_at IS NULL AND (
-                   ($3::uuid IS NOT NULL AND thread_id = $3::uuid) OR
-                   ($4::uuid IS NOT NULL AND agent_id = $4::uuid AND thread_id IS NULL)
-                 )
-               ),
-               EXISTS(
-                 SELECT 1 FROM workers w
-                 WHERE w.stopped_at IS NULL AND w.merged_at IS NULL AND (
-                   w.status IN ('queued', 'starting') OR
-                   (w.status = 'started' AND EXISTS (
-                     SELECT 1 FROM sessions s
-                     WHERE s.kind = 'worker' AND s.ticket_ref = w.ticket_ref AND s.status <> 'ended'
-                   ))
-                 ) AND (
-                   ($4::uuid IS NOT NULL AND w.started_by_agent_id = $4::uuid) OR
-                   ($5::uuid IS NOT NULL AND w.project_id = $5::uuid)
-                 )
-               ),
-               CASE WHEN $5::uuid IS NOT NULL
-                 THEN EXISTS(SELECT 1 FROM pm_proposals WHERE resolved_at IS NULL AND project_id = $5::uuid)
-                 ELSE false END,
-               (CASE WHEN $5::uuid IS NOT NULL
-                  THEN EXISTS(SELECT 1 FROM pm_commitments WHERE cancelled_at IS NULL AND instruction != 'verify' AND project_id = $5::uuid)
-                  ELSE false END)
-               OR EXISTS(
-                 SELECT 1 FROM agent_promises
-                 WHERE status IN ('open', 'blocked') AND (
-                   ($3::uuid IS NOT NULL AND thread_id = $3::uuid) OR
-                   ($4::uuid IS NOT NULL AND agent_id = $4::uuid AND thread_id IS NULL) OR
-                   ($5::uuid IS NOT NULL AND project_id = $5::uuid AND thread_id IS NULL)
-                 )
-               ),
-               CASE WHEN $4::uuid IS NOT NULL
-                 THEN EXISTS(
-                   SELECT 1 FROM holds
-                   WHERE (
-                     status = 'pending' OR
-                     (kind = 'draft' AND backend <> 'mcpd' AND status = 'withdrawn' AND result IS NULL)
-                   ) AND (
-                     agent_id = $4::uuid OR
-                     ($5::uuid IS NOT NULL AND project_id = $5::uuid)
-                   )
-                 )
-                 ELSE false END,
-               CASE WHEN $5::uuid IS NOT NULL
-                 THEN EXISTS(
-                   SELECT 1 FROM facts f JOIN nodes s ON s.id = f.subject_id
-                   WHERE f.status = 'current' AND f.retired_at IS NULL AND s.retired_at IS NULL
-                     AND s.kind_key = 'decision' AND f.project_id = $5::uuid
-                 )
-                 ELSE false END
-             """,
-             [target_type, target_id, thread_id, agent_id, project_id]
-           ) do
-        {:ok, %{rows: [[w?, pr?, r?, wk?, prop?, com?, hold?, dec?]]}} ->
-          {w?, pr?, r?, wk?, prop?, com?, hold?, dec?}
+      from one in fragment("(SELECT 1)"),
+        select:
+          {boolean(exists(watches)), boolean(exists(pr_watches)), boolean(exists(routines)),
+           boolean(exists(live_workers(ids, project_id))),
+           boolean(exists(open_proposals(project_id))),
+           boolean(exists(own_commitments(ids)) or exists(promises)),
+           boolean(exists(own_holds(ids))), boolean(exists(decisions))}
 
-        _ ->
-          {true, true, true, true, true, true, true, true}
+    flags =
+      case read_one(flags) do
+        {:ok, flags} -> flags
+        :error -> {true, true, true, true, true, true, true, true}
       end
 
     {w?, pr?, r?, wk?, prop?, com?, hold?, dec?} = flags
@@ -858,23 +870,14 @@ defmodule OnticWeb.ThreadGuard do
     {guard, workers, ledger}
   end
 
-  defp target_params({type, id}) when type in [:agent, :thread, :worker] and is_binary(id),
-    do: {Atom.to_string(type), id}
-
-  defp target_params(_), do: {nil, nil}
-
-  defp dump_uuid(id) when is_binary(id) do
-    case Ecto.UUID.dump(id) do
-      {:ok, bin} -> bin
+  defp uuid(id) when is_binary(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} -> uuid
       :error -> nil
     end
   end
 
-  defp dump_uuid(_), do: nil
-
-  defp to_utc_datetime(%DateTime{} = dt), do: dt
-  defp to_utc_datetime(%NaiveDateTime{} = ndt), do: DateTime.from_naive!(ndt, "Etc/UTC")
-  defp to_utc_datetime(_), do: nil
+  defp uuid(_), do: nil
 
   @doc """
   This chat's delegated workers that still have a live session: waiting
@@ -947,7 +950,7 @@ defmodule OnticWeb.ThreadGuard do
       from(w in Worker,
         where:
           w.session_id in ^sids or
-            fragment("? && ?", w.session_ids, type(^sids, {:array, Ecto.UUID})),
+            overlaps(w.session_ids, type(^sids, {:array, Ecto.UUID})),
         select: %{
           id: w.id,
           ticket_ref: w.ticket_ref,
@@ -1090,7 +1093,7 @@ defmodule OnticWeb.ThreadGuard do
       from i in Item,
         where:
           i.kind == :report and i.status == :open and
-            fragment("?->>'session_id' = ANY(?)", i.refs, ^session_ids),
+            fragment("?->>'session_id'", i.refs) in ^session_ids,
         select: fragment("?->>'session_id'", i.refs)
     )
     |> MapSet.new()
@@ -1100,7 +1103,7 @@ defmodule OnticWeb.ThreadGuard do
     Repo.all(
       from w in Worker,
         where: w.status == :queued,
-        order_by: [asc: w.queued_at, asc: w.inserted_at],
+        order_by: [asc_nulls_last: w.queued_at, asc: w.inserted_at],
         select: w.ticket_ref
     )
     |> Enum.with_index(1)
@@ -1794,12 +1797,12 @@ defmodule OnticWeb.ThreadGuard do
               from s in Schedule,
                 where:
                   is_nil(s.deleted_at) and (s.project_id == ^project.id or s.agent_id == ^lead_id),
-                order_by: [asc: s.next_run_at, asc: s.inserted_at],
+                order_by: [asc_nulls_last: s.next_run_at, asc: s.inserted_at],
                 limit: ^row_limit
             else
               from s in Schedule,
                 where: is_nil(s.deleted_at) and s.project_id == ^project.id,
-                order_by: [asc: s.next_run_at, asc: s.inserted_at],
+                order_by: [asc_nulls_last: s.next_run_at, asc: s.inserted_at],
                 limit: ^row_limit
             end
 

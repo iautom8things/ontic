@@ -36,6 +36,7 @@ defmodule Ontic.Attention do
   mcpd call except deciding a card they tapped (ontic.attention.slack_never_replies).
   """
   import Ecto.Query, only: [from: 2, subquery: 1]
+  import Ontic.Repo.Dialect, only: [boolean: 1, query_error: 0]
 
   alias Ontic.{
     Agents,
@@ -1315,7 +1316,8 @@ defmodule Ontic.Attention do
         limit: 1,
         select: %{id: t.id}
 
-    uncited = from t in subquery(recent_uncited), select: %{quota_id: t.id, uncited: true}
+    uncited =
+      from t in subquery(recent_uncited), select: %{quota_id: t.id, uncited: boolean(true)}
 
     # A turn they marked handled left Home's quota rows, so it leaves this
     # set too, or every tick would read a change (QuotaAck.turn_key/1).
@@ -1327,9 +1329,9 @@ defmodule Ontic.Attention do
         where:
           not exists(
             from k in QuotaAck,
-              where: k.key == fragment("'turn/' || ?::text", parent_as(:q).id)
+              where: k.key == fragment("'turn/' || ?", type(parent_as(:q).id, :string))
           ),
-        select: %{quota_id: s.id, uncited: false},
+        select: %{quota_id: s.id, uncited: boolean(false)},
         union_all: ^uncited
 
     rows = Repo.all(changes)
@@ -1351,7 +1353,7 @@ defmodule Ontic.Attention do
                 fragment("? IS NOT DISTINCT FROM ?", l.thread_id, parent_as(:s).thread_id) and
                 l.inserted_at > parent_as(:s).inserted_at
         ),
-      order_by: [asc: s.ended_at]
+      order_by: [asc_nulls_last: s.ended_at]
   end
 
   defp quota_rows(sessions, who, names, handled) do
@@ -1400,25 +1402,45 @@ defmodule Ontic.Attention do
                 fragment("? IS NOT DISTINCT FROM ?", l.thread_id, parent_as(:s).thread_id) and
                 l.inserted_at > parent_as(:s).inserted_at
         ),
-      order_by: [asc: s.ended_at]
+      order_by: [asc_nulls_last: s.ended_at]
   end
 
   defp sparse_exception_flags do
-    case Repo.query(
-           """
-           SELECT
-             EXISTS(SELECT 1 FROM pm_proposals WHERE resolved_at IS NULL),
-             EXISTS(SELECT 1 FROM pm_commitments WHERE cancelled_at IS NULL AND instruction != 'verify' AND failure IS NOT NULL AND failure != ''),
-             EXISTS(SELECT 1 FROM agent_promises WHERE status = 'blocked'),
-             EXISTS(SELECT 1 FROM watches WHERE status = 'paused' OR (status = 'active' AND held IN ('quota', 'budget'))),
-             EXISTS(SELECT 1 FROM schedules s JOIN schedule_runs r ON r.schedule_id = s.id WHERE s.enabled AND s.deleted_at IS NULL AND r.status = 'failed'),
-             EXISTS(SELECT 1 FROM pr_watches WHERE status IN ('errored', 'paused') OR (status = 'active' AND error IS NOT NULL AND error != ''))
-           """,
-           []
-         ) do
-      {:ok, %{rows: [[p, fc, bp, pw, fr, ep]]}} -> {p, fc, bp, pw, fr, ep}
-      _ -> {false, false, false, false, false, false}
-    end
+    proposals = from p in Proposal, where: is_nil(p.resolved_at)
+
+    commitments =
+      from c in Commitment,
+        where:
+          is_nil(c.cancelled_at) and c.instruction != "verify" and not is_nil(c.failure) and
+            c.failure != ""
+
+    promises = from p in Ontic.Workers.Promise, where: p.status == :blocked
+
+    watches =
+      from w in Ontic.Watches.Watch,
+        where: w.status == :paused or (w.status == :active and w.held in [:quota, :budget])
+
+    routines =
+      from s in Ontic.Schedules.Schedule,
+        join: r in Ontic.Schedules.Run,
+        on: r.schedule_id == s.id,
+        where: s.enabled and is_nil(s.deleted_at) and r.status == :failed
+
+    pr_watches =
+      from w in Ontic.PrWatcher.Watch,
+        where:
+          w.status in [:errored, :paused] or
+            (w.status == :active and not is_nil(w.error) and w.error != "")
+
+    Repo.one(
+      from one in fragment("(SELECT 1)"),
+        select:
+          {boolean(exists(proposals)), boolean(exists(commitments)), boolean(exists(promises)),
+           boolean(exists(watches)), boolean(exists(routines)), boolean(exists(pr_watches))}
+    )
+  rescue
+    _error in [query_error(), DBConnection.ConnectionError] ->
+      {false, false, false, false, false, false}
   end
 
   defp load_sparse_exceptions({false, false, false, false, false, false}, _preloaded_projects),
@@ -1440,7 +1462,7 @@ defmodule Ontic.Attention do
   defp safe_projects_list do
     Projects.list(as: :owner)
   rescue
-    Postgrex.Error -> []
+    _error in query_error() -> []
   end
 
   defp stuck_session_rows(sessions, who, names, handled) do

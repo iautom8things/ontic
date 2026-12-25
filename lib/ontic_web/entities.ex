@@ -72,8 +72,8 @@ defmodule OnticWeb.Entities do
           project_id: p.id,
           domain: p.domain,
           space_id: p.space_id,
-          icon_shape: fragment("NULL::text"),
-          icon_hue: fragment("NULL::text")
+          icon_shape: type(^nil, :string),
+          icon_hue: type(^nil, :string)
         }
 
     agents = from a in agent_query(), where: a.slug != ^Threads.plain_slug()
