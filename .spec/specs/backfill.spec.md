@@ -123,6 +123,9 @@ decisions:
 - id: ontic.backfill.chunk_without_job_fails
   priority: must
   statement: "A chunk never stays pending, running or waiting without an available, scheduled, executing or retryable job. `Ontic.Backfill.Reconcile.sweep/0` marks each such chunk failed with a plain reason, so the Handover tab lists it with Retry: 'Interrupted by <n> restarts.' when Lifeline discarded its job, 'Its job gave up after <n> tries.' when its job failed on its last attempt, 'Its job was cancelled.', and 'Its job stopped before the chunk finished.' when no job row is left. When that leaves no chunk of the run open, it enqueues the run's Merge. The sweep runs at every boot after the requeue, which also catches chunks whose job Oban has already pruned, and whenever Oban discards or cancels a backfill job, Lifeline's discards included. A chunk with a live or queued job is left alone, and a chunk it failed takes Retry like any other."
+- id: ontic.backfill.stopped_merge_retries
+  priority: must
+  statement: "A merge pass holds its lock for as long as it runs, with no time limit. When the run reads merging and neither its Merge nor its Consolidate has an available, scheduled, executing or retryable job, `Backfill.status/1` answers `merge_stopped: true`, and the Backfill row reads 'Ontic stopped before it added every fact. Retry picks up where it stopped.' with Retry. `Backfill.retry_merge/1` enqueues the Merge, which reads only what is still pending. Any other run answers `{:error, :not_stopped}` and enqueues nothing. Nothing retries a stopped merge on its own."
 - id: ontic.backfill.consolidate_once_proposes
   priority: must
   statement: "Consolidate runs once per backfill run, after the merge, and on no schedule: no Oban cron entry names it. It lists proposed node merges, pairs of same-kind nodes on the near-match review list, in the digest and changes no node and no fact. Enqueuing it again for a run where it finished does nothing."
@@ -552,6 +555,16 @@ decisions:
     - "the chunk with no job is failed with 'Its job stopped before the chunk finished.' and the Backfill row lists it with Retry"
     - "the other three keep their status, and no Merge is enqueued while they are open"
     - "Retry puts the failed chunk back to pending with a new job, and the next sweep leaves it alone"
+- id: ontic.backfill.scn.stopped_merge_retries
+  covers:
+    - ontic.backfill.stopped_merge_retries
+  given:
+    - "a run that reads merging with one pending candidate, its Merge job discarded"
+  when:
+    - "the owner opens the Backfill row and taps Retry"
+  then:
+    - "the row showed the failure, and one Merge job is enqueued"
+    - "the merge commits the candidate and the run goes on to Consolidate"
 - id: ontic.backfill.scn.consolidate_proposes_only
   covers:
     - ontic.backfill.consolidate_once_proposes
@@ -845,6 +858,7 @@ decisions:
     - ontic.backfill.chunk_status_idempotence
     - ontic.backfill.interrupted_chunk_runs_once
     - ontic.backfill.chunk_without_job_fails
+    - ontic.backfill.stopped_merge_retries
     - ontic.backfill.consolidate_once_proposes
     - ontic.backfill.quota_retries_one_item
     - ontic.backfill.start_requires_questions_and_sources

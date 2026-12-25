@@ -182,6 +182,41 @@ defmodule OnticWeb.HandoverComponents do
     """
   end
 
+  @doc """
+  A merge no job is working on (`merge_stopped` in `Ontic.Backfill.status/1`),
+  with Retry (ontic.backfill.stopped_merge_retries).
+  """
+  attr :project, :map, required: true
+  attr :run, :map, required: true
+
+  def merge_failure(assigns) do
+    ~H"""
+    <.failure
+      id="backfill-error"
+      failure={
+        %{
+          what: "Adding the backfill's facts to #{@project.name}",
+          error: merge_stopped_text(),
+          at: @run.run.updated_at,
+          records: [{"project", @project.slug}, {"backfill run", @run.run.id}],
+          modules: ["Ontic.Jobs.Backfill.Merge", "Ontic.Backfill.Merge", "Ontic.Backfill"]
+        }
+      }
+      class="mb-3"
+    >
+      {merge_stopped_text()}
+      <:retry>
+        <.button id="retry-merge" size="sm" phx-click="hs-retry-merge">
+          <.icon name="hero-arrow-path-mini" class="size-4" /> Retry
+        </.button>
+      </:retry>
+    </.failure>
+    """
+  end
+
+  defp merge_stopped_text,
+    do: "Ontic stopped before it added every fact. Retry picks up where it stopped."
+
   defp and_join([one]), do: one
   defp and_join(names), do: Enum.join(Enum.drop(names, -1), ", ") <> " and " <> List.last(names)
 

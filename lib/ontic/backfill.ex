@@ -61,7 +61,7 @@ defmodule Ontic.Backfill do
 
   For the Handover tab (E2): `status/1` (the run, its counts per source and
   its failed chunks), `retry/1` (one failed chunk's job again, and no
-  other), `missing/1` and `message/1`, `digest/1` and `topic/1`: every
+  other), `retry_merge/1` (a merge that stopped, again), `missing/1` and `message/1`, `digest/1` and `topic/1`: every
   backfill write is a ledger change on the project's tables, so the
   listener announces it on `project:<id>`.
   """
@@ -944,7 +944,8 @@ defmodule Ontic.Backfill do
   `queued_behind` names the other projects whose backfill chunks run now,
   but only while this run is running and none of its current pass's
   chunks has started or finished: the run waits for a slot behind them.
-  Otherwise it is `[]` and costs no query.
+  Otherwise it is `[]` and costs no query. `merge_stopped` is
+  `merge_stopped?/1`.
   """
   @spec status(Project.t()) :: map()
   def status(%Project{} = project) do
@@ -1009,7 +1010,8 @@ defmodule Ontic.Backfill do
           facts: counts.total_facts,
           secrets: counts.secrets,
           digest_item_id: run.digest_item_id,
-          queued_behind: queued_behind(run, chunks)
+          queued_behind: queued_behind(run, chunks),
+          merge_stopped: merge_stopped?(run)
         }
     end
   end
@@ -1082,6 +1084,43 @@ defmodule Ontic.Backfill do
       %Chunk{} -> {:error, :not_failed}
       :error -> {:error, :not_found}
       error -> error
+    end
+  end
+
+  @doc """
+  Whether `run` reads merging while no job will finish it: its merge or
+  Consolidate gave up on its last try, or was cancelled
+  (ontic.backfill.stopped_merge_retries). Candidates may still be pending.
+  """
+  @spec merge_stopped?(Run.t()) :: boolean()
+  def merge_stopped?(%Run{status: :merging, id: id}) do
+    workers = Enum.map([Jobs.Merge, Jobs.Consolidate], &inspect/1)
+
+    not Repo.exists?(
+      from j in Oban.Job,
+        where:
+          j.worker in ^workers and
+            j.state in ["available", "scheduled", "executing", "retryable"] and
+            fragment("?->>'run_id'", j.args) == type(^id, :string)
+    )
+  end
+
+  def merge_stopped?(%Run{}), do: false
+
+  @doc """
+  The owner's Retry on a merge that stopped: enqueues the run's Merge again,
+  which reads only what is still pending. Any other run answers
+  `{:error, :not_stopped}` and enqueues nothing.
+  """
+  @spec retry_merge(Project.t()) :: {:ok, Run.t()} | {:error, :not_stopped}
+  def retry_merge(%Project{} = project) do
+    run = run_for(project)
+
+    if run && merge_stopped?(run) do
+      Oban.insert!(Jobs.Merge.new(%{"run_id" => run.id}))
+      {:ok, run}
+    else
+      {:error, :not_stopped}
     end
   end
 

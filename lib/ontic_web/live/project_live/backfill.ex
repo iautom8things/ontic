@@ -1551,6 +1551,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           :done -> if(@run.failed == [] and not @fresh, do: :done, else: :call)
           :start_failed -> :call
           :starting -> if(@stalled, do: :call, else: :active)
+          :merging -> if(@run.merge_stopped, do: :call, else: :active)
           nil -> if(@missing == [], do: :call, else: :waiting)
           _running -> :active
         end
@@ -1558,6 +1559,8 @@ defmodule OnticWeb.ProjectLive.Backfill do
     >
       <:lamp>
         <%= case @status do %>
+          <% :merging when @run.merge_stopped -> %>
+            <.hs_lamp id="hs-backfill-lamp" lamp={:your_call} />
           <% status when status in [:running, :merging] -> %>
             <.run_lamp run={@run} now={@now} />
           <% :starting when not @stalled -> %>
@@ -1617,6 +1620,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
             </:retry>
           </.failure>
         <% true -> %>
+          <.merge_failure :if={@run.merge_stopped} project={@project} run={@run} />
           <.queued_line run={@run} />
           <p :if={@status == :waiting} id="backfill-waiting" class="mb-3 text-body-sm text-ink-2">
             {Backfill.profile_label(@project)} has hit its usage limit. The backfill resumes on its own {Stamp.at(
@@ -1634,7 +1638,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
             archive="Sessions"
           />
           <p
-            :if={@status in [:running, :merging]}
+            :if={@status in [:running, :merging] and not @run.merge_stopped}
             class="mt-3 flex items-start gap-1.5 text-meta text-graphite"
           >
             <.icon name="hero-shield-check-micro" class="mt-0.5 size-3.5 shrink-0" />

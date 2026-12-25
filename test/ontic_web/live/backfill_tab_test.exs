@@ -441,4 +441,23 @@ defmodule OnticWeb.BackfillTabTest do
     assert thread.project_id == project.id
     assert thread.harness == :claude
   end
+
+  @tag spec: "ontic.backfill.stopped_merge_retries"
+  test "a merge that stopped offers Retry, which starts it again", %{
+    conn: conn,
+    project: project,
+    path: path
+  } do
+    run = run!(project)
+    system!(fn -> run |> Ecto.Changeset.change(status: :merging) |> Repo.update!() end)
+
+    {:ok, view, _html} = live(conn, path <> "?tab=backfill")
+    render_async(view)
+    assert has_element?(view, "#backfill-error", "Ontic stopped before it added every fact.")
+    assert has_element?(view, "#hs-backfill-lamp", "Your call")
+
+    view |> element("#retry-merge", "Retry") |> render_click()
+    refute has_element?(view, "#backfill-error")
+    assert_enqueued(worker: Ontic.Jobs.Backfill.Merge, args: %{"run_id" => run.id})
+  end
 end
