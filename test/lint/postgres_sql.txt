@@ -4,6 +4,5 @@
 3 lib/ontic/ledger.ex
 14 lib/ontic/ontology.ex
 2 lib/ontic/ops/health.ex
-1 lib/ontic/projects.ex
 8 lib/ontic/repo.ex
 22 lib/ontic/search.ex

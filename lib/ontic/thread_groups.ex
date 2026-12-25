@@ -378,11 +378,16 @@ defmodule Ontic.ThreadGroups do
     with :ok <- not_chief(target) do
       now = DateTime.utc_now()
 
-      Member.new(id, target)
+      member = Member.new(id, target)
+
+      member
       |> Ecto.Changeset.change(inserted_at: now, updated_at: now)
       |> Ecto.Changeset.foreign_key_constraint(:group_id)
       |> Ecto.Changeset.foreign_key_constraint(:agent_id)
       |> Ecto.Changeset.foreign_key_constraint(:thread_id)
+      |> Repo.check_reference(:group_id, Group, member.group_id)
+      |> Repo.check_reference(:agent_id, Agent, member.agent_id)
+      |> Repo.check_reference(:thread_id, Thread, member.thread_id)
       |> Repo.insert(
         on_conflict: {:replace, [:group_id, :inserted_at, :updated_at]},
         conflict_target: conflict_target(target)
