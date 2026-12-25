@@ -94,6 +94,55 @@ defmodule Ontic.Backfill.ObanTest do
     assert Repo.reload!(fresh).status == :running
   end
 
+  @tag spec: "ontic.backfill.interrupted_chunk_runs_once"
+  @tag spec: "ontic.backfill.scn.rescued_attempt_leaves_chunk"
+  test "a job Lifeline rescues while its first attempt still reads leaves the chunk to that attempt",
+       %{run: run} do
+    test = self()
+
+    put_env(FakeExtractor,
+      test: test,
+      script: fn chunk, ctx ->
+        send(test, {:reading, self()})
+        receive(do: (:read_on -> :ok))
+
+        slot = %{
+          "subject" => "Support triage",
+          "subject_kind" => "project",
+          "predicate" => "note"
+        }
+
+        standing = Ontic.Tools.call(ctx, "candidates.standing", slot)
+        from = hd(chunk.items)["id"]
+        fact = Map.merge(slot, %{"value" => "polls hourly", "from" => from})
+        send(test, {:answers, standing, FakeExtractor.propose(ctx, fact)})
+        :ok
+      end
+    )
+
+    [chunk] = chunks!(run, 1, %{})
+    job = Repo.insert!(ArchiveChunk.new(%{"chunk_id" => chunk.id}))
+    start_oban!(interval: 50, rescue_after: 200)
+    assert_receive {:reading, first}, 5_000
+
+    # Lifeline rescues the job by its age, and Oban runs it a second time.
+    assert eventually(fn ->
+             Repo.reload!(job).state == "scheduled" or Repo.reload!(chunk).attempts > 1
+           end)
+
+    send(first, :read_on)
+    assert_receive {:answers, standing, proposed}, 5_000
+    assert {:ok, _} = standing
+    assert {:ok, _} = proposed
+
+    assert eventually(fn -> Repo.reload!(chunk).status == :done end)
+    assert %{attempts: 1} = chunk = Repo.reload!(chunk)
+    assert [%{value: "polls hourly"}] = Ontic.Backfill.Candidates.live(chunk)
+
+    assert_received {:extractor_started, _, _}
+    refute_received {:extractor_started, _, _}
+  end
+
   @tag spec: "ontic.backfill.chunk_without_job_fails"
   @tag spec: "ontic.backfill.scn.discarded_chunk_fails_and_merges"
   test "a chunk whose job Lifeline discards after its last attempt fails, and the merge is enqueued",

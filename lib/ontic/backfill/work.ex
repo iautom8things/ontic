@@ -21,7 +21,12 @@ defmodule Ontic.Backfill.Work do
       (ontic.backfill.quota_retries_one_item). After the reset the job runs
       again on its own.
     * Any other end fails the chunk with its reason, for Retry on the
-      Handover tab.
+      Handover tab. A job for a failed chunk leaves it there.
+    * The attempt that reads holds a global name for the chunk. Oban's
+      Lifeline rescues a job by its age alone, and a chunk of many pages can
+      outlast its rescue_after while it still reads; the attempt that rescue
+      starts finds the name held and snoozes, so the chunk stays with its
+      first session and its job stays open behind it.
 
   When the last chunk of a run has finished, done or failed, `Merge` is
   enqueued. A node that stops mid-chunk leaves the job executing: at the
@@ -41,6 +46,8 @@ defmodule Ontic.Backfill.Work do
 
   require Logger
 
+  @held_snooze_seconds 60
+
   @doc """
   Runs one attempt at chunk `chunk_id`. Answers `:ok` or `{:snooze,
   seconds}` for the job. Option `:now` sets the time the attempt runs at.
@@ -48,12 +55,29 @@ defmodule Ontic.Backfill.Work do
   @spec perform(String.t(), keyword()) :: :ok | {:snooze, pos_integer()}
   def perform(chunk_id, opts \\ []) do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+    reader = {__MODULE__, chunk_id}
 
+    # Claimed before the chunk is read, so an attempt never acts on a row
+    # another attempt is about to finish.
+    case :global.register_name(reader, self()) do
+      :yes ->
+        try do
+          read(chunk_id, now)
+        after
+          :global.unregister_name(reader)
+        end
+
+      :no ->
+        {:snooze, @held_snooze_seconds}
+    end
+  end
+
+  defp read(chunk_id, now) do
     case Repo.get(Chunk, chunk_id) do
       nil ->
         :ok
 
-      %Chunk{status: :done} ->
+      %Chunk{status: status} when status in [:done, :failed] ->
         :ok
 
       chunk ->
