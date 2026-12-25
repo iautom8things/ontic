@@ -77,6 +77,9 @@ defmodule Ontic.Ledger do
     * `:screen_reason` - false when the reason is Ontic's own words with no
       agent text in it, such as a draft's "Drafted a Slack reply". The screen
       skips it, so a scan cut short never refuses a write over it.
+    * `:before` - a function that runs after the screen and before the
+      transaction opens, for slow work such as a file write. It returns `:ok`,
+      or `{:error, reason}` to refuse the call and write nothing.
     * `:within` - the change of an enclosing `transact/4` call to join. Its
       writes are recorded under that change, in a savepoint. Without it, a
       nested call raises.
@@ -214,6 +217,11 @@ defmodule Ontic.Ledger do
             "a transact/4 call with within: takes no texts; screen them in the outer call"
     end
 
+    if Keyword.has_key?(opts, :before) do
+      raise ArgumentError,
+            "a transact/4 call with within: takes no before:; the transaction is already open"
+    end
+
     Repo.transaction(fn ->
       case fun.(outer) do
         {:ok, result} -> {outer, result}
@@ -234,7 +242,8 @@ defmodule Ontic.Ledger do
     texts = opts |> Keyword.get(:texts, %{}) |> Map.new(&text_entry/1)
 
     with {:ok, screened} <-
-           screen(change.actor_kind, reason, texts, opts) do
+           screen(change.actor_kind, reason, texts, opts),
+         :ok <- Keyword.get(opts, :before, fn -> :ok end).() do
       change = %{
         change
         | reason: screened.reason,

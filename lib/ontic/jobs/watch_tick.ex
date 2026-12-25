@@ -59,7 +59,9 @@ defmodule Ontic.Jobs.WatchTick do
   def run(id, now), do: run(id, now, nil)
 
   defp run(id, now, job_id) do
-    case Repo.transaction(fn -> claim(id, now, job_id) end) do
+    drained = Governance.drained(id, job_id)
+
+    case Repo.transaction(fn -> claim(id, now, job_id, drained) end) do
       {:ok, {:accepted, watch}} ->
         run = watch.runs_count + 1
         record(watch.id, run, {:sent, last?(watch, run, now)}, now)
@@ -91,7 +93,7 @@ defmodule Ontic.Jobs.WatchTick do
     end
   end
 
-  defp claim(id, now, job_id) do
+  defp claim(id, now, job_id, drained) do
     watch = Repo.one(from w in Watch, where: w.id == ^id, lock: "FOR UPDATE")
 
     cond do
@@ -99,22 +101,32 @@ defmodule Ontic.Jobs.WatchTick do
         :skipped
 
       watch.status != :active ->
-        Governance.resolve_reservation(watch, job_id)
+        Governance.resolve_reservation(watch, job_id, drained)
         :skipped
 
       reason = Watches.gone(watch) ->
         {:ended,
-         Watches.finish!(Governance.resolve_reservation(watch, job_id), :cancelled, reason, now)}
+         Watches.finish!(
+           Governance.resolve_reservation(watch, job_id, drained),
+           :cancelled,
+           reason,
+           now
+         )}
 
       not is_nil(watch.expires_at) and DateTime.compare(watch.expires_at, now) != :gt ->
         {:expired,
-         Watches.finish!(Governance.resolve_reservation(watch, job_id), :expired, :expired, now)}
+         Watches.finish!(
+           Governance.resolve_reservation(watch, job_id, drained),
+           :expired,
+           :expired,
+           now
+         )}
 
       # An inbox deduplicates per session. A retry may now target a different session.
       watch.reserved and Governance.recover_accepted?(watch) ->
         {:accepted, watch}
 
-      pending = Governance.pending_session(watch, job_id) ->
+      pending = Governance.pending_session(watch, job_id, drained) ->
         case pending do
           :gone ->
             {:failed, watch}

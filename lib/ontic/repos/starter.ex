@@ -161,23 +161,26 @@ defmodule Ontic.Repos.Starter do
 
     text = String.trim(text)
 
-    Repo.transact(fn ->
-      with true <- byte_size(text) in 1..1000 and Secrets.screen(text) == :clean,
-           {:ok, %{project_id: id} = node} when id == project.id <-
-             Ontology.create_node(
-               :owner,
-               %{
-                 kind: "decision",
-                 name: "#{project.slug} / #{source}",
-                 domain: project.domain,
-                 project_id: project.id
-               }
-             ) do
-        confirm(project, %{subject_id: node.id, predicate: "note", value: text}, evidence)
-      else
-        _ -> {:error, :invalid_decision}
-      end
-    end)
+    if byte_size(text) in 1..1000 and Secrets.screen(text) == :clean do
+      Repo.transact(fn ->
+        with {:ok, %{project_id: id} = node} when id == project.id <-
+               Ontology.create_node(
+                 :owner,
+                 %{
+                   kind: "decision",
+                   name: "#{project.slug} / #{source}",
+                   domain: project.domain,
+                   project_id: project.id
+                 }
+               ) do
+          confirm(project, %{subject_id: node.id, predicate: "note", value: text}, evidence)
+        else
+          _ -> {:error, :invalid_decision}
+        end
+      end)
+    else
+      {:error, :invalid_decision}
+    end
   end
 
   defp confirm(project, attrs, source) do

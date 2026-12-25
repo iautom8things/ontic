@@ -19,41 +19,30 @@ defmodule Ontic.Shared do
           {:ok, map()} | {:error, String.t()}
   def write(project, name, text, ctx) do
     with {:ok, name} <- relative_name(name) do
-      Ledger.transact(ctx.actor, "Wrote shared/#{name}", fn _change ->
-        # Serialize writes in the project, including a file's first write.
-        Repo.one!(
-          from p in Project, where: p.id == ^project.id, select: p.id, lock: "FOR NO KEY UPDATE"
-        )
+      root = Paths.shared_dir(project.slug)
+      path = Path.join(root, name)
 
-        root = Paths.shared_dir(project.slug)
-        path = Path.join(root, name)
-
-        with {:ok, real, key} <- target(root, path),
-             :ok <- regular_or_missing(real),
-             :ok <- File.mkdir_p(Path.dirname(real)),
-             :ok <- File.write(real, text) do
-          previous = Doc.get(project.id, key)
-          sha = digest(text)
-          bytes = byte_size(text)
-
-          (previous || %Doc{project_id: project.id, name: key})
-          |> Ecto.Changeset.change(%{
-            sha256: sha,
-            bytes: bytes,
-            agent_id: ctx.agent.id,
-            session_id: ctx.session.id,
-            turn_seq: ctx.turn,
-            written_at: DateTime.utc_now()
-          })
-          |> Repo.insert_or_update!()
-
-          {:ok,
-           replacement(%{path: path, name: name, sha: short(sha), bytes: bytes}, previous, ctx)}
-        end
-      end)
+      # One write at a time in the project, so the last file written and the
+      # last record are the same writer's.
+      :global.trans(
+        {{__MODULE__, project.id}, self()},
+        fn ->
+          with {:ok, real, key} <- target(root, path) do
+            Ledger.transact(
+              ctx.actor,
+              "Wrote shared/#{name}",
+              fn _change -> {:ok, record(project, key, text, ctx)} end,
+              before: fn -> put_file(root, path, real, text) end
+            )
+          end
+        end,
+        [node()],
+        :infinity
+      )
       |> case do
-        {:ok, {_change, result}} ->
-          {:ok, result}
+        {:ok, {_change, {doc, previous}}} ->
+          result = %{path: path, name: name, sha: short(doc.sha256), bytes: doc.bytes}
+          {:ok, replacement(result, previous, ctx)}
 
         {:error, :outside} ->
           {:error, @bad_name}
@@ -65,6 +54,38 @@ defmodule Ontic.Shared do
           {:error, Render.error(reason)}
       end
     end
+  end
+
+  # A stop between the file and its record leaves the old record or none, whose
+  # SHA no longer matches, so the file reads as changed outside shared_write.
+  defp put_file(root, path, real, text) do
+    # The screen took time, so look again at where the path leads.
+    with {:ok, ^real, _key} <- target(root, path),
+         :ok <- regular_or_missing(real),
+         :ok <- File.mkdir_p(Path.dirname(real)) do
+      File.write(real, text)
+    else
+      {:ok, _moved, _key} -> {:error, :outside}
+      error -> error
+    end
+  end
+
+  defp record(project, key, text, ctx) do
+    previous = Doc.get(project.id, key)
+
+    doc =
+      (previous || %Doc{project_id: project.id, name: key})
+      |> Ecto.Changeset.change(%{
+        sha256: digest(text),
+        bytes: byte_size(text),
+        agent_id: ctx.agent.id,
+        session_id: ctx.session.id,
+        turn_seq: ctx.turn,
+        written_at: DateTime.utc_now()
+      })
+      |> Repo.insert_or_update!()
+
+    {doc, previous}
   end
 
   @doc "List the regular files in the folder, with a writer only for matching contents."

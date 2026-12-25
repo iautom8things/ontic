@@ -34,18 +34,20 @@ defmodule Ontic.Ontology.TruthRevision do
 
   defp get(id, channel), do: Repo.get_by(__MODULE__, project_id: id, channel: channel)
 
-  def issue(project, peer, digest) do
+  @doc "The revision `digest` holds, or takes once `issue/4` stores it."
+  def next(project, peer, digest) do
+    case get(project.id, "out:" <> peer) do
+      nil -> 1
+      %{digest: ^digest, revision: n} -> n
+      %{revision: n} -> n + 1
+    end
+  end
+
+  def issue(project, peer, digest, revision) do
     channel = "out:" <> peer
 
-    case get(project.id, channel) do
-      %{digest: ^digest} = row ->
-        row.revision
-
-      row ->
-        n = if row, do: row.revision + 1, else: 1
-        save(project.id, channel, n, digest)
-        n
-    end
+    unless match?(%{digest: ^digest}, get(project.id, channel)),
+      do: save(project.id, channel, revision, digest)
   end
 
   defp save(id, channel, n, digest) do
@@ -77,17 +79,17 @@ defmodule Ontic.Ontology.TruthRevision do
   end
 
   def acknowledge(project, peer, receipt) do
-    Repo.transaction(fn ->
-      Repo.advisory_shared_lock!(Ontic.Ontology.decision_key(project.id))
+    TruthSnapshot.for_peer(peer, project, fn bytes ->
+      if digest(bytes) != receipt, do: Repo.rollback(:stale_revision)
 
-      with {:ok, bytes} <- TruthSnapshot.for_peer(peer, project),
-           true <- digest(bytes) == receipt,
-           row when not is_nil(row) <- get(project.id, "out:" <> peer) do
-        Repo.update!(Ecto.Changeset.change(row, acknowledged: true))
-      else
-        _ -> Repo.rollback(:stale_revision)
-      end
+      get(project.id, "out:" <> peer)
+      |> Ecto.Changeset.change(acknowledged: true)
+      |> Repo.update!()
     end)
+    |> case do
+      {:ok, row} -> {:ok, row}
+      _ -> {:error, :stale_revision}
+    end
   end
 
   def grants do

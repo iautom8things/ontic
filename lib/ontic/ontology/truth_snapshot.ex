@@ -83,40 +83,77 @@ defmodule Ontic.Ontology.TruthSnapshot do
     end
   end
 
-  def for_peer(peer, project) do
-    Repo.transaction(fn ->
-      Repo.advisory_shared_lock!(Ontic.Ontology.decision_key(project.id))
-      Repo.advisory_lock!("truth_publish:" <> project.id)
+  @doc """
+  The signed snapshot for `peer`. The first pass builds the body and stores
+  nothing. The scan then runs with no transaction open. The next pass builds
+  the body again under the locks, and issues the revision and runs `finish`
+  on the signed bytes only when the body is byte for byte the one scanned.
+  """
+  def for_peer(peer, project, finish \\ & &1), do: for_peer(peer, project, finish, nil, 3)
 
-      with {:ok, scope, claims, seed, digest} <- payload(peer, project),
-           revision = TruthRevision.issue(project, peer, digest),
-           body = Source.locator_key(Map.put(scope, :revision, revision)) <> "\n" <> claims,
-           :ok <- scan(body) do
-        signature = :crypto.sign(:eddsa, :none, body, [seed, :ed25519])
-        bytes = Jason.encode!(%{signature: Base.encode64(signature)}) <> "\n" <> body
-        if byte_size(bytes) > @limit, do: Repo.rollback(:too_large)
-        bytes
-      else
-        _ -> Repo.rollback(:forbidden)
-      end
-    end)
-  end
-
-  def fingerprints(project, grants) do
-    Map.new(payloads(project, grants), fn {peer, {_, _, _, digest}} -> {peer, digest} end)
-  end
-
-  defp payload(peer, project) do
+  defp for_peer(peer, project, finish, scanned, scans_left) do
+    # Read the grant again on each pass: it can be withdrawn during a scan.
     with %{^peer => projects} when is_map(projects) <- TruthRevision.grants(),
-         %{^peer => {scope, body, seed, digest}} <-
-           payloads(project, %{peer => projects[project.slug]}) do
-      {:ok, scope, body, seed, digest}
+         {:ok, seed} <- seed(),
+         {:ok, {:scan, body}} when scans_left > 0 <-
+           publish(peer, project, projects[project.slug], seed, scanned, finish),
+         :ok <- scan(body) do
+      for_peer(peer, project, finish, body, scans_left - 1)
     else
+      {:ok, {:published, result}} -> {:ok, result}
+      {:error, reason} when reason != :unsafe_snapshot -> {:error, reason}
       _ -> {:error, :forbidden}
     end
   end
 
-  defp payloads(project, grants) do
+  defp publish(peer, project, grant, seed, scanned, finish) do
+    Repo.transaction(fn ->
+      Repo.advisory_shared_lock!(Ontic.Ontology.decision_key(project.id))
+      Repo.advisory_lock!("truth_publish:" <> project.id)
+
+      case payloads(project, %{peer => grant}, seed) do
+        %{^peer => {scope, claims, digest}} ->
+          revision = TruthRevision.next(project, peer, digest)
+          body = Source.locator_key(Map.put(scope, :revision, revision)) <> "\n" <> claims
+
+          if body == scanned do
+            TruthRevision.issue(project, peer, digest, revision)
+            {:published, finish.(sign!(body, seed))}
+          else
+            {:scan, body}
+          end
+
+        _ ->
+          Repo.rollback(:forbidden)
+      end
+    end)
+  end
+
+  defp sign!(body, seed) do
+    signature = :crypto.sign(:eddsa, :none, body, [seed, :ed25519])
+    bytes = Jason.encode!(%{signature: Base.encode64(signature)}) <> "\n" <> body
+    if byte_size(bytes) > @limit, do: Repo.rollback(:too_large)
+    bytes
+  end
+
+  def fingerprints(project, grants) do
+    case seed() do
+      {:ok, seed} ->
+        Map.new(payloads(project, grants, seed), fn {peer, {_, _, digest}} -> {peer, digest} end)
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp seed do
+    case File.read(Path.join(Paths.config_dir(), "truth.key")) do
+      {:ok, seed} when byte_size(seed) == 32 -> {:ok, seed}
+      _ -> {:error, :forbidden}
+    end
+  end
+
+  defp payloads(project, grants, seed) do
     selections =
       for {peer, %{"refs" => refs, "withdraw" => ids, "domain" => domain}} <- grants,
           domain == Atom.to_string(project.domain),
@@ -125,9 +162,9 @@ defmodule Ontic.Ontology.TruthSnapshot do
           MapSet.disjoint?(MapSet.new(refs), MapSet.new(ids)),
           do: {peer, {Enum.uniq(Enum.sort(refs)), Enum.uniq(Enum.sort(ids))}}
 
-    with [_ | _] <- selections,
-         {:ok, seed} when byte_size(seed) == 32 <-
-           File.read(Path.join(Paths.config_dir(), "truth.key")) do
+    if selections == [] do
+      %{}
+    else
       {public, _} = :crypto.generate_key(:eddsa, :ed25519, seed)
       rules = Ontic.Ontology.Impact.rules(project.id)
       policy = TruthRevision.policy_for_rules(rules)
@@ -155,12 +192,10 @@ defmodule Ontic.Ontology.TruthSnapshot do
         for peer <- peers do
           signed = Map.put(scope, :recipient, peer)
           digest = TruthRevision.digest([fingerprint, peer])
-          {peer, {signed, body, seed, digest}}
+          {peer, {signed, body, digest}}
         end
       end)
       |> Map.new()
-    else
-      _ -> %{}
     end
   end
 

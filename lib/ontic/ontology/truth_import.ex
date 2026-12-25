@@ -41,20 +41,26 @@ defmodule Ontic.Ontology.TruthImport do
          true <- valid_recipient?(scope, acknowledge),
          true <- slug == project.slug and domain == Atom.to_string(project.domain),
          true <- Enum.all?(ids, &(is_binary(&1) and Ref.valid?(&1))) do
-      apply_snapshot(
-        project,
-        publisher,
-        scope,
-        rows,
-        TruthRevision.digest(body),
-        acknowledge
-      )
+      import_rows = fn finish ->
+        apply_snapshot(project, publisher, scope, rows, TruthRevision.digest(body), finish)
+      end
+
+      if acknowledge, do: acknowledged(import_rows, acknowledge), else: import_rows.(& &1)
     else
       _ -> {:error, :invalid_snapshot}
     end
   end
 
   defp receive_signed(_, _, _, _), do: {:error, :invalid_snapshot}
+
+  # Prove the import applies, undo it, ask the publisher with no transaction
+  # open, then apply it. Every check runs again on the second pass, and a stop
+  # anywhere before its commit leaves nothing, so a retry starts clean.
+  defp acknowledged(import_rows, acknowledge) do
+    with {:error, :applies} <- import_rows.(fn _ids -> Repo.rollback(:applies) end) do
+      if acknowledge.() == :ok, do: import_rows.(& &1), else: {:error, :stale_revision}
+    end
+  end
 
   defp valid_recipient?(%{"version" => 1}, nil), do: true
 
@@ -93,7 +99,7 @@ defmodule Ontic.Ontology.TruthImport do
 
   defp decoded_text(_scalar), do: []
 
-  defp apply_snapshot(project, publisher, signed, rows, digest, acknowledge) do
+  defp apply_snapshot(project, publisher, signed, rows, digest, finish) do
     Repo.transaction(fn ->
       # Withdrawals and sources take project foreign key locks. Follow
       # project updates' owner-first order and recheck the signed scope.
@@ -126,9 +132,7 @@ defmodule Ontic.Ontology.TruthImport do
             Enum.reduce(rows, %{}, &propose(&1, &2, project, scope))
         end
 
-      # The publisher rechecks the exact bytes. Keep the import reversible until it agrees.
-      if acknowledge && acknowledge.() != :ok, do: Repo.rollback(:stale_revision)
-      ids
+      finish.(ids)
     end)
   end
 

@@ -86,6 +86,9 @@ defmodule Ontic.Watches.Governance do
 
   # Take the same locks as a claim: the affected watch rows before the budget.
   def finish_all(query, changes) do
+    drained =
+      Map.new(Repo.all(from w in query, where: w.reserved, select: w.id), &{&1, drained(&1)})
+
     {:ok, count} =
       Repo.transaction(fn ->
         {count, watches} =
@@ -108,21 +111,20 @@ defmodule Ontic.Watches.Governance do
             set: changes
           )
 
-        Enum.each(watches, &resolve_reservation/1)
+        Enum.each(watches, &resolve_reservation(&1, nil, drained[&1.id]))
         count
       end)
 
     count
   end
 
-  def resolve_reservation(watch, current_job \\ nil)
-  def resolve_reservation(%Watch{reserved: false} = watch, _current_job), do: watch
+  def resolve_reservation(%Watch{reserved: false} = watch, _current_job, _drained), do: watch
 
-  def resolve_reservation(watch, current_job) do
+  def resolve_reservation(watch, current_job, drained) do
     Repo.advisory_lock!(budget_lock(watch))
 
     executing = executing?(watch.id, current_job)
-    pending = pending_session(watch, current_job)
+    pending = pending_session(watch, current_job, drained)
 
     cond do
       recover_accepted?(watch) ->
@@ -237,30 +239,47 @@ defmodule Ontic.Watches.Governance do
     Repo.update_all(pending_jobs(watch), set: [args: %{"watch_id" => watch.id}])
   end
 
-  def pending_session(%Watch{reserved: false}, _job_id), do: nil
+  @doc """
+  Asks the recipient of a pending wake to work through its mailbox. Call it
+  before the transaction that settles the watch, since the answer can take
+  250 ms. Returns the run and recipient that answered, or nil.
+  """
+  def drained(id, job_id \\ nil) do
+    # A barrier cannot rule out a sender that has yet to enqueue its call.
+    # After the sender exits, only a stalled mailbox remains uncertain.
+    with %Watch{reserved: true} = watch <- Repo.get(Watch, id),
+         %{"id" => session_id} = recipient <- pending_recipient(watch),
+         pid when is_pid(pid) <- Runtime.whereis(session_id),
+         true <- recipient == recipient(session_id, pid) and not executing?(id, job_id),
+         answer when answer != {:error, :timeout} <- Runtime.watch_barrier(pid) do
+      {watch.runs_count, recipient}
+    else
+      _ -> nil
+    end
+  end
 
-  def pending_session(watch, job_id) do
-    pending =
+  defp pending_recipient(watch) do
+    Repo.one(
       from j in pending_jobs(watch), select: fragment("?->'pending_session'", j.args), limit: 1
+    )
+  end
 
-    case Repo.one(pending) do
+  def pending_session(%Watch{reserved: false}, _job_id, _drained), do: nil
+
+  # A live recipient that `drained/2` did not hear from stays pending.
+  def pending_session(watch, job_id, drained) do
+    case pending_recipient(watch) do
       nil ->
         nil
 
       %{"id" => id} = recipient ->
-        case Runtime.whereis(id) do
-          nil ->
-            :gone
+        pid = Runtime.whereis(id)
 
-          pid ->
-            # A barrier cannot rule out a sender that has yet to enqueue its call.
-            # After the sender exits, only a stalled mailbox remains uncertain.
-            cond do
-              recipient != recipient(id, pid) -> :gone
-              executing?(watch.id, job_id) -> recipient
-              Runtime.watch_barrier(pid) == {:error, :timeout} -> recipient
-              true -> :gone
-            end
+        cond do
+          is_nil(pid) or recipient != recipient(id, pid) -> :gone
+          executing?(watch.id, job_id) -> recipient
+          drained == {watch.runs_count, recipient} -> :gone
+          true -> recipient
         end
     end
   end
