@@ -140,6 +140,7 @@ defmodule Ontic.Domains.ProfileGrantsTest do
     assert grants(:claude, "limited") == ["personal", "work"]
     refute Domains.allowed?(:personal, profile)
     refute Domains.allowed?(nil, profile)
+    ctx = ToolsHelpers.ctx(session)
     assert Visible.facts(ctx, [link.id]) == %{}
     assert Visible.nodes(ctx, [private.node_id]) == %{}
     assert {:error, {:refused, _}} = Ontic.Schedules.place(agent.id)
