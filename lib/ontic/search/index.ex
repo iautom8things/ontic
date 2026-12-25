@@ -61,7 +61,9 @@ defmodule Ontic.Search.Index do
   }
 
   # Characters outside ASCII that end a word: marks, punctuation and symbols.
-  # Each range holds no letter and no digit.
+  # Each range holds no letter and no digit. The marks of scripts such as Hindi
+  # and Arabic are not here, so a near spelling in those can be missed. Whole
+  # words and parts of words are found.
   @breaks [
     0x80..0xA9,
     0xAB..0xB1,
