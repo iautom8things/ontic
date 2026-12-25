@@ -158,7 +158,8 @@ defmodule Ontic.Harness.Models.Refresh do
       ephemeral: true,
       cwd: cwd,
       sandbox: "workspace-write",
-      approvalPolicy: "on-request"
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user"
     }
 
     with {:ok, %{"result" => %{"userAgent" => _}}, rest} <-
