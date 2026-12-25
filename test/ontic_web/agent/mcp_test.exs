@@ -97,6 +97,7 @@ defmodule OnticWeb.Agent.McpTest do
     refute json =~ png
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.tools.bearer_required"
   test "a revoked bearer gets 401 and writes nothing; a 9-hour-old live bearer still runs",
        %{seeded: seeded, pm: pm, bearer: b} do
@@ -283,6 +284,7 @@ defmodule OnticWeb.Agent.McpTest do
       end
     end
 
+    @tag skip: awaits(:search)
     @tag spec: ["ontic.tools.wire_names", "ontic.tools.scn.wire_and_dotted_calls"]
     test "a call by the wire name reaches the dotted tool, and the dotted name still runs it",
          %{bearer: pm} do

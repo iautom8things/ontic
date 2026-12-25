@@ -10,7 +10,7 @@ defmodule OnticWeb.EntityLinksTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
 
-  alias Ontic.{FakeHarness, Runtime, Threads}
+  alias Ontic.{FakeHarness, Runtime, Spaces, Threads}
   alias OnticWeb.Entities
 
   setup :register_and_log_in_owner
@@ -31,6 +31,20 @@ defmodule OnticWeb.EntityLinksTest do
       })
 
     %{s: seeded, thread: thread, ended: ended}
+  end
+
+  @tag spec: "ontic.web.threads.req.entity_links"
+  test "an agent named in prose is hidden only under a space its project is not in", %{s: s} do
+    on_exit(&Spaces.forget_for_test/0)
+    {:ok, inside} = Spaces.create(:work, "Harbor")
+    {:ok, outside} = Spaces.create(:work, "Quarry")
+    {:ok, _} = Spaces.move_project(s.triage.id, inside.id)
+    links = Entities.resolve(Entities.load(), [{:chat, "triage-pm"}])
+
+    for kind <- [:agent, :chat] do
+      assert %{name: _} = Entities.lookup(links, kind, "triage-pm", {:space, inside.slug})
+      assert Entities.lookup(links, kind, "triage-pm", {:space, outside.slug}) == :hidden
+    end
   end
 
   @unknown "0f3a1db6-709b-4f83-aa7f-74ab55f29c21"

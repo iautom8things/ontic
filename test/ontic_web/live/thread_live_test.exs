@@ -2925,20 +2925,9 @@ defmodule OnticWeb.ThreadLiveTest do
     wait(fn -> render(phone) =~ "CANARY-TOOL-01" end)
     page(conn, ~p"/chat/triage-pm")
 
-    columns =
-      Repo.query!("""
-      SELECT table_name, column_name FROM information_schema.columns
-      WHERE table_schema = 'public' AND data_type IN ('text', 'character varying', 'jsonb', 'json')
-      """).rows
-
-    for [table, column] <- columns,
+    for {table, rows} <- table_texts(),
         canary <- ~w(CANARY-THREAD-01 CANARY-REPLY-01 CANARY-TOOL-01) do
-      %{rows: [[n]]} =
-        Repo.query!(~s|SELECT count(*) FROM "#{table}" WHERE "#{column}"::text LIKE $1|, [
-          "%#{canary}%"
-        ])
-
-      assert n == 0, "#{table}.#{column} holds #{canary}"
+      refute rows =~ canary, "#{table} holds #{canary}"
     end
   end
 

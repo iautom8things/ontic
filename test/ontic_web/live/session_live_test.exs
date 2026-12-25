@@ -130,19 +130,7 @@ defmodule OnticWeb.SessionLiveTest do
 
   # A digest of every table's rows, to show the reader wrote nothing.
   defp snapshot do
-    %{rows: tables} =
-      Repo.query!(
-        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename"
-      )
-
-    for [table] <- tables, into: %{} do
-      %{rows: [[digest]]} =
-        Repo.query!(
-          ~s{SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM "#{table}" t}
-        )
-
-      {table, digest}
-    end
+    Map.new(table_texts(), fn {table, rows} -> {table, :erlang.md5(rows)} end)
   end
 
   defp local_clock(at) do

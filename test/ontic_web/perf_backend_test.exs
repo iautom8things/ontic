@@ -48,7 +48,11 @@ defmodule OnticWeb.PerfBackendTest do
     {Repo.reload!(project), pm}
   end
 
-  test "all 20 additive performance indexes exist in Postgres" do
+  @indexes if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
+             do: "SELECT name FROM sqlite_schema WHERE type = 'index'",
+             else: "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
+
+  test "all 20 additive performance indexes exist" do
     expected = ~w(
       schedules_active_thread_idx
       watches_live_target_idx
@@ -72,12 +76,7 @@ defmodule OnticWeb.PerfBackendTest do
       holds_pending_agent_idx
     )
 
-    %{rows: rows} =
-      Repo.query!(
-        "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = ANY($1)",
-        [expected]
-      )
-
+    %{rows: rows} = Repo.query!(@indexes)
     found = rows |> List.flatten() |> MapSet.new()
 
     for name <- expected do

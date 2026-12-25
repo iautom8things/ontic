@@ -679,15 +679,7 @@ defmodule Ontic.Harness.AntigravityTest do
     refute seen =~ token
     refute logged =~ token
 
-    %{rows: tables} =
-      Repo.query!("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
-
-    for [table] <- tables do
-      %{rows: [[text]]} =
-        Repo.query!(~s{SELECT coalesce(string_agg(t::text, '|'), '') FROM "#{table}" t})
-
-      refute text =~ token, "#{table} holds the token"
-    end
+    for {table, rows} <- table_texts(), do: refute(rows =~ token, "#{table} holds the token")
   end
 
   ## The canary

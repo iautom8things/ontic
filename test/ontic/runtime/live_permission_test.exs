@@ -10,7 +10,7 @@ defmodule Ontic.Runtime.LivePermissionTest do
   alias Ontic.{FakeHarness, Holds, Pending, Repo, Runtime}
   alias Ontic.Harness.Claude
   alias Ontic.Holds.Hold
-  alias Ontic.Runtime.{Gate, Launch}
+  alias Ontic.Runtime.{Asks, Gate, Launch}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Session, as: SessionProcess
   alias Ontic.Sessions.Session
@@ -38,17 +38,34 @@ defmodule Ontic.Runtime.LivePermissionTest do
     id = start!(agent)
     await_event(id, {:session_started, _})
 
+    hold = ask!(id, command, "req-1")
+    say!(id, "m-1", "!approval Bash\n!reply done")
+    await_event(id, {:approval_requested, %{request_id: "req-1"}})
+    {id, hold}
+  end
+
+  defp ask!(id, command, request_id) do
     call = %{
       tool: "Bash",
       input: %{"command" => command},
       tool_use_id: "call-a1",
-      request_id: "req-1"
+      request_id: request_id
     }
 
     {:ask, hold} = Gate.ask(call, %{session_id: id, cwd: Repo.get!(Session, id).cwd})
-    say!(id, "m-1", "!approval Bash\n!reply done")
-    await_event(id, {:approval_requested, %{request_id: "req-1"}})
-    {id, hold}
+    hold
+  end
+
+  @tag spec: "ontic.runtime.floor.live_permission"
+  test "Run free answers an ask whose request id is a number" do
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    hold = ask!(id, "mix test", 42)
+    Rows.update(id, &%{&1 | mode: :gate_answered})
+
+    assert Asks.gate_answer(id, [42]) == [{42, :allow, nil}]
+    assert Repo.reload!(hold).status == :approved
   end
 
   @tag spec: "ontic.runtime.floor.live_permission"

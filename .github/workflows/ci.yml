@@ -138,11 +138,18 @@ jobs:
           restore-keys: mix-sqlite-${{ runner.os }}-otp${{ env.OTP_VERSION }}-ex${{ env.ELIXIR_VERSION }}-${{ hashFiles('mix.lock') }}-
       - run: mix deps.get --check-locked
       - run: mix compile --warnings-as-errors
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.26.0"
+          cache: false
+      - run: mix run --no-start -e 'Ontic.Bw.Distribution.build!("_build/beadwork")'
+      - run: echo "$GITHUB_WORKSPACE/_build/beadwork" >> "$GITHUB_PATH"
       - name: Test the tags that pass on SQLite
         run: >-
           mix test --max-cases 4 --slowest 10
           --only agents --only attention --only backfill --only bw
-          --only context --only domains --only evals --only holds
-          --only ledger --only lint --only look --only mcpd
-          --only ontology --only ops --only projects --only repos
-          --only secrets --only tools
+          --only context --only domains --only evals --only harness
+          --only holds --only ledger --only lint --only look
+          --only mcpd --only ontology --only ops --only projects
+          --only repos --only runtime --only secrets --only tools
+          --only web_pages --only web_platform --only web_threads

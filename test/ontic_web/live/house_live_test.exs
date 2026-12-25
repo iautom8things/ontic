@@ -123,6 +123,7 @@ defmodule OnticWeb.HouseLiveTest do
     assert %{title: "Mine", title_source: :manual} = Repo.reload!(thread)
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.house.req.descriptions_shown"
   test "thread and project descriptions save as the owner's, render in UI, and match Cmd K search",
        %{conn: conn} do

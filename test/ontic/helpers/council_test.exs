@@ -619,13 +619,20 @@ defmodule Ontic.Helpers.CouncilTest do
     summary
   end
 
+  @reject_steer if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
+                  do: """
+                  CREATE TRIGGER reject_steer BEFORE INSERT ON turns WHEN NEW.seq = 2
+                  BEGIN SELECT RAISE(ABORT, 'CHECK constraint failed: reject_steer'); END
+                  """,
+                  else: """
+                  CREATE TEMP TABLE turns (
+                    LIKE public.turns INCLUDING ALL,
+                    CONSTRAINT reject_steer CHECK (seq <> 2)
+                  ) ON COMMIT DROP
+                  """
+
   defp failed_steer(%{seeded: s, log: log}, brief, complete) do
-    Repo.query!("""
-    CREATE TEMP TABLE turns (
-      LIKE public.turns INCLUDING ALL,
-      CONSTRAINT reject_steer CHECK (seq <> 2)
-    ) ON COMMIT DROP
-    """)
+    Repo.query!(@reject_steer, [], write: true)
 
     pm = start!(s.pm)
 

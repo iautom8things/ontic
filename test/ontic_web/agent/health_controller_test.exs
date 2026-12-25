@@ -115,7 +115,7 @@ defmodule OnticWeb.Agent.HealthControllerTest do
   @tag spec: "ontic.deploy.req.healthz_verdict"
   test "the controller answers 503 when a gating field fails" do
     [[version] | _] = Repo.query!("SELECT version FROM schema_migrations ORDER BY version").rows
-    Repo.query!("DELETE FROM schema_migrations WHERE version = $1", [version])
+    Repo.query!("DELETE FROM schema_migrations WHERE version = $1", [version], write: true)
 
     body = build_conn() |> OnticWeb.HealthController.show(%{}) |> json_response(503)
 
@@ -306,16 +306,19 @@ defmodule OnticWeb.Agent.HealthControllerTest do
   test "with the database out of reach, acceptance_running reads degraded and /healthz answers on time" do
     put_env(Health, timeout: 200, acceptance_running: :auto)
 
-    # Another process holds the test's one connection, so every query waits
-    # for a connection that does not come.
+    # Another process holds the test's one connection for reads, so every
+    # query waits for a connection that does not come.
     test = self()
 
     holder =
       Task.async(fn ->
-        Repo.transaction(fn ->
-          send(test, :holding)
-          receive do: (:release -> :ok)
-        end)
+        Repo.transaction(
+          fn ->
+            send(test, :holding)
+            receive do: (:release -> :ok)
+          end,
+          write: false
+        )
       end)
 
     assert_receive :holding

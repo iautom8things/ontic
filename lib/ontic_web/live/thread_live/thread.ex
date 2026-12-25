@@ -25,7 +25,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   import Ecto.Query,
     only: [dynamic: 2, from: 2, recursive_ctes: 2, select: 3, union: 2, with_cte: 3]
 
-  import Ontic.Repo.Dialect, only: [boolean: 1]
+  import Ontic.Repo.Dialect, only: [boolean: 1, json_text: 2]
 
   import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
 
@@ -1738,7 +1738,7 @@ defmodule OnticWeb.ThreadLive.Thread do
       from h in Hold,
         where:
           h.session_id == ^session_id and h.kind == :ask and
-            fragment("?->>'request_id'", h.payload) == ^to_string(request_id),
+            json_text(h.payload, "request_id") == ^to_string(request_id),
         order_by: [desc: h.n],
         limit: 1
     )

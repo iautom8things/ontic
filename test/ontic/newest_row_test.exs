@@ -299,7 +299,8 @@ defmodule Ontic.NewestRowTest do
       SELECT change_id, table_name, row_id, op, old, project_id, at FROM change_rows
       WHERE table_name = 'facts' AND op = 'UPDATE' AND row_id = $1
       """,
-      [note.id]
+      [note.id],
+      write: true
     )
 
     past = Ontology.facts_for(triage.node_id, as: :owner, as_of: held)

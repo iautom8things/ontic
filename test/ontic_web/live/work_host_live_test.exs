@@ -10,8 +10,7 @@ defmodule OnticWeb.WorkHostLiveTest do
 
   alias Ontic.{Agents, Instances, Ontology, Projects}
 
-  setup :register_and_log_in_owner
-
+  # Before the sign-in, since a SQLite build empties the whole database.
   setup do
     Ontic.DataCase.truncate_seeds!()
 
@@ -25,6 +24,8 @@ defmodule OnticWeb.WorkHostLiveTest do
     :ok = Ontology.Seeds.run!()
     :ok
   end
+
+  setup :register_and_log_in_owner
 
   @tag spec: ["ontic.platform.seed_sets", "ontic.platform.instances_local"]
   test "the work seed set runs on the work profile without triage/chief, and local instance keeps its id across rename" do

@@ -13,7 +13,7 @@ defmodule Ontic.RuntimeCase do
   using do
     quote do
       import Ecto.Query
-      import Ontic.DataCase, only: [awaits: 1, only: 1]
+      import Ontic.DataCase, only: [awaits: 1, only: 1, table_texts: 0]
       import Ontic.RuntimeCase
       import Ontic.ToolsHelpers, only: [seed!: 0, count: 1, put_env: 2, mcp: 2]
     end

@@ -20,6 +20,7 @@ defmodule OnticWeb.PaletteStreamingTest do
     render_async(view)
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.web.shell.req.palette_streaming"
   test "palette streams facts with marked snippets, keeps group order, and shows pending search status",
        %{conn: conn} do

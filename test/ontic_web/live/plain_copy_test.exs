@@ -14,7 +14,7 @@ defmodule OnticWeb.PlainCopyTest do
 
   setup do
     # The cache is global; put back the committed look once the sandbox is gone.
-    on_exit(fn -> Ecto.Adapters.SQL.Sandbox.unboxed_run(Ontic.Repo, &Cache.refresh/0) end)
+    on_exit(fn -> committed(&Cache.refresh/0) end)
     :ok
   end
 

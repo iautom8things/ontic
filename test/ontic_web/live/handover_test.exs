@@ -492,6 +492,7 @@ defmodule OnticWeb.HandoverTest do
       %{facts: facts, item: item, source: source, poller: poller, release: release}
     end
 
+    @tag skip: awaits(:search)
     @tag spec: "ontic.handover.digest_merges"
     test "Merge folds a proposed pair with Undo, and Keep separate keeps a pair apart for good",
          ctx do
@@ -548,6 +549,7 @@ defmodule OnticWeb.HandoverTest do
       assert has_element?(view, "#hs-toast-undo")
     end
 
+    @tag skip: awaits(:search)
     @tag spec: [
            "ontic.handover.digest_links_and_settles",
            "ontic.handover.scn.digest_filter_links",
@@ -590,6 +592,7 @@ defmodule OnticWeb.HandoverTest do
       end
     end
 
+    @tag skip: awaits(:search)
     @tag spec: [
            "ontic.handover.digest_links_and_settles",
            "ontic.handover.scn.digest_thumbs_up_confirms_nothing",
@@ -681,6 +684,7 @@ defmodule OnticWeb.HandoverTest do
   ## Items
 
   describe "?item=" do
+    @tag skip: awaits(:search)
     @tag spec: [
            "ontic.handover.item_opens_row",
            "ontic.handover.scn.item_lands_on_row",
@@ -776,6 +780,7 @@ defmodule OnticWeb.HandoverTest do
       %{calls: log, harness_log: fake.log}
     end
 
+    @tag skip: awaits(:search)
     @tag spec: [
            "ontic.handover.old_fleet_untouched",
            "ontic.handover.scn.flow_never_reaches_old_fleet"

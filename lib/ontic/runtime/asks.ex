@@ -14,7 +14,7 @@ defmodule Ontic.Runtime.Asks do
   C3 opens ask holds; this module only closes them.
   """
   import Ecto.Query, only: [from: 2]
-  import Ontic.Repo.Dialect, only: [overlaps: 2]
+  import Ontic.Repo.Dialect, only: [json_text: 2, overlaps: 2]
 
   alias Ontic.{Ledger, Pending, Repo}
   alias Ontic.Agents.Presence
@@ -114,7 +114,7 @@ defmodule Ontic.Runtime.Asks do
       from h in Hold,
         where:
           h.session_id == ^session_id and h.kind in [:ask, :question] and
-            fragment("?->>'request_id'", h.payload) in ^ids
+            json_text(h.payload, "request_id") in ^ids
 
     with_pending(query, fn holds ->
       reason = "Withdrew #{refs(holds)}: the turn ended"
@@ -700,7 +700,7 @@ defmodule Ontic.Runtime.Asks do
       from h in Hold,
         where:
           h.session_id == ^session_id and h.kind == :ask and
-            fragment("?->>'request_id'", h.payload) in ^ids
+            json_text(h.payload, "request_id") in ^ids
 
     verdicts =
       for hold <- Repo.all(from h in query, where: h.status == :pending),

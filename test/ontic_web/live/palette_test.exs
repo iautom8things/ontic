@@ -14,6 +14,7 @@ defmodule OnticWeb.PaletteTest do
 
   def search(_query, _opts), do: raise("test search error")
 
+  @tag skip: awaits(:search)
   @tag spec: ["ontic.web.shell.req.palette", "ontic.ontology.req.search_matches_near_spellings"]
   test "the palette starts with all places and searches by kind despite a missing letter", %{
     conn: conn
@@ -167,6 +168,7 @@ defmodule OnticWeb.PaletteTest do
     assert palette_hook =~ ~s|data-local-hit|
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.web.shell.req.merged_wording"
   test "the palette calls a merged worker Merged", %{conn: conn} do
     {:ok, _} =
@@ -195,6 +197,7 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-threads-0 a[href='/chat/bw-9k1']", "Merged")
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.ontology.req.search_projects_by_repo"
   test "a project matches on its repo key and folder name, and a pinned one wins a tie" do
     folder = Path.join(Ontic.TestTmp.dir!("palette-repos"), "numbat-app")
@@ -217,6 +220,7 @@ defmodule OnticWeb.PaletteTest do
     assert id == repo_project.id
   end
 
+  @tag skip: awaits(:search)
   @tag spec: ["ontic.web.shell.req.palette_repos", "ontic.ontology.req.search_unopened_repos"]
   test "a local repo lists under Projects after tracked projects and opens its preview without writing",
        %{conn: conn} do
@@ -317,6 +321,7 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-options [role=group] h3", "MCP servers")
   end
 
+  @tag skip: awaits(:search)
   @tag spec: "ontic.web.shell.req.palette_streaming"
   test "more sessions fetches beyond twelve and a new query resets the group", %{conn: conn} do
     seeded = ToolsHelpers.seed!()
