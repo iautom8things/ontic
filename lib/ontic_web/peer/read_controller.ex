@@ -20,7 +20,9 @@ defmodule OnticWeb.Peer.ReadController do
       the rows Home settles (ontic.attention.remote_home_actions).
     * `GET /peer/v1/events` - server-sent events: `ready` when the stream
       opens, then `invalidate` at most every 200 ms after a local change
-      on attention, threads, workers or the host catalog, `outbox` at once when an agent
+      on attention, threads, workers or the host catalog, and for this
+      machine's CPU load when its band changes or at most every 30 s,
+      `outbox` at once when an agent
       here queues a message for the reading machine
       (`Ontic.Fleet.Outbox`), and a comment heartbeat every 15 s. It
       never listens on `fleet`, so a peer's own updates never come back
@@ -38,6 +40,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Fleet.{Outbox, Peer, Remote}
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Mcpd.Poller
+  alias Ontic.Ops.HostLoad
   alias Ontic.Projects.Project
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
@@ -46,6 +49,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   @coalesce_ms 200
   @heartbeat_ms to_timeout(second: 15)
+  @load_ms to_timeout(second: 30)
   @turns_page 50
   @turns_max 200
   @finished ~w(merged stopped ended ended_early failed)
@@ -140,6 +144,7 @@ defmodule OnticWeb.Peer.ReadController do
       "instance" => Instances.name(),
       "at" => now,
       "build" => build_json(),
+      "host_load" => HostLoad.to_json(HostLoad.current()),
       "waiting" =>
         rows |> Enum.map(&row_json(&1, DomainFocus.domain_of(&1, lookup))) |> Enum.filter(keep),
       "agents" =>
@@ -704,7 +709,9 @@ defmodule OnticWeb.Peer.ReadController do
           flush: nil,
           heartbeat: heartbeat,
           outbox_retry: retry,
-          peer: peer
+          peer: peer,
+          band: HostLoad.current().band,
+          load: nil
         })
 
       {:error, _closed} ->
@@ -714,7 +721,8 @@ defmodule OnticWeb.Peer.ReadController do
 
   @doc """
   The local topics a peer's event stream follows: attention, threads,
-  workers, flows, pull request watches and the host catalog's scans, never `fleet`.
+  workers, flows, pull request watches, the host catalog's scans and the CPU
+  load, never `fleet`.
   """
   @spec local_topics() :: [String.t()]
   def local_topics,
@@ -724,13 +732,17 @@ defmodule OnticWeb.Peer.ReadController do
       Ontic.Env.test_topic(Workers.Server.topic()),
       HostCatalog.topic(),
       PrWatcher.topic(),
+      HostLoad.topic(),
       Ontic.Env.test_topic("flows")
     ]
 
   defp stream(conn, timers) do
     receive do
+      # The snapshot this asks for carries the load too, so a load still
+      # waiting its turn has nothing left to say.
       :peer_flush ->
-        send_event(conn, "event: invalidate\ndata: {}\n\n", %{timers | flush: nil})
+        if timers.load, do: Process.cancel_timer(timers.load)
+        send_event(conn, "event: invalidate\ndata: {}\n\n", %{timers | flush: nil, load: nil})
 
       :peer_heartbeat ->
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
@@ -749,12 +761,27 @@ defmodule OnticWeb.Peer.ReadController do
         retry = schedule_outbox_retry(timers.outbox_retry, at)
         stream(conn, %{timers | outbox_retry: retry})
 
+      # The load moves every few seconds and a snapshot is read whole, so
+      # only a new band goes out at once.
+      {:host_load_changed, %{band: band}} when band != timers.band ->
+        stream(conn, queue_flush(%{timers | band: band}))
+
+      {:host_load_changed, _snapshot} ->
+        load = timers.load || Process.send_after(self(), :peer_load, @load_ms)
+        stream(conn, %{timers | load: load})
+
+      :peer_load when timers.load != nil ->
+        stream(conn, queue_flush(%{timers | load: nil}))
+
       message ->
-        if local_change?(message) and timers.flush == nil,
-          do: stream(conn, %{timers | flush: schedule_flush()}),
+        if local_change?(message),
+          do: stream(conn, queue_flush(timers)),
           else: stream(conn, timers)
     end
   end
+
+  defp queue_flush(%{flush: nil} = timers), do: %{timers | flush: schedule_flush()}
+  defp queue_flush(timers), do: timers
 
   defp schedule_outbox_retry(current, nil), do: current
 

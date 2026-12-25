@@ -1808,6 +1808,7 @@ defmodule OnticWeb.Live.Shell do
       model: session && session.model && Ontic.Harness.Models.short(session.model),
       run_free?: session && session.mode == :run_free,
       why: presence == :stuck && session && Presence.why(session.end_reason),
+      ended_at: presence == :stuck && session && session.ended_at,
       ask: thread[:ask],
       checks: thread[:checks],
       pr: thread[:pr]

@@ -56,6 +56,8 @@ defmodule Ontic.Fleet.Remote do
   @hold_kinds Ecto.Enum.values(Hold, :kind)
   @fact_marks [:unreviewed, :conflict, :gone, :replaced, :changed]
   @hold_classes Ecto.Enum.values(Hold, :class)
+  @max_cores 65_536
+  @max_load 1_000_000
   @flow_modes [:sequential, :parallel, :fan_out_join]
   @flow_statuses [:queued, :running, :completed, :failed, :cancelled]
 
@@ -809,6 +811,34 @@ defmodule Ontic.Fleet.Remote do
   end
 
   def peer_build(_peer), do: nil
+
+  @doc """
+  The CPU load a peer's snapshot reports, as `Ontic.Ops.HostLoad.current/0`
+  gives this machine's, or nil when an older release sent none or its 1 minute
+  load or core count makes no sense. A bad 5 or 15 minute load is nil alone.
+  The ratio and band are worked out here, never read from the peer.
+  """
+  @spec host_load(map() | nil) :: Ontic.Ops.HostLoad.t() | nil
+  def host_load(%{snapshot: %{"host_load" => %{"cores" => cores} = load}})
+      when is_integer(cores) and cores > 0 and cores <= @max_cores do
+    case {load["load1"], average(load["load1"])} do
+      {nil, nil} ->
+        Ontic.Ops.HostLoad.snapshot(nil, cores)
+
+      {_sent, nil} ->
+        nil
+
+      {_sent, load1} ->
+        loads = {load1, average(load["load5"]), average(load["load15"])}
+        Ontic.Ops.HostLoad.snapshot(loads, cores)
+    end
+  end
+
+  def host_load(_peer), do: nil
+
+  # JSON carries integers of any size, and one too big for a float raises.
+  defp average(n) when is_number(n) and n >= 0 and n <= @max_load, do: n / 1
+  defp average(_unknown), do: nil
 
   @doc """
   Build parity between a peer (or build SHA/map) and the local build (or SHA/map):

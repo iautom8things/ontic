@@ -437,6 +437,8 @@ defmodule Ontic.Holds.Draft do
 
     case result do
       {:ok, {_change, hold}} ->
+        unless auto_approved?, do: :ok = Ontic.Holds.stir(hold)
+
         {:ok,
          %{
            hold: Hold.current(hold),

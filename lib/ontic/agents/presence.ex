@@ -35,7 +35,7 @@ defmodule Ontic.Agents.Presence do
   """
   import Ecto.Query, only: [from: 2, recursive_ctes: 2, subquery: 1, union_all: 2, with_cte: 3]
 
-  alias Ontic.Agents.Icon
+  alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Holds.Hold
   alias Ontic.Projects.Project
   alias Ontic.Repo
@@ -251,7 +251,10 @@ defmodule Ontic.Agents.Presence do
   A settled thread, or one snoozed until a time still ahead, gets no row
   while its presence is neither waiting nor stuck (`Ontic.Threads.tucked?/3`):
   holds and stuck ends always win, and a snooze that has run out shows the
-  row again on the next read (ontic.web.threads.req.settle_snooze).
+  row again on the next read (ontic.web.threads.req.settle_snooze). A chat
+  agent's canonical chat leaves the same way (`Ontic.Agents.tucked?/3`),
+  unless a turn runs in it; its delegated workers do not hold it here, since
+  each reports with a message that brings it back.
   """
   @spec threads([map()]) :: [thread()]
   def threads(agents) do
@@ -404,7 +407,9 @@ defmodule Ontic.Agents.Presence do
     end
   end
 
-  defp shown_row(_agent, row, _in_threads, _counts, _now), do: row
+  # The chat's own state, before its helpers and workers word the row.
+  defp shown_row(agent, row, _in_threads, _counts, now),
+    do: if(not Ontic.Agents.tucked?(agent, of(row.session, row.waiting), now), do: row)
 
   defp thread_row(agent, %Thread{id: id} = thread, newest, counts) do
     session = if shown?(newest), do: newest
@@ -485,48 +490,179 @@ defmodule Ontic.Agents.Presence do
   end
 
   @doc """
-  The threads `threads/1` tucks away at `now` (`Ontic.Threads.tucked?/3`):
-  settled ones and those snoozed until a time still ahead, with nothing
-  waiting there, the latest change first. Each is a project thread's row
-  as `threads/1` builds it, with its `settled_at` and `snoozed_until`. The
-  rail reads them only when the owner opens its Settled group, so no page
+  The rows `threads/1` tucks away at `now`: project and standalone threads
+  (`Ontic.Threads.tucked?/3`) and chat agents' canonical chats
+  (`Ontic.Agents.tucked?/3`), settled or snoozed until a time still ahead,
+  the latest change first. Each is a row as `threads/1` builds it, with its
+  `settled_at`, its `snoozed_until` and `tuck`, which of the two holds it.
+  The rail reads them only when the owner opens its Settled group, so no page
   pays for them on mount.
   """
   @spec tucked(DateTime.t()) :: [thread()]
   def tucked(now \\ DateTime.utc_now()) do
+    {entries, held} = tucked_entries(now, Session.__schema__(:fields))
+
+    counts = %{held: held, children: %{}, helpers: %{}, delegated: %{}, activity: %{}}
+
+    for {record, agent, session} <- entries do
+      row =
+        case record do
+          %Thread{} -> thread_row(agent, record, session, counts)
+          _agent -> chat_row(agent, %{agent.id => session}, %{}, counts)
+        end
+
+      Map.merge(row, %{
+        settled_at: record.settled_at,
+        snoozed_until: record.snoozed_until,
+        tuck: tuck(record, now)
+      })
+    end
+  end
+
+  @doc """
+  How many rows `tucked/1` holds, by what holds them. It reads only each
+  newest session's state and builds no rows, so a folded group can show its
+  counts.
+  """
+  @spec tucked_counts(DateTime.t()) :: %{
+          settled_count: non_neg_integer(),
+          snoozed_count: non_neg_integer()
+        }
+  def tucked_counts(now \\ DateTime.utc_now()) do
+    {entries, _held} =
+      tucked_entries(now, [:id, :kind, :agent_id, :thread_id, :status, :end_reason])
+
+    counts = Enum.frequencies_by(entries, fn {record, _agent, _session} -> tuck(record, now) end)
+    %{settled_count: counts[:settled] || 0, snoozed_count: counts[:snoozed] || 0}
+  end
+
+  defp tuck(%{snoozed_until: %DateTime{} = until}, now),
+    do: if(DateTime.compare(until, now) == :gt, do: :snoozed, else: :settled)
+
+  defp tuck(_record, _now), do: :settled
+
+  # Every tucked thread and canonical chat as {record, agent, newest session},
+  # and the pending holds that were read to leave out the ones that wait.
+  defp tucked_entries(now, session_fields) do
     threads =
       Repo.all(
         from t in Thread,
-          join: a in Ontic.Agents.Agent,
+          join: a in Agent,
           on: a.id == t.agent_id,
-          where:
-            is_nil(t.archived_at) and
-              (not is_nil(t.settled_at) or t.snoozed_until > ^now),
-          order_by: [desc: t.updated_at],
+          where: is_nil(t.archived_at) and (not is_nil(t.settled_at) or t.snoozed_until > ^now),
           select: {t, a}
       )
 
-    if threads == [], do: [], else: tucked_rows(threads, now)
+    chats =
+      Repo.all(
+        from a in Agent,
+          where: a.kind == :chat and is_nil(a.archived_at),
+          where: not is_nil(a.settled_at) or a.snoozed_until > ^now
+      )
+
+    records = threads ++ Enum.map(chats, &{&1, &1})
+
+    if records == [] do
+      {[], %{}}
+    else
+      held = held()
+      newest = newest_tucked(threads, chats, session_fields)
+
+      entries =
+        for {record, agent} <- records,
+            key = record_key(record),
+            put_away?(record, of(newest[key], Map.get(held, key, 0)), now),
+            do: {record, agent, newest[key]}
+
+      {Enum.sort_by(entries, fn {record, _, _} -> record.updated_at end, {:desc, DateTime}), held}
+    end
   end
 
-  defp tucked_rows(threads, now) do
-    ids = Enum.map(threads, fn {thread, _agent} -> thread.id end)
+  defp put_away?(%Thread{} = thread, presence, now),
+    do: Ontic.Threads.tucked?(thread, presence, now)
 
-    newest_ids =
-      from(s in Session, where: s.kind == :chat and s.thread_id in ^ids)
-      |> Repo.newest([:thread_id])
+  defp put_away?(agent, presence, now), do: Ontic.Agents.tucked?(agent, presence, now)
 
-    newest =
-      Repo.all(from s in Session, where: s.id in subquery(newest_ids))
-      |> Map.new(&{&1.thread_id, &1})
+  defp record_key(%Thread{id: id}), do: {:thread, id}
+  defp record_key(%Agent{id: id}), do: {:chat, id}
 
-    counts = %{held: held(), children: %{}, helpers: %{}, delegated: %{}, activity: %{}}
+  defp newest_tucked(threads, chats, fields) do
+    thread_ids = Enum.map(threads, fn {thread, _agent} -> thread.id end)
+    agent_ids = Enum.map(chats, & &1.id)
+    in_threads = from s in Session, where: s.kind == :chat and s.thread_id in ^thread_ids
 
-    for {thread, agent} <- threads,
-        row = thread_row(agent, thread, newest[thread.id], counts),
-        Ontic.Threads.tucked?(thread, row.presence, now),
-        do: Map.merge(row, %{settled_at: thread.settled_at, snoozed_until: thread.snoozed_until})
+    canonical =
+      from s in Session,
+        where: s.kind == :chat and is_nil(s.thread_id) and s.agent_id in ^agent_ids
+
+    for {ids, query, partition} <- [
+          {thread_ids, in_threads, [:thread_id]},
+          {agent_ids, canonical, [:agent_id]}
+        ],
+        ids != [],
+        newest = Repo.newest(query, partition),
+        session <-
+          Repo.all(from s in Session, where: s.id in subquery(newest), select: struct(s, ^fields)),
+        into: %{},
+        do: {key(session), session}
   end
+
+  @inbox_window_hours 48
+
+  @doc "How many hours a quiet thread, or a stuck worker, stays in the inbox."
+  @spec inbox_window_hours() :: pos_integer()
+  def inbox_window_hours, do: @inbox_window_hours
+
+  @doc """
+  Where a row belongs in an inbox that holds the last
+  #{@inbox_window_hours} hours (ontic.web.shell.req.inbox_recency):
+
+    * `:older` - a quiet row (Idle or Off) last active before the window,
+      and not pinned, open, unread, held or with live helpers or workers
+    * `:stale_stuck` - a stuck worker with no pending hold whose session
+      ended before the window
+    * `:inbox` - every other row: a pending hold, a running turn, a recent
+      stuck worker and the chief of staff always stay
+
+  It reads a row of `threads/1` or of `OnticWeb.Live.Shell.threads/0`. A
+  row with project threads under it is as recent as the most recent of them.
+  Options: `:now`, `:hours` and `:open`, the open thread's slug.
+  """
+  @spec recency(map(), keyword()) :: :inbox | :older | :stale_stuck
+  def recency(row, opts \\ []) do
+    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+    cutoff = DateTime.add(now, -Keyword.get(opts, :hours, @inbox_window_hours), :hour)
+
+    cond do
+      holds?(row) ->
+        :inbox
+
+      row.presence == :stuck and row[:ref] != nil ->
+        if before?(stuck_at(row), cutoff), do: :stale_stuck, else: :inbox
+
+      row.presence in [:idle, :off] and not kept?(row, opts[:open]) and
+        before?(row[:last_active_at], cutoff) and
+          Enum.all?(row[:threads] || [], &(recency(&1, opts) == :older)) ->
+        :older
+
+      true ->
+        :inbox
+    end
+  end
+
+  defp holds?(row), do: row.presence == :waiting or (row[:count] || row[:waiting] || 0) > 0
+
+  defp stuck_at(row) do
+    row[:ended_at] || (row[:session] && row.session.ended_at) || row[:last_active_at]
+  end
+
+  defp kept?(row, open) do
+    row.slug in ["chief-of-staff", open] or row[:pinned?] == true or row[:rail_pinned?] == true or
+      row[:unread?] == true or (row[:helpers] || []) != [] or (row[:delegated_count] || 0) > 0
+  end
+
+  defp before?(%DateTime{} = at, cutoff), do: DateTime.compare(at, cutoff) == :lt
+  defp before?(_unknown, _cutoff), do: false
 
   @doc """
   Splits thread rows (or any rows with a slug, a presence and the fields

@@ -5,6 +5,7 @@ defmodule OnticWeb.RailDaysTest do
 
   @moduletag :web_threads
 
+  alias Ontic.Agents.Presence
   alias OnticWeb.RailDays
 
   @now ~U[2026-12-11 18:00:00Z]
@@ -101,5 +102,90 @@ defmodule OnticWeb.RailDaysTest do
 
     all_shown = for day <- all_days, {:row, row} <- day.entries, do: row.slug
     assert length(all_shown) == 62
+  end
+
+  @tag spec: "ontic.web.shell.req.inbox_recency"
+  test "a quiet row leaves the inbox after 48 hours, unless something keeps it" do
+    hours = fn n -> %{last_active_at: DateTime.add(@now, -n, :hour)} end
+    recency = fn row, opts -> Presence.recency(row, [now: @now] ++ opts) end
+    old = row("old", 3)
+
+    assert recency.(old, []) == :older
+    assert recency.(%{old | presence: :idle}, []) == :older
+    assert recency.(row("edge", 0, hours.(48)), []) == :inbox
+    assert recency.(row("past", 0, hours.(49)), []) == :older
+    assert recency.(row("day", 1), hours: 12) == :older
+    assert recency.(old, open: "old") == :inbox
+
+    for kept <- [
+          %{pinned?: true},
+          %{rail_pinned?: true},
+          %{unread?: true},
+          %{count: 1},
+          %{waiting: 1},
+          %{presence: :working},
+          %{presence: :waiting},
+          %{presence: :stuck},
+          %{helpers: [%{slug: "h"}]},
+          %{delegated_count: 2},
+          %{slug: "chief-of-staff"},
+          %{threads: [row("fresh", 0)]}
+        ],
+        do: assert({kept, recency.(Map.merge(old, kept), [])} == {kept, :inbox})
+
+    assert recency.(Map.put(old, :threads, [row("nested", 9)]), []) == :older
+    assert recency.(Map.put(old, :threads, [row("nested", 9)]), open: "nested") == :inbox
+  end
+
+  @tag spec: "ontic.web.shell.req.inbox_recency"
+  test "a worker stuck for over 48 hours is stale unless a hold waits" do
+    recency = &Presence.recency(&1, now: @now)
+
+    stuck = fn days, fields ->
+      row(
+        "bw-1",
+        0,
+        Map.merge(
+          %{ref: "bw-1", presence: :stuck, ended_at: DateTime.add(@now, -days, :day)},
+          fields
+        )
+      )
+    end
+
+    assert recency.(stuck.(3, %{})) == :stale_stuck
+    assert recency.(stuck.(2, %{})) == :inbox
+    assert recency.(stuck.(30, %{count: 1})) == :inbox
+    assert recency.(stuck.(30, %{presence: :waiting, count: 1})) == :inbox
+
+    # A row of Presence.threads/1 carries the session itself.
+    ended = %{ended_at: DateTime.add(@now, -3, :day)}
+
+    assert recency.(row("bw-2", 0, %{ref: "bw-2", presence: :stuck, session: ended})) ==
+             :stale_stuck
+  end
+
+  @tag spec: "ontic.web.shell.req.inbox_recency"
+  test "entries split by recency in their order, a group by its liveliest member" do
+    stale = row("bw-1", 9, %{ref: "bw-1", presence: :stuck})
+
+    entries = [
+      {:row, row("b", 0)},
+      {:row, row("old", 9)},
+      {:row, stale},
+      {:row, row("a", 1)},
+      {:group, %{id: "live", members: [row("c", 9), row("d", 0)]}},
+      {:group, %{id: "stale", members: [row("e", 9), stale]}},
+      {:group, %{id: "quiet", members: [row("f", 9)]}}
+    ]
+
+    names = fn entries ->
+      Enum.map(entries, fn {_kind, entry} -> entry[:slug] || entry.id end)
+    end
+
+    split = RailDays.by_recency(entries, now: @now)
+    assert names.(split.inbox) == ~w(b a live)
+    assert names.(split.older) == ~w(old quiet)
+    assert names.(split.stale_stuck) == ~w(bw-1 stale)
+    assert RailDays.by_recency([]) == %{inbox: [], older: [], stale_stuck: []}
   end
 end

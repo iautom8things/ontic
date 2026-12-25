@@ -11,6 +11,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   alias Ontic.{Attention, FleetStreamAdapter, FleetStub}
   alias Ontic.Fleet.Peer
   alias Ontic.Fleet.Transport.SshTunnel
+  alias Ontic.Ops.HostLoad
   alias OnticWeb.Peer.ReadController
 
   defmodule ShowOnly do
@@ -251,7 +252,49 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     send(pid, :peer_flush)
     assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
 
+    # A new CPU band goes out at once; a load that only moves waits its turn.
+    load =
+      &Phoenix.PubSub.broadcast(
+        Ontic.PubSub,
+        HostLoad.topic(),
+        {:host_load_changed, HostLoad.snapshot({&1, 1.0, 1.0}, 10)}
+      )
+
+    load.(12.0)
+    assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+
+    load.(12.5)
+    load.(13.0)
+    send(pid, {:outbox_queued, "annex"})
+    assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
+    refute_received {:flush_timer, _, _, _}
+    send(pid, :peer_load)
+    assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+
+    # A new band ends the wait of the load before it, so one snapshot is read.
+    load.(13.5)
+    load.(1.0)
+    assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+    send(pid, :peer_load)
+    send(pid, {:outbox_queued, "annex"})
+    assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
+    refute_received {:flush_timer, _, _, _}
+
     Task.shutdown(stream, :brutal_kill)
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "the snapshot carries this machine's CPU load" do
+    assert %{"load1" => nil, "cores" => cores, "band" => "unknown"} =
+             json_response(read("/peer/v1/snapshot"), 200)["host_load"]
+
+    assert cores > 0
   end
 
   @tag spec: "ontic.platform.fleet_transport"

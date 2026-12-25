@@ -90,6 +90,8 @@ defmodule Ontic.Application do
       # reads still stuck past theirs.
       {Task.Supervisor, name: Ontic.Ops.Disk.Tasks},
       Ontic.Ops.Disk,
+      # This machine's CPU load, read every 10 s where background work runs.
+      {Ontic.Ops.HostLoad, poll: background?},
       {Task.Supervisor, name: Ontic.Usage.Tasks},
       Ontic.Usage,
       Ontic.Archive.IndexCache,

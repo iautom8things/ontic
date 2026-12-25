@@ -512,7 +512,10 @@ defmodule Ontic.Runtime.RecoveryTest do
     assert {:error, :deploy_verifying} = Runtime.start_session(s.pm)
 
     # Peer/system message while held queues into the held session row instead of failing or starting another
+    # and brings a settled chat back
+    {:ok, _settled} = Ontic.Agents.settle(s.pm)
     assert :ok = Runtime.send_system(row.id, "Queued while verifying", "hold decision")
+    assert Repo.reload!(s.pm).settled_at == nil
 
     # Transition state.json to finished/verified
     verified =
