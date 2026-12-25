@@ -26,6 +26,9 @@ defmodule Ontic.Evals.Grader do
   grades Codex, Antigravity and Grok answers at turn end; Claude answers
   wait for the owner (ontic.evals.claude_graded_by_owner).
   """
+  import Ecto.Query, only: [from: 2, recursive_ctes: 2, union: 2, with_cte: 3]
+
+  alias Ontic.Ontology.{Fact, FactSource}
   alias Ontic.Repo
 
   @type result :: %{
@@ -93,22 +96,26 @@ defmodule Ontic.Evals.Grader do
   def lineage_source_ids([]), do: []
 
   def lineage_source_ids(refs) do
-    %{rows: rows} =
-      Repo.query!(
-        """
-        WITH RECURSIVE lineage(id, depth) AS (
-          SELECT corrected_from_id, 1 FROM facts
-          WHERE ref = ANY($1) AND corrected_from_id IS NOT NULL
-          UNION
-          SELECT f.corrected_from_id, l.depth + 1 FROM facts f
-          JOIN lineage l ON f.id = l.id
-          WHERE f.corrected_from_id IS NOT NULL AND l.depth < $2
-        )
-        SELECT DISTINCT fs.source_id FROM fact_sources fs JOIN lineage l ON fs.fact_id = l.id
-        """,
-        [refs, @max_lineage]
-      )
+    first =
+      from f in Fact,
+        where: f.ref in ^refs and not is_nil(f.corrected_from_id),
+        select: %{id: f.corrected_from_id, depth: 1}
 
-    for [id] <- rows, do: Ecto.UUID.cast!(id)
+    earlier =
+      from f in Fact,
+        join: l in "lineage",
+        on: f.id == l.id,
+        where: not is_nil(f.corrected_from_id) and l.depth < ^@max_lineage,
+        select: %{id: f.corrected_from_id, depth: l.depth + 1}
+
+    from(fs in FactSource,
+      join: l in "lineage",
+      on: fs.fact_id == l.id,
+      distinct: true,
+      select: fs.source_id
+    )
+    |> recursive_ctes(true)
+    |> with_cte("lineage", as: ^union(first, ^earlier))
+    |> Repo.all()
   end
 end

@@ -26,6 +26,7 @@ defmodule Ontic.Turns do
   artifacts; the session broadcasts it as the turn's report.
   """
   import Ecto.Query, only: [from: 2, dynamic: 2]
+  import Ontic.Repo.Dialect, only: [json_has: 2]
 
   alias Ontic.{Agents, Artifacts, Ontology, Repo, Tools}
   alias Ontic.Artifacts.Capture
@@ -359,7 +360,7 @@ defmodule Ontic.Turns do
     locator
     |> Enum.filter(fn {_key, value} -> is_binary(value) end)
     |> Enum.map(fn {key, value} ->
-      dynamic([n], fragment("? @> ?", n.props, type(^%{key => value}, :map)))
+      dynamic([n], json_has(n.props, type(^%{key => value}, :map)))
     end)
     |> Enum.reduce(nil, fn
       match, nil -> match

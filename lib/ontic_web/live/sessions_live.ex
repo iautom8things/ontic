@@ -22,11 +22,13 @@ defmodule OnticWeb.SessionsLive do
   use OnticWeb, :live_view
 
   import Ecto.Query, only: [from: 2, dynamic: 1, dynamic: 2]
+  import Ontic.Repo.Dialect, only: [boolean: 1]
   import Ontic.Compat.LegacyOwner, only: [ended_by_owner?: 1]
   import OnticWeb.SessionComponents, only: [reasons: 0, session_row: 1]
   import OnticWeb.ShellComponents, only: [focus_note: 1, page_head: 1, settings_page: 1]
 
   alias Ontic.{Agents, ExternalSessions, Projects, Repo, Stamp, Workers}
+  alias Ontic.Ontology.JSON
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Compat.LegacyOwner
   alias Ontic.ExternalSessions.Attach
@@ -530,9 +532,11 @@ defmodule OnticWeb.SessionsLive do
              :ended_at,
              :end_reason
            ]), a, v.n,
-           {fragment("COALESCE(? <> '{}'::jsonb, FALSE)", s.usage),
-            fragment("?->'input'", s.usage), fragment("?->'output'", s.usage),
-            fragment("?->'cache_read'", s.usage), fragment("?->'cache_write'", s.usage)}}
+           {boolean(coalesce(s.usage != ^%{}, false)),
+            type(fragment("(?->'input')", s.usage), JSON),
+            type(fragment("(?->'output')", s.usage), JSON),
+            type(fragment("(?->'cache_read')", s.usage), JSON),
+            type(fragment("(?->'cache_write')", s.usage), JSON)}}
 
     {found, extra} = query |> Repo.all() |> Enum.split(@page_size)
 

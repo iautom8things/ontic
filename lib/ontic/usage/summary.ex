@@ -14,6 +14,7 @@ defmodule Ontic.Usage.Summary do
   """
 
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [json_number: 2]
 
   alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Projects.Project
@@ -69,15 +70,15 @@ defmodule Ontic.Usage.Summary do
     }
   end
 
-  defmacrop usage(turn, key) do
+  defmacrop usage(turn, key), do: quote(do: json_number(unquote(turn).usage, unquote(key)))
+
+  # Whether the harness wrote any token count, whatever its value.
+  defmacrop reported(turn) do
     quote do
-      fragment(
-        "CASE WHEN jsonb_typeof(?->?) = 'number' THEN (?->>?)::numeric END",
-        unquote(turn).usage,
-        unquote(key),
-        unquote(turn).usage,
-        unquote(key)
-      )
+      fragment("(?->'input' IS NOT NULL)", unquote(turn).usage) or
+        fragment("(?->'output' IS NOT NULL)", unquote(turn).usage) or
+        fragment("(?->'cache_read' IS NOT NULL)", unquote(turn).usage) or
+        fragment("(?->'cache_write' IS NOT NULL)", unquote(turn).usage)
     end
   end
 
@@ -114,14 +115,7 @@ defmodule Ontic.Usage.Summary do
         cache_write: sum(usage(t, "cache_write")),
         output: sum(usage(t, "output")),
         cost_usd: sum(usage(t, "cost_usd")),
-        reported:
-          filter(
-            count(t.id),
-            fragment(
-              "jsonb_exists_any(?, ARRAY['input', 'output', 'cache_read', 'cache_write'])",
-              t.usage
-            )
-          )
+        reported: filter(count(t.id), reported(t))
       }
     )
     |> Repo.all()
@@ -133,7 +127,7 @@ defmodule Ontic.Usage.Summary do
       left_join: p in Project,
       on: p.id == s.project_id,
       group_by: [s.project_id, p.slug, p.name, p.domain],
-      order_by: [desc: sum(tokens(t)), asc: p.name],
+      order_by: [desc: sum(tokens(t)), asc_nulls_last: p.name],
       limit: @top_projects,
       select: %{
         slug: p.slug,
@@ -146,14 +140,7 @@ defmodule Ontic.Usage.Summary do
         cache_write: sum(usage(t, "cache_write")),
         output: sum(usage(t, "output")),
         cost_usd: sum(usage(t, "cost_usd")),
-        reported:
-          filter(
-            count(t.id),
-            fragment(
-              "jsonb_exists_any(?, ARRAY['input', 'output', 'cache_read', 'cache_write'])",
-              t.usage
-            )
-          )
+        reported: filter(count(t.id), reported(t))
       }
     )
     |> Repo.all()

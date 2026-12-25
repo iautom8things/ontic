@@ -19,6 +19,7 @@ defmodule OnticWeb.PrWatchView do
   """
 
   import Ecto.Query, only: [from: 2, dynamic: 2, subquery: 1, where: 3]
+  import Ontic.Repo.Dialect, only: [json_drop: 2]
 
   alias Ontic.{Diagnose, Instances, PrWatcher, Repo, Workers}
   alias Ontic.Agents.{Agent, Icon, Version}
@@ -504,7 +505,7 @@ defmodule OnticWeb.PrWatchView do
         mergeable: w.mergeable,
         wake_on: w.wake_on,
         events: w.events,
-        details: fragment("coalesce(?, '{}'::jsonb) - 'checks'", w.details),
+        details: type(json_drop(coalesce(w.details, type(^%{}, :map)), "checks"), :map),
         last_checked_at: w.last_checked_at,
         last_succeeded_at: w.last_succeeded_at,
         state_changed_at: w.state_changed_at,

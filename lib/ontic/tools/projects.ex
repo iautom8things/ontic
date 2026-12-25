@@ -233,7 +233,7 @@ defmodule Ontic.Tools.Projects do
     Repo.one(
       from i in Item,
         join: r in "change_rows",
-        on: r.row_id == fragment("?::text", i.id) and r.table_name == "pending_items",
+        on: r.row_id == type(i.id, :string) and r.table_name == "pending_items",
         where: r.change_id in type(^ids, {:array, Ecto.UUID}) and i.kind == :agent_changed,
         limit: 1
     )

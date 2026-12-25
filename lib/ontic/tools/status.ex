@@ -31,6 +31,7 @@ defmodule Ontic.Tools.Status do
   @behaviour Ontic.Tools
 
   import Ecto.Query, only: [from: 2, select: 3, subquery: 1, union_all: 2]
+  import Ontic.Repo.Dialect, only: [json_each: 1, json_items: 1, uuid?: 1]
   import Ontic.Tools.Schema
 
   alias Ontic.{Agents, Holds, Instances, Projects, Repo, ThreadGroups, Threads}
@@ -1070,7 +1071,7 @@ defmodule Ontic.Tools.Status do
 
   ## Rendering
 
-  defp order(query, field), do: from(r in query, order_by: [asc: field(r, ^field)])
+  defp order(query, field), do: from(r in query, order_by: [asc_nulls_last: field(r, ^field)])
 
   defp session(%Session{} = s) do
     %{
@@ -1115,10 +1116,10 @@ defmodule Ontic.Tools.Status do
     quote do
       type(
         fragment(
-          "CASE WHEN ? = ? THEN ?::uuid END",
+          "CASE WHEN ? = ? THEN ? END",
           unquote(row).table_name,
           unquote(table),
-          unquote(row).row_id
+          type(unquote(row).row_id, Ecto.UUID)
         ),
         Ecto.UUID
       )
@@ -1126,8 +1127,6 @@ defmodule Ontic.Tools.Status do
   end
 
   @fact_keys ["fact_id", "fact_a_id", "fact_b_id", "previous_fact_id"]
-
-  @uuid "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
   # The facts the changes in `window`, a query of change ids, are about, as
   # %{change_id, id}: those they wrote, and those named by the source links,
@@ -1164,23 +1163,13 @@ defmodule Ontic.Tools.Status do
       from(r in rows,
         join: i in Item,
         on: i.id == key(r, "pending_items"),
-        join: e in fragment("jsonb_each(?)", i.refs),
+        join: e in json_each(i.refs),
         on: e.key in ^["fact_ids" | @fact_keys],
-        join:
-          v in fragment(
-            """
-            jsonb_array_elements_text(
-              CASE jsonb_typeof(?) WHEN 'array' THEN ? ELSE jsonb_build_array(?) END
-            )
-            """,
-            e.value,
-            e.value,
-            e.value
-          ),
-        on: fragment("? ~* ?", v.value, @uuid),
+        join: v in json_items(e.value),
+        on: uuid?(v.value),
         select: %{
           change_id: type(r.change_id, Ecto.UUID),
-          id: type(fragment("?::uuid", v.value), Ecto.UUID)
+          id: type(v.value, Ecto.UUID)
         }
       )
 
