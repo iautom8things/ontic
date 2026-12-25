@@ -142,7 +142,8 @@ jobs:
         run: >-
           mix test --max-cases 4 --slowest 10
           --only agents --only attention --only backfill --only bw
-          --only context --only domains --only evals --only holds
-          --only ledger --only lint --only look --only mcpd
-          --only ontology --only ops --only projects --only repos
-          --only secrets --only tools
+          --only context --only domains --only evals --only harness
+          --only holds --only ledger --only lint --only look
+          --only mcpd --only ontology --only ops --only projects
+          --only repos --only runtime --only secrets --only tools
+          --only web_platform --only web_threads

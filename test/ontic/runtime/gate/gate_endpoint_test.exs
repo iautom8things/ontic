@@ -264,10 +264,12 @@ defmodule Ontic.Runtime.Gate.GateEndpointTest do
     [item] = Pending.open_for(:hold, "hold_id", hold.id)
     assert item.refs["hold"] == hold.ref
 
-    %{rows: changes} =
-      Repo.query!(
-        "SELECT DISTINCT change_id FROM change_rows WHERE row_id = ANY($1)",
-        [[hold.id, item.id]]
+    changes =
+      Repo.all(
+        from r in "change_rows",
+          where: r.row_id in ^[hold.id, item.id],
+          distinct: true,
+          select: r.change_id
       )
 
     assert length(changes) == 1

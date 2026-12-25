@@ -32,18 +32,7 @@ defmodule Ontic.Runtime.HandoffCanaryTest do
     })
   end
 
-  defp tables_holding(text) do
-    "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
-    |> Repo.query!()
-    |> Map.fetch!(:rows)
-    |> List.flatten()
-    |> Enum.filter(fn table ->
-      %{rows: [[n]]} =
-        Repo.query!(~s|SELECT count(*) FROM "#{table}" t WHERE t::text LIKE $1|, ["%#{text}%"])
-
-      n > 0
-    end)
-  end
+  defp tables_holding(text), do: for({table, rows} <- table_texts(), rows =~ text, do: table)
 
   setup do
     # Leave headroom above the 300 ms production cap under partitioned gates.

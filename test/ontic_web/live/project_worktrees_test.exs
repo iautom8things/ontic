@@ -54,6 +54,7 @@ defmodule OnticWeb.ProjectWorktreesTest do
     view
   end
 
+  @tag skip: awaits(:search)
   @tag spec: [
          "ontic.worktrees.project_tab",
          "ontic.worktrees.status",

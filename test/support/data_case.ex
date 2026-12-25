@@ -60,6 +60,35 @@ defmodule Ontic.DataCase do
     end
   end
 
+  @doc "Runs `fun` on the committed seeds, outside the test's sandbox, as an `on_exit` that resets a global."
+  if @db == :sqlite do
+    def committed(fun), do: isolated(fun)
+
+    defp tables, do: "SELECT name FROM sqlite_schema WHERE type = 'table'"
+
+    defp row_texts(table) do
+      for row <- Ontic.Repo.query!(~s(SELECT * FROM "#{table}")).rows,
+          do: inspect(row, limit: :infinity, printable_limit: :infinity)
+    end
+  else
+    def committed(fun), do: Ecto.Adapters.SQL.Sandbox.unboxed_run(Ontic.Repo, fun)
+
+    defp tables, do: "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+
+    defp row_texts(table),
+      do: List.flatten(Ontic.Repo.query!(~s(SELECT t::text FROM "#{table}" t)).rows)
+  end
+
+  @doc "Every table's rows as one text, for a test that looks for a text or a write anywhere."
+  @spec table_texts() :: %{String.t() => String.t()}
+  def table_texts do
+    [_ | _] = rows = Ontic.Repo.query!(tables()).rows
+
+    for [table] <- rows,
+        into: %{},
+        do: {table, table |> row_texts() |> Enum.sort() |> Enum.join("|")}
+  end
+
   @doc """
   Sets up the sandbox based on the test tags. A test that is not async
   stops every live session before its sandbox goes, wherever the session

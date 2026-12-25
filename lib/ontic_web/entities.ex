@@ -116,7 +116,11 @@ defmodule OnticWeb.Entities do
         name: a.name,
         project_id: coalesce(p.id, l.id),
         domain: coalesce(p.domain, coalesce(l.domain, d.domain)),
-        space_id: fragment("CASE WHEN ? IS NULL THEN ? ELSE ? END", p.id, l.space_id, p.space_id),
+        space_id:
+          type(
+            fragment("CASE WHEN ? IS NULL THEN ? ELSE ? END", p.id, l.space_id, p.space_id),
+            :binary_id
+          ),
         icon_shape: a.icon_shape,
         icon_hue: a.icon_hue
       }

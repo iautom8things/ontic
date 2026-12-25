@@ -1027,6 +1027,7 @@ defmodule Ontic.Harness.CodexTest do
     say!(id, "m-1", "Clean the build.")
     await_event(id, {:approval_requested, %{request_id: 42}})
     [hold] = holds(:ask)
+    assert OnticWeb.ThreadLive.Thread.ask(id, 42).id == hold.id
 
     :ok = Runtime.stop_turn(id)
     await_event(id, {:turn_done, %{stop: :cancelled}})

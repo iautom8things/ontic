@@ -1,11 +1,10 @@
 defmodule Ontic.Workers.TruthChecksCommitTest do
-  # async: false -- scratch migrations compile the same modules as other migration tests.
-  use ExUnit.Case, async: false
+  # async: false -- migrates an isolated database for independent committing connections
+  use Ontic.DataCase, async: false
   @moduletag :workers
   @moduletag :tmp_dir
-  import Ontic.RuntimeCase, only: [eventually: 1]
   import Ontic.ToolsHelpers, only: [put_env: 2]
-  alias Ontic.{Holds, Ontology, Repo}
+  alias Ontic.{Holds, LockWait, Ontology}
   alias Ontic.Ontology.{TruthImport, TruthSnapshot}
   alias Ontic.Workers.{Apply, Preflight}
 
@@ -28,7 +27,7 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
     File.write!(file, "before\n")
     {_, 0} = System.cmd("git", ~w(init -q), cd: dir)
     {_, 0} = System.cmd("git", ~w(add frozen), cd: dir)
-    repo = committed_repo!()
+    repo = LockWait.start!()
     s = Ontic.ToolsHelpers.seed!()
 
     session =
@@ -101,7 +100,7 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
   @tag spec: "ontic.ontology.req.project_decision_writes"
   @tag timeout: 120_000
   test "signed import waits before taking project foreign keys and rejects a changed destination" do
-    repo = committed_repo!()
+    repo = LockWait.start!()
     Ontic.ToolsHelpers.seed!()
     {:ok, target} = Ontic.Projects.create(:owner, %{name: Ecto.UUID.generate(), domain: :work})
     {:ok, sender} = Ontic.Projects.create(:owner, %{name: Ecto.UUID.generate(), domain: :work})
@@ -142,9 +141,12 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
                importer =
                  blocked_task(repo, fn -> TruthImport.receive_snapshot(target, bytes, public) end)
 
-               Repo.query!("SELECT id FROM projects WHERE id = $1 FOR UPDATE NOWAIT", [
-                 Ecto.UUID.dump!(target.id)
-               ])
+               assert [_unlocked] =
+                        Repo.all(
+                          from p in Ontic.Projects.Project,
+                            where: p.id == ^target.id,
+                            lock: "FOR UPDATE SKIP LOCKED"
+                        )
 
                assert {:ok, _} =
                         Ontic.Projects.update(:owner, target, %{
@@ -163,7 +165,7 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
   @tag spec: "ontic.ontology.req.project_decision_writes"
   @tag timeout: 120_000
   test "after waiting for the owner, creation resolves a unique alias in the committed domain" do
-    repo = committed_repo!()
+    repo = LockWait.start!()
     Ontic.ToolsHelpers.seed!()
 
     {:ok, owner} =
@@ -198,25 +200,6 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
     refute Ontology.node_named("decision", nickname, domain: :work, aliases: false)
   end
 
-  defp committed_repo! do
-    database = "ontic_patch_" <> String.replace(Ecto.UUID.generate(), "-", "")
-
-    config =
-      Keyword.merge(Repo.config(),
-        database: database,
-        pool: DBConnection.ConnectionPool,
-        pool_size: 4
-      )
-
-    adapter = Repo.__adapter__()
-    :ok = adapter.storage_up(config)
-    on_exit(fn -> :ok = adapter.storage_down(config) end)
-    repo = start_supervised!({Repo, Keyword.put(config, :name, nil)})
-    Ecto.Migrator.run(Repo, :up, all: true, dynamic_repo: repo, log: false)
-    Repo.put_dynamic_repo(repo)
-    repo
-  end
-
   defp blocked_writer(repo, hold, file, write) do
     blocked_task(repo, fn ->
       assert Holds.get(hold).used_at
@@ -226,27 +209,7 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
   end
 
   defp blocked_task(repo, fun) do
-    parent = self()
-
-    task =
-      Task.async(fn ->
-        Repo.put_dynamic_repo(repo)
-
-        Repo.checkout(fn ->
-          [[pid]] = Repo.query!("SELECT pg_backend_pid()").rows
-          send(parent, {:writer_backend, pid})
-          fun.()
-        end)
-      end)
-
-    assert_receive {:writer_backend, pid}
-
-    assert eventually(fn ->
-             Repo.query!("SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", [pid]).rows == [
-               [true]
-             ]
-           end)
-
+    {task, _backend} = LockWait.waiting(repo, LockWait.backend(), fun)
     task
   end
 end

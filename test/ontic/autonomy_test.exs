@@ -4,6 +4,7 @@ defmodule Ontic.AutonomyTest do
   @moduletag :runtime
   @moduletag spec: "ontic.domains.req.autonomy_grants"
 
+  import Ontic.Repo.Dialect, only: [matches: 2]
   import Ontic.ToolsHelpers, only: [session!: 2, ctx: 1, use_secrets: 1]
 
   alias Ontic.{Agents, Autonomy, Projects, Repo, Schedules, Tools}
@@ -366,7 +367,7 @@ defmodule Ontic.AutonomyTest do
                from c in Change,
                  where:
                    c.session_id == ^session.id and
-                     ilike(c.reason, "%Autonomous MCP write: slack.slack_post_message%")
+                     matches(c.reason, "%Autonomous MCP write: slack.slack_post_message%")
              )
 
       # Top-level post still goes to outbox when only slack_reply is granted.

@@ -310,19 +310,8 @@ defmodule Ontic.Runtime.RuntimeTest do
 
       markers = ~w(CANARY-BODY-IN CANARY-TRACE CANARY-BODY-OUT ZEBRA-31 OKAPI-77 QUOKKA)
 
-      columns =
-        Repo.query!("""
-        SELECT table_name, column_name FROM information_schema.columns
-        WHERE table_schema = 'public' AND data_type IN ('text', 'character varying', 'jsonb', 'json', 'ARRAY')
-        """).rows
-
       found =
-        for [table, column] <- columns,
-            marker <- markers,
-            sql = "SELECT count(*) FROM \"#{table}\" WHERE \"#{column}\"::text LIKE $1",
-            %{rows: [[n]]} = Repo.query!(sql, ["%#{marker}%"]),
-            n > 0,
-            do: {table, column, marker}
+        for {table, rows} <- table_texts(), marker <- markers, rows =~ marker, do: {table, marker}
 
       assert found == []
 
