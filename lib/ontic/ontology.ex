@@ -94,7 +94,7 @@ defmodule Ontic.Ontology do
   combined or merged, records a change of belief and is in no snapshot.
   """
   import Ecto.Query
-  import Ontic.Repo.Dialect, only: [boolean: 1, greatest: 2, least: 2, list_of: 3, starts_with: 2]
+  import Ontic.Repo.Dialect, only: [boolean: 1, list_of: 3, starts_with: 2]
 
   alias Ontic.{Instances, Ledger, Pending, People, PrWatcher, Repo}
 
@@ -126,6 +126,8 @@ defmodule Ontic.Ontology do
           optional(:observed_at) => DateTime.t(),
           optional(:excerpt) => String.t()
         }
+
+  @db Application.compile_env(:ontic, :db, :postgres)
 
   @neighbor_cap 12
   @neighbor_max 500
@@ -461,7 +463,29 @@ defmodule Ontic.Ontology do
   """
   @spec near_matches(keyword()) :: [%{a: Node.t(), b: Node.t(), similarity: float()}]
   def near_matches(opts \\ []) do
-    pairs =
+    Repo.all(
+      from p in subquery(near_pairs(opts)),
+        join: a in Node,
+        on: a.id == p.lo,
+        join: b in Node,
+        on: b.id == p.hi,
+        left_join: r in MergeRejection,
+        on: r.node_a_id == p.lo and r.node_b_id == p.hi,
+        where: is_nil(r.id),
+        order_by: [desc: p.similarity, asc: p.lo, asc: p.hi],
+        limit: ^Keyword.get(opts, :limit, @near_match_limit),
+        select: %{a: a, b: b, similarity: p.similarity}
+    )
+  end
+
+  if @db == :sqlite do
+    alias Ontic.Search.Sqlite
+
+    defp near_pairs(opts), do: Node |> near_scope(opts) |> Sqlite.near_pairs()
+  else
+    defp near_pairs(opts) do
+      import Ontic.Repo.Dialect, only: [greatest: 2, least: 2]
+
       from(a in Node,
         join: b in Node,
         on:
@@ -476,20 +500,7 @@ defmodule Ontic.Ontology do
         }
       )
       |> near_scope(opts)
-
-    Repo.all(
-      from p in subquery(pairs),
-        join: a in Node,
-        on: a.id == p.lo,
-        join: b in Node,
-        on: b.id == p.hi,
-        left_join: r in MergeRejection,
-        on: r.node_a_id == p.lo and r.node_b_id == p.hi,
-        where: is_nil(r.id),
-        order_by: [desc: p.similarity, asc: p.lo, asc: p.hi],
-        limit: ^Keyword.get(opts, :limit, @near_match_limit),
-        select: %{a: a, b: b, similarity: p.similarity}
-    )
+    end
   end
 
   defp near_scope(query, opts) do
@@ -4322,9 +4333,9 @@ defmodule Ontic.Ontology do
     {nodes, more_nodes} =
       if Enum.any?([:predicate, :status, :subject], &opts[&1]),
         do: {[], 0},
-        else: page(node_matches(q, scope, opts), limit)
+        else: node_page(node_matches(scope, opts), q, limit)
 
-    {facts, more_facts} = page(fact_matches(q, scope, opts), limit, &fact_page/1)
+    {facts, more_facts} = fact_page(fact_matches(scope, opts), q, scope, limit)
     facts = attach_source_gone(facts, scope.personal)
 
     %{nodes: nodes, facts: facts, more: %{nodes: more_nodes, facts: more_facts}}
@@ -4342,40 +4353,120 @@ defmodule Ontic.Ontology do
     {rows, more}
   end
 
-  defp fact_page(query), do: preload(query, [:subject, :object_node])
+  defp node_page(query, "", limit),
+    do: query |> order_by([node: n], desc: n.inserted_at) |> page(limit)
 
-  defp node_matches(q, scope, opts) do
+  defp node_page(query, q, limit), do: matching_nodes(query, q, limit)
+
+  defp fact_page(query, "", _scope, limit),
+    do:
+      query |> order_by([fact: f], desc: f.inserted_at, asc: f.ref) |> page(limit, &with_nodes/1)
+
+  defp fact_page(query, q, scope, limit), do: matching_facts(query, q, scope, limit)
+
+  if @db == :sqlite do
+    alias Ontic.Search.Sqlite
+
+    defp matching_nodes(query, q, limit), do: Sqlite.nodes(query, q, limit)
+
+    # A Work search can match excerpts only through an explicit Work project.
+    defp matching_facts(query, q, scope, limit) do
+      sources = visible_sources(if scope.personal, do: :personal, else: :work)
+      Sqlite.facts(query, q, limit, sources, &with_nodes/1)
+    end
+  else
+    defp matching_nodes(query, q, limit), do: page(node_text(query, q), limit)
+
+    defp matching_facts(query, q, scope, limit),
+      do: page(fact_text(query, q, scope), limit, &with_nodes/1)
+
+    defp node_text(query, q) do
+      key = Node.normalize(q)
+      like = like(key)
+
+      from [node: n] in query,
+        where:
+          fragment(
+            "to_tsvector('simple', ontic_node_search_text(?, ?)) @@ plainto_tsquery('simple', ?)",
+            n.name,
+            n.alias_keys,
+            ^q
+          ) or fragment("? <% ?", ^key, n.name_key) or ilike(n.name_key, ^like) or
+            fragment("EXISTS (SELECT 1 FROM unnest(?) a WHERE a LIKE ?)", n.alias_keys, ^like),
+        order_by: [
+          desc: fragment("word_similarity(?, ?)", ^key, n.name_key),
+          desc: n.inserted_at
+        ]
+    end
+
+    defp fact_text(query, q, scope) do
+      key = Node.normalize(q)
+      like = like(key)
+
+      words =
+        dynamic(
+          [fact: f, subject: s, object: o],
+          fragment(
+            "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
+            f.value_text,
+            ^q
+          ) or fragment("? <% ?", ^key, f.value_text) or ilike(f.value_text, ^like) or
+            fragment(
+              "to_tsvector('simple', ontic_node_search_text(?, ?)) @@ plainto_tsquery('simple', ?)",
+              s.name,
+              s.alias_keys,
+              ^q
+            ) or
+            fragment(
+              "to_tsvector('simple', ontic_node_search_text(?, ?)) @@ plainto_tsquery('simple', ?)",
+              o.name,
+              o.alias_keys,
+              ^q
+            )
+        )
+
+      from [fact: f] in query,
+        where: ^dynamic(^words or ^cited_excerpt(q, scope)),
+        order_by: [
+          desc: fragment("word_similarity(?, coalesce(?, ''))", ^key, f.value_text),
+          desc: f.inserted_at,
+          asc: f.ref
+        ]
+    end
+
+    # A Work search can match excerpts only through an explicit Work project.
+    defp cited_excerpt(q, scope) do
+      dynamic(
+        [fact: f],
+        fragment(
+          """
+          EXISTS (SELECT 1 FROM fact_sources fs
+            JOIN sources so ON so.id = fs.source_id
+            LEFT JOIN projects sp ON sp.id = so.project_id
+            WHERE fs.fact_id = ?
+              AND to_tsvector('simple', coalesce(fs.excerpt, '')) @@ plainto_tsquery('simple', ?)
+              AND (? OR sp.domain = 'work'))
+          """,
+          f.id,
+          ^q,
+          ^scope.personal
+        )
+      )
+    end
+
+    defp like(key), do: "%" <> String.replace(key, ~w(\\ % _), &("\\" <> &1)) <> "%"
+  end
+
+  defp with_nodes(query), do: preload(query, [:subject, :object_node])
+
+  defp node_matches(scope, opts) do
     visible_nodes(scope)
     |> filter_by(:kind_key, opts[:kind])
     |> filter_by(:domain, domain_atom(opts[:domain]))
     |> filter_by(:project_id, opts[:project_id])
-    |> node_text(q)
   end
 
-  defp node_text(query, "") do
-    order_by(query, [node: n], desc: n.inserted_at)
-  end
-
-  defp node_text(query, q) do
-    key = Node.normalize(q)
-    like = like(key)
-
-    from [node: n] in query,
-      where:
-        fragment(
-          "to_tsvector('simple', ontic_node_search_text(?, ?)) @@ plainto_tsquery('simple', ?)",
-          n.name,
-          n.alias_keys,
-          ^q
-        ) or fragment("? <% ?", ^key, n.name_key) or ilike(n.name_key, ^like) or
-          fragment("EXISTS (SELECT 1 FROM unnest(?) a WHERE a LIKE ?)", n.alias_keys, ^like),
-      order_by: [
-        desc: fragment("word_similarity(?, ?)", ^key, n.name_key),
-        desc: n.inserted_at
-      ]
-  end
-
-  defp fact_matches(q, scope, opts) do
+  defp fact_matches(scope, opts) do
     visible_facts(scope, opts[:as_of])
     |> fact_history(opts)
     |> filter_by(:predicate, opts[:predicate])
@@ -4384,7 +4475,6 @@ defmodule Ontic.Ontology do
     |> filter_by(:project_id, opts[:project_id])
     |> filter_subject(:kind_key, opts[:kind])
     |> filter_subject(:domain, domain_atom(opts[:domain]))
-    |> fact_text(q, scope)
   end
 
   # A status filter or a time asks for replaced facts, so neither leaves
@@ -4394,67 +4484,6 @@ defmodule Ontic.Ontology do
       do: at_time(query, opts[:valid_at]),
       else: history(query, opts)
   end
-
-  defp fact_text(query, "", _scope) do
-    order_by(query, [fact: f], desc: f.inserted_at, asc: f.ref)
-  end
-
-  defp fact_text(query, q, scope) do
-    key = Node.normalize(q)
-    like = like(key)
-
-    words =
-      dynamic(
-        [fact: f, subject: s, object: o],
-        fragment(
-          "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-          f.value_text,
-          ^q
-        ) or fragment("? <% ?", ^key, f.value_text) or ilike(f.value_text, ^like) or
-          fragment(
-            "to_tsvector('simple', ontic_node_search_text(?, ?)) @@ plainto_tsquery('simple', ?)",
-            s.name,
-            s.alias_keys,
-            ^q
-          ) or
-          fragment(
-            "to_tsvector('simple', ontic_node_search_text(?, ?)) @@ plainto_tsquery('simple', ?)",
-            o.name,
-            o.alias_keys,
-            ^q
-          )
-      )
-
-    from [fact: f] in query,
-      where: ^dynamic(^words or ^cited_excerpt(q, scope)),
-      order_by: [
-        desc: fragment("word_similarity(?, coalesce(?, ''))", ^key, f.value_text),
-        desc: f.inserted_at,
-        asc: f.ref
-      ]
-  end
-
-  # A Work search can match excerpts only through an explicit Work project.
-  defp cited_excerpt(q, scope) do
-    dynamic(
-      [fact: f],
-      fragment(
-        """
-        EXISTS (SELECT 1 FROM fact_sources fs
-          JOIN sources so ON so.id = fs.source_id
-          LEFT JOIN projects sp ON sp.id = so.project_id
-          WHERE fs.fact_id = ?
-            AND to_tsvector('simple', coalesce(fs.excerpt, '')) @@ plainto_tsquery('simple', ?)
-            AND (? OR sp.domain = 'work'))
-        """,
-        f.id,
-        ^q,
-        ^scope.personal
-      )
-    )
-  end
-
-  defp like(key), do: "%" <> String.replace(key, ~w(\\ % _), &("\\" <> &1)) <> "%"
 
   # Standing facts only, unless the caller asks for history.
   defp history(query, opts) do

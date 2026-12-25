@@ -27,6 +27,8 @@ defmodule Ontic.Ledger.Triggers do
   with `recursive_triggers` on, so every connection that writes sets it.
   """
 
+  alias Ontic.Search.Index
+
   @audited %{
     "accounts" => [],
     "agent_versions" => [refuse_updates: true],
@@ -123,12 +125,15 @@ defmodule Ontic.Ledger.Triggers do
   @spec append_only() :: [String.t()]
   def append_only, do: @append_only
 
-  @doc "Drops every trigger and makes them again from the tables as they are."
+  @doc """
+  Drops the ledger's triggers and makes them again from the tables as they are,
+  then brings the search tables up to date (`Ontic.Search.Index.refresh!/1`).
+  """
   @spec refresh!(Ecto.Repo.t()) :: :ok
   def refresh!(repo) do
     {:ok, :ok} =
       repo.transaction(fn ->
-        drop_all!(repo)
+        for name <- present(repo), not search?(name), do: drop_one!(repo, name)
         for {table, opts} <- @audited, do: audit!(repo, table, opts)
 
         for table <- @append_only,
@@ -136,6 +141,7 @@ defmodule Ontic.Ledger.Triggers do
             do: create!(repo, refuse(table, operation, "ontic_append_only"))
 
         Enum.each(privacy(), &create!(repo, &1))
+        Index.refresh!(repo)
       end)
 
     :ok
@@ -152,17 +158,18 @@ defmodule Ontic.Ledger.Triggers do
     foreign_keys_off?(repo) ||
       raise "only mix ecto.migrate or Ontic.Release.migrate/0 may drop the triggers"
 
-    drop_all!(repo)
+    Enum.each(present(repo), &drop_one!(repo, &1))
   end
 
   @doc "Whether the connection is one a migration may build a table again on."
   @spec foreign_keys_off?(Ecto.Repo.t()) :: boolean()
   def foreign_keys_off?(repo), do: repo.query!("PRAGMA foreign_keys").rows == [[0]]
 
-  defp drop_all!(repo) do
-    for name <- present(repo), do: create!(repo, ~s(DROP TRIGGER "#{name}"))
-    :ok
-  end
+  defp drop_one!(repo, name), do: create!(repo, ~s(DROP TRIGGER "#{name}"))
+
+  # Ontic.Search.Index makes those again only when they changed, since that also
+  # fills its tables.
+  defp search?(name), do: String.starts_with?(name, "search_")
 
   defp present(repo),
     do: List.flatten(repo.query!("SELECT name FROM sqlite_master WHERE type = 'trigger'").rows)

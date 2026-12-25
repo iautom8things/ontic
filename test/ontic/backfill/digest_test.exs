@@ -76,7 +76,6 @@ defmodule Ontic.Backfill.DigestTest do
     started_run!(triage)
   end
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.backfill.digest_contents"
   @tag spec: "ontic.backfill.scn.digest_counts"
   @tag spec: "ontic.visibility.agent_text_screened"
@@ -199,7 +198,6 @@ defmodule Ontic.Backfill.DigestTest do
     assert item.summary =~ "It read 5 of 6 archive parts."
   end
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.backfill.digest_settles_only_itself"
   @tag spec: "ontic.backfill.scn.digest_thumbs_up"
   test "a Thumbs up settles the digest and leaves every fact unreviewed", %{triage: triage} do
@@ -227,7 +225,6 @@ defmodule Ontic.Backfill.DigestTest do
            )
   end
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.backfill.digest_contents"
   @tag spec: "ontic.backfill.scn.digest_names_and_merges"
   @tag spec: "ontic.backfill.scn.personal_run_merges_in_domain"

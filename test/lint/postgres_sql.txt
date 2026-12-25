@@ -8,3 +8,4 @@
 2 lib/ontic/release.ex
 8 lib/ontic/repo.ex
 22 lib/ontic/search.ex
+2 lib/ontic/search/index.ex

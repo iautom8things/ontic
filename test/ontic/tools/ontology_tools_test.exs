@@ -432,7 +432,6 @@ defmodule Ontic.Tools.OntologyToolsTest do
     assert item.summary =~ "Triage PM: Noted how the poller runs."
   end
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.tools.reads_scoped"
   @tag spec: "ontic.domains.req.scoped_reads"
   test "a work session reads no personal node, fact or project; the chief reads both", ctx do

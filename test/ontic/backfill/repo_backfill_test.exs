@@ -402,7 +402,6 @@ defmodule Ontic.Backfill.RepoBackfillTest do
     :ok
   end
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.repo_backfill.one_shot"
   @tag spec: "ontic.repo_backfill.incremental"
   @tag spec: "ontic.repo_backfill.harness_records"

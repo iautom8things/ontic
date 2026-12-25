@@ -72,6 +72,7 @@ surface:
   - lib/ontic/repo/dialect.ex
   - lib/ontic/repo/pool.ex
   - lib/ontic/repo/sqlite_json.ex
+  - lib/ontic/search/index.ex
   - lib/ontic/release.ex
   - lib/mix/tasks/ontic.sqlite.baseline.ex
   - priv/sqlite
@@ -349,7 +350,7 @@ decisions:
   statement: >-
     A SQLite build shall run priv/sqlite/migrations on one connection with
     foreign keys off, raise when a row then points at a missing one, and make
-    every trigger again from the live tables, also when no migration was pending.
+    the ledger's triggers again from the live tables, also when no migration was pending.
     So a new column shows in history, and a table built again to change a check
     keeps the rows that point at it. Ontic.Release.migrate/0, mix ecto.migrate
     and the test helper shall all go this way. Dropping the triggers with foreign
@@ -363,6 +364,18 @@ decisions:
     them. A test compares the two, and fails when Postgres gains a trigger
     function the SQLite triggers do not cover. Every connection that writes has
     recursive_triggers on, so a REPLACE is refused as the delete it is.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_search_tables
+  statement: >-
+    A SQLite build shall keep the full text tables Ontic.Search.Index lists, one
+    of whole words and one of trigrams for each table under search, equal to
+    their rows through triggers, also after a REPLACE, a cascade, a rollback, an
+    undo and a VACUUM. The step that makes the triggers again after a migrate
+    shall make and fill a search table only when its definition changed or one
+    of its triggers is missing, and otherwise read the schema and write nothing.
+    They hold only the index, never the text. SQLite shall split a text into the
+    words Ontic.Search.Trigram splits it into.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_column_types
@@ -1368,6 +1381,7 @@ decisions:
     - ontic.platform.sqlite_baseline
     - ontic.platform.sqlite_upgrade
     - ontic.platform.sqlite_triggers
+    - ontic.platform.sqlite_search_tables
     - ontic.platform.sqlite_column_types
     - ontic.platform.sqlite_unique_jobs
     - ontic.platform.reference_checks

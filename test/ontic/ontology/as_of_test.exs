@@ -43,7 +43,6 @@ defmodule Ontic.Ontology.AsOfTest do
     Enum.map(facts, & &1.value)
   end
 
-  @tag skip: awaits(:search)
   @tag spec: "ontic.ontology.req.as_of_transaction_time"
   test "as_of reads a replaced, a conflict-lost, an overridden and an undone fact as they stood",
        %{triage: triage, pm: pm} do
