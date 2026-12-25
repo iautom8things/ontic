@@ -650,30 +650,30 @@ defmodule OnticWeb.Rail do
     end
   end
 
-  @doc "What the rail and /threads keep of a peer: its name, switch, status, domains, parity and live counts."
+  @doc "What the rail and /threads keep of a peer: its name, switch, status, domains, parity, live counts and CPU load (nil while out of reach)."
   @spec peer_state(map(), map() | nil) :: map()
   def peer_state(peer, local_build \\ nil) do
     local_build = local_build || Remote.local_build()
     peer_build = Remote.peer_build(peer)
-    parity = Remote.parity(peer, local_build)
 
-    {workers, flows} =
+    {workers, flows, host_load} =
       case peer do
         %{status: :online, snapshot: %{} = snap} ->
           act = InstancesComponents.activity(snap)
-          {act.workers, act.flows}
+          {act.workers, act.flows, Remote.host_load(peer)}
 
         _ ->
-          {0, 0}
+          {0, 0, nil}
       end
 
     peer
     |> Map.take([:name, :enabled, :status, :allowed_domains])
     |> Map.merge(%{
-      parity: parity,
+      parity: Remote.parity(peer, local_build),
       build_sha: peer_build && peer_build.sha,
       workers: workers,
-      flows: flows
+      flows: flows,
+      host_load: host_load
     })
   end
 

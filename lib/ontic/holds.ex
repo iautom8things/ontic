@@ -50,7 +50,7 @@ defmodule Ontic.Holds do
   import Ecto.Query, only: [from: 2, dynamic: 2]
   require Logger
 
-  alias Ontic.{Ledger, Messages, Pending, Projects, Repo, Runtime, Schedules}
+  alias Ontic.{Agents, Ledger, Messages, Pending, Projects, Repo, Runtime, Schedules}
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.{DecisionAsk, Impact}
   alias Ontic.Projects.Project
@@ -574,9 +574,30 @@ defmodule Ontic.Holds do
       texts: texts
     )
     |> case do
-      {:ok, {_change, hold}} -> {:ok, hold}
-      {:error, {:pending, hold}} -> {:ok, hold}
-      {:error, _reason} = error -> error
+      {:ok, {_change, hold}} ->
+        :ok = stir(hold)
+        {:ok, hold}
+
+      {:error, {:pending, hold}} ->
+        {:ok, hold}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  # The hold shows on the thread `Ontic.Agents.Presence` counts it toward: a
+  # helper's on its parent's. A settled canonical chat comes back for good.
+  defp stir(%Hold{session_id: nil, agent_id: id}),
+    do: Agents.stir(%{kind: :chat, thread_id: nil, agent_id: id})
+
+  defp stir(%Hold{session_id: id}) do
+    case Repo.get(Session, id) do
+      %Session{kind: :helper, parent_session_id: parent} when is_binary(parent) ->
+        Agents.stir(Repo.get(Session, parent))
+
+      session ->
+        Agents.stir(session)
     end
   end
 

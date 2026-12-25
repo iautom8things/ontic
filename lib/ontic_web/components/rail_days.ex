@@ -11,6 +11,7 @@ defmodule OnticWeb.RailDays do
   pinned one and the open thread's own row always show.
   """
 
+  alias Ontic.Agents.Presence
   alias Ontic.Stamp
 
   @shown 8
@@ -73,6 +74,33 @@ defmodule OnticWeb.RailDays do
           do: %{key: Atom.to_string(day), label: label, entries: rows, peers: theirs}
 
     {days, length(left)}
+  end
+
+  @doc """
+  `entries` by `Ontic.Agents.Presence.recency/2`, keeping their order
+  (ontic.web.shell.req.inbox_recency). A group goes to the inbox when any
+  member does, and to `:stale_stuck` when none does and one is stale.
+  Options are `recency/2`'s.
+  """
+  @spec by_recency([OnticWeb.Rail.entry()], keyword()) :: %{
+          inbox: [OnticWeb.Rail.entry()],
+          older: [OnticWeb.Rail.entry()],
+          stale_stuck: [OnticWeb.Rail.entry()]
+        }
+  def by_recency(entries, opts \\ []) do
+    opts = Keyword.put_new_lazy(opts, :now, &DateTime.utc_now/0)
+
+    Map.merge(
+      %{inbox: [], older: [], stale_stuck: []},
+      Enum.group_by(entries, &entry_recency(&1, opts))
+    )
+  end
+
+  defp entry_recency({:row, row}, opts), do: Presence.recency(row, opts)
+
+  defp entry_recency({:group, %{members: members}}, opts) do
+    found = Enum.map(members, &Presence.recency(&1, opts))
+    Enum.find([:inbox, :stale_stuck], :older, &(&1 in found))
   end
 
   # Strictly caps default visible entries to `max_visible` (plus the currently

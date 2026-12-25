@@ -101,7 +101,12 @@ defmodule Ontic.Runtime.Records do
         ]
       )
 
-    if count == 1, do: sum_usage!(session.id), else: :ok
+    if count == 1 do
+      :ok = Ontic.Agents.stir(session)
+      sum_usage!(session.id)
+    else
+      :ok
+    end
   end
 
   def apply!(session, {:pointer, info}) do

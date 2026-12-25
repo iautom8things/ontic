@@ -564,7 +564,8 @@ defmodule Ontic.Tools.Status do
       project_id: project && project.id,
       session_id: session && session.id,
       status: presence,
-      settled: false,
+      settled: Agents.tucked?(agent, presence, base.now),
+      snoozed_until: agent.snoozed_until,
       group: base.groups[agent.slug],
       last_active_at: last_active(session, agent, base.activity),
       domain: domain

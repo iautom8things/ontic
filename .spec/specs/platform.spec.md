@@ -38,7 +38,7 @@ server itself is stuck and on what.
 Modules: Ontic.Paths, Ontic.Instances, Ontic.Fleet.Store, Ontic.Fleet.Transport,
 Ontic.Fleet.Transport.SshTunnel, Ontic.Fleet.Peer, Ontic.Fleet.Manager,
 Mix.Tasks.Ontic.Lint.Migrations,
-Ontic.Ops.Disk, Ontic.Ops.FileServerWatch.
+Ontic.Ops.Disk, Ontic.Ops.FileServerWatch, Ontic.Ops.HostLoad.
 
 ```yaml spec-meta
 id: ontic.platform
@@ -80,6 +80,7 @@ surface:
   - lib/ontic/ops/cmd.ex
   - lib/ontic/ops/disk.ex
   - lib/ontic/ops/file_server_watch.ex
+  - lib/ontic/ops/host_load.ex
   - lib/ontic/host_catalog.ex
   - lib/ontic/host_catalog/skills.ex
   - lib/ontic/host_catalog/mcp.ex
@@ -617,6 +618,21 @@ decisions:
     its root.
   priority: must
   stability: evolving
+- id: ontic.platform.host_load
+  priority: must
+  stability: evolving
+  statement: >-
+    Ontic.Ops.HostLoad reads this machine's 1, 5 and 15 minute load averages
+    every 10 seconds where background work runs, from /proc/loadavg on Linux
+    with no subprocess and from sysctl on macOS under a one second deadline,
+    and never in the test environment. current/0 answers from ETS with the
+    loads, the online logical cores, their ratio and a band: calm under 0.70,
+    warm under 1.0, hot from 1.0, and unknown when the load could not be read.
+    A failed read leaves the process running. host_load_changed goes out on
+    its topic only when the 1 minute load, to one decimal, or the band
+    changes. A peer's snapshot carries host_load, which
+    Ontic.Fleet.Remote.host_load/1 checks and bands again here; an older
+    peer, or numbers that make no sense, read as nil.
 - id: ontic.platform.repo_catalog
   priority: must
   stability: evolving
@@ -1209,6 +1225,7 @@ decisions:
     - ontic.platform.unreadable_folder_shown
     - ontic.platform.refused_read_shown
     - ontic.platform.file_server_watchdog
+    - ontic.platform.host_load
     - ontic.platform.compatibility_fixtures
     - ontic.platform.versioned_settings
 ```

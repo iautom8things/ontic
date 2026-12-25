@@ -811,6 +811,31 @@ defmodule Ontic.Fleet.Remote do
   def peer_build(_peer), do: nil
 
   @doc """
+  The CPU load a peer's snapshot reports, as `Ontic.Ops.HostLoad.current/0`
+  gives this machine's, or nil when an older release sent none or the numbers
+  make no sense. The ratio and band are worked out here from its load and cores.
+  """
+  @spec host_load(map() | nil) :: Ontic.Ops.HostLoad.t() | nil
+  def host_load(%{snapshot: %{"host_load" => %{"cores" => cores} = load}})
+      when is_integer(cores) and cores > 0 do
+    case Enum.map(~w(load1 load5 load15), &load[&1]) do
+      [nil | _rest] ->
+        Ontic.Ops.HostLoad.snapshot(nil, cores)
+
+      [one, five, fifteen] when is_number(one) and one >= 0 ->
+        Ontic.Ops.HostLoad.snapshot({one / 1, average(five), average(fifteen)}, cores)
+
+      _other ->
+        nil
+    end
+  end
+
+  def host_load(_peer), do: nil
+
+  defp average(n) when is_number(n) and n >= 0, do: n / 1
+  defp average(_unknown), do: nil
+
+  @doc """
   Build parity between a peer (or build SHA/map) and the local build (or SHA/map):
 
     * `:current` — both report valid SHAs that match (exact or prefix of >= 7 chars);

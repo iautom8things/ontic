@@ -3,6 +3,10 @@ defmodule Ontic.Agents.Agent do
   An agent: its slug, name, kind, project (or none), the number of its
   current version and, for a chat agent, its icon pick. The definition lives
   in `Ontic.Agents.Version`.
+
+  `settled_at` and `snoozed_until` put a chat agent's canonical chat away, as
+  a thread's do (`Ontic.Agents.settle/2`, `Ontic.Agents.snooze/3`). Neither is
+  cast.
   """
   use Ontic, :schema
 
@@ -12,7 +16,7 @@ defmodule Ontic.Agents.Agent do
 
   use Ontic.Ledger.Schema,
     agent_writable: [:slug, :name],
-    system_only: [:kind, :icon_shape, :icon_hue, :archived_at],
+    system_only: [:kind, :icon_shape, :icon_hue, :archived_at, :settled_at, :snoozed_until],
     topics: ["agents"]
 
   @type t :: %__MODULE__{}
@@ -26,6 +30,8 @@ defmodule Ontic.Agents.Agent do
     field :icon_shape, :string
     field :icon_hue, :string
     field :archived_at, :utc_datetime_usec
+    field :settled_at, :utc_datetime_usec
+    field :snoozed_until, :utc_datetime_usec
     timestamps()
   end
 

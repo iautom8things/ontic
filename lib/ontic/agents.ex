@@ -484,6 +484,149 @@ defmodule Ontic.Agents do
   defp resolve_agent(id_or_slug) when is_binary(id_or_slug), do: get(id_or_slug)
   defp resolve_agent(_), do: nil
 
+  ## Settle and Snooze on a canonical chat (ontic.runtime.session.req.chat_settle_snooze)
+
+  # The chief's chat is Home, and plain has no chat of its own.
+  @never_tucked ~w(chief-of-staff plain)
+
+  @doc "Whether the agent has a canonical chat that can leave the lists."
+  @spec tuckable?(Agent.t()) :: boolean()
+  def tuckable?(%Agent{kind: :chat, archived_at: nil, slug: slug}), do: slug not in @never_tucked
+  def tuckable?(_agent), do: false
+
+  @doc """
+  Settles the agent's canonical chat, as `Ontic.Threads.settle/1` does a
+  thread: its row leaves the lists until a message, a finished turn or a hold
+  brings it back (`stir/1`). It ends no session and cancels no watch. The
+  chief of staff answers `{:error, :not_tuckable}`.
+  """
+  @spec settle(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
+  def settle(%Agent{} = agent, actor \\ :owner) do
+    if tuckable?(agent),
+      do: tuck(actor, agent, "Settled", settled_at: DateTime.utc_now(), snoozed_until: nil),
+      else: {:error, :not_tuckable}
+  end
+
+  @doc "Brings a settled canonical chat back into the lists."
+  @spec unsettle(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
+  def unsettle(%Agent{} = agent, actor \\ :owner),
+    do: tuck(actor, agent, "Brought back", settled_at: nil)
+
+  @doc """
+  Snoozes the agent's canonical chat until `until`, when
+  `Ontic.Jobs.SnoozeWake` brings it back. It is no longer settled then. A time
+  already past answers `{:error, :past}` and writes nothing.
+  """
+  @spec snooze(Agent.t(), DateTime.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
+  def snooze(%Agent{} = agent, %DateTime{} = until, actor \\ :owner) do
+    # A pick at 9 AM carries whole seconds; the column keeps microseconds.
+    until = %{until | microsecond: {elem(until.microsecond, 0), 6}}
+
+    cond do
+      not tuckable?(agent) ->
+        {:error, :not_tuckable}
+
+      DateTime.compare(until, DateTime.utc_now()) != :gt ->
+        {:error, :past}
+
+      true ->
+        tuck(actor, agent, "Snoozed", fn current ->
+          job = Ontic.Jobs.SnoozeWake.new(%{agent_id: current.id}, scheduled_at: until)
+          {:ok, _job} = Oban.insert(job)
+          [snoozed_until: until, settled_at: nil]
+        end)
+    end
+  end
+
+  @doc "Wakes a snoozed canonical chat now."
+  @spec unsnooze(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
+  def unsnooze(%Agent{} = agent, actor \\ :owner),
+    do: tuck(actor, agent, "Woke", snoozed_until: nil)
+
+  @doc """
+  Wakes the canonical chat of agent `id` when its snooze has run out by
+  `now`, as `Ontic.Jobs.SnoozeWake` does. One snoozed again to a later time
+  stays snoozed.
+  """
+  @spec wake_due(String.t(), DateTime.t()) :: :ok | {:error, term()}
+  def wake_due(id, now \\ DateTime.utc_now()) do
+    with %Agent{snoozed_until: %DateTime{}} = agent <- Repo.get(Agent, id),
+         {:ok, _agent} <-
+           tuck({:system, :snooze}, agent, "Woke", fn %{snoozed_until: until} ->
+             if until && DateTime.compare(until, now) != :gt, do: [snoozed_until: nil], else: []
+           end) do
+      :ok
+    else
+      {:error, _reason} = error -> error
+      _not_snoozed -> :ok
+    end
+  end
+
+  @doc """
+  Something happened in `session`: a message came in, a turn finished or a
+  hold opened. When it runs an agent's canonical chat, that chat is neither
+  settled nor snoozed any more. A chat that was neither costs one read.
+  """
+  @spec stir(map()) :: :ok
+  def stir(%{kind: :chat, thread_id: nil, agent_id: id}) when is_binary(id) do
+    tucked =
+      from a in Agent,
+        where: a.id == ^id and (not is_nil(a.settled_at) or not is_nil(a.snoozed_until))
+
+    if agent = Repo.one(tucked) do
+      {:ok, _agent} =
+        tuck({:system, :presence}, agent, "Brought back", settled_at: nil, snoozed_until: nil)
+    end
+
+    :ok
+  end
+
+  def stir(_session), do: :ok
+
+  @doc """
+  Whether the agent's canonical chat is out of the lists at `now`: settled, or
+  snoozed until a time still ahead, while its own session neither waits, is
+  stuck nor runs a turn.
+  """
+  @spec tucked?(Agent.t(), atom(), DateTime.t()) :: boolean()
+  def tucked?(agent, presence, now) do
+    presence not in [:waiting, :stuck, :working] and tuckable?(agent) and
+      (agent.settled_at != nil or
+         (agent.snoozed_until != nil and DateTime.compare(agent.snoozed_until, now) == :gt))
+  end
+
+  # `agents` is audited, so a tuck is a ledger change where a thread's is a
+  # plain update. The row is read again under a lock, and a write that would
+  # change nothing leaves no change behind.
+  defp tuck(actor, %Agent{id: id, name: name}, verb, changes) do
+    actor
+    |> Ledger.transact("#{verb} #{name}'s chat", fn _change ->
+      agent = Repo.one!(from a in Agent, where: a.id == ^id, lock: "FOR UPDATE")
+      changes = if is_function(changes), do: changes.(agent), else: changes
+      changeset = Ecto.Changeset.change(agent, changes)
+
+      if changeset.changes == %{},
+        do: {:error, {:unchanged, agent}},
+        else: Repo.update(changeset)
+    end)
+    |> case do
+      {:ok, {_change, agent}} ->
+        Phoenix.PubSub.broadcast(
+          Ontic.PubSub,
+          Ontic.Agents.Presence.topic(),
+          {:thread_changed, {:chat, id}}
+        )
+
+        {:ok, agent}
+
+      {:error, {:unchanged, agent}} ->
+        {:ok, agent}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
   @doc """
   Every active agent, in the order they were made. Pass `include_archived: true`
   to include archived agents.
