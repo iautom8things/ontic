@@ -1,22 +1,29 @@
 defmodule OnticWeb.Components.ScheduleComponents do
   @moduledoc """
   The pieces of /schedules (ontic.web.shell.req.schedules_page): a
-  routine's row, a starter row, an agent watch, a PR watch and a line of
-  Ontic's own maintenance, the create and edit sheet, and the run history
-  drawer. Every time reads through `Ontic.Stamp`, every cadence through
-  `Ontic.Schedules.Cadence.phrase/1`, and nothing here reads the database.
+  routine's row, a command routine's row, a starter row, an agent watch, a
+  PR watch and a line of Ontic's own maintenance, the create and edit sheet
+  of a prompt with the parts `OnticWeb.CommandSheet` shares, and the run
+  history drawer. Every time reads through `Ontic.Stamp`, every cadence
+  through `schedule_phrase/1`, and nothing here reads the database.
   """
   use OnticWeb, :html
 
+  import OnticWeb.Components.CommandComponents, only: [run_strip: 1, state_line: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
   import OnticWeb.ObjectComponents, only: [ref_after: 1]
 
   alias Ontic.{Diagnose, Stamp}
+  alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Schedules.Cadence
+  alias OnticWeb.CadenceForm
+  alias OnticWeb.Components.CommandComponents
 
-  def schedule_phrase(cron) do
-    Regex.replace(~r/\b\d{2}:\d{2}\b/, Cadence.phrase(cron), &Ontic.Stamp.wall/1)
-  end
+  @strip_runs 14
+
+  @doc "A cadence in words on the reader's clock. No cron reads \"Only when started\"."
+  @spec schedule_phrase(String.t() | nil) :: String.t()
+  defdelegate schedule_phrase(cron), to: CadenceForm, as: :phrase
 
   @missed "Missed while this Mac was off"
 
@@ -91,12 +98,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
           />
         </div>
         <p class="text-body-sm text-ink-2 desk:flex desk:flex-wrap desk:gap-x-1.5">
-          <span class="block">
-            {schedule_phrase(@s.cron)}<span
-              :if={Cadence.preset(@s.cron) == :custom}
-              class="ml-1.5 font-mono text-caption text-graphite"
-            >{@s.cron}</span>
-          </span>
+          <.cadence cron={@s.cron} />
           <span aria-hidden="true" class="max-desk:hidden">·</span>
           <span class="block">{delivery_words(@agent.name, @s.delivery)}</span>
         </p>
@@ -115,15 +117,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
           >
             ·
           </span>
-          <span id={"routine-next-" <> @s.id} class="text-ink">
-            {next_words(@s, @now)}<span
-              :if={@s.enabled && @s.next_run_at}
-              class="ml-1.5 text-caption text-graphite"
-            >(<OnticWeb.ThreadComponents.clock
-                id={"routine-countdown-" <> @s.id}
-                until={@s.next_run_at}
-              />)</span>
-          </span>
+          <.next_run id={"routine-next-" <> @s.id} routine={@s} now={@now} />
           <span aria-hidden="true" class="max-desk:hidden">·</span>
           <div class="flex items-center gap-2">
             <.button
@@ -154,14 +148,216 @@ defmodule OnticWeb.Components.ScheduleComponents do
     """
   end
 
+  attr :cron, :string, required: true
+
+  defp cadence(assigns) do
+    ~H"""
+    <span class="block">
+      {schedule_phrase(@cron)}<span
+        :if={@cron && Cadence.preset(@cron) == :custom}
+        class="ml-1.5 font-mono text-caption text-graphite"
+      >{@cron}</span>
+    </span>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :routine, :map, required: true
+  attr :now, DateTime, required: true
+  attr :paused_by, :string, default: nil, doc: "the name of the agent that paused it"
+
+  defp next_run(assigns) do
+    ~H"""
+    <span id={@id} class="min-w-0 text-ink wrap-anywhere">
+      {next_words(@routine, @paused_by, @now)}<span
+        :if={@routine.enabled && @routine.next_run_at}
+        class="ml-1.5 text-caption text-graphite"
+      >(<OnticWeb.ThreadComponents.clock
+          id={@id <> "-countdown"}
+          until={@routine.next_run_at}
+        />)</span>
+    </span>
+    """
+  end
+
   @doc "Where a routine lands, in words: \"Triage PM, in its own thread\"."
   @spec delivery_words(String.t(), atom()) :: String.t()
   def delivery_words(name, :own_thread), do: name <> ", in its own thread"
   def delivery_words(name, :main_chat), do: name <> ", in main chat"
 
-  defp next_words(%{enabled: false}, _now), do: "Paused"
-  defp next_words(%{next_run_at: nil}, _now), do: "Paused"
-  defp next_words(%{next_run_at: at}, now), do: "Next " <> Stamp.at(at, now)
+  defp next_words(%{enabled: true, next_run_at: %DateTime{} = at}, _by, now),
+    do: "Next " <> Stamp.at(at, now)
+
+  defp next_words(routine, by, _now) do
+    paused = if by, do: "Paused by " <> by, else: "Paused"
+    if note = Map.get(routine, :pause_note), do: paused <> ": " <> note, else: paused
+  end
+
+  ## Command routines
+
+  @doc """
+  One command routine (ontic.command_routines.req.page) in the anatomy of
+  `routine_row/1`: a terminal icon, its name, which opens its page, Edit, its
+  last runs on the desk, Run now or Stop, its switch, its cadence and who hears
+  about it, its state in words and its next run. A routine without a cron has
+  no switch and no next run.
+
+  `command` is `%{command:, run:, runs:, line:, tells:, paused_by:, domain:}`:
+  the routine, its newest run, its last runs, the last line of an open run's
+  log, and the names of the agent that hears it (nil for the owner) and of the
+  one that paused it.
+  """
+  attr :command, :map, required: true
+  attr :focus, :atom, required: true
+  attr :now, DateTime, required: true
+
+  def command_row(assigns) do
+    run = assigns.command.run
+    state = run && Run.state(run)
+
+    assigns =
+      assign(assigns,
+        r: assigns.command.command,
+        run: run,
+        open?: run != nil and Run.open?(run),
+        failed?: state in [:failed, :timed_out],
+        strip_runs: @strip_runs
+      )
+
+    ~H"""
+    <li id={"command-" <> @r.id} class="flex gap-3 px-4 py-3">
+      <span class="mt-2.5 grid size-6 shrink-0 place-items-center">
+        <.icon name="hero-command-line" class="size-5 text-icon" />
+      </span>
+      <div class="grid min-w-0 flex-1 gap-1">
+        <div class="flex min-h-(--o-hit) min-w-0 items-center gap-2">
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span class="flex min-w-0 items-center gap-1">
+              <.link
+                id={"command-open-" <> @r.id}
+                navigate={Routine.path(@r)}
+                class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere hover:underline"
+              >
+                {@r.name}
+              </.link>
+              <.icon_button
+                id={"command-edit-" <> @r.id}
+                icon="hero-pencil-mini"
+                size="xs"
+                label={"Edit " <> @r.name}
+                class="shrink-0"
+                phx-click="edit_command"
+                phx-value-id={@r.id}
+              />
+            </span>
+            <.domain_tag :if={@focus == :all and @command.domain} domain={@command.domain} />
+          </div>
+          <.run_strip
+            id={"command-strip-" <> @r.id}
+            runs={@command.runs}
+            max={@strip_runs}
+            class="max-desk:hidden"
+          />
+          <.run_or_stop routine={@r} run={@run} open={@open?} class="max-desk:hidden" />
+          <.switch
+            :if={@r.cron}
+            id={"command-switch-" <> @r.id}
+            on={@r.enabled}
+            label={"Run " <> @r.name <> " on schedule"}
+            phx-click="toggle_command"
+            phx-value-id={@r.id}
+          />
+        </div>
+        <p class="text-body-sm text-ink-2 desk:flex desk:flex-wrap desk:gap-x-1.5">
+          <.cadence cron={@r.cron} />
+          <span aria-hidden="true" class="max-desk:hidden">·</span>
+          <span class="block">{tells_words(@command.tells)}</span>
+        </p>
+        <%!-- The dot before the next run sits left of the line, so where the next run
+             wraps to a line of its own the dot is clipped. --%>
+        <div class="desk:overflow-x-clip">
+          <div class="grid gap-1 text-body-sm desk:-ml-4 desk:flex desk:flex-wrap desk:items-center">
+            <span class={["min-w-0 desk:pl-4", @failed? && "desk:basis-full"]}>
+              <.state_line
+                id={"command-state-" <> @r.id}
+                run={@run}
+                now={@now}
+                line={@command.line}
+              />
+            </span>
+            <span :if={@r.cron} class="flex min-w-0">
+              <span aria-hidden="true" class="w-4 shrink-0 text-center max-desk:hidden">·</span>
+              <.next_run
+                id={"command-next-" <> @r.id}
+                routine={@r}
+                paused_by={@command.paused_by}
+                now={@now}
+              />
+            </span>
+            <span class="flex flex-wrap items-center gap-2 empty:hidden">
+              <.run_or_stop
+                place="phone-"
+                routine={@r}
+                run={@run}
+                open={@open?}
+                class="desk:hidden"
+              />
+              <.diagnose
+                :if={@failed?}
+                id={"command-diagnose-" <> @r.id}
+                failure={CommandComponents.run_failure(@run)}
+                class="desk:ml-3"
+              />
+            </span>
+          </div>
+        </div>
+      </div>
+    </li>
+    """
+  end
+
+  attr :place, :string, default: "", doc: "tells the phone's button from the desk's"
+  attr :routine, Routine, required: true
+  attr :run, :any, required: true
+  attr :open, :boolean, required: true
+  attr :class, :any, required: true
+
+  defp run_or_stop(assigns) do
+    ~H"""
+    <.button
+      :if={!@open}
+      id={"command-run-" <> @place <> @routine.id}
+      intent={:secondary}
+      size="sm"
+      class={@class}
+      phx-click="run_command"
+      phx-value-id={@routine.id}
+      phx-disable-with="Starting"
+    >
+      Run now
+    </.button>
+    <.button
+      :if={@open}
+      id={"command-stop-" <> @place <> @routine.id}
+      intent={:secondary}
+      size="sm"
+      class={@class}
+      phx-click="stop_command"
+      phx-value-run={@run.id}
+      data-confirm={stop_question(@routine.name)}
+      disabled={@run.stop_requested_at != nil}
+    >
+      Stop
+    </.button>
+    """
+  end
+
+  @doc "What Stop asks once."
+  @spec stop_question(String.t()) :: String.t()
+  def stop_question(name), do: "Stop #{name}? It gets 30 seconds to clean up."
+
+  defp tells_words(nil), do: "Tells you on Home"
+  defp tells_words(name), do: "Tells " <> name
 
   attr :id, :string, required: true
   attr :run, :map, required: true
@@ -592,10 +788,257 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   ## The sheet
 
+  @doc "The head of either routine's sheet: its title and Close."
+  attr :id, :string, required: true, doc: "prefixes the ids: schedule or command"
+  attr :new, :boolean, required: true
+  attr :close, :any, required: true, doc: "the event or JS the X sends"
+
+  def sheet_head(assigns) do
+    ~H"""
+    <header class="flex shrink-0 items-center gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+      <h2 id={@id <> "-sheet-title"} class="min-w-0 flex-1 text-body font-semibold text-ink">
+        {if @new, do: "New schedule", else: "Edit schedule"}
+      </h2>
+      <.icon_button
+        id={@id <> "-sheet-close"}
+        icon="hero-x-mark"
+        label="Close"
+        phx-click={@close}
+        class="-my-2 -mr-2"
+      />
+    </header>
+    """
+  end
+
+  @doc "What runs: a prompt or a command. `fixed` keeps the kind of a routine that exists."
+  attr :id, :string, required: true
+  attr :value, :string, required: true, values: ~w(prompt command)
+  attr :fixed, :boolean, required: true
+  attr :rest, :global
+
+  def what_runs(assigns) do
+    ~H"""
+    <div class="grid gap-1.5">
+      <span class="text-meta font-semibold text-ink-2">What runs</span>
+      <.segmented
+        id={@id}
+        label="What runs"
+        value={@value}
+        name="kind"
+        on_pick="pick_kind"
+        options={
+          for {value, label} <- [{"prompt", "A prompt"}, {"command", "A command"}],
+              do: %{value: value, label: label, disabled: @fixed and value != @value}
+        }
+        {@rest}
+      />
+    </div>
+    """
+  end
+
   @doc """
-  The create and edit sheet over the page: name, agent, when, a preview of
-  the next three runs, where it lands and the prompt. `sheet` holds the
-  form, the draft params, the agents, the preview and any refusal.
+  When a routine runs: the cadence, its time, day, minute or expression, and
+  the next three runs, from `OnticWeb.CadenceForm`. A pick sends
+  `pick_cadence`, and the fields go with the form under `id`. `started` adds
+  Only when started, which a command alone can be.
+  """
+  attr :id, :string, required: true, doc: "the form's name, which prefixes the ids"
+  attr :params, :map, required: true
+  attr :preview, :any, required: true, doc: "what `CadenceForm.preview/2` answers"
+  attr :started, :boolean, default: false
+  attr :rest, :global
+  slot :inner_block, doc: "a line under the preview of a routine with a time"
+
+  def when_field(assigns) do
+    ~H"""
+    <div class="grid grid-cols-1 gap-2">
+      <span class="text-meta font-semibold text-ink-2">When</span>
+      <input type="hidden" name={@id <> "[preset]"} value={@params["preset"]} />
+      <.segmented
+        id={@id <> "-cadence"}
+        label="How often"
+        value={@params["preset"]}
+        name="preset"
+        on_pick="pick_cadence"
+        size="sm"
+        wrap
+        options={
+          [
+            %{value: "daily", label: "Daily"},
+            %{value: "weekdays", label: "Weekdays"},
+            %{value: "weekly", label: "Weekly"},
+            %{value: "hourly", label: "Hourly"},
+            %{value: "custom", label: "Custom"}
+          ] ++ if(@started, do: [%{value: "started", label: "Only when started"}], else: [])
+        }
+        {@rest}
+      />
+      <div
+        :if={@params["preset"] in ~w(daily weekdays weekly hourly)}
+        class="flex flex-wrap gap-3"
+      >
+        <.picker
+          :if={@params["preset"] == "weekly"}
+          id={@id <> "-day"}
+          name={@id <> "[day]"}
+          label="Day"
+          value={@params["day"]}
+          options={Enum.with_index(Cadence.days(), &{&1, to_string(&2)})}
+          class="mb-2 w-36"
+        />
+        <div :if={@params["preset"] != "hourly"} class="w-36">
+          <.time_field
+            id={@id <> "-time"}
+            name={@id <> "[time]"}
+            label="Time"
+            value={@params["time"]}
+          />
+        </div>
+        <.input
+          :if={@params["preset"] == "hourly"}
+          id={@id <> "-minute"}
+          name={@id <> "[minute]"}
+          type="number"
+          min="0"
+          max="59"
+          label="Minute past the hour"
+          value={@params["minute"]}
+        />
+      </div>
+      <div :if={@params["preset"] == "custom"} class="grid gap-1">
+        <.input
+          id={@id <> "-cron"}
+          name={@id <> "[cron]"}
+          label="Schedule"
+          value={@params["cron"]}
+          class="font-mono"
+          autocomplete="off"
+        />
+        <p class="text-meta text-graphite">Minute, hour, day, month, weekday.</p>
+      </div>
+      <p :if={@preview == :started} id={@id <> "-started"} class="text-meta text-graphite">
+        It runs when you or an agent starts it.
+      </p>
+      <div
+        :if={@preview != :started}
+        id={@id <> "-preview"}
+        class="grid gap-0.5 rounded-md bg-well px-3 py-2 text-body-sm"
+      >
+        <%= case @preview do %>
+          <% {:ok, phrase, runs} -> %>
+            <span class="font-semibold text-ink">{phrase}</span>
+            <span
+              :if={Stamp.preferences().zone && Stamp.preferences().zone != Ontic.Ops.LocalZone.name()}
+              class="text-meta text-graphite wrap-anywhere"
+            >
+              Schedule in {Ontic.Ops.LocalZone.name()}. Next runs in {Stamp.preferences().zone}.
+            </span>
+            <span class="text-ink-2">Next: {Enum.join(runs, " · ")}</span>
+          <% {:error, message} -> %>
+            <.refusal id={@id <> "-cron-error"} class="-mx-3 -my-2">{message}</.refusal>
+        <% end %>
+      </div>
+      <p
+        :if={@inner_block != [] && match?({:ok, _phrase, _runs}, @preview)}
+        class="text-meta text-graphite"
+      >
+        {render_slot(@inner_block)}
+      </p>
+    </div>
+    """
+  end
+
+  @doc """
+  A chat agent's pick as a `<.menu>` of marked agents with their domain tags,
+  shaped as a field. A pick sends `pick_agent` with `agent_id`. `owner` leads
+  the list with the owner, whose id is empty.
+  """
+  attr :id, :string, required: true
+  attr :label, :string, required: true, doc: "names the list"
+  attr :agents, :list, required: true
+  attr :value, :string, required: true
+  attr :owner, :string, default: nil, doc: "the owner's words, such as \"Me, on Home\""
+  attr :target, :any, default: nil
+
+  def agent_pick(assigns) do
+    assigns = assign(assigns, agent: Enum.find(assigns.agents, &(&1.id == assigns.value)))
+
+    ~H"""
+    <.menu id={@id} label={@label} class="*:last:right-auto *:last:left-0">
+      <:trigger
+        label={@label <> ": " <> agent_words(@agent, @owner)}
+        class="flex h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-raised pr-2 pl-3 text-body-sm hover:bg-hover aria-expanded:bg-hover max-desk:h-12"
+      >
+        <.agent_mark :if={@agent} mark={@agent.mark} size={20} />
+        <.who :if={!@agent && @owner} actor={:owner} size={20} />
+        <span class="min-w-0 flex-1 truncate text-left text-ink">{agent_words(@agent, @owner)}</span>
+      </:trigger>
+      <:item
+        :if={@owner}
+        id={@id <> "-owner"}
+        value=""
+        checked={!@agent}
+        on_pick={JS.push("pick_agent", value: %{agent_id: ""}, target: @target)}
+      >
+        <span class="flex min-w-0 items-center gap-2">
+          <.who actor={:owner} size={20} />
+          <span class="min-w-0 flex-1 truncate">{@owner}</span>
+        </span>
+      </:item>
+      <:item
+        :for={a <- @agents}
+        id={@id <> "-" <> a.slug}
+        value={a.id}
+        checked={a.id == @value}
+        on_pick={JS.push("pick_agent", value: %{agent_id: a.id}, target: @target)}
+      >
+        <span class="flex min-w-0 items-center gap-2">
+          <.agent_mark mark={a.mark} size={20} />
+          <span class="min-w-0 flex-1 truncate">{a.name}</span>
+          <.domain_tag :if={a.domain} domain={a.domain} />
+        </span>
+      </:item>
+    </.menu>
+    """
+  end
+
+  defp agent_words(nil, owner), do: owner || "Pick an agent"
+  defp agent_words(agent, _owner), do: agent.name
+
+  @doc "Where an agent takes a routine: its own thread or the main chat. A pick sends `pick_delivery`."
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  attr :value, :string, required: true
+  attr :help, :string, required: true
+  attr :rest, :global
+
+  def delivery_pick(assigns) do
+    ~H"""
+    <div class="grid gap-2">
+      <span class="text-meta font-semibold text-ink-2">{@label}</span>
+      <.segmented
+        id={@id}
+        label={@label}
+        value={@value}
+        name="delivery"
+        on_pick="pick_delivery"
+        options={[
+          %{value: "own_thread", label: "Its own thread"},
+          %{value: "main_chat", label: "Main chat"}
+        ]}
+        {@rest}
+      />
+      <p class="text-meta text-graphite">{@help}</p>
+    </div>
+    """
+  end
+
+  @doc """
+  The create and edit sheet of a prompt over the page: what runs, name, agent,
+  when, a preview of the next three runs, where it lands and the prompt.
+  `sheet` holds the form, the draft params, the agents, the preview, any
+  refusal and the id of the sheet it took over from. A command's sheet is
+  `OnticWeb.CommandSheet`.
   """
   attr :sheet, :map, required: true
 
@@ -608,7 +1051,9 @@ defmodule OnticWeb.Components.ScheduleComponents do
     <.sheet
       id="schedule-sheet"
       close="close_sheet"
+      stand_in={@sheet.stand_in}
       desk={:drawer}
+      resizable
       detents={[:large]}
       pad={false}
       focus="#schedule_name"
@@ -622,56 +1067,26 @@ defmodule OnticWeb.Components.ScheduleComponents do
         phx-submit="save"
         class="flex min-h-0 flex-1 flex-col"
       >
-        <header class="flex shrink-0 items-center gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
-          <h2 id="schedule-sheet-title" class="min-w-0 flex-1 text-body font-semibold text-ink">
-            {if @sheet.id, do: "Edit schedule", else: "New schedule"}
-          </h2>
-          <.icon_button
-            id="schedule-sheet-close"
-            icon="hero-x-mark"
-            label="Close"
-            phx-click="close_sheet"
-            class="-my-2 -mr-2"
-          />
-        </header>
+        <.sheet_head id="schedule" new={!@sheet.id} close="close_sheet" />
         <div
           id="schedule-sheet-body"
-          class="grid min-h-0 min-w-0 flex-1 content-start gap-5 overflow-y-auto overscroll-contain px-4 pt-4 pb-6"
+          class="grid min-h-0 min-w-0 flex-1 grid-cols-1 content-start gap-5 overflow-y-auto overscroll-contain px-4 pt-4 pb-6"
         >
           <input type="hidden" name="schedule[agent_id]" value={@params["agent_id"]} />
-          <input type="hidden" name="schedule[preset]" value={@params["preset"]} />
           <input type="hidden" name="schedule[delivery]" value={@params["delivery"]} />
+
+          <.what_runs id="schedule-kind" value="prompt" fixed={@sheet.id != nil} />
 
           <.input field={@form[:name]} label="Name" autocomplete="off" />
 
           <div class="grid gap-1.5">
             <span class="text-meta font-semibold text-ink-2">Agent</span>
-            <.menu id="schedule-agent" label="Send it to">
-              <:trigger
-                label={
-                  if @agent, do: "Sends to #{@agent.name}. Pick another agent", else: "Pick an agent"
-                }
-                class="flex h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-raised pr-2 pl-3 text-body-sm hover:bg-hover aria-expanded:bg-hover max-desk:h-(--o-hit)"
-              >
-                <.agent_mark :if={@agent} mark={@agent.mark} size={20} />
-                <span class="min-w-0 flex-1 truncate text-left text-ink">
-                  {if @agent, do: @agent.name, else: "Pick an agent"}
-                </span>
-              </:trigger>
-              <:item
-                :for={a <- @sheet.agents}
-                id={"schedule-agent-" <> a.slug}
-                value={a.id}
-                checked={a.id == @params["agent_id"]}
-                on_pick={JS.push("pick_agent", value: %{agent_id: a.id})}
-              >
-                <span class="flex min-w-0 items-center gap-2">
-                  <.agent_mark mark={a.mark} size={20} />
-                  <span class="min-w-0 flex-1 truncate">{a.name}</span>
-                  <.domain_tag :if={a.domain} domain={a.domain} />
-                </span>
-              </:item>
-            </.menu>
+            <.agent_pick
+              id="schedule-agent"
+              label="Send it to"
+              agents={@sheet.agents}
+              value={@params["agent_id"]}
+            />
             <.runs_on
               :if={@agent}
               id="schedule-agent-runs-on"
@@ -688,98 +1103,14 @@ defmodule OnticWeb.Components.ScheduleComponents do
             </.refusal>
           </div>
 
-          <div class="grid gap-2">
-            <span class="text-meta font-semibold text-ink-2">When</span>
-            <.segmented
-              id="schedule-cadence"
-              label="How often"
-              value={@params["preset"]}
-              name="preset"
-              on_pick="pick_cadence"
-              size="sm"
-              options={[
-                %{value: "daily", label: "Daily"},
-                %{value: "weekdays", label: "Weekdays"},
-                %{value: "weekly", label: "Weekly"},
-                %{value: "hourly", label: "Hourly"},
-                %{value: "custom", label: "Custom"}
-              ]}
-            />
-            <div class="flex flex-wrap gap-3">
-              <.picker
-                :if={@params["preset"] == "weekly"}
-                id="schedule-day"
-                name="schedule[day]"
-                label="Day"
-                value={@params["day"]}
-                options={Enum.with_index(Cadence.days(), &{&1, to_string(&2)})}
-                class="mb-2 w-36"
-              />
-              <div :if={@params["preset"] in ~w(daily weekdays weekly)} class="w-36">
-                <.time_field
-                  id="schedule-time"
-                  name="schedule[time]"
-                  label="Time"
-                  value={@params["time"]}
-                />
-              </div>
-              <.input
-                :if={@params["preset"] == "hourly"}
-                id="schedule-minute"
-                name="schedule[minute]"
-                type="number"
-                min="0"
-                max="59"
-                label="Minute past the hour"
-                value={@params["minute"]}
-              />
-            </div>
-            <div :if={@params["preset"] == "custom"} class="grid gap-1">
-              <.input
-                id="schedule-cron"
-                name="schedule[cron]"
-                label="Schedule"
-                value={@params["cron"]}
-                class="font-mono"
-                autocomplete="off"
-              />
-              <p class="text-meta text-graphite">Minute, hour, day, month, weekday.</p>
-            </div>
-            <div id="schedule-preview" class="grid gap-0.5 rounded-md bg-well px-3 py-2 text-body-sm">
-              <%= case @sheet.preview do %>
-                <% {:ok, phrase, runs} -> %>
-                  <span class="font-semibold text-ink">{phrase}</span>
-                  <span
-                    :if={
-                      Stamp.preferences().zone &&
-                        Stamp.preferences().zone != Ontic.Ops.LocalZone.name()
-                    }
-                    class="text-meta text-graphite wrap-anywhere"
-                  >
-                    Schedule in {Ontic.Ops.LocalZone.name()}. Next runs in {Stamp.preferences().zone}.
-                  </span>
-                  <span class="text-ink-2">Next: {Enum.join(runs, ", ")}</span>
-                <% {:error, message} -> %>
-                  <.refusal id="schedule-cron-error" class="-mx-3 -my-2">{message}</.refusal>
-              <% end %>
-            </div>
-          </div>
+          <.when_field id="schedule" params={@params} preview={@sheet.preview} />
 
-          <div class="grid gap-2">
-            <span class="text-meta font-semibold text-ink-2">Where it runs</span>
-            <.segmented
-              id="schedule-delivery"
-              label="Where it runs"
-              value={@params["delivery"]}
-              name="delivery"
-              on_pick="pick_delivery"
-              options={[
-                %{value: "own_thread", label: "Its own thread"},
-                %{value: "main_chat", label: "Main chat"}
-              ]}
-            />
-            <p class="text-meta text-graphite">{delivery_help(@params["delivery"], @agent)}</p>
-          </div>
+          <.delivery_pick
+            id="schedule-delivery"
+            label="Where it runs"
+            value={@params["delivery"]}
+            help={delivery_help(@params["delivery"], @agent)}
+          />
 
           <div class="grid gap-1">
             <.input

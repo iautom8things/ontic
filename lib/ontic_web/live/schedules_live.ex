@@ -2,17 +2,20 @@ defmodule OnticWeb.SchedulesLive do
   @moduledoc """
   /schedules (ontic.web.shell.req.schedules_page): everything that runs on
   a clock, under the domain focus. Routines are the owner's own prompts on a
-  cadence (`Ontic.Schedules`); agent watches and PR watches are what their
-  agents asked Ontic to check back on; Maintenance is Ontic's own nightly
-  work, read only.
+  cadence (`Ontic.Schedules`) and the commands Ontic runs with no agent
+  (`Ontic.CommandRoutines`), what fails first; agent watches and PR watches
+  are what their agents asked Ontic to check back on; Maintenance is Ontic's
+  own nightly work, read only.
 
   The first paint runs no query: the connected mount reads the page
   through `start_async/3` and streams routines, agent watches, and bounded
   PR watches (`LIMIT 15`, `include_details: false`, linking to `/prs`).
-  PubSub bursts coalesce across 150 ms. New schedule and Edit open one sheet
-  over the page, whose preview recomputes the next three runs on every
-  keystroke. Delete lives in that sheet and leaves a toast with Undo. Run
-  history opens a drawer.
+  PubSub bursts coalesce across 150 ms, and a new log line of a command that
+  runs draws its row alone. New schedule and Edit open one drawer over the
+  page, whose preview recomputes the next three runs on every keystroke: a
+  prompt's here, a command's in `OnticWeb.CommandSheet`, which a new routine
+  switches between. Delete lives in the drawer and leaves a toast with Undo.
+  A prompt's run history opens a drawer, a command's its own page.
   """
   use OnticWeb, :live_view
 
@@ -21,18 +24,21 @@ defmodule OnticWeb.SchedulesLive do
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
   import OnticWeb.Components.ScheduleComponents
 
-  alias Ontic.{Agents, Domains, PrWatcher, Repo, Schedules, Stamp, Watches, Workers}
+  alias Ontic.{Agents, CommandRoutines, Domains, PrWatcher, Repo, Schedules, Watches, Workers}
   alias Ontic.Agents.Icon
+  alias Ontic.CommandRoutines.{Log, Routine, Run}
   alias Ontic.PrWatcher.Watch, as: PrWatch
-  alias Ontic.Schedules.{Cadence, Schedule}
+  alias Ontic.Schedules.Schedule
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
-  alias OnticWeb.DomainFocus
+  alias OnticWeb.{CadenceForm, CommandSheet, DomainFocus}
+  alias OnticWeb.Components.CommandComponents
   alias Phoenix.LiveView.AsyncResult
 
   @watch_page_size 25
   @pr_page_size 15
   @coalesce_ms 150
+  @strip_runs 14
 
   @starters [
     %{
@@ -62,6 +68,7 @@ defmodule OnticWeb.SchedulesLive do
       socket
       |> assign(
         sheet: nil,
+        command_sheet: nil,
         history: nil,
         toast: nil,
         ctx: nil,
@@ -76,7 +83,12 @@ defmodule OnticWeb.SchedulesLive do
       |> init_schedule_streams()
 
     if connected?(socket) do
-      for topic <- [Schedules.topic(), Watches.topic(), PrWatcher.topic()],
+      for topic <- [
+            Schedules.topic(),
+            CommandRoutines.topic(),
+            Watches.topic(),
+            PrWatcher.topic()
+          ],
           do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
 
       {:ok, load(socket)}
@@ -87,7 +99,7 @@ defmodule OnticWeb.SchedulesLive do
 
   defp init_schedule_streams(%{private: %{lifecycle: _}} = socket) do
     socket
-    |> stream_configure(:routines, dom_id: &("routine-" <> &1.schedule.id))
+    |> stream_configure(:routines, dom_id: &routine_dom_id/1)
     |> stream_configure(:watches, dom_id: &("watch-" <> &1.watch.id))
     |> stream_configure(:prs, dom_id: &("pr-watch-" <> &1.watch.id))
     |> stream(:routines, [])
@@ -96,6 +108,9 @@ defmodule OnticWeb.SchedulesLive do
   end
 
   defp init_schedule_streams(socket), do: socket
+
+  defp routine_dom_id(%{schedule: schedule}), do: "routine-" <> schedule.id
+  defp routine_dom_id(%{command: command}), do: "command-" <> command.id
 
   defp load(socket) do
     focus = socket.assigns.domain_focus
@@ -116,7 +131,7 @@ defmodule OnticWeb.SchedulesLive do
     agent_filter = Map.get(filters, "agent", "")
 
     {{watches, total, page, pages}, {chat_agents, agents}, {schedules, last},
-     {prs, pr_total, pr_page_num, pr_pages}, maintenance} =
+     {commands, latest, recent}, {prs, pr_total, pr_page_num, pr_pages}, maintenance} =
       Repo.read_many([
         fn -> watches(focus, watch_page, state_filter, agent_filter) end,
         fn ->
@@ -127,6 +142,13 @@ defmodule OnticWeb.SchedulesLive do
           schedules = Schedules.list()
           {schedules, Schedules.latest_runs(Enum.map(schedules, & &1.id))}
         end,
+        fn ->
+          commands = CommandRoutines.list()
+          ids = Enum.map(commands, & &1.id)
+
+          {commands, CommandRoutines.latest_runs(ids),
+           CommandRoutines.recent_runs(ids, @strip_runs)}
+        end,
         fn -> prs(focus, pr_page, state_filter, agent_filter) end,
         &Schedules.maintenance/0
       ])
@@ -135,9 +157,8 @@ defmodule OnticWeb.SchedulesLive do
 
     # A routine of an agent with no project, such as the chief of staff,
     # shows under every focus, as that agent does.
-    routines =
-      schedules
-      |> Enum.map(fn s ->
+    prompts =
+      Enum.map(schedules, fn s ->
         %{
           schedule: s,
           agent: by_id[s.agent_id] || %{name: "Unknown agent", mark: :unknown},
@@ -145,8 +166,16 @@ defmodule OnticWeb.SchedulesLive do
           domain: if(s.project_id, do: s.domain)
         }
       end)
+
+    commands = Enum.map(commands, &command_view(&1, latest[&1.id], recent[&1.id] || [], agents))
+
+    routines =
+      (prompts ++ commands)
       |> Enum.filter(&DomainFocus.matches?(&1.domain, focus))
       |> filter_routines(state_filter, agent_filter)
+      |> Enum.sort_by(
+        &{not failing?(&1), DateTime.to_unix(routine(&1).inserted_at, :microsecond)}
+      )
 
     %{
       routines: routines,
@@ -164,6 +193,33 @@ defmodule OnticWeb.SchedulesLive do
       maintenance: maintenance
     }
   end
+
+  # What `command_row/1` draws. The log of an open run is read once here. After that
+  # its lines come with `{:command_log, run_id, line}`.
+  defp command_view(%Routine{} = r, run, runs, agents) do
+    %{
+      command: r,
+      run: run,
+      runs: runs,
+      line: if(run && Run.open?(run), do: Log.last_line(run)),
+      tells: r.agent_id && name_of(agents, id: r.agent_id),
+      paused_by: if(r.paused_by not in [nil, "owner"], do: name_of(agents, slug: r.paused_by)),
+      domain: if(r.project_id || !r.agent_id, do: r.domain)
+    }
+  end
+
+  defp name_of(agents, [{key, value}]) do
+    case Enum.find(agents, &(&1[key] == value)) do
+      %{name: name} -> name
+      nil -> "Unknown agent"
+    end
+  end
+
+  defp routine(%{schedule: schedule}), do: schedule
+  defp routine(%{command: command}), do: command
+
+  defp failing?(%{schedule: _schedule, last: last}), do: last != nil and last.status == :failed
+  defp failing?(%{command: command}), do: command.failing_since != nil
 
   # The chat agents with their marks, definitions and domains, in three
   # statements whatever their number.
@@ -286,13 +342,13 @@ defmodule OnticWeb.SchedulesLive do
 
   defp filter_routines(routines, state_filter, agent_filter) do
     Enum.filter(routines, fn r ->
-      agent_ok? = agent_filter == "" or r.schedule.agent_id == agent_filter
+      agent_ok? = agent_filter == "" or routine(r).agent_id == agent_filter
 
       state_ok? =
         case state_filter do
-          "active" -> r.schedule.enabled and (is_nil(r.last) or r.last.status != :failed)
-          "paused" -> not r.schedule.enabled
-          "attention" -> r.last != nil and r.last.status == :failed
+          "active" -> routine(r).enabled and not failing?(r)
+          "paused" -> not routine(r).enabled
+          "attention" -> failing?(r)
           _ -> true
         end
 
@@ -468,6 +524,14 @@ defmodule OnticWeb.SchedulesLive do
   def handle_event("validate", %{"schedule" => params}, socket),
     do: {:noreply, redraft(socket, params, :validate)}
 
+  # Switching keeps the name and the time. A routine that exists keeps its kind.
+  def handle_event("pick_kind", %{"kind" => "command"}, %{assigns: %{sheet: %{id: nil}}} = socket) do
+    kept = Map.take(socket.assigns.sheet.params, ["name" | CadenceForm.keys()])
+    {:noreply, open_command(socket, nil, kept, "schedule-sheet")}
+  end
+
+  def handle_event("pick_kind", _params, socket), do: {:noreply, socket}
+
   def handle_event("pick_agent", %{"agent_id" => id}, socket),
     do: {:noreply, redraft(socket, %{"agent_id" => id}, :keep)}
 
@@ -513,7 +577,7 @@ defmodule OnticWeb.SchedulesLive do
 
         {:noreply,
          socket
-         |> assign(sheet: nil, toast: %{id: schedule.id, name: schedule.name})
+         |> assign(sheet: nil, toast: deleted_toast("undo_delete", schedule))
          |> mark_self_mutation({:schedules, schedule.id})
          |> load()}
 
@@ -553,6 +617,45 @@ defmodule OnticWeb.SchedulesLive do
     end
 
     {:noreply, socket}
+  end
+
+  ## Command routines
+
+  def handle_event("edit_command", %{"id" => id}, socket),
+    do: {:noreply, with_command(socket, id, &open_command(socket, &1))}
+
+  def handle_event("run_command", %{"id" => id}, socket) do
+    {:noreply,
+     with_command(socket, id, fn routine ->
+       assign(socket,
+         toast: started_toast(CommandRoutines.run_now(routine, :owner), routine, socket)
+       )
+     end)}
+  end
+
+  def handle_event("stop_command", %{"run" => run_id}, socket) do
+    _ = CommandRoutines.stop(run_id, :owner)
+    {:noreply, socket}
+  end
+
+  def handle_event("toggle_command", %{"id" => id}, socket),
+    do: {:noreply, with_command(socket, id, &enable_command(socket, &1, not &1.enabled))}
+
+  def handle_event("enable_command", %{"id" => id, "enabled" => enabled}, socket)
+      when is_boolean(enabled),
+      do: {:noreply, with_command(socket, id, &enable_command(socket, &1, enabled))}
+
+  def handle_event("delete_command", %{"id" => id}, socket) do
+    {:noreply,
+     with_command(socket, id, fn routine ->
+       {:ok, routine} = CommandRoutines.delete(routine)
+       assign(socket, toast: deleted_toast("undo_delete_command", routine))
+     end)}
+  end
+
+  def handle_event("undo_delete_command", %{"id" => id}, socket) do
+    _ = CommandRoutines.restore(id)
+    {:noreply, assign(socket, toast: nil)}
   end
 
   def handle_event("history", %{"id" => id}, socket) do
@@ -639,6 +742,25 @@ defmodule OnticWeb.SchedulesLive do
     end
   end
 
+  # A test of a draft nobody saved has no routine, so no row changes.
+  def handle_info({:command_routine, routine_id, _run_id} = message, socket) do
+    CommandSheet.hear(message)
+    {:noreply, if(routine_id, do: coalesce_refresh(socket), else: socket)}
+  end
+
+  def handle_info({:command_log, run_id, line} = message, socket) do
+    CommandSheet.hear(message)
+    rows = socket.private.schedules_ctx_data.routines
+
+    case Enum.find(rows, &match?(%{run: %Run{id: ^run_id}}, &1)) do
+      nil -> {:noreply, socket}
+      row -> {:noreply, stream_insert(socket, :routines, %{row | line: line})}
+    end
+  end
+
+  def handle_info({:command_sheet, message}, socket),
+    do: {:noreply, socket |> assign(command_sheet: nil) |> after_command_sheet(message)}
+
   def handle_info({event, _target}, socket) when event in [:watches, :pr_watch] do
     if socket.private[:schedules_skip_broadcast] == event do
       {:noreply, put_private(socket, :schedules_skip_broadcast, nil)}
@@ -717,7 +839,7 @@ defmodule OnticWeb.SchedulesLive do
   # The sheet's params: the routine's fields plus the cadence pick the
   # page draws (preset, time, day, minute), from which the cron is built.
   defp draft(%Schedule{} = s, _socket) do
-    Map.merge(cadence_params(s.cron), %{
+    Map.merge(CadenceForm.params(s.cron), %{
       "name" => s.name,
       "prompt" => s.prompt,
       "agent_id" => s.agent_id,
@@ -726,7 +848,7 @@ defmodule OnticWeb.SchedulesLive do
   end
 
   defp draft(starter, socket) do
-    Map.merge(cadence_params((starter && starter.cron) || "30 8 * * 1-5"), %{
+    Map.merge(CadenceForm.params((starter && starter.cron) || "30 8 * * 1-5"), %{
       "name" => (starter && starter.name) || "",
       "prompt" => (starter && starter.prompt) || "",
       "agent_id" => loaded(socket) && loaded(socket).default_agent,
@@ -734,65 +856,105 @@ defmodule OnticWeb.SchedulesLive do
     })
   end
 
-  defp cadence_params(cron) do
-    base = %{"time" => "08:30", "day" => "5", "minute" => "0", "cron" => cron}
-
-    case Cadence.preset(cron) do
-      {:daily, h, m} ->
-        Map.merge(base, %{"preset" => "daily", "time" => Cadence.clock(h, m)})
-
-      {:weekdays, h, m} ->
-        Map.merge(base, %{"preset" => "weekdays", "time" => Cadence.clock(h, m)})
-
-      {:weekly, d, h, m} ->
-        Map.merge(base, %{"preset" => "weekly", "day" => "#{d}", "time" => Cadence.clock(h, m)})
-
-      {:hourly, m} ->
-        Map.merge(base, %{"preset" => "hourly", "minute" => "#{m}"})
-
-      :custom ->
-        Map.put(base, "preset", "custom")
-    end
-  end
-
-  # The cron the picks write; a custom one is taken as typed.
-  defp cron(%{"preset" => "custom", "cron" => cron}), do: cron
-
-  defp cron(%{"preset" => "hourly", "minute" => minute}) do
-    case Integer.parse(minute || "") do
-      {m, ""} when m in 0..59 -> Cadence.cron({:hourly, m})
-      _other -> "x * * * *"
-    end
-  end
-
-  defp cron(%{"preset" => preset, "time" => time} = params) do
-    with [h, m] <- String.split(time || "", ":", parts: 2),
-         {h, ""} when h in 0..23 <- Integer.parse(h),
-         {m, ""} when m in 0..59 <- Integer.parse(String.slice(m, 0, 2)) do
-      case preset do
-        "daily" -> Cadence.cron({:daily, h, m})
-        "weekdays" -> Cadence.cron({:weekdays, h, m})
-        "weekly" -> Cadence.cron({:weekly, String.to_integer(params["day"] || "5"), h, m})
-      end
-    else
-      _invalid -> "x x * * *"
-    end
-  end
-
   defp attrs(params),
     do: %{
       "name" => params["name"],
       "prompt" => params["prompt"],
       "agent_id" => params["agent_id"],
-      "cron" => cron(params),
+      "cron" => CadenceForm.cron(params),
       "delivery" => params["delivery"]
     }
 
-  defp open_sheet(socket, id, params) do
-    agents = (loaded(socket) && loaded(socket).agents) || agent_views(Schedules.agents())
-    sheet = %{id: id, params: params, agents: agents, form: nil, preview: nil, refusal: nil}
-    socket |> assign(sheet: Map.merge(sheet, %{action: nil, unused: %{}})) |> redraft(%{}, :keep)
+  # `stand_in` is the sheet a new one takes the place of, so the drawer stays still.
+  defp open_sheet(socket, id, params, stand_in \\ nil) do
+    sheet = %{id: id, params: params, agents: agents(socket), form: nil, preview: nil}
+    sheet = Map.merge(sheet, %{refusal: nil, action: nil, unused: %{}, stand_in: stand_in})
+    socket |> assign(sheet: sheet) |> redraft(%{}, :keep)
   end
+
+  defp agents(socket),
+    do: (loaded(socket) && loaded(socket).agents) || agent_views(Schedules.agents())
+
+  defp open_command(socket, routine, draft \\ nil, stand_in \\ nil) do
+    assign(socket,
+      sheet: nil,
+      command_sheet: %{
+        routine: routine,
+        draft: draft,
+        agents: agents(socket),
+        stand_in: stand_in
+      }
+    )
+  end
+
+  defp after_command_sheet(socket, :closed), do: socket
+
+  defp after_command_sheet(socket, {:to_prompt, kept}),
+    do: open_sheet(socket, nil, Map.merge(draft(nil, socket), kept), "command-form-sheet")
+
+  defp after_command_sheet(socket, {:deleted, routine}),
+    do: assign(socket, toast: deleted_toast("undo_delete_command", routine))
+
+  defp after_command_sheet(socket, {:saved, routine}) do
+    run = newest_run(routine)
+    run_id = if !(run && Run.open?(run)), do: routine.id
+    assign(socket, toast: command_toast(CommandSheet.saved_words(routine, run), run: run_id))
+  end
+
+  ## Command routines
+
+  defp with_command(socket, id, change) do
+    case CommandRoutines.get(id) do
+      %Routine{deleted_at: nil} = routine -> change.(routine)
+      _gone -> socket
+    end
+  end
+
+  defp newest_run(%Routine{id: id}), do: CommandRoutines.latest_runs([id])[id]
+
+  defp enable_command(socket, %Routine{enabled: enabled}, enabled), do: socket
+
+  defp enable_command(socket, routine, enabled) do
+    case CommandRoutines.set_enabled(routine, enabled, by: "owner") do
+      {:ok, _routine} ->
+        run = if enabled, do: nil, else: newest_run(routine)
+
+        if run && Run.open?(run),
+          do:
+            assign(socket,
+              toast: command_toast("Paused. The run that is going on finishes first.")
+            ),
+          else: socket
+
+      {:error, {:refused, text}} ->
+        assign(socket, toast: command_toast(text, kind: :error))
+    end
+  end
+
+  defp started_toast({:ok, _run}, routine, socket) do
+    case routine.agent_id && name_of(agents(socket), id: routine.agent_id) do
+      nil -> command_toast("Started. What it has to say waits for you on Home.")
+      name -> command_toast("Started. #{name} hears the end as at night.")
+    end
+  end
+
+  defp started_toast({:error, {:running, _run}}, _routine, _socket),
+    do: command_toast("It is already running.")
+
+  defp started_toast({:error, {:refused, text}}, _routine, _socket),
+    do: command_toast(text, kind: :error)
+
+  defp command_toast(text, opts \\ []),
+    do: %{id: "command-toast", text: text, kind: opts[:kind] || :info, run: opts[:run], undo: nil}
+
+  defp deleted_toast(undo, routine),
+    do: %{
+      id: "schedule-undo-toast",
+      text: "Deleted #{routine.name}.",
+      kind: :info,
+      run: nil,
+      undo: {undo, %{id: routine.id}}
+    }
 
   # A pick (:keep) leaves the form's action and the fields it has not
   # touched as the last change left them, so a field they have not reached
@@ -812,7 +974,7 @@ defmodule OnticWeb.SchedulesLive do
     params =
       Map.merge(
         sheet.params,
-        Map.take(changes, ~w(name prompt agent_id preset time day minute cron delivery))
+        Map.take(changes, ~w(name prompt agent_id delivery) ++ CadenceForm.keys())
       )
 
     now = DateTime.utc_now()
@@ -833,17 +995,10 @@ defmodule OnticWeb.SchedulesLive do
           action: action,
           unused: unused,
           form: to_form(changeset, as: "schedule"),
-          preview: preview(cron(params), now),
+          preview: CadenceForm.preview(params, now),
           refusal: refusal
       }
     )
-  end
-
-  defp preview(cron, now) do
-    with :ok <- Cadence.check(cron, now),
-         runs when is_list(runs) <- Cadence.next_n(cron, 3, now) do
-      {:ok, schedule_phrase(cron), Enum.map(runs, &Stamp.stamp(&1, now))}
-    end
   end
 
   defp loaded(socket) do
@@ -854,7 +1009,7 @@ defmodule OnticWeb.SchedulesLive do
   end
 
   defp schedule_context("routine-" <> id, params, %{routines: routines}) do
-    with %{schedule: schedule} <- Enum.find(routines, &(&1.schedule.id == id)) do
+    with %{schedule: schedule} <- Enum.find(routines, &match?(%{schedule: %{id: ^id}}, &1)) do
       row_context(params, schedule.name, [
         schedule_pick("Run history", "hero-clock-mini", "history", id, :open),
         schedule_pick("Edit schedule", "hero-pencil-mini", "edit", id, :act),
@@ -866,6 +1021,53 @@ defmodule OnticWeb.SchedulesLive do
         },
         schedule_pick("Delete schedule", "hero-trash-mini", "delete", id, :danger)
       ])
+    end
+  end
+
+  defp schedule_context("command-" <> id, params, %{routines: routines}) do
+    with %{command: r, run: run} <- Enum.find(routines, &match?(%{command: %{id: ^id}}, &1)) do
+      open? = run != nil and Run.open?(run)
+
+      # Stop asks first, as the row's own button does.
+      run_or_stop =
+        if open?,
+          do: %{
+            label: "Stop",
+            icon: "hero-stop-mini",
+            on_pick: JS.dispatch("click", to: "#command-stop-" <> id)
+          },
+          else: schedule_pick("Run now", "hero-play-mini", "run_command", id, :act)
+
+      pause = %{
+        label: if(r.enabled, do: "Pause schedule", else: "Resume schedule"),
+        icon: "hero-clock-mini",
+        on_pick: JS.push("enable_command", value: %{id: id, enabled: not r.enabled})
+      }
+
+      row_context(
+        params,
+        r.name,
+        [
+          %{label: "Open", icon: "hero-arrow-right-mini", navigate: Routine.path(r)},
+          schedule_pick("Edit schedule", "hero-pencil-mini", "edit_command", id, :act),
+          run_or_stop
+        ] ++
+          if(r.cron, do: [pause], else: []) ++
+          [
+            %{
+              label: "Copy command",
+              icon: "hero-document-duplicate-mini",
+              copy: CommandComponents.copy_text(r)
+            },
+            schedule_pick(
+              if(open?, do: "Stop and delete", else: "Delete schedule"),
+              "hero-trash-mini",
+              "delete_command",
+              id,
+              :danger
+            )
+          ]
+      )
     end
   end
 
@@ -1008,7 +1210,7 @@ defmodule OnticWeb.SchedulesLive do
           </.filter_bar>
           <.row_menus
             id="schedules-menus"
-            rows="li:is([id^=routine-], [id^=starter-], [id^=watch-], [id^=pr-watch-], [id^=maintenance-])"
+            rows="li:is([id^=routine-], [id^=command-], [id^=starter-], [id^=watch-], [id^=pr-watch-], [id^=maintenance-])"
             class="grid gap-8"
           >
             <section id="routines" aria-labelledby="routines-title" class="grid gap-2">
@@ -1031,12 +1233,20 @@ defmodule OnticWeb.SchedulesLive do
                   data-rows
                   class="divide-y divide-line rounded-xl border border-line bg-raised"
                 >
-                  <.routine_row
-                    :for={{_dom_id, routine} <- @streams.routines}
-                    routine={routine}
-                    focus={@domain_focus}
-                    now={@now}
-                  />
+                  <%= for {_dom_id, routine} <- @streams.routines do %>
+                    <.routine_row
+                      :if={routine[:schedule]}
+                      routine={routine}
+                      focus={@domain_focus}
+                      now={@now}
+                    />
+                    <.command_row
+                      :if={routine[:command]}
+                      command={routine}
+                      focus={@domain_focus}
+                      now={@now}
+                    />
+                  <% end %>
                 </ul>
               <% end %>
             </section>
@@ -1172,17 +1382,35 @@ defmodule OnticWeb.SchedulesLive do
 
       <.row_context id="schedules-ctx" ctx={@ctx} />
       <.schedule_sheet :if={@sheet} sheet={@sheet} />
+      <.live_component
+        :if={@command_sheet}
+        module={CommandSheet}
+        id={CommandSheet.id()}
+        routine={@command_sheet.routine}
+        draft={@command_sheet.draft}
+        agents={@command_sheet.agents}
+        stand_in={@command_sheet.stand_in}
+        focus={@domain_focus}
+      />
       <.history_sheet :if={@history} history={@history} now={@now} />
 
       <:toast>
         <.toast
           :if={@toast}
-          id="schedule-undo-toast"
-          undo="undo_delete"
-          undo_value={%{id: @toast.id}}
+          id={@toast.id}
+          kind={@toast.kind}
+          undo={@toast.undo && elem(@toast.undo, 0)}
+          undo_value={if @toast.undo, do: elem(@toast.undo, 1), else: %{}}
           dismiss="dismiss_toast"
         >
-          Deleted {@toast.name}.
+          {@toast.text}
+          <:action
+            :if={@toast.run}
+            id="command-toast-run"
+            click={JS.push("run_command", value: %{id: @toast.run})}
+          >
+            Run now
+          </:action>
         </.toast>
       </:toast>
     </Layouts.app>
