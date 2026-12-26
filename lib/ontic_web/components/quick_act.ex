@@ -13,6 +13,10 @@ defmodule OnticWeb.QuickAct do
   objects (`OnticWeb.ObjectComponents`), oldest first. An answer brings the
   next, and the last one closes the dialog. The Shell hook refreshes it when
   what waits changes (`refresh/0`).
+
+  `question_line/1` is the line above an open thread's message field that says
+  another agent asked something. Its Answer opens the same dialog on that
+  question alone.
   """
   use OnticWeb, :live_component
 
@@ -81,6 +85,127 @@ defmodule OnticWeb.QuickAct do
   end
 
   defp id, do: @id
+
+  @doc """
+  The question another agent asked, above the open thread's message field
+  (ontic.web.shell.req.question_line): the newest first, one at a time, with
+  Answer, which opens the dialog on it, and Later, which puts away every
+  question that waits now on this device.
+  """
+  attr :attention, :map, required: true
+  attr :focus, :any, default: :all
+  attr :path, :string, default: nil, doc: "the open thread's path, whose own questions it shows"
+  attr :shown, :list, default: [], doc: "the ids of the items the page already draws"
+
+  def question_line(assigns) do
+    assigns = assign(assigns, :questions, questions(assigns))
+
+    ~H"""
+    <div
+      :if={@questions != []}
+      id="question-line"
+      phx-hook=".QuestionLine"
+      role="status"
+      class="min-w-0 not-has-[[data-question]:not([hidden])]:hidden offline:hidden max-desk:-order-1"
+    >
+      <div
+        :for={question <- @questions}
+        id={"question-line-" <> question.id}
+        data-question={question.id}
+        hidden
+        class="flex min-w-0 items-center gap-1 rounded-lg border border-line bg-raised py-1 pr-1 pl-3 text-meta"
+      >
+        <p class="flex min-w-0 flex-1 flex-col desk:flex-row desk:gap-2">
+          <b class="truncate font-semibold text-ink desk:max-w-2/5 desk:shrink-0">{question.name}</b>
+          <span class="min-w-0 truncate text-ink-2">{question.text}</span>
+        </p>
+        <.button
+          type="button"
+          size="xs"
+          aria-label={"Answer " <> question.name}
+          aria-haspopup="dialog"
+          phx-click={
+            JS.push("open",
+              target: "##{id()}",
+              value: %{rows: ["item:" <> question.id], from: "composer-input"}
+            )
+          }
+        >
+          Answer
+        </.button>
+        <.button type="button" size="xs" intent={:tertiary} data-later>Later</.button>
+      </div>
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".QuestionLine">
+      // The questions put away with Later, by id, on this device.
+      const KEY = "ontic:questions-later"
+      const KEPT = 200
+      const read = () => {
+        try { return JSON.parse(localStorage.getItem(KEY)) || [] } catch (_e) { return [] }
+      }
+
+      export default {
+        mounted() {
+          this.el.addEventListener("click", event => {
+            // Both buttons lead back to the half-written message. On a phone
+            // that would raise the keyboard.
+            if (event.target.closest("button") && !document.documentElement.hasAttribute("data-phone-keys"))
+              document.getElementById("composer-input")?.focus({preventScroll: true})
+            if (!event.target.closest("[data-later]")) return
+            const ids = this.lines().map(line => line.dataset.question)
+            const later = [...new Set([...read(), ...ids])].slice(-KEPT)
+            try { localStorage.setItem(KEY, JSON.stringify(later)) } catch (_e) {}
+            for (const line of this.lines()) line.hidden = true
+          })
+          this.show()
+        },
+        updated() { this.show() },
+        lines() { return [...this.el.querySelectorAll("[data-question]")] },
+        show() {
+          const later = read()
+          const next = this.lines().find(line => !later.includes(line.dataset.question))
+          for (const line of this.lines()) line.hidden = line !== next
+        },
+      }
+    </script>
+    """
+  end
+
+  # The questions of other threads the domain focus shows, newest first. One on
+  # a machine out of reach cannot be answered, so it stays out.
+  defp questions(%{attention: %{rows: rows}, focus: focus, path: path, shown: shown}) do
+    asked = Enum.filter(rows, &(&1.kind in [:question, :decision_ask]))
+    {peer, local} = Enum.split_with(asked, &(&1.source == :peer))
+    hidden = DomainFocus.hidden_rows(local, focus)
+
+    peer =
+      for %Row{data: %{down: false, domain: domain} = data} = row <- peer,
+          Remote.in_focus?(domain, focus),
+          do: question(row, row.id, data.thread)
+
+    local =
+      for %Row{data: data} = row <- local,
+          row.id not in hidden,
+          path not in [data.path, data.asked_in[:path]],
+          do: question(row, data.hold.id, data.asked_in)
+
+    (local ++ peer)
+    |> Enum.reject(&(&1.id in shown))
+    |> Enum.sort_by(&(&1.at || ~U[1970-01-01 00:00:00Z]), {:desc, DateTime})
+  end
+
+  defp questions(_assigns), do: []
+
+  defp question(%Row{} = row, id, thread) do
+    text = with %{hold: %Hold{payload: %{"question" => text}}} <- row.data, do: text
+
+    %{
+      id: id,
+      at: row.at,
+      name: thread[:name] || row.who[:name] || "An agent",
+      text: if(is_binary(text), do: text, else: row.title)
+    }
+  end
 
   @doc "What names a row to the dialog, from the row the lists draw."
   @spec token(map()) :: String.t()
@@ -425,6 +550,12 @@ defmodule OnticWeb.QuickAct do
 
     items = hold_items(holds) ++ peer
     {items, max(Shell.waiting(state, focus) - length(items), 0)}
+  end
+
+  # One question, from the line above the message field: its answer closes the dialog.
+  defp load(["item:" <> id]) do
+    {items, _more} = load(["home"])
+    {Enum.filter(items, &(&1.id == id)), 0}
   end
 
   defp load(tokens) do

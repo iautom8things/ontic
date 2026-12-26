@@ -328,6 +328,46 @@ defmodule OnticWeb.QuickActTest do
     assert {status(decision), status(call)} == {:pending, :approved}
   end
 
+  @tag spec: "ontic.web.shell.req.question_line"
+  test "another agent's question shows above the message field and is answered there", %{
+    conn: conn
+  } do
+    [here, desk] = [agent!("Triage"), agent!("Release desk")]
+    own = decision!(here, "the own one")
+    older = decision!(desk, "the parser")
+    {:ok, view, _html} = live(conn, "/chat/" <> here.slug)
+
+    line = &"#question-line [data-question='#{&1.id}']"
+    refute has_element?(view, line.(own))
+    assert has_element?(view, line.(older), "Release desk")
+
+    # One asked while the thread is open leads.
+    newer = decision!(desk, "the docs")
+    send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
+
+    assert eventually(
+             fn -> has_element?(view, line.(newer), "Ship the docs now or wait?") end,
+             2_000
+           )
+
+    assert has_element?(view, "#question-line > :first-child[data-question='#{newer.id}']")
+
+    # Answer opens that question alone, though another one waits.
+    view |> element(line.(newer) <> " button", "Answer") |> render_click()
+    assert has_element?(view, @dialog, "Ship the docs now or wait?")
+    refute has_element?(view, "#shell-quick-act-place")
+
+    view
+    |> with_target("#shell-quick-act")
+    |> render_click("answer_decision_ask", %{"id" => newer.id, "choice" => "Wait"})
+
+    refute has_element?(view, @dialog)
+    assert {status(newer), status(older)} == {:approved, :pending}
+    send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
+    assert eventually(fn -> not has_element?(view, line.(newer)) end, 2_000)
+    assert has_element?(view, line.(older))
+  end
+
   test "a row is named by what its thread is" do
     assert QuickAct.token(%{slug: "home"}) == "home"
     assert QuickAct.token(%{slug: "pm", ref: nil}) == "chat:pm"

@@ -49,6 +49,7 @@ defmodule Ontic.Attention do
     Runtime,
     Spaces,
     Stamp,
+    Threads,
     Workers
   }
 
@@ -729,7 +730,7 @@ defmodule Ontic.Attention do
 
   defp hold_rows(holds, cards, who) do
     by_ref = for %{"client" => "ontic", "hold" => ref} = card <- cards, into: %{}, do: {ref, card}
-    paths = thread_paths(holds)
+    asked = asked_in(holds)
 
     for hold <- holds do
       card = by_ref[hold.ref]
@@ -783,7 +784,7 @@ defmodule Ontic.Attention do
               group: :decide,
               kind: :question,
               title: Holds.display_target(hold),
-              action: if(paths[hold.session_id], do: :answer)
+              action: if(asked[hold.session_id][:path], do: :answer)
             }
 
           :decision_ask ->
@@ -805,7 +806,12 @@ defmodule Ontic.Attention do
         end
 
       data =
-        %{hold: hold, card: card, path: paths[hold.session_id]}
+        %{
+          hold: hold,
+          card: card,
+          path: asked[hold.session_id][:path],
+          asked_in: asked[hold.session_id][:thread]
+        }
         |> Map.merge(extra_hold_data(hold))
 
       struct!(Row, Map.merge(base, Map.put(fields, :data, data)))
@@ -843,10 +849,11 @@ defmodule Ontic.Attention do
 
   defp extra_hold_data(_hold), do: %{}
 
-  # The thread each hold's session belongs to:
+  # Where each hold's session asked: its `path`,
   # /chat/<thread id> for a project thread's chat, /chat/<slug> for another
-  # chat agent, /chat/<ticket> for a worker, /chat/<id> for a helper.
-  defp thread_paths(holds) do
+  # chat agent, /chat/<ticket> for a worker, /chat/<id> for a helper, and the
+  # `thread` it waits in, by name and path. A helper's waits in its parent's.
+  defp asked_in(holds) do
     ids = for %Hold{session_id: id} <- holds, is_binary(id), uniq: true, do: id
 
     if ids == [] do
@@ -854,14 +861,34 @@ defmodule Ontic.Attention do
     else
       Repo.all(
         from s in Session,
+          left_join: p in Session,
+          on: p.id == s.parent_session_id and s.kind == :helper,
           left_join: a in Ontic.Agents.Agent,
-          on: a.id == s.agent_id,
+          on: a.id == coalesce(p.agent_id, s.agent_id),
+          left_join: t in Threads.Thread,
+          on: t.id == coalesce(p.thread_id, s.thread_id),
+          left_join: w in Workers.Worker,
+          on: w.ticket_ref == coalesce(p.ticket_ref, s.ticket_ref),
           where: s.id in ^ids,
-          select: {s, a}
+          select: {s, p, a, t, w}
       )
-      |> Map.new(fn {s, agent} -> {s.id, session_path(s, agent)} end)
+      |> Map.new(fn {s, parent, agent, thread, worker} ->
+        at = parent || s
+        name = thread_name(at, agent, thread, worker)
+        thread = if name, do: %{name: name, path: session_path(at, agent)}
+        {s.id, %{path: session_path(s, agent), thread: thread}}
+      end)
     end
   end
+
+  defp thread_name(%Session{kind: :worker}, _agent, _thread, %{title: title})
+       when is_binary(title),
+       do: title
+
+  defp thread_name(%Session{kind: :worker, ticket_ref: ref}, _agent, _thread, _worker), do: ref
+  defp thread_name(_at, nil, _thread, _worker), do: nil
+  defp thread_name(_at, agent, nil, _worker), do: agent.name
+  defp thread_name(_at, agent, thread, _worker), do: Threads.label(thread, agent.name)
 
   defp session_path(%Session{kind: :chat, thread_id: id}, _agent) when is_binary(id),
     do: "/chat/" <> id
