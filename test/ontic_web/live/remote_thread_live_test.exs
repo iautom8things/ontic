@@ -628,6 +628,41 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_push_event(view, "composer:sent", %{message_id: "m-off"})
   end
 
+  @tag spec: "ontic.web.threads.req.remote_first_page"
+  test "a thread opens with the messages kept from the last read, until its machine answers",
+       %{conn: conn} do
+    annex!()
+    test = self()
+
+    # The machine takes its time: the stream answers when the test says so.
+    kept = page()
+    Store.put_page("annex", "triage-pm", kept)
+
+    Req.Test.stub(Ontic.Req, fn %{request_path: "/peer/v1/operator/threads/triage-pm/stream"} =
+                                  conn ->
+      {owner, ref} = conn.private.req_private.ontic_thread
+      send(test, {:stream, self(), owner, ref, conn.query_string})
+      receive(do: (:close_stream -> Plug.Conn.send_resp(conn, 200, "")))
+    end)
+
+    {view, stream} = open!(conn)
+    assert has_element?(view, "#entry-msg-a-0", "It ships tonight on annex.")
+    refute has_element?(view, "#loading-history")
+    assert has_element?(view, "#show-earlier[disabled]")
+
+    said = %{"id" => "msg-b-0", "type" => "agent", "text" => "It shipped.", "done" => true}
+    emit(stream, "page", %{kept | "entries" => kept["entries"] ++ [said]})
+    assert has_element?(view, "#entry-msg-b-0", "It shipped.")
+    assert has_element?(view, "#show-earlier:not([disabled])")
+
+    # What arrives while it is open is kept too, a message still being written is not.
+    open = %{"id" => "msg-d-0", "type" => "agent", "text" => "And", "done" => false}
+    emit(stream, "entries", %{"entries" => [%{said | "id" => "msg-c-0"}, open]})
+    render(view)
+    ids = for entry <- Store.page("annex", "triage-pm")["entries"], do: entry["id"]
+    assert ids == ~w(you-m-0 msg-a-0 run-a-0 msg-b-0 msg-c-0)
+  end
+
   @tag spec: "ontic.web.threads.req.remote_find"
   test "a search hit lands on its message, in the newest page or an older one", %{conn: conn} do
     annex!()
@@ -642,7 +677,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_push_event(view, "thread-find:reveal", %{id: "entry-you-m-old"})
 
     {view, _stream} = open!(conn, "/instances/annex/chat/triage-pm?find=never said")
-    assert_receive {:read, _query}
+    # The older page read just now is still kept, back to the thread's start.
+    refute_received {:read, _query}
     render_async(view)
     assert render(view) =~ "Could not find that message here."
   end

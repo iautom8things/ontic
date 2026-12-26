@@ -14,7 +14,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   On the machine the owner looks from, `/instances/:instance/chat/:slug`
   (`ThreadLive :remote_show`) keeps its state in `@remote` and its
   entries in the page's `:entries` stream. `open/3` draws the agent from
-  the peer's snapshot at once, then reads the thread's stream
+  the peer's snapshot and the page kept from the last read
+  (`Ontic.Fleet.Pages`) at once, then reads the thread's stream
   (`Ontic.Fleet.Remote.stream_thread/3`): its first event is the newest
   page (at most 50 entries), then each new or changed entry and each
   status change as it happens. A stream that ends reconnects with backoff
@@ -397,6 +398,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       mode: nil,
       cursor: nil,
       loaded: false,
+      # Whether the page came from that machine since this thread opened here.
+      fresh: false,
       earlier: false,
       find: nil,
       ref: nil,
@@ -424,9 +427,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> refresh_worker()
       |> stream(:entries, [], reset: true)
 
+    # The first paint draws no messages: the page would jump to their end.
     if connected?(socket) do
       Kept.subscribe({instance, slug})
-      socket |> connect() |> put_kept()
+      socket |> draw_kept(Store.page(instance, slug)) |> connect() |> put_kept()
     else
       socket
     end
@@ -442,7 +446,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket = put(socket, find: %{query: String.trim(query), pages: @find_pages})
 
     # An open thread starts again from its newest page.
-    if connected?(socket) and socket.assigns.remote.loaded,
+    if connected?(socket) and socket.assigns.remote.fresh,
       do: stop_and_connect(socket),
       else: socket
   end
@@ -467,6 +471,21 @@ defmodule OnticWeb.ThreadLive.Remote do
       _not_there ->
         socket |> put(find: nil) |> put_flash(:info, "Could not find that message here.")
     end
+  end
+
+  # What the thread said when it was last read, until its stream answers.
+  defp draw_kept(socket, nil), do: socket
+
+  defp draw_kept(socket, page) do
+    socket
+    |> put(
+      thread: thread(page["thread"], socket.assigns.remote.thread),
+      cursor: page["cursor"],
+      loaded: true
+    )
+    |> put_limits()
+    |> refresh_worker()
+    |> stream(:entries, decode_entries(page["entries"] || [], socket), reset: true)
   end
 
   # The owner's messages that wait on this machine until that one answers.
@@ -640,6 +659,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp on_event({"page", page}, socket) do
+    %{instance: instance, slug: slug} = socket.assigns.remote
+    page = Store.put_page(instance, slug, page)
     entries = page |> Map.get("entries", []) |> decode_entries(socket)
 
     socket
@@ -647,6 +668,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       thread: thread(page["thread"], socket.assigns.remote.thread),
       cursor: page["cursor"],
       loaded: true,
+      fresh: true,
       offline: false,
       attempt: 0,
       error: nil
@@ -662,6 +684,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event({"entries", %{"entries" => entries} = data}, socket) do
     socket = if data["live"], do: put(socket, live: data["live"]), else: socket
+    said = Enum.reject(entries, &(&1["done"] == false))
+
+    if said != [],
+      do: Store.add_entries(socket.assigns.remote.instance, socket.assigns.remote.slug, said)
 
     entries
     |> decode_entries(socket)
@@ -1177,8 +1203,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async(
         {:remote, :earlier, cursor},
         {:ok, {:ok, page}},
-        %{assigns: %{remote: %{cursor: cursor}}} = socket
+        %{assigns: %{remote: %{cursor: cursor} = remote}} = socket
       ) do
+    Store.put_earlier(remote.instance, remote.slug, cursor, page)
     entries = page |> Map.get("entries", []) |> decode_entries(socket)
 
     socket =
@@ -1432,7 +1459,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 :if={!@remote.loaded && !@remote.offline}
                 id="loading-history"
                 role="status"
-                class="flex items-center gap-2 text-meta text-graphite"
+                class="o-loading-delayed flex items-center gap-2 text-meta text-graphite"
               >
                 <.spinner size="sm" /> Loading messages from {@remote.instance}
               </p>
@@ -1442,7 +1469,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   type="button"
                   intent={:secondary}
                   phx-click="show_earlier"
-                  disabled={@remote.earlier}
+                  disabled={@remote.earlier or not @remote.fresh}
                   aria-busy={to_string(@remote.earlier)}
                 >
                   <.spinner :if={@remote.earlier} size="sm" /> Show earlier

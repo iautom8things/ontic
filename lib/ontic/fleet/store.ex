@@ -10,8 +10,11 @@ defmodule Ontic.Fleet.Store do
       last snapshot, the failure and when it began.
     * `:ontic_fleet_idem`, idempotency keys for requests sent to a peer,
       each kept 10 minutes and then swept.
+    * `:ontic_fleet_pages`, the newest page of a peer's thread as that
+      machine last sent it, so the thread opens with its messages at once
+      (ontic.web.threads.req.remote_first_page).
 
-  Both tables are public, so any process reads and writes them without a
+  All three are public, so any process reads and writes them without a
   call; this process only owns them and sweeps expired keys. In `:test`
   every entry sits under the async test that wrote it
   (`Ontic.Env.async_owner/0`), so async tests each see their own fleet.
@@ -23,6 +26,8 @@ defmodule Ontic.Fleet.Store do
 
   @fleet :ontic_fleet
   @idem :ontic_fleet_idem
+  @pages :ontic_fleet_pages
+  @page_most 200
   @idem_ttl_ms to_timeout(minute: 10)
   @sweep_ms to_timeout(minute: 1)
 
@@ -120,6 +125,96 @@ defmodule Ontic.Fleet.Store do
   defp latest(a, nil), do: a
   defp latest(a, b), do: if(DateTime.compare(a, b) == :lt, do: b, else: a)
 
+  @doc "The newest page of the peer `name`'s thread `slug` as last read, or nil."
+  @spec page(String.t(), String.t()) :: map() | nil
+  def page(name, slug) do
+    case safe_lookup(@pages, {scope(), {name, slug}}) do
+      [{_key, page}] -> page
+      [] -> nil
+    end
+  end
+
+  @doc """
+  Keeps `page`, the newest page of the peer `name`'s thread `slug`, and answers
+  what is kept. Older entries read before stay above it while the two still
+  meet and hold at most 200 entries.
+  """
+  @spec put_page(String.t(), String.t(), map()) :: map()
+  def put_page(name, slug, page) do
+    page = join(page(name, slug), page)
+    insert_page(name, slug, page)
+    page
+  end
+
+  defp join(
+         %{"entries" => old, "cursor" => cursor},
+         %{"entries" => [%{"id" => id} | _] = new} = page
+       ) do
+    case Enum.split_while(old, &(&1["id"] != id)) do
+      {[_ | _] = older, [_ | _]} when length(older) + length(new) <= @page_most ->
+        %{page | "entries" => older ++ new} |> Map.put("cursor", cursor)
+
+      _apart ->
+        page
+    end
+  end
+
+  defp join(_none, page), do: page
+
+  @doc "Puts the older `page` read before `cursor` above the kept one, up to 200 entries."
+  @spec put_earlier(String.t(), String.t(), String.t(), map()) :: :ok
+  def put_earlier(name, slug, cursor, %{"entries" => older} = page) do
+    with %{"entries" => entries, "cursor" => ^cursor} = kept <- page(name, slug),
+         true <- length(older) + length(entries) <= @page_most do
+      insert_page(
+        name,
+        slug,
+        Map.merge(kept, %{"entries" => older ++ entries, "cursor" => page["cursor"]})
+      )
+    end
+
+    :ok
+  end
+
+  def put_earlier(_name, _slug, _cursor, _page), do: :ok
+
+  @doc "Writes new and changed `entries` into the page kept for a thread, if there is one."
+  @spec add_entries(String.t(), String.t(), [map()]) :: :ok
+  def add_entries(name, slug, entries) do
+    with %{"entries" => old} = page <- page(name, slug) do
+      changed = Map.new(entries, &{&1["id"], &1})
+      known = MapSet.new(old, & &1["id"])
+      old = Enum.map(old, &Map.get(changed, &1["id"], &1))
+      all = old ++ Enum.reject(entries, &(&1["id"] in known))
+
+      # Cut at the top, it no longer meets its cursor, so no page joins it.
+      if length(all) > @page_most,
+        do:
+          insert_page(
+            name,
+            slug,
+            page |> Map.delete("cursor") |> Map.put("entries", Enum.take(all, -50))
+          ),
+        else: insert_page(name, slug, %{page | "entries" => all})
+    end
+
+    :ok
+  end
+
+  defp insert_page(name, slug, page), do: :ets.insert(@pages, {{scope(), {name, slug}}, page})
+
+  @doc "Drops the kept page of every thread not in `threads`, `{name, slug}` each."
+  @spec keep_pages(MapSet.t({String.t(), String.t()})) :: :ok
+  def keep_pages(threads) do
+    scope = scope()
+
+    for [thread] <- safe_match(@pages, {{scope, :"$1"}, :_}),
+        thread not in threads,
+        do: :ets.delete(@pages, {scope, thread})
+
+    :ok
+  end
+
   @doc """
   Remembers `value` under the idempotency `key` for 10 minutes, so a
   repeated request answers what the first one did.
@@ -152,6 +247,7 @@ defmodule Ontic.Fleet.Store do
   def init(opts) do
     :ets.new(@fleet, [:named_table, :public, :set, read_concurrency: true])
     :ets.new(@idem, [:named_table, :public, :set])
+    :ets.new(@pages, [:named_table, :public, :set, read_concurrency: true])
     schedule_sweep()
 
     if Keyword.get(opts, :load, false),

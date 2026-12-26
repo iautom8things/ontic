@@ -25,6 +25,35 @@ defmodule Ontic.Fleet.StoreTest do
     )
   end
 
+  @tag spec: "ontic.web.threads.req.remote_first_page"
+  test "a thread's kept page holds the older entries read, while the pages meet and stay small" do
+    page = fn ids, cursor ->
+      %{"entries" => Enum.map(ids, &%{"id" => &1}), "cursor" => cursor}
+    end
+
+    kept = fn ->
+      kept = Store.page("annex", "pm")
+      {Enum.map(kept["entries"], & &1["id"]), kept["cursor"]}
+    end
+
+    Store.put_page("annex", "pm", page.([5, 6], "c5"))
+    Store.put_earlier("annex", "pm", "c5", page.([3, 4], "c3"))
+    Store.put_earlier("annex", "pm", "c5", page.([1, 2], "c1"))
+    assert kept.() == {[3, 4, 5, 6], "c3"}
+
+    # A newer page joins where it meets the kept one, and else takes its place.
+    Store.put_page("annex", "pm", page.([6, 7], "c6"))
+    assert kept.() == {[3, 4, 5, 6, 7], "c3"}
+    Store.put_page("annex", "pm", page.([9], "c9"))
+    assert kept.() == {[9], "c9"}
+
+    # Past 200 it keeps the last 50, which no longer meet a cursor.
+    Store.add_entries("annex", "pm", for(n <- 10..300, do: %{"id" => n}))
+    assert kept.() == {Enum.to_list(251..300), nil}
+    Store.put_page("annex", "pm", page.([290, 300], "c290"))
+    assert kept.() == {[290, 300], "c290"}
+  end
+
   @tag spec: "ontic.platform.fleet_store"
   test "put, get, list, replace, test isolation, and 10-minute idempotency TTL" do
     assert Store.list() == []
