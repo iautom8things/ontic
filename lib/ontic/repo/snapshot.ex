@@ -55,26 +55,38 @@ defmodule Ontic.Repo.Snapshot do
     end
   end
 
-  # Each call writes a file of its own, so two at once never touch each other's.
-  defp partial(path) do
+  @doc """
+  A new name beside `path` to write under. Each call has its own, so two at
+  once never touch each other's file.
+  """
+  @spec partial(Path.t()) :: Path.t()
+  def partial(path) do
     unique = 4 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
     "#{path}.#{unique}.partial"
   end
 
   defp copy(database, partial) do
-    discard_killed(Path.dirname(partial))
-
-    # SQLite writes into an empty file as it is, so the copy is private from the start.
-    with :ok <- File.write(partial, "", [:exclusive]),
-         :ok <- File.chmod(partial, 0o600),
+    with :ok <- create(partial),
          {:ok, _} <- query(database, :readonly, "VACUUM INTO ?", [partial]),
          :ok <- check(partial),
          do: sync(partial, [:read, :write])
   end
 
-  defp discard(partial), do: for(part <- ["", "-journal"], do: File.rm(partial <> part))
+  @doc """
+  Makes the empty file `partial` with mode 600. SQLite writes into it as it is,
+  so the data is private from the start.
+  """
+  @spec create(Path.t()) :: :ok | {:error, File.posix()}
+  def create(partial) do
+    discard_killed(Path.dirname(partial))
+    with :ok <- File.write(partial, "", [:exclusive]), do: File.chmod(partial, 0o600)
+  end
 
-  # What copies killed over a day ago left. A younger one can still be written.
+  @doc "Removes `partial` and the journal beside it, if they are there."
+  @spec discard(Path.t()) :: :ok
+  def discard(partial), do: Enum.each(["", "-journal"], &File.rm(partial <> &1))
+
+  # What copies and imports killed over a day ago left. A younger one can still be written.
   defp discard_killed(dir) do
     with {:ok, names} <- File.ls(dir) do
       for name <- names,

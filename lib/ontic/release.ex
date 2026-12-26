@@ -14,6 +14,7 @@ defmodule Ontic.Release do
   """
 
   alias Ontic.Ledger.Triggers
+  alias Ontic.Repo.ImportPostgres
 
   @app :ontic
   @db Application.compile_env(:ontic, :db, :postgres)
@@ -104,6 +105,37 @@ defmodule Ontic.Release do
     end
 
     Triggers.refresh!(repo)
+  end
+
+  @doc """
+  Copies the Postgres database that the Postgrex options `source` name into this
+  build's SQLite file, which must not exist yet (`Ontic.Repo.ImportPostgres`),
+  and prints the rows of each table. Run it by hand on a SQLite build with Ontic
+  stopped, then `migrate/0`:
+
+      bin/ontic eval 'Ontic.Release.import_postgres(
+        [hostname: "localhost", port: 5433, database: "copy", username: "reader"], check: true)'
+
+  With `check: true` it does everything and keeps no file, so it names every row
+  SQLite would refuse. Read a password from a file in the call, not from an argv.
+  """
+  @spec import_postgres(keyword(), check: boolean()) :: :ok
+  def import_postgres(source, opts \\ []) do
+    @db == :sqlite || raise "only a SQLite build imports a Postgres database"
+    Application.load(@app)
+    Logger.configure(level: :warning)
+
+    [repo | _] = Application.fetch_env!(@app, :ecto_repos)
+    target = Application.fetch_env!(@app, repo)[:database]
+    {time, counts} = :timer.tc(fn -> ImportPostgres.run!(repo, source, target, opts) end)
+
+    for {table, count} <- Enum.sort(counts), do: IO.puts("#{table} #{count}")
+    result = if opts[:check], do: "would go into", else: "are in"
+    rows = counts |> Map.values() |> Enum.sum()
+
+    IO.puts(
+      "#{rows} rows of #{map_size(counts)} tables #{result} #{target}, #{div(time, 1000)} ms"
+    )
   end
 
   @doc """

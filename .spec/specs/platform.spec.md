@@ -70,6 +70,7 @@ surface:
   - lib/ontic/env.ex
   - lib/ontic/repo.ex
   - lib/ontic/repo/dialect.ex
+  - lib/ontic/repo/import_postgres.ex
   - lib/ontic/repo/pool.ex
   - lib/ontic/repo/sqlite_json.ex
   - lib/ontic/repo/snapshot.ex
@@ -394,6 +395,25 @@ decisions:
     one that was migrated as a release is and then seeded, behind Ontic.Repo.Pool.
     A process with no test behind it is refused. Tests need no database server
     and keep their async setting.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_import
+  statement: >-
+    Ontic.Release.import_postgres/2 on a SQLite build shall copy a Postgres
+    database at the same newest migration into a new file, with Ontic stopped.
+    It reads one read-only snapshot, from a source named in full by its options,
+    and never writes to it. It makes the tables, empties them, copies every row,
+    makes the triggers, and then compares each row by a conversion the copy does
+    not share. So no imported row leaves history and none is dropped. Each value
+    shall be stored as the SQLite build itself stores it, also a time in
+    change_rows.old, and a running job shall become available, one attempt lower.
+    A table, column or type on one side only shall stop it by name. It shall name
+    every row that breaks a check, a unique index or a foreign key and change
+    none. The file gets its name when every check has passed, and a failure
+    leaves none. It has mode 600 from the start. Each run writes a file of its
+    own, and never replaces one that is at the target, also one that appears
+    during the import. A JSON number that would lose digits shall stop it. With
+    check: true it does all of this and keeps no file.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_unique_jobs
@@ -1440,6 +1460,7 @@ decisions:
     - ontic.platform.sqlite_triggers
     - ontic.platform.sqlite_search_tables
     - ontic.platform.sqlite_column_types
+    - ontic.platform.sqlite_import
     - ontic.platform.sqlite_unique_jobs
     - ontic.platform.sqlite_snapshot
     - ontic.platform.sqlite_restore
