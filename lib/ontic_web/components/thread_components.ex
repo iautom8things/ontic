@@ -184,8 +184,8 @@ defmodule OnticWeb.ThreadComponents do
             {@thread.ref}
           </span>
         </h1>
-        <%!-- On the phone the line stays one line and gives way at its end. --%>
-        <div class="flex min-w-0 items-center gap-x-1.5 text-meta text-graphite max-desk:overflow-hidden max-desk:text-caption">
+        <%!-- The line stays one line and gives way at its end. --%>
+        <div class="flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite max-desk:overflow-hidden max-desk:text-caption">
           <span
             :if={@state?}
             id="thread-state"
@@ -327,7 +327,7 @@ defmodule OnticWeb.ThreadComponents do
             profile={@thread.runs.profile}
             domain={@thread.runs.domain}
             permission={@thread.kind == :worker && (mode_pill(@mode) || @thread.runs[:permission])}
-            class="max-desk:hidden"
+            class="flex-nowrap! whitespace-nowrap max-desk:hidden"
           />
         </div>
       </div>
@@ -340,18 +340,16 @@ defmodule OnticWeb.ThreadComponents do
         phx-click="toggle_diff"
         class="max-desk:hidden"
       />
-      <.button
+      <.icon_button
         :if={@thread && @preview}
         id="thread-preview"
+        icon="hero-arrow-top-right-on-square"
+        label="Open preview"
+        title="Open preview"
         href={"/chat/#{@thread.slug}/preview"}
         target="_blank"
-        intent={:tertiary}
-        size="sm"
-        title="Opens this branch's app in a new tab"
         class="max-desk:hidden"
-      >
-        <.icon name="hero-arrow-top-right-on-square" class="size-5" /> Open preview
-      </.button>
+      />
       <.button
         :if={@thread}
         id="inspector-toggle"
@@ -556,7 +554,7 @@ defmodule OnticWeb.ThreadComponents do
           href={"/chat/#{@thread.slug}/preview"}
           target="_blank"
           intent={:tertiary}
-          class="w-full justify-start! gap-2 desk:hidden"
+          class="w-full justify-start! gap-2"
         >
           <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" /> Open preview
         </.button>
