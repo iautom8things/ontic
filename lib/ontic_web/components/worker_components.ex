@@ -483,7 +483,6 @@ defmodule OnticWeb.WorkerComponents do
             id={@id <> "-stop"}
             size="sm"
             phx-click={if @in_thread, do: "worker_stop", else: "stop"}
-            data-confirm={@in_thread && "Stop #{@ref}? Its worktree will stay in place."}
             phx-value-ticket={@ref}
             class={["max-desk:flex-1", @row? && "max-desk:hidden"]}
           >
@@ -1412,7 +1411,6 @@ defmodule OnticWeb.WorkerComponents do
             id={@id <> "-stop"}
             size="sm"
             phx-click="remote_stop"
-            data-confirm={@in_thread && "Stop #{@worker.ref} on #{@worker.instance}?"}
             phx-value-instance={@worker.instance}
             phx-value-ticket={@worker.ref}
             disabled={@worker.down}

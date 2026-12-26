@@ -305,10 +305,7 @@ defmodule OnticWeb.CommandRoutineLiveTest do
     assert words(view, "#command-run-state") == "Starting"
     assert words(view, "#command-run-facts") =~ "By you"
 
-    assert has_element?(
-             view,
-             "#command-stop[data-confirm='Stop Nightly tests? It gets 30 seconds to clean up.']"
-           )
+    refute has_element?(view, "#command-stop[data-confirm]")
 
     view |> element("#command-switch") |> render_click()
     render_async(view)

@@ -344,17 +344,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
       class={@class}
       phx-click="stop_command"
       phx-value-run={@run.id}
-      data-confirm={stop_question(@routine.name)}
       disabled={@run.stop_requested_at != nil}
     >
       Stop
     </.button>
     """
   end
-
-  @doc "What Stop asks once."
-  @spec stop_question(String.t()) :: String.t()
-  def stop_question(name), do: "Stop #{name}? It gets 30 seconds to clean up."
 
   defp tells_words(nil), do: "Tells you on Home"
   defp tells_words(name), do: "Tells " <> name

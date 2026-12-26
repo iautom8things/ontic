@@ -1040,7 +1040,7 @@ defmodule OnticWeb.SchedulesLive do
     with %{command: r, run: run} <- Enum.find(routines, &match?(%{command: %{id: ^id}}, &1)) do
       open? = run != nil and Run.open?(run)
 
-      # Stop asks first, as the row's own button does.
+      # Stop presses the row's own button, which names the run.
       run_or_stop =
         if open?,
           do: %{

@@ -455,7 +455,6 @@ defmodule OnticWeb.CommandRoutineLive do
           id="command-stop"
           type="button"
           phx-click="stop"
-          data-confirm={"Stop #{@r.name}? It gets #{Limits.stop_grace_seconds()} seconds to clean up."}
           disabled={Run.state(@open) == :stopping}
         >
           <.icon name="hero-stop-mini" class="size-4" /> Stop
