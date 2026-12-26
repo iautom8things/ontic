@@ -36,7 +36,10 @@ defmodule Ontic.UsageWindowsTest do
     rows = [credit, fresh, default, %{fresh | "limit" => "Model"}]
     fake!(dir, "agent-usage", "echo '#{Jason.encode!(rows)}'")
 
+    domains = Domains.snapshot(nil)
+    assert Usage.known(domains) == []
     assert [%{profiles: [profile]}] = Usage.windows(only: [:claude])
+    assert [%{harness: :claude, profiles: [^profile]}] = Usage.known(domains)
     assert profile.fetched_at == ~U[2026-12-04 22:10:11Z]
     assert [a, b, c] = Usage.limits(profile)
     assert a.fetched_at == profile.fetched_at

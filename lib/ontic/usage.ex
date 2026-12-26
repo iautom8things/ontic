@@ -136,6 +136,22 @@ defmodule Ontic.Usage do
     end)
   end
 
+  @doc """
+  The last measurement of each harness as `windows/1` shapes it, however old,
+  without running a command. A harness nobody measured yet is left out.
+  `domains` is the caller's `Ontic.Domains.snapshot/1`.
+  """
+  @spec known(map()) :: [map()]
+  def known(domains) do
+    now = DateTime.utc_now()
+
+    for harness <- @harnesses,
+        [{^harness, _at, _expires, {:ok, rows}}] <- [:ets.lookup(@cache, harness)] do
+      rows = Enum.map(rows, &Map.update!(&1, "profile", fn name -> named(harness, name) end))
+      %{harness: harness, error: nil, profiles: profiles(harness, rows, domains, now)}
+    end
+  end
+
   @doc "Measured quota buckets, including Antigravity third-party limits but excluding credit balances."
   def limits(profile) do
     profile.windows ++ Enum.reject(profile.extra, &credit?/1)

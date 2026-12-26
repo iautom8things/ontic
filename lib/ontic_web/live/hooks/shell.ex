@@ -328,7 +328,7 @@ defmodule OnticWeb.Live.Shell do
         {:cont, socket}
     end)
     |> Phoenix.LiveView.start_async(:shell_usage, fn ->
-      Ontic.Usage.windows(shell_domains: domains) |> usage_profiles()
+      Ontic.Logins.windows(shell_domains: domains) |> usage_profiles()
     end)
   end
 
@@ -1089,7 +1089,7 @@ defmodule OnticWeb.Live.Shell do
            socket.view not in [OnticWeb.UsageLive, OnticWeb.InstancesLive] and
            (socket.view != ThreadLive or socket.assigns[:remote] != nil) do
         Phoenix.LiveView.start_async(socket, :shell_usage, fn ->
-          Ontic.Usage.windows() |> usage_profiles()
+          Ontic.Logins.windows() |> usage_profiles()
         end)
       else
         socket

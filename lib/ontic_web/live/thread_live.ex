@@ -1016,7 +1016,7 @@ defmodule OnticWeb.ThreadLive do
 
   # Every read covers all profiles, so a patch to a peer can use the pending result.
   defp load_quota(socket) do
-    start_async(socket, :quota, fn -> Ontic.Usage.windows() |> Shell.usage_profiles() end)
+    start_async(socket, :quota, fn -> Ontic.Logins.windows() |> Shell.usage_profiles() end)
   end
 
   defp follow_worker(%Thread{kind: :worker}, fun) do

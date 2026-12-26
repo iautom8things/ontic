@@ -68,6 +68,31 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     }
   end
 
+  @tag spec: ["ontic.access.req.peer_read_api", "ontic.platform.account_usage"]
+  test "the snapshot names the account of each login a machine may see" do
+    account =
+      &%{signed_in?: true, name: &1, key: "key-" <> &1, since: nil, at: DateTime.utc_now()}
+
+    Ontic.HostCatalog.put_for_test(%{
+      profiles: %{claude: ~w(job-x own-x free-x)},
+      accounts: Map.new(~w(job-x own-x free-x), &{{:claude, &1}, account.(&1)})
+    })
+
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "job-x"}, :work)
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "own-x"}, :personal)
+
+    names = fn focus, key ->
+      logins = ReadController.build_snapshot(DateTime.utc_now(), focus, key)["logins"]
+      logins |> Enum.map(& &1["account"]) |> Enum.sort()
+    end
+
+    assert names.(:all, :all) == ~w(free-x job-x own-x)
+    assert names.(:all, :work) == ~w(job-x)
+    assert names.(:personal, :all) == ~w(own-x)
+    assert names.(:personal, :work) == []
+    assert names.(:all, :none) == []
+  end
+
   @tag spec: "ontic.access.req.peer_read_api"
   test "a snapshot over 256 KiB keeps every waiting item and cuts the oldest finished workers first" do
     waiting = for n <- 1..40, do: %{"id" => "w#{n}", "title" => String.duplicate("w", 1_000)}

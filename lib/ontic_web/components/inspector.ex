@@ -156,6 +156,7 @@ defmodule OnticWeb.Inspector do
           />
         </h3>
         <p :if={profile[:account]} class="wrap-anywhere">{profile.account}</p>
+        <p :if={signed_in(profile)} data-signed-in class="wrap-anywhere">{signed_in(profile)}</p>
         <% limits = Ontic.Usage.visible_limits(profile) %>
         <% credits = Ontic.Usage.credits(profile) %>
         <p :if={profile.error}>Unavailable</p>
@@ -185,6 +186,14 @@ defmodule OnticWeb.Inspector do
     </div>
     """
   end
+
+  # Said once more than one place, or another machine, is behind the numbers.
+  defp signed_in(%{signed_in: [_ | _] = places} = profile) do
+    if profile[:machine] || length(places) > 1,
+      do: "Signed in on " <> Enum.map_join(places, ", ", &"#{&1.machine} as #{&1.profile}")
+  end
+
+  defp signed_in(_profile), do: nil
 
   defp usage_window(%{w: w} = assigns) do
     label =
