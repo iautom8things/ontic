@@ -6,13 +6,13 @@ defmodule Ontic.Runtime.Launch do
   `build/3` is pure. Equal inputs give an equal launch, and it writes no
   file and starts no process; `Ontic.Runtime.start_session/2` writes the
   MCP config and starts the process. It reads the profile registries
-  through `Ontic.Runtime.Profiles`. Native launches recheck the probed executable
-  and, for Codex, the packaged hook before launch.
+  through `Ontic.Runtime.Profiles`. Native launches resolve the executable again
+  and, for Codex, check the packaged hook.
 
-    * Starter Codex uses Ask and a workspace sandbox even with a registry. It uses
-      a session-only Ontic hook. Native Claude, Antigravity and Grok require
-      explicit Run free for the verified CLI version on macOS. The remaining
-      defaults describe legacy hosts.
+    * Starter Codex uses a session-only Ontic hook, and in Ask me a workspace
+      sandbox, even with a registry. A starter with no registry gives every
+      harness a clean environment. The remaining defaults describe hosts with
+      a registry.
     * The legacy executable is the agent shim of the harness by absolute path, from
       the shim directory (the profile manager's bin/agent-shims on the host),
       never `cl` or `gx` and never a bare name left to PATH. Grok has no
@@ -175,8 +175,7 @@ defmodule Ontic.Runtime.Launch do
   def build(version, session, project) do
     harness = version.harness
 
-    with :ok <- check_native(version),
-         :ok <- builtin_tools(harness, version),
+    with :ok <- builtin_tools(harness, version),
          {:ok, executable} <- executable(harness),
          {:ok, profile} <- Profiles.fetch(harness, version.profile),
          {:ok, cwd} <- cwd(session, project) do
@@ -357,17 +356,6 @@ defmodule Ontic.Runtime.Launch do
   defp folder(nil), do: "chief"
   defp folder(project), do: Ontic.Projects.Project.folder(project)
 
-  def check_native(version) do
-    if Profiles.native_policy?(version.harness) and
-         (not Profiles.Native.isolated?(version.harness) or
-            not Profiles.Native.supports?(version.harness, Map.get(version, :permission)) or
-            Ontic.Agents.Version.normalize_mounts(Map.get(version, :mcpd_mounts)) != []) do
-      {:error, :unsupported_native_policy}
-    else
-      :ok
-    end
-  end
-
   defp argv(:claude, version, mcp_config) do
     tools = if builtin_tools?(version), do: [], else: ["--tools", ""]
 
@@ -488,7 +476,7 @@ defmodule Ontic.Runtime.Launch do
       ] ++
         mcpd_env(harness, version, session)
 
-    if Profiles.native_policy?(harness) do
+    if Profiles.clean_env?(harness) do
       gate =
         if harness == :codex do
           signed = HookPlan.token(session.id, Ontic.Sessions.McpToken.hash(session.token))

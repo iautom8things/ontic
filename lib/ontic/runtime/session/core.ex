@@ -989,9 +989,6 @@ defmodule Ontic.Runtime.Session.Core do
   defp fire(acc, :handshake_wait, _now), do: acc
 
   # No MCP report within the wait: the first prompt goes without it.
-  defp fire({%{native?: true, mcp_wait: :waiting}, _} = acc, :mcp_wait, now),
-    do: end_session(acc, :error, now)
-
   defp fire({%{mcp_wait: :waiting} = s, effects}, :mcp_wait, now),
     do: next_turn({%{s | mcp_wait: :missing}, effects}, now)
 

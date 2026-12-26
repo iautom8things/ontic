@@ -78,7 +78,6 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
 
     assert %ThreadRecord{harness: :codex, permission: :ask} = Threads.get(id)
     assert sessions(id) == 0
-    assert :ok = Runtime.Launch.check_native(OnticWeb.ThreadLive.Thread.load(id).version)
 
     assert %{permission: :run_free} = claude = thread!(project, %{})
     view = page(conn, "/chat/" <> claude.id)

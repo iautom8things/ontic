@@ -27,9 +27,7 @@ defmodule OnticWeb.AgentLive do
   the instructions hold unsaved text, the field carries the dirty bar, the
   card head a "Not saved" lamp, and the form the LeaveGuard hook (app.js),
   which asks before a link, browser Back or a reload leaves the page while
-  the field's text differs from its data-saved, the saved text. A
-  native harness change that grants Run free asks first, then saves both
-  settings in one version.
+  the field's text differs from its data-saved, the saved text.
 
   The skills and mcpd mounts pickers and the grid read what this machine
   has from `Ontic.HostCatalog`'s snapshot. A connected page asks for a scan
@@ -525,37 +523,12 @@ defmodule OnticWeb.AgentLive do
     draft = Map.merge(socket.assigns.draft, attrs)
     socket = assign(socket, draft: draft, browse: draft.harness, browse_model: nil, refusal: nil)
 
-    socket =
-      if Map.has_key?(attrs, :profile) or Map.has_key?(attrs, :harness),
-        do: assign_profile(socket, draft),
-        else: socket
-
-    if Map.has_key?(attrs, :harness) and not allowed?(draft),
-      do: policy_refusal(socket, "permission"),
+    if Map.has_key?(attrs, :profile) or Map.has_key?(attrs, :harness),
+      do: assign_profile(socket, draft),
       else: socket
   end
 
   defp change(socket, attrs, card), do: save(socket, attrs, card)
-
-  defp move_harness(socket, current, attrs) do
-    if socket.assigns.live_action == :show and attrs.harness != :codex and
-         Runtime.Profiles.native_policy?(attrs.harness) do
-      target = Map.put(attrs, :permission, :run_free)
-
-      cond do
-        not allowed?(target) ->
-          policy_refusal(socket, "runs-on")
-
-        current.permission != :run_free ->
-          assign(socket, pending_switch: target, refusal: nil)
-
-        true ->
-          save(socket, target, "runs-on")
-      end
-    else
-      change(socket, attrs, "runs-on")
-    end
-  end
 
   defp restore(socket, k, confirmed?) do
     %{agent: agent, version: current} = socket.assigns
@@ -566,9 +539,6 @@ defmodule OnticWeb.AgentLive do
       is_nil(target) ->
         refuse(socket, "history", {:no_version, k})
 
-      not allowed?(target) ->
-        policy_refusal(socket, "history")
-
       not confirmed? and Runtime.Profiles.native_policy?(target.harness) and
         current.permission == :ask and
           target.permission == :run_free ->
@@ -578,18 +548,6 @@ defmodule OnticWeb.AgentLive do
         Agents.restore_version(@actor, agent, k, agent.version)
         |> saved(socket, "history", fn n -> "Restored v#{k} as v#{n}." end)
     end
-  end
-
-  defp allowed?(%{harness: harness, permission: permission}) do
-    Runtime.Profiles.supports?(harness, permission)
-  end
-
-  defp policy_refusal(socket, card) do
-    refuse(
-      socket,
-      card,
-      {:refused, "This harness needs Run free and a verified opt-in on this Mac."}
-    )
   end
 
   # A chat agent's live session takes a permission once it saved as a new
@@ -621,20 +579,16 @@ defmodule OnticWeb.AgentLive do
     %{agent: agent, version: agent_version} = socket.assigns
     target = Map.merge(definition(socket), attrs)
 
-    if allowed?(target) do
-      attrs =
-        if {target.harness, target.profile} != {agent_version.harness, agent_version.profile} do
-          choices = local_choices(socket.assigns.rows, target)
-          Map.put(attrs, :tools, prune_local(target.tools, choices))
-        else
-          attrs
-        end
+    attrs =
+      if {target.harness, target.profile} != {agent_version.harness, agent_version.profile} do
+        choices = local_choices(socket.assigns.rows, target)
+        Map.put(attrs, :tools, prune_local(target.tools, choices))
+      else
+        attrs
+      end
 
-      Agents.update(@actor, agent, attrs, agent.version)
-      |> saved(socket, card, fn n -> "Saved as v#{n}." end)
-    else
-      policy_refusal(socket, card)
-    end
+    Agents.update(@actor, agent, attrs, agent.version)
+    |> saved(socket, card, fn n -> "Saved as v#{n}." end)
   end
 
   defp saved({:ok, %{agent: agent, version: version}}, socket, "tools", receipt) do
@@ -927,7 +881,7 @@ defmodule OnticWeb.AgentLive do
         model = socket.assigns.browse_model || Grid.model_for(key, current.model)
         attrs = %{harness: key, profile: profile, model: model}
 
-        {:noreply, move_harness(socket, current, attrs)}
+        {:noreply, change(socket, attrs, "runs-on")}
     end
   end
 
@@ -935,7 +889,6 @@ defmodule OnticWeb.AgentLive do
     case socket.assigns.pending_switch do
       nil -> {:noreply, socket}
       %{restore: k} -> {:noreply, restore(socket, k, true)}
-      attrs -> {:noreply, socket |> assign(:pending_switch, nil) |> save(attrs, "runs-on")}
     end
   end
 
@@ -1002,18 +955,12 @@ defmodule OnticWeb.AgentLive do
         "ask" -> :ask
       end
 
-    target = %{definition(socket) | permission: permission}
+    before = socket.assigns[:version]
 
-    if not allowed?(target) do
-      {:noreply, policy_refusal(socket, "permission")}
-    else
-      before = socket.assigns[:version]
-
-      {:noreply,
-       socket
-       |> change(%{permission: permission}, "permission")
-       |> live_permission(before, permission)}
-    end
+    {:noreply,
+     socket
+     |> change(%{permission: permission}, "permission")
+     |> live_permission(before, permission)}
   end
 
   def handle_event("mark_personal", %{"harness" => harness, "profile" => profile}, socket) do
@@ -1251,10 +1198,7 @@ defmodule OnticWeb.AgentLive do
         %{"key" => key},
         %{assigns: %{live_action: :new, draft: draft}} = socket
       ) do
-    next =
-      Blueprints.apply_to_draft(draft, key,
-        permission_allowed?: fn perm -> allowed?(%{draft | permission: perm}) end
-      )
+    next = Blueprints.apply_to_draft(draft, key)
 
     {:noreply, socket |> assign(draft: next, refusal: nil) |> regrid()}
   end
@@ -1274,11 +1218,9 @@ defmodule OnticWeb.AgentLive do
     socket = put_draft(socket, Map.get(params, "agent", %{}))
     draft = socket.assigns.draft
 
-    cond do
-      not allowed?(draft) -> {:noreply, policy_refusal(socket, "permission")}
-      draft.new_project? -> {:noreply, create_with_project(socket, draft)}
-      true -> create_agent(socket, draft)
-    end
+    if draft.new_project?,
+      do: {:noreply, create_with_project(socket, draft)},
+      else: create_agent(socket, draft)
   end
 
   defp create_agent(socket, draft) do
@@ -2180,18 +2122,10 @@ defmodule OnticWeb.AgentLive do
                 <.runs_on_grid
                   rows={@rows}
                   browse={@browse}
-                  saves={
-                    not (Runtime.Profiles.native_policy?(@browse) and @version.permission == :ask and
-                           @browse != :codex)
-                  }
                   harness={@version.harness}
                   profile={@version.profile}
                   model={shown_model(@browse, @definition, @browse_model)}
                   name={@agent.name}
-                />
-                <.native_switch_confirm
-                  :if={@pending_switch && !@pending_switch[:restore]}
-                  pending_switch={@pending_switch}
                 />
                 <.effort_picker
                   harness={@version.harness}
@@ -2226,7 +2160,7 @@ defmodule OnticWeb.AgentLive do
             <.card id="history" title="Version history" class="min-w-0">
               <.card_refusal refusal={@refusal} card="history" />
               <.native_switch_confirm
-                :if={@pending_switch[:restore]}
+                :if={@pending_switch}
                 pending_switch={@pending_switch}
               />
               <:aside>
@@ -2281,9 +2215,7 @@ defmodule OnticWeb.AgentLive do
           size="sm"
           phx-click="confirm_native_switch"
         >
-          {if @pending_switch[:restore],
-            do: "Restore v#{@pending_switch.restore} and allow Run free",
-            else: "Switch and allow Run free"}
+          Restore v{@pending_switch.restore} and allow Run free
         </.button>
         <.button
           id="native-switch-cancel"

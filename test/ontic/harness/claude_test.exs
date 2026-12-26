@@ -1546,13 +1546,6 @@ defmodule Ontic.Harness.ClaudeTest do
     end
   end
 
-  defp ok_initialize,
-    do:
-      Jason.encode!(%{
-        "type" => "control_response",
-        "response" => %{"subtype" => "success", "request_id" => "ontic-1", "response" => %{}}
-      })
-
   defp mcp_reply(id, servers),
     do:
       Jason.encode!(%{
@@ -1611,46 +1604,6 @@ defmodule Ontic.Harness.ClaudeTest do
   end
 
   describe "reliability regressions" do
-    test "native system/init before mcp_status does not emit mcp_status or drop buffered prompts" do
-      {_events, [_mcp], state} = feed([ok_initialize()], state(%{native?: true}))
-
-      init =
-        Jason.encode!(%{
-          "type" => "system",
-          "subtype" => "init",
-          "session_id" => "c-native",
-          "mcp_servers" => [%{"name" => "ontic", "status" => "connected"}]
-        })
-
-      {events, [], state} = Claude.handle_line(init, state)
-      refute Enum.any?(events, &match?({:mcp_status, _}, &1))
-      refute state.inventory?
-
-      prompt = %{message_id: "m-1", text: "Hello native", context: nil}
-      assert {:write, [], buffered} = Claude.command({:prompt, prompt}, state)
-      assert {:error, :turn_running} = Claude.command({:prompt, prompt}, buffered)
-
-      ready = mcp_reply("ontic-2", [%{"name" => "ontic", "status" => "connected"}])
-      {events, [flushed], ready_state} = Claude.handle_line(ready, buffered)
-
-      assert [{:mcp_status, %{servers: [%{name: "ontic", status: :connected}]}}] = events
-      assert ready_state.inventory?
-
-      assert %{"type" => "user", "message" => %{"content" => "Hello native"}} =
-               Jason.decode!(IO.iodata_to_binary(flushed))
-
-      # Cancelling a buffered native prompt discards it cleanly on readiness.
-      assert {:write, [], cancelled} = Claude.command(:cancel, buffered)
-      {events, [], _ready} = Claude.handle_line(ready, cancelled)
-      assert {:turn_done, %{stop: :cancelled, prompt_sent?: false}} = List.last(events)
-
-      # A rejected native inventory still refuses prompts.
-      {[turn_failed: _], [], failed} =
-        Claude.handle_line(mcp_reply("ontic-2", []), state)
-
-      assert {:error, :not_ready} = Claude.command({:prompt, prompt}, failed)
-    end
-
     test "cancel denies pending non-subagent requests while keeping subagent requests open" do
       state = state(%{permission: :ask})
 

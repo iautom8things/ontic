@@ -524,7 +524,7 @@ defmodule OnticWeb.AgentLiveTest do
     end
 
     @tag spec: "ontic.agents.permission_picker"
-    test "a native harness change saves the permission it needs in the same version", %{
+    test "a native harness change keeps the permission, and a restore of Run free asks", %{
       conn: conn
     } do
       Ontic.TestEnv.put(Ontic.Instances.Config,
@@ -533,13 +533,8 @@ defmodule OnticWeb.AgentLiveTest do
       )
 
       Ontic.TestEnv.put(Ontic.Runtime.Profiles, check_installed: true)
-      Ontic.TestEnv.put(Ontic.Runtime.Profiles.Native, run_free: [claude: "2.1.346"])
-      row = %{ready: true, version: "2.1.346", modes: [:run_free]}
 
-      Ontic.HostCatalog.put_for_test(%{
-        readiness: %{harnesses: %{claude: row}},
-        profiles: %{claude: ["default"], codex: ["default"]}
-      })
+      Ontic.HostCatalog.put_for_test(%{profiles: %{claude: ["default"], codex: ["default"]}})
 
       {:ok, project} = Projects.create(:owner, %{name: "Native work", domain: :work})
 
@@ -555,24 +550,17 @@ defmodule OnticWeb.AgentLiveTest do
       render_async(view)
       view |> element("#harness-claude") |> render_click()
       view |> element("#pick-claude-default") |> render_click()
-      assert has_element?(view, "#native-switch-confirm")
-      view |> element("#native-switch-cancel") |> render_click()
-      refute has_element?(view, "#native-switch-confirm")
-      assert %Version{n: 1, harness: :codex, permission: :ask} = current(agent.slug)
-
-      view |> element("#pick-claude-default") |> render_click()
-      view |> element("#native-switch-confirm-save") |> render_click()
-
-      assert %Version{n: 2, harness: :claude, permission: :run_free} =
-               claude = current(agent.slug)
+      assert %Version{n: 2, harness: :claude, permission: :ask} = current(agent.slug)
+      view |> element("#permission-run_free") |> render_click()
+      assert %Version{n: 3, harness: :claude, permission: :run_free} = current(agent.slug)
 
       view |> element("#harness-codex") |> render_click()
       view |> element("#pick-codex-default") |> render_click()
-      assert %Version{n: 3, harness: :codex, permission: :run_free} = current(agent.slug)
+      assert %Version{n: 4, harness: :codex, permission: :run_free} = free = current(agent.slug)
       view |> element("#permission-ask") |> render_click()
-      assert %Version{n: 4, harness: :codex, permission: :ask} = codex = current(agent.slug)
+      assert %Version{n: 5, harness: :codex, permission: :ask} = codex = current(agent.slug)
 
-      view |> element("#restore-2") |> render_click()
+      view |> element("#restore-4") |> render_click()
       assert has_element?(view, "#history #native-switch-confirm")
       assert current(agent.slug) == codex
       view |> element("#native-switch-cancel") |> render_click()
@@ -580,12 +568,12 @@ defmodule OnticWeb.AgentLiveTest do
       render_click(view, "confirm_native_switch")
       assert current(agent.slug) == codex
 
-      view |> element("#restore-2") |> render_click()
+      view |> element("#restore-4") |> render_click()
       view |> element("#native-switch-confirm-save") |> render_click()
-      assert has_element?(view, "#toast-info", "Restored v2 as v5.")
-      assert %Version{n: 5} = restored = current(agent.slug)
-      assert Version.definition(restored) == Version.definition(claude)
-      assert Repo.get!(Change, restored.change_id).restores_ref == "agent_versions:#{agent.id}:2"
+      assert has_element?(view, "#toast-info", "Restored v4 as v6.")
+      assert %Version{n: 6} = restored = current(agent.slug)
+      assert Version.definition(restored) == Version.definition(free)
+      assert Repo.get!(Change, restored.change_id).restores_ref == "agent_versions:#{agent.id}:4"
     end
 
     @tag spec: "ontic.agents.permission_picker"

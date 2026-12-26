@@ -5,13 +5,7 @@ defmodule Ontic.NativeRestore do
   def change!(suffix \\ "") do
     TestEnv.put(Ontic.Instances.Config, seed_set: :starter, enabled_harnesses: [:codex, :claude])
     TestEnv.put(Runtime.Profiles, check_installed: true)
-    opt_in!()
-    row = %{ready: true, version: "2.1.346", modes: [:run_free]}
-
-    Ontic.HostCatalog.put_for_test(%{
-      readiness: %{harnesses: %{claude: row}},
-      profiles: %{claude: ["default"], codex: ["default"]}
-    })
+    Ontic.HostCatalog.put_for_test(%{profiles: %{claude: ["default"], codex: ["default"]}})
 
     {:ok, project} =
       Ontic.Projects.create(:owner, %{name: "Restore work" <> suffix, domain: :work})
@@ -22,8 +16,8 @@ defmodule Ontic.NativeRestore do
         name: "Restore agent",
         project_id: project.id,
         kind: :chat,
-        harness: :claude,
-        model: "opus",
+        harness: :codex,
+        model: "gpt-6.3-astra",
         profile: "default",
         permission: :run_free
       })
@@ -31,7 +25,7 @@ defmodule Ontic.NativeRestore do
     chief = {:agent, Agents.get("chief-of-staff").id, Ecto.UUID.generate(), 1}
 
     {:ok, %{item: item}} =
-      Agents.update(chief, agent, %{harness: :codex, model: "gpt-6.3-astra", permission: :ask}, 1)
+      Agents.update(chief, agent, %{harness: :claude, model: "opus", permission: :ask}, 1)
 
     item
   end
@@ -87,7 +81,5 @@ defmodule Ontic.NativeRestore do
     Task.await(task)
   end
 
-  def opt_in!, do: TestEnv.put(Runtime.Profiles.Native, run_free: [claude: "2.1.346"])
-  def revoke!, do: TestEnv.put(Runtime.Profiles.Native, run_free: [])
   def current, do: Agents.current_version(Agents.get("restore-agent"))
 end

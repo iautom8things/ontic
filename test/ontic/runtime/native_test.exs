@@ -10,16 +10,13 @@ defmodule Ontic.Runtime.NativeTest do
   end
 
   @tag spec: "ontic.runtime.session.req.launch_executable"
-  test "no implicit account, unverified harness or external mount" do
+  test "no implicit account and no harness the catalog has not found ready" do
     assert {:error, {:unknown_profile, :codex, "team"}} = Profiles.fetch(:codex, "team")
 
     for harness <- [:codex, :claude, :grok, :antigravity] do
       assert [] = Profiles.list(harness)
       assert {:error, _} = Launch.executable(harness)
     end
-
-    v = %{harness: :codex, profile: "default", permission: :ask, mcpd_mounts: ["slack"]}
-    assert {:error, :unsupported_native_policy} = Launch.build(v, %{}, nil)
 
     refute Ontic.Mcpd.Poller in Ontic.Application.children(true)
     assert {:ok, []} = Ontic.Attention.Slack.read()
@@ -160,6 +157,7 @@ defmodule Ontic.Runtime.NativeTest do
     File.chmod!(exe, 0o755)
     assert {:ok, ["-c", mcp, "-c", hooks]} = HookPlan.isolate(exe, [], "/")
     assert mcp == "mcp_servers.docs.enabled=false"
+    assert {:ok, ["-c", ^hooks]} = HookPlan.isolate(exe, [], "/", ["docs"])
     assert hooks =~ ~s(hooks.state={"/x/hooks.json:stop:0:0"={enabled=false},)
   end
 

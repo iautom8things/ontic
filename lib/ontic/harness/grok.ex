@@ -142,8 +142,6 @@ defmodule Ontic.Harness.Grok do
   end
 
   @impl Ontic.Harness
-  def handle_line(_line, %{native?: true, phase: :failed} = state), do: {[], [], state}
-
   def handle_line(line, state) do
     case Jason.decode(line) do
       {:ok, %{} = msg} -> msg |> route(line, state) |> named(params(msg)["_meta"])
@@ -154,27 +152,6 @@ defmodule Ontic.Harness.Grok do
   defp route(%{"method" => method, "id" => id} = msg, _line, state)
        when method in @hook_methods,
        do: {[], [reply(id, pre_tool_use(params(msg), state))], state}
-
-  defp route(%{"method" => "_x.ai/mcp/servers_updated"} = msg, _line, %{native?: true} = state) do
-    case params(msg)["mcpServers"] do
-      [] ->
-        {[], [], %{state | inventory?: true}}
-
-      [%{"name" => "ontic"} = server] when not is_map_key(server, "source") ->
-        {[], [], %{state | inventory?: true}}
-
-      _ ->
-        ACP.reject_mcp(state)
-    end
-  end
-
-  defp route(
-         %{"method" => "_x.ai/mcp/server_status", "params" => %{"name" => name}},
-         _line,
-         %{native?: true} = state
-       )
-       when name != "ontic",
-       do: ACP.reject_mcp(state)
 
   defp route(
          %{"method" => "_x.ai/mcp/servers_updated", "params" => %{"mcpServers" => servers}},
@@ -366,22 +343,16 @@ defmodule Ontic.Harness.Grok do
 
   # Every _x.ai/hooks/run is read as pre_tool_use, the one event registered.
   defp pre_tool_use(params, state) do
-    with true <- not state.native? or match?("/" <> _, params["cwd"]),
-         name when is_binary(name) and name != "" <- params["toolName"],
+    with name when is_binary(name) and name != "" <- params["toolName"],
          %{} = input <- params["toolInput"],
          %{gate: %{tool: tool, input: gate_input}} = read when tool != "" <-
            read(name, input, name, state),
-         :ok <- checkable(read, params),
-         true <- not state.native? or read.server in [nil, "ontic"] do
+         :ok <- checkable(read, params) do
       call = %{tool: tool, input: gate_input, tool_use_id: text(params["toolUseId"])}
 
       context = %{
         session_id: state.session,
-        cwd:
-          if(state.native?,
-            do: params["cwd"],
-            else: text(params["cwd"]) || state.cwd
-          ),
+        cwd: text(params["cwd"]) || state.cwd,
         mounts: state.mounts,
         foreign: state.foreign,
         mode: state.mode

@@ -2071,9 +2071,6 @@ defmodule OnticWeb.ThreadLive.Home do
 
   def message(:same_pair), do: "That is the profile the turn ended on."
 
-  def message(:permission_unsupported),
-    do: "That harness cannot use this agent's permission on this machine."
-
   def message(:live), do: "That agent has a live session already. Send it a message instead."
   def message(:not_a_conflict), do: "That item names no conflict. Nothing changed."
   def message(:resolved), do: "That conflict is already resolved. Nothing changed."

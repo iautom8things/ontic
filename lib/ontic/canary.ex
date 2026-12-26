@@ -106,17 +106,6 @@ defmodule Ontic.Canary do
     harness |> probe_harness(opts) |> Map.put(:binary_identity, identity)
   end
 
-  @doc "Model-free handshake for a native candidate before the catalog publishes it."
-  def native(harness, exe, env) do
-    opts = [executable: exe, env: env, timeout: 8000]
-
-    case harness do
-      :claude -> probe_harness(:claude, opts).status
-      :antigravity -> Ontic.Harness.Antigravity.canary(opts).status
-      :grok -> Ontic.Harness.ACP.Canary.native_grok(Keyword.put(opts, :argv, ["agent", "stdio"]))
-    end
-  end
-
   defp probe_harness(:codex, opts), do: Ontic.Harness.Codex.Canary.run(opts)
 
   defp probe_harness(:claude, opts) do

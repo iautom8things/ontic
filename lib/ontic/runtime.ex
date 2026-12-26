@@ -1335,7 +1335,8 @@ defmodule Ontic.Runtime do
 
         permission =
           cond do
-            native_policy? and kind == :chat and agent.slug == "diagnose" ->
+            Ontic.Runtime.Profiles.clean_env?(harness) and kind == :chat and
+                agent.slug == "diagnose" ->
               :ask
 
             native_policy? and kind == :helper and not is_nil(resume) ->
@@ -1366,7 +1367,6 @@ defmodule Ontic.Runtime do
         opts = opts |> Keyword.put(:effort, effort) |> Keyword.put(:service_tier, tier)
 
         with :ok <- Impact.authorize(project && project.id, version),
-             :ok <- Launch.check_native(version),
              {:ok, plan} <- plan(agent, kind, version, project, now, opts) do
           version = Launch.with_exoterm(version, kind)
 
@@ -2217,8 +2217,13 @@ defmodule Ontic.Runtime do
   defp prepare_launch(%Launch{native?: true, harness: :codex} = launch) do
     env = Ontic.Runtime.ChildEnv.native(launch.profile_home)
 
-    with {:ok, flags} <- Ontic.Runtime.HookPlan.isolate(launch.executable, env, launch.cwd) do
-      {:ok, %{launch | argv: launch.argv ++ flags}}
+    mounts = launch.mcpd_mounts
+
+    with {:ok, flags} <-
+           Ontic.Runtime.HookPlan.isolate(launch.executable, env, launch.cwd, mounts) do
+      # The flags switch off every server the agent does not mount.
+      plan = if mounts != [], do: %{Codex.mcp_plan(launch.profile_home, mounts) | disabled: []}
+      {:ok, %{launch | argv: launch.argv ++ flags, codex_mcp_plan: plan}}
     end
   end
 
