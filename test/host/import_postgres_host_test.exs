@@ -269,7 +269,7 @@ defmodule Ontic.Host.ImportPostgresHostTest do
     old = [
       {"facts", "facts_valid_range", "valid_from = '2026-12-02', valid_to = '2026-12-01'"},
       {"sessions", "sessions_end_reason", "end_reason = 'gone'"},
-      {"sessions", "sessions_council_position", "council_position = 99"}
+      {"sessions", "sessions_council_position", "council_position = -1"}
     ]
 
     checks =
@@ -435,11 +435,25 @@ defmodule Ontic.Host.ImportPostgresHostTest do
     refuses!(source, target, ~r/Postgres is at migration 29990101000000/)
   end
 
-  test "a database one migration behind goes over, and the migrate brings it up to date",
-       %{source: source, conn: conn, target: target} do
-    pg(conn, "DROP TABLE command_runs, command_routines")
-    pg(conn, "DELETE FROM schema_migrations WHERE version = 20261226120000")
+  # A database of its own, as the Postgres migrations up to `version` make it, with rows.
+  defp at_version!(source, version) do
+    source = Keyword.put(source, :database, "v#{version}")
+    :ok = Postgres.storage_up(source)
+    {:ok, repo} = Source.start_link([log: false, pool_size: 2] ++ source)
 
+    ExUnit.CaptureIO.capture_io(:stderr, fn ->
+      Ecto.Migrator.run(Source, "priv/repo/migrations", :up, to: version, log: false)
+    end)
+
+    Supervisor.stop(repo)
+    conn = start_supervised!({Postgrex, source}, id: source[:database])
+    Rows.fill!(conn)
+    {source, conn}
+  end
+
+  test "a database one migration behind goes over, and the migrate brings it up to date",
+       %{source: source, target: target} do
+    {source, _conn} = at_version!(source, 20_261_225_120_000)
     counts = import!(source, target)
     assert counts["facts"] == 2
     refute Map.has_key?(counts, "command_runs")
@@ -448,11 +462,58 @@ defmodule Ontic.Host.ImportPostgresHostTest do
     open!(target)
     assert [[2]] = lite("SELECT count(*) FROM facts")
     assert [[0]] = lite("SELECT count(*) FROM command_runs")
+  end
+
+  test "a database of 0.1.6 goes over with the owner's new tag, and an older one is refused",
+       %{source: source, target: target} do
+    {source, conn} = at_version!(source, 20_261_218_181_830)
+    [old, old_end] = Enum.map(["owner", "ended_by_owner"], &Ontic.Compat.LegacyOwner.old/1)
+    session = Rows.id("sessions", 1)
+    turn = Rows.id("turns", 1)
+    change = Rows.id("changes", 1)
+    agent = Rows.id("changes", 2)
+
+    force(conn, "UPDATE turns SET by = '#{old}', stop_reason = '#{old_end}' WHERE id = '#{turn}'")
+    force(conn, "UPDATE sessions SET end_reason = '#{old_end}' WHERE id = '#{session}'")
+
+    force(
+      conn,
+      "UPDATE changes SET actor_kind = '#{old}', actor_id = '#{old}' WHERE id = '#{change}'"
+    )
+
+    force(
+      conn,
+      "UPDATE changes SET actor_kind = 'system', actor_id = '#{old}' WHERE id = '#{agent}'"
+    )
+
+    counts = import!(source, target)
+    [[turns]] = pg(conn, "SELECT count(*) FROM turns")
+    assert counts["turns"] == turns
+    # Postgres keeps the old words.
+    assert [[^old]] = pg(conn, "SELECT by FROM turns WHERE id = '#{turn}'")
+
+    Ontic.SqliteRepo.migrate!(Sqlite, target)
+    open!(target)
+
+    assert [["owner", "ended_by_owner"]] =
+             lite("SELECT by, stop_reason FROM turns WHERE id = ?", [turn])
+
+    assert [["ended_by_owner"]] = lite("SELECT end_reason FROM sessions WHERE id = ?", [session])
+
+    assert [["owner", "owner"]] =
+             lite("SELECT actor_kind, actor_id FROM changes WHERE id = ?", [change])
+
+    # Another actor of that name is not the owner.
+    assert [["system", ^old]] =
+             lite("SELECT actor_kind, actor_id FROM changes WHERE id = ?", [agent])
+
+    assert [[nil, nil]] = lite("SELECT DISTINCT settled_at, snoozed_until FROM agents")
+    assert [[0]] = lite("SELECT DISTINCT sent_by_agent FROM fact_candidates")
     stop_supervised!(Sqlite)
 
-    pg(conn, "DELETE FROM schema_migrations WHERE version >= 20261225120000")
+    pg(conn, "DELETE FROM schema_migrations WHERE version = 20261218181830")
     older = Path.join(Ontic.TestTmp.dir!("older"), "ontic.db")
-    refuses!(source, older, ~r/SQLite schema goes from 20261225120000 to/)
+    refuses!(source, older, ~r/this build takes one from 20261218181830 to/)
   end
 
   # Changes the file as soon as the import has sent SQL that starts with `sent`.

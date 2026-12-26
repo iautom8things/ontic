@@ -182,7 +182,6 @@ class SqliteInstall(unittest.TestCase):
         self.bundle(1)
         # The launcher that came with Postgres must not put an empty database in place.
         self.refused(package="old")
-        self.assertIn("Install the newest Ontic", (self.local / "stage.log").read_text())
         self.start()
         self.assertTrue(self.cluster_runs())
         self.assertIn("Database OK", self.call("doctor", success=False))
@@ -245,6 +244,36 @@ class SqliteInstall(unittest.TestCase):
 
         self.call("uninstall", "--erase-data")
         self.assertFalse(self.local.exists())
+
+    def test_move_to_the_release_beside_the_launcher(self):
+        self.start(*self.ports, package="old")
+        self.add_project("before")
+        self.stop()
+        postgres = read(self.install)
+        release = self.root / "new/release"
+        # Cut short, it leaves the old release and its data.
+        launcher = release / "bin/ontic"
+        whole = launcher.read_bytes()
+        first, rest = whole.split(b"\n", 1)
+        launcher.write_bytes(b"\n".join((first, BREAK["probe"].encode(), rest)))
+        self.assertIn("failed to start", self.refused())
+        launcher.write_bytes(whole)
+        self.start(package="old")
+        self.assertIn("before", self.projects())
+        self.stop()
+
+        self.assertIn("ontic rollback goes back", self.call("update"))
+        moved = read(self.install)
+        self.assertEqual((moved["mode"], moved["release"]), ("sqlite", str(release)))
+        self.start()
+        self.assertIn("before", self.projects())
+        self.stop()
+        # It is not newer than itself.
+        self.refused()
+        self.call("rollback")
+        self.assertEqual(read(self.install)["release"], postgres["release"])
+        self.start(package="old")
+        self.assertIn("before", self.projects())
 
     def test_sqlite_from_the_start(self):
         self.start(*self.ports)

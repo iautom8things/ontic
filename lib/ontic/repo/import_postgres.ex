@@ -22,17 +22,47 @@ defmodule Ontic.Repo.ImportPostgres do
   format of the time columns, since Postgres writes it another way there and
   SQLite compares times as text.
 
+  The SQLite schema starts a little after 0.1.6, the last release on Postgres
+  that everyone could get. A database from there on gets the few columns made
+  since with their defaults, and the owner's old tag is renamed once the rows
+  are compared, as the Postgres migrations in between do.
+
   SQLite holds every row to every check, also to one Postgres never ran on its
   old rows (`NOT VALID`). The import names each row that breaks one and stops.
   """
 
   alias Ecto.Adapters.SQL
+  alias Ontic.Compat.LegacyOwner
   alias Ontic.Ledger.Triggers
   alias Ontic.Repo.{Pool, Snapshot}
 
   # Who leads Oban's cluster now, and the change a transaction is writing.
   @only_postgres ["oban_peers", "schema_migrations"]
   @only_sqlite ["current_change", "schema_migrations"]
+
+  # The schema of 0.1.6, and what the Postgres migrations add between it and the
+  # first SQLite one. Each column is null or has a default.
+  @oldest 20_261_218_181_830
+  @added [
+    {"fact_candidates", "sent_by_agent"},
+    {"agents", "settled_at"},
+    {"agents", "snoozed_until"}
+  ]
+
+  # Where 20261221200000 renames the owner's old tag, and on which rows.
+  @owner_tags [
+    {"changes", "actor_id", "owner", "actor_kind IN ('owner', '#{LegacyOwner.old("owner")}')"},
+    {"changes", "actor_kind", "owner", "true"},
+    {"turns", "by", "owner", "true"},
+    {"turns", "stop_reason", "ended_by_owner", "true"},
+    {"session_inbox", "by", "owner", "true"},
+    {"sessions", "end_reason", "ended_by_owner", "true"},
+    {"watches", "end_reason", "ended_by_owner", "true"},
+    {"eval_answers", "graded_by", "owner", "true"},
+    {"eval_runs", "failure_reason", "ended_by_owner", "true"},
+    {"look_versions", "who", "owner", "true"},
+    {"look_preset_revisions", "who", "owner", "true"}
+  ]
 
   # The rows held in memory at once.
   @chunk 50
@@ -160,8 +190,8 @@ defmodule Ontic.Repo.ImportPostgres do
 
   defp import!(postgres, repo) do
     migrations = Application.app_dir(:ontic, "priv/sqlite/migrations")
-    current? = same_version!(postgres, repo, migrations)
-    tables = tables!(postgres, repo)
+    version = same_version!(postgres, repo, migrations)
+    tables = tables!(postgres, repo, if(version == :older, do: @added, else: []))
 
     for {table, _} <- tables, do: lite!(repo, ~s(DELETE FROM "#{table}"))
 
@@ -169,13 +199,14 @@ defmodule Ontic.Repo.ImportPostgres do
     continue_ids!(postgres, repo)
 
     # The triggers name tables a later migration may add. Then the migrate makes them.
-    if current?, do: Triggers.refresh!(repo)
+    if version == :newest, do: Triggers.refresh!(repo)
     {:ok, _} = Pool.count_for_planner(repo)
 
     # A row SQLite did not take has nothing to compare with.
     counts = if broken == [], do: Map.new(tables, &{elem(&1, 0), compare!(postgres, repo, &1)})
     broken = Enum.uniq(broken ++ orphans(repo, tables))
     if broken != [], do: raise(refusal(broken))
+    if version == :older, do: rename_owner!(repo)
 
     case lite!(repo, "PRAGMA integrity_check") do
       [["ok"]] -> counts
@@ -198,21 +229,36 @@ defmodule Ontic.Repo.ImportPostgres do
 
   defp lite!(repo, sql, params \\ []), do: repo.query!(sql, params, write: true).rows
 
-  # Brings the file to the migration Postgres is at. Gives whether that is the newest.
-  defp same_version!(postgres, repo, migrations) do
-    [[theirs]] = pg!(postgres, "SELECT max(version) FROM schema_migrations")
-    Ecto.Migrator.run(repo, migrations, :up, to: theirs, log: false)
-    versions = for {_, version, _} <- Ecto.Migrator.migrations(repo, [migrations]), do: version
-
-    theirs in versions ||
-      raise "Postgres is at migration #{theirs}, and this build's SQLite schema goes " <>
-              "from #{Enum.min(versions)} to #{Enum.max(versions)}"
-
-    theirs == Enum.max(versions)
+  # No trigger is there yet, so no rename leaves history.
+  defp rename_owner!(repo) do
+    for {table, column, current, rows} <- @owner_tags do
+      sql = ~s|UPDATE "#{table}" SET "#{column}" = ? WHERE "#{column}" = ? AND #{rows}|
+      lite!(repo, sql, [current, LegacyOwner.old(current)])
+    end
   end
 
-  # Each table with its columns, as both sides have them.
-  defp tables!(postgres, repo) do
+  # Brings the file to the migration Postgres is at, or to the first one when
+  # Postgres is a little older. Gives :newest, :behind or :older.
+  defp same_version!(postgres, repo, migrations) do
+    [[theirs]] = pg!(postgres, "SELECT max(version) FROM schema_migrations")
+    versions = for {_, version, _} <- Ecto.Migrator.migrations(repo, [migrations]), do: version
+    {first, last} = Enum.min_max(versions)
+    older? = theirs in @oldest..(first - 1)
+
+    (older? or theirs in versions) ||
+      raise "Postgres is at migration #{theirs}, and this build takes one from #{@oldest} to #{last}"
+
+    Ecto.Migrator.run(repo, migrations, :up, to: max(theirs, first), log: false)
+
+    cond do
+      older? -> :older
+      theirs == last -> :newest
+      true -> :behind
+    end
+  end
+
+  # Each table with its columns, as both sides have them. SQLite alone may have `added`.
+  defp tables!(postgres, repo, added) do
     theirs = pg!(postgres, @postgres_columns)
     theirs = for [t, c | rest] <- theirs, t not in @only_postgres, do: {{t, c}, rest}
     ours = lite!(repo, @sqlite_columns)
@@ -220,7 +266,7 @@ defmodule Ontic.Repo.ImportPostgres do
 
     keys = Enum.map(theirs, &elem(&1, 0))
     stop!(for {t, c} <- keys -- Map.keys(ours), do: "#{t}.#{c} is only in Postgres")
-    stop!(for {t, c} <- Map.keys(ours) -- keys, do: "#{t}.#{c} is only in SQLite")
+    stop!(for {t, c} <- (Map.keys(ours) -- keys) -- added, do: "#{t}.#{c} is only in SQLite")
 
     columns =
       for {{table, name}, [type, made?, place]} <- theirs do
