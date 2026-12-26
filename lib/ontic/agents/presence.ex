@@ -1171,7 +1171,7 @@ defmodule Ontic.Agents.Presence do
         on: p.id == s.parent_session_id and s.kind == :helper,
         where: ^Hold.waiting(),
         where: h.kind in ^@hold_kinds,
-        order_by: [asc: h.inserted_at, asc: h.id],
+        order_by: [asc: h.inserted_at],
         select:
           {h,
            %{
