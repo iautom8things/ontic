@@ -8,6 +8,8 @@ defmodule Ontic.Tools.Decisions do
   the owner picks an option via `Ontic.Holds.answer_decision/4`, Ontic
   atomically writes a confirmed `decision` node + `agreement` fact and wakes the
   asking thread with its `[[f-...]]` ref.
+
+  `decisions.withdraw` takes back an ask of the calling thread that is still open.
   """
   @behaviour Ontic.Tools
 
@@ -48,6 +50,12 @@ defmodule Ontic.Tools.Decisions do
             str("Optional: what depends on or changes with this decision (tickets, PRs, scope).")
         },
         ["topic", "question", "options"]
+      ),
+      tool(
+        "decisions.withdraw",
+        "Take back a decision you asked #{Ontic.Identity.display_name()} for, once you no longer need the answer. It stops waiting on every page and machine. A decision already answered or dismissed stays as it is, and the answer says so.",
+        %{"hold" => str("The decision's ref, such as h-31.")},
+        ["hold"]
       )
     ]
   end
@@ -76,7 +84,8 @@ defmodule Ontic.Tools.Decisions do
          project: project && project.slug,
          message:
            "Opened decision ask #{hold.ref} for #{Ontic.Identity.display_name()} on \"#{topic}\". " <>
-             "Keep independent work moving; Ontic will wake you with the confirmed [[f-...]] agreement when they decide."
+             "Keep independent work moving; Ontic will wake you with the confirmed [[f-...]] agreement when they decide. " <>
+             "If you no longer need the answer, take it back with decisions_withdraw."
        }}
     else
       {:error, {:screen_unfinished, _fields, _why}} ->
@@ -87,6 +96,27 @@ defmodule Ontic.Tools.Decisions do
 
       {:error, reason} ->
         {:error, "Could not open decision ask (#{inspect(reason)})."}
+    end
+  end
+
+  def call("decisions.withdraw", args, %Context{} = ctx) do
+    with {:ok, ref} <- required(args, "hold") do
+      case Holds.withdraw_decision(ctx, ref) do
+        {:ok, hold} ->
+          {:ok, %{answer: "Withdrew #{hold.ref}. It no longer waits.", hold: hold.ref}}
+
+        {:already, hold} ->
+          {:ok,
+           %{
+             answer: "#{hold.ref} was already settled, so nothing changed. #{hold.result}",
+             hold: hold.ref,
+             status: hold.status
+           }}
+
+        {:error, :not_found} ->
+          {:error,
+           "No decision this thread asked for is named #{ref}. Give its ref, such as h-31."}
+      end
     end
   end
 

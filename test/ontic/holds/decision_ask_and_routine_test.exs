@@ -112,6 +112,61 @@ defmodule Ontic.Holds.DecisionAskAndRoutineTest do
            end)
   end
 
+  @tag spec: "ontic.runtime.floor.withdraw_decision"
+  test "decisions.withdraw takes back a question of its own thread, open ones only" do
+    {project, _pm} = fresh_pm!(:work)
+    project = Projects.get_by_slug(project.slug, as: :owner)
+
+    [ctx, other] =
+      for title <- ["Import", "Export"] do
+        {:ok, thread} = Ontic.Threads.create(project, %{title: title})
+
+        {:ok, sid} =
+          Ontic.Runtime.start_session(Agents.get(thread.agent_id), thread_id: thread.id)
+
+        ctx_for(sid)
+      end
+
+    assert ctx.agent.id == other.agent.id
+
+    ask = fn ->
+      {:ok, %{hold: ref}} =
+        Tools.call(ctx, "decisions.ask", %{
+          "topic" => "Retry backoff",
+          "question" => "Use jitter?",
+          "options" => ["Yes", "No"]
+        })
+
+      ref
+    end
+
+    waiting? = fn ref ->
+      state = Attention.state(cards: [], agents: false, fleet: false)
+      Enum.any?(state.rows, &(&1.kind == :decision_ask and &1.data.hold.ref == ref))
+    end
+
+    ref = ask.()
+    assert waiting?.(ref)
+    assert {:error, _not_yours} = Tools.call(other, "decisions.withdraw", %{"hold" => ref})
+    assert waiting?.(ref)
+
+    assert {:ok, %{hold: ^ref}} = Tools.call(ctx, "decisions.withdraw", %{"hold" => ref})
+    refute waiting?.(ref)
+    hold = Holds.get(ref)
+    assert hold.status == :withdrawn
+    assert Pending.open_for(:hold, "hold_id", hold.id) == []
+    assert {:error, :decided} = Holds.answer_decision(ref, "Yes")
+
+    decided = ask.()
+    {:ok, _} = Holds.answer_decision(decided, "Yes")
+
+    assert {:ok, %{status: :approved, answer: answer}} =
+             Tools.call(ctx, "decisions.withdraw", %{"hold" => decided})
+
+    assert answer =~ "Decided: Yes"
+    assert Holds.get(decided).status == :approved
+  end
+
   test "routines.propose blocks cross-domain targets and one-tap approve creates the Schedule and wakes the PM",
        %{log: log} do
     {_project, pm} = fresh_pm!(:work)

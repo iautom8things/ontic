@@ -427,6 +427,23 @@ const checks = [
     await page.locator("#annotator-attach").click()
     await until(async () => (await page.locator("#composer-input").inputValue()).includes("cut off"), "The note is not in the message field")
   }},
+  {name: "a question an agent takes back leaves every page", async run({ask, other, page, go}) {
+    for (const [there, title, question] of [
+      [ask, "Checkout on narrow screens", "Hide the coupon field?"],
+      [other, "Restore test of the backup", "Skip the image files?"]
+    ]) {
+      const {hold} = await there({ask: title, question})
+      await go("/")
+      const card = page.locator("#main").getByText(question).filter({visible: true}).first()
+      await card.waitFor({timeout: 20000})
+      await page.screenshot({path: path.join(proof, "withdraw-" + title.split(" ")[0] + "-asked.png")})
+      const at = Date.now()
+      await there({withdraw: title, hold})
+      await card.waitFor({state: "hidden", timeout: 5000})
+      console.log("  " + question + " left after " + (Date.now() - at) + " ms")
+      await page.screenshot({path: path.join(proof, "withdraw-" + title.split(" ")[0] + "-gone.png")})
+    }
+  }},
   {name: "phone keeps a draft over a reload", size: "phone", async run({page, open, composer}) {
     await open("Fix duplicate invoice emails")
     await composer.tap()
