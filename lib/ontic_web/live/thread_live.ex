@@ -1609,6 +1609,12 @@ defmodule OnticWeb.ThreadLive do
 
   defp new_thread?(_thread), do: false
 
+  # New opened it a moment ago, so the composer takes along what they typed on Home.
+  defp just_opened?(%Thread{record: %ThreadRecord{title: nil, inserted_at: at}}),
+    do: DateTime.diff(DateTime.utc_now(), at) < 30
+
+  defp just_opened?(_thread), do: false
+
   defp group_target(%Thread{key: {:chat, _id}, agent: %{slug: "chief-of-staff"}}), do: nil
   defp group_target(thread), do: watch_target(thread)
 
@@ -10869,6 +10875,7 @@ defmodule OnticWeb.ThreadLive do
               failure={@composer_failure}
               refusal={@composer_refusal}
               hint={MapSet.size(@seen) == 0}
+              new={just_opened?(@thread)}
               quota={@quota && @quota.warning}
               session={@session}
               live={@session_id != nil}

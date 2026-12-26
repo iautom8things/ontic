@@ -8205,6 +8205,10 @@ defmodule OnticWeb.ThreadComponents do
     default: nil,
     doc: "why the compact composer's Send is disabled"
 
+  attr :new, :boolean,
+    default: false,
+    doc: "whether New just opened this thread, so what they typed on Home comes along"
+
   attr :hint, :boolean,
     default: true,
     doc:
@@ -8478,6 +8482,7 @@ defmodule OnticWeb.ThreadComponents do
         data-session={to_string(@live)}
         data-image-budget={@image_upload && Ontic.Attachments.max_bytes()}
         data-files={@chips && "true"}
+        data-new={@new && "true"}
         class="mx-auto grid max-w-(--o-layout-column) grid-cols-1 gap-1.5"
       >
         <div
@@ -8808,6 +8813,8 @@ defmodule OnticWeb.ThreadComponents do
         // before composer:sent pins their message. Any other page drops the
         // mark, so the draft only waits as a draft.
         const HANDOFF = 60000
+        // How long after typing on Home New still takes the text along.
+        const LEND = 300000
         const FOLD_BYTES = 32768
         const touch = () => matchMedia("(hover: none) and (pointer: coarse)").matches
         const phoneKeys = () => document.documentElement.hasAttribute("data-phone-keys")
@@ -9381,6 +9388,7 @@ defmodule OnticWeb.ThreadComponents do
             let saved = null
             try { saved = JSON.parse(localStorage.getItem(this.key()) || "null") } catch (_e) {}
             this.draft = saved && saved.id ? saved : {text: "", id: newId()}
+            this.bring()
             this.input.value = this.draft.text || ""
             this.reconcileDraft()
             this.grow()
@@ -9408,6 +9416,26 @@ defmodule OnticWeb.ThreadComponents do
             }
             if (at.scrollTop) this.input.scrollTop = at.scrollTop
           },
+          // Text typed on Home, or in a new thread they left again, belongs to
+          // the thread New opens next, and leaves the field it was typed in.
+          bring() {
+            const last = "ontic:last-composer", picked = "ontic:new-remote", now = Date.now()
+            try {
+              const from = JSON.parse(sessionStorage.getItem(last) || "null")
+              const fresh = this.el.dataset.new === "true" ||
+                (this.thread.startsWith("peer:") && now - Number(sessionStorage.getItem(picked)) < 30000)
+              sessionStorage.removeItem(picked)
+              this.lends = fresh || !!document.getElementById("home")
+              sessionStorage.setItem(last, JSON.stringify({thread: this.thread, lends: this.lends, at: now}))
+              if (!fresh || this.draft.text || !from?.lends || from.thread === this.thread || now - from.at > LEND) return
+              const key = "ontic:draft:" + from.thread
+              const typed = JSON.parse(localStorage.getItem(key) || "null")
+              if (!typed?.text || typed.submitted) return
+              this.draft.text = typed.text
+              localStorage.setItem(this.key(), JSON.stringify(this.draft))
+              localStorage.removeItem(key)
+            } catch (_e) {}
+          },
           restoreChips() {
             if (this.el.dataset.files !== "true" || this.el.querySelector("[data-chip]")) return
             let chips = null
@@ -9424,6 +9452,9 @@ defmodule OnticWeb.ThreadComponents do
               this.draft.text = text
             }
             if (submitted) this.draft.submitted = true
+            if (this.lends) {
+              try { sessionStorage.setItem("ontic:last-composer", JSON.stringify({thread: this.thread, lends: true, at: Date.now()})) } catch (_e) {}
+            }
             if (this.draft.text) localStorage.setItem(this.key(), JSON.stringify(this.draft))
             else localStorage.removeItem(this.key())
           },
