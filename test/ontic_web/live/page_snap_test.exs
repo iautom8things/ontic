@@ -9,7 +9,7 @@ defmodule OnticWeb.PageSnapTest do
 
   import Phoenix.LiveViewTest
 
-  alias Ontic.{FakeHarness, ToolsHelpers}
+  alias Ontic.{FakeHarness, FleetStub, ToolsHelpers}
   alias Ontic.Parts.SnapStub
 
   setup :register_and_log_in_owner
@@ -38,7 +38,44 @@ defmodule OnticWeb.PageSnapTest do
         do: {event, args["detail"]}
   end
 
-  defp send_snap(conn, target, params \\ %{}) do
+  defp goes_to(view) do
+    view
+    |> element("#annotator-to")
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.attribute("data-to")
+    |> List.first()
+  end
+
+  defp pick(view, to), do: view |> element("#annotator-to") |> render_change(%{"to" => to})
+
+  defp decision!(agent) do
+    session = ToolsHelpers.session!(agent, %{status: :ended, end_reason: :idle})
+    row = %{agent_id: agent.id, session_id: session.id, project_id: nil, turn: 1}
+
+    {:ok, hold} =
+      Ontic.Holds.open_decision_ask(row, %{
+        topic: "The import",
+        question: "Ship it now?",
+        options: [%{"label" => "Ship now"}, %{"label" => "Wait"}]
+      })
+
+    hold
+  end
+
+  defp prompt!(log, text) do
+    assert Ontic.RuntimeCase.eventually(fn ->
+             Enum.any?(FakeHarness.prompts(log), &(&1["text"] =~ text))
+           end)
+
+    assert [prompt] = Enum.filter(FakeHarness.prompts(log), &(&1["text"] =~ text))
+    prompt
+  end
+
+  defp send_snap(conn, target, params \\ %{}),
+    do: conn |> send_to(target, params) |> Map.fetch!("path")
+
+  defp send_to(conn, target, params, status \\ 200) do
     path = Path.join(Ontic.TestTmp.dir!("page-snap"), Ecto.UUID.generate())
     File.write!(path, SnapStub.png())
 
@@ -62,7 +99,7 @@ defmodule OnticWeb.PageSnapTest do
         Map.delete(params, "chip")
       )
 
-    conn |> post(~p"/snaps", params) |> json_response(200) |> Map.fetch!("path")
+    conn |> post(~p"/snaps", params) |> json_response(status)
   end
 
   describe "the ways in" do
@@ -109,7 +146,7 @@ defmodule OnticWeb.PageSnapTest do
       assert has_element?(view, ~s(#annotator-file[type=file][accept="image/*"]))
       assert has_element?(view, "#annotator-tool [role=radio][data-value=arrow]")
       assert has_element?(view, "#annotator-canvas.touch-none")
-      assert has_element?(view, "#annotator-attach[disabled]")
+      assert has_element?(view, "#annotator-send[disabled]")
       # With no picture they still add their own with one tap.
       assert has_element?(view, "[data-annotate-failed] #annotator-add[data-annotate=use]")
 
@@ -119,7 +156,7 @@ defmodule OnticWeb.PageSnapTest do
     end
 
     @tag spec: "ontic.web.shell.req.page_annotator"
-    test "in a thread it attaches here, or goes to Diagnose or a thread they find", %{
+    test "the thread they are in leads, then a new one, one they find or Diagnose", %{
       conn: conn,
       s: s
     } do
@@ -128,35 +165,139 @@ defmodule OnticWeb.PageSnapTest do
       hook(
         view,
         "open",
-        Map.merge(@open, %{
-          "thread" => s.pm.slug,
-          "about" => ~s(button "Run free")
-        })
+        Map.merge(@open, %{"thread" => s.pm.slug, "about" => ~s(button "Run free")})
       )
 
       assert has_element?(view, "#annotator-about", ~s(button "Run free"))
-      assert has_element?(view, "#annotator-to[data-to=this]")
-      assert has_element?(view, "#annotator-attach", "Attach to this thread")
+      assert goes_to(view) == s.pm.slug
+      assert has_element?(view, "#annotator-destination-button", "This thread")
+      assert has_element?(view, "#annotator-attach", "Add to message")
 
       hook(view, "captured", %{})
       refute has_element?(view, "#annotator-about")
-      assert has_element?(view, "#annotator-to[data-to=this]")
+      assert goes_to(view) == s.pm.slug
 
-      view |> element("#annotator-destination-diagnose") |> render_click()
-      assert has_element?(view, "#annotator-to[data-to=diagnose]")
+      pick(view, "diagnose")
+      assert goes_to(view) == "diagnose"
 
-      view |> element("#annotator-destination-other") |> render_click()
-      assert has_element?(view, "#annotator-body[data-attach-off]")
-      assert has_element?(view, "#annotator-attach", "Pick a thread")
-      # The open thread and Diagnose have their own segments.
+      # A new thread has no message to add to yet.
+      pick(view, "new")
+      assert goes_to(view) == "new"
+      refute has_element?(view, "#annotator-attach")
+
+      pick(view, "other")
+      assert has_element?(view, "#annotator-body[data-send-off]")
+      # The open thread and Diagnose have their own places.
       refute has_element?(view, "#annotator-target-#{s.pm.slug}")
       refute has_element?(view, "#annotator-target-diagnose")
 
       view |> element("#annotator-find") |> render_change(%{"q" => "chief"})
       view |> element("#annotator-target-chief-of-staff") |> render_click()
-      assert has_element?(view, "#annotator-to[data-to=chief-of-staff]")
-      refute has_element?(view, "#annotator-body[data-attach-off]")
-      assert has_element?(view, "#annotator-attach", "Attach to Chief of staff")
+      assert goes_to(view) == "chief-of-staff"
+      refute has_element?(view, "#annotator-body[data-send-off]")
+    end
+
+    @tag spec: "ontic.web.shell.req.annotation_send"
+    test "a linked machine's thread leads too, and says when only words get there", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+      hook(view, "open", Map.put(@open, "thread", "peer:annex/triage-pm"))
+      assert goes_to(view) == "peer:annex/triage-pm"
+      assert has_element?(view, "#annotator-destination-button", "This thread on annex")
+      assert has_element?(view, "#annotator-words-only", "annex gets your words, not the picture")
+      refute has_element?(view, "#annotator-attach")
+    end
+
+    @tag spec: "ontic.web.shell.req.annotation_send"
+    test "over a decision's dialog the answer leads, with the decision's own options", %{
+      conn: conn,
+      s: s
+    } do
+      hold = decision!(s.pm)
+      {:ok, view, _html} = live(conn, ~p"/chat/#{s.pm.slug}")
+      open = Map.merge(@open, %{"thread" => s.pm.slug, "decision" => hold.id})
+
+      hook(view, "open", open)
+      assert goes_to(view) == s.pm.slug
+
+      hook(view, "open", Map.put(open, "deciding", true))
+      assert goes_to(view) == "decision:" <> hold.id
+      view |> element("#annotator-choice-form") |> render_change(%{"choice" => "Wait"})
+      assert has_element?(view, "#annotator-to[data-choice='Wait']")
+    end
+  end
+
+  describe "sending it" do
+    @describetag spec: "ontic.web.shell.req.annotation_send"
+
+    test "a thread here gets the picture, the page and their words once", %{
+      conn: conn,
+      s: s,
+      log: log
+    } do
+      params = %{"send" => "true", "id" => "mfx3k2abcd"}
+      assert %{"sent" => "Triage PM"} = send_to(conn, s.pm.slug, params)
+      assert %{"sent" => "Triage PM"} = send_to(conn, s.pm.slug, params)
+
+      prompt = prompt!(log, "Set all three up at once.")
+      assert prompt["text"] =~ ~s(The "Schedules" page at `/schedules` in Ontic)
+
+      assert [%{attachments: %{"images" => [%{"name" => "Schedules snapshot.png"}]}}] =
+               Ontic.Repo.all(Ontic.Runtime.Inbox.Row)
+    end
+
+    test "a new thread starts with it and takes its name from their words", %{
+      conn: conn,
+      log: log
+    } do
+      assert %{"sent" => _name} = send_to(conn, "new", %{"send" => "true"})
+      prompt!(log, "Set all three up at once.")
+      assert [%{title: title}] = Ontic.Threads.list_standalone()
+      assert title =~ "Set all three up"
+    end
+
+    test "a decision takes the picked option with their words and the picture as its note", %{
+      conn: conn,
+      s: s
+    } do
+      hold = decision!(s.pm)
+      target = "decision:" <> hold.id
+
+      assert %{"error" => "Pick an answer or write one."} =
+               send_to(conn, target, %{"send" => "true", "comment" => ""}, 422)
+
+      assert %{"sent" => "The import"} =
+               send_to(conn, target, %{"send" => "true", "choice" => "Wait"})
+
+      assert %{status: :approved, payload: %{"decision" => decision}} = Ontic.Holds.get(hold.id)
+      assert %{"choice" => "Wait", "note" => note} = decision
+      assert note =~ "Set all three up at once."
+      assert [_, path] = Regex.run(~r/picture at `([^`]+)`/, note)
+      assert File.read!(path) == SnapStub.png()
+
+      assert %{"error" => "Already decided elsewhere." <> _} =
+               send_to(conn, target, %{"send" => "true", "choice" => "Wait"}, 422)
+    end
+
+    test "a linked machine's thread gets the words and the picture", %{conn: conn} do
+      test = self()
+      Ontic.TestEnv.put(Ontic.Fleet, transport: FleetStub)
+
+      FleetStub.online!("annex", %{"capabilities" => %{"thread_pictures" => true}}, fn conn ->
+        send(test, {:peer, conn.request_path, Jason.decode!(Req.Test.raw_body(conn))})
+        Req.Test.json(conn, %{"outcome" => "ok"})
+      end)
+
+      assert %{"sent" => "annex"} =
+               send_to(conn, "peer:annex/triage-pm", %{"send" => "true", "id" => "mfx3k2abcd"})
+
+      assert_receive {:peer, "/peer/v1/operator/threads/triage-pm/send", body}
+      assert %{"message_id" => "drawing-mfx3k2abcd", "text" => text, "picture" => picture} = body
+      assert text =~ "Set all three up at once."
+      assert %{"name" => "Schedules snapshot.png", "png" => png} = picture
+      assert Base.decode64!(png) == SnapStub.png()
+
+      assert %{"error" => "This machine is no longer linked."} =
+               send_to(conn, "peer:nowhere/triage-pm", %{"send" => "true"}, 422)
     end
   end
 

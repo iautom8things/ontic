@@ -3055,8 +3055,8 @@ defmodule OnticWeb.Components.Surfaces do
   and Clear takes them all. For a page the toolbar adds Viewport and Full page
   and a button that picks a part. A Viewport picture fits its stage whole while
   a full page scrolls. `about` names the picked part above the comment, `find`
-  and `destination` hold where it goes and `attach` words its button
-  (`attach_off` while no thread is picked).
+  and `destination` hold where it goes. Send sends it there at once, and Add to
+  message, where there is a composer, puts it on one.
 
   The hook takes its image from `annotator:image` on #annotator-body,
   `{src, boxes}` with each box in image pixels, shows `annotator:wait` and
@@ -3066,8 +3066,8 @@ defmodule OnticWeb.Components.Surfaces do
   """
   attr :snap, :map, required: true, doc: "%{part, title, widget?}, with width and theme"
   attr :close, :any, required: true
-  attr :attach, :string, required: true
-  attr :attach_off, :boolean, default: false
+  attr :send_off, :boolean, default: false, doc: "no thread is picked yet"
+  attr :composer, :boolean, default: true, doc: "it can go on a message first"
   slot :about
   slot :find, doc: "over the buttons: how they find another thread"
   slot :destination
@@ -3105,13 +3105,14 @@ defmodule OnticWeb.Components.Surfaces do
           data-width={@snap[:width]}
           data-theme={@snap[:theme]}
           data-about={@about != []}
-          data-attach-off={@attach_off}
+          data-send-off={@send_off}
           class="flex min-h-0 flex-1 flex-col"
         >
           <div
             id="annotator-bar"
+            data-less
             phx-update="ignore"
-            class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-4 py-2 max-desk:justify-center max-desk:gap-x-1 max-desk:px-1"
+            class="group/bar flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-4 py-2 max-desk:justify-center max-desk:gap-x-1 max-desk:px-1"
           >
             <h2
               id="annotator-title"
@@ -3127,7 +3128,7 @@ defmodule OnticWeb.Components.Surfaces do
               id="annotator-area"
               label="How much of the page"
               size="sm"
-              class="max-desk:order-4"
+              class="max-desk:order-4 max-desk:group-data-less/bar:hidden"
               lit_by={:aria}
               value="viewport"
               options={[
@@ -3168,7 +3169,7 @@ defmodule OnticWeb.Components.Surfaces do
               id="annotator-color"
               label="Stroke color"
               size="sm"
-              class="max-desk:order-3"
+              class="max-desk:order-3 max-desk:group-data-less/bar:hidden"
               lit_by={:aria}
               value="annotate"
               options={
@@ -3218,8 +3219,22 @@ defmodule OnticWeb.Components.Surfaces do
                 size="sm"
                 data-annotate="part"
               />
+              <.icon_button
+                id="annotator-more"
+                icon="hero-swatch"
+                label="Color and picture"
+                title="Color and picture"
+                size="sm"
+                class="desk:hidden"
+                aria-expanded="false"
+                data-annotate="more"
+              />
             </div>
-            <div id="annotator-import" class="max-desk:order-5" hidden>
+            <div
+              id="annotator-import"
+              class="max-desk:order-5 max-desk:group-data-less/bar:hidden"
+              hidden
+            >
               <.button
                 id="annotator-use"
                 type="button"
@@ -3280,13 +3295,20 @@ defmodule OnticWeb.Components.Surfaces do
                 <.icon name="hero-photo" class="size-5" /> Add a screenshot
               </.button>
             </div>
+            <p
+              data-annotate-hint
+              hidden
+              class="pb-1.5 text-center text-caption text-graphite desk:hidden!"
+            >
+              One finger draws, two scroll.
+            </p>
             <canvas
               id="annotator-canvas"
               tabindex="-1"
               data-annotate-canvas
               hidden
               aria-label="Snapshot to draw on"
-              class="mx-auto block h-auto max-w-full data-fit:max-h-full cursor-crosshair touch-none rounded-obj border border-edge bg-canvas"
+              class="mx-auto block h-auto max-w-full desk:data-fit:max-h-full cursor-crosshair touch-none rounded-obj border border-edge bg-canvas"
             >
             </canvas>
           </div>
@@ -3343,11 +3365,14 @@ defmodule OnticWeb.Components.Surfaces do
                   }
                 }
               >
-                The snapshot did not reach the thread. Try again.
+                <span data-annotate-why>It did not reach the thread. Try again.</span>
               </.failure>
             </div>
             <div class="flex flex-wrap items-center justify-end gap-2">
-              <div :if={@destination != []} class="max-desk:basis-full desk:mr-auto">
+              <div
+                :if={@destination != []}
+                class="flex flex-wrap items-center gap-2 max-desk:grid max-desk:basis-full desk:mr-auto"
+              >
                 {render_slot(@destination)}
               </div>
               <.button
@@ -3360,14 +3385,24 @@ defmodule OnticWeb.Components.Surfaces do
                 Cancel
               </.button>
               <.button
+                :if={@composer}
                 id="annotator-attach"
                 type="button"
-                intent={:primary}
                 size="sm"
                 data-annotate="attach"
                 disabled
               >
-                {@attach}
+                Add to message
+              </.button>
+              <.button
+                id="annotator-send"
+                type="button"
+                intent={:primary}
+                size="sm"
+                data-annotate="send"
+                disabled
+              >
+                Send
               </.button>
             </div>
           </div>

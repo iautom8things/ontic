@@ -168,6 +168,25 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     Task.shutdown(stream, :brutal_kill)
   end
 
+  @tag spec: "ontic.web.shell.req.annotation_send"
+  test "a drawing from the other machine arrives with its picture, and one that is none is left out",
+       %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    url = "/peer/v1/operator/threads/triage-pm/send"
+    png = Base.encode64(Ontic.Parts.SnapStub.png())
+
+    for {mid, png} <- [{"drawn", png}, {"junk", Base.encode64("no picture")}] do
+      picture = %{"name" => "Usage snapshot.png", "png" => png}
+      body = %{"text" => "Look at this", "message_id" => mid, "picture" => picture}
+      assert %{"outcome" => _} = call("operator-key", :post, url, body) |> json_response(200)
+    end
+
+    rows = Map.new(Repo.all(Ontic.Runtime.Inbox.Row), &{&1.message_id, &1.attachments})
+    assert %{"images" => [%{"name" => "Usage snapshot.png"}]} = rows["drawn"]
+    refute match?(%{"images" => [_ | _]}, rows["junk"])
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread_api"
   test "a Work-only operator cannot read or withdraw a Personal message" do
     %{agent: agent} = env_pm!()

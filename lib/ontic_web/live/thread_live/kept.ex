@@ -93,6 +93,17 @@ defmodule OnticWeb.ThreadLive.Kept do
   @spec unsubscribe(place()) :: :ok
   def unsubscribe({_, _} = place), do: Phoenix.PubSub.unsubscribe(Ontic.PubSub, topic(place))
 
+  @doc "The body that takes the first picture of `attachments` to another machine."
+  @spec picture([map()]) :: map()
+  def picture(attachments) do
+    with %{path: path, name: name} <- Enum.find(attachments, &Ontic.Attachments.image?/1),
+         {:ok, bytes} <- File.read(path) do
+      %{"picture" => %{"name" => name, "png" => Base.encode64(bytes)}}
+    else
+      _ -> %{}
+    end
+  end
+
   @impl Oban.Worker
   def backoff(_job), do: @refused
 
@@ -106,7 +117,7 @@ defmodule OnticWeb.ThreadLive.Kept do
   end
 
   defp send_to({instance, slug} = place, args, job) do
-    body = Map.take(args, ["text", "message_id"])
+    body = args |> Map.take(["text", "message_id"]) |> Map.merge(picture(attachments(args)))
 
     if Remote.down?(Store.get(instance) || %{}) do
       {:snooze, @offline}

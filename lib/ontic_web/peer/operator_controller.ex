@@ -65,7 +65,7 @@ defmodule OnticWeb.Peer.OperatorController do
   `usage` with the quota numbers of the thread's login
   (`OnticWeb.ThreadLive.RemoteUsage`),
   `unsaid`, `thread` after a permission or harness change, and a comment
-  heartbeat every 15 s. `POST .../send` (`text`, `message_id`) delivers
+  heartbeat every 15 s. `POST .../send` (`text`, `message_id`, and `picture` with its `name` and base64 `png` when they drew one) delivers
   their message, starting the thread's session as their first message here
   would; `.../stop` stops the running turn, `.../permission`
   (`permission`, run_free or ask) saves Run free as their pick here would
@@ -80,7 +80,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Attention, Holds, Pending, Repo, Workers}
+  alias Ontic.{Attachments, Attention, Holds, Pending, Repo, Workers}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.Hold
@@ -99,7 +99,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
   alias OnticWeb.Peer.ReadController
-  alias OnticWeb.ThreadLive.{Entries, Kept}
+  alias OnticWeb.ThreadLive.{Delivery, Entries}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.RemoteUsage
   alias OnticWeb.ThreadLive.Thread
@@ -701,7 +701,13 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- load_thread(conn, slug) do
       case {text(params["text"]), text(params["message_id"])} do
         {text, mid} when is_binary(text) and is_binary(mid) ->
-          take(conn, thread, mid, text)
+          case Delivery.send(thread, mid, text, picture(thread, params["picture"])) do
+            {:ok, outcome, id} ->
+              json(conn, %{"session_id" => id, "outcome" => to_string(outcome)})
+
+            {:error, words} ->
+              reply(conn, 422, %{error: words})
+          end
 
         _missing ->
           reply(conn, 422, %{error: "Write a message first."})
@@ -709,82 +715,20 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  # The thread's live session takes it, else one started as their first message
-  # here would start it. While Ontic updates it is kept and sent afterwards.
-  defp take(conn, thread, mid, text) do
-    cond do
-      Kept.known?(mid) ->
-        json(conn, %{"session_id" => Runtime.lookup(thread.key), "outcome" => "duplicate"})
+  # The picture they drew on at the other machine (ontic.web.shell.req.annotation_send).
+  defp picture(thread, %{"name" => name, "png" => png}) when is_binary(name) and is_binary(png) do
+    scope = Thread.image_scope(thread, Runtime.lookup(thread.key))
 
-      Kept.waiting?(thread.slug) ->
-        keep(conn, thread, mid, text)
-
-      true ->
-        case Thread.wake(thread) do
-          {:ok, id} ->
-            deliver(conn, thread, id, mid, text)
-
-          {:error, reason} ->
-            if Runtime.updating?(reason),
-              do: keep(conn, thread, mid, text),
-              else:
-                reply(conn, 422, %{
-                  error: Thread.start_refusal(thread, reason, Ontic.Instances.name())
-                })
-        end
-    end
-  end
-
-  defp keep(conn, thread, mid, text) do
-    Kept.keep(thread.slug, mid, text)
-    name_thread(thread.record, text)
-    json(conn, %{"session_id" => nil, "outcome" => "kept"})
-  end
-
-  # Their bubble shows on this machine's pages too, as a send here shows it.
-  defp deliver(conn, thread, id, mid, text) do
-    topic = Thread.topic(thread)
-
-    if Thread.taken?(id, mid) do
-      json(conn, %{"session_id" => id, "outcome" => "duplicate"})
+    with {:ok, bytes} <- Base.decode64(png),
+         {:ok, "png", _width, _height} <- Attachments.inspect_image(bytes),
+         {:ok, ref} <- Attachments.put(scope, bytes, name) do
+      [ref]
     else
-      send_new(conn, thread, id, mid, text, topic)
+      _ -> []
     end
   end
 
-  defp send_new(conn, thread, id, mid, text, topic) do
-    entry = %{
-      id: "you-" <> mid,
-      type: :you,
-      message_id: mid,
-      text: text,
-      at: DateTime.utc_now(),
-      queued: match?(%{status: status} when status in [:running, :waiting], Runtime.info(id)),
-      attachments: []
-    }
-
-    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:said, entry}})
-
-    case Runtime.send_message(id, mid, text) do
-      reply when reply in [:ok, :duplicate] ->
-        if reply == :ok, do: name_thread(thread.record, text)
-        json(conn, %{"session_id" => id, "outcome" => to_string(reply)})
-
-      {:error, reason} ->
-        Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:unsaid, mid}})
-        Logger.warning("peer thread send refused: #{inspect(reason)}")
-        reply(conn, 422, %{error: "The session did not take the message. Send it again."})
-    end
-  end
-
-  defp name_thread(%Ontic.Threads.Thread{} = record, text) do
-    case Ontic.Threads.name_from_message(record, text, attachments: []) do
-      {:ok, named} when named != record -> OnticWeb.Live.Shell.moved(named)
-      _ -> :ok
-    end
-  end
-
-  defp name_thread(_, _), do: :ok
+  defp picture(_thread, _none), do: []
 
   def thread_cancel(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- load_thread(conn, slug) do

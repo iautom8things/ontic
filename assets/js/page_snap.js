@@ -16,6 +16,20 @@ const FIELD = "input, textarea, select, [contenteditable]"
 // What covers the page on the way here and must be gone from the
 // picture: the invoking context menu or command sheet. Keep preferences visible.
 const COVERS = "[data-kind=menu][data-x][data-state=open], #palette, #more-sheet"
+// The thread they are in: the one whose composer is on the page, or a linked
+// machine's, whose messages go there.
+const here = () => {
+  const linked = location.pathname.match(/^\/instances\/([^/]+)\/chat\/([^/]+)$/)
+  if (linked) return "peer:" + linked.slice(1).map(decodeURIComponent).join("/")
+  const composer = document.getElementById("composer")
+  return composer?.querySelector("#composer-image-picker") ? composer.dataset.thread : null
+}
+// The decision in view: the dialog's, else the last one on the page.
+const decision = () => {
+  const asks = [...document.querySelectorAll("[phx-click=answer_decision_ask]")].filter(seen)
+  const ask = asks.find(el => el.closest("#shell-quick-act-sheet")) || asks.at(-1)
+  return ask?.getAttribute("phx-value-id") || null
+}
 const seen = el => el.checkVisibility ? el.checkVisibility({checkVisibilityCSS: true, checkOpacity: true}) : el.getClientRects().length > 0
 
 // The small JPEG a composer draws for an attachment, as its own uploads make.
@@ -170,11 +184,9 @@ export const PageSnap = {
     this.busy = true
     try {
       await this.settled()
-      const composer = document.getElementById("composer")
-      const thread = location.pathname.startsWith("/chat/") && composer?.querySelector("#composer-image-picker") ? composer.dataset.thread : null
       const page = this.page = {
         id: Date.now().toString(36) + Math.random().toString(36).slice(2),
-        element, widget, thread,
+        element, widget, thread: here(), decision: decision(),
         path: location.pathname + location.search,
         title: widget?.title || document.title.replace(/ · Ontic$/, "").replace(/^\(\d+\) /, ""),
         theme: widget?.theme || (dark() ? "dark" : "light"),
@@ -195,8 +207,8 @@ export const PageSnap = {
     } finally { this.busy = false }
   },
   open(then) {
-    const {title, theme, thread, viewport, element, widget} = this.page
-    this.pushEventTo(this.el, "open", {title, theme, thread, width: viewport.w, about: element?.label, widget: !!widget}, then)
+    const {title, theme, thread, decision, viewport, element, widget} = this.page
+    this.pushEventTo(this.el, "open", {title, theme, thread, decision, deciding: !!document.getElementById("shell-quick-act-sheet"), width: viewport.w, about: element?.label, widget: !!widget}, then)
   },
   // Every change is kept at once, so a reload, a closed tab or a crash loses
   // nothing.
@@ -301,9 +313,9 @@ export const PageSnap = {
     drawings.drop(this.page.id)
     this.pushEventTo(this.el, "close", {})
   },
-  async send({files, comment}) {
-    const to = document.getElementById("annotator-to")?.dataset.to
-    if (to === "this") {
+  async send({files, comment, act}) {
+    const {to, choice} = document.getElementById("annotator-to").dataset
+    if (act === "attach" && to === this.page.thread) {
       window.dispatchEvent(new CustomEvent("ontic:attach", {detail: {thread: this.page.thread, files, chip: this.chip(), text: comment}}))
       return this.sent()
     }
@@ -311,15 +323,21 @@ export const PageSnap = {
       const form = new FormData()
       form.append("target", to)
       form.append("comment", comment)
+      if (act === "send") {
+        form.append("send", "true")
+        form.append("id", this.page.id)
+      }
+      if (choice) form.append("choice", choice)
       form.append("chip", JSON.stringify(this.chip()))
       if (files[0]) {
         form.append("png", files[0])
         form.append("thumb", await thumbnail(files[0]))
       }
       const response = await fetch("/snaps", {method: "POST", headers: {"x-csrf-token": this.csrf()}, body: form})
-      if (!response.ok) throw response.status
-      const {path} = await response.json()
+      const {path, sent, error} = await response.json().catch(() => ({}))
+      if (!response.ok) return this.tell("unsent", {why: typeof error === "string" && error.includes(" ") ? error : null})
       this.sent()
+      if (sent) return this.pushEventTo(this.el, "sent", {to: sent})
       const link = document.getElementById("page-snap-go")
       link.setAttribute("href", path)
       link.click()
