@@ -335,7 +335,7 @@ const checks = [
     await threads.filter({hasText: "Restore test"}).first().tap()
     await page.locator("#main").getByText("Delete the old backups?").first().waitFor({timeout: 8000})
   }},
-  {name: "phone stops a turn right after opening it", size: "phone", known: "a tap in the first 0.3 s does nothing and says nothing", async run({page, open}) {
+  {name: "phone stops a turn right after opening it", size: "phone", async run({page, open}) {
     await open("Load test for the sale")
     const stop = page.locator("#composer-stop")
     await stop.waitFor()
@@ -343,7 +343,7 @@ const checks = [
     await stop.waitFor({state: "hidden", timeout: 3000})
   }},
   {name: "phone stops a turn in 2 s", size: "phone", async run({page, open}) {
-    await open("Load test for the sale")
+    await open("Load test for the sale", {bare: true})
     const stop = page.locator("#composer-stop")
     if (!await stop.isVisible()) {
       await page.locator("#composer-input").fill("Run it again until I say stop.")
