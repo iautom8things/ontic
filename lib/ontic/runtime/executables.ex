@@ -1,5 +1,5 @@
 defmodule Ontic.Runtime.Executables do
-  @moduledoc "Resolve host pins and legacy shims or the native binary verified by HostCatalog."
+  @moduledoc "Resolve host pins and legacy shims or the native binary of a harness that HostCatalog found ready."
   alias Ontic.Runtime.{Profiles, Launch}
   @shims %{claude: "claude", codex: "codex", antigravity: "agy"}
   @names Map.put(@shims, :grok, "grok")
@@ -15,8 +15,8 @@ defmodule Ontic.Runtime.Executables do
         {:error, {:native_unavailable, harness}}
 
       Profiles.native?() ->
-        with %{ready: true, executable: exe, identity: id} <- Profiles.Native.report(harness),
-             {:ok, ^exe, ^id} <- candidate(harness) do
+        with %{ready: true} <- Profiles.Native.report(harness),
+             {:ok, exe, _stat} <- candidate(harness) do
           {:ok, exe}
         else
           _ -> {:error, {:native_unavailable, harness}}

@@ -155,7 +155,7 @@ defmodule Ontic.Runtime.LaunchTest do
       assert {_, [], %{phase: :failed}} = Codex.handle_line(reply.(thread, unsafe), state)
     end
 
-    assert {:error, :unsupported_native_policy} =
+    assert {:ok, %{mcpd_mounts: ["external"]}} =
              Launch.build(Map.put(version, :mcpd_mounts, ["external"]), session(), project())
   end
 

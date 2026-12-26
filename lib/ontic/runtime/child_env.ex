@@ -52,10 +52,10 @@ defmodule Ontic.Runtime.ChildEnv do
     for_harness(:codex, home, extra)
   end
 
-  @homes %{claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", grok: "GROK_HOME"}
-
   def for_harness(harness, home, extra \\ []) do
-    override = if var = @homes[harness], do: [{var, home}], else: []
+    # The other CLIs find their default home from HOME. Claude on macOS looks
+    # for another keychain login once CLAUDE_CONFIG_DIR is set.
+    override = if harness == :codex, do: [{"CODEX_HOME", home}], else: []
 
     user_home =
       if harness == :codex and Ontic.Instances.starter?() and not Ontic.Runtime.Profiles.native?(),

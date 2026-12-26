@@ -66,10 +66,7 @@ defmodule Ontic.Agents.BlueprintsTest do
       default_instance: "annex"
     }
 
-    applied =
-      Blueprints.apply_to_draft(draft, "project_pm",
-        permission_allowed?: fn perm -> perm == :ask end
-      )
+    applied = Blueprints.apply_to_draft(draft, "project_pm")
 
     assert applied.blueprint_role == "project_pm"
     assert applied.name == "Release PM"
@@ -78,8 +75,7 @@ defmodule Ontic.Agents.BlueprintsTest do
     assert applied.model == "gpt-5.4"
     assert applied.profile == "work"
     assert applied.default_instance == "annex"
-    # Codex only allows :ask, so permission_allowed? keeps :ask instead of forcing :run_free.
-    assert applied.permission == :ask
+    assert applied.permission == :run_free
     assert "watches.*" in applied.tools
     assert "pr.*" in applied.tools
     assert "routines.*" in applied.tools

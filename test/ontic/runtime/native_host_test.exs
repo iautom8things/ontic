@@ -41,23 +41,20 @@ defmodule Ontic.Runtime.NativeHostTest do
   end
 
   @tag spec: "ontic.runtime.session.req.launch_executable"
-  test "launch refuses a binary replaced after discovery" do
+  test "launch takes a CLI that was updated after discovery" do
     dir = Ontic.TestTmp.dir!("native-replaced")
     exe = Path.join(dir, "codex")
     File.write!(exe, "#!/bin/sh\nexit 0\n")
     File.chmod!(exe, 0o755)
     Ontic.TestEnv.put(Ontic.Instances.Config, seed_set: :starter)
     Ontic.TestEnv.put(Ontic.Runtime.Executables, codex: exe)
-    assert {:ok, absolute, identity} = Ontic.Runtime.Executables.candidate()
-
-    Ontic.HostCatalog.put_for_test(%{
-      readiness: %{ready: true, executable: absolute, identity: identity}
-    })
+    assert {:ok, absolute, _stat} = Ontic.Runtime.Executables.candidate()
+    Ontic.HostCatalog.put_for_test(%{readiness: %{ready: true}})
 
     assert {:ok, ^absolute} = Ontic.Runtime.Launch.executable(:codex)
     File.rename!(exe, exe <> ".old")
     File.cp!(exe <> ".old", exe)
-    assert {:error, {:native_unavailable, :codex}} = Ontic.Runtime.Launch.executable(:codex)
+    assert {:ok, ^absolute} = Ontic.Runtime.Launch.executable(:codex)
   end
 
   @tag spec: "ontic.harness.codex.approvals_ask_holds"

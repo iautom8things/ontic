@@ -213,15 +213,6 @@ if config_env() == :prod do
 
     config :ontic, Ontic.Runtime.Executables, pins
 
-    config :ontic, Ontic.Runtime.Profiles.Native,
-      run_free:
-        for(
-          {h, name} <- names,
-          h != :codex,
-          version = System.get_env("ONTIC_#{name}_RUN_FREE_VERSION"),
-          do: {h, version}
-        )
-
     starter_github =
       %{
         personal: System.get_env("ONTIC_GITHUB_PERSONAL_ACCOUNT"),

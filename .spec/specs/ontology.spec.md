@@ -583,9 +583,9 @@ decisions:
     acts on them, however old they get, and no job or timer settles them.
     Resolving the conflict, approving the proposal, or confirming or overriding
     the change settles the item and records the change that settled it.
-    Only the owner can restore a change. A hold or a native policy refusal leaves
-    the item open. On native hosts the item also stays open until the owner
-    confirms a restore from Ask to Run free. Keep and Restore lock the item
+    Only the owner can restore a change. A hold leaves the item
+    open. On starter hosts the item also stays open until the owner confirms a
+    restore of a Codex version from Ask to Run free. Keep and Restore lock the item
     before changing it. The first decision to commit keeps its receipt.
     Later decisions return settled without writing a change, even if they
     read the item before the winner committed. A separate agent edit leaves

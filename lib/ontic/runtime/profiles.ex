@@ -1,6 +1,6 @@
 defmodule Ontic.Runtime.Profiles do
   @moduledoc """
-  Starter hosts use the verified native account. Existing hosts and explicit
+  Starter hosts use each CLI's default account. Existing hosts and explicit
   registry roots use the profile manager. Ontic reads them and never writes a profile file.
 
   Each registry is `<harness>-profiles/config.json` in the registry root,
@@ -19,11 +19,10 @@ defmodule Ontic.Runtime.Profiles do
   def native?, do: Ontic.Instances.starter?() and not Keyword.has_key?(config(), :root)
 
   @doc "Starter Codex runs Ontic's own hook, and in Ask its sandbox, including named profiles."
-  def native_policy?(:codex), do: Ontic.Instances.starter?()
-  def native_policy?(_harness), do: native?()
+  def native_policy?(harness), do: harness == :codex and Ontic.Instances.starter?()
 
-  def supports?(harness, permission),
-    do: not native_policy?(harness) or Native.supports?(harness, permission)
+  @doc "Whether Ontic starts `harness` with a clean environment instead of its own."
+  def clean_env?(harness), do: native?() or native_policy?(harness)
 
   @registries %{claude: "claude-profiles", codex: "codex-profiles", grok: "grok-profiles"}
 
@@ -48,7 +47,7 @@ defmodule Ontic.Runtime.Profiles do
   """
   @spec process_env(atom(), profile()) :: [:clear | {String.t(), String.t() | false}]
   def process_env(harness, profile) do
-    if native_policy?(harness),
+    if clean_env?(harness),
       do: Ontic.Runtime.ChildEnv.for_harness(harness, profile.home),
       else: legacy_env(harness, profile)
   end
