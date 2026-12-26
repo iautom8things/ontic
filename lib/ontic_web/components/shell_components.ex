@@ -1359,27 +1359,38 @@ defmodule OnticWeb.ShellComponents do
       >
         <.search_button id="thread-search" />
       </.portal>
-      <.sheet
-        id="palette"
-        desk={:drawer}
-        role="dialog"
+      <%!-- In the browser's top layer, so no surface can cover it. .Overlay
+           opens and closes the dialog with the sheet (Surfaces). --%>
+      <dialog
+        id="palette-top"
+        data-top-layer="palette"
+        phx-mounted={JS.ignore_attributes("open")}
         aria-label="Search Ontic"
-        aria-modal="true"
-        data-keys-dialog
-        trigger="#page-search, #thread-search, #thread-more-search"
-        focus="#palette-query"
-        keep="#palette-ctx"
-        pad={false}
-        class="h-dvh max-h-dvh rounded-none! max-desk:pb-safe-sheet [&>[data-sheet-grab]]:hidden desk:inset-auto! desk:top-16! desk:left-1/2! desk:h-auto desk:max-h-3/4 desk:w-(--o-layout-dialog)! desk:-translate-x-1/2 desk:rounded-xl! desk:border desk:border-line"
+        class="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden bg-transparent p-0 text-ink backdrop:bg-transparent"
       >
-        <.live_component
-          module={PaletteComponents}
-          id="palette-content"
-          chief_pick={@chief_pick}
-          path={@current_path}
-        />
-      </.sheet>
-      <div id="palette-context-layer" class="contents"></div>
+        <.sheet
+          id="palette"
+          search={false}
+          desk={:drawer}
+          role="dialog"
+          aria-label="Search Ontic"
+          aria-modal="true"
+          data-keys-dialog
+          trigger="#page-search, #thread-search, #thread-more-search, [data-sheet-search]"
+          focus="#palette-query"
+          keep="#palette-ctx"
+          pad={false}
+          class="h-dvh max-h-dvh rounded-none! max-desk:pb-safe-sheet [&>[data-sheet-grab]]:hidden desk:inset-auto! desk:top-16! desk:left-1/2! desk:h-auto desk:max-h-3/4 desk:w-(--o-layout-dialog)! desk:-translate-x-1/2 desk:rounded-xl! desk:border desk:border-line"
+        >
+          <.live_component
+            module={PaletteComponents}
+            id="palette-content"
+            chief_pick={@chief_pick}
+            path={@current_path}
+          />
+        </.sheet>
+        <div id="palette-context-layer" class="contents"></div>
+      </dialog>
       <.live_component module={OnticWeb.BwQuickDrawer} id="bw-quick" />
       <.live_component module={OnticWeb.AlertsComponents} id="alerts" />
       <.sheet
@@ -1648,13 +1659,14 @@ defmodule OnticWeb.ShellComponents do
         },
         press(event) {
           if (event.defaultPrevented || event.isComposing) return
-          // While they pick a part of the page, every key is the picker's.
-          if ("picking" in document.documentElement.dataset) return
           const target = event.target
           const key = event.key
           const lower = key.toLowerCase()
           const palette = document.getElementById("palette")
           const paletteOpen = palette?.dataset.state === "open"
+          // While they pick a part of the page, every key is the picker's,
+          // unless the palette is open over it.
+          if ("picking" in document.documentElement.dataset && !paletteOpen) return
           const isMac = mac()
           const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
           if (key === (isMac ? "Meta" : "Control")) {
@@ -1664,19 +1676,15 @@ defmodule OnticWeb.ShellComponents do
           if (event.shiftKey || event.altKey || (isMac ? event.ctrlKey : event.metaKey)) {
             this.setCmdHeld(false)
           }
-          if ((event.metaKey || event.ctrlKey) && lower === "k") {
-            this.setCmdHeld(false)
-            event.preventDefault()
-            if (!event.repeat) this.open(this.el.dataset.openPalette, palette)
-            return
-          }
+          // Cmd K is Surfaces' .Overlay's, which hears it before any surface.
           if (this.snapKey(event, key)) {
             this.setCmdHeld(false)
             event.preventDefault()
+            if (paletteOpen) this.js().setAttribute(palette, "data-state", "closed")
             if (!event.repeat) window.dispatchEvent(new CustomEvent("ontic:snap"))
             return
           }
-          if (this.ticketsKey(event, key)) {
+          if (this.ticketsKey(event, key) && !paletteOpen) {
             this.setCmdHeld(false)
             event.preventDefault()
             if (!event.repeat) this.toggleTickets()
@@ -1856,7 +1864,7 @@ defmodule OnticWeb.ShellComponents do
           if (layer.dataset.state !== "open") this.js().exec(command)
         },
         trap(event) {
-          const dialog = topDialog(pick(document, overlay))
+          const dialog = pick(document, "#palette[data-state=open]")[0] || topDialog(pick(document, overlay))
           if (!dialog) return
           const items = pick(dialog, "a[href], button, input, select, textarea")
             .filter(el => el.tabIndex >= 0 && !el.disabled)
@@ -2575,6 +2583,35 @@ defmodule OnticWeb.ShellComponents do
 
   defp banner_button_class do
     "min-h-(--o-control-sm) shrink-0 cursor-pointer items-center rounded-sm bg-safe-wash px-3 font-semibold whitespace-nowrap text-safe-canvas hover:bg-safe-wash-hover"
+  end
+
+  @doc """
+  The way back to a dialog the palette led away from
+  (ontic.web.shell.req.palette_comeback). assets/js/comeback.js shows it on
+  every other page and opens the dialog again with what they had typed.
+  """
+  def comeback_bar(assigns) do
+    ~H"""
+    <div
+      id="comeback"
+      phx-hook="Comeback"
+      phx-update="ignore"
+      hidden
+      class="border-b border-line bg-canvas px-2"
+    >
+      <div class="flex items-center justify-center gap-1">
+        <.link
+          id="comeback-go"
+          navigate="/"
+          class="flex min-h-(--o-hit) min-w-0 items-center gap-1 px-2 text-meta font-semibold text-ink"
+        >
+          <.icon name="hero-chevron-left-mini" class="size-4 shrink-0" />
+          <span class="truncate">Back to <span data-comeback-label></span></span>
+        </.link>
+        <.icon_button id="comeback-close" label="Forget it" icon="hero-x-mark-mini" size="sm" />
+      </div>
+    </div>
+    """
   end
 
   @doc """

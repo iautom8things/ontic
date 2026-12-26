@@ -438,6 +438,7 @@ defmodule OnticWeb.ThreadComponents do
     <.sheet
       :if={@thread}
       id="thread-more"
+      search={false}
       width={:panel}
       trigger="#thread-more-toggle"
       anchor="#thread-more-toggle"
@@ -9813,7 +9814,7 @@ defmodule OnticWeb.ThreadComponents do
         mounted() {
           this.onKey = e => {
             const find = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f"
-            if (!find || this.el.dataset.open === "true") return
+            if (!find || this.el.dataset.open === "true" || document.querySelector("dialog[data-top-layer][open]")) return
             e.preventDefault()
             this.pushEvent("find_open", {})
           }

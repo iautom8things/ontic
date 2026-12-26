@@ -84,7 +84,7 @@ export const PageSnap = {
     root.dataset.picking = ""
     this.stopPick = picker(document, {
       box, label,
-      skip: el => el === root || el === document.body || !!el.closest("[data-snap-ui]"),
+      skip: el => el === root || el === document.body || !!el.closest("[data-snap-ui], dialog[data-top-layer]"),
       tag: el => name(el) + (el.id ? ` #${el.id}` : ""),
       onPick: (picked, el) => {
         this.stop()

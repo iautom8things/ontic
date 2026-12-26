@@ -112,9 +112,10 @@ defmodule OnticWeb.QuickAct do
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
 
   @impl Phoenix.LiveComponent
-  def handle_event("open", %{"rows" => rows, "from" => from}, socket) when is_list(rows) do
+  def handle_event("open", %{"rows" => rows, "from" => from} = params, socket)
+      when is_list(rows) do
     {items, more} = load(rows)
-    at = List.first(items)[:id]
+    at = (Enum.find(items, &(&1.id == params["at"])) || List.first(items))[:id]
     open = %{@closed | rows: rows, items: items, more: more, at: at}
     {:noreply, socket |> assign(open) |> assign(:from, from)}
   end
@@ -563,6 +564,9 @@ defmodule OnticWeb.QuickAct do
         aria-modal="true"
         aria-labelledby={@id <> "-title"}
         close={JS.push("close", target: @myself)}
+        data-comeback={
+          JS.push("open", target: "#" <> @id, value: %{rows: @rows, from: @from, at: @at})
+        }
         class="max-desk:max-h-11/12 desk:w-140!"
       >
         <header class="flex shrink-0 items-center gap-2 px-4 pb-3 desk:pt-3">

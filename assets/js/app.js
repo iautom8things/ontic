@@ -11,6 +11,7 @@ import topbar from "../vendor/topbar"
 import {observeCode} from "./highlight.js"
 import {Annotator} from "./annotator.js"
 import {PageSnap} from "./page_snap.js"
+import {Comeback} from "./comeback.js"
 
 const root = document.documentElement
 const token = name => getComputedStyle(root).getPropertyValue(`--o-${name}`).trim()
@@ -675,7 +676,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     zone: localStorage.getItem("ontic-zone"),
     clock: localStorage.getItem("ontic-clock"),
   }),
-  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, Annotator},
+  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, Comeback, Annotator},
   sessionStorage: tabStorage,
   // Show all is theirs: a patch to a streaming reply keeps the fence open.
   // Keep viewport-gated animation play-state across morphdom updates.

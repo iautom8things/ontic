@@ -439,6 +439,10 @@ defmodule OnticWeb.Components.Surfaces do
     doc:
       "on the phone it opens in place over another open sheet, a push: it draws no scrim of its own and takes that sheet's detent"
 
+  attr :search, :boolean,
+    default: true,
+    doc: "the phone's Search beside the grab bar, since a sheet covers the page's own"
+
   attr :class, :any, default: nil
   attr :rest, :global
   slot :inner_block, required: true
@@ -496,9 +500,20 @@ defmodule OnticWeb.Components.Surfaces do
     >
       <div
         data-sheet-grab
-        class="flex h-(--o-hit) shrink-0 cursor-grab touch-none items-center justify-center desk:hidden"
+        class="relative flex h-(--o-hit) shrink-0 cursor-grab touch-none items-center justify-center desk:hidden"
       >
         <span class="h-1 w-9 rounded-full bg-line-strong" aria-hidden="true"></span>
+        <.icon_button
+          :if={@search}
+          id={@id <> "-search"}
+          label="Search"
+          icon="hero-magnifying-glass"
+          phx-click={open_sheet("palette")}
+          aria-haspopup="dialog"
+          aria-controls="palette"
+          data-sheet-search
+          class={["absolute top-0", if(@pad, do: "-right-2", else: "right-2")]}
+        />
       </div>
       <div
         :if={@resizable && @desk == :drawer}
@@ -562,6 +577,35 @@ defmodule OnticWeb.Components.Surfaces do
       const headerBottom = () => Math.max(0, ...[...document.querySelectorAll("[data-band=top]")]
         .filter(shown).map(el => el.getBoundingClientRect().bottom))
       const announce = () => window.dispatchEvent(new CustomEvent("ontic:layers"))
+      // The palette sits in a <dialog data-top-layer>, which showModal lifts
+      // over every sheet, menu, annotator and expanded widget: the browser's
+      // top layer draws the last dialog opened on top, and nothing below it
+      // takes a tap or a key. The page must not notice, so what lies below
+      // hears no blur or focus while the dialog takes focus and gives it back.
+      const mac = /mac|iphone|ipad|ios/i.test(navigator.userAgentData?.platform || navigator.platform || "")
+      const TEXT = "input, textarea, select, [contenteditable]"
+      let palette = null, quiet = null
+      for (const type of ["blur", "focusout", "focus", "focusin"]) {
+        window.addEventListener(type, e => {
+          if (quiet && e.target instanceof Node && !quiet.contains(e.target)) e.stopImmediatePropagation()
+        }, true)
+      }
+      const quietly = (host, act) => {
+        quiet = host
+        try { act() } finally { quiet = null }
+      }
+      const search = () => {
+        if (!palette) return
+        if (!palette.isOpen) palette.js().setAttribute(palette.el, "data-state", "open")
+        palette.el.dispatchEvent(new CustomEvent("overlay:focus"))
+        palette.el.querySelector(palette.el.dataset.focus)?.select()
+      }
+      // A widget's frame passes the key on (part_components.ex).
+      window.addEventListener("ontic:search", search)
+      // comeback.js asks what is open when the palette leads to another page.
+      window.addEventListener("ontic:open-layers", e => {
+        for (const layer of open) if (!layer.host && !layer.inline() && shown(layer.el)) e.detail.push(layer)
+      })
       // A phone bottom sheet owns a history entry (docs/design/STYLE.md,
       // Phone sheets). It pushes one at the page's own address on open, so a
       // swipe back or the back gesture closes the top sheet and the page
@@ -641,7 +685,24 @@ defmodule OnticWeb.Components.Surfaces do
       document.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") press(document.activeElement) }, true)
       // Register once before the shell mounts its shortcuts. A portalled
       // menu can sit before its drawer in the DOM, so use opening order.
+      // It hears every key first, so Cmd K (Ctrl K elsewhere) opens the
+      // palette whatever holds the keyboard, and Escape closes the palette
+      // before a picker or an expanded widget sees it.
       window.addEventListener("keydown", e => {
+        const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+        if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k" && palette) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          if (!e.repeat) search()
+          return
+        }
+        const over = e.key === "Escape" && !e.isComposing && open.findLast(layer => layer.host)
+        if (over) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          if (!e.repeat) over.close()
+          return
+        }
         if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || "picking" in document.documentElement.dataset) return
         const top = open.findLast(layer => shown(layer.el) && !layer.inline()) ||
           open.findLast(layer => !layer.focusOutside(document.activeElement))
@@ -657,6 +718,14 @@ defmodule OnticWeb.Components.Surfaces do
           this.closeTimer = null
           this.detent = this.medium() ? 0.64 : 0.92
           this.key = this.el.dataset.key
+          this.host = this.el.closest("dialog[data-top-layer]")
+          this.lifts = this.host?.dataset.topLayer === this.el.id
+          if (this.lifts) {
+            palette = this
+            // The phone's back key asks a dialog to close.
+            this.host.addEventListener("cancel", e => { e.preventDefault(); this.close() })
+            this.host.addEventListener("close", () => { if (this.isOpen) this.close() })
+          }
           this.onKey = e => this.keydown(e)
           this.el.addEventListener("overlay:focus", () => {
             this.sync()
@@ -723,6 +792,27 @@ defmodule OnticWeb.Components.Surfaces do
           this.watch.disconnect()
           window.removeEventListener("resize", this.onResize)
           this.leave()
+          if (palette === this) palette = null
+        },
+        // Into the top layer and out of it. Focus and the text they had
+        // selected on the page come back as they were.
+        lift() {
+          const s = document.getSelection()
+          this.picked = s && !s.isCollapsed && !document.activeElement?.matches(TEXT) &&
+            [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset]
+          if (!this.host.open) quietly(this.host, () => this.host.showModal())
+        },
+        lower(back) {
+          quietly(this.host, () => {
+            if (this.host.open) this.host.close()
+            const now = document.activeElement
+            if (back && (!now || now === document.body)) back.focus({preventScroll: true})
+          })
+          const [from, , to] = this.picked || []
+          if (from?.isConnected && to.isConnected) {
+            try { document.getSelection().setBaseAndExtent(...this.picked) } catch (_) { /* a patch shortened the text */ }
+          }
+          this.picked = null
         },
         menu() { return this.el.dataset.kind === "menu" },
         combo() { return this.el.dataset.kind === "combobox" },
@@ -803,12 +893,15 @@ defmodule OnticWeb.Components.Surfaces do
           const recent = Date.now() - pressed.at < 3000 && pressed.el
           this.back = ("headerClear" in this.el.dataset && this.trigger()) ||
             (outside(now) && now) || (outside(recent) && recent) || this.trigger()
+          // The palette goes back to exactly what had focus, or to the button they tapped.
+          if (this.lifts) this.back = (outside(now) && now) || this.triggers().find(t => t === recent) || null
           this.backId = this.back && this.back.id
           // Its stand-in took focus from the control they tapped.
           if (standIn?.back) {
             this.back = standIn.back
             this.backId = standIn.backId
           }
+          if (this.lifts) this.lift()
           if (this.held()) for (const t of this.triggers()) this.js().setAttribute(t, "aria-expanded", "true")
           if (this.el.classList.contains("o-flow")) this.el.setAttribute("role", "dialog")
           this.expand(true)
@@ -846,10 +939,14 @@ defmodule OnticWeb.Components.Surfaces do
           if (this.held()) for (const t of this.triggers()) this.js().setAttribute(t, "aria-expanded", "false")
           if (this.el.classList.contains("o-flow")) this.el.removeAttribute("role")
           this.expand(false)
-          const now = document.activeElement
-          const lost = !now || now === document.body || this.el.contains(now)
           // A patch may have re-rendered the trigger: find it again by its id.
           const back = this.back && this.back.isConnected ? this.back : this.backId && document.getElementById(this.backId)
+          if (this.lifts) {
+            this.lower(back)
+            return announce()
+          }
+          const now = document.activeElement
+          const lost = !now || now === document.body || this.el.contains(now)
           // A stand-in the server's sheet replaced leaves focus to that sheet.
           if (!this.tabbing && lost && back && !this.el.hasAttribute("data-handed")) back.focus({preventScroll: true})
           this.tabbing = false
@@ -1022,10 +1119,13 @@ defmodule OnticWeb.Components.Surfaces do
           const t = e.target
           if (this.sheetDrag && !this.sheetDrag.grab.contains(t)) return this.sheetDrag.cancel()
           if (!(t instanceof Element) || this.el.contains(t) || t.closest("#toasts")) return
+          // A tap in or around the palette is never outside what lies under it.
+          const host = t.closest("dialog[data-top-layer]")
+          if (host && host !== this.host) return
           // The page annotator's menu and hint act on the page as it stands,
           // so a tap on them, or any tap while they pick a part, leaves the
           // sheet they are annotating open.
-          if ("picking" in document.documentElement.dataset) return
+          if ("picking" in document.documentElement.dataset && !this.host) return
           if (t.closest("[data-snap-ui]") && !this.el.closest("[data-snap-ui]")) return
           const keep = [this.el.dataset.keep, this.el.dataset.trigger].filter(Boolean).join(", ")
           if (keep && t.closest(keep)) return
@@ -1311,6 +1411,7 @@ defmodule OnticWeb.Components.Surfaces do
           if (!grab) return
           grab.addEventListener("pointerdown", event => {
             if (this.sheetDrag) return this.sheetDrag.cancel()
+            if (event.target.closest("button")) return
             if (event.pointerType === "touch" && !event.isPrimary) return
             if (!phone()) return
             const {pointerId} = event
