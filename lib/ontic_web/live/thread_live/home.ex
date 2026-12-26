@@ -2068,9 +2068,6 @@ defmodule OnticWeb.ThreadLive.Home do
   def message({:no_allowed_profile, _domain}),
     do: "No profile on this machine can run this project's manager, so nothing was handed off."
 
-  def message(:permission_unsupported),
-    do: "That harness cannot use this agent's permission on this machine."
-
   def message(:live), do: "That agent has a live session already. Send it a message instead."
   def message(:not_a_conflict), do: "That item names no conflict. Nothing changed."
   def message(:resolved), do: "That conflict is already resolved. Nothing changed."

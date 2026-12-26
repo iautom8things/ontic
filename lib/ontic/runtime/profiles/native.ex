@@ -40,42 +40,7 @@ defmodule Ontic.Runtime.Profiles.Native do
     )
   end
 
-  def public(report), do: Map.drop(report, [:identity, :executable])
-
-  def supports?(:codex, mode), do: mode in [nil, :ask, :run_free]
-
-  def supports?(harness, :run_free) when harness in [:claude, :grok, :antigravity] do
-    with %{ready: true, version: version, modes: [:run_free]} <- report(harness) do
-      opted_in?(harness, version)
-    else
-      _ -> false
-    end
-  end
-
-  def supports?(_, _), do: false
-
-  defp opted_in?(harness, version),
-    do: is_binary(version) and version != "" and config()[:run_free][harness] == version
-
-  # ACP does not report agy's local servers. Never load an unverified config.
-  def isolated?(:antigravity) do
-    case File.read(Path.join([home(:antigravity), "config", "mcp_config.json"])) do
-      {:error, :enoent} ->
-        true
-
-      {:ok, json} ->
-        case Jason.decode(json) do
-          {:ok, %{"mcpServers" => servers}} when servers == %{} -> true
-          {:ok, empty} when empty == %{} -> true
-          _ -> false
-        end
-
-      _ ->
-        false
-    end
-  end
-
-  def isolated?(_harness), do: true
+  def public(report), do: Map.delete(report, :executable)
 
   def probe(harness \\ :codex) do
     scanner = Ontic.Secrets.impl() == Builtin and Builtin.self_test() == :ok
@@ -94,12 +59,12 @@ defmodule Ontic.Runtime.Profiles.Native do
     }
 
     with true <- Ontic.Instances.harness_enabled?(harness),
-         {:ok, exe, id} <- Executables.candidate(harness),
+         {:ok, exe, _stat} <- Executables.candidate(harness),
          env = ChildEnv.for_harness(harness, home(harness)),
          {:ok, {output, 0}} <- command(exe, ["--version"], env),
          [_, version] <- Regex.run(@versions[harness], output) do
       result =
-        Map.merge(base, %{executable: exe, identity: id, version: version, installed: true})
+        Map.merge(base, %{executable: exe, version: version, installed: true})
 
       verify(harness, result, env, scanner)
     else
@@ -126,26 +91,18 @@ defmodule Ontic.Runtime.Profiles.Native do
     end
   end
 
+  # An update of the CLI never turns the harness off: Ontic asks only who is
+  # signed in.
   defp verify(harness, result, env, scanner) do
-    if scanner and result.os == "darwin" and opted_in?(harness, result.version) and
-         isolated?(harness) do
-      case handshake(harness, result.executable, env) do
-        :match -> %{result | account: "Signed in", ready: true, modes: [:run_free]}
-        :drift -> %{result | account: "Signed in"}
-        :unverified -> %{result | account: "Sign in required"}
-      end
+    if signed_in?(harness, result.executable, env) do
+      modes = if scanner, do: [:ask, :run_free], else: []
+      %{result | account: "Signed in", ready: scanner, modes: modes}
     else
-      result
+      %{result | account: "Sign in required"}
     end
   end
 
-  defp handshake(:grok, exe, env), do: Ontic.Canary.native(:grok, exe, env)
-
-  defp handshake(harness, exe, env) do
-    if signed_in?(harness, exe, env),
-      do: Ontic.Canary.native(harness, exe, env),
-      else: :unverified
-  end
+  defp signed_in?(:grok, exe, env), do: Ontic.Harness.ACP.Canary.signed_in?(exe, env)
 
   defp signed_in?(harness, exe, env) do
     args = if harness == :claude, do: ["auth", "status", "--json"], else: ["usage", "--json"]

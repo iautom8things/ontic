@@ -68,12 +68,13 @@ defmodule Ontic.Runtime.HookPlan do
   def trusted?(_), do: false
 
   @doc """
-  The flags that leave this session with no MCP server and no hook of the
-  user's own settings. Their files stay as they are.
+  The flags that leave this session with no hook of the user's own settings,
+  and with no MCP server of theirs but the ones in `mounts`. Their files stay
+  as they are.
   """
   # Codex merges an empty mcp_servers table into the user's settings.
   # Ask the CLI to resolve the effective config without starting any server.
-  def isolate(exe, env, cwd) do
+  def isolate(exe, env, cwd, mounts \\ []) do
     with {:ok, {{json, _stderr}, 0}} <-
            Ontic.Ops.Cmd.run_group(
              exe,
@@ -87,7 +88,7 @@ defmodule Ontic.Runtime.HookPlan do
          true <- Enum.all?(entries, &safe_name?/1) do
       {:ok,
        Enum.flat_map(entries, fn %{"name" => name} ->
-         ["-c", "mcp_servers.#{name}.enabled=false"]
+         if name in mounts, do: [], else: ["-c", "mcp_servers.#{name}.enabled=false"]
        end) ++ (exe |> Refresh.hooks(env, cwd) |> without_hooks())}
     else
       _ -> {:error, :native_mcp_config}

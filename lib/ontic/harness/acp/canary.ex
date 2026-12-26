@@ -136,15 +136,12 @@ defmodule Ontic.Harness.ACP.Canary do
 
   ## The probe
 
-  @doc "Check the default Grok account without opening an interactive login."
-  def native_grok(opts) do
-    case probe(Keyword.put(opts, :cached_login, true)) do
-      {:ok, reply} ->
-        if compare(reply, Ontic.Harness.Grok.recording()) == [], do: :match, else: :drift
-
-      _ ->
-        :unverified
-    end
+  @doc "Whether Grok's default account is signed in. Opens no interactive login."
+  @spec signed_in?(Path.t(), list()) :: boolean()
+  def signed_in?(executable, env) do
+    argv = ["agent", "stdio"]
+    opts = [executable: executable, argv: argv, env: env, timeout: 8000, cached_login: true]
+    match?({:ok, _reply}, probe(opts))
   end
 
   defp probe(opts) do
