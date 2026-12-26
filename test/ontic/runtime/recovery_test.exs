@@ -470,6 +470,43 @@ defmodule Ontic.Runtime.RecoveryTest do
     assert eventually(fn -> List.last(FakeHarness.prompts(log))["text"] =~ "And the pond" end)
   end
 
+  for {from, to} <- [personal: :work, work: :personal], state <- [:mid_turn, :idle] do
+    @tag spec: "ontic.runtime.session.req.recovery"
+    test "a login marked #{to} after #{from} keeps the conversation of a session that was #{state}",
+         %{log: log} do
+      %{agent: env_pm} = env_pm!()
+      login = {:claude, "personal"}
+      {:ok, _} = Domains.set_profile_domain(:owner, login, unquote(from))
+      row = row!(env_pm, %{domain: unquote(from)})
+
+      row =
+        if unquote(state) == :mid_turn do
+          mid_turn!(row, "h-kept")
+        else
+          Repo.update_all(from(s in Session, where: s.id == ^row.id),
+            set: [harness_session_id: "h-kept", pointer: %{"id" => "h-kept"}]
+          )
+
+          idle_since!(row, DateTime.utc_now())
+        end
+
+      {:ok, _} = Domains.set_profile_domain(:owner, login, unquote(to))
+      Recovery.boot()
+
+      # An idle session starts nothing at boot. The owner's next message opens it.
+      if unquote(state) == :idle do
+        assert FakeHarness.starts(log) == []
+        assert {:ok, id} = Runtime.start_session(env_pm)
+        assert id == row.id
+        :ok = Runtime.send_message(id, "m-next", "Go on")
+      end
+
+      assert eventually(fn -> length(FakeHarness.prompts(log)) == 1 end)
+      assert [%{"resume" => "h-kept"}] = FakeHarness.starts(log)
+      await_idle(row.id)
+    end
+  end
+
   defp await_idle(id),
     do: assert(eventually(fn -> Repo.get!(Session, id).status == :idle end))
 
