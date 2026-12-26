@@ -441,7 +441,7 @@ defmodule Ontic.ContextTest do
     assert block == Context.block(s.pm, work, now)
 
     assert block =~
-             "go there.\nRepo: #{work_repo}. Read files and run quick read-only checks directly; delegate isolated or multi-file code edits to workers_start (small edits are fine in a bound worktree thread when asked).\n" <>
+             "go there.\nRepo: #{work_repo}. Read files and run quick read-only checks directly.\n" <>
                "Beadwork board: #{work_repo} (read tickets with bw_list and bw_show)."
 
     # A work session never sees a folder under a personal board; a personal

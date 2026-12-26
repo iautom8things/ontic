@@ -355,7 +355,7 @@ defmodule Ontic.Context do
   defp repo_line(%Project{repo_key: nil}, _path, _worktree), do: nil
 
   defp repo_line(_project, path, _worktree) do
-    "Repo: #{path}. Read files and run quick read-only checks directly; delegate isolated or multi-file code edits to workers_start (small edits are fine in a bound worktree thread when asked)."
+    "Repo: #{path}. Read files and run quick read-only checks directly."
   end
 
   @doc "The tokens a line counts, at four bytes a token, rounded up."

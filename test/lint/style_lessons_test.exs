@@ -1,6 +1,6 @@
 defmodule Ontic.Lint.StyleLessonsTest do
   # The style guide stays honest (ontic.look.req.style_guide): each Lessons
-  # entry in docs/design/STYLE.md carries its five parts, and every repo
+  # entry in docs/design/LESSONS.md carries its five parts, and every repo
   # path its Check line names exists, so a guard cannot be deleted while its
   # lesson stays. AGENTS.md sends every agent to the guide first.
   use ExUnit.Case, async: true
@@ -8,6 +8,7 @@ defmodule Ontic.Lint.StyleLessonsTest do
   @moduletag :lint
 
   @style "docs/design/STYLE.md"
+  @lessons "docs/design/LESSONS.md"
   @parts ["What went wrong", "Rule", "Component", "Check"]
   @path ~r/\b(?:lib|test|scripts|assets|docs|priv|config)\/[\w.\/-]*\w\.\w+/
 
@@ -55,7 +56,7 @@ defmodule Ontic.Lint.StyleLessonsTest do
 
   @tag spec: "ontic.look.req.style_guide"
   test "every Lessons entry has its date and parts, every Check file exists, and AGENTS.md links the guide" do
-    text = File.read!(@style)
+    text = File.read!(@lessons)
 
     assert problems(text) == []
     assert length(String.split(text, ~r/^### \d{4}-/m)) - 1 >= 4
