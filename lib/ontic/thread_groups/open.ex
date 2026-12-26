@@ -12,10 +12,11 @@ defmodule Ontic.ThreadGroups.Open do
   Then it opens the thread on the
   project's PM with the harness, model and profile asked for
   (`Ontic.Threads.create/3`, which checks the picks and the host's domain
-  rule), starts its session through `Ontic.Runtime.start_session/2`, the
-  one launch path, and sends it the brief as a message from the caller,
-  sent with `thread.open`, so its first turn starts at once and its
-  inbox row names who asked.
+  rule), in Run free when the caller is a chat here that runs free, starts
+  its session through `Ontic.Runtime.start_session/2`, the one launch path,
+  and sends it the brief as a message from the caller, sent with
+  `thread.open`, so its first turn starts at once and its inbox row names
+  who asked.
 
   The cap counts the sessions whose inbox holds a `thread.open` brief
   from the caller (`sender_session_id`, and `sender_instance` for a
@@ -80,7 +81,7 @@ defmodule Ontic.ThreadGroups.Open do
          {:ok, project} <- project(args["project"]),
          permission when permission == :ok or is_function(permission, 0) <- authorize.(project),
          :ok <- room(from, args),
-         {:ok, thread} <- create(project, title, args) do
+         {:ok, thread} <- create(project, title, args, from) do
       case launch_and_brief(thread, brief, from) do
         {:ok, session_id} ->
           case consume(permission) do
@@ -231,12 +232,13 @@ defmodule Ontic.ThreadGroups.Open do
     Repo.one(query)
   end
 
-  defp create(project, title, args) do
+  defp create(project, title, args, from) do
     attrs = %{
       title: title,
       harness: args["harness"],
       model: args["model"],
-      profile: args["profile"]
+      profile: args["profile"],
+      permission: permission(from)
     }
 
     case Threads.create(project, attrs, by: :agent) do
@@ -259,6 +261,15 @@ defmodule Ontic.ThreadGroups.Open do
         {:error, "Ontic could not open that thread. Try again."}
     end
   end
+
+  # Run free passes from a thread here to the ones it opens, and is saved as
+  # the new thread's own pick. Nil leaves the PM's default: for an Ask me
+  # thread, a worker, and a caller on another machine, whose mode is unknown.
+  defp permission(%{session: %Session{kind: :chat} = session}) do
+    if Ontic.Helpers.permission(session) == :run_free, do: :run_free
+  end
+
+  defp permission(_from), do: nil
 
   defp start(thread) do
     case Runtime.start_session(thread.agent_id, kind: :chat, thread_id: thread.id) do

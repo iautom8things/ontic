@@ -163,7 +163,7 @@ defmodule Ontic.Tools.Thread do
       ),
       tool(
         "thread.open",
-        "Open a new thread on a project's PM, on this machine or another of #{Ontic.Identity.display_name()}'s, and send it a brief, so it starts working at once. Pick its harness, model and profile to run it on another harness than yours. The thread joins your thread group, or a new group named after you with your thread in it, so #{Ontic.Identity.display_name()} sees the threads you opened together in their rail. Name group to put it in another group, or to name the new one. You get back the thread's key and session id: read it with conversations.read (with instance for another machine) and gather it with thread.group. A project is required; for a one-off check with no project, use helpers.ask. A helper cannot open threads.",
+        "Open a new thread on a project's PM, on this machine or another of #{Ontic.Identity.display_name()}'s, and send it a brief, so it starts working at once. It runs free when your own thread here does, and otherwise starts as its PM does. Pick its harness, model and profile to run it on another harness than yours. The thread joins your thread group, or a new group named after you with your thread in it, so #{Ontic.Identity.display_name()} sees the threads you opened together in their rail. Name group to put it in another group, or to name the new one. You get back the thread's key and session id: read it with conversations.read (with instance for another machine) and gather it with thread.group. A project is required; for a one-off check with no project, use helpers.ask. A helper cannot open threads.",
         %{
           "title" =>
             str("The thread's title, as #{Ontic.Identity.display_name()} reads it in their rail."),

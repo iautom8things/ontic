@@ -7,9 +7,21 @@ defmodule Ontic.Tools.ThreadOpenTest do
 
   @moduletag :tools
 
-  alias Ontic.{FakeHarness, FleetStub, Instances, Projects, Repo, ThreadGroups, Threads, Tools}
+  alias Ontic.{
+    FakeHarness,
+    FleetStub,
+    Instances,
+    Projects,
+    Repo,
+    Runtime,
+    ThreadGroups,
+    Threads,
+    Tools
+  }
+
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.Inbox
+  alias Ontic.Sessions.Session
   alias Ontic.ThreadGroups.Open
 
   setup do
@@ -204,6 +216,102 @@ defmodule Ontic.Tools.ThreadOpenTest do
              Tools.call(work, "conversations.read", %{"session" => "s-9", "instance" => "annex"})
 
     refute_received {:peer_request, _}
+  end
+
+  # A thread on a project whose PM asks, and the project a brief can name.
+  defp opener!(permission) do
+    %{project: project, agent: pm} = env_pm!()
+    {:ok, project} = Projects.update(:owner, project, %{lead_agent_id: pm.id})
+    {:ok, _} = Ontic.Agents.update(:owner, pm, %{tools: ["thread.open"]}, pm.version)
+    {:ok, thread} = Threads.create(project, %{permission: permission}, by: :owner)
+
+    ctx =
+      pm
+      |> Ontic.ToolsHelpers.session!(%{thread_id: thread.id, mode: permission})
+      |> Ontic.ToolsHelpers.ctx()
+
+    {ctx, args(%{"project" => project.slug})}
+  end
+
+  defp opened!(ctx, args) do
+    assert {:ok, %{thread: %{key: "thread:" <> id, session: session_id}}} = open(ctx, args)
+    {id, session_id}
+  end
+
+  defp modes(id, session_id),
+    do: {Threads.get(id).permission, Repo.get!(Session, session_id).mode}
+
+  # Recovery's launch, after the session's process died with the app.
+  defp restart!(session_id) do
+    {pid, ref} = monitor!(session_id)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+    assert eventually(fn -> is_nil(Runtime.whereis(session_id)) end)
+    row = Repo.get!(Session, session_id)
+
+    {:ok, id} = Runtime.start_session(row.agent_id, resume: row, thread_id: row.thread_id)
+    id
+  end
+
+  # The owner ends the session, and their next message starts another.
+  defp new_session!(session_id) do
+    row = Repo.get!(Session, session_id)
+    {pid, ref} = monitor!(session_id)
+    _ = Runtime.end_session(session_id)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 10_000
+    {:ok, id} = Runtime.start_session(row.agent_id, thread_id: row.thread_id)
+    refute id == session_id
+    id
+  end
+
+  @tag spec: "ontic.tools.thread_open"
+  test "a Run free thread opens Run free threads, through a restart and a new session" do
+    {ctx, args} = opener!(:run_free)
+
+    {id, session_id} = opened!(ctx, args)
+    assert modes(id, session_id) == {:run_free, :run_free}
+
+    session_id = restart!(session_id)
+    assert modes(id, session_id) == {:run_free, :run_free}
+
+    session_id = new_session!(session_id)
+    assert modes(id, session_id) == {:run_free, :run_free}
+  end
+
+  @tag spec: "ontic.tools.thread_open"
+  test "the owner's later Ask me on an opened thread stays through a restart and a new session" do
+    {ctx, args} = opener!(:run_free)
+    {id, session_id} = opened!(ctx, args)
+
+    {:ok, _} = Threads.update(Threads.get(id), %{permission: :ask}, by: :owner)
+    {:ok, :ask} = Runtime.Session.set_permission(session_id, :ask)
+
+    session_id = restart!(session_id)
+    assert modes(id, session_id) == {:ask, :ask}
+
+    session_id = new_session!(session_id)
+    assert modes(id, session_id) == {:ask, :ask}
+  end
+
+  @tag spec: "ontic.tools.thread_open"
+  test "an Ask me thread opens on the PM's default, and no argument picks Run free" do
+    {ctx, args} = opener!(:ask)
+    {id, session_id} = opened!(ctx, Map.put(args, "permission", "run_free"))
+    assert modes(id, session_id) == {:ask, :ask}
+  end
+
+  @tag spec: "ontic.tools.thread_open"
+  test "a Run free worker and a caller on another machine open on the PM's default" do
+    {ctx, args} = opener!(:run_free)
+    worker = %{ctx.session | kind: :worker}
+
+    for from <- [
+          %{session_id: worker.id, session: worker, domain: :personal},
+          %{session_id: Ecto.UUID.generate(), instance: "annex", domain: :personal}
+        ] do
+      assert {:ok, opened} = Open.open(from, args)
+      assert modes(opened.thread_id, opened.session_id) == {:ask, :ask}
+    end
   end
 
   defp shared_caller do
