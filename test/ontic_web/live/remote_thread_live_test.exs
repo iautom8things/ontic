@@ -663,6 +663,33 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert ids == ~w(you-m-0 msg-a-0 run-a-0 msg-b-0 msg-c-0)
   end
 
+  @tag spec: "ontic.web.threads.req.remote_thread"
+  test "a fact of annex reads its text, and one it did not send reads unknown", %{conn: conn} do
+    annex!()
+    {view, stream} = open!(conn)
+
+    emit(stream, "entries", %{
+      "entries" => [
+        %{
+          "id" => "msg-a-1",
+          "type" => "agent",
+          "text" => "It follows [[f-aaaa111]] and [[f-bbbb222]].",
+          "facts" => %{
+            "f-aaaa111" => %{
+              "text" => "Import plan: Daily",
+              "now" => nil,
+              "state" => "unreviewed",
+              "marks" => ["unreviewed"]
+            }
+          }
+        }
+      ]
+    })
+
+    assert has_element?(view, "#entry-msg-a-1 span[data-chip=unreviewed]", "Import plan: Daily")
+    assert has_element?(view, "#entry-msg-a-1 [data-chip=unknown]", "f-bbbb222")
+  end
+
   @tag spec: "ontic.web.threads.req.remote_find"
   test "a search hit lands on its message, in the newest page or an older one", %{conn: conn} do
     annex!()

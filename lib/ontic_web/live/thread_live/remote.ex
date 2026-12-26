@@ -65,7 +65,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Store
   alias Ontic.Runtime.Inbox
-  alias OnticWeb.{Nav, QuickAct, ThreadComponents}
+  alias OnticWeb.{DomainFocus, FactComponents, Nav, QuickAct, ThreadComponents}
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.{Entries, Kept, RemoteActivity, RemoteUsage, Thread}
 
@@ -73,6 +73,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   @limit_max 200
   # How many pages of @limit_max a search hit may read back to its message.
   @find_pages 60
+  @fact_marks [:unreviewed, :conflict, :gone, :replaced, :changed]
   @backoff [1_000, 2_000, 5_000, 15_000, 30_000]
 
   # The waiting items that stand in a thread where their call ran.
@@ -323,6 +324,50 @@ defmodule OnticWeb.ThreadLive.Remote do
   def entry_json(_entry), do: []
 
   defp base(entry, type), do: %{"id" => entry.id, "type" => type, "at" => entry[:at]}
+
+  @doc """
+  `entries` as JSON, each agent message with the facts it cites as their
+  chips read on this machine. `focus` is what the asking machine's key
+  serves (`:none` for nothing): a fact outside it is left out, and reads as
+  an unknown one there. `known` holds the facts read so far, so a message
+  that grows word by word reads each once, and again when it is done.
+  """
+  @spec with_facts([map()], DomainFocus.focus() | :none, map()) :: {[map()], map()}
+  def with_facts(entries, focus, known \\ %{}) do
+    cited = fn
+      %{"type" => "agent", "text" => text} -> Ontic.Turns.cited(text)
+      _entry -> []
+    end
+
+    refs =
+      for entry <- entries,
+          ref <- cited.(entry),
+          entry["done"] or not is_map_key(known, ref),
+          uniq: true,
+          do: ref
+
+    found = if focus == :none, do: %{}, else: Thread.facts(refs, nil, focus)
+    known = Map.merge(known, Map.new(refs, &{&1, fact_json(found[&1])}))
+
+    entries =
+      for entry <- entries do
+        facts = for ref <- cited.(entry), fact = known[ref], into: %{}, do: {ref, fact}
+        if facts == %{}, do: entry, else: Map.put(entry, "facts", facts)
+      end
+
+    {entries, known}
+  end
+
+  defp fact_json(nil), do: nil
+
+  defp fact_json(%{fact: fact} = loaded) do
+    %{
+      "text" => ThreadComponents.fact_label(loaded),
+      "now" => loaded.replacement,
+      "state" => FactComponents.chip_state(fact),
+      "marks" => FactComponents.marks(fact)
+    }
+  end
 
   @doc "The live session `id` as a stream joins it: its running turn so far, as JSON, and its status."
   @spec join(String.t()) :: {Entries.t(), [map()], atom()}
@@ -814,8 +859,19 @@ defmodule OnticWeb.ThreadLive.Remote do
     for %{"id" => id, "type" => type} = json <- entries,
         is_binary(id),
         entry = decode(type, json, instance),
-        do: entry
+        do: Map.put(entry, :facts, facts(json["facts"]))
   end
+
+  defp facts(%{} = facts) do
+    for {ref, %{"text" => text, "state" => state} = fact} <- facts, into: %{} do
+      marks = for m <- fact["marks"] || [], mark = atom(m, @fact_marks), do: mark
+
+      {ref,
+       %{fact: %{state: state, marks: marks}, href: nil, text: text, replacement: fact["now"]}}
+    end
+  end
+
+  defp facts(_none), do: %{}
 
   defp decode("you", json, instance),
     do: %{
@@ -1498,6 +1554,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   <.entry
                     :if={entry.type != :remote_run}
                     entry={entry}
+                    facts={entry[:facts] || %{}}
                     thread={@remote.thread}
                     next_step={@remote.thread[:next_step] == true}
                   />

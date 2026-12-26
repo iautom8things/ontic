@@ -3232,6 +3232,8 @@ defmodule OnticWeb.ThreadComponents do
   its value cut at 28 characters.
   """
   @spec prose_label(map() | nil) :: String.t() | nil
+  # Another machine's fact, whose source opens nothing here, reads its text.
+  def prose_label(%{text: text}), do: text
   def prose_label(%{source: %{label: label, at: %DateTime{} = at}}), do: "#{label}, #{day(at)}"
   def prose_label(%{agent: agent, at: at}) when is_binary(agent), do: "#{agent}, #{day(at)}"
 

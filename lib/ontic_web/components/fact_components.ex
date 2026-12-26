@@ -36,6 +36,8 @@ defmodule OnticWeb.FactComponents do
 
   @doc "The glyph marks a fact carries: unreviewed, conflict, gone, replaced, changed."
   @spec marks(Fact.t()) :: [atom()]
+  def marks(%{marks: marks}), do: marks
+
   def marks(fact) when is_map(fact) do
     [
       fact.review == :unreviewed && fact.status != :conflict && not fact.agent_changed &&
@@ -176,6 +178,21 @@ defmodule OnticWeb.FactComponents do
     """
   end
 
+  # Another machine's fact has no page here, so its chip is no link.
+  def chip(%{fact: %{state: _}} = assigns) do
+    assigns = assign(assigns, :state, assigns.fact.state)
+
+    ~H"""
+    <span
+      id={@id || "chip-#{@ref}"}
+      data-chip={@state}
+      class={chip_class(@state)}
+    >
+      <.chip_words state={@state} fact={@fact} glyph={@glyph} now={@now} label={@label || @ref} />
+    </span>
+    """
+  end
+
   def chip(assigns) do
     assigns = assign(assigns, :state, chip_state(assigns.fact))
 
@@ -185,19 +202,35 @@ defmodule OnticWeb.FactComponents do
       patch={if @patch, do: @href}
       id={@id || "chip-#{@ref}"}
       data-chip={@state}
-      class={[
-        "o-chip group relative inline-flex h-(--o-av-24) max-w-full items-center gap-1.5 rounded-sm border bg-raised px-2 text-meta leading-flat font-medium whitespace-nowrap text-ink no-underline transition-colors hover:bg-hover",
-        if(@state == "unreviewed", do: "border-dashed border-mark", else: "border-line-strong")
-      ]}
+      class={["hover:bg-hover", chip_class(@state)]}
     >
-      <Glyphs.kind_glyph kind={@glyph} marks={marks(@fact)} class="size-3" />
-      <span class={[
-        "min-w-0 truncate",
-        @state in ["replaced", "retracted"] && "text-graphite line-through"
-      ]}>
-        {chip_text(@state, @now, @label || @ref)}
-      </span>
+      <.chip_words state={@state} fact={@fact} glyph={@glyph} now={@now} label={@label || @ref} />
     </.link>
+    """
+  end
+
+  defp chip_class(state) do
+    [
+      "o-chip group relative inline-flex h-(--o-av-24) max-w-full items-center gap-1.5 rounded-sm border bg-raised px-2 text-meta leading-flat font-medium whitespace-nowrap text-ink no-underline transition-colors",
+      if(state == "unreviewed", do: "border-dashed border-mark", else: "border-line-strong")
+    ]
+  end
+
+  attr :state, :string, required: true
+  attr :fact, :map, required: true
+  attr :glyph, :atom, required: true
+  attr :now, :string, required: true
+  attr :label, :string, required: true
+
+  defp chip_words(assigns) do
+    ~H"""
+    <Glyphs.kind_glyph kind={@glyph} marks={marks(@fact)} class="size-3" />
+    <span class={[
+      "min-w-0 truncate",
+      @state in ["replaced", "retracted"] && "text-graphite line-through"
+    ]}>
+      {chip_text(@state, @now, @label)}
+    </span>
     """
   end
 
@@ -206,11 +239,13 @@ defmodule OnticWeb.FactComponents do
   defp chip_text("retracted", _now, label), do: "Retracted: #{label}"
   defp chip_text(_state, _now, label), do: label
 
-  defp chip_state(%Fact{end_reason: :retracted}), do: "retracted"
-  defp chip_state(%Fact{retired_at: %DateTime{}}), do: "retired"
-  defp chip_state(%Fact{status: :replaced}), do: "replaced"
-  defp chip_state(%Fact{review: :unreviewed}), do: "unreviewed"
-  defp chip_state(%Fact{}), do: "solid"
+  @doc "How a fact's chip reads: retracted, retired, replaced, unreviewed or solid."
+  @spec chip_state(Fact.t()) :: String.t()
+  def chip_state(%Fact{end_reason: :retracted}), do: "retracted"
+  def chip_state(%Fact{retired_at: %DateTime{}}), do: "retired"
+  def chip_state(%Fact{status: :replaced}), do: "replaced"
+  def chip_state(%Fact{review: :unreviewed}), do: "unreviewed"
+  def chip_state(%Fact{}), do: "solid"
 
   @doc """
   The fact panel. `panel` is `OnticWeb.ProjectLive.Facts.panel/1`'s map
