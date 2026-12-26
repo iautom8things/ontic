@@ -8,6 +8,9 @@ defmodule Ontic.Updates.Nightlies do
   login. The answer is kept in a file, so a machine without a network still shows
   what it read before, and `refresh/1` asks again only for a build the file lacks.
   """
+  require Logger
+
+  alias Ontic.PrWatcher.GitHub
   alias Ontic.Updates.Updater
 
   # The repository bin/ontic-fetch takes builds from is the one to ask.
@@ -21,6 +24,9 @@ defmodule Ontic.Updates.Nightlies do
 
   @type change :: %{group: String.t(), text: String.t(), url: String.t()}
   @type build :: %{version: String.t(), at: DateTime.t() | nil, changes: [change()]}
+  @typedoc "Why the list could not be read. The log has GitHub's or the system's own words."
+  @type error ::
+          {:limit, DateTime.t() | nil} | {:status, pos_integer()} | :connection | :empty | :file
 
   @doc "The builds read so far, the newest first."
   @spec known() :: [build()]
@@ -43,8 +49,11 @@ defmodule Ontic.Updates.Nightlies do
     end
   end
 
-  @doc "`known/0`, read from GitHub first when it lacks a build that `status` names."
-  @spec refresh(Updater.status()) :: [build()]
+  @doc """
+  `known/0`, read from GitHub first when it lacks a build that `status` names.
+  An error is logged and leaves the file as it was.
+  """
+  @spec refresh(Updater.status()) :: {:ok, [build()]} | {:error, error()}
   def refresh(status) do
     known = known()
     named = [status.runs.version, status.waiting && status.waiting.version]
@@ -53,9 +62,9 @@ defmodule Ontic.Updates.Nightlies do
       Enum.reject(named, &(is_nil(&1) or Enum.any?(known, fn build -> build.version == &1 end)))
 
     if missing == [] or Ontic.Application.quiet?() do
-      known
+      {:ok, known}
     else
-      with {:ok, builds} <- fetch(), :ok <- keep(builds), do: builds, else: (_error -> known)
+      with {:ok, builds} <- fetch(), :ok <- keep(builds), do: {:ok, builds}
     end
   end
 
@@ -99,22 +108,53 @@ defmodule Ontic.Updates.Nightlies do
          [%{commit: tip} | _] = releases <- releases(releases),
          {:ok, commits} <- get("commits", sha: tip) do
       {:ok, commits |> builds(releases) |> Enum.take(@kept)}
+    else
+      [] -> failed(:empty, "GitHub names no release")
+      error -> error
     end
   end
 
   defp get(path, params \\ []) do
+    req_options = Ontic.Env.get(:req_options, [])
+
     [
       url: "https://api.github.com/repos/#{@repo}/#{path}",
       params: [per_page: 100] ++ params,
       retry: false,
       receive_timeout: 10_000
     ]
-    |> Keyword.merge(Ontic.Env.get(:req_options, []))
+    |> Keyword.merge(GitHub.tls_options(req_options))
+    |> Keyword.merge(req_options)
     |> Req.get()
     |> case do
       {:ok, %{status: 200, body: body}} when is_list(body) -> {:ok, body}
-      _other -> :error
+      {:ok, response} -> failed(refused(response), "#{path}: status #{response.status}")
+      {:error, error} -> failed(:connection, "#{path}: #{Exception.message(error)}")
     end
+  rescue
+    # Setting up TLS raises on a certificate it cannot read.
+    error -> failed(:connection, "#{path}: #{Exception.format_banner(:error, error)}")
+  end
+
+  defp refused(%{status: status} = response) when status in [403, 429] do
+    with ["0"] <- Req.Response.get_header(response, "x-ratelimit-remaining"),
+         [reset] <- Req.Response.get_header(response, "x-ratelimit-reset"),
+         {seconds, ""} <- Integer.parse(reset),
+         {:ok, at} <- DateTime.from_unix(seconds) do
+      {:limit, at}
+    else
+      _unsaid -> {:limit, nil}
+    end
+  end
+
+  defp refused(%{status: status}), do: {:status, status}
+
+  defp failed(error, detail) do
+    Logger.warning(
+      "Could not read what the builds changed from GitHub: " <> String.slice(detail, 0, 1000)
+    )
+
+    {:error, error}
   end
 
   # The Intel Mac's build of the same commit has a tag of its own and is not listed twice.
@@ -178,7 +218,11 @@ defmodule Ontic.Updates.Nightlies do
 
     with :ok <- File.mkdir_p(Path.dirname(file)),
          :ok <- File.write(temporary, Jason.encode!(builds)),
-         do: File.rename(temporary, file)
+         :ok <- File.rename(temporary, file) do
+      :ok
+    else
+      {:error, reason} -> failed(:file, "#{file}: #{:file.format_error(reason)}")
+    end
   end
 
   defp file,

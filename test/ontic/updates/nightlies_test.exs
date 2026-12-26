@@ -1,6 +1,8 @@
 defmodule Ontic.Updates.NightliesTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Ontic.Updates.Nightlies
 
   @moduletag :ops
@@ -20,7 +22,8 @@ defmodule Ontic.Updates.NightliesTest do
   test "groups the changes since the build before, and keeps them for offline" do
     Ontic.NightliesStub.github!()
     status = status("0.2.51", "0.2.49", "0.2.52")
-    shown = status |> Nightlies.refresh() |> Nightlies.shown(status)
+    assert {:ok, builds} = Nightlies.refresh(status)
+    shown = Nightlies.shown(builds, status)
 
     assert [{:waiting, %{version: "0.2.52"}}, {:installed, %{version: "0.2.51"} = build}] = shown
 
@@ -39,13 +42,43 @@ defmodule Ontic.Updates.NightliesTest do
 
     # GitHub is out of reach. A build the file knows needs no request.
     Req.Test.stub(Ontic.Req, &Req.Test.transport_error(&1, :econnrefused))
-    assert Nightlies.shown(Nightlies.refresh(status), status) == shown
+    assert Nightlies.refresh(status) == {:ok, builds}
 
-    # One it does not know leaves the old list standing.
+    # One it does not know is an error, and the old list stands.
     later = status("0.2.53", "0.2.51", nil)
 
-    assert later |> Nightlies.refresh() |> Nightlies.shown(later) |> Enum.map(&elem(&1, 0)) ==
-             [:installed]
+    assert capture_log(fn -> assert Nightlies.refresh(later) == {:error, :connection} end) =~
+             "connection refused"
+
+    assert Nightlies.known() == builds
+  end
+
+  test "says why the list could not be read, and logs it" do
+    status = status("0.2.51", nil, nil)
+
+    for {answer, error, logged} <- [
+          {&limited/1, {:limit, ~U[2026-12-20 10:00:00Z]}, "status 403"},
+          {&Plug.Conn.send_resp(&1, 500, "no"), {:status, 500}, "status 500"},
+          {&Req.Test.json(&1, []), :empty, "names no release"},
+          # As TLS does with a certificate it cannot read.
+          {fn _conn -> raise MatchError, term: :asn1 end, :connection, "asn1"}
+        ] do
+      Req.Test.stub(Ontic.Req, answer)
+      assert capture_log(fn -> assert Nightlies.refresh(status) == {:error, error} end) =~ logged
+    end
+
+    Ontic.NightliesStub.github!()
+    Ontic.TestEnv.put(:nightlies_file, "/dev/null/nightlies.json")
+
+    assert capture_log(fn -> assert Nightlies.refresh(status) == {:error, :file} end) =~
+             "/dev/null"
+  end
+
+  defp limited(conn) do
+    conn
+    |> Plug.Conn.put_resp_header("x-ratelimit-remaining", "0")
+    |> Plug.Conn.put_resp_header("x-ratelimit-reset", "1797760800")
+    |> Plug.Conn.send_resp(403, "")
   end
 
   test "a type decides the group, and a title without one stays whole" do

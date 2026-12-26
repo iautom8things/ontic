@@ -104,12 +104,17 @@ defmodule OnticWeb.MachineUpdatesTest do
   end
 
   test "Settings shows the same row in place of the git checkout's", %{conn: conn} do
+    Req.Test.stub(Ontic.Req, &Req.Test.transport_error(&1, :econnrefused))
     dir = UpdaterStub.install!(UpdaterStub.approval())
-    Ontic.TestEnv.put(:nightlies_file, Path.join(dir, "nightlies.json"))
-    Ontic.NightliesStub.github!()
     assert eventually(fn -> Machine.status() != nil end)
     {:ok, view, _html} = live(conn, ~p"/updates")
     render_async(view)
+    assert has_element?(view, "#builds-failure-message", "could not connect to GitHub")
+
+    Ontic.NightliesStub.github!()
+    view |> element("#retry-builds") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#builds-failure")
     assert has_element?(view, "#build-0-2-51 a[href$='/pull/50']", "Open a preview")
     assert has_element?(view, "#build-0-2-51", "Not installed yet")
     refute has_element?(view, "#update-status")
