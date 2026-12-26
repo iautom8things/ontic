@@ -23,19 +23,16 @@ defmodule Ontic.Runtime.HookPlan do
   # Strip only Ontic/mcpd secret env vars so dev tools keep their environment.
   @excluded_env ~w(ONTIC_MCP_TOKEN ONTIC_GATE_TOKEN ONTIC_MCPD_TOKEN ONTIC_MCPD_SESSION_TOKEN MCPD_*)
 
-  # Run free asks too, and the gate answers, so Ask me picked mid-session
-  # reaches the owner.
+  # Each thread and turn names its own approval policy. Codex exits on
+  # "untrusted" here, though a thread still takes it.
   def argv(permission \\ :ask) do
-    {sandbox, approvals} =
-      if permission == :run_free,
-        do: {"danger-full-access", "untrusted"},
-        else: {"workspace-write", "on-request"}
+    sandbox = if permission == :run_free, do: "danger-full-access", else: "workspace-write"
 
     [
       "-c",
       ~s(sandbox_mode="#{sandbox}"),
       "-c",
-      ~s(approval_policy="#{approvals}"),
+      ~s(approval_policy="on-request"),
       "-c",
       ~s(hooks.PreToolUse=[{hooks=[{type="command",command=#{Jason.encode!(@command)}}]}]),
       "-c",

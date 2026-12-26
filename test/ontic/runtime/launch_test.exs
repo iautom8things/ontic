@@ -167,6 +167,8 @@ defmodule Ontic.Runtime.LaunchTest do
     version = Map.put(version(:codex, "team"), :permission, :run_free)
     assert {:ok, launch} = Launch.build(version, session(), project())
     assert ~s(sandbox_mode="danger-full-access") in launch.argv
+    # Codex exits at once when its settings say "untrusted".
+    assert ~s(approval_policy="on-request") in launch.argv
     {_, free} = Codex.handshake(launch)
 
     assert %{"sandbox" => "danger-full-access", "approvalPolicy" => "untrusted"} =
