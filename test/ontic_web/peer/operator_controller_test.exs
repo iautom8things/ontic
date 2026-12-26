@@ -67,28 +67,18 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
     {path, body}
   end
 
-  @tag spec: ["ontic.attention.remote_home_actions", "ontic.agents.harness_confirm_mid_turn"]
-  test "peer requires explicit Run free consent and restores once" do
+  @tag spec: ["ontic.attention.remote_home_actions", "ontic.agents.first_tap"]
+  test "a peer restores Run free at once and only once" do
     item = NativeRestore.change!()
     {path, body} = restore_request(item)
 
-    send_restore = fn extra ->
-      send_decision(
-        "operator-key",
-        path,
-        Map.merge(body, extra) |> Map.put_new("idempotency_key", Ecto.UUID.generate())
-      )
+    body = Map.put(body, "idempotency_key", Ecto.UUID.generate())
+
+    for _tap <- 1..2 do
+      assert %{"outcome" => "decided"} =
+               json_response(send_decision("operator-key", path, body), 200)
     end
 
-    for extra <- [%{}, %{"confirm_run_free" => false}, %{"confirm_run_free" => "true"}] do
-      assert %{"error" => "confirm_run_free"} = json_response(send_restore.(extra), 422)
-    end
-
-    assert %{n: 2, permission: :ask} = NativeRestore.current()
-
-    confirmed = %{"confirm_run_free" => true, "idempotency_key" => Ecto.UUID.generate()}
-    assert %{"outcome" => "decided"} = json_response(send_restore.(confirmed), 200)
-    assert %{"outcome" => "decided"} = json_response(send_restore.(confirmed), 200)
     assert %{n: 3, harness: :codex, permission: :run_free} = NativeRestore.current()
     assert Ontic.Pending.get(item.id).status == :settled
   end

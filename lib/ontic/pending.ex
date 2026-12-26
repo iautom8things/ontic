@@ -312,17 +312,15 @@ defmodule Ontic.Pending do
   returns `{:error, {:stale, current}}` while the item remains open.
   Only the owner restores. Other actors receive `{:error, :owner_only}`.
   """
-  @spec restore(Ledger.actor(), String.t(), keyword()) :: {:ok, term()} | {:error, term()}
-  def restore(actor, item_id, opts \\ []) do
+  @spec restore(Ledger.actor(), String.t()) :: {:ok, term()} | {:error, term()}
+  def restore(actor, item_id) do
     with :ok <- owner_only(actor) do
       case get(item_id) do
         %Item{kind: :agent_changed, status: :open, refs: %{"agent_id" => agent_id} = refs} = item ->
-          with :ok <- restore_policy(agent_id, item, opts) do
-            Agents.restore_version(actor, agent_id, refs["restore_to"], refs["version"],
-              item: item,
-              agent_attrs: agent_attrs(refs["from"])
-            )
-          end
+          Agents.restore_version(actor, agent_id, refs["restore_to"], refs["version"],
+            item: item,
+            agent_attrs: agent_attrs(refs["from"])
+          )
 
         %Item{kind: :agent_changed, status: :open, refs: %{"project_id" => id, "from" => from}} =
             item ->
@@ -337,30 +335,6 @@ defmodule Ontic.Pending do
         _item ->
           {:error, :nothing_to_restore}
       end
-    end
-  end
-
-  defp restore_policy(id, %Item{refs: refs} = item, opts) do
-    if Ontic.Instances.starter?() do
-      with %Agents.Agent{} = agent <- Agents.get(id) || {:error, :not_found},
-           :ok <- Agents.check_version(agent, refs["version"], item) do
-        target = Repo.get_by(Agents.Version, agent_id: id, n: refs["restore_to"])
-
-        cond do
-          is_nil(target) ->
-            {:error, {:no_version, refs["restore_to"]}}
-
-          Ontic.Runtime.Profiles.native_policy?(target.harness) and target.permission == :run_free and
-            opts[:confirm_run_free] != true and
-              Agents.current_version(agent).permission == :ask ->
-            {:error, :confirm_run_free}
-
-          true ->
-            :ok
-        end
-      end
-    else
-      :ok
     end
   end
 

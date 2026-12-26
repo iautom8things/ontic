@@ -1142,15 +1142,14 @@ defmodule Ontic.Fleet.Remote do
   `instance`: `POST /peer/v1/operator/approvals/:kind/:id` with a fresh
   idempotency key, within 5 seconds and never retried. `opts`: `:scope`,
   `:note`, `:confirm` (the short name a high-risk card asks for),
-  `:confirm_run_free` (true only after explicit consent to restore Run free),
   `:digest` (of the detail the owner saw, which the peer checks) and
   `:domain` (a board proposal's).
 
   Answers `{:ok, outcome}` (`"decided"`, or `"already"` when the peer had
   settled it), or `{:error, reason}`: `:offline`, `:timeout`, `:updating`
   when the peer has no such route yet, `:gone`, `:short_name`,
-  `:no_mcpd`, or `{:refused, text}`. A Restore from Ask to Run free on a
-  native host answers `{:error, :confirm_run_free}` until confirmed.
+  `:no_mcpd`, or `{:refused, text}`. A Restore carries `confirm_run_free`,
+  which a machine on an older release still asks for.
   """
   @spec decide_approval(String.t(), {atom(), String.t()}, keyword()) ::
           {:ok, String.t()} | {:error, term()}
@@ -1162,7 +1161,7 @@ defmodule Ontic.Fleet.Remote do
         "scope" => opts[:scope],
         "note" => opts[:note],
         "confirm" => opts[:confirm],
-        "confirm_run_free" => opts[:confirm_run_free],
+        "confirm_run_free" => if(opts[:decision] == "restore", do: true),
         "digest" => opts[:digest],
         "domain" => opts[:domain] && to_string(opts[:domain]),
         "answers" => opts[:answers]
@@ -1526,9 +1525,6 @@ defmodule Ontic.Fleet.Remote do
 
       {410, _gone} ->
         {:error, :gone}
-
-      {422, "confirm_run_free"} ->
-        {:error, :confirm_run_free}
 
       {status, "short_name"} when status in [409, 422] ->
         {:error, :short_name}

@@ -111,7 +111,6 @@ defmodule OnticWeb.ThreadLive.Home do
       home_open: MapSet.new(),
       home_ctx: nil,
       home_names: %{},
-      home_restore: nil,
       home_combine: %{},
       home_toast: nil,
       home_retries: %{},
@@ -424,18 +423,15 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp handle_async({:decision, ref, id, digest, instance, decision}, result, socket) do
-    # The row id includes the peer. A new digest changes what can be confirmed,
-    # but the reply still belongs to this request until the row disappears.
+  defp handle_async({:decision, ref, id, instance, decision}, result, socket) do
+    # The row id includes the peer, and the reply belongs to this request until
+    # the row disappears.
     socket =
       with %{^id => ^ref} <- decisions(socket),
-           %Row{source: :peer, data: data} <- Attention.row(socket.assigns.attention, id) do
+           %Row{source: :peer} <- Attention.row(socket.assigns.attention, id) do
         case result do
-          {:ok, {:error, :confirm_run_free}} when data.digest != digest ->
-            decision_state(socket, id, "The request changed. Review it again.")
-
           {:ok, reply} ->
-            decision_reply(socket, id, digest, instance, decision, reply)
+            decision_reply(socket, id, instance, decision, reply)
 
           {:exit, _} ->
             decision_state(socket, id, "#{instance} did not answer. Try again.")
@@ -1418,19 +1414,6 @@ defmodule OnticWeb.ThreadLive.Home do
     Attention.batch_candidates(rows, now: socket.assigns.home_now, state: state)
   end
 
-  defp act("att_cancel_restore", _row, _params, socket), do: assign(socket, :home_restore, nil)
-
-  defp act("att_confirm_restore", %Row{kind: :agent_changed} = row, _params, socket) do
-    pending = socket.assigns.home_restore
-    socket = assign(socket, :home_restore, nil)
-
-    cond do
-      pending != {row.id, row.data[:digest]} -> socket
-      row.source == :peer -> remote(socket, row, "restore", true)
-      true -> change(socket, row, "restore", true)
-    end
-  end
-
   defp act("att_remote", %Row{source: :peer} = row, %{"decision" => decision}, socket),
     do: remote(socket, row, decision)
 
@@ -1566,7 +1549,7 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp act("att_change", %Row{data: %{item: _}} = row, %{"do" => what}, socket)
-       when what in ~w(restore confirm override), do: change(socket, row, what, false)
+       when what in ~w(restore confirm override), do: change(socket, row, what)
 
   defp act("att_settle", %Row{data: %{item: item}}, _params, socket) do
     case Attention.settle(item.id) do
@@ -1765,12 +1748,9 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp act(_event, _row, _params, socket), do: socket
 
-  defp change(socket, row, what, confirmed?) do
-    case Attention.agent_change(row.data.item.id, String.to_existing_atom(what),
-           confirm_run_free: confirmed?
-         ) do
+  defp change(socket, row, what) do
+    case Attention.agent_change(row.data.item.id, String.to_existing_atom(what)) do
       {:ok, _} -> socket |> settled() |> put_flash(:info, change_text(what))
-      {:error, :confirm_run_free} -> assign(socket, :home_restore, {row.id, nil})
       {:error, reason} -> put_flash(socket, :error, message(reason))
     end
   end
@@ -1795,12 +1775,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp in_scope?(_assigns, _row), do: false
 
-  defp remote(
-         %{assigns: %{attention: state}} = socket,
-         %Row{data: data} = row,
-         decision,
-         confirmed? \\ nil
-       ) do
+  defp remote(%{assigns: %{attention: state}} = socket, %Row{data: data} = row, decision) do
     instance = data.instance
 
     cond do
@@ -1813,13 +1788,12 @@ defmodule OnticWeb.ThreadLive.Home do
       true ->
         opts = [
           decision: decision,
-          confirm_run_free: confirmed?,
           confirm: socket.assigns.home_names[row.id],
           digest: data.digest
         ]
 
         ref = make_ref()
-        key = {:decision, ref, row.id, data.digest, instance, decision}
+        key = {:decision, ref, row.id, instance, decision}
         target = {row.kind, data.remote_id}
 
         socket
@@ -1842,7 +1816,7 @@ defmodule OnticWeb.ThreadLive.Home do
     end)
   end
 
-  defp decision_reply(socket, id, digest, instance, decision, reply) do
+  defp decision_reply(socket, id, instance, decision, reply) do
     case reply do
       {:ok, "already"} ->
         socket
@@ -1854,9 +1828,6 @@ defmodule OnticWeb.ThreadLive.Home do
         |> update(:home_names, &Map.delete(&1, id))
         |> decision_state(id, :settled)
         |> put_flash(:info, remote_text(decision, instance))
-
-      {:error, :confirm_run_free} ->
-        socket |> decision_state(id, nil) |> assign(:home_restore, {id, digest})
 
       {:error, :short_name} ->
         socket
@@ -1896,9 +1867,6 @@ defmodule OnticWeb.ThreadLive.Home do
 
       :short_name ->
         "Type the target's short name first."
-
-      :confirm_run_free ->
-        "Restore this on Home, which asks about Run free first."
 
       # A machine on an older Ontic refuses a decision it does not know.
       {:refused, @older_refusal} ->
@@ -2155,7 +2123,6 @@ defmodule OnticWeb.ThreadLive.Home do
   attr :details, :map, default: %{}
   attr :approving, :list, default: []
   attr :open, :any, required: true
-  attr :restore, :any, default: nil
   attr :names, :map, default: %{}
   attr :now, :any, required: true
   attr :chief, :map, required: true
@@ -2316,7 +2283,6 @@ defmodule OnticWeb.ThreadLive.Home do
             retries={@retries}
             open={@open}
             names={@names}
-            restore={@restore}
             check_labels={@check_labels}
             remaining={length(@rows) - @waiting_limit}
           />
@@ -2453,7 +2419,6 @@ defmodule OnticWeb.ThreadLive.Home do
   attr :retries, :map, required: true
   attr :approving, :list, default: []
   attr :open, :any, required: true
-  attr :restore, :any, default: nil
   attr :names, :map, required: true
   attr :check_labels, :map, required: true
   attr :remaining, :integer, required: true
@@ -2576,7 +2541,6 @@ defmodule OnticWeb.ThreadLive.Home do
                     }
                     fold
                     name={@names[item.row.id]}
-                    confirm_restore={@restore == {item.row.id, item.row.data[:digest]}}
                     down={Attention.down?(@attention, item.row) or item.row.id in @approving}
                     checked={@check_labels[item.row.source]}
                     now={nil}
@@ -2650,7 +2614,6 @@ defmodule OnticWeb.ThreadLive.Home do
                     project={if(@group_by == :action, do: row_project_name(@row_projects, row.id))}
                     fold
                     name={@names[row.id]}
-                    confirm_restore={@restore == {row.id, row.data[:digest]}}
                     down={Attention.down?(@attention, row) or row.id in @approving}
                     checked={@check_labels[row.source]}
                     now={nil}

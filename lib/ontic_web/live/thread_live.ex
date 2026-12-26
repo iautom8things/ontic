@@ -10740,7 +10740,6 @@ defmodule OnticWeb.ThreadLive do
                 details={@home_details}
                 open={@home_open}
                 names={@home_names}
-                restore={@home_restore}
                 now={@home_now}
                 chief={@chief}
                 sheet={@home_sheet}

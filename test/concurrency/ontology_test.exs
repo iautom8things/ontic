@@ -113,16 +113,16 @@ defmodule Ontic.Concurrency.OntologyTest do
   end
 
   @tag spec: "ontic.ontology.req.pending_items_never_expire"
-  @tag spec: "ontic.agents.harness_confirm_mid_turn"
-  test "Keep wins against an in-flight confirmed Restore and leaves Ask intact", %{repo: repo} do
+  @tag spec: "ontic.agents.first_tap"
+  test "Keep wins against an in-flight Restore and leaves Ask intact", %{repo: repo} do
     {item, version} = race(repo, :keep, [:restore])
     assert %{n: 2, permission: :ask} = version
     assert item.receipt == "Read on home."
   end
 
   @tag spec: "ontic.ontology.req.pending_items_never_expire"
-  @tag spec: "ontic.agents.harness_confirm_mid_turn"
-  test "confirmed Restore wins once against Keep and another Restore", %{repo: repo} do
+  @tag spec: "ontic.agents.first_tap"
+  test "Restore wins once against Keep and another Restore", %{repo: repo} do
     {item, version} = race(repo, :restore, [:keep, :restore])
     assert %{n: 3, permission: :run_free} = version
     assert item.settled_change_id == version.change_id
@@ -169,7 +169,7 @@ defmodule Ontic.Concurrency.OntologyTest do
   end
 
   defp decide(:keep, id), do: Attention.settle(id, actor: {:owner, "peer:work"})
-  defp decide(:restore, id), do: Attention.agent_change(id, :restore, confirm_run_free: true)
+  defp decide(:restore, id), do: Attention.agent_change(id, :restore)
 
   @tag spec: "ontic.ontology.req.equal_fact_gains_sources"
   test "8 concurrent asserts of one triple give one fact citing all 8 sources", ctx do

@@ -97,7 +97,6 @@ defmodule OnticWeb.AgentLive do
 
     {:ok,
      assign(socket,
-       pending_switch: nil,
        refusal: nil,
        loaded?: loaded?,
        show_loading?: false,
@@ -215,7 +214,6 @@ defmodule OnticWeb.AgentLive do
         |> assign(
           agent: agent,
           show_loading?: true,
-          pending_switch: nil,
           browse_model: nil,
           refusal: nil,
           loop_sheet: nil
@@ -234,7 +232,6 @@ defmodule OnticWeb.AgentLive do
          show_loading?: false,
          draft_instructions: data.version.instructions,
          browse: data.version.harness,
-         pending_switch: nil,
          browse_model: nil,
          refusal: nil,
          loop_sheet: nil
@@ -530,24 +527,11 @@ defmodule OnticWeb.AgentLive do
 
   defp change(socket, attrs, card), do: save(socket, attrs, card)
 
-  defp restore(socket, k, confirmed?) do
-    %{agent: agent, version: current} = socket.assigns
-    socket = assign(socket, :pending_switch, nil)
-    target = Repo.get_by(Version, agent_id: agent.id, n: k)
+  defp restore(socket, k) do
+    %{agent: agent} = socket.assigns
 
-    cond do
-      is_nil(target) ->
-        refuse(socket, "history", {:no_version, k})
-
-      not confirmed? and Runtime.Profiles.native_policy?(target.harness) and
-        current.permission == :ask and
-          target.permission == :run_free ->
-        assign(socket, pending_switch: %{harness: target.harness, restore: k}, refusal: nil)
-
-      true ->
-        Agents.restore_version(@actor, agent, k, agent.version)
-        |> saved(socket, "history", fn n -> "Restored v#{k} as v#{n}." end)
-    end
+    Agents.restore_version(@actor, agent, k, agent.version)
+    |> saved(socket, "history", fn n -> "Restored v#{k} as v#{n}." end)
   end
 
   # A chat agent's live session takes a permission once it saved as a new
@@ -624,7 +608,6 @@ defmodule OnticWeb.AgentLive do
     assign(socket,
       draft_instructions: draft,
       browse: now.harness,
-      pending_switch: nil,
       browse_model: nil,
       refusal: nil
     )
@@ -684,14 +667,14 @@ defmodule OnticWeb.AgentLive do
         {:noreply, pick_harness(socket, key)}
 
       {key, :show} ->
-        {:noreply, assign(socket, browse: key, browse_model: nil, pending_switch: nil)}
+        {:noreply, assign(socket, browse: key, browse_model: nil)}
     end
   end
 
   def handle_event("pick_model", %{"model" => model}, socket) do
     if socket.assigns.browse == definition(socket).harness,
       do: {:noreply, change(socket, %{model: model}, "runs-on")},
-      else: {:noreply, assign(socket, browse_model: model, pending_switch: nil)}
+      else: {:noreply, assign(socket, browse_model: model)}
   end
 
   # Effort applies to the definition's own harness, so it saves at once on
@@ -866,7 +849,6 @@ defmodule OnticWeb.AgentLive do
 
   def handle_event("pick_profile", %{"harness" => harness, "profile" => profile}, socket) do
     current = definition(socket)
-    socket = assign(socket, :pending_switch, nil)
 
     case Grid.harness(harness) do
       nil ->
@@ -884,16 +866,6 @@ defmodule OnticWeb.AgentLive do
         {:noreply, change(socket, attrs, "runs-on")}
     end
   end
-
-  def handle_event("confirm_native_switch", _params, socket) do
-    case socket.assigns.pending_switch do
-      nil -> {:noreply, socket}
-      %{restore: k} -> {:noreply, restore(socket, k, true)}
-    end
-  end
-
-  def handle_event("cancel_native_switch", _params, socket),
-    do: {:noreply, assign(socket, :pending_switch, nil)}
 
   def handle_event("toggle_tool", %{"grant" => grant}, socket) do
     tools = definition(socket).tools
@@ -1013,7 +985,7 @@ defmodule OnticWeb.AgentLive do
     do: {:noreply, assign(socket, draft_instructions: socket.assigns.version.instructions)}
 
   def handle_event("restore", %{"n" => n}, socket),
-    do: {:noreply, restore(socket, String.to_integer(n), false)}
+    do: {:noreply, restore(socket, String.to_integer(n))}
 
   def handle_event("reload", _params, socket), do: {:noreply, refresh(socket)}
 
@@ -2159,10 +2131,6 @@ defmodule OnticWeb.AgentLive do
 
             <.card id="history" title="Version history" class="min-w-0">
               <.card_refusal refusal={@refusal} card="history" />
-              <.native_switch_confirm
-                :if={@pending_switch}
-                pending_switch={@pending_switch}
-              />
               <:aside>
                 <.badge tone={:quiet}>{@history_total}</.badge>
               </:aside>
@@ -2196,38 +2164,6 @@ defmodule OnticWeb.AgentLive do
         </.toast>
       </:toast>
     </Layouts.app>
-    """
-  end
-
-  attr :pending_switch, :map, required: true
-
-  defp native_switch_confirm(assigns) do
-    ~H"""
-    <div id="native-switch-confirm" class="mt-3 grid gap-2">
-      <p class="text-meta text-ink">
-        <.harness_name harness={@pending_switch.harness} /> requires Run free.
-        Tools can run outside the work folder without asking you.
-      </p>
-      <div class="flex flex-wrap items-center gap-2">
-        <.button
-          id="native-switch-confirm-save"
-          type="button"
-          size="sm"
-          phx-click="confirm_native_switch"
-        >
-          Restore v{@pending_switch.restore} and allow Run free
-        </.button>
-        <.button
-          id="native-switch-cancel"
-          type="button"
-          size="sm"
-          intent={:tertiary}
-          phx-click="cancel_native_switch"
-        >
-          Cancel
-        </.button>
-      </div>
-    </div>
     """
   end
 
