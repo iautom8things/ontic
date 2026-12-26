@@ -2865,7 +2865,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
   }
 }
 
-/* A fold that starts closed (Rail.fold_section/1) still shows the open
+/* A remembered fold (Rail.fold_section/1) still shows, folded, the open
    thread's row, as a folded thread group does. */
 .o-fold-current:not([open]) {
   &::details-content { content-visibility: visible; }

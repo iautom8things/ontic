@@ -25,7 +25,7 @@ defmodule OnticWeb.Rail do
 
   The sections come in attention order (ontic.web.shell.req.attention_flow):
   Needs you, unread replies last, then Running in a native `<details>` that
-  starts folded and the browser keeps, then Recent. Chats and workers share
+  starts open and whose fold the browser keeps, then Recent. Chats and workers share
   them. The Inbox
   leaves out what `Ontic.Agents.Presence.recency/2` calls old
   (ontic.web.shell.req.inbox), and `put_away/1` keeps that and the settled
@@ -1167,7 +1167,6 @@ defmodule OnticWeb.Rail do
             />
           </section>
 
-          <%!-- What works stays out of the way: Running starts folded. --%>
           <section :if={@list.working} id="rail-working" aria-label={@list.working.label}>
             <.fold_section
               id="rail-working"
@@ -1409,22 +1408,22 @@ defmodule OnticWeb.Rail do
 
   attr :remember, :string,
     default: nil,
-    doc: "starts folded, and this browser keeps that it was opened under this key"
+    doc: "the key under which this browser keeps that the owner folded it"
 
   slot :inner_block, required: true
 
   @doc """
   A section whose heading folds it: its name keeps every heading's left edge,
   and the count stays in sight while it is folded. The browser keeps the fold:
-  LiveView leaves its open attribute alone. One that starts folded still shows
-  the open thread's row (`.o-fold-current` in app.css). The rail and /threads
+  LiveView leaves its open attribute alone. It starts open. One whose fold the
+  browser remembers still shows, folded, the open thread's row (`.o-fold-current` in app.css). The rail and /threads
   draw Running with it.
   """
   def fold_section(assigns) do
     ~H"""
     <details
       id={@id <> "-fold"}
-      open={is_nil(@remember)}
+      open
       phx-mounted={JS.ignore_attributes(["open"])}
       phx-hook={@remember && "OnticWeb.Rail.Fold"}
       data-remember={@remember}
@@ -1446,11 +1445,11 @@ defmodule OnticWeb.Rail do
       export default {
         mounted() {
           const key = this.el.dataset.remember
-          try { this.el.open = localStorage.getItem(key) === "open" } catch (_) {}
+          try { this.el.open = localStorage.getItem(key) !== "folded" } catch (_) {}
           this.el.addEventListener("toggle", () => {
             try {
-              if (this.el.open) localStorage.setItem(key, "open")
-              else localStorage.removeItem(key)
+              if (this.el.open) localStorage.removeItem(key)
+              else localStorage.setItem(key, "folded")
             } catch (_) {}
           })
         },
@@ -1997,9 +1996,8 @@ defmodule OnticWeb.Rail do
   @doc """
   A row whose live helpers count on it (`helper_count`) instead of drawing
   under it, so the inbox never moves as they come and go
-  (ontic.web.shell.req.helper_rows). The open helper keeps its row. Running
-  starts folded, so there (`:running`) every helper counts and keeps its row for
-  whoever opens it. Under `:all` they only draw.
+  (ontic.web.shell.req.helper_rows). The open helper keeps its row. In
+  Running (`:running`) every helper counts and keeps its row. Under `:all` they only draw.
   """
   @spec roll_up(map(), :inbox | :running | :all, String.t() | nil) :: map()
   def roll_up(row, :all, _open), do: row
