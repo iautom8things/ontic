@@ -636,7 +636,7 @@ defmodule Ontic.Jobs.WatchTickTest do
   end
 
   @tag spec: "ontic.runtime.floor.schedulers_denied"
-  test "ask-me and Run free both deny CronCreate, ScheduleWakeup and the Antigravity and Grok schedules" do
+  test "Ask me denies CronCreate, ScheduleWakeup and the Antigravity and Grok schedules, and Run free allows them" do
     context = Gate.context(worktree: "/tmp", mode: :ask)
     free = %{context | mode: :run_free}
 
@@ -644,7 +644,7 @@ defmodule Ontic.Jobs.WatchTickTest do
       call = Normalize.call(%{"tool" => tool, "input" => %{"cron" => "*/5 * * * *"}}, context)
       assert {:deny, reason} = Gate.classify(call, context)
       assert reason =~ "watches_create"
-      assert {:deny, ^reason} = Gate.classify(call, free)
+      assert :allow = Gate.classify(call, free)
     end
 
     assert :allow =

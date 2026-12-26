@@ -63,8 +63,8 @@ defmodule Ontic.Harness.Claude do
       script makes comes as a synthetic message with its own tool use, so
       it reads as a direct call (probe_cm_floor.jsonl);
     * `hook_callback` for the gate's PreToolUse callback, which Claude sends
-      before each Bash, Monitor and MCP call but Ontic's own, a subagent's
-      and a Code Mode script's included, whatever the permission mode
+      before each Bash, Monitor, scheduler and MCP call but Ontic's own, a
+      subagent's and a Code Mode script's included, whatever the permission mode
       (probe_hook_callback.jsonl, probe_hook_callback_cm.jsonl). It is
       answered at once from the gate's `answer/2`: `{}` when the call may
       go on to Claude's own permission flow, or a deny with the gate's
@@ -138,9 +138,7 @@ defmodule Ontic.Harness.Claude do
     "stream-json",
     "--verbose",
     "--include-partial-messages",
-    "--replay-user-messages",
-    "--disallowedTools",
-    "CronCreate,ScheduleWakeup"
+    "--replay-user-messages"
   ]
   @ask ["--permission-mode", "default", "--permission-prompts", "host"]
   @run_free ["--allow-dangerously-skip-permissions", "--permission-mode", "bypassPermissions"]
@@ -150,7 +148,10 @@ defmodule Ontic.Harness.Claude do
   @gate_hook "ontic_gate"
   @hooks %{
     "PreToolUse" => [
-      %{"matcher" => "Bash|Monitor|mcp__(?!ontic__).*", "hookCallbackIds" => [@gate_hook]}
+      %{
+        "matcher" => "Bash|Monitor|CronCreate|ScheduleWakeup|mcp__(?!ontic__).*",
+        "hookCallbackIds" => [@gate_hook]
+      }
     ]
   }
   @login ~r/Please run \/login|Login expired|Not logged in|authentication_failed/i
@@ -985,7 +986,9 @@ defmodule Ontic.Harness.Claude do
   end
 
   defp control_request("hook_callback", id, %{"callback_id" => @gate_hook} = request, state),
-    do: {[], [control_response(id, hook_output(hook_gate(request["input"], state)))], state}
+    do:
+      {[], [control_response(id, hook_output(hook_gate(request["input"], state), request))],
+       state}
 
   # A host with no SDK MCP servers gets no other request; an unknown one is
   # answered with an error, so Claude never waits on it.
@@ -1139,9 +1142,18 @@ defmodule Ontic.Harness.Claude do
       else: :allow
   end
 
-  defp hook_output(:allow), do: %{}
+  # With no decision the call goes on to Claude's own permission flow.
+  defp hook_output(:allow, request) do
+    case @c3_gate.schedule_hint(request["input"]["tool_name"]) do
+      nil ->
+        %{}
 
-  defp hook_output({:deny, reason}) do
+      hint ->
+        %{"hookSpecificOutput" => %{"hookEventName" => "PreToolUse", "additionalContext" => hint}}
+    end
+  end
+
+  defp hook_output({:deny, reason}, _request) do
     %{
       "hookSpecificOutput" => %{
         "hookEventName" => "PreToolUse",

@@ -261,8 +261,7 @@ defmodule Ontic.Harness.ClaudeTest do
             ["--session-id", "0193f1c2-7a4e-7b10-9c3d-5e6f7a8b9c0d"],
             ["--permission-mode", "default"],
             ["--permission-prompts", "host"],
-            ["--permission-prompt-tool", "stdio"],
-            ["--disallowedTools", "CronCreate,ScheduleWakeup"]
+            ["--permission-prompt-tool", "stdio"]
           ] do
         assert flags in Enum.chunk_every(argv, length(flags), 1), "argv lacks #{inspect(flags)}"
       end
@@ -271,7 +270,7 @@ defmodule Ontic.Harness.ClaudeTest do
       refute "bypassPermissions" in argv
       assert {"CLAUDE_CONFIG_DIR", Path.join([root, "homes", "claude-work"])} in launch.env
 
-      # Run-free resume passes --resume, bypassPermissions, stdio prompt tool, and disallowedTools.
+      # Run-free resume passes --resume, bypassPermissions, and the stdio prompt tool, and no tool is off.
       resume_version = %{
         harness: :claude,
         model: "opus",
@@ -296,7 +295,7 @@ defmodule Ontic.Harness.ClaudeTest do
       assert "--allow-dangerously-skip-permissions" in resume_argv
       assert ["--permission-mode", "bypassPermissions"] in pairs
       assert ["--permission-prompt-tool", "stdio"] in pairs
-      assert ["--disallowedTools", "CronCreate,ScheduleWakeup"] in pairs
+      refute "--disallowedTools" in argv or "--disallowedTools" in resume_argv
       refute "--session-id" in resume_argv
       refute "--permission-prompts" in resume_argv
 
@@ -1366,7 +1365,9 @@ defmodule Ontic.Harness.ClaudeTest do
         assert %{"msg" => registered} =
                  Enum.find(records(probe), &(&1["dir"] == "out" and &1["msg"]["request_id"]))
 
-        assert Jason.decode!(IO.iodata_to_binary(init)) == registered
+        # The recording is older than the scheduler tools in the matcher.
+        init = init |> IO.iodata_to_binary() |> String.replace("CronCreate|ScheduleWakeup|", "")
+        assert Jason.decode!(init) == registered
 
         callbacks = callbacks(probe)
         tools = for %{"request" => %{"input" => input}} <- callbacks, do: input["tool_name"]
@@ -1378,6 +1379,42 @@ defmodule Ontic.Harness.ClaudeTest do
           assert_received {:gate, call, %{cwd: "/private/tmp/hook-probe/run"}}
           assert call.tool_use_id == msg["request"]["tool_use_id"]
         end
+      end
+    end
+
+    @tag spec: "ontic.runtime.floor.schedulers_denied"
+    test "Run free lets Claude's own scheduler run with a hint, and Ask me denies it" do
+      for {mode, key} <- [run_free: "additionalContext", ask: "permissionDecisionReason"] do
+        {_, state} = launch(%{permission: mode}) |> Claude.handshake()
+
+        Ontic.Runtime.Gate.Rows.open(state.session, %{
+          pid: self(),
+          mode: mode,
+          harness: :claude,
+          cwd: "/tmp",
+          mounts: ["ontic"],
+          foreign: []
+        })
+
+        call = %{
+          "type" => "control_request",
+          "request_id" => "hook_1",
+          "request" => %{
+            "subtype" => "hook_callback",
+            "callback_id" => "ontic_gate",
+            "input" => %{
+              "tool_name" => "CronCreate",
+              "tool_input" => %{"cron" => "*/5 * * * *", "prompt" => "Check"},
+              "tool_use_id" => "toolu_#{mode}",
+              "cwd" => "/tmp"
+            }
+          }
+        }
+
+        {[], [reply], _state} = feed([Jason.encode!(call)], state)
+        output = reply["response"]["response"]["hookSpecificOutput"]
+        assert output[key] =~ "watches_create"
+        assert Map.has_key?(output, "permissionDecision") == (mode == :ask)
       end
     end
 

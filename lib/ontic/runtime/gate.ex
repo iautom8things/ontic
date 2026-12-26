@@ -8,8 +8,6 @@ defmodule Ontic.Runtime.Gate do
   irreversible shell floor (ontic.runtime.floor.run_free_no_floor, the owner,
   2026-12-11) while keeping the walls that prevent bypassing Ontic:
 
-    * A harness schedule (`CronCreate`, `ScheduleWakeup`, `schedule`,
-      `scheduler_create`): deny toward `watches_create`.
     * Starting an agent outside Ontic (`:outside_agent`, e.g. `claude -p`,
       `codex exec`, `agents spawn`, `agx`, or configured terminal runners): hold.
     * A tool of an MCP server the definition does not mount: deny.
@@ -98,6 +96,7 @@ defmodule Ontic.Runtime.Gate do
   @outbox "Use outbox.draft so your draft survives and lists its cited facts."
   @schedulers ~w(CronCreate ScheduleWakeup schedule scheduler_create)
   @use_watches "Ontic does not keep harness schedules. Call watches_create to be woken later, once or on an interval."
+  @schedule_hint "This schedule ends with the session. watches_create wakes you later even after it ended, once or on an interval."
 
   @type class ::
           :delete
@@ -169,14 +168,14 @@ defmodule Ontic.Runtime.Gate do
       call.server == "ontic" ->
         :allow
 
-      call.server == nil and call.tool in @schedulers ->
-        {:deny, @use_watches}
-
       call.server != nil and run_free?(context) ->
         run_free_mcp(call, context)
 
       run_free?(context) ->
         run_free_shell(call, context)
+
+      call.server == nil and call.tool in @schedulers ->
+        {:deny, @use_watches}
 
       call.server != nil ->
         mcp(call, context)
@@ -1163,6 +1162,10 @@ defmodule Ontic.Runtime.Gate do
 
   defp typing_note(_command), do: nil
 
+  @doc "What an agent reads when its harness's own scheduler runs, or nil for any other tool."
+  @spec schedule_hint(term()) :: String.t() | nil
+  def schedule_hint(tool), do: if(tool in @schedulers, do: @schedule_hint)
+
   ## Live sessions
 
   @doc """
@@ -1207,7 +1210,7 @@ defmodule Ontic.Runtime.Gate do
       case classify(call, row) do
         :allow ->
           if autonomous_mcp_write?(call, row), do: log_autonomous_mcp(row, call)
-          {:allow, typing_note(call.command)}
+          {:allow, schedule_hint(tool) || typing_note(call.command)}
 
         {:deny, reason} ->
           {:deny, reason}
