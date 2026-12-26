@@ -61,6 +61,8 @@ defmodule OnticWeb.Peer.OperatorController do
   .../:slug/stream` sends server-sent events: `page`, the newest page,
   first; then `entries` with each entry the session adds or changes and
   what the work row says, `status` with the session's state and mode,
+  `usage` with the quota numbers of the thread's login
+  (`OnticWeb.ThreadLive.RemoteUsage`),
   `unsaid`, `thread` after a permission or harness change, and a comment
   heartbeat every 15 s. `POST .../send` (`text`, `message_id`) delivers
   their message, starting the thread's session as their first message here
@@ -93,8 +95,12 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.Peer.ReadController
   alias OnticWeb.ThreadLive.{Entries, Kept}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
+  alias OnticWeb.ThreadLive.RemoteUsage
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.UpdateComponents
+
+  # agent-usage keeps its own answer for 15 minutes.
+  @usage_ms to_timeout(minute: 5)
 
   # What a peer's object draws of a hold's payload: an ask's call and
   # offers, a held command and where it runs, a cross-domain message, a
@@ -479,6 +485,7 @@ defmodule OnticWeb.Peer.OperatorController do
       case chunk(conn, sse("page", page)) do
         {:ok, conn} ->
           beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
+          Process.send_after(self(), :thread_usage, @usage_ms)
           status = page["status"] && String.to_existing_atom(page["status"])
 
           queued =
@@ -492,7 +499,8 @@ defmodule OnticWeb.Peer.OperatorController do
             state: state,
             status: status,
             beat: beat,
-            queued: queued
+            queued: queued,
+            usage: read_usage(conn, thread)
           })
 
         {:error, _closed} ->
@@ -501,9 +509,30 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  # The login's numbers, read beside the stream since the command takes seconds.
+  defp read_usage(conn, thread) do
+    domains = conn.assigns[:peer_domains] || []
+
+    Task.Supervisor.async_nolink(Ontic.Usage.Tasks, fn ->
+      RemoteUsage.json(thread, domains)
+    end).ref
+  end
+
   # One live thread's events, until the reading machine hangs up.
-  defp follow(conn, %{id: id} = s) do
+  defp follow(conn, %{id: id, usage: usage} = s) do
     receive do
+      {^usage, json} when is_reference(usage) ->
+        Process.demonitor(usage, [:flush])
+        s = %{s | usage: nil}
+        if json, do: emit(conn, s, "usage", json), else: follow(conn, s)
+
+      {:DOWN, ^usage, :process, _pid, _reason} when is_reference(usage) ->
+        follow(conn, %{s | usage: nil})
+
+      :thread_usage ->
+        Process.send_after(self(), :thread_usage, @usage_ms)
+        follow(conn, %{s | usage: usage || read_usage(conn, s.thread)})
+
       {:session, ^id, {:event, stamped}} when is_binary(id) ->
         {state, changed} = RemoteThread.step(s.state, stamped)
         emit_entries(conn, %{s | state: state}, changed)
@@ -571,7 +600,8 @@ defmodule OnticWeb.Peer.OperatorController do
         case Thread.load(s.thread.slug) do
           %Thread{} = thread ->
             json = RemoteThread.thread_json(thread, RemoteThread.session(thread, id))
-            emit(conn, %{s | thread: thread}, "thread", json)
+            s = %{s | thread: thread, usage: read_usage(conn, thread)}
+            emit(conn, s, "thread", json)
 
           nil ->
             follow(conn, s)

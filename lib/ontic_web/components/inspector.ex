@@ -155,6 +155,7 @@ defmodule OnticWeb.Inspector do
             class="ml-auto shrink-0 text-caption"
           />
         </h3>
+        <p :if={profile[:account]} class="wrap-anywhere">{profile.account}</p>
         <% limits = Ontic.Usage.visible_limits(profile) %>
         <% credits = Ontic.Usage.credits(profile) %>
         <p :if={profile.error}>Unavailable</p>
@@ -173,7 +174,14 @@ defmodule OnticWeb.Inspector do
             do: " · " <> credit.detail}
         </p>
       </section>
-      <.button navigate="/usage" id="inspector-usage-link">Open Usage</.button>
+      <%!-- The Usage page holds this machine's numbers alone. --%>
+      <.button
+        :if={not Enum.any?(@profiles, & &1[:machine])}
+        navigate="/usage"
+        id="inspector-usage-link"
+      >
+        Open Usage
+      </.button>
     </div>
     """
   end
@@ -357,7 +365,8 @@ defmodule OnticWeb.Inspector do
         "#{w.window} #{used}#{state(w)}"
       end
 
-    Enum.join([name(p) | windows], ", ")
+    where = if p[:machine], do: ["on #{p.machine}"], else: []
+    Enum.join([name(p)] ++ List.wrap(p[:account]) ++ where ++ windows, ", ")
   end
 
   defp slots(p) do

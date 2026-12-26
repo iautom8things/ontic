@@ -1,13 +1,17 @@
 defmodule OnticWeb.UsageStrip do
-  @moduledoc "The shell pushes one focused usage reading to both navigation layouts."
+  @moduledoc """
+  The shell pushes one focused usage reading to both navigation layouts.
+  While a linked machine's thread is open, `linked` holds that thread's
+  login there (or nothing) and stands in for this machine's rings.
+  """
   use OnticWeb, :live_component
 
   @impl Phoenix.LiveComponent
-  def mount(socket), do: {:ok, assign(socket, profiles: [])}
+  def mount(socket), do: {:ok, assign(socket, profiles: [], linked: nil)}
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    assigns = Map.put_new(assigns, :active, nil)
+    assigns = assigns |> Map.put_new(:active, nil) |> Map.put_new(:linked, nil) |> linked()
 
     ~H"""
     <div
@@ -36,5 +40,15 @@ defmodule OnticWeb.UsageStrip do
       />
     </div>
     """
+  end
+
+  defp linked(%{linked: nil} = assigns), do: assigns
+
+  # More's rings open this machine's Usage page, so it shows none of theirs.
+  defp linked(%{placement: :more} = assigns), do: assign(assigns, profiles: [])
+
+  defp linked(%{linked: profiles} = assigns) do
+    active = for p <- profiles, do: {p.harness, p.profile}
+    assign(assigns, profiles: profiles, placement: :thread, active: List.first(active))
   end
 end

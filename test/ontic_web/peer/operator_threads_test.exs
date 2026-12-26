@@ -14,6 +14,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
   alias Ontic.Ledger.Change
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
+  alias OnticWeb.ThreadLive.RemoteUsage
   alias OnticWeb.ThreadLive.Thread
 
   setup do
@@ -254,6 +255,28 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     )
 
     File.chmod!(path, 0o600)
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_usage"
+  test "the stream carries the numbers of the thread's login after its page", %{s: s} do
+    grant!([:work, :personal])
+    %{harness: harness, profile: profile} = Agents.current_version(s.pm)
+    file = Path.join(Ontic.TestTmp.dir!("agent-usage"), "out.json")
+    row = %{"tool" => harness, "profile" => profile, "window" => "7d", "used_percent" => 33}
+    File.write!(file, Jason.encode!([row]))
+    bin = Path.expand("../../support/bin/agent-usage", __DIR__)
+    Ontic.TestEnv.put(Ontic.Usage, bin: bin, env: [{"FAKE_AGENT_USAGE_OUT", file}])
+
+    stream = open_stream("triage-pm")
+    json = await_sse("usage", profile)
+    Task.shutdown(stream, :brutal_kill)
+
+    runs = %{harness: harness, profile: profile}
+
+    assert [%{machine: "annex", windows: [%{used: 33}]}] =
+             RemoteUsage.profiles(json, runs, "annex")
+
+    assert RemoteUsage.profiles(json, %{runs | profile: "else"}, "annex") == []
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread_api"
