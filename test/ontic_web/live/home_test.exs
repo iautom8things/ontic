@@ -1492,7 +1492,10 @@ defmodule OnticWeb.HomeTest do
       assert has_element?(view, "#waiting-row-#{id} [data-mark=pick] svg[data-shape=#{shape}]")
       assert has_element?(view, "#object-#{id} [data-mark=pick] svg[data-shape=#{shape}]")
       refute has_element?(view, "#object-#{id} [data-mark=template]")
-      refute has_element?(view, "#object-#{id}", title)
+
+      # The title names its thread in the head, and no sentence.
+      assert has_element?(view, "#object-#{id}-thread[href='/chat/bw-ev4']", title)
+      for tag <- ~w(p dd b), do: refute(has_element?(view, "#object-#{id} #{tag}", title))
     end
 
     ask_id = "#object-ask-#{ask.ref}"

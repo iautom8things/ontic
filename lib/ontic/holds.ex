@@ -80,6 +80,8 @@ defmodule Ontic.Holds do
     outside_agent: "an agent started outside Ontic"
   }
 
+  @deletes [:delete, :remote_delete, :sql_delete]
+
   @turn_receipt "The turn ended before you answered; nothing ran."
 
   @doc "The deny text the gate answers a held call with."
@@ -91,6 +93,10 @@ defmodule Ontic.Holds do
   @doc "How a hold's class reads: \"a remote delete\"."
   @spec class_label(atom()) :: String.t()
   def class_label(class), do: Map.fetch!(@classes, class)
+
+  @doc "Whether the gate read the call as a delete, so its card leads with Deny."
+  @spec delete?(Hold.t()) :: boolean()
+  def delete?(%Hold{class: class}), do: class in @deletes
 
   @doc """
   What a held field change would do, in words: "make Claude work a
@@ -176,17 +182,25 @@ defmodule Ontic.Holds do
   Opens an ask hold for a harness permission request: its pending item offers
   `offers`, and the row keeps the request id the answer goes back to and the
   session key Allow for this session records. A screen cut short twice
-  opens nothing, as for `open_tool/4`.
+  opens nothing, as for `open_tool/4`. `class` is what the gate would hold the
+  call as, nil for one it allows.
   """
-  @spec open_ask(map(), Ontic.Runtime.Gate.Call.t(), term(), [String.t()], String.t()) ::
+  @spec open_ask(
+          map(),
+          Ontic.Runtime.Gate.Call.t(),
+          term(),
+          [String.t()],
+          String.t() | nil,
+          atom()
+        ) ::
           {:ok, Hold.t()} | {:error, :not_live | {:screen_unfinished, [String.t()], String.t()}}
-  def open_ask(row, call, request_id, offers, session_key) do
+  def open_ask(row, call, request_id, offers, session_key, class \\ nil) do
     actor = actor(row)
     shown = clip(call.command || Normalize.canonical(call.input))
 
     open(actor, "Asked #{Ontic.Identity.display_name()} about #{call.tool}", %{
       kind: :ask,
-      class: nil,
+      class: class,
       tool: call.tool,
       digest: nil,
       target: shown,

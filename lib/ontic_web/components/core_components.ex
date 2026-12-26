@@ -40,8 +40,9 @@ defmodule OnticWeb.CoreComponents do
     * `:tertiary` - text only: Show, Cancel, Ask, Open
     * `:recovery` - Undo and Restore, on the seed-only --o-safe-* tokens
 
-  `safe` draws a bordered intent on the --o-safe-* tokens too, for the
-  decision controls beside an irreversible call, such as Deny.
+  `safe` draws a bordered or primary intent on the --o-safe-* tokens too, for
+  the decision controls beside an irreversible call, such as Deny. On a delete
+  Deny is the `:primary` one and the approval is bordered.
 
   Its states: keyboard focus rings it (app.css's :focus-visible); a
   disabled button dims and stops reacting to hover; a click LiveView is
@@ -152,6 +153,9 @@ defmodule OnticWeb.CoreComponents do
 
   defp button_look(:irreversible, _pressed, _safe),
     do: "border-transparent bg-safe-turn text-safe-on-turn not-disabled:hover:opacity-90"
+
+  defp button_look(:primary, _pressed, true),
+    do: "border-transparent bg-safe-ink text-safe-canvas not-disabled:hover:opacity-90"
 
   defp button_look(:primary, _pressed, _safe),
     do: "border-transparent bg-ink text-canvas not-disabled:hover:bg-ink-press"

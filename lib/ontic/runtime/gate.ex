@@ -1453,7 +1453,9 @@ defmodule Ontic.Runtime.Gate do
           offers =
             if verdict == :allow, do: ~w(deny allow_once allow_session), else: ~w(allow_once deny)
 
-          case Holds.open_ask(row, normalized, call[:request_id], offers, key) do
+          class = with {:hold, class} <- verdict, do: class, else: (_ -> nil)
+
+          case Holds.open_ask(row, normalized, call[:request_id], offers, key, class) do
             {:ok, hold} ->
               {:ask, hold}
 

@@ -65,13 +65,13 @@ The design audit of 2026-12-06 wrote the first draft and planned the batches (B1
 
 | Intent | data-kind | Draws as | Use |
 | --- | --- | --- | --- |
-| :irreversible | turn | filled orange, on the locked safe-turn tokens | The owner's irreversible call: Allow once, Approve on a sign-off, a hold or an mcpd card, a thumbs up. Nothing else. |
-| :primary | ink | filled ink | At most one per page: the form submit or the main way forward. |
+| :irreversible | turn | filled orange, on the locked safe-turn tokens | The owner's irreversible call: Allow once, Approve on a sign-off, a hold or an mcpd card, a thumbs up. Nothing else, and not on a delete. |
+| :primary | ink | filled ink | At most one per page: the form submit or the main way forward. With `safe`, Deny on a delete. |
 | :secondary, :reversible | quiet | bordered with edge | Everything else that acts, reversible approvals (a kind proposal) included. |
 | :tertiary | ghost | text | Show, Cancel, Copy, Stop and send, Ask. |
 | :recovery | safe | safe tokens | Undo and Restore. |
 
-- `safe` draws a bordered button on the --o-safe-* tokens: Deny and Allow for this session beside an irreversible call, so no look can make Deny read as Approve. `pressed` makes a toggle (aria-pressed); `dense` drops the phone hit floor on a desk-only row; `as="label"` makes an upload's file picker.
+- `safe` draws a bordered button on the --o-safe-* tokens: Deny and Allow for this session beside an irreversible call, so no look can make Deny read as Approve. On a delete Deny is the filled one (`deny_intent/1`) and the approval is bordered (`approve_intent/1`), in the same places. `pressed` makes a toggle (aria-pressed); `dense` drops the phone hit floor on a desk-only row; `as="label"` makes an upload's file picker.
 
 ## Placement
 
