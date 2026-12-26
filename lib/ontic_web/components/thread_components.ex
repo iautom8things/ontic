@@ -8757,7 +8757,19 @@ defmodule OnticWeb.ThreadComponents do
                 this.input.blur()
               }
             }
-            this.touchListeners = [["touchstart", touchStart], ["touchmove", touchMove]]
+            // They write until they press on the messages. A press on the rail
+            // or the header takes them elsewhere, and Back returns the focus.
+            this.input.addEventListener("focus", () => { this.writing = true })
+            // Noted as it moves: a field that has left the page has no caret.
+            this.input.addEventListener("scroll", () => { this.caret = {...this.caret, scrollTop: this.input.scrollTop} })
+            this.noteCaret = () => {
+              if (document.activeElement !== this.input) return
+              const {selectionStart, selectionEnd, selectionDirection} = this.input
+              this.caret = {...this.caret, selectionStart, selectionEnd, selectionDirection}
+            }
+            document.addEventListener("selectionchange", this.noteCaret)
+            const press = e => { if (e.target.closest("#thread-cols")) this.writing = false }
+            this.touchListeners = [["touchstart", touchStart], ["touchmove", touchMove], ["pointerdown", press]]
             for (const [event, listen] of this.touchListeners) {
               this.main.addEventListener(event, listen, {passive: true})
             }
@@ -8908,6 +8920,7 @@ defmodule OnticWeb.ThreadComponents do
           },
           updated() {
             if (this.el.dataset.thread !== this.thread) {
+              this.keepCaret()
               this.leave()
               this.reopenDock()
               this.save()
@@ -9264,10 +9277,29 @@ defmodule OnticWeb.ThreadComponents do
             this.input.value = this.draft.text || ""
             this.reconcileDraft()
             this.grow()
+            this.placeCaret()
             this.syncButtons()
             this.restoreChips()
             this.syncStashNote()
             this.loadHeld()
+          },
+          keepCaret() {
+            const caret = JSON.stringify({...this.caret, writing: this.writing})
+            try { sessionStorage.setItem("ontic:caret:" + this.thread, caret) } catch (_e) {}
+            this.writing = document.activeElement === this.input
+          },
+          placeCaret() {
+            let at = null
+            try { at = JSON.parse(sessionStorage.getItem("ontic:caret:" + this.thread)) } catch (_e) {}
+            this.caret = at
+            if (!at) return
+            if (this.input.value && at.selectionEnd != null) {
+              this.input.setSelectionRange(at.selectionStart, at.selectionEnd, at.selectionDirection)
+            }
+            if (at.writing && !document.activeElement?.closest("input, textarea, [contenteditable], dialog, [role=dialog]")) {
+              this.input.focus({preventScroll: true})
+            }
+            if (at.scrollTop) this.input.scrollTop = at.scrollTop
           },
           restoreChips() {
             if (this.el.dataset.files !== "true" || this.el.querySelector("[data-chip]")) return
@@ -9300,6 +9332,8 @@ defmodule OnticWeb.ThreadComponents do
           },
           destroyed() {
             this.entries.disconnect()
+            document.removeEventListener("selectionchange", this.noteCaret)
+            this.keepCaret()
             this.leave()
             this.imageListeners?.abort()
             window.removeEventListener("ontic:attach", this.onAttach)

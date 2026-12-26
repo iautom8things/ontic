@@ -11062,6 +11062,9 @@ defmodule OnticWeb.ThreadLive do
             this.restoring = false
             // A restored place they have not touched yet.
             this.placed = false
+            // Older pages this visit loaded, and the place it still loads them for.
+            this.pages = 0
+            this.seeking = null
             this.pillShowTimer = null
             this.scrollMemory = new Map()
             this.seen = new Set()
@@ -11176,7 +11179,7 @@ defmodule OnticWeb.ThreadLive do
             const patch = e => {
               if (e.detail?.contains(this.el)) this.preUpdate = this.measure()
             }
-            const touched = () => { this.placed = false }
+            const touched = () => { this.placed = false; if (this.seeking) this.stopSeek() }
             const toggleDiff = () => this.pushEvent("toggle_diff", {})
             const toggleInspector = () => this.pushEvent("toggle_inspector", {})
             const openImportCli = e => {
@@ -11241,10 +11244,10 @@ defmodule OnticWeb.ThreadLive do
             }
           },
           saveScroll({anchor, edge, scrollTop} = this.measure()) {
-            if (!this.place || this.el.dataset.loading === "true") return
+            if (!this.place || this.seeking || this.el.dataset.loading === "true") return
             const state = this.mode === "end"
               ? {mode: "end", anchorId: null, offsetTop: 0, scrollTop}
-              : {mode: "free", anchorId: anchor?.id || null, offsetTop: anchor ? anchor.top - edge : 0, scrollTop}
+              : {mode: "free", anchorId: anchor?.id || null, offsetTop: anchor ? anchor.top - edge : 0, scrollTop, pages: this.pages}
             const key = this.place
             this.scrollMemory.set(key, state)
             if (this.scrollMemory.size > 50) {
@@ -11335,6 +11338,7 @@ defmodule OnticWeb.ThreadLive do
           markEarlierBusy(btn) {
             if (!btn || btn.dataset.optimisticBusy === "true") return
             btn.dataset.optimisticBusy = "true"
+            this.pages++
             btn.setAttribute("aria-busy", "true")
             if (btn.id === "show-earlier") {
               btn.textContent = "Loading earlier…"
@@ -11431,6 +11435,8 @@ defmodule OnticWeb.ThreadLive do
               this.historySeq = nextSeq
               this.thread = nextThread
               this.place = nextPlace
+              this.pages = 0
+              this.dropSeek()
               if (nextTop) {
                 this.mode = "free"
                 this.userScrolledUp = false
@@ -11469,6 +11475,11 @@ defmodule OnticWeb.ThreadLive do
               }
               return
             }
+            if (this.seeking) {
+              this.earlier = revision
+              this.seek()
+              return
+            }
             if (revision !== this.earlier) {
               this.readingEarlier = false
               this.restore(this.earlierAnchor)
@@ -11501,6 +11512,7 @@ defmodule OnticWeb.ThreadLive do
           destroyed() {
             this.gone = true
             this.saveScroll()
+            this.dropSeek()
             cancelAnimationFrame(this.frame)
             clearTimeout(this.pillShowTimer)
             this.stopGlide()
@@ -11529,8 +11541,9 @@ defmodule OnticWeb.ThreadLive do
             this.watchEarlier()
             this.colWidth = this.col?.offsetWidth || 0
             this.height = this.readingHeight()
+            this.dropSeek()
             this.restoreOrLand()
-            this.setReady(true)
+            this.setReady(!this.seeking)
             const mode = this.mode
             const top = this.el.dataset.top === "true"
             this.later(() => {
@@ -11557,20 +11570,54 @@ defmodule OnticWeb.ThreadLive do
               this.mode = "free"
               this.restoreGuardUntil = Date.now() + 120
               this.placed = true
-              const el = saved.anchorId && document.getElementById(saved.anchorId)
-              if (el && this.el.contains(el)) {
-                s.scrollTop += (el.getBoundingClientRect().top - this.edge()) - (saved.offsetTop || 0)
+              if (!this.savedRow(saved) && saved.pages > this.pages && document.getElementById("show-earlier")) {
+                this.seeking = saved
+                this.seekTimer = setTimeout(() => this.stopSeek(), 3000)
+                this.later(() => { if (this.seeking === saved) this.seek() })
               } else {
-                s.scrollTop = Math.min(saved.scrollTop || 0, Math.max(0, s.scrollHeight - s.clientHeight))
+                this.land(saved)
               }
-              this.last = s.scrollTop
-              this.colAnchor = this.visibleAnchor()
             } else {
               this.mode = "end"
               this.landEnd()
             }
             this.restoring = false
             this.drawPill(true)
+          },
+          savedRow({anchorId}) {
+            const row = anchorId && document.getElementById(anchorId)
+            return row && this.el.contains(row) ? row : null
+          },
+          land(saved) {
+            const s = this.scroller, row = this.savedRow(saved)
+            if (row) s.scrollTop += (row.getBoundingClientRect().top - this.edge()) - (saved.offsetTop || 0)
+            else s.scrollTop = Math.min(saved.scrollTop || 0, Math.max(0, s.scrollHeight - s.clientHeight))
+            this.last = s.scrollTop
+            this.colAnchor = this.visibleAnchor()
+          },
+          // A thread opens with its newest page. A place above it takes as many
+          // older pages as they had loaded, with the messages hidden until then.
+          seek() {
+            const btn = document.getElementById("show-earlier")
+            const rows = this.el.querySelector("#entries").children
+            const from = rows[0]?.id + rows[1]?.id
+            this.setReady(false)
+            if (btn && from === this.seekFrom) return
+            if (!btn || this.savedRow(this.seeking) || this.pages >= this.seeking.pages) return this.stopSeek()
+            this.seekFrom = from
+            this.markEarlierBusy(btn)
+            this.pushEvent("show_earlier", {})
+          },
+          stopSeek() {
+            const saved = this.seeking
+            this.dropSeek()
+            this.land(saved)
+            this.setReady(true)
+            this.drawPill(true)
+          },
+          dropSeek() {
+            clearTimeout(this.seekTimer)
+            this.seeking = this.seekFrom = null
           },
           landEnd() {
             const s = this.scroller
