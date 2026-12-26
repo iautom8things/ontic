@@ -9527,7 +9527,10 @@ defmodule OnticWeb.ThreadLive do
 
     keys =
       Enum.flat_map(run.calls, fn call ->
-        [{:call, call.call_id}] ++ if(call[:hold_ref], do: [{:ref, call.hold_ref}], else: [])
+        [
+          {:call, call.call_id}
+          | for(ref <- [call[:hold_ref], call[:asked_ref]], ref, do: {:ref, ref})
+        ]
       end)
 
     socket

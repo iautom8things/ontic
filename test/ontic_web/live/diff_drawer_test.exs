@@ -342,9 +342,11 @@ defmodule OnticWeb.DiffDrawerTest do
     stats =
       ThreadComponents.turn_diff_stats(%{
         calls: [
-          %{kind: :edit, write?: true, target: "lib/a.ex", adds: 5, dels: 2, status: :completed},
-          %{kind: :edit, write?: true, target: "lib/b.ex", adds: 3, dels: 1, status: :completed},
-          %{kind: :read, target: "lib/c.ex", status: :completed}
+          %{family: :edit, target: "lib/a.ex", adds: 5, dels: 2, status: :completed},
+          %{family: :edit, paths: ["lib/a.ex", "lib/b.ex"], adds: 3, dels: 1, status: :completed},
+          %{family: :edit, target: "lib/d.ex", adds: 9, dels: 9, status: :failed},
+          %{family: :ontic_write, write?: true, target: "Storage", status: :completed},
+          %{family: :file, target: "lib/c.ex", status: :completed}
         ]
       })
 

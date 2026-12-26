@@ -3064,6 +3064,8 @@ defmodule OnticWeb.ThreadComponents do
         tally:
           Entries.tally(run) || (receipt?(run[:receipt]) && %{refs: 0, commands: 0, facts: 0}),
         diff_stats: turn_diff_stats(run),
+        tests: turn_tests(run),
+        questions: run[:questions] || 0,
         sent: Enum.filter(folded, &Map.has_key?(&1, :recipient_id)),
         pinned: run.pinned && Enum.find(folded, &(&1.call_id == run.pinned)),
         open: assigns.drawer == run.id
@@ -3074,8 +3076,8 @@ defmodule OnticWeb.ThreadComponents do
       data-entry="run"
       data-head={@entry.head?}
       data-bare={
-        !@tally && !(@diff_available && @diff_stats) && !@pinned && @sent == [] && !@entry.head? &&
-          !@entry[:command] && "true"
+        !@tally && !@diff_stats && !@tests && @questions == 0 && !@pinned && @sent == [] &&
+          !@entry.head? && !@entry[:command] && "true"
       }
       data-fresh={@entry[:fresh] && "true"}
       class="grid min-w-0 grid-cols-1"
@@ -3084,7 +3086,7 @@ defmodule OnticWeb.ThreadComponents do
       <.call_line :for={call <- @sent} call={call} />
       <.call_line :if={@pinned} call={@pinned} href={@href} selected={@selected} pinned />
       <div
-        :if={(@tally && @evidence) || (@diff_available && @diff_stats)}
+        :if={(@tally && @evidence) || @diff_stats || @tests || @questions > 0}
         class="flex min-w-0 max-w-(--o-measure) flex-wrap items-center gap-x-3 gap-y-0.5 [[data-activity=zen]_&]:hidden"
       >
         <.evidence_row
@@ -3096,20 +3098,41 @@ defmodule OnticWeb.ThreadComponents do
           open={@open}
           href={@evidence.(if(@open, do: nil, else: @entry.id))}
         />
+        <ShellComponents.lamp
+          :if={@tests}
+          id={@entry.id <> "-tests"}
+          kind={tests_kind(@tests)}
+          variant={:text}
+        >
+          {tests_words(@tests)}
+        </ShellComponents.lamp>
+        <ShellComponents.lamp
+          :if={@questions > 0}
+          id={@entry.id <> "-questions"}
+          kind="turn"
+          variant={:text}
+        >
+          {"#{@questions} open #{plural("question", @questions)}"}
+        </ShellComponents.lamp>
         <button
           :if={@diff_available && @diff_stats}
           id={@entry.id <> "-diff"}
           type="button"
           phx-click="open_diff_turn"
           phx-value-files={Jason.encode!(@diff_stats.files)}
-          class="inline-flex min-h-(--o-control-sm) cursor-pointer items-center gap-1.5 rounded-md font-mono text-caption text-graphite hover:text-ink hover:underline max-desk:min-h-(--o-hit)"
+          title={Enum.join(@diff_stats.files, "\n")}
+          class="flex min-h-(--o-control-sm) min-w-0 grow basis-60 cursor-pointer items-center gap-1.5 rounded-md text-meta text-graphite hover:text-ink hover:underline max-desk:min-h-(--o-hit)"
         >
-          <span :if={@diff_stats.adds > 0} class="text-diff-add-ink">+{@diff_stats.adds}</span>
-          <span :if={@diff_stats.dels > 0} class="text-diff-del-ink">-{@diff_stats.dels}</span>
-          <span class="font-sans text-graphite">
-            {"#{@diff_stats.count} #{plural("file", @diff_stats.count)}"}
-          </span>
+          <.turn_files stats={@diff_stats} />
         </button>
+        <span
+          :if={!@diff_available && @diff_stats}
+          id={@entry.id <> "-files"}
+          title={Enum.join(@diff_stats.files, "\n")}
+          class="flex min-w-0 grow basis-60 items-center gap-1.5 text-meta text-graphite"
+        >
+          <.turn_files stats={@diff_stats} />
+        </span>
       </div>
       <p
         :if={@entry[:command] && !(@tally && @evidence)}
@@ -4833,8 +4856,7 @@ defmodule OnticWeb.ThreadComponents do
   def turn_diff_stats(%{calls: calls}) when is_list(calls) do
     edits =
       Enum.filter(calls, fn call ->
-        (call[:kind] == :edit or call[:write?] == true) and
-          call[:status] not in [:denied, :failed]
+        call[:family] == :edit and call[:status] == :completed
       end)
 
     if edits == [] do
@@ -4845,12 +4867,11 @@ defmodule OnticWeb.ThreadComponents do
 
       files =
         edits
-        |> Enum.map(&(&1[:target] || &1[:file]))
+        |> Enum.flat_map(&(&1[:paths] || [&1[:target] || &1[:file]]))
         |> Enum.filter(&(is_binary(&1) and &1 != ""))
         |> Enum.uniq()
 
-      multi_count = Enum.sum(for c <- edits, is_integer(c[:files]), do: c.files)
-      count = max(length(files), multi_count)
+      count = length(files)
 
       if count > 0 or adds > 0 or dels > 0 do
         %{adds: adds, dels: dels, files: files, count: max(count, 1)}
@@ -4861,6 +4882,67 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   def turn_diff_stats(_run), do: nil
+
+  @doc """
+  What the last test command of a finished run came to, and whether a file
+  was edited after it: `{:passed | :failed | :unread, edited_after?}`, or
+  nil when the turn ran no tests (`Ontic.Activity.Tests`).
+  """
+  @spec turn_tests(map()) :: {Ontic.Activity.Tests.verdict(), boolean()} | nil
+  def turn_tests(%{calls: calls}) do
+    {after_tests, rest} =
+      calls
+      |> Enum.reverse()
+      |> Enum.split_while(&(&1[:tests] == nil or &1[:status] == :denied))
+
+    case rest do
+      [%{tests: verdict} | _] ->
+        {verdict, Enum.any?(after_tests, &(&1[:family] == :edit and &1[:status] == :completed))}
+
+      [] ->
+        nil
+    end
+  end
+
+  @doc "A finished run's files and tests in words, for a linked machine's page, or nil."
+  @spec outcome_words(map()) :: String.t() | nil
+  def outcome_words(run) do
+    stats = turn_diff_stats(run)
+    tests = turn_tests(run)
+
+    case [tests && tests_words(tests), stats && edited_words(stats)] |> Enum.filter(& &1) do
+      [] -> nil
+      words -> Enum.join(words, " · ")
+    end
+  end
+
+  defp edited_words(%{count: count}), do: "Edited #{count} #{plural("file", count)}"
+
+  defp tests_kind({:passed, false}), do: "done"
+  defp tests_kind({:failed, _edited?}), do: "stuck"
+  defp tests_kind(_tests), do: "quiet"
+
+  defp tests_words({:unread, _edited?}), do: "Tests ran, result not seen"
+  defp tests_words({verdict, false}), do: "Last tests #{verdict}"
+  defp tests_words({verdict, true}), do: "Last tests #{verdict}, files edited since"
+
+  attr :stats, :map, required: true
+
+  # "Edited 3 files" with their names, which cut short before anything wraps.
+  defp turn_files(assigns) do
+    ~H"""
+    <span class="shrink-0">
+      {edited_words(@stats)}
+    </span>
+    <span class="min-w-0 truncate font-mono text-caption">
+      {Enum.map_join(@stats.files, ", ", &Path.basename/1)}
+    </span>
+    <span class="shrink-0 font-mono text-caption">
+      <span :if={@stats.adds > 0} class="text-diff-add-ink">+{@stats.adds}</span>
+      <span :if={@stats.dels > 0} class="text-diff-del-ink">-{@stats.dels}</span>
+    </span>
+    """
+  end
 
   @doc ~s(What an evidence row says: "Evidence · 6 refs · 1 subagent · 11 commands", naming only what the turn holds.)
   @spec evidence_label(map()) :: String.t()

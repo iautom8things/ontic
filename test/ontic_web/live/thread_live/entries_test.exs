@@ -337,6 +337,46 @@ defmodule OnticWeb.ThreadLive.EntriesTest do
     assert rows(finished) == rows(Enum.take(live, -2))
   end
 
+  @tag spec: "ontic.web.threads.req.turn_outcome"
+  test "a finished turn names its files, its last tests and its open questions, and nothing it cannot prove" do
+    edit = fn path ->
+      {"Edit", %{"file_path" => path, "old_string" => "a", "new_string" => "b"}}
+    end
+
+    shell = fn command -> {"Bash", %{"command" => command}} end
+
+    line = fn calls, status ->
+      tools =
+        for {{{name, input}, output}, n} <- Enum.with_index(calls),
+            do: %{call_id: "t-#{n}", name: name, input: input, output: output}
+
+      message = %{message_id: "m-1", role: :assistant, text: "Done.", at: @at, tools: tools}
+      hold = %Ontic.Holds.Hold{id: "h", ref: "h-7", n: 7, kind: :decision_ask, status: status}
+      [run] = [message] |> Entries.stored() |> runs()
+      entry = Entries.attach_holds(run, [%{hold | payload: %{}, inserted_at: @at}])
+      doc = [entry] |> render_entries() |> LazyHTML.query("[data-entry=run]")
+      doc |> LazyHTML.text() |> String.split() |> Enum.join(" ")
+    end
+
+    asked = {{"mcp__ontic__decisions_ask", %{"topic" => "Rounding"}}, ~s({"hold":"h-7"})}
+    red = {shell.("mix test | tail -1"), "24 tests, 3 failures"}
+    green = {shell.("mix test"), "24 tests, 0 failures"}
+    a = {edit.("/app/lib/a.ex"), "ok"}
+    b = {edit.("/app/lib/b.ex"), "ok"}
+
+    done = line.([a, red, b, a, green, asked], :pending)
+    assert done =~ "Last tests passed 1 open question Edited 2 files a.ex, b.ex"
+
+    refute line.([a, asked], :approved) =~ "question"
+    assert line.([a, red], :approved) =~ "Last tests failed"
+    assert line.([green, a], :approved) =~ "Last tests passed, files edited since"
+    assert line.([{shell.("mix test > out"), ""}], :approved) =~ "Tests ran, result not seen"
+
+    quiet = line.([{shell.("git status"), "24 tests, 0 failures"}], :approved)
+    refute quiet =~ "tests"
+    refute quiet =~ "Edited"
+  end
+
   defp render_entries(entries) do
     entries
     |> Enum.map_join(fn entry ->

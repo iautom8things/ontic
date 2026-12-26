@@ -288,7 +288,13 @@ defmodule OnticWeb.ThreadLive.Remote do
           run[:command] && "Ran /#{run.command}"
 
         tally ->
-          "#{if run[:command], do: "Ran /#{run.command} · "}#{ThreadComponents.evidence_label(tally)}"
+          [
+            run[:command] && "Ran /#{run.command}",
+            ThreadComponents.evidence_label(tally),
+            ThreadComponents.outcome_words(run)
+          ]
+          |> Enum.filter(& &1)
+          |> Enum.join(" · ")
       end
 
     if label || run[:head?],

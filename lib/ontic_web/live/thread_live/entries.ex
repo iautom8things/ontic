@@ -1990,8 +1990,20 @@ defmodule OnticWeb.ThreadLive.Entries do
   def attach_holds(run, holds) when is_list(holds), do: attach_holds(run, index(holds))
 
   def attach_holds(run, holds) do
-    run = attach(run, holds)
+    run = run |> Map.put(:questions, open_questions(run, holds)) |> attach(holds)
     Map.update!(run, :holds, &Map.new(&1, fn {id, hold} -> {id, hold_entry(hold)} end))
+  end
+
+  # How many questions the run's calls asked that still wait on the owner.
+  defp open_questions(run, holds) do
+    for(
+      call <- run.calls,
+      hold = holds[{:call, call.call_id}] || holds[{:ref, call[:asked_ref]}],
+      hold.status == :pending and hold.kind in [:question, :decision_ask],
+      uniq: true,
+      do: hold.id
+    )
+    |> length()
   end
 
   @doc "A hold as the entry the page shows: an ask or a hold object."
