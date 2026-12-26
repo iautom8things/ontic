@@ -224,7 +224,8 @@ defmodule OnticWeb.CoreComponents do
   attr :class, :any, default: nil, doc: "layout and type added to the field's own look"
 
   attr :rest, :global,
-    include: ~w(accept autocomplete autocorrect capture cols disabled form list max maxlength min minlength
+    include:
+      ~w(accept autocomplete autocorrect capture cols disabled form list max maxlength min minlength
                 multiple pattern placeholder readonly required rows size step)
 
   def input(%{field: %Phoenix.HTML.FormField{} = field} = assigns) do
