@@ -1969,7 +1969,6 @@ defmodule OnticWeb.ThreadLive.Home do
   # nothing starts (ontic.domains.req.retry_list).
   defp retry(%Row{data: %{session: session, agent: agent}}, pair) do
     with {harness, profile} <- parse_pair(pair) || {:error, :unknown_pair},
-         true <- {harness, profile} != {session.harness, session.profile} || {:error, :same_pair},
          {:ok, _id} <- Thread.retry_on(agent, session.thread_id, {harness, profile}) do
       {:ok, Thread.pair_label(harness, profile)}
     end
@@ -2068,8 +2067,6 @@ defmodule OnticWeb.ThreadLive.Home do
 
   def message({:no_allowed_profile, _domain}),
     do: "No profile on this machine can run this project's manager, so nothing was handed off."
-
-  def message(:same_pair), do: "That is the profile the turn ended on."
 
   def message(:permission_unsupported),
     do: "That harness cannot use this agent's permission on this machine."

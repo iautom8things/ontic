@@ -57,7 +57,7 @@ defmodule OnticWeb.ThreadSwitchTest do
     do: view |> element("#composer-effort-picker-menu [data-value='#{level}']") |> render_click()
 
   @tag spec: ["ontic.web.threads.req.permission_toggle", "ontic.web.threads.req.composer_switch"]
-  test "starter Codex keeps Run free on a switch and takes either permission, and incompatible harnesses are refused",
+  test "starter Codex keeps Run free on a switch and takes either permission",
        %{conn: conn} do
     %{agent: agent} = env_pm!()
     {:ok, _} = Agents.update(:owner, agent, %{permission: :run_free}, agent.version)
@@ -77,21 +77,6 @@ defmodule OnticWeb.ThreadSwitchTest do
     view |> element("#permission-switch-phone[aria-checked=false]") |> render_click()
     assert %{permission: :run_free, harness: :codex} = version()
     assert :ok = Runtime.Launch.check_native(version())
-
-    Ontic.TestEnv.put(Runtime.Profiles, check_installed: true)
-
-    socket = %Phoenix.LiveView.Socket{
-      assigns: %{
-        __changed__: %{},
-        thread: %{version: %{permission: :ask}},
-        confirm: %{harness: :grok}
-      }
-    }
-
-    assert {:noreply, %{assigns: %{composer_refusal: message}}} =
-             OnticWeb.ThreadLive.handle_event("confirm_switch", %{}, socket)
-
-    assert message =~ "permission"
   end
 
   defp version, do: Agents.current_version(Agents.get("env-pm"))
@@ -124,7 +109,12 @@ defmodule OnticWeb.ThreadSwitchTest do
 
     render_click(view, "open_composer_picker", %{"picker" => "model"})
     assert has_element?(view, "#composer-model-sheet[role=dialog][data-header-clear]")
-    assert has_element?(view, "#composer-model-sheet p", "Switching ends this session.")
+
+    assert has_element?(
+             view,
+             "#composer-model-sheet p",
+             "Switching ends this session after its turn."
+           )
 
     view |> element("#composer-model-harness-codex") |> render_click()
     view |> element(~s([id="composer-profile-team.eu"])) |> render_click()
@@ -175,7 +165,7 @@ defmodule OnticWeb.ThreadSwitchTest do
          "ontic.web.threads.scenario.quick_switch_effort_then_harness",
          "ontic.web.threads.req.harness_select"
        ]
-  test "switching confirms during a running turn, saves immediately when idle, and deduplicates pending dividers",
+  test "switching waits for a running turn, ends an idle session at once, and deduplicates pending dividers",
        %{conn: conn} do
     %{agent: agent} = env_pm!()
     id = start!(agent)
@@ -191,21 +181,20 @@ defmodule OnticWeb.ThreadSwitchTest do
 
     assert values(view, "composer-effort-picker") == ~w(default low medium high xhigh max)
 
-    # While a turn is waiting, picking effort asks before ending the session.
+    # While a turn is waiting, a pick saves and the turn goes on.
+    high = "#entries [data-entry=switch-divider][data-label='Claude Opus · High']"
     pick_effort(view, "high")
-    assert has_element?(view, "#switch-confirm[data-anchor='#composer-model-picker']")
-    assert version().effort == nil
-    view |> element("#switch-cancel") |> render_click()
-    assert %{status: :waiting} = Runtime.info(id)
-
-    pick_effort(view, "high")
-    view |> element("#switch-confirm-button") |> render_click()
+    assert has_element?(view, "#composer-switching", "after this turn")
     assert %{harness: :claude, model: "opus", effort: :high} = version()
+    assert %{status: :waiting} = Runtime.info(id)
+    refute has_element?(view, high)
+    refute has_element?(other, high)
+
+    view |> element("#switch-stop-now") |> render_click()
     await_status(id, :ended)
     assert Repo.get!(Session, id).end_reason == :harness_switched
 
-    high = "#entries [data-entry=switch-divider][data-label='Claude Opus · High']"
-    assert has_element?(view, high)
+    assert eventually(fn -> has_element?(view, high) end, 5_000)
     assert eventually(fn -> has_element?(other, high) end, 5_000)
 
     view
@@ -230,7 +219,7 @@ defmodule OnticWeb.ThreadSwitchTest do
     # Idle harness switches save immediately, update effort options, and collapse pending dividers.
     pick_model(view, "codex:personal:gpt-6.3-astra")
     assert %{harness: :codex, model: "gpt-6.3-astra", effort: :high} = version()
-    refute has_element?(view, "#switch-confirm")
+    refute has_element?(view, "#composer-switching")
     assert has_element?(view, "#entries [data-entry=switch-divider]", "GPT-6.3 Astra · High")
 
     pick_effort(view, "max")

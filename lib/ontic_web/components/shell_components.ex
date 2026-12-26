@@ -1419,7 +1419,7 @@ defmodule OnticWeb.ShellComponents do
       const mac = () => /mac|iphone|ipad|ios/i.test(navigator.userAgentData?.platform || navigator.platform || "")
       const pick = (root, selector) => [...root.querySelectorAll(selector)].filter(visible)
       const overlay = ".o-sheet[data-state=open], [data-kind=menu][data-state=open]"
-      const topDialog = layers => layers.findLast(el => el.matches("[data-keys-dialog], #switch-confirm"))
+      const topDialog = layers => layers.findLast(el => el.matches("[data-keys-dialog]"))
       const editable = node => node?.isContentEditable || node?.matches?.("input, textarea, select")
       const historyBlocked = () => "picking" in document.documentElement.dataset ||
         document.querySelector(overlay + ', dialog[open], [role=dialog]:not([data-state=closed], [hidden], [aria-hidden=true])')

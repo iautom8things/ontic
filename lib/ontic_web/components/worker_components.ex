@@ -721,7 +721,7 @@ defmodule OnticWeb.WorkerComponents do
                 Run it again on
               </p>
               <p :if={retry.allowed == []} class="text-meta text-graphite">
-                The domain rule allows no other profile for this project.
+                The domain rule allows no profile for this project.
               </p>
               <form
                 :if={retry.allowed != []}

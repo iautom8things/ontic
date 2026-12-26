@@ -111,7 +111,7 @@ decisions:
   statement: "The Runs on grid on /agents/new and /agents/:slug lists every enabled profile of the chosen harness with its domain. A profile that `Domains.allowed?/2` forbids for the agent's project stays listed but disabled, with its reason under it: \"Work profiles never run personal projects.\" for a personal project, \"An agent with no project reads both domains, so it runs only on personal profiles.\" for an agent with no project, and for an unmapped profile, whose domain line reads \"No domain yet, so it counts as work\", the rule and the way out: \"Work profiles never run personal projects. Mark it personal to use it here.\" (\"An agent with no project runs only on personal profiles. Mark it personal to use it here.\" with no project). An unmapped profile's row also offers Mark personal: one tap by the owner records the profile's domain as personal, and the row then follows the rule for a personal profile. A harness with no allowed profile is disabled and reads \"No personal profile\". Once `Ontic.HostCatalog` has answered, the grid also lists the profiles active on this machine, and a profile it lacks stays listed but disabled, reading \"Not installed on this machine\" in place of its domain with no Mark personal; a harness with none of its profiles here reads the same. On a profileless machine Claude and Codex list their default profile. The rows read every profile domain in one query and the catalog from memory, so a grid of any size costs the same queries. Every allowed profile stays selectable."
 - id: ontic.domains.req.retry_list
   priority: must
-  statement: "A turn that ended on a quota or an expired login offers \"Retry on <profile>\" only for profiles `Domains.allowed?/2` permits for that session's project, leaving out the profile that ended, ordered by `agent-usage --headroom` with the most headroom first. A forbidden profile gets no Retry button. Retry launches through `Runtime.start_session/2`, so a retry request that names a forbidden profile is refused and starts nothing."
+  statement: "A turn that ended on a quota or an expired login offers \"Retry on <profile>\" only for profiles `Domains.allowed?/2` permits for that session's project, ordered by `agent-usage --headroom` with the most headroom first and the profile that ended last. A forbidden profile gets no Retry button. Retry launches through `Runtime.start_session/2`, so a retry request that names a forbidden profile is refused and starts nothing."
 - id: ontic.domains.req.default_runtime
   priority: must
   statement: "`Domains.default_runtime/1` picks the runtime a new agent of a project, a domain or no project starts on: `config :ontic, Ontic.Domains, defaults:` for the domain (Claude Opus on work for work, on personal for personal and for no project), when `allowed?/2` permits that profile and `Ontic.Runtime.Profiles.installed?/2` finds it on this host. Otherwise it takes the first profile of `table/0` that passes both, the domain's own profiles first, on its harness's default model. `installed?/2` holds for Claude, Codex and Grok when the profile resolves through its registry, and for Antigravity only when Ontic's configured shims hold an `agy` that exists. A host with no profile passing both answers `{:error, {:no_allowed_profile, domain}}`."
@@ -409,8 +409,8 @@ decisions:
   when:
     - "the quota object renders on Home"
   then:
-    - "it offers Retry, in order, on Codex personal, the Antigravity account, Codex team and Grok personal"
-    - "it offers no Retry on Claude work, Claude k3, Codex work or Claude personal"
+    - "it offers Retry, in order, on Codex personal, the Antigravity account, Codex team, Grok personal and Claude personal"
+    - "it offers no Retry on Claude work, Claude k3 or Codex work"
 - id: ontic.domains.scn.retry_work_project
   covers:
     - ontic.domains.req.retry_list
@@ -420,8 +420,7 @@ decisions:
   when:
     - "the quota object renders on Home"
   then:
-    - "it offers Retry, in order, on Claude k3, Codex work, Claude personal, Codex team, Codex personal, the Antigravity account and Grok personal"
-    - "it offers no Retry on Claude work"
+    - "it offers Retry, in order, on Claude k3, Codex work, Claude personal, Codex team, Codex personal, the Antigravity account, Grok personal and Claude work"
 - id: ontic.domains.scn.retry_forged
   covers:
     - ontic.domains.req.retry_list
