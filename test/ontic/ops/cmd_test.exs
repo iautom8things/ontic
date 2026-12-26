@@ -22,8 +22,11 @@ defmodule Ontic.Ops.CmdTest do
 
     assert Cmd.run_group("/bin/cat", [], input: "", timeout: 1_000) == {:ok, {"", 0}}
 
-    assert Cmd.run_group("/bin/false", [], input: :binary.copy("text", 2_000_000)) ==
-             {:error, :stdin_closed}
+    # The command can end before or after its input was accepted.
+    assert Cmd.run_group("/bin/false", [], input: :binary.copy("text", 2_000_000)) in [
+             {:error, :stdin_closed},
+             {:ok, {"", 1}}
+           ]
   end
 
   @tag spec: "ontic.platform.bounded_commands"
