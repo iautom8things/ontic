@@ -72,6 +72,7 @@ surface:
   - packaging/verify.py
   - packaging/nightly.py
   - .github/workflows/nightly.yml
+  - .github/workflows/stable.yml
   - bin/ontic-fetch
   - test/host/test_fetch.py
   - test/host/test_packaging.py
@@ -163,6 +164,18 @@ decisions:
     database fit, and the build is newer than the installed one. A change of the
     release files needs a person who approves what those files say now. A failed
     build or publish leaves the CI run green.
+  priority: must
+  stability: evolving
+- id: ontic.platform.stable_builds
+  statement: >-
+    A push to stable/LINE shall publish one immutable candidate, stable-VERSION
+    with GitHub's pre-release label, once the tests of its commit passed. It has a
+    SQLite build for all four platforms or is not published: the files main
+    published for that commit with their own proof, and new ones for the rest. A
+    person makes it the stable release by taking the label off, which changes no
+    file. bin/ontic-fetch takes a candidate only with --channel candidate and a
+    stable release only with --channel stable or candidate, and accepts a proof
+    from main or from the stable workflow on the branch of the same line.
   priority: must
   stability: evolving
 - id: ontic.platform.watches_queue

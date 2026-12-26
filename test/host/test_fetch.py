@@ -69,7 +69,7 @@ class FetchTests(unittest.TestCase):
             self.addCleanup(change.stop)
 
     def release(self, version, *names, draft=False, published="2026-01-01T00:00:00Z"):
-        return dict(tag_name="v" + version, draft=draft, published_at=None if draft else published,
+        return dict(tag_name="v" + version, draft=draft, prerelease=True, published_at=None if draft else published,
                     assets=[dict(name=name, browser_download_url=name) for name in (*names, fetcher.PROOF)])
 
     def api(self, path):
@@ -154,6 +154,32 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(self.fetch().name, self.subject.removesuffix(".tar.gz"))
         self.subject = NAME
         self.refused("The proof says buildConfigURI")
+
+    def test_a_candidate_becomes_stable_when_it_loses_its_label(self):
+        candidate = dict(self.release("0.2.43", NAME), tag_name="stable-0.2.43")
+        self.releases = [self.release("0.2.44", NAME.replace("43", "44")), candidate]
+        self.refused("No published stable build", channel="stable")
+        # A file main published keeps its proof.
+        folder = self.fetch(channel="candidate")
+        self.assertEqual(folder.name, NAME.removesuffix(".tar.gz") + "-stable")
+        candidate["prerelease"] = False
+        self.assertEqual(self.fetch(channel="stable"), folder)
+        self.refused("is the newest", fetcher.NothingNewer, channel="stable", installed=self.installed(43))
+        self.refused("The proof is for")
+
+    def test_takes_a_stable_branch_only_from_its_own_workflow_and_line(self):
+        self.releases = [dict(self.release("0.2.43", NAME), tag_name="stable-0.2.43", prerelease=False),
+                         self.release("0.2.43", NAME)]
+        workflow = f"{fetcher.SOURCE}/.github/workflows/stable.yml@refs/heads/stable/"
+        for line, refused in (("0.3", "sourceRepositoryRef"), ("0.2", None)):
+            self.certificate.update(sourceRepositoryRef="refs/heads/stable/" + line,
+                                    buildSignerURI=workflow + line, buildConfigURI=workflow + line)
+            self.refused("The proof says sourceRepositoryRef")
+            if refused:
+                self.refused("The proof says " + refused, channel="stable")
+        with patch.dict(self.certificate, buildSignerURI=fetcher.SIGNER):
+            self.refused("The proof says buildSignerURI", channel="stable")
+        self.assertTrue(self.fetch(channel="stable").is_dir())
 
     def test_refuses_a_build_that_is_not_newer(self):
         for build in (43, 44):

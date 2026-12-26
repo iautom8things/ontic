@@ -27,6 +27,33 @@ That approval also holds for later builds that leave those files as you read the
 Exit 4 means there is nothing newer. With `--min-age 60` it passes over builds that
 are less than an hour old, so a bad build can still be taken back.
 
+## Stable builds
+
+Most people want a build that ran for a while and then gets only fixes. A branch
+such as `stable/0.2` starts at a build of main that ran well. Each push to it
+publishes a candidate for all four platforms on SQLite, once the tests passed. It
+takes the files main already published for that commit as they are and builds
+only the rest.
+
+A candidate is the release `stable-0.2.60` with GitHub's pre-release label. Once
+it ran for 7 days without a way back and without a severe bug, a maintainer takes
+the label off. The files stay the same, since GitHub locks them.
+
+```sh
+gh release edit stable-0.2.60 --prerelease=false --latest --title 0.2.60
+```
+
+A fix goes to main first. Then `git cherry-pick -x` brings it to the stable branch,
+and that push publishes the next candidate.
+
+```sh
+bin/ontic-fetch --database sqlite --channel stable
+```
+
+`--channel candidate` also takes a candidate. Without `--channel` it takes every
+build of main. A stable build unpacks into a folder that ends in `-stable`, because
+a fix can have the number of another commit on main.
+
 # Update offline
 
 [Create and verify a backup](backup-restore.md). Leave space for a

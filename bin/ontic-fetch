@@ -34,9 +34,12 @@ CALLER = f"{SOURCE}/.github/workflows/ci.yml@{BRANCH}"
 # The Intel Mac's build is slow, so it has a workflow and releases of its own. That one waits for the same tests.
 INTEL_MAC = "darwin-x86_64"
 INTEL_MAC_CALLER = f"{SOURCE}/.github/workflows/nightly-intel.yml@{BRANCH}"
+# Every commit of main, a build that is tried out for the stable release, or that release.
+CHANNELS = ("nightly", "candidate", "stable")
 # A change in these asks for a person first.
 RELEASE_FILES = (".github/workflows/nightly.yml", ".github/workflows/nightly-intel.yml",
-                 ".github/workflows/pack.yml", ".github/workflows/release.yml", "packaging/",
+                 ".github/workflows/pack.yml", ".github/workflows/release.yml",
+                 ".github/workflows/stable.yml", "packaging/",
                  "bin/ontic", "bin/ontic-bootstrap", "bin/ontic-fetch", "bin/ontic-release",
                  "bin/ontic_bundle.py", "bin/ontic_db.py")
 PROOF = "proof.jsonl"
@@ -76,20 +79,26 @@ def download(url, file):
         shutil.copyfileobj(answer, out)
 
 
-def newest(releases, target, database, min_age=0):
+def newest(releases, target, database, min_age=0, channel="nightly"):
     """The highest build number that has an archive for this machine, with its two downloads.
 
-    With min_age it passes over a build GitHub published less than that many minutes ago."""
+    With min_age it passes over a build GitHub published less than that many minutes ago. A candidate is
+    a stable release that still has GitHub's pre-release label."""
+    tag = rf"v(\d+\.\d+\.(\d+))(?:-{INTEL_MAC})?" if channel == "nightly" else r"stable-(\d+\.\d+\.(\d+))"
     limit = f"{datetime.now(timezone.utc) - timedelta(minutes=min_age):%Y-%m-%dT%H:%M:%SZ}"
     found = []
     for release in releases:
-        match = re.fullmatch(rf"v(\d+\.\d+\.(\d+))(?:-{INTEL_MAC})?", release["tag_name"])
+        match = re.fullmatch(tag, release["tag_name"])
+        if channel == "stable" and release["prerelease"]:
+            continue
         urls = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
         name = f"ontic-{match[1]}-{target}-{database}.tar.gz" if match else None
         young = min_age and not release["draft"] and release["published_at"] > limit
         if not release["draft"] and not young and name in urls and PROOF in urls:
             found.append((int(match[2]), match[1], name, urls[name], urls[PROOF]))
-    require(found, f"No published build for {target} on {database}" + (f" is {min_age} minutes old" if min_age else ""))
+    kind = "" if channel == "nightly" else channel + " "
+    require(found, f"No published {kind}build for {target} on {database}"
+            + (f" is {min_age} minutes old" if min_age else ""))
     return max(found)
 
 
@@ -108,14 +117,19 @@ def verified(archive, proof):
     return attestations[0]["verificationResult"]
 
 
-def proven_commit(result, name, digest):
-    """The commit in the proof, when the proof is about this file, from our workflow on main."""
+def proven_commit(result, name, digest, stable=None):
+    """The commit in the proof, when the proof is about this file, from our workflow on main.
+
+    With stable, a line such as 0.2, it can also come from the workflow of that stable branch."""
     certificate = result["signature"]["certificate"]
     names = [s["name"] for s in result["statement"]["subject"] if s["digest"].get("sha256") == digest]
     require(names == [name], f"The proof is for {', '.join(names) or 'another file'}, not for {name}")
-    caller = INTEL_MAC_CALLER if f"-{INTEL_MAC}-" in name else CALLER
-    for field, wanted in (("sourceRepositoryURI", SOURCE), ("sourceRepositoryRef", BRANCH),
-                          ("buildSignerURI", SIGNER), ("buildConfigURI", caller),
+    branch, signer, caller = BRANCH, SIGNER, INTEL_MAC_CALLER if f"-{INTEL_MAC}-" in name else CALLER
+    if stable and certificate.get("sourceRepositoryRef") == f"refs/heads/stable/{stable}":
+        branch = f"refs/heads/stable/{stable}"
+        signer = caller = f"{SOURCE}/.github/workflows/stable.yml@{branch}"
+    for field, wanted in (("sourceRepositoryURI", SOURCE), ("sourceRepositoryRef", branch),
+                          ("buildSignerURI", signer), ("buildConfigURI", caller),
                           ("runnerEnvironment", "github-hosted")):
         require(certificate.get(field) == wanted, f"The proof says {field} {certificate.get(field)}, not {wanted}")
     commit = certificate["sourceRepositoryDigest"]
@@ -159,13 +173,16 @@ def check_step(installed, commit, approved):
             f"Then run this again with --approve {commit}", NeedsApproval)
 
 
-def fetch(database, installed=None, into=Path.home() / ".local/lib/ontic/builds", approved=None, min_age=0):
+def fetch(database, installed=None, into=Path.home() / ".local/lib/ontic/builds", approved=None, min_age=0,
+          channel="nightly"):
     target = this_platform()
     current = installed_build(installed) if installed else None
-    build, version, name, archive_url, proof_url = newest(api("releases?per_page=100"), target, database, min_age)
+    build, version, name, archive_url, proof_url = newest(api("releases?per_page=100"), target, database, min_age,
+                                                          channel)
     if current and current[0] is not None:
         require(build > current[0], f"Build {current[0]} is installed and {build} is the newest", NothingNewer)
-    folder = into / name.removesuffix(".tar.gz")
+    # A fix on a stable branch can have the number of another commit on main.
+    folder = into / (name.removesuffix(".tar.gz") + ("" if channel == "nightly" else "-stable"))
     into.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=into, prefix=".fetch-") as tmp:
         if not folder.exists():
@@ -174,7 +191,8 @@ def fetch(database, installed=None, into=Path.home() / ".local/lib/ontic/builds"
             download(proof_url, proof)
             download(archive_url, archive)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            commit = proven_commit(verified(archive, proof), name, digest)
+            commit = proven_commit(verified(archive, proof), name, digest,
+                                   None if channel == "nightly" else version.rpartition(".")[0])
             unpacked.mkdir()
             sp.run(["tar", "-xzf", archive, "-C", unpacked], check=True)
             (unpacked / "proof.json").write_text(json.dumps(dict(
@@ -195,9 +213,12 @@ def main():
     parser.add_argument("--approve", metavar="COMMIT", help="a person read the release files as they are in this commit")
     parser.add_argument("--min-age", type=int, default=0, metavar="MINUTES",
                         help="pass over builds that are younger, so one that was taken back is never installed")
+    parser.add_argument("--channel", choices=CHANNELS, default="nightly",
+                        help="nightly: every commit of main. stable: the stable release. candidate: the next one too")
     args = parser.parse_args()
     try:
-        print(fetch(args.database, args.installed, args.into.absolute(), args.approve, args.min_age))
+        print(fetch(args.database, args.installed, args.into.absolute(), args.approve, args.min_age,
+                    args.channel))
     except Refused as error:
         print(f"ontic-fetch: {error}", file=sys.stderr)
         return error.code
