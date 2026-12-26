@@ -748,6 +748,17 @@ decisions:
     it is and says so. No error and no log line holds what a file holds.
   priority: must
   stability: evolving
+- id: ontic.platform.github_accounts
+  statement: >-
+    Ontic.GithubAccounts shall answer which GitHub account reads each domain's
+    repos: the name the owner saved on /instances, in github_work_account or
+    github_personal_account in the config directory, before the one this
+    machine was set up with. It is read on every use, so a change needs no
+    restart. The sheet (OnticWeb.InstancesLive.GithubSheet) says whether gh is
+    signed in to each account, saves one that is not, and shows the command
+    that signs in. Ontic never signs in itself and never keeps a token.
+  priority: must
+  stability: evolving
 - id: ontic.platform.peer_links
   statement: >-
     The signed-in owner shall link, change and unlink a machine on
@@ -1609,6 +1620,7 @@ decisions:
     - ontic.platform.host_file
     - ontic.platform.host_files
     - ontic.platform.peer_links
+    - ontic.platform.github_accounts
     - ontic.platform.peer_registry
     - ontic.platform.fleet_store
     - ontic.platform.fleet_transport

@@ -242,35 +242,13 @@ if config_env() == :prod do
       domain_rules: [],
       work_owners: []
   else
-    read_optional = fn name ->
-      case File.read(Path.join(config_dir, name)) do
-        {:ok, contents} ->
-          case String.trim(contents) do
-            "" -> nil
-            value -> value
-          end
-
-        {:error, _} ->
-          nil
-      end
-    end
-
-    work_github =
-      case System.get_env("ONTIC_GITHUB_WORK_ACCOUNT") do
-        value when value in [nil, ""] ->
-          read_optional.("github_work_account") || Ontic.Compat.HostDefaults.github_account()
-
-        value ->
-          value
-      end
-
-    personal_github =
-      case System.get_env("ONTIC_GITHUB_PERSONAL_ACCOUNT") do
-        value when value in [nil, ""] ->
-          read_optional.("github_personal_account") || Ontic.Compat.HostDefaults.github_account()
-
-        value ->
-          value
+    # The account the owner saved in Settings wins over these (Ontic.GithubAccounts).
+    [work_github, personal_github] =
+      for name <- ~w(WORK PERSONAL) do
+        case System.get_env("ONTIC_GITHUB_#{name}_ACCOUNT") do
+          value when value in [nil, ""] -> Ontic.Compat.HostDefaults.github_account()
+          value -> value
+        end
       end
 
     github_accounts =
