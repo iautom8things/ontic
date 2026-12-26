@@ -213,6 +213,38 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, "#entry-you-pending")
   end
 
+  @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.web.shell.req.document_title"]
+  test "the window says New chat, never an id, then the name the first message gives", %{
+    conn: conn
+  } do
+    id = Ecto.UUID.generate()
+    test = self()
+    thread = %{"slug" => id, "kind" => "chat", "name" => "New thread"}
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      {owner, ref} = conn.private.req_private.ontic_thread
+      send(test, {:stream, owner, ref})
+
+      receive do
+        :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/" <> id)
+    assert page_title(view) =~ "New chat"
+    assert has_element?(view, "#thread-title", "New chat")
+
+    assert_receive {:stream, owner, ref}
+    say = &send(owner, {:remote_thread, ref, {:data, sse(&1, &2)}})
+    say.("page", %{"thread" => thread, "entries" => [], "status" => nil})
+    assert has_element?(view, "#thread-title", "New chat")
+    assert page_title(view) =~ "New chat"
+
+    say.("thread", %{thread | "name" => "Plan the winter backup"})
+    assert has_element?(view, "#thread-title", "Plan the winter backup")
+    assert page_title(view) =~ "Plan the winter backup"
+  end
+
   @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.web.shell.req.active_state"]
   test "a patch from this machine's Triage PM to annex's switches threads and lights annex's row",
        %{conn: conn} do

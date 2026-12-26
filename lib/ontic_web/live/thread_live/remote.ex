@@ -62,7 +62,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Store
   alias Ontic.Runtime.Inbox
-  alias OnticWeb.{QuickAct, ThreadComponents}
+  alias OnticWeb.{Nav, QuickAct, ThreadComponents}
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.{Entries, Kept, RemoteUsage, Thread}
 
@@ -457,7 +457,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # The header's facts from the snapshot, until the stream's page names them.
   defp seed(nil, slug),
-    do: %{name: slug, kind: :chat, ref: nil, mark: :unknown, runs: %{}, permission: nil}
+    do: %{
+      name: Nav.remote_name(nil, slug),
+      kind: :chat,
+      ref: nil,
+      mark: :unknown,
+      runs: %{},
+      permission: nil
+    }
 
   defp seed(agent, _slug),
     do: %{
@@ -616,6 +623,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       attempt: 0,
       error: nil
     )
+    |> put_title()
     |> put_limits()
     |> refresh_worker()
     |> status(page)
@@ -639,6 +647,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp on_event({"thread", data}, socket) do
     socket
     |> put(thread: thread(data, socket.assigns.remote.thread))
+    |> put_title()
     |> put_limits()
     |> refresh_worker()
   end
@@ -646,6 +655,14 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp on_event({"usage", limits}, socket), do: socket |> put(limits: limits) |> put_limits()
 
   defp on_event(_event, socket), do: socket
+
+  # The window says the name the thread has now, also once its first message names it.
+  defp put_title(%{assigns: %{remote: %{thread: %{name: name}}}} = socket) do
+    assign(socket,
+      nav_title: name,
+      page_title: Nav.document_title(name, socket.assigns.waiting)
+    )
+  end
 
   defp unsay(socket, mid),
     do: Phoenix.LiveView.stream_delete_by_dom_id(socket, :entries, "entry-you-" <> mid)
@@ -674,7 +691,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp thread(%{} = json, was) do
     %{
-      name: json["name"] || was.name,
+      name:
+        if(json["name"], do: Nav.remote_name(json["name"], json["slug"] || ""), else: was.name),
       helper_label: json["helper_label"],
       kind: atom(json["kind"], [:chat, :worker, :helper]) || was.kind,
       ref: json["ref"],

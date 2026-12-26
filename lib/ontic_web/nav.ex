@@ -878,12 +878,26 @@ defmodule OnticWeb.Nav do
   end
 
   # Another machine's thread reads its agent's name from that machine's
-  # snapshot, else its slug.
+  # snapshot, else New chat, or the slug when it is a name.
   defp remote_title(%{"instance" => instance, "slug" => slug}) do
-    Enum.find_value(Ontic.Fleet.Remote.agents(), slug, fn agent ->
-      agent.instance == instance and agent.slug == slug and agent.name
-    end)
+    Ontic.Fleet.Remote.agents()
+    |> Enum.find_value(&(&1.instance == instance and &1.slug == slug and &1.name))
+    |> remote_name(slug)
   end
+
+  @doc """
+  What this machine calls another machine's thread, from the name that machine
+  sent: New chat until it has one, never the id of a chat.
+  """
+  @spec remote_name(String.t() | nil, String.t()) :: String.t()
+  def remote_name(name, slug) when name in [nil, "New thread"] do
+    case Ontic.UUID.cast_text(slug) do
+      {:ok, _id} -> "New chat"
+      _named -> slug
+    end
+  end
+
+  def remote_name(name, _slug), do: name
 
   # A thread's title and the slug of the rail row it lights: its agent's
   # name, a helper's label, a project thread's title (its PM's name while it
