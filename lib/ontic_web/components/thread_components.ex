@@ -405,7 +405,7 @@ defmodule OnticWeb.ThreadComponents do
   """
   @spec guard_words(map() | nil) :: String.t() | nil
   def guard_words(%{} = g) do
-    watches = (g[:active_watches] || 0) + (g[:paused_watches] || 0) + (g[:quota_held] || 0)
+    watches = (g[:active_watches] || 0) + (g[:paused_watches] || 0) + (g[:held_watches] || 0)
     routines = g[:routines] || 0
 
     case [

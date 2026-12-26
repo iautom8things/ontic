@@ -38,14 +38,14 @@ defmodule Ontic.Attention.LoudExceptionsAndGuardsTest do
         ended_at: now
       })
 
-    # 2. Paused / quota-held watch
-    quota_watch =
+    # 2. A watch held by the daily limit
+    held_watch =
       Repo.insert!(%Watch{
         project_id: project.id,
         domain: :work,
         kind: :interval,
         status: :active,
-        held: :quota,
+        held: :budget,
         target_type: :agent,
         target_id: pm.id,
         created_by_agent_id: pm.id,
@@ -126,7 +126,7 @@ defmodule Ontic.Attention.LoudExceptionsAndGuardsTest do
 
     assert Enum.any?(
              state.paused_watches,
-             &(&1.data.watch.id == quota_watch.id and &1.data.quota_held?)
+             &(&1.data.watch.id == held_watch.id)
            )
 
     assert Enum.any?(state.failed_routines, &(&1.data.schedule.id == schedule.id))

@@ -40,8 +40,7 @@ defmodule Ontic.Usage.PaceTest do
   end
 
   @tag spec: "ontic.web.shell.req.usage_pace"
-  @tag spec: "ontic.runtime.session.req.watch_wake"
-  test "closest ranks urgent windows and exhausted? holds repeating watches only at 95%+ or blocked" do
+  test "closest ranks urgent windows" do
     windows = [
       a = w("7d", 50, 10),
       b = w("5h", 90, 95),
@@ -55,13 +54,5 @@ defmodule Ontic.Usage.PaceTest do
     assert Pace.closest(windows) == [d, e, b]
     assert Pace.closest([c]) == []
     assert Pace.worst([c, a]) == :ahead
-
-    assert Pace.exhausted?(w("5h", 100, 10))
-    assert Pace.exhausted?(w("7d", 95, 50))
-    assert Pace.exhausted?(w("7d", 10, 50, :blocked))
-    refute Pace.exhausted?(w("5h", 20, 0))
-    refute Pace.exhausted?(w("7d", 50, 15))
-    refute Pace.exhausted?(w("5h", 85, 50))
-    refute Pace.exhausted?(w("7d", 94, 50))
   end
 end

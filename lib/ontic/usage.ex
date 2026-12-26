@@ -261,48 +261,6 @@ defmodule Ontic.Usage do
   defp named(:antigravity, ""), do: "personal"
   defp named(_harness, profile), do: profile
 
-  @doc "Warm the shared cache outside watch ticks, including with a configured executable."
-  def refresh(harness) do
-    cached(harness, Keyword.put(Ontic.Env.get(__MODULE__, []), :force, true))
-  end
-
-  @doc """
-  Read only the latest measurement. A missing or stale reading cannot hold a watch.
-  Only genuinely exhausted windows (`Ontic.Usage.Pace.exhausted?/1`, >= 95% used
-  or `:blocked`) constrain repeating watches; `:ahead` and `:near` pace levels do not.
-  """
-  def constrained?(harness, profile, now \\ DateTime.utc_now()) do
-    not is_nil(constrained_window(harness, profile, now))
-  end
-
-  @doc "The exhausted window constraining `{harness, profile}` at `now`, or nil."
-  def constrained_window(harness, profile, now \\ DateTime.utc_now()) do
-    case :ets.lookup(@cache, harness) do
-      [{_, refreshed_at, _, {:ok, rows}}] ->
-        cutoff = DateTime.add(now, -5, :minute)
-
-        rows
-        |> Enum.filter(&(named(harness, &1["profile"]) == profile))
-        |> default_first()
-        |> Enum.find_value(fn row ->
-          if fresh?(row, refreshed_at, cutoff) do
-            win = window(row, now)
-            if Ontic.Usage.Pace.exhausted?(win), do: win
-          end
-        end)
-
-      _ ->
-        nil
-    end
-  end
-
-  # A refresh can return a cached window after a failed upstream request.
-  defp fresh?(row, refreshed_at, cutoff) do
-    stamp = row["cache_fetched_at"]
-    fetched_at = if is_nil(stamp), do: refreshed_at, else: time(stamp)
-    not is_nil(fetched_at) and DateTime.after?(fetched_at, cutoff)
-  end
-
   defp cached(harness, opts) do
     utc_now = Keyword.get(opts, :now, DateTime.utc_now())
 

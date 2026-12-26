@@ -280,7 +280,7 @@ defmodule Ontic.Jobs.OrchestrationDurabilityTest do
       set: [dispatch_after: DateTime.add(DateTime.utc_now(), -10, :second)]
     )
 
-    fail = fn _, _, _, _ -> {:error, :quota_hold} end
+    fail = fn _, _, _, _ -> {:error, :not_live} end
 
     # Four consecutive failures never nil out retry_at (capped exponential backoff continues).
     for expected <- 1..4 do

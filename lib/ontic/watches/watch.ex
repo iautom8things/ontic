@@ -43,6 +43,7 @@ defmodule Ontic.Watches.Watch do
     field :quiet_since, :utc_datetime_usec
     field :quiet_streak, :integer, default: 0
     field :changed_run, :integer, default: 0
+    # Nothing sets :quota any more. A row an older release held still reads.
     field :held, Ecto.Enum, values: [:quota, :budget]
     field :budget_until, :utc_datetime_usec
     field :budget_count, :integer, default: 0

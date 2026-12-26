@@ -269,14 +269,13 @@ defmodule Ontic.Runtime do
   end
 
   @doc "Resumes an ended chat or worker for a message, reporting an existing session separately."
-  def resume_for_message(%Session{} = row, options \\ []) do
+  def resume_for_message(%Session{} = row) do
     agent = Agents.get(row.agent_id)
     key = key(row.kind, agent, resume: row)
 
     opts = [
       resume: row,
       require_resume: true,
-      check_quota: options[:check_quota],
       ticket_ref: row.ticket_ref,
       worktree: row.worktree,
       thread_id: row.thread_id
@@ -1628,19 +1627,11 @@ defmodule Ontic.Runtime do
     end
   end
 
-  # An ended session's quota matters only if its harness can resume it.
-  defp check_quota(version, opts) do
-    if opts[:check_quota] && Ontic.Usage.constrained?(version.harness, version.profile),
-      do: {:error, :quota_hold},
-      else: :ok
-  end
-
   # How the session continues: in place (a row still live in the record),
   # by resuming the previous harness session in a new row, or fresh with the
   # context block.
   defp plan(agent, kind, version, project, now, opts) do
-    with %{} = plan <- route(agent, kind, version, now, Keyword.put(opts, :project, project)),
-         :ok <- check_quota(version, opts) do
+    with %{} = plan <- route(agent, kind, version, now, Keyword.put(opts, :project, project)) do
       bound = bound_thread(kind, opts)
 
       # Only a fresh session gets the full handoff block: one that resumes by

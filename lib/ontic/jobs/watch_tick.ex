@@ -85,7 +85,7 @@ defmodule Ontic.Jobs.WatchTick do
       {:ok, {:held, watch}} ->
         Watches.broadcast(target(watch))
         Ontic.Attention.broadcast()
-        notice(watch, held_notice_text(watch), "held-#{watch.held}")
+        notice(watch, held_text(watch), "held-budget")
         :deferred
 
       {:ok, other} ->
@@ -152,8 +152,8 @@ defmodule Ontic.Jobs.WatchTick do
           :ok ->
             {:deliver, watch, watch.runs_count + 1}
 
-          {:hold, reason, at} ->
-            {:held, Governance.hold(watch, reason, at)}
+          {:hold, at} ->
+            {:held, Governance.hold(watch, at)}
         end
     end
   end
@@ -174,10 +174,6 @@ defmodule Ontic.Jobs.WatchTick do
     prepare = fn id, pid -> Governance.prepare_delivery(watch, id, pid, now) end
 
     case Deliver.watch(watch, message, "watch-#{watch.id}-#{run}", prepare) do
-      {:error, :quota_hold} ->
-        log_quota_hold(watch)
-        record(watch.id, run, :quota_hold, now)
-
       {:error, :pending} ->
         :deferred
 
@@ -196,28 +192,6 @@ defmodule Ontic.Jobs.WatchTick do
       {:error, _reason} ->
         record(watch.id, run, :failed, now)
     end
-  end
-
-  defp log_quota_hold(watch) do
-    newest = Deliver.newest(target(watch))
-
-    detail =
-      if newest do
-        win = Ontic.Usage.constrained_window(newest.harness, newest.profile)
-
-        "harness=#{newest.harness} profile=#{newest.profile}" <>
-          if(win,
-            do: " window=#{win[:window]} used=#{win[:used]}% state=#{win[:state]}",
-            else: ""
-          )
-      else
-        "profile=unknown"
-      end
-
-    Logger.warning(
-      "Watch #{watch.id} (\"#{watch.label}\") on #{watch.target_type}:#{watch.target_id} " <>
-        "held for quota (#{detail}); retrying in 300s"
-    )
   end
 
   # A changed report can still restore the original interval after delivery.
@@ -267,20 +241,13 @@ defmodule Ontic.Jobs.WatchTick do
         end
       end)
 
-    if watch do
-      Watches.broadcast(target(watch))
-
-      if result == :quota_hold do
-        Ontic.Attention.broadcast()
-        notice(watch, held_notice_text(watch), "held-quota")
-      end
-    end
+    if watch, do: Watches.broadcast(target(watch))
 
     cond do
       watch && watch.runs_count >= run -> :delivered
       result == :stopped -> :skipped
       result == :rescheduled -> :early
-      result == :quota_hold or match?({:timeout, _}, result) -> :deferred
+      match?({:timeout, _}, result) -> :deferred
       true -> :failed_delivery
     end
   end
@@ -305,17 +272,13 @@ defmodule Ontic.Jobs.WatchTick do
     end
   end
 
-  defp settle(watch, run, reason, now) when reason in [:failed, :quota_hold] do
+  defp settle(watch, run, :failed, now) do
     if Governance.recover_accepted?(watch) do
       settle(watch, run, {:sent, last?(watch, run, now)}, now)
     else
       watch = Governance.release(watch)
 
-      cond do
-        watch.status != :active -> watch
-        reason == :quota_hold -> Governance.hold(watch, :quota, DateTime.add(now, 300))
-        true -> missed(watch, now)
-      end
+      if watch.status == :active, do: missed(watch, now), else: watch
     end
   end
 
@@ -443,20 +406,14 @@ defmodule Ontic.Jobs.WatchTick do
 
   defp prompt_line(_watch), do: ""
 
-  defp held_notice_text(%Watch{held: :quota} = watch),
+  # copy: agent
+  defp held_text(watch),
     do:
-      "Watch \"#{watch.label}\" is held because your profile is short on quota; Ontic will retry automatically once quota frees."
+      "Watch \"#{watch.label}\" waits because this chat, thread or worker reached the owner's limit of wakes a day. It goes on by itself."
 
-  defp held_notice_text(%Watch{} = watch),
-    do:
-      "Watch \"#{watch.label}\" is held while the daily wake budget has no free slots; Ontic will resume it when budget resets."
-
-  defp held_line(nil), do: ""
-
-  defp held_line(:budget),
-    do: " Ontic held this run while the daily wake budget had no free slots."
-
-  defp held_line(:quota), do: " Ontic held this run while your profile was short on quota."
+  # copy: agent
+  defp held_line(:budget), do: " It waited for the owner's limit of wakes a day."
+  defp held_line(_held), do: ""
 
   # copy: agent
   defp stop_line(%Watch{stop_condition: nil}), do: ""

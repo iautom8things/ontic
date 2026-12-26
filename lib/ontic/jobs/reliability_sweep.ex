@@ -59,7 +59,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
   @doc """
   Checks and heals every self-scheduling and orchestration chain at `now`:
     * active watches missing a live `WatchTick` (clearing stranded `reserved: true`);
-    * `WatchReaper` and `WatchUsage` chains if missing;
+    * the `WatchReaper` chain if missing;
     * enabled routines missing a live `ScheduleTick` or with unfinished runs;
     * command runs nobody follows, their unsent messages and routines without a tick,
       which report nothing here (`Ontic.CommandRoutines.Reconcile.sweep/1`);

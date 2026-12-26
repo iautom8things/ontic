@@ -1429,7 +1429,7 @@ defmodule Ontic.Attention do
 
     watches =
       from w in Ontic.Watches.Watch,
-        where: w.status == :paused or (w.status == :active and w.held in [:quota, :budget])
+        where: w.status == :paused or (w.status == :active and w.held == :budget)
 
     routines =
       from s in Ontic.Schedules.Schedule,
@@ -1557,19 +1557,14 @@ defmodule Ontic.Attention do
   defp paused_or_held_watches do
     Repo.all(
       from w in Ontic.Watches.Watch,
-        where: w.status == :paused or (w.status == :active and w.held in [:quota, :budget]),
+        where: w.status == :paused or (w.status == :active and w.held == :budget),
         order_by: [asc: w.updated_at]
     )
   end
 
   defp paused_watch_rows(watches, names, picks) do
     for watch <- watches do
-      reason =
-        cond do
-          watch.held == :quota -> "held for quota"
-          watch.held == :budget -> "held for daily wake limit"
-          true -> "paused"
-        end
+      reason = if watch.held == :budget, do: "held by your daily limit", else: "paused"
 
       %Row{
         id: Row.dom_id(["watch", watch.id]),
@@ -1582,7 +1577,6 @@ defmodule Ontic.Attention do
         data: %{
           watch: watch,
           held: watch.held,
-          quota_held?: watch.held == :quota,
           path: target_path(watch.target_type, watch.target_id, names)
         }
       }

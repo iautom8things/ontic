@@ -13,6 +13,7 @@ defmodule OnticWeb.SettingsLive do
 
   alias Ontic.Settings
   alias Ontic.Settings.Schema
+  alias Ontic.Watches.Governance
 
   @groups [
     {"concurrency", "Concurrency",
@@ -24,6 +25,7 @@ defmodule OnticWeb.SettingsLive do
     {"automation", "Automation",
      [
        {:watch_per_target_cap, "Watches per chat, thread or worker"},
+       {:watch_daily_cap, "Watch wakes a day per chat, thread or worker"},
        {:house_daily_cap, "House model runs per day"}
      ]},
     {"storage", "Sessions & Storage",
@@ -75,8 +77,7 @@ defmodule OnticWeb.SettingsLive do
          |> assign(limit_error: "Settings changed. Check the current limits and try again.")}
 
       _ ->
-        {:noreply,
-         assign(socket, limit_error: "Enter positive whole numbers within the limits shown.")}
+        {:noreply, assign(socket, limit_error: "Enter whole numbers within the limits shown.")}
     end
   end
 
@@ -85,6 +86,7 @@ defmodule OnticWeb.SettingsLive do
   # longest timer Erlang sets, in minutes.
   @machine_bounds [2_147_483_647, div(4_294_967_295, 60_000)]
 
+  defp range_words(0.._//_), do: "0 is no limit"
   defp range_words(first..last//_) when last in @machine_bounds, do: "#{first} or more"
   defp range_words(_first..last//_), do: "Up to #{bound(last)}"
 
@@ -107,6 +109,7 @@ defmodule OnticWeb.SettingsLive do
     assign(socket,
       groups: @groups,
       limit_values: values,
+      most_wakes_today: Governance.most_wakes_today(),
       limit_form: to_form(values, as: :limits),
       settings_version: (head && head.version) || 0,
       limit_error: nil
@@ -212,7 +215,10 @@ defmodule OnticWeb.SettingsLive do
                         required
                       />
                       <p id={"range-#{key}"} class="text-meta text-graphite">
-                        {range_words(range)}
+                        {range_words(range)}<span
+                          :if={key == :watch_daily_cap}
+                          id="wakes-today"
+                        >. Most today: {@most_wakes_today}</span>
                       </p>
                     </div>
                   <% end %>

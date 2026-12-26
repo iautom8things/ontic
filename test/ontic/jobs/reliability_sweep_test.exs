@@ -14,8 +14,7 @@ defmodule Ontic.Jobs.ReliabilitySweepTest do
     ScheduleTick,
     SnoozeWake,
     WatchReaper,
-    WatchTick,
-    WatchUsage
+    WatchTick
   }
 
   alias Ontic.Runtime.Inbox
@@ -108,7 +107,6 @@ defmodule Ontic.Jobs.ReliabilitySweepTest do
 
     assert_enqueued(worker: WatchTick, args: %{"watch_id" => watch.id})
     assert_enqueued(worker: WatchReaper)
-    assert_enqueued(worker: WatchUsage)
     assert_enqueued(worker: ScheduleTick, args: %{"schedule_id" => schedule.id})
     assert_enqueued(worker: PrWatchPoll, args: %{"account" => "personal-account"})
     assert_enqueued(worker: SnoozeWake, args: %{"thread_id" => thread.id})
