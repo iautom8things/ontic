@@ -84,12 +84,15 @@ defmodule Ontic.Runtime.Gate.RunFreeTest do
              ) == :allow
     end
 
-    # Harness schedulers are denied in every mode so agents use durable Ontic watches.
-    for tool <- ~w(CronCreate ScheduleWakeup schedule scheduler_create),
-        mode <- [:ask, :run_free, :gate_answered] do
-      assert classify(%{tool: tool, input: %{}}, worker(mode)) == {:deny, @use_watches},
-             "#{mode} #{tool}"
+    # Ask me points a harness schedule to a watch. Run free lets it run.
+    for tool <- ~w(CronCreate ScheduleWakeup schedule scheduler_create) do
+      call = %{tool: tool, input: %{}}
+      assert classify(call, worker(:ask)) == {:deny, @use_watches}, tool
+      for mode <- [:run_free, :gate_answered], do: assert(classify(call, worker(mode)) == :allow)
+      assert Gate.schedule_hint(tool) =~ "watches_create"
     end
+
+    refute Gate.schedule_hint("Bash")
 
     assert Gate.run_free?(worker(:run_free)) and Gate.run_free?(worker(:gate_answered))
     refute Gate.run_free?(worker(:ask)) or Gate.run_free?(worker(nil))

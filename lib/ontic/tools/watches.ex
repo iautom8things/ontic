@@ -18,7 +18,7 @@ defmodule Ontic.Tools.Watches do
     [
       tool(
         "watches.create",
-        "Ask Ontic to wake this session later, instead of a shell loop, CronCreate or ScheduleWakeup. A timer runs once after delay_seconds. An interval runs every interval_seconds (15 or more), until cancelled or an optional max_runs or expires_in_seconds limit. Quiet backoff is opt-in (set backoff to true, 1.5x or 2x; default watches stay steady with no watches_check_in needed). Quota and daily limits can delay it. Each run arrives as a message that starts with Watch and names the label, even after this session ended: the newest session of your chat, thread or worker takes it, woken or resumed. A dedupe_key replaces your active watch with the same key. The label, stop condition and dedupe key are screened for secrets.",
+        "Ask Ontic to wake this session later, instead of a shell loop or your own scheduler (CronCreate, ScheduleWakeup, schedule, scheduler_create), which ends with the session. A timer runs once after delay_seconds. An interval runs every interval_seconds (15 or more), until cancelled or an optional max_runs or expires_in_seconds limit. Quiet backoff is opt-in (set backoff to true, 1.5x or 2x; default watches stay steady with no watches_check_in needed). Quota and daily limits can delay it. Each run arrives as a message that starts with Watch and names the label, even after this session ended: the newest session of your chat, thread or worker takes it, woken or resumed. A dedupe_key replaces your active watch with the same key. The label, stop condition and dedupe key are screened for secrets.",
         %{
           "kind" =>
             enum(
