@@ -20,8 +20,8 @@ a seed-scoped recovery link and the seed-only `--o-safe-*` scope keep a way
 back from a bad look, and `ontic.lint.literals` keeps literal colors and
 bracket values out of the code. docs/design/STYLE.md is the style guide every
 UI change reads first; `ontic.lint.controls` refuses the hand-rolled
-controls it names, and its Lessons log keeps each of the owner's UI nits tied
-to a rule, a component and a check (stage DS).
+controls it names, and docs/design/LESSONS.md keeps each of the owner's UI
+nits tied to a rule, a component and a check (stage DS).
 
 Intent: The owner asks an agent to change how the page looks and every open page
 shows it live, with Undo and History, without a release or a deploy (spec:
@@ -150,7 +150,7 @@ decisions:
   statement: "priv/look/presets.json defines the starting day accent and seven night looks, read by Ontic.Look.Presets: Ontic, Catppuccin Mocha, Tokyo Night, Solarized Dark, Cyber Blue, Synth Purple and Phosphor Green. The accent group supplies focus, ref-fill and switch-on. Lit tiles use focus with canvas lettering. Each night look sets the dark value of the same 45 non-safe color tokens and no day value, with Ontic using the starting colors. Each keeps every pair at its floor in both themes and keeps its turn color orange. Each night accent is at least 0.05 from Ontic in OKLab. Ontic.Look.apply_preset/3 calls set with coalesce enabled. A pick within ten minutes of the same actor's first consecutive preset pick appends a ledgered revision to the newest look version, so History and Undo see one entry from the look before browsing to the final pick. Returning to the initial values leaves the entry with no net change. Its toast and History omit Undo. Undo, Restore, cache refresh and live delivery still apply to changes. Presets.active/1 names the preset the look holds exactly, else nil (Custom). Settings and quick preferences draw a split tile with canvas and accent, with a ring and check for the active preset. The Look page leads with preset cards and a live preview. A pick sends look-preset, shows the change with Undo when values differ from the start of the entry, and switches an open day page to dark with the theme cookie."
 - id: ontic.look.req.style_guide
   priority: must
-  statement: "docs/design/STYLE.md holds the rules every UI change follows, the component catalog, the checks, a review checklist and a Lessons log. AGENTS.md opens with a UI section that points to it, and the repository has no CLAUDE.md, so every harness reads that one file. Each Lessons entry carries a date, what went wrong, the rule, the component and the check, and every repo path its Check line names exists."
+  statement: "docs/design/STYLE.md holds the rules every UI change follows, the component catalog, the checks and a review checklist, and docs/design/LESSONS.md keeps the Lessons log apart from it. AGENTS.md opens with a UI section that points to it, and the repository has no CLAUDE.md, so every harness reads that one file. Each Lessons entry carries a date, what went wrong, the rule, the component and the check, and every repo path its Check line names exists."
 ```
 
 ```spec-scenarios
@@ -492,7 +492,7 @@ decisions:
   covers:
     - ontic.look.req.style_guide
   given:
-    - "docs/design/STYLE.md with four Lessons entries dated 2026-12-06, and a probe log whose entry names test/lint/gone_test.exs"
+    - "docs/design/LESSONS.md with four Lessons entries dated 2026-12-06, and a probe log whose entry names test/lint/gone_test.exs"
   when:
     - "the lessons test reads them"
   then:
