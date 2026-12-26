@@ -372,7 +372,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread"
-  test "a peer that drops out shows the calm strip and turns the composer off, apart from the reconnect banner",
+  test "a peer that drops out shows the calm strip, apart from the reconnect banner, and keeps a send",
        %{conn: conn} do
     annex!()
     {view, _stream} = open!(conn)
@@ -388,8 +388,6 @@ defmodule OnticWeb.RemoteThreadLiveTest do
              "Can't reach annex. Running turns keep going there."
            )
 
-    assert has_element?(view, "#composer[data-off=true] #composer-send[disabled]")
-    assert has_element?(view, "#composer-off", "Send is off until annex is back.")
     refute has_element?(view, "#thread-info[disabled]")
     assert has_element?(view, "#remote-offline #remote-retry", "Retry annex")
     refute has_element?(view, "#remote-offline[data-tone=stuck]")
@@ -399,7 +397,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     |> render_hook("send", %{"text" => "Hi", "message_id" => "m-off"})
 
     refute_received {:posted, _path, _body}
-    assert has_element?(view, "#composer-error", "annex is offline")
+    assert has_element?(view, "#entry-you-m-off", "Sends when annex is back")
+    assert_push_event(view, "composer:sent", %{message_id: "m-off"})
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread"

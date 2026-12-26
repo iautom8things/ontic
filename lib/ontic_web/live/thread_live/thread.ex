@@ -22,6 +22,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   speaking, titled "New thread" until it has one. Every other thread's
   `record` is nil.
   """
+  require Logger
+
   import Ecto.Query,
     only: [dynamic: 2, from: 2, recursive_ctes: 2, select: 3, union: 2, with_cte: 3]
 
@@ -46,6 +48,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Components.Marks
   alias OnticWeb.ShellCache
+  alias OnticWeb.ThreadLive.Kept
 
   # mark: what Ontic.Agents.Icon.mark_for/1 draws for it. ref: a worker's
   # ticket ref, which reads muted after its title. runs: the facts
@@ -272,8 +275,12 @@ defmodule OnticWeb.ThreadLive.Thread do
   @spec topic(t()) :: String.t()
   def topic(%__MODULE__{key: key}), do: Ontic.Env.test_topic(topic_name(key))
 
+  @doc "Takes back the owner's message that waits for the turn's end or for an update."
+  @spec cancel_queued(t(), String.t() | nil, String.t()) ::
+          {:ok, String.t()} | :gone | {:error, :not_live} | nil
   def cancel_queued(thread, session_id, mid) do
-    with id when is_binary(id) <- session_id,
+    with :gone <- Kept.cancel(mid),
+         id when is_binary(id) <- session_id,
          {:ok, text} <- Runtime.cancel_queued(id, mid) do
       topic = topic(thread)
       Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:unsaid, mid}})
@@ -765,6 +772,84 @@ defmodule OnticWeb.ThreadLive.Thread do
         {:error, _reason} -> {harness, %{}}
       end
     end)
+  end
+
+  @doc """
+  The session that takes the owner's next message: the live one, or the one a
+  message starts. An archived thread comes back first, and a helper or a
+  worker that ended is picked up again where its harness can.
+  `wake_error/2` has the words for a reason.
+  """
+  @spec wake(t()) :: {:ok, String.t()} | {:error, term()}
+  def wake(%__MODULE__{} = thread) do
+    case Runtime.lookup(thread.key) do
+      nil ->
+        with {:ok, id} <- start(thread) do
+          _ = broadcast(thread.key, {:session, id})
+          {:ok, id}
+        end
+
+      id ->
+        {:ok, id}
+    end
+  end
+
+  defp start(%__MODULE__{kind: :chat, record: record, agent: agent} = thread) do
+    if record && record.archived_at, do: {:ok, _record} = Ontic.Threads.unarchive(record)
+    Runtime.start_session(agent, kind: :chat, thread_id: thread_id(thread))
+  end
+
+  defp start(%__MODULE__{kind: :helper, slug: id, agent: agent}) do
+    case session(id) do
+      nil ->
+        {:error, :gone}
+
+      session ->
+        if resumable?(session),
+          do: Runtime.start_session(agent, resume: session),
+          else: {:error, :not_resumable}
+    end
+  end
+
+  defp start(%__MODULE__{kind: :worker} = thread) do
+    case last_session(thread) do
+      %Session{status: status} = session when status in [:idle, :starting] ->
+        with :unchanged <- Runtime.wake_for_message(session), do: live(thread, session)
+
+      %Session{status: :ended} = session ->
+        with true <- resumable?(session) || {:error, :not_resumable},
+             {:error, :live} <- Runtime.resume_for_message(session),
+             do: live(thread, session)
+
+      _none ->
+        {:error, :not_running}
+    end
+  end
+
+  defp live(thread, session) do
+    case Runtime.lookup(thread.key) || (Runtime.whereis(session.id) && session.id) do
+      nil -> {:error, :not_running}
+      id -> {:ok, id}
+    end
+  end
+
+  @doc "Why `wake/1` started nothing, in words."
+  @spec wake_error(t(), term()) :: String.t()
+  def wake_error(_thread, {:refused, words}) when is_binary(words), do: words
+  def wake_error(%{kind: :helper}, :gone), do: "This helper's session is gone."
+
+  def wake_error(%{kind: :helper}, :not_resumable),
+    do: "This helper's harness cannot pick it up again. Ask a new helper instead."
+
+  def wake_error(%{kind: :worker}, :not_resumable),
+    do: "This worker's harness cannot pick it up again. Retry it on another profile instead."
+
+  def wake_error(%{kind: :worker}, :not_running),
+    do: "This worker isn't running, so it can't take a message."
+
+  def wake_error(thread, reason) do
+    Logger.warning("thread start refused: #{reason_word(reason)}")
+    "Ontic could not start a session on #{harness(thread)}."
   end
 
   @doc "Whether the next session can resume `session`'s harness session by id."

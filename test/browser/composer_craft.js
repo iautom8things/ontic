@@ -290,9 +290,17 @@ async page => {
         await input.fill("Offline")
         await tap(send)
         await tab.evaluate(() => window.hook.disconnected())
-        check(await input.inputValue() === "Offline", "Disconnect lost text")
+        const held = tab.locator("#thread-pending > *")
+        check(await input.inputValue() === "" && (await held.innerText()).includes("Sends when the connection is back"),
+          "Disconnect did not hold the message")
         await tab.evaluate(() => window.hook.reconnected())
+        check(await tab.evaluate(() => {
+          const [first, again] = window.sends.splice(1)
+          return !again && first.again && first.message_id === window.sends[0].message_id
+        }), "Reconnect must send the held message again with its id")
         await sentOnce()
+        await ack()
+        check(!await held.count(), "Held bubble outlived acknowledgment")
         await input.fill("Unanswered")
         await tap(send)
         await tab.waitForFunction(() => window.hook.input.value === "Unanswered")

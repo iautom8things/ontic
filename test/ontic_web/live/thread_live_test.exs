@@ -1359,9 +1359,8 @@ defmodule OnticWeb.ThreadLiveTest do
     await_event(id, {:session_started, _})
     view = page(conn, ~p"/chat/triage-pm")
 
-    # Send dims and the composer's row shows only from html's data-offline,
-    # which the Reconnect hook sets past its grace; the row has no spinner.
-    assert has_element?(view, "#composer-send.offline\\:opacity-40.offline\\:pointer-events-none")
+    # The composer's row shows only from html's data-offline, which the
+    # Reconnect hook sets past its grace; the row has no spinner.
     assert has_element?(view, "#composer-offline.hidden.offline\\:block")
     refute has_element?(view, "#composer[data-offline]")
     refute has_element?(view, "#composer-offline [data-spinner]")
@@ -1369,7 +1368,7 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(
              view,
              "#composer-offline",
-             "Send is off until the connection is back. Your text stays here."
+             "No connection. What you send goes out when it is back."
            )
 
     say(view, "!hang", "m-hang")
