@@ -22,7 +22,15 @@ defmodule Ontic.Updates.MachineTest do
     assert %{runs: %{version: "0.2.50"}, back: nil, automatic: :on, work: nil, waiting: nil} =
              status
 
-    assert status.last == %{ok: true, at: ~U[2026-12-20 09:12:00Z], text: nil}
+    assert status.last == %{ok: true, at: ~U[2026-12-20 09:12:00Z], text: nil, agents: nil}
+
+    last = %{ok: true, at: "2026-12-20T09:12:00Z", agents: %{worked: 5, going: 4}}
+    json = %{runs: %{commit: "b"}, last: last} |> Jason.encode!() |> Jason.decode!()
+    assert {:ok, %{last: %{agents: %{worked: 5, going: 4}}}} = Updater.parse(json)
+
+    assert {:ok, %{last: %{agents: nil}}} =
+             Updater.parse(put_in(json["last"]["agents"]["going"], 6))
+
     assert {:error, :unreadable} = Updater.parse(%{"runs" => "x"})
   end
 

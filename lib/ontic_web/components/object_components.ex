@@ -1869,7 +1869,7 @@ defmodule OnticWeb.ObjectComponents do
   @doc """
   A turn that ended early: the tray "Turn ended" with no lamp, since the
   thread's header already says Stuck, what happened and when, one sentence on what the next message does, and,
-  for a crash, a quota or an expired login, "Run it again on" with the profiles that
+  for a restart that stopped it, a crash, a quota or an expired login, "Run it again on" with the profiles that
   can run it, a fold of the ones that can't with their
   reasons, and Retry on the picked profile. A restart that Recovery
   resumed by id is a quiet line, not this object.
@@ -1900,7 +1900,12 @@ defmodule OnticWeb.ObjectComponents do
                 <.spinner /> Checking which profiles have headroom
               </p>
             <% retry -> %>
-              <.retry_list id={@ended.id} retry={retry} pick={@ended.pick} />
+              <.retry_list
+                :if={not match?(%{allowed: [_], refused: []}, retry)}
+                id={@ended.id}
+                retry={retry}
+                pick={@ended.pick}
+              />
           <% end %>
         <% end %>
         <div

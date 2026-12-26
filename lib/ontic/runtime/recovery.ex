@@ -21,14 +21,15 @@ defmodule Ontic.Runtime.Recovery do
     * a chat or worker session stopped mid-turn on a harness that resumes by
       id gets the continue line ("Ontic restarted during your last turn.
       Continue where you left off.") in its inbox and goes to the launcher,
-      which relaunches it through
-      `Ontic.Runtime.start_session/2`, so a profile that is off is refused;
-      a refusal ends it as host_restarted;
-    * a chat or worker session stopped mid-turn on a harness that cannot
-      resume, and every extractor, eval and `/btw` side chat session, ends
-      as host_restarted and is not launched: the next session gets the
-      handoff, the extractor's or eval's job runs again, and a side chat
-      lived only while its drawer was open;
+      which relaunches it through `Ontic.Runtime.start_session/2`;
+    * when that is refused, or its harness cannot resume, the session ends as
+      host_restarted and a new one starts in the same thread or on the same
+      ticket, with the handoff and the continue line. When that is refused
+      too, as on a profile that is off, `Ontic.Runtime.Recovery.Report` keeps
+      the reason for the thread and tells the owner;
+    * every extractor, eval and `/btw` side chat session ends as
+      host_restarted and is not launched: the extractor's or eval's job runs
+      again, and a side chat lived only while its drawer was open;
     * a helper settled after the boot snapshot stays ended. A helper
       that had answered recovers as a chat session does.
       A completed single helper with no pending prompt reports its stored
@@ -69,6 +70,7 @@ defmodule Ontic.Runtime.Recovery do
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.ShipReceipt
   alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Records}
+  alias Ontic.Runtime.Recovery.Report
   alias Ontic.Runtime.Session.Core
   alias Ontic.Sessions.Session
   alias Ontic.Tools.Tokens
@@ -155,6 +157,7 @@ defmodule Ontic.Runtime.Recovery do
 
     # Ended seats need delivery only. Never reap their old workdirs again.
     {ended, live} = Enum.split_with(rows, &Session.ended?/1)
+    run_phase(:report, fn -> live |> Enum.filter(&worked?/1) |> Report.begin() end)
     recovered = run(live, launcher, isolate?: true)
 
     settled =
@@ -247,6 +250,7 @@ defmodule Ontic.Runtime.Recovery do
               recover(row, launcher, now, idle_ms, ship_opts)
             end
 
+        if outcome == :error, do: run_phase({:stop, row.id}, fn -> stop(row, now) end)
         {row.id, outcome}
       end
     after
@@ -389,6 +393,11 @@ defmodule Ontic.Runtime.Recovery do
             {:ok, _} = continue_turn(row, now)
             relaunch(row, launcher, now)
 
+          mid? and row.kind in [:chat, :worker] ->
+            {:ok, _} = continue_turn(row, now)
+            finish(row, :host_restarted, now)
+            relaunch_replacement(row, launcher)
+
           mid? ->
             finish(row, :host_restarted, now)
 
@@ -445,10 +454,20 @@ defmodule Ontic.Runtime.Recovery do
     )
   end
 
+  # A session that cannot go on in its own row goes on in a new one, so only
+  # a thread that refuses both stops, and then with the reason.
   defp relaunch(row, launcher, now) do
     case launcher.(row) do
-      {:ok, _id} -> :resumed
-      {:error, _reason} -> finish(row, :host_restarted, now)
+      {:ok, _id} ->
+        :resumed
+
+      {:error, reason} ->
+        Logger.warning("Session #{row.id} did not resume: #{inspect(reason)}")
+        finish(row, :host_restarted, now)
+
+        if row.kind in [:chat, :worker],
+          do: relaunch_replacement(row, launcher),
+          else: :host_restarted
     end
   end
 
@@ -474,24 +493,52 @@ defmodule Ontic.Runtime.Recovery do
           %Session{kind: :chat, thread_id: thread_id} when is_binary(thread_id) ->
             case Ontic.Threads.get(thread_id) do
               %{archived_at: nil, agent_id: agent_id} when is_binary(agent_id) ->
-                Runtime.start_session(agent_id, kind: :chat, thread_id: thread_id)
+                Runtime.start_session(
+                  agent_id,
+                  [kind: :chat, thread_id: thread_id] ++ mode(ended)
+                )
 
               _archived_or_missing ->
                 {:error, :archived}
             end
 
           %Session{kind: :chat} ->
-            Runtime.start_session(ended.agent_id, kind: :chat, thread_id: nil)
+            Runtime.start_session(ended.agent_id, [kind: :chat, thread_id: nil] ++ mode(ended))
         end
       else
         launcher.(ended)
       end
 
     case result do
-      {:ok, _id} -> :resumed
-      {:error, _reason} -> :host_restarted
+      {:ok, _id} ->
+        :resumed
+
+      {:error, reason} ->
+        Logger.error("Session #{row.id} did not go on after the restart: #{inspect(reason)}")
+        Report.stopped(row.id, reason)
+        :host_restarted
     end
   end
+
+  # Recovery itself failed for this row. Without an end the thread would read
+  # as working with nothing behind it.
+  defp stop(%Session{kind: kind} = row, now) when kind in [:chat, :worker] do
+    if worked?(row) and Runtime.whereis(row.id) == nil do
+      finish(row, :host_restarted, now)
+      Report.stopped(row.id, {:refused, "Ontic failed while it started the agent again."})
+    end
+  end
+
+  defp stop(_row, _now), do: :ok
+
+  # The owner's switch to Ask me on the old session holds for the new one.
+  defp mode(%Session{mode: :ask}), do: [permission: :ask]
+  defp mode(_session), do: []
+
+  @doc "Whether a restart cut this session's turn, or a message to it still waits."
+  @spec worked?(Session.t()) :: boolean()
+  def worked?(row),
+    do: row.kind in [:chat, :worker] and (mid_turn?(row) or Inbox.waiting(row.id) != [])
 
   defp mid_turn?(row), do: row.status in [:running, :waiting] or Records.open_turn(row.id) != nil
 

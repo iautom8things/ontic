@@ -197,7 +197,7 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
     version = Agents.current_version(Agents.get("plain"))
 
     assert version.tools ==
-             ~w(thread.* projects.list status.threads status.sessions status.instances conversations.read watches.* helpers.* decisions.* commitments.*)
+             ~w(thread.* projects.list status.threads status.sessions status.instances conversations.read messages.* watches.* helpers.* decisions.* commitments.*)
 
     assert version.instructions =~ "Use projects.list and status.threads for Ontic's"
 

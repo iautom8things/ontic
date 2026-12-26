@@ -410,6 +410,12 @@ defmodule OnticWeb.UpdateComponents do
   @spec approval_name(Updater.waiting()) :: String.t()
   def approval_name(waiting), do: "Ontic " <> Updater.name(waiting)
 
+  defp last_line(%{ok: true, at: at, agents: %{worked: worked, going: going}}) when worked > 0 do
+    word = if worked == 1, do: "agent", else: "agents"
+    start = if going == worked, do: "Fine", else: "Went in"
+    "#{start} #{Stamp.at(at)}. #{going} of #{worked} #{word} went on."
+  end
+
   defp last_line(%{ok: true, at: at}), do: "Fine " <> Stamp.at(at)
   defp last_line(%{at: at} = last), do: "Failed #{Stamp.at(at)}. #{last.text}"
 

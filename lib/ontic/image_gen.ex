@@ -7,7 +7,7 @@ defmodule Ontic.ImageGen do
     * Auto runs on the first installed profile that can make images:
       Codex's, then Grok's, a profile of the thread's own domain first
       within each harness. It sends a personal thread to a work profile only
-      on a machine with no other login (`Ontic.Domains.agent_refusal/3`).
+      on a machine with no other login (`Ontic.Domains.serves?/2`).
     * A profile the owner picked makes the images of every thread.
     * Off, or no profile that may run, means no backend: the tool is not
       listed and a call is refused.
@@ -96,7 +96,7 @@ defmodule Ontic.ImageGen do
     domain = domain || host_domain()
 
     choices
-    |> Enum.filter(&is_nil(Domains.agent_refusal(domain, {&1.harness, &1.profile})))
+    |> Enum.filter(&Domains.serves?(domain, {&1.harness, &1.profile}))
     |> Enum.sort_by(
       &{Enum.find_index(@harnesses, fn h -> h == &1.harness end), &1.domain != domain}
     )

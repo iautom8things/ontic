@@ -165,8 +165,8 @@ defmodule Ontic.House do
 
   @doc """
   Whether `pick` may read text of `domain` (ontic.house.req.domain_guard): the
-  owner's saved pick reads both, and Ontic's own default what an agent may
-  send there (`Ontic.Domains.agent_refusal/3`).
+  owner's saved pick reads both, and Ontic's own default what
+  `Ontic.Domains.serves?/2` says.
   """
   @spec serves?(pick(), Domains.domain()) :: boolean()
   def serves?(%{profile: nil}, _domain), do: false
@@ -175,7 +175,7 @@ defmodule Ontic.House do
     do: Domains.enabled?({pick.harness, pick.profile})
 
   def serves?(pick, domain),
-    do: is_nil(Domains.agent_refusal(domain, {pick.harness, pick.profile}))
+    do: Domains.serves?(domain, {pick.harness, pick.profile})
 
   @doc "The line the settings card shows when the pick's profile is off, else nil."
   @spec note(pick()) :: String.t() | nil

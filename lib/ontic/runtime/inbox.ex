@@ -799,7 +799,10 @@ defmodule Ontic.Runtime.Inbox do
   # including explicit session rotations (`:handed_off`).
   @carry_after ~w(restarted host_restarted crashed error idle quota hung harness_switched login_expired handed_off)a
 
-  @doc "Move waiting messages within the same chat or worker and access scope under the launch lock."
+  @doc """
+  Move waiting messages within the same chat or worker under the launch lock, in
+  one domain or on one login. A login marked anew between the two keeps them.
+  """
   def move_after_restart(previous, session), do: transfer_restart(previous, session, :forward)
 
   @doc "Restore the waiting inbox and remember its source for another launch attempt."
@@ -813,21 +816,21 @@ defmodule Ontic.Runtime.Inbox do
            thread_id: thread,
            ticket_ref: ticket,
            project_id: project,
-           domain: domain,
            id: old
-         },
+         } = previous,
          %Session{
            kind: kind,
            agent_id: agent,
            thread_id: thread,
            ticket_ref: ticket,
            project_id: project,
-           domain: domain,
            id: new
-         },
+         } = session,
          direction
        )
-       when kind in [:chat, :worker] and end_reason in @carry_after and old != new do
+       when kind in [:chat, :worker] and end_reason in @carry_after and old != new and
+              (previous.domain == session.domain or
+                 (previous.harness == session.harness and previous.profile == session.profile)) do
     {source, destination} = if direction == :forward, do: {old, new}, else: {new, old}
 
     if direction == :restore do

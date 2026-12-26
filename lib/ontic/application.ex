@@ -174,6 +174,7 @@ defmodule Ontic.Application do
           Ontic.Agents.ProfileMoves,
           Ontic.Threads.Names,
           Ontic.Runtime.Recovery,
+          Ontic.Runtime.Recovery.Report,
           Ontic.Ops.FileServerWatch,
           Ontic.Bw.Watcher,
           Ontic.Fleet.Manager,

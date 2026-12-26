@@ -133,6 +133,13 @@ defmodule Ontic.Domains.StarterDomainsTest do
     # With both enabled, enabled_harnesses order beats alphabetical DB order
     set_starter!(enabled_harnesses: [:claude, :codex])
 
+    # Another tool's personal login is no other way to run Codex. Ontic itself, which picks
+    # the tool too, still keeps personal text off the work login.
+    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, "solo-codex"}, :work)
+    assert Domains.agent_refusal(:personal, {:codex, "solo-codex"}) == nil
+    refute Domains.serves?(:personal, {:codex, "solo-codex"})
+    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, "solo-codex"}, :personal)
+
     assert {:ok, %{harness: :claude, profile: "solo-claude"}} =
              Domains.default_runtime(:personal)
 

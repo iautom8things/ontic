@@ -1861,6 +1861,29 @@ defmodule OnticWeb.ThreadLiveTest do
     assert List.last(starts(log))["resume"] == session.harness_session_id
   end
 
+  @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
+  @tag spec: "ontic.runtime.session.req.recovery_report"
+  test "an agent a restart stopped says why, and one tap starts it again on its login", %{
+    conn: conn,
+    s: s,
+    log: log
+  } do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.end_session(id, :host_restarted)
+    await_status(id, :ended)
+    :ok = Ontic.Runtime.Recovery.Report.stopped(id, {:refused, "Claude work was off."})
+
+    view = page(conn, ~p"/chat/triage-pm")
+    object = "#ended-#{id}"
+    wait_for(view, "#{object}-retry", "Retry on Claude, work")
+    assert has_element?(view, object, "The agent could not go on by itself. Claude work was off.")
+    refute has_element?(view, "#{object}-retry-form")
+
+    view |> element("#{object}-retry") |> render_click()
+    wait(fn -> length(starts(log)) == 2 end)
+  end
+
   @tag spec: "ontic.web.threads.req.turn_end_lines"
   @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
   @tag spec: "ontic.web.threads.scenario.quota_retry_list"
