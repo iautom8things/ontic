@@ -2831,7 +2831,10 @@ defmodule OnticWeb.Components.Surfaces do
           <span :if={@mark != []} class="flex shrink-0 max-desk:pt-0.5">{render_slot(@mark)}</span>
           <div class="flex min-w-0 flex-1 flex-col items-start gap-1 desk:flex-row desk:items-center desk:gap-2">
             <div class="w-full min-w-0 desk:flex-1">{render_slot(@title)}</div>
-            <span :if={@lamp != []} class="flex shrink-0 items-center gap-2">
+            <span
+              :if={@lamp != []}
+              class="flex max-w-full flex-wrap items-center gap-2 desk:shrink-0 desk:flex-nowrap"
+            >
               {render_slot(@lamp)}
             </span>
           </div>

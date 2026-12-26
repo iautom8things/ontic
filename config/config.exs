@@ -125,7 +125,7 @@ config :logger, :default_formatter,
 
 # Use Jason for JSON parsing in Phoenix and keep setup claim codes out of logs
 config :phoenix, :json_library, Jason
-config :phoenix, :filter_parameters, ["password", "token", "code"]
+config :phoenix, :filter_parameters, ["password", "token", "code", "answers"]
 
 # The database this build is for (ONTIC_DB, read in mix.exs).
 config :ontic, :db, Ontic.MixProject.db()

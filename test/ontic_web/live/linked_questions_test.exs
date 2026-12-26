@@ -1,0 +1,205 @@
+defmodule OnticWeb.LinkedQuestionsTest do
+  # A question, a decision and a routine that wait on another of the owner's
+  # machines show their words and take an answer on Home, in their thread and
+  # behind the orange count.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+  @moduletag spec: "ontic.attention.remote_approvals"
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{FleetStub, ToolsHelpers}
+  alias Ontic.Fleet.{Remote, Store}
+
+  @slug "0193a0a0-0000-7000-8000-0000000000c3"
+  @path "/instances/annex/chat/" <> @slug
+
+  setup :register_and_log_in_owner
+
+  setup do
+    FleetStub.use_stub!(thread_backoff: [20])
+    ToolsHelpers.seed!()
+    :ok
+  end
+
+  @payloads %{
+    "decision_ask" => %{
+      "topic" => "Old backups",
+      "question" => "Delete them, or move them?",
+      "recommendation" => "Move them",
+      "options" => [%{"label" => "Move them", "summary" => "2 dollars"}, "Delete them"]
+    },
+    "question" => %{
+      "questions" => [
+        %{
+          "id" => "color",
+          "question" => "Which color?",
+          "options" => [%{"label" => "Red"}, %{"label" => "Blue"}],
+          "other" => true
+        }
+      ]
+    },
+    "routine_proposal" => %{
+      "name" => "Check the backup",
+      "cron" => "0 7 * * *",
+      "prompt" => "Compare the row counts.",
+      "reason" => "A broken one is found the same day."
+    }
+  }
+
+  @ids %{
+    "decision_ask" => "decision-h-31",
+    "question" => "question-h-32",
+    "routine_proposal" => "routine-prop-h-33"
+  }
+
+  # The session that asked has ended, so only the thread's slug finds it.
+  defp item(kind) do
+    id = @ids[kind]
+    ref = "h-" <> (id |> String.split("-") |> List.last())
+    detail = %{"hold" => %{"ref" => ref, "kind" => kind, "payload" => @payloads[kind]}}
+
+    %{
+      "id" => id,
+      "kind" => kind,
+      "group" => "decide",
+      "title" => "Waits",
+      "who" => "Chat",
+      "session_id" => "an-ended-session",
+      "thread" => @slug,
+      "detail" => detail,
+      "digest" => Remote.digest(detail)
+    }
+  end
+
+  defp annex!(items, reply \\ &Req.Test.json(&1, %{"outcome" => "decided"})) do
+    test = self()
+
+    agents =
+      for {slug, name} <- [{@slug, "Restore test"}, {"another", "Another"}],
+          do: %{
+            "slug" => slug,
+            "name" => name,
+            "session_id" => "s-" <> slug,
+            "presence" => "idle",
+            "open" => true
+          }
+
+    snapshot = Map.merge(FleetStub.snapshot(), %{"waiting" => items, "agents" => agents})
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      case conn.method do
+        "POST" ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          send(test, {:posted, conn.request_path, Jason.decode!(body)})
+          reply.(conn)
+
+        "GET" ->
+          Plug.Conn.send_resp(conn, 503, "")
+      end
+    end)
+  end
+
+  test "a decision shows its words, thread and machine, and is answered in each place", %{
+    conn: conn
+  } do
+    annex!([item("decision_ask")])
+    count = "#act-peer-thread-annex--" <> @slug
+
+    places = [
+      {"/", "#object-peer-annex--decision-ask-h-31", fn _view -> :ok end},
+      {@path, "#object-peer-annex--decision-ask-h-31", fn _view -> :ok end},
+      {"/settings", "#act-object-peer-annex--decision-ask-h-31",
+       &(&1 |> element(count) |> render_click())}
+    ]
+
+    for {path, card, open} <- places do
+      {:ok, view, _html} = live(conn, path)
+      open.(view)
+
+      for words <- ["Old backups", "Delete them, or move them?", "Recommended choice · Move them"],
+          do: assert(has_element?(view, card, words))
+
+      assert has_element?(view, card <> " [data-instance=annex]")
+      assert has_element?(view, "*", "Restore test")
+      view |> element(card <> "-opt-1", "Delete them") |> render_click()
+      render_async(view)
+
+      digest = item("decision_ask")["digest"]
+
+      assert_receive {:posted, "/peer/v1/operator/approvals/decision_ask/decision-h-31",
+                      %{"decision" => "decide", "choice" => "Delete them", "digest" => ^digest}}
+
+      assert has_element?(view, "#toast-info-text", "Decision recorded on annex.")
+    end
+  end
+
+  test "a question and a routine are answered from Home and from the count", %{conn: conn} do
+    annex!([item("question"), item("routine_proposal")])
+    {:ok, home, _html} = live(conn, "/")
+
+    home
+    |> form("#object-peer-annex--question-h-32-form", %{
+      "answers" => %{"0" => %{"pick" => "Blue"}}
+    })
+    |> render_submit()
+
+    render_async(home)
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/question/question-h-32",
+                    %{"decision" => "answer", "answers" => %{"color" => ["Blue"]}}}
+
+    {:ok, view, _html} = live(conn, "/settings")
+    view |> element("#act-peer-thread-annex--" <> @slug, "2") |> render_click()
+    view |> element("#act-object-peer-annex--question-h-32-dismiss") |> render_click()
+    render_async(view)
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/question/question-h-32",
+                    %{"decision" => "dismiss"}}
+
+    view |> element("#act-object-peer-annex--routine-proposal-h-33-approve") |> render_click()
+    render_async(view)
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/routine_proposal/routine-prop-h-33",
+                    %{"decision" => "approve"}}
+
+    refute has_element?(view, "#shell-quick-act-sheet")
+  end
+
+  test "an answer the other machine did not take stays on the page and says why", %{conn: conn} do
+    annex!([item("decision_ask")], &Req.Test.transport_error(&1, :timeout))
+    {:ok, view, _html} = live(conn, @path)
+    card = "#object-peer-annex--decision-ask-h-31"
+    view |> element(card <> "-opt-0") |> render_click()
+    render_async(view)
+    assert has_element?(view, card <> "-note", "annex did not answer.")
+    assert has_element?(view, card <> "-opt-0:not([disabled])")
+
+    Store.update("annex", &%{&1 | status: :offline})
+    {:ok, home, _html} = live(conn, "/")
+    assert has_element?(home, card <> "-opt-0[disabled]")
+    assert has_element?(home, card <> "-note", "once annex answers")
+  end
+
+  test "an older machine's bare decision and a newer machine's unknown kind show without an answer",
+       %{conn: conn} do
+    bare = Map.merge(item("decision_ask"), %{"detail" => nil, "digest" => nil, "thread" => nil})
+    bare = %{bare | "session_id" => "s-" <> @slug}
+
+    vote =
+      Map.merge(item("question"), %{"id" => "vote-h-40", "kind" => "vote", "group" => "elect"})
+
+    annex!([bare, vote])
+
+    assert Enum.map(Remote.rows(), &{&1.kind, Remote.offered(&1)}) == [
+             decision_ask: [],
+             other: []
+           ]
+
+    {:ok, view, _html} = live(conn, @path)
+    assert has_element?(view, "#object-peer-annex--decision-h-31-note", "Update Ontic there")
+    assert has_element?(view, "#object-peer-annex--vote-h-40-note", "Decide this on annex.")
+    assert [%{waiting: 2}] = for(%{slug: @slug} = a <- Remote.agents(), do: a)
+  end
+end

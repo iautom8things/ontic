@@ -659,7 +659,9 @@ defmodule Ontic.Ontology do
 
       write_fn = fn ->
         at = now()
-        prior = standing_facts(node.id, "agreement")
+
+        # End the standing one first. The owner may choose the same words again.
+        ended = for old <- standing_facts(node.id, "agreement"), do: end_agreement(old, at)
 
         fact =
           insert_fact!(%{
@@ -673,10 +675,7 @@ defmodule Ontic.Ontology do
             review: :confirmed
           })
 
-        for old <- prior do
-          ended = end_agreement(old, at)
-          link_successor(ended, fact)
-        end
+        Enum.each(ended, &link_successor(&1, fact))
 
         cite!(fact, sources)
         {:ok, %{node: node, fact: fact, change_id: change.id}}

@@ -238,6 +238,7 @@ defmodule OnticWeb.ObjectComponents do
     doc: "the Waiting on you row id of a peer's hold, whose decisions go to that peer"
 
   attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
@@ -278,7 +279,7 @@ defmodule OnticWeb.ObjectComponents do
         Allow {@words}
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
-          <.instance_tag :if={@instance} id={@id <> "-instance"} name={@instance} />
+          <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
           <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
           <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
@@ -461,6 +462,12 @@ defmodule OnticWeb.ObjectComponents do
   attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
   attr :prefix, :string, default: ""
   attr :link, :string, default: nil, doc: "where they answer it, for a card that only shows it"
+  attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
+  attr :remote, :string, default: nil, doc: "the row id of a peer's hold, whose answer goes there"
+  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
+  attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def question_object(assigns) do
@@ -491,6 +498,8 @@ defmodule OnticWeb.ObjectComponents do
       <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
         {@words}
         <:lamp>
+          <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+          <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
           <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
           <.lamp :if={!@pending?} kind={question_lamp(@hold)}>{question_word(@hold)}</.lamp>
         </:lamp>
@@ -514,84 +523,90 @@ defmodule OnticWeb.ObjectComponents do
           <.form
             for={@form}
             id={@id <> "-form"}
-            phx-submit="answer_question"
+            phx-submit={if(@remote, do: "att_answer", else: "answer_question")}
             phx-target={@events_to}
             phx-hook=".QuestionForm"
+            data-off={to_string(@down)}
             class="grid grid-cols-1 gap-3 px-4 py-3.5"
           >
-            <input type="hidden" name="hold" value={@hold.id} />
+            <input :if={!@remote} type="hidden" name="hold" value={@hold.id} />
+            <input :if={@remote} type="hidden" name="row" value={@remote} />
             <.question_asked id={@id} who={@who} hold={@hold} />
-            <fieldset
-              :for={{q, i} <- @questions}
-              id={"#{@id}-q-#{i}"}
-              data-question
-              data-multiple={q["multiple"] == true}
-              class={["grid min-w-0 gap-2", i > 0 && "border-t border-line pt-3"]}
-            >
-              <legend :if={q["header"] not in [nil, ""]} class="contents">
-                <span class="text-caption font-semibold text-graphite">{q["header"]}</span>
-              </legend>
-              <p class="text-body font-semibold text-ink wrap-anywhere">{q["question"]}</p>
-              <p :if={q["multiple"] == true} class="text-meta text-graphite">Pick any</p>
-              <.choice_list
-                :if={q["options"] not in [nil, []]}
-                id={"#{@id}-q-#{i}-choices"}
-                multiple={q["multiple"] == true}
+            <%!-- What they typed stays while the page around it changes. --%>
+            <div id={@id <> "-fields"} phx-update="ignore" class="grid min-w-0 grid-cols-1 gap-3">
+              <fieldset
+                :for={{q, i} <- @questions}
+                id={"#{@id}-q-#{i}"}
+                data-question
+                data-multiple={q["multiple"] == true}
+                class={["grid min-w-0 gap-2", i > 0 && "border-t border-line pt-3"]}
               >
-                <.radio_card
-                  :for={{option, o} <- Enum.with_index(q["options"])}
-                  id={"#{@id}-q-#{i}-o-#{o}"}
-                  name={
-                    if(q["multiple"] == true,
-                      do: "answers[#{i}][pick][]",
-                      else: "answers[#{i}][pick]"
-                    )
-                  }
-                  value={option["label"]}
-                  label={option["label"]}
-                  description={option["description"]}
+                <legend :if={q["header"] not in [nil, ""]} class="contents">
+                  <span class="text-caption font-semibold text-graphite">{q["header"]}</span>
+                </legend>
+                <p class="text-body font-semibold text-ink wrap-anywhere">{q["question"]}</p>
+                <p :if={q["multiple"] == true} class="text-meta text-graphite">Pick any</p>
+                <.choice_list
+                  :if={q["options"] not in [nil, []]}
+                  id={"#{@id}-q-#{i}-choices"}
                   multiple={q["multiple"] == true}
-                  in_list
-                />
-                <:other
-                  :if={q["other"] == true and q["secret"] != true}
+                >
+                  <.radio_card
+                    :for={{option, o} <- Enum.with_index(q["options"])}
+                    id={"#{@id}-q-#{i}-o-#{o}"}
+                    name={
+                      if(q["multiple"] == true,
+                        do: "answers[#{i}][pick][]",
+                        else: "answers[#{i}][pick]"
+                      )
+                    }
+                    value={option["label"]}
+                    label={option["label"]}
+                    description={option["description"]}
+                    multiple={q["multiple"] == true}
+                    in_list
+                  />
+                  <:other
+                    :if={q["other"] == true and q["secret"] != true}
+                    id={"#{@id}-q-#{i}-other"}
+                    name={"answers[#{i}][other]"}
+                    label={"Your own answer to: " <> q["question"]}
+                  />
+                </.choice_list>
+                <.input
+                  :if={q["options"] in [nil, []] and q["other"] == true and q["secret"] != true}
                   id={"#{@id}-q-#{i}-other"}
                   name={"answers[#{i}][other]"}
-                  label={"Your own answer to: " <> q["question"]}
-                />
-              </.choice_list>
-              <.input
-                :if={q["options"] in [nil, []] and q["other"] == true and q["secret"] != true}
-                id={"#{@id}-q-#{i}-other"}
-                name={"answers[#{i}][other]"}
-                value=""
-                bare
-                autocomplete="off"
-                data-other
-                aria-label={"Your own answer to: " <> q["question"]}
-                placeholder="Your answer"
-              />
-              <%= if q["secret"] == true do %>
-                <.input
-                  id={"#{@id}-q-#{i}-secret"}
-                  type="password"
-                  name={"answers[#{i}][password]"}
                   value=""
-                  size="sm"
                   bare
                   autocomplete="off"
                   data-other
-                  aria-label={"Your answer to: " <> q["question"]}
-                  aria-describedby={"#{@id}-q-#{i}-secret-note"}
+                  aria-label={"Your own answer to: " <> q["question"]}
+                  placeholder="Your answer"
                 />
-                <p id={"#{@id}-q-#{i}-secret-note"} class="text-meta text-graphite">
-                  Goes to the agent only. Ontic does not keep it.
-                </p>
-              <% end %>
-            </fieldset>
+                <%= if q["secret"] == true do %>
+                  <.input
+                    id={"#{@id}-q-#{i}-secret"}
+                    type="password"
+                    name={"answers[#{i}][password]"}
+                    value=""
+                    size="sm"
+                    bare
+                    autocomplete="off"
+                    data-other
+                    aria-label={"Your answer to: " <> q["question"]}
+                    aria-describedby={"#{@id}-q-#{i}-secret-note"}
+                  />
+                  <p id={"#{@id}-q-#{i}-secret-note"} class="text-meta text-graphite">
+                    Goes to the agent only. Ontic does not keep it.
+                  </p>
+                <% end %>
+              </fieldset>
+            </div>
             <p id={@id <> "-reason"} data-reason class="text-meta text-graphite">
               Answer each question to send.
             </p>
+            <.remote_note id={@id <> "-note"} note={@note} />
             <div
               id={@id <> "-controls"}
               class="grid grid-cols-2 gap-2 desk:flex desk:items-center desk:justify-between"
@@ -600,9 +615,9 @@ defmodule OnticWeb.ObjectComponents do
                 id={@id <> "-dismiss"}
                 type="button"
                 intent={:tertiary}
-                phx-click="dismiss_question"
                 phx-target={@events_to}
-                phx-value-hold={@hold.id}
+                {click(@remote, "dismiss", %{"phx-click" => "dismiss_question", "phx-value-hold" => @hold.id})}
+                disabled={@down}
                 class="min-w-0 desk:-ml-3.5"
               >
                 Dismiss
@@ -656,7 +671,7 @@ defmodule OnticWeb.ObjectComponents do
               set.querySelector("input:checked") ||
               [...set.querySelectorAll("[data-other]")].some(f => f.value.trim() !== ""))
             const submit = this.el.querySelector("button[type=submit]")
-            if (submit) submit.disabled = !done
+            if (submit) submit.disabled = !done || this.el.dataset.off === "true"
             const reason = this.el.querySelector("[data-reason]")
             if (reason) reason.hidden = done
           }
@@ -1025,6 +1040,7 @@ defmodule OnticWeb.ObjectComponents do
     doc: "the Waiting on you row id of a peer's hold, whose decisions go to that peer"
 
   attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :session?, :boolean, default: true
@@ -1061,7 +1077,7 @@ defmodule OnticWeb.ObjectComponents do
         <.ref_after ref={@hold.ref} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
-          <.instance_tag :if={@instance} id={@id <> "-instance"} name={@instance} />
+          <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
           <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
           <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
@@ -1366,6 +1382,7 @@ defmodule OnticWeb.ObjectComponents do
     doc: "the Waiting on you row id of a peer's hold, whose decisions go to that peer"
 
   attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
@@ -1393,7 +1410,7 @@ defmodule OnticWeb.ObjectComponents do
         Hold: <span class="wrap-anywhere">{@what}</span> <.ref_after ref={@hold.ref} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
-          <.instance_tag :if={@instance} id={@id <> "-instance"} name={@instance} />
+          <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
           <.lamp :if={@pending?} kind="turn">Your call</.lamp>
           <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
@@ -1469,6 +1486,12 @@ defmodule OnticWeb.ObjectComponents do
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil
   attr :prefix, :string, default: ""
+  attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
+  attr :remote, :string, default: nil, doc: "the row id of a peer's hold, whose answer goes there"
+  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
+  attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def decision_ask_object(assigns) do
@@ -1510,6 +1533,8 @@ defmodule OnticWeb.ObjectComponents do
       <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
         <span class="wrap-anywhere">{@topic}</span> <.ref_after ref={@hold.ref} />
         <:lamp>
+          <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+          <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
           <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Decision</.lamp>
           <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
@@ -1541,6 +1566,7 @@ defmodule OnticWeb.ObjectComponents do
             <strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}
           </li>
         </ul>
+        <.remote_note id={@id <> "-note"} note={@note} />
         <div
           id={@id <> "-controls"}
           class="grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:items-center desk:justify-end"
@@ -1549,9 +1575,9 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-dismiss"}
             type="button"
             intent={:tertiary}
-            phx-click="deny_hold"
             phx-target={@events_to}
-            phx-value-id={@hold.id}
+            {click(@remote, "dismiss", %{"phx-click" => "deny_hold", "phx-value-id" => @hold.id})}
+            disabled={@down}
             class="max-desk:w-full desk:mr-auto"
           >
             Dismiss
@@ -1561,10 +1587,12 @@ defmodule OnticWeb.ObjectComponents do
             id={"#{@id}-opt-#{idx}"}
             type="button"
             intent={if idx == 0, do: :secondary, else: :tertiary}
-            phx-click="answer_decision_ask"
+            phx-click={if(@remote, do: "att_decide", else: "answer_decision_ask")}
             phx-target={@events_to}
             phx-value-id={@hold.id}
+            phx-value-row={@remote}
             phx-value-choice={opt.label}
+            disabled={@down}
             class="max-desk:w-full"
           >
             {opt.label}
@@ -1588,6 +1616,12 @@ defmodule OnticWeb.ObjectComponents do
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil
   attr :prefix, :string, default: ""
+  attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
+  attr :remote, :string, default: nil, doc: "the row id of a peer's hold, whose answer goes there"
+  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
+  attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def routine_proposal_object(assigns) do
@@ -1633,12 +1667,22 @@ defmodule OnticWeb.ObjectComponents do
       <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
         <span class="wrap-anywhere">{@name}</span> <.ref_after ref={@hold.ref} />
         <:lamp>
+          <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+          <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
           <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Routine</.lamp>
           <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
       </.tray>
-      <div :if={@pending? && @command?} class="px-4 py-3.5">
-        <.command_approval id={@id <> "-command"} hold={@hold} who={@who} events_to={@events_to} />
+      <div :if={@pending? && @command?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
+        <.command_approval
+          id={@id <> "-command"}
+          hold={@hold}
+          who={@who}
+          row={@remote}
+          down={@down}
+          events_to={@events_to}
+        />
+        <.remote_note id={@id <> "-note"} note={@note} />
       </div>
       <div :if={@pending? && !@command?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
         <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
@@ -1658,6 +1702,7 @@ defmodule OnticWeb.ObjectComponents do
         >
           {@prompt}
         </p>
+        <.remote_note id={@id <> "-note"} note={@note} />
         <div
           id={@id <> "-controls"}
           class="grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:justify-end"
@@ -1666,9 +1711,9 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-dismiss"}
             type="button"
             intent={:tertiary}
-            phx-click="deny_hold"
             phx-target={@events_to}
-            phx-value-id={@hold.id}
+            {click(@remote, "deny", %{"phx-click" => "deny_hold", "phx-value-id" => @hold.id})}
+            disabled={@down}
             class="max-desk:w-full"
           >
             Dismiss
@@ -1677,9 +1722,9 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-approve"}
             type="button"
             intent={:secondary}
-            phx-click="approve_hold"
             phx-target={@events_to}
-            phx-value-id={@hold.id}
+            {click(@remote, "approve", %{"phx-click" => "approve_hold", "phx-value-id" => @hold.id})}
+            disabled={@down}
             class="max-desk:w-full"
           >
             Approve routine
@@ -2029,6 +2074,7 @@ defmodule OnticWeb.ObjectComponents do
     doc: "the Waiting on you row id of a peer's draft, whose decisions go to that peer"
 
   attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's draft"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
@@ -2061,7 +2107,7 @@ defmodule OnticWeb.ObjectComponents do
         Sign off: {draft_pill(@hold)} <.ref_after ref={@hold.ref} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
-          <.instance_tag :if={@instance} id={@id <> "-instance"} name={@instance} />
+          <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
           <.lamp :if={@view.pending?} kind="turn">Your call</.lamp>
           <.lamp :if={!@view.pending?} kind={settled_lamp(@hold)}>{draft_word(@hold)}</.lamp>
         </:lamp>
@@ -4090,6 +4136,26 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  # Where a peer's object came from: its thread, which opens here, and its machine.
+  attr :id, :string, required: true
+  attr :instance, :string, required: true
+  attr :thread, :map, default: nil
+
+  defp peer_place(assigns) do
+    ~H"""
+    <.link
+      :if={@thread[:name]}
+      id={@id <> "-thread"}
+      navigate={@thread.path}
+      title={@thread.name}
+      class="min-w-0 max-w-48 truncate text-caption font-medium text-graphite hover:text-ink hover:underline"
+    >
+      {@thread.name}
+    </.link>
+    <.instance_tag id={@id <> "-instance"} name={@instance} />
+    """
+  end
+
   # Quiet project attribution beside the machine tag and status lamp in an
   # open approval card's head (STYLE.md: project glyph, never an agent mark).
   attr :id, :string, default: nil
@@ -4121,6 +4187,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :down, :boolean, default: false
   attr :checked, :string, default: nil
   attr :instance, :string, default: nil
+  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
   attr :project, :string, default: nil
   attr :note, :string, default: nil
   attr :fold, :boolean, default: false, doc: "its title folds it back into its index row"
@@ -4151,7 +4218,7 @@ defmodule OnticWeb.ObjectComponents do
       <:lamp>
         <.checked_age :if={@checked} id={@id} age={@checked} />
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
-        <.instance_tag :if={@instance} id={@id <> "-instance"} name={@instance} />
+        <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
         <.lamp :if={@high?} kind="stuck" id={@id <> "-risk"}>Production</.lamp>
         <.lamp kind="turn">Your call</.lamp>
       </:lamp>
@@ -4283,6 +4350,7 @@ defmodule OnticWeb.ObjectComponents do
       down={@off?}
       remote={@row.id}
       instance={@instance}
+      thread={@row.data[:thread]}
       project={@project}
       note={@note}
       events_to={@events_to}
@@ -4303,6 +4371,7 @@ defmodule OnticWeb.ObjectComponents do
       down={@off?}
       remote={@row.id}
       instance={@instance}
+      thread={@row.data[:thread]}
       project={@project}
       note={@note}
       events_to={@events_to}
@@ -4324,6 +4393,70 @@ defmodule OnticWeb.ObjectComponents do
       down={@off?}
       remote={@row.id}
       instance={@instance}
+      thread={@row.data[:thread]}
+      project={@project}
+      note={@note}
+      events_to={@events_to}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def remote_object(%{row: %Row{kind: :question, data: %{hold: %Hold{}}}} = assigns) do
+    assigns = remote_assigns(assigns)
+
+    ~H"""
+    <.question_object
+      hold={@row.data.hold}
+      who={@row.who[:name] || "An agent"}
+      pick={@row.who[:pick]}
+      prefix={@prefix}
+      down={@off?}
+      remote={@row.id}
+      instance={@instance}
+      thread={@row.data[:thread]}
+      project={@project}
+      note={@note}
+      events_to={@events_to}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def remote_object(%{row: %Row{kind: :decision_ask, data: %{hold: %Hold{}}}} = assigns) do
+    assigns = remote_assigns(assigns)
+
+    ~H"""
+    <.decision_ask_object
+      hold={@row.data.hold}
+      who={@row.who[:name] || "An agent"}
+      pick={@row.who[:pick]}
+      prefix={@prefix}
+      down={@off?}
+      remote={@row.id}
+      instance={@instance}
+      thread={@row.data[:thread]}
+      project={@project}
+      note={@note}
+      events_to={@events_to}
+      fold={@fold && @row.id}
+    />
+    """
+  end
+
+  def remote_object(%{row: %Row{kind: :routine_proposal, data: %{hold: %Hold{}}}} = assigns) do
+    assigns = remote_assigns(assigns)
+
+    ~H"""
+    <.routine_proposal_object
+      hold={@row.data.hold}
+      who={@row.who[:name] || "An agent"}
+      pick={@row.who[:pick]}
+      prefix={@prefix}
+      down={@off?}
+      remote={@row.id}
+      instance={@instance}
+      thread={@row.data[:thread]}
       project={@project}
       note={@note}
       events_to={@events_to}
@@ -4345,6 +4478,7 @@ defmodule OnticWeb.ObjectComponents do
       disabled={@off?}
       remote={@row.id}
       instance={@instance}
+      thread={@row.data[:thread]}
       project={@project}
       note={@note}
       events_to={@events_to}
@@ -4364,6 +4498,7 @@ defmodule OnticWeb.ObjectComponents do
       name={@name}
       down={@off?}
       instance={@instance}
+      thread={@row.data[:thread]}
       project={@project}
       note={@note}
       events_to={@events_to}
@@ -4388,7 +4523,8 @@ defmodule OnticWeb.ObjectComponents do
         id: assigns.within <> "object-" <> row.id,
         meta: meta,
         project_label: assigns.project || meta[:project_slug],
-        note: assigns.note || if(row.data.blind?, do: "Decide this on #{row.data.instance}."),
+        thread: row.data[:thread],
+        note: assigns.note || if(row.data.blind?, do: blind_note(row)),
         buttons: buttons,
         opens: remote_open(row, meta, buttons != [] and not assigns.off?)
       )
@@ -4399,7 +4535,7 @@ defmodule OnticWeb.ObjectComponents do
       <:title><.object_title id={@id} row={@row} fold={@fold} ref={@meta[:ref]} /></:title>
       <:lamp>
         <.project_tag :if={@project_label} id={@id <> "-project"} name={@project_label} />
-        <.instance_tag name={@instance} id={@id <> "-instance"} />
+        <.peer_place id={@id} instance={@instance} thread={@thread} />
         <.lamp :if={not @off?} kind="turn">Your call</.lamp>
       </:lamp>
       <:body>
@@ -4456,6 +4592,13 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  # An older release sends some kinds bare and takes no answer to them.
+  defp blind_note(%Row{kind: kind, data: %{instance: instance}})
+       when kind in [:decision_ask, :routine_proposal],
+       do: "Answer this on #{instance}. Update Ontic there to answer it from here."
+
+  defp blind_note(%Row{data: %{instance: instance}}), do: "Decide this on #{instance}."
+
   # Settling a change keeps it; settling anything else only says they read it.
   defp remote_label(:agent_changed, "settle", _label), do: "Keep the change"
   defp remote_label(_kind, _decision, label), do: label
@@ -4464,7 +4607,7 @@ defmodule OnticWeb.ObjectComponents do
   # Slack, a question or a quota-ended turn in its thread on that machine,
   # an item in its project there, else the machine on /instances. A row
   # whose decisions it can take now needs no link to its machine.
-  defp remote_open(%Row{kind: kind, data: %{instance: instance}}, meta, acts?) do
+  defp remote_open(%Row{kind: kind, data: %{instance: instance}} = row, meta, acts?) do
     on = "Open on " <> instance
 
     cond do
@@ -4473,6 +4616,9 @@ defmodule OnticWeb.ObjectComponents do
 
       kind == :slack and meta[:link] ->
         %{label: "Open in Slack", to: meta.link, external?: true}
+
+      not acts? and match?(%{}, row.data[:thread]) ->
+        %{label: on, to: row.data.thread.path, external?: false}
 
       kind in [:question, :quota] and meta[:chat_slug] ->
         %{label: on, to: Remote.thread_path(instance, meta.chat_slug), external?: false}
@@ -4561,7 +4707,9 @@ defmodule OnticWeb.ObjectComponents do
         >
           {render_slot(@inner_block)}
         </b>
-        <span class="flex shrink-0 items-center gap-2">{render_slot(@lamp)}</span>
+        <span class="flex max-w-full flex-wrap items-center gap-2 desk:shrink-0 desk:flex-nowrap">
+          {render_slot(@lamp)}
+        </span>
       </div>
     </header>
     """

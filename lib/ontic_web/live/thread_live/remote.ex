@@ -71,7 +71,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   @backoff [1_000, 2_000, 5_000, 15_000, 30_000]
 
   # The waiting items that stand in a thread where their call ran.
-  @inline ~w(ask tool_hold cross_domain field_change draft)a
+  @inline ~w(ask tool_hold cross_domain field_change draft question decision_ask
+             routine_proposal other)a
 
   ## The machine that runs the thread
 
@@ -1013,15 +1014,17 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @doc """
   The waiting items of the peer that stand in this thread: the asks,
-  holds and sign-offs from the snapshot that its session raised, each
-  drawn as its object. The session decides, never the name: a worker's
+  questions, decisions, routines, holds and sign-offs from the snapshot that
+  came from it, each drawn as its object. The thread the item names decides, or
+  the session for a machine that names none, never the agent's name: a worker's
   hold reads "The bw-ev4 worker" and a project thread's its PM's name.
   """
   @spec holds(Attention.t() | nil, map()) :: [Row.t()]
-  def holds(%{rows: rows}, %{instance: instance, session_id: id}) when is_binary(id) do
-    for %Row{source: :peer, kind: kind, data: %{instance: ^instance, session_id: ^id}} = row <-
-          rows,
+  def holds(%{rows: rows}, %{instance: instance} = remote) do
+    for %Row{source: :peer, kind: kind, data: %{instance: ^instance} = data} = row <- rows,
         kind in @inline,
+        data[:thread][:slug] == remote.slug or
+          (is_binary(remote.session_id) and data.session_id == remote.session_id),
         do: row
   end
 
@@ -1197,7 +1200,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               <div :if={@holds != []} id="remote-holds" class="grid gap-3 pt-(--o-gap-block)">
                 <.home_object
                   :for={row <- @holds}
-                  row={row}
+                  row={%{row | data: Map.delete(row.data, :thread)}}
                   open
                   name={@home_names[row.id]}
                   decision={

@@ -9,7 +9,8 @@ defmodule OnticWeb.Peer.OperatorController do
   Waiting on you row `id` of `kind` here, through the same public calls
   Home's taps make, with the ledger actor `{:owner, "peer:<name>"}`. The
   body carries `idempotency_key`, `decision`, and as the decision needs
-  them `scope` (`once` or `session`), `note`, `confirm` (the short name a
+  them `answers` (a question's), `choice` (one of a decision ask's options),
+  `run_now` (a proposed command's), `scope` (`once` or `session`), `note`, `confirm` (the short name a
   high-risk mcpd card asks for), `digest`, `card` and `domain` (a board
   proposal's).
 
@@ -94,7 +95,9 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Runtime
   alias Ontic.Runtime.Inbox
   alias Ontic.Updates.{Machine, Updater}
+  alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.FactComponents
+  alias OnticWeb.ObjectComponents
   alias OnticWeb.Peer.ReadController
   alias OnticWeb.ThreadLive.{Entries, Kept}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
@@ -110,6 +113,10 @@ defmodule OnticWeb.Peer.OperatorController do
   # field change, a question's prompts, and a draft's text.
   @payload_keys ~w(offers soft_limit crosses_project command input cwd sender target owner_target sender_domain target_domain text
                    field to table body kind questions)
+
+  @decision_keys ~w(topic question options recommendation impact project_slug)
+  @routine_keys ~w(runs name reason prompt cron cadence delivery agent_id agent_name script folder
+                   environment instruction time_limit_minutes retries retry_minutes)
 
   # What a peer's object draws of an mcpd card, with mcpd's digest of it.
   @card_keys ~w(id digest risk short_name label reason body editor mount tool target
@@ -975,6 +982,8 @@ defmodule OnticWeb.Peer.OperatorController do
   defp settled("ask-" <> ref), do: hold_settled(ref)
   defp settled("cross-" <> ref), do: hold_settled(ref)
   defp settled("question-" <> ref), do: hold_settled(ref)
+  defp settled("decision-" <> ref), do: hold_settled(ref)
+  defp settled("routine-prop-" <> ref), do: hold_settled(ref)
 
   defp settled("item-" <> id) do
     case Ecto.UUID.cast(id) do
@@ -1067,7 +1076,14 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   def detail(%Row{kind: kind, data: %{hold: %Hold{} = hold}})
-      when kind in [:ask, :cross_domain, :tool_hold, :field_change],
+      when kind in [
+             :ask,
+             :cross_domain,
+             :tool_hold,
+             :field_change,
+             :decision_ask,
+             :routine_proposal
+           ],
       do: %{"hold" => hold_json(hold)}
 
   def detail(%Row{kind: :card, data: %{card: %{} = card}}),
@@ -1120,6 +1136,8 @@ defmodule OnticWeb.Peer.OperatorController do
       when kind in [:update_approval, :update_failed],
       do: update |> Jason.encode!() |> Jason.decode!()
 
+  def detail(%Row{data: %{hold: %Hold{} = hold}}), do: %{"hold" => hold_json(hold)}
+
   def detail(_row), do: nil
 
   defp compact(map), do: Map.reject(map, fn {_key, value} -> value in [nil, false] end)
@@ -1131,10 +1149,14 @@ defmodule OnticWeb.Peer.OperatorController do
       "tool" => hold.tool,
       "target" => hold.target,
       "class" => hold.class && to_string(hold.class),
-      "payload" => Map.take(hold.payload || %{}, @payload_keys),
+      "payload" => Map.take(hold.payload || %{}, payload_keys(hold.kind)),
       "inserted_at" => hold.inserted_at && DateTime.to_iso8601(hold.inserted_at)
     }
   end
+
+  defp payload_keys(:decision_ask), do: @decision_keys
+  defp payload_keys(:routine_proposal), do: @routine_keys
+  defp payload_keys(_kind), do: @payload_keys
 
   defp fact_json(fact) do
     %{
@@ -1180,6 +1202,24 @@ defmodule OnticWeb.Peer.OperatorController do
           %{} = answers -> Holds.answer_question(actor, hold.ref, answers)
           _missing -> {:error, :unanswered}
         end
+    end
+  end
+
+  defp run(%Row{kind: :decision_ask, data: %{hold: hold}}, "decide", actor, _peer, params) do
+    options = ThreadTrustComponents.normalize_decision_options(hold.payload["options"])
+
+    if Enum.any?(options, &(&1.label == params["choice"])),
+      do: Holds.answer_decision(hold.ref, params["choice"], params["note"], actor: actor),
+      else: {:error, :wrong_decision}
+  end
+
+  defp run(%Row{kind: :decision_ask, data: %{hold: hold}}, "dismiss", actor, _peer, params),
+    do: Holds.deny(actor, hold.ref, params["note"])
+
+  defp run(%Row{kind: :routine_proposal, data: %{hold: hold}}, decision, actor, _peer, params) do
+    case decision do
+      "deny" -> Holds.deny(actor, hold.ref, params["note"])
+      "approve" -> Holds.approve(actor, hold.ref, run_now: params["run_now"] == true)
     end
   end
 
@@ -1255,6 +1295,9 @@ defmodule OnticWeb.Peer.OperatorController do
   defp outcome({:error, {:refused, text}}) when is_binary(text), do: {409, %{error: text}}
   defp outcome({:error, {:refused, _code, text}}), do: {409, %{error: "mcpd refused it: #{text}"}}
   defp outcome({:error, {:failing, text}}), do: {409, %{error: "mcpd did not answer: #{text}"}}
+
+  defp outcome({:error, %Ecto.Changeset{} = changeset}),
+    do: {409, %{error: ObjectComponents.approval_failed(changeset)}}
 
   defp outcome({:error, :draining}),
     do: {409, %{error: "Ontic is updating. Try again after the update."}}

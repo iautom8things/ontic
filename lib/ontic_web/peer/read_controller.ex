@@ -200,7 +200,8 @@ defmodule OnticWeb.Peer.ReadController do
   @doc """
   Fits `snapshot` under `max` bytes of JSON. Waiting items always stay.
   Finished workers go first, oldest first, then the other workers, then
-  agents, each counted under `truncated`.
+  agents, each counted under `truncated`. If that is not enough, the largest
+  details of waiting items go, and those items are decided here.
   """
   @spec fit(map(), pos_integer()) :: map()
   def fit(snapshot, max) do
@@ -212,7 +213,28 @@ defmodule OnticWeb.Peer.ReadController do
     |> shrink("pr_watches", max)
     |> shrink("flows", max)
     |> shrink("agents", max)
+    |> drop_details(max)
   end
+
+  defp drop_details(snapshot, max) do
+    largest = Enum.max_by(snapshot["waiting"], &detail_size/1, fn -> nil end)
+
+    if largest == nil or detail_size(largest) == 0 or
+         byte_size(Jason.encode!(snapshot)) <= max do
+      snapshot
+    else
+      bare = %{largest | "detail" => nil, "digest" => nil}
+
+      snapshot
+      |> Map.update!("waiting", fn items ->
+        Enum.map(items, &if(&1["id"] == largest["id"], do: bare, else: &1))
+      end)
+      |> drop_details(max)
+    end
+  end
+
+  defp detail_size(%{"detail" => %{} = detail}), do: detail |> Jason.encode!() |> byte_size()
+  defp detail_size(_item), do: 0
 
   defp shrink(snapshot, field, max) do
     list = Map.get(snapshot, field)
@@ -265,6 +287,7 @@ defmodule OnticWeb.Peer.ReadController do
       "at" => row.at,
       "who" => row.who[:name],
       "session_id" => row_session(row),
+      "thread" => row_thread(row),
       "mark" => pick_json(row.who[:pick]),
       "detail" => detail,
       "digest" => detail && Remote.digest(detail)
@@ -276,6 +299,11 @@ defmodule OnticWeb.Peer.ReadController do
   defp row_session(%{data: %{hold: %{session_id: id}}}), do: id
   defp row_session(%{data: %{item: %{refs: %{"session_id" => id}}}}), do: id
   defp row_session(_row), do: nil
+
+  # The slug of the thread a hold came from. A decision outlives the session that
+  # asked for it, so the session alone does not find its thread.
+  defp row_thread(%{data: %{hold: %{}, path: "/chat/" <> slug}}), do: slug
+  defp row_thread(_row), do: nil
 
   # An agent's stable key and its domain: a worker's agent takes its
   # worker's, the others their lookup's.
@@ -832,6 +860,11 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   defp local_change?({:attention, _}), do: true
+
+  # A hold that opens or settles says nothing but this.
+  defp local_change?({:ledger_changed, %{tables: tables}}),
+    do: "holds" in tables or "pending_items" in tables
+
   defp local_change?({:thread_changed, _}), do: true
   defp local_change?({:workers, :activity, _}), do: true
   defp local_change?({:host_catalog, :updated}), do: true

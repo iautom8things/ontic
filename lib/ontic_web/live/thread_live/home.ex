@@ -1417,8 +1417,16 @@ defmodule OnticWeb.ThreadLive.Home do
   defp act("att_remote", %Row{source: :peer} = row, %{"decision" => decision}, socket),
     do: remote(socket, row, decision)
 
-  defp act("att_approve", %Row{source: :peer} = row, _params, socket),
-    do: remote(socket, row, "approve")
+  defp act("att_approve", %Row{source: :peer} = row, params, socket),
+    do: remote(socket, row, "approve", ObjectComponents.approval_opts(params))
+
+  defp act("att_decide", %Row{source: :peer} = row, %{"choice" => choice}, socket),
+    do: remote(socket, row, "decide", choice: choice)
+
+  defp act("att_answer", %Row{source: :peer, data: %{hold: hold}} = row, params, socket) do
+    answers = ObjectComponents.question_answers(hold, params["answers"])
+    remote(socket, row, "answer", answers: answers)
+  end
 
   defp act("att_deny", %Row{source: :peer} = row, _params, socket),
     do: remote(socket, row, "deny")
@@ -1775,7 +1783,9 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp in_scope?(_assigns, _row), do: false
 
-  defp remote(%{assigns: %{attention: state}} = socket, %Row{data: data} = row, decision) do
+  defp remote(socket, row, decision, answer \\ [])
+
+  defp remote(%{assigns: %{attention: state}} = socket, %Row{data: data} = row, decision, answer) do
     instance = data.instance
 
     cond do
@@ -1791,6 +1801,8 @@ defmodule OnticWeb.ThreadLive.Home do
           confirm: socket.assigns.home_names[row.id],
           digest: data.digest
         ]
+
+        opts = opts ++ answer
 
         ref = make_ref()
         key = {:decision, ref, row.id, instance, decision}
@@ -1888,6 +1900,9 @@ defmodule OnticWeb.ThreadLive.Home do
   def remote_text("mark_handled", instance), do: "Marked handled on #{instance}."
   def remote_text("settle", instance), do: "Settled on #{instance}."
   def remote_text("restore", instance), do: "Restored on #{instance}."
+  def remote_text("decide", instance), do: "Decision recorded on #{instance}."
+  def remote_text("answer", instance), do: "Answers sent to #{instance}."
+  def remote_text("dismiss", instance), do: "Dismissed on #{instance}."
   def remote_text(_approve, instance), do: "Approved on #{instance}."
 
   # Keeps the machine's rows on screen with their buttons off.
@@ -2026,6 +2041,7 @@ defmodule OnticWeb.ThreadLive.Home do
   def message(:short_name), do: "Type the target's short name first."
   def message(:not_ready), do: "mcpd is not ready yet. Try again in a moment."
   def message({:decided, status}), do: "Already #{status}. Nothing changed."
+  def message(:decided), do: "Already decided elsewhere. Nothing changed."
   def message(:settled), do: "Already settled. Nothing changed."
   def message(:changed_since), do: "It changed after you acted, so Undo did nothing."
   def message(:stale_evidence), do: "The source changed or is unavailable. Nothing was added."
@@ -2684,6 +2700,12 @@ defmodule OnticWeb.ThreadLive.Home do
           name="hero-chevron-down-micro"
           class="inline-block size-3.5 align-middle text-icon group-hover:text-ink"
         />
+      </span>
+      <span
+        :if={@row.data[:thread][:name]}
+        class="max-w-48 truncate text-caption text-graphite max-desk:hidden"
+      >
+        {@row.data.thread.name}
       </span>
       <.instance_tag :if={@row.source == :peer} name={@row.data.instance} class="shrink-0" />
       <.icon

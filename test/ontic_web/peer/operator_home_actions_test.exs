@@ -8,7 +8,7 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Attention, FleetStub, Ledger, Pending, Repo}
+  alias Ontic.{Attention, FleetStub, Holds, Ledger, Pending, Repo}
   alias Ontic.Fleet.Remote
   alias Ontic.Pending.Item
   alias Ontic.Projects.Project
@@ -253,5 +253,89 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
            ) == %{"outcome" => "decided"}
 
     assert Ontic.Holds.get(hold2.ref).status == :denied
+  end
+
+  describe "a decision and a routine from a thread here" do
+    setup do
+      Ontic.ToolsHelpers.clean_secrets(%{})
+      s = Ontic.ToolsHelpers.seed!()
+      session = Ontic.ToolsHelpers.session!(s.pm)
+
+      %{
+        row: %{agent_id: s.pm.id, session_id: session.id, project_id: s.triage.id, turn: 1},
+        pm: s.pm
+      }
+    end
+
+    @tag spec: "ontic.attention.remote_approvals"
+    test "one choice on offer settles the decision once, and the snapshot names its thread", %{
+      row: row
+    } do
+      ask = fn ->
+        {:ok, hold} =
+          Holds.open_decision_ask(row, %{
+            topic: "Old backups",
+            question: "Delete them?",
+            options: [%{"label" => "Move them"}, %{"label" => "Delete them"}]
+          })
+
+        "decision-" <> hold.ref
+      end
+
+      id = ask.()
+      [sent] = for %{"id" => ^id} = w <- ReadController.build_snapshot()["waiting"], do: w
+      assert sent["thread"] == "triage-pm"
+      assert sent["detail"]["hold"]["payload"]["question"] == "Delete them?"
+
+      answer = Map.put(body(id, "decide"), "choice", "Burn them")
+      assert json_response(send_decision("decision_ask", id, answer), 422)
+
+      stale = %{answer | "choice" => "Move them", "digest" => "another"}
+      assert json_response(send_decision("decision_ask", id, stale), 409)["error"] =~ "changed"
+
+      answer = %{answer | "choice" => "Move them", "idempotency_key" => "first"}
+      assert json_response(send_decision("decision_ask", id, answer), 200)["outcome"] == "decided"
+
+      late = %{answer | "choice" => "Delete them", "idempotency_key" => "second"}
+      assert json_response(send_decision("decision_ask", id, late), 200)["outcome"] == "already"
+      "decision-" <> ref = id
+
+      assert %{status: :approved, payload: %{"decision" => %{"choice" => "Move them"}}} =
+               Holds.get(ref)
+
+      # Asked again, the same choice records again.
+      id = ask.()
+      again = Map.put(body(id, "decide"), "choice", "Move them")
+      assert json_response(send_decision("decision_ask", id, again), 200)["outcome"] == "decided"
+    end
+
+    @tag spec: "ontic.attention.remote_approvals"
+    test "Approve makes the routine once", %{row: row, pm: pm} do
+      {:ok, hold} =
+        Holds.open_routine_proposal(row, %{
+          target_agent: pm,
+          name: "Check the backup",
+          prompt: "Compare the row counts.",
+          cron: "0 7 * * *",
+          cadence: "every day at 07:00",
+          delivery: "own_thread"
+        })
+
+      id = "routine-prop-" <> hold.ref
+
+      for {key, outcome} <- [{"a", "decided"}, {"b", "already"}] do
+        body =
+          Map.put(
+            if(key == "a", do: body(id, "approve"), else: %{"decision" => "approve"}),
+            "idempotency_key",
+            key
+          )
+
+        assert json_response(send_decision("routine_proposal", id, body), 200)["outcome"] ==
+                 outcome
+      end
+
+      assert [_one] = for(s <- Ontic.Schedules.list(), s.name == "Check the backup", do: s)
+    end
   end
 end
