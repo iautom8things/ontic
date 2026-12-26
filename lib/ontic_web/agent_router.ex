@@ -93,6 +93,9 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/pr_watches/stop", OperatorController, :pr_watch_stop
     post "/operator/pr_watches/watch", OperatorController, :pr_watch_start, log: false
 
+    # The updates of this machine from another one (ontic.web.shell.req.linked_updates).
+    post "/operator/updates", OperatorController, :update
+
     # The owner's live threads from another machine (ontic.web.threads.req.remote_thread):
     # a page, the live stream, and their sends, stops and permission picks.
     # Message text stays out of the request log.

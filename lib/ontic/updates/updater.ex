@@ -48,6 +48,18 @@ defmodule Ontic.Updates.Updater do
     with {:ok, _output} <- action |> words() |> call(), do: :ok
   end
 
+  @doc "The action a page or another machine names, or nil for a word nobody offers."
+  @spec action(term(), term()) :: action() | nil
+  def action("approve", commit) when is_binary(commit),
+    do: if(commit =~ @commit, do: {:approve, commit})
+
+  def action("pause", _commit), do: {:pause, 24}
+
+  def action(word, _commit) when is_binary(word),
+    do: Enum.find([:now, :check, :back, :resume, :on], &(Atom.to_string(&1) == word))
+
+  def action(_word, _commit), do: nil
+
   defp words({:approve, commit}), do: ["approve", commit]
   defp words({:pause, hours}), do: ["pause", Integer.to_string(hours)]
   defp words(action), do: [Atom.to_string(action)]

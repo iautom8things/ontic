@@ -3844,7 +3844,7 @@ defmodule OnticWeb.ObjectComponents do
   end
 
   def home_object(%{row: %Row{kind: :update_approval, data: data}} = assigns) do
-    assigns = assign(assigns, id: "object-" <> assigns.row.id, waiting: data.waiting)
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, waiting: data.update.waiting)
 
     ~H"""
     <.object_card id={@id} raised data-kind={@row.kind}>
@@ -3875,7 +3875,7 @@ defmodule OnticWeb.ObjectComponents do
   end
 
   def home_object(%{row: %Row{kind: :update_failed, data: data}} = assigns) do
-    assigns = assign(assigns, id: "object-" <> assigns.row.id, last: data.last, runs: data.runs)
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, update: data.update)
 
     ~H"""
     <.object_card id={@id} raised data-kind={@row.kind}>
@@ -3885,23 +3885,7 @@ defmodule OnticWeb.ObjectComponents do
         <.lamp kind="stuck">Failed</.lamp>
       </:lamp>
       <:body>
-        <.failure
-          id={@id <> "-failure"}
-          failure={
-            Ontic.Diagnose.failure(
-              what: "Updating Ontic",
-              error: @last.text,
-              at: @last.at,
-              modules: ["Ontic.Updates.Updater"],
-              page: "/instances"
-            )
-          }
-        >
-          {@last.text || "The updater gave no reason."}
-        </.failure>
-        <p id={@id <> "-runs"} class="text-body-sm text-ink-2">
-          Ontic {@runs} runs now. The update failed {Stamp.at(@last.at)}.
-        </p>
+        <UpdateComponents.failed_update id={@id} update={@update} />
       </:body>
       <:actions id={@id <> "-machines"} intent={:secondary} navigate="/instances">
         Open machines
@@ -4282,7 +4266,7 @@ defmodule OnticWeb.ObjectComponents do
 
   # The decisions a peer's object offers, in the order they draw: the
   # bordered ones first, the irreversible one last.
-  @remote_home_kinds ~w(bw slack question quota conflict agent_changed note handover)a
+  @remote_home_kinds ~w(bw slack question quota conflict agent_changed note handover update_approval update_failed)a
 
   @remote_buttons [
     {"deny", "Deny", :secondary},
@@ -4469,6 +4453,17 @@ defmodule OnticWeb.ObjectComponents do
         >
           {@meta.path}
         </p>
+        <UpdateComponents.changed_files
+          :if={@row.kind == :update_approval and @row.data[:update]}
+          id={@id <> "-files"}
+          waiting={@row.data.update.waiting}
+        />
+        <UpdateComponents.failed_update
+          :if={@row.kind == :update_failed and @row.data[:update]}
+          id={@id}
+          update={@row.data.update}
+          machine={@instance}
+        />
         <.remote_note id={@id <> "-note"} note={@note} />
       </:body>
       <:actions

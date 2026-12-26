@@ -7,10 +7,12 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
   @moduletag :web_platform
 
   import Ecto.Query, only: [from: 2]
+  import Ontic.RuntimeCase, only: [eventually: 1]
 
-  alias Ontic.{Agents, Attention, FleetStub, Holds, Ledger, NativeRestore, Repo}
+  alias Ontic.{Agents, Attention, FleetStub, Holds, Ledger, NativeRestore, Repo, UpdaterStub}
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.Hold
+  alias Ontic.Updates.Machine
   alias OnticWeb.Peer.{OperatorController, ReadController}
 
   setup do
@@ -308,5 +310,81 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
 
     assert unauth_conn.status == 401
     assert unauth_conn.halted
+  end
+
+  describe "this machine's updates" do
+    setup do
+      dir = UpdaterStub.install!(Map.merge(UpdaterStub.approval(), UpdaterStub.failure()))
+      assert eventually(fn -> Machine.status() != nil end)
+      %{dir: dir}
+    end
+
+    defp ask_updater(path, body, key \\ "operator-key") do
+      conn = send_decision(key, "/peer/v1/operator" <> path, body)
+      {conn.status, Jason.decode!(conn.resp_body)}
+    end
+
+    # This machine as the other one keeps it, after the trip through JSON.
+    defp updating_peer do
+      snapshot = ReadController.build_snapshot() |> Jason.encode!() |> Jason.decode!()
+
+      %{
+        enabled: true,
+        name: "annex",
+        status: :online,
+        allowed_domains: [:personal],
+        snapshot: snapshot
+      }
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_updates"
+    test "the snapshot carries what the updater says, and only the operator key asks it", %{
+      dir: dir
+    } do
+      assert Remote.updates(updating_peer()) == Machine.status()
+      assert {403, _} = ask_updater("/updates", %{ask: "now"}, "personal-key")
+      assert {422, _} = ask_updater("/updates", %{ask: "status"})
+      assert {422, _} = ask_updater("/updates", %{ask: "approve", commit: "--now"})
+
+      assert {409, %{"error" => text}} =
+               ask_updater("/updates", %{ask: "approve", commit: String.duplicate("d", 40)})
+
+      assert text =~ "Another build waits now."
+      assert UpdaterStub.asked(dir) == []
+
+      assert {200, %{"runs" => %{"version" => "0.2.50"}}} =
+               ask_updater("/updates", %{ask: "pause"})
+
+      assert UpdaterStub.asked(dir) == ["pause 24"]
+    end
+
+    @tag spec: ["ontic.attention.machine_updates", "ontic.web.shell.req.linked_updates"]
+    test "Home there approves the build that waits here and clears the failure", %{dir: dir} do
+      rows = Map.new(Remote.rows([updating_peer()]), &{&1.kind, &1})
+      approval = rows.update_approval
+      assert approval.data.update.waiting.files == ["bin/ontic-fetch", "packaging/build.py"]
+      assert Remote.offered(approval) == ["approve"]
+      assert Remote.offered(rows.update_failed) == ["mark_handled"]
+
+      decide = fn row, decision ->
+        ask_updater("/approvals/#{row.kind}/#{row.data.remote_id}", %{
+          idempotency_key: Ecto.UUID.generate(),
+          decision: decision,
+          digest: row.data.digest
+        })
+      end
+
+      assert {200, %{"outcome" => "decided"}} = decide.(rows.update_failed, "mark_handled")
+      UpdaterStub.says!(dir, "approve", %{work: "waiting"})
+      assert {200, %{"outcome" => "decided"}} = decide.(approval, "approve")
+      assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()]
+      assert {410, _} = decide.(approval, "approve")
+
+      assert Enum.filter(
+               Remote.rows([updating_peer()]),
+               &(&1.kind in [:update_approval, :update_failed])
+             ) ==
+               []
+    end
   end
 end

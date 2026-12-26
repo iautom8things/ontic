@@ -1729,8 +1729,8 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp act("att_approve", %Row{kind: :update_approval, data: %{waiting: w}}, _params, socket) do
-    action = {:approve, w.commit}
+  defp act("att_approve", %Row{kind: :update_approval, data: %{update: update}}, _params, socket) do
+    action = {:approve, update.waiting.commit}
 
     case Ontic.Updates.Machine.run(action) do
       {:ok, _status} ->

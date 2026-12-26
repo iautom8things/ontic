@@ -124,4 +124,42 @@ defmodule OnticWeb.MachineUpdatesTest do
     view |> element("#object-#{failed}-dismiss") |> render_click()
     refute has_element?(view, "#waiting-row-" <> failed)
   end
+
+  @tag spec: "ontic.web.shell.req.linked_updates"
+  test "a linked machine has the same row, and its buttons ask that machine", %{conn: conn} do
+    Ontic.FleetStub.use_stub!()
+    test = self()
+
+    updates =
+      UpdaterStub.approval()
+      |> Map.merge(%{
+        runs: %{version: "0.2.50", commit: "b"},
+        back: %{version: "0.2.49", commit: "c"}
+      })
+      |> Map.put(:automatic, "on")
+
+    Ontic.FleetStub.online!("annex", %{"updates" => updates}, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {conn.request_path, Jason.decode!(body)})
+      Req.Test.json(conn, updates)
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    render_async(view)
+    refute has_element?(view, "#machine-update")
+    assert has_element?(view, "#peer-update-annex-lamp", "Needs your approval")
+    view |> element("#peer-update-annex-approve") |> render_click()
+    assert_receive {"/peer/v1/operator/updates", %{"ask" => "approve", "commit" => commit}}
+    assert commit == UpdaterStub.commit()
+    assert render(view) =~ "Approved."
+    view |> element("#peer-update-annex-back") |> render_click()
+    view |> element("#peer-update-annex-back-yes") |> render_click()
+    assert_receive {"/peer/v1/operator/updates", %{"ask" => "back"}}
+
+    # Out of reach, it keeps what it said last and takes no tap.
+    Ontic.Fleet.Store.update("annex", &Map.put(&1, :status, :offline))
+    send(view.pid, {:fleet_changed, "annex", :status})
+    assert has_element?(view, "#peer-update-annex-lamp", "Offline")
+    assert has_element?(view, "#peer-update-annex-pause[disabled]")
+  end
 end

@@ -157,6 +157,7 @@ defmodule OnticWeb.Peer.ReadController do
       "outbox_summary" => outbox_summary,
       "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0},
       "follower" => follower(),
+      "updates" => Ontic.Updates.Machine.status(),
       "capabilities" => %{
         "harnesses" => Instances.enabled_harnesses(),
         "profiles" => profiles,
@@ -722,7 +723,7 @@ defmodule OnticWeb.Peer.ReadController do
   @doc """
   The local topics a peer's event stream follows: attention, threads,
   workers, flows, pull request watches, the host catalog's scans and the CPU
-  load, never `fleet`.
+  load and the updater, never `fleet`.
   """
   @spec local_topics() :: [String.t()]
   def local_topics,
@@ -733,6 +734,7 @@ defmodule OnticWeb.Peer.ReadController do
       HostCatalog.topic(),
       PrWatcher.topic(),
       HostLoad.topic(),
+      Ontic.Updates.topic(),
       Ontic.Env.test_topic("flows")
     ]
 
@@ -819,6 +821,7 @@ defmodule OnticWeb.Peer.ReadController do
   defp local_change?({:pr_watch_polled, _, _}), do: true
   defp local_change?({:flow_changed, _}), do: true
   defp local_change?({:flows, _}), do: true
+  defp local_change?({:machine_update, _}), do: true
   defp local_change?(_other), do: false
 
   defp schedule_flush do

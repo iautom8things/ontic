@@ -9,6 +9,7 @@ defmodule OnticWeb.RemoteObjectTest do
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
   alias Ontic.Fleet.Remote
+  alias Ontic.UpdaterStub
   alias OnticWeb.ObjectComponents
 
   @groups %{
@@ -21,7 +22,9 @@ defmodule OnticWeb.RemoteObjectTest do
     report: "thumbs_up",
     digest: "thumbs_up",
     slack: "slack",
-    quota: "retry"
+    quota: "retry",
+    update_approval: "allow",
+    update_failed: "retry"
   }
 
   defp hold(kind, payload),
@@ -89,7 +92,15 @@ defmodule OnticWeb.RemoteObjectTest do
   defp detail(kind) when kind in [:question, :quota], do: %{"chat_slug" => "triage-pm"}
   defp detail(:agent_changed), do: Map.put(place(), "restore", true)
   defp detail(kind) when kind in [:conflict, :note, :handover], do: place()
+
+  defp detail(:update_approval),
+    do: updater(UpdaterStub.approval())
+
+  defp detail(:update_failed), do: updater(UpdaterStub.failure())
   defp detail(_kind), do: nil
+
+  defp updater(says),
+    do: %{runs: %{commit: "b"}} |> Map.merge(says) |> Jason.encode!() |> Jason.decode!()
 
   defp row(kind, rich?) do
     item = %{

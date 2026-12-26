@@ -37,12 +37,14 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Fleet.{Peer, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.Gate.Normalize
+  alias Ontic.Updates.Updater
 
   @decide_ms to_timeout(second: 5)
   @worker_operate_ms to_timeout(second: 35)
 
   @kinds ~w(draft tool_hold ask question field_change cross_domain card report digest
-            conflict proposal agent_changed note handover bw slack quota)a
+            conflict proposal agent_changed note handover bw slack quota
+            update_approval update_failed)a
   @groups Keyword.keys(Row.groups())
   @presences Presence.values()
   @harnesses [:claude, :codex, :antigravity, :grok]
@@ -63,7 +65,7 @@ defmodule Ontic.Fleet.Remote do
 
   # The kinds whose object draws the peer's detail; without it their
   # decisions stay off.
-  @detailed ~w(ask cross_domain tool_hold field_change draft card question)a
+  @detailed ~w(ask cross_domain tool_hold field_change draft card question update_approval)a
 
   # The decisions a peer takes for each kind of row.
   @decisions %{
@@ -82,7 +84,9 @@ defmodule Ontic.Fleet.Remote do
     quota: ~w(mark_handled),
     note: ~w(settle),
     conflict: ~w(settle),
-    agent_changed: ~w(settle restore)
+    agent_changed: ~w(settle restore),
+    update_approval: ~w(approve),
+    update_failed: ~w(mark_handled)
   }
 
   # The kinds Home settles or opens rather than decides, whose detail says
@@ -275,6 +279,14 @@ defmodule Ontic.Fleet.Remote do
   defp detail(:card, %{"card" => %{"digest" => digest} = card}) when is_binary(digest),
     do: %{card: card}
 
+  defp detail(kind, %{} = detail) when kind in [:update_approval, :update_failed] do
+    case {kind, Updater.parse(detail)} do
+      {:update_approval, {:ok, %{waiting: %{why: :approval}} = update}} -> %{update: update}
+      {:update_failed, {:ok, %{last: %{ok: false}} = update}} -> %{update: update}
+      _malformed -> %{}
+    end
+  end
+
   defp detail(_kind, _detail), do: %{}
 
   # Where a row Home settles opens on its machine, from its detail: a
@@ -371,6 +383,7 @@ defmodule Ontic.Fleet.Remote do
   defp who(_item, "mcpd", _marks), do: %{tile: :mcpd}
   defp who(_item, "bw", _marks), do: %{tile: :ticket}
   defp who(_item, "slack", _marks), do: %{tile: :slack}
+  defp who(%{"kind" => "update_" <> _}, _source, _marks), do: %{tile: :update}
   defp who(_item, _source, _marks), do: %{tile: :person}
 
   # Each stored pick in a snapshot's agents list, by the agent's slug and
@@ -1221,6 +1234,42 @@ defmodule Ontic.Fleet.Remote do
     with {:ok, req} <- Peer.rpc(instance) do
       req
       |> Req.post(url: path, json: body, receive_timeout: @decide_ms)
+      |> answer()
+    end
+  end
+
+  @doc """
+  What the peer's updater says, from its last snapshot
+  (ontic.web.shell.req.linked_updates), or nil from a machine without one.
+  """
+  @spec updates(map()) :: Updater.status() | nil
+  def updates(%{enabled: true, snapshot: %{"updates" => updates}}) do
+    case Updater.parse(updates) do
+      {:ok, status} -> status
+      {:error, _unreadable} -> nil
+    end
+  end
+
+  def updates(_peer), do: nil
+
+  @update_ms to_timeout(second: 15)
+
+  @doc """
+  Asks the updater of the peer `instance` for one of the owner's actions, as
+  `POST /peer/v1/operator/updates`, never retried.
+  """
+  @spec operate_update(String.t(), Updater.action()) :: {:ok, map()} | {:error, term()}
+  def operate_update(instance, action) do
+    body =
+      case action do
+        {:approve, commit} -> %{ask: "approve", commit: commit}
+        {:pause, _hours} -> %{ask: "pause"}
+        word -> %{ask: word}
+      end
+
+    with {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.post(url: "/peer/v1/operator/updates", json: body, receive_timeout: @update_ms)
       |> answer()
     end
   end

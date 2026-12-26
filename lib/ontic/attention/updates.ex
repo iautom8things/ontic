@@ -13,7 +13,7 @@ defmodule Ontic.Attention.Updates do
   def rows(nil), do: []
   def rows(status), do: Enum.reject([approval(status), failure(status)], &is_nil/1)
 
-  defp approval(%{waiting: %{why: :approval} = waiting}) do
+  defp approval(%{waiting: %{why: :approval} = waiting} = status) do
     %Row{
       id: Row.dom_id(["update", waiting.commit]),
       group: :allow,
@@ -21,13 +21,13 @@ defmodule Ontic.Attention.Updates do
       source: :ontic,
       title: "Update to Ontic " <> Updater.name(waiting),
       who: %{tile: :update},
-      data: %{waiting: waiting}
+      data: %{update: Map.take(status, [:runs, :waiting])}
     }
   end
 
   defp approval(_status), do: nil
 
-  defp failure(%{last: %{ok: false} = last, runs: runs}) do
+  defp failure(%{last: %{ok: false} = last, runs: runs} = status) do
     if not QuotaAck.hidden?(key(last), "handled") do
       %Row{
         id: Row.dom_id(["update-failed", DateTime.to_unix(last.at)]),
@@ -38,7 +38,7 @@ defmodule Ontic.Attention.Updates do
         action: :dismiss,
         at: last.at,
         who: %{tile: :update},
-        data: %{last: last, runs: Updater.name(runs)}
+        data: %{update: Map.take(status, [:runs, :last])}
       }
     end
   end
