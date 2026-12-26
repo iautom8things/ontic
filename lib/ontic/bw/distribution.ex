@@ -34,6 +34,8 @@ defmodule Ontic.Bw.Distribution do
 
       run!(dir, "git", ["checkout", "--detach", @revision])
       verify!(dir)
+      # Without it, bw sync drops a ticket that another process writes at the same moment.
+      run!(dir, "git", ["apply", Path.expand("packaging/beadwork-sync.patch")])
       File.mkdir_p!(destination)
       run!(dir, "go", ~w(build -mod=readonly -trimpath -buildvcs=false -o bw ./cmd/bw))
 

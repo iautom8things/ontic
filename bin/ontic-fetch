@@ -31,8 +31,12 @@ BRANCH = "refs/heads/main"
 # The workflow that signs, and the one whose tests have to pass before it runs.
 SIGNER = f"{SOURCE}/.github/workflows/nightly.yml@{BRANCH}"
 CALLER = f"{SOURCE}/.github/workflows/ci.yml@{BRANCH}"
+# The Intel Mac's build is slow, so it has a workflow and releases of its own. That one waits for the same tests.
+INTEL_MAC = "darwin-x86_64"
+INTEL_MAC_CALLER = f"{SOURCE}/.github/workflows/nightly-intel.yml@{BRANCH}"
 # A change in these asks for a person first.
-RELEASE_FILES = (".github/workflows/nightly.yml", ".github/workflows/release.yml", "packaging/",
+RELEASE_FILES = (".github/workflows/nightly.yml", ".github/workflows/nightly-intel.yml",
+                 ".github/workflows/pack.yml", ".github/workflows/release.yml", "packaging/",
                  "bin/ontic", "bin/ontic-bootstrap", "bin/ontic-fetch", "bin/ontic-release",
                  "bin/ontic_bundle.py", "bin/ontic_db.py")
 PROOF = "proof.jsonl"
@@ -79,7 +83,7 @@ def newest(releases, target, database, min_age=0):
     limit = f"{datetime.now(timezone.utc) - timedelta(minutes=min_age):%Y-%m-%dT%H:%M:%SZ}"
     found = []
     for release in releases:
-        match = re.fullmatch(r"v(\d+\.\d+\.(\d+))", release["tag_name"])
+        match = re.fullmatch(rf"v(\d+\.\d+\.(\d+))(?:-{INTEL_MAC})?", release["tag_name"])
         urls = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
         name = f"ontic-{match[1]}-{target}-{database}.tar.gz" if match else None
         young = min_age and not release["draft"] and release["published_at"] > limit
@@ -109,8 +113,9 @@ def proven_commit(result, name, digest):
     certificate = result["signature"]["certificate"]
     names = [s["name"] for s in result["statement"]["subject"] if s["digest"].get("sha256") == digest]
     require(names == [name], f"The proof is for {', '.join(names) or 'another file'}, not for {name}")
+    caller = INTEL_MAC_CALLER if f"-{INTEL_MAC}-" in name else CALLER
     for field, wanted in (("sourceRepositoryURI", SOURCE), ("sourceRepositoryRef", BRANCH),
-                          ("buildSignerURI", SIGNER), ("buildConfigURI", CALLER),
+                          ("buildSignerURI", SIGNER), ("buildConfigURI", caller),
                           ("runnerEnvironment", "github-hosted")):
         require(certificate.get(field) == wanted, f"The proof says {field} {certificate.get(field)}, not {wanted}")
     commit = certificate["sourceRepositoryDigest"]

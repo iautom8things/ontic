@@ -16,8 +16,6 @@ env:
   MIX_ENV: test
   OTP_VERSION: "28.3.1"
   ELIXIR_VERSION: "1.19.5"
-  # A build of main is this and the number of commits on main.
-  LINE: "0.2"
 
 # A private copy of the repository pays for its minutes, so there it runs only by hand.
 jobs:
@@ -201,83 +199,25 @@ jobs:
           --only workers
 
   # Every push to main is also built for the machines that follow it, beside the
-  # tests. This job runs project code, so it has no permissions. The next one
-  # has them and runs none. Neither can turn the tests red.
+  # tests. The Intel Mac is too slow to wait for and has nightly-intel.yml.
   nightly:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
     permissions: {}
-    continue-on-error: true
-    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        # The database is chosen at compile time. Add a line for another pair.
+        # Add a line for another pair.
         include:
           - {target: darwin-arm64, database: sqlite, runner: macos-15}
           - {target: linux-arm64, database: postgres, runner: ubuntu-24.04-arm}
-    runs-on: ${{ matrix.runner }}
-    env:
-      MIX_ENV: prod
-      ONTIC_DB: ${{ matrix.database }}
-      BUILD: ${{ matrix.database == 'sqlite' && '_build/sqlite' || '_build' }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-          filter: blob:none
-      # setup-beam reads the CPU separately from RUNNER_ARCH.
-      - name: Normalize the Ubuntu ARM image name for setup-beam
-        if: runner.os == 'Linux'
-        run: echo "ImageOS=ubuntu24" >> "$GITHUB_ENV"
-      - uses: erlef/setup-beam@fc68ffb90438ef2936bbb3251622353b3dcb2f93 # v1.24.0
-        with:
-          otp-version: ${{ env.OTP_VERSION }}
-          elixir-version: ${{ env.ELIXIR_VERSION }}
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version: "1.26.0"
-          cache: false
-      # A pull request cannot write the cache that main reads.
-      - id: deps
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            deps
-            ${{ env.BUILD }}
-          key: nightly-${{ matrix.target }}-${{ matrix.database }}-otp${{ env.OTP_VERSION }}-ex${{ env.ELIXIR_VERSION }}-${{ hashFiles('mix.lock') }}
-      - run: mix do deps.get --check-locked + deps.compile
-      - if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            deps
-            ${{ env.BUILD }}
-          key: ${{ steps.deps.outputs.cache-primary-key }}
-      - name: Install PostgreSQL 17
-        if: matrix.database == 'postgres'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-common
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-17 patchelf
-      - name: Name the build by its place on main
-        run: |
-          echo "ONTIC_VERSION=$LINE.$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
-          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
-      - run: mix do compile --warnings-as-errors + assets.deploy + release
-      - name: Pack it once and start it from an empty home
-        run: >-
-          python3 -B packaging/nightly.py --database "$ONTIC_DB" --release "$BUILD/prod/rel/ontic"
-          --platform ${{ matrix.target }} --out dist
-          ${{ matrix.database == 'postgres' && '--postgres /usr/lib/postgresql/17' || '' }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-${{ matrix.target }}-${{ matrix.database }}
-          path: dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
+          - {target: linux-x86_64, database: sqlite, runner: ubuntu-24.04}
+    uses: ./.github/workflows/pack.yml
+    with:
+      target: ${{ matrix.target }}
+      database: ${{ matrix.database }}
+      runner: ${{ matrix.runner }}
+      # A build of main is this and the number of commits on main. A called workflow cannot read env.
+      line: "0.2"
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
@@ -288,5 +228,4 @@ jobs:
       id-token: write
     uses: ./.github/workflows/nightly.yml
     with:
-      # The same as LINE above, which a called workflow cannot read.
       line: "0.2"

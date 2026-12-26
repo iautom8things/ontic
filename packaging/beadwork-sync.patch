@@ -1,0 +1,672 @@
+diff --git a/internal/intent/intent.go b/internal/intent/intent.go
+index a057a04..cfb3ebd 100644
+--- a/internal/intent/intent.go
++++ b/internal/intent/intent.go
+@@ -1,13 +1,19 @@
+ package intent
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"strings"
+ 
+ 	"github.com/jallum/beadwork/internal/issue"
+ 	"github.com/jallum/beadwork/internal/repo"
++	"github.com/jallum/beadwork/internal/treefs"
+ )
+ 
++// replayMaxAttempts bounds how many times one intent is replayed after
++// another command moved the branch before its commit.
++const replayMaxAttempts = 12
++
+ // repoFrom extracts the *repo.Repo from a store's Committer.
+ // Used by replay functions that need repo-level operations (e.g. SetConfig).
+ func repoFrom(store *issue.Store) *repo.Repo {
+@@ -21,19 +27,25 @@ func repoFrom(store *issue.Store) *repo.Repo {
+ // by one or more "attach" lines); each non-empty line is replayed in
+ // order. Returns a list of errors for intents that failed (non-fatal).
+ func Replay(store *issue.Store, intents []string) []error {
+-	var errors []error
++	var errs []error
+ 	for _, raw := range intents {
+ 		for _, line := range strings.Split(raw, "\n") {
+ 			line = strings.TrimRight(line, " \t\r")
+ 			if line == "" {
+ 				continue
+ 			}
+-			if err := replayOne(store, line); err != nil {
+-				errors = append(errors, fmt.Errorf("replay %q: %w", line, err))
++			err := replayOne(store, line)
++			for n := 1; n < replayMaxAttempts && errors.Is(err, treefs.ErrRefMoved); n++ {
++				if err = store.ReopenFS(); err == nil {
++					err = replayOne(store, line)
++				}
++			}
++			if err != nil {
++				errs = append(errs, fmt.Errorf("replay %q: %w", line, err))
+ 			}
+ 		}
+ 	}
+-	return errors
++	return errs
+ }
+ 
+ func replayOne(store *issue.Store, raw string) error {
+diff --git a/internal/intent/intent_test.go b/internal/intent/intent_test.go
+index 96904df..ac8c1fc 100644
+--- a/internal/intent/intent_test.go
++++ b/internal/intent/intent_test.go
+@@ -3,10 +3,12 @@ package intent_test
+ import (
+ 	"os"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/jallum/beadwork/internal/intent"
+ 	"github.com/jallum/beadwork/internal/issue"
+ 	"github.com/jallum/beadwork/internal/testutil"
++	"github.com/jallum/beadwork/internal/treefs"
+ )
+ 
+ func TestReplayCreate(t *testing.T) {
+@@ -34,6 +36,45 @@ func TestReplayCreate(t *testing.T) {
+ 	}
+ }
+ 
++// Sync resets the branch to the remote tip before it replays, so an intent
++// that loses the race against another writer must be replayed again. The
++// ticket it recreates exists nowhere else.
++func TestReplayRetriesWhenRefMoves(t *testing.T) {
++	env := testutil.NewEnv(t)
++	defer env.Cleanup()
++
++	raced := false
++	env.Repo.TreeFS().Clock = func() time.Time {
++		if !raced {
++			raced = true
++			racer, err := treefs.Open(env.Dir, "refs/heads/beadwork")
++			if err != nil {
++				t.Fatalf("open racer: %v", err)
++			}
++			racer.WriteFile("racer.txt", []byte("saved"))
++			if err := racer.Commit("racer"); err != nil {
++				t.Fatalf("racer commit: %v", err)
++			}
++		}
++		return time.Now()
++	}
++
++	errs := intent.Replay(env.Store, []string{
++		`create test-0001 p1 bug "First"`,
++		`create test-0002 p1 bug "Second"`,
++	})
++	if len(errs) > 0 {
++		t.Fatalf("Replay errors: %v", errs)
++	}
++	issues, _ := env.Store.List(issue.Filter{})
++	if len(issues) != 2 {
++		t.Errorf("got %d issues, want 2", len(issues))
++	}
++	if !env.MarkerExists("racer.txt") {
++		t.Error("the racer's commit is gone")
++	}
++}
++
+ func TestReplayCreateNoQuotes(t *testing.T) {
+ 	env := testutil.NewEnv(t)
+ 	defer env.Cleanup()
+diff --git a/internal/repo/repo.go b/internal/repo/repo.go
+index d18e112..15727a7 100644
+--- a/internal/repo/repo.go
++++ b/internal/repo/repo.go
+@@ -23,6 +23,10 @@ const CurrentVersion = 2
+ 
+ const refLocal = "refs/heads/" + BranchName
+ 
++// syncMaxAttempts bounds how many times Sync merges again after another
++// command moved the local branch during the merge.
++const syncMaxAttempts = 12
++
+ type Repo struct {
+ 	GitDir      string
+ 	CWD         string // working directory this repo was discovered from
+@@ -119,6 +123,7 @@ func (r *Repo) Reopen() (*treefs.TreeFS, error) {
+ 	if err != nil {
+ 		return nil, fmt.Errorf("reopen treefs: %w", err)
+ 	}
++	tfs.Clock = r.tfs.Clock
+ 	r.tfs = tfs
+ 	return tfs, nil
+ }
+@@ -535,6 +540,10 @@ func (r *Repo) resolveSingleRemote(all []string, resolve RemoteResolver) (string
+ // On merge conflict returns ("needs replay", conflicting-local-commits,
+ // nil) with preReplayHash captured. Callers run intent.Replay then
+ // re-invoke Sync to finish the push.
++//
++// When another command moves the local branch during the merge, Sync merges
++// again from the new tip. If that keeps happening it returns an error that
++// wraps treefs.ErrRefMoved and leaves the branch and the remote as they were.
+ func (r *Repo) Sync(resolve RemoteResolver) (status string, replayed []string, err error) {
+ 	if !r.hasRemote() {
+ 		return "no remote configured", nil, nil
+@@ -559,6 +568,26 @@ func (r *Repo) syncTo(remote string) (string, []string, error) {
+ 		return "", nil, err
+ 	}
+ 
++	for attempt := 1; ; attempt++ {
++		status, replayed, err := r.mergeAndPush(remote)
++		if !errors.Is(err, treefs.ErrRefMoved) {
++			return status, replayed, err
++		}
++		if attempt == syncMaxAttempts {
++			return "", nil, fmt.Errorf("nothing was merged or pushed, because other commands kept writing to the local board; run bw sync again: %w", err)
++		}
++		// Refresh, not Reopen: the warm object cache makes the next merge
++		// much shorter than the first, so it can win against a busy writer.
++		if err := r.tfs.Refresh(); err != nil {
++			return "", nil, fmt.Errorf("refresh after conflict: %w", err)
++		}
++	}
++}
++
++// mergeAndPush merges the fetched tip of remote into local and pushes the
++// result. It fails with treefs.ErrRefMoved, having changed nothing, if local
++// moves before the merge lands.
++func (r *Repo) mergeAndPush(remote string) (string, []string, error) {
+ 	remoteRef := "refs/remotes/" + remote + "/" + BranchName
+ 	pushRef := config.RefSpec(refLocal + ":" + refLocal)
+ 
+diff --git a/internal/repo/sync_test.go b/internal/repo/sync_test.go
+index 269ccb0..6bbe6b0 100644
+--- a/internal/repo/sync_test.go
++++ b/internal/repo/sync_test.go
+@@ -1,14 +1,19 @@
+ package repo_test
+ 
+ import (
++	"errors"
++	"fmt"
+ 	"os"
+ 	"os/exec"
+ 	"strings"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/jallum/beadwork/internal/intent"
+ 	"github.com/jallum/beadwork/internal/issue"
+ 	"github.com/jallum/beadwork/internal/testutil"
++	"github.com/jallum/beadwork/internal/treefs"
++	"github.com/jallum/go-git/v5/plumbing"
+ )
+ 
+ func intPtr(n int) *int { return &n }
+@@ -88,6 +93,104 @@ func TestSyncCleanRebase(t *testing.T) {
+ 	}
+ }
+ 
++// divergeWithRacer leaves env and its remote with one issue each that the
++// other lacks. During each of the first races merges, another writer commits
++// one file to env's branch. racerFiles returns the files committed so far.
++func divergeWithRacer(t *testing.T, env *testutil.Env, races int) (localID, remoteID string, racerFiles func() []string) {
++	t.Helper()
++	bare := env.NewBareRemote()
++	if _, _, err := env.Repo.Sync(nil); err != nil {
++		t.Fatalf("seed sync: %v", err)
++	}
++
++	env2 := env.CloneEnv(bare)
++	remote, _ := env2.Store.Create("Remote issue", issue.CreateOpts{})
++	env2.CommitIntent("create " + remote.ID)
++	if _, _, err := env2.Repo.Sync(nil); err != nil {
++		t.Fatalf("remote sync: %v", err)
++	}
++	env2.Cleanup()
++	env.SwitchTo()
++
++	local, _ := env.Store.Create("Local issue", issue.CreateOpts{})
++	env.CommitIntent("create " + local.ID)
++
++	// A merge reads the clock after it has read the trees and before it moves
++	// the ref, which is the window a concurrent command can land in.
++	var files []string
++	var raced plumbing.Hash
++	env.Repo.TreeFS().Clock = func() time.Time {
++		if base := env.Repo.TreeFS().RefHash(); base != raced && len(files) < races {
++			raced = base
++			racer, err := treefs.Open(env.Dir, "refs/heads/beadwork")
++			if err != nil {
++				t.Fatalf("open racer: %v", err)
++			}
++			name := fmt.Sprintf("racer-%d.txt", len(files))
++			racer.WriteFile(name, []byte("saved"))
++			if err := racer.Commit(name); err != nil {
++				t.Fatalf("racer commit: %v", err)
++			}
++			files = append(files, name)
++		}
++		return time.Now()
++	}
++	return local.ID, remote.ID, func() []string { return files }
++}
++
++func TestSyncMergesAgainWhenLocalMoves(t *testing.T) {
++	env := testutil.NewEnv(t)
++	defer env.Cleanup()
++
++	localID, remoteID, racerFiles := divergeWithRacer(t, env, 2)
++
++	status, _, err := env.Repo.Sync(nil)
++	if err != nil {
++		t.Fatalf("Sync: %v", err)
++	}
++	if status != "rebased and pushed" {
++		t.Errorf("status = %q, want 'rebased and pushed'", status)
++	}
++	if len(racerFiles()) != 2 {
++		t.Fatalf("racer committed %d times, want 2", len(racerFiles()))
++	}
++	for _, f := range append(racerFiles(), "issues/"+localID+".json", "issues/"+remoteID+".json") {
++		if !env.MarkerExists(f) {
++			t.Errorf("%s is missing after sync", f)
++		}
++	}
++	if local, remote := env.Repo.TreeFS().RefHash().String(), beadworkTip(t, env.Dir+"/remote.git"); local != remote {
++		t.Errorf("remote tip = %s, want local tip %s", remote, local)
++	}
++}
++
++func TestSyncGivesUpWhenLocalKeepsMoving(t *testing.T) {
++	env := testutil.NewEnv(t)
++	defer env.Cleanup()
++
++	localID, remoteID, racerFiles := divergeWithRacer(t, env, 1000)
++	remoteBefore := beadworkTip(t, env.Dir+"/remote.git")
++
++	_, _, err := env.Repo.Sync(nil)
++	if !errors.Is(err, treefs.ErrRefMoved) {
++		t.Fatalf("err = %v, want ErrRefMoved", err)
++	}
++	if !strings.Contains(err.Error(), "run bw sync again") {
++		t.Errorf("error does not say what to do: %v", err)
++	}
++	if tip := beadworkTip(t, env.Dir+"/remote.git"); tip != remoteBefore {
++		t.Errorf("remote tip moved to %s", tip)
++	}
++	for _, f := range append(racerFiles(), "issues/"+localID+".json") {
++		if !env.MarkerExists(f) {
++			t.Errorf("%s is missing after sync gave up", f)
++		}
++	}
++	if env.IssueFileExists(remoteID) {
++		t.Error("the remote issue was merged although sync reported that nothing was")
++	}
++}
++
+ func TestSyncDirtyRebaseIntentReplay(t *testing.T) {
+ 	env := testutil.NewEnv(t)
+ 	defer env.Cleanup()
+diff --git a/internal/treefs/treefs.go b/internal/treefs/treefs.go
+index c03c150..dfa9acf 100644
+--- a/internal/treefs/treefs.go
++++ b/internal/treefs/treefs.go
+@@ -4,6 +4,7 @@
+ package treefs
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"io"
+ 	"os"
+@@ -17,6 +18,7 @@ import (
+ 	"github.com/jallum/go-git/v5/plumbing/filemode"
+ 	"github.com/jallum/go-git/v5/plumbing/object"
+ 	"github.com/jallum/go-git/v5/plumbing/storer"
++	"github.com/jallum/go-git/v5/storage"
+ )
+ 
+ // DirEntry represents a single entry returned by ReadDir.
+@@ -484,9 +486,13 @@ func (t *TreeFS) casUpdateRef(newHash plumbing.Hash) error {
+ 			ErrRefMoved, t.ref, t.baseRef.String()[:8], currentRef.Hash().String()[:8])
+ 	}
+ 
+-	// Update ref
++	// Update ref. The storer compares again under its file lock, so a writer
++	// that slips in after the check above is not overwritten.
+ 	newRef := plumbing.NewHashReference(t.ref, newHash)
+-	if err := storer.SetReference(newRef); err != nil {
++	if err := storer.CheckAndSetReference(newRef, currentRef); err != nil {
++		if errors.Is(err, storage.ErrReferenceHasChanged) {
++			return fmt.Errorf("%w: ref %s", ErrRefMoved, t.ref)
++		}
+ 		return fmt.Errorf("update ref: %w", err)
+ 	}
+ 
+@@ -576,49 +582,59 @@ func (t *TreeFS) collectBaseFiles(tree *object.Tree, prefix string, out map[stri
+ 	return nil
+ }
+ 
+-// writeTreeFromFiles builds a hierarchical git tree from a flat map of paths.
++// writeTreeFromFiles stores every file as a blob and builds the git tree.
+ func (t *TreeFS) writeTreeFromFiles(s storer.EncodedObjectStorer, files map[string][]byte) (plumbing.Hash, error) {
++	blobs := make(map[string]plumbing.Hash, len(files))
++	for p, data := range files {
++		hash, err := t.writeBlob(s, data)
++		if err != nil {
++			return plumbing.ZeroHash, err
++		}
++		blobs[p] = hash
++	}
++	return t.writeTreeFromBlobs(s, blobs)
++}
++
++// writeTreeFromBlobs builds a hierarchical git tree from a flat map of paths
++// to blobs that are already stored.
++func (t *TreeFS) writeTreeFromBlobs(s storer.EncodedObjectStorer, files map[string]plumbing.Hash) (plumbing.Hash, error) {
+ 	// Group files by top-level directory
+ 	type treeNode struct {
+-		files    map[string][]byte // relative path → content
+-		subtrees map[string]bool   // subdirectory names
++		files    map[string]plumbing.Hash // relative path → blob
++		subtrees map[string]bool          // subdirectory names
+ 	}
+ 
+ 	root := &treeNode{
+-		files:    make(map[string][]byte),
++		files:    make(map[string]plumbing.Hash),
+ 		subtrees: make(map[string]bool),
+ 	}
+ 
+ 	// Build the tree structure
+-	for p, data := range files {
++	for p, hash := range files {
+ 		parts := strings.SplitN(p, "/", 2)
+ 		if len(parts) == 1 {
+-			root.files[p] = data
++			root.files[p] = hash
+ 		} else {
+ 			root.subtrees[parts[0]] = true
+ 		}
+ 	}
+ 
+ 	// Group files by subtree
+-	subtreeFiles := make(map[string]map[string][]byte)
+-	for p, data := range files {
++	subtreeFiles := make(map[string]map[string]plumbing.Hash)
++	for p, hash := range files {
+ 		parts := strings.SplitN(p, "/", 2)
+ 		if len(parts) == 2 {
+ 			if subtreeFiles[parts[0]] == nil {
+-				subtreeFiles[parts[0]] = make(map[string][]byte)
++				subtreeFiles[parts[0]] = make(map[string]plumbing.Hash)
+ 			}
+-			subtreeFiles[parts[0]][parts[1]] = data
++			subtreeFiles[parts[0]][parts[1]] = hash
+ 		}
+ 	}
+ 
+ 	var entries []object.TreeEntry
+ 
+ 	// Add file entries
+-	for name, data := range root.files {
+-		blobHash, err := t.writeBlob(s, data)
+-		if err != nil {
+-			return plumbing.ZeroHash, err
+-		}
++	for name, blobHash := range root.files {
+ 		entries = append(entries, object.TreeEntry{
+ 			Name: name,
+ 			Mode: filemode.Regular,
+@@ -628,7 +644,7 @@ func (t *TreeFS) writeTreeFromFiles(s storer.EncodedObjectStorer, files map[stri
+ 
+ 	// Recursively build subtrees
+ 	for name, subFiles := range subtreeFiles {
+-		subHash, err := t.writeTreeFromFiles(s, subFiles)
++		subHash, err := t.writeTreeFromBlobs(s, subFiles)
+ 		if err != nil {
+ 			return plumbing.ZeroHash, err
+ 		}
+@@ -718,16 +734,10 @@ func (t *TreeFS) ReadFileAt(commitHash plumbing.Hash, p string) ([]byte, error)
+ }
+ 
+ // Reset moves the ref to a new commit hash, discarding any pending overlay.
+-// Used by Sync to fast-forward or reset to the remote tip.
++// Used by Sync to fast-forward or reset to the remote tip. Returns
++// ErrRefMoved if the ref has moved since it was last read.
+ func (t *TreeFS) Reset(hash plumbing.Hash) error {
+-	newRef := plumbing.NewHashReference(t.ref, hash)
+-	if err := t.repo.Storer.SetReference(newRef); err != nil {
+-		return fmt.Errorf("reset ref: %w", err)
+-	}
+-	t.baseRef = hash
+-	t.overlay = make(map[string][]byte)
+-	t.dirs = make(map[string]bool)
+-	return t.reloadBase()
++	return t.casUpdateRef(hash)
+ }
+ 
+ // CommitsBetween returns commits on localRef that are not ancestors of
+@@ -902,8 +912,9 @@ func (t *TreeFS) DeleteRef(name string) error {
+ 	return t.repo.Storer.RemoveReference(plumbing.ReferenceName(name))
+ }
+ 
+-// ErrRefMoved is returned by Commit when the ref has moved since the TreeFS
+-// was opened, indicating a CAS conflict. Callers can check for this to retry.
++// ErrRefMoved is returned by Commit, Reset and MergeCommit when the ref has
++// moved since the TreeFS was opened, indicating a CAS conflict. Callers can
++// check for this to retry.
+ var ErrRefMoved = fmt.Errorf("ref moved")
+ 
+ // CommitInfo holds a commit hash and message.
+@@ -918,7 +929,7 @@ type CommitInfo struct {
+ // and their common ancestor (base). If all changes are non-conflicting, it
+ // creates a commit with the merged tree on top of remoteHash and updates
+ // the local ref. Returns true if the merge succeeded, false if there were
+-// conflicts.
++// conflicts, and ErrRefMoved if the local ref no longer points at localHash.
+ func (t *TreeFS) MergeCommit(localHash, remoteHash plumbing.Hash, localCommitMsgs []string) (bool, error) {
+ 	// Find common ancestor by walking both commit histories
+ 	baseHash, err := t.findMergeBase(localHash, remoteHash)
+@@ -926,10 +937,12 @@ func (t *TreeFS) MergeCommit(localHash, remoteHash plumbing.Hash, localCommitMsg
+ 		return false, err
+ 	}
+ 
+-	// Collect files from all three trees
+-	baseFiles := make(map[string][]byte)
+-	localFiles := make(map[string][]byte)
+-	remoteFiles := make(map[string][]byte)
++	// Collect files from all three trees. Blob hashes are enough to compare
++	// them, and not reading the contents keeps the merge short: the longer it
++	// takes, the more likely another writer moves the ref first.
++	baseFiles := make(map[string]plumbing.Hash)
++	localFiles := make(map[string]plumbing.Hash)
++	remoteFiles := make(map[string]plumbing.Hash)
+ 
+ 	if !baseHash.IsZero() {
+ 		if err := t.collectFilesAtCommit(baseHash, baseFiles); err != nil {
+@@ -946,7 +959,7 @@ func (t *TreeFS) MergeCommit(localHash, remoteHash plumbing.Hash, localCommitMsg
+ 	}
+ 
+ 	// 3-way merge
+-	merged := make(map[string][]byte)
++	merged := make(map[string]plumbing.Hash)
+ 
+ 	// Collect all paths
+ 	allPaths := make(map[string]bool)
+@@ -965,8 +978,8 @@ func (t *TreeFS) MergeCommit(localHash, remoteHash plumbing.Hash, localCommitMsg
+ 		localData, inLocal := localFiles[p]
+ 		remoteData, inRemote := remoteFiles[p]
+ 
+-		localChanged := !bytesEqual(baseData, localData) || (inBase != inLocal)
+-		remoteChanged := !bytesEqual(baseData, remoteData) || (inBase != inRemote)
++		localChanged := baseData != localData || (inBase != inLocal)
++		remoteChanged := baseData != remoteData || (inBase != inRemote)
+ 
+ 		switch {
+ 		case !localChanged && !remoteChanged:
+@@ -988,7 +1001,7 @@ func (t *TreeFS) MergeCommit(localHash, remoteHash plumbing.Hash, localCommitMsg
+ 			// else: remote deleted
+ 		case localChanged && remoteChanged:
+ 			// Both changed
+-			if bytesEqual(localData, remoteData) && inLocal == inRemote {
++			if localData == remoteData && inLocal == inRemote {
+ 				// Same change on both sides
+ 				if inLocal {
+ 					merged[p] = localData
+@@ -1005,7 +1018,7 @@ func (t *TreeFS) MergeCommit(localHash, remoteHash plumbing.Hash, localCommitMsg
+ 	}
+ 
+ 	// Build merged tree and commit on top of remote
+-	treeHash, err := t.writeTreeFromFiles(t.repo.Storer, merged)
++	treeHash, err := t.writeTreeFromBlobs(t.repo.Storer, merged)
+ 	if err != nil {
+ 		return false, fmt.Errorf("build merged tree: %w", err)
+ 	}
+@@ -1037,21 +1050,17 @@ func (t *TreeFS) MergeCommit(localHash, remoteHash plumbing.Hash, localCommitMsg
+ 	}
+ 
+ 	// Update ref to the final commit
+-	newRef := plumbing.NewHashReference(t.ref, parentHash)
+-	if err := t.repo.Storer.SetReference(newRef); err != nil {
+-		return false, err
++	if t.baseRef != localHash {
++		return false, fmt.Errorf("%w: ref %s", ErrRefMoved, t.ref)
+ 	}
+-	t.baseRef = parentHash
+-	t.overlay = make(map[string][]byte)
+-	t.dirs = make(map[string]bool)
+-	if err := t.reloadBase(); err != nil {
++	if err := t.casUpdateRef(parentHash); err != nil {
+ 		return false, err
+ 	}
+ 
+ 	return true, nil
+ }
+ 
+-func (t *TreeFS) collectFilesAtCommit(hash plumbing.Hash, out map[string][]byte) error {
++func (t *TreeFS) collectFilesAtCommit(hash plumbing.Hash, out map[string]plumbing.Hash) error {
+ 	commit, err := t.repo.CommitObject(hash)
+ 	if err != nil {
+ 		return err
+@@ -1060,10 +1069,29 @@ func (t *TreeFS) collectFilesAtCommit(hash plumbing.Hash, out map[string][]byte)
+ 	if err != nil {
+ 		return err
+ 	}
+-	return t.collectBaseFiles(tree, "", out)
++	return t.collectBlobs(tree, "", out)
+ }
+ 
+-func hasPath(files map[string][]byte, p string) bool {
++// collectBlobs recursively lists the blob hash of every file in a tree.
++func (t *TreeFS) collectBlobs(tree *object.Tree, prefix string, out map[string]plumbing.Hash) error {
++	for _, entry := range tree.Entries {
++		fullPath := path.Join(prefix, entry.Name)
++		if entry.Mode != filemode.Dir {
++			out[fullPath] = entry.Hash
++			continue
++		}
++		subtree, err := t.repo.TreeObject(entry.Hash)
++		if err != nil {
++			return err
++		}
++		if err := t.collectBlobs(subtree, fullPath, out); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++func hasPath(files map[string]plumbing.Hash, p string) bool {
+ 	_, ok := files[p]
+ 	return ok
+ }
+@@ -1102,18 +1130,6 @@ func (t *TreeFS) findMergeBase(a, b plumbing.Hash) (plumbing.Hash, error) {
+ 	return base, nil
+ }
+ 
+-func bytesEqual(a, b []byte) bool {
+-	if len(a) != len(b) {
+-		return false
+-	}
+-	for i := range a {
+-		if a[i] != b[i] {
+-			return false
+-		}
+-	}
+-	return true
+-}
+-
+ // clean normalizes a path: removes leading/trailing slashes, resolves . and ..
+ func clean(p string) string {
+ 	p = path.Clean(p)
+diff --git a/internal/treefs/treefs_test.go b/internal/treefs/treefs_test.go
+index 2cbe768..72ee2a3 100644
+--- a/internal/treefs/treefs_test.go
++++ b/internal/treefs/treefs_test.go
+@@ -568,6 +568,67 @@ func TestSnapshotConsistentAfterReset(t *testing.T) {
+ 	}
+ }
+ 
++// Reset and MergeCommit must refuse to move a ref that another writer moved
++// first. Overwriting it would drop that writer's commit after it was
++// reported as saved.
++func TestResetAndMergeCommitKeepConcurrentCommit(t *testing.T) {
++	moves := map[string]func(tfs *TreeFS, local, remote plumbing.Hash) error{
++		"Reset": func(tfs *TreeFS, _, remote plumbing.Hash) error {
++			return tfs.Reset(remote)
++		},
++		"MergeCommit": func(tfs *TreeFS, local, remote plumbing.Hash) error {
++			_, err := tfs.MergeCommit(local, remote, []string{"local work"})
++			return err
++		},
++	}
++	for name, move := range moves {
++		t.Run(name, func(t *testing.T) {
++			dir := initTestRepo(t)
++			tfs, err := Open(dir, "refs/heads/beadwork")
++			if err != nil {
++				t.Fatalf("Open: %v", err)
++			}
++			tfs.WriteFile("base.txt", []byte("base"))
++			if err := tfs.Commit("base"); err != nil {
++				t.Fatalf("Commit base: %v", err)
++			}
++			base := tfs.RefHash()
++			tfs.WriteFile("remote.txt", []byte("r"))
++			if err := tfs.Commit("remote work"); err != nil {
++				t.Fatalf("Commit remote: %v", err)
++			}
++			remote := tfs.RefHash()
++			if err := tfs.Reset(base); err != nil {
++				t.Fatalf("Reset to base: %v", err)
++			}
++			tfs.WriteFile("local.txt", []byte("l"))
++			if err := tfs.Commit("local work"); err != nil {
++				t.Fatalf("Commit local: %v", err)
++			}
++
++			racer, err := Open(dir, "refs/heads/beadwork")
++			if err != nil {
++				t.Fatalf("Open racer: %v", err)
++			}
++			racer.WriteFile("racer.txt", []byte("saved"))
++			if err := racer.Commit("racer"); err != nil {
++				t.Fatalf("racer Commit: %v", err)
++			}
++
++			if err := move(tfs, tfs.RefHash(), remote); !errors.Is(err, ErrRefMoved) {
++				t.Errorf("err = %v, want ErrRefMoved", err)
++			}
++			tip, err := tfs.LookupRef("refs/heads/beadwork")
++			if err != nil {
++				t.Fatalf("LookupRef: %v", err)
++			}
++			if tip != racer.RefHash() {
++				t.Errorf("ref = %s, want the racer's commit %s", tip, racer.RefHash())
++			}
++		})
++	}
++}
++
+ func TestSnapshotConsistentAfterRefresh(t *testing.T) {
+ 	dir := initTestRepo(t)
+ 	tfs1, err := Open(dir, "refs/heads/beadwork")

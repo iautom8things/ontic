@@ -116,18 +116,20 @@ def cold(root, home, host_path):
               "ok\\n" = IO.iodata_to_binary(out[:stdout])
               true = Bcrypt.verify_pass("probe", Bcrypt.hash_pwd_salt("probe"))
               "<p>probe</p>" = String.trim(MDEx.to_html!("probe"))
-              {:ok, _} = Task.Supervisor.start_link(name: Ontic.Parts.Snaps, max_children: 2)
-              if shell = System.find_executable("chromium") do
-                Application.put_env(:ontic, :snap_browser, shell)
-              end
-              case Ontic.Parts.Snap.capture("<p>Ontic</p>", width: 390) do
-                {:ok, <<137, 80, 78, 71, 13, 10, 26, 10, _::binary>>} ->
-                  IO.puts("Ontic.Parts.Snap PNG OK")
-                {:error, :no_browser} ->
-                  if System.get_env("REQUIRE_BROWSER") == "1", do: raise("Chromium unavailable")
-                  IO.puts("Chromium unavailable")
-                other ->
-                  raise "Ontic.Parts.Snap.capture failed: #{inspect(other, limit: 5)}"
+              # Only where a browser was set up for it. A builder's own can hang in its sandbox.
+              if System.get_env("REQUIRE_BROWSER") == "1" do
+                {:ok, _} = Task.Supervisor.start_link(name: Ontic.Parts.Snaps, max_children: 2)
+                if shell = System.find_executable("chromium") do
+                  Application.put_env(:ontic, :snap_browser, shell)
+                end
+                case Ontic.Parts.Snap.capture("<p>Ontic</p>", width: 390) do
+                  {:ok, <<137, 80, 78, 71, 13, 10, 26, 10, _::binary>>} ->
+                    IO.puts("Ontic.Parts.Snap PNG OK")
+                  other ->
+                    raise "Ontic.Parts.Snap.capture failed: #{inspect(other, limit: 5)}"
+                end
+              else
+                IO.puts("Browser capture not checked")
               end
             """, env=dict(os.environ, SHELL="/bin/sh", ONTIC_LOCAL_DATABASE="ontic_local"), stderr=None)
             print("HookPlan, erlexec, bcrypt, mdex OK")

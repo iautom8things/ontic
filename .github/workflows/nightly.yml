@@ -1,6 +1,6 @@
 name: Publish a build
-# Only the CI workflow calls this, on a push to main, once every test passed. It proves the archives
-# that run built and publishes them. It checks out nothing and runs no code of the project.
+# Only ci.yml and nightly-intel.yml call this, on a push to main, once every test passed. It proves the
+# archives that run built and publishes them. It checks out nothing and runs no code of the project.
 on:
   workflow_call:
     inputs:
@@ -8,6 +8,10 @@ on:
         description: The first two numbers of the version
         type: string
         required: true
+      only:
+        description: The one platform in a release of its own
+        type: string
+        default: ""
 
 jobs:
   publish:
@@ -23,6 +27,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       LINE: ${{ inputs.line }}
+      ONLY: ${{ inputs.only }}
+      SUFFIX: ${{ inputs.only && format('-{0}', inputs.only) }}
+      TARGETS: ${{ inputs.only || 'darwin-arm64|linux-arm64|linux-x86_64' }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -39,7 +46,7 @@ jobs:
           version="$LINE.${build:?}"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           for file in builds/*; do
-            [[ -f "$file" && "${file#builds/}" =~ ^ontic-"$version"-(darwin|linux)-arm64-(postgres|sqlite)\.tar\.gz$ ]]
+            [[ -f "$file" && "${file#builds/}" =~ ^ontic-"$version"-($TARGETS)-(postgres|sqlite)\.tar\.gz$ ]]
           done
       - id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -51,12 +58,12 @@ jobs:
           PROOF: ${{ steps.attest.outputs.bundle-path }}
         run: |
           cp "$PROOF" builds/proof.jsonl
-          gh release create "v$VERSION" --prerelease --target "$GITHUB_SHA" --title "$VERSION" \
+          gh release create "v$VERSION$SUFFIX" --prerelease --target "$GITHUB_SHA" --title "$VERSION${ONLY:+ for $ONLY}" \
             --notes "Built from $GITHUB_SHA after its tests passed. bin/ontic-fetch checks the proof." builds/*
-      - name: Keep the newest 30
+      - name: Keep the newest 30 of this kind
         shell: bash
         run: |
           gh release list --limit 200 --json tagName,isPrerelease --jq '
-            [.[] | select(.isPrerelease and (.tagName | test("^v0[.][0-9]+[.][0-9]+$"))) | .tagName]
-            | sort_by(split(".")[2] | tonumber) | reverse | .[30:][]' |
+            [.[] | select(.isPrerelease and (.tagName | test("^v0[.][0-9]+[.][0-9]+" + env.SUFFIX + "$"))) | .tagName]
+            | sort_by(split(".")[2] | rtrimstr(env.SUFFIX) | tonumber) | reverse | .[30:][]' |
             xargs -r -n1 gh release delete --yes --cleanup-tag
