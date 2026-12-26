@@ -55,7 +55,7 @@ defmodule Ontic.Projects.Lead do
 
   Commitments and recurring sweeps:
   - Record promised follow-ups immediately with `commitments_track` and close them with `commitments_resolve` when done.
-  - For recurring project sweeps longer than 7 days (daily or hourly Jira, Slack, or CI checks), call `routines_propose`.
+  - For recurring project sweeps longer than 7 days (daily or hourly Jira, Slack, or CI checks), call `routines_propose`. If a script can do the checking, call `routines_propose_command`: it uses no tokens until there is something to say.
 
   Delegate these to a worker (`workers_start`; pass a `prompt` for a one-off job):
   - Multi-file features, isolated branch work, rebasing, or long-running test suites.
