@@ -51,6 +51,22 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-no-results")
   end
 
+  @tag spec: [
+         "ontic.web.shell.req.palette_on_top",
+         "ontic.web.shell.req.palette_comeback"
+       ]
+  test "the palette sits in the browser's top layer and every phone sheet carries Search", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, ~p"/instances")
+
+    assert has_element?(view, "dialog#palette-top[data-top-layer=palette] #palette")
+    assert has_element?(view, "dialog#palette-top #palette-context-layer")
+    assert has_element?(view, "#more-sheet #more-sheet-search[aria-controls=palette]")
+    refute has_element?(view, "#palette-search")
+    assert has_element?(view, "#top-stack #comeback[hidden][phx-hook=Comeback]")
+  end
+
   @tag spec: "ontic.web.shell.req.palette"
   test "a search failure leaves places and actions available", %{conn: conn} do
     conn = put_session(conn, "palette_search", __MODULE__)

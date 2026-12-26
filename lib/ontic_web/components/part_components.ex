@@ -18,7 +18,7 @@ defmodule OnticWeb.PartComponents do
 
   import OnticWeb.CoreComponents, only: [button: 1, input: 1]
   import OnticWeb.Components.Controls, only: [segmented: 1, icon_button: 1, failure: 1]
-  import OnticWeb.Components.Surfaces, only: [sheet: 1]
+  import OnticWeb.Components.Surfaces, only: [sheet: 1, open_sheet: 1]
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
   alias Ontic.Parts
@@ -290,6 +290,16 @@ defmodule OnticWeb.PartComponents do
               {@widget.title}
             </h2>
             <.icon_button
+              id={@entry.id <> "-search"}
+              icon="hero-magnifying-glass"
+              label="Search"
+              phx-click={open_sheet("palette")}
+              aria-haspopup="dialog"
+              aria-controls="palette"
+              data-sheet-search
+              class="desk:hidden"
+            />
+            <.icon_button
               icon="hero-x-mark"
               label="Close the expanded widget"
               size="sm"
@@ -431,6 +441,7 @@ defmodule OnticWeb.PartComponents do
                 height: d => { if (!this.dialog.matches(":modal") && typeof d.value === "number") this.frame.style.height = Math.min(MAX, Math.max(MIN, Math.round(d.value))) + "px" },
                 pick: d => this.picked(d),
                 pick_cancel: () => this.picking(false),
+                search: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:search")) },
               })
             })
             this.handleEvent("widget:focus", ({wall}) => this.focusWidget(wall))

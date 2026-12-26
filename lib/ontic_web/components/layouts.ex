@@ -73,6 +73,7 @@ defmodule OnticWeb.Layouts do
         <div id="top-stack" data-band="top" class="shrink-0 bg-canvas touch:pt-safe">
           <.reconnect_banner />
           <.default_look_banner :if={@look.default?} current_path={@current_path} />
+          <.comeback_bar />
         </div>
         <main
           id="main"
