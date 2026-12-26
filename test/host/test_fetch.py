@@ -163,6 +163,14 @@ class FetchTests(unittest.TestCase):
                              installed=installed, approved=approved)
             self.assertTrue(self.fetch(installed=installed, approved=NEW).is_dir())
 
+    def test_an_approval_holds_while_the_release_files_stay_as_they_were_read(self):
+        read = "c" * 40
+        self.trees[NEW]["packaging/verify.py"] = "2"
+        self.trees[read] = {"packaging/verify.py": "2", "lib/a.ex": "1"}
+        self.assertTrue(self.fetch(installed=OLD, approved=read).is_dir())
+        self.trees[NEW]["packaging/verify.py"] = "3"
+        self.refused("changed: packaging/verify.py", fetcher.NeedsApproval, installed=OLD, approved=read)
+
     def test_the_watched_release_files_exist(self):
         for file in fetcher.RELEASE_FILES:
             self.assertTrue((TREE / file).exists(), file)

@@ -156,8 +156,8 @@ decisions:
     match GitHub's proof, the proof names this repository, the publishing
     workflow called from CI on main and a GitHub-hosted runner, the platform and
     database fit, and the build is newer than the installed one. A change of the
-    release files needs a person's approval of that commit. A failed build or
-    publish leaves the CI run green.
+    release files needs a person who approves what those files say now. A failed
+    build or publish leaves the CI run green.
   priority: must
   stability: evolving
 - id: ontic.platform.watches_queue
