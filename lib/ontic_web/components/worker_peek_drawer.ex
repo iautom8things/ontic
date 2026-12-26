@@ -411,7 +411,6 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
           intent={:tertiary}
           phx-click="stop_delegated_worker"
           phx-value-ticket={@peek.ref}
-          data-confirm={"Stop #{@peek.ref}? Its worktree will stay in place."}
         >
           Stop
         </.button>

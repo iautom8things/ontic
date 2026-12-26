@@ -706,7 +706,6 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             intent={:tertiary}
             phx-click="stop_delegated_worker"
             phx-value-ticket={@ref}
-            data-confirm={"Stop #{@ref}? Its worktree will stay in place."}
           >
             Stop
           </:actions>

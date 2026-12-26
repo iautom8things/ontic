@@ -171,7 +171,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
            end)
 
     refute has_element?(view, "#worker-annex--bw-ev4-track")
-    view |> element("#worker-annex--bw-ev4-stop[data-confirm]") |> render_click()
+    view |> element("#worker-annex--bw-ev4-stop:not([data-confirm])") |> render_click()
     assert_receive {:posted, "/peer/v1/operator/workers/stop", %{"ticket_ref" => "bw-ev4"}}
 
     Store.update("annex", &Map.put(&1, :status, :offline))

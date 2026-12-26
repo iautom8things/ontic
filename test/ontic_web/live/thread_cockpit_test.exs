@@ -289,7 +289,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
              "Activity"
            )
 
-    assert has_element?(view, "#insp-worker-card-#{ref}-stop[data-confirm]")
+    assert has_element?(view, "#insp-worker-card-#{ref}-stop:not([data-confirm])")
     refute has_element?(view, "#insp-worker-card-#{ref}-track")
     assert has_element?(view, "#insp-worker-card-#{ref}-peek", "Peek")
 
@@ -433,7 +433,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     render_async(view)
     refute has_element?(view, "#insp-worker-card-#{ref}")
     view |> element("#insp-worker-#{ref}") |> render_click()
-    assert has_element?(view, "#insp-worker-card-#{ref}-stop[data-confirm]")
+    assert has_element?(view, "#insp-worker-card-#{ref}-stop:not([data-confirm])")
     refute has_element?(view, "#insp-worker-card-#{ref}-track")
     assert has_element?(view, "#insp-worker-card-#{ref}-peek", "Peek")
 

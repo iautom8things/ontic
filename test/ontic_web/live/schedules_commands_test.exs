@@ -206,8 +206,7 @@ defmodule OnticWeb.SchedulesCommandsTest do
     assert [_one] = CommandRoutines.runs(routine.id)
 
     stop = "#command-stop-#{routine.id}"
-    question = "Stop Nightly tests? It gets 30 seconds to clean up."
-    assert has_element?(view, "#{stop}[data-confirm='#{question}']")
+    refute has_element?(view, "#{stop}[data-confirm]")
     assert menu(view, routine) =~ "command-stop-#{routine.id}"
 
     view |> element(stop) |> render_click()

@@ -88,7 +88,7 @@ defmodule OnticWeb.WorkersLiveTest do
     await_status(id, :running)
     assert eventually(fn -> has_element?(view, "#worker-bw-7q2-last", "lib/triage/router.ex") end)
     refute has_element?(view, "#worker-bw-7q2-track[data-stage=working]")
-    view |> element("#worker-bw-7q2-stop[data-confirm]") |> render_click()
+    view |> element("#worker-bw-7q2-stop:not([data-confirm])") |> render_click()
     await_status(id, :ended)
     assert has_element?(view, "#worker-bw-7q2[data-state=stopped]")
     render_patch(view, "/chat/bw-9k1")
