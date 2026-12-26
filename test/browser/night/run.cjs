@@ -478,6 +478,18 @@ const checks = [
       await page.screenshot({path: path.join(proof, "withdraw-" + title.split(" ")[0] + "-gone.png")})
     }
   }},
+  {name: "text typed on Home comes along to New", async run({page, go, composer}) {
+    await go("/")
+    await composer.click()
+    await composer.pressSequentially("Webhook times out")
+    await page.click("#rail-new-thread")
+    await page.click("#new-thread-local")
+    await page.waitForURL(/\/chat\//)
+    await until(async () => await composer.inputValue() === "Webhook times out", "The text stayed behind")
+    await go("/")
+    await wait(500)
+    must(await composer.inputValue() === "", "Home still holds the text")
+  }},
   {name: "phone keeps a draft over a reload", size: "phone", async run({page, open, composer}) {
     await open("Fix duplicate invoice emails")
     await composer.tap()

@@ -101,7 +101,11 @@ defmodule OnticWeb.NewThread do
               class="min-w-0 shrink! text-start whitespace-normal wrap-anywhere"
             />
           </div>
-          <div id="new-thread-choices" class="grid min-h-0 grid-cols-1 gap-3 overflow-y-auto">
+          <div
+            id="new-thread-choices"
+            phx-hook=".Opens"
+            class="grid min-h-0 grid-cols-1 gap-3 overflow-y-auto"
+          >
             <.button
               :for={{choice, i} <- Enum.with_index(@choices)}
               type="button"
@@ -118,6 +122,17 @@ defmodule OnticWeb.NewThread do
               <span class="min-w-0 truncate">{choice.name}</span>
             </.button>
           </div>
+          <script :type={Phoenix.LiveView.ColocatedHook} name=".Opens">
+            // The other machine's thread opens empty, so the composer there
+            // needs to hear that New opened it (thread_components' bring).
+            export default {
+              mounted() {
+                this.el.addEventListener("click", event => {
+                  if (event.target.closest("button")) sessionStorage.setItem("ontic:new-remote", Date.now())
+                })
+              }
+            }
+          </script>
         <% else %>
           <h2 class="px-3 py-2 text-body font-semibold">Machine</h2>
           <div class="grid min-h-0 grid-cols-1 gap-3 overflow-y-auto">
