@@ -68,7 +68,9 @@ defmodule OnticWeb.Peer.OperatorController do
   their message, starting the thread's session as their first message here
   would; `.../stop` stops the running turn, `.../permission`
   (`permission`, run_free or ask) saves Run free as their pick here would
-  and applies it to the live session, and `.../end` ends the session. The
+  and applies it to the live session, `.../switch` (`pick`,
+  harness:profile:model, or `effort`) saves a model switch the way their pick
+  here would, after a running turn, and `.../end` ends the session. The
   ledger names them `{:owner, "peer:<name>"}`.
   """
   use OnticWeb, :controller
@@ -88,6 +90,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Tickets, Worker}
   alias Ontic.Agents
+  alias Ontic.Agents.Presence
   alias Ontic.Runtime
   alias Ontic.Runtime.Inbox
   alias Ontic.Updates.{Machine, Updater}
@@ -473,6 +476,7 @@ defmodule OnticWeb.Peer.OperatorController do
   def thread_stream(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- load_thread(conn, slug) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Thread.topic(thread))
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
       before = Runtime.lookup(thread.key)
       if before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(before))
 
@@ -596,9 +600,14 @@ defmodule OnticWeb.Peer.OperatorController do
 
       # A session started on this thread: its events follow from its start.
       {:thread, _topic, {:session, new}} when new != id ->
-        Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(new))
-        s = %{s | id: new, state: Entries.new(), status: :starting, queued: %{}}
-        emit(conn, s, "status", status_json(s, nil))
+        follow_session(conn, s, new)
+
+      # One that starts by itself, for the messages behind a switched turn.
+      {:thread_changed, key} when key == s.thread.key ->
+        case Runtime.lookup(key) do
+          new when is_binary(new) and new != id -> follow_session(conn, s, new)
+          _same -> follow(conn, s)
+        end
 
       {:thread, _topic, :switched} ->
         case Thread.load(s.thread.slug) do
@@ -622,6 +631,23 @@ defmodule OnticWeb.Peer.OperatorController do
       _other ->
         follow(conn, s)
     end
+  end
+
+  # What the session did before the stream joined it comes from its ring, and
+  # a message it took already no longer reads queued.
+  defp follow_session(conn, s, new) do
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(new))
+    {state, changed, status} = RemoteThread.join(new)
+    waiting = MapSet.new(Inbox.waiting(new), & &1.message_id)
+
+    {queued, sent} =
+      Map.split_with(s.queued, fn {mid, entry} -> entry["kept"] || mid in waiting end)
+
+    s = %{s | id: new, state: state, status: status, queued: queued}
+    sent = for {_mid, entry} <- sent, do: %{entry | "queued" => false}
+
+    with {:ok, conn} <- maybe_entries(conn, s, sent ++ changed),
+         do: emit(conn, s, "status", status_json(s, nil))
   end
 
   defp emit(conn, s, event, data) do
@@ -825,6 +851,36 @@ defmodule OnticWeb.Peer.OperatorController do
           reply(conn, 422, %{error: "Pick Run free or Ask me."})
       end
     end
+  end
+
+  def thread_switch(conn, %{"slug" => slug} = params) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      with %Thread{kind: :chat, version: %{}} <- thread,
+           {:ok, picked} <- Thread.picked(thread, params),
+           :ok <- switch_allowed(conn, thread, picked),
+           :ok <- Thread.save_switch(thread, picked, operator(conn).actor) do
+        session = Thread.session(Runtime.lookup(thread.key))
+        _ = session && Thread.end_for_switch(session, picked)
+        topic = Thread.topic(thread)
+        Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, :switched})
+        json(conn, %{"outcome" => "switched"})
+      else
+        {:error, :no_change} -> json(conn, %{"outcome" => "switched"})
+        {:error, {_kind, words}} -> reply(conn, 422, %{error: words})
+        :outside -> reply(conn, 403, %{error: "This profile is outside the allowed domains."})
+        %Thread{} -> reply(conn, 422, %{error: "Only a chat thread can switch its model."})
+        :error -> reply(conn, 422, %{error: "Pick a model or effort this machine offers."})
+      end
+    end
+  end
+
+  # A pick that moves the thread to a domain the other machine may not see.
+  defp switch_allowed(conn, thread, %{harness: harness, profile: profile}) do
+    domain = Ontic.Domains.domain_of({harness, profile})
+
+    if domain in [Thread.domain(thread) | conn.assigns.peer_domains],
+      do: :ok,
+      else: :outside
   end
 
   defp session_id({:session, id}), do: id

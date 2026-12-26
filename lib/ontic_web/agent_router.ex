@@ -107,6 +107,7 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/threads/:slug/cancel", OperatorController, :thread_cancel, log: false
     post "/operator/threads/:slug/stop", OperatorController, :thread_stop
     post "/operator/threads/:slug/permission", OperatorController, :thread_permission
+    post "/operator/threads/:slug/switch", OperatorController, :thread_switch
     post "/operator/threads/:slug/end", OperatorController, :thread_end
   end
 

@@ -6014,43 +6014,15 @@ defmodule OnticWeb.ThreadLive do
       when event in ["browse_composer_harness", "browse_composer_profile"],
       do: {:noreply, socket}
 
-  def handle_event("pick_model", %{"pick" => pick}, socket) do
-    socket = assign(socket, composer_picker: nil)
-    current = current_runs(socket.assigns.thread)
-
-    with [h, profile, model] <- String.split(pick, ":", parts: 3),
-         harness when not is_nil(harness) <- Grid.harness(h),
-         true <- offered?(harness, profile, model, current) do
-      effort = current.effort && to_string(current.effort)
-      tiers = Models.tiers(harness, profile, model)
-
-      picked = %{
-        harness: harness,
-        profile: profile,
-        model: model,
-        effort:
-          if(effort in Models.efforts(harness, profile, model),
-            do: current.effort
-          ),
-        service_tier:
-          if(Enum.any?(tiers, &(&1.id == current.service_tier)), do: current.service_tier)
-      }
-
-      {:noreply, request_switch(socket, picked)}
-    else
-      _ -> {:noreply, socket}
-    end
-  end
-
-  # The composer's effort switch: a level the model takes, or "" for its
+  # The composer's effort switch sends a level the model takes, or "" for its
   # default.
-  def handle_event("pick_effort", %{"effort" => level}, socket) do
+  def handle_event(event, params, socket) when event in ["pick_model", "pick_effort"] do
     socket = assign(socket, composer_picker: nil)
-    current = current_runs(socket.assigns.thread)
 
-    if level == "" or level in Models.efforts(current.harness, current.profile, current.model),
-      do: {:noreply, request_switch(socket, %{current | effort: Ontic.Helpers.effort(level)})},
-      else: {:noreply, socket}
+    case Thread.picked(socket.assigns.thread, params) do
+      {:ok, picked} -> {:noreply, request_switch(socket, picked)}
+      :error -> {:noreply, socket}
+    end
   end
 
   # The Move into project card's answers (ontic.web.threads.req.move_card):
@@ -6795,13 +6767,6 @@ defmodule OnticWeb.ThreadLive do
       else: switch(socket, picked)
   end
 
-  # A model the profile's catalog or the static list offers, or the one
-  # the thread runs now.
-  defp offered?(harness, profile, model, current) do
-    model == current.model or model in Models.models(harness, profile) or
-      model in Models.models(harness)
-  end
-
   defp composer_harnesses(pairs) do
     enabled = Ontic.Instances.enabled_harnesses()
 
@@ -6841,48 +6806,19 @@ defmodule OnticWeb.ThreadLive do
   # move to another harness or profile says so in a toast.
   # A refusal shows inside the composer's card, never as a toast
   # (ontic.web.threads.req.composer_refusal).
-  defp switch(%{assigns: %{thread: %{record: %ThreadRecord{} = record}}} = socket, picked) do
-    attrs = Map.take(picked, [:harness, :profile, :model, :effort, :service_tier])
-
-    case Threads.update(record, attrs, by: :owner) do
-      {:ok, _record} ->
-        switched(socket, picked)
-
-      {:error, {:refused, reason}} ->
-        assign(socket, composer_refusal: reason)
-
-      {:error, reason} when is_binary(reason) ->
-        assign(socket, composer_refusal: reason)
-
-      {:error, _reason} ->
-        assign(socket, composer_refusal: "Ontic could not save the switch. Pick again.")
-    end
-  end
-
   defp switch(socket, picked) do
-    %{thread: thread} = socket.assigns
-    attrs = Map.take(picked, [:harness, :profile, :model, :effort])
-
-    case Agents.update(@actor, thread.agent, attrs, thread.agent.version) do
-      {:ok, _result} ->
+    case Thread.save_switch(socket.assigns.thread, picked, @actor) do
+      :ok ->
         switched(socket, picked)
 
       {:error, :no_change} ->
         socket
 
-      {:error, {:domain_rule, reason}} ->
+      {:error, {:refused, reason}} ->
         assign(socket, composer_refusal: reason)
 
-      {:error, {:stale, _n}} ->
-        socket
-        |> reload_thread()
-        |> put_flash(
-          :error,
-          "Nothing saved. This agent changed since the page loaded. Pick again."
-        )
-
-      {:error, _reason} ->
-        put_flash(socket, :error, "Ontic could not save the switch. Pick again.")
+      {:error, {:stale, reason}} ->
+        socket |> reload_thread() |> put_flash(:error, reason)
     end
   end
 
@@ -6922,8 +6858,9 @@ defmodule OnticWeb.ThreadLive do
     |> stream_delete_by_dom_id(:entries, "entry-" <> id)
   end
 
-  # What runs after this turn: the pair as well when it moves.
-  defp switch_words(thread, session) do
+  @doc "What runs after this turn: the pair as well when it moves."
+  @spec switch_words(Thread.t(), Session.t()) :: String.t()
+  def switch_words(thread, session) do
     picked = current_runs(thread)
 
     if {session.harness, session.profile} == {picked.harness, picked.profile},
@@ -6937,7 +6874,7 @@ defmodule OnticWeb.ThreadLive do
     before = current_runs(socket.assigns.thread)
     now = DateTime.utc_now()
     id = socket.assigns.session_id
-    live? = id != nil and end_for_switch(socket.assigns.session, picked) == :ok
+    live? = id != nil and Thread.end_for_switch(socket.assigns.session, picked) == :ok
     broadcast(socket, :switched)
 
     socket = reload_thread(socket)
@@ -6948,13 +6885,6 @@ defmodule OnticWeb.ThreadLive do
       live? or MapSet.size(socket.assigns.seen) == 0 -> socket
       true -> put_switch(socket, before, picked, now)
     end
-  end
-
-  # A pick of what the session runs already lets it go on.
-  defp end_for_switch(%Session{} = session, picked) do
-    if Threads.switched?(session, picked),
-      do: Runtime.switch_after_turn(session.id),
-      else: Runtime.keep_harness(session.id)
   end
 
   # The pick waits for the running turn on every page of the thread.

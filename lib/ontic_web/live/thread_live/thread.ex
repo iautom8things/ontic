@@ -37,6 +37,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   alias Ontic.Agents.{Agent, Icon, Presence, Version}
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok.Store, as: GrokStore
+  alias Ontic.Harness.Models
   alias Ontic.Harness.History.{OffsetIndex, Search}
   alias Ontic.Harness.History.Claude, as: ClaudeHistory
   alias Ontic.Harness.History.Codex, as: CodexHistory
@@ -50,6 +51,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Components.Marks
   alias OnticWeb.ShellCache
+  alias OnticWeb.ThreadComponents
   alias OnticWeb.ThreadLive.Kept
 
   # mark: what Ontic.Agents.Icon.mark_for/1 draws for it. ref: a worker's
@@ -622,6 +624,90 @@ defmodule OnticWeb.ThreadLive.Thread do
       _ = broadcast(key, {:session, id})
       {:ok, id}
     end
+  end
+
+  @doc """
+  What a tap on the quick switches picks, from the thread's own page and from
+  another machine's alike: `"pick"` is "harness:profile:model" and keeps the
+  effort and the speed tier the new model takes, and `"effort"` is a level the
+  model takes, or "" for its default. `:error` for a pick no switch offers.
+  """
+  @spec picked(t(), map()) :: {:ok, map()} | :error
+  def picked(thread, %{"pick" => pick}) when is_binary(pick) do
+    current = ThreadComponents.current_runs(thread)
+
+    with [h, profile, model] <- String.split(pick, ":", parts: 3),
+         harness when not is_nil(harness) <- Grid.harness(h),
+         true <- offered?(harness, profile, model, current) do
+      effort =
+        if to_string(current.effort) in Models.efforts(harness, profile, model),
+          do: current.effort
+
+      tiers = Models.tiers(harness, profile, model)
+      tier = if Enum.any?(tiers, &(&1.id == current.service_tier)), do: current.service_tier
+
+      {:ok,
+       %{harness: harness, profile: profile, model: model, effort: effort, service_tier: tier}}
+    else
+      _ -> :error
+    end
+  end
+
+  def picked(thread, %{"effort" => level}) when is_binary(level) do
+    current = ThreadComponents.current_runs(thread)
+
+    if level == "" or level in Models.efforts(current.harness, current.profile, current.model),
+      do: {:ok, %{current | effort: Ontic.Helpers.effort(level)}},
+      else: :error
+  end
+
+  def picked(_thread, _params), do: :error
+
+  # A model the profile's catalog or the static list offers, or the one
+  # the thread runs now.
+  defp offered?(harness, profile, model, current) do
+    model == current.model or model in Models.models(harness, profile) or
+      model in Models.models(harness)
+  end
+
+  @doc """
+  Saves `picked` as what the thread runs on: a project thread's own picks, or
+  a new version of a chat agent's definition. A refusal comes back in words.
+  """
+  @spec save_switch(t(), map(), term()) ::
+          :ok | {:error, :no_change | {:refused | :stale, String.t()}}
+  def save_switch(%__MODULE__{kind: :chat} = thread, picked, actor),
+    do: thread |> save_picks(picked, actor) |> saved_switch()
+
+  defp save_picks(%{record: %Ontic.Threads.Thread{} = record}, picked, actor),
+    do: Ontic.Threads.update(record, picked, by: actor)
+
+  defp save_picks(%{agent: agent}, picked, actor),
+    do: Agents.update(actor, agent, Map.delete(picked, :service_tier), agent.version)
+
+  defp saved_switch({:ok, _saved}), do: :ok
+  defp saved_switch({:error, :no_change}), do: {:error, :no_change}
+
+  defp saved_switch({:error, {kind, reason}}) when kind in [:refused, :domain_rule],
+    do: {:error, {:refused, reason}}
+
+  defp saved_switch({:error, {:stale, _n}}),
+    do: {:error, {:stale, "Nothing saved. This agent changed since the page loaded. Pick again."}}
+
+  defp saved_switch({:error, reason}) when is_binary(reason), do: {:error, {:refused, reason}}
+
+  defp saved_switch({:error, _reason}),
+    do: {:error, {:refused, "Ontic could not save the switch. Pick again."}}
+
+  @doc """
+  Ends the live `session` for a saved pick once its turn is over. A pick of
+  what the session runs already lets it go on.
+  """
+  @spec end_for_switch(Session.t(), map()) :: :ok | {:error, term()}
+  def end_for_switch(%Session{} = session, picked) do
+    if Ontic.Threads.switched?(session, picked),
+      do: Runtime.switch_after_turn(session.id),
+      else: Runtime.keep_harness(session.id)
   end
 
   defp last_run(agent, thread_id) do
