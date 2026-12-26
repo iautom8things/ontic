@@ -37,7 +37,8 @@ the kernel.
 - Only on Linux with a systemd user session, version 254 or newer. Elsewhere there is no button.
 - Preview N is at `http://preview-N.localhost:486N`, on loopback only. To see it from another computer,
   forward ports 4861 to 4866 over SSH, and open Ontic itself through a forwarded port as `localhost`.
-- One worktree has at most one preview, and six run at a time.
+- One worktree has at most one preview, and six run at a time. A seventh offers to stop the one idle longest and
+  start in its place.
 - A preview stops 3 hours after its last page closed, and after a day in any case.
 - `systemctl --user list-units 'ontic-preview-*'` shows them. The app's log is `preview.log` in the
   worktree's git folder (`git rev-parse --git-dir`).

@@ -14,6 +14,10 @@ defmodule Ontic.Previews do
   browser shares cookies between the ports of one host, and a preview must not
   see or replace the session of this Ontic.
 
+  With six running, `start/1` answers the one idle longest, and `replace/2` stops
+  that one for the new one. A preview with an open page is never idle longer than
+  one without. Among equals the app that wrote to its log last was used last.
+
   systemd holds the state, so nothing is stored here and a restart of Ontic ends
   no preview. One stops by itself after 3 hours with no open page, and after a day
   in any case.
@@ -51,30 +55,42 @@ defmodule Ontic.Previews do
   @spec get(Path.t()) :: t() | nil
   def get(path), do: Enum.find(host().list(), &(&1.path == path))
 
-  @doc "Starts the preview of the worktree at `path`, unless it starts or runs already."
-  @spec start(Path.t()) :: :ok | {:error, String.t()}
-  def start(path) do
-    locked(fn ->
-      previews = host().list()
+  @doc """
+  Starts the preview of the worktree at `path`, unless it starts or runs already.
+  `{:error, {:full, idle}}` names the preview idle longest when every slot is taken.
+  """
+  @spec start(Path.t()) :: :ok | {:error, String.t() | {:full, t()}}
+  def start(path), do: locked(fn -> start_locked(path) end)
 
-      case Enum.find(previews, &(&1.path == path)) do
-        %{state: state} when state != :failed -> :ok
-        failed -> if available?(path), do: run(path, failed, previews), else: {:error, gone()}
-      end
+  @doc "Stops the preview of the worktree at `idle` and starts the one at `path`."
+  @spec replace(Path.t(), Path.t()) :: :ok | {:error, String.t() | {:full, t()}}
+  def replace(idle, path) do
+    locked(fn ->
+      if available?(path), do: stop_locked(idle)
+      start_locked(path)
     end)
+  end
+
+  defp start_locked(path) do
+    previews = host().list()
+
+    case Enum.find(previews, &(&1.path == path)) do
+      %{state: state} when state != :failed -> :ok
+      failed -> if available?(path), do: run(path, failed, previews), else: {:error, gone()}
+    end
   end
 
   @doc "Stops the preview of the worktree at `path`. Its data stays in the worktree."
   @spec stop(Path.t()) :: :ok
-  def stop(path) do
-    locked(fn ->
-      with %{slot: slot} <- get(path) do
-        host().stop(slot)
-        broadcast(path)
-      end
+  def stop(path), do: locked(fn -> stop_locked(path) end)
 
-      :ok
-    end)
+  defp stop_locked(path) do
+    with %{slot: slot} <- get(path) do
+      host().stop(slot)
+      broadcast(path)
+    end
+
+    :ok
   end
 
   @doc "Where the owner's browser finds a preview."
@@ -101,8 +117,10 @@ defmodule Ontic.Previews do
 
     case free(previews) do
       nil ->
-        names = Enum.map_join(previews, ", ", &Path.basename(&1.path))
-        {:error, "#{Enum.count(@slots)} previews run already: #{names}. Stop one first."}
+        case Enum.reject(previews, &(&1.state == :failed)) do
+          [] -> {:error, "Other programs hold every preview port on this machine."}
+          running -> {:error, {:full, idle_longest(running)}}
+        end
 
       slot ->
         with :ok <- host().run(slot, port(slot), path, git(path)), do: broadcast(path)
@@ -122,6 +140,35 @@ defmodule Ontic.Previews do
 
     if slot && held[slot], do: host().stop(slot)
     slot
+  end
+
+  defp idle_longest(previews) do
+    open = open_ports()
+    Enum.min_by(previews, &{MapSet.member?(open, port(&1.slot)), last_log(&1.path)})
+  end
+
+  # When the app last wrote to its log, in Unix seconds.
+  defp last_log(path) do
+    with %{log: file} <- git(path), {:ok, %{mtime: at}} <- File.stat(file, time: :posix) do
+      at
+    else
+      _none -> 0
+    end
+  end
+
+  # The local ports with a connection open now, from Linux's own table: an open
+  # page holds one for its live updates.
+  defp open_ports do
+    case File.read("/proc/net/tcp") do
+      {:ok, text} ->
+        for line <- String.split(text, "\n"),
+            [_, port] <- [Regex.run(~r/^\s*\d+: [0-9A-F]{8}:([0-9A-F]{4}) \S+ 01 /, line)],
+            into: MapSet.new(),
+            do: String.to_integer(port, 16)
+
+      {:error, _} ->
+        MapSet.new()
+    end
   end
 
   defp port_free?(port) do
