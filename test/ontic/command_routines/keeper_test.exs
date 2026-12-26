@@ -128,6 +128,29 @@ defmodule Ontic.CommandRoutines.KeeperTest do
     assert %{outcome: "stopped", reason: "Stopped by the owner."} = Repo.reload!(run)
   end
 
+  @tag spec: "ontic.command_routines.req.stop"
+  test "a group the system did not name at first is asked for again and saved, so a stop can end it",
+       %{routine: routine, world: world} do
+    %{group: group} = Map.new(Ontic.Env.get(Exec.Stub))
+    stub(group: fn _pid -> nil end)
+    run = run!(routine)
+    CommandWorld.keep!(world, run)
+    CommandWorld.take(world, run, 4711)
+    for _look <- 1..2, do: CommandWorld.look(run.id)
+    assert %{pid: 4711, group_id: nil} = Repo.reload!(run)
+
+    stub(group: group)
+    CommandWorld.look(run.id)
+    assert %{pid: 4711, group_id: 4710} = Repo.reload!(run)
+
+    # The runner vanishes under another Keeper, which can ask for nothing any more.
+    CommandWorld.stop(run.id)
+    CommandWorld.vanish(world)
+    CommandWorld.keep!(world, run)
+    for _look <- 1..3, do: {CommandWorld.look(run.id), CommandWorld.pass(world, 5_000)}
+    assert CommandWorld.signals(world) == [{:kill, 4710}]
+  end
+
   @tag spec: "ontic.command_routines.req.ends"
   test "a runner that vanished ends the run after 3 looks, and only this boot's group is killed",
        %{routine: routine, world: world} do

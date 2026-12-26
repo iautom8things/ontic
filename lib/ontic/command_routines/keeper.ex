@@ -128,7 +128,7 @@ defmodule Ontic.CommandRoutines.Keeper do
     case read(state) do
       %{run: %Run{finished_at: nil}} = state ->
         {look, state} = observe(state)
-        state = count_restart(state, look)
+        state = state |> count_restart(look) |> learn_group(look)
         {next, state} = act(Next.next(state.run, look), look, state)
         {next, %{state | failures: 0}}
 
@@ -202,6 +202,21 @@ defmodule Ontic.CommandRoutines.Keeper do
 
   defp count_restart(state, _look), do: state
 
+  # ps can fail to answer when the pid is saved. Without the group nothing could end a
+  # runner that ignores a stop, or what a runner that vanished left behind.
+  defp learn_group(%{run: %Run{pid: pid, group_id: nil}} = state, %{process: :alive} = look)
+       when pid != nil do
+    with {:running, ^pid} <- look.file,
+         group when group != nil <- group(pid),
+         {:ok, run} <- Runs.follow(state.run, pid, group) do
+      %{state | run: run}
+    else
+      _no_answer -> state
+    end
+  end
+
+  defp learn_group(state, _look), do: state
+
   ## Acting
 
   defp act(:wait, look, state), do: {:go_on, tell_log(state, look)}
@@ -232,10 +247,7 @@ defmodule Ontic.CommandRoutines.Keeper do
     end
   end
 
-  # Without an answer when the pid was saved, the group is asked for once more.
-  defp act(:kill, look, state) do
-    run = state.run
-    state = %{state | run: %{run | group_id: run.group_id || group(runner(look, state))}}
+  defp act(:kill, _look, state) do
     kill_leftovers(state)
     {:go_on, state}
   end
