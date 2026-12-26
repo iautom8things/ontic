@@ -88,11 +88,14 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp focus(_none), do: :all
 
-  # The domains the reading machine's key serves: both, one, or none when
-  # peers.json does not list it or cannot be read. A work-only machine never
-  # learns the names of personal mounts, whatever it asks for, and a machine
-  # Ontic cannot place learns none.
-  defp key_focus(domains) when is_list(domains) do
+  @doc """
+  The domains the reading machine's key serves: both, one, or none when
+  peers.json does not list it or cannot be read. A work-only machine never
+  learns the names of personal mounts, whatever it asks for, and a machine
+  Ontic cannot place learns none.
+  """
+  @spec key_focus([atom()] | nil) :: DomainFocus.focus() | :none
+  def key_focus(domains) when is_list(domains) do
     case {:work in domains, :personal in domains} do
       {true, true} -> :all
       {true, false} -> :work
@@ -101,7 +104,7 @@ defmodule OnticWeb.Peer.ReadController do
     end
   end
 
-  defp key_focus(_unknown), do: :none
+  def key_focus(_unknown), do: :none
 
   @doc """
   This machine's snapshot before it is fitted to the size cap, its rows

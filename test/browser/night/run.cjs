@@ -357,6 +357,15 @@ const checks = [
     await page.locator("#rail-filter").getByText("All", {exact: true}).click()
     await until(() => row.count(), "It is not under All", 4000)
   }},
+  {name: "a linked thread shows the text of a fact there", async run({page, open}) {
+    await open("Payments lead")
+    const chip = page.locator("#entries [data-chip]").first()
+    await chip.waitFor()
+    await chip.scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, "linked-fact.png")})
+    const words = (await chip.innerText()).trim()
+    must(words === "Import plan: daily before the bank opens", "The chip reads " + words)
+  }},
   {name: "a machine filter shows only that machine", async run({page, go, threads}) {
     await go("/")
     await page.locator("#rail button", {hasText: "buildbox"}).first().click()

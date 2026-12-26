@@ -336,7 +336,24 @@ if name == "laptop" do
   Seed.live!(payments, "Checkout on narrow screens", "The pay button falls off the screen.")
   Seed.live!(payments, "Load test for the sale", "Run the load test until I say stop.")
 else
-  Seed.past!(payments, "Payments lead", 1, talk.(4), root)
+  {:ok, plan} =
+    Ontic.Ontology.create_node(:owner, %{
+      kind: :decision,
+      name: "Import plan",
+      project_id: payments.id
+    })
+
+  {:ok, %{fact: fact}} =
+    Ontic.Ontology.assert(:owner, %{
+      subject_id: plan.id,
+      predicate: "status",
+      value: "daily before the bank opens",
+      project_id: payments.id,
+      valid_from: DateTime.utc_now()
+    })
+
+  cites = {"When does the import run?", "The import follows [[#{fact.ref}]] on this machine."}
+  Seed.past!(payments, "Payments lead", 1, talk.(4) ++ [cites], root)
 
   Seed.past!(payments, "Disk space of the copies", 1, talk.(2), root,
     calls: [

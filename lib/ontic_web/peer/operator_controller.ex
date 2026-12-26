@@ -477,7 +477,8 @@ defmodule OnticWeb.Peer.OperatorController do
       {page, _state, _id} =
         RemoteThread.page(thread, limit: limit(params["limit"]), before: params["before"])
 
-      json(conn, page)
+      {entries, _known} = RemoteThread.with_facts(page["entries"], key_focus(conn))
+      json(conn, %{page | "entries" => entries})
     end
   end
 
@@ -490,6 +491,8 @@ defmodule OnticWeb.Peer.OperatorController do
 
       # The ring and the live events meet at the page's sequence number.
       {page, state, id} = RemoteThread.page(thread, limit: limit(params["limit"]))
+      {entries, facts} = RemoteThread.with_facts(page["entries"], key_focus(conn))
+      page = %{page | "entries" => entries}
       if id && id != before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
 
       conn =
@@ -517,6 +520,7 @@ defmodule OnticWeb.Peer.OperatorController do
             status: status,
             beat: beat,
             queued: queued,
+            facts: facts,
             usage: read_usage(conn, thread)
           })
 
@@ -568,7 +572,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
         s = %{s | state: state, status: status}
 
-        with {:ok, conn} <- maybe_entries(conn, s, changed),
+        with {:ok, conn, s} <- maybe_entries(conn, s, changed),
              {:ok, conn} <- chunk(conn, sse("status", status_json(s, nil))) do
           follow(conn, s)
         end
@@ -660,7 +664,7 @@ defmodule OnticWeb.Peer.OperatorController do
     s = %{s | id: new, state: state, status: status, queued: queued}
     sent = for {_mid, entry} <- sent, do: %{entry | "queued" => false}
 
-    with {:ok, conn} <- maybe_entries(conn, s, sent ++ changed),
+    with {:ok, conn, s} <- maybe_entries(conn, s, sent ++ changed),
          do: emit(conn, s, "status", status_json(s, nil))
   end
 
@@ -674,20 +678,24 @@ defmodule OnticWeb.Peer.OperatorController do
   defp emit_entries(conn, s, []), do: follow(conn, s)
 
   defp emit_entries(conn, s, changed) do
-    with {:ok, conn} <- maybe_entries(conn, s, changed), do: follow(conn, s)
+    with {:ok, conn, s} <- maybe_entries(conn, s, changed), do: follow(conn, s)
   end
 
-  defp maybe_entries(conn, _s, []), do: {:ok, conn}
+  defp maybe_entries(conn, s, []), do: {:ok, conn, s}
 
   defp maybe_entries(conn, s, changed) do
+    {changed, facts} = RemoteThread.with_facts(changed, key_focus(conn), s.facts)
+
     case chunk(
            conn,
            sse("entries", %{"entries" => changed, "live" => RemoteThread.live(s.state)})
          ) do
-      {:ok, conn} -> {:ok, conn}
+      {:ok, conn} -> {:ok, conn, %{s | facts: facts}}
       {:error, _closed} -> conn
     end
   end
+
+  defp key_focus(conn), do: ReadController.key_focus(conn.assigns[:peer_domains])
 
   defp status_json(s, mode),
     do: %{

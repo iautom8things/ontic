@@ -267,6 +267,61 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     Task.shutdown(stream, :brutal_kill)
   end
 
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "a reply carries the facts it cites, only those the other machine's key may read", %{s: s} do
+    refs =
+      for {domain, name} <- [work: "Import plan", personal: "Garden plan"], into: %{} do
+        {:ok, project} =
+          Ontic.Projects.create(:owner, %{name: name, slug: "cited-#{domain}", domain: domain})
+
+        {:ok, node} =
+          Ontic.Ontology.create_node(:owner, %{
+            kind: :decision,
+            name: name,
+            project_id: project.id
+          })
+
+        {:ok, %{fact: fact}} =
+          Ontic.Ontology.assert(:owner, %{
+            subject_id: node.id,
+            predicate: "status",
+            value: "Daily",
+            project_id: project.id,
+            valid_from: DateTime.utc_now()
+          })
+
+        {domain, fact.ref}
+      end
+
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    grant!([:work])
+    stream = open_stream("triage-pm")
+    await_sse("page", "Triage PM")
+
+    call("operator-key", :post, "/peer/v1/operator/threads/triage-pm/send", %{
+      "text" => "!reply Both [[#{refs.work}]] and [[#{refs.personal}]] hold",
+      "message_id" => "m-cites"
+    })
+
+    %{"entries" => entries} = await_sse("entries", "Import plan: Daily")
+    refute Jason.encode!(entries) =~ "Garden plan"
+    await_sse("status", "idle")
+    Task.shutdown(stream, :brutal_kill)
+
+    page = %{"type" => "agent", "text" => "[[#{refs.work}]] [[#{refs.personal}]]", "done" => true}
+
+    read = fn focus ->
+      {[entry], _known} = RemoteThread.with_facts([page], focus)
+      Map.new(entry["facts"] || %{}, fn {ref, fact} -> {ref, fact["text"]} end)
+    end
+
+    assert read.(:work) == %{refs.work => "Import plan: Daily"}
+    assert read.(:personal) == %{refs.personal => "Garden plan: Daily"}
+    assert map_size(read.(:all)) == 2
+    assert read.(:none) == %{}
+  end
+
   @tag spec: "ontic.web.shell.req.annotation_send"
   test "a drawing from the other machine arrives with its picture, and one that is none is left out",
        %{s: s} do
