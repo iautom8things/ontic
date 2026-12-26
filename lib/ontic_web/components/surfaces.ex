@@ -310,7 +310,8 @@ defmodule OnticWeb.Components.Surfaces do
   bottom sheet with a grab bar over a scrim. It fits its content, or with
   `detents={[:medium, :large]}` it opens at 64 percent of the screen
   and its grab bar drags it up to 92 percent, or with `detents={[:large]}`
-  it opens at 92 percent and stays there. A drag down past half its
+  it opens at 92 percent and stays there, or with `detents={[:full]}`
+  it fills the screen (the diff). A drag down past half its
   height closes it. On the desk `desk` places it:
 
     * `:popover`, under its trigger: below the positioned box it renders
@@ -410,7 +411,7 @@ defmodule OnticWeb.Components.Surfaces do
   attr :detents, :list,
     default: [],
     doc:
-      "[] fits the content; [:medium, :large] opens at 64 percent and drags to 92; [:large] opens at 92"
+      "[] fits the content; [:medium, :large] opens at 64 percent and drags to 92; [:large] opens at 92; [:full] fills the screen"
 
   attr :key, :string,
     default: nil,
@@ -486,9 +487,14 @@ defmodule OnticWeb.Components.Surfaces do
       class={[
         "o-sheet layer-sheet bg-raised outline-none",
         @id == "more-sheet" && "[&_#more-focus>p]:text-body",
-        "max-desk:fixed max-desk:inset-x-0 max-desk:bottom-0 max-desk:rounded-t-sheet max-desk:shadow-sheet",
+        "max-desk:fixed max-desk:inset-x-0 max-desk:bottom-0 max-desk:shadow-sheet",
+        :full not in @detents && "max-desk:rounded-t-sheet",
         @detents != [] &&
-          if(:medium in @detents, do: "max-desk:h-sheet-medium", else: "max-desk:h-11/12"),
+          cond do
+            :full in @detents -> "max-desk:h-dvh max-desk:pt-safe"
+            :medium in @detents -> "max-desk:h-sheet-medium"
+            true -> "max-desk:h-11/12"
+          end,
         sheet_desk(@desk, @align, @width, @follow),
         if(@pad,
           do: "grid content-start gap-3 px-4 pb-safe-sheet desk:p-3.5",
@@ -553,7 +559,7 @@ defmodule OnticWeb.Components.Surfaces do
       // bar: between 64 and 92 percent with data-detents, and down past half
       // its height to close. A flick goes straight down to close or up to
       // the tall detent. With data-detents="large" alone it opens at and
-      // settles back to 92. Every open, close and settle sends ontic:layers
+      // settles back to 92, and with "full" to the whole screen. Every open, close and settle sends ontic:layers
       // on window, so the toast stack can stand above the sheet. A desk
       // popover with data-follow opens at its anchor, not under its box. A
       // context menu (data-x, data-y) opens at its point; an item with
@@ -614,10 +620,16 @@ defmodule OnticWeb.Components.Surfaces do
       // An entry whose sheet left with a navigation stays where it is.
       const entries = []
       let minted = 0
+      const push = entry => history.pushState({...(history.state || {}), onticSheet: entry}, "", location.href)
+      // A sheet that opens while history still steps back over the one before
+      // it, as the diff does from More, takes its entry once the step is done.
+      // Pushed sooner, the step would pass it, and Back would leave the page.
+      const late = []
       const mint = () => {
         const entry = Date.now().toString(36) + "-" + ++minted
         entries.push(entry)
-        history.pushState({...(history.state || {}), onticSheet: entry}, "", location.href)
+        if (settling) late.push(entry)
+        else push(entry)
         return entry
       }
       // A navigation or patch removes sheets and then pushes its own entry,
@@ -648,7 +660,9 @@ defmodule OnticWeb.Components.Surfaces do
       window.addEventListener("popstate", () => {
         if (settling) {
           settling = false
-          return settle()
+          settle()
+          if (!settling) late.splice(0).filter(entry => entries.includes(entry)).forEach(push)
+          return
         }
         const at = history.state?.onticSheet
         const keep = at ? entries.indexOf(at) : -1
@@ -716,7 +730,7 @@ defmodule OnticWeb.Components.Surfaces do
           this.isOpen = false
           this.closing = false
           this.closeTimer = null
-          this.detent = this.medium() ? 0.64 : 0.92
+          this.detent = this.medium() ? 0.64 : this.tall()
           this.key = this.el.dataset.key
           this.host = this.el.closest("dialog[data-top-layer]")
           this.lifts = this.host?.dataset.topLayer === this.el.id
@@ -818,6 +832,7 @@ defmodule OnticWeb.Components.Surfaces do
         combo() { return this.el.dataset.kind === "combobox" },
         floating() { return this.menu() || this.combo() },
         medium() { return (this.el.dataset.detents || "").split(" ").includes("medium") },
+        tall() { return this.el.dataset.detents === "full" ? 1 : 0.92 },
         held() { return !this.el.dataset.close },
         trigger() {
           const sel = this.el.dataset.trigger
@@ -1419,7 +1434,7 @@ defmodule OnticWeb.Components.Surfaces do
             const startY = event.clientY
             const startH = this.el.getBoundingClientRect().height
             const detents = (this.el.dataset.detents || "").split(" ").filter(Boolean).length > 0
-            const most = detents ? vh() * 0.92 : startH
+            const most = detents ? vh() * this.tall() : startH
             const height = e => Math.min(most, Math.max(0, startH - (e.clientY - startY)))
             this.el.style.transition = "none"
             // Keep recent motion only. A pause before lifting cancels a flick.
@@ -1449,7 +1464,7 @@ defmodule OnticWeb.Components.Surfaces do
               const velocity = sample(e)
               const upFlick = detents && velocity < -0.5
               if (velocity > 0.5 || (!upFlick && h < (detents ? vh() * 0.32 : startH / 2))) return this.close()
-              if (detents) this.detent = !upFlick && this.medium() && h / vh() <= 0.78 ? 0.64 : 0.92
+              if (detents) this.detent = !upFlick && this.medium() && h / vh() <= 0.78 ? 0.64 : this.tall()
               this.el.style.height = ""
               this.layout()
               announce()

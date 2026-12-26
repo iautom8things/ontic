@@ -2122,8 +2122,6 @@ defmodule OnticWeb.ThreadComponents do
     default: nil,
     doc: "the whole thread's usage once Whole thread was tapped (`Thread.whole_usage/1`)"
 
-  attr :diff_available, :boolean, default: false
-
   attr :running_version, :integer, default: nil
 
   def session_info(assigns) do
@@ -2306,16 +2304,6 @@ defmodule OnticWeb.ThreadComponents do
           class="desk:hidden"
         >
           Find in this thread
-        </.button>
-        <.button
-          :if={@diff_available}
-          id="diff-drawer-phone"
-          size="sm"
-          phx-click={JS.push("close_info") |> JS.push("open", target: "#diff-drawer")}
-          aria-controls="diff-sheet"
-          class="desk:hidden"
-        >
-          Open the diff
         </.button>
         <.button
           :if={@thread.agent}

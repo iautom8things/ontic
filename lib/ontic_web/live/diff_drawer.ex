@@ -7,8 +7,8 @@ defmodule OnticWeb.DiffDrawer do
   sits inside a git repository.
 
   Closed it is empty and reads nothing. Open it is a drawer from the right on
-  the desk, with a wide view and optional side-by-side split diff, and a tall
-  sheet on the phone. It lists changed files first in `start_async/3` so git
+  the desk, with a wide view and optional side-by-side split diff, and the
+  whole screen on the phone, opened from More. It lists changed files first in `start_async/3` so git
   never holds the page (`Ontic.Worktrees.Diff.files/2`), with Uncommitted,
   Branch vs the base as last fetched, or Latest turn scopes, plus Expand all,
   Collapse all, Hide whitespace, Refresh, and Open in editor. Multiple files
@@ -615,10 +615,9 @@ defmodule OnticWeb.DiffDrawer do
       <.sheet
         :if={@open}
         id="diff-sheet"
-        header_clear
         close={JS.push("close", target: @myself)}
         desk={:drawer}
-        detents={[:large]}
+        detents={[:full]}
         pad={false}
         role="dialog"
         aria-labelledby="diff-title"

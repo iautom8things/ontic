@@ -87,7 +87,7 @@ defmodule OnticWeb.DiffDrawerTest do
   end
 
   @tag spec: "ontic.git_diff.on_demand"
-  test "only a ready bound thread or local worker has the drawer, closed reads nothing, and phone opens from Session info",
+  test "only a ready bound thread or local worker has the drawer, closed reads nothing, and phone opens from More",
        ctx do
     assert DiffDrawer.available?(%{record: ctx.thread})
     refute DiffDrawer.available?(%{record: %{ctx.thread | worktree_state: :pending}})
@@ -112,13 +112,9 @@ defmodule OnticWeb.DiffDrawerTest do
     button = OnticWeb.DrawerToggle.render(%{id: "diff-trigger", open: false})
     assert byte_size(closed) + IO.iodata_length(Phoenix.HTML.Safe.to_iodata(button)) < 1_024
 
-    # On the phone the diff opens from Session info inside #page-overlays.
-    refute has_element?(view, "#diff-drawer-phone")
-    view |> element("#thread-info") |> render_click()
-    assert has_element?(view, "#page-overlays #session-info #diff-drawer-phone")
-    view |> element("#diff-drawer-phone") |> render_click()
-    refute has_element?(view, "#session-info")
-    assert has_element?(view, "#page-overlays #diff-sheet")
+    # More is the phone's one way there, and the diff fills its screen.
+    view |> element("#thread-more #diff-drawer-toggle") |> render_click()
+    assert has_element?(view, "#page-overlays #diff-sheet[data-detents=full]")
     refute has_element?(view, "#main #diff-sheet")
 
     {:ok, home, _html} = live(ctx.conn, "/")
