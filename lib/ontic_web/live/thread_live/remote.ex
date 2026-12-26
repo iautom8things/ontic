@@ -218,7 +218,12 @@ defmodule OnticWeb.ThreadLive.Remote do
       "takes" => ["files", "activity"],
       "next_step" => session != nil and Ontic.Harness.steers(session.harness) != nil,
       "switch" => switch_json(thread),
-      "switching" => switching(thread, session)
+      "switching" => switching(thread, session),
+      "new" => session == nil and match?(%Thread{record: %{title: nil}}, thread),
+      "project" =>
+        thread.project &&
+          %{"name" => thread.project.name, "domain" => to_string(thread.project.domain)},
+      "fits" => OnticWeb.NewThread.fits?(thread)
     }
   end
 
@@ -885,11 +890,19 @@ defmodule OnticWeb.ThreadLive.Remote do
       switch: choices(json["switch"]),
       switching: json["switching"],
       takes: List.wrap(json["takes"]),
+      new: json["new"] == true,
+      project: project(json["project"]),
+      fits: json["fits"] != false,
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
     }
   end
 
   defp thread(_json, was), do: was
+
+  defp project(%{"name" => name, "domain" => domain}) when is_binary(name),
+    do: %{name: name, domain: atom(domain, [:work, :personal])}
+
+  defp project(_json), do: nil
 
   # nil from a machine whose Ontic cannot switch from here yet.
   defp choices(%{"label" => label, "models" => models, "others" => others} = json) do
@@ -1689,6 +1702,13 @@ defmodule OnticWeb.ThreadLive.Remote do
                 />
               </:question>
               <:above_card>
+                <OnticWeb.NewThread.where
+                  :if={@remote.thread[:new] && !@running}
+                  project={@remote.thread.project}
+                  login={@remote.thread.runs}
+                  machine={@remote.instance}
+                  fits={@remote.thread.fits}
+                />
                 <p
                   :if={@running && @remote.thread[:switching]}
                   id="composer-switching"

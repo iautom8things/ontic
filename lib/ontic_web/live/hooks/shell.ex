@@ -907,7 +907,12 @@ defmodule OnticWeb.Live.Shell do
         local_thread(params, socket)
 
       machines ->
-        send_update(OnticWeb.NewThread, id: "shell-new-thread", machines: machines)
+        send_update(OnticWeb.NewThread,
+          id: "shell-new-thread",
+          machines: machines,
+          machine: params["machine"]
+        )
+
         {:halt, socket}
     end
   end
