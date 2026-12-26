@@ -47,6 +47,7 @@ defmodule OnticWeb.InstancesComponents do
   attr :outbox, :list, default: []
   attr :remote_watches, :list, default: []
   attr :item, :string, default: nil
+  attr :github, :list, default: [], doc: "the GitHub account of each domain here"
   attr :linking?, :boolean, default: false, doc: "the link sheet is open in the drawer's place"
   attr :problem, :string, default: nil, doc: "the failing peer whose popover is open"
   attr :now, :any, default: nil
@@ -145,6 +146,31 @@ defmodule OnticWeb.InstancesComponents do
         </.fact_row>
         <.fact_row id="instance-mcpd" label="mcpd">
           <.daemon_lamp daemon={@daemon} id="instance-mcpd-lamp" />
+        </.fact_row>
+        <.fact_row id="instance-github" label="GitHub">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <ul class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+              <li
+                :for={{domain, login} <- @github}
+                id={"instance-github-#{domain}"}
+                class="flex min-w-0 items-center gap-2"
+              >
+                <.domain_tag domain={domain} />
+                <span class={["min-w-0 break-words", login == nil && "text-graphite"]}>
+                  {login || "No account"}
+                </span>
+              </li>
+            </ul>
+            <.button
+              id="instance-github-change"
+              intent={:tertiary}
+              size="sm"
+              phx-click="github-accounts"
+              aria-label="Change the GitHub accounts"
+            >
+              Change
+            </.button>
+          </div>
         </.fact_row>
         <.fact_row id="instance-activity" label="Activity">
           <div class="flex flex-wrap items-center justify-between gap-2">

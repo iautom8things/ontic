@@ -72,6 +72,8 @@ defmodule OnticWeb.InstancesLive do
         item: nil,
         problem: nil,
         link: nil,
+        github: nil,
+        github_open?: false,
         limits: nil,
         confirm: nil,
         ctx: nil,
@@ -342,6 +344,9 @@ defmodule OnticWeb.InstancesLive do
      |> assign(problem: nil, peers: Store.list())
      |> put_flash(:info, "Trying #{name} again.")}
   end
+
+  def handle_event("github-accounts", _params, socket),
+    do: {:noreply, assign(socket, github_open?: true, link: nil, problem: nil)}
 
   # The owner's links to other machines (ontic.platform.peer_links).
   def handle_event("link-machine", params, socket),
@@ -644,6 +649,16 @@ defmodule OnticWeb.InstancesLive do
   def handle_info({:machine_update, status}, socket),
     do: {:noreply, assign(socket, :machine_update, status)}
 
+  def handle_info({:github_accounts, :closed}, socket),
+    do: {:noreply, assign(socket, :github_open?, false)}
+
+  def handle_info({:github_accounts, :saved}, socket) do
+    {:noreply,
+     socket
+     |> assign(:github, github(socket.assigns.instance))
+     |> put_flash(:info, "The GitHub accounts are saved.")}
+  end
+
   def handle_info({:machine_link, :closed}, socket), do: {:noreply, assign(socket, :link, nil)}
 
   # A new link still needs its SSH key let in, so the sheet stays and shows how.
@@ -822,6 +837,8 @@ defmodule OnticWeb.InstancesLive do
     end
   end
 
+  defp github(instance), do: for(d <- instance.domains, do: {d, Ontic.GithubAccounts.get(d)})
+
   @impl Phoenix.LiveView
   def render(assigns) do
     ~H"""
@@ -856,8 +873,15 @@ defmodule OnticWeb.InstancesLive do
           outbox={@outbox}
           remote_watches={@remote_watches}
           item={@item}
+          github={@github || github(@instance)}
           linking?={@link != nil}
           problem={@problem}
+        />
+        <.live_component
+          :if={@github_open?}
+          module={OnticWeb.InstancesLive.GithubSheet}
+          id="github-sheet-component"
+          domains={@instance.domains}
         />
         <.live_component
           :if={@link}

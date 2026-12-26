@@ -107,12 +107,7 @@ defmodule Ontic.PrWatcher do
 
   @doc "The GitHub account that reads `domain`'s repos, or nil when none is configured."
   @spec account(:work | :personal) :: String.t() | nil
-  def account(domain) do
-    case Ontic.Env.get(:github_accounts, %{}) do
-      %{^domain => account} when is_binary(account) and account != "" -> account
-      _none -> nil
-    end
-  end
+  def account(domain), do: Ontic.GithubAccounts.get(domain)
 
   @doc """
   A repo's domain from its owner, by the owner rule `Ontic.Repos.Domain`
@@ -395,10 +390,8 @@ defmodule Ontic.PrWatcher do
 
     case account(domain) do
       nil ->
-        env_var = "ONTIC_GITHUB_#{domain |> to_string() |> String.upcase()}_ACCOUNT"
-
         {:error,
-         "No GitHub account is set for #{domain} repos, so Ontic can't watch #{attrs.repo_slug}. Add one under github_accounts in Ontic's config or set #{env_var}."}
+         "No GitHub account is set for #{domain} repos, so Ontic can't watch #{attrs.repo_slug}. The owner adds one in Settings, Instances, under GitHub."}
 
       account ->
         attrs =
