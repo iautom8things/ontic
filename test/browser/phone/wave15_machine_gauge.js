@@ -3,7 +3,8 @@
 // reply from the server, a second click and Escape close it with focus back on
 // the gauge, a click outside closes it, it never filters the list, the name filters
 // and leaves the gauge in place, and on the phone both are 44 px tall with no
-// sideways scroll. The fixture's sparebox runs at 1.8 times its cores.
+// sideways scroll. On /threads the strip starts behind one line, a tap opens it, a
+// reload keeps it open, and folded again it still shows the picked machine. The fixture's sparebox runs at 1.8 times its cores.
 async page => {
   const check = (ok, why) => { if (!ok) throw Error(why) }
   for (const [width, height, path, strip] of [[1440, 900, "/projects", "#rail-machines"], [390, 844, "/threads", "#threads-machines"]]) {
@@ -21,6 +22,24 @@ async page => {
     }
     await page.setViewportSize({width, height})
     await page.goto(new URL(path, page.url()).href)
+    if (width < 760) {
+      const line = page.locator(".phx-connected " + strip + "-fold > summary")
+      await line.waitFor()
+      check(await gauge.isHidden(), at("The machines start open"))
+      check((await box(line)).height === 44, at("The machines' line is not 44 px tall"))
+      await line.click()
+      await gauge.waitFor()
+      await page.reload()
+      await gauge.waitFor()
+      await name.click()
+      await page.locator(strip + "-pick-sparebox[aria-pressed=true]").waitFor()
+      await line.click()
+      await page.locator(strip + " [aria-pressed=false]").first().waitFor({state: "hidden"})
+      check(await name.isVisible(), at("The fold hid the picked machine"))
+      await name.click()
+      await name.waitFor({state: "hidden"})
+      await line.click()
+    }
     await page.locator(".phx-connected " + strip + "-load-sparebox").waitFor()
 
     await page.evaluate(() => liveSocket.enableLatencySim(3000))

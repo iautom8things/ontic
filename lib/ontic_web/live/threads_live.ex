@@ -1,7 +1,8 @@
 defmodule OnticWeb.ThreadsLive do
   @moduledoc """
   /threads, the phone's list of threads (ontic.web.threads.req.thread_lists,
-  req.phone_nav): the machines and their load (`OnticWeb.MachineStrip`), the
+  req.phone_nav): the machines and their load behind one line
+  (`OnticWeb.MachineStrip.folded/1`), the
   chief of staff's thread and the list the rail draws
   (`OnticWeb.Rail.list/2`, ontic.web.shell.req.inbox): Needs you, Running,
   Recent, and the folded Snoozed and Older lines, workers among the chats. All
@@ -401,7 +402,7 @@ defmodule OnticWeb.ThreadsLive do
             on_pick="set_view"
             options={[%{value: :inbox, label: "Inbox"}, %{value: :all, label: "All"}]}
           />
-          <MachineStrip.strip id="threads-machines" machines={@machines} picked={@picked} />
+          <MachineStrip.folded id="threads-machines" machines={@machines} picked={@picked} />
         </div>
         <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts">
           <div :if={@home} class="o-triage-row">

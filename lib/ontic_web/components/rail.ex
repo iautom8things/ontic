@@ -1445,12 +1445,13 @@ defmodule OnticWeb.Rail do
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Fold">
       export default {
         mounted() {
-          const key = this.el.dataset.remember
-          try { this.el.open = localStorage.getItem(key) !== "folded" } catch (_) {}
+          const {remember: key, starts = "open"} = this.el.dataset
+          try { this.el.open = (localStorage.getItem(key) || starts) !== "folded" } catch (_) {}
           this.el.addEventListener("toggle", () => {
+            const now = this.el.open ? "open" : "folded"
             try {
-              if (this.el.open) localStorage.removeItem(key)
-              else localStorage.setItem(key, "folded")
+              if (now === starts) localStorage.removeItem(key)
+              else localStorage.setItem(key, now)
             } catch (_) {}
           })
         },

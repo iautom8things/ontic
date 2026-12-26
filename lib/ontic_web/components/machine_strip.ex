@@ -12,6 +12,9 @@ defmodule OnticWeb.MachineStrip do
   plain text. A tap on the gauge opens `sheets/1`'s sheet with the load averages.
   Machines out of reach fold into one quiet line that opens /instances.
 
+  On the phone `folded/1` keeps the lines behind one, so the threads start on
+  the first screen.
+
   The gauge runs from 0 to 2 times the core count with a tick at 1, on every
   machine alike, so two bars compare at a glance. Load is the run queue against
   the cores, never a CPU percentage, so it can pass 1.
@@ -141,6 +144,7 @@ defmodule OnticWeb.MachineStrip do
       <.button
         :if={@machines.offline != []}
         id={"#{@id}-offline"}
+        data-offline
         navigate="/instances"
         intent={:tertiary}
         size="xs"
@@ -151,6 +155,66 @@ defmodule OnticWeb.MachineStrip do
         <span class="min-w-0 truncate text-graphite">{away(@machines.offline)}</span>
       </.button>
     </div>
+    """
+  end
+
+  attr :id, :string, required: true, doc: "the strip's"
+  attr :machines, :map, required: true, doc: "machines/4's"
+  attr :picked, :string, default: nil
+
+  @doc """
+  The strip behind one line for /threads: how many machines there are and what
+  needs a look on them, agents that wait or are stuck and machines out of reach.
+  It starts folded, a tap opens the strip and the browser keeps that. Folded, the
+  picked machine's line stays in sight (`.o-fold-current` in app.css), so a
+  filter always shows with its way out. A lone machine is one line already.
+  """
+  def folded(%{machines: %{online: [_only], offline: []}} = assigns), do: strip(assigns)
+
+  def folded(assigns) do
+    %{online: online, offline: offline} = assigns.machines
+
+    assigns =
+      assign(assigns,
+        total: length(online) + length(offline),
+        away: length(offline),
+        needs:
+          for {kind, word} <- signals(), kind != :running do
+            {kind, word, online |> Enum.map(& &1[kind]) |> Enum.sum()}
+          end
+      )
+
+    ~H"""
+    <details
+      id={@id <> "-fold"}
+      phx-mounted={JS.ignore_attributes(["open"])}
+      phx-hook="OnticWeb.Rail.Fold"
+      data-remember="ontic:machines"
+      data-starts="folded"
+      class="group/machines o-fold-current min-w-0"
+    >
+      <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-2 rounded-md px-2 text-caption text-ink-2 tabular-nums hover:bg-hover [&::-webkit-details-marker]:hidden">
+        <.icon name="hero-server-stack-micro" class="size-3.5 shrink-0 text-icon" />
+        <span class="min-w-0 flex-1 truncate text-ink">{@total} machines</span>
+        <.signal
+          :for={{kind, word, count} <- @needs}
+          :if={count > 0}
+          kind={kind}
+          count={count}
+          word={word}
+          spell?
+        />
+        <span :if={@away > 0} class="flex items-center gap-1" data-away>
+          <.icon name="hero-signal-slash-micro" class="size-3 shrink-0 text-icon" />
+          {@away} offline
+        </span>
+        <.icon
+          name="hero-chevron-down-mini"
+          class="size-4 shrink-0 -rotate-90 text-icon transition-transform duration-(--o-dur-quick) group-open/machines:rotate-0"
+        />
+      </summary>
+      <.strip id={@id} machines={@machines} picked={@picked} />
+    </details>
     """
   end
 
