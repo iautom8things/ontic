@@ -12,7 +12,8 @@ defmodule Ontic.Attention.Row do
     * `kind` - what it is: `:draft`, `:tool_hold`, `:ask`,
       `:field_change`, `:cross_domain`, `:question`, `:decision_ask`,
       `:routine_proposal`, `:pm_proposal`, `:failed_commitment`,
-      `:paused_watch`, `:failed_routine`, `:errored_pr_watch`,
+      `:paused_watch`, `:failed_routine`, `:failed_command`,
+      `:command_result`, `:errored_pr_watch`,
       `:stuck_session`, `:card`, `:report`, `:digest`, `:conflict`,
       `:proposal`, `:agent_changed`, `:note`, `:handover`, `:bw`,
       `:slack` or `:quota`.
@@ -21,9 +22,9 @@ defmodule Ontic.Attention.Row do
       its rows' buttons (ontic.attention.failing_source_lamp).
     * `action` - the one-tap action its index row carries, or nil
       (ontic.attention.index_primary_actions): `:approve`, `:thumbs_up`,
-      `:retry` or `:mark_handled`.
+      `:retry`, `:mark_handled` or `:dismiss`.
     * `who` - the agent it comes from (`%{name:, pick:}`), or a neutral
-      tile (`%{tile: :ticket | :person | :mention | :quota | :mcpd}`).
+      tile (`%{tile: :ticket | :person | :mention | :quota | :mcpd | :command}`).
     * `at` - when it started waiting; rows sort by it within a group.
     * `data` - what its object needs: the hold and card, the item, the
       ticket, the conversation or the ended session.
@@ -37,7 +38,7 @@ defmodule Ontic.Attention.Row do
           kind: atom(),
           source: :ontic | :mcpd | :bw | :slack | :sessions,
           title: String.t(),
-          action: :approve | :thumbs_up | :retry | :mark_handled | nil,
+          action: :approve | :thumbs_up | :retry | :mark_handled | :dismiss | nil,
           at: DateTime.t() | nil,
           who: map(),
           data: map()

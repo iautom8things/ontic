@@ -688,10 +688,11 @@ defmodule OnticWeb.WorkersLive do
      |> refresh_pr_detail()}
   end
 
-  def handle_event("approve_hold", %{"id" => id}, socket) do
-    case Holds.approve(:owner, id) do
+  def handle_event("approve_hold", %{"id" => id} = params, socket) do
+    case Holds.approve(:owner, id, OnticWeb.ObjectComponents.approval_opts(params)) do
       {:ok, _hold} ->
-        {:noreply, socket |> load() |> put_flash(:info, "Approved.")}
+        {:noreply,
+         socket |> load() |> put_flash(:info, OnticWeb.ObjectComponents.approval_done(params))}
 
       {:error, :decided} ->
         {:noreply,
@@ -701,8 +702,8 @@ defmodule OnticWeb.WorkersLive do
         {:noreply,
          socket |> load() |> put_flash(:error, "The session did not answer in time. Try again.")}
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Could not approve. Try again.")}
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, OnticWeb.ObjectComponents.approval_failed(reason))}
     end
   end
 

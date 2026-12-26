@@ -2040,6 +2040,12 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
     transition-behavior: allow-discrete;
   }
 
+  /* A drawer that takes another one's place (stand_in) is already there. */
+  .o-sheet.o-drawer[data-handoff]:not([data-keys-dialog]),
+  .o-scrim:has(+ .o-sheet.o-drawer[data-handoff]) {
+    animation: none;
+  }
+
   .o-sheet.o-drawer:not([data-keys-dialog])[data-state=closed] {
     transform: translateX(100%);
     transition-timing-function: var(--o-ease-in);
@@ -2495,8 +2501,9 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
 /* While they type on a touch keyboard, a phone in either orientation, the
    conversation keeps the room the keyboard leaves: the header's Run free
    pill and guard with the dots before them, the worker's status under the
-   header and the workers above the card step aside until it closes. */
-:root[data-keyboard-open] :is(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above),
+   header and the workers above the card step aside until it closes. So does
+   the test under a command's form, whose field needs the room. */
+:root[data-keyboard-open] :is(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above, #command-test),
 :root[data-keyboard-open] :has(+ :is(#thread-autonomy-pill, #thread-guard)) {
   display: none;
 }

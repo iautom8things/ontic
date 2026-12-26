@@ -18,11 +18,12 @@ defmodule Ontic.Jobs.ScheduleTick do
   Mac was off"). Ticks wait for Recovery, as watch ticks do.
 
   Delivery runs after that transaction, outside any row lock: the prompt
-  goes to the routine's own thread (made on its first run, and again if
-  archived) or the agent's main chat through
-  `Ontic.Watches.Deliver.to_target/4`, with the stable message id
-  `sched-<run id>`, so a retried tick starts no second turn. It carries
-  `via: "schedules"`, which the inbox stamps as the owner's routine.
+  goes to the routine's own thread or the agent's main chat
+  (`Ontic.Schedules.Target`) through `Ontic.Watches.Deliver.to_target/4`,
+  with the stable message id `sched-<run id>`, so a retried tick starts no
+  second turn. It carries `via: "schedules"`, which the inbox stamps as the
+  owner's routine. A refusal while Ontic drains for an update is no answer:
+  the tick waits and asks again.
   """
   use Oban.Worker,
     queue: :watches,
@@ -37,10 +38,12 @@ defmodule Ontic.Jobs.ScheduleTick do
 
   require Logger
 
-  alias Ontic.{Repo, Schedules, Threads, Watches}
-  alias Ontic.Schedules.{Reconcile, Run, Schedule}
-  alias Ontic.Threads.Thread
+  alias Ontic.{Repo, Schedules, Watches}
+  alias Ontic.Ops.Quiet
+  alias Ontic.Schedules.{Reconcile, Run, Schedule, Target}
   alias Ontic.Watches.Deliver
+
+  @drain_seconds 30
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"schedule_id" => id, "slot" => slot} = args} = job) do
@@ -50,6 +53,7 @@ defmodule Ontic.Jobs.ScheduleTick do
 
       case execute(id, slot, trigger, DateTime.utc_now(), final?) do
         {:retry, reason} -> {:error, reason}
+        {:snooze, seconds} -> {:snooze, seconds}
         status -> {:ok, status}
       end
     else
@@ -57,9 +61,9 @@ defmodule Ontic.Jobs.ScheduleTick do
     end
   end
 
-  @doc "Runs routine `id`'s `slot` at `now`. Returns what it did."
+  @doc "Runs routine `id`'s `slot` at `now`. Returns what it did, or how long to wait."
   @spec run(String.t(), String.t(), String.t(), DateTime.t()) ::
-          :sent | :failed | :skipped | :discarded
+          :sent | :failed | :skipped | :discarded | {:snooze, pos_integer()}
   def run(id, slot, trigger, now), do: execute(id, slot, trigger, now, true)
 
   defp execute(id, slot, trigger, now, final?) do
@@ -250,7 +254,7 @@ defmodule Ontic.Jobs.ScheduleTick do
     from = %{via: "schedules", name: schedule.name, trigger: run.trigger}
 
     result =
-      with {:ok, target} <- target(schedule),
+      with {:ok, target} <- Target.fetch(schedule),
            :ok <- Deliver.to_target(target, schedule.prompt, from, run.message_id) do
         {:ok, target}
       end
@@ -268,21 +272,28 @@ defmodule Ontic.Jobs.ScheduleTick do
         :sent
 
       {:error, reason} ->
-        Logger.warning(
-          "routine #{schedule.id} run #{run.id} not delivered (final?=#{final?}): #{inspect(reason)}"
-        )
+        # The run stays open (finished_at nil), so the tick after the drain takes it up.
+        if Quiet.draining?(),
+          do: {:snooze, @drain_seconds},
+          else: undelivered(schedule, run, reason, now, final?)
+    end
+  end
 
-        name = (Schedules.agent(schedule.agent_id) || %{name: "the agent"}).name
-        error = "Ontic could not hand the prompt to #{name}."
+  defp undelivered(schedule, run, reason, now, final?) do
+    Logger.warning(
+      "routine #{schedule.id} run #{run.id} not delivered (final?=#{final?}): #{inspect(reason)}"
+    )
 
-        if not final? and not permanent_error?(reason) do
-          # Leave finished_at nil so Oban's retry reclaims this exact run idempotently.
-          update_run(run, status: :failed, error: error)
-          {:retry, reason}
-        else
-          update_run(run, status: :failed, error: error, finished_at: now)
-          :failed
-        end
+    name = (Schedules.agent(schedule.agent_id) || %{name: "the agent"}).name
+    error = "Ontic could not hand the prompt to #{name}."
+
+    if not final? and not permanent_error?(reason) do
+      # Leave finished_at nil so Oban's retry reclaims this exact run idempotently.
+      update_run(run, status: :failed, error: error)
+      {:retry, reason}
+    else
+      update_run(run, status: :failed, error: error, finished_at: now)
+      :failed
     end
   end
 
@@ -294,39 +305,6 @@ defmodule Ontic.Jobs.ScheduleTick do
 
   defp thread_of({:thread, id}), do: id
   defp thread_of(_target), do: nil
-
-  defp target(%Schedule{delivery: :main_chat, agent_id: id}), do: {:ok, {:agent, id}}
-
-  defp target(%Schedule{delivery: :own_thread} = schedule) do
-    case schedule.thread_id && Threads.get(schedule.thread_id) do
-      %Thread{archived_at: nil, id: id} -> {:ok, {:thread, id}}
-      _none_or_archived -> new_thread(schedule)
-    end
-  end
-
-  # One thread per routine, named after it, reused by every run.
-  defp new_thread(%Schedule{} = schedule) do
-    agent = Schedules.agent(schedule.agent_id)
-    attrs = %{title: schedule.name}
-
-    created =
-      case agent && agent.project_id && Repo.get(Ontic.Projects.Project, agent.project_id) do
-        %{lead_agent_id: lead} = project when lead == agent.id ->
-          Threads.create(project, attrs, by: :owner)
-
-        _other ->
-          Threads.create_standalone(Map.put(attrs, :agent, agent), by: :owner)
-      end
-
-    case created do
-      {:ok, %Thread{id: id}} ->
-        Repo.update_all(from(s in Schedule, where: s.id == ^schedule.id), set: [thread_id: id])
-        {:ok, {:thread, id}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
 
   defp finish(%Schedule{id: id}) do
     Schedules.prune_runs(id)

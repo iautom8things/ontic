@@ -4,7 +4,7 @@ defmodule Ontic.Jobs.Backup do
   03:30 the host local time (config/runtime.exs). It writes
   `pg_dump -Fc ontic_prod` to nightly-<local date>.dump in
   `Ontic.Paths.backups_dir/0`, then deletes nightly dumps beyond the newest 14.
-  A successful run also prunes orphan project uploads.
+  A successful run also prunes orphan project uploads and command run folders.
 
   A SQLite build writes a checked copy of its own database file there instead,
   to nightly-<local date>.db (`Ontic.Repo.Snapshot`), and keeps the newest 14 of
@@ -43,6 +43,7 @@ defmodule Ontic.Jobs.Backup do
 
     with {:ok, _path} <- save(Path.join(dir, "nightly-#{date(args)}.#{@extension}"), opts) do
       rotate(dir, Keyword.get(opts, :keep, 14))
+      Ontic.CommandRoutines.Runs.tidy()
       Uploads.prune_orphans()
     end
   end

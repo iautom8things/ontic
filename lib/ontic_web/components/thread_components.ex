@@ -4177,6 +4177,12 @@ defmodule OnticWeb.ThreadComponents do
             case "checked_phone": return "Checked " + age + "."
             case "running": return "Running for " + workerDuration(minutes)
             case "waiting": return "Waiting on you for " + workerDuration(minutes)
+            case "long": {
+              const pad = n => String(n).padStart(2, "0")
+              const seconds = pad(Math.floor(elapsed / 1000) % 60)
+              const hours = Math.floor(minutes / 60)
+              return hours ? hours + ":" + pad(minutes % 60) + ":" + seconds : minutes + ":" + seconds
+            }
             default: {
               const seconds = Math.round(elapsed / 1000)
               if (seconds < 60) return seconds + "s"
@@ -4214,7 +4220,7 @@ defmodule OnticWeb.ThreadComponents do
           },
           tick(now) {
             if (this.el.dataset.since) {
-              const text = words("clock", Math.max(0, now - Date.parse(this.el.dataset.since)))
+              const text = words(this.el.dataset.format || "clock", Math.max(0, now - Date.parse(this.el.dataset.since)))
               if (this.el.textContent !== text) this.el.textContent = text
             }
             if (this.el.dataset.until) {
@@ -6028,10 +6034,14 @@ defmodule OnticWeb.ThreadComponents do
 
   def call_duration(_call), do: nil
 
-  @doc "A running clock from `since` or live countdown to `until`."
+  @doc """
+  A running clock from `since` or live countdown to `until`. `long` counts hours too,
+  "1:12:04", and has its words from the server, for something that runs all night.
+  """
   attr :id, :string, required: true
   attr :since, :any, default: nil
   attr :until, :any, default: nil
+  attr :long, :boolean, default: false
   attr :class, :any, default: nil
   attr :targets, :list, default: []
   attr :clock_event, :string, default: nil
@@ -6071,11 +6081,23 @@ defmodule OnticWeb.ThreadComponents do
       id={@id}
       phx-hook=".Clock"
       data-since={DateTime.to_iso8601(@since)}
+      data-format={@long && "long"}
       phx-update="ignore"
       class={["tabular-nums offline:hidden", @class]}
-    >
-    </time>
+      phx-no-format
+    >{@long && long_words(@since)}</time>
     """
+  end
+
+  defp long_words(since) do
+    seconds = max(DateTime.diff(DateTime.utc_now(), since), 0)
+    minute = "#{rem(div(seconds, 60), 60)}"
+    second = String.pad_leading("#{rem(seconds, 60)}", 2, "0")
+
+    case div(seconds, 3600) do
+      0 -> "#{minute}:#{second}"
+      hours -> "#{hours}:#{String.pad_leading(minute, 2, "0")}:#{second}"
+    end
   end
 
   ## Councils

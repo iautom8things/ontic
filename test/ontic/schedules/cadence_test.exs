@@ -95,6 +95,22 @@ defmodule Ontic.Schedules.CadenceTest do
     assert {:error, "That schedule does not read" <> _} = Cadence.check("every morning")
   end
 
+  @tag spec: "ontic.schedules.req.frequency_floor"
+  test "a day that never comes is refused in words, and a rare one is not" do
+    for cron <- ["0 0 30 2 *", "0 9 31 4,6,9,11 *", "0 0 30-31 FEB 1"] do
+      assert {:error, "That schedule never comes" <> _ = message} = Cadence.check(cron)
+      assert Cadence.next(cron, ~U[2026-03-06 14:00:00Z]) == {:error, message}
+    end
+
+    # The next Monday that is February 29 comes in 2044.
+    now = ~U[2026-03-06 14:00:00Z]
+    assert :ok = Cadence.check("0 0 29 2 1", now)
+    assert Cadence.next("0 0 29 2 1", now, zone: "Etc/UTC") == ~U[2044-02-29 00:00:00Z]
+
+    # Each field has to read for that sentence.
+    assert {:error, "That schedule does not read" <> _} = Cadence.check("61 0 30 2 *")
+  end
+
   @tag spec: "ontic.schedules.req.wall_clock"
   test "presets read back from the expression and say themselves in words" do
     assert Cadence.phrase("30 8 * * *") == "Daily at 08:30"

@@ -137,6 +137,14 @@ overrides:
     code: change/uncovered_file
     severity: info
     reason: "A LiveView reached only through live/2 over the router; test/ontic_web/live/project_live_test.exs mounts every action and drives every event under its tagged ontic.web.project and ontic.handover tests."
+  - file: lib/ontic_web/live/command_routine_live.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "A LiveView reached only through live/2 over the router; test/ontic_web/live/command_routine_live_test.exs mounts it in every state under its tagged ontic.command_routines and ontic.web.shell tests."
+  - file: lib/ontic/tools/routines/saved.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Ontic.Tools.call/3 picks the family by the tool's name; test/ontic/tools/command_routine_tools_test.exs calls routines.list, routines.read and routines.control that way under its tagged ontic.command_routines tests."
   - file: lib/ontic/archive/import.ex
     code: change/uncovered_file
     severity: info

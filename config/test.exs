@@ -99,6 +99,11 @@ config :ontic, Ontic.Worktrees.Status, impl: Ontic.Worktrees.Status.Stub
 # forks git outside the diff's boundary test (ontic.git_diff.git_safety).
 config :ontic, Ontic.Worktrees.Diff, impl: Ontic.Worktrees.Diff.Stub
 
+# No test starts a command; a test says what the system answers with
+# Ontic.TestEnv.put/2, and only the :host tests use the real module
+# (ontic.command_routines.req.runner).
+config :ontic, Ontic.CommandRoutines, exec: Ontic.CommandRoutines.Exec.Stub
+
 # Tests run as a Home host with a seeded project, which the public defaults
 # do not name (Ontic.Instances.Config.host/0).
 config :ontic, :host_defaults, Ontic.TestHostDefaults

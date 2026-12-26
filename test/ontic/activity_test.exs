@@ -157,6 +157,40 @@ defmodule Ontic.ActivityTest do
     refute what =~ "  "
   end
 
+  @tag spec: "ontic.web.threads.req.activity_copy"
+  test "the routine tools read as what they did" do
+    for {tool, input, words} <- [
+          {"propose_command", %{"name" => "Nightly tests"}, "Proposed a command Nightly tests"},
+          {"list", %{}, "Listed routines"},
+          {"read", %{"routine_id" => "r"}, "Read a routine"},
+          {"read", %{"run_id" => "r"}, "Read a run"},
+          {"control", %{"action" => "run"}, "Started a routine"},
+          {"control", %{"action" => "stop"}, "Stopped a routine"},
+          {"control", %{"action" => "pause"}, "Paused a routine"},
+          {"control", %{"action" => "resume"}, "Resumed a routine"}
+        ] do
+      call = Activity.call("mcp__ontic__routines_" <> tool, input)
+      assert call.tool == "routines." <> tool
+      assert Activity.words(call, :done) == words
+      assert call.write? == tool in ["propose_command", "control"]
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.activity_copy"
+  test "a duration reads in hours from an hour on" do
+    minute = 60_000
+
+    for {ms, words} <- [
+          {102_000, "1:42"},
+          {12 * minute, "12 min"},
+          {59 * minute + 29_999, "59 min"},
+          {59 * minute + 30_000, "1 h"},
+          {179 * minute, "2 h 59 min"},
+          {180 * minute, "3 h"}
+        ],
+        do: assert(Activity.duration(ms) == words)
+  end
+
   @tag spec: "ontic.tools.wire_names"
   @tag spec: "ontic.tools.scn.thread_reads_both_names"
   test "an Ontic tool reads the same by its dotted or its wire name, on every harness's form" do

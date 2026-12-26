@@ -19,7 +19,8 @@ defmodule Ontic.Ops.Quiet do
       promotions).
     * an executing critical Oban job (`WatchTick`, `WorktreeCreate`,
       `ScheduleTick`, `PrWatchPoll`, `WorkerNotify`, `HelperDeliver`,
-      `Holds.Notify`).
+      `CommandTick`, `CommandTell`, `Holds.Notify`). The command of a routine
+      does not count, since it runs on through a restart.
     * an acceptance run (`Ontic.Evals.running?/0`), reported on its own as
       `acceptance_running` because `bin/ontic-ship --force` ships through one.
 
@@ -45,6 +46,8 @@ defmodule Ontic.Ops.Quiet do
     "Ontic.Jobs.PrWatchPoll",
     "Ontic.Jobs.WorkerNotify",
     "Ontic.Jobs.HelperDeliver",
+    "Ontic.Jobs.CommandTick",
+    "Ontic.Jobs.CommandTell",
     "Ontic.Holds.Notify"
   ]
 

@@ -10,7 +10,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   use OnticWeb, :html
 
   import OnticWeb.ShellComponents, only: [badge: 1, harness_slot: 1, lamp: 1]
-  import OnticWeb.ObjectComponents, only: [ref_after: 1]
+  import OnticWeb.ObjectComponents, only: [command_approval: 1, ref_after: 1, who_name: 1]
 
   alias Ontic.{Diagnose, Holds, Paths, Stamp}
   alias Ontic.Agents.{Icon, Presence}
@@ -39,6 +39,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         delegated_holds: delegated_holds,
         hold_workers: hold_workers,
         show_queue?: not assigns.collapsed,
+        command?: Enum.any?(delegated_holds, &match?(%{payload: %{"runs" => "command"}}, &1)),
         asker: asker(delegated_holds, hold_workers)
       )
 
@@ -81,7 +82,10 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <div
         :if={@show_queue?}
         id="delegations-queue"
-        class="mt-1.5 max-h-72 divide-y divide-line overflow-y-auto border-t border-line pt-1 max-desk:pr-2"
+        class={[
+          "mt-1.5 divide-y divide-line overflow-y-auto border-t border-line pt-1 max-desk:pr-2",
+          if(@command?, do: "max-h-fit-sheet", else: "max-h-72")
+        ]}
       >
         <.delegation_hold_row
           :for={hold <- @delegated_holds}
@@ -120,7 +124,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       assign(assigns,
         title: title,
         ref: ref,
-        worker_path: assigns.worker && assigns.worker.path
+        worker_path: assigns.worker && assigns.worker.path,
+        who: assigns.worker && Ontic.Workers.subject(assigns.worker.ref)
       )
 
     ~H"""
@@ -147,7 +152,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           {Stamp.at(@hold.inserted_at, @now)}
         </span>
       </div>
-      <.hold_row_body hold={@hold} title={@title} />
+      <.hold_row_body id_prefix="delegation-hold" hold={@hold} title={@title} who={@who} />
       <.hold_row_actions
         id_prefix="delegation-hold"
         hold={@hold}
@@ -193,15 +198,17 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             {Stamp.at(hold.inserted_at, @now)}
           </span>
         </div>
-        <.hold_row_body hold={hold} title={title} />
+        <.hold_row_body id_prefix={@id} hold={hold} title={title} />
         <.hold_row_actions id_prefix={@id} hold={hold} worker_path={@worker_path} />
       </div>
     </div>
     """
   end
 
+  attr :id_prefix, :string, required: true
   attr :hold, :map, required: true
   attr :title, :string, required: true
+  attr :who, :string, default: nil
 
   defp hold_row_body(%{hold: %{kind: :decision_ask} = hold} = assigns) do
     payload = hold.payload || %{}
@@ -219,6 +226,20 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         Recommended choice · {@recommendation}
       </p>
     </div>
+    """
+  end
+
+  # A command brings its own buttons, so `hold_row_actions/1` draws none for it.
+  defp hold_row_body(
+         %{hold: %{kind: :routine_proposal, payload: %{"runs" => "command"}}} = assigns
+       ) do
+    ~H"""
+    <.command_approval
+      id={"#{@id_prefix}-command-#{@hold.id}"}
+      hold={@hold}
+      who={@who || "The agent"}
+      size="xs"
+    />
     """
   end
 
@@ -332,6 +353,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     </div>
     """
   end
+
+  defp hold_row_actions(
+         %{hold: %{kind: :routine_proposal, payload: %{"runs" => "command"}}} = assigns
+       ),
+       do: ~H""
 
   defp hold_row_actions(%{hold: %{kind: :routine_proposal}} = assigns) do
     ~H"""
@@ -1473,7 +1499,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             <.badge>{length(@l.holds) + length(@l.proposals)}</.badge>
           </h3>
           <div :for={hold <- @l.holds} id={"ledger-hold-" <> hold.id} class="min-w-0">
-            <.ledger_hold_card hold={hold} worker={@hold_workers[hold.session_id]} />
+            <.ledger_hold_card
+              hold={hold}
+              worker={@hold_workers[hold.session_id]}
+              who={who_name(@thread)}
+            />
           </div>
           <div :for={prop <- @l.proposals} id={"ledger-proposal-" <> prop.id} class="min-w-0">
             <.object_card id={"ledger-prop-card-" <> prop.id} raised>
@@ -1725,6 +1755,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   attr :hold, :map, required: true
   attr :worker, :map, default: nil
+  attr :who, :string, default: "The agent", doc: "the thread's agent, by name"
 
   defp ledger_hold_card(%{hold: %{kind: :decision_ask} = hold} = assigns) do
     payload = hold.payload || %{}
@@ -1810,6 +1841,9 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             non_empty(Map.get(hold, :ref)) ||
             "Proposed routine",
         ref: non_empty(Map.get(hold, :ref)),
+        command?: payload["runs"] == "command",
+        proposer:
+          if(assigns.worker, do: Ontic.Workers.subject(assigns.worker.ref), else: assigns.who),
         cadence: cadence,
         prompt: non_empty(payload["prompt"] || payload[:prompt])
       )
@@ -1833,10 +1867,17 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       </:lamp>
       <:body>
         <.hold_worker_attribution worker={@worker} />
-        <p :if={@cadence} class="text-meta text-graphite">{@cadence}</p>
+        <.command_approval
+          :if={@command?}
+          id={"ledger-command-" <> @hold.id}
+          hold={@hold}
+          who={@proposer}
+        />
+        <p :if={@cadence && !@command?} class="text-meta text-graphite">{@cadence}</p>
         <p :if={@prompt} class="line-clamp-3 text-body-sm text-ink-2 wrap-anywhere">{@prompt}</p>
       </:body>
       <:actions
+        :if={!@command?}
         id={"ledger-rp-deny-" <> @hold.id}
         intent={:tertiary}
         phx-click="deny_hold"
@@ -1845,6 +1886,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         Dismiss
       </:actions>
       <:actions
+        :if={!@command?}
         id={"ledger-rp-approve-" <> @hold.id}
         intent={:secondary}
         phx-click="approve_hold"

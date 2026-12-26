@@ -5578,15 +5578,15 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  def handle_event("approve_hold", %{"id" => id}, socket) do
-    case Holds.approve(:owner, id) do
+  def handle_event("approve_hold", %{"id" => id} = params, socket) do
+    case Holds.approve(:owner, id, ObjectComponents.approval_opts(params)) do
       {:ok, hold} ->
         {:noreply,
          socket
          |> sync_inline_hold(hold)
          |> load_thread_trust()
          |> refresh_worker_starts()
-         |> put_flash(:info, "Approved.")}
+         |> put_flash(:info, ObjectComponents.approval_done(params))}
 
       {:error, :decided} ->
         {:noreply,
@@ -5603,8 +5603,8 @@ defmodule OnticWeb.ThreadLive do
          |> refresh_worker_starts()
          |> put_flash(:error, "The session did not answer in time. Try again.")}
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Could not approve. Try again.")}
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, ObjectComponents.approval_failed(reason))}
     end
   end
 

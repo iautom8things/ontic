@@ -118,6 +118,9 @@ defmodule Ontic.SchedulesTest do
     assert {"A routine runs at most once every 5 minutes. Pick a slower schedule.", _} =
              cs.errors[:cron]
 
+    assert {:error, cs} = Schedules.create(attrs(s.pm, %{"cron" => "0 0 30 2 *"}))
+    assert {"That schedule never comes" <> _, _} = cs.errors[:cron]
+
     ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
     assert {:error, cs} = Schedules.create(attrs(s.pm, %{"prompt" => "Use ghp_abc to read it"}))
     assert {"This prompt looks like it holds a secret. Leave it out.", _} = cs.errors[:prompt]
@@ -195,6 +198,24 @@ defmodule Ontic.SchedulesTest do
 
     # A retried tick reuses the run's message id, so it starts no second turn.
     assert manual_run.message_id == Run.message_id(manual_run.id)
+  end
+
+  @tag spec: "ontic.schedules.req.tick"
+  test "a prompt refused while Ontic drains for an update waits and arrives once", %{seeded: s} do
+    dir = Ontic.TestTmp.dir!("routine-drain")
+    put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, dir))
+    schedule = create!(s.pm)
+    {:ok, %{args: args}} = Schedules.run_now(schedule)
+    job = %Oban.Job{args: args, attempt: 3, max_attempts: 3}
+
+    File.touch!(Ontic.Ops.Quiet.drain_file())
+    assert {:snooze, 30} = ScheduleTick.perform(job)
+    assert [%{finished_at: nil} = run] = Schedules.runs(schedule.id)
+
+    File.rm!(Ontic.Ops.Quiet.drain_file())
+    assert {:ok, :sent} = ScheduleTick.perform(job)
+    assert [%{status: :sent, session_id: session_id}] = Schedules.runs(schedule.id)
+    assert Inbox.message_ids(session_id) == [run.message_id]
   end
 
   @tag spec: "ontic.schedules.req.lifecycle"

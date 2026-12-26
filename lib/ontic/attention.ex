@@ -56,7 +56,7 @@ defmodule Ontic.Attention do
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Flows.Run, as: FlowRun
   alias Ontic.Agents.{Icon, Presence}
-  alias Ontic.Attention.{Ack, Bw, QuotaAck, Row, Slack, Store}
+  alias Ontic.Attention.{Ack, Bw, Commands, QuotaAck, Row, Slack, Store}
   alias Ontic.Holds.{Draft, Hold, Sender}
   alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Ontology
@@ -135,14 +135,15 @@ defmodule Ontic.Attention do
         end,
         &Ack.by_key/0,
         fn -> Repo.all(ended_attention_sessions_query()) end,
-        &sparse_exception_flags/0
+        fn -> sparse_exception_flags(now) end
       ])
 
     {quota_sessions, stuck_chat_sessions} =
       Enum.split_with(ended_sessions, &(&1.end_reason in [:quota, :login_expired]))
 
     {open_proposals, failed_commit_items, paused_watch_rows, failed_routine_pairs,
-     errored_pr_rows, projects} = load_sparse_exceptions(flags, preloaded_projects)
+     errored_pr_rows, commands, projects} =
+      load_sparse_exceptions(flags, preloaded_projects, now)
 
     picks = Icon.picks(agents)
     names = Map.new(agents, &{&1.id, &1})
@@ -181,6 +182,7 @@ defmodule Ontic.Attention do
         paused_watches,
         failed_routines,
         errored_pr_watches,
+        Commands.rows(commands, names),
         card_rows(cards),
         bw_rows(sources.bw.items, acks, names, bw_projects),
         slack_rows(sources.slack.items, acks),
@@ -779,8 +781,8 @@ defmodule Ontic.Attention do
               id: Row.dom_id(["routine-prop", hold.ref]),
               group: :decide,
               kind: :routine_proposal,
-              title: Holds.display_target(hold),
-              action: :approve
+              title: proposal_title(hold),
+              action: if(command?(hold), do: nil, else: :approve)
             }
         end
 
@@ -791,6 +793,13 @@ defmodule Ontic.Attention do
       struct!(Row, Map.merge(base, Map.put(fields, :data, data)))
     end
   end
+
+  # A command is approved on its card, which shows all of its script, so its row has
+  # no one-tap Approve (ontic.command_routines.req.approval).
+  defp command?(%Hold{payload: payload}), do: payload["runs"] == "command"
+
+  defp proposal_title(hold),
+    do: if(command?(hold), do: hold.payload["name"], else: Holds.display_target(hold))
 
   defp extra_hold_data(%Hold{kind: :decision_ask, payload: p}) do
     %{
@@ -1386,7 +1395,8 @@ defmodule Ontic.Attention do
   defp quota_title(agent, _session), do: "#{agent.name}'s login expired"
 
   ## Loud exceptions: PM proposals, failed commitments, paused/quota watches,
-  ## failed routines, errored PR watches, and non-quota stuck chat sessions.
+  ## failed routines, errored PR watches, command routines, and non-quota stuck
+  ## chat sessions.
 
   defp ended_attention_sessions_query do
     from s in Session,
@@ -1405,7 +1415,7 @@ defmodule Ontic.Attention do
       order_by: [asc_nulls_last: s.ended_at]
   end
 
-  defp sparse_exception_flags do
+  defp sparse_exception_flags(now) do
     proposals = from p in Proposal, where: is_nil(p.resolved_at)
 
     commitments =
@@ -1432,21 +1442,27 @@ defmodule Ontic.Attention do
           w.status in [:errored, :paused] or
             (w.status == :active and not is_nil(w.error) and w.error != "")
 
+    failing_commands = Commands.failing(now)
+    command_results = Commands.unseen()
+
     Repo.one(
       from one in fragment("(SELECT 1)"),
         select:
           {boolean(exists(proposals)), boolean(exists(commitments)), boolean(exists(promises)),
-           boolean(exists(watches)), boolean(exists(routines)), boolean(exists(pr_watches))}
+           boolean(exists(watches)), boolean(exists(routines)), boolean(exists(pr_watches)),
+           boolean(exists(failing_commands) or exists(command_results))}
     )
   rescue
     _error in [query_error(), DBConnection.ConnectionError] ->
-      {false, false, false, false, false, false}
+      {false, false, false, false, false, false, false}
   end
 
-  defp load_sparse_exceptions({false, false, false, false, false, false}, _preloaded_projects),
-    do: {[], [], [], [], [], []}
+  @no_commands %{failing: [], failed: %{}, said: []}
 
-  defp load_sparse_exceptions({p?, fc?, bp?, pw?, fr?, ep?}, preloaded_projects) do
+  defp load_sparse_exceptions({false, false, false, false, false, false, false}, _projects, _now),
+    do: {[], [], [], [], [], @no_commands, []}
+
+  defp load_sparse_exceptions({p?, fc?, bp?, pw?, fr?, ep?, cr?}, preloaded_projects, now) do
     need_projects? = p? or fc? or bp?
 
     Repo.read_many([
@@ -1455,6 +1471,7 @@ defmodule Ontic.Attention do
       fn -> if(pw?, do: paused_or_held_watches(), else: []) end,
       fn -> if(fr?, do: failed_routine_pairs(), else: []) end,
       fn -> if(ep?, do: errored_pr_watch_rows(), else: []) end,
+      fn -> if(cr?, do: Commands.read(now), else: @no_commands) end,
       fn -> if(need_projects?, do: preloaded_projects || safe_projects_list(), else: []) end
     ])
   end

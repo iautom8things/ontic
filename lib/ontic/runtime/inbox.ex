@@ -21,15 +21,18 @@ defmodule Ontic.Runtime.Inbox do
   from the owner.]". The columns, not the header, say where a row came from:
   a worker's title may hold " on " too. One of the owner's routines
   (`via: "schedules"`) reads "[Ontic: the owner's routine \"<name>\", sent on
-  schedule.]", or "run manually" for Run now.
+  schedule.]", or "run manually" for Run now. What a command routine has to say
+  (`via: "command.routine"`) reads "[Ontic: command routine \"<name>\". Not from
+  the owner.]" and never runs as a command, since a script wrote it.
   """
   import Ecto.Query, only: [from: 2]
   import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
 
   import Ontic.Runtime.Inbox.Row, only: [scheduled_wake?: 1]
 
-  alias Ontic.{Domains, Helpers, Repo, Runtime, Threads, Workers}
+  alias Ontic.{CommandRoutines, Domains, Helpers, Repo, Runtime, Threads, Workers}
   alias Ontic.Agents.Agent
+  alias Ontic.CommandRoutines.Tell
   alias Ontic.Compat.LegacyOwner
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Ontology.Impact
@@ -225,7 +228,7 @@ defmodule Ontic.Runtime.Inbox do
                        set: [attachments: %{"skipped" => reason}]
                      )
 
-                     nil
+                     not_read(row, reason)
                    else
                      row = refresh_sender(row, session, label_domain(session, domain))
 
@@ -248,7 +251,9 @@ defmodule Ontic.Runtime.Inbox do
              end
            else
              skip!(pending, "domain_revoked")
-             nil
+             # A trigger skipped it already when the profile's domain changed.
+             row = Repo.get(Row, id)
+             if row && row.attachments["skipped"], do: not_read(row, "domain_revoked")
            end
          end) do
       {:ok, {row, value}} ->
@@ -265,6 +270,14 @@ defmodule Ontic.Runtime.Inbox do
         {:error, reason}
     end
   end
+
+  # What a command had to say waits on Home when its agent may not read it.
+  defp not_read(%Row{via: "command.routine", message_id: id}, reason) do
+    :ok = CommandRoutines.not_read(id, Tell.why(reason))
+    nil
+  end
+
+  defp not_read(_row, _reason), do: nil
 
   @doc "Commit the approval notice and turn together, or discard the stale notice."
   def claim_patch!(session, id, hold_id, on_claim) do
@@ -408,6 +421,7 @@ defmodule Ontic.Runtime.Inbox do
   defp origin(:peer, %{via: "helpers.council" = via}), do: {nil, via}
   defp origin(:peer, %{via: "pm.handoff" = via}), do: {nil, via}
   defp origin(:peer, %{via: "schedules" = via}), do: {nil, via}
+  defp origin(:peer, %{via: "command.routine" = via}), do: {nil, via}
   defp origin(:system, %{via: via}), do: {nil, via}
   defp origin(:owner, %{via: "pm.workspace"}), do: {nil, "pm.workspace"}
   defp origin(_by, _from), do: {nil, nil}
@@ -468,6 +482,13 @@ defmodule Ontic.Runtime.Inbox do
        "[Ontic: #{Ontic.Identity.display_name()}'s routine \"#{routine_name(name)}\", #{how}.]\n\n" <>
          body}
     end
+  end
+
+  # A script wrote part of this body, so a leading slash or dollar is no command.
+  defp stamp(:peer, id, body, %{via: "command.routine", name: name}, _sender) do
+    {id,
+     "[Ontic: command routine \"#{routine_name(name)}\". Not from #{Ontic.Identity.display_name()}.]\n\n" <>
+       body}
   end
 
   defp stamp(:peer, id, body, %{via: "watches"} = from, _sender) do

@@ -62,10 +62,12 @@ defmodule OnticWeb.ThreadLive.Home do
   import OnticWeb.ObjectComponents, only: [home_object: 1, ref_after: 1, row_who: 1]
   import OnticWeb.ShellComponents, only: [focus_note: 1, lamp: 1]
 
-  alias Ontic.{Agents, Attention, Holds, Projects, PrWatcher, Runtime, Stamp, Watches}
+  alias Ontic.{Agents, Attention, CommandRoutines, Holds, Projects, PrWatcher}
+  alias Ontic.{Runtime, Stamp, Watches}
   alias Ontic.Fleet.{Peer, Remote, Store}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
+  alias Ontic.CommandRoutines.Routine
   alias Ontic.Mcpd.Poller
   alias Ontic.Ontology.{Conflict, Kind, LinkKind}
   alias Ontic.Projects.Project
@@ -696,6 +698,9 @@ defmodule OnticWeb.ThreadLive.Home do
         data[:session] && is_binary(data.session.project_id) ->
           by_id[data.session.project_id]
 
+        data[:routine] && is_binary(data.routine.project_id) ->
+          by_id[data.routine.project_id]
+
         data[:hold] && is_binary(data.hold.session_id) ->
           by_id[session_projects[data.hold.session_id]]
 
@@ -1175,6 +1180,15 @@ defmodule OnticWeb.ThreadLive.Home do
       }
     ]
 
+  defp waiting_actions(%Row{action: :dismiss, id: id}),
+    do: [
+      %{
+        label: "Dismiss",
+        icon: "hero-x-mark-mini",
+        on_pick: JS.push("att_deny", value: %{row: id})
+      }
+    ]
+
   defp waiting_actions(_row), do: []
 
   # A tap that settled a row tells the .Keys hook which one left, so focus
@@ -1576,10 +1590,16 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp act("att_approve", %Row{kind: :routine_proposal, data: %{hold: hold}}, _params, socket) do
-    case Holds.approve(:owner, hold) do
-      {:ok, _} -> socket |> settled() |> put_flash(:info, "Routine approved.")
-      {:error, reason} -> put_flash(socket, :error, message(reason))
+  defp act("att_approve", %Row{kind: :routine_proposal, data: %{hold: hold}}, params, socket) do
+    case Holds.approve(:owner, hold, ObjectComponents.approval_opts(params)) do
+      {:ok, _} ->
+        socket |> settled() |> put_flash(:info, ObjectComponents.approval_done(params))
+
+      {:error, :decided} ->
+        socket |> settled() |> put_flash(:info, "Already decided elsewhere. Nothing changed.")
+
+      {:error, reason} ->
+        put_flash(socket, :error, ObjectComponents.approval_failed(reason))
     end
   end
 
@@ -1664,6 +1684,49 @@ defmodule OnticWeb.ThreadLive.Home do
   defp act("att_retry", %Row{kind: :failed_routine, data: %{schedule: s}}, _params, socket) do
     _ = Ontic.Schedules.run_now(s)
     socket |> settled() |> put_flash(:info, "Running #{s.name} now.")
+  end
+
+  # The row holds no script, so a run starts from the routine as it reads now.
+  defp act("att_retry", %Row{kind: :failed_command, data: data}, _params, socket) do
+    with %Routine{deleted_at: nil} = routine <- CommandRoutines.get(data.routine.id),
+         {:ok, _run} <- CommandRoutines.run_now(routine, :owner) do
+      socket |> settled() |> put_flash(:info, started_text(data.agent))
+    else
+      {:error, {:running, _run}} -> put_flash(socket, :info, "It is running now.")
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+      _deleted -> socket |> settled() |> put_flash(:info, "Already settled. Nothing changed.")
+    end
+  end
+
+  # A failure carries the text that waits, so putting it away takes both.
+  defp act("att_deny", %Row{kind: :failed_command, data: data}, _params, socket) do
+    :ok = CommandRoutines.dismiss_failure(data.routine.id)
+    if data.said, do: :ok = CommandRoutines.dismiss_result(data.said.id)
+
+    socket
+    |> settled()
+    |> put_flash(:info, "Dismissed. It comes back if it still fails in 6 days.")
+  end
+
+  defp act("att_deny", %Row{kind: :command_result, data: %{run: run}}, _params, socket) do
+    :ok = CommandRoutines.dismiss_result(run.id)
+    socket |> settled() |> put_flash(:info, "Dismissed.")
+  end
+
+  defp act("att_send_again", %Row{kind: kind, data: data}, _params, socket)
+       when kind in [:failed_command, :command_result] do
+    run = if kind == :failed_command, do: data.said, else: data.run
+
+    case run && CommandRoutines.send_again(run.id) do
+      {:ok, _run} ->
+        socket |> settled() |> put_flash(:info, "Sending it to #{data.reader || "its agent"}.")
+
+      {:error, reason} ->
+        put_flash(socket, :error, message(reason))
+
+      nil ->
+        socket
+    end
   end
 
   defp act("att_retry", %Row{kind: :stuck_session, data: %{path: path}}, _params, socket)
@@ -1952,6 +2015,10 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp stale_items_word(1), do: "1 stale item"
   defp stale_items_word(n), do: "#{n} stale items"
+
+  # A run started by hand tells as a scheduled one does (ontic.command_routines).
+  defp started_text(nil), do: "Started. What it has to say waits for you here."
+  defp started_text(agent), do: "Started. #{agent} hears the end as at night."
 
   defp change_text("restore"), do: "Restored."
   defp change_text("confirm"), do: "Confirmed."
@@ -3012,7 +3079,24 @@ defmodule OnticWeb.ThreadLive.Home do
     """
   end
 
-  defp row_action(%{row: %Row{kind: :failed_routine, action: :retry}} = assigns) do
+  defp row_action(%{row: %Row{action: :dismiss}} = assigns) do
+    ~H"""
+    <.button
+      id={"waiting-row-" <> @row.id <> "-dismiss"}
+      type="button"
+      size="sm"
+      phx-click="att_deny"
+      phx-value-row={@row.id}
+      disabled={@down}
+      class={@class}
+    >
+      Dismiss
+    </.button>
+    """
+  end
+
+  defp row_action(%{row: %Row{kind: kind, action: :retry}} = assigns)
+       when kind in [:failed_routine, :failed_command] do
     ~H"""
     <.button
       id={"waiting-row-" <> @row.id <> "-retry"}

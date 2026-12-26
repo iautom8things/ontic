@@ -608,6 +608,7 @@ defmodule OnticWeb.DomainFocus do
             %Row{data: %{hold: hold}} when is_map(hold) -> Map.get(hold, :project_id)
             %Row{data: %{item: item}} when is_map(item) -> Map.get(item, :project_id)
             %Row{data: %{session: session}} when is_map(session) -> Map.get(session, :project_id)
+            %Row{data: %{routine: %{project_id: id}}} -> id
             _ -> nil
           end
         ],
@@ -681,6 +682,13 @@ defmodule OnticWeb.DomainFocus do
           _ ->
             {stored(session), :none}
         end
+    end
+  end
+
+  defp classify_row(%Row{data: %{routine: %{project_id: id, domain: domain}}}, lookup) do
+    case first_placed(lookup, [{:projects, id}]) do
+      {nil, _place} -> {domain, :none}
+      placed -> placed
     end
   end
 
@@ -841,6 +849,10 @@ defmodule OnticWeb.DomainFocus do
 
   def domain_of(%Row{data: %{session: session, agent: agent}}, lookup),
     do: lookup.agents[agent.id] || session_of(session, lookup)
+
+  # A command routine without an agent has no project, so its own domain counts.
+  def domain_of(%Row{data: %{routine: %{project_id: id, domain: domain}}}, lookup),
+    do: lookup.projects[id] || domain
 
   def domain_of(%Row{}, _lookup), do: nil
 

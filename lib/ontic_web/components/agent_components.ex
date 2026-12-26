@@ -51,7 +51,7 @@ defmodule OnticWeb.AgentComponents do
      [
        {"watches.*", "Watches", "Schedule reminders and follow-ups for this thread."},
        {"pr.*", "Pull requests", "Watch pull requests and wake when checks or reviews change."},
-       {"routines.*", "Routines", "Propose recurring scheduled prompts for this agent."},
+       {"routines.*", "Routines", "Propose routines, and read and start commands you approved."},
        {"outbox.*", "Outbox", "Draft messages that wait for your sign-off in mcpd."}
      ]},
     {"Workspace and diagnostics",

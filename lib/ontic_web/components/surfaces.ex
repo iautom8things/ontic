@@ -194,7 +194,7 @@ defmodule OnticWeb.Components.Surfaces do
   @doc """
   One toast on the safe tokens: its icon, the text in `#<id>-text`, Undo
   when `undo` names the event that reverses the action (with
-  `undo_value` as its phx-value-*), and Dismiss. Undo and Dismiss are the
+  `undo_value` as its phx-value-*), one more `action`, and Dismiss. Each is a
   44 px hit target on the phone. An error toast is role alert, the rest
   role status. Other attributes, such as a hook, go on the toast.
   """
@@ -206,6 +206,11 @@ defmodule OnticWeb.Components.Surfaces do
   attr :dismiss, :any, required: true, doc: "the event or JS Dismiss sends"
   attr :rest, :global
   slot :inner_block, required: true
+
+  slot :action, doc: "one more button beside the words, such as Run now" do
+    attr :id, :string, required: true
+    attr :click, :any, required: true, doc: "the event or JS it sends"
+  end
 
   def toast(assigns) do
     assigns =
@@ -226,17 +231,12 @@ defmodule OnticWeb.Components.Surfaces do
       <span id={@id <> "-text"} class="min-w-0 flex-1 wrap-anywhere py-1">
         {render_slot(@inner_block)}
       </span>
-      <button
-        :if={@undo}
-        id={@id <> "-undo"}
-        type="button"
-        data-kind="safe"
-        phx-click={@undo}
-        class="ml-2 inline-flex min-h-(--o-hit) shrink-0 cursor-pointer items-center rounded-sm bg-safe-wash px-3 text-meta font-semibold text-safe-canvas hover:bg-safe-wash-hover desk:min-h-8"
-        {@values}
-      >
+      <.toast_button :for={action <- @action} id={action.id} phx-click={action.click}>
+        {render_slot(action)}
+      </.toast_button>
+      <.toast_button :if={@undo} id={@id <> "-undo"} phx-click={@undo} {@values}>
         Undo
-      </button>
+      </.toast_button>
       <.icon_button
         id={@id <> "-dismiss"}
         icon="hero-x-mark-mini"
@@ -246,6 +246,24 @@ defmodule OnticWeb.Components.Surfaces do
         phx-click={@dismiss}
       />
     </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :rest, :global
+  slot :inner_block, required: true
+
+  defp toast_button(assigns) do
+    ~H"""
+    <button
+      id={@id}
+      type="button"
+      data-kind="safe"
+      class="ml-2 inline-flex min-h-(--o-hit) shrink-0 cursor-pointer items-center rounded-sm bg-safe-wash px-3 text-meta font-semibold text-safe-canvas hover:bg-safe-wash-hover desk:min-h-8"
+      {@rest}
+    >
+      {render_slot(@inner_block)}
+    </button>
     """
   end
 

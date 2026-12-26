@@ -15,11 +15,14 @@ defmodule Ontic.Schedules.Cadence do
   `preset/1` reads the expression back as the page's choice (daily,
   weekdays, weekly, hourly or custom) and `phrase/1` says it in words, so
   the expression stays the only record of the cadence. `check/2` refuses
-  an expression that does not parse, `@reboot`, and any whose next 24
-  runs, read on a clock without daylight saving time, come less than 5
-  minutes apart.
+  an expression that does not parse, `@reboot`, one whose day none of its
+  months has, and any whose next 24 runs, read on a clock without daylight
+  saving time, come less than 5 minutes apart.
   """
   alias Oban.Cron.Expression
+
+  @unread "That schedule does not read as minute, hour, day, month and weekday."
+  @never "That schedule never comes, since none of its months has that day. Pick another day or month."
 
   @floor_seconds 300
   @floor_runs 24
@@ -61,26 +64,35 @@ defmodule Ontic.Schedules.Cadence do
   # change, when its local runs crowd around the skipped hour.
   defp floor_opts(opts), do: Keyword.put(opts, :zone, "Etc/UTC")
 
-  @doc "Parses five fields. `@reboot` and any other shortcut that never runs on a clock are refused."
+  @doc """
+  Parses five fields. `@reboot` and any other shortcut that never runs on a clock are
+  refused, and so is a day that never comes, such as February 30. So `next/3` always
+  finds a run.
+  """
   @spec parse(String.t()) :: {:ok, Expression.t()} | {:error, String.t()}
   def parse(cron) when is_binary(cron) do
-    cron = normalize(cron)
-
-    with 5 <- length(String.split(cron, " ")),
-         {:ok, expr} <- safe_parse(cron) do
-      {:ok, expr}
+    with [_, _, _, _, _] = fields <- cron |> normalize() |> String.split(" "),
+         {:error, _reason} <- parse_fields(fields) do
+      {:error, if(never?(fields), do: @never, else: @unread)}
     else
-      _invalid ->
-        {:error, "That schedule does not read as minute, hour, day, month and weekday."}
+      {:ok, expr} -> {:ok, expr}
+      _other_count -> {:error, @unread}
     end
   end
 
   def parse(_cron), do: {:error, "Pick when the routine runs."}
 
-  defp safe_parse(cron) do
-    Expression.parse(cron)
+  # Oban refuses a day that no month of the expression has. Without its months or
+  # without its days the same expression parses.
+  defp never?([minute, hour, day, month, weekday]) do
+    match?({:ok, _}, parse_fields([minute, hour, day, "*", weekday])) and
+      match?({:ok, _}, parse_fields([minute, hour, "*", month, weekday]))
+  end
+
+  defp parse_fields(fields) do
+    fields |> Enum.join(" ") |> Expression.parse()
   rescue
-    _error -> :error
+    error -> {:error, error}
   end
 
   @doc """
