@@ -319,7 +319,8 @@ const checks = [
     const canvas = page.locator("[data-annotate-canvas]")
     await until(() => canvas.evaluate(el => el.width > 400 && el.getContext("2d").getImageData(el.width / 2, el.height / 2, 1, 1).data[3] > 0).catch(() => false), "No picture", 5000)
     await page.locator("#annotator textarea").fill("The button is cut off here.")
-    await page.locator("#annotator").getByText("Attach to this thread").click()
+    must((await page.locator("#annotator-destination-button").innerText()).includes("This thread"), "This thread is not the first choice")
+    await page.locator("#annotator-attach").click()
     await until(async () => (await page.locator("#composer-input").inputValue()).includes("cut off"), "The note is not in the message field")
   }},
   {name: "phone keeps a draft over a reload", size: "phone", async run({page, open, composer}) {
