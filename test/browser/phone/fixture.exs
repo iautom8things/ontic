@@ -573,6 +573,7 @@ defmodule Ontic.PhoneProbes do
 
     snapshot =
       FleetStub.snapshot()
+      |> Map.merge(%{"capabilities" => %{"thread_pictures" => true}})
       |> Map.merge(%{"workers" => [], "host_load" => Ontic.Ops.HostLoad.to_json(load)})
       |> Map.update!("agents", &Enum.take(&1, 1))
 
@@ -596,6 +597,13 @@ defmodule Ontic.PhoneProbes do
         receive do
           {:DOWN, ^monitor, :process, ^owner, _} -> Plug.Conn.send_resp(conn, 200, "")
         end
+
+      %{request_path: "/peer/v1/operator/threads/triage-pm/send"} = conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        %{"text" => text} = sent = Jason.decode!(body)
+        drawn = if sent["picture"], do: "picture", else: "words"
+        File.write!(requests, "send #{drawn} #{inspect(text)}\n", [:append])
+        Req.Test.json(conn, %{"outcome" => "ok"})
 
       conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)

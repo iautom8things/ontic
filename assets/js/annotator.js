@@ -99,7 +99,12 @@ export const Annotator = {
     this.el.addEventListener("annotator:failed", () => this.state("failed"))
     this.el.addEventListener("annotator:image", e => this.load(e.detail.src, e.detail))
     this.el.addEventListener("annotator:earlier", () => { this.earlier.hidden = false })
-    this.el.addEventListener("annotator:unsent", () => { this.unsent(true); this.sending = false; this.sync() })
+    this.el.addEventListener("annotator:unsent", e => {
+      this.el.querySelector("[data-annotate-why]").textContent = e.detail?.why || "It did not reach the thread. Try again."
+      this.unsent(true)
+      this.sending = false
+      this.sync()
+    })
     this.el.addEventListener("click", e => {
       if (this.capturing || this.live || this.sending) return
       const color = e.target.closest("#annotator-color [role=radio]")?.dataset.value
@@ -125,7 +130,11 @@ export const Annotator = {
       else if (act === "retry") this.area(this.full ? "full" : "viewport", true)
       else if (act === "earlier") this.tell("earlier")
       else if (act === "part") this.tell("part", {comment: this.comment()})
-      else if (act === "attach") this.attach()
+      else if (act === "more") {
+        const bar = this.el.querySelector("#annotator-bar"), more = !bar.toggleAttribute("data-less")
+        this.el.querySelector("#annotator-more").setAttribute("aria-expanded", String(more))
+      }
+      else if (act === "attach" || act === "send") this.attach(act)
     })
     const at = e => {
       const r = this.canvas.getBoundingClientRect()
@@ -338,6 +347,7 @@ export const Annotator = {
     this.el.querySelector("[data-annotate-wait]").hidden = name !== "wait"
     this.el.querySelector("[data-annotate-failed]").hidden = name !== "failed"
     this.canvas.hidden = name !== "ready"
+    this.el.querySelector("[data-annotate-hint]").hidden = name !== "ready"
     // A Viewport picture fits its stage whole; a full page keeps the
     // stage's width and scrolls.
     this.canvas.toggleAttribute("data-fit", !this.full)
@@ -361,8 +371,8 @@ export const Annotator = {
     this.camera.disabled = this.shown !== "ready"
     this.el.querySelector("#annotator-undo").disabled = this.shown !== "ready" || !this.undo.length
     const bare = this.shown === "failed" && !this.image && ("about" in this.el.dataset || !!this.comment())
-    const off = "attachOff" in this.el.dataset || this.sending
-    this.el.querySelector("#annotator-attach").disabled = off || !(this.shown === "ready" || bare)
+    const off = "sendOff" in this.el.dataset || this.sending || !(this.shown === "ready" || bare)
+    for (const b of this.el.querySelectorAll("#annotator-attach, #annotator-send")) b.disabled = off
   },
   unsent(on) { this.el.querySelector("[data-annotate-unsent]")?.toggleAttribute("hidden", !on) },
   light(id, value) {
@@ -552,11 +562,13 @@ export const Annotator = {
   },
   // The annotated picture as one PNG an attachment can hold.
   async blob() {
+    // A linked machine takes the picture inside a message, which holds less.
+    const most = this.el.querySelector("#annotator-to")?.dataset.to?.startsWith("peer:") ? 5000000 : BYTES
     const png = canvas => new Promise(done => canvas.toBlob(done, "image/png"))
     let scale = Math.min(1, EDGE / Math.max(this.canvas.width, this.canvas.height))
     let blob = scale === 1 ? await png(this.canvas) : null
-    while (!blob || blob.size > BYTES) {
-      if (blob) scale *= Math.min(0.9, Math.sqrt(BYTES / blob.size) * 0.95)
+    while (!blob || blob.size > most) {
+      if (blob) scale *= Math.min(0.9, Math.sqrt(most / blob.size) * 0.95)
       const small = document.createElement("canvas")
       small.width = Math.max(1, Math.round(this.canvas.width * scale))
       small.height = Math.max(1, Math.round(this.canvas.height * scale))
@@ -566,7 +578,7 @@ export const Annotator = {
     }
     return blob
   },
-  async attach() {
+  async attach(act) {
     if (this.sending) return
     this.sending = true
     this.unsent(false)
@@ -581,6 +593,6 @@ export const Annotator = {
       if (!blob) { this.sending = false; return this.state("failed") }
       files = [new File([blob], name, {type: "image/png"})]
     }
-    this.tell("attach", {files, comment})
+    this.tell("attach", {files, comment, act})
   },
 }

@@ -176,6 +176,7 @@ defmodule OnticWeb.Peer.ReadController do
         "backfill_harnesses" => Enum.map(Ontic.Archive.harnesses(), &Atom.to_string/1),
         "backfill_tail" => true,
         "home_actions" => true,
+        "thread_pictures" => true,
         "pr_watches" => true,
         "flows" => true
       }

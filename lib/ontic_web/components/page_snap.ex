@@ -24,13 +24,19 @@ defmodule OnticWeb.PageSnap do
   The browser keeps each drawing that was not sent (assets/js/drawings.js), so
   a reload, a restart of Ontic or a closed tab loses none.
 
-  Attach to this thread hands the picture, a chip that says where it was
-  taken and their comment to the composer on the page, as `ontic:attach`.
-  Any other thread gets them through POST /snaps: `sign/1` names what the
-  server kept, `?snap=` carries it, and ThreadLive takes it once.
+  Send sends the picture, a chip that says where it was taken and their
+  comment at once through POST /snaps: to the thread they came from, on this
+  machine or a linked one, to a new one, to another one, or as the answer to
+  the decision in view (ontic.web.shell.req.annotation_send). Add to message
+  puts them on the composer instead, as `ontic:attach` on the page's own and
+  for another thread through `?snap=`, which `sign/1` makes for what the server
+  kept and ThreadLive takes once.
   """
   use OnticWeb, :live_component
 
+  alias Ontic.Fleet.{Remote, Store}
+  alias OnticWeb.Components.ThreadTrustComponents
+  alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.ContextMenu
 
   @salt "page snap"
@@ -78,6 +84,7 @@ defmodule OnticWeb.PageSnap do
   # part they picked, as the picker names it.
   def handle_event("open", params, socket) do
     thread = if is_binary(params["thread"]), do: params["thread"]
+    decision = decision(params["decision"])
 
     snap = %{
       part: "page-#{System.unique_integer([:positive])}",
@@ -87,7 +94,15 @@ defmodule OnticWeb.PageSnap do
       widget?: params["widget"] == true,
       about: text(params["about"], 80),
       thread: thread,
-      to: if(thread, do: "thread", else: "diagnose"),
+      decision: decision,
+      choice: "",
+      deciding?: params["deciding"] == true,
+      to:
+        cond do
+          decision && (params["deciding"] == true or thread == nil) -> "decision"
+          thread -> "thread"
+          true -> "diagnose"
+        end,
       targets: nil,
       q: "",
       picked: nil
@@ -105,13 +120,21 @@ defmodule OnticWeb.PageSnap do
 
   # The threads are read when they ask for another one, never on open.
   def handle_event("to", %{"to" => to}, %{assigns: %{snap: %{} = snap}} = socket)
-      when to in ["thread", "diagnose", "other"] do
+      when to in ["decision", "thread", "new", "diagnose", "other"] do
     targets =
       if to == "other",
         do: snap.targets || Enum.reject(ContextMenu.targets(snap.thread), &diagnose?/1),
         else: snap.targets
 
     {:noreply, assign(socket, snap: %{snap | to: to, targets: targets})}
+  end
+
+  def handle_event("choice", %{"choice" => choice}, %{assigns: %{snap: %{} = snap}} = socket),
+    do: {:noreply, assign(socket, snap: %{snap | choice: choice})}
+
+  def handle_event("sent", %{"to" => to}, socket) when is_binary(to) do
+    Shell.flash(:info, "Sent to #{to}.")
+    {:noreply, socket}
   end
 
   def handle_event("filter", %{"q" => q}, %{assigns: %{snap: %{} = snap}} = socket),
@@ -137,35 +160,73 @@ defmodule OnticWeb.PageSnap do
 
   defp text(_value, _max), do: nil
 
-  # Where the snapshot goes: the slug POST /snaps takes, nil while they have
-  # picked no thread, and "this" for the composer on the page.
-  defp goes_to(%{to: "thread"}), do: "this"
+  # What POST /snaps takes as its target, nil while they have picked no thread.
+  defp goes_to(%{to: "decision", decision: %{id: id}}), do: "decision:" <> id
+  defp goes_to(%{to: "thread", thread: thread}), do: thread
+  defp goes_to(%{to: "new"}), do: "new"
   defp goes_to(%{to: "diagnose"}), do: Ontic.Diagnose.slug()
   defp goes_to(%{picked: slug}), do: slug
 
-  defp attach_label(%{to: "thread"}), do: "Attach to this thread"
-  defp attach_label(%{to: "diagnose"}), do: "Attach to Diagnose"
-
-  defp attach_label(%{picked: slug, targets: targets}) do
-    case Enum.find(targets || [], &(&1.slug == slug)) do
-      nil -> "Pick a thread"
-      target -> "Attach to " <> target.label
+  # A linked machine's thread, a new one and a decision have no composer here.
+  defp composer?(snap) do
+    case goes_to(snap) do
+      nil -> false
+      "new" -> false
+      "peer:" <> _ -> false
+      "decision:" <> _ -> false
+      _slug -> true
     end
   end
 
-  # On Diagnose's own page this thread is Diagnose.
-  defp destinations(%{thread: thread}) do
+  # The decision in view, while it still waits.
+  defp decision(id) when is_binary(id) do
+    case Ontic.Holds.get(id) do
+      %{kind: :decision_ask, status: :pending, payload: payload} = hold ->
+        options =
+          ThreadTrustComponents.normalize_decision_options(payload["options"] || [])
+
+        %{
+          id: hold.id,
+          topic: payload["topic"] || hold.target || hold.ref,
+          options: Enum.map(options, & &1.label)
+        }
+
+      _ ->
+        nil
+    end
+  end
+
+  defp decision(_none), do: nil
+
+  # Where they came from leads. On Diagnose's own page this thread is Diagnose.
+  defp destinations(%{decision: decision, thread: thread} = snap) do
     diagnose = Ontic.Diagnose.slug()
 
     Enum.filter(
       [
-        thread && %{value: "thread", label: "This thread"},
-        thread != diagnose && %{value: "diagnose", label: "Diagnose"},
-        %{value: "other", label: "Another thread"}
+        decision && snap.deciding? && {"decision", "Answer the decision"},
+        thread && {"thread", thread_label(thread)},
+        decision && !snap.deciding? && {"decision", "Answer the decision"},
+        {"new", "New thread"},
+        {"other", "Another thread"},
+        thread != diagnose && {"diagnose", "Diagnose"}
       ],
       & &1
     )
   end
+
+  defp thread_label("peer:" <> address),
+    do: "This thread on " <> hd(String.split(address, "/", parts: 2))
+
+  defp thread_label(_slug), do: "This thread"
+
+  # An older release on the other machine drops the picture.
+  defp words_only(%{to: "thread", thread: "peer:" <> address}) do
+    instance = hd(String.split(address, "/", parts: 2))
+    if !Remote.pictures?(Store.get(instance)), do: instance
+  end
+
+  defp words_only(_snap), do: nil
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
@@ -263,8 +324,8 @@ defmodule OnticWeb.PageSnap do
         :if={@snap}
         snap={@snap}
         close={JS.push("close", target: @myself)}
-        attach={attach_label(@snap)}
-        attach_off={goes_to(@snap) == nil}
+        send_off={goes_to(@snap) == nil}
+        composer={composer?(@snap)}
       >
         <:about :if={@snap.about}>
           <p id="annotator-about" class="flex min-w-0 items-center gap-2 text-meta text-ink">
@@ -302,18 +363,45 @@ defmodule OnticWeb.PageSnap do
           </.form>
         </:find>
         <:destination>
-          <div id="annotator-to" data-to={goes_to(@snap)}>
-            <.segmented
+          <form
+            id="annotator-to"
+            data-to={goes_to(@snap)}
+            data-choice={@snap.to == "decision" && @snap.choice}
+            phx-change="to"
+            phx-submit="to"
+            phx-target={@myself}
+          >
+            <.picker
               id="annotator-destination"
-              label="Where it goes"
-              size="sm"
-              value={@snap.to}
               name="to"
-              on_pick="to"
-              phx-target={@myself}
-              options={destinations(@snap)}
+              value={@snap.to}
+              label="Send to"
+              label_class="sr-only"
+              class="desk:w-56"
+              options={for {value, label} <- destinations(@snap), do: {label, value}}
             />
-          </div>
+          </form>
+          <form
+            :if={@snap.to == "decision"}
+            id="annotator-choice-form"
+            phx-change="choice"
+            phx-submit="choice"
+            phx-target={@myself}
+          >
+            <.picker
+              id="annotator-choice"
+              name="choice"
+              value={@snap.choice}
+              label={"Your answer to " <> @snap.decision.topic}
+              label_class="sr-only"
+              class="desk:w-56"
+              prompt="My comment is the answer"
+              options={@snap.decision.options}
+            />
+          </form>
+          <p :if={name = words_only(@snap)} id="annotator-words-only" class="text-meta text-graphite">
+            {name} gets your words, not the picture, until it updates.
+          </p>
         </:destination>
       </.annotator>
     </div>

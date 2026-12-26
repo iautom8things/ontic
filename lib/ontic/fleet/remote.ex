@@ -188,6 +188,11 @@ defmodule Ontic.Fleet.Remote do
   def mcpd_cards?(%{snapshot: %{"capabilities" => %{"mcpd_cards" => true}}}), do: true
   def mcpd_cards?(_peer), do: false
 
+  @doc "Whether the peer takes the picture with a message; an older release drops it."
+  @spec pictures?(map() | nil) :: boolean()
+  def pictures?(%{snapshot: %{"capabilities" => %{"thread_pictures" => true}}}), do: true
+  def pictures?(_peer), do: false
+
   defp home_actions?(%{snapshot: %{"capabilities" => %{"home_actions" => true}}}), do: true
   defp home_actions?(_peer), do: false
 
@@ -1528,7 +1533,7 @@ defmodule Ontic.Fleet.Remote do
   Sends one of the owner's thread actions to the peer `instance`: `:send`
   (`text`, `message_id`), `:cancel` (`message_id`), `:stop`, `:permission` (`permission`, run_free
   or ask), `:switch` (`pick`, harness:profile:model, or `effort`) or `:end`, as `POST /peer/v1/operator/threads/:slug/<action>`,
-  within 5 seconds and never retried.
+  within 5 seconds, or 30 with a picture, and never retried.
   """
   @spec thread_action(
           String.t(),
@@ -1539,10 +1544,11 @@ defmodule Ontic.Fleet.Remote do
           {:ok, map()} | {:error, term()}
   def thread_action(instance, slug, action, body \\ %{}) do
     path = thread_url(slug) <> "/" <> Map.fetch!(@thread_actions, action)
+    timeout = if body["picture"], do: to_timeout(second: 30), else: @decide_ms
 
     with {:ok, req} <- Peer.rpc(instance) do
       req
-      |> Req.post(url: path, json: body, receive_timeout: @decide_ms)
+      |> Req.post(url: path, json: body, receive_timeout: timeout)
       |> answer()
     end
   end
