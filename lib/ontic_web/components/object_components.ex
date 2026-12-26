@@ -9,7 +9,8 @@ defmodule OnticWeb.ObjectComponents do
   Home's objects (ontic.attention) live here too, one per kind of row in
   the Waiting on you index: mcpd cards, reports and the backfill digest,
   conflicts, proposals, agent changes, notes, bw tickets, Slack
-  conversations and quota-ended turns. Their buttons follow the button
+  conversations, quota-ended turns, and command routines that fail or have
+  something to say. Their buttons follow the button
   table: filled orange only for Approve, "Approve and confirm N facts" and
   Thumbs up; Deny, Retry and every other control are bordered. Their events
   start with `att_` and `OnticWeb.ThreadLive.Home` handles them.

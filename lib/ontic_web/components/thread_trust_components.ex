@@ -39,6 +39,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         delegated_holds: delegated_holds,
         hold_workers: hold_workers,
         show_queue?: not assigns.collapsed,
+        command?: Enum.any?(delegated_holds, &match?(%{payload: %{"runs" => "command"}}, &1)),
         asker: asker(delegated_holds, hold_workers)
       )
 
@@ -81,7 +82,10 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <div
         :if={@show_queue?}
         id="delegations-queue"
-        class="mt-1.5 max-h-72 divide-y divide-line overflow-y-auto border-t border-line pt-1 max-desk:pr-2"
+        class={[
+          "mt-1.5 divide-y divide-line overflow-y-auto border-t border-line pt-1 max-desk:pr-2",
+          if(@command?, do: "max-h-fit-sheet", else: "max-h-72")
+        ]}
       >
         <.delegation_hold_row
           :for={hold <- @delegated_holds}
