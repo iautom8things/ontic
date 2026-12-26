@@ -73,7 +73,6 @@ defmodule Ontic.Worktrees.InventoryTest do
 
     @tag spec: "ontic.worktrees.inventory"
     @tag spec: "ontic.worktrees.domain_isolation"
-    @tag spec: "ontic.worktrees.ontic_made"
     test "joins each worktree with its threads, its domain's workers, their PRs and live sessions" do
       repo = repo!()
       feat = linked!(repo, "app-feat-x", "ref: refs/heads/feat/x")
@@ -100,8 +99,7 @@ defmodule Ontic.Worktrees.InventoryTest do
       assert {:ok, %{repo: ^repo, rows: [main, row], pending: []}} =
                Inventory.for_project(project)
 
-      assert %{threads: [], workers: [], prs: [], live?: false, ontic?: false} = main
-      assert row.ontic?
+      assert %{threads: [], workers: [], prs: [], live?: false} = main
       assert [%{id: thread_id}] = row.threads
       assert thread_id == thread.id
       assert [%{ticket_ref: "app-1"}] = row.workers
@@ -169,13 +167,20 @@ defmodule Ontic.Worktrees.InventoryTest do
       assert Worktrees.branch_exists?(repo, "packed")
       refute Worktrees.branch_exists?(repo, "feat/new")
 
-      assert {:error, existing_err} = Worktrees.ensure(repo, "feat/old", new: true)
-      assert existing_err =~ "A branch named feat/old already exists"
-      assert git_calls(log) == []
-
       path = Path.join(root, "app-feat-old")
-      assert {:ok, ^path} = Worktrees.ensure(repo, "feat/old")
-      assert git_calls(log) == ["worktree add #{path} feat/old"]
+      assert {:ok, ^path} = Worktrees.ensure(repo, "feat/old", new: true)
+
+      # A branch only the remote has.
+      remote = Path.join(repo, ".git/refs/remotes/origin/theirs")
+      File.mkdir_p!(Path.dirname(remote))
+      File.write!(remote, String.duplicate("d", 40) <> "\n")
+      theirs = Path.join(root, "app-theirs")
+      assert {:ok, ^theirs} = Worktrees.ensure(repo, "theirs", new: true)
+
+      assert git_calls(log) == [
+               "worktree add #{path} feat/old",
+               "worktree add #{theirs} theirs"
+             ]
     end
   end
 
