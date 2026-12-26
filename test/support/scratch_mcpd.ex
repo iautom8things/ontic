@@ -16,19 +16,19 @@ defmodule Ontic.ScratchMcpd do
   """
   import ExUnit.Assertions
 
-  @fixtures Path.expand("../fixtures/mcpd", __DIR__)
+  @fixtures "test/fixtures/mcpd"
   @key "test-ontic-key-not-a-secret"
   @token "mcpd-test-client-token"
   @base_url "http://127.0.0.1:47425"
 
   @doc "test/fixtures/mcpd, Ontic's copy of mcpd's goldens."
   @spec fixtures() :: Path.t()
-  def fixtures, do: @fixtures
+  def fixtures, do: Path.expand(@fixtures)
 
   @doc "One golden, decoded: `golden!(\"cards_list\")`."
   @spec golden!(String.t()) :: map()
   def golden!(name),
-    do: @fixtures |> Path.join(name <> ".json") |> File.read!() |> Jason.decode!()
+    do: fixtures() |> Path.join(name <> ".json") |> File.read!() |> Jason.decode!()
 
   @doc "The client token the stub takes."
   @spec token() :: String.t()

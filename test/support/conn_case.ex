@@ -34,8 +34,8 @@ defmodule OnticWeb.ConnCase do
 
   @doc "Report one Personal and one Work profile through the fixture executable."
   def use_usage_fixture do
-    bin = Path.expand("bin", __DIR__)
-    file = Path.expand("../fixtures/claude/agent_usage.json", __DIR__)
+    bin = Path.expand("test/support/bin")
+    file = Path.expand("test/fixtures/claude/agent_usage.json")
 
     Ontic.TestEnv.put(Ontic.Usage,
       env: [{"PATH", bin <> ":" <> System.get_env("PATH", "")}, {"FAKE_AGENT_USAGE_OUT", file}]
