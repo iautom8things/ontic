@@ -166,7 +166,7 @@ Ontic.AccountsFixtures.seed_owner!()
 defmodule Ontic.Night.Seed do
   @moduledoc "Threads with content, and what an agent asks during a check."
   import Ecto.Query
-  import Ontic.ClaudeTranscript, only: [prompt: 2, said: 3]
+  import Ontic.ClaudeTranscript, only: [prompt: 2, result: 3, said: 3, thinks_and_calls: 6]
   alias Ontic.{Agents, Holds, Projects, Repo, Runtime, Threads}
   alias Ontic.Sessions.{Session, Turn}
 
@@ -180,7 +180,12 @@ defmodule Ontic.Night.Seed do
   def past!(project, title, days, turns, root, opts \\ []) do
     {:ok, thread} =
       if project,
-        do: Threads.create(project, %{title: title, harness: "claude"}, opts),
+        do:
+          Threads.create(
+            project,
+            %{title: title, harness: "claude"},
+            Keyword.delete(opts, :calls)
+          ),
         else: Threads.create_standalone(%{title: title})
 
     id = Ecto.UUID.generate()
@@ -190,7 +195,9 @@ defmodule Ontic.Night.Seed do
     records =
       for {{question, answer}, n} <- Enum.with_index(turns, 1) do
         stamp = DateTime.to_iso8601(at.(n))
-        [prompt(question, stamp), said("m#{n}-#{id}", answer, stamp)]
+        calls = if n == length(turns), do: opts[:calls] || [], else: []
+        ran = for {name, input, output} <- calls, do: ran(name, input, output, stamp)
+        [prompt(question, stamp), ran, said("m#{n}-#{id}", answer, stamp)]
       end
 
     home = Path.join([root, "homes", "claude-#{thread.profile}"])
@@ -226,6 +233,11 @@ defmodule Ontic.Night.Seed do
     end
 
     thread
+  end
+
+  defp ran(name, input, output, stamp) do
+    id = "toolu_" <> Ecto.UUID.generate()
+    [thinks_and_calls("c-" <> id, "", id, name, input, stamp), result(id, output, stamp)]
   end
 
   def live!(project, title, text) do
@@ -317,6 +329,14 @@ if name == "laptop" do
   Seed.live!(payments, "Load test for the sale", "Run the load test until I say stop.")
 else
   Seed.past!(payments, "Payments lead", 1, talk.(4), root)
+
+  Seed.past!(payments, "Disk space of the copies", 1, talk.(2), root,
+    calls: [
+      {"Bash", %{"command" => "df -h /copies", "description" => "Check free space"},
+       "/dev/sdb1  2.0T  1.7T  300G  85% /copies"},
+      {"Read", %{"file_path" => "/srv/payments/copies.toml"}, "1→keep_days = 90"}
+    ]
+  )
 
   # Said long before its end, so finding it from the other machine reads back to it.
   keep =

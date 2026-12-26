@@ -483,6 +483,39 @@ const checks = [
       }
     }
   }},
+  {name: "phone opens what a linked thread's last turn did", size: "phone", async run({page, go, threads}) {
+    await go("/threads")
+    await page.getByRole("button", {name: "All", exact: true}).or(page.locator("#threads-filter").getByText("All", {exact: true})).first().tap()
+    await threads.filter({hasText: "Disk space"}).first().tap()
+    await page.waitForURL(/\/instances\/buildbox\/chat\//)
+    await page.locator("#inspector-toggle").tap()
+    const drawer = page.locator("#evidence-drawer")
+    await drawer.locator("[data-activity-row]").first().waitFor()
+    await page.screenshot({path: path.join(proof, "linked-activity.png")})
+    await drawer.locator("[data-activity-row]").first().tap()
+    await drawer.getByText("300G").first().waitFor()
+    await page.screenshot({path: path.join(proof, "linked-activity-call.png")})
+  }},
+  {name: "phone attaches a picture and a file to a linked thread", size: "phone", async run({page, go, threads}) {
+    await go("/threads")
+    await threads.filter({hasText: "Restore test"}).first().tap()
+    await page.locator("#composer-add-image").waitFor()
+    await page.locator("#composer-image-picker").setInputFiles([
+      {name: "shelf.png", mimeType: "image/png", buffer: await page.screenshot()},
+      {name: "copies.log", mimeType: "text/plain", buffer: Buffer.from("copy 1 of 3 done\n")}
+    ])
+    await page.locator("[data-draft-image]").waitFor()
+    await page.locator("#composer-shelf").getByText("copies.log").waitFor()
+    await page.locator("#composer-input").fill("Is this the right shelf?")
+    await page.screenshot({path: path.join(proof, "linked-attach.png")})
+    await page.locator("#composer-send").tap()
+    const said = page.locator("#entries > *", {hasText: "right shelf"})
+    await said.locator("[data-file-attachment]").waitFor()
+    await page.locator("#entries [data-entry=agent]").first().waitFor()
+    const picture = said.locator("img[src*='/files/a/']").first()
+    await until(() => picture.evaluate(img => img.complete && img.naturalWidth > 0), "The picture does not load")
+    await page.screenshot({path: path.join(proof, "linked-attached.png")})
+  }},
   {name: "phone stops a turn right after opening it", size: "phone", async run({page, open}) {
     await open("Load test for the sale")
     const stop = page.locator("#composer-stop")

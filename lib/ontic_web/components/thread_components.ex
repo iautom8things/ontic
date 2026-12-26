@@ -5022,7 +5022,12 @@ defmodule OnticWeb.ThreadComponents do
         end
       }
     >
-      <OnticWeb.Inspector.tabs tab="evidence" close_id="evidence-close" close={JS.patch(@close)} />
+      <OnticWeb.Inspector.tabs
+        tab="evidence"
+        remote={@remote != nil}
+        close_id="evidence-close"
+        close={JS.patch(@close)}
+      />
       <%= cond do %>
         <% @detail -> %>
           <.detail_parts detail={@detail} close={@close} back={@back} />

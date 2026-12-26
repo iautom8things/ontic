@@ -117,14 +117,15 @@ defmodule OnticWeb.ThreadLive.Kept do
   end
 
   defp send_to({instance, slug} = place, args, job) do
-    body = args |> Map.take(["text", "message_id"]) |> Map.merge(picture(attachments(args)))
-
     if Remote.down?(Store.get(instance) || %{}) do
-      {:snooze, @offline}
+      away(place, job)
     else
-      case Remote.thread_action(instance, slug, :send, body) do
-        {:ok, _answer} -> sent(place, args)
-        {:error, reason} when reason in [:offline, :timeout, :updating] -> {:snooze, @offline}
+      with {:ok, files} <- files(instance, slug, attachments(args)),
+           body = args |> Map.take(["text", "message_id"]) |> Map.merge(files),
+           {:ok, _answer} <- Remote.thread_action(instance, slug, :send, body) do
+        sent(place, args)
+      else
+        {:error, reason} when reason in [:offline, :timeout, :updating] -> away(place, job)
         {:error, {:refused, words}} -> refused(place, job, words)
         {:error, _reason} -> refused(place, job, "#{instance} did not take it.")
       end
@@ -145,6 +146,17 @@ defmodule OnticWeb.ThreadLive.Kept do
       true ->
         Logger.warning("a kept message lost its thread #{slug}")
         {:cancel, "The thread is gone."}
+    end
+  end
+
+  defp files(_instance, _slug, []), do: {:ok, %{}}
+
+  # A machine on an older Ontic takes one picture and no files.
+  defp files(instance, slug, refs) do
+    case Remote.put_files(instance, slug, refs) do
+      {:ok, files} -> {:ok, %{"attachments" => files}}
+      {:error, :updating} -> {:ok, picture(refs)}
+      error -> error
     end
   end
 
@@ -173,11 +185,23 @@ defmodule OnticWeb.ThreadLive.Kept do
     :ok
   end
 
-  defp refused(place, %{id: id, args: args} = job, words) do
-    args = Map.put(args, "refused", words)
+  # The bubble says once that the machine did not take it, then waits quietly.
+  defp away(_place, %{args: %{"away" => true}}), do: {:snooze, @offline}
+
+  defp away(place, job) do
+    note(place, job, "away", true)
+    {:snooze, @offline}
+  end
+
+  defp refused(place, job, words) do
+    note(place, job, "refused", words)
+    {:snooze, @refused}
+  end
+
+  defp note(place, %{id: id, args: args} = job, key, value) do
+    args = Map.put(args, key, value)
     Repo.update_all(from(j in Oban.Job, where: j.id == ^id), set: [args: args])
     broadcast(place, {:said, entry(%{job | args: args})})
-    {:snooze, @refused}
   end
 
   defp busy?(id), do: match?(%{status: s} when s in [:running, :waiting], Runtime.info(id))
@@ -217,7 +241,13 @@ defmodule OnticWeb.ThreadLive.Kept do
   end
 
   defp note(%{"refused" => words}), do: "Not sent yet. " <> words
-  defp note(%{"instance" => name}) when is_binary(name), do: "Sends when #{name} is back"
+
+  defp note(%{"instance" => name} = args) when is_binary(name) do
+    if args["away"] || Remote.down?(Store.get(name) || %{}),
+      do: "Sends when #{name} is back",
+      else: "Sending to #{name}"
+  end
+
   defp note(_args), do: "Sends after the update"
 
   defp attachments(%{"attachments" => %{"images" => images, "files" => files}}),

@@ -55,6 +55,24 @@ defmodule OnticWeb.FileController do
     end
   end
 
+  # The same from another of the owner's machines, through this one.
+  def remote_attachment(conn, %{"instance" => instance, "id" => id} = params) do
+    conn = file_headers(conn)
+    path = Path.join(System.tmp_dir!(), "ontic-file-" <> Ecto.UUID.generate() <> Path.extname(id))
+
+    try do
+      case Ontic.Fleet.Remote.get_file(instance, id, params["thumb"] == "1", path) do
+        {:ok, mime} ->
+          conn |> served_as(mime, params["name"], path) |> send_file(200, path)
+
+        {:error, _reason} ->
+          conn |> put_resp_content_type("text/plain") |> send_resp(404, "Not found")
+      end
+    after
+      File.rm(path)
+    end
+  end
+
   # A validated raster image artifact, read only behind the login and keyed
   # strictly by its active artifact node id (ontic.artifacts.file_preview).
   def artifact(conn, %{"id" => id}) do

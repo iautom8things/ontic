@@ -215,6 +215,40 @@ defmodule Ontic.Attachments do
   end
 
   @doc """
+  Stores the file at `path` as the picture it is, else as any other file, such as an
+  SVG that opens with a comment or a DOCTYPE.
+  """
+  @spec add({atom() | String.t(), String.t()}, Path.t(), String.t()) ::
+          {:image | :file, map()} | {:error, term()}
+  def add(scope, path, name) do
+    with {:ok, bytes} <- File.read(path) do
+      {image, thumb} = split_upload(bytes)
+
+      with {:error, _reason} <- put(scope, image, name, thumb),
+           :ok <- File.write(path, image),
+           {:ok, ref} <- put_file(scope, path, name) do
+        {:file, ref}
+      else
+        {:ok, ref} -> {:image, Map.put(ref, :bytes, byte_size(image))}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  @doc """
+  Stores the file at `path` that another machine sent. A picture is small enough to
+  read whole, anything longer is stored as the file it is.
+  """
+  @spec receive_file({atom() | String.t(), String.t()}, Path.t(), String.t()) ::
+          {:ok, map()} | {:error, term()}
+  def receive_file(scope, path, name) do
+    with {:ok, %File.Stat{size: size}} <- File.stat(path) do
+      stored = if size > @max_bytes, do: put_file(scope, path, name), else: add(scope, path, name)
+      with {kind, ref} when kind in [:ok, :image, :file] <- stored, do: {:ok, ref}
+    end
+  end
+
+  @doc """
   Stores the file at `path`, any type and any size, for `{domain, thread}`
   under its SHA-256 and its own extension, and returns its reference with the
   client's `name`, `bytes` and `scan`. The file moves: nothing is left at
@@ -438,6 +472,10 @@ defmodule Ontic.Attachments do
          {:ok, bytes} <- File.read(path),
          do: {:ok, bytes, mime}
   end
+
+  # One that lies on another of the owner's machines comes through this one.
+  def href(%{instance: name} = ref) when is_binary(name),
+    do: "/instances/" <> URI.encode(name, &URI.char_unreserved?/1) <> href(%{ref | instance: nil})
 
   def href(%{id: id, mime: "image/" <> _}), do: "/files/a/" <> id
 

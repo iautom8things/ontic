@@ -357,9 +357,14 @@ defmodule OnticWeb.ThreadLive do
     socket =
       if identity(socket) == {instance, slug},
         do: socket,
-        else: socket |> close_local() |> Remote.close() |> Remote.open(instance, slug)
+        else:
+          socket
+          |> close_local()
+          |> cancel_images()
+          |> Remote.close()
+          |> Remote.open(instance, slug)
 
-    {:noreply, Remote.find(socket, params["find"])}
+    {:noreply, socket |> Remote.find(params["find"]) |> Remote.activity(params)}
   end
 
   # The plain chat agent has no chat of its own: its link opens a New thread.
@@ -373,6 +378,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_params(params, uri, socket) do
     slug = if socket.assigns.live_action == :home, do: "chief-of-staff", else: params["slug"]
     same? = identity(socket) == {nil, slug}
+    socket = if socket.assigns[:remote], do: cancel_images(socket), else: socket
     socket = Remote.close(socket)
     socket = if same?, do: socket, else: open(socket, slug)
 
@@ -4768,11 +4774,39 @@ defmodule OnticWeb.ThreadLive do
 
   ## Events from the page
 
+  # What the composer holds before a send is this page's, whatever machine it goes to.
+  @composer_events ~w(validate_images remove_image cancel_image allow_files cancel_file
+                      chip-add chip-remove chip-restore)
+
   # Another machine's thread takes its own taps; Home's att_ taps reach
   # its waiting objects through Home's hook first.
   @impl Phoenix.LiveView
-  def handle_event(event, params, %{assigns: %{remote: %{}}} = socket),
-    do: Remote.handle_event(event, params, socket)
+  def handle_event(
+        "send",
+        %{"text" => typed, "message_id" => mid},
+        %{
+          assigns: %{remote: %{}} = assigns
+        } = socket
+      )
+      when is_binary(typed) and is_binary(mid) and mid != "" do
+    chips = draft_chips(socket)
+    images = draft_images(socket)
+    refs = Enum.map(images, &Map.delete(&1, :bytes)) ++ file_refs(chips)
+
+    if uploading?(socket) do
+      {:noreply,
+       assign(socket, image_error: "Wait for your attachments to finish uploading, then send.")}
+    else
+      socket = Remote.send_message(socket, Composer.compose(chips, typed), mid, refs)
+      slug = "peer:" <> assigns.remote.key
+      socket = if images == [], do: socket, else: remove_images(socket, slug, images)
+      {:noreply, if(chips == [], do: socket, else: put_chips(socket, []))}
+    end
+  end
+
+  def handle_event(event, params, %{assigns: %{remote: %{}}} = socket)
+      when event not in @composer_events,
+      do: Remote.handle_event(event, params, socket)
 
   def handle_event(event, %{"ticket" => ref} = params, socket)
       when event in ~w(worker_stop worker_dismiss watch_pr unwatch_pr) do
@@ -4909,7 +4943,7 @@ defmodule OnticWeb.ThreadLive do
      |> update(:image_drafts, fn drafts ->
        Map.update(
          drafts,
-         socket.assigns.slug,
+         draft_slug(socket),
          [],
          &Enum.reject(&1, fn image -> image.id == id end)
        )
@@ -4964,10 +4998,11 @@ defmodule OnticWeb.ThreadLive do
   # The browser's copy of the chips after a reload or a reconnect. Only a
   # thread holding none takes them, and a file comes back only from this
   # thread's own attachments.
-  def handle_event("chip-restore", %{"chips" => chips}, %{assigns: %{thread: %{}}} = socket)
-      when is_list(chips) do
+  def handle_event("chip-restore", %{"chips" => chips}, socket)
+      when is_list(chips) and
+             (is_map_key(socket.assigns, :remote) or is_map_key(socket.assigns, :thread)) do
     if draft_chips(socket) == [] do
-      scope = Thread.image_scope(socket.assigns.thread, socket.assigns.session_id)
+      scope = file_scope(socket)
 
       restored =
         chips
@@ -7002,16 +7037,25 @@ defmodule OnticWeb.ThreadLive do
 
   ## Sending
 
-  defp draft_images(socket), do: Map.get(socket.assigns.image_drafts, socket.assigns.slug, [])
+  defp draft_images(socket), do: Map.get(socket.assigns.image_drafts, draft_slug(socket), [])
+
+  # The composer's name for the thread on the page, here or on another machine.
+  defp draft_slug(%{assigns: %{remote: %{key: key}}}), do: "peer:" <> key
+  defp draft_slug(socket), do: socket.assigns.slug
+
+  defp file_scope(%{assigns: %{remote: %{} = remote}}), do: Remote.file_scope(remote)
+
+  defp file_scope(%{assigns: %{thread: thread, session_id: session_id}}),
+    do: Thread.image_scope(thread, session_id)
 
   defp image_progress(:images, %{done?: true} = entry, socket) do
-    %{slug: slug, thread: thread, session_id: session_id} = socket.assigns
+    slug = draft_slug(socket)
     drafts = draft_images(socket)
-    scope = Thread.image_scope(thread, session_id)
+    scope = file_scope(socket)
 
     result =
       consume_uploaded_entry(socket, entry, fn %{path: path} ->
-        {:ok, store_image(scope, path, entry.client_name)}
+        {:ok, Attachments.add(scope, path, entry.client_name)}
       end)
 
     case result do
@@ -7033,30 +7077,13 @@ defmodule OnticWeb.ThreadLive do
 
   defp image_progress(:images, _entry, socket), do: {:noreply, socket}
 
-  # What Ontic does not read as a picture, such as an SVG that opens with a
-  # comment or a DOCTYPE, attaches as the file it is.
-  defp store_image(scope, path, name) do
-    with {:ok, bytes} <- File.read(path) do
-      {image, thumb} = Attachments.split_upload(bytes)
-
-      with {:error, _reason} <- Attachments.put(scope, image, name, thumb),
-           :ok <- File.write(path, image),
-           {:ok, ref} <- Attachments.put_file(scope, path, name) do
-        {:file, ref}
-      else
-        {:ok, ref} -> {:image, Map.put(ref, :bytes, byte_size(image))}
-        {:error, reason} -> {:error, reason}
-      end
-    end
-  end
-
   defp uploading?(%{assigns: %{uploads: uploads}}),
     do: uploads.images.entries != [] or (uploads[:files] != nil and uploads.files.entries != [])
 
   ## Chips (ontic.web.threads.req.composer_chips)
 
   # Like the files' upload, the chips' maps come with the first chip.
-  defp draft_chips(socket), do: Map.get(chip_map(socket), socket.assigns.slug, [])
+  defp draft_chips(socket), do: Map.get(chip_map(socket), draft_slug(socket), [])
   defp chip_map(socket), do: Map.get(socket.assigns, :chips, %{})
 
   defp add_chip(socket, chip) do
@@ -7066,7 +7093,7 @@ defmodule OnticWeb.ThreadLive do
   # The server holds the chips; the browser keeps a copy only to restore
   # them after a reload or a reconnect.
   defp put_chips(socket, chips, slug \\ nil) do
-    slug = slug || socket.assigns.slug
+    slug = slug || draft_slug(socket)
 
     held = chip_map(socket)
 
@@ -7236,8 +7263,7 @@ defmodule OnticWeb.ThreadLive do
   defp restore_chip(_saved, _scope), do: []
 
   defp file_progress(:files, %{done?: true} = entry, socket) do
-    %{thread: thread, session_id: session_id} = socket.assigns
-    scope = Thread.image_scope(thread, session_id)
+    scope = file_scope(socket)
 
     result =
       consume_uploaded_entry(socket, entry, fn %{path: path, sha256: sha256} ->
