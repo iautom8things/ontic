@@ -156,7 +156,7 @@ const checks = [
     await composer.waitFor()
     must((await page.title()).includes("Fix duplicate"), "Another thread opened: " + await page.title())
   }},
-  {name: "palette finds a linked machine's thread first", known: "an exact name on another machine does not come first", async run({go, palette, rows}) {
+  {name: "palette finds a linked machine's thread first", async run({go, palette, rows}) {
     await go("/")
     await palette("Payments lead")
     await wait(3000)
@@ -198,19 +198,19 @@ const checks = [
     await key("Escape")
     must(await composer.inputValue() === "The key must stay the same and", "The text is gone")
   }},
-  {name: "palette offers no approval in an unrelated search", known: "Approve request stands first, and Down with Enter approves it", async run({ask, go, palette, rows}) {
+  {name: "palette offers no approval in an unrelated search", async run({ask, go, palette, rows}) {
     await ask({hold: "Checkout on narrow screens", command: "git push --force origin main"})
     await go("/")
     await palette("zebra crossing")
     await wait(1500)
-    must(await rows.filter({hasText: "Approve request"}).count() === 0, "An approval is listed for a search it does not match")
+    must(await rows.filter({hasText: /(Approve|Review) request/}).count() === 0, "An approval is listed for a search it does not match")
   }},
-  {name: "palette finds a message from last week", known: "the search reads only the 20 newest sessions", async run({go, palette, rows}) {
+  {name: "palette finds a message from last week", async run({go, palette, rows}) {
     await go("/")
     await palette("attempt number")
     await until(() => rows.filter({hasText: "attempt number"}).count(), "No match", 3000)
   }},
-  {name: "palette names the thread of a found message", known: "a hit carries the agent's name", async run({go, palette, rows}) {
+  {name: "palette names the thread of a found message", async run({go, palette, rows}) {
     await go("/")
     await palette("matches the bank file")
     const hit = rows.filter({hasText: "bank file"}).first()

@@ -4,17 +4,17 @@ defmodule Ontic.Search.Transcripts do
   what the owner and their agents said in recent threads, found without
   copying a word of it into Postgres.
 
-  A query of 3 characters or more picks the 20 most recent chat and
-  worker sessions of the last 30 days, of the focused domain in SQL, then
+  A query of 3 characters or more takes the chat and worker sessions of the
+  last 30 days, of the focused domain in SQL, at most 500, newest first, then
   reads each one's transcript through `Ontic.Harness.History.Search`, the
-  reader Find in this thread uses, 4 at a time and at most 3 matches
-  each. One 400 ms deadline covers the whole search and each session is
-  capped at a per-session soft budget (120 ms by default), so a single
-  huge transcript never starves the remaining sessions or holds the
-  palette. Matching reads prose only and hides secret paths, as Find in
+  reader Find in this thread uses, 6 at a time. One 4 second deadline covers
+  the whole search and each session has a soft budget (400 ms by default),
+  so a single huge transcript never starves the rest. A thread shows once, at
+  its newest match, since that is where its row lands. `scan/3` also counts
+  the conversations it did not finish, so the palette can say so. Matching reads prose only and hides secret paths, as Find in
   this thread does.
 
-  Each hit is `%{session:, agent:, worker:, snippet:, at:, path:}`, the
+  Each hit is `%{session:, agent:, worker:, thread:, snippet:, at:, path:}`, the
   shape `OnticWeb.DomainFocus.domain_of/2` reads, with `path` opening its
   thread at the match through `?find=`.
   """
@@ -24,14 +24,18 @@ defmodule Ontic.Search.Transcripts do
   alias Ontic.Harness.History.Search
   alias Ontic.Repo
   alias Ontic.Sessions.Session
+  alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
   @min_chars 3
-  @sessions 20
+  @sessions 500
   @days 30
-  @per_session 3
-  @deadline_ms 400
-  @per_session_budget_ms 120
+  @deadline_ms 4_000
+  @per_session_budget_ms 400
+
+  @doc "How many days back the group searches."
+  @spec days() :: pos_integer()
+  def days, do: @days
 
   @doc "The shortest query the group searches."
   @spec min_chars() :: pos_integer()
@@ -42,15 +46,20 @@ defmodule Ontic.Search.Transcripts do
   for every domain), newest session first. Options: `:window`, a function
   of a session and a cursor that returns that session's page (default
   uses `Search`'s fast raw-line prefilter with `Thread.window/3` fallback),
-  `:deadline_ms` (total budget, default 400), and `:per_session_budget_ms`
-  (soft budget per session, default 120).
+  `:deadline_ms` (total budget, default 4,000), and `:per_session_budget_ms`
+  (soft budget per session, default 400).
   """
   @spec search(String.t(), :work | :personal | nil, keyword()) :: [map()]
-  def search(query, domain, opts \\ []) do
+  def search(query, domain, opts \\ []), do: scan(query, domain, opts).hits
+
+  @doc "`search/3`'s hits, and in `left` how many conversations it did not read to the end."
+  @spec scan(String.t(), :work | :personal | nil, keyword()) ::
+          %{hits: [map()], left: non_neg_integer()}
+  def scan(query, domain, opts \\ []) do
     query = String.trim(query)
 
     if String.length(query) < @min_chars do
-      []
+      %{hits: [], left: 0}
     else
       custom_window = Keyword.get(opts, :window)
       window = custom_window || (&OnticWeb.ThreadLive.Thread.window(&1, &2, nil))
@@ -58,19 +67,25 @@ defmodule Ontic.Search.Transcripts do
       deadline = now() + Keyword.get(opts, :deadline_ms, @deadline_ms)
       per_session_budget = Keyword.get(opts, :per_session_budget_ms, @per_session_budget_ms)
 
-      domain
-      |> candidates()
-      |> Task.async_stream(
-        &read(&1, window, use_fast?, query, deadline, per_session_budget),
-        max_concurrency: 4,
-        ordered: true,
-        timeout: max(deadline - now(), 1),
-        on_timeout: :kill_task
-      )
-      |> Enum.flat_map(fn
-        {:ok, hits} -> hits
-        {:exit, _timeout} -> []
-      end)
+      {rows, more} = domain |> candidates() |> Enum.split(@sessions)
+
+      read =
+        rows
+        |> Task.async_stream(
+          &read(&1, window, use_fast?, query, deadline, per_session_budget),
+          max_concurrency: 6,
+          ordered: true,
+          timeout: max(deadline - now(), 1),
+          on_timeout: :kill_task
+        )
+        |> Enum.map(fn
+          {:ok, read} -> read
+          {:exit, _timeout} -> :left
+        end)
+
+      hits = for {hits, _done?} <- read, hit <- hits, do: hit
+      left = Enum.count(read, &(&1 == :left or match?({[], false}, &1)))
+      %{hits: Enum.uniq_by(hits, & &1.path), left: left + length(more)}
     end
   end
 
@@ -83,11 +98,13 @@ defmodule Ontic.Search.Transcripts do
         on: a.id == s.agent_id,
         left_join: w in Worker,
         on: w.ticket_ref == s.ticket_ref,
+        left_join: t in Thread,
+        on: t.id == s.thread_id,
         where: s.kind in [:chat, :worker] and not is_nil(s.pointer),
         where: coalesce(s.started_at, s.inserted_at) >= ^since,
         order_by: [desc_nulls_last: s.started_at, desc: s.inserted_at],
-        limit: @sessions,
-        select: %{session: s, agent: a, worker: w}
+        limit: @sessions + 1,
+        select: %{session: s, agent: a, worker: w, thread: t}
 
     query = if domain, do: where(query, [s], s.domain == ^domain), else: query
     Repo.all(query)
@@ -97,7 +114,7 @@ defmodule Ontic.Search.Transcripts do
     remaining = deadline - now()
 
     if remaining <= 0 do
-      []
+      :left
     else
       budget = min(remaining, per_session_budget)
 
@@ -109,19 +126,22 @@ defmodule Ontic.Search.Transcripts do
               OnticWeb.ThreadLive.Thread.resume_chain(session)
             )
           end,
-          max: @per_session,
+          max: 1,
           budget_ms: budget
         ] ++ if(use_fast?, do: [session: session], else: [])
 
       result = Search.run(&window.(session, &1), query, search_opts)
 
-      for match <- result.matches do
-        Map.merge(row, %{
-          snippet: match.snippet,
-          at: parse_at(Map.get(match.message, :at)),
-          path: path(row) <> "?" <> URI.encode_query(find: query)
-        })
-      end
+      hits =
+        for match <- result.matches do
+          Map.merge(row, %{
+            snippet: match.snippet,
+            at: parse_at(Map.get(match.message, :at)),
+            path: path(row) <> "?" <> URI.encode_query(find: query)
+          })
+        end
+
+      {hits, not result.more?}
     end
   end
 

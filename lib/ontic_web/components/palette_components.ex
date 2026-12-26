@@ -28,7 +28,11 @@ defmodule OnticWeb.PaletteComponents do
 
   # Groups that show this many rows, then Show all: sessions repeat one
   # agent's name many times over, so they never push threads off screen.
-  @capped %{"Sessions" => 5}
+  @capped %{"Sessions" => 5, "Messages" => 8}
+
+  # Reading 30 days of messages waits for a pause in the typing; the next
+  # letter cancels it.
+  @transcripts_pause_ms Application.compile_env(:ontic, :message_search_pause_ms, 250)
 
   # Each task runs on its own and its groups show as it lands. The order
   # here is the order on screen, so a late group only ever appends:
@@ -45,7 +49,7 @@ defmodule OnticWeb.PaletteComponents do
     host: [{"Machines", [:machines]}, {"Skills", [:skills]}, {"MCP servers", [:mcp]}],
     facts: [{"Facts", [:facts]}],
     sessions: [{"Sessions", [:sessions]}],
-    transcripts: [{"Transcripts", [:transcripts]}]
+    transcripts: [{"Messages", [:transcripts]}]
   ]
   @named ["Threads", "Projects", "Agents", "Tickets"]
   @fleet_kinds %{"Threads" => [:threads, :workers], "Projects" => [:projects]}
@@ -203,6 +207,12 @@ defmodule OnticWeb.PaletteComponents do
 
   defp card_path(%{id: id}), do: Nav.place(:home).path <> "#object-" <> id
 
+  defp palette_async({:palette_search, task}, {:ok, {query, {found, errors, note}}}, socket) do
+    group = {query, task, {found, errors}}
+    send_update(__MODULE__, id: "palette-content", group: group, searched: {query, note})
+    {:halt, socket}
+  end
+
   defp palette_async({:palette_search, task}, {:ok, {query, result}}, socket) do
     send_update(__MODULE__, id: "palette-content", group: {query, task, result})
     {:halt, socket}
@@ -228,9 +238,10 @@ defmodule OnticWeb.PaletteComponents do
 
   # One task's groups as `{[{key, rows}], ticket errors}`, or :error.
   defp run(:transcripts, _search, query, focus) do
-    hits = query |> Transcripts.search(transcript_domain(focus)) |> transcripts_in_focus(focus)
-
-    {[{"Transcripts", Enum.map(hits, &transcript_row(&1, query))}], []}
+    Process.sleep(@transcripts_pause_ms)
+    %{hits: hits, left: left} = Transcripts.scan(query, transcript_domain(focus))
+    rows = hits |> transcripts_in_focus(focus) |> Enum.map(&transcript_row(&1, query))
+    {[{"Messages", rows}], [], searched(left)}
   rescue
     error ->
       Logger.warning("Palette transcript search failed: #{inspect(error.__struct__)}")
@@ -368,14 +379,39 @@ defmodule OnticWeb.PaletteComponents do
     Enum.filter(hits, &DomainFocus.matches?(DomainFocus.domain_of(&1, lookup), focus))
   end
 
+  # How far the message search went, so no match never reads as never said.
+  defp searched(left) do
+    unread =
+      case left do
+        0 -> nil
+        1 -> "One conversation was too long to finish."
+        n -> "#{n} conversations were not finished."
+      end
+
+    peers = Enum.map(Store.list(), & &1.name)
+    elsewhere = if peers != [], do: "Messages on #{Enum.join(peers, ", ")} were not searched."
+    text = "Messages of the last #{Transcripts.days()} days on this machine."
+    [text, unread, elsewhere] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+  end
+
+  # A hit is named as the rail names its thread, with the agent before what it said.
   defp transcript_row(hit, query) do
-    name = (hit.worker && hit.worker.title) || (hit.agent && hit.agent.name) || "Unknown agent"
+    agent = (hit.agent && hit.agent.name) || "Unknown agent"
+
+    name =
+      cond do
+        hit.worker && hit.worker.title -> hit.worker.title
+        hit.thread -> Ontic.Threads.label(hit.thread, agent)
+        true -> agent
+      end
+
+    said = hit.snippet |> String.replace(~r/\*\*|`/, "") |> Search.snippet(query)
 
     %{
       label: name,
       path: hit.path,
       mark: transcript_mark(hit),
-      snippet: hit.snippet |> String.replace(~r/\*\*|`/, "") |> Search.snippet(query),
+      snippet: if(name == agent, do: said, else: [{agent <> ": ", false} | said]),
       time: hit.at && Ontic.Stamp.stamp(hit.at)
     }
   end
@@ -798,7 +834,13 @@ defmodule OnticWeb.PaletteComponents do
               places ++ here(assigns) ++ actions(assigns),
               &label_hit?(&1, assigns.query)
             ),
-        searching: searching(assigns.pending)
+        searching: searching(assigns.pending),
+        # Kept with its query, so a late one never stands under another search.
+        searched_note:
+          case assigns[:searched] do
+            {query, note} when query == assigns.query -> note
+            _none -> nil
+          end
       )
 
     ~H"""
@@ -949,6 +991,13 @@ defmodule OnticWeb.PaletteComponents do
           class="flex items-center gap-2 px-2 py-2 text-meta text-graphite"
         >
           <.spinner size="sm" /> {@searching}
+        </p>
+        <p
+          :if={@searched_note}
+          id="palette-searched"
+          class="px-2 py-1 text-meta text-graphite"
+        >
+          {@searched_note}
         </p>
         <div
           :if={@missing}
@@ -1195,7 +1244,7 @@ defmodule OnticWeb.PaletteComponents do
   defp searching([]), do: nil
 
   defp searching(pending),
-    do: if(:transcripts in pending, do: "Searching transcripts", else: "Searching")
+    do: if(:transcripts in pending, do: "Searching messages", else: "Searching")
 
   # The .Palette hook's filter, so No matches waits for a place or an
   # action too.
