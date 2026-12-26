@@ -760,6 +760,7 @@ defmodule OnticWeb.ThreadLive do
         composer_picker: nil,
         composer_headroom: %{},
         pairs: [],
+        places: nil,
         quota: nil,
         profile_domains: %{},
         image_error: nil
@@ -813,7 +814,12 @@ defmodule OnticWeb.ThreadLive do
     {pairs, refused, domains} = Thread.choices(thread)
 
     socket
-    |> assign(pairs: pairs, refused_pairs: refused, profile_domains: domains)
+    |> assign(
+      pairs: pairs,
+      refused_pairs: refused,
+      profile_domains: domains,
+      places: OnticWeb.NewThread.places(thread)
+    )
     |> read_quota(thread)
   end
 
@@ -1604,10 +1610,15 @@ defmodule OnticWeb.ThreadLive do
 
   defp load_projects(socket), do: assign(socket, project_picker: nil)
 
-  defp new_thread?(%Thread{record: %ThreadRecord{project_id: nil, title: nil, archived_at: nil}}),
-    do: true
+  defp new_thread?(%Thread{record: %ThreadRecord{title: nil, archived_at: nil}}), do: true
 
   defp new_thread?(_thread), do: false
+
+  defp start_login(%Thread{runs: runs}, pairs, domains) do
+    pair = {runs[:harness], runs[:profile]}
+    account = Enum.find_value(pairs, &({&1.harness, &1.profile} == pair && &1.account))
+    %{harness: runs[:harness], profile: runs[:profile], account: account, domain: domains[pair]}
+  end
 
   # New opened it a moment ago, so the composer takes along what they typed on Home.
   defp just_opened?(%Thread{record: %ThreadRecord{title: nil, inserted_at: at}}),
@@ -10893,6 +10904,14 @@ defmodule OnticWeb.ThreadLive do
                 />
               </:question>
               <:above_card>
+                <OnticWeb.NewThread.where
+                  :if={@places && !@session && MapSet.size(@seen) == 0}
+                  project={@thread.project}
+                  login={start_login(@thread, @pairs, @profile_domains)}
+                  machine={Ontic.Instances.name()}
+                  places={@places}
+                  fits={OnticWeb.NewThread.fits?(@thread)}
+                />
                 <p
                   :if={@switching && @session}
                   id="composer-switching"

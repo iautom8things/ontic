@@ -38,6 +38,47 @@ defmodule OnticWeb.NewThreadTest do
     refute_received {:created, _}
   end
 
+  @tag spec: "ontic.web.threads.req.new_where"
+  test "a new thread names its project, login and machine and warns when they do not fit", %{
+    conn: conn
+  } do
+    id = online!()
+    {:ok, work} = Ontic.Projects.create(:owner, %{name: "Green", slug: "green", domain: :work})
+    {:ok, _pm} = Ontic.Projects.Lead.ensure(:owner, work)
+    {:ok, thread} = Ontic.Threads.create_standalone(%{}, by: :owner)
+    {:ok, view, _} = live(conn, ~p"/chat/#{thread.id}")
+    render_async(view)
+
+    assert has_element?(view, "#new-where-project-button", "No project")
+    assert has_element?(view, "#new-where-login")
+    assert has_element?(view, "#new-where-machine-button", Ontic.Instances.name())
+    refute has_element?(view, "#new-where-warning")
+
+    view |> element("#new-where-project-#{work.id}") |> render_click()
+    "/chat/" <> in_project = assert_patch(view)
+    assert %{project_id: project_id} = record = Ontic.Threads.get(in_project)
+    assert project_id == work.id
+    assert has_element?(view, "#new-where-project-button", "Green")
+
+    {:ok, _} =
+      Ontic.Domains.set_profile_domain(:owner, {record.harness, record.profile}, :personal)
+
+    {:ok, view, _} = live(conn, ~p"/chat/#{in_project}")
+    assert has_element?(view, "#new-where-warning", "Green is Work, but this login is Personal.")
+
+    # Another machine asks for the project there.
+    view |> element("#new-where-machine-office") |> render_click()
+    expected = "/instances/office/chat/" <> id
+
+    assert {:error, {:live_redirect, %{to: ^expected}}} =
+             view |> element("#new-thread-choice-1") |> render_click()
+
+    # Its first message names a thread, and the line leaves.
+    {:ok, _} = Ontic.Threads.name_from_message(record, "Fix the invoice")
+    {:ok, view, _} = live(conn, ~p"/chat/#{in_project}")
+    refute has_element?(view, "#new-where")
+  end
+
   defp online! do
     owner = self()
     id = Ecto.UUID.generate()

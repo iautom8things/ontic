@@ -490,6 +490,19 @@ const checks = [
     await wait(500)
     must(await composer.inputValue() === "", "Home still holds the text")
   }},
+  {name: "phone picks the project of a new thread before Send", size: "phone", async run({page, go, composer}) {
+    await go("/threads")
+    await page.locator("#threads-new-thread").tap()
+    await page.locator("#new-thread-local").tap()
+    await page.locator("#new-where", {hasText: "No project"}).waitFor()
+    await composer.fill("Webhook times out")
+    await page.locator("#new-where-project-button").tap()
+    await page.locator("#new-where-project-menu").getByText("Payments API").tap()
+    const line = page.locator("#new-where", {hasText: "Payments API"})
+    await line.waitFor()
+    must((await line.innerText()).includes("laptop"), "It does not name the machine")
+    await until(async () => await composer.inputValue() === "Webhook times out", "The text stayed behind")
+  }},
   {name: "phone keeps a draft over a reload", size: "phone", async run({page, open, composer}) {
     await open("Fix duplicate invoice emails")
     await composer.tap()

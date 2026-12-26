@@ -2325,6 +2325,25 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   position: static;
 }
 
+/* A new thread's project and machine open as wide as their names. On the
+   phone both start at the line's own edge, so neither leaves the screen. */
+#new-where .o-menu {
+  right: auto;
+  width: max-content;
+  min-width: calc(var(--o-spacing) * 60);
+  max-width: var(--o-layout-pop);
+}
+
+@media (width < 47.5625rem) {
+  #new-where {
+    position: relative;
+  }
+
+  #new-where [data-kind="menu"] {
+    position: static;
+  }
+}
+
 #composer-switch .o-menu {
   left: auto;
   right: auto;
