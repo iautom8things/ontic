@@ -330,6 +330,7 @@ defmodule Ontic.PhoneProbes do
     seed_wave10(context)
     seed_wave11(context)
     seed_wave14(context)
+    seed_wave15()
 
     fn -> Ontic.Bw.Store.put_for_test(board, [ticket, last]) end
   end
@@ -494,6 +495,55 @@ defmodule Ontic.PhoneProbes do
 
     # A check dated tomorrow keeps Home's own refresh from replacing them.
     Ontic.Attention.Store.put(:bw, {:ok, tickets}, DateTime.add(now, 1, :day))
+  end
+
+  # Two decisions and a held call wait on Release desk, for the sidebar's count.
+  defp seed_wave15 do
+    [_pm, desk] =
+      for {slug, name} <- [{"ontic-pm", "Ontic PM"}, {"release-desk", "Release desk"}] do
+        {:ok, %{agent: agent}} =
+          Agents.create(:owner, %{
+            slug: slug,
+            name: name,
+            kind: :chat,
+            harness: :claude,
+            model: "opus",
+            profile: "personal",
+            permission: :ask
+          })
+
+        agent
+      end
+
+    session = ToolsHelpers.session!(desk, %{status: :idle})
+    row = %{agent_id: desk.id, session_id: session.id, project_id: nil, turn: 1}
+
+    {:ok, _hold} =
+      Ontic.Holds.open_decision_ask(row, %{
+        topic: "When the import parser ships",
+        question: "The new parser passes every check. Ship it tonight, or wait for Monday?",
+        impact: "Waiting leaves 40 rows with the wrong date until then.",
+        recommendation: "Ship tonight",
+        options: [
+          %{"label" => "Ship tonight", "summary" => "Deploys at 22:00, after the last import"},
+          %{"label" => "Wait for Monday", "summary" => "Someone is at the desk if it fails"}
+        ]
+      })
+
+    call = %Ontic.Runtime.Gate.Call{
+      tool: "Bash",
+      command: "rm -rf /srv/import/old-batches",
+      cwd: "/srv/import"
+    }
+
+    {:ok, _hold} = Ontic.Holds.open_tool(row, call, :delete, "wave15")
+
+    {:ok, _hold} =
+      Ontic.Holds.open_decision_ask(row, %{
+        topic: "Batch size",
+        question: "Raise the batch size to 50?",
+        options: [%{"label" => "Raise it"}, %{"label" => "Keep 25"}]
+      })
   end
 
   defp waiting_item!(seeds, summary, refs, at) do

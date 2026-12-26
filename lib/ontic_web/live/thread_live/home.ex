@@ -1844,57 +1844,64 @@ defmodule OnticWeb.ThreadLive.Home do
         |> update(:home_names, &Map.put_new(&1, id, ""))
         |> decision_state(id, "Type the target's short name first.")
 
-      {:error, :timeout} ->
-        decision_state(socket, id, "#{instance} did not answer. Check the item and try again.")
-
       {:error, :offline} ->
         socket
         |> mark_down(instance)
-        |> decision_state(id, "#{instance} is out of reach. Try again once it is back.")
-
-      {:error, :updating} ->
-        decision_state(
-          socket,
-          id,
-          "#{instance} is updating to a newer release. Try again in a minute."
-        )
-
-      {:error, :no_mcpd} ->
-        decision_state(
-          socket,
-          id,
-          "mcpd on #{instance} is not connected. Decide this on #{instance}."
-        )
+        |> decision_state(id, remote_refusal(:offline, decision, instance))
 
       {:error, reason} when reason in [:gone, :not_found] ->
         socket
         |> decision_state(id, :settled)
         |> put_flash(:info, "Already settled on #{instance}. Nothing changed.")
 
-      # A machine on an older Ontic refuses a decision it does not know.
-      {:error, {:refused, @older_refusal}} ->
-        if Remote.home_decision?(decision),
-          do:
-            decision_state(
-              socket,
-              id,
-              "#{instance} can't clear this from here yet. Open it on #{instance}."
-            ),
-          else: decision_state(socket, id, @older_refusal)
-
-      {:error, {:refused, text}} ->
-        decision_state(socket, id, text)
+      {:error, reason} ->
+        decision_state(socket, id, remote_refusal(reason, decision, instance))
     end
   end
 
-  defp remote_text("deny", instance), do: "Denied on #{instance}."
-  defp remote_text("allow_once", instance), do: "Allowed once on #{instance}."
-  defp remote_text("allow_session", instance), do: "Allowed for this session on #{instance}."
-  defp remote_text("thumbs_up", instance), do: "Thumbs up on #{instance}."
-  defp remote_text("mark_handled", instance), do: "Marked handled on #{instance}."
-  defp remote_text("settle", instance), do: "Settled on #{instance}."
-  defp remote_text("restore", instance), do: "Restored on #{instance}."
-  defp remote_text(_approve, instance), do: "Approved on #{instance}."
+  @doc "Why a decision sent to the machine `instance` did not settle, in words."
+  @spec remote_refusal(term(), String.t(), String.t()) :: String.t()
+  def remote_refusal(reason, decision, instance) do
+    case reason do
+      :timeout ->
+        "#{instance} did not answer. Check the item and try again."
+
+      :offline ->
+        "#{instance} is out of reach. Try again once it is back."
+
+      :updating ->
+        "#{instance} is updating to a newer release. Try again in a minute."
+
+      :no_mcpd ->
+        "mcpd on #{instance} is not connected. Decide this on #{instance}."
+
+      :short_name ->
+        "Type the target's short name first."
+
+      :confirm_run_free ->
+        "Restore this on Home, which asks about Run free first."
+
+      # A machine on an older Ontic refuses a decision it does not know.
+      {:refused, @older_refusal} ->
+        if Remote.home_decision?(decision),
+          do: "#{instance} can't clear this from here yet. Open it on #{instance}.",
+          else: @older_refusal
+
+      {:refused, text} ->
+        text
+    end
+  end
+
+  @doc "What a decision sent to the machine `instance` did."
+  @spec remote_text(String.t(), String.t()) :: String.t()
+  def remote_text("deny", instance), do: "Denied on #{instance}."
+  def remote_text("allow_once", instance), do: "Allowed once on #{instance}."
+  def remote_text("allow_session", instance), do: "Allowed for this session on #{instance}."
+  def remote_text("thumbs_up", instance), do: "Thumbs up on #{instance}."
+  def remote_text("mark_handled", instance), do: "Marked handled on #{instance}."
+  def remote_text("settle", instance), do: "Settled on #{instance}."
+  def remote_text("restore", instance), do: "Restored on #{instance}."
+  def remote_text(_approve, instance), do: "Approved on #{instance}."
 
   # Keeps the machine's rows on screen with their buttons off.
   defp mark_down(socket, instance) do
@@ -2024,38 +2031,40 @@ defmodule OnticWeb.ThreadLive.Home do
   defp change_text("confirm"), do: "Confirmed."
   defp change_text("override"), do: "Overridden. Your value is current again."
 
-  defp message({:refused, text}) when is_binary(text), do: text
-  defp message({:refused, _code, text}), do: "mcpd refused it: #{text}"
-  defp message({:failing, text}), do: "mcpd did not answer: #{text}"
-  defp message(:unavailable), do: "The original delivery server is unavailable."
-  defp message(:short_name), do: "Type the target's short name first."
-  defp message(:not_ready), do: "mcpd is not ready yet. Try again in a moment."
-  defp message({:decided, status}), do: "Already #{status}. Nothing changed."
-  defp message(:settled), do: "Already settled. Nothing changed."
-  defp message(:changed_since), do: "It changed after you acted, so Undo did nothing."
-  defp message(:stale_evidence), do: "The source changed or is unavailable. Nothing was added."
-  defp message(:already_recorded), do: "This note already exists. You can skip this proposal."
-  defp message(:nothing_to_undo), do: "Nothing to undo."
-  defp message(:no_pm), do: "There is no project manager to hand it to."
+  @doc "Why a tap on something that waits changed nothing, in words."
+  @spec message(term()) :: String.t()
+  def message({:refused, text}) when is_binary(text), do: text
+  def message({:refused, _code, text}), do: "mcpd refused it: #{text}"
+  def message({:failing, text}), do: "mcpd did not answer: #{text}"
+  def message(:unavailable), do: "The original delivery server is unavailable."
+  def message(:short_name), do: "Type the target's short name first."
+  def message(:not_ready), do: "mcpd is not ready yet. Try again in a moment."
+  def message({:decided, status}), do: "Already #{status}. Nothing changed."
+  def message(:settled), do: "Already settled. Nothing changed."
+  def message(:changed_since), do: "It changed after you acted, so Undo did nothing."
+  def message(:stale_evidence), do: "The source changed or is unavailable. Nothing was added."
+  def message(:already_recorded), do: "This note already exists. You can skip this proposal."
+  def message(:nothing_to_undo), do: "Nothing to undo."
+  def message(:no_pm), do: "There is no project manager to hand it to."
 
-  defp message({:no_allowed_profile, _domain}),
+  def message({:no_allowed_profile, _domain}),
     do: "No profile on this machine can run this project's manager, so nothing was handed off."
 
-  defp message(:same_pair), do: "That is the profile the turn ended on."
+  def message(:same_pair), do: "That is the profile the turn ended on."
 
-  defp message(:permission_unsupported),
+  def message(:permission_unsupported),
     do: "That harness cannot use this agent's permission on this machine."
 
-  defp message(:live), do: "That agent has a live session already. Send it a message instead."
-  defp message(:not_a_conflict), do: "That item names no conflict. Nothing changed."
-  defp message(:resolved), do: "That conflict is already resolved. Nothing changed."
-  defp message(:blank), do: "Write the combined value first, or Cancel."
-  defp message(:nothing_routine), do: "Those facts were already reviewed. Nothing changed."
-  defp message(:empty), do: "Nothing left to settle."
-  defp message(:nothing_to_settle), do: "Already settled. Nothing changed."
-  defp message(:unsafe_item), do: "That item needs its own decision."
+  def message(:live), do: "That agent has a live session already. Send it a message instead."
+  def message(:not_a_conflict), do: "That item names no conflict. Nothing changed."
+  def message(:resolved), do: "That conflict is already resolved. Nothing changed."
+  def message(:blank), do: "Write the combined value first, or Cancel."
+  def message(:nothing_routine), do: "Those facts were already reviewed. Nothing changed."
+  def message(:empty), do: "Nothing left to settle."
+  def message(:nothing_to_settle), do: "Already settled. Nothing changed."
+  def message(:unsafe_item), do: "That item needs its own decision."
 
-  defp message(reason) do
+  def message(reason) do
     Logger.warning("home: a tap changed nothing: #{inspect(reason)}")
     "Nothing changed. Open it in its project to see why."
   end

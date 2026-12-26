@@ -124,6 +124,7 @@ defmodule OnticWeb.Rail do
     Preferences,
     RailDays,
     MachineStrip,
+    QuickAct,
     RailTriage,
     ShellCache,
     ShellComponents
@@ -1130,14 +1131,17 @@ defmodule OnticWeb.Rail do
           class="min-h-0 flex-1 overflow-auto px-2.5 pt-2 pb-6 mask-t-from-transparent mask-t-to-6 mask-t-to-shelf mask-b-from-transparent mask-b-to-2 mask-b-to-shelf"
           aria-label="Threads and places"
         >
-          <.thread_row
-            id="nav-home"
-            pinned
-            row={@home}
-            link={thread_row_link(@nav_active, Nav.place(:home).path)}
-            active={@nav_active == :home}
-            size={32}
-          />
+          <div class="o-triage-row">
+            <.thread_row
+              id="nav-home"
+              pinned
+              row={@home}
+              link={thread_row_link(@nav_active, Nav.place(:home).path)}
+              active={@nav_active == :home}
+              size={32}
+            />
+            <QuickAct.row_count row={@home} dom="nav-home" />
+          </div>
           <.helper_rows
             helpers={@home.helpers}
             link={&thread_row_link(@nav_active, &1)}
@@ -2302,6 +2306,7 @@ defmodule OnticWeb.Rail do
         offline={@row[:offline] || false}
         size={@size}
       />
+      <QuickAct.row_count row={@row} dom={@dom} />
       <RailTriage.actions row={@row} dom={@dom} target={@target} menu={@menu} />
     </div>
     <.helper_rows helpers={@row[:helpers] || []} link={@link} open={@open} />
@@ -2467,7 +2472,13 @@ defmodule OnticWeb.Rail do
         </span>
         <span :if={@group.collapsed} class="flex shrink-0 items-center gap-1.5" data-rollup>
           <.agent_mark mark={@urgent.mark} size={24} presence={@ring} />
-          <.badge :if={@waiting > 0} id={@id <> "-waiting"}>{@waiting}</.badge>
+          <QuickAct.count_button
+            :if={@waiting > 0}
+            id={@id <> "-waiting"}
+            rows={waiting_rows(@group.members)}
+            count={@waiting}
+            name={@group.name}
+          />
           <span class="sr-only">{Ontic.Agents.Presence.word(@urgent.presence)}</span>
         </span>
         <.badge tone={:quiet} id={@id <> "-count"}>{length(@group.members)}</.badge>
@@ -2584,6 +2595,10 @@ defmodule OnticWeb.Rail do
   defp foldable?(row, open) do
     row[:ref] != nil and row[:presence] not in [:waiting, :stuck] and (row[:count] || 0) == 0 and
       not holds?(row, open)
+  end
+
+  defp waiting_rows(rows) do
+    for row <- Enum.flat_map(rows, &[&1 | &1[:threads] || []]), (row[:count] || 0) > 0, do: row
   end
 
   # A row's waiting count with its project threads'.
@@ -2781,6 +2796,7 @@ defmodule OnticWeb.Rail do
         active={@active}
         size={@size}
       />
+      <QuickAct.row_count row={@thread} dom={"peer-thread-" <> @row.key} />
       <RailTriage.actions
         row={@thread}
         dom={"peer-thread-" <> @row.key}
@@ -2903,6 +2919,7 @@ defmodule OnticWeb.Rail do
           <ShellComponents.worker_mark row={row} />
           <.harness_slot harness={row[:harness]} runs={ShellComponents.harness_tip(row)} />
         </.nav_row>
+        <QuickAct.row_count row={row} dom={"thread-row-" <> row.slug} />
         <RailTriage.actions
           row={row}
           dom={"thread-row-" <> row.slug}

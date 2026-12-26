@@ -2801,6 +2801,24 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
    the jump hints instead. */
 .o-triage-row { position: relative; }
 
+/* The orange count as a button (QuickAct.row_count/1), right over the one the
+   link draws: left of the harness column, and of the worker count when a row
+   has one. */
+.o-row-count {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-3));
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+
+  & > button { pointer-events: auto; }
+}
+
+.o-triage-row:has(> a > [data-delegated]) > .o-row-count {
+  inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-3) + var(--o-sp-7) - var(--o-sp-1_5) + var(--o-sp-3));
+}
+
 .o-row-actions {
   position: absolute;
   inset-block: 0;
