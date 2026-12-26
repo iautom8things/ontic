@@ -55,6 +55,7 @@ defmodule Ontic.Threads.Thread do
     field :worktree_branch, :string
     field :worktree_state, Ecto.Enum, values: [:pending, :ready, :failed]
     field :worktree_error, :string
+    field :worktree_repo, :string
     field :settled_at, :utc_datetime_usec
     field :snoozed_until, :utc_datetime_usec
     field :pinned_at, :utc_datetime_usec

@@ -22,4 +22,4 @@ This repository is public. A push publishes every commit it carries, including f
 
 ## Database
 
-- After you add a Postgres migration, run `mix ontic.sqlite.baseline` and commit the result.
+- After you add a Postgres migration, write its twin with the same version in `priv/sqlite/migrations`. `mix ontic.sqlite.baseline --check` fails without one.

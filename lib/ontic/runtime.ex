@@ -1984,10 +1984,9 @@ defmodule Ontic.Runtime do
 
   # A folder that was put away or deleted comes back first
   # (ontic.worktrees.bound_launch). A bound thread runs there only when that
-  # is a checkout of its project's repo, and never falls back to another cwd.
-  defp there?(path, {:thread, _id}, %{bound: %Thread{project_id: project_id} = thread}) do
-    with %Project{} = project <- project_id && Repo.get(Project, project_id),
-         "/" <> _ = repo <- Worktrees.Inventory.repo(project),
+  # is a checkout of its worktree's repo, and never falls back to another cwd.
+  defp there?(path, {:thread, _id}, %{bound: %Thread{} = thread}) do
+    with "/" <> _ = repo <- Ontic.Threads.repo(thread),
          {:ok, common} <- Worktrees.common_dir(repo) do
       back?(path, repo, thread.worktree_branch) and Worktrees.checkout_of?(path, common)
     else

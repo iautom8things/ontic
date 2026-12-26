@@ -2305,8 +2305,7 @@ defmodule OnticWeb.ThreadComponents do
   #session-info-project: a menu of No project and each project with its
   glyph and domain tag, the thread's own checked. A pick sends
   attach_project with the project's id, empty for No project, which
-  ThreadLive handles. Only a thread whose agent belongs to no project
-  shows it: a standalone thread, or one filed under a project from there.
+  ThreadLive handles. An agent's own chat, a worker and a helper show none.
   """
   attr :projects, :map,
     required: true,

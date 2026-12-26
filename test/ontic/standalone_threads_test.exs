@@ -88,8 +88,10 @@ defmodule Ontic.StandaloneThreadsTest do
 
     assert {:ok, %Thread{project_id: nil}} = Threads.attach_project(filed, nil)
 
+    # A PM's thread leaves its PM behind.
     pm_thread = elem(Threads.create(s.triage, %{}, by: :owner), 1)
-    assert Threads.attach_project(pm_thread, nil) == {:error, :pm_thread}
+    assert {:ok, out} = Threads.attach_project(pm_thread, nil)
+    assert {out.project_id, out.agent_id} == {nil, Threads.default_agent().id}
   end
 
   @tag spec: "ontic.runtime.session.req.standalone_threads"
