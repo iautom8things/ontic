@@ -8,16 +8,15 @@ async page => {
   check(scrim.x === 0 && scrim.width === page.viewportSize().width, "Scrim missed the rail")
   const request = page.waitForRequest(req => req.url().endsWith("/snaps/page"))
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("ontic:snap")))
-  check((await request).postDataJSON().overlay === "artifacts", "Missing drawer")
-  await page.locator("#annotator-note").waitFor()
+  await request
   await page.locator("#annotator-use").waitFor()
   await page.locator("#annotator-comment").fill("Keep this comment")
   const image = await page.screenshot({scale: "css"})
   await page.locator("#annotator-file").setInputFiles({name: "device.png", mimeType: "image/png", buffer: image})
-  await page.locator("#annotator-note").waitFor({state: "detached"})
   const canvas = page.locator("#annotator-canvas")
+  await page.waitForFunction(width => document.querySelector("#annotator-canvas").width === width, page.viewportSize().width)
   const width = await canvas.evaluate(el => el.width)
-  check(width === page.viewportSize().width, "Device screenshot did not replace the fresh render")
+  check(width === page.viewportSize().width, "Device screenshot did not replace the picture")
   const rect = await canvas.boundingBox()
   await page.mouse.move(rect.x + 12, rect.y + 12)
   await page.mouse.down()
@@ -50,7 +49,6 @@ async page => {
     await page.locator("#annotator-area [data-value=viewport]").click()
     await canvas.waitFor()
     check(await canvas.evaluate(el => el.toDataURL()) === drawing, "Failed capture discarded the drawing")
-    check(await page.locator("#annotator-note").isHidden(), "Restored screenshot labeled as fresh")
   }
   // Fail after decode, first on the scaling canvas and then on the visible one.
   for (const scaling of [true, false]) {
@@ -79,9 +77,8 @@ async page => {
     await page.locator("#annotator-area-viewport").click()
     await canvas.waitFor()
     check(await canvas.evaluate(el => el.toDataURL()) === drawing, "Canvas failure discarded the drawing")
-    check(await page.locator("#annotator-note").isHidden(), "Canvas failure changed the notice")
     const chip = await page.locator("#page-snap").evaluate(el => window.liveSocket.main.getHook(el).chip())
-    check(!chip.fresh && !chip.full, "Canvas failure changed attachment metadata")
+    check(!chip.full, "Canvas failure changed attachment metadata")
   }
   await pasteItem(5000)
   await page.waitForFunction(() => document.querySelector("#annotator-canvas").width === 4096)

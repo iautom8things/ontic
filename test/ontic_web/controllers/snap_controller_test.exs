@@ -18,13 +18,26 @@ defmodule OnticWeb.SnapControllerTest do
     :ok
   end
 
-  @shot %{"path" => "/schedules", "width" => 390, "height" => 844, "theme" => "dark"}
+  @shot %{"width" => 390, "height" => 844, "theme" => "dark", "full" => false}
+  @copy ~s(<!doctype html><html data-theme="dark"><main id="main">Half a sentence</main></html>)
 
   defp tokens, do: Repo.aggregate(UserToken, :count)
 
+  defp draw(conn, copy, shot \\ %{}) do
+    copy = if is_binary(copy), do: upload(copy), else: copy
+    shot = Jason.encode!(Map.merge(@shot, shot))
+    post(conn, ~p"/snaps/page", %{"copy" => copy, "shot" => shot})
+  end
+
+  defp upload(bytes) do
+    path = Path.join(Ontic.TestTmp.dir!("snap-upload"), Ecto.UUID.generate())
+    File.write!(path, bytes)
+    %Plug.Upload{path: path, filename: "Schedules snapshot.png", content_type: "image/png"}
+  end
+
   describe "POST /snaps/page" do
     @tag spec: "ontic.web.shell.req.page_snap_capture"
-    test "opens the page signed in through a ticket that works once, and leaves no token behind",
+    test "draws the copy signed in through a ticket that works once, and leaves no token behind",
          %{conn: conn} do
       test = self()
       before = tokens()
@@ -32,87 +45,50 @@ defmodule OnticWeb.SnapControllerTest do
       Ontic.TestEnv.put(:page_browser_fun, fn url, shot ->
         path = URI.parse(url).path
         entered = get(build_conn(), path)
-        page = entered |> recycle() |> get(redirected_to(entered))
-        send(test, {:seen, url, shot, redirected_to(entered), page, get(build_conn(), path)})
-        send(test, {:token, get_session(entered, :user_token), entered.resp_cookies})
-        {:ok, %{png: SnapStub.png(), rect: %{x: 1, y: 2, w: 3, h: 4}}}
+        send(test, {:seen, url, shot, entered, get(build_conn(), path)})
+        {:ok, SnapStub.png()}
       end)
 
       conn =
-        post(
-          conn,
-          ~p"/snaps/page",
-          Map.merge(@shot, %{
-            "path" => "/schedules?tab=watches&snap=t&diagnose=t",
-            "full_page" => true,
-            "scroll" => "end",
-            "overlay" => "tickets",
-            "pick" => "#rail"
-          })
-        )
+        conn
+        |> Plug.Conn.put_session(:live_socket_id, "users_sessions:theirs")
+        |> draw(:zlib.gzip(@copy), %{"full" => true})
 
       assert response(conn, 200) == SnapStub.png()
       assert get_resp_header(conn, "content-type") == ["image/png"]
       assert get_resp_header(conn, "cache-control") == ["private, no-store"]
-      assert [rect] = get_resp_header(conn, "x-snap-rect")
-      assert Jason.decode!(rect) == %{"x" => 1, "y" => 2, "w" => 3, "h" => 4}
 
-      assert_received {:seen, url, shot, to, page, again}
+      assert_received {:seen, url, shot, entered, again}
       assert url =~ ~r|\Ahttp://127\.0\.0\.1:\d+/snaps/enter/[\w-]{32}\z|
-      # The params that act on a thread stay out of a fresh render.
-      assert to == "/schedules?tab=watches"
-      assert html_response(page, 200) =~ ~s(data-theme="dark")
+      assert html_response(entered, 200) == @copy
+      assert [policy] = get_resp_header(entered, "content-security-policy")
+      assert policy =~ "script-src 'none'"
       assert response(again, 404)
+      # The widgets on the copy answer to the session that shows them.
+      assert get_session(entered, :live_socket_id) == "users_sessions:theirs"
+      assert %{width: 390, height: 844, theme: "dark", full: true} = shot
 
-      assert %{
-               width: 390,
-               height: 844,
-               theme: "dark",
-               full: true,
-               scroll: :end,
-               overlay: "tickets",
-               pick: "#rail"
-             } =
-               shot
-
-      assert_received {:token, token, cookies}
-      assert Accounts.get_user_by_session_token(token) == nil
+      assert Accounts.get_user_by_session_token(get_session(entered, :user_token)) == nil
       assert tokens() == before
       # Nothing a later visit could sign in with.
-      refute Map.has_key?(cookies, elem(OnticWeb.UserAuth.remember_me_cookie(), 0))
+      refute Map.has_key?(entered.resp_cookies, elem(OnticWeb.UserAuth.remember_me_cookie(), 0))
     end
 
     @tag spec: "ontic.web.shell.req.page_snap_capture"
-    test "renders only Ontic's own signed-in pages", %{conn: conn} do
+    test "refuses what is no copy, one that unpacks too large and a size no screen has", %{
+      conn: conn
+    } do
       Ontic.TestEnv.put(:page_browser_fun, fn _url, _shot -> flunk("no browser may start") end)
 
-      for path <- [
-            "https://example.com/",
-            "//example.com/usage",
-            "/\\example.com",
-            "/usage\r\nx: y",
-            "usage",
-            "/login",
-            "/files/1",
-            "/nowhere",
-            nil
-          ] do
-        conn = post(conn, ~p"/snaps/page", %{@shot | "path" => path})
-        assert conn.status == 422, "#{inspect(path)} was taken"
+      assert json_response(post(conn, ~p"/snaps/page", %{}), 422)
+      assert json_response(draw(conn, <<0x1F, 0x8B, "cut off">>), 422)
+      assert json_response(draw(conn, :zlib.gzip(:binary.copy(<<0>>, 65_000_000))), 422)
+
+      for junk <- [%{"width" => 9}, %{"height" => "tall"}, %{"theme" => "sepia"}] do
+        assert json_response(draw(conn, @copy, junk), 422)
       end
 
-      for junk <- [
-            %{"width" => 9},
-            %{"height" => "tall"},
-            %{"theme" => "sepia"},
-            %{"overlay" => "#rail"},
-            %{"overlay" => ["info"]},
-            %{"overlay" => false}
-          ] do
-        assert json_response(post(conn, ~p"/snaps/page", Map.merge(@shot, junk)), 422)
-      end
-
-      assert redirected_to(post(build_conn(), ~p"/snaps/page", @shot)) == ~p"/login"
+      assert redirected_to(draw(build_conn(), @copy)) == ~p"/login"
     end
   end
 
@@ -123,7 +99,12 @@ defmodule OnticWeb.SnapControllerTest do
     } do
       ticket = fn ->
         Snaps.put(
-          %{token: Accounts.generate_user_session_token(owner), path: "/usage", theme: "light"},
+          %{
+            token: Accounts.generate_user_session_token(owner),
+            html: @copy,
+            live_socket_id: nil,
+            theme: "light"
+          },
           60_000
         )
       end
@@ -145,11 +126,11 @@ defmodule OnticWeb.SnapControllerTest do
 
       assert response(get(served, "/snaps/enter/#{good}"), 404)
 
-      assert redirected_to(get(build_conn(), "/snaps/enter/#{good}")) == "/usage"
+      assert html_response(get(build_conn(), "/snaps/enter/#{good}"), 200) == @copy
       assert response(get(build_conn(), "/snaps/enter/#{good}"), 404)
 
       late =
-        Snaps.put(%{token: "t", path: "/usage", theme: "light"}, 0)
+        Snaps.put(%{token: "t", html: @copy, live_socket_id: nil, theme: "light"}, 0)
 
       assert response(get(build_conn(), "/snaps/enter/#{late}"), 404)
     end
@@ -164,12 +145,6 @@ defmodule OnticWeb.SnapControllerTest do
       "theme" => "light",
       "fresh" => true
     }
-
-    defp upload(bytes) do
-      path = Path.join(Ontic.TestTmp.dir!("snap-upload"), Ecto.UUID.generate())
-      File.write!(path, bytes)
-      %Plug.Upload{path: path, filename: "Schedules snapshot.png", content_type: "image/png"}
-    end
 
     defp snap(params),
       do: Map.merge(%{"target" => "diagnose", "chip" => Jason.encode!(@chip)}, params)

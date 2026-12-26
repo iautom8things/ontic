@@ -457,6 +457,14 @@ defmodule OnticWeb.ThreadComponents do
         >
           <.icon name="hero-magnifying-glass-mini" class="size-4" /> Search
         </.button>
+        <.button
+          id="thread-more-annotate"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2"
+          phx-click={close_sheet("thread-more") |> snap_page()}
+        >
+          <.icon name="hero-camera-mini" class="size-4" /> Annotate page
+        </.button>
         <OnticWeb.Inspector.smart_ring
           :if={@profiles != []}
           profiles={@profiles}

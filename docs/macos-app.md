@@ -62,8 +62,9 @@ of the saved profile. Smoke tests use it so they never touch the real sign-in.
 - File pickers (thread images, transcript uploads) and the page's alerts and
   confirms (the leave-a-dirty-form question) show as native sheets.
 - Annotate page takes its picture of the page as it stands, open sheets and
-  widgets included, with no prompt. A browser gets a fresh render from the
-  server in its place.
+  widgets included, with no prompt. Any other browser sends a copy of the page
+  as it stands, and the server draws it. What was typed inside a widget is
+  only in the app's own picture.
 - Closing the window (Cmd+W) hides it. The Dock icon, Spotlight or
   `open -a Ontic` bring it back with the page, scroll and drafts as they were.
   Cmd+Q quits.

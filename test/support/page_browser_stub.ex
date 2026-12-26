@@ -10,7 +10,7 @@ defmodule Ontic.Parts.PageBrowserStub do
   @impl Ontic.Parts.Snap.Browser
   def capture(_exe, url, shot) do
     case Ontic.Env.get(:page_browser_fun) do
-      nil -> {:ok, %{png: Ontic.Parts.SnapStub.png(), rect: nil}}
+      nil -> {:ok, Ontic.Parts.SnapStub.png()}
       fun -> fun.(url, shot)
     end
   end

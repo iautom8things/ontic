@@ -21,7 +21,7 @@ defmodule OnticWeb.PageSnapTest do
     %{s: ToolsHelpers.seed!(), log: fake.log}
   end
 
-  @open %{"title" => "Schedules", "width" => 390, "theme" => "dark", "fresh" => true}
+  @open %{"title" => "Schedules", "width" => 390, "theme" => "dark"}
 
   defp hook(view, event, params), do: view |> element("#page-snap") |> render_hook(event, params)
 
@@ -100,18 +100,22 @@ defmodule OnticWeb.PageSnapTest do
   end
 
   describe "the annotator on a page" do
-    @tag spec: "ontic.web.shell.req.page_snap_capture"
-    test "a drawer warns about the fresh render until a screenshot replaces it", %{conn: conn} do
+    @tag spec: "ontic.web.shell.req.annotation_drafts"
+    test "closing it tells the browser, which keeps the drawing for the next one", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/schedules")
-      hook(view, "open", Map.put(@open, "overlay", "tickets"))
-      assert has_element?(view, "#annotator[data-keys-dialog]")
-      assert has_element?(view, "#annotator-note", "The drawer may look different")
-      assert has_element?(view, "#annotator-bar #annotator-use", "Use screenshot")
+      hook(view, "open", @open)
+      assert has_element?(view, "dialog#annotator-layer #annotator[data-keys-dialog]")
+      assert has_element?(view, "#annotator-earlier[hidden] #annotator-earlier-back")
       assert has_element?(view, ~s(#annotator-file[type=file][accept="image/*"]))
-      hook(view, "captured", %{})
-      refute has_element?(view, "#annotator-note")
-      hook(view, "fresh", %{})
-      assert has_element?(view, "#annotator-note", "The drawer may look different")
+      assert has_element?(view, "#annotator-tool [role=radio][data-value=arrow]")
+      assert has_element?(view, "#annotator-canvas.touch-none")
+      assert has_element?(view, "#annotator-attach[disabled]")
+      # With no picture they still add their own with one tap.
+      assert has_element?(view, "[data-annotate-failed] #annotator-add[data-annotate=use]")
+
+      hook(view, "close", %{})
+      refute has_element?(view, "#annotator-layer")
+      assert_push_event(view, "annotator:closed", %{})
     end
 
     @tag spec: "ontic.web.shell.req.page_annotator"
@@ -125,13 +129,11 @@ defmodule OnticWeb.PageSnapTest do
         view,
         "open",
         Map.merge(@open, %{
-          "fresh" => false,
           "thread" => s.pm.slug,
           "about" => ~s(button "Run free")
         })
       )
 
-      refute has_element?(view, "#annotator-note")
       assert has_element?(view, "#annotator-about", ~s(button "Run free"))
       assert has_element?(view, "#annotator-to[data-to=this]")
       assert has_element?(view, "#annotator-attach", "Attach to this thread")

@@ -49,14 +49,17 @@ addEventListener("message", e => {
   last = 0
   measure()
 })
-// Keys pressed in a frame never reach the page, so Cmd K goes on by hand.
+// Keys pressed in a frame never reach the page, so Cmd K and Annotate page's
+// Cmd Shift S go on by hand.
 const mac = /mac|iphone|ipad/i.test(navigator.platform || "")
 addEventListener("keydown", e => {
-  if (!e.isTrusted || e.key.toLowerCase() !== "k" || e.shiftKey || e.altKey) return
+  const key = e.key.toLowerCase()
+  const type = key === "k" && !e.shiftKey ? "search" : key === "s" && e.shiftKey ? "snap" : null
+  if (!e.isTrusted || !type || e.altKey) return
   if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return
   e.preventDefault()
   e.stopImmediatePropagation()
-  if (!e.repeat) send({type: "search"})
+  if (!e.repeat) send({type})
 }, true)
 addEventListener("DOMContentLoaded", () => {
   document.body.append(box)

@@ -418,7 +418,7 @@ defmodule OnticWeb.PartComponents do
             this.frame = this.el.querySelector("iframe")
             this.dialog = this.el.querySelector("dialog")
             this.onEscape = e => {
-              if (e.key !== "Escape" || e.isComposing) return
+              if (e.key !== "Escape" || e.isComposing || document.getElementById("annotator")) return
               e.preventDefault()
               e.stopImmediatePropagation()
               if (!e.repeat) this.collapse()
@@ -442,6 +442,7 @@ defmodule OnticWeb.PartComponents do
                 pick: d => this.picked(d),
                 pick_cancel: () => this.picking(false),
                 search: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:search")) },
+                snap: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:snap")) },
               })
             })
             this.handleEvent("widget:focus", ({wall}) => this.focusWidget(wall))
@@ -548,7 +549,10 @@ defmodule OnticWeb.PartComponents do
             this.closePick()
           },
           closePick() { if (this.pickSheet) this.pickSheet.dataset.state = "closed" },
-          snap() { this.pushEvent("part_snap", {part: this.part, width: this.width(), theme: this.theme}) },
+          snap() {
+            const widget = {part: this.part, title: this.el.dataset.title, width: this.width(), theme: this.theme}
+            window.dispatchEvent(new CustomEvent("ontic:snap", {detail: {widget}}))
+          },
           // Keep the inline slot the same size while the dialog is in the top layer.
           expand(button) {
             if (!this.frame.isConnected || this.dialog.matches(":modal")) return

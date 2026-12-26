@@ -1,47 +1,40 @@
 defmodule Ontic.Parts.Snap.Browser do
   @moduledoc """
-  Opens one of Ontic's own pages in headless Chromium and takes its picture
-  once the page has settled (ontic.web.shell.req.page_snap_capture).
+  Draws the copy of one of Ontic's pages the owner's browser sent
+  (assets/js/page_copy.js) in headless Chromium and takes its picture
+  (ontic.web.shell.req.page_snap_capture).
 
-  A widget's capture ends on `--virtual-time-budget`, which a page with a
-  LiveView cannot use: the virtual clock runs out before the socket has
-  joined, so the picture shows "Loading messages" and an empty Home. This
-  drives the browser over `--remote-debugging-pipe` instead. Chromium reads
-  commands on file descriptor 3 and answers on 4; a one-line `sh` points
-  those at the stdin and stdout erlexec holds, then becomes the browser, so
-  no port opens and the whole group dies together.
+  A widget's capture ends on `--virtual-time-budget`, which answers no
+  question about the page. This drives the browser over
+  `--remote-debugging-pipe` instead. Chromium reads commands on file
+  descriptor 3 and answers on 4; a one-line `sh` points those at the stdin
+  and stdout erlexec holds, then becomes the browser, so no port opens and the
+  whole group dies together.
 
-  `capture/3` opens the URL at the size and theme asked, waits until the
-  LiveView is connected, its spinners are gone and nothing has changed for a
-  quarter second, or until 5 seconds have passed, then scrolls as asked and
-  takes the picture. `full` grows the window by what `#main` scrolls, to
-  4000 px at most, so the whole page fits. `pick` names an element by
-  its selector, and the answer carries its box in the picture's CSS pixels.
+  `capture/3` opens the URL at the size and theme asked, opens the copy's
+  modal dialogs again, waits for its fonts and pictures, puts each scroller
+  where the owner had it and takes the picture. `full` grows the window by
+  what `#main` scrolls, to 4000 px at most, so the whole page fits.
   Everything ends within 8 seconds, and only loopback is reachable.
   """
 
   @timeout 8_000
   @max_height 4_000
-  @overlays ~w(artifacts diff info tickets)
   @pipe ~S(exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null)
 
   @type shot :: %{
-          optional(:overlay) => String.t() | nil,
           width: pos_integer(),
           height: pos_integer(),
           dpr: pos_integer(),
           theme: String.t(),
-          full: boolean(),
-          scroll: non_neg_integer() | :end,
-          pick: String.t() | nil
+          full: boolean()
         }
-  @type taken :: %{png: binary(), rect: map() | nil}
 
   @callback capture(String.t(), String.t(), shot()) ::
-              {:ok, taken()} | {:error, :timeout | :failed}
+              {:ok, binary()} | {:error, :timeout | :failed}
 
   @doc "Takes `url`'s picture with the browser at `exe`."
-  @spec capture(String.t(), String.t(), shot()) :: {:ok, taken()} | {:error, :timeout | :failed}
+  @spec capture(String.t(), String.t(), shot()) :: {:ok, binary()} | {:error, :timeout | :failed}
   def capture(exe, url, shot) do
     dir =
       Path.join(
@@ -119,13 +112,11 @@ defmodule Ontic.Parts.Snap.Browser do
 
     if call(conn, "Page.navigate", %{url: url})["errorText"], do: throw({:browser, :failed})
 
-    page = run(conn, settled(shot[:overlay]))
-    if page["path"] == "/login", do: throw({:browser, :failed})
-    if shot.full, do: size(conn, shot, min(page["height"], @max_height))
-
-    rect = run(conn, frame(shot))
+    height = run(conn, ready())
+    if shot.full, do: size(conn, shot, min(height, @max_height))
+    run(conn, scrolled(shot.full))
     %{"data" => data} = call(conn, "Page.captureScreenshot", %{format: "png"})
-    {:ok, %{png: Base.decode64!(data), rect: rect}}
+    {:ok, Base.decode64!(data)}
   end
 
   defp size(conn, shot, height) do
@@ -137,69 +128,44 @@ defmodule Ontic.Parts.Snap.Browser do
     })
   end
 
-  # Resolves once the page is connected, shows no spinner and has held still
-  # for 250 ms. A page that keeps a spinner or a streaming reply is taken
-  # after 3 seconds, and one that never connects after 5, as it stands.
-  defp settled(overlay) do
-    overlay = if overlay in @overlays, do: overlay
-
+  # The copy holds no script, so nothing on it runs but this. It resolves with
+  # the whole page's height once fonts and pictures are in, or after 3 seconds
+  # without them.
+  defp ready do
     """
     new Promise(done => {
-      const start = Date.now()
-      let moved = start
-      const drawer = #{Jason.encode!(overlay)}
-      const target = {artifacts: "artifacts-sheet", diff: "diff-sheet", info: "session-info", tickets: "bw-quick-drawer"}[drawer]
-      let requested = false
-      const watch = new MutationObserver(() => { moved = Date.now() })
-      watch.observe(document, {subtree: true, childList: true, attributes: true, characterData: true})
-      const look = () => {
-        const spent = Date.now() - start
-        const joined = document.querySelector("[data-phx-main]")?.classList.contains("phx-connected")
-        if (joined && target && !document.getElementById(target) && spent < 3000) {
-          if (!requested) {
-            if (drawer === "tickets") {
-              const mac = /mac|iphone|ipad|ios/i.test(navigator.userAgentData?.platform || navigator.platform)
-              document.body.dispatchEvent(new KeyboardEvent("keydown", {key: "b", bubbles: true, metaKey: mac, ctrlKey: !mac}))
-              requested = true
-            } else {
-              const trigger = {artifacts: "artifacts-toggle", diff: "diff-drawer-toggle", info: "thread-info"}[drawer]
-              const button = document.getElementById(trigger)
-              if (button) {
-                button.click()
-                requested = true
-              }
-            }
-          }
-          return setTimeout(look, 50)
-        }
-        const busy = [...document.querySelectorAll("[data-spinner]")].some(e => e.getClientRects().length)
-        const still = document.readyState === "complete" && Date.now() - moved > 250
-        if (!(joined && ((still && !busy) || spent > 3000)) && spent < 5000) return setTimeout(look, 50)
-        watch.disconnect()
-        const main = document.getElementById("main")
-        const height = innerHeight + (main ? main.scrollHeight - main.clientHeight : 0)
-        document.fonts.ready.then(() => done({path: location.pathname, height}))
+      const start = () => {
+        for (const dialog of document.querySelectorAll("dialog[data-copy-modal]")) dialog.showModal()
+        document.activeElement?.blur?.()
+        const pictures = [...document.images].filter(i => i.src && !i.complete)
+          .map(i => new Promise(loaded => { i.onload = i.onerror = loaded }))
+        const all = Promise.all([document.fonts.ready, ...pictures])
+        Promise.race([all, new Promise(late => setTimeout(late, 3000))]).then(() => {
+          const main = document.getElementById("main")
+          done(innerHeight + (main ? main.scrollHeight - main.clientHeight : 0))
+        })
       }
-      look()
+      document.readyState === "complete" ? start() : addEventListener("load", start)
     })
     """
   end
 
-  # Scrolls #main where they had it, gives the page two frames to draw and
-  # answers the picked element's box.
-  defp frame(shot) do
+  # Puts every scroller back twice, since the first pass can bring rows into
+  # view that take their real height only then, and ends what is animating.
+  defp scrolled(full?) do
     """
     new Promise(done => {
-      const main = document.getElementById("main")
-      const to = #{if shot.full, do: 0, else: Jason.encode!(shot.scroll)}
-      if (main) main.scrollTop = to === "end" ? main.scrollHeight : to
-      document.activeElement?.blur?.()
-      requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
-        let el = null
-        try { el = document.querySelector(#{Jason.encode!(shot.pick || "")}) } catch (_) {}
-        const r = el?.getBoundingClientRect()
-        done(r ? {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height)} : null)
-      }, 120)))
+      const frame = act => requestAnimationFrame(() => requestAnimationFrame(act))
+      const put = () => {
+        for (const el of document.querySelectorAll("[data-copy-scroll]")) {
+          const [left, top] = el.dataset.copyScroll.split(" ")
+          const whole = #{full?} && el.id === "main"
+          el.scrollTo({left: +left, top: whole ? 0 : top === "end" ? el.scrollHeight : +top, behavior: "instant"})
+        }
+        for (const a of document.getAnimations()) { try { a.finish() } catch (_) {} }
+      }
+      put()
+      frame(() => { put(); frame(() => done(true)) })
     })
     """
   end
