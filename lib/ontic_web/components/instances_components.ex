@@ -2401,6 +2401,10 @@ defmodule OnticWeb.InstancesComponents do
   attr :peers, :list, default: []
   attr :drift, :boolean, default: false
 
+  attr :servers, :any,
+    default: {:ok, []},
+    doc: "what Ontic.Mcp.Servers.list/0 answers"
+
   def mounts(assigns) do
     mounts = assigns.host.mounts
     missing = Remote.missing(assigns.peers, :mounts, mounts, assigns.domains)
@@ -2534,7 +2538,56 @@ defmodule OnticWeb.InstancesComponents do
         profileless?={@host.profileless?}
         agents={@pins[@open.name] || []}
       />
+      <.local_servers servers={@servers} />
     </div>
+    """
+  end
+
+  attr :servers, :any, required: true
+
+  defp local_servers(assigns) do
+    ~H"""
+    <section id="local-servers" aria-labelledby="local-servers-h" class="mt-2 grid gap-2">
+      <div class="flex items-center justify-between gap-2 px-1">
+        <h2 id="local-servers-h" class="text-meta font-semibold text-graphite">
+          Local MCP servers
+        </h2>
+        <.button id="add-mcp-server" intent={:secondary} size="sm" phx-click="mcp-server">
+          <.icon name="hero-plus-mini" class="size-4" /> Add a server
+        </.button>
+      </div>
+      <%= case @servers do %>
+        <% {:error, text} -> %>
+          <.field_error>{text}</.field_error>
+        <% {:ok, []} -> %>
+          <p id="local-servers-empty" class="px-1 text-body-sm text-graphite">
+            Add a server that runs on this machine, and agents can read with its tools.
+          </p>
+        <% {:ok, servers} -> %>
+          <ul class="divide-y divide-line rounded-xl border border-line bg-raised">
+            <li :for={server <- servers}>
+              <button
+                type="button"
+                id={"mcp-server-" <> server.name}
+                phx-click="mcp-server"
+                phx-value-name={server.name}
+                class="group flex min-h-(--o-row-lg) w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left hover:bg-hover"
+              >
+                <span class="flex min-w-0 flex-1 flex-col gap-1">
+                  <span class="truncate font-mono text-body-sm font-semibold text-ink">
+                    {server.name}
+                  </span>
+                  <span class="flex flex-wrap items-center gap-2 text-meta text-graphite">
+                    <.domain_tag :for={domain <- server.domains} domain={domain} />
+                    {map_size(server.reads)} {plural(map_size(server.reads), "read", "reads")}
+                  </span>
+                </span>
+                <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
+              </button>
+            </li>
+          </ul>
+      <% end %>
+    </section>
     """
   end
 

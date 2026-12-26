@@ -47,6 +47,7 @@ defmodule OnticWeb.InstancesLive do
 
   alias Ontic.Fleet.{Links, Manager, Outbox, Peer, Remote, RemoteNotify, Store}
   alias Ontic.Flows.Run
+  alias Ontic.Mcp.Servers
   alias Ontic.Mcpd.Poller
   alias OnticWeb.UpdateComponents
   alias Phoenix.LiveView.AsyncResult
@@ -73,6 +74,8 @@ defmodule OnticWeb.InstancesLive do
         problem: nil,
         link: nil,
         github: nil,
+        server_sheet: nil,
+        servers: {:ok, []},
         github_open?: false,
         limits: nil,
         confirm: nil,
@@ -117,6 +120,7 @@ defmodule OnticWeb.InstancesLive do
   def handle_params(params, _uri, socket) do
     tab = if params["tab"] in @tabs, do: params["tab"], else: "machines"
     socket = assign(socket, tab: tab, item: params["item"], ctx: nil)
+    socket = if tab == "mcp", do: assign(socket, :servers, Servers.list()), else: socket
 
     socket =
       cond do
@@ -347,6 +351,23 @@ defmodule OnticWeb.InstancesLive do
 
   def handle_event("github-accounts", _params, socket),
     do: {:noreply, assign(socket, github_open?: true, link: nil, problem: nil)}
+
+  def handle_event("mcp-server", params, socket) do
+    server =
+      case Servers.list() do
+        {:ok, servers} -> Enum.find(servers, &(&1.name == params["name"]))
+        {:error, _shown_on_the_page} -> nil
+      end
+
+    {:noreply, assign(socket, :server_sheet, %{server: server})}
+  end
+
+  def handle_event("undo-mcp-server", %{"name" => name}, socket) do
+    case Servers.restore(name) do
+      :ok -> {:noreply, socket |> clear_flash() |> assign(:servers, Servers.list())}
+      {:error, text} -> {:noreply, put_flash(socket, :error, text)}
+    end
+  end
 
   # The owner's links to other machines (ontic.platform.peer_links).
   def handle_event("link-machine", params, socket),
@@ -649,6 +670,27 @@ defmodule OnticWeb.InstancesLive do
   def handle_info({:machine_update, status}, socket),
     do: {:noreply, assign(socket, :machine_update, status)}
 
+  def handle_info({:mcp_server, :closed}, socket),
+    do: {:noreply, assign(socket, :server_sheet, nil)}
+
+  def handle_info({:mcp_server, {:saved, name}}, socket) do
+    {:noreply,
+     socket
+     |> assign(server_sheet: nil, servers: Servers.list())
+     |> put_flash(:info, "The server #{name} is saved.")}
+  end
+
+  def handle_info({:mcp_server, {:removed, name}}, socket) do
+    {:noreply,
+     socket
+     |> assign(server_sheet: nil, servers: Servers.list())
+     |> put_flash(:info, %{
+       text: "Removed #{name}.",
+       undo: "undo-mcp-server",
+       undo_value: %{name: name}
+     })}
+  end
+
   def handle_info({:github_accounts, :closed}, socket),
     do: {:noreply, assign(socket, :github_open?, false)}
 
@@ -932,6 +974,14 @@ defmodule OnticWeb.InstancesLive do
           item={@item}
           peers={@peers}
           drift={@drift}
+          servers={@servers}
+        />
+        <.live_component
+          :if={@server_sheet}
+          module={OnticWeb.InstancesLive.McpServerSheet}
+          id="mcp-server-sheet-component"
+          server={@server_sheet.server}
+          domains={@instance.domains}
         />
       </.settings_page>
 

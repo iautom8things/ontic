@@ -759,6 +759,21 @@ decisions:
     that signs in. Ontic never signs in itself and never keeps a token.
   priority: must
   stability: evolving
+- id: ontic.platform.local_mcp_servers
+  statement: >-
+    The signed-in owner shall add, change and remove a local MCP server on
+    /instances?tab=mcp, under Local MCP servers. Its sheet
+    (OnticWeb.InstancesLive.McpServerSheet) takes a name, a command or a
+    loopback address and the domains whose agents may use it, asks the server
+    for its tools, and saves the ones the owner ticks as reads with their
+    schemas. A tool the server marks read-only starts ticked, and one that
+    sends something can't be ticked. Ontic.Mcp.Servers keeps them in
+    mcp_servers.json in the config directory, keeps the keys it does not know,
+    and Ontic.Mcp.Mounts reads that file on every use, over the application
+    setting, so a change needs no restart. Remove offers Undo. A file that is
+    not valid gives agents nothing and the page says so.
+  priority: must
+  stability: evolving
 - id: ontic.platform.peer_links
   statement: >-
     The signed-in owner shall link, change and unlink a machine on
@@ -1620,6 +1635,7 @@ decisions:
     - ontic.platform.host_files
     - ontic.platform.peer_links
     - ontic.platform.github_accounts
+    - ontic.platform.local_mcp_servers
     - ontic.platform.peer_registry
     - ontic.platform.fleet_store
     - ontic.platform.fleet_transport

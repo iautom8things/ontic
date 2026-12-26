@@ -1,6 +1,7 @@
 defmodule Ontic.Mcp.Mounts do
   @moduledoc """
-  Operator-approved MCP servers in the Ontic.Mcp.Mounts application setting.
+  Operator-approved MCP servers: the ones the owner added in Settings
+  (`Ontic.Mcp.Servers`) over those in the Ontic.Mcp.Mounts application setting.
   Keys are {domain, server}. For example, a personal mount can have
 
       %{transport: {:stdio, "/opt/bin/example", []},
@@ -16,7 +17,7 @@ defmodule Ontic.Mcp.Mounts do
 
   defp mounts do
     case Ontic.Env.get(__MODULE__, %{}) do
-      mounts when is_non_struct_map(mounts) -> mounts
+      mounts when is_non_struct_map(mounts) -> Map.merge(mounts, Ontic.Mcp.Servers.mounts())
       _ -> nil
     end
   end

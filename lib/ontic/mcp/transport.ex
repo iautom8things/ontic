@@ -7,9 +7,40 @@ defmodule Ontic.Mcp.Transport do
   def call(_, _, arguments) when not is_non_struct_map(arguments),
     do: {:error, :invalid_arguments}
 
+  def call(transport, name, arguments) do
+    run(transport, fn session ->
+      with {:ok, result, _} <-
+             request(session, 2, "tools/call", %{name: name, arguments: arguments}),
+           false <- Map.get(result, "isError", false),
+           do: {:ok, result}
+    end)
+  end
+
+  @doc "The tools the server at `transport` lists, as it describes them."
+  @spec tools(tuple()) :: {:ok, [map()]} | {:error, atom()}
+  def tools(transport), do: run(transport, &pages(&1, 2, %{}, []))
+
+  defp pages(_session, id, _params, _tools) when id > 20, do: {:error, :too_many_tools}
+
+  defp pages(session, id, params, tools) do
+    case request(session, id, "tools/list", params) do
+      {:ok, %{"tools" => page} = result, session} when is_list(page) ->
+        case result["nextCursor"] do
+          cursor when is_binary(cursor) and cursor != "" ->
+            pages(session, id + 1, %{cursor: cursor}, tools ++ page)
+
+          _last ->
+            {:ok, tools ++ page}
+        end
+
+      _ ->
+        :error
+    end
+  end
+
   # A trickle of response bytes keeps Finch's inactivity timer alive.
-  def call({:http, _} = transport, name, arguments) do
-    task = Task.async(fn -> exchange(transport, name, arguments) end)
+  defp run({:http, _} = transport, work) do
+    task = Task.async(fn -> exchange(transport, work) end)
 
     case Task.yield(task, @timeout) do
       {:ok, result} ->
@@ -21,9 +52,9 @@ defmodule Ontic.Mcp.Transport do
     end
   end
 
-  def call(transport, name, arguments), do: exchange(transport, name, arguments)
+  defp run(transport, work), do: exchange(transport, work)
 
-  defp exchange(transport, name, arguments) do
+  defp exchange(transport, work) do
     with {:ok, conn} <- open(transport) do
       try do
         init = %{
@@ -35,9 +66,7 @@ defmodule Ontic.Mcp.Transport do
         with {:ok, %{"protocolVersion" => @version}, session} <-
                request(conn, 1, "initialize", init),
              :ok <- request(session, nil, "notifications/initialized", %{}),
-             {:ok, result, _} <-
-               request(session, 2, "tools/call", %{name: name, arguments: arguments}),
-             false <- Map.get(result, "isError", false) do
+             {:ok, result} <- work.(session) do
           {:ok, result}
         else
           _ -> {:error, :unknown}
