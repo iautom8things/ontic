@@ -1047,7 +1047,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         holds: holds,
         presence: if(holds != [], do: :waiting, else: remote.presence),
         running: remote.status in [:running, :waiting],
-        permission?: remote.thread.kind in [:chat, :helper] and remote.thread.permission != nil
+        permission?: remote.thread.permission != nil
       )
 
     ~H"""

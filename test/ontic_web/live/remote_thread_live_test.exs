@@ -138,7 +138,14 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   @tag spec: ["ontic.web.threads.req.worker_card", "ontic.workers.federated_list"]
   test "a peer worker thread takes its card and stop action from that machine", %{conn: conn} do
     annex!(
-      page(%{"thread" => %{"kind" => "worker", "ref" => "bw-ev4", "name" => "Fix the tunnel"}})
+      page(%{
+        "thread" => %{
+          "kind" => "worker",
+          "ref" => "bw-ev4",
+          "name" => "Fix the tunnel",
+          "permission" => "ask"
+        }
+      })
     )
 
     assert %{ref: "bw-ev4"} = Ontic.Fleet.Remote.worker("annex", "bw-ev4")
@@ -153,6 +160,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
            )
 
     refute has_element?(view, "#thread-worker [id^=peer-session-row-]")
+    assert has_element?(view, "#permission-switch[aria-checked=false]")
 
     Store.update("annex", fn peer ->
       update_in(peer.snapshot["workers"], fn [worker] ->

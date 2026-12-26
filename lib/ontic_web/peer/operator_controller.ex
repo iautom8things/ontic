@@ -899,7 +899,7 @@ defmodule OnticWeb.Peer.OperatorController do
   defp session_id(key), do: Runtime.lookup(key)
 
   # Run free saved as their pick here saves it: a project thread's record,
-  # a chat agent's definition, a helper's own row; then the live session
+  # a chat agent's definition, a worker's or helper's own row; then the live session
   # takes it at once.
   defp save_permission(%Thread{kind: :chat, record: %{} = record} = thread, permission, actor) do
     case Ontic.Threads.update(record, %{permission: permission}, by: actor) do
@@ -928,8 +928,12 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  defp save_permission(_worker, _permission, _actor),
-    do: {:error, "A worker keeps the permission it started with."}
+  defp save_permission(%Thread{kind: :worker, ref: ref}, permission, actor) do
+    case Ontic.Workers.set_permission(actor, ref, permission) do
+      {:ok, mode} -> {:ok, mode}
+      {:error, _reason} -> {:error, "Ontic could not change the permission. Pick again."}
+    end
+  end
 
   defp live_mode(thread, permission) do
     with id when is_binary(id) <- Runtime.lookup(thread.key),

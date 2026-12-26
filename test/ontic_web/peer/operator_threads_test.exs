@@ -13,6 +13,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
   alias Ontic.Ledger.Change
+  alias Ontic.Workers.Worker
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.RemoteUsage
   alias OnticWeb.ThreadLive.Thread
@@ -244,6 +245,49 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert call("operator-key", :post, "/peer/v1/operator/threads/env-pm/permission", %{
              "permission" => "everything"
            }).status == 422
+  end
+
+  @tag spec: [
+         "ontic.web.threads.req.remote_thread_api",
+         "ontic.web.threads.req.permission_toggle"
+       ]
+  test "a pick from the other machine moves a running worker and is kept on it", %{s: s} do
+    worker = %Worker{
+      ticket_ref: "bw-rf2",
+      ticket_id: "bw-rf2",
+      title: "Fix the tunnel",
+      project_id: s.triage.id,
+      board: "/tmp/board",
+      repo: "/tmp/repo",
+      queued_at: DateTime.utc_now(),
+      status: :started
+    }
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Start a worker", fn _change ->
+        {:ok, Repo.insert!(worker)}
+      end)
+
+    {:ok, id} =
+      Runtime.start_session(Agents.get("worker"),
+        kind: :worker,
+        ticket_ref: "bw-rf2",
+        worktree: Ontic.TestTmp.dir!("worker")
+      )
+
+    for {pick, mode} <- [{"ask", :ask}, {"run_free", :gate_answered}] do
+      assert %{"permission" => ^pick} =
+               call("operator-key", :post, "/peer/v1/operator/threads/bw-rf2/permission", %{
+                 "permission" => pick
+               })
+               |> json_response(200)
+
+      assert %{mode: ^mode} = Runtime.info(id)
+      assert to_string(Repo.get_by!(Worker, ticket_ref: "bw-rf2").permission) == pick
+
+      page = call("operator-key", :get, "/peer/v1/operator/threads/bw-rf2") |> json_response(200)
+      assert page["thread"]["permission"] == pick
+    end
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread_api"
