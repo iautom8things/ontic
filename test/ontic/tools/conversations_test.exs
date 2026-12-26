@@ -8,6 +8,9 @@ defmodule Ontic.Tools.ConversationsTest do
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok.Store, as: GrokStore
   alias Ontic.Harness.History.Claude, as: History
+  alias Ontic.Projects
+  alias Ontic.Repo
+  alias Ontic.Threads.Thread
   alias Ontic.Tools
 
   setup :clean_secrets
@@ -193,6 +196,58 @@ defmodule Ontic.Tools.ConversationsTest do
     assert {:error, refusal} = read(pm, grok_past)
     assert refusal =~ "reads only work"
     assert {:ok, %{messages: [%{text: "personal message"}]}} = read(chief, grok_past)
+  end
+
+  @tag spec: "ontic.tools.conversations_read"
+  @tag spec: "ontic.tools.scn.own_project_read_on_any_login"
+  test "a work session reads its own project's sessions on any login, and no other project's",
+       %{seeded: s, home: home} do
+    for domain <- [:work, :personal] do
+      own = project!(domain)
+      other = project!(:personal)
+      caller = session!(s.pm, %{project_id: own.id})
+
+      thread =
+        Repo.insert!(%Thread{
+          agent_id: s.pm.id,
+          project_id: own.id,
+          title: "Mine",
+          harness: :claude,
+          model: "opus",
+          profile: "personal",
+          permission: :ask
+        })
+
+      [mine, theirs] =
+        for {project, thread_id} <- [{own, thread.id}, {other, nil}] do
+          id = Ecto.UUID.generate()
+          jsonl!(home, id, ["PERSONAL-LOGIN"])
+
+          past!(s.pm, home, id)
+          |> Ecto.Changeset.change(
+            domain: :personal,
+            project_id: project.id,
+            thread_id: thread_id
+          )
+          |> Repo.update!()
+        end
+
+      assert {:ok, %{messages: [%{text: "PERSONAL-LOGIN"}]}} = read(caller, mine)
+      assert {:error, refusal} = read(caller, theirs)
+      refute refusal =~ "PERSONAL-LOGIN"
+
+      thread |> Ecto.Changeset.change(project_id: other.id) |> Repo.update!()
+      assert {:error, ^refusal} = read(caller, mine)
+    end
+  end
+
+  defp project!(domain) do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Project #{u}", slug: "project-#{u}", domain: domain})
+
+    project
   end
 
   defp write_codex_history!(home, id, texts) do

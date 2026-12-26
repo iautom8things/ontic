@@ -8,9 +8,10 @@ defmodule Ontic.Tools.Conversations do
   only the one file that pointer resolves to under its home: Claude's session
   JSONL, Codex's rollout, Antigravity's SQLite store or Grok's updates JSONL.
   A pointer that resolves to no file, or a harness without a reader, returns
-  an error. A session reading only the work domain is refused a personal-domain
-  session, or one whose thread has since moved into the personal domain,
-  with no text.
+  an error. A session reading only the work domain reads every session of its
+  own project, whatever login it ran on. Outside it, a personal-domain session,
+  or one whose thread has since moved into the personal domain, is refused with
+  no text.
 
   Claude takes an MCP result of up to about 50,000 characters inline (S0b),
   so the JSON result keeps the newest messages within 40,000 bytes and
@@ -47,7 +48,7 @@ defmodule Ontic.Tools.Conversations do
     [
       tool(
         "conversations.read",
-        "Read a past session's conversation by its session id. A work session reads only work sessions. Name instance to read a session on another of #{Ontic.Identity.display_name()}'s machines, such as a thread you opened there with thread.open.",
+        "Read a past session's conversation by its session id. A work session reads work sessions, and on this machine every session of its own project. Name instance to read a session on another of #{Ontic.Identity.display_name()}'s machines, such as a thread you opened there with thread.open.",
         %{
           "session" => str("The past session's id."),
           "instance" =>
@@ -62,7 +63,7 @@ defmodule Ontic.Tools.Conversations do
   def call("conversations.read", args, ctx) do
     with {:ok, id} <- required(args, "session") do
       case optional(args, "instance") do
-        nil -> read_session(id, Context.work?(ctx), ctx.shared_project_id)
+        nil -> read_session(id, Context.work?(ctx), ctx.session.project_id)
         instance -> remote(instance, id, ctx)
       end
     end
@@ -77,10 +78,12 @@ defmodule Ontic.Tools.Conversations do
   @spec read_session(String.t(), boolean()) :: {:ok, map()} | {:error, String.t()}
   def read_session(id, work_only?), do: read_session(id, work_only?, nil)
 
-  @doc false
-  def read_session(id, work_only?, shared) do
+  @doc "The same, for a reader whose own project is `own`: `work_only?` refuses nothing in it."
+  @spec read_session(String.t(), boolean(), String.t() | nil) ::
+          {:ok, map()} | {:error, String.t()}
+  def read_session(id, work_only?, own) do
     with {:ok, session} <- fetch(id),
-         :ok <- in_scope(session, work_only?, shared),
+         :ok <- in_scope(session, work_only?, own),
          {:ok, result} <- read(session) do
       {:ok, Map.merge(result, %{session: session.id, harness: to_string(session.harness)})}
     end
@@ -91,7 +94,7 @@ defmodule Ontic.Tools.Conversations do
   # never borrows a personal key.
   defp remote(instance, id, ctx) do
     if instance == Ontic.Instances.name() do
-      read_session(id, Context.work?(ctx), ctx.shared_project_id)
+      read_session(id, Context.work?(ctx), ctx.session.project_id)
     else
       domain = if Context.work?(ctx), do: :work, else: :personal
       from = %{agent: ctx.agent.slug || ctx.agent.id, session_id: ctx.session.id}
@@ -136,22 +139,25 @@ defmodule Ontic.Tools.Conversations do
 
   # A session counts as personal when it ran there or when its thread has
   # since moved into the personal domain (Ontic.Threads.domain/1): its old
-  # sessions follow the thread.
-  defp in_scope(_session, false, _shared), do: :ok
+  # sessions follow the thread. The reader's own project is open to it on any
+  # login, until the thread leaves that project.
+  defp in_scope(_session, false, _own), do: :ok
 
-  # Personal transcripts can include tool results from outside a shared project.
-  defp in_scope(%Session{domain: :personal}, true, _shared), do: {:error, @personal}
-
-  defp in_scope(session, true, shared) do
-    own? = is_binary(shared) and session.project_id == shared
+  defp in_scope(session, true, own) do
+    own? = is_binary(own) and session.project_id == own
     thread = session.thread_id && Ontic.Threads.get(session.thread_id)
 
     cond do
+      own? and (is_nil(thread) or thread.project_id == own) ->
+        :ok
+
+      session.domain == :personal ->
+        {:error, @personal}
+
       session.project_id && not own? && is_nil(Ontic.Projects.get(session.project_id)) ->
         {:error, @personal}
 
-      thread && Ontic.Threads.domain(thread) == :personal &&
-          (not own? or thread.project_id != shared) ->
+      thread && Ontic.Threads.domain(thread) == :personal ->
         {:error, @personal}
 
       true ->
