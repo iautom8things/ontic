@@ -1184,7 +1184,12 @@ defmodule OnticWeb.InstancesComponents do
         <p id="house-pick" class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm">
           <.harness_mark harness={@pick.harness} class="size-4" />
           <span class="font-semibold break-words text-ink">{@model}</span>
-          <.profile_tag :if={@pick.profile} profile={@pick.profile} domain={@domain} />
+          <.profile_tag
+            :if={@pick.profile}
+            profile={@pick.profile}
+            account={Ontic.Logins.name({@pick.harness, @pick.profile})}
+            domain={@domain}
+          />
           <span :if={!@pick.profile} class="text-graphite">No profile on this Mac yet</span>
           <.lamp :if={!@pick.saved?} id="house-default" kind="quiet" variant={:text}>Default</.lamp>
         </p>
@@ -1295,6 +1300,7 @@ defmodule OnticWeb.InstancesComponents do
             <OnticWeb.ThreadComponents.pair
               harness={choice.harness}
               profile={choice.profile}
+              account={choice.account}
               domain={choice.domain}
             />
           </.radio_card>
@@ -1386,7 +1392,11 @@ defmodule OnticWeb.InstancesComponents do
               <span class="text-graphite">No profile on this Mac can make images yet</span>
             <% true -> %>
               <.harness_name harness={@shown.harness} mark="size-4" />
-              <.profile_tag profile={@shown.profile} domain={@domain} />
+              <.profile_tag
+                profile={@shown.profile}
+                account={Ontic.Logins.name({@shown.harness, @shown.profile})}
+                domain={@domain}
+              />
               <.lamp :if={@setting.mode == :auto} id="image-gen-auto" kind="quiet" variant={:text}>
                 Auto
               </.lamp>
@@ -1482,6 +1492,7 @@ defmodule OnticWeb.InstancesComponents do
               <OnticWeb.ThreadComponents.pair
                 harness={@auto.harness}
                 profile={@auto.profile}
+                account={Ontic.Logins.name({@auto.harness, @auto.profile})}
                 domain={@auto.domain}
               />
             </span>
@@ -1502,6 +1513,7 @@ defmodule OnticWeb.InstancesComponents do
             <OnticWeb.ThreadComponents.pair
               harness={choice.harness}
               profile={choice.profile}
+              account={choice.account}
               domain={choice.domain}
             />
           </.radio_card>
@@ -1538,7 +1550,8 @@ defmodule OnticWeb.InstancesComponents do
 
   @doc """
   A harness's card: the profiles the host has, then the ones only the
-  domain table maps, each with its mapped domain and whether it is here.
+  domain table maps, each with its mapped domain and whether it is here. Profiles
+  signed in to the same account make one row, with their `names`.
   """
   @spec profile_card(atom(), map(), Domains.snapshot()) :: %{harness: atom(), rows: [map()]}
   def profile_card(harness, host, domains) do
@@ -1560,8 +1573,26 @@ defmodule OnticWeb.InstancesComponents do
         }
       end
 
-    %{harness: harness, rows: rows}
+    %{harness: harness, rows: by_account(rows)}
   end
+
+  # One row for the profiles signed in to one account, with all their names.
+  defp by_account(rows) do
+    same = Enum.group_by(rows, &account_key/1)
+
+    for row <- Enum.uniq_by(rows, &account_key/1) do
+      all = same[account_key(row)]
+
+      Map.merge(row, %{
+        names: Enum.map(all, & &1.name),
+        disabled: Enum.all?(all, & &1.disabled),
+        note: Enum.find_value(all, & &1.note)
+      })
+    end
+  end
+
+  defp account_key(%{account: %{key: key}}) when is_binary(key), do: key
+  defp account_key(row), do: {:profile, row.name}
 
   defp limits_by_profile(%AsyncResult{ok?: true, result: harnesses}) when is_list(harnesses) do
     for %{profiles: profiles} <- harnesses,
@@ -1577,12 +1608,16 @@ defmodule OnticWeb.InstancesComponents do
 
   defp profile_id(harness, name), do: "profile-" <> profile_key(harness, name)
 
-  defp profile_pins(%{harness: h, name: p}, pins, house, image) do
-    agents = Map.get(pins, {h, p}, [])
+  defp profile_pins(%{harness: h, names: names}, pins, house, image) do
+    agents = Enum.flat_map(names, &Map.get(pins, {h, &1}, []))
 
     [
-      if(match?(%{pick: %{saved?: true, harness: ^h, profile: ^p}}, house), do: "House"),
-      if(match?(%{setting: %{mode: :custom, harness: ^h, profile: ^p}}, image),
+      if(house && house.pick.saved? && house.pick.harness == h && house.pick.profile in names,
+        do: "House"
+      ),
+      if(
+        image && image.setting.mode == :custom && image.setting.harness == h &&
+          image.setting.profile in names,
         do: "Image generation"
       ),
       case length(agents) do
@@ -1627,8 +1662,11 @@ defmodule OnticWeb.InstancesComponents do
       <div class="flex min-w-0 w-full desk:flex-1 flex-col gap-0.5">
         <p class="flex min-w-0 items-center gap-1.5">
           <.domain_mark domain={@row.domain || :work} />
-          <span class="min-w-0 truncate text-body-sm font-semibold text-ink" data-profile={@row.name}>
-            {@row.name}
+          <span
+            class="min-w-0 text-body-sm font-semibold wrap-anywhere text-ink"
+            data-profile={@row.name}
+          >
+            {(@row.account && @row.account.name) || @row.name}
           </span>
           <span :if={@row.disabled} class="text-meta text-graphite">Disabled</span>
           <span
@@ -1646,7 +1684,9 @@ defmodule OnticWeb.InstancesComponents do
         >
           <span :if={@state == :signed_out} id={@id <> "-signin"}>Not signed in</span>
           <span :if={@state == :signed_in} id={@id <> "-signin"} class="min-w-0 wrap-anywhere">
-            Signed in{if @row.account && @row.account.name, do: " as #{@row.account.name}"}
+            {if @row.account && @row.account.name,
+              do: "Signed in, #{profile_words(@row.names)}",
+              else: "Signed in"}
           </span>
           <.link
             :if={@state == :signed_in and @week}
@@ -1724,6 +1764,9 @@ defmodule OnticWeb.InstancesComponents do
     </li>
     """
   end
+
+  defp profile_words([name]), do: "profile #{name}"
+  defp profile_words(names), do: "profiles #{Enum.join(names, ", ")}"
 
   attr :harness, :atom, required: true
   attr :rows, :list, required: true

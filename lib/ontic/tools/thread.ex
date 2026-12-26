@@ -895,6 +895,8 @@ defmodule Ontic.Tools.Thread do
           into: %{"idempotency_key" => idempotency_key(ctx, args)},
           do: {name, value}
 
+    params = Context.with_account(params, ctx, peer)
+
     result =
       with :ok <- crossing(ctx, key, args, peer.name, Messages.personal_project(ctx.session), nil) do
         AgentRpc.request(peer, key, :post, "/threads", params, sender(ctx))
@@ -959,6 +961,7 @@ defmodule Ontic.Tools.Thread do
     # copy: agent
     message =
       "Opened #{thread["title"]} in #{thread["project"]}#{where}. It is working on your brief now." <>
+        if(thread["login"], do: " It runs on #{thread["login"]}.", else: "") <>
         if(group, do: " It sits in the group #{group.name}.", else: "")
 
     {:ok,
@@ -971,6 +974,7 @@ defmodule Ontic.Tools.Thread do
          project: thread["project"],
          harness: thread["harness"],
          model: thread["model"],
+         login: thread["login"],
          instance: instance
        },
        group: group

@@ -1219,7 +1219,7 @@ defmodule OnticWeb.AgentComponents do
   defp domain_in(rows, harness, profile) do
     Enum.find_value(rows, fn row ->
       row.key == harness &&
-        Enum.find_value(row.profiles, &(&1.name == profile && &1.domain_key))
+        Enum.find_value(row.profiles, &(profile in &1.names && &1.domain_key))
     end)
   end
 
@@ -1375,7 +1375,7 @@ defmodule OnticWeb.AgentComponents do
           "rounded-lg border",
           cond do
             not p.allowed? -> "border-dashed border-line-strong bg-well"
-            @browse == @harness and p.name == @profile -> "border-ink bg-raised ring-1 ring-ink"
+            @browse == @harness and @profile in p.names -> "border-ink bg-raised ring-1 ring-ink"
             true -> "border-line-strong bg-raised"
           end
         ]}
@@ -1384,20 +1384,25 @@ defmodule OnticWeb.AgentComponents do
           id={"pick-#{@browse}-#{p.name}"}
           type="button"
           role="radio"
-          aria-checked={to_string(@browse == @harness and p.name == @profile)}
+          aria-checked={to_string(@browse == @harness and @profile in p.names)}
           disabled={not p.allowed?}
           phx-click="pick_profile"
           phx-value-harness={@browse}
           phx-value-profile={p.name}
           class="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3.5 py-2.5 text-left transition-colors duration-(--o-dur-fast) hover:enabled:bg-hover disabled:cursor-default"
         >
-          <.radio_dot on={@browse == @harness and p.name == @profile} off={not p.allowed?} />
+          <.radio_dot on={@browse == @harness and @profile in p.names} off={not p.allowed?} />
           <span class="flex min-w-0 flex-1 flex-col">
-            <b class={["text-body-sm font-semibold", not p.allowed? && "text-graphite"]}>{p.name}</b>
+            <b class={[
+              "text-body-sm font-semibold",
+              not p.allowed? && "text-graphite",
+              "wrap-anywhere"
+            ]}>
+              {p.account || p.name}
+            </b>
             <span class="text-meta text-graphite">
               {if p.installed?, do: p.domain, else: Grid.absent()}
             </span>
-            <span :if={p.account} class="text-meta wrap-anywhere text-graphite">{p.account}</span>
           </span>
         </button>
         <div

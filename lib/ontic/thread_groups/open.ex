@@ -54,9 +54,9 @@ defmodule Ontic.ThreadGroups.Open do
 
   @doc """
   Opens a thread from `args` (string keys: `title`, `brief`, `project`,
-  and optionally `harness`, `model` and `profile`) for `from`. Answers the
+  and optionally `harness`, `model`, `profile` and `account`) for `from`. Answers the
   thread's id, its session, its stable key (`thread:<id>`), title,
-  project, harness and model, or `{:cross_domain, domain}` when the
+  project, harness, model and login, or `{:cross_domain, domain}` when the
   project sits in the other domain, or `{:error, message}`.
   """
   @spec open(from(), map()) ::
@@ -94,7 +94,8 @@ defmodule Ontic.ThreadGroups.Open do
                  title: thread.title,
                  project: project.slug,
                  harness: to_string(thread.harness),
-                 model: thread.model
+                 model: thread.model,
+                 login: Ontic.Logins.label({thread.harness, thread.profile})
                }}
 
             error ->
@@ -241,7 +242,7 @@ defmodule Ontic.ThreadGroups.Open do
       permission: permission(from)
     }
 
-    case Threads.create(project, attrs, by: :agent) do
+    case Threads.create(project, attrs, by: :agent, account: args["account"]) do
       {:ok, thread} ->
         {:ok, thread}
 

@@ -106,6 +106,20 @@ defmodule Ontic.Tools.Context do
     end
   end
 
+  @doc """
+  `params` of a start on the linked machine `peer`, with the account the calling session
+  runs on, unless they name a profile there or `peer` may not see that login.
+  """
+  @spec with_account(map(), t(), map()) :: map()
+  def with_account(%{"profile" => _named} = params, _ctx, _peer), do: params
+
+  def with_account(params, %__MODULE__{session: session}, peer) do
+    case Ontic.Logins.key_for({session.harness, session.profile}, peer) do
+      nil -> params
+      key -> Map.put(params, "account", key)
+    end
+  end
+
   @doc "Whether the call reads the work domain only."
   @spec work?(t()) :: boolean()
   def work?(%__MODULE__{scope: scope}), do: scope == {:agent, :work}

@@ -33,7 +33,7 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   require Logger
 
-  alias Ontic.{Agents, Context, Domains, Harness, Holds, Repo, Runtime, Usage}
+  alias Ontic.{Agents, Context, Domains, Harness, Holds, Logins, Repo, Runtime, Usage}
   alias Ontic.Agents.{Agent, Icon, Presence, Version}
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok.Store, as: GrokStore
@@ -527,7 +527,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   @doc """
   The pairs the thread may run on, those with no login here with the way out
   in words (`{harness, profile, reason}`), and the profile domains read for
-  them. A pair names the account its CLI is signed in with.
+  them. A pair names the account its CLI is signed in with, and each account
+  comes once, on the profile the thread runs on when it has several.
   """
   @spec choices(t()) :: {[map()], [{atom(), String.t(), String.t()}], map()}
   def choices(%__MODULE__{kind: :chat} = thread) do
@@ -553,7 +554,7 @@ defmodule OnticWeb.ThreadLive.Thread do
             pair = %{
               harness: harness,
               profile: profile,
-              label: pair_label(harness, profile),
+              label: pair_label(harness, profile, account && account.name),
               account: account && account.name
             }
 
@@ -561,7 +562,8 @@ defmodule OnticWeb.ThreadLive.Thread do
           end
       end
 
-    {Enum.reverse(pairs), Enum.reverse(refused), snapshot.profiles}
+    runs = with %{} = version <- thread.version, do: {version.harness, version.profile}
+    {pairs |> Enum.reverse() |> Logins.one_each(runs), Enum.reverse(refused), snapshot.profiles}
   end
 
   def choices(_thread), do: {[], [], %{}}
@@ -578,10 +580,13 @@ defmodule OnticWeb.ThreadLive.Thread do
     Repo.all(from v in Ontic.Agents.Version, distinct: true, select: {v.harness, v.profile})
   end
 
-  @doc ~s(How a pair reads: "Claude, personal"; Antigravity's one account reads "Antigravity".)
-  @spec pair_label(atom(), String.t()) :: String.t()
-  def pair_label(:antigravity, "personal"), do: "Antigravity"
-  def pair_label(harness, profile), do: "#{Marks.harness_text(harness)}, #{profile}"
+  @doc ~s(How a pair reads: its account's name after the harness, "Claude, personal" when that is not known; Antigravity's one account reads "Antigravity".)
+  @spec pair_label(atom(), String.t(), String.t() | nil) :: String.t()
+  def pair_label(harness, profile, account \\ nil)
+  def pair_label(:antigravity, "personal", _account), do: "Antigravity"
+
+  def pair_label(harness, profile, account),
+    do: "#{Marks.harness_text(harness)}, #{account || profile}"
 
   @doc ~s(The profile tag beside a harness's name in the picker: "personal"; none for Antigravity's one account.)
   @spec pair_tag(atom(), String.t()) :: String.t() | nil
@@ -807,7 +812,8 @@ defmodule OnticWeb.ThreadLive.Thread do
         %{
           harness: row.key,
           profile: p.name,
-          label: pair_label(row.key, p.name),
+          label: pair_label(row.key, p.name, p.account),
+          names: p.names,
           domain: Ontic.Domains.domain_of({row.key, p.name}),
           allowed?: p.allowed?,
           reason: p.reason
@@ -824,7 +830,7 @@ defmodule OnticWeb.ThreadLive.Thread do
         &{Ontic.Domains.default?(t.project, {&1.harness, &1.profile}), &1.headroom || -1},
         :desc
       )
-      |> Enum.split_with(&({&1.harness, &1.profile} == {ended.harness, ended.profile}))
+      |> Enum.split_with(&(&1.harness == ended.harness and ended.profile in &1.names))
 
     %{allowed: others ++ same, refused: refused}
   end

@@ -382,6 +382,7 @@ defmodule OnticWeb.Components.Marks do
   attr :model, :string, default: nil
   attr :effort, :string, default: nil
   attr :profile, :string, default: nil
+  attr :account, :string, default: nil, doc: "the name of the profile's account, read instead"
   attr :domain, :atom, default: nil
   attr :permission, :atom, default: nil, values: [nil, :ask, :run_free]
   attr :variant, :atom, default: :line, values: [:line, :tags]
@@ -404,7 +405,7 @@ defmodule OnticWeb.Components.Marks do
         {model_words(@harness, @model, @effort, @profile)}
       </li>
       <li :if={@profile} class="inline-flex" data-slot="profile">
-        <.profile_tag profile={@profile} domain={@domain} />
+        <.profile_tag profile={@profile} account={@account} domain={@domain} />
       </li>
       <li :if={@permission} class={[tag_class(), "gap-1 text-ink-2"]} data-slot="permission">
         <.icon name="hero-shield-check-micro" class="size-3 shrink-0" />{permission_word(@permission)}
@@ -423,7 +424,7 @@ defmodule OnticWeb.Components.Marks do
       )
 
     ~H"""
-    <span id={@id} data-runs-on="line" class={["min-w-0", @class]} phx-no-format><.harness_name harness={@harness} /><%= if @model do %>, {model_words(@harness, @model, @effort, @profile)}<% end %><%= if @profile do %> on <span class={@trail && "whitespace-nowrap"}><.profile_tag profile={@profile} domain={@domain} class={@trail && "pr-0.5"} /><%= if @permission do %>,<% end %><%= if @profile_period do %>.<% end %></span><% end %><%= if @permission do %><%= if !@profile do %>,<% end %> {permission_phrase(@permission)}<% end %><%= if @period and (is_nil(@profile) or not @profile_period) do %>.<% end %></span>
+    <span id={@id} data-runs-on="line" class={["min-w-0", @class]} phx-no-format><.harness_name harness={@harness} /><%= if @model do %>, {model_words(@harness, @model, @effort, @profile)}<% end %><%= if @profile do %> on <span class={@trail && "whitespace-nowrap"}><.profile_tag profile={@profile} account={@account} domain={@domain} class={@trail && "pr-0.5"} /><%= if @permission do %>,<% end %><%= if @profile_period do %>.<% end %></span><% end %><%= if @permission do %><%= if !@profile do %>,<% end %> {permission_phrase(@permission)}<% end %><%= if @period and (is_nil(@profile) or not @profile_period) do %>.<% end %></span>
     """
   end
 
@@ -448,6 +449,7 @@ defmodule OnticWeb.Components.Marks do
       model: Map.get(version, :model),
       effort: Map.get(version, :effort),
       profile: profile,
+      account: profile && Ontic.Logins.name({harness, profile}),
       domain: profile && Ontic.Domains.domain_of({harness, profile}),
       permission: Map.get(version, :permission)
     }
@@ -520,9 +522,11 @@ defmodule OnticWeb.Components.Marks do
 
   @doc """
   A profile's tag, `[data-profile]`: its name tinted by its domain, after
-  the domain's mark. A profile with no known domain reads neutral.
+  the domain's mark. A profile with no known domain reads neutral. With `account`, the
+  name of the account it is signed in to, the tag reads that instead, as every picker does.
   """
   attr :profile, :string, required: true
+  attr :account, :string, default: nil
   attr :domain, :atom, default: nil, values: [nil, :work, :personal]
   attr :class, :any, default: nil
 
@@ -531,9 +535,16 @@ defmodule OnticWeb.Components.Marks do
     <span
       data-profile={@profile}
       data-domain={@domain}
-      class={[tag_class(), "gap-1", Map.get(domain_text(), @domain, "text-ink-2"), @class]}
+      title={@account}
+      class={[
+        tag_class(),
+        "gap-1",
+        @account && "min-w-0 max-w-full shrink!",
+        Map.get(domain_text(), @domain, "text-ink-2"),
+        @class
+      ]}
       phx-no-format
-    ><.icon :if={@domain} name={Map.fetch!(domain_icons(), @domain)} class="size-3 shrink-0" /><span>{@profile}</span></span>
+    ><.icon :if={@domain} name={Map.fetch!(domain_icons(), @domain)} class="size-3 shrink-0" /><span class={@account && "truncate"}>{@account || @profile}</span></span>
     """
   end
 

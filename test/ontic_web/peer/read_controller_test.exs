@@ -88,8 +88,8 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
     assert names.(:all, :all) == ~w(free-x job-x own-x)
     assert names.(:all, :work) == ~w(job-x)
-    assert names.(:personal, :all) == ~w(own-x)
-    assert names.(:personal, :work) == []
+    assert names.(:personal, :all) == ~w(free-x job-x own-x)
+    assert names.(:personal, :work) == ~w(job-x)
     assert names.(:all, :none) == []
   end
 
@@ -315,13 +315,18 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
     refute_received {:flush_timer, _, _, _}
 
-    # A hold that opens says so only through the ledger.
+    # A hold that opens and a login's new mark say so only through the ledger.
     send(pid, {:ledger_changed, %{tables: ["look_versions"], project_ids: []}})
-    send(pid, {:ledger_changed, %{tables: ["holds", "pending_items"], project_ids: []}})
-    assert_receive {:flush_timer, ^pid, :peer_flush, 200}
-    send(pid, :peer_flush)
-    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
-    refute_received {:flush_timer, _, _, _}
+
+    for tables <- [["holds", "pending_items"], ["profile_domains"]] do
+      send(pid, {:ledger_changed, %{tables: tables, project_ids: []}})
+      assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+      send(pid, :peer_flush)
+      assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+      refute_received {:flush_timer, _, _, _}
+    end
+
+    assert "profiles" in ReadController.local_topics()
 
     Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, "annex", :snapshot})
     # The same stream handles this outbox message after any fleet notification.

@@ -14,7 +14,8 @@ defmodule OnticWeb.AgentLive.Grid do
   on. Once the catalog has answered, a profile this machine lacks stays listed and disabled as "Not installed on this machine", and a
   harness with none of its profiles here says the same. One whose CLI has no
   login here is disabled too and says so, and a signed-in one names its
-  account. The rows read the profile domains in one query and the catalog
+  account. Profiles signed in to the same account make one row, with all their
+  `names`. The rows read the profile domains in one query and the catalog
   from memory.
   """
   alias Ontic.{Domains, HostCatalog, Instances}
@@ -32,6 +33,8 @@ defmodule OnticWeb.AgentLive.Grid do
 
   @type profile_row :: %{
           name: String.t(),
+          names: [String.t()],
+          key: String.t() | nil,
           domain: String.t(),
           domain_key: :work | :personal | nil,
           allowed?: boolean(),
@@ -115,10 +118,32 @@ defmodule OnticWeb.AgentLive.Grid do
     build_rows(Domains.snapshot(project), in_use, host, shown)
   end
 
-  @doc "The peer already filtered its profiles. Keep domain labels but ignore local switches."
-  def peer_rows(domain, profiles) do
+  @doc """
+  The rows of a linked machine, from the `profiles` its snapshot names and its `logins`
+  (`Ontic.Logins.linked/0`), which say each one's account and mark. A login it does
+  not name, as an older release's, takes the mark of the same profile here.
+  """
+  def peer_rows(domain, profiles, logins \\ []) do
     snapshot = Domains.snapshot(domain)
-    build_rows(%{snapshot | settings: %{}}, [], %{profiles: profiles}, Map.keys(profiles))
+    pair = &{&1.harness, &1.profile}
+    unmarked = for %{domain: nil} = login <- logins, do: pair.(login)
+
+    marks =
+      for %{domain: mark} = login when mark != nil <- logins, into: %{}, do: {pair.(login), mark}
+
+    accounts =
+      for login <- logins,
+          into: %{},
+          do: {pair.(login), %{signed_in?: true, name: login.account, key: login.key}}
+
+    marked = snapshot.profiles |> Map.drop(unmarked) |> Map.merge(marks)
+
+    build_rows(
+      %{snapshot | settings: %{}, profiles: marked},
+      [],
+      %{profiles: profiles, accounts: accounts},
+      Map.keys(profiles)
+    )
   end
 
   defp build_rows(snapshot, in_use, host, shown) do
@@ -131,12 +156,23 @@ defmodule OnticWeb.AgentLive.Grid do
             not Domains.disabled?(snapshot, {harness.key, name}),
             do: row(snapshot, host, {harness.key, name})
 
+      profiles = by_account(profiles)
+
       Map.merge(harness, %{
         profiles: profiles,
         allowed?: Enum.any?(profiles, & &1.allowed?),
         installed?: profiles == [] or Enum.any?(profiles, & &1.installed?)
       })
     end
+  end
+
+  defp by_account(profiles) do
+    profiles
+    |> Enum.group_by(&(&1.key || &1.name))
+    |> then(fn same ->
+      for row <- Enum.uniq_by(profiles, &(&1.key || &1.name)),
+          do: %{row | names: Enum.map(same[row.key || row.name], & &1.name)}
+    end)
   end
 
   @doc "The row of `harness` in `rows`."
@@ -146,7 +182,7 @@ defmodule OnticWeb.AgentLive.Grid do
   @doc "Whether `rows` allow `profile` on `harness`."
   @spec allowed?([harness_row()], atom(), String.t() | nil) :: boolean()
   def allowed?(rows, harness, profile) do
-    rows |> profiles_of(harness) |> Enum.any?(&(&1.name == profile and &1.allowed?))
+    rows |> profiles_of(harness) |> Enum.any?(&(profile in &1.names and &1.allowed?))
   end
 
   @doc """
@@ -156,14 +192,19 @@ defmodule OnticWeb.AgentLive.Grid do
   """
   @spec default_login([harness_row()], {atom(), String.t() | nil}, :work | :personal | nil) ::
           {atom(), String.t()} | nil
-  def default_login(rows, {harness, _name} = login, domain) do
+  def default_login(rows, {harness, name}, domain) do
     allowed =
-      for row <- rows, p <- row.profiles, p.allowed?, do: {{row.key, p.name}, p.domain_key}
+      for row <- rows,
+          p <- row.profiles,
+          p.allowed?,
+          do: {{row.key, p.name}, p.domain_key, p.names}
 
     allowed
     |> Enum.min_by(
-      fn {{key, _} = pair, mark} -> {rank(mark, domain), pair != login, key != harness} end,
-      fn -> {nil, nil} end
+      fn {{key, _}, mark, names} ->
+        {rank(mark, domain), key != harness or name not in names, key != harness}
+      end,
+      fn -> {nil, nil, nil} end
     )
     |> elem(0)
   end
@@ -184,14 +225,17 @@ defmodule OnticWeb.AgentLive.Grid do
     domain = Domains.mapped_domain(snapshot, profile)
     installed? = HostCatalog.installed?(host, harness, name) != false
     signed_out? = installed? and HostCatalog.signed_out?(host, harness, name)
+    account = HostCatalog.account(host, harness, name) || %{name: nil}
 
     %{
       name: name,
+      names: [name],
+      key: account[:key],
       domain: domain_word(domain),
       domain_key: domain,
       allowed?: installed? and not signed_out?,
       installed?: installed?,
-      account: with(%{name: account} <- HostCatalog.account(host, harness, name), do: account),
+      account: account.name,
       signed_out?: signed_out?,
       reason:
         cond do

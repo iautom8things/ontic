@@ -58,7 +58,7 @@ defmodule OnticWeb.WorkersLive do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Agents, Flows, Holds, Projects, Repo, Workers}
+  alias Ontic.{Agents, Flows, Holds, Logins, Projects, Repo, Workers}
   alias Ontic.Agents.Presence
   alias Ontic.Agents.Version
   alias Ontic.Bw.Store
@@ -867,7 +867,16 @@ defmodule OnticWeb.WorkersLive do
     setup = socket.assigns.setup
 
     if setup && name in up_machines(socket) do
-      setup = %{setup | machine: name, found: nil, suggest: nil, duplicate: nil, target: :local}
+      setup = %{
+        setup
+        | machine: name,
+          account: account(setup),
+          found: nil,
+          suggest: nil,
+          duplicate: nil,
+          target: :local
+      }
+
       {:noreply, refresh_setup(socket, setup)}
     else
       {:noreply, socket}
@@ -1504,7 +1513,8 @@ defmodule OnticWeb.WorkersLive do
       local: socket.assigns.local,
       machine: socket.assigns.local,
       suggest: nil,
-      duplicate: nil
+      duplicate: nil,
+      account: nil
     }
 
     assign(socket, setup: setup_picker(setup, socket.assigns.project))
@@ -1704,17 +1714,50 @@ defmodule OnticWeb.WorkersLive do
     {harness, profile} = login = parse_pair(setup.pick) || {nil, nil}
     domain = if is_struct(where, Projects.Project), do: where.domain, else: where
 
-    if setup.picked? and Grid.allowed?(rows, harness, profile) do
-      setup.pick
+    cond do
+      pick = same_account(setup, rows, domain) ->
+        pick
+
+      setup.account == nil and setup.picked? and Grid.allowed?(rows, harness, profile) ->
+        setup.pick
+
+      login = Grid.default_login(rows, login, domain) ->
+        {harness, profile} = login
+        "#{harness}:#{profile}"
+
+      true ->
+        nil
+    end
+  end
+
+  # The account picked before the machine changed, on the machine picked now. Unless the
+  # owner picked it, its mark has to fit the work too.
+  defp same_account(%{account: nil}, _rows, _domain), do: nil
+
+  defp same_account(%{account: key, picked?: picked?}, rows, domain) do
+    Enum.find_value(rows, fn row ->
+      p = Enum.find(row.profiles, &(&1.key == key and &1.allowed?))
+
+      if p && (picked? or p.domain_key in [nil, domain || p.domain_key]),
+        do: "#{row.key}:#{p.name}"
+    end)
+  end
+
+  defp account(%{pick: pick, rows: rows, account: before}) do
+    with {harness, profile} <- parse_pair(pick),
+         %{profiles: profiles} <- Grid.find(rows, harness),
+         %{key: key} when is_binary(key) <- Enum.find(profiles, &(profile in &1.names)) do
+      key
     else
-      with {harness, profile} <- Grid.default_login(rows, login, domain),
-           do: "#{harness}:#{profile}"
+      _ -> before
     end
   end
 
   defp picked(setup, params) do
     pair = params["pair"] || setup.pick
-    %{setup | pick: pair, picked?: setup.picked? or pair != setup.pick}
+    changed? = pair != setup.pick
+    account = if changed?, do: nil, else: setup.account
+    %{setup | pick: pair, picked?: setup.picked? or changed?, account: account}
   end
 
   # Devbox takes only its domain's repos. With nothing picked yet it stays
@@ -1747,15 +1790,17 @@ defmodule OnticWeb.WorkersLive do
     %{setup | form: to_form(params, as: nil)}
   end
 
-  # A peer's harnesses and installed profiles from its snapshot, under the
-  # marks of this machine. A profile it lacks stays out of its rows.
+  # A peer's harnesses, installed profiles, accounts and marks from its snapshot.
+  # A profile it lacks stays out of its rows.
   defp remote_rows(%{machine: machine} = setup) do
     peer = Ontic.Fleet.Store.get(machine)
     caps = peer && Remote.capabilities(peer)
     domain = peer && Remote.domain(peer)
 
     rows =
-      if caps, do: Grid.peer_rows(domain || :work, caps), else: Grid.rows(domain || :work, [])
+      if caps,
+        do: Grid.peer_rows(domain || :work, caps, Logins.linked([peer])),
+        else: Grid.rows(domain || :work, [])
 
     for row <- rows do
       profiles =
