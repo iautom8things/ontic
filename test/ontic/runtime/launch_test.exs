@@ -476,6 +476,7 @@ defmodule Ontic.Runtime.LaunchTest do
       "BINDIR" => erts_bin,
       "EMU" => "beam",
       "PROGNAME" => "erl",
+      "PHX_SERVER" => "true",
       "RELEASE_ROOT" => release_root,
       "RELEASE_NAME" => "ontic",
       "RELEASE_VSN" => "d4f371339",
@@ -551,8 +552,8 @@ defmodule Ontic.Runtime.LaunchTest do
     {:ok, claude_launch} = Launch.build(version(:claude), session(), project())
 
     exec_check = ~S"""
-    if env | grep -Eq '^(ROOTDIR=|BINDIR=|EMU=|PROGNAME=|RELEASE_|ERL_|MIX_|ELIXIR_|HEART_)'; then
-      env | grep -E '^(ROOTDIR=|BINDIR=|EMU=|PROGNAME=|RELEASE_|ERL_|MIX_|ELIXIR_|HEART_)'
+    if env | grep -Eq '^(ROOTDIR=|BINDIR=|EMU=|PROGNAME=|PHX_SERVER=|RELEASE_|ERL_|MIX_|ELIXIR_|HEART_)'; then
+      env | grep -E '^(ROOTDIR=|BINDIR=|EMU=|PROGNAME=|PHX_SERVER=|RELEASE_|ERL_|MIX_|ELIXIR_|HEART_)'
       exit 1
     fi
     printf '%s|%s|%s' "$HOME" "$ONTIC_SESSION" "$PATH"
@@ -578,8 +579,8 @@ defmodule Ontic.Runtime.LaunchTest do
     #    unset helpers actually clear inherited release vars in real subprocesses
     #    while preserving intentional non-release vars.
     check = ~S"""
-    if env | grep -Eq '^(ROOTDIR=|BINDIR=|EMU=|PROGNAME=|RELEASE_|ERL_|MIX_|ELIXIR_|HEART_)'; then
-      env | grep -E '^(ROOTDIR=|BINDIR=|EMU=|PROGNAME=|RELEASE_|ERL_|MIX_|ELIXIR_|HEART_)'
+    if env | grep -Eq '^(ROOTDIR=|BINDIR=|EMU=|PROGNAME=|PHX_SERVER=|RELEASE_|ERL_|MIX_|ELIXIR_|HEART_)'; then
+      env | grep -E '^(ROOTDIR=|BINDIR=|EMU=|PROGNAME=|PHX_SERVER=|RELEASE_|ERL_|MIX_|ELIXIR_|HEART_)'
       exit 1
     fi
     printf '%s|%s' "$ONTIC_TEST_KEEP_SAFE_VAR" "$PATH"
@@ -615,7 +616,7 @@ defmodule Ontic.Runtime.LaunchTest do
 
     File.write!(probe_script, """
     #!/bin/sh
-    if env | grep -Eq '^(ROOTDIR=|BINDIR=|EMU=|PROGNAME=|RELEASE_|ERL_|MIX_|ELIXIR_|HEART_)'; then
+    if env | grep -Eq '^(ROOTDIR=|BINDIR=|EMU=|PROGNAME=|PHX_SERVER=|RELEASE_|ERL_|MIX_|ELIXIR_|HEART_)'; then
       exit 1
     fi
     IFS= read -r _line
