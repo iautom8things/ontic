@@ -516,7 +516,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   The pairs the thread may run on, the pairs the domain rule refuses with
   the reason in words (`{harness, profile, reason}`), and the profile
   domains read for them. A plain thread (`plain?/1`) may run on every
-  mapped profile (ontic.domains.req.plain_thread_any_profile).
+  mapped profile (ontic.domains.req.plain_thread_any_profile). A pair names
+  the account its CLI is signed in with, and one with no login is refused.
   """
   @spec choices(t()) :: {[map()], [{atom(), String.t(), String.t()}], map()}
   def choices(%__MODULE__{kind: :chat} = thread) do
@@ -524,7 +525,8 @@ defmodule OnticWeb.ThreadLive.Thread do
       Repo.read_many([fn -> Domains.snapshot_loaded(thread.project) end, &in_use/0])
 
     host = Ontic.HostCatalog.snapshot()
-    known = used ++ Map.keys(snapshot.profiles)
+    here = for {harness, names} <- host.profiles, name <- names, do: {harness, name}
+    known = used ++ Map.keys(snapshot.profiles) ++ here
     plain? = plain?(thread)
 
     {pairs, refused} =
@@ -535,13 +537,23 @@ defmodule OnticWeb.ThreadLive.Thread do
           reduce: {[], []} do
         {pairs, refused} ->
           reason =
-            if plain?,
-              do: Domains.refusal(:plain, {harness, profile}),
-              else: Domains.snapshot_refusal(snapshot, {harness, profile})
+            cond do
+              Ontic.HostCatalog.signed_out?(host, harness, profile) -> Grid.signed_out(harness)
+              plain? -> Domains.refusal(:plain, {harness, profile})
+              true -> Domains.snapshot_refusal(snapshot, {harness, profile})
+            end
 
           case reason do
             nil ->
-              pair = %{harness: harness, profile: profile, label: pair_label(harness, profile)}
+              account = Ontic.HostCatalog.account(host, harness, profile)
+
+              pair = %{
+                harness: harness,
+                profile: profile,
+                label: pair_label(harness, profile),
+                account: account && account.name
+              }
+
               {[pair | pairs], refused}
 
             reason ->

@@ -68,6 +68,7 @@ defmodule OnticWeb.ThreadLive do
     Diagnose,
     Harness,
     Holds,
+    HostCatalog,
     Messages,
     Ontology,
     Repo,
@@ -4693,6 +4694,7 @@ defmodule OnticWeb.ThreadLive do
   defp start_failure(_socket, :not_resumable), do: nil
   defp start_failure(_socket, :deploy_verifying), do: nil
   defp start_failure(_socket, :quiet), do: nil
+  defp start_failure(_socket, {:unknown_profile, _harness, _name}), do: nil
 
   defp start_failure(%{assigns: %{thread: thread}} = socket, reason) do
     %{
@@ -4726,6 +4728,15 @@ defmodule OnticWeb.ThreadLive do
 
   defp refusal(_socket, :quiet),
     do: "Ontic is running for reading only, so no agent starts. Restart it normally first."
+
+  defp refusal(socket, {:unknown_profile, harness, name}) do
+    way_out =
+      if socket.assigns[:pairs] in [nil, []],
+        do: "In Settings, Profiles and models, choose Personal or Work for one it has.",
+        else: "Pick another one in the model menu."
+
+    "This machine has no #{harness_text(harness)} profile named #{name}. #{way_out}"
+  end
 
   defp refusal(%{assigns: %{thread: thread}}, :not_resumable) do
     words = "#{Thread.harness(thread)} can't resume this helper."
@@ -8874,6 +8885,13 @@ defmodule OnticWeb.ThreadLive do
     reason = session.end_reason
     at = Stamp.at(session.ended_at)
 
+    # The words of the end: a profile that never had a login did not lose it.
+    why =
+      if reason == :login_expired and
+           HostCatalog.signed_out?(HostCatalog.snapshot(), session.harness, session.profile),
+         do: :signed_out,
+         else: reason
+
     next =
       cond do
         Thread.resumable?(session) ->
@@ -8892,8 +8910,8 @@ defmodule OnticWeb.ThreadLive do
       session_id: session.id,
       reason: reason,
       at: session.ended_at,
-      title: ended_title(reason, harness, at),
-      detail: ended_detail(reason, session, failure),
+      title: ended_title(why, harness, at),
+      detail: ended_detail(why, session, failure),
       next: next,
       retryable?:
         reason in [:crashed, :quota, :login_expired] and thread != nil and thread.kind == :chat,
@@ -8948,6 +8966,12 @@ defmodule OnticWeb.ThreadLive do
   defp ended_title(:host_restarted, _harness, at), do: "Ontic restarted mid-turn #{at}"
   defp ended_title(:quota, harness, at), do: "#{harness} hit its quota #{at}"
   defp ended_title(:login_expired, harness, at), do: "#{harness}'s login expired #{at}"
+
+  defp ended_title(:signed_out, harness, _at), do: "#{harness} is not signed in on this machine"
+
+  defp ended_detail(:signed_out, session, _failure),
+    do:
+      "The #{session.profile} profile has no login here. Sign in to #{harness_text(session.harness)} on this machine, or run the turn on another profile below."
 
   defp ended_detail(:quota, %{reset_at: %DateTime{} = reset}, _failure),
     do: "The quota resets #{Stamp.at(reset)}."

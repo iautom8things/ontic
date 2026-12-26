@@ -105,6 +105,9 @@ decisions:
 - id: ontic.agents.seed_worker_template
   priority: must
   statement: "Seeds create `worker`, named Worker: kind worker_template, permission run_free, holding `shared.*`, with instructions to work directly in its Ontic worktree against the ticket's verification contract or ad-hoc brief (running targeted tests and fast static checks without forcing `/implement`), to apply `needs-owner` to a ticket that needs the owner, and on an ad-hoc brief (ontic.workers.prompt_workers) to end with what it did, what it verified and what is left, with no ticket to label or close. A deployed Worker template whose current instructions are still older unedited worker copy takes today's as one new version at the next seed run, once; one anyone changed keeps its own."
+- id: ontic.agents.profile_moves
+  priority: must
+  statement: "At boot, and after the owner maps a profile in Settings, `Ontic.Agents.ProfileMoves` moves every agent and thread off a profile this machine does not have, for each harness with exactly one profile here. A move needs the same domain on both profiles, or a personal project that shares its owner's work profiles, and passes the checks of any other save. It never maps a profile's domain. An agent or thread that may not move keeps its profile, and starting it names the profile this machine lacks. With no profile or more than one here, nothing moves."
 - id: ontic.agents.seed_project_manager_template
   priority: must
   statement: "Seeds create `project-manager`, named Project manager: kind worker_template, no project, permission run_free on Home and Work-only hosts and ask on starter hosts, holding `Ontic.Projects.Lead.tools/0` and the generic default PM charter (`Ontic.Projects.Lead.default_charter/0`) with `{{project}}`, `{{owner}}` and `{{review_label}}` placeholders and no owner name, host name or project name. It appears under Templates on /agents where the owner can edit its instructions and tools with versions and Restore; editing it changes every PM made afterwards and leaves PMs made before untouched. Saving `project-manager` with an unknown `{{...}}` placeholder is refused naming the placeholder and writes nothing; unknown placeholders are never rendered blank. On Home and Work-only hosts, a seed run upgrades any existing project PM still at version 1 with its original instructions and default review label (`Ontic.Projects.Lead.unedited_v1?/2`) to the rendered charter once as a new version; a PM anyone edited or restored keeps its text and a second boot writes nothing."
@@ -393,6 +396,7 @@ decisions:
     - ontic.agents.new_agent_inline_project
     - ontic.agents.skill_mount_pickers
     - ontic.agents.runs_on_domain_rule
+    - ontic.agents.profile_moves
     - ontic.agents.permission_picker
     - ontic.agents.harness_confirm_mid_turn
     - ontic.agents.agent_actor_holds

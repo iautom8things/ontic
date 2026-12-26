@@ -1518,7 +1518,8 @@ defmodule OnticWeb.InstancesComponents do
           domain: Domains.mapped_domain(domains, {harness, name}),
           disabled: Domains.disabled?(domains, {harness, name}),
           note: get_in(domains, [:settings, {harness, name}, :note]),
-          here?: name in installed
+          here?: name in installed,
+          account: Ontic.HostCatalog.account(host, harness, name)
         }
       end
 
@@ -1572,6 +1573,7 @@ defmodule OnticWeb.InstancesComponents do
         state:
           cond do
             row.disabled -> nil
+            row.account -> if(row.account.signed_in?, do: :signed_in, else: :signed_out)
             assigns.window && assigns.window.error -> :signed_out
             assigns.window -> :signed_in
             true -> nil
@@ -1605,8 +1607,10 @@ defmodule OnticWeb.InstancesComponents do
           id={@id <> "-state"}
           class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-graphite"
         >
-          <span :if={@state == :signed_out} id={@id <> "-signin"}>Not signed in on this Mac</span>
-          <span :if={@state == :signed_in} id={@id <> "-signin"}>Signed in</span>
+          <span :if={@state == :signed_out} id={@id <> "-signin"}>Not signed in</span>
+          <span :if={@state == :signed_in} id={@id <> "-signin"} class="min-w-0 wrap-anywhere">
+            Signed in{if @row.account && @row.account.name, do: " as #{@row.account.name}"}
+          </span>
           <.link
             :if={@state == :signed_in and @week}
             navigate={@usage_path}

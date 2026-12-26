@@ -1002,13 +1002,14 @@ decisions:
     Ontic.HostCatalog keeps what this machine has for agents in one ETS
     snapshot that readers take without a call to its process: the active
     profiles from Ontic.Runtime.Profiles.list/1 and profileless?/0, the
-    shared skills under dotfiles' llms/skills, found beside the
+    account of each (ontic.platform.profile_accounts), the shared skills under dotfiles' llms/skills, found beside the
     folder the Claude profile registry links to, with that folder's path
     (skills_root, kept when it can't be read), and the mcpd mounts in its
     released mounts.json with the disabled switch and the per-mount
     profile fences in its config.json. On starter hosts with an explicit
     registry it checks enabled harness executables and profile resolution
-    for doctor without launching a provider. It reads nothing else: no
+    for doctor, lists no profile of a CLI that is not installed, and counts a
+    harness whose profiles all have no login as not ready. It reads nothing else: no
     .claude.json, no mcpd token, and no write anywhere. A skill is a
     <name>/SKILL.md whose first 4 KiB open with frontmatter naming it; the
     scan skips dot folders, plugins, synced, root files and folders with no
@@ -1027,6 +1028,19 @@ decisions:
     starts until the stuck read returns, while Ontic.Ops.Disk reads such as
     the gate's symlink lookups keep answering. In tests each async test
     owner reads its own snapshot.
+- id: ontic.platform.profile_accounts
+  priority: must
+  stability: evolving
+  statement: >-
+    A catalog scan asks each profile's own CLI who is signed in (claude auth
+    status --json, Codex's account/read, agy usage --json) and never reads a
+    login file or sends a prompt. A signed-in answer holds for 30 minutes,
+    Check now asks all again, and a profile without a login is asked at every
+    scan. The pickers, the Runs on grid and Settings name the account beside
+    the profile. A profile whose CLI says it has no login reads "Not signed
+    in" and cannot be picked. A CLI that fails, answers late or gets its login
+    from the profile's own variables leaves the profile unknown and pickable,
+    and no launch is refused over it. The account never shows in /healthz.
 - id: ontic.platform.repo_board_project
   priority: must
   stability: evolving
@@ -1520,6 +1534,7 @@ decisions:
     - ontic.platform.watches_queue
     - ontic.platform.repo_catalog
     - ontic.platform.host_catalog
+    - ontic.platform.profile_accounts
     - ontic.platform.repo_board_project
     - ontic.platform.bounded_commands
     - ontic.platform.paths_single_source

@@ -74,7 +74,7 @@ defmodule OnticWeb.InstancesProfilesTest do
              "54%"
            )
 
-    assert has_element?(view, "##{profile_row(view, "k3")}-signin", "Not signed in on this Mac")
+    assert has_element?(view, "##{profile_row(view, "k3")}-signin", "Not signed in")
     assert has_element?(view, "#profiles-claude-missing", "Not on this Mac")
     assert has_element?(view, "#profiles-claude-missing [data-row-menu]", "personal")
 

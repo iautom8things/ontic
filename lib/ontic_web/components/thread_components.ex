@@ -930,6 +930,7 @@ defmodule OnticWeb.ThreadComponents do
           harness={p.harness}
           profile={p.profile}
           domain={Map.get(@profile_domains, {p.harness, p.profile}, :work)}
+          account={p.account}
         />
       </:item>
       <:note>Switching ends the live session.</:note>
@@ -989,8 +990,9 @@ defmodule OnticWeb.ThreadComponents do
     * Older versions (n), a `stay` item that turns the menu to a page of
       the older versions in place, with Back first;
     * Profile: every profile of this harness the thread may run on, each
-      as its tag, the current one checked, when there is more than one
-      (never for Antigravity); a pick keeps the model where that profile's
+      as its tag and the account it is signed in with, the current one
+      checked, when there is more than one or its account is known (never
+      for Antigravity); a pick keeps the model where that profile's
       catalog has it, else takes its default;
     * Other harnesses, each other harness this host runs (`harnesses`)
       that the thread may run on (`pairs`), with the model a move takes.
@@ -1036,7 +1038,7 @@ defmodule OnticWeb.ThreadComponents do
         runs: runs,
         current: current,
         older: older,
-        profiles: if(not active? or length(profiles) > 1, do: profiles, else: []),
+        profiles: if(not active? or worth_listing?(profiles), do: profiles, else: []),
         others: other_harnesses(runs, assigns.pairs, assigns.harnesses),
         note: model_note(refused, assigns.live, agent_name(assigns.thread))
       )
@@ -1135,6 +1137,13 @@ defmodule OnticWeb.ThreadComponents do
           domain={Map.get(@profile_domains, {@runs.harness, choice.profile})}
           class="whitespace-nowrap"
         />
+        <span
+          :if={choice.account}
+          class="max-w-64 min-w-0 truncate text-graphite"
+          title={choice.account}
+        >
+          {choice.account}
+        </span>
         <span :if={choice.left} class="ml-auto pl-3 whitespace-nowrap text-graphite tabular-nums">
           {choice.left}% left
         </span>
@@ -1148,6 +1157,13 @@ defmodule OnticWeb.ThreadComponents do
         <.harness_name harness={other.harness} />
         <span class="whitespace-nowrap text-graphite max-desk:min-w-0 max-desk:truncate">
           {other.words}
+        </span>
+        <span
+          :if={other.account}
+          class="max-w-64 min-w-0 truncate text-graphite"
+          title={other.account}
+        >
+          {other.account}
         </span>
       </:item>
       <:note :if={@note != []}>
@@ -1256,7 +1272,8 @@ defmodule OnticWeb.ThreadComponents do
         current: current,
         older: older,
         older_id: "composer-older-#{harness}-#{Base.encode16(profile || "", case: :lower)}",
-        profiles: if(harness != :antigravity and length(profiles) > 1, do: profiles, else: []),
+        profiles:
+          if(harness != :antigravity and worth_listing?(profiles), do: profiles, else: []),
         note: model_note(refused, assigns.live, agent_name(assigns.thread))
       )
 
@@ -1297,11 +1314,14 @@ defmodule OnticWeb.ThreadComponents do
             )
           }
         >
-          <.profile_tag
-            profile={choice.profile}
-            domain={Map.get(@profile_domains, {@harness, choice.profile})}
-            class="min-w-0 shrink! [&>span]:wrap-anywhere"
-          />
+          <span class="flex min-w-0 flex-wrap items-center gap-x-2">
+            <.profile_tag
+              profile={choice.profile}
+              domain={Map.get(@profile_domains, {@harness, choice.profile})}
+              class="min-w-0 shrink! [&>span]:wrap-anywhere"
+            />
+            <span :if={choice.account} class="font-normal text-graphite">{choice.account}</span>
+          </span>
           <span :if={choice.left != nil} class="shrink-0 font-normal text-ink-2 tabular-nums">
             {choice.left}% left
           </span>
@@ -1557,7 +1577,7 @@ defmodule OnticWeb.ThreadComponents do
 
         {why, [name]} ->
           if String.starts_with?(why, name <> " "),
-            do: why,
+            do: why <> " Choose Personal or Work for it in Settings, Profiles and models.",
             else: "#{name} can't run this thread. #{why}"
 
         {why, names} ->
@@ -1596,12 +1616,15 @@ defmodule OnticWeb.ThreadComponents do
       else: {current ++ [%{id: model, label: Models.label(model)}], older}
   end
 
+  # One profile is worth a line only for the account it runs on.
+  defp worth_listing?(profiles), do: length(profiles) > 1 or Enum.any?(profiles, & &1.account)
+
   # Each profile of the thread's harness it may run on, with the model a
   # move there takes: the thread's own when that profile's catalog has it,
   # else that profile's default.
   defp profile_choices(runs, pairs, headroom) do
     choices =
-      for %{harness: harness, profile: profile} <- pairs, harness == runs.harness do
+      for %{harness: harness, profile: profile} = pair <- pairs, harness == runs.harness do
         models = Models.models(harness, profile)
 
         model =
@@ -1610,7 +1633,13 @@ defmodule OnticWeb.ThreadComponents do
             else: List.first(models) || runs.model
 
         left = headroom && Map.get(headroom, profile)
-        %{profile: profile, value: "#{harness}:#{profile}:#{model}", left: left}
+
+        %{
+          profile: profile,
+          value: "#{harness}:#{profile}:#{model}",
+          left: left,
+          account: pair.account
+        }
       end
 
     if headroom, do: Enum.sort_by(choices, &(&1.left || -1), :desc), else: choices
@@ -1629,6 +1658,8 @@ defmodule OnticWeb.ThreadComponents do
       %{
         harness: harness,
         model: model,
+        account:
+          Enum.find_value(pairs, &({&1.harness, &1.profile} == {harness, profile} && &1.account)),
         # The name already leads the row: "Claude Opus", not "Claude Claude Opus".
         words: String.replace_prefix(Models.label(model), Models.name(harness) <> " ", ""),
         value: "#{harness}:#{profile}:#{model}"
@@ -1781,20 +1812,25 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc """
   A harness and profile pair as the picker draws it: the mark and name in
-  the harness's color, then the profile with its domain mark and tint. The
-  project page's New thread list draws the same.
+  the harness's color, then the profile with its domain mark and tint, then
+  the account it is signed in with. The project page's New thread list draws
+  the same.
   """
   attr :harness, :atom, required: true
   attr :profile, :string, required: true
   attr :domain, :atom, required: true
+  attr :account, :string, default: nil
 
   def pair(assigns) do
     assigns = assign(assigns, :tag, Thread.pair_tag(assigns.harness, assigns.profile))
 
     ~H"""
-    <span class="flex min-w-0 items-center gap-2">
+    <span class={["flex min-w-0 items-center gap-x-2", @account && "flex-wrap"]}>
       <.harness_name harness={@harness} />
       <.profile_tag :if={@tag} profile={@tag} domain={@domain} />
+      <span :if={@account} class="min-w-0 text-left font-normal wrap-anywhere text-graphite">
+        {@account}
+      </span>
     </span>
     """
   end
