@@ -156,7 +156,7 @@ const checks = [
     await composer.waitFor()
     must((await page.title()).includes("Fix duplicate"), "Another thread opened: " + await page.title())
   }},
-  {name: "palette finds a linked machine's thread first", known: "an exact name on another machine does not come first", async run({go, palette, rows}) {
+  {name: "palette finds a linked machine's thread first", async run({go, palette, rows}) {
     await go("/")
     await palette("Payments lead")
     await wait(3000)
@@ -198,7 +198,7 @@ const checks = [
     await key("Escape")
     must(await composer.inputValue() === "The key must stay the same and", "The text is gone")
   }},
-  {name: "palette offers no approval in an unrelated search", known: "Approve request stands first, and Down with Enter approves it", async run({ask, go, palette, rows}) {
+  {name: "palette offers no approval in an unrelated search", async run({ask, go, palette, rows}) {
     await ask({hold: "Checkout on narrow screens", command: "git push --force origin main"})
     await go("/")
     await palette("zebra crossing")
@@ -335,7 +335,7 @@ const checks = [
     await page.locator("#thread-more-toggle").tap()
     await page.getByText("Diff", {exact: true}).filter({visible: true}).first().waitFor({timeout: 3000})
   }},
-  {name: "phone answers a linked machine's question", size: "phone", known: "the linked thread shows no question", async run({other, page, go, threads}) {
+  {name: "phone answers a linked machine's question", size: "phone", async run({other, page, go, threads}) {
     await other({ask: "Restore test of the backup", question: "Delete the old backups?"})
     await go("/threads")
     await until(() => threads.filter({hasText: "Restore test"}).filter({hasText: "Waiting"}).count(), "The row does not wait", 20000)
