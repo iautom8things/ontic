@@ -88,7 +88,11 @@ defmodule OnticWeb.ThreadLive.Home do
   @handover_link_kinds [:handover, :digest]
   @tick to_timeout(minute: 1)
   @toast_for to_timeout(second: 8)
+  # Taps on a card that decide nothing.
+  @reads ~w(att_toggle att_open att_name att_combine att_combine_edit att_combine_cancel)
   @default_coalesce_ms if Mix.env() == :test, do: 0, else: 150
+  # How long an answered card keeps its place after the last answer.
+  @answered_for if Mix.env() == :test, do: 0, else: to_timeout(second: 2)
 
   @doc "Hooks home into a thread page. See the moduledoc."
   @spec attach(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
@@ -131,7 +135,10 @@ defmodule OnticWeb.ThreadLive.Home do
       home_group_by: :action,
       home_visit: nil,
       home_coalesce_timer: nil,
-      home_coalesce_dirty: nil
+      home_coalesce_dirty: nil,
+      home_answered: %{},
+      home_answered_until: nil,
+      home_order: []
     )
   end
 
@@ -287,6 +294,20 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
+  defp handle_info(
+         {:att_answered_over, last},
+         %{assigns: %{home_answered_until: last}} = socket
+       ) do
+    waiting = Map.reject(socket.assigns.home_answered, fn {_id, kept} -> kept.gone? end)
+
+    {:halt,
+     socket
+     |> assign(home_answered: waiting, home_answered_until: nil)
+     |> sync_waiting_stream()}
+  end
+
+  defp handle_info({:att_answered_over, _stale}, socket), do: {:halt, socket}
+
   defp handle_info({:shell_attention, _token}, %{assigns: %{home_on: true}} = socket),
     do: {:halt, coalesce_refresh(socket, :full)}
 
@@ -408,7 +429,12 @@ defmodule OnticWeb.ThreadLive.Home do
 
       case result do
         {:ok, {:ok, %{change_id: change_id}}} ->
-          {:halt, socket |> settled() |> sync_waiting_stream() |> toast("Approved.", change_id)}
+          {:halt,
+           socket
+           |> settled()
+           |> toast("Approved.", change_id)
+           |> label(id, "Approved.", change_id)
+           |> sync_waiting_stream()}
 
         {:ok, {:error, reason}} ->
           {:halt, socket |> sync_waiting_stream() |> put_flash(:error, message(reason))}
@@ -866,8 +892,21 @@ defmodule OnticWeb.ThreadLive.Home do
     rows =
       if focus, do: Enum.reject(state.rows, &MapSet.member?(focus.rows, &1.id)), else: state.rows
 
+    socket = keep_answered(socket, state)
+
+    kept =
+      for {_id, %{gone?: true}} = entry <- socket.assigns.home_answered,
+          into: %{},
+          do: spoken(entry, socket)
+
+    rows = with_kept(rows, kept, socket.assigns.home_order)
+
     group_by = lead[:group_by] || :action
-    row_projects = lead[:row_projects] || %{}
+
+    row_projects =
+      for {id, %{project: %{} = project}} <- kept,
+          into: lead[:row_projects] || %{},
+          do: {id, project}
 
     groups =
       rows
@@ -883,14 +922,124 @@ defmodule OnticWeb.ThreadLive.Home do
           group_key: group_key,
           group_label: group_label,
           group_index: g,
-          row_index: i
+          row_index: i,
+          answered: kept[row.id]
         }
       end
 
-    stream(socket, :home_waiting, items, reset: true)
+    socket
+    |> assign(
+      home_order: Enum.map(rows, & &1.id),
+      home_lead: Map.merge(lead, %{kept?: kept != %{}, row_projects: row_projects})
+    )
+    |> stream(:home_waiting, items, reset: true)
   end
 
   defp sync_waiting_stream(socket), do: socket
+
+  # An answered card stays where it was until two seconds after the last
+  # answer, so no other card's buttons move under the owner's thumb while they
+  # work down the list (ontic.attention.answered_stays). A tap notes the row as
+  # it reads then; once the row leaves the list, it is kept.
+  defp note_tap(%{assigns: %{home_on: true, attention: %Attention{rows: rows}}} = socket, params) do
+    row = answered_for() > 0 && Enum.find(rows, &tapped?(&1, params))
+
+    if row do
+      %{home_details: details, home_lead: lead} = socket.assigns
+
+      kept = %{
+        row: row,
+        details: Map.take(details, [row.id]),
+        project: lead && lead[:row_projects][row.id],
+        text: nil,
+        change_id: nil,
+        gone?: false
+      }
+
+      # The tap before this one has its answer by now, and the toast names it.
+      # Later the toast speaks for this tap alone.
+      socket
+      |> update(:home_answered, fn answered ->
+        answered |> Map.new(&spoken(&1, socket)) |> Map.put(row.id, kept)
+      end)
+      |> Phoenix.LiveView.clear_flash(:info)
+    else
+      socket
+    end
+  end
+
+  defp note_tap(socket, _params), do: socket
+
+  defp tapped?(%Row{id: id}, %{"row" => id}), do: true
+  defp tapped?(%Row{data: %{hold: %{id: id}}}, %{"hold" => id}), do: true
+  defp tapped?(%Row{data: %{hold: %{ref: ref}}}, %{"hold" => ref}), do: true
+  defp tapped?(_row, _params), do: false
+
+  defp spoken({id, %{text: nil} = kept}, socket),
+    do: {id, %{kept | text: Phoenix.Flash.get(socket.assigns.flash, :info) || "Settled."}}
+
+  defp spoken(entry, _socket), do: entry
+
+  defp label(%{assigns: %{home_answered: answered}} = socket, id, text, change_id \\ nil) do
+    case answered do
+      %{^id => kept} ->
+        kept = %{kept | text: text, change_id: change_id}
+        assign(socket, home_answered: %{answered | id => kept})
+
+      _ ->
+        socket
+    end
+  end
+
+  defp keep_answered(%{assigns: %{home_answered: answered}} = socket, _state)
+       when answered == %{},
+       do: socket
+
+  defp keep_answered(%{assigns: %{home_answered: answered}} = socket, state) do
+    open = MapSet.new(state.rows, & &1.id)
+
+    # Undo brought a kept row back.
+    answered = Map.reject(answered, fn {id, kept} -> kept.gone? and id in open end)
+    new = for {id, kept} <- answered, not kept.gone?, id not in open, do: id
+
+    answered = Enum.reduce(new, answered, &put_in(&2, [&1, :gone?], true))
+
+    socket = assign(socket, home_answered: answered)
+
+    if new == [] do
+      socket
+    else
+      last = make_ref()
+      Process.send_after(self(), {:att_answered_over, last}, answered_for())
+      assign(socket, home_answered_until: last)
+    end
+  end
+
+  # Each kept row goes back in front of the row that followed it.
+  defp with_kept(rows, kept, _order) when kept == %{}, do: rows
+
+  defp with_kept(rows, kept, order) do
+    {rows, _after} =
+      order
+      |> Enum.reverse()
+      |> Enum.reduce({rows, []}, fn id, {rows, following} ->
+        rows =
+          case kept do
+            %{^id => %{row: row}} ->
+              at = Enum.find_index(rows, &(&1.id in following)) || length(rows)
+              List.insert_at(rows, at, row)
+
+            _ ->
+              rows
+          end
+
+        {rows, [id | following]}
+      end)
+
+    rows
+  end
+
+  defp answered_for, do: Ontic.Env.get(:home_answered_ms, @answered_for)
 
   defp visible_rows(rows, limit, group_by, row_projects) do
     rows
@@ -1162,8 +1311,25 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp handle_event("att_" <> _ = event, params, socket) do
     before = Attention.row(socket.assigns.attention, params["row"] || "")
-    {:halt, event |> tap(params, socket) |> refocus(before) |> sync_waiting_stream()}
+    toast = socket.assigns.home_toast
+    socket = if event in @reads, do: socket, else: note_tap(socket, params)
+    socket = event |> tap(params, socket) |> refocus(before)
+
+    socket =
+      case socket.assigns.home_toast do
+        %{text: text, change_id: change_id} = new when new != toast and before != nil ->
+          label(socket, before.id, text, change_id)
+
+        _ ->
+          socket
+      end
+
+    {:halt, sync_waiting_stream(socket)}
   end
+
+  # The thread page takes the taps on a call's own object.
+  defp handle_event(_event, %{"hold" => _} = params, socket),
+    do: {:cont, note_tap(socket, params)}
 
   defp handle_event(_event, _params, socket), do: {:cont, socket}
 
@@ -1892,6 +2058,7 @@ defmodule OnticWeb.ThreadLive.Home do
         socket
         |> update(:home_names, &Map.delete(&1, id))
         |> decision_state(id, :settled)
+        |> label(id, remote_text(decision, instance))
         |> put_flash(:info, remote_text(decision, instance))
 
       {:error, :short_name} ->
@@ -2324,7 +2491,7 @@ defmodule OnticWeb.ThreadLive.Home do
         </.failure>
       </div>
       <section
-        :if={@lead && @rows == [] && @hidden == 0}
+        :if={@lead && @rows == [] && @hidden == 0 && !@lead[:kept?]}
         id="home-empty"
         class="flex flex-col items-center gap-3 px-6 pt-10 pb-4 text-center"
       >
@@ -2337,7 +2504,8 @@ defmodule OnticWeb.ThreadLive.Home do
       <div
         :if={
           @lead &&
-            (@rows != [] or @failing != [] or @peers_down != [] or is_map(@lead.backlog) or
+            (@rows != [] or @lead[:kept?] or @failing != [] or @peers_down != [] or
+               is_map(@lead.backlog) or
                @lead.uncited != [])
         }
         class="relative flex min-w-0 items-start gap-3"
@@ -2353,7 +2521,7 @@ defmodule OnticWeb.ThreadLive.Home do
             <span class="text-ink-2">{things(@waits)}.</span>
           </p>
           <.index
-            :if={@rows != []}
+            :if={@rows != [] or @lead[:kept?]}
             decisions={@lead[:decisions] || %{}}
             approving={@approving}
             groups={@groups}
@@ -2557,6 +2725,16 @@ defmodule OnticWeb.ThreadLive.Home do
       <.row_menus id="waiting-menus" rows="#waiting-index > [id^=waiting-row-]">
         <script :type={Phoenix.LiveView.ColocatedHook} name=".RemoteDecision">
           export default {
+            // The cards move up as answered ones leave. A tap already on its
+            // way was meant for what stood there before, so it does nothing.
+            updated() {
+              const was = this.kept || 0
+              this.kept = this.el.querySelectorAll("[data-answered]").length
+              if (this.kept >= was) return
+              clearTimeout(this.still)
+              this.js().setAttribute(this.el, "inert", "")
+              this.still = setTimeout(() => this.js().removeAttribute(this.el, "inert"), 400)
+            },
             mounted() {
               this.el.addEventListener("phx:push", ({target, detail}) => {
                 if (!["att_remote", "att_approve", "att_deny", "att_thumbs"].includes(detail.event)) return
@@ -2586,9 +2764,10 @@ defmodule OnticWeb.ThreadLive.Home do
             data-peer-row={item.row.source == :peer}
             data-group={item.group_key}
             data-kind={item.row.kind}
-            data-open={to_string(in_place?(item.row, @open, @details))}
+            data-answered={item.answered != nil}
+            data-open={to_string(in_place?(item.row, @open, details_of(item, @details)))}
             class={[
-              "flex min-w-0 scroll-mt-24 flex-col rounded-md px-2 max-desk:px-0",
+              "relative flex min-w-0 scroll-mt-24 flex-col rounded-md px-2 max-desk:px-0",
               item.group_index > 0 && item.row_index == 0 && "mt-1 border-t border-line pt-2"
             ]}
           >
@@ -2598,21 +2777,25 @@ defmodule OnticWeb.ThreadLive.Home do
             >
               {item.group_label}
             </span>
-            <div class={[
-              "flex min-w-0 gap-2.5",
-              if(in_place?(item.row, @open, @details),
-                do: "items-start py-1.5",
-                else: "min-h-(--o-row) items-center py-1"
-              )
-            ]}>
+            <div
+              inert={item.answered != nil}
+              class={[
+                "flex min-w-0 gap-2.5",
+                item.answered && "[&_[data-intent]]:invisible [&_[data-lamp]]:invisible",
+                if(in_place?(item.row, @open, details_of(item, @details)),
+                  do: "items-start py-1.5",
+                  else: "min-h-(--o-row) items-center py-1"
+                )
+              ]}
+            >
               <span class={[
                 "w-24 shrink-0 truncate text-meta font-semibold text-graphite max-desk:hidden",
                 item.row_index > 0 && "invisible",
-                in_place?(item.row, @open, @details) && "pt-3"
+                in_place?(item.row, @open, details_of(item, @details)) && "pt-3"
               ]}>
                 {item.group_label}
               </span>
-              <%= if in_place?(item.row, @open, @details) do %>
+              <%= if in_place?(item.row, @open, details_of(item, @details)) do %>
                 <div class="min-w-0 flex-1">
                   <.home_object
                     row={item.row}
@@ -2621,7 +2804,7 @@ defmodule OnticWeb.ThreadLive.Home do
                         do: :sending,
                         else: @decisions[item.row.id]
                     }
-                    detail={row_detail(item.row, @details, @retries)}
+                    detail={row_detail(item.row, details_of(item, @details), @retries)}
                     project={
                       if(@group_by == :action, do: row_project_name(@row_projects, item.row.id))
                     }
@@ -2634,17 +2817,27 @@ defmodule OnticWeb.ThreadLive.Home do
                 </div>
               <% else %>
                 <.row_who who={item.row.who} />
-                <.row_open row={item.row} path={row_path(item.row, @details)} wide_end={@wide_end} />
+                <.row_open
+                  row={item.row}
+                  path={row_path(item.row, details_of(item, @details))}
+                  wide_end={@wide_end}
+                />
                 <.row_action
                   :if={item.row.action}
                   row={item.row}
                   down={Attention.down?(@attention, item.row) or locked?(@decisions[item.row.id])}
-                  detail={row_detail(item.row, @details, @retries)}
+                  detail={row_detail(item.row, details_of(item, @details), @retries)}
                   class={@wide_end && "min-w-11 sm:min-w-32"}
                 />
               <% end %>
               <.row_menu_button id={"waiting-more-" <> item.row.id} class="desk:hidden" />
             </div>
+            <.answered
+              :if={item.answered}
+              id={dom_id <> "-answered"}
+              answered={item.answered}
+              card?={in_place?(item.row, @open, details_of(item, @details))}
+            />
           </li>
         </ul>
         <ul
@@ -2723,6 +2916,43 @@ defmodule OnticWeb.ThreadLive.Home do
       </.row_menus>
       <.page_more list="waiting" noun="item" remaining={@remaining} />
     </section>
+    """
+  end
+
+  defp details_of(%{answered: %{details: details}}, _details), do: details
+  defp details_of(_item, details), do: details
+
+  # What became of an answered card, in the place of its buttons. Undo shows
+  # only for what the server can reverse.
+  attr :id, :string, required: true
+  attr :answered, :map, required: true
+  attr :card?, :boolean, required: true, doc: "whether the row shows its whole card"
+
+  defp answered(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class={[
+        "absolute flex items-center gap-2 bg-raised text-body font-semibold text-ink",
+        if(@card?,
+          do: "right-16 bottom-4 left-4 desk:right-6 desk:left-auto",
+          else: "inset-y-0 right-0 pl-2 max-desk:bg-canvas desk:right-2"
+        )
+      ]}
+    >
+      <.icon name="hero-check-circle-mini" class="size-4.5 shrink-0 text-icon" />
+      <span class="min-w-0 flex-1 wrap-anywhere">{@answered.text}</span>
+      <.button
+        :if={@answered.change_id}
+        id={@id <> "-undo"}
+        type="button"
+        intent={:recovery}
+        phx-click="att_undo"
+        phx-value-change={@answered.change_id}
+      >
+        Undo
+      </.button>
+    </div>
     """
   end
 

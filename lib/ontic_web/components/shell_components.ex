@@ -1478,7 +1478,7 @@ defmodule OnticWeb.ShellComponents do
         document.querySelector(overlay + ', dialog[open], [role=dialog]:not([data-state=closed], [hidden], [aria-hidden=true])')
       const panel = "#fact-panel, #evidence-drawer, #ticket-panel, #ticket-drawer"
       const focusedObject = "[id^='object-'], [data-att-object], [data-hold], .o-sheet, article"
-      const waitingRows = "#waiting-index > li[id^='waiting-row-']"
+      const waitingRows = "#waiting-index > li[id^='waiting-row-']:not([data-answered])"
       // What a can reach. A reversible or secondary control, or one the
       // server marks data-key-approve (a thumbs up that Undo reverses),
       // clicks; a call they can't undo takes focus, so Enter decides.
