@@ -1880,16 +1880,11 @@ defmodule OnticWeb.ShellComponents do
           const query = palette.querySelector("#palette-query")
           if (key === "Enter" && document.activeElement !== query) return false
           const content = palette.querySelector("#palette-content")
-          const synced = query.value.trim() === (content?.dataset.query || "")
-          const selector = synced
-            ? "[data-palette-row]"
-            : "#palette-places [data-palette-row], #palette-local-threads [data-palette-row], #palette-actions [data-palette-row][data-local-hit]"
-          const rows = pick(palette, selector)
+          const rows = content?.paletteRows?.() || []
           if (!rows.length) return true
           const at = rows.findIndex(row => row.getAttribute("aria-selected") === "true")
           if (key === "Enter") {
-            const targetRow = at >= 0 ? rows[at] : (!synced ? rows[0] : null)
-            if (targetRow) this.click(targetRow.querySelector("a, button"))
+            if (at >= 0) this.click(rows[at].querySelector("a, button"))
           } else {
             const next = key === "ArrowDown"
               ? (at + 1) % rows.length

@@ -126,7 +126,9 @@ defmodule Ontic.Fleet.RemoteTest do
              Remote.projects()
 
     assert %{threads: [_], workers: [], projects: [_]} = Remote.search("tri")
-    assert %{threads: [], workers: [_], projects: []} = Remote.search("tunnel")
+    # A worker's agent holds its thread, so it is listed once, by its ticket's title.
+    assert %{threads: [%{label: "Fix the tunnel"}], workers: [], projects: []} =
+             Remote.search("tunnel")
 
     refute Remote.in_focus?(:work, :personal)
     assert Remote.in_focus?(nil, :personal)

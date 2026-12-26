@@ -76,7 +76,8 @@ defmodule OnticWeb.PaletteTest do
 
     assert has_element?(view, "#page-search[aria-controls=palette]")
     assert has_element?(view, "#palette-cancel[type=button]", "Cancel")
-    assert has_element?(view, "#palette-error-message", "Search failed.")
+    assert has_element?(view, "#palette-missing", "Part of the search failed")
+    assert has_element?(view, "#palette-missing #palette-retry", "Retry")
     assert has_element?(view, "#palette-places-0")
     assert has_element?(view, "#palette-actions a", "Start a worker")
     refute has_element?(view, "#palette-approve")
@@ -179,8 +180,8 @@ defmodule OnticWeb.PaletteTest do
     palette_hook =
       OnticWeb.HookSource.read!("lib/ontic_web/components/palette_components.ex", ".Palette")
 
-    assert palette_hook =~ "filterRailThreads(q, synced)"
-    assert palette_hook =~ ~s|data-local-hit|
+    assert palette_hook =~ "filterRailThreads(q)"
+    assert palette_hook =~ "data-first"
   end
 
   @tag spec: "ontic.web.shell.req.merged_wording"
@@ -234,7 +235,7 @@ defmodule OnticWeb.PaletteTest do
   end
 
   @tag spec: ["ontic.web.shell.req.palette_repos", "ontic.ontology.req.search_unopened_repos"]
-  test "a local repo lists under Projects after tracked projects and opens its preview without writing",
+  test "a local repo lists under Projects, the exact name first, and opens its preview without writing",
        %{conn: conn} do
     entry = catalog!("acme/kangaroo", "kangaroo", DateTime.utc_now())
     {:ok, _} = Projects.create(:owner, %{name: "Kangaroo board", domain: :personal})
@@ -242,21 +243,21 @@ defmodule OnticWeb.PaletteTest do
     {:ok, view, _html} = live(conn, ~p"/instances")
     search_palette(view, "kangaroo")
 
-    assert has_element?(view, "#palette-projects-0", "Kangaroo board")
-    refute has_element?(view, "#palette-projects-0 [data-domain]")
-    assert has_element?(view, "#palette-projects-0 svg[data-kind=project]")
+    assert has_element?(view, "#palette-projects-1", "Kangaroo board")
+    refute has_element?(view, "#palette-projects-1 [data-domain]")
+    assert has_element?(view, "#palette-projects-1 svg[data-kind=project]")
 
     href = "/projects?" <> URI.encode_query(%{repo: entry.repo_key})
-    assert has_element?(view, ~s(#palette-projects-1 a[href="#{href}"]), "kangaroo")
-    assert has_element?(view, "#palette-projects-1 [data-domain=personal]")
-    assert has_element?(view, "#palette-projects-1 svg[data-kind=ticket]")
-    assert has_element?(view, "#palette-projects-1", "Repo")
+    assert has_element?(view, ~s(#palette-projects-0 a[href="#{href}"]), "kangaroo")
+    assert has_element?(view, "#palette-projects-0 [data-domain=personal]")
+    assert has_element?(view, "#palette-projects-0 svg[data-kind=ticket]")
+    assert has_element?(view, "#palette-projects-0", "Repo")
 
     before = rows_written()
 
     {:ok, sheet, _html} =
       view
-      |> element("#palette-projects-1 a")
+      |> element("#palette-projects-0 a")
       |> render_click()
       |> follow_redirect(conn, href)
 
@@ -348,6 +349,61 @@ defmodule OnticWeb.PaletteTest do
     refute has_element?(view, "#palette-more-sessions")
     search_palette(view, "Triage")
     refute has_element?(view, "#palette-sessions-5")
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_ranking"
+  test "an exact name leads whatever its machine, and boards that fail are one line with no id",
+       %{
+         conn: conn
+       } do
+    ToolsHelpers.seed!()
+    Ontic.FleetStub.use_stub!()
+    snapshot = Ontic.FleetStub.snapshot()
+
+    agents = [
+      %{"slug" => "far", "name" => "Triage", "presence" => "idle"},
+      %{"slug" => "farther", "name" => "Old triage notes", "presence" => "idle"}
+    ]
+
+    Ontic.FleetStub.peer!("annex", %{
+      status: :online,
+      snapshot: %{snapshot | "agents" => agents},
+      last_seen_at: DateTime.utc_now()
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    search_palette(view, "triage")
+
+    doc = view |> element("#palette-group-threads") |> render() |> LazyHTML.from_fragment()
+    labels = doc |> LazyHTML.query("[data-palette-row]") |> LazyHTML.attribute("data-label")
+    assert ["Triage", "Triage PM" | _] = labels
+    assert List.last(labels) == "Old triage notes"
+
+    assert has_element?(
+             view,
+             "#palette-group-threads a[href='/instances/annex/chat/far']",
+             "annex"
+           )
+
+    boards =
+      for name <- ["0f3a9c21", "Garden", "Orchard", "Kiln"],
+          do: %{name: name, slug: name, path: "/b/" <> name}
+
+    html =
+      render_component(&PaletteComponents.render/1,
+        id: "palette-content",
+        query: "x",
+        ctx: nil,
+        myself: nil,
+        expanded: MapSet.new(),
+        pending: [],
+        results: %{names: {[{"Tickets", []}], boards}}
+      )
+
+    doc = LazyHTML.from_fragment(html)
+    line = doc |> LazyHTML.query("#palette-missing > span") |> LazyHTML.text()
+    assert line == "Tickets from Garden, Orchard and 2 more could not be read."
+    refute html =~ "0f3a9c21"
   end
 
   defp search_palette(view, query) do

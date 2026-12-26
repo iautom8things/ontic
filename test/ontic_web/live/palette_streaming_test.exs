@@ -63,7 +63,7 @@ defmodule OnticWeb.PaletteStreamingTest do
         pending: [:transcripts],
         results: %{
           transcripts: {found, []},
-          threads: {[{"Threads", [%{label: "Poller fix", path: "/chat/x"}]}], []}
+          names: {[{"Threads", [%{label: "Poller fix", path: "/chat/x"}]}], []}
         }
       )
 
@@ -72,7 +72,7 @@ defmodule OnticWeb.PaletteStreamingTest do
     assert doc
            |> LazyHTML.query("#palette-options h3")
            |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim())) ==
-             ["Places", "Threads", "Transcripts", "Actions"]
+             ["On this page", "Places", "Threads", "Transcripts", "Actions"]
 
     assert doc |> LazyHTML.query("#palette-searching[role=status]") |> LazyHTML.text() =~
              "Searching transcripts"

@@ -70,6 +70,47 @@ defmodule Ontic.Search do
     end
   end
 
+  @doc """
+  How well `name` answers `query`, best first: 0 the name itself, 1 its
+  start, 2 the start of a word, 3 inside a word, 4 found by other text or a
+  near spelling.
+  """
+  @spec rank(String.t() | nil, String.t()) :: 0..4
+  def rank(nil, _query), do: 4
+
+  def rank(name, query) do
+    name = name |> String.trim() |> String.downcase()
+    query = query |> String.trim() |> String.downcase()
+
+    cond do
+      name == query -> 0
+      String.starts_with?(name, query) -> 1
+      String.contains?(name, " " <> query) -> 2
+      String.contains?(name, query) -> 3
+      true -> 4
+    end
+  end
+
+  @doc "When each thread and each agent's own chat was last used, by its id."
+  @spec used_at([Ecto.UUID.t()], [Ecto.UUID.t()]) :: %{Ecto.UUID.t() => DateTime.t()}
+  def used_at(thread_ids, agent_ids) do
+    threads =
+      from s in Session,
+        where: s.thread_id in ^thread_ids,
+        group_by: s.thread_id,
+        select: {s.thread_id, max(s.inserted_at), max(s.last_visit_at)}
+
+    chats =
+      from s in Session,
+        where: s.agent_id in ^agent_ids and is_nil(s.thread_id),
+        group_by: s.agent_id,
+        select: {s.agent_id, max(s.inserted_at), max(s.last_visit_at)}
+
+    for {id, started, visited} <- Repo.all(threads) ++ Repo.all(chats), into: %{} do
+      {id, Enum.max([started, visited || started], DateTime)}
+    end
+  end
+
   defp group(:threads, text, limit) do
     agents = chat_agents(text, limit)
     project_threads = project_threads(text, limit)

@@ -1079,6 +1079,10 @@ defmodule OnticWeb.Live.Shell do
   @spec new_thread_event() :: String.t()
   def new_thread_event, do: @new_thread
 
+  @doc "Starts a thread of its own, as New thread does, for Cmd K's New thread here."
+  @spec start_thread(Phoenix.LiveView.Socket.t()) :: {:halt, Phoenix.LiveView.Socket.t()}
+  def start_thread(socket), do: handle_event(@new_thread, %{}, socket)
+
   defp ledger_changed({:ledger_changed, %{tables: tables}}, socket) do
     socket =
       if "profile_domains" in tables and
