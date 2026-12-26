@@ -62,7 +62,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Store
   alias Ontic.Runtime.Inbox
-  alias OnticWeb.ThreadComponents
+  alias OnticWeb.{QuickAct, ThreadComponents}
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.{Entries, Kept, RemoteUsage, Thread}
 
@@ -1283,6 +1283,13 @@ defmodule OnticWeb.ThreadLive.Remote do
               error={@remote.error}
               waiting={@waiting}
             >
+              <:question>
+                <QuickAct.question_line
+                  attention={@attention}
+                  focus={@domain_focus}
+                  shown={Enum.map(@holds, & &1.id)}
+                />
+              </:question>
               <:above_card>
                 <p
                   :if={@running && @remote.thread[:switching]}

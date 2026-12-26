@@ -99,6 +99,7 @@ defmodule OnticWeb.ThreadLive do
     Markdown,
     ObjectComponents,
     PartComponents,
+    QuickAct,
     SessionLive,
     ShellComponents,
     ThreadComponents,
@@ -10846,6 +10847,14 @@ defmodule OnticWeb.ThreadLive do
               collapse_on_scroll
               slash
             >
+              <:question>
+                <QuickAct.question_line
+                  attention={@attention}
+                  focus={@domain_focus}
+                  path={"/chat/" <> @slug}
+                  shown={Enum.map(ThreadGuard.delegated_holds(@delegated_workers), & &1.id)}
+                />
+              </:question>
               <:above_card>
                 <p
                   :if={@switching && @session}

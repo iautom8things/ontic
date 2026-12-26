@@ -310,10 +310,17 @@ const checks = [
     must(await composer.inputValue() === "Half a thought", "The text changed")
     must(await composer.evaluate(el => el === document.activeElement), "The field lost the focus")
   }},
-  {name: "a question from another agent shows in the open thread", known: "only a number in the sidebar changes", async run({ask, page, open}) {
+  {name: "a question from another agent shows in the open thread", async run({ask, page, open, composer}) {
     await open("Fix duplicate invoice emails")
+    await composer.fill("Half a thought")
     await ask({ask: "Checkout on narrow screens", question: "How long do we retry?"})
-    await page.locator("#main, #toasts").getByText("How long do we retry?").first().waitFor({timeout: 5000})
+    const line = page.locator("#question-line [data-question]:visible")
+    await line.filter({hasText: "How long do we retry?"}).waitFor({timeout: 5000})
+    await line.getByRole("button", {name: /Answer/}).click()
+    await page.locator("#shell-quick-act-sheet").getByRole("button", {name: "One day"}).click()
+    await page.locator("#shell-quick-act-sheet").waitFor({state: "detached"})
+    must(await composer.inputValue() === "Half a thought", "The text changed")
+    await until(() => composer.evaluate(el => el === document.activeElement), "The field did not get the focus back", 2000)
   }},
   {name: "running threads show without a tap", async run({go, threads}) {
     await go("/")

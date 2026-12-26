@@ -8113,6 +8113,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :collapse_on_scroll, :boolean, default: false
   attr :session, :map, default: nil
   attr :live, :boolean, default: false
+  slot :question, doc: "what another agent asks; unlike `above_card` it stays while they type"
   slot :above_card
 
   attr :size, :atom, default: :full, values: [:full, :compact]
@@ -8524,6 +8525,7 @@ defmodule OnticWeb.ThreadComponents do
             </span>
           </div>
         </template>
+        {render_slot(@question)}
         <%!-- On the phone what stands above the card (the workers) leads the
              dock, so the attachments sit right on the card they go with. --%>
         <div :if={@above_card != []} id="composer-above" class="min-w-0 max-desk:-order-1">
