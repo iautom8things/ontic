@@ -92,7 +92,7 @@ decisions:
   statement: "`OnticWeb.WorktreeComponents.badge/1` draws a worktree's branch or folder name in mono after the branch glyph, on existing tokens only, wrapping rather than scrolling on the phone; Cmd K's thread and worker results and the Worktrees tab use it."
 - id: ontic.worktrees.search
   priority: must
-  statement: "Cmd K (`Ontic.Search.search/2`) matches a project thread on its worktree branch and a worker on its worktree's folder name, from their rows in Postgres and never from disk. The palette shows the branch's badge on those rows, never a folder name: a thread's `worktree_branch`, and a worker's ticket ref, the branch `Ontic.Workers` makes, while its worktree is there and its title is not the ref already."
+  statement: "Cmd K (`Ontic.Search.search/2`) matches a project thread on its worktree branch and a worker on its worktree's folder name, from their rows in Postgres and never from disk. The palette shows the branch's badge on those rows, never a folder name: a thread's `worktree_branch`, and a worker's ticket ref, the branch `Ontic.Workers` makes, while its worktree is there, its title is not the ref already and it did not end a day ago or more."
 ```
 
 ```spec-scenarios

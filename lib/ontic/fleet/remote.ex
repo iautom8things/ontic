@@ -1153,7 +1153,8 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   The peers' agents, workers and projects whose name, title, ref or slug
-  holds `text`, at most `limit` in each group, from the snapshots alone.
+  holds `text`, at most `limit` in each group, from the snapshots alone. A
+  worker that ended a day ago or more is `old`.
   """
   @spec search(String.t(), pos_integer(), [map()]) :: %{
           threads: [item()],
@@ -1167,10 +1168,14 @@ defmodule Ontic.Fleet.Remote do
       Enum.any?(fields, &(is_binary(&1) and String.contains?(String.downcase(&1), q)))
     end
 
-    # The best name first and then the last used, before the limit cuts.
-    best = fn items, name, used ->
+    # The best name first and then the last used, before the limit cuts. A
+    # worker that ended a day ago or more comes last, unless it is named exactly.
+    best = fn items, names, used ->
       items
-      |> Enum.sort_by(&{Ontic.Search.rank(name.(&1), q), -unix(used.(&1))})
+      |> Enum.sort_by(fn item ->
+        rank = item |> names.() |> Enum.map(&Ontic.Search.rank(&1, q)) |> Enum.min()
+        {item[:old] == true and rank > 0, rank, -unix(used.(item))}
+      end)
       |> Enum.take(limit)
     end
 
@@ -1182,13 +1187,14 @@ defmodule Ontic.Fleet.Remote do
       |> workers()
       |> Enum.filter(&hit?.([&1.title, &1.ref]))
       |> Enum.reject(&MapSet.member?(listed, {&1.instance, &1.ref}))
+      |> Enum.map(&Map.put(&1, :old, &1.state not in @live_states and Ontic.Search.old?(&1.at)))
 
     projects = peers |> projects() |> Enum.filter(&hit?.([&1.slug]))
 
     %{
-      threads: best.(threads, & &1.label, & &1.last_active_at),
-      workers: best.(workers, & &1.title, & &1.at),
-      projects: best.(projects, & &1.slug, fn _project -> nil end)
+      threads: best.(threads, &[&1.label], & &1.last_active_at),
+      workers: best.(workers, &[&1.title, &1.ref], & &1.at),
+      projects: best.(projects, &[&1.slug], fn _project -> nil end)
     }
   end
 

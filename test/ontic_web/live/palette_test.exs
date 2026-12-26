@@ -442,6 +442,70 @@ defmodule OnticWeb.PaletteTest do
     refute LazyHTML.text(row) =~ project.id
   end
 
+  @tag spec: "ontic.web.shell.req.palette_ranking"
+  test "workers that ended a day ago or more come last with a readable name, unless named exactly",
+       %{conn: conn} do
+    seeded = ToolsHelpers.seed!()
+    now = DateTime.utc_now()
+    long_ago = DateTime.add(now, -20, :day)
+
+    worker = fn ref, title, at ->
+      {:ok, _} =
+        Ledger.transact(:owner, "Add a worker for the test", fn _change ->
+          {:ok,
+           Repo.insert!(%Worker{
+             ticket_ref: ref,
+             title: title,
+             board: "triage",
+             repo: "owner/repo",
+             status: :started,
+             worktree: "/w/" <> ref,
+             started_at: at
+           })}
+        end)
+    end
+
+    worker.("adhoc-kiln-check-3f2a", nil, long_ago)
+    worker.("kln-1", "Kiln", long_ago)
+    worker.("kln-2", "Kiln door", long_ago)
+    worker.("kln-3", "Kiln lamp", now)
+    # Started long ago, and its session is still open.
+    worker.("kln-4", "Kiln fan", long_ago)
+    ToolsHelpers.session!(seeded.pm, %{kind: :worker, ticket_ref: "kln-4", status: :idle})
+    {:ok, _} = Ontic.Threads.create_standalone(%{title: "Clean the kiln"})
+
+    Ontic.FleetStub.use_stub!()
+
+    far = fn ref, title, state, at ->
+      %{"ref" => ref, "title" => title, "state" => state, "at" => DateTime.to_iso8601(at)}
+    end
+
+    old = for n <- 1..6, do: far.("far-#{n}", "Kiln far #{n}", "merged", long_ago)
+    live = far.("far-9", "Heat the kiln", "running", long_ago)
+
+    Ontic.FleetStub.peer!("annex", %{
+      status: :online,
+      snapshot: %{Ontic.FleetStub.snapshot() | "workers" => old ++ [live]},
+      last_seen_at: now
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    search_palette(view, "kiln")
+
+    doc = view |> element("#palette-group-threads") |> render() |> LazyHTML.from_fragment()
+    labels = doc |> LazyHTML.query("[data-palette-row]") |> LazyHTML.attribute("data-label")
+    {first, last} = Enum.split(labels, 5)
+
+    assert hd(first) == "Kiln"
+
+    assert Enum.sort(first) ==
+             ["Clean the kiln", "Heat the kiln", "Kiln", "Kiln fan", "Kiln lamp"]
+
+    assert "Kiln check" in last and "Kiln door" in last and "Kiln far 1" in last
+    assert has_element?(view, "#palette-group-threads [data-worktree='kln-3']")
+    refute has_element?(view, "#palette-group-threads [data-worktree='kln-2']")
+  end
+
   defp search_palette(view, query) do
     view |> form("#palette-form", %{"q" => query}) |> render_change()
     render_async(view)

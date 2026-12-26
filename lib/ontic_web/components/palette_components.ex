@@ -325,11 +325,12 @@ defmodule OnticWeb.PaletteComponents do
     keys = groups |> Enum.flat_map(&elem(&1, 1)) |> Enum.uniq()
     visible = focused_matches(search, query, keys, focus, size, fleet_size, 1)
     used = used_at(visible)
+    old = Search.old_workers(for %Worker{} = worker <- visible[:threads] || [], do: worker)
 
     found =
       for {label, keys} <- groups do
         pages = for key <- keys, do: page(key, label, visible, query, focus, size, fleet_size)
-        rows = pages |> Enum.flat_map(&elem(&1, 0)) |> best_first(label, query, used)
+        rows = pages |> Enum.flat_map(&elem(&1, 0)) |> best_first(label, query, used, old)
         {label, with_more(rows, label, size, Enum.any?(pages, &elem(&1, 1)))}
       end
 
@@ -342,16 +343,25 @@ defmodule OnticWeb.PaletteComponents do
 
   # The name itself first, whatever machine it is on, then its start, a word
   # and a part of it; what was used last leads among equals. What matched by
-  # other text keeps the order its search gave it.
-  defp best_first(rows, label, query, used) when label in @named do
-    Enum.sort_by(rows, fn row ->
+  # other text keeps the order its search gave it. A worker that ended a day
+  # ago or more comes last, without its branch, unless its name is typed whole.
+  defp best_first(rows, label, query, used, old) when label in @named do
+    rows
+    |> Enum.map(
+      &if(&1[:old] || MapSet.member?(old, &1[:worker_id]),
+        do: &1 |> Map.put(:old, true) |> Map.delete(:worktree),
+        else: &1
+      )
+    )
+    |> Enum.sort_by(fn row ->
       rank = min(Search.rank(row.label, query), Search.rank(row[:ref], query))
       at = row[:used] || used[row[:used_id]]
-      {rank, if(rank < 4 and at, do: -DateTime.to_unix(at), else: 0)}
+      last? = row[:old] == true and rank > 0
+      {last?, rank, if(rank < 4 and at, do: -DateTime.to_unix(at), else: 0)}
     end)
   end
 
-  defp best_first(rows, _label, _query, _used), do: rows
+  defp best_first(rows, _label, _query, _used, _old), do: rows
 
   defp used_at(visible) do
     threads = visible[:threads] || []
@@ -543,7 +553,13 @@ defmodule OnticWeb.PaletteComponents do
     ) ++
       Enum.map(
         fleet[:workers] || [],
-        &fleet_row(&1, "worker", %{label: &1.title, mark: &1.mark, used: &1.at})
+        &fleet_row(&1, "worker", %{
+          label: worker_name(&1.title, &1.ref),
+          ref: &1.ref,
+          old: &1[:old],
+          mark: &1.mark,
+          used: &1.at
+        })
       ) ++
       Enum.map(
         fleet[:projects] || [],
@@ -672,7 +688,9 @@ defmodule OnticWeb.PaletteComponents do
 
   defp result(:threads, %Worker{} = worker) do
     %{
-      label: worker.title || worker.ticket_ref,
+      label: worker_name(worker.title, worker.ticket_ref),
+      ref: worker.ticket_ref,
+      worker_id: worker.id,
       path: ~p"/chat/#{worker.ticket_ref}",
       mark: Icon.mark_for(worker),
       used: worker.started_at || worker.inserted_at,
@@ -715,6 +733,17 @@ defmodule OnticWeb.PaletteComponents do
       harness: session.harness
     }
   end
+
+  # A brief's worker with no title goes by the words of its ref,
+  # adhoc-<words>-<4 hex>.
+  defp worker_name(title, ref) when title in [nil, "", ref] do
+    case Regex.run(~r/\Aadhoc-(.+)-[0-9a-f]{4}\z/, ref) do
+      [_, words] -> words |> String.replace("-", " ") |> String.capitalize()
+      nil -> ref
+    end
+  end
+
+  defp worker_name(title, _ref), do: title
 
   # A worker's branch is its ticket ref (`Ontic.Workers` makes it with that
   # name), shown only while its worktree is there and its title is not the
