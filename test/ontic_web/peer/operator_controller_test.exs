@@ -68,7 +68,7 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
   end
 
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.agents.harness_confirm_mid_turn"]
-  test "peer requires explicit Run free consent and rechecks the opt-in before restoring once" do
+  test "peer requires explicit Run free consent and restores once" do
     item = NativeRestore.change!()
     {path, body} = restore_request(item)
 
@@ -86,17 +86,10 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
 
     assert %{n: 2, permission: :ask} = NativeRestore.current()
 
-    NativeRestore.revoke!()
-    assert %{"error" => error} = json_response(send_restore.(%{"confirm_run_free" => true}), 409)
-    assert error =~ "opt-in"
-    assert Ontic.Pending.get(item.id).status == :open
-    assert %{n: 2, permission: :ask} = NativeRestore.current()
-
-    NativeRestore.opt_in!()
     confirmed = %{"confirm_run_free" => true, "idempotency_key" => Ecto.UUID.generate()}
     assert %{"outcome" => "decided"} = json_response(send_restore.(confirmed), 200)
     assert %{"outcome" => "decided"} = json_response(send_restore.(confirmed), 200)
-    assert %{n: 3, harness: :claude, permission: :run_free} = NativeRestore.current()
+    assert %{n: 3, harness: :codex, permission: :run_free} = NativeRestore.current()
     assert Ontic.Pending.get(item.id).status == :settled
   end
 

@@ -350,10 +350,6 @@ defmodule Ontic.Pending do
           is_nil(target) ->
             {:error, {:no_version, refs["restore_to"]}}
 
-          not Ontic.Runtime.Profiles.supports?(target.harness, target.permission) ->
-            {:error,
-             {:refused, "Check the harness permission and Run free opt-in on the agent's Mac."}}
-
           Ontic.Runtime.Profiles.native_policy?(target.harness) and target.permission == :run_free and
             opts[:confirm_run_free] != true and
               Agents.current_version(agent).permission == :ask ->

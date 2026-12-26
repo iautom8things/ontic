@@ -57,8 +57,9 @@ defmodule OnticWeb.ThreadSwitchTest do
     do: view |> element("#composer-effort-picker-menu [data-value='#{level}']") |> render_click()
 
   @tag spec: ["ontic.web.threads.req.permission_toggle", "ontic.web.threads.req.composer_switch"]
-  test "starter Codex keeps Run free on a switch and takes either permission, and incompatible harnesses are refused",
-       %{conn: conn} do
+  test "starter Codex keeps Run free on a switch and takes either permission", %{
+    conn: conn
+  } do
     %{agent: agent} = env_pm!()
     {:ok, _} = Agents.update(:owner, agent, %{permission: :run_free}, agent.version)
 
@@ -76,22 +77,6 @@ defmodule OnticWeb.ThreadSwitchTest do
     view |> element("#thread-info") |> render_click()
     view |> element("#permission-switch-phone[aria-checked=false]") |> render_click()
     assert %{permission: :run_free, harness: :codex} = version()
-    assert :ok = Runtime.Launch.check_native(version())
-
-    Ontic.TestEnv.put(Runtime.Profiles, check_installed: true)
-
-    socket = %Phoenix.LiveView.Socket{
-      assigns: %{
-        __changed__: %{},
-        thread: %{version: %{permission: :ask}},
-        confirm: %{harness: :grok}
-      }
-    }
-
-    assert {:noreply, %{assigns: %{composer_refusal: message}}} =
-             OnticWeb.ThreadLive.handle_event("confirm_switch", %{}, socket)
-
-    assert message =~ "permission"
   end
 
   defp version, do: Agents.current_version(Agents.get("env-pm"))

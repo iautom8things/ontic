@@ -243,22 +243,14 @@ defmodule Ontic.Agents.Blueprints do
   Applies a blueprint's defaults to an `/agents/new` draft map while preserving
   owner-entered identity and host choices (`name`, `project_id`, `harness`,
   `model`, `profile`, `default_instance`).
-
-  Pass `permission_allowed?: fn permission -> boolean end` to keep a harness's
-  required permission when the blueprint's default is not supported there.
   """
-  @spec apply_to_draft(map(), String.t(), keyword()) :: map()
-  def apply_to_draft(draft, key, opts \\ []) when is_map(draft) do
+  @spec apply_to_draft(map(), String.t()) :: map()
+  def apply_to_draft(draft, key) when is_map(draft) do
     case get(key) do
       nil ->
         draft
 
       bp ->
-        allowed? = Keyword.get(opts, :permission_allowed?, fn _ -> true end)
-
-        permission =
-          if allowed?.(bp.permission), do: bp.permission, else: Map.get(draft, :permission)
-
         draft
         |> Map.merge(%{
           blueprint_role: bp.key,
@@ -268,7 +260,7 @@ defmodule Ontic.Agents.Blueprints do
           skills: bp.skills,
           mcpd_mounts: bp.mcpd_mounts,
           builtin_tools: bp.builtin_tools,
-          permission: permission,
+          permission: bp.permission,
           autonomy: Autonomy.normalize(bp.autonomy)
         })
     end

@@ -302,7 +302,13 @@ defmodule Ontic.Threads do
           Ontic.Runtime.Profiles.installed?(harness, name) do
         {domain, pair}
       end
-      |> Enum.min_by(fn {domain, _} -> domain != :personal end, fn -> {nil, nil} end)
+      # On a CLI's default account Codex goes first when it is ready.
+      |> Enum.min_by(
+        fn {domain, {harness, _}} ->
+          {domain != :personal, Runtime.Profiles.native?() and harness != :codex}
+        end,
+        fn -> {nil, nil} end
+      )
       |> elem(1)
     end
   end

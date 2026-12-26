@@ -890,10 +890,6 @@ defmodule Ontic.Workers do
   defp launch_error(:deploy_verifying, _harness, _profile, _worker),
     do: "An Ontic deploy is currently verifying. Wait for verification to finish, then try again."
 
-  defp launch_error(:unsupported_native_policy, harness, _profile, _worker),
-    do:
-      "#{Harness.label(harness)} does not support this worker's native permission or MCP mount policy. Pick another harness or update the Worker template."
-
   defp launch_error({:not_executable, path}, harness, _profile, _worker),
     do:
       "The #{Harness.label(harness)} executable at #{path} is not executable. Check permissions or pick another harness."

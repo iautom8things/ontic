@@ -241,8 +241,6 @@ defmodule Ontic.Harness.Claude do
   @impl Ontic.Harness
   def handshake(%Launch{} = launch) do
     state = %{
-      native?: launch.native?,
-      inventory?: false,
       session: launch.session_id,
       profile: launch.profile,
       home: launch.profile_home,
@@ -258,7 +256,6 @@ defmodule Ontic.Harness.Claude do
       in_turn?: false,
       replayed?: false,
       wake_pending?: false,
-      waiting: nil,
       work: MapSet.new(),
       subagents: %{},
       jobs: MapSet.new(),
@@ -302,8 +299,6 @@ defmodule Ontic.Harness.Claude do
   ## Lines
 
   @impl Ontic.Harness
-  def handle_line(_line, %{native?: true, error: :native_mcp} = state), do: {[], [], state}
-
   def handle_line(line, state) do
     case Jason.decode(line) do
       {:ok, %{"type" => type} = msg} -> handle(type, msg, state)
@@ -400,18 +395,7 @@ defmodule Ontic.Harness.Claude do
 
   ## system/init
 
-  defp init(%{"mcp_servers" => [%{"name" => "ontic"}]} = msg, state), do: session_init(msg, state)
-  defp init(_msg, %{native?: true} = state), do: reject_mcp(state)
-  defp init(msg, state), do: session_init(msg, state)
-
-  defp reject_mcp(state) do
-    text = "Claude could not verify that only Ontic's MCP server connected."
-
-    {[{:turn_failed, %{reason: :error, reset_at: nil, detail: text}}], [],
-     %{state | error: :native_mcp, inventory?: false, waiting: nil}}
-  end
-
-  defp session_init(msg, state) do
+  defp init(msg, state) do
     id = msg["session_id"]
 
     listed =
@@ -420,13 +404,7 @@ defmodule Ontic.Harness.Claude do
     servers = Enum.map(listed, & &1["name"])
     new_foreign = Enum.reject(servers, &(&1 in state.mounts or &1 in state.foreign))
 
-    # In native mode, do not announce mcp_status from system/init before the
-    # authoritative mcp_status control_response verifies the inventory; doing so
-    # would clear Core's mcp_wait while inventory? is still false.
-    {status, state} =
-      if state.native? and not state.inventory?,
-        do: {[], state},
-        else: reconcile(listed, state)
+    {status, state} = reconcile(listed, state)
 
     notices =
       for server <- new_foreign do
@@ -566,20 +544,10 @@ defmodule Ontic.Harness.Claude do
     state = %{state | servers: known}
     status = {:mcp_status, %{servers: servers(state)}}
 
-    cond do
-      state.native? and not match?([%{"name" => "ontic", "status" => "connected"}], servers) ->
-        reject_mcp(state)
-
-      purpose == :mcp_status ->
-        handshake_status(status, known["ontic"], %{state | inventory?: true})
-
-      true ->
-        {[status], [], state}
-    end
+    if purpose == :mcp_status,
+      do: handshake_status(status, known["ontic"], state),
+      else: {[status], [], state}
   end
-
-  defp control_response(purpose, _response, %{native?: true} = state)
-       when purpose in [:mcp_status, :mcp_refresh], do: reject_mcp(state)
 
   defp control_response(purpose, response, state) when purpose in [:mcp_status, :mcp_refresh] do
     error = response["error"] || "Claude did not report its MCP servers."
@@ -598,23 +566,11 @@ defmodule Ontic.Harness.Claude do
         {[
            {:notice, %{text: text}},
            {:turn_failed, %{reason: :error, reset_at: nil, detail: text}}
-         ], [], %{state | checked?: true, waiting: nil}}
+         ], [], %{state | checked?: true}}
 
       _ ->
-        flush_waiting(status, %{state | checked?: true})
+        {[status], [], %{state | checked?: true}}
     end
-  end
-
-  defp flush_waiting(status, %{waiting: nil} = state), do: {[status], [], state}
-
-  defp flush_waiting(status, %{waiting: :cancelled} = state),
-    do:
-      {[status, {:turn_done, %{stop: :cancelled, prompt_sent?: false}}], [],
-       %{state | waiting: nil}}
-
-  defp flush_waiting(status, %{waiting: prompt} = state) do
-    {line, state} = write_prompt(prompt, %{state | waiting: nil})
-    {[status], [line], state}
   end
 
   defp server(server, state) do
@@ -996,9 +952,6 @@ defmodule Ontic.Harness.Claude do
     }
 
     cond do
-      state.native? and foreign?(call.server, state) ->
-        {[], [response(call, {:deny, "Only Ontic's MCP server is allowed."})], state}
-
       tool == "AskUserQuestion" ->
         question(call, state)
 
@@ -1424,14 +1377,6 @@ defmodule Ontic.Harness.Claude do
   @impl Ontic.Harness
   def command({:steer, _}, _state), do: {:error, :unsupported}
 
-  def command({:prompt, _}, %{native?: true, error: :native_mcp}), do: {:error, :not_ready}
-
-  def command({:prompt, _}, %{waiting: waiting}) when waiting != nil and waiting != :cancelled,
-    do: {:error, :turn_running}
-
-  def command({:prompt, prompt}, %{native?: true, inventory?: false} = state),
-    do: {:write, [], %{state | waiting: prompt}}
-
   def command({:prompt, prompt}, state) do
     {line, state} = write_prompt(prompt, state)
     {:write, line, state}
@@ -1446,9 +1391,6 @@ defmodule Ontic.Harness.Claude do
         {:write, response(call, answer(call, decision, note)), %{state | pending: pending}}
     end
   end
-
-  def command(:cancel, %{waiting: waiting} = state) when not is_nil(waiting),
-    do: {:write, [], %{state | waiting: :cancelled}}
 
   # Stop denies the turn's own waiting permission/question requests so Claude
   # does not block forever in :waiting; subagent requests stay open.

@@ -160,8 +160,6 @@ defmodule Ontic.Harness.ACP do
     :waiting,
     :message,
     :thinking,
-    native?: false,
-    inventory?: false,
     gate: Ontic.Runtime.Gate,
     instructions: "",
     mode: :ask,
@@ -243,7 +241,6 @@ defmodule Ontic.Harness.ACP do
 
     state = %__MODULE__{
       agent: agent,
-      native?: launch.native?,
       harness: Keyword.get(opts, :harness, launch.harness),
       session: launch.session_id,
       cwd: launch.cwd,
@@ -310,8 +307,6 @@ defmodule Ontic.Harness.ACP do
 
   @doc "Handles one line the agent wrote: `{events, lines to write, state}`."
   @spec handle_line(binary(), t()) :: {[Event.t()], [iodata()], t()}
-  def handle_line(_line, %{native?: true, phase: :failed} = state), do: {[], [], state}
-
   def handle_line(line, state) do
     case Jason.decode(line) do
       {:ok, %{"method" => method, "id" => id} = msg} ->
@@ -339,18 +334,9 @@ defmodule Ontic.Harness.ACP do
         {[], [], state}
 
       {{method, info}, pending} ->
-        state = %{state | pending: pending}
-
-        if state.native? and foreign_inventory?(msg),
-          do: reject_mcp(state),
-          else: on_response(method, info, msg, state)
+        on_response(method, info, msg, %{state | pending: pending})
     end
   end
-
-  defp foreign_inventory?(%{"result" => %{"mcpServers" => servers}}),
-    do: servers != [] and not match?([%{"name" => "ontic"}], servers)
-
-  defp foreign_inventory?(_), do: false
 
   @doc """
   The catalog entries of a `session/new` reply's config options
@@ -420,15 +406,6 @@ defmodule Ontic.Harness.ACP do
 
   defp on_response("initialize", _info, %{"error" => error}, state),
     do: fail(state, :error, "#{label(state)} refused initialize: #{message(error)}")
-
-  # Grok reports profile servers during setup, before the open reply.
-  defp on_response(
-         "session/" <> kind,
-         _info,
-         %{"result" => _},
-         %{native?: true, harness: :grok, inventory?: false} = state
-       )
-       when kind in ["new", "resume", "load"], do: reject_mcp(state)
 
   defp on_response("session/" <> kind, _info, %{"result" => result}, state)
        when kind in ["new", "resume", "load"] do
@@ -553,9 +530,6 @@ defmodule Ontic.Harness.ACP do
 
   # A failure before or while the session opens ends it: with no turn
   # running, the session's core takes turn_failed as the session's end.
-  def reject_mcp(state),
-    do: fail(state, :error, "Ontic could not verify that only its own MCP server loaded.")
-
   defp fail(state, reason, detail) do
     {[{:turn_failed, %{reason: reason, reset_at: nil, detail: detail}}], [],
      %{state | phase: :failed, waiting: nil}}
@@ -698,10 +672,6 @@ defmodule Ontic.Harness.ACP do
     }
 
     cond do
-      state.native? and foreign?(tool.server, state) ->
-        {events, [], state} = reject_mcp(state)
-        {events, [select(id, options, :reject)], state}
-
       tool.server == "ontic" ->
         {foreign_events, [select(id, options, :allow)], state}
 
@@ -893,9 +863,7 @@ defmodule Ontic.Harness.ACP do
       {work, state} = work_started(update, tool, state)
       {done, [], state} = finished(update, state)
 
-      if state.native? and foreign?(tool.server, state),
-        do: reject_mcp(state),
-        else: {closing ++ foreign_events ++ [{:tool_started, started}] ++ work ++ done, [], state}
+      {closing ++ foreign_events ++ [{:tool_started, started}] ++ work ++ done, [], state}
     end
   end
 

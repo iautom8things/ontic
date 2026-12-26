@@ -4770,9 +4770,6 @@ defmodule OnticWeb.ThreadLive do
 
   defp refusal(_socket, :live), do: "This agent has a live session already. Send again."
 
-  defp refusal(_socket, :permission_unsupported),
-    do: "This harness cannot use the thread’s permission on this machine."
-
   defp refusal(_socket, :quiet),
     do: "Ontic is running for reading only, so no agent starts. Restart it normally first."
 
@@ -6888,19 +6885,7 @@ defmodule OnticWeb.ThreadLive do
   # move to another harness or profile says so in a toast.
   # A refusal shows inside the composer's card, never as a toast
   # (ontic.web.threads.req.composer_refusal).
-  defp switch(socket, picked) do
-    permission = socket.assigns.thread.version.permission
-
-    if not Runtime.Profiles.supports?(picked.harness, permission) do
-      assign(socket,
-        composer_refusal: "This harness cannot use the thread’s permission on this machine."
-      )
-    else
-      save_switch(socket, picked)
-    end
-  end
-
-  defp save_switch(%{assigns: %{thread: %{record: %ThreadRecord{} = record}}} = socket, picked) do
+  defp switch(%{assigns: %{thread: %{record: %ThreadRecord{} = record}}} = socket, picked) do
     attrs = Map.take(picked, [:harness, :profile, :model, :effort, :service_tier])
 
     case Threads.update(record, attrs, by: :owner) do
@@ -6918,7 +6903,7 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  defp save_switch(socket, picked) do
+  defp switch(socket, picked) do
     %{thread: thread} = socket.assigns
     attrs = Map.take(picked, [:harness, :profile, :model, :effort])
 

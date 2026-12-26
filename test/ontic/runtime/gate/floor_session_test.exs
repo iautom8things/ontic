@@ -36,20 +36,10 @@ defmodule Ontic.Runtime.Gate.FloorSessionTest do
     File.chmod!(exe, 0o755)
     put_env(Ontic.Instances.Config, seed_set: :starter, domains: [:work])
     put_env(Runtime.Profiles, check_installed: true)
-    put_env(Runtime.Profiles.Native, run_free: [claude: "2.1.346"])
     put_env(Runtime.Executables, claude: exe)
-    {:ok, path, identity} = Runtime.Executables.candidate(:claude)
-
-    row = %{
-      ready: true,
-      executable: path,
-      identity: identity,
-      version: "2.1.346",
-      modes: [:run_free]
-    }
 
     Ontic.HostCatalog.put_for_test(%{
-      readiness: %{harnesses: %{claude: row}},
+      readiness: %{harnesses: %{claude: %{ready: true, modes: [:ask, :run_free]}}},
       profiles: %{claude: ["default"]},
       mcpd_off?: true
     })
@@ -96,7 +86,7 @@ defmodule Ontic.Runtime.Gate.FloorSessionTest do
     await_event(id, {:turn_done, _})
     await_status(id, :idle)
 
-    assert_receive {:unguarded, %{tool: "mcp__slack__slack_post_message", native?: true}}
+    assert_receive {:unguarded, %{tool: "mcp__slack__slack_post_message"}}
     assert Runtime.whereis(id)
     assert %{status: :idle} = Repo.get!(Session, id)
     assert Pending.list_open(DateTime.utc_now(), kind: :unguarded_session) == []

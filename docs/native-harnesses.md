@@ -1,48 +1,42 @@
-# Native harnesses on a starter Mac
+# Harnesses without a profile registry
 
-Enable the harness in the instance file and sign in with its CLI as the user who runs Ontic.
-The native profile is `default`. A named profile requires an explicit legacy registry.
+A starter install uses the account each CLI is signed in to, on macOS and Linux.
+Enable the harness in the instance file and sign in with its CLI as the user who
+runs Ontic. The profile is `default`. A named profile needs a profile registry.
 
-The background catalog records the OS, CLI version, account check and available modes
-in `/healthz` under `readiness.harnesses`. An empty `modes` list means Ontic will refuse
-the launch. The top-level readiness fields still describe Codex for older clients.
-A picker reads the cached catalog. It never contacts the provider.
+A background scan records the CLI version, the account check and the modes in
+`/healthz` under `readiness.harnesses`. An empty `modes` list means the CLI is not
+installed or not signed in. The top-level readiness fields still describe Codex for
+older clients. A picker reads the last scan. It never contacts the provider.
 
-| CLI | Ask | Run free | Account check |
+| CLI | Ask me | Run free | Account check |
 | --- | --- | --- | --- |
 | Codex | Trusted hook and workspace sandbox | Trusted hook, no sandbox | App-server account read |
-| Claude Code | Refused | Explicit opt-in | Claude auth status |
-| Antigravity | Refused | Explicit opt-in | Signed-in quota response |
-| Grok | Refused | Explicit opt-in | ACP authentication with the cached token |
+| Claude Code | Asks through its permission prompt | Runs without asking | `claude auth status` |
+| Antigravity | Asks through ACP | Runs without asking | `agy usage` |
+| Grok | Asks through its hook | Runs without asking | ACP sign-in with the cached token |
 
-Ask is the default. Only Codex proves its sandbox to Ontic. Run free allows shell and
-file operations outside the work directory. To opt in, set the matching variable in the
-release environment to the exact CLI version and select Run free when activating the
-agent. A CLI upgrade requires a new opt-in. A session cannot switch to an unverified
-mode. Native launches refuse external mcpd mounts.
+Every harness takes both modes. No CLI version turns a harness off, and an update of
+a CLI changes nothing. In Run free the agent can use the shell and files outside its
+work folder. A new Codex agent or thread starts in Ask me until you pick Run free. A
+switch to another harness keeps the permission.
 
-| CLI | Optional absolute executable | Run free opt-in |
-| --- | --- | --- |
-| Codex | `ONTIC_CODEX_BIN` | None |
-| Claude Code | `ONTIC_CLAUDE_BIN` | `ONTIC_CLAUDE_RUN_FREE_VERSION` |
-| Antigravity | `ONTIC_AGY_BIN` | `ONTIC_AGY_RUN_FREE_VERSION` |
-| Grok | `ONTIC_GROK_BIN` | `ONTIC_GROK_RUN_FREE_VERSION` |
+To use a CLI outside the service path, name its absolute path.
 
-## MCP isolation
+| CLI | Setting |
+| --- | --- |
+| Codex | `ONTIC_CODEX_BIN` |
+| Claude Code | `ONTIC_CLAUDE_BIN` |
+| Antigravity | `ONTIC_AGY_BIN` |
+| Grok | `ONTIC_GROK_BIN` |
 
-Native Claude waits for a connected Ontic server and rejects other servers.
-Grok checks the profile server list before sending a prompt. Antigravity disables
-default customizations and refuses a populated or unreadable local MCP configuration.
-These checks also apply after an upgrade. A saved Run free grant cannot override a
-later revocation. Diagnose starts in Ask, even on a Run free definition.
+## MCP servers
 
-## Model-free checks on macOS 27.3
+An agent starts with the MCP servers you picked for it. They come from mcpd, so a
+server that mcpd does not serve shows as failed in Session info and the session goes
+on.
 
-| CLI version | Account used | Result |
-| --- | --- | --- |
-| Codex 0.177.1 | Empty home | Hook and sandbox passed. Sign-in required. |
-| Claude Code 2.1.346 | Empty home | Protocol matched. Signed-in launch covered by fixture. |
-| Antigravity 1.5.30 | Signed-in default | Account and protocol passed. Local MCP configuration now blocks native launch. |
-| Grok 1.0.106 | Signed out | Protocol matched. Ontic refused launch. Cached login covered by fixture. |
-
-These checks sent no model prompt. A handshake alone cannot verify a signed-in turn.
+Codex runs with every other server of your own Codex settings switched off. Claude
+reads only the servers Ontic gives it. If Antigravity or Grok loads another server
+from its own settings, the thread says so and the gate denies its tools.
+Diagnose starts in Ask me, even on a Run free definition.
