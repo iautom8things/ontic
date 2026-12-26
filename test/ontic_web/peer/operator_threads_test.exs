@@ -86,6 +86,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
           {:post, "/peer/v1/operator/threads/triage-pm/cancel"},
           {:post, "/peer/v1/operator/threads/triage-pm/stop"},
           {:post, "/peer/v1/operator/threads/triage-pm/permission"},
+          {:post, "/peer/v1/operator/threads/triage-pm/switch"},
           {:post, "/peer/v1/operator/threads/triage-pm/end"}
         ] do
       assert call(key, method, path, %{"text" => "hi", "message_id" => "m-1"}).status == 403
@@ -243,6 +244,83 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert call("operator-key", :post, "/peer/v1/operator/threads/env-pm/permission", %{
              "permission" => "everything"
            }).status == 422
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "a model switch from the other machine saves there and waits for the running turn" do
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "busy", "!approval Bash")
+    await_event(id, {:approval_requested, _})
+    url = "/peer/v1/operator/threads/env-pm"
+    before = Agents.current_version(Agents.get("env-pm"))
+
+    %{"thread" => %{"switch" => switch, "switching" => nil}} =
+      call("operator-key", :get, url) |> json_response(200)
+
+    assert Enum.any?(switch["models"], &(&1["current"] and &1["value"] =~ before.model))
+    %{"value" => value} = Enum.find(switch["models"], &(not &1["current"]))
+    [_harness, _profile, model] = String.split(value, ":", parts: 3)
+
+    assert %{"outcome" => "switched"} =
+             call("operator-key", :post, url <> "/switch", %{"pick" => value})
+             |> json_response(200)
+
+    assert %{model: ^model} = Agents.current_version(Agents.get("env-pm"))
+    assert %{status: :waiting, switching?: true} = Runtime.info(id)
+
+    %{"thread" => %{"switching" => words}} =
+      call("operator-key", :get, url) |> json_response(200)
+
+    assert is_binary(words)
+
+    assert Repo.exists?(
+             from c in Change, where: c.actor_kind == :owner and c.actor_id == "peer:homebox"
+           )
+
+    # The pick the session runs on lets it go on.
+    back = "#{before.harness}:#{before.profile}:#{before.model}"
+
+    assert call("operator-key", :post, url <> "/switch", %{"pick" => back}).status == 200
+    assert %{switching?: false} = Runtime.info(id)
+
+    for params <- [%{}, %{"pick" => "claude:nowhere:no-model"}, %{"effort" => "enormous"}] do
+      assert call("operator-key", :post, url <> "/switch", params).status == 422
+    end
+
+    grant!([:personal])
+    outside = %{"pick" => "claude:work:#{before.model}"}
+    assert call("operator-key", :post, url <> "/switch", outside).status == 403
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "the stream follows a message queued behind a switched turn to the next session" do
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "busy", "!approval Bash")
+    await_event(id, {:approval_requested, _})
+    stream = open_stream("env-pm")
+    %{"thread" => %{"switch" => switch}} = await_sse("page", "env-pm")
+    url = "/peer/v1/operator/threads/env-pm"
+    body = %{"text" => "!reply From the next session", "message_id" => "behind"}
+    call("operator-key", :post, url <> "/send", body)
+    assert %{"entries" => [%{"queued" => true}]} = await_sse("entries", "you-behind")
+
+    %{"value" => value} = Enum.find(switch["models"], &(not &1["current"]))
+    call("operator-key", :post, url <> "/switch", %{"pick" => value})
+    call("operator-key", :post, url <> "/stop")
+    assert %{"entries" => entries} = await_sse("entries", "you-behind")
+    assert Enum.any?(entries, &(&1["id"] == "you-behind" and &1["queued"] == false))
+
+    # Later messages stream in from the new session as well.
+    body = %{"text" => "!reply And one more", "message_id" => "later"}
+    call("operator-key", :post, url <> "/send", body)
+    assert await_sse("entries", "msg-")
+    assert Runtime.lookup({:chat, agent.id}) != id
+
+    Task.shutdown(stream, :brutal_kill)
   end
 
   defp grant!(domains) do

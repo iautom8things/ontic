@@ -49,6 +49,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       folder: 1,
       folder_row: 1,
       permission_toggle: 1,
+      remote_switch: 1,
       work_row: 1
     ]
 
@@ -197,9 +198,27 @@ defmodule OnticWeb.ThreadLive.Remote do
       "profile" => runs[:profile],
       "domain" => runs[:domain] && to_string(runs[:domain]),
       "permission" => permission,
-      "cwd" => Thread.cwd(thread, session)
+      "cwd" => Thread.cwd(thread, session),
+      "switch" => switch_json(thread),
+      "switching" => switching(thread, session)
     }
   end
+
+  # What the page's quick switches offer, for a thread whose harness can change.
+  defp switch_json(%Thread{kind: :chat, version: %{}} = thread) do
+    {pairs, _domains} = Thread.picker(thread)
+    ThreadComponents.switch_json(thread, pairs, Ontic.Instances.enabled_harnesses())
+  end
+
+  defp switch_json(_thread), do: nil
+
+  # What the running turn makes way for.
+  defp switching(%Thread{kind: :chat, version: %{}} = thread, %{id: id, status: status} = session)
+       when status != :ended do
+    if match?(%{switching?: true}, Runtime.info(id)), do: ThreadLive.switch_words(thread, session)
+  end
+
+  defp switching(_thread, _session), do: nil
 
   defp permission(%Thread{version: %{permission: _} = version}),
     do: to_string(version.permission)
@@ -275,6 +294,20 @@ defmodule OnticWeb.ThreadLive.Remote do
   def entry_json(_entry), do: []
 
   defp base(entry, type), do: %{"id" => entry.id, "type" => type, "at" => entry[:at]}
+
+  @doc "The live session `id` as a stream joins it: its running turn so far, as JSON, and its status."
+  @spec join(String.t()) :: {Entries.t(), [map()], atom()}
+  def join(id) do
+    case Runtime.info(id) do
+      %{ring: ring, seq: seq, status: status} ->
+        {entries, state} = Entries.reattach([], ring, nil)
+        state = if status in [:running, :waiting], do: Entries.open_turn(state), else: state
+        {%{state | seq: max(state.seq, seq)}, Enum.flat_map(entries, &entry_json/1), status}
+
+      _ended ->
+        {Entries.new(), [], :starting}
+    end
+  end
 
   @doc "Folds one stamped session event into `state`: the entries it adds or changes, as JSON."
   @spec step(Entries.t(), map()) :: {Entries.t(), [map()]}
@@ -604,11 +637,45 @@ defmodule OnticWeb.ThreadLive.Remote do
       },
       permission: atom(json["permission"], [:ask, :run_free]),
       cwd: cwd(json["cwd"]),
+      switch: choices(json["switch"]),
+      switching: json["switching"],
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
     }
   end
 
   defp thread(_json, was), do: was
+
+  # nil from a machine whose Ontic cannot switch from here yet.
+  defp choices(%{"label" => label, "models" => models, "others" => others} = json) do
+    %{
+      label: label,
+      models:
+        for(
+          m <- models,
+          do: %{
+            value: m["value"],
+            label: m["label"],
+            current: m["current"] == true,
+            older: m["older"] == true
+          }
+        ),
+      others:
+        for(
+          o <- others,
+          do: %{
+            value: o["value"],
+            harness: atom(o["harness"], [:claude, :codex, :antigravity, :grok]),
+            label: o["label"],
+            note: o["note"]
+          }
+        ),
+      effort: json["effort"],
+      efforts: json["efforts"] || [],
+      default_effort: json["default_effort"]
+    }
+  end
+
+  defp choices(_none), do: nil
 
   # nil from a machine whose Ontic does not send it yet.
   defp cwd("/" <> _ = cwd), do: cwd
@@ -741,6 +808,12 @@ defmodule OnticWeb.ThreadLive.Remote do
       when value in ~w(run_free ask) do
     {:noreply, action(socket, :permission, %{"permission" => value})}
   end
+
+  def handle_event("pick_model", %{"pick" => pick}, socket),
+    do: {:noreply, action(socket, :switch, %{"pick" => pick})}
+
+  def handle_event("pick_effort", %{"effort" => level}, socket),
+    do: {:noreply, action(socket, :switch, %{"effort" => level})}
 
   def handle_event("show_earlier", _params, %{assigns: %{remote: %{cursor: cursor}}} = socket)
       when is_binary(cursor) do
@@ -892,7 +965,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_async({:remote, action, _}, {:ok, {:ok, _answer}}, socket)
-      when action in [:stop, :end],
+      when action in [:stop, :end, :switch],
       do: {:noreply, socket}
 
   def handle_async({:remote, _action, _}, result, socket),
@@ -1154,7 +1227,27 @@ defmodule OnticWeb.ThreadLive.Remote do
               placeholder={"Message #{@remote.thread.name}"}
               error={@remote.error}
               waiting={@waiting}
-            />
+            >
+              <:above_card>
+                <p
+                  :if={@running && @remote.thread[:switching]}
+                  id="composer-switching"
+                  role="status"
+                  class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-meta text-ink-2"
+                >
+                  Switches to {@remote.thread.switching} after this turn.
+                  <.button id="switch-stop-now" type="button" size="sm" phx-click="stop">
+                    Stop now
+                  </.button>
+                </p>
+              </:above_card>
+              <:controls :if={@remote.thread[:switch]}>
+                <.remote_switch
+                  harness={@remote.thread.runs[:harness]}
+                  switch={@remote.thread.switch}
+                />
+              </:controls>
+            </.composer>
           </div>
         </div>
       </div>

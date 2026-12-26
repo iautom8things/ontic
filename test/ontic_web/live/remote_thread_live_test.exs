@@ -233,6 +233,61 @@ defmodule OnticWeb.RemoteThreadLiveTest do
              {:thread, "peer:annex--triage-pm"}
   end
 
+  @tag spec: "ontic.web.threads.req.remote_thread"
+  test "the model and effort of annex's thread change from here", %{conn: conn} do
+    # A machine whose Ontic sends no rows shows no menus.
+    annex!()
+    {view, stream} = open!(conn)
+    refute has_element?(view, "#composer-model-picker")
+
+    switch = %{
+      "label" => "Opus 5.6",
+      "models" => [
+        %{"value" => "claude:work:opus", "label" => "Opus 5.6", "current" => true},
+        %{"value" => "claude:work:sonnet", "label" => "Sonnet 5.6", "current" => false}
+      ],
+      "others" => [
+        %{
+          "value" => "codex:work:gpt-6.3-astra",
+          "harness" => "codex",
+          "label" => "Codex",
+          "note" => "GPT-6.3 Astra"
+        }
+      ],
+      "effort" => nil,
+      "efforts" => ["low", "high"],
+      "default_effort" => "high"
+    }
+
+    thread = Map.put(page()["thread"], "switch", switch)
+    emit(stream, "thread", thread)
+    assert has_element?(view, "#composer-model-picker-button", "Opus 5.6")
+
+    view |> element("#composer-model-picker-menu button", "Codex") |> render_click()
+
+    assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/switch",
+                    %{"pick" => "codex:work:gpt-6.3-astra"}}
+
+    view |> element("#composer-effort-picker-menu button", "Low") |> render_click()
+
+    assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/switch", %{"effort" => "low"}}
+
+    emit(stream, "status", %{"status" => "running"})
+    emit(stream, "thread", Map.put(thread, "switching", "Codex, work, GPT-6.3 Astra"))
+
+    assert has_element?(
+             view,
+             "#composer-switching",
+             "Switches to Codex, work, GPT-6.3 Astra after this turn."
+           )
+
+    view |> element("#switch-stop-now") |> render_click()
+    assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/stop", _}
+
+    emit(stream, "status", %{"status" => "ended"})
+    refute has_element?(view, "#composer-switching")
+  end
+
   @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.web.threads.req.remote_thread_api"]
   test "a remote helper shows its topic and model at both widths and its label only once", %{
     conn: conn

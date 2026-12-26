@@ -1601,6 +1601,167 @@ defmodule OnticWeb.ThreadComponents do
       else: {current ++ [%{id: model, label: Models.label(model)}], older}
   end
 
+  @doc """
+  The quick switches' rows for another machine's page, from this machine's
+  catalogs and logins: the models of the thread's harness and profile, then
+  each other profile and harness the thread may run on, by the value a tap
+  sends back, and the efforts the model takes.
+  """
+  @spec switch_json(map(), [map()], [atom()]) :: map()
+  def switch_json(thread, pairs, harnesses) do
+    runs = current_runs(thread)
+    pair? = &(&1.harness == runs.harness and &1.profile == runs.profile)
+    {current, older} = if Enum.any?(pairs, pair?), do: choice_entries(runs), else: {[], []}
+
+    models =
+      for {entries, older?} <- [{current, false}, {older, true}], entry <- entries do
+        %{
+          "value" => "#{runs.harness}:#{runs.profile}:#{entry.id}",
+          "label" => entry.label,
+          "current" => entry.id == runs.model,
+          "older" => older?
+        }
+      end
+
+    profiles =
+      for choice <- profile_choices(runs, pairs, nil), choice.profile != runs.profile do
+        %{
+          "value" => choice.value,
+          "harness" => to_string(runs.harness),
+          "label" => Thread.pair_label(runs.harness, choice.profile),
+          "note" => choice.account
+        }
+      end
+
+    others =
+      for other <- other_harnesses(runs, pairs, harnesses) do
+        %{
+          "value" => other.value,
+          "harness" => to_string(other.harness),
+          "label" => Models.name(other.harness),
+          "note" => other.words
+        }
+      end
+
+    %{
+      "label" => model_words(runs),
+      "models" => models,
+      "others" => profiles ++ others,
+      "effort" => runs.effort && to_string(runs.effort),
+      "efforts" => Models.efforts(runs.harness, runs.profile, runs.model),
+      "default_effort" => Models.default_effort(runs.harness, runs.profile, runs.model)
+    }
+  end
+
+  @doc """
+  The quick switches of a thread on another machine
+  (ontic.web.threads.req.remote_thread): the menus of `model_switch/1` and
+  `effort_switch/1`, drawn from the rows that machine sent
+  (`switch_json/3`), with the same events.
+  """
+  attr :harness, :atom, required: true
+  attr :switch, :map, required: true
+
+  def remote_switch(assigns) do
+    {older, current} = Enum.split_with(assigns.switch.models, & &1.older)
+    assigns = assign(assigns, id: "composer-model-picker", current: current, older: older)
+
+    ~H"""
+    <.menu
+      :if={@switch.models != [] or @switch.others != []}
+      id={@id}
+      label="Model"
+      up
+      class="min-w-0"
+    >
+      <:trigger
+        label={"Runs on #{@switch.label}. Switch model"}
+        class={switch_trigger()}
+        chevron="hero-chevron-down-micro"
+      >
+        <.harness_mark :if={@harness} harness={@harness} />
+        <span class="min-w-0 truncate whitespace-nowrap">{@switch.label}</span>
+      </:trigger>
+      <:item
+        :for={model <- @current}
+        value={model.value}
+        checked={model.current}
+        on_pick={pick_option("pick_model", value: %{pick: model.value})}
+      >
+        <span class="whitespace-nowrap">{model.label}</span>
+      </:item>
+      <:item
+        :if={@older != []}
+        id={@id <> "-older"}
+        value="older"
+        stay
+        on_pick={menu_page(@id, "older")}
+      >
+        <span class="flex w-full items-center gap-2 whitespace-nowrap">
+          Older versions
+          <ShellComponents.badge tone={:quiet}>{length(@older)}</ShellComponents.badge>
+          <.icon name="hero-chevron-right-micro" class="ml-auto size-4 shrink-0 text-icon" />
+        </span>
+      </:item>
+      <:item
+        :if={@older != []}
+        id={@id <> "-back"}
+        value="back"
+        page="older"
+        stay
+        icon="hero-chevron-left-micro"
+        on_pick={menu_page(@id, "main")}
+      >
+        <span class="whitespace-nowrap">Back to current models</span>
+      </:item>
+      <:item
+        :for={model <- @older}
+        value={model.value}
+        page="older"
+        checked={false}
+        on_pick={pick_option("pick_model", value: %{pick: model.value})}
+      >
+        <span class="whitespace-nowrap">{model.label}</span>
+      </:item>
+      <:item
+        :for={{other, i} <- Enum.with_index(@switch.others)}
+        value={other.value}
+        heading={i == 0 && "Other profiles and harnesses"}
+        on_pick={pick_option("pick_model", value: %{pick: other.value})}
+      >
+        <.harness_mark :if={other.harness} harness={other.harness} />
+        <span class="whitespace-nowrap">{other.label}</span>
+        <span :if={other.note} class="min-w-0 truncate text-graphite">{other.note}</span>
+      </:item>
+    </.menu>
+    <.menu
+      :if={@switch.efforts != []}
+      id="composer-effort-picker"
+      label="Effort"
+      up
+      class="shrink-0"
+    >
+      <:trigger
+        label={"Effort #{Models.effort_label(@switch.effort, @switch.default_effort)}. Change effort"}
+        class={switch_trigger()}
+        chevron="hero-chevron-down-micro"
+      >
+        <span class="whitespace-nowrap">{Models.effort_label(@switch.effort)}</span>
+      </:trigger>
+      <:item
+        :for={level <- [nil | @switch.efforts]}
+        value={level || "default"}
+        checked={level == @switch.effort}
+        on_pick={pick_option("pick_effort", value: %{effort: level || ""})}
+        class="whitespace-nowrap"
+      >
+        <.effort_glyph level={level || @switch.default_effort} class="size-3.5 text-icon" />
+        {Models.effort_label(level, @switch.default_effort)}
+      </:item>
+    </.menu>
+    """
+  end
+
   # One profile is worth a line only for the account it runs on.
   defp worth_listing?(profiles), do: length(profiles) > 1 or Enum.any?(profiles, & &1.account)
 
