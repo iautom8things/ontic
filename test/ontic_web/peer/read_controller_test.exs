@@ -196,6 +196,33 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     refute Enum.any?(agents, &(&1["presence"] == :off and &1["open"] and &1["slug"] != off.id))
   end
 
+  @tag spec: ["ontic.web.project.req.threads", "ontic.access.req.peer_read_api"]
+  test "a thread names its project's repository only to a key that serves its domain, never a folder" do
+    u = System.unique_integer([:positive])
+
+    [shared, folder] =
+      for key <- ["owner/oak-#{u}", "/srv/oak-#{u}"] do
+        {:ok, project} =
+          Ontic.Projects.create(:owner, %{name: "Oak #{key}", domain: :work, repo_key: key})
+
+        {:ok, _lead} = Ontic.Projects.Lead.ensure(:owner, project)
+        project = Ontic.Projects.get(project.id, as: :owner)
+        {:ok, thread} = Ontic.Threads.create(project, %{title: "Prune"})
+        thread.id
+      end
+
+    repo = fn slug, domains ->
+      agents = ReadController.build_snapshot(DateTime.utc_now(), :all, domains)["agents"]
+      Enum.find(agents, &(&1["slug"] == slug))["repo"]
+    end
+
+    assert repo.(shared, :all) == "owner/oak-#{u}"
+    assert repo.(shared, :work) == "owner/oak-#{u}"
+    assert repo.(shared, :personal) == nil
+    assert repo.(shared, :none) == nil
+    assert repo.(folder, :all) == nil
+  end
+
   defp allow!(domains) do
     path = Ontic.Instances.peers_path()
 

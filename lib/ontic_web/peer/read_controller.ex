@@ -45,7 +45,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.HostLoad
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{LeadRecord, Project}
   alias Ontic.Search.Transcripts
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
@@ -161,7 +161,7 @@ defmodule OnticWeb.Peer.ReadController do
       "agents" =>
         attention.agents
         |> off_last()
-        |> Enum.map(&agent_json(&1, lookup, by_ref))
+        |> Enum.map(&agent_json(&1, lookup, by_ref, key_focus))
         |> Enum.filter(keep),
       "workers" => workers |> Enum.filter(keep) |> newest_first(),
       "flows" => flows,
@@ -317,7 +317,9 @@ defmodule OnticWeb.Peer.ReadController do
   # worker's, the others their lookup's.
   # `open` says the other machine lists it too: an open thread, a chat that was
   # used or a worker. The threads put away here are not among the rows.
-  defp agent_json(agent, lookup, workers) do
+  # `repo` is the repository of its project, by which the other machine finds the
+  # same project, and goes only to a key that serves the row's domain.
+  defp agent_json(agent, lookup, workers, key_focus) do
     {key, domain} =
       cond do
         agent.thread_id != nil ->
@@ -347,6 +349,10 @@ defmodule OnticWeb.Peer.ReadController do
       "said" => agent.said,
       "leads" => agent[:leader] == :here,
       "led_on" => if(is_binary(agent[:leader]), do: agent.leader),
+      "repo" =>
+        if(LeadRecord.shared?(agent.repo_key) and login_visible?(domain, key_focus),
+          do: agent.repo_key
+        ),
       "project_slug" => agent.project_slug,
       "project_name" => agent.project
     }

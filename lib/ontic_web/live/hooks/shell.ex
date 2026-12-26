@@ -296,6 +296,12 @@ defmodule OnticWeb.Live.Shell do
         workers_count: workers_count
       })
 
+      # A project's page draws its threads as the rail does.
+      socket =
+        if view == ProjectLive and action == :show,
+          do: assign(socket, :threads, groups),
+          else: socket
+
       {load_usage(socket, domains), state, cached_waiting_by, chords, chief}
     end
   end
@@ -1408,7 +1414,7 @@ defmodule OnticWeb.Live.Shell do
   @doc """
   Puts new thread rows on the page: on the rail, which reads the Workers
   count and the thread groups again with them, and on the page's own
-  `@threads` when it keeps one (/threads and the thread page), with the
+  `@threads` when it keeps one (/threads, a project and the thread page), with the
   thread groups when it keeps those (/threads).
   """
   @spec put_threads(Phoenix.LiveView.Socket.t(), %{String.t() => [row()]}) ::
