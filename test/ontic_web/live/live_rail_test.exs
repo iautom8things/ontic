@@ -128,7 +128,7 @@ defmodule OnticWeb.LiveRailTest do
   defp armed(view), do: :sys.get_state(view.pid).socket.private[:ontic_threads]
 
   @tag spec: ["ontic.web.shell.req.live_fields", "ontic.web.shell.req.attention_flow"]
-  test "a working row holds still under a folded Running in both lists", %{conn: conn} do
+  test "a working row holds still under an open Running in both lists", %{conn: conn} do
     s = ToolsHelpers.seed!()
     ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-calm"})
     row = "#thread-row-bw-calm"
@@ -140,7 +140,7 @@ defmodule OnticWeb.LiveRailTest do
       fold = "##{prefix}-working details[data-remember='ontic:running']"
       assert has_element?(view, fold <> " summary", "Running")
       assert has_element?(view, fold <> " " <> row <> " [data-word].sr-only", "Working")
-      refute has_element?(view, fold <> "[open]")
+      assert has_element?(view, fold <> "[open]")
       refute has_element?(view, row <> " time")
       refute has_element?(view, row <> " [data-stamp]")
     end

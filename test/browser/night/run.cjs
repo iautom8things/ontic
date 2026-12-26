@@ -315,7 +315,7 @@ const checks = [
     await ask({ask: "Checkout on narrow screens", question: "How long do we retry?"})
     await page.locator("#main, #toasts").getByText("How long do we retry?").first().waitFor({timeout: 5000})
   }},
-  {name: "running threads show without a tap", known: "Running starts folded", async run({go, threads}) {
+  {name: "running threads show without a tap", async run({go, threads}) {
     await go("/")
     await until(() => threads.filter({hasText: "Load test"}).count(), "The running thread is not visible", 4000)
   }},
