@@ -1,4 +1,5 @@
 """What bin/ontic-fetch refuses: python3 -B test/host/test_fetch.py."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -67,8 +68,8 @@ class FetchTests(unittest.TestCase):
             change.start()
             self.addCleanup(change.stop)
 
-    def release(self, version, *names, draft=False):
-        return dict(tag_name="v" + version, draft=draft,
+    def release(self, version, *names, draft=False, published="2026-01-01T00:00:00Z"):
+        return dict(tag_name="v" + version, draft=draft, published_at=None if draft else published,
                     assets=[dict(name=name, browser_download_url=name) for name in (*names, fetcher.PROOF)])
 
     def api(self, path):
@@ -110,6 +111,16 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(self.fetch(), folder)
         self.assertEqual(self.downloads, [fetcher.PROOF, NAME])
         self.assertEqual(list(self.into.iterdir()), [folder])
+
+    def test_passes_over_a_build_that_is_too_young(self):
+        young = f"{datetime.now(timezone.utc) - timedelta(minutes=50):%Y-%m-%dT%H:%M:%SZ}"
+        self.releases += [self.release("0.2.44", NAME.replace("43", "44"), published=young),
+                          self.release("0.2.50", draft=True)]
+        self.assertEqual(self.fetch(min_age=60).name, NAME.removesuffix(".tar.gz"))
+        self.refused("is the newest", fetcher.NothingNewer, installed=self.installed(43), min_age=60)
+        self.refused("The proof is for", installed=self.installed(43), min_age=40)
+        self.releases = self.releases[1:]
+        self.refused("No published build for linux-arm64 on sqlite is 60 minutes old", min_age=60)
 
     def test_refuses_changed_bytes(self):
         self.archive += b"x"
