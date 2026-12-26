@@ -2551,7 +2551,9 @@ defmodule OnticWeb.Rail do
           :for={row <- @rows}
           class={[
             "o-group-member",
-            (is_nil(row[:instance]) and ShellComponents.compact_row?(row, @size)) && "before:h-5!"
+            (is_nil(row[:instance]) and is_nil(row[:said]) and
+               ShellComponents.compact_row?(row, @size)) &&
+              "before:h-5!"
           ]}
         >
           <.thread_block
@@ -2676,6 +2678,8 @@ defmodule OnticWeb.Rail do
           id: "peer-thread-" <> agent.key,
           presence: agent.presence,
           sub: Presence.word(agent.presence),
+          since: agent[:since],
+          said: agent[:said],
           count: agent.waiting
         })
   end
@@ -2770,6 +2774,8 @@ defmodule OnticWeb.Rail do
       last_active_at: agent[:last_active_at],
       created_at: agent[:created_at],
       heard_at: agent[:heard_at],
+      since: agent[:since],
+      said: agent[:said],
       stuck_session: agent[:session_id]
     }
   end
@@ -2905,15 +2911,22 @@ defmodule OnticWeb.Rail do
       >
         <.agent_mark mark={@row.mark} size={24} presence={ring(@row)} />
         <span class="flex min-w-0 flex-1 flex-col gap-0.5" data-row-main>
-          <span class="truncate" data-name>{@row.label}</span>
-          <ShellComponents.machine_line :if={@row[:instance]} row={@row} instance={@row.instance} />
+          <span class="line-clamp-2" data-name>{@row.label}</span>
+          <ShellComponents.machine_line
+            :if={@row[:instance]}
+            id={@dom}
+            row={@row}
+            instance={@row.instance}
+          />
           <ShellComponents.row_meta
             :if={!@row[:instance]}
+            id={@dom}
             row={Map.put_new_lazy(@row, :sub, fn -> Presence.word(@row.presence) end)}
             bare={@row.presence == :working}
             quiet?={@row.presence in [:idle, :off]}
             class="text-caption leading-caption"
           />
+          <ShellComponents.said_line row={@row} />
         </span>
         <.token_size :if={@row[:tokens] && (@row[:count] || 0) == 0} tokens={@row.tokens} />
         <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} />

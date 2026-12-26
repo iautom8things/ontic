@@ -647,7 +647,8 @@ defmodule OnticWeb.ThreadContinuityTest do
              5_000
            )
 
-    html = render(view)
+    # The rail's row says the last reply too, so only the thread counts.
+    html = view |> element("#thread-col") |> render()
     {before_pos, _} = :binary.match(html, "Before handoff reply")
     {divider_pos, _} = :binary.match(html, ~s(id="continuity-divider"))
     {reply_pos, _} = :binary.match(html, "Watch wake live reply")
@@ -732,7 +733,7 @@ defmodule OnticWeb.ThreadContinuityTest do
              5_000
            )
 
-    html = render(view)
+    html = view |> element("#thread-col") |> render()
     {before_pos, _} = :binary.match(html, "Prior project reply")
     {divider_pos, _} = :binary.match(html, ~s(id="continuity-divider"))
     {reply_pos, _} = :binary.match(html, "Reattached over presence")

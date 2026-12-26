@@ -46,6 +46,8 @@ defmodule Ontic.Application do
     Ontic.Fleet.RemoteNotify.init()
     # Lightweight activity hint for queued/starting workers (Ontic.Workers).
     Ontic.Workers.init_pending_hint()
+    # What each agent last said, for the thread rows, in memory only.
+    Ontic.Sessions.LastSaid.init()
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
@@ -113,6 +115,8 @@ defmodule Ontic.Application do
       Ontic.Archive.IndexCache,
       Ontic.Artifacts.Cache,
       Ontic.Harness.History.OffsetIndex,
+      # Reads the last line of sessions this boot has not heard, for the thread rows.
+      {Ontic.Sessions.LastSaid, read: background?},
       {Task.Supervisor, name: Ontic.Repos.Tasks},
       Ontic.Repos.Catalog,
       # Page tickets and snapshots on their way to a thread (Ontic.Snaps).

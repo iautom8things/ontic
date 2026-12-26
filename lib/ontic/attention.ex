@@ -1761,7 +1761,9 @@ defmodule Ontic.Attention do
       project: t[:project],
       project_slug: t[:project_slug],
       pinned?: t[:pinned?] == true,
-      created_at: t[:created_at]
+      created_at: t[:created_at],
+      since: if(t.presence == :working, do: t[:since]),
+      said: t[:said]
     }
   end
 

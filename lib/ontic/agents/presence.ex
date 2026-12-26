@@ -42,7 +42,7 @@ defmodule Ontic.Agents.Presence do
   alias Ontic.Holds.Hold
   alias Ontic.Projects.Project
   alias Ontic.Repo
-  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Sessions.{LastSaid, Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
@@ -78,6 +78,8 @@ defmodule Ontic.Agents.Presence do
           mark: Icon.mark(),
           last_active_at: DateTime.t(),
           finished_at: DateTime.t() | nil,
+          since: DateTime.t() | nil,
+          said: String.t() | nil,
           unread?: boolean(),
           created_at: DateTime.t(),
           repo_project?: boolean(),
@@ -224,7 +226,9 @@ defmodule Ontic.Agents.Presence do
   Each thread also carries `last_active_at`, when its newest session last
   did something: its newest turn's end, or the start of a turn still
   running, else that session's start, else the thread's or the agent's
-  own. One query on turns, grouped by session, reads it for every newest
+  own. `since` is when the turn that runs now started, and `said` the first
+  line of what its agent last said (`Ontic.Sessions.LastSaid`), or a project
+  thread's description before that. One query on turns, grouped by session, reads it for every newest
   session at once. `finished_at` is when that session's last turn ended
   (nil with none), and `unread?` says a chat thread holds a reply the owner
   has not seen: its last turn ended strictly after their last visit to that
@@ -462,6 +466,7 @@ defmodule Ontic.Agents.Presence do
           is_nil(thread.worktree_state) and waiting == 0
     }
     |> Map.merge(active(newest, thread, counts.activity))
+    |> Map.update!(:said, &(&1 || thread.description))
     |> with_helpers(Map.get(counts.helpers, key, []))
     |> with_delegated(Map.get(counts.delegated, key, []))
     |> put_guard(Map.get(Map.get(counts, :guards, %{}), key, 0))
@@ -476,7 +481,13 @@ defmodule Ontic.Agents.Presence do
   # `owner` (the thread, the agent or the worker's session) stands in for
   # a thread with no session yet.
   defp active(nil, owner, _activity),
-    do: %{last_active_at: owner.inserted_at, finished_at: nil, unread?: false}
+    do: %{
+      last_active_at: owner.inserted_at,
+      finished_at: nil,
+      unread?: false,
+      since: nil,
+      said: nil
+    }
 
   defp active(%Session{} = session, _owner, activity) do
     {last, finished} = Map.get(activity, session.id, {nil, nil})
@@ -484,6 +495,9 @@ defmodule Ontic.Agents.Presence do
     %{
       last_active_at: last || session.inserted_at,
       finished_at: finished,
+      # A running turn is the newest, so its start is the last activity.
+      since: if(session.status == :running, do: last),
+      said: LastSaid.get(session),
       unread?: session.unread_mark_at != nil or unread?(finished, session.last_visit_at)
     }
   end

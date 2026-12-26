@@ -370,6 +370,20 @@ const checks = [
       must(await high() <= flat, "The header of " + title + " grew from " + flat + " to " + await high() + " px")
     }
   }},
+  {name: "a row says its whole name, how long it runs and what was said", async run({page, go, threads}) {
+    await go("/")
+    const row = threads.filter({hasText: "Load test"}).first()
+    await row.locator("[data-since-turn]", {hasText: "min"}).waitFor()
+    // The rows are read again for a new line within 15 seconds.
+    await row.locator("[data-said]", {hasText: "The load test runs."}).waitFor({timeout: 20000})
+    await threads.filter({hasText: "Restore test"}).locator("[data-said]", {hasText: "The lock wait"}).first().waitFor({timeout: 20000})
+    // An orange count takes room from the name, so a long one may end in dots there.
+    const free = threads.filter({hasNot: page.locator("[id$=-count]")})
+    for (const name of await free.locator("[data-name]").all()) {
+      const cut = await name.evaluate(el => [el, ...el.children].some(at => at.scrollHeight > at.clientHeight + 2))
+      must(!cut, "Cut: " + await name.innerText())
+    }
+  }},
   {name: "every row of More has a name", async run({page, open}) {
     await open("Fix duplicate invoice emails")
     await page.click("#thread-more-toggle")
