@@ -247,7 +247,9 @@ defmodule Ontic.Ops.QuietTest do
           "Ontic.Jobs.WorktreeCreate",
           "Ontic.Jobs.ScheduleTick",
           "Ontic.Jobs.PrWatchPoll",
-          "Ontic.Jobs.WorkerNotify"
+          "Ontic.Jobs.WorkerNotify",
+          "Ontic.Jobs.CommandTick",
+          "Ontic.Jobs.CommandTell"
         ] do
       job =
         Ontic.Repo.insert!(%Oban.Job{

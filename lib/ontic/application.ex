@@ -136,6 +136,10 @@ defmodule Ontic.Application do
       {Ontic.Holds.Delivery, enabled: background?},
       {Task.Supervisor, name: Ontic.Updates.Tasks},
       {Ontic.Updates, background: background?},
+      # One Keeper per open run of a command routine. The command itself runs
+      # detached, so stopping these never touches it (Ontic.CommandRoutines).
+      {Registry, keys: :unique, name: Ontic.CommandRoutines.Registry},
+      {DynamicSupervisor, name: Ontic.CommandRoutines.Keepers, strategy: :one_for_one},
       OnticWeb.Endpoint,
       OnticWeb.AgentEndpoint,
       # Live sessions, one key each, under the only supervisor that runs

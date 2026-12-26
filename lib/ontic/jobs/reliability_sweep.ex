@@ -61,6 +61,8 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     * active watches missing a live `WatchTick` (clearing stranded `reserved: true`);
     * `WatchReaper` and `WatchUsage` chains if missing;
     * enabled routines missing a live `ScheduleTick` or with unfinished runs;
+    * command runs nobody follows, their unsent messages and routines without a tick,
+      which report nothing here (`Ontic.CommandRoutines.Reconcile.sweep/1`);
     * GitHub accounts with active PR watches missing a live `PrWatchPoll`;
     * non-archived snoozed threads missing a live `SnoozeWake`;
     * stale interrupted `House.Run` placeholder rows;
@@ -92,6 +94,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
   def run(now \\ DateTime.utc_now()) do
     watches = WatchesReconcile.sweep(now)
     schedules = SchedulesReconcile.sweep(now)
+    Ontic.CommandRoutines.Reconcile.sweep(now)
     pr_accounts = sweep_pr_watches(now)
     pr_merged = PrWatcher.reconcile_pending_merges(now)
     snoozes = SnoozeWake.reconcile_boot(now: now).inserted
