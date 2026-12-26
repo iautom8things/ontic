@@ -278,7 +278,14 @@ defmodule OnticWeb.Rail do
 
   def update(%{spaces: true}, socket), do: {:ok, assign(socket, :spaces_at, make_ref())}
 
-  def update(%{fleet: true}, socket), do: {:ok, socket |> put_fleet() |> put_peer_activity()}
+  def update(%{fleet: true}, socket) do
+    socket = put_fleet(socket)
+
+    {:ok,
+     socket
+     |> update(:machine, &MachineStrip.keep(&1, socket.assigns.peers))
+     |> put_peer_activity()}
+  end
 
   def update(%{projects: children}, socket) do
     places =
@@ -1249,6 +1256,7 @@ defmodule OnticWeb.Rail do
 
       <.row_menu :if={@ctx_menu} ctx={@ctx_menu} target={@myself} />
       <.row_sheet :if={@ctx_sheet} sheet={@ctx_sheet} target={@myself} />
+      <MachineStrip.sheets id="rail-machines" machines={@machines} />
       <.width_handle />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Drafts">
         export default {

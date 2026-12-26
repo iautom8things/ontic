@@ -334,7 +334,11 @@ defmodule OnticWeb.ThreadsLive do
   # over the network.
   defp put_fleet(socket, true) do
     peers = Store.list()
-    assign(socket, peer_agents: Remote.agents(peers), peers: Enum.map(peers, &Rail.peer_state/1))
+    states = Enum.map(peers, &Rail.peer_state/1)
+
+    socket
+    |> assign(peer_agents: Remote.agents(peers), peers: states)
+    |> update(:machine, &MachineStrip.keep(&1, states))
   end
 
   defp put_peer_activity(%{assigns: assigns} = socket) do
@@ -494,6 +498,11 @@ defmodule OnticWeb.ThreadsLive do
           />
         </div>
       </div>
+      <MachineStrip.sheets
+        :if={not @threads_loading? and @loaded?}
+        id="threads-machines"
+        machines={@machines}
+      />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Wide">
         // Wider than 760 px the rail lists the threads, so the page moves on to /.
         export default {

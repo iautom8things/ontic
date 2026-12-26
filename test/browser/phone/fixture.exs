@@ -514,8 +514,12 @@ defmodule Ontic.PhoneProbes do
     TestEnv.put(Ontic.Fleet, transport: FleetStub)
     Req.Test.set_req_test_to_shared()
 
+    load = Ontic.Ops.HostLoad.snapshot({18.0, 14.2, 9.6}, 10)
+
     snapshot =
-      FleetStub.snapshot() |> Map.put("workers", []) |> Map.update!("agents", &Enum.take(&1, 1))
+      FleetStub.snapshot()
+      |> Map.merge(%{"workers" => [], "host_load" => Ontic.Ops.HostLoad.to_json(load)})
+      |> Map.update!("agents", &Enum.take(&1, 1))
 
     card = Enum.find(snapshot["waiting"], &(&1["kind"] == "card"))
     detail = put_in(card["detail"], ["card", "risk"], "low")
