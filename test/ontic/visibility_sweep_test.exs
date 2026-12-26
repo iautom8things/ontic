@@ -390,7 +390,7 @@ defmodule Ontic.VisibilitySweepTest do
 
   @writes ~w(
     ontology.assert ontology.replace ontology.link_artifact ontology.propose_kind
-    ontology.propose_link_kind ontology.report outbox.draft outbox.withdraw bw.create bw.update
+    ontology.propose_link_kind ontology.report outbox.draft outbox.withdraw decisions.withdraw bw.create bw.update
     bw.label workers.start workers.stop workers.message sources.refresh sources.propose_list
     projects.create projects.update agents.create agents.update agents.restore_version
     look.set_tokens candidates.propose helpers.ask helpers.council pr.watch pr.unwatch

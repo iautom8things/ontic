@@ -225,7 +225,7 @@ defmodule Ontic.Activity do
             agents.update agents.restore_version look.set_tokens look.tokens candidates.propose
             candidates.standing thread.show_file watches.create watches.list watches.cancel
             pr.watch pr.unwatch pr.status helpers.council
-            decisions.ask commitments.track commitments.resolve routines.propose
+            decisions.ask decisions.withdraw commitments.track commitments.resolve routines.propose
             routines.propose_command routines.list routines.read routines.control)
 
   defp ontic_known?(name), do: name in @ontic
@@ -649,6 +649,17 @@ defmodule Ontic.Activity do
       hint: "Waits on you",
       clause: "asked for a decision" <> if(topic, do: " on #{topic}", else: ""),
       many: "asked for %n decisions"
+    )
+  end
+
+  defp describe({:ontic, "decisions.withdraw"}, input, _raw) do
+    hold = text(input["hold"])
+
+    ontic_write("decisions.withdraw", "Withdrew", "Withdrawing", "hero-scale-micro",
+      target: hold,
+      mono?: true,
+      clause: "withdrew #{hold || "a question"}",
+      many: "withdrew %n questions"
     )
   end
 
@@ -1699,7 +1710,12 @@ defmodule Ontic.Activity do
        do: "1 fact"
 
   defp hint(%{tool: tool}, _input, _output, _json)
-       when tool in ["ontology.get", "ontology.link_artifact", "outbox.withdraw"],
+       when tool in [
+              "ontology.get",
+              "ontology.link_artifact",
+              "outbox.withdraw",
+              "decisions.withdraw"
+            ],
        do: nil
 
   defp hint(%{tool: "bw.history"}, _input, _output, %{"history" => entries})

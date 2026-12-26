@@ -978,6 +978,70 @@ defmodule Ontic.Holds do
     end
   end
 
+  @doc """
+  The agent of `ctx` takes back a decision ask of its own: the hold reads
+  withdrawn, its pending item settles in the same change, and nothing wakes
+  the agent. Its own is one its thread asked, in this session or an earlier
+  one; an ask of another thread is not, even of the same agent. A hold already
+  decided stays as it is and answers `{:already, hold}`.
+  """
+  @spec withdraw_decision(Ontic.Tools.Context.t(), String.t()) ::
+          {:ok, Hold.t()} | {:already, Hold.t()} | {:error, :not_found}
+  def withdraw_decision(%Ontic.Tools.Context{session: session, agent: agent} = ctx, ref) do
+    asker =
+      allowance_scope(%{
+        kind: session.kind,
+        ticket: session.ticket_ref,
+        thread_id: session.thread_id,
+        agent_id: agent.id,
+        session_id: session.id
+      })
+
+    own =
+      from h in Hold,
+        left_join: s in Session,
+        on: s.id == h.session_id,
+        where: h.ref == ^ref and h.kind == :decision_ask,
+        where: ^spender(asker)
+
+    case Repo.one(own) do
+      nil -> {:error, :not_found}
+      %Hold{status: :pending} = hold -> write_withdraw(ctx, hold)
+      hold -> {:already, hold}
+    end
+  end
+
+  defp write_withdraw(ctx, hold) do
+    receipt = "Withdrawn by #{ctx.agent.name}."
+
+    # Ontic's own words, as for a draft: the reason is not screened.
+    ctx.actor
+    |> Ledger.transact(
+      "Withdrew #{hold.ref}",
+      fn change ->
+        pending = from h in Hold, where: h.id == ^hold.id and h.status == :pending, select: h
+
+        case Repo.update_all(pending,
+               set: [status: :withdrawn, result: receipt, updated_at: DateTime.utc_now()]
+             ) do
+          {1, [withdrawn]} ->
+            for item <- Pending.open_for(:hold, "hold_id", hold.id),
+                do: Pending.settle!(change, item, receipt)
+
+            {:ok, withdrawn}
+
+          {0, []} ->
+            {:error, :decided}
+        end
+      end,
+      screen_reason: false
+    )
+    |> case do
+      {:ok, {_change, withdrawn}} -> {:ok, withdrawn}
+      {:error, :decided} -> {:already, Repo.get!(Hold, hold.id)}
+    end
+  end
+
   defp decision_ask_kind(%Hold{kind: :decision_ask}), do: :ok
   defp decision_ask_kind(_hold), do: {:error, :not_offered}
 

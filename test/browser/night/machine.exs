@@ -5,8 +5,8 @@
 # Each keeps its database and folders in DIR/NAME. Past threads are Claude transcripts on
 # disk, read by the real reader. Live threads run test/browser/night/agent. It prints READY,
 # then takes one JSON command per line: {"hold": TITLE, "command": TEXT},
-# {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them) or
-# {"holds": true}, and answers each with a JSON line.
+# {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them),
+# {"withdraw": TITLE, "hold": REF} or {"holds": true}, and answers each with a JSON line.
 [dir, name, port, agent_port, other, other_port] = System.argv()
 [port, agent_port, other_port] = Enum.map([port, agent_port, other_port], &String.to_integer/1)
 root = Path.join(dir, name)
@@ -255,6 +255,13 @@ defmodule Ontic.Night.Seed do
       })
 
     %{hold: hold.ref}
+  end
+
+  def run(%{"withdraw" => title, "hold" => ref}) do
+    session = Repo.get!(Session, asker(title).session_id)
+    context = Ontic.Tools.Context.for_session(session)
+    {:ok, answer} = Ontic.Tools.call(context, "decisions.withdraw", %{"hold" => ref})
+    answer
   end
 
   def run(%{"holds" => true}),
