@@ -114,14 +114,28 @@ defmodule Ontic.Repo.Snapshot do
   end
 
   @doc """
+  Prints the rows `sql` reads from the file at `path`, as `psql -At` does. The
+  starter launcher asks with it before the release has any settings.
+  """
+  @spec print([charlist() | String.t()]) :: :ok
+  def print([path, sql]) do
+    case query(to_string(path), :readonly, to_string(sql)) do
+      {:ok, rows} -> Enum.each(rows, &IO.puts(Enum.join(&1, "|")))
+      {:error, reason} -> raise "cannot read #{path}: #{reason}"
+    end
+  end
+
+  @doc """
   Puts a copy of the snapshot in place of `database`, which no process may have
   open. Gives the path the old database now has, or nil when there was none.
 
   `database` names the old file until one rename makes it name the new one, so a
-  crash leaves one of the two there, whole.
+  crash leaves one of the two there, whole. A link stays, and the file it names
+  is the one replaced.
   """
   @spec restore(Path.t(), Path.t()) :: {:ok, Path.t() | nil} | {:error, String.t()}
   def restore(snapshot, database) do
+    database = follow(database)
     partial = partial(database)
     kept = database <> Calendar.strftime(DateTime.utc_now(), ".replaced-%Y%m%dT%H%M%S")
 
@@ -136,6 +150,13 @@ defmodule Ontic.Repo.Snapshot do
       |> in_words("Could not restore #{database}")
     after
       discard(partial)
+    end
+  end
+
+  defp follow(path) do
+    case File.read_link(path) do
+      {:ok, target} -> Path.expand(target, Path.dirname(path))
+      {:error, _not_a_link} -> path
     end
   end
 

@@ -12,7 +12,8 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
   defp read_prod_runtime(home, opts \\ []) do
     Ontic.InstanceFixture.runtime(home, %{
       "ONTIC_REPOS_ROOTS" => opts[:repos_roots],
-      "ONTIC_LOCAL_DATABASE" => opts[:local_database]
+      "ONTIC_LOCAL_DATABASE" => opts[:local_database],
+      "PGHOST" => opts[:pghost]
     })[:ontic]
   end
 
@@ -36,6 +37,17 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
     File.write!(Path.join(config_dir, "ontic_app.password"), "starter-app-pw\n")
     File.write!(Path.join(config_dir, "secret_key_base"), String.duplicate("a", 64) <> "\n")
     dir
+  end
+
+  if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
+    @tag spec: "ontic.platform.starter_sqlite"
+    test "a launcher that knows only Postgres cannot start a SQLite release" do
+      home = Ontic.TestTmp.dir!("starter-runtime") |> write_starter_home!()
+
+      assert_raise RuntimeError, ~r/Install the newest Ontic/, fn ->
+        read_prod_runtime(home, local_database: "ontic_local", pghost: "/tmp/ontic-socket")
+      end
+    end
   end
 
   @tag spec: "ontic.platform.host_file"

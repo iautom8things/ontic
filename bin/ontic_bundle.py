@@ -8,7 +8,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from ontic_db import Database, installation_paths, postgres_env, private, read, require, roots, run, save, write
+from ontic_db import (installation_paths, open_database, postgres_env, private, read, require, roots,
+                      rows, run, save, write)
 
 
 def digest(file):
@@ -66,7 +67,7 @@ def verify_helpers(dest, meta):
 
 def archive(home, settings, dest):
     require(not dest.exists(), "Choose a new backup directory")
-    db = Database(home, settings)
+    db = open_database(home, settings)
     dest = dest.resolve()
     release = Path(settings["release"]).resolve(strict=True)
     require(not dest.is_relative_to(release) and
@@ -118,7 +119,12 @@ def checksums(directory):
 def verify(directory, release=None):
     manifest = read(directory / "backup.json")
     require(manifest == checksums(directory), "Backup checksum failed")
-    run("pg_restore", "-f", os.devnull, directory / "database.dump", env=postgres_env(release), timeout=1800)
+    settings = read(directory / "settings.json")
+    if settings["mode"] == "sqlite":
+        require(rows(release, directory / "database.dump", "PRAGMA integrity_check") == "ok",
+                "Backup database is damaged")
+    else:
+        run("pg_restore", "-f", os.devnull, directory / "database.dump", env=postgres_env(release), timeout=1800)
     with tarfile.open(directory / "files.tar") as tar:
         for info in tar:
             require(without_credentials(info), "Unexpected database credential in backup")
@@ -126,13 +132,13 @@ def verify(directory, release=None):
                 require(config_file(info), "Invalid backup configuration entry")
         tar.getmember("config/instance")
         tar.getmember("release/bin/ontic")
-    return read(directory / "settings.json")
+    return settings
 
 
 def restore(directory, home, release=None):
     settings = verify(directory, release)
     home.mkdir(mode=0o700)
-    settings.update(mode="managed", project=secrets.token_hex(12), database="ontic_local", host="")
+    settings.update(mode="sqlite" if settings["mode"] == "sqlite" else "managed", project=secrets.token_hex(12), database="ontic_local", host="")
     settings["roots"] = installation_paths(home, isolated=True)
     config_root, state_root, _ = roots(home, isolated=True)
     private(config_root)
@@ -143,7 +149,7 @@ def restore(directory, home, release=None):
         with tarfile.open(directory / "files.tar") as tar:
             tar.extractall(tmp, filter="data")
         (Path(tmp) / "release").rename(settings["release"])
-        db = Database(home, settings, isolated=True)
+        db = open_database(home, settings, isolated=True)
         config = Path(tmp) / "config"
         for file in config.rglob("*"):
             target = db.config / file.relative_to(config)

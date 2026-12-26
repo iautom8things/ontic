@@ -1,4 +1,4 @@
-"""Postgres lifecycle for the local CLI. Never configure the host cluster."""
+"""The databases of the local CLI: Postgres and SQLite. Never configure the host cluster."""
 import json
 import os
 import pwd
@@ -120,6 +120,142 @@ def run(*args, env=None, sql="", timeout=120, cwd=None, stderr=sp.DEVNULL):
                   cwd=cwd, stdout=sp.PIPE, stderr=stderr).stdout.strip()
 
 
+def local_env(home, settings, config, state, data):
+    env = dict(os.environ, HOME=str(home), ONTIC_LOCAL_DATABASE=settings["database"],
+               BROWSER_PORT=str(settings["browser"]), AGENT_PORT=str(settings["agent"]),
+               RELEASE_TMP=str(state / "local/tmp"), ERL_CRASH_DUMP_BYTES="0")
+    env.setdefault("SHELL", "/bin/sh")  # erlexec requires it, even under a service manager
+    if sys.platform == "linux":
+        env.update(XDG_CONFIG_HOME=str(config.parent), XDG_STATE_HOME=str(state.parent),
+                   XDG_DATA_HOME=str(data.parent))
+    require(re.fullmatch(r"[a-f0-9]{24}", settings["project"]), "Invalid local installation ID")
+    require(re.fullmatch(r"ontic_local(_[a-f0-9]{16})?", settings["database"]), "Invalid database")
+    private(state / "local/tmp")
+    return env
+
+
+def open_database(home, settings, **opts):
+    return (SQLite if settings["mode"] == "sqlite" else Database)(home, settings, **opts)
+
+
+def release_eval(release, expression, *arguments, env=None):
+    """Run a release's own code before its settings exist, which bin/ontic eval needs."""
+    release = Path(release)
+    erl, = release.glob("erts-*/bin/erl")
+    boot, = release.glob("releases/*/start_clean.boot")
+    return run(erl, "-noshell", "-boot", boot.with_suffix(""), "-boot_var", "RELEASE_LIB",
+               release / "lib", "-pa", *release.glob("lib/*/ebin"), "-eval",
+               f"application:ensure_all_started(elixir), {expression}, halt().", "-extra", *arguments,
+               env=dict(env or os.environ, ERL_CRASH_DUMP_BYTES="0"))
+
+
+def rows(release, file, query):
+    """What a SQLite file holds, as psql -At prints it. Python's own SQLite can be too old for the schema."""
+    return release_eval(release, "'Elixir.Ontic.Repo.Snapshot':print(init:get_plain_arguments())", file, query)
+
+
+def self_id(release, file):
+    if not Path(file).exists() or rows(
+            release, file, "SELECT count(*) FROM sqlite_master WHERE name = 'instances'") == "0":
+        return ""
+    return rows(release, file, "SELECT id FROM instances WHERE self")
+
+
+class SQLite:
+    """One file per database. The app always opens ontic.db, a link to the one install.json names."""
+    mode = "sqlite"
+
+    def __init__(self, home, settings, *, isolated=False, cluster=None):
+        self.settings = settings
+        self.config, self.state, data = roots(home, isolated)
+        self.root = self.state / "local"
+        self.name = settings["database"]
+        self.project = settings["project"]
+        self.file = (cluster or self.root) / (self.name + ".db")
+        self.link = self.state / "ontic.db"
+        self.env = local_env(home, settings, self.config, self.state, data)
+
+    def sql(self, query):
+        return rows(self.settings["release"], self.file, query)
+
+    def provisioned(self):
+        return self.file.exists() or (self.config / ".bootstrap-journal.json").exists()
+
+    def start(self, *, restoring=False):
+        require(self.link.is_symlink() or not self.link.exists(),
+                f"Another database is at {self.link}. Move it away first")
+        link = self.state / ".ontic.db.link"
+        link.unlink(missing_ok=True)
+        link.symlink_to(self.file)
+        os.replace(link, self.link)
+
+    def stop(self, erase=False):
+        pass
+
+    def discard_clone(self):
+        require(re.fullmatch(r"ontic_local_[a-f0-9]{16}", self.name), "Invalid staging database")
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            Path(str(self.file) + suffix).unlink(missing_ok=True)
+
+    def check(self):
+        self.schema()
+
+    def dump(self, file):
+        # SQLite makes the copy, so it holds the writes that sit beside the file too.
+        if file == os.devnull:
+            with tempfile.TemporaryDirectory(dir=self.root / "tmp") as tmp:
+                return self.dump(Path(tmp) / "copy.db")
+        run(Path(self.settings["release"]) / "bin/ontic", "eval",
+            'Ontic.Release.snapshot(System.fetch_env!("ONTIC_COPY"))',
+            env=dict(self.env, ONTIC_COPY=str(file)), timeout=1800)
+
+    def restore(self, file):
+        shutil.copyfile(file, self.file)
+        self.file.chmod(0o600)
+
+    def schema(self):
+        if not self.file.exists():
+            return 0
+        try:
+            return int(self.sql("SELECT coalesce(max(version), 0) FROM schema_migrations"))
+        except sp.CalledProcessError:
+            # A first migration that was cut short.
+            require(self.sql("SELECT count(*) FROM sqlite_master WHERE name = 'schema_migrations'") == "0",
+                    f"Cannot read {self.file}")
+            return 0
+
+
+IMPORT = """
+host = System.fetch_env!("ONTIC_SOURCE_HOST")
+owner = "ONTIC_SOURCE_PASSWORD_FILE" |> System.fetch_env!() |> File.read!() |> String.trim()
+Ontic.Release.import_postgres([
+  {if(String.starts_with?(host, "/"), do: :socket_dir, else: :hostname), host},
+  port: String.to_integer(System.fetch_env!("ONTIC_SOURCE_PORT")),
+  database: System.fetch_env!("ONTIC_SOURCE_DATABASE"),
+  username: "ontic_owner",
+  password: owner
+])
+"""
+
+
+def import_postgres(source, target, log):
+    """Fill target's new file from the running Postgres source, with the release that will use it."""
+    env = dict(target.env, ONTIC_SOURCE_HOST=source.host, ONTIC_SOURCE_PORT=source.port,
+               ONTIC_SOURCE_DATABASE=source.name,
+               ONTIC_SOURCE_PASSWORD_FILE=str(source.password_file(OWNER)))
+    try:
+        # The import refuses a name that is taken, so the link comes after it.
+        run(Path(target.settings["release"]) / "bin/ontic", "eval", IMPORT, env=env, timeout=3600, stderr=log)
+    except sp.CalledProcessError:
+        raise Error("Could not import the Postgres database, which is unchanged. Check stage.log")
+    os.replace(target.link, target.file)
+    tables = source.sql("SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+                        "AND tablename NOT IN ('oban_peers', 'schema_migrations')").split()
+    count = " UNION ALL ".join(f"SELECT '{name}', count(*) FROM \"{name}\"" for name in tables)
+    require(sorted(source.sql(count).split()) == sorted(target.sql(count).split()),
+            "The SQLite file does not hold the rows Postgres has. Postgres is unchanged")
+
+
 OWNER, APP = "ontic_owner", "ontic_app"
 DEFAULTS = """
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ontic_app;
@@ -138,24 +274,16 @@ class Database:
         self.name = settings["database"]
         self.port = str(settings["port"])
         self.project = settings["project"]
-        require(re.fullmatch(r"[a-f0-9]{24}", self.project), "Invalid local installation ID")
+        env = local_env(home, settings, self.config, state, data)
         self.host = settings["host"]
         if self.mode == "managed":
             # Keep the socket short even with a deep home path.
             self.host = socket_path(self.project, self.port)
-        require(re.fullmatch(r"ontic_local(_[a-f0-9]{16})?", self.name), "Invalid database")
-        self.env = dict(postgres_env(settings.get("release")), HOME=str(home), PGHOST=self.host, PGPORT=self.port,
-                        PGCONNECT_TIMEOUT="5", ONTIC_LOCAL_DATABASE=self.name,
-                        BROWSER_PORT=str(settings["browser"]), AGENT_PORT=str(settings["agent"]),
-                        RELEASE_TMP=str(self.root / "tmp"), ERL_CRASH_DUMP_BYTES="0")
-        self.env.setdefault("SHELL", "/bin/sh")  # erlexec requires it, even under a service manager
+        self.env = dict(env, PATH=postgres_env(settings.get("release"))["PATH"], PGHOST=self.host,
+                        PGPORT=self.port, PGCONNECT_TIMEOUT="5")
         self.env.pop("PGPASSWORD", None)
         if self.host.startswith("/"):
             self.env["PGREQUIREPEER"] = pwd.getpwuid(os.getuid()).pw_name
-        if sys.platform == "linux":
-            self.env.update(XDG_CONFIG_HOME=str(self.config.parent), XDG_STATE_HOME=str(state.parent),
-                            XDG_DATA_HOME=str(data.parent))
-        private(self.root / "tmp")
 
     def password_file(self, role):
         return self.admin if role == "postgres" else self.config / (role + ".password")
@@ -281,15 +409,9 @@ class Database:
     @cached_property
     def audited_tables(self):
         # Read the compiled declarations before runtime config needs an instance.
-        release = Path(self.settings["release"])
-        erl, = release.glob("erts-*/bin/erl")
-        boot, = release.glob("releases/*/start_clean.boot")
-        names = json.loads(run(
-            erl, "-noshell", "-boot", boot.with_suffix(""), "-boot_var", "RELEASE_LIB",
-            release / "lib", "-pa", *release.glob("lib/*/ebin"), "-eval",
-            "application:ensure_all_started(elixir), "
-            "io:put_chars('Elixir.Jason':'encode!'('Elixir.Ontic.Ledger.Schema':audited_tables())), "
-            "halt().", env=self.env))
+        names = json.loads(release_eval(
+            self.settings["release"],
+            "io:put_chars('Elixir.Jason':'encode!'('Elixir.Ontic.Ledger.Schema':audited_tables()))", env=self.env))
         require(isinstance(names, list) and names and
                 all(re.fullmatch("[a-z_][a-z_0-9]*", name) for name in names),
                 "Check the release's audited tables")

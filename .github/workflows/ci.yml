@@ -59,6 +59,7 @@ jobs:
       - name: Test the release build and cold install scripts
         run: |
           python3 -B test/host/test_packaging.py
+          python3 -B test/host/test_postgres.py
           python3 -B test/host/test_fetch.py
 
   test:

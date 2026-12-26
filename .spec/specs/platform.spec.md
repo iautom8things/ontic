@@ -62,6 +62,11 @@ surface:
   - lib/ontic/compat/host_defaults.ex
   - lib/ontic/compat/host_file.ex
   - .github/workflows/ci.yml
+  - bin/ontic
+  - bin/ontic_db.py
+  - bin/ontic_bundle.py
+  - bin/ontic-bootstrap
+  - test/host/sqlite_install.py
   - packaging/build_paths.py
   - packaging/cold_trial.py
   - packaging/verify.py
@@ -428,7 +433,9 @@ decisions:
 - id: ontic.platform.sqlite_import
   statement: >-
     Ontic.Release.import_postgres/2 on a SQLite build shall copy a Postgres
-    database at the same newest migration into a new file, with Ontic stopped.
+    database into a new file, with Ontic stopped. The database must be at one of the
+    build's SQLite migrations. Behind the newest one, the migrate that follows makes the
+    triggers.
     It reads one read-only snapshot, from a source named in full by its options,
     and never writes to it. It makes the tables, empties them, copies every row,
     makes the triggers, and then compares each row by a conversion the copy does
@@ -478,7 +485,21 @@ decisions:
     that ends in .replaced- and the time, and renames the copy over the first name.
     So a crash at any point leaves the old or the new database there, whole,
     and no file beside it that belongs to the other. An old database SQLite cannot
-    read stays, with a message that says to move it away.
+    read stays, with a message that says to move it away. Through a link it
+    replaces the file the link names, and the link stays.
+  priority: must
+  stability: evolving
+- id: ontic.platform.starter_sqlite
+  statement: >-
+    The starter launcher shall read from share/release.json which database a release
+    is for. It shall start, update, roll back, back up and restore a SQLite release
+    without any Postgres tool. An update works on a checked snapshot, and install.json
+    selects the release and its database file in one rename. A Postgres install that
+    takes a SQLite release shall be imported into a new file, with the rows of each
+    table counted on both sides, and its release and cluster shall stay. Rollback
+    over that move selects both again and deletes neither. A failure shall leave the
+    old release and database in place. A SQLite release shall refuse to start under a
+    launcher that passes it a Postgres host.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_writer_health
@@ -1520,6 +1541,7 @@ decisions:
     - ontic.platform.sqlite_unique_jobs
     - ontic.platform.sqlite_snapshot
     - ontic.platform.sqlite_restore
+    - ontic.platform.starter_sqlite
     - ontic.platform.sqlite_writer_health
     - ontic.platform.quiet_boot
     - ontic.platform.reference_checks

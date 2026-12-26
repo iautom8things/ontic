@@ -319,6 +319,11 @@ if config_env() == :prod do
   # localhost:5432 by default.
   local_database = System.get_env("ONTIC_LOCAL_DATABASE")
 
+  # A launcher from before SQLite would put an empty database in place of its data.
+  if sqlite? and local_database not in [nil, ""] and System.get_env("PGHOST") do
+    raise "This launcher keeps its data in Postgres. Install the newest Ontic, then run its ontic update"
+  end
+
   database =
     if starter? and local_database not in [nil, ""] do
       config :ontic, :setup_mode, :launcher

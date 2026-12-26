@@ -160,8 +160,7 @@ defmodule Ontic.Repo.ImportPostgres do
 
   defp import!(postgres, repo) do
     migrations = Application.app_dir(:ontic, "priv/sqlite/migrations")
-    Ecto.Migrator.run(repo, migrations, :up, all: true, log: false)
-    same_version!(postgres, repo)
+    current? = same_version!(postgres, repo, migrations)
     tables = tables!(postgres, repo)
 
     for {table, _} <- tables, do: lite!(repo, ~s(DELETE FROM "#{table}"))
@@ -169,7 +168,8 @@ defmodule Ontic.Repo.ImportPostgres do
     broken = unchecked(postgres, tables) ++ Enum.flat_map(tables, &copy!(postgres, repo, &1))
     continue_ids!(postgres, repo)
 
-    Triggers.refresh!(repo)
+    # The triggers name tables a later migration may add. Then the migrate makes them.
+    if current?, do: Triggers.refresh!(repo)
     {:ok, _} = Pool.count_for_planner(repo)
 
     # A row SQLite did not take has nothing to compare with.
@@ -198,13 +198,17 @@ defmodule Ontic.Repo.ImportPostgres do
 
   defp lite!(repo, sql, params \\ []), do: repo.query!(sql, params, write: true).rows
 
-  defp same_version!(postgres, repo) do
-    sql = "SELECT max(version) FROM schema_migrations"
-    [[theirs]] = pg!(postgres, sql)
-    [[ours]] = lite!(repo, sql)
+  # Brings the file to the migration Postgres is at. Gives whether that is the newest.
+  defp same_version!(postgres, repo, migrations) do
+    [[theirs]] = pg!(postgres, "SELECT max(version) FROM schema_migrations")
+    Ecto.Migrator.run(repo, migrations, :up, to: theirs, log: false)
+    versions = for {_, version, _} <- Ecto.Migrator.migrations(repo, [migrations]), do: version
 
-    theirs == ours ||
-      raise "Postgres is at migration #{theirs} and this build's SQLite schema at #{ours}"
+    theirs in versions ||
+      raise "Postgres is at migration #{theirs}, and this build's SQLite schema goes " <>
+              "from #{Enum.min(versions)} to #{Enum.max(versions)}"
+
+    theirs == Enum.max(versions)
   end
 
   # Each table with its columns, as both sides have them.

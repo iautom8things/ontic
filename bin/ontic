@@ -20,7 +20,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from ontic_db import (Database, Error, installation_paths, private, read, require, roots,
+from ontic_db import (Error, import_postgres, installation_paths, open_database, private, read, require, roots,
                       run, save, unit_file, write)
 from ontic_bundle import archive, compatible, platform_id, restore, unpack, verify
 
@@ -69,6 +69,16 @@ def staging_settings(candidate):
             if port not in excluded:
                 selected.append(port)
     return dict(candidate, browser=selected[0], agent=selected[1])
+
+
+def store(release):
+    """The database a release was built for. Releases before SQLite do not say."""
+    file = Path(release) / "share/release.json"
+    return read(file).get("store", "postgres") if file.exists() else "postgres"
+
+
+def fits(settings):
+    return (store(settings["release"]) == "sqlite") == (settings["mode"] == "sqlite")
 
 
 def response(port, path, headers=None):
@@ -141,8 +151,11 @@ def doctor(settings, db):
             return True
 
         check("Beadwork", "Run doctor inside a readable board with bundled bw", board)
-        check("Database", "Check role permissions, pg_trgm and pg_dump", lambda: db.check() is None)
-        check("Backup", "Check owner read access and pg_dump", lambda: db.dump(os.devnull) is None)
+        sqlite = db.mode == "sqlite"
+        check("Database", f"Check {db.file}" if sqlite else "Check role permissions, pg_trgm and pg_dump",
+              lambda: db.check() is None)
+        check("Backup", f"Check {db.file} and the free space" if sqlite else
+              "Check owner read access and pg_dump", lambda: db.dump(os.devnull) is None)
     return 0 if all(checks.values()) else 1
 
 
@@ -166,7 +179,8 @@ def prepare(settings, db, recover=False, claim=False, *, stage_log=None, first=F
     if not claim:
         args.append("--no-claim")
     try:
-        output = run(*args, env=db.env, timeout=900, stderr=stage_log or sp.DEVNULL)
+        output = run(*args, env=dict(db.env, ONTIC_PYTHON=sys.executable), timeout=900,
+                     stderr=stage_log or sp.DEVNULL)
     except sp.CalledProcessError as exc:
         if stage_log:
             stage_log.write(exc.stdout.encode())
@@ -370,6 +384,15 @@ def serve(settings, db, stopping):
             (ROOT / "update-request").unlink(missing_ok=True)
             result("interrupted", stale)
     previous = receipt = None
+
+    def select(chosen):
+        # The old Postgres cluster stops once SQLite takes over, and runs again if that fails.
+        if chosen["mode"] != db.mode:
+            db.stop()
+        selected = open_database(HOME, chosen)
+        selected.start()
+        return selected
+
     while True:
         with ExitStack() as cleanup:
             try:
@@ -378,7 +401,7 @@ def serve(settings, db, stopping):
                 if previous is None or read(ROOT / "update-result")["status"] == "updated":
                     raise
                 save(INSTALL, previous)
-                settings, db = previous, Database(HOME, previous)
+                settings, db = previous, select(previous)
                 result("failed", receipt)
                 previous = receipt = None
                 continue
@@ -389,11 +412,11 @@ def serve(settings, db, stopping):
             try:
                 stage_candidate(db, candidate, cleanup, True)
                 settings = read(INSTALL)
-                db = Database(HOME, settings)
+                db = select(settings)
                 cleanup.pop_all()
             except Exception:
                 save(INSTALL, previous)
-                settings, db = previous, Database(HOME, previous)
+                settings, db = previous, select(previous)
                 result("failed", receipt)
                 previous = receipt = None
 
@@ -448,7 +471,7 @@ def initial(args):
         if (CONFIG / "instance").exists():
             require(read(CONFIG / "instance")["id"] == journal["id"], "Bootstrap identity changed")
     if retry is None:
-        mode = args.database or "managed"
+        mode = "sqlite" if store(release) == "sqlite" else args.database or "managed"
         if mode != "external":
             require(not any(CONFIG.glob("*.password")), "Existing credentials. Check database mode")
         host = (os.getenv("ONTIC_DB_HOST") if mode == "external" else None) or "127.0.0.1"
@@ -513,35 +536,61 @@ def prepare_candidate(settings, db, bundle, cleanup, expected=None):
         require(meta["reader"] > settings["metadata"]["reader"], "Update requires a newer release")
         candidate.update(database="ontic_local_" + secrets.token_hex(8), release=str(dest),
                          metadata=meta, floor=max(settings["floor"], meta["min_reader"]))
+        if store(dest) == "sqlite" and db.mode != "sqlite":
+            candidate["mode"] = "sqlite"
+            oldest = min(int(file.name.split("_", 1)[0]) for file in
+                         dest.glob("lib/ontic-*/priv/sqlite/migrations/[0-9]*_*.exs"))
+            require(schema >= oldest, f"This release takes over Postgres data from migration {oldest} on, and "
+                    f"yours is at {schema}. Update to a newer Postgres release first")
+        require(fits(candidate), "This install runs on SQLite and the update is for Postgres")
     else:
         require(settings.get("previous"), "No previous release")
         candidate.update(settings["previous"])
+        require((Path(candidate["release"]) / "bin/ontic").is_file() and fits(candidate),
+                f"The previous release is no longer at {candidate['release']}")
         refresh_reader(candidate)
-        compatible(candidate["metadata"], schema, settings["floor"])
-        candidate["floor"] = max(settings["floor"], candidate["metadata"]["min_reader"])
-    candidate["previous"] = dict(release=settings["release"], metadata=settings["metadata"])
+        if candidate["mode"] != db.mode:
+            schema = open_database(HOME, candidate).schema()
+        compatible(candidate["metadata"], schema, candidate["floor"])
+        candidate["floor"] = max(candidate["floor"], candidate["metadata"]["min_reader"])
+    previous = dict(release=settings["release"], metadata=settings["metadata"])
+    if candidate["mode"] != db.mode:
+        # Going back over this move picks the old database too.
+        previous.update({key: settings[key] for key in ("mode", "database", "floor")})
+    candidate["previous"] = previous
 
     return candidate
 
 
 def stage_candidate(db, candidate, cleanup, bundle):
     # The application is stopped. Stage against a clone before committing
-    # both pointers in one rename. A rollback keeps the current database.
+    # both pointers in one rename. A rollback keeps the current database,
+    # unless it goes back from SQLite to Postgres or the other way.
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         home = Path(tmp)
         probe_settings = staging_settings(candidate)
-        stage = Database(home, probe_settings, isolated=True, cluster=db.root)
+        stage = open_database(home, probe_settings, isolated=True, cluster=db.root)
         write(ROOT / "stage.log", "")
         copy_stage_config(stage.config)
         if bundle:
-            db.dump(home / "copy.dump")
-            target = Database(HOME, candidate)
-            target.create()
-            cleanup.callback(target.discard_clone)
-            target.restore(home / "copy.dump")
+            target = open_database(HOME, candidate)
             with (ROOT / "stage.log").open("ab") as log:
+                if target.mode == "sqlite":
+                    cleanup.callback(target.discard_clone)
+                    if db.mode == "sqlite":
+                        db.dump(target.file)
+                    else:
+                        import_postgres(db, stage, log)
+                    stage.start()
+                else:
+                    db.dump(home / "copy.dump")
+                    target.create()
+                    cleanup.callback(target.discard_clone)
+                    target.restore(home / "copy.dump")
                 prepare(probe_settings, stage, stage_log=log)
         else:
+            if stage.mode == "sqlite":
+                stage.start()
             stage.check()
         with server(probe_settings, stage, stage=True):
             pass
@@ -594,7 +643,7 @@ def main():
     # The running service holds the installation lock. Claim rotation uses the owner transaction.
     if cmd in ("status", "doctor", "setup-code"):
         action = setup_code if cmd == "setup-code" else doctor
-        return action(settings, Database(HOME, settings))
+        return action(settings, open_database(HOME, settings))
     if cmd in ("stop", "uninstall"):
         disable()
         write(ROOT / "stop", "stop")
@@ -622,7 +671,7 @@ def main():
                 value = getattr(args, key + "_port")
                 if value is not None:
                     settings[key] = value
-        db = Database(HOME, settings)
+        db = open_database(HOME, settings)
         if cmd in ("stop", "uninstall"):
             db.stop(erase)
             if erase:
@@ -635,6 +684,9 @@ def main():
             recover = getattr(args, "recover_config", False)
             require(first or recover or (CONFIG / "instance").is_file(),
                     "Missing instance file. Run ontic start --recover-config")
+            require(fits(settings), "Your data is in Postgres and this release runs on SQLite. "
+                    "Move it with ontic update DIR" if settings["mode"] != "sqlite" else
+                    "Your data is in SQLite and this release runs on Postgres. Install a SQLite release")
             if not first:
                 refresh_reader(settings)
             ports(settings)
@@ -687,8 +739,13 @@ def main():
                 wait_for_service(settings)
             return
 
+        previous = settings.get("previous", {})
+        crossing = cmd == "rollback" and previous.get("mode", db.mode) != db.mode
+        other = open_database(HOME, dict(settings, **previous)) if crossing else None
         try:
             db.start()
+            if other:
+                other.start()
             if cmd != "rollback":
                 db.check()
             require(read(CONFIG / "instance")["id"] == db.sql("SELECT id FROM instances WHERE self"),
@@ -698,9 +755,23 @@ def main():
                 print("Backup verified")
             else:
                 switch(settings, db, getattr(args, "bundle", None))
+                chosen = read(INSTALL)
+                selected = open_database(HOME, chosen)
+                if selected.mode == "sqlite":
+                    selected.start()
+                names = [f"the SQLite file {each.file}" if each.mode == "sqlite" else
+                         f"the Postgres database {each.name}" for each in (db, selected)]
+                if other:
+                    print(f"You are back on {names[1]}, as you left it. "
+                          f"What Ontic wrote since stays only in {names[0]}. Nothing was deleted.")
+                elif selected.mode != db.mode:
+                    print(f"Your data is now in {names[1]}. Nothing changed in {names[0]}, "
+                          "and ontic rollback goes back to it.")
                 print("Release selected. Run ontic start")
         finally:
             db.stop()
+            if other:
+                other.stop()
 
 
 if __name__ == "__main__":
@@ -712,7 +783,8 @@ if __name__ == "__main__":
         action = Path(exc.cmd[0]).name
         hints = {"openssl": "Update signature rejected", "pg_restore": "Check backup and restore rights",
                  "pg_dump": "Check backup privileges", "psql": "Check database roles, grants and passwords",
+                 "ontic": "Check the release and its database",
                  "docker": "Check Docker Compose and the loopback database port"}
-        sys.exit("ontic: " + hints.get(action, "Check the user service and Postgres tools"))
+        sys.exit("ontic: " + hints.get(action, "Check the user service and the database"))
     except Exception:
-        sys.exit("ontic: Operation failed. Check private files, release metadata and Postgres tools")
+        sys.exit("ontic: Operation failed. Check private files, release metadata and the database")

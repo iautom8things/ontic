@@ -124,6 +124,8 @@ def verify(out, key, installed_key, tmp):
         tar.extractall(root, filter="data")
     check(installed_key.read_bytes() == (root / "share/update.pem").read_bytes(), "Wrong trust key")
     pg = root / "release/postgres"
+    sqlite = read(root / "release/share/release.json")["store"] == "sqlite"
+    check(not (sqlite and pg.exists()), "A SQLite release carries Postgres")
     lib = postgres.verify(pg).relative_to((root / "release").resolve()) if pg.exists() else None
     update = tmp / "update"
     meta = unpack(out, update, key, 0, 1)
@@ -175,7 +177,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--public-key", type=Path)
+    parser.add_argument("--database", default="sqlite", choices=("postgres", "sqlite"))
     args, extra = parser.parse_known_args()
+    extra.extend(["--database", args.database])
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         key = tmp / "private.pem"
@@ -188,7 +192,7 @@ def main():
         for index, out in enumerate((args.out, second)):
             release = tmp / f"assembly-{index}"
             sp.run(["mix", "release", "--overwrite", "--path", release],
-                   check=True, env=dict(os.environ, MIX_ENV="prod"))
+                   check=True, env=dict(os.environ, MIX_ENV="prod", ONTIC_DB=args.database))
             sp.run(["bin/ontic-release", "--key", key, "--out", out, "--release", release,
                     *extra], check=True)
         key.unlink()

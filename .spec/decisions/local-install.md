@@ -22,6 +22,12 @@ current link. It verifies offline packages with a public key supplied separately
 from the update. It migrates a database copy while the application is stopped.
 One atomic settings change selects the tested release and database together.
 
+A release names its database. A SQLite release runs without any Postgres tool.
+On SQLite each database is one file, and the launcher points the link ontic.db
+at the file the settings name, so the application needs no setting for it. An
+update from Postgres to SQLite imports into a new file and keeps the old release
+and cluster. Rollback over that move selects both again.
+
 ## Consequences
 
 Updates need downtime, storage for a second database and permission to create
