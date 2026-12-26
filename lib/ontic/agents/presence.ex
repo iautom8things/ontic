@@ -1157,6 +1157,39 @@ defmodule Ontic.Agents.Presence do
   def waiting(key), do: Map.get(held(), key, 0)
 
   @doc """
+  The pending holds the counts of `threads/1` are made of, each under its
+  thread's key, oldest first: the ones of `keys`, or every thread's with
+  `:all`.
+  """
+  @spec pending_holds([key()] | :all) :: [{key(), Hold.t()}]
+  def pending_holds(keys) do
+    Repo.all(
+      from h in Hold,
+        left_join: s in Session,
+        on: s.id == h.session_id,
+        left_join: p in Session,
+        on: p.id == s.parent_session_id and s.kind == :helper,
+        where: ^Hold.waiting(),
+        where: h.kind in ^@hold_kinds,
+        order_by: [asc: h.inserted_at],
+        select:
+          {h,
+           %{
+             agent_id: h.agent_id,
+             kind: s.kind,
+             ticket_ref: s.ticket_ref,
+             thread_id: s.thread_id
+           },
+           %{agent_id: p.agent_id, kind: p.kind, ticket_ref: p.ticket_ref, thread_id: p.thread_id}}
+    )
+    |> Enum.map(fn {hold, own, parent} -> {held_key(own, parent), Hold.current(hold)} end)
+    |> Enum.filter(fn {key, _hold} -> keys == :all or key in keys end)
+  end
+
+  # A helper's holds wait in its parent's thread.
+  defp held_key(own, parent), do: key(if(parent.agent_id, do: parent, else: own))
+
+  @doc """
   The live children of every thread that has any, by thread key: the
   sessions not yet ended that one of the thread's sessions started. A
   session that resumes its parent (`Ontic.Sessions.Session.resumed?/2`:
@@ -1299,7 +1332,7 @@ defmodule Ontic.Agents.Presence do
            }, w.count, h.inserted_at, [type(h.kind, :string), h.tool, h.target]}
     )
     |> Enum.reduce({%{}, %{}}, fn {own, parent, n, at, hold}, {counts, newest} ->
-      key = key(if parent.agent_id, do: parent, else: own)
+      key = held_key(own, parent)
       stamp = {DateTime.to_unix(at, :microsecond), hold}
 
       # A thread's own holds and its helpers' come as separate rows, so the

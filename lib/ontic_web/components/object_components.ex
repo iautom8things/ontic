@@ -38,6 +38,7 @@ defmodule OnticWeb.ObjectComponents do
   @doc "An object entry by its type: :ask, :hold or :ended."
   attr :entry, :map, required: true
   attr :thread, :map, default: nil
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def object(%{entry: %{type: :ask}} = assigns) do
     ~H"""
@@ -46,6 +47,7 @@ defmodule OnticWeb.ObjectComponents do
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
       prefix={@entry[:prefix] || ""}
+      events_to={@events_to}
     />
     """
   end
@@ -57,6 +59,7 @@ defmodule OnticWeb.ObjectComponents do
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
       prefix={@entry[:prefix] || ""}
+      events_to={@events_to}
     />
     """
   end
@@ -79,8 +82,10 @@ defmodule OnticWeb.ObjectComponents do
       view={@view}
       who={@who}
       pick={@pick}
+      name={@entry[:name]}
       preparing={@entry[:signoff_loading] == true}
       preparation_failure={@entry[:preparation_failure]}
+      events_to={@events_to}
     />
     """
   end
@@ -91,6 +96,7 @@ defmodule OnticWeb.ObjectComponents do
       hold={@entry.hold}
       pick={@entry[:pick] || pick(@thread)}
       prefix={@entry[:prefix] || ""}
+      events_to={@events_to}
     />
     """
   end
@@ -102,6 +108,7 @@ defmodule OnticWeb.ObjectComponents do
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
       prefix={@entry[:prefix] || ""}
+      events_to={@events_to}
     />
     """
   end
@@ -113,6 +120,7 @@ defmodule OnticWeb.ObjectComponents do
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
       prefix={@entry[:prefix] || ""}
+      events_to={@events_to}
     />
     """
   end
@@ -124,6 +132,7 @@ defmodule OnticWeb.ObjectComponents do
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
       prefix={@entry[:prefix] || ""}
+      events_to={@events_to}
     />
     """
   end
@@ -230,6 +239,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def ask_object(assigns) do
     %{hold: hold} = assigns
@@ -372,6 +382,7 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-deny"}
             type="button"
             safe
+            phx-target={@events_to}
             {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
             disabled={@down}
             class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
@@ -383,6 +394,7 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-allow-session"}
             type="button"
             safe
+            phx-target={@events_to}
             {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
             disabled={@down}
             class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
@@ -395,6 +407,7 @@ defmodule OnticWeb.ObjectComponents do
             type="button"
             safe
             phx-click="raise_limit"
+            phx-target={@events_to}
             phx-value-hold={@hold.id}
             disabled={@down}
             class="min-w-0 max-desk:whitespace-normal"
@@ -405,6 +418,7 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-allow-once"}
             type="button"
             intent={:irreversible}
+            phx-target={@events_to}
             {click(@remote, "allow_once", %{"phx-click" => "allow_once", "phx-value-hold" => @hold.id})}
             disabled={@down}
             class="col-span-full min-w-0 max-desk:whitespace-normal"
@@ -450,6 +464,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
   attr :prefix, :string, default: ""
   attr :link, :string, default: nil, doc: "where they answer it, for a card that only shows it"
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def question_object(assigns) do
     %{hold: hold} = assigns
@@ -503,6 +518,7 @@ defmodule OnticWeb.ObjectComponents do
             for={@form}
             id={@id <> "-form"}
             phx-submit="answer_question"
+            phx-target={@events_to}
             phx-hook=".QuestionForm"
             class="grid grid-cols-1 gap-3 px-4 py-3.5"
           >
@@ -588,6 +604,7 @@ defmodule OnticWeb.ObjectComponents do
                 type="button"
                 intent={:tertiary}
                 phx-click="dismiss_question"
+                phx-target={@events_to}
                 phx-value-hold={@hold.id}
                 class="min-w-0 desk:-ml-3.5"
               >
@@ -650,6 +667,36 @@ defmodule OnticWeb.ObjectComponents do
       </script>
     </section>
     """
+  end
+
+  @doc """
+  A question card's fields as answers by question id: a one-choice question
+  takes their own words over a pick, a pick-any question takes every pick
+  and their words, and a secret question its password field.
+  """
+  @spec question_answers(Hold.t(), term()) :: %{String.t() => [String.t()]}
+  def question_answers(hold, params) do
+    params = if is_map(params), do: params, else: %{}
+
+    hold
+    |> Holds.questions()
+    |> Enum.with_index()
+    |> Map.new(fn {q, i} ->
+      given = Map.get(params, to_string(i), %{})
+      picks = given |> Map.get("pick") |> List.wrap() |> Enum.filter(&is_binary/1)
+
+      own =
+        Enum.find([given["password"], given["other"]], &(is_binary(&1) and String.trim(&1) != ""))
+
+      answer =
+        cond do
+          q["multiple"] == true -> picks ++ List.wrap(own)
+          own != nil -> [own]
+          true -> Enum.take(picks, 1)
+        end
+
+      {q["id"], answer}
+    end)
   end
 
   attr :id, :string, required: true
@@ -984,6 +1031,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :session?, :boolean, default: true
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def cross_domain_object(assigns) do
     %{hold: hold} = assigns
@@ -1070,6 +1118,7 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-deny"}
             type="button"
             safe
+            phx-target={@events_to}
             {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
             disabled={@down}
             class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
@@ -1081,6 +1130,7 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-allow-session"}
             type="button"
             safe
+            phx-target={@events_to}
             {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
             disabled={@down}
             class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
@@ -1091,6 +1141,7 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-allow-once"}
             type="button"
             intent={:irreversible}
+            phx-target={@events_to}
             {click(@remote, "allow_once", %{"phx-click" => "allow_once", "phx-value-hold" => @hold.id})}
             disabled={@down}
             class="col-span-full min-w-0 max-desk:whitespace-normal"
@@ -1323,6 +1374,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def hold_object(assigns) do
     assigns =
@@ -1371,6 +1423,7 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-deny"}
             type="button"
             safe
+            phx-target={@events_to}
             {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
             disabled={@down}
             class="max-desk:flex-1"
@@ -1381,6 +1434,7 @@ defmodule OnticWeb.ObjectComponents do
             id={@id <> "-approve"}
             type="button"
             intent={:irreversible}
+            phx-target={@events_to}
             {click(@remote, "approve", %{"phx-click" => "approve", "phx-value-hold" => @hold.id})}
             disabled={@down}
             class="max-desk:flex-1"
@@ -1421,6 +1475,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil
   attr :prefix, :string, default: ""
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def decision_ask_object(assigns) do
     %{hold: hold} = assigns
@@ -1501,6 +1556,7 @@ defmodule OnticWeb.ObjectComponents do
             type="button"
             intent={:tertiary}
             phx-click="deny_hold"
+            phx-target={@events_to}
             phx-value-id={@hold.id}
             class="max-desk:w-full desk:mr-auto"
           >
@@ -1512,6 +1568,7 @@ defmodule OnticWeb.ObjectComponents do
             type="button"
             intent={if idx == 0, do: :secondary, else: :tertiary}
             phx-click="answer_decision_ask"
+            phx-target={@events_to}
             phx-value-id={@hold.id}
             phx-value-choice={opt.label}
             class="max-desk:w-full"
@@ -1537,6 +1594,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil
   attr :prefix, :string, default: ""
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def routine_proposal_object(assigns) do
     %{hold: hold} = assigns
@@ -1586,7 +1644,7 @@ defmodule OnticWeb.ObjectComponents do
         </:lamp>
       </.tray>
       <div :if={@pending? && @command?} class="px-4 py-3.5">
-        <.command_approval id={@id <> "-command"} hold={@hold} who={@who} />
+        <.command_approval id={@id <> "-command"} hold={@hold} who={@who} events_to={@events_to} />
       </div>
       <div :if={@pending? && !@command?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
         <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
@@ -1615,6 +1673,7 @@ defmodule OnticWeb.ObjectComponents do
             type="button"
             intent={:tertiary}
             phx-click="deny_hold"
+            phx-target={@events_to}
             phx-value-id={@hold.id}
             class="max-desk:w-full"
           >
@@ -1625,6 +1684,7 @@ defmodule OnticWeb.ObjectComponents do
             type="button"
             intent={:secondary}
             phx-click="approve_hold"
+            phx-target={@events_to}
             phx-value-id={@hold.id}
             class="max-desk:w-full"
           >
@@ -1650,6 +1710,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :row, :string, default: nil
   attr :path, :string, default: nil, doc: "the thread it was proposed in"
   attr :down, :boolean, default: false
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def command_approval(assigns) do
     {approve, deny, target} =
@@ -1684,6 +1745,7 @@ defmodule OnticWeb.ObjectComponents do
             size={@size}
             intent={:tertiary}
             phx-click={@deny}
+            phx-target={@events_to}
             disabled={@down}
             class={grow()}
             {@target}
@@ -1696,6 +1758,7 @@ defmodule OnticWeb.ObjectComponents do
             size={@size}
             intent={:secondary}
             phx-click={@approve}
+            phx-target={@events_to}
             disabled={@down}
             class={grow()}
             {@target}
@@ -1708,6 +1771,7 @@ defmodule OnticWeb.ObjectComponents do
             size={@size}
             intent={:tertiary}
             phx-click={@approve}
+            phx-target={@events_to}
             phx-value-run="now"
             disabled={@down}
             class={grow()}
@@ -1973,6 +2037,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's draft"
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   def signoff_object(assigns) do
     %{view: view} = assigns
@@ -2056,6 +2121,7 @@ defmodule OnticWeb.ObjectComponents do
           short_name={@view.short_name}
           name={@name}
           approve={@id <> "-approve"}
+          events_to={@events_to}
         />
         <.remote_note id={@id <> "-note"} note={@note} />
       </div>
@@ -2068,6 +2134,7 @@ defmodule OnticWeb.ObjectComponents do
           id={@id <> "-deny"}
           type="button"
           safe
+          phx-target={@events_to}
           {click(@remote, "deny", %{
             "phx-click" => "att_deny",
             "phx-value-row" => @row,
@@ -2082,10 +2149,12 @@ defmodule OnticWeb.ObjectComponents do
           id={@id <> "-approve"}
           type="button"
           intent={:irreversible}
+          phx-target={@events_to}
           {click(@remote, "approve", %{
             "phx-click" => "att_signoff",
             "phx-value-row" => @row,
-            "phx-value-hold" => @hold.ref
+            "phx-value-hold" => @hold.ref,
+            "phx-value-digest" => (@view[:card] || %{})["digest"]
           })}
           disabled={
             @disabled or @preparing or @preparation_failure != nil or
@@ -2240,12 +2309,14 @@ defmodule OnticWeb.ObjectComponents do
   attr :short_name, :string, default: nil
   attr :name, :string, default: nil
   attr :approve, :string, required: true, doc: "the Approve button's id"
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
   defp short_name(assigns) do
     ~H"""
     <form
       id={@id}
       phx-change="att_name"
+      phx-target={@events_to}
       phx-submit="att_noop"
       phx-hook=".ShortName"
       data-disabled={@disabled}
@@ -4034,6 +4105,11 @@ defmodule OnticWeb.ObjectComponents do
   attr :project, :string, default: nil
   attr :note, :string, default: nil
   attr :fold, :boolean, default: false, doc: "its title folds it back into its index row"
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
+
+  attr :within, :string,
+    default: "",
+    doc: "what its ids start with where the page may draw it too"
 
   def card_object(assigns) do
     card = assigns.card
@@ -4043,7 +4119,7 @@ defmodule OnticWeb.ObjectComponents do
       assign(assigns,
         card: card,
         high?: high?,
-        id: "object-" <> assigns.row.id,
+        id: assigns.within <> "object-" <> assigns.row.id,
         named?: named?(card["short_name"], assigns.name),
         body: get_in(card, ["body", "text"]),
         fields: editor_fields(card)
@@ -4097,6 +4173,7 @@ defmodule OnticWeb.ObjectComponents do
           short_name={@card["short_name"]}
           name={@name}
           approve={@id <> "-approve"}
+          events_to={@events_to}
         />
       </:field>
       <:actions
@@ -4104,6 +4181,7 @@ defmodule OnticWeb.ObjectComponents do
         type="button"
         safe
         phx-click="att_deny"
+        phx-target={@events_to}
         phx-value-row={@row.id}
         disabled={@down}
       >
@@ -4114,6 +4192,7 @@ defmodule OnticWeb.ObjectComponents do
         type="button"
         intent={:irreversible}
         phx-click="att_approve"
+        phx-target={@events_to}
         phx-value-row={@row.id}
         disabled={@down or (@high? and not @named?)}
       >
@@ -4167,6 +4246,11 @@ defmodule OnticWeb.ObjectComponents do
   attr :project, :string, default: nil
 
   attr :decision, :any, default: nil
+  attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
+
+  attr :within, :string,
+    default: "",
+    doc: "what its ids start with where the page may draw it too"
 
   def remote_object(%{row: %Row{kind: :ask, data: %{hold: %Hold{}}}} = assigns) do
     assigns = remote_assigns(assigns)
@@ -4182,6 +4266,7 @@ defmodule OnticWeb.ObjectComponents do
       instance={@instance}
       project={@project}
       note={@note}
+      events_to={@events_to}
       fold={@fold && @row.id}
     />
     """
@@ -4201,6 +4286,7 @@ defmodule OnticWeb.ObjectComponents do
       instance={@instance}
       project={@project}
       note={@note}
+      events_to={@events_to}
       fold={@fold && @row.id}
     />
     """
@@ -4221,6 +4307,7 @@ defmodule OnticWeb.ObjectComponents do
       instance={@instance}
       project={@project}
       note={@note}
+      events_to={@events_to}
       fold={@fold && @row.id}
     />
     """
@@ -4231,7 +4318,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <.signoff_object
-      id={"object-" <> @row.id}
+      id={@within <> "object-" <> @row.id}
       view={@row.data.signoff}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
@@ -4241,6 +4328,7 @@ defmodule OnticWeb.ObjectComponents do
       instance={@instance}
       project={@project}
       note={@note}
+      events_to={@events_to}
       fold={@fold && @row.id}
     />
     """
@@ -4253,11 +4341,13 @@ defmodule OnticWeb.ObjectComponents do
     <.card_object
       row={@row}
       card={@row.data.card}
+      within={@within}
       name={@name}
       down={@off?}
       instance={@instance}
       project={@project}
       note={@note}
+      events_to={@events_to}
       fold={@fold}
     />
     """
@@ -4276,7 +4366,7 @@ defmodule OnticWeb.ObjectComponents do
 
     assigns =
       assign(assigns,
-        id: "object-" <> row.id,
+        id: assigns.within <> "object-" <> row.id,
         meta: meta,
         project_label: assigns.project || meta[:project_slug],
         note: assigns.note || if(row.data.blind?, do: "Decide this on #{row.data.instance}."),
@@ -4323,6 +4413,7 @@ defmodule OnticWeb.ObjectComponents do
         intent={intent}
         safe={decision in ~w(deny allow_session)}
         phx-click="att_remote"
+        phx-target={@events_to}
         phx-value-row={@row.id}
         phx-value-decision={decision}
         disabled={@off?}
@@ -4375,7 +4466,7 @@ defmodule OnticWeb.ObjectComponents do
 
     assign(assigns,
       instance: data.instance,
-      prefix: "object-peer-" <> data.instance <> "--",
+      prefix: assigns.within <> "object-peer-" <> data.instance <> "--",
       off?: down or mcpd_off? or assigns.decision in [:sending, :settled],
       note:
         cond do

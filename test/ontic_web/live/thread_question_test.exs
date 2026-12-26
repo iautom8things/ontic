@@ -159,6 +159,27 @@ defmodule OnticWeb.ThreadQuestionTest do
     assert LazyHTML.text(LazyHTML.query(doc, "#question-h-1-receipt-row-0")) =~ "No"
   end
 
+  @tag spec: ["ontic.web.threads.req.question_card", "ontic.web.shell.req.quick_act"]
+  test "the sidebar's count takes the answers over another page, and the thread reads them",
+       %{conn: conn, s: s, log: log} do
+    {thread, hold, card} = asked!(conn, s)
+    {:ok, view, _html} = live(conn, ~p"/settings")
+    view |> element("#act-thread-row-triage-pm") |> render_click()
+
+    view
+    |> element("#act-question-#{hold.ref}-form")
+    |> render_submit(%{
+      "hold" => hold.id,
+      "answers" => %{"0" => %{"pick" => "Red"}, "1" => %{"password" => "s3cr3t"}}
+    })
+
+    answers = %{"Which color should the button be?" => ["Red"], "token" => ["s3cr3t"]}
+    wait(fn -> FakeHarness.entries(log, "approval") |> Enum.any?(&(&1["answers"] == answers)) end)
+    refute has_element?(view, "#shell-quick-act-sheet")
+    assert has_element?(view, "#toast-info-text", "Answers sent.")
+    wait_for(thread, card <> "-receipt-row-0", "Red")
+  end
+
   @tag spec: ["ontic.web.threads.req.question_card", "ontic.web.threads.req.compact_divider"]
   test "Dismiss refuses the question, and ?compact= opens the summary drawer", %{conn: conn, s: s} do
     {view, hold, card} = asked!(conn, s)

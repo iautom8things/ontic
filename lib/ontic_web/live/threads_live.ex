@@ -414,11 +414,14 @@ defmodule OnticWeb.ThreadsLive do
           <MachineStrip.strip id="threads-machines" machines={@machines} picked={@picked} />
         </div>
         <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts">
-          <.thread_row
-            id="threads-home"
-            row={@home}
-            link={[navigate: ~p"/"]}
-          />
+          <div class="o-triage-row">
+            <.thread_row
+              id="threads-home"
+              row={@home}
+              link={[navigate: ~p"/"]}
+            />
+            <OnticWeb.QuickAct.row_count row={@home} dom="threads-home" />
+          </div>
           <OnticWeb.Rail.helper_rows helpers={@home.helpers} link={&[navigate: &1]} />
           <div
             :if={@loaded? and @threads_loading?}

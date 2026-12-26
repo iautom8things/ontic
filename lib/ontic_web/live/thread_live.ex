@@ -6204,7 +6204,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("answer_question", %{"hold" => id} = params, socket) do
     case Holds.get(id) do
       %Hold{kind: :question} = hold ->
-        answers = question_answers(hold, params["answers"])
+        answers = ObjectComponents.question_answers(hold, params["answers"])
         hold_decided(socket, id, Holds.answer_question(@actor, hold, answers), "Answers sent.")
 
       _other ->
@@ -6748,33 +6748,6 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp sync_inline_hold(socket, _), do: socket
-
-  # The card's fields as answers by question id: a one-choice question
-  # takes their own words over a pick, a pick-any question takes every pick
-  # and their words, and a secret question its password field.
-  defp question_answers(hold, params) do
-    params = if is_map(params), do: params, else: %{}
-
-    hold
-    |> Holds.questions()
-    |> Enum.with_index()
-    |> Map.new(fn {q, i} ->
-      given = Map.get(params, to_string(i), %{})
-      picks = given |> Map.get("pick") |> List.wrap() |> Enum.filter(&is_binary/1)
-
-      own =
-        Enum.find([given["password"], given["other"]], &(is_binary(&1) and String.trim(&1) != ""))
-
-      answer =
-        cond do
-          q["multiple"] == true -> picks ++ List.wrap(own)
-          own != nil -> [own]
-          true -> Enum.take(picks, 1)
-        end
-
-      {q["id"], answer}
-    end)
-  end
 
   defp decided("allow_once"), do: "Allowed once."
   defp decided("raise_limit"), do: "Allowed and saved the workspace limit."

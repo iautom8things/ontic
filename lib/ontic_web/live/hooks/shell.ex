@@ -145,6 +145,7 @@ defmodule OnticWeb.Live.Shell do
   @waiting_by :ontic_waiting_by
   @alerts :ontic_alerts
   @rail_preload :ontic_rail_preload
+  @actor :ontic_actor
   @thread_waiting :ontic_thread_waiting
   @thread_entities :ontic_thread_entities
   @shell_agents :ontic_shell_agents
@@ -154,6 +155,7 @@ defmodule OnticWeb.Live.Shell do
       do: Ontic.Stamp.configure(Phoenix.LiveView.get_connect_params(socket) || %{})
 
     Process.put(@rail_mode, RailModeCookie.mode(session["rail_mode"]))
+    Process.put(@actor, actor_of(socket.assigns[:current_scope]))
 
     socket = assign_new(socket, :domain_focus, &DomainFocus.get/0)
 
@@ -196,6 +198,13 @@ defmodule OnticWeb.Live.Shell do
 
     {:cont, socket}
   end
+
+  @doc "Who mcpd records as deciding for a component in the shell: the signed-in user on Ontic."
+  @spec actor() :: String.t()
+  def actor, do: Process.get(@actor, "ontic-user")
+
+  defp actor_of(%{user: %{id: id}}), do: "ontic-user-#{id}"
+  defp actor_of(_scope), do: "ontic-user"
 
   @doc false
   def take_rail_preload, do: Process.delete(@rail_preload) || %{}
@@ -1222,6 +1231,7 @@ defmodule OnticWeb.Live.Shell do
     focus = Map.get(socket.assigns, :domain_focus, :all)
     count = Map.get_lazy(by, focus, fn -> waiting(state, focus) end)
     socket = if connected?(socket), do: put_waiting_by(socket, by), else: socket
+    if connected?(socket), do: OnticWeb.QuickAct.refresh()
 
     socket
     |> assign(attention: state, waiting: count)
