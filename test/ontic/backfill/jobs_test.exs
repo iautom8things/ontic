@@ -237,7 +237,25 @@ defmodule Ontic.Backfill.JobsTest do
 
     before = snapshot.()
 
+    # The searches for near duplicates outlast a transaction's time limit on a
+    # big run, so they read before the change opens.
+    test = self()
+    handler = "digest-reads-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:ontic, :repo, :query],
+      fn _event, _measure, %{query: sql}, _config ->
+        if self() == test and sql =~ "similarity(",
+          do: send(test, {:searched, Repo.in_transaction?()})
+      end,
+      nil
+    )
+
     assert :ok = Consolidate.perform(%Oban.Job{args: %{"run_id" => run.id}})
+    :telemetry.detach(handler)
+    if Repo.__adapter__() == Ecto.Adapters.Postgres, do: assert_received({:searched, false})
+    refute_received {:searched, true}
     run = Repo.reload!(run)
     item = Pending.get(run.digest_item_id)
     assert [[_, _, _]] = item.refs["node_merges"]
