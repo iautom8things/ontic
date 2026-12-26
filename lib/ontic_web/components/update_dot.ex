@@ -4,7 +4,7 @@ defmodule OnticWeb.UpdateDot do
 
   @impl Phoenix.LiveComponent
   def mount(socket),
-    do: {:ok, assign(socket, available: Ontic.Updates.snapshot().phase == :available)}
+    do: {:ok, assign(socket, available: Ontic.Updates.available?())}
 
   @impl Phoenix.LiveComponent
   def render(assigns) do

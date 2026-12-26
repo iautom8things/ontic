@@ -16,7 +16,7 @@ defmodule Ontic.Attention.Row do
       `:command_result`, `:errored_pr_watch`,
       `:stuck_session`, `:card`, `:report`, `:digest`, `:conflict`,
       `:proposal`, `:agent_changed`, `:note`, `:handover`, `:bw`,
-      `:slack` or `:quota`.
+      `:slack`, `:quota`, `:update_approval` or `:update_failed`.
     * `source` - where it comes from: `:ontic` (pending items and holds),
       `:mcpd`, `:bw`, `:slack` or `:sessions`. A failing source disables
       its rows' buttons (ontic.attention.failing_source_lamp).
@@ -24,7 +24,7 @@ defmodule Ontic.Attention.Row do
       (ontic.attention.index_primary_actions): `:approve`, `:thumbs_up`,
       `:retry`, `:mark_handled` or `:dismiss`.
     * `who` - the agent it comes from (`%{name:, pick:}`), or a neutral
-      tile (`%{tile: :ticket | :person | :mention | :quota | :mcpd | :command}`).
+      tile (`%{tile: :ticket | :person | :mention | :quota | :mcpd | :command | :update}`).
     * `at` - when it started waiting; rows sort by it within a group.
     * `data` - what its object needs: the hold and card, the item, the
       ticket, the conversation or the ended session.

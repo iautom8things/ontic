@@ -1,8 +1,13 @@
 defmodule Ontic.Updates do
-  @moduledoc "One check and one update at a time for this machine, independent of browser tabs."
+  @moduledoc """
+  One check and one update at a time for this machine, independent of browser tabs.
+
+  A machine with an updater of its own (`Ontic.Updates.Machine`) needs none of
+  it but the version that runs and the changelog.
+  """
   use GenServer
 
-  alias Ontic.Updates.Host
+  alias Ontic.Updates.{Host, Machine}
 
   @external_resource "priv/updates/CHANGELOG.md"
   @history File.read!(@external_resource)
@@ -20,6 +25,14 @@ defmodule Ontic.Updates do
   def check(server \\ server()), do: GenServer.cast(server, :check)
   def apply_update(target), do: GenServer.cast(server(), {:apply, target})
   def active?(snapshot), do: snapshot.phase in @active
+
+  @doc "Whether a newer build is there for the owner to take, as the dot at Settings shows."
+  def available? do
+    case Machine.status() do
+      nil -> snapshot().phase == :available
+      status -> match?(%{why: why} when why in [:approval, :ready, :quiet], status.waiting)
+    end
+  end
 
   def changelog(snapshot \\ snapshot()) do
     case snapshot.target do
@@ -134,6 +147,9 @@ defmodule Ontic.Updates do
     Process.send_after(self(), :background, to_timeout(hour: 6))
 
     cond do
+      Machine.status() != nil ->
+        {:noreply, state}
+
       state.snapshot.phase == :updated and is_nil(state.task) ->
         {:noreply, run(state, :background)}
 

@@ -34,6 +34,7 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.Ontology.Fact
   alias OnticWeb.Components.CommandComponents
   alias OnticWeb.{FactComponents, Glyphs, ProjectComponents, ThreadComponents, TicketComponents}
+  alias OnticWeb.UpdateComponents
 
   @doc "An object entry by its type: :ask, :hold or :ended."
   attr :entry, :map, required: true
@@ -3842,6 +3843,83 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  def home_object(%{row: %Row{kind: :update_approval, data: data}} = assigns) do
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, waiting: data.waiting)
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.lamp kind="turn">Your call</.lamp>
+      </:lamp>
+      <:body>
+        <UpdateComponents.changed_files id={@id <> "-files"} waiting={@waiting} />
+      </:body>
+      <:actions
+        id={@id <> "-approve"}
+        type="button"
+        intent={:primary}
+        phx-click="att_approve"
+        phx-value-row={@row.id}
+        phx-disable-with="Approving"
+        disabled={@down}
+      >
+        Approve
+      </:actions>
+      <:actions id={@id <> "-machines"} intent={:tertiary} navigate="/instances">
+        Open machines
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :update_failed, data: data}} = assigns) do
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, last: data.last, runs: data.runs)
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.lamp kind="stuck">Failed</.lamp>
+      </:lamp>
+      <:body>
+        <.failure
+          id={@id <> "-failure"}
+          failure={
+            Ontic.Diagnose.failure(
+              what: "Updating Ontic",
+              error: @last.text,
+              at: @last.at,
+              modules: ["Ontic.Updates.Updater"],
+              page: "/instances"
+            )
+          }
+        >
+          {@last.text || "The updater gave no reason."}
+        </.failure>
+        <p id={@id <> "-runs"} class="text-body-sm text-ink-2">
+          Ontic {@runs} runs now. The update failed {Stamp.at(@last.at)}.
+        </p>
+      </:body>
+      <:actions id={@id <> "-machines"} intent={:secondary} navigate="/instances">
+        Open machines
+      </:actions>
+      <:actions
+        id={@id <> "-dismiss"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_deny"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Dismiss
+      </:actions>
+    </.object_card>
+    """
+  end
+
   def home_object(%{row: %Row{kind: :stuck_session}} = assigns) do
     data = assigns.row.data
     s = data[:session]
@@ -4576,6 +4654,8 @@ defmodule OnticWeb.ObjectComponents do
           <.icon name="hero-shield-check-micro" class="size-3" />
         <% :command -> %>
           <.icon name="hero-command-line-micro" class="size-3" />
+        <% :update -> %>
+          <.icon name="hero-arrow-down-tray-micro" class="size-3" />
         <% _other -> %>
           <.icon name="hero-inbox-micro" class="size-3" />
       <% end %>

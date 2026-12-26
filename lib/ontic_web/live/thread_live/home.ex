@@ -76,7 +76,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.Tools.Status
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Components.HomeOpsComponents
-  alias OnticWeb.{DomainFocus, ObjectComponents, ThreadComponents, ThreadLive}
+  alias OnticWeb.{DomainFocus, ObjectComponents, ThreadComponents, ThreadLive, UpdateComponents}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.Thread
   alias Phoenix.LiveView.AsyncResult
@@ -1726,6 +1726,25 @@ defmodule OnticWeb.ThreadLive.Home do
 
       nil ->
         socket
+    end
+  end
+
+  defp act("att_approve", %Row{kind: :update_approval, data: %{waiting: w}}, _params, socket) do
+    action = {:approve, w.commit}
+
+    case Ontic.Updates.Machine.run(action) do
+      {:ok, _status} ->
+        socket |> settled() |> put_flash(:info, UpdateComponents.done(action))
+
+      {:error, reason} ->
+        put_flash(socket, :error, UpdateComponents.problem(reason))
+    end
+  end
+
+  defp act("att_deny", %Row{kind: :update_failed} = row, _params, socket) do
+    case Attention.ack(row) do
+      {:ok, _ack} -> socket |> settled() |> put_flash(:info, "Dismissed.")
+      {:error, reason} -> put_flash(socket, :error, message(reason))
     end
   end
 
