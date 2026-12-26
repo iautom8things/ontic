@@ -762,7 +762,10 @@ defmodule OnticWeb.Components.Surfaces do
           // A Copy item writes inside the click, so the browser allows it.
           this.el.addEventListener("click", e => {
             const item = e.target.closest?.("[data-copy-menu]")
-            if (item && this.el.contains(item)) navigator.clipboard?.writeText(item.dataset.copyMenu).catch(() => {})
+            if (item && this.el.contains(item)) {
+              const here = "copyHere" in item.dataset ? location.origin : ""
+              navigator.clipboard?.writeText(here + item.dataset.copyMenu).catch(() => {})
+            }
           })
           this.watch = new MutationObserver(() => this.sync())
           // A preopen sheet also opens on LiveView's loading class (preopened).
@@ -1772,6 +1775,7 @@ defmodule OnticWeb.Components.Surfaces do
       data-value={@item[:value]}
       data-page={@page}
       data-copy-menu={@item[:copy]}
+      data-copy-here={@item[:copy_here]}
       data-control
       class={@classes}
     >
@@ -1888,6 +1892,10 @@ defmodule OnticWeb.Components.Surfaces do
     attr :group, :atom
     attr :on_pick, :any
     attr :copy, :string, doc: "text a pick writes to the clipboard"
+
+    attr :copy_here, :boolean,
+      doc: "`copy` is a path, written with the address the owner's browser is on"
+
     attr :patch, :string
     attr :navigate, :string, doc: "the page a pick opens, as a link"
     attr :href, :string, doc: "a page outside Ontic a pick opens in a new tab"

@@ -582,6 +582,7 @@ const RememberTab = {
   },
 }
 
+// data-copy-here puts the address this browser is on before a data-copy path.
 // Every Copy control: a button with data-copy (the text) or data-copy-from
 // (a selector whose text it copies, such as a hidden source). Its
 // [data-copy-label] reads "Copied" for a moment; a second click inside that
@@ -655,7 +656,7 @@ document.addEventListener("click", async event => {
   const lines = "copyCode" in button.dataset
     ? [...(button.closest(".md-code")?.querySelectorAll(".l") || [])].map(l => l.textContent === "\n" ? "" : l.textContent)
     : null
-  const text = lines ? lines.join("\n") : from ? from.textContent : button.dataset.copy || ""
+  const text = lines ? lines.join("\n") : from ? from.textContent : ("copyHere" in button.dataset ? location.origin : "") + (button.dataset.copy || "")
   if (!await copyToClipboard(text)) return
   const label = button.querySelector("[data-copy-label]")
   if (!label) return

@@ -40,7 +40,8 @@ defmodule OnticWeb.MessageReferenceTest do
 
     reference = "/chat/env-pm?turn=27&session=#{session.id}"
     open_menu(view, %{"kind" => "you", "id" => "you-s-u-27", "text" => "Turn 27 asks"})
-    assert has_element?(view, "#msg-ctx-reference[data-copy-menu='#{reference}']")
+    assert has_element?(view, "#msg-ctx-reference[data-copy-here][data-copy-menu='#{reference}']")
+    assert has_element?(view, "#thread-copy-link[data-copy-here][data-copy='/chat/env-pm']")
 
     {run, _} = Enum.find(assigns(view).runs, fn {_id, run} -> run.turn == 27 end)
     open_menu(view, %{"kind" => "run", "id" => run})

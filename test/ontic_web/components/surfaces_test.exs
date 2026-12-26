@@ -441,7 +441,7 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert overlay =~ ~s{if ("x" in this.el.dataset) return this.point()}
     assert overlay =~ "[data-band=top]"
     assert overlay =~ "[data-band=bottom]"
-    assert overlay =~ "navigator.clipboard?.writeText(item.dataset.copyMenu)"
+    assert overlay =~ "navigator.clipboard?.writeText(here + item.dataset.copyMenu)"
     assert overlay =~ ~s{this.js().setAttribute(el, "aria-expanded", "true")}
   end
 

@@ -509,6 +509,15 @@ defmodule OnticWeb.ThreadComponents do
           <.icon name="hero-document-magnifying-glass-mini" class="size-4" /> Find in this thread
         </.button>
         <.button
+          id="thread-copy-link"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2"
+          data-copy={"/chat/" <> @thread.slug}
+          data-copy-here
+        >
+          <.icon name="hero-link-mini" class="size-4" /> <span data-copy-label>Copy link</span>
+        </.button>
+        <.button
           id="thread-tickets"
           intent={:tertiary}
           class="w-full justify-start! gap-2 desk:hidden"

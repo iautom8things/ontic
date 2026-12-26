@@ -410,12 +410,22 @@ const checks = [
     await button.waitFor()
     must((await button.innerText()).trim(), "Snooze or settle has no words")
   }},
-  {name: "a copied reference opens anywhere", known: "it has no address, only a path", async run({page, open}) {
+  {name: "a copied reference opens anywhere", async run({page, open, inView}) {
     await open("Fix duplicate invoice emails")
-    await page.locator("[data-entry]:visible").last().click({button: "right"})
+    const copied = () => page.evaluate(() => navigator.clipboard.readText())
+    const thread = page.url()
+    await page.click("#thread-more-toggle")
+    await page.click("#thread-copy-link")
+    must(await until(copied, "Nothing was copied") === thread, "Copy link gave " + await copied())
+    await page.keyboard.press("Escape")
+    const asked = page.locator("[data-entry=you]", {hasText: "Check batch 36."})
+    await asked.scrollIntoViewIfNeeded()
+    await asked.locator("[data-bubble]").click({button: "right"})
     await page.getByText("Copy reference").filter({visible: true}).first().click()
-    const text = await until(() => page.evaluate(() => navigator.clipboard.readText()), "Nothing was copied")
-    must(text.startsWith("http"), "Copied " + text)
+    const text = await until(async () => { const now = await copied(); return now !== thread && now }, "No reference was copied")
+    must(text.startsWith(new URL(thread).origin + "/chat/"), "Copied " + text)
+    await page.goto(text)
+    await until(() => inView("Check batch 36."), "It does not open at the message")
   }},
   {name: "annotate is ready in 5 s and offers this thread", async run({page, open, key}) {
     await open("Fix duplicate invoice emails")

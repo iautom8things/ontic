@@ -413,6 +413,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         id="msg-ctx-reference"
         icon="hero-link-mini"
         copy={@reference}
+        copy_here
         on_pick={JS.push("shell_copied", value: %{what: "reference"})}
       >
         Copy reference
