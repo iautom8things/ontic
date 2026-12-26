@@ -41,24 +41,28 @@ def check_archives(out):
     archives = sorted(out.glob("*.tar.gz"))
     check(len(archives) == 2 and out / "release.tar.gz" in archives,
           "Expected one starter and one update archive")
-    details = builder_details()
     for archive in archives:
-        leaks = []
-        with tarfile.open(archive) as tar:
-            for member in tar:
-                data = os.fsencode(f"{member.name}\n{member.linkname}\n")
-                body = tar.extractfile(member).read() if member.isfile() else b""
-                data += body
-                if "/priv/tzdata" in member.name:
-                    # Its source notes hold web links that look like account paths.
-                    data = re.sub(rb"https?://\S+", b"", data)
-                keys = not (GNUTLS.fullmatch(member.name) and body.startswith(b"\x7fELF"))
-                if (ACCOUNT_PATH.search(data) or keys and KEY_MATERIAL.search(data)
-                        or any(detail in data for detail in details)):
-                    leaks.append(member.name)
-        # Name the files only. The match itself may be private.
-        check(not leaks, f"Private build details in {archive.name}: {', '.join(leaks[:20])}")
-    print("No build paths, builder names or private keys in either archive")
+        check_archive(archive)
+
+
+def check_archive(archive):
+    details = builder_details()
+    leaks = []
+    with tarfile.open(archive) as tar:
+        for member in tar:
+            data = os.fsencode(f"{member.name}\n{member.linkname}\n")
+            body = tar.extractfile(member).read() if member.isfile() else b""
+            data += body
+            if "/priv/tzdata" in member.name:
+                # Its source notes hold web links that look like account paths.
+                data = re.sub(rb"https?://\S+", b"", data)
+            keys = not (GNUTLS.fullmatch(member.name) and body.startswith(b"\x7fELF"))
+            if (ACCOUNT_PATH.search(data) or keys and KEY_MATERIAL.search(data)
+                    or any(detail in data for detail in details)):
+                leaks.append(member.name)
+    # Name the files only. The match itself may be private.
+    check(not leaks, f"Private build details in {archive.name}: {', '.join(leaks[:20])}")
+    print(f"No build paths, builder names or private keys in {archive.name}")
 
 
 def normalized(file):

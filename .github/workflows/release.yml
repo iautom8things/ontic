@@ -195,7 +195,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUBLIC_KEY: ${{ vars.ONTIC_RELEASE_PUBLIC_KEY }}
         run: |
-          version=$(sed -nE 's/^ +version: "([^"]+)",$/\1/p' mix.exs)
+          version=$(sed -nE 's/^ +version: System.get_env\("ONTIC_VERSION", "([^"]+)"\),$/\1/p' mix.exs)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
           echo "VERSION=$version" >> "$GITHUB_ENV"
           if [ "$GITHUB_EVENT_NAME" = push ]; then
