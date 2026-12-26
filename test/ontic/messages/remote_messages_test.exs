@@ -170,7 +170,7 @@ defmodule Ontic.Messages.RemoteMessagesTest do
 
   @tag spec: "ontic.runtime.session.req.agent_message_delivery"
   @tag fake_opts: [extra_profiles: ["lost-personal"]]
-  test "a remapped work profile cannot resume a personal project and retries use its fresh profile",
+  test "a chat resumes on the login it ran on after that login is marked work",
        %{seeded: s, log: log} do
     profile = {:claude, "lost-personal"}
     assert {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :personal)
@@ -187,14 +187,10 @@ defmodule Ontic.Messages.RemoteMessagesTest do
       )
 
     assert {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :work)
-    message = remote(%{to: old.id})
-    assert {:cross_domain, :personal, _} = Messages.receive_remote(message)
-    assert FakeHarness.starts(log) == []
 
-    assert {:ok, %{session_id: id, delivery: "another session"}} =
-             Messages.receive_remote(%{message | domain: :personal})
+    assert {:ok, %{session_id: id, delivery: "resumed"}} =
+             Messages.receive_remote(remote(%{to: old.id, domain: :personal}))
 
-    assert Repo.get!(Session, id).domain == :personal
     assert eventually(fn -> prompts(log, id) != [] end)
   end
 
@@ -670,8 +666,7 @@ defmodule Ontic.Messages.RemoteMessagesTest do
   @tag spec: "ontic.domains.req.remote_message_notice"
   test "a work-only peer cannot reach a shared project without approval, and remote cross-domain honors session allowance",
        %{seeded: s} do
-    %{project: home, agent: agent} = env_pm!()
-    {:ok, _} = Ontic.Projects.update(:owner, home, %{allow_work_profiles: true})
+    %{agent: agent} = env_pm!()
     receiver = start!(agent, profile: "work")
     await_event(receiver, {:session_started, _})
 

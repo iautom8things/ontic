@@ -7,10 +7,9 @@ defmodule Ontic.Backfill.Extractor do
   project, not the definition's, on the runtime
   `Ontic.Backfill.extractor_runtime/1` picks for that project: the
   definition's the work profile for a work project, the project's default
-  runtime, a personal profile, for a personal one. The launch still asks
-  the domain rule (ontic.domains.req.allowed), so a personal project's
-  chunk never reaches Claude work, and the archive tools read that
-  project's archive. The job links the session to its chunk before the first prompt,
+  runtime for a personal one (ontic.domains.req.default_runtime), so its
+  chunk reaches a work login only when this machine has no other. The
+  archive tools read that project's archive. The job links the session to its chunk before the first prompt,
   so the session's candidate writes land in that chunk.
 
   `run/3` sends one prompt as a system message and waits for the turn to

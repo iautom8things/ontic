@@ -1,8 +1,8 @@
 defmodule Ontic.Ledger.Triggers do
   @moduledoc """
-  The ledger's triggers on a SQLite build, and the two that keep personal watch
-  messages from work sessions. Postgres builds get theirs from migrations,
-  through `Ontic.Ledger.Migration`.
+  The ledger's triggers on a SQLite build, and the one that keeps
+  `profile_grants` beside the profiles' marks. Postgres builds get theirs from
+  migrations, through `Ontic.Ledger.Migration`.
 
   `refresh!/1` runs after every migrate and makes each trigger again from the
   live tables, so a new column shows in history without a trigger edit. To put a
@@ -140,7 +140,7 @@ defmodule Ontic.Ledger.Triggers do
             operation <- ["UPDATE", "DELETE"],
             do: create!(repo, refuse(table, operation, "ontic_append_only"))
 
-        Enum.each(privacy(), &create!(repo, &1))
+        Enum.each(grants(), &create!(repo, &1))
         Index.refresh!(repo)
       end)
 
@@ -265,67 +265,23 @@ defmodule Ontic.Ledger.Triggers do
 
   defp old_value(name, _type), do: ~s(OLD."#{name}")
 
-  # Whether a watch's message may hold personal text. A message without the
-  # domain stamp counts as personal unless its id names a known work watch.
-  defp personal?(row) do
-    """
-    (CASE
-       WHEN #{row}.attachments ->> 'watch_domain' = 'personal' THEN 1
-       WHEN #{row}.attachments ->> 'watch_domain' = 'work' THEN 0
-       WHEN #{row}.via = 'watches' THEN NOT EXISTS (
-         SELECT 1 FROM watches w WHERE w.domain = 'work' AND w.id = substr(#{row}.message_id, 7, 36)
-           AND #{row}.message_id GLOB 'watch-' || w.id || '-*')
-       WHEN #{row}.via = 'pr.watch' THEN NOT EXISTS (
-         SELECT 1 FROM pr_watches w WHERE w.domain = 'work' AND w.id = substr(#{row}.message_id, 10, 36)
-           AND #{row}.message_id GLOB 'pr-watch-' || w.id || '-*')
-       ELSE 0 END)\
-    """
-  end
-
-  defp privacy do
-    guard = """
-    CREATE TRIGGER ontic_guard_watch_inbox BEFORE INSERT ON session_inbox
-    WHEN NEW.by = 'peer' AND NEW.delivered_at IS NULL
-      AND (NEW.via IN ('watches', 'pr.watch')
-           OR json_type(NEW.attachments, '$.watch_domain') IS NOT NULL)
-      AND #{personal?("NEW")}
-      AND NOT EXISTS (
-        SELECT 1 FROM profile_domains m JOIN sessions s
-          ON m.harness = s.harness AND m.profile = s.profile
-        WHERE s.id = NEW.session_id AND m.domain = 'personal')
-    BEGIN SELECT RAISE(IGNORE); END
-    """
-
-    scrub = """
-    CREATE TRIGGER ontic_scrub_watch_inbox AFTER UPDATE OF domain ON profile_domains
-    WHEN OLD.domain = 'personal' AND NEW.domain = 'work'
-    BEGIN
-      UPDATE session_inbox SET text = NULL, delivered_at = #{@now}, updated_at = #{@now},
-        attachments = '{"skipped":"domain_revoked"}'
-      WHERE delivered_at IS NULL AND by = 'peer' AND #{personal?("session_inbox")}
-        AND session_id IN (
-          SELECT id FROM sessions WHERE harness = OLD.harness AND profile = OLD.profile);
-    END
-    """
-
-    grants =
-      for {operation, on} <- [{"INSERT", "INSERT"}, {"UPDATE", "UPDATE OF domain"}] do
-        """
-        CREATE TRIGGER #{name("ontic_sync_profile_grants", "profile_domains", operation)}
-        AFTER #{on} ON profile_domains
-        BEGIN
-          UPDATE profile_grants SET active = 0
-          WHERE profile_domain_id = NEW.id AND active AND NEW.domain = 'work'
-            AND domain_id = (SELECT id FROM domains WHERE slug = 'personal');
-          INSERT INTO profile_grants (id, profile_domain_id, domain_id)
-          SELECT #{@uuid}, NEW.id, id FROM domains
-          WHERE slug = 'work' OR NEW.domain = 'personal'
-          ON CONFLICT (profile_domain_id, domain_id) DO UPDATE
-          SET active = 1 WHERE NOT profile_grants.active;
-        END
-        """
-      end
-
-    [guard, scrub | grants]
+  # What each profile's mark grants, kept beside it (profile_grants).
+  defp grants do
+    for {operation, on} <- [{"INSERT", "INSERT"}, {"UPDATE", "UPDATE OF domain"}] do
+      """
+      CREATE TRIGGER #{name("ontic_sync_profile_grants", "profile_domains", operation)}
+      AFTER #{on} ON profile_domains
+      BEGIN
+        UPDATE profile_grants SET active = 0
+        WHERE profile_domain_id = NEW.id AND active AND NEW.domain = 'work'
+          AND domain_id = (SELECT id FROM domains WHERE slug = 'personal');
+        INSERT INTO profile_grants (id, profile_domain_id, domain_id)
+        SELECT #{@uuid}, NEW.id, id FROM domains
+        WHERE slug = 'work' OR NEW.domain = 'personal'
+        ON CONFLICT (profile_domain_id, domain_id) DO UPDATE
+        SET active = 1 WHERE NOT profile_grants.active;
+      END
+      """
+    end
   end
 end

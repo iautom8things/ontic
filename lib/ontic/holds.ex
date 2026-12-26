@@ -1372,31 +1372,30 @@ defmodule Ontic.Holds do
            "profile" => name,
            "to" => to
          },
-         change_id
+         _change_id
        ) do
     Ontic.Domains.apply_mapping!(
       String.to_existing_atom(harness),
       name,
-      String.to_existing_atom(to),
-      change_id
+      String.to_existing_atom(to)
     )
   end
 
   defp apply_change!(
          %{"table" => "projects", "id" => id, "field" => "domain", "to" => to},
-         change_id
+         _change_id
        ) do
-    previous = Repo.get!(Project, id)
     domain = String.to_existing_atom(to)
 
     project =
-      previous
+      Project
+      |> Repo.get!(id)
       |> Ecto.Changeset.change(domain: domain)
       |> Project.leave_space()
       |> Repo.update!()
 
     :ok = Projects.sync_node_domains(project)
-    Impact.project_changed(previous, project, change_id)
+    Impact.project_changed(project)
     project
   end
 

@@ -189,7 +189,7 @@ defmodule Ontic.Projects.Lead do
   @spec render_for(Project.t()) ::
           {:ok, String.t()} | {:error, {:unknown_placeholders, [String.t()]}}
   def render_for(%Project{} = project) do
-    {template, _tools, _builtin_tools} = template_defaults(project)
+    {template, _tools, _builtin_tools} = template_defaults()
     render_charter(template, project)
   end
 
@@ -208,8 +208,8 @@ defmodule Ontic.Projects.Lead do
 
   @doc """
   The lead agent of `project`, made when it has none: `{:ok, agent}`, or
-  `{:error, {:no_allowed_profile, domain}}` when this host has no profile
-  the domain rule allows for it, with nothing written.
+  `{:error, {:no_allowed_profile, domain}}` when this host has no login
+  to run it, with nothing written.
   """
   @spec ensure(Ledger.actor(), Project.t() | String.t(), keyword()) ::
           {:ok, Agent.t()} | {:error, term()}
@@ -248,7 +248,7 @@ defmodule Ontic.Projects.Lead do
 
   defp insert(change, actor, project, runtime) do
     starter? = Instances.starter?()
-    {template_instructions, template_tools, template_builtin_tools} = template_defaults(project)
+    {template_instructions, template_tools, template_builtin_tools} = template_defaults()
 
     with {:ok, instructions} <- render_charter(template_instructions, project) do
       attrs =
@@ -273,16 +273,14 @@ defmodule Ontic.Projects.Lead do
     end
   end
 
-  defp template_defaults(project) do
-    with %Agent{kind: :worker_template, project_id: nil} = agent <- Agents.get(@template_slug),
-         version = Agents.current_version(agent),
-         profile = {version.harness, version.profile},
-         true <-
-           Domains.domain_of(profile) == :personal or
-             (Instances.work_default?() and project.domain == :work) do
-      {version.instructions, version.tools, version.builtin_tools}
-    else
-      _ -> {@default_charter, @tools, true}
+  defp template_defaults do
+    case Agents.get(@template_slug) do
+      %Agent{kind: :worker_template, project_id: nil} = agent ->
+        version = Agents.current_version(agent)
+        {version.instructions, version.tools, version.builtin_tools}
+
+      _ ->
+        {@default_charter, @tools, true}
     end
   end
 

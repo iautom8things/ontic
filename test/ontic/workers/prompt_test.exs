@@ -77,7 +77,6 @@ defmodule Ontic.Workers.PromptTest do
 
     {:ok, own} =
       Ontic.Projects.update(:owner, own, %{
-        allow_work_profiles: true,
         workdir: repo!(t, "shared", :personal)
       })
 
@@ -85,7 +84,6 @@ defmodule Ontic.Workers.PromptTest do
       Ontic.Projects.create(:owner, %{
         name: "Books",
         domain: :personal,
-        allow_work_profiles: true,
         workdir: repo!(t, "books", :personal)
       })
 
@@ -117,13 +115,12 @@ defmodule Ontic.Workers.PromptTest do
   end
 
   @tag spec: "ontic.domains.req.scoped_reads"
-  test "a work session reads and stops a brief on its shared project, and its starter hears the rule once sharing ends",
+  test "a work session reads and stops a brief on its own personal project, and no other",
        %{t: t} do
     %{project: own, agent: agent} = env_pm!()
 
     {:ok, own} =
       Ontic.Projects.update(:owner, own, %{
-        allow_work_profiles: true,
         workdir: repo!(t, "shared", :personal)
       })
 
@@ -131,7 +128,6 @@ defmodule Ontic.Workers.PromptTest do
       Ontic.Projects.create(:owner, %{
         name: "Books",
         domain: :personal,
-        allow_work_profiles: true,
         workdir: repo!(t, "books", :personal)
       })
 
@@ -148,22 +144,10 @@ defmodule Ontic.Workers.PromptTest do
     assert {:ok, %{status: "ended"}} = call.("workers.stop", %{"ticket_ref" => ref})
     refute Workers.live_session(ref)
 
-    # Another shared project's brief stays out of sight.
+    # Another personal project's brief stays out of sight.
     for tool <- ~w(workers.read workers.stop) do
       assert call.(tool, %{"ticket_ref" => hidden}) == {:error, "#{hidden} has no worker."}
     end
-
-    {:ok, _} = Ontic.Projects.update(:owner, own, %{allow_work_profiles: false})
-    assert call.("workers.read", %{"ticket_ref" => ref}) == {:error, Ontic.Domains.rule()}
-
-    # Only the starting session hears the rule, not another of its agent's.
-    other = Ontic.ToolsHelpers.session!(agent, profile: "work", domain: :work)
-
-    assert Ontic.Tools.Workers.call(
-             "workers.read",
-             %{"ticket_ref" => ref},
-             Context.for_session(other)
-           ) == {:error, "#{ref} has no worker."}
   end
 
   @tag spec: "ontic.domains.req.scoped_reads"
@@ -173,7 +157,6 @@ defmodule Ontic.Workers.PromptTest do
 
     {:ok, own} =
       Ontic.Projects.update(:owner, own, %{
-        allow_work_profiles: true,
         workdir: repo!(t, "shared", :personal)
       })
 
@@ -211,7 +194,6 @@ defmodule Ontic.Workers.PromptTest do
        %{t: t} do
     cap!(0)
     %{project: own, agent: agent} = env_pm!()
-    {:ok, _} = Ontic.Projects.update(:owner, own, %{allow_work_profiles: true})
     session = Ontic.ToolsHelpers.session!(agent, profile: "work", domain: :work)
     ctx = Context.for_session(session)
     _repo = repo!(t, "api", :work)
@@ -305,10 +287,6 @@ defmodule Ontic.Workers.PromptTest do
     assert [job] = all_enqueued(worker: Ontic.Jobs.House, args: %{task: "name_session"})
 
     assert {:ok, _} = Ontic.House.save_pick(:claude, "work", "haiku")
-    assert :ok = Ontic.Jobs.House.perform(job)
-    refute_received {:naming, _}
-
-    assert {:ok, _} = Ontic.House.save_pick(:claude, "personal", "haiku")
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Agents.Presence.topic())
     assert :ok = Ontic.Jobs.House.perform(job)
     assert_received {:naming, ^brief}
@@ -427,7 +405,7 @@ defmodule Ontic.Workers.PromptTest do
 
     work_caller = s.pm |> Ontic.ToolsHelpers.session!() |> Context.for_session()
 
-    assert {:error, "Work profiles never run personal projects."} =
+    assert {:error, "A session on a work login reads work and its own project" <> _} =
              Messages.send(work_caller, personal, "Keep going.", "messages.send")
 
     assert Repo.aggregate(from(x in Session, where: x.ticket_ref == ^personal), :count) == 1

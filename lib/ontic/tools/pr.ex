@@ -106,7 +106,7 @@ defmodule Ontic.Tools.Pr do
       number = integer(args, "number") || url_number
 
       watches =
-        [work_only: Context.work?(ctx), now: ctx.now]
+        [work_only: Context.work?(ctx), mine: mine, now: ctx.now]
         |> PrWatcher.list()
         |> Enum.filter(fn w ->
           (is_nil(number) or w.pr_number == number) and

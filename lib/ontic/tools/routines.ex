@@ -17,7 +17,7 @@ defmodule Ontic.Tools.Routines do
 
   import Ontic.Tools.Schema
 
-  alias Ontic.{Agents, Autonomy, CommandRoutines, Domains, Holds, Ledger, Projects, Schedules}
+  alias Ontic.{Agents, Autonomy, CommandRoutines, Holds, Ledger, Projects, Schedules}
   alias Ontic.Agents.Agent
   alias Ontic.CommandRoutines.{Environment, Routine}
   alias Ontic.Runtime.Gate.Rows
@@ -501,32 +501,22 @@ defmodule Ontic.Tools.Routines do
   defp default_target_agent(_ctx),
     do: {:error, "Specify agent_slug for the chat agent that should run this routine."}
 
-  # Work sessions cannot propose routines targeting personal agents or projects.
-  # What only the owner hears of keeps the session's own domain.
+  # A session that reads work only proposes routines for work and its own
+  # project. What only the owner hears of keeps the session's own domain.
   defp check_domain(_ctx, nil), do: :ok
 
+  defp check_domain(%{shared_project_id: id}, %{project_id: id}) when is_binary(id), do: :ok
+
   defp check_domain(ctx, target_agent) do
-    if Context.work?(ctx) do
-      case Schedules.place(target_agent.id) do
-        {:ok, %{domain: :work}} ->
-          :ok
+    case Context.work?(ctx) && Schedules.place(target_agent.id) do
+      {:ok, %{domain: :personal}} ->
+        {:error, "A work session cannot propose a routine in the personal domain."}
 
-        {:ok, %{domain: :personal}} ->
-          {:error, "A work session cannot propose a routine in the personal domain."}
+      {:error, _} = error ->
+        error
 
-        {:error, _} = error ->
-          error
-      end
-    else
-      # Verify the calling session's profile is allowed for its own domain too.
-      if Domains.allowed?(
-           ctx.session.domain || :personal,
-           {ctx.session.harness, ctx.session.profile}
-         ) do
+      _allowed ->
         :ok
-      else
-        {:error, "This profile cannot propose a routine in this domain."}
-      end
     end
   end
 end

@@ -34,7 +34,6 @@ defmodule Ontic.Runtime.Inbox do
   alias Ontic.Agents.Agent
   alias Ontic.CommandRoutines.Tell
   alias Ontic.Compat.LegacyOwner
-  alias Ontic.Domains.ProfileDomain
   alias Ontic.Ontology.Impact
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.{Session, Turn}
@@ -161,19 +160,18 @@ defmodule Ontic.Runtime.Inbox do
   defp personal_metadata(data, name), do: Map.put(data, "personal_sender_name", name)
 
   @doc """
-  Commits Personal watch delivery before the harness can receive the prompt.
-  Take the same profile lock as watch insertion, then consume the pending
-  row. A remap that commits first clears the row even if access returns.
+  Commits a watch's delivery before the harness can receive the prompt, under
+  the profile lock.
   """
   def claim_watch!(session, id), do: claim_watch!(session, id, fn -> true end)
 
   @doc "Run the turn-start writes in the claim transaction, before announcing delivery."
   def claim_watch!(%Session{} = session, id, on_claim),
-    do: claim(session, id, true, fn _row -> on_claim.() end)
+    do: claim(session, id, fn _row -> on_claim.() end)
 
-  @doc "Recheck access and commit the inbox delivery and turn under the profile lock."
+  @doc "Commit the inbox delivery and turn under the profile lock."
   def claim_for_turn!(session, msg, start_turn) do
-    claim(session, msg.id, msg[:watch_domain] == :personal, fn row ->
+    claim(session, msg.id, fn row ->
       start_turn.(%{msg | text: row.text, sender_name: row.sender_name})
     end)
   end
@@ -202,58 +200,43 @@ defmodule Ontic.Runtime.Inbox do
     end
   end
 
-  defp claim(session, id, personal_watch?, on_claim) do
+  defp claim(session, id, on_claim) do
     case Repo.transaction(fn ->
            lock_policy(session)
-
-           domain =
-             Repo.one(
-               from m in ProfileDomain,
-                 where: m.harness == ^session.harness and m.profile == ^session.profile,
-                 select: m.domain,
-                 lock: "FOR SHARE"
-             )
 
            pending =
              from r in Row,
                where: r.session_id == ^session.id and r.id == ^id and is_nil(r.delivered_at)
 
-           if not personal_watch? or domain == :personal do
-             # on_claim writes session status. Lock it before the inbox, as settlement does.
-             case lock_session(session) do
-               :ok ->
-                 if row = consume(pending) do
-                   if reason = skip_reason(row, session) do
-                     Repo.update_all(from(r in Row, where: r.id == ^row.id),
-                       set: [attachments: %{"skipped" => reason}]
-                     )
+           # on_claim writes session status. Lock it before the inbox, as settlement does.
+           case lock_session(session) do
+             :ok ->
+               if row = consume(pending) do
+                 if reason = skip_reason(row, session) do
+                   Repo.update_all(from(r in Row, where: r.id == ^row.id),
+                     set: [attachments: %{"skipped" => reason}]
+                   )
 
-                     not_read(row, reason)
-                   else
-                     row = refresh_sender(row, session, label_domain(session, domain))
+                   not_read(row, reason)
+                 else
+                   row = refresh_sender(row, session, read_domain(session))
 
-                     case on_claim.(row) do
-                       {:rollback, reason} ->
-                         Repo.rollback(reason)
+                   case on_claim.(row) do
+                     {:rollback, reason} ->
+                       Repo.rollback(reason)
 
-                       result ->
-                         attribute_watch(row)
-                         {row, result}
-                     end
+                     result ->
+                       attribute_watch(row)
+                       {row, result}
                    end
                  end
+               end
 
-               :already_ended ->
-                 :already_ended
+             :already_ended ->
+               :already_ended
 
-               :changed ->
-                 nil
-             end
-           else
-             skip!(pending, "domain_revoked")
-             # A trigger skipped it already when the profile's domain changed.
-             row = Repo.get(Row, id)
-             if row && row.attachments["skipped"], do: not_read(row, "domain_revoked")
+             :changed ->
+               nil
            end
          end) do
       {:ok, {row, value}} ->
@@ -446,15 +429,10 @@ defmodule Ontic.Runtime.Inbox do
 
   defp resolve_sender(_by, _from, _recipient), do: {nil, nil, nil}
 
-  defp read_domain(recipient) do
-    session = Repo.get!(Session, recipient)
-
-    label_domain(session, Domains.domain_of({session.harness, session.profile}))
-  end
-
   # A work transcript stays readable from work even if its profile gains access.
-  defp label_domain(%Session{domain: :work}, _current), do: :work
-  defp label_domain(_session, current), do: current
+  defp read_domain(%Session{domain: :work}), do: :work
+  defp read_domain(%Session{} = session), do: Domains.reads(session)
+  defp read_domain(recipient), do: Session |> Repo.get!(recipient) |> read_domain()
 
   defp stamp(:owner, id, body, _from, _sender), do: {id, body}
 

@@ -1040,18 +1040,16 @@ defmodule OnticWeb.InstancesComponents do
   from `limits` (`Ontic.Usage.windows/1`), its sign-in state and weekly
   headroom, and opens a menu (`ctx`) with Use for work or Use for
   personal. The profiles only the domain table maps close the card on one
-  Not on this Mac line. Work to Personal opens `confirm`'s popover, which
-  names the rule; on a work-only host the menu has no Use for personal. Add a profile opens
+  Not on this Mac line. Either use applies at once. Add a profile opens
   `adding`'s sheet with the profile manager commands that make one.
   """
   attr :host, :map, required: true
   attr :domains, :map, required: true
   attr :harnesses, :list, required: true
-  attr :ctx, :map, default: nil, doc: "the open row menu (`profile_ctx/3`), nil at rest"
+  attr :ctx, :map, default: nil, doc: "the open row menu (`profile_ctx/2`), nil at rest"
   attr :limits, :any, default: nil, doc: "an AsyncResult of Usage.windows/1, or nil"
   attr :profile_pins, :map, default: %{}
   attr :work_only, :boolean, default: false
-  attr :confirm, :any, default: nil, doc: "the {harness, profile} Work to Personal asks about"
   attr :adding, :map, default: nil, doc: "Add a profile's %{harness, name} while open"
   attr :add_harnesses, :list, default: []
   attr :house, :map, default: nil, doc: "Ontic's model, as OnticWeb.InstancesLive reads it"
@@ -1136,7 +1134,6 @@ defmodule OnticWeb.InstancesComponents do
         </.row_menus>
       </article>
       <.profile_menu :if={@ctx} ctx={@ctx} />
-      <.confirm_personal :if={@confirm} profile={@confirm} />
       <.add_profile :if={@adding} adding={@adding} harnesses={@add_harnesses} host={@host} />
     </div>
     """
@@ -1289,9 +1286,7 @@ defmodule OnticWeb.InstancesComponents do
             id={"house-runs-on-#{choice.harness}-#{choice.profile}"}
             name="house-runs-on"
             value={"#{choice.harness}:#{choice.profile}"}
-            description={choice.refusal}
             checked={choice.harness == @editing.harness and choice.profile == @editing.profile}
-            disabled={choice.refusal != nil}
             in_list
             phx-click={
               JS.push("house-profile", value: %{harness: choice.harness, profile: choice.profile})
@@ -1415,10 +1410,10 @@ defmodule OnticWeb.InstancesComponents do
 
   defp image_gen_caption(%{mode: :auto}, _shown),
     do:
-      "Agents make images on your own subscription. Auto picks Codex first, then Grok, and never a work profile for a personal thread."
+      "Agents make images on your own subscription. Auto picks Codex first, then Grok, on a login of the thread's own domain when there is one."
 
   defp image_gen_caption(_setting, _shown),
-    do: "Agents make images on this profile's subscription, for the threads its domain may run."
+    do: "Agents make images on this profile's subscription."
 
   attr :image_gen, :map, required: true
   attr :domains, :map, required: true
@@ -1496,9 +1491,7 @@ defmodule OnticWeb.InstancesComponents do
             id={"image-gen-runs-on-#{choice.harness}-#{choice.profile}"}
             name="image-gen-runs-on"
             value={"#{choice.harness}:#{choice.profile}"}
-            description={choice.refusal}
             checked={@editing == {choice.harness, choice.profile}}
-            disabled={choice.refusal != nil}
             in_list
             phx-click={
               JS.push("image-gen-pick",
@@ -1774,8 +1767,8 @@ defmodule OnticWeb.InstancesComponents do
   draws: the profile, its domain and where its usage is; nil when no row
   has that id. `params` hold the point and the button it opened from.
   """
-  @spec profile_ctx([map()], map(), boolean()) :: map() | nil
-  def profile_ctx(cards, %{"row" => dom} = params, work_only?) do
+  @spec profile_ctx([map()], map()) :: map() | nil
+  def profile_ctx(cards, %{"row" => dom} = params) do
     row =
       Enum.find_value(cards, fn card ->
         Enum.find(card.rows, &(profile_id(&1.harness, &1.name) == dom))
@@ -1791,7 +1784,6 @@ defmodule OnticWeb.InstancesComponents do
         profile: row.name,
         here?: row.here? and not row.disabled,
         domain: row.domain || :work,
-        personal?: not work_only?,
         usage: usage_path(row.harness, row.name)
       }
     end
@@ -1837,7 +1829,7 @@ defmodule OnticWeb.InstancesComponents do
         Use for work
       </:item>
       <:item
-        :if={@ctx.domain == :work and @ctx.personal?}
+        :if={@ctx.domain == :work}
         id="profile-ctx-personal"
         icon={domain_icon(:personal)}
         on_pick={
@@ -1876,61 +1868,6 @@ defmodule OnticWeb.InstancesComponents do
   def week_left(_none), do: nil
 
   # A DOM-safe piece of an id, as /usage's ids write a profile.
-  attr :profile, :any, required: true
-
-  # Work to Personal, under its trigger: names the rule before it maps.
-  defp confirm_personal(assigns) do
-    {harness, name} = assigns.profile
-    trigger = "#" <> profile_id(harness, name)
-    assigns = assign(assigns, harness: harness, name: name, trigger: trigger)
-
-    ~H"""
-    <.sheet
-      id="confirm-personal-sheet"
-      desk={:popover}
-      anchor={@trigger}
-      trigger={@trigger}
-      follow
-      close="cancel-personal"
-      key={"#{@harness}-#{@name}"}
-      role="dialog"
-      aria-labelledby="confirm-personal-title"
-    >
-      <div class="grid grid-cols-1 gap-3 desk:max-w-80">
-        <h2
-          id="confirm-personal-title"
-          class="flex flex-wrap items-center gap-2 text-body font-semibold text-ink"
-        >
-          Map <.profile_tag profile={@name} domain={:work} /> to personal?
-        </h2>
-        <p id="confirm-personal-rule" class="text-body-sm text-ink-2">
-          Personal projects can then run on {@name}. Work profiles never run personal projects.
-        </p>
-        <div class="flex flex-wrap items-center justify-end gap-2">
-          <.button
-            id="confirm-personal-cancel"
-            type="button"
-            intent={:tertiary}
-            size="sm"
-            phx-click="cancel-personal"
-          >
-            Cancel
-          </.button>
-          <.button
-            id="confirm-personal-map"
-            type="button"
-            intent={:primary}
-            size="sm"
-            phx-click="confirm-personal"
-          >
-            Map to personal
-          </.button>
-        </div>
-      </div>
-    </.sheet>
-    """
-  end
-
   attr :adding, :map, required: true
   attr :harnesses, :list, required: true
   attr :host, :map, required: true

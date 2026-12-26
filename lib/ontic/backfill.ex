@@ -210,31 +210,13 @@ defmodule Ontic.Backfill do
 
   defp ensure_extractor(project) do
     with nil <- Agents.get(@extractor),
-         profile when is_binary(profile) <- claude_profile(project) || {:error, :no_claude},
+         profile when is_binary(profile) <-
+           Domains.default_profile(:claude, project) || {:error, :no_claude},
          {:ok, _agent} <- Agents.Seeds.ensure_extractor(:owner, project, profile) do
       :ok
     else
       %Agents.Agent{} -> :ok
       error -> error
-    end
-  end
-
-  # The project's default when that is Claude, else the first Claude profile
-  # that may run the project and is on this machine.
-  defp claude_profile(project) do
-    case Domains.default_runtime(project) do
-      {:ok, %{harness: :claude, profile: profile}} ->
-        profile
-
-      _other_or_none ->
-        Domains.snapshot(project).profiles
-        |> Map.keys()
-        |> Enum.sort()
-        |> Enum.find_value(fn {harness, profile} = pair ->
-          if harness == :claude and Domains.allowed?(project, pair) and
-               Ontic.Runtime.Profiles.installed?(harness, profile),
-             do: profile
-        end)
     end
   end
 
@@ -858,12 +840,10 @@ defmodule Ontic.Backfill do
   Where the extractor sessions of `project`'s backfill run:
   `%{harness:, model:, profile:}`, or `nil` when no `backfill-extractor`
   agent is configured. The Backfill extractor definition's own
-  runtime (Claude on the work profile) when the domain rule lets that profile
-  run the project, as for every work project; otherwise the project's
-  default runtime (`Ontic.Domains.default_runtime/1`), so a personal
-  project's chunks run on a personal profile. A host with no allowed
-  profile keeps the definition's, and the launch then refuses with the
-  rule.
+  runtime (Claude on the work profile) when that is a default for the
+  project, as for every work project; otherwise the project's default runtime
+  (`Ontic.Domains.default_runtime/1`), so a personal project's chunks run on a
+  personal profile when this machine has one.
   """
   @spec extractor_runtime(Project.t()) ::
           %{
@@ -882,7 +862,8 @@ defmodule Ontic.Backfill do
         own = %{harness: version.harness, model: version.model, profile: version.profile}
 
         cond do
-          Domains.allowed?(project, {own.harness, own.profile}) ->
+          Domains.default?(project, {own.harness, own.profile}) and
+              Domains.enabled?({own.harness, own.profile}) ->
             own
 
           match?({:ok, _}, Domains.default_runtime(project)) ->

@@ -6,9 +6,8 @@ defmodule OnticWeb.ProjectLive.Form do
   Domain, Lead agent, Inside, Working folder and Takes over from. A
   description saved here is the owner's, so Ontic's own model never rewrites
   it (ontic.house.req.sources). Its submit is ready once there is something to save, and
-  never while the domain rule refuses the pair of the Personal domain and a
-  lead on a work profile, or the Work domain and a working folder that
-  holds a personal repo.
+  never with the Work domain on a working folder that holds a personal repo.
+  The lead may run on any profile.
 
   On create, the Lead agent select also offers "Create a new project
   manager" (ontic.web.project.req.inline_pm). The changeset strips that
@@ -18,7 +17,7 @@ defmodule OnticWeb.ProjectLive.Form do
   """
   import Ecto.Changeset
 
-  alias Ontic.{Agents, Domains, Repos}
+  alias Ontic.Repos
   alias Ontic.Projects.Project
 
   @types %{
@@ -27,7 +26,6 @@ defmodule OnticWeb.ProjectLive.Form do
     description: :string,
     kind: :string,
     domain: :string,
-    allow_work_profiles: :boolean,
     lead_agent_id: :string,
     parent_id: :string,
     workdir: :string,
@@ -56,7 +54,6 @@ defmodule OnticWeb.ProjectLive.Form do
       description: p.description || "",
       kind: to_string(p.kind),
       domain: to_string(p.domain),
-      allow_work_profiles: p.allow_work_profiles,
       lead_agent_id: p.lead_agent_id || "",
       parent_id: p.parent_id || "",
       workdir: p.workdir || "",
@@ -87,7 +84,6 @@ defmodule OnticWeb.ProjectLive.Form do
   def changeset(project, params, opts \\ []) do
     initial = values(project)
 
-    params = if project, do: params, else: Map.delete(params, "allow_work_profiles")
     params = new_pm(params, project)
 
     {initial, @types}
@@ -129,33 +125,6 @@ defmodule OnticWeb.ProjectLive.Form do
   defp follow_name(changeset, _project, _follow), do: changeset
 
   @doc """
-  Why the form may not save the Personal domain with its lead, or nil: the
-  rule, then the lead's name, harness and profile and what to change.
-  """
-  @spec refusal(Ecto.Changeset.t()) :: String.t() | nil
-  def refusal(changeset) do
-    with "personal" <- get_field(changeset, :domain),
-         false <-
-           get_field(changeset, :allow_work_profiles) == true or
-             (changeset.data[:allow_work_profiles] == true and
-                not changed?(changeset, :lead_agent_id)),
-         id when is_binary(id) and id != "" <- get_field(changeset, :lead_agent_id),
-         %{name: name} = agent <- Agents.get(id),
-         version = Agents.current_version(agent),
-         snapshot = Domains.snapshot(:personal),
-         false <- Domains.snapshot_allowed?(snapshot, {version.harness, version.profile}) do
-      if Domains.disabled?(snapshot, {version.harness, version.profile}) do
-        Domains.snapshot_refusal(snapshot, {version.harness, version.profile})
-      else
-        "#{Domains.rule()} #{name} runs on #{harness(version.harness)}, #{version.profile}, a work profile. " <>
-          "Pick another lead, or move #{name} to a personal profile first."
-      end
-    else
-      _ -> nil
-    end
-  end
-
-  @doc """
   Why the form may not save the Work domain with its working folder, or
   nil: the folder holds a repo the catalog files as personal.
   """
@@ -164,22 +133,17 @@ defmodule OnticWeb.ProjectLive.Form do
     with "work" <- get_field(changeset, :domain),
          path when is_binary(path) and path != "" <- get_field(changeset, :workdir),
          %{domain: :personal, display_name: name} <- Repos.by_path(path) do
-      "#{Domains.rule()} This folder holds #{name}, a personal repo. Pick Personal, or another folder."
+      "This folder holds #{name}, a personal repo. Pick Personal, or another folder."
     else
       _ -> nil
     end
   end
 
-  defp harness(:claude), do: "Claude"
-  defp harness(:codex), do: "Codex"
-  defp harness(:antigravity), do: "Antigravity"
-  defp harness(:grok), do: "Grok"
-
   @doc "Whether the submit is ready: valid, refused by nothing, and with something to save."
   @spec ready?(Project.t() | nil, Ecto.Changeset.t()) :: boolean()
   def ready?(project, changeset) do
     changeset.valid? and
-      ready?(project, changeset, refusal(changeset) || workdir_refusal(changeset))
+      ready?(project, changeset, workdir_refusal(changeset))
   end
 
   @doc false
@@ -202,8 +166,7 @@ defmodule OnticWeb.ProjectLive.Form do
           :domain,
           :lead_agent_id,
           :parent_id,
-          :workdir,
-          :allow_work_profiles
+          :workdir
         ],
         value <- [get_field(changeset, field)],
         value != Map.get(initial, field, ""),

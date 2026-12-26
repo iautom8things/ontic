@@ -91,7 +91,7 @@ decisions:
   statement: "An agent that starts a run gets exactly one message about its end, whatever the end and also when the run was quiet, after its session has ended and after Ontic has restarted."
 - id: ontic.command_routines.req.domain
   priority: must
-  statement: "A personal routine's result never reaches an agent on a work profile, and a work session never sees a personal routine through any of the routine tools, which answer that no routine has that id."
+  statement: "A personal routine's result reaches the agent the owner picked for it on any login. A work session never sees a personal routine through any of the routine tools, which answer that no routine has that id."
 - id: ontic.command_routines.req.boot
   priority: must
   statement: "`Ontic.CommandRoutines.Reconcile.boot/1` prunes routines deleted over a day ago, gives interrupted jobs their attempt back, starts a Keeper for each open run, sends or gives up on pending messages, and runs a slot missed by up to two hours once or records an older one as one missed run. `sweep/1` repeats the last three every two minutes. Both do nothing in a stage, a lane, a quiet boot or a test, and a step that raises stops neither the others nor the sweep that called them. Neither job works before Recovery is done."

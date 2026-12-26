@@ -14,6 +14,8 @@ affects:
 
 # The domain rule is enforced in code at launch, in pickers and on reads, with the owner's profile-domain table
 
+ontic.decision.owner_picks_any_login supersedes the refusals below. The profile table, the scoped reads and the tools stand.
+
 ## Context
 
 The spec defines a domain as a label on projects and accounts: work (Northwind) and personal, for now. Personal accounts may serve work projects. Work accounts never serve personal projects. The app enforces that rule in code and refuses to run a personal project's agent on a work profile. A domain is not a profile.

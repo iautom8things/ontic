@@ -329,7 +329,7 @@ defmodule Ontic.Repo.SqliteUpgradeTest do
 
     # A new kind of trigger needs a SQLite form too.
     assert rows |> Enum.map(&Enum.at(&1, 1)) |> Enum.uniq() |> Enum.sort() ==
-             ~w(ontic_change_rows ontic_guard_watch_inbox ontic_notify_change
+             ~w(ontic_change_rows ontic_notify_change
                 ontic_refuse_write ontic_require_change ontic_sync_profile_grants)
   end
 

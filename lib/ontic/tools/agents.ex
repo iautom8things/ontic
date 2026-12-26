@@ -4,8 +4,8 @@ defmodule Ontic.Tools.Agents do
   at once, an agent's permission, profile, tools and mcpd mounts included,
   and a grant of `look.set_tokens` too (the owner's friction ruling,
   2026-12-04). The owner sees each agent's change as an `agent_changed` item
-  that offers Restore to the version before it. A profile the domain rule
-  forbids is still refused at save.
+  that offers Restore to the version before it. A work login it
+  may not pick is still refused at save (`Ontic.Domains.agent_refusal/3`).
 
   `expected_version` is optional for agents: without it a save applies over
   the version current when it lands.
@@ -48,7 +48,7 @@ defmodule Ontic.Tools.Agents do
       ),
       tool(
         "agents.update",
-        "Change an agent's definition: a new version that applies at once, permission, profile, tools and mcpd mounts included. #{Ontic.Identity.display_name()} sees each change with Restore to the version before it. A profile the domain rule forbids is refused.",
+        "Change an agent's definition: a new version that applies at once, permission, profile, tools and mcpd mounts included. #{Ontic.Identity.display_name()} sees each change with Restore to the version before it. A work login you may not pick is refused.",
         Map.merge(@definition, %{
           "agent" => str("The agent's slug or id."),
           "expected_version" => int("The version you last read. Default: the current one."),

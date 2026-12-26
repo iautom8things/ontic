@@ -5,7 +5,7 @@ defmodule Ontic.Jobs.CommandTellTest do
 
   @moduletag :runtime
 
-  alias Ontic.{Agents, Domains, FakeHarness, Ontology, Repo, Runtime, ToolsHelpers}
+  alias Ontic.{Agents, FakeHarness, Ontology, Repo, Runtime, ToolsHelpers}
   alias Ontic.CommandRoutines.{Routine, Run, Tell}
   alias Ontic.Jobs.CommandTell
   alias Ontic.Ops.Quiet
@@ -286,31 +286,15 @@ defmodule Ontic.Jobs.CommandTellTest do
   end
 
   @tag spec: "ontic.command_routines.req.domain"
-  test "a personal result never reaches an agent on a work profile, live or not", %{seeded: s} do
-    refute Domains.allowed?(:personal, {:claude, "work"})
+  test "a personal result reaches the agent the owner picked, on a work login too", %{seeded: s} do
     agent = agent!(s)
+    live = ToolsHelpers.session!(agent)
     routine = routine!(agent_id: agent.id, domain: :personal)
-
-    # No session yet: none is started for it.
     run = ended!(routine, result: "The bank said no.")
     assert :ok = send!(run)
-
-    assert %{tell: "failed", tell_error: "Its profile may not read what is personal."} =
-             Repo.reload!(run)
-
-    assert Repo.all(from x in Session, where: x.agent_id == ^agent.id) == []
-
-    # A live one, and one that asked for the run itself, take nothing.
-    live = ToolsHelpers.session!(agent)
-    asked = [trigger: "agent", asked_by_agent_id: agent.id, asked_by_session_id: live.id]
-
-    for fields <- [[result: "Again"], asked] do
-      run = ended!(Repo.reload!(routine), fields)
-      assert :ok = send!(run)
-      assert %{tell: "failed"} = Repo.reload!(run)
-    end
-
-    assert Inbox.message_ids(live.id) == []
+    assert [text] = waiting(live)
+    assert text =~ "The bank said no."
+    assert %{tell: "sent"} = Repo.reload!(run)
   end
 
   @tag spec: "ontic.command_routines.req.domain"

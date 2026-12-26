@@ -1,15 +1,14 @@
 defmodule Ontic.HouseDomainsTest do
   # The domain guard of Ontic's own model against a test registry of
-  # Claude and Codex profiles: a personal pick serves both domains, a work
-  # pick at home serves work only and says so, and a host that serves work
-  # only offers work profiles and serves everything. Every thread and
+  # Claude and Codex profiles: the owner's saved pick
+  # serves both domains, whatever its mark. Every thread and
   # project is new to this test.
   use Ontic.DataCase, async: true
   use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :domains
 
-  alias Ontic.{House, Projects, Repo, Threads}
+  alias Ontic.{House, Projects, Repo}
   alias Ontic.Jobs.House, as: HouseJob
 
   setup do
@@ -45,25 +44,16 @@ defmodule Ontic.HouseDomainsTest do
   end
 
   @tag spec: "ontic.house.req.domain_guard"
-  test "a work pick at home skips personal threads and projects and says so" do
+  test "a saved pick on a work profile reads work and personal alike" do
     assert {:ok, pick} = House.save_pick(:claude, "work", "haiku")
     assert pick.saved?
-    assert House.note(pick) =~ "Personal ones keep their names"
+    assert House.note(pick) == nil
 
-    personal = project!(:personal)
-    assert :ok = perform_job(HouseJob, %{task: "describe_project", id: personal.id})
-    refute_received {:ran, _pick}
-    assert Repo.reload!(personal).description == nil
-
-    work = project!(:work)
-    assert :ok = perform_job(HouseJob, %{task: "describe_project", id: work.id})
-    assert_received {:ran, %{profile: "work"}}
-
-    {:ok, thread} =
-      Threads.create_standalone(%{harness: :claude, profile: "personal"}, by: :owner)
-
-    assert {:error, "Ontic's model runs on a work profile" <> _} =
-             House.name_thread(thread, force: true)
+    for domain <- [:personal, :work] do
+      project = project!(domain)
+      assert :ok = perform_job(HouseJob, %{task: "describe_project", id: project.id})
+      assert_received {:ran, %{profile: "work"}}
+    end
   end
 
   @tag spec: "ontic.house.req.pick"

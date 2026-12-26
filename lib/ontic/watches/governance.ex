@@ -404,9 +404,8 @@ defmodule Ontic.Watches.Governance do
            Repo.transaction(fn ->
              w = Repo.one(from w in Watch, where: w.id == ^id, lock: "FOR UPDATE")
 
-             unless w && w.kind == :interval && {w.target_type, w.target_id} == target &&
-                      Ontic.Domains.allowed?(w.domain, {session.harness, session.profile}),
-                    do: Repo.rollback(:invalid)
+             unless w && w.kind == :interval && {w.target_type, w.target_id} == target,
+               do: Repo.rollback(:invalid)
 
              if result == "changed" and run > w.changed_run, do: changed(w, run)
              :ok

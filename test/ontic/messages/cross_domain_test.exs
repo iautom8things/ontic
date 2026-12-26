@@ -291,8 +291,7 @@ defmodule Ontic.Messages.CrossDomainTest do
   @tag spec: "ontic.domains.req.cross_domain_notice"
   test "shared work-profile sessions exchange messages without per-message digest walls, while cross-domain honors autonomy.cross_domain",
        %{seeded: s} do
-    %{project: home, agent: agent} = env_pm!()
-    {:ok, _} = Ontic.Projects.update(:owner, home, %{allow_work_profiles: true})
+    %{agent: agent} = env_pm!()
 
     receiver = start!(agent, profile: "work")
     await_event(receiver, {:session_started, _})

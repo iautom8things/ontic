@@ -9,7 +9,7 @@ defmodule Ontic.Threads.Move do
   thread draws it as the Move into project card where the call ran.
 
   `accept/4` is the owner's yes, in one change: the chosen profile pair is
-  saved when the card offered one (the project's domain rule decides),
+  saved when the card offered one,
   the thread is filed under the project and handed to its PM
   (`project.lead_agent_id`), so it gets the project's context and tools,
   and when the project has a repo the thread is bound to a new Ontic
@@ -141,8 +141,8 @@ defmodule Ontic.Threads.Move do
       thread.project_id != nil or thread.worktree_state != nil ->
         {:error, "This thread already belongs to a project."}
 
-      not Domains.allowed?(project, {harness, profile}) ->
-        {:error, Domains.refusal(project, {harness, profile})}
+      reason = Domains.refusal({harness, profile}) ->
+        {:error, reason}
 
       true ->
         actor = Keyword.get(opts, :by, :owner)

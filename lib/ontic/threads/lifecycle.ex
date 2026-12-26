@@ -3,14 +3,12 @@ defmodule Ontic.Threads.Lifecycle do
 
   import Ecto.Query, only: [dynamic: 2, from: 2]
 
-  alias Ontic.{Domains, Ledger, Repo, Runtime, Secrets, Threads, Workers}
+  alias Ontic.{Ledger, Repo, Runtime, Secrets, Threads, Workers}
   alias Ontic.Repo.Dialect
-  alias Ontic.Domains.ProfileDomain
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.Session
   alias Ontic.ThreadGroups.Open
   alias Ontic.Threads.Thread
-  alias Ontic.Workers.Worker
 
   @missing {:error, "No thread in your project has that id."}
 
@@ -30,12 +28,7 @@ defmodule Ontic.Threads.Lifecycle do
     caller = %{actor: ctx.actor, agent_id: agent_id, session_id: session.id, project: nil}
 
     # Workers.stop asks this again under its lock.
-    permit = fn worker ->
-      lock_profiles([{session.harness, session.profile}])
-
-      worker.started_by_agent_id == agent_id and not revoked?(session) and
-        permitted_target?(worker, {session.harness, session.profile})
-    end
+    permit = fn worker -> worker.started_by_agent_id == agent_id end
 
     case Workers.stop(caller, ref, permit: permit) do
       {:ok, _stopped} -> {:ok, %{key: ref, title: Workers.get(ref).title, archived: true}}
@@ -48,16 +41,14 @@ defmodule Ontic.Threads.Lifecycle do
     with {:ok, id} <- thread_id(key, ctx.session),
          {:ok, attrs} <- attributes(action, args),
          query = scoped_thread(ctx.session, id),
-         %Thread{} = snapshot <- Repo.one(query),
-         true <- permitted_target?(snapshot, {ctx.session.harness, ctx.session.profile}) do
+         %Thread{} = snapshot <- Repo.one(query) do
       attrs = screen_previous_title(attrs, snapshot)
 
       Runtime.with_launch_lock({:thread, id}, fn ->
-        change(ctx, action, id, query, attrs, 1)
+        change(ctx, action, id, query, attrs)
       end)
     else
       nil -> @missing
-      false -> @missing
       :error -> @missing
       error -> error
     end
@@ -87,12 +78,11 @@ defmodule Ontic.Threads.Lifecycle do
 
   defp screen_previous_title(attrs, _), do: attrs
 
-  defp change(ctx, action, id, query, attrs, retries) do
+  defp change(ctx, action, id, query, attrs) do
     write = fn change ->
-      case lock_target(ctx.session, query) do
+      case lock_target(query) do
         %Thread{} = thread -> apply_action(action, thread, ctx.session, attrs, change)
-        :moved when retries > 0 -> {:error, :retry}
-        _ -> @missing
+        nil -> @missing
       end
     end
 
@@ -110,10 +100,6 @@ defmodule Ontic.Threads.Lifecycle do
           else: Threads.changed(id)
 
         result(thread, change.id)
-
-      {:error, :retry} ->
-        # Release the old profile locks before acquiring the new pair in order.
-        change(ctx, action, id, query, attrs, retries - 1)
 
       {:error, {:unchanged, thread}} ->
         result(thread, nil)
@@ -145,67 +131,8 @@ defmodule Ontic.Threads.Lifecycle do
     from t in Thread, where: t.id == ^id, where: ^scope
   end
 
-  @doc """
-  Lock the caller and target profiles before locking the lifecycle row.
-  Return :moved if the row left the scoped profile query while we waited.
-  """
-  def lock_target(caller, query) do
-    with {harness, name} <- Repo.one(from t in query, select: {t.harness, t.profile}) do
-      lock_profiles([{caller.harness, caller.profile}, {harness, name}])
-
-      target =
-        Repo.one(
-          from t in query, where: t.harness == ^harness and t.profile == ^name, lock: "FOR UPDATE"
-        )
-
-      profile = {caller.harness, caller.profile}
-
-      cond do
-        is_nil(target) -> :moved
-        revoked?(caller) -> nil
-        permitted_target?(target, profile) -> target
-        true -> nil
-      end
-    end
-  end
-
-  defp lock_profiles(profiles) do
-    named =
-      Enum.reduce(profiles, false, fn {harness, name}, any ->
-        dynamic([m], ^any or (m.harness == ^harness and m.profile == ^name))
-      end)
-
-    Repo.all(
-      from m in ProfileDomain,
-        where: ^named,
-        order_by: m.id,
-        select: m.id,
-        lock: "FOR SHARE"
-    )
-  end
-
-  # A Personal session whose profile has since moved to Work.
-  defp revoked?(session),
-    do:
-      session.domain == :personal and
-        not Domains.allowed?(:personal, {session.harness, session.profile})
-
-  defp permitted_target?(%Worker{} = worker, profile) do
-    project = worker.project_id && Repo.get(Ontic.Projects.Project, worker.project_id)
-    Domains.allowed?(project || worker.domain, profile)
-  end
-
-  defp permitted_target?(%Thread{} = thread, profile) do
-    domain = Threads.domain(thread)
-    domain != nil and Domains.allowed?(domain, profile)
-  end
-
-  defp permitted_target?(%Session{} = helper, profile) do
-    Domains.allowed?(helper.domain, profile) and
-      Domains.allowed?(Domains.domain_of({helper.harness, helper.profile}), profile) and
-      (is_nil(helper.project_id) or
-         Domains.allowed?(Repo.get!(Ontic.Projects.Project, helper.project_id), profile))
-  end
+  @doc "Lock the lifecycle row, or nil when it left the scoped query while we waited."
+  def lock_target(query), do: Repo.one(from t in query, lock: "FOR UPDATE")
 
   defp apply_action("thread.rename", %{title: title} = thread, _, %{title: title}, _),
     do: {:error, {:unchanged, thread}}

@@ -13,8 +13,8 @@ defmodule Ontic.Projects do
       included, apply at once and open one `agent_changed` item that holds
       the fields' values before and after and offers Restore. The owner's
       changes apply at once.
-    * Only the owner can allow work profiles for a personal project. Without
-      that permission, a new lead and a move to personal must pass the domain rule.
+    * A project's domain picks where its work starts by default and moves none
+      of its agents: the owner runs them on any login (`Ontic.Domains`).
     * A rename to a name another project's node holds is a changeset error
       on name. Attrs may have atom or string keys.
 
@@ -85,7 +85,6 @@ defmodule Ontic.Projects do
 
     %Project{home_instance_id: Instances.local!().id}
     |> Project.changeset(Map.delete(attrs, :lead_agent_id))
-    |> work_profiles(actor, attrs)
     |> autonomy_change(actor, attrs)
     |> described_by(actor)
     |> free_folder()
@@ -307,60 +306,26 @@ defmodule Ontic.Projects do
       project
       |> Project.changeset(attrs)
       |> lock_repo_workdir(actor, project)
-      |> lock_shared_slug(actor, project)
+      |> lock_slug(actor, project)
       |> keep_folder(project)
       |> described_by(actor)
 
-    to = Ecto.Changeset.get_change(changeset, :domain)
     held? = false
 
     changeset =
       changeset
       |> Project.leave_space()
-      |> work_profiles(actor, attrs)
       |> autonomy_change(actor, attrs)
-
-    checks_rule? =
-      Ecto.Changeset.get_field(changeset, :domain) == :personal and
-        Ecto.Changeset.get_field(changeset, :allow_work_profiles) != true and
-        (to == :personal or Map.has_key?(changeset.changes, :lead_agent_id))
 
     cond do
       not changeset.valid? ->
         {:error, changeset}
-
-      reason =
-          checks_rule? &&
-            personal_refusal(project, Ecto.Changeset.get_field(changeset, :lead_agent_id)) ->
-        {:error, {:domain_rule, reason}}
 
       changeset.changes == %{} and not held? and opts[:item] == nil ->
         {:ok, project}
 
       true ->
         {:write, changeset, held?}
-    end
-  end
-
-  defp work_profiles(changeset, actor, attrs) do
-    cond do
-      Ecto.Changeset.get_field(changeset, :domain) == :work ->
-        Ecto.Changeset.put_change(changeset, :allow_work_profiles, false)
-
-      not Map.has_key?(attrs, :allow_work_profiles) ->
-        changeset
-
-      owner?(actor) ->
-        changeset
-        |> Ecto.Changeset.cast(attrs, [:allow_work_profiles])
-        |> Ecto.Changeset.validate_required([:allow_work_profiles])
-
-      true ->
-        Ecto.Changeset.add_error(
-          changeset,
-          :allow_work_profiles,
-          "Only the owner can change this"
-        )
     end
   end
 
@@ -390,18 +355,21 @@ defmodule Ontic.Projects do
   defp owner?(_actor), do: false
 
   # A configured board resolves by slug, even before a project claims it.
-  defp lock_shared_slug(changeset, actor, %Project{allow_work_profiles: true}) do
-    if agent?(actor) and Ecto.Changeset.changed?(changeset, :slug),
+  defp lock_slug(changeset, actor, project) do
+    if Ecto.Changeset.changed?(changeset, :slug) and work_reader?(actor, project),
       do:
         Ecto.Changeset.add_error(
           changeset,
           :slug,
-          "only the owner can change a shared project's slug"
+          "only the owner can change this project's slug"
         ),
       else: changeset
   end
 
-  defp lock_shared_slug(changeset, _, _), do: changeset
+  # Its slug and its folder are how a session on a work login reaches a personal
+  # project's board, so such a session changes neither.
+  defp work_reader?(actor, %Project{domain: domain}),
+    do: agent?(actor) and domain == :personal and Ontic.Bw.scope(actor) == {:agent, :work}
 
   # A new slug moves no file: the project keeps its folders under their name,
   # so stored paths and sessions that ran there still find them.
@@ -413,9 +381,10 @@ defmodule Ontic.Projects do
 
   # A repo project's working folder is its git checkout, so only the owner
   # moves it (ontic.domains.req.other_fields_act).
-  defp lock_repo_workdir(changeset, actor, %Project{repo_key: key, allow_work_profiles: shared})
-       when is_binary(key) or shared do
-    if agent?(actor) and Map.has_key?(changeset.changes, :workdir),
+  defp lock_repo_workdir(changeset, actor, project) do
+    locked? = (agent?(actor) and is_binary(project.repo_key)) or work_reader?(actor, project)
+
+    if locked? and Map.has_key?(changeset.changes, :workdir),
       do:
         Ecto.Changeset.add_error(
           changeset,
@@ -424,8 +393,6 @@ defmodule Ontic.Projects do
         ),
       else: changeset
   end
-
-  defp lock_repo_workdir(changeset, _actor, _project), do: changeset
 
   # A description records who wrote it (ontic.house.req.sources), so Ontic's
   # own model never rewrites the owner's or an agent's.
@@ -448,7 +415,7 @@ defmodule Ontic.Projects do
     # Decision inserts take the owner lock before the project FK lock.
     # A slug change can take a conflicting row lock in the same update.
     previous =
-      if Enum.any?([:domain, :allow_work_profiles], &Ecto.Changeset.changed?(changeset, &1)) do
+      if Ecto.Changeset.changed?(changeset, :domain) do
         Ontology.lock_decision_domains!(project.id)
         Repo.get!(Project, project.id)
       end
@@ -460,7 +427,7 @@ defmodule Ontic.Projects do
            |> check_references(previous)
            |> Repo.update(),
          :ok <- sync_node(updated, changeset) do
-      if previous, do: Impact.project_changed(previous, updated, change.id)
+      if previous, do: Impact.project_changed(updated)
       fields = changed_fields(changeset)
 
       if agent?(actor) and fields != [] do
@@ -609,56 +576,6 @@ defmodule Ontic.Projects do
 
     :ok
   end
-
-  # The project's agents, its lead agent and its open threads that run on a
-  # work profile, as a refusal.
-  defp personal_refusal(project, lead_agent_id) do
-    agents = Agents.of_project(project.id)
-
-    lead =
-      if lead_agent_id && not Enum.any?(agents, &(&1.agent.id == lead_agent_id)) do
-        case Agents.get(lead_agent_id) do
-          nil -> []
-          agent -> [%{agent: agent, version: Agents.current_version(agent)}]
-        end
-      else
-        []
-      end
-
-    agent_blockers =
-      for %{agent: agent, version: version} <- agents ++ lead,
-          Domains.domain_of({version.harness, version.profile}) == :work,
-          do:
-            "#{agent.name} runs on #{Domains.label_profile({version.harness, version.profile})}."
-
-    case agent_blockers ++ thread_blockers(project) do
-      [] -> nil
-      blockers -> Enum.join([Domains.rule() | blockers], " ")
-    end
-  end
-
-  # Each open thread on a work profile, then the way out.
-  defp thread_blockers(project) do
-    threads =
-      for {title, harness, profile} <-
-            Repo.all(
-              from t in Ontic.Threads.Thread,
-                where: t.project_id == ^project.id and is_nil(t.archived_at),
-                order_by: [asc: t.inserted_at],
-                select: {t.title, t.harness, t.profile}
-            ),
-          Domains.domain_of({harness, profile}) == :work,
-          do: "#{thread_name(title)} runs on #{Domains.label_profile({harness, profile})}."
-
-    case threads do
-      [] -> []
-      [_one] -> threads ++ ["Archive that thread or switch it to a personal profile first."]
-      _many -> threads ++ ["Archive those threads or switch them to a personal profile first."]
-    end
-  end
-
-  defp thread_name(nil), do: "An untitled thread"
-  defp thread_name(title), do: ~s(The thread "#{title}")
 
   @doc """
   The owner's one tap for a work repo project whose bw board they made
@@ -861,7 +778,7 @@ defmodule Ontic.Projects do
   defp scoped(query, opts) do
     case Keyword.get(opts, :as, {:agent, :work}) do
       {:agent, :work, id} ->
-        from p in query, where: p.domain == :work or (p.id == ^id and p.allow_work_profiles)
+        from p in query, where: p.domain == :work or p.id == ^id
 
       {:agent, :work} ->
         from p in query, where: p.domain == :work
@@ -913,7 +830,6 @@ defmodule Ontic.Projects do
     :workdir,
     :repo_key,
     :repo_node_id,
-    :allow_work_profiles,
     :rail_pinned,
     :handover_from,
     :parent_id,

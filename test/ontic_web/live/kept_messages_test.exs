@@ -141,9 +141,9 @@ defmodule OnticWeb.KeptMessagesTest do
 
   test "a worker that cannot go on for its worktree says so" do
     worker = %Thread{kind: :worker}
-    assert Thread.wake_error(worker, :worktree_gone) =~ "worktree is gone"
-    assert Thread.wake_error(worker, :no_worktree) =~ "worktree is gone"
-    assert Thread.wake_error(worker, :worktree_busy) =~ "Another live session"
+    assert Thread.start_refusal(worker, :worktree_gone) =~ "worktree is gone"
+    assert Thread.start_refusal(worker, :no_worktree) =~ "worktree is gone"
+    assert Thread.start_refusal(worker, :worktree_busy) =~ "Another live session"
   end
 
   defp again(text, mid), do: %{"text" => text, "message_id" => mid, "again" => true}

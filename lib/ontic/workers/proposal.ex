@@ -67,7 +67,6 @@ defmodule Ontic.Workers.Proposal do
     with :ok <- check_chat_session(session),
          {:ok, project} <- check_lead_project(session, agent),
          {:ok, _} <- check_session_project(ctx),
-         :ok <- check_domain(project, session),
          {:ok, source} <- check_origin(ctx),
          :ok <- check_outcome(outcome),
          {:ok, board} <- find_ticket_board(project, ticket),
@@ -123,12 +122,6 @@ defmodule Ontic.Workers.Proposal do
       {:ok, project} -> {:ok, project}
       _ -> {:error, "This session is not bound to an active project."}
     end
-  end
-
-  defp check_domain(project, session) do
-    if Ontic.Domains.allowed?(project, {session.harness, session.profile}),
-      do: :ok,
-      else: {:error, Ontic.Domains.rule()}
   end
 
   defp check_origin(ctx) do

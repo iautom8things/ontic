@@ -32,7 +32,7 @@ defmodule Ontic.Watches do
 
   Watches are unaudited rows, like sessions, and hold no prompt.
   """
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [dynamic: 2, from: 2]
 
   require Logger
 
@@ -95,13 +95,9 @@ defmodule Ontic.Watches do
   @spec create(Session.t(), map(), DateTime.t()) ::
           {:ok, Watch.t() | %{hold: String.t()}} | {:error, String.t()}
   def create(%Session{} = session, args, now \\ DateTime.utc_now()) do
-    profile = {session.harness, session.profile}
-    domain = session.domain || Domains.domain_of(profile)
+    domain = session.domain || Domains.reads(session)
 
     with {:ok, target} <- target(session),
-         true <-
-           Domains.allowed?(domain, profile) ||
-             {:error, "This profile cannot set a watch in this domain."},
          :ok <- live_target(target),
          {:ok, attrs} <- attrs(args, now),
          :ok <- screen(attrs) do
@@ -152,8 +148,8 @@ defmodule Ontic.Watches do
     Repo.transaction(fn ->
       lock_target!(session, {attrs.target_type, attrs.target_id})
       Repo.advisory_lock!(@lock)
-      previous = replacement(attrs, session)
-      running = active_count(attrs.target_type, attrs.target_id) - if(previous, do: 1, else: 0)
+      previous = replaced(attrs)
+      running = active_count(attrs.target_type, attrs.target_id) - length(previous)
       limit = caps().per_target
 
       if running + 1 > limit do
@@ -162,37 +158,23 @@ defmodule Ontic.Watches do
         )
       end
 
-      if previous, do: end_all([previous], :cancelled, :replaced, now)
+      end_all(previous, :cancelled, :replaced, now)
       watch = Repo.insert!(struct(Watch, attrs))
       {:ok, _job} = schedule(watch, watch.next_run_at)
       watch
     end)
   end
 
-  defp replacement(%{dedupe_key: nil}, _session), do: nil
+  defp replaced(%{dedupe_key: nil}), do: []
 
-  defp replacement(%{dedupe_key: key, target_type: type, target_id: id}, session) do
-    existing =
-      Repo.one(
-        from w in Watch,
-          where:
-            w.status in [:active, :paused] and w.target_type == ^type and w.target_id == ^id and
-              w.dedupe_key == ^key,
-          select: {w.id, w.domain}
-      )
-
-    # Replacement cancels the previous watch, so it needs the same access.
-    case existing do
-      nil ->
-        nil
-
-      {watch_id, domain} ->
-        if Domains.allowed?(domain, {session.harness, session.profile}) do
-          watch_id
-        else
-          Repo.rollback("This session cannot replace that watch.")
-        end
-    end
+  defp replaced(%{dedupe_key: key, target_type: type, target_id: id}) do
+    Repo.all(
+      from w in Watch,
+        where:
+          w.status in [:active, :paused] and w.target_type == ^type and w.target_id == ^id and
+            w.dedupe_key == ^key,
+        select: w.id
+    )
   end
 
   defp active_count(type, id),
@@ -445,7 +427,8 @@ defmodule Ontic.Watches do
 
   @doc """
   The active watches, soonest first. Options: `:target` (one target's),
-  `:work_only` (a work session's read: only work-domain watches).
+  `:work_only` (a work session's read: only work-domain watches, and those of
+  the target `:mine`).
   """
   @spec list(keyword()) :: [Watch.t()]
   def list(opts \\ []) do
@@ -462,9 +445,14 @@ defmodule Ontic.Watches do
         nil -> query
       end
 
-    query = if opts[:work_only], do: from(w in query, where: w.domain == :work), else: query
+    query = if opts[:work_only], do: from(w in query, where: ^readable(opts[:mine])), else: query
     Repo.all(query)
   end
+
+  defp readable(nil), do: dynamic([w], w.domain == :work)
+
+  defp readable({type, id}),
+    do: dynamic([w], w.domain == :work or (w.target_type == ^type and w.target_id == ^id))
 
   @doc "A watch as a tool answers it."
   @spec describe(Watch.t(), target() | nil) :: map()
@@ -819,8 +807,7 @@ defmodule Ontic.Watches do
     with {:ok, {type, target_id} = target} <- target(session),
          {:ok, uuid} <- uuid(id),
          %Watch{status: status} = watch when status in [:active, :paused] <-
-           Repo.get_by(Watch, id: uuid, target_type: type, target_id: target_id),
-         true <- Domains.allowed?(watch.domain, {session.harness, session.profile}) do
+           Repo.get_by(Watch, id: uuid, target_type: type, target_id: target_id) do
       end_all([watch.id], :cancelled, :cancelled, now)
       broadcast(target)
       {:ok, Repo.reload!(watch)}

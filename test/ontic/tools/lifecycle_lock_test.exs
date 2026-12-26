@@ -4,7 +4,6 @@ defmodule Ontic.Tools.LifecycleLockTest do
 
   @moduletag :tools
   alias Ontic.{Agents, Helpers, LockWait, Threads, Tools, ToolsHelpers}
-  alias Ontic.Domains.ProfileDomain
   alias Ontic.Runtime.{Asks, Inbox}
 
   setup do: %{repo: LockWait.start!()}
@@ -105,7 +104,7 @@ defmodule Ontic.Tools.LifecycleLockTest do
 
   @tag spec: "ontic.tools.thread_lifecycle"
   @tag spec: "ontic.helpers.settle"
-  test "a lifecycle write waiting on its target already holds both profile mappings", %{
+  test "a lifecycle write waits for its target", %{
     repo: repo
   } do
     agent = Agents.get("triage-pm")
@@ -168,19 +167,11 @@ defmodule Ontic.Tools.LifecycleLockTest do
   end
 
   defp while_locked(repo, row, fun, before_release \\ fn -> :ok end) do
-    profiles =
-      from m in ProfileDomain,
-        where: m.harness == :claude and m.profile in ["personal", "work"]
-
-    assert Repo.aggregate(profiles, :count) == 2
-
     {:ok, task} =
       Repo.transaction(fn ->
         Repo.one!(from r in row.__struct__, where: r.id == ^row.id, lock: "FOR UPDATE")
 
         task = blocked_task(repo, fun)
-
-        assert LockWait.held?(Repo.all(from m in profiles, lock: "FOR NO KEY UPDATE SKIP LOCKED"))
         before_release.()
         task
       end)

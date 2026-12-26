@@ -31,7 +31,7 @@ defmodule Ontic.PrWatcher do
   validated GitHub reviewer logins, never PR titles, head branches, PR
   bodies, review bodies, or comments.
   """
-  import Ecto.Query, only: [from: 2, limit: 2, order_by: 3, select: 3]
+  import Ecto.Query, only: [dynamic: 2, from: 2, limit: 2, order_by: 3, select: 3]
   import Ontic.Repo.Dialect, only: [greatest: 2]
 
   alias Ontic.{Agents, Domains, Repo, Spaces, Threads, Watches, Workers}
@@ -202,10 +202,14 @@ defmodule Ontic.PrWatcher do
   @spec watch(Session.t(), String.t() | nil, pos_integer(), [String.t()] | nil, DateTime.t()) ::
           {:ok, Watch.t()} | {:error, String.t()}
   def watch(%Session{} = session, repo, number, wake_on \\ nil, now \\ DateTime.utc_now()) do
-    with {:ok, domain} <- watch_domain(session),
-         {:ok, {kind, ref}} <- Watches.target(session),
-         {:ok, slug} <- own_repo(session, kind, ref, repo),
-         :ok <- same_domain(domain, slug),
+    with {:ok, {kind, ref}} <- Watches.target(session),
+         own = session_repos(session, kind, ref),
+         {:ok, slug} <- own_repo(own, repo),
+         :ok <-
+           if(slug in own,
+             do: :ok,
+             else: same_domain(Ontic.Messages.session_domain(session), slug)
+           ),
          {:ok, wake_on} <- wake_on(wake_on) do
       start(
         %{repo_slug: slug, pr_number: number, target_kind: kind, target_ref: ref},
@@ -833,21 +837,16 @@ defmodule Ontic.PrWatcher do
 
   defp wake_on(_other), do: {:error, "wake_on takes a list of events."}
 
-  # The repo named (domain-checked by `same_domain/2`), or the session's own
-  # project/worktree repo when none is given.
-  defp own_repo(session, kind, ref, repo) do
-    case repo do
-      nil ->
-        case session_repos(session, kind, ref) do
-          [slug | _] -> {:ok, slug}
-          [] -> {:error, "This session has no GitHub repo of its own to watch a PR on."}
-        end
+  # The repo named, or the session's own project/worktree repo when none is given.
+  defp own_repo([slug | _], nil), do: {:ok, slug}
 
-      repo ->
-        case parse_repo(repo) do
-          {:ok, slug, _n} -> {:ok, slug}
-          :error -> {:error, "repo takes owner/name or a GitHub URL."}
-        end
+  defp own_repo([], nil),
+    do: {:error, "This session has no GitHub repo of its own to watch a PR on."}
+
+  defp own_repo(_own, repo) do
+    case parse_repo(repo) do
+      {:ok, slug, _n} -> {:ok, slug}
+      :error -> {:error, "repo takes owner/name or a GitHub URL."}
     end
   end
 
@@ -918,17 +917,6 @@ defmodule Ontic.PrWatcher do
     end
   end
 
-  # Check before resolving the worker checkout or disclosing an existing watch.
-  defp watch_domain(session) do
-    current = Domains.domain_of({session.harness, session.profile})
-
-    if session.domain == :personal and current == :work do
-      {:error, "This profile no longer has access to this session's PR watches."}
-    else
-      {:ok, session.domain || current}
-    end
-  end
-
   defp same_domain(domain, slug) do
     case repo_domain(slug) do
       ^domain ->
@@ -952,13 +940,11 @@ defmodule Ontic.PrWatcher do
   def unwatch(%Session{} = session, repo, number, now \\ DateTime.utc_now()) do
     with {:ok, {kind, ref} = target} <- Watches.target(session),
          {:ok, slug} <- optional_repo_slug(repo) do
-      work_only = Domains.domain_of({session.harness, session.profile}) == :work
-
       query =
         from w in Watch,
           where:
             w.status == :active and w.target_kind == ^kind and w.target_ref == ^ref and
-              w.pr_number == ^number and (not (^work_only) or w.domain == :work)
+              w.pr_number == ^number
 
       query =
         if slug, do: from(w in query, where: w.repo_slug == ^slug), else: query
@@ -1080,7 +1066,7 @@ defmodule Ontic.PrWatcher do
   @doc """
   The PR watches a session may read, newest first: active ones, and ended
   ones from the last 30 days. Options: `:target` (one target's),
-  `:work_only` (a work session's read: work repos only), `:active` (only
+  `:work_only` (a work session's read: work repos and the target `:mine` only), `:active` (only
   the watches still polled).
   """
   @spec list(keyword()) :: [Watch.t()]
@@ -1102,9 +1088,14 @@ defmodule Ontic.PrWatcher do
         nil -> query
       end
 
-    query = if opts[:work_only], do: from(w in query, where: w.domain == :work), else: query
+    query = if opts[:work_only], do: from(w in query, where: ^readable(opts[:mine])), else: query
     Repo.all(query)
   end
+
+  defp readable(nil), do: dynamic([w], w.domain == :work)
+
+  defp readable({kind, ref}),
+    do: dynamic([w], w.domain == :work or (w.target_kind == ^kind and w.target_ref == ^ref))
 
   @doc "Each worker's newest PR watch, active or not, by ticket ref."
   @spec for_workers([String.t()]) :: %{String.t() => Watch.t()}

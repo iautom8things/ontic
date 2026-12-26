@@ -28,8 +28,7 @@ defmodule Ontic.MessagesTest do
 
   @tag spec: "ontic.domains.req.cross_domain_notice"
   test "PM and worker on different profiles exchange messages within their project", %{seeded: s} do
-    %{project: home, agent: agent} = env_pm!()
-    {:ok, project} = Ontic.Projects.update(:owner, home, %{allow_work_profiles: true})
+    %{project: project, agent: agent} = env_pm!()
     pm = start!(agent)
     await_event(pm, {:session_started, _})
 
