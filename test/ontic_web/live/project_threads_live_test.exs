@@ -215,6 +215,44 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
     assert %ThreadRecord{archived_at: nil} = Threads.get(thread.id)
   end
 
+  @tag spec: "ontic.web.shell.req.project_thread_rows"
+  test "an ended thread with an unread reply has a row in the inbox, and a read one under All",
+       %{conn: conn, s: s} do
+    [unread, read] =
+      for title <- ["Unread", "Read"] do
+        thread = thread!(s.triage, %{title: title, harness: :claude, profile: "work"})
+        now = DateTime.utc_now()
+
+        session =
+          Ontic.ToolsHelpers.session!(s.pm, %{
+            thread_id: thread.id,
+            turn: 0,
+            status: :ended,
+            end_reason: :idle,
+            ended_at: now,
+            last_visit_at: if(title == "Read", do: DateTime.add(now, 60))
+          })
+
+        Repo.insert!(%Ontic.Sessions.Turn{
+          session_id: session.id,
+          seq: 1,
+          by: :owner,
+          project_id: thread.project_id,
+          started_at: now,
+          ended_at: now
+        })
+
+        "#thread-row-" <> thread.id
+      end
+
+    view = page(conn, "/projects")
+    assert has_element?(view, "#rail-needs-you " <> unread, "Unread")
+    refute has_element?(view, "#rail " <> read)
+
+    view |> element("#rail-filter button", "All") |> render_click()
+    assert has_element?(view, "#rail " <> read, "Read")
+  end
+
   @tag spec: "ontic.domains.req.owner_any_login"
   test "a personal project's New thread offers every login, its own first",
        %{conn: conn} do

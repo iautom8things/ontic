@@ -9,7 +9,7 @@ defmodule OnticWeb.ThreadsLive do
   day, which More's switch moves here too. Each row is \`#thread-row-<slug>\`, with each
   thread's live helpers counted on it, or under All right under it
   (\`OnticWeb.Rail.helper_rows/1\`, a council as one row), and each PM's project
-  threads that are not off under its row (\`OnticWeb.Rail.project_thread_rows/1\`). With no thread
+  threads under its row, the ended ones under All only (\`OnticWeb.Rail.project_thread_rows/1\`). With no thread
   besides the chief's it reads "No other threads yet." A desktop-width page
   has the rail, so the list moves on to / (the .Wide hook asks once it
   knows the width). The Shell hook puts new rows on \`@threads\` when a

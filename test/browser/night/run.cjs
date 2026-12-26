@@ -271,10 +271,17 @@ const checks = [
     await go("/")
     await until(() => threads.filter({hasText: "Load test"}).count(), "The running thread is not visible", 4000)
   }},
-  {name: "a project thread with an unread reply is listed", known: "a thread whose session ended has no row", async run({page, go, threads}) {
-    await go("/threads")
-    await page.locator("#rail").getByText("All", {exact: true}).first().click()
-    await until(() => threads.filter({hasText: "Refund report"}).count(), "It is in no list", 4000)
+  {name: "a project thread with an unread reply is listed", async run({page, go, threads, open}) {
+    await go("/")
+    const row = threads.filter({hasText: "Refund report"})
+    await until(() => row.count(), "It is not in the inbox", 4000)
+    // Read, it leaves the inbox and stays under All.
+    await open("Refund report off by one cent")
+    await wait(1000)
+    await go("/")
+    await until(async () => await row.count() === 0, "It stays in the inbox once read", 4000)
+    await page.locator("#rail-filter").getByText("All", {exact: true}).click()
+    await until(() => row.count(), "It is not under All", 4000)
   }},
   {name: "a machine filter shows only that machine", async run({page, go, threads}) {
     await go("/")
