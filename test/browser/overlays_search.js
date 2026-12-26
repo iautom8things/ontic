@@ -161,7 +161,7 @@ async page => {
         const id = el.getAttribute("aria-activedescendant")
         if (!id) return !picked.length
         return picked.length === 1 && picked[0].id === id &&
-          !!picked[0].closest("#palette-places, #palette-local-threads, #palette-actions") &&
+          !!picked[0].closest("#palette-here, #palette-places, #palette-local-threads, #palette-actions") &&
           picked[0].dataset.label.toLowerCase().includes(text)
       }
       if (!fresh("b")) throw Error("Stale selection")
@@ -199,7 +199,7 @@ async page => {
     })
     await frame()
     const grab = tab.locator(ticket + " > [data-sheet-grab]")
-    const bar = await grab.locator("span").boundingBox()
+    const bar = await grab.locator("> span").boundingBox()
     check((await grab.boundingBox()).height === 44 && bar.width === 36 && bar.height === 4, "Grab geometry")
     // Use event timestamps so a busy host cannot turn a flick into a slow drag.
     const gesture = events => grab.evaluate((el, events) => {

@@ -33,19 +33,22 @@ defmodule OnticWeb.PaletteComponents do
   # Each task runs on its own and its groups show as it lands. The order
   # here is the order on screen, so a late group only ever appends:
   # Transcripts, the slowest, comes last (ontic.web.shell.req.palette_streaming).
+  # Names land together, so the best one is known when the first of them
+  # shows, and another machine's stand among this machine's (:fleet).
   @tasks [
-    threads: [threads: "Threads"],
-    facts: [facts: "Facts"],
-    tickets: [tickets: "Tickets"],
-    records: [
-      projects: "Projects",
-      agents: "Agents",
-      sessions: "Sessions",
-      fleet: "On other machines"
+    names: [
+      {"Threads", [:threads, :fleet]},
+      {"Projects", [:projects, :fleet]},
+      {"Agents", [:agents]},
+      {"Tickets", [:tickets]}
     ],
-    host: [machines: "Machines", skills: "Skills", mcp: "MCP servers"],
-    transcripts: [transcripts: "Transcripts"]
+    host: [{"Machines", [:machines]}, {"Skills", [:skills]}, {"MCP servers", [:mcp]}],
+    facts: [{"Facts", [:facts]}],
+    sessions: [{"Sessions", [:sessions]}],
+    transcripts: [{"Transcripts", [:transcripts]}]
   ]
+  @named ["Threads", "Projects", "Agents", "Tickets"]
+  @fleet_kinds %{"Threads" => [:threads, :workers], "Projects" => [:projects]}
 
   def on_mount(:default, _params, session, socket) do
     search = Map.get(session, "palette_search", Search)
@@ -85,11 +88,13 @@ defmodule OnticWeb.PaletteComponents do
   @doc false
   def update_signoff(socket) do
     if connected?(socket) do
-      signoff = Enum.find(socket.assigns.attention.rows, &(&1.group == :sign_off))
+      rows = socket.assigns.attention.rows
+      signoff = Enum.find(rows, &(&1.group == :sign_off))
+      waiting? = rows != []
 
-      if signoff != socket.private[:palette_signoff] do
-        send_update(__MODULE__, id: "palette-content", signoff: signoff)
-        put_private(socket, :palette_signoff, signoff)
+      if {signoff, waiting?} != socket.private[:palette_signoff] do
+        send_update(__MODULE__, id: "palette-content", signoff: signoff, waiting?: waiting?)
+        put_private(socket, :palette_signoff, {signoff, waiting?})
       else
         socket
       end
@@ -143,6 +148,35 @@ defmodule OnticWeb.PaletteComponents do
            {query, run(task, search, query, focus)}
          end)
        end)}
+    end
+  end
+
+  # New thread here: beside the thread or in the project on screen, else a
+  # thread of its own, as New thread starts one.
+  defp handle_palette("palette-new-here", _params, socket, _search) do
+    project =
+      case socket.assigns do
+        %{thread: %{project: %Project{} = project}} -> project
+        %{project: %Project{} = project} -> project
+        _elsewhere -> nil
+      end
+
+    with %Project{} <- project,
+         {:ok, thread} <- Ontic.Threads.create(project, %{}, by: :owner) do
+      Phoenix.PubSub.broadcast(
+        Ontic.PubSub,
+        Ontic.Agents.Presence.topic(),
+        {:thread_changed, {:thread, thread.id}}
+      )
+
+      {:halt, push_navigate(socket, to: ~p"/chat/#{thread.id}")}
+    else
+      nil ->
+        OnticWeb.Live.Shell.start_thread(socket)
+
+      {:error, reason} ->
+        Logger.warning("Palette new thread failed: #{inspect(reason)}")
+        {:halt, put_flash(socket, :error, "Could not start a thread here. Try again.")}
     end
   end
 
@@ -260,7 +294,7 @@ defmodule OnticWeb.PaletteComponents do
   defp palette_async(_name, _result, socket), do: {:cont, socket}
 
   defp tasks(query) do
-    base = [:threads, :facts, :tickets, :records]
+    base = [:names, :facts, :sessions]
 
     if String.length(query) >= Transcripts.min_chars(),
       do: base ++ [:transcripts],
@@ -284,12 +318,15 @@ defmodule OnticWeb.PaletteComponents do
 
   defp search_groups(groups, search, query, focus, size) do
     fleet_size = size - @limit + @fleet_limit
-    visible = focused_matches(search, query, Keyword.keys(groups), focus, size, fleet_size, 1)
+    keys = groups |> Enum.flat_map(&elem(&1, 1)) |> Enum.uniq()
+    visible = focused_matches(search, query, keys, focus, size, fleet_size, 1)
+    used = used_at(visible)
 
     found =
-      for {key, label} <- groups do
-        {page, more?} = page(key, visible, query, focus, size, fleet_size)
-        {label, with_more(page, label, size, more?)}
+      for {label, keys} <- groups do
+        pages = for key <- keys, do: page(key, label, visible, query, focus, size, fleet_size)
+        rows = pages |> Enum.flat_map(&elem(&1, 0)) |> best_first(label, query, used)
+        {label, with_more(rows, label, size, Enum.any?(pages, &elem(&1, 1)))}
       end
 
     {found, Map.get(visible, :ticket_errors, [])}
@@ -297,6 +334,26 @@ defmodule OnticWeb.PaletteComponents do
     error ->
       Logger.warning("Palette search failed: #{inspect(error.__struct__)}")
       :error
+  end
+
+  # The name itself first, whatever machine it is on, then its start, a word
+  # and a part of it; what was used last leads among equals. What matched by
+  # other text keeps the order its search gave it.
+  defp best_first(rows, label, query, used) when label in @named do
+    Enum.sort_by(rows, fn row ->
+      rank = min(Search.rank(row.label, query), Search.rank(row[:ref], query))
+      at = row[:used] || used[row[:used_id]]
+      {rank, if(rank < 4 and at, do: -DateTime.to_unix(at), else: 0)}
+    end)
+  end
+
+  defp best_first(rows, _label, _query, _used), do: rows
+
+  defp used_at(visible) do
+    threads = visible[:threads] || []
+    agents = for %Agent{id: id} <- threads ++ (visible[:agents] || []), uniq: true, do: id
+    ids = for %{thread: %{id: id}} <- threads, do: id
+    if ids == [] and agents == [], do: %{}, else: Search.used_at(ids, agents)
   end
 
   # A full raw page can hide every match in the current domain. Widen
@@ -328,14 +385,14 @@ defmodule OnticWeb.PaletteComponents do
     end
   end
 
-  defp page(:fleet, visible, _, _, _, limit) do
-    fleet = visible[:fleet] || %{threads: [], workers: [], projects: []}
+  defp page(:fleet, label, visible, _, _, _, limit) do
+    fleet = Map.take(visible[:fleet] || %{}, @fleet_kinds[label])
     more? = Enum.any?(fleet, fn {_, entries} -> length(entries) > limit end)
     shown = Map.new(fleet, fn {key, entries} -> {key, Enum.take(entries, limit)} end)
     {fleet_rows(shown), more?}
   end
 
-  defp page(key, visible, query, focus, size, _) do
+  defp page(key, _label, visible, query, focus, size, _) do
     entries = kind_results(visible, key)
     {rows(key, %{key => Enum.take(entries, size)}, query, focus), length(entries) > size}
   end
@@ -407,17 +464,28 @@ defmodule OnticWeb.PaletteComponents do
   # page. Each row wears the machine's tag.
   defp fleet_rows(fleet) do
     Enum.map(
-      fleet.threads,
-      &fleet_row(&1, "thread", %{label: &1.name, mark: &1.mark || :unknown})
+      fleet[:threads] || [],
+      &fleet_row(&1, "thread", %{
+        label: &1.label,
+        mark: &1.mark || :unknown,
+        used: &1.last_active_at
+      })
     ) ++
-      Enum.map(fleet.workers, &fleet_row(&1, "worker", %{label: &1.title, mark: &1.mark})) ++
-      Enum.map(fleet.projects, &fleet_row(&1, "project", %{label: &1.slug, glyph: :project}))
+      Enum.map(
+        fleet[:workers] || [],
+        &fleet_row(&1, "worker", %{label: &1.title, mark: &1.mark, used: &1.at})
+      ) ++
+      Enum.map(
+        fleet[:projects] || [],
+        &fleet_row(&1, "project", %{label: &1.slug, glyph: :project})
+      )
   end
 
   defp fleet_row(item, kind, row) do
     Map.merge(row, %{
       remote_id: kind <> "-" <> item.key,
       instance: item.instance,
+      tag: item[:down] && "Offline",
       path: item[:path] || Ontic.Fleet.Remote.thread_path(item.instance)
     })
   end
@@ -514,7 +582,7 @@ defmodule OnticWeb.PaletteComponents do
 
   defp result(kind, %Agent{} = agent) when kind in [:threads, :agents] do
     path = if kind == :threads, do: ~p"/chat/#{agent.slug}", else: ~p"/agents/#{agent.slug}"
-    %{label: agent.name, path: path, mark: Icon.mark_for(agent)}
+    %{label: agent.name, path: path, mark: Icon.mark_for(agent), used_id: agent.id}
   end
 
   # A thread reads as the rail names it; a plain or standalone thread has
@@ -526,6 +594,7 @@ defmodule OnticWeb.PaletteComponents do
       path: ~p"/chat/#{thread.id}",
       mark: if(agent.slug != Ontic.Threads.plain_slug(), do: Icon.mark_for(agent)),
       harness: thread.harness,
+      used_id: thread.id,
       tag: project && project.name,
       worktree: thread.worktree_branch
     }
@@ -536,6 +605,7 @@ defmodule OnticWeb.PaletteComponents do
       label: worker.title || worker.ticket_ref,
       path: ~p"/chat/#{worker.ticket_ref}",
       mark: Icon.mark_for(worker),
+      used: worker.started_at || worker.inserted_at,
       tag: worker.stage == :merged && Workers.stage_label(:merged),
       worktree: worker_branch(worker)
     }
@@ -655,11 +725,10 @@ defmodule OnticWeb.PaletteComponents do
           {groups, _} <- [results[task]],
           {^label, rows} <- groups,
           %{action: "more", size: size} <- rows,
-          {key, ^label} <- keys,
-          do: {task, key, size + @limit}
+          do: {task, List.keyfind!(keys, label, 0), size + @limit}
 
     case next do
-      [{task, key, size}] ->
+      [{task, group, size}] ->
         {:noreply,
          socket
          |> assign(:more_failed, false)
@@ -670,7 +739,7 @@ defmodule OnticWeb.PaletteComponents do
              if task == :host do
                {host_groups(query, size), []}
              else
-               search_groups([{key, label}], provider, query, focus, size)
+               search_groups([group], provider, query, focus, size)
              end
 
            {query, focus, task, result}
@@ -688,7 +757,7 @@ defmodule OnticWeb.PaletteComponents do
     sections =
       [{"Places", places(chief)}] ++
         palette_groups(assigns) ++
-        [{"Actions", actions(assigns[:signoff], assigns[:path])}]
+        [{"Here", here(assigns)}, {"Actions", actions(assigns)}]
 
     row =
       Enum.find_value(sections, fn {group, rows} ->
@@ -753,12 +822,18 @@ defmodule OnticWeb.PaletteComponents do
     end
   end
 
+  # The group that holds the name itself leads, once every name has landed.
   defp palette_groups(assigns) do
-    for {task, _groups} <- @tasks,
-        {found, _errors} <- [assigns.results[task]],
-        {label, rows} <- found,
-        rows != [],
-        do: {label, capped(label, rows, assigns.expanded)}
+    groups =
+      for {task, _groups} <- @tasks,
+          {found, _errors} <- [assigns.results[task]],
+          {label, rows} <- found,
+          rows != [],
+          do: {task, label, capped(label, rows, assigns.expanded)}
+
+    {names, rest} = Enum.split_with(groups, &(elem(&1, 0) in [:names, :host]))
+    exact? = fn {_, _, rows} -> Enum.any?(rows, &(Search.rank(&1.label, assigns.query) == 0)) end
+    for {_, label, rows} <- Enum.sort_by(names, &(not exact?.(&1))) ++ rest, do: {label, rows}
   end
 
   @impl Phoenix.LiveComponent
@@ -780,19 +855,35 @@ defmodule OnticWeb.PaletteComponents do
         places: places,
         groups: groups,
         frequencies: frequencies,
-        actions: actions(assigns[:signoff], assigns[:path]),
-        errors:
+        here: here(assigns),
+        actions: actions(assigns),
+        named:
+          case results do
+            %{names: :error} -> "failed"
+            %{names: _} -> "true"
+            _ -> nil
+          end,
+        missing:
           for({_task, {_found, errors}} <- results, board <- errors, do: board)
-          |> Enum.uniq_by(& &1.slug),
-        failed?: failed?,
+          |> Enum.uniq_by(& &1.slug)
+          |> missing(failed?),
         empty?:
           assigns.query != nil and assigns.pending == [] and groups == [] and not failed? and
-            not Enum.any?(places ++ actions(nil, assigns[:path]), &label_hit?(&1, assigns.query)),
+            not Enum.any?(
+              places ++ here(assigns) ++ actions(assigns),
+              &label_hit?(&1, assigns.query)
+            ),
         searching: searching(assigns.pending)
       )
 
     ~H"""
-    <div id={@id} class="contents" data-query={@query || ""} phx-hook=".Palette">
+    <div
+      id={@id}
+      class="contents"
+      data-query={@query || ""}
+      data-named={@named}
+      phx-hook=".Palette"
+    >
       <.form
         for={to_form(%{}, as: nil)}
         id="palette-form"
@@ -815,7 +906,7 @@ defmodule OnticWeb.PaletteComponents do
           autocapitalize="off"
           spellcheck="false"
           placeholder="Search Ontic"
-          phx-debounce="150"
+          phx-debounce="40"
           class="min-w-0 flex-1 min-h-(--o-hit) rounded-lg border border-edge bg-canvas px-3 text-body text-ink"
         />
         <.button
@@ -827,7 +918,10 @@ defmodule OnticWeb.PaletteComponents do
           Cancel
         </.button>
       </.form>
-      <div id="palette-results" class="min-h-0 overflow-auto overscroll-contain px-4 pb-4">
+      <div
+        id="palette-results"
+        class="flex min-h-0 flex-col overflow-auto overscroll-contain px-4 pb-4 *:shrink-0"
+      >
         <p
           :if={@empty?}
           id="palette-no-results"
@@ -836,28 +930,28 @@ defmodule OnticWeb.PaletteComponents do
         >
           No matches. Try another search.
         </p>
-        <.failure
-          :if={@failed?}
-          id="palette-error"
-          failure={%{what: "Search", error: "Search failed."}}
-          class="px-2 py-3"
-        >
-          Search failed. Try another search.
-        </.failure>
-        <.failure
-          :for={board <- @errors}
-          id={"palette-board-" <> board.slug}
-          failure={%{what: board.name, error: "Could not read tickets.", modules: ["Ontic.Bw"]}}
-          class="px-2 py-3"
-        >
-          Could not read tickets from {board.name}.
-        </.failure>
         <.row_menus
           id="palette-options"
           rows="[data-palette-row]"
           role="listbox"
           aria-label="Search results"
         >
+          <section
+            :if={@here != []}
+            id="palette-here"
+            role="group"
+            aria-labelledby="palette-group-here"
+            class="mb-3 shrink-0 data-first:order-first"
+          >
+            <h3 id="palette-group-here" class="px-2 py-1 text-meta font-semibold text-graphite">
+              On this page
+            </h3>
+            <.palette_row
+              :for={{row, index} <- Enum.with_index(@here)}
+              id={palette_id("Here", row, index)}
+              row={row}
+            />
+          </section>
           <%!-- Places never come from the server after the first paint:
                the .Palette hook filters them as they type, so no patch
                fights the filter. --%>
@@ -911,7 +1005,7 @@ defmodule OnticWeb.PaletteComponents do
             id="palette-actions"
             role="group"
             aria-labelledby="palette-group-actions"
-            class="mb-3 last:mb-0"
+            class="order-last mb-3 shrink-0 data-first:order-first"
           >
             <h3 id="palette-group-actions" class="px-2 py-1 text-meta font-semibold text-graphite">
               Actions
@@ -931,6 +1025,24 @@ defmodule OnticWeb.PaletteComponents do
         >
           <.spinner size="sm" /> {@searching}
         </p>
+        <div
+          :if={@missing}
+          id="palette-missing"
+          role="status"
+          class="flex flex-wrap items-center gap-x-2 px-2 text-meta text-graphite"
+        >
+          <span class="min-w-0 flex-1">{@missing.text}</span>
+          <.button
+            id="palette-retry"
+            type="button"
+            size="sm"
+            intent={:tertiary}
+            phx-click={JS.push("palette-search", value: %{q: @query})}
+          >
+            Retry
+          </.button>
+          <.diagnose id="palette-diagnose" failure={@missing.failure} />
+        </div>
       </div>
       <.portal :if={@ctx} id="palette-ctx-portal" target="#palette-context-layer">
         <.row_context
@@ -941,20 +1053,24 @@ defmodule OnticWeb.PaletteComponents do
         />
       </.portal>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Palette">
-        // Places, matching actions and visible rail threads filter here on
-        // frame 0 so Cmd+K -> type -> Enter activates local hits without
-        // waiting for the server query echo; a row they selected keeps its
-        // place while server groups land.
+        // Places, matching actions and the rail's threads answer here on
+        // frame 0. A row once marked for what they typed stays marked, known by
+        // what it opens and not by its place, while results land around it, so
+        // Enter runs the row they saw.
         const shown = el => el.getClientRects().length > 0
         const railRowSelector = "[data-thread-row], a[id^='thread-row-'], a[id^='peer-thread-']"
+        const LOCAL = "#palette-here, #palette-places, #palette-local-threads, #palette-actions"
+        const keyOf = row => row && (row.dataset.key || row.id)
+        const words = el => (el.dataset.label || "").toLowerCase()
 
         export default {
           mounted() {
             this.query = this.el.querySelector("#palette-query")
-            this.typed = () => { this.auto = null; this.filter(); this.select() }
-            this.focused = () => this.select(this.selected())
+            this.typed = () => { this.filter(); this.select() }
+            this.focused = () => this.select()
             this.query.addEventListener("input", this.typed)
             this.query.addEventListener("focus", this.focused)
+            this.el.paletteRows = () => this.rows()
             this.activate = event => {
               const localBtn = event.target.closest("[data-rail-target]")
               if (localBtn) {
@@ -965,61 +1081,70 @@ defmodule OnticWeb.PaletteComponents do
                 return
               }
               const action = event.target.closest("[data-expand]")
-              if (action) this.select(action.id)
+              if (action) this.mark(action)
             }
             this.el.addEventListener("click", this.activate, true)
             this.filter()
           },
           beforeUpdate() {
-            this.keep = this.selected()
-            const action = this.el.querySelector("[data-expand][aria-selected=true]")
-            const group = action?.closest("section")
+            const marked = this.marked()
+            if (marked) this.key = keyOf(marked)
+            const group = marked?.matches("[data-expand]") && marked.closest("section")
             this.expansion = group && {
               group: group.id,
               seen: new Set([...group.querySelectorAll("[data-palette-row]:not([data-expand])")]
-                .filter(shown).map(row => row.id))
+                .filter(shown).map(keyOf))
             }
           },
           updated() {
             this.filter()
-            this.select(this.keep, this.expansion)
+            this.select(this.expansion)
           },
           destroyed() {
             this.el.removeEventListener("click", this.activate, true)
             this.query.removeEventListener("input", this.typed)
             this.query.removeEventListener("focus", this.focused)
           },
-          selected() {
-            return this.el.querySelector("[data-palette-row][aria-selected=true]")?.id
+          text() { return this.query.value.trim() },
+          synced() { return this.text() === (this.el.dataset.query || "") },
+          marked() { return this.el.querySelector("[data-palette-row][aria-selected=true]") },
+          // The rows they can reach, top to bottom as drawn. Before the server
+          // has the words they typed, only what the browser filtered itself.
+          rows() {
+            const synced = this.synced()
+            return [...this.el.querySelectorAll("[data-palette-row]")]
+              .filter(row => shown(row) && (synced || row.closest(LOCAL)))
+              .map((row, at) => ({row, at, top: row.getBoundingClientRect().top}))
+              .sort((a, b) => a.top - b.top || a.at - b.at)
+              .map(({row}) => row)
           },
           filter() {
-            const raw = this.query.value.trim()
-            const q = raw.toLowerCase()
-            const synced = raw === (this.el.dataset.query || "")
+            const q = this.text().toLowerCase()
             const places = this.el.querySelector("#palette-places")
-            if (places) {
+            const actions = [...this.el.querySelectorAll("#palette-here, #palette-actions")]
+            const keep = (section, hit) => {
               let any = false
-              for (const row of places.querySelectorAll("[data-palette-row]")) {
-                row.hidden = q !== "" && !(row.dataset.label || "").toLowerCase().includes(q)
+              for (const row of section?.querySelectorAll("[data-palette-row]") || []) {
+                row.hidden = q !== "" && !hit(words(row), row)
                 any = any || !row.hidden
               }
-              places.hidden = !any
+              if (section) section.hidden = !any
+              return any
             }
-            const actions = this.el.querySelector("#palette-actions")
-            if (actions) {
-              for (const row of actions.querySelectorAll("[data-palette-row]")) {
-                const hit = q !== "" && row.id !== "palette-approve" &&
-                  (row.dataset.label || "").toLowerCase().includes(q)
-                if (hit) row.dataset.localHit = "true"
-                else row.removeAttribute("data-local-hit")
-              }
-            }
-            this.filterRailThreads(q, synced)
+            keep(places, label => label.includes(q))
+            // A sign-off names an agent and a command, so only its verb finds it.
+            for (const section of actions)
+              keep(section, (label, row) => row.id === "palette-approve" ? label.startsWith(q) : (" " + label).includes(" " + q))
+            this.filterRailThreads(q)
+            // An action they named leads, unless something is called just that.
+            const named = q !== "" && [...this.el.querySelectorAll("[data-palette-row]")]
+              .some(row => words(row) === q && !actions.some(section => section.contains(row)) && (this.synced() || row.closest(LOCAL)))
+            for (const section of actions) section.toggleAttribute("data-first", q !== "" && !named)
           },
-          filterRailThreads(q, synced) {
+          filterRailThreads(q) {
             const section = this.el.querySelector("#palette-local-threads")
             if (!section) return
-            if (synced || !q) {
+            if (!q || (this.synced() && this.el.dataset.named === "true")) {
               section.textContent = ""
               section.hidden = true
               return
@@ -1030,14 +1155,16 @@ defmodule OnticWeb.PaletteComponents do
               if (!row.id || seen.has(row.id)) continue
               const nameEl = row.querySelector("[data-name]")
               const label = (nameEl ? nameEl.textContent : row.textContent || "").replace(/\s+/g, " ").trim()
-              if (!label) continue
               const lower = label.toLowerCase()
-              if (!lower.includes(q)) continue
+              if (!label || !lower.includes(q)) continue
               seen.add(row.id)
-              matches.push({id: row.id, label, prefix: lower.startsWith(q)})
+              const href = row.getAttribute("href") || row.querySelector("a[href]")?.getAttribute("href")
+              const machine = row.id.startsWith("peer-thread-") ? row.id.slice(12).split("--")[0] : ""
+              matches.push({id: row.id, label, href, machine, rank: lower === q ? 0 : lower.startsWith(q) ? 1 : 2})
             }
-            matches.sort((a, b) => Number(b.prefix) - Number(a.prefix) || a.label.localeCompare(b.label))
-            const top = matches.slice(0, 5)
+            // The rail lists what was used last first, so equals keep its order.
+            matches.sort((a, b) => a.rank - b.rank)
+            const top = matches.slice(0, 8)
             section.textContent = ""
             if (top.length === 0) {
               section.hidden = true
@@ -1054,6 +1181,7 @@ defmodule OnticWeb.PaletteComponents do
               row.dataset.paletteRow = ""
               row.dataset.localMatch = "true"
               row.dataset.label = match.label
+              if (match.href) row.dataset.key = match.href
               row.setAttribute("role", "option")
               row.setAttribute("aria-selected", "false")
               row.className = "relative current:before:absolute current:before:inset-y-1 current:before:left-0 current:before:w-0.5 current:before:rounded-full current:before:bg-ink group"
@@ -1066,41 +1194,37 @@ defmodule OnticWeb.PaletteComponents do
               labelSpan.className = "min-w-0 flex-1 truncate"
               labelSpan.textContent = match.label
               btn.append(labelSpan)
+              if (match.machine) {
+                const machine = document.createElement("span")
+                machine.className = "shrink-0 text-meta text-graphite"
+                machine.textContent = match.machine
+                btn.append(machine)
+              }
               row.append(btn)
               section.append(row)
             })
             section.hidden = false
           },
-          // A row they moved to with the arrows stays selected while groups
-          // land; a row picked for them follows the first row. Before the server
-          // echoes a typed query, select matching local places/threads/actions
-          // on frame 0 so Enter activates immediately.
-          select(keep, expansion) {
-            const raw = this.query.value.trim()
-            const q = raw.toLowerCase()
-            const synced = raw === (this.el.dataset.query || "")
-            let pick = null
-            let kept = null
-            if (synced) {
-              const rows = [...this.el.querySelectorAll("[data-palette-row]")].filter(shown)
-              const first = rows.find(row => !row.closest("#palette-actions")) ||
-                (q && rows.find(row => row.id !== "palette-approve" && (row.dataset.label || "").toLowerCase().includes(q)))
-              kept = keep && keep !== this.auto && rows.find(row => row.id === keep)
-              if (expansion) {
-                const results = rows.filter(row => !row.hasAttribute("data-expand") &&
-                  row.closest("section")?.id === expansion.group)
-                // An intermediate patch may still show the action while the page loads.
-                kept = results.find(row => !expansion.seen.has(row.id)) || kept || results.at(-1)
-              }
-              pick = kept || first || null
-            } else {
-              const localRows = [...this.el.querySelectorAll(
-                "#palette-places [data-palette-row], #palette-local-threads [data-palette-row], #palette-actions [data-palette-row][data-local-hit]"
-              )].filter(shown)
-              kept = keep && keep !== this.auto && localRows.find(row => row.id === keep)
-              pick = kept || localRows[0] || null
+          select(expansion) {
+            const text = this.text()
+            if (text !== this.last) this.key = null
+            this.last = text
+            const rows = this.rows()
+            let pick = this.key && rows.find(row => keyOf(row) === this.key)
+            if (expansion) {
+              const results = rows.filter(row => !row.hasAttribute("data-expand") &&
+                row.closest("section")?.id === expansion.group)
+              // An intermediate patch may still show the action while the page loads.
+              pick = results.find(row => !expansion.seen.has(keyOf(row))) || pick || results.at(-1)
             }
-            this.auto = kept ? null : pick?.id
+            // Nothing is marked for them on a fact or a session while the names
+            // still load, and never a sign-off.
+            const waiting = text !== "" && this.synced() && this.el.hasAttribute("data-query") &&
+              this.el.querySelector("#palette-searching") && !this.el.dataset.named
+            this.mark(pick || rows.find(row => row.id !== "palette-approve" && (!waiting || row.closest(LOCAL))))
+          },
+          mark(pick) {
+            this.key = keyOf(pick) || null
             for (const row of this.el.querySelectorAll("[data-palette-row]")) {
               row.setAttribute("aria-selected", String(row === pick))
             }
@@ -1111,6 +1235,33 @@ defmodule OnticWeb.PaletteComponents do
       </script>
     </div>
     """
+  end
+
+  # What this search could not read, in one line. A board named by an id only
+  # is counted, never shown.
+  defp missing([], false), do: nil
+
+  defp missing([], true) do
+    text = "Part of the search failed, so results may be missing."
+    %{text: text, failure: %{what: "Search", error: text}}
+  end
+
+  defp missing(boards, _failed?) do
+    {named, unnamed} = Enum.split_with(boards, &(&1.name =~ ~r/[g-z]/i))
+    shown = named |> Enum.take(2) |> Enum.map(& &1.name)
+    more = length(named) - length(shown) + length(unnamed)
+
+    what =
+      case {shown, more} do
+        {[], 1} -> "one board"
+        {[], n} -> "#{n} boards"
+        {names, 0} -> Enum.join(names, " and ")
+        {names, n} -> "#{Enum.join(names, ", ")} and #{n} more"
+      end
+
+    text = "Tickets from #{what} could not be read."
+
+    %{text: text, failure: %{what: "Ticket search", error: text, modules: ["Ontic.Bw"]}}
   end
 
   defp searching([]), do: nil
@@ -1180,9 +1331,27 @@ defmodule OnticWeb.PaletteComponents do
     end)
   end
 
-  defp actions(signoff, path) do
-    approval(signoff) ++
+  # What they can do with the page they are on.
+  defp here(assigns) do
+    path = assigns[:path] || ""
+
+    waiting(assigns[:waiting?]) ++
+      thread(path) ++
+      new_here(path) ++
       artifacts(path) ++
+      [
+        %{label: "Annotate page", icon: "hero-camera-mini", action: "snap"},
+        %{
+          label: "Comment on a part",
+          icon: "hero-cursor-arrow-rays-mini",
+          action: "snap_part"
+        }
+      ]
+  end
+
+  # What works anywhere.
+  defp actions(assigns) do
+    approval(assigns[:signoff]) ++
       [
         %{label: "New thread", icon: "hero-pencil-square-mini", action: "new_thread"},
         %{
@@ -1192,14 +1361,53 @@ defmodule OnticWeb.PaletteComponents do
         },
         %{label: "New ticket", icon: "hero-plus-mini", path: ~p"/tickets/new"},
         %{label: "Start a worker", icon: "hero-play-mini", path: ~p"/workers?start=worker"},
-        %{label: "Annotate page", icon: "hero-camera-mini", action: "snap"},
-        %{
-          label: "Comment on a part",
-          icon: "hero-cursor-arrow-rays-mini",
-          action: "snap_part"
-        },
         %{label: "Flip the theme", icon: "hero-moon", action: "theme"}
-      ]
+      ] ++ machines()
+  end
+
+  defp waiting(true),
+    do: [%{label: "Answer what waits on you", icon: "hero-inbox-mini", action: "answer"}]
+
+  defp waiting(_none), do: []
+
+  defp thread("/"), do: thread("/chat/")
+
+  defp thread("/chat/" <> _) do
+    [
+      %{
+        label: "Find in this thread",
+        icon: "hero-document-magnifying-glass-mini",
+        action: "find"
+      },
+      %{label: "Jump to a message", icon: "hero-queue-list-mini", action: "jump"}
+    ]
+  end
+
+  defp thread(_path), do: []
+
+  defp new_here(path) do
+    if path =~ ~r{^/(chat|projects)/(?!new$)[^/]+$},
+      do: [%{label: "New thread here", icon: "hero-pencil-square-mini", action: "new_here"}],
+      else: []
+  end
+
+  # The rail's machine strip, picked by name. Only the desk shows the rail.
+  defp machines do
+    case Enum.reject(Store.list(), &(&1[:status] == :offline)) do
+      [] ->
+        []
+
+      peers ->
+        for name <- [Ontic.Instances.name() | Enum.map(peers, & &1.name)] do
+          %{
+            label: "Show only #{name}",
+            icon: "hero-server-mini",
+            action: "machine",
+            machine: name,
+            desk?: true
+          }
+        end
+    end
   end
 
   # A thread, an agent and a project each keep what was made there
@@ -1259,9 +1467,10 @@ defmodule OnticWeb.PaletteComponents do
       data-palette-row
       data-expand={@row[:action] in ["more", "show_all"]}
       data-label={@row.label}
+      data-key={@row[:path] || "#{@row[:action]} #{@row[:group] || @row[:machine]}"}
       role="option"
       aria-selected="false"
-      class={[current_bar(:row), "group"]}
+      class={[current_bar(:row), "group", @row[:desk?] && "max-desk:hidden"]}
     >
       <.button
         navigate={@row[:path]}
@@ -1344,6 +1553,28 @@ defmodule OnticWeb.PaletteComponents do
 
       "new_thread" ->
         close_sheet("palette") |> JS.push(OnticWeb.Live.Shell.new_thread_event())
+
+      "new_here" ->
+        close_sheet("palette") |> JS.push("palette-new-here")
+
+      "answer" ->
+        close_sheet("palette")
+        |> JS.push("open",
+          target: "#shell-quick-act",
+          value: %{rows: ["home"], from: "palette-query"}
+        )
+
+      "find" ->
+        close_sheet("palette") |> JS.push("find_open")
+
+      "jump" ->
+        close_sheet("palette") |> open_sheet("turn-index")
+
+      "machine" ->
+        close_sheet("palette")
+        |> JS.dispatch("click",
+          to: ~s([phx-click="pick_machine"][phx-value-name="#{row.machine}"])
+        )
 
       "import_cli" ->
         close_sheet("palette") |> JS.dispatch("ontic:import-cli-request", to: "#shell-keys")

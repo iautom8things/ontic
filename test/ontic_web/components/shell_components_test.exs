@@ -469,6 +469,6 @@ defmodule OnticWeb.ShellComponentsTest do
     drafts = OnticWeb.HookSource.read!("lib/ontic_web/components/rail.ex", ".Drafts")
     refute drafts =~ "jump"
     assert keys =~ "nextWaiting()"
-    assert keys =~ "#palette-local-threads [data-palette-row]"
+    assert keys =~ "content?.paletteRows?.()"
   end
 end

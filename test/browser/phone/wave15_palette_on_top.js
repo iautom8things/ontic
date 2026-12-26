@@ -173,7 +173,7 @@ async page => {
       if (opened < 10) failed.push(width + " the sweep opened only " + opened)
     } catch (error) {
       await shot("stuck")
-      failed.push(width + " " + error.message + error.stack.split("\n").filter(l => l.includes("wave16")).slice(0, 2).join(" "))
+      failed.push(width + " " + error.message + error.stack.split("\n").filter(l => l.includes("palette_on_top")).slice(0, 2).join(" "))
     } finally { await tab.close() }
   }
   if (failed.length) throw Error("Palette: " + failed.length + " failed\n" + failed.join("\n"))

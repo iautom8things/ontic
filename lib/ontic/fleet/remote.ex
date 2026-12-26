@@ -1097,12 +1097,33 @@ defmodule Ontic.Fleet.Remote do
       Enum.any?(fields, &(is_binary(&1) and String.contains?(String.downcase(&1), q)))
     end
 
+    # The best name first and then the last used, before the limit cuts.
+    best = fn items, name, used ->
+      items
+      |> Enum.sort_by(&{Ontic.Search.rank(name.(&1), q), -unix(used.(&1))})
+      |> Enum.take(limit)
+    end
+
+    threads = peers |> agents() |> Enum.filter(&hit?.([&1.label, &1.name, &1.slug]))
+    listed = MapSet.new(threads, &{&1.instance, &1.slug})
+
+    workers =
+      peers
+      |> workers()
+      |> Enum.filter(&hit?.([&1.title, &1.ref]))
+      |> Enum.reject(&MapSet.member?(listed, {&1.instance, &1.ref}))
+
+    projects = peers |> projects() |> Enum.filter(&hit?.([&1.slug]))
+
     %{
-      threads: peers |> agents() |> Enum.filter(&hit?.([&1.name, &1.slug])) |> Enum.take(limit),
-      workers: peers |> workers() |> Enum.filter(&hit?.([&1.title, &1.ref])) |> Enum.take(limit),
-      projects: peers |> projects() |> Enum.filter(&hit?.([&1.slug])) |> Enum.take(limit)
+      threads: best.(threads, & &1.label, & &1.last_active_at),
+      workers: best.(workers, & &1.title, & &1.at),
+      projects: best.(projects, & &1.slug, fn _project -> nil end)
     }
   end
+
+  defp unix(%DateTime{} = at), do: DateTime.to_unix(at)
+  defp unix(_unknown), do: 0
 
   ## Calls
 
