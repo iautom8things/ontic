@@ -5,6 +5,8 @@ defmodule Ontic.Settings.Schema do
     "thread_open_cap" => 1..2_147_483_647,
     "worker_cap" => 1..2_147_483_647,
     "watch_per_target_cap" => 1..2_147_483_647,
+    # 0 is no limit.
+    "watch_daily_cap" => 0..2_147_483_647,
     "house_daily_cap" => 1..2_147_483_647,
     "session_idle_minutes" => 1..div(4_294_967_295, 60_000),
     "session_hang_minutes" => 1..div(4_294_967_295, 60_000),
@@ -15,6 +17,7 @@ defmodule Ontic.Settings.Schema do
     "thread_open_cap" => 25,
     "worker_cap" => 8,
     "watch_per_target_cap" => 100,
+    "watch_daily_cap" => 0,
     "house_daily_cap" => 500,
     "session_idle_minutes" => 60,
     "session_hang_minutes" => 20,

@@ -20,7 +20,7 @@ defmodule Ontic.Jobs.HelperDeliver do
   # Spans ~46 minutes across 9 retries so busy, updating, or quota-held targets
   # never drop helper or council answers after 3 minutes.
   @backoffs [10, 30, 60, 120, 240, 360, 480, 600, 900]
-  @max_quota_snoozes 15
+  @max_deploy_snoozes 15
 
   @doc "Enqueues a durable delivery retry for a helper or council answer."
   @spec enqueue(String.t(), String.t(), map()) :: {:ok, Oban.Job.t()} | {:error, term()}
@@ -57,11 +57,7 @@ defmodule Ontic.Jobs.HelperDeliver do
         Logger.info("helper delivery #{from.message_id} permanently undeliverable")
         :ok
 
-      {:error, :quota_hold} when job.attempt < @max_quota_snoozes ->
-        Logger.info("helper delivery #{from.message_id} deferred for quota hold; snoozing")
-        {:snooze, 300}
-
-      {:error, :deploy_verifying} when job.attempt < @max_quota_snoozes ->
+      {:error, :deploy_verifying} when job.attempt < @max_deploy_snoozes ->
         {:snooze, 15}
 
       {:error, reason} ->

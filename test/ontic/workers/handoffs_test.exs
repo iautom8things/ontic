@@ -383,7 +383,7 @@ defmodule Ontic.Workers.HandoffsTest do
 
     fail = fn _, _, _, _ ->
       send(self(), :delivery)
-      {:error, :quota_hold}
+      {:error, :not_live}
     end
 
     for expected <- 1..4 do

@@ -235,7 +235,6 @@ defmodule OnticWeb.UITrustTest do
             quiet_streak: 3,
             next_run_at: now
           },
-          quota_held?: false,
           path: "/chat/cedar-pm"
         }
       },

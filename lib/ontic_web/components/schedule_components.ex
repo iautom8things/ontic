@@ -570,12 +570,18 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
       next =
         case watch.held do
-          :quota -> "held for quota. Checks again #{Stamp.at(watch.next_run_at)}"
-          :budget -> "held for the daily budget. Checks again #{Stamp.at(watch.next_run_at)}"
-          nil -> "next #{Stamp.at(watch.next_run_at)}"
+          :budget -> "held by your daily limit. Checks again #{Stamp.at(watch.next_run_at)}"
+          _free -> "next #{Stamp.at(watch.next_run_at)}"
         end
 
-      "Every #{every(watch.interval_seconds)}#{slows}. #{runs} runs done, #{next}.#{quiet}"
+      today =
+        case Ontic.Watches.Governance.wakes_today(watch) do
+          0 -> ""
+          1 -> " 1 wake today."
+          n -> " #{n} wakes today."
+        end
+
+      "Every #{every(watch.interval_seconds)}#{slows}. #{runs} runs done, #{next}.#{today}#{quiet}"
     end
   end
 

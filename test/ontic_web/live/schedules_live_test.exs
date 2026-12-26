@@ -251,7 +251,7 @@ defmodule OnticWeb.SchedulesLiveTest do
     assert has_element?(
              view,
              "#watch-#{watch.id}",
-             "held for the daily budget. Checks again #{Ontic.Stamp.at(retry_at)}"
+             "held by your daily limit. Checks again #{Ontic.Stamp.at(retry_at)}"
            )
 
     assert has_element?(view, "#watch-#{watch.id}", "Slowed to every 10 min")

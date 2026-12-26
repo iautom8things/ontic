@@ -127,34 +127,13 @@ defmodule Ontic.Watches.Deliver do
   defp managed_delivery(_, _), do: :ok
 
   defp authorize(id, from) when is_binary(id) do
-    if from[:watch_domain] == :personal or from[:watch_kind] == :interval,
+    if from[:watch_domain] == :personal,
       do: authorize(Repo.get(Session, id), from),
       else: :ok
   end
 
   defp authorize(nil, _from), do: {:error, :gone}
-
-  defp authorize(%Session{} = row, from) do
-    with :ok <- check_domain(row, from) do
-      if from[:watch_kind] == :interval do
-        case Ontic.Usage.constrained_window(row.harness, row.profile) do
-          nil ->
-            :ok
-
-          window ->
-            Logger.warning(
-              "Watch delivery held for exhausted quota: session=#{row.id} " <>
-                "harness=#{row.harness} profile=#{row.profile} " <>
-                "window=#{window[:window]} used=#{window[:used]}% state=#{window[:state]}"
-            )
-
-            {:error, :quota_hold}
-        end
-      else
-        :ok
-      end
-    end
-  end
+  defp authorize(%Session{} = row, from), do: check_domain(row, from)
 
   defp check_domain(row, from) do
     if from[:watch_domain] == :personal and
@@ -239,10 +218,7 @@ defmodule Ontic.Watches.Deliver do
   defp open(%Session{} = row, target, from), do: resume_ended(row, target, from)
 
   defp resume_ended(%Session{} = row, target, from) do
-    case Runtime.resume_for_message(row, check_quota: from[:watch_kind] == :interval) do
-      {:error, :quota_hold} = hold ->
-        hold
-
+    case Runtime.resume_for_message(row) do
       {:ok, id} ->
         {:ok, id}
 
@@ -336,7 +312,7 @@ defmodule Ontic.Watches.Deliver do
 
   defp open_fresh(target, from) do
     with :ok <- check_target_domain(target, from) do
-      fresh(target, from)
+      fresh(target)
     end
   end
 
@@ -354,22 +330,17 @@ defmodule Ontic.Watches.Deliver do
 
   defp check_target_domain(_target, _from), do: :ok
 
-  defp fresh({:agent, id}, from),
-    do: Runtime.start_session(id, kind: :chat, check_quota: from[:watch_kind] == :interval)
+  defp fresh({:agent, id}), do: Runtime.start_session(id, kind: :chat)
 
-  defp fresh({:thread, id}, from) do
+  defp fresh({:thread, id}) do
     case Repo.get(Thread, id) do
       %Thread{agent_id: agent_id} ->
-        Runtime.start_session(agent_id,
-          kind: :chat,
-          thread_id: id,
-          check_quota: from[:watch_kind] == :interval
-        )
+        Runtime.start_session(agent_id, kind: :chat, thread_id: id)
 
       nil ->
         {:error, :gone}
     end
   end
 
-  defp fresh({:worker, _ref}, _from), do: {:error, :not_live}
+  defp fresh({:worker, _ref}), do: {:error, :not_live}
 end

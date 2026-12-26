@@ -143,7 +143,7 @@ defmodule Ontic.Workers.Handoffs do
 
       case claim(row, state, fingerprint) do
         {:ok, {attempt, mid}} ->
-          from = %{via: "pm.handoff", watch_domain: project.domain, watch_kind: :interval}
+          from = %{via: "pm.handoff", watch_domain: project.domain}
           result = deliver.({:agent, row.owner_id}, prompt(row, state), from, mid)
           finish(attempt, state, fingerprint, result)
 
@@ -374,7 +374,7 @@ defmodule Ontic.Workers.Handoffs do
 
     for {"ship-" <> _ = mid, ticket} <- Repo.all(receipts),
         Wake.take?("forward:#{project.id}:#{mid}") do
-      from = %{via: "pm.handoff", watch_domain: project.domain, watch_kind: :interval}
+      from = %{via: "pm.handoff", watch_domain: project.domain}
 
       deliver.(
         {:agent, project.lead_agent_id},

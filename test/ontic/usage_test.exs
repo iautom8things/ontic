@@ -97,55 +97,18 @@ defmodule Ontic.UsageTest do
   end
 
   @tag spec: "ontic.runtime.session.req.watch_wake"
-  test "a refresh holds only an exhausted profile (never ahead/near pace) and logs a warning", %{
-    dir: dir
-  } do
-    import ExUnit.CaptureLog
-    alias Ontic.Jobs.{WatchTick, WatchUsage}
+  test "a repeating watch wakes a profile that has used up its quota", %{dir: dir} do
+    alias Ontic.Jobs.WatchTick
     alias Ontic.Repo
     %{pm: pm} = ToolsHelpers.seed!()
     session = ToolsHelpers.session!(pm, harness: :claude, profile: "personal", domain: :personal)
     {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "personal"}, :personal)
-    {:ok, w} = Ontic.Watches.create(session, %{"label" => "Repeat", "interval_seconds" => 60})
-    {:ok, timer} = Ontic.Watches.create(session, %{"label" => "Once", "delay_seconds" => 60})
+    {:ok, watch} = Ontic.Watches.create(session, %{"label" => "Repeat", "interval_seconds" => 60})
+    fake!(dir, "agent-usage", 100)
+    assert {:ok, _} = Usage.headroom(:claude)
 
-    # Ahead of pace (20%, 50%) and near limit (85%) must NEVER hold repeating watches.
-    for used <- [20, 50, 85] do
-      fake!(dir, "agent-usage", used)
-      assert :ok = WatchUsage.perform(%Oban.Job{})
-      refute Usage.constrained?(:claude, "personal")
-    end
-
-    {_, calls} = fake!(dir, "agent-usage", 95)
-    File.rm(calls)
-    assert :ok = WatchUsage.perform(%Oban.Job{})
-    assert Usage.constrained?(:claude, "personal")
-    refute Usage.constrained?(:claude, "personal", DateTime.add(DateTime.utc_now(), 5, :minute))
-    refute Usage.constrained?(:claude, "other")
-
-    w
-    |> Ecto.Changeset.change(
-      reserved: true,
-      budget_count: 1,
-      budget_until: DateTime.add(w.next_run_at, -1, :day)
-    )
-    |> Repo.update!()
-
-    log =
-      capture_log(fn ->
-        assert :deferred = WatchTick.run(w.id, w.next_run_at)
-      end)
-
-    assert log =~ "held for"
-    assert log =~ "profile=personal"
-    assert :delivered = WatchTick.run(timer.id, timer.next_run_at)
-    assert File.read!(calls) == "run\n"
-    assert %{held: :quota, next_run_at: at, reserved: false, budget_count: 0} = Repo.reload!(w)
-    fake!(dir, "agent-usage", 5)
-    assert :ok = WatchUsage.perform(%Oban.Job{})
-    assert :delivered = WatchTick.run(w.id, at)
-    assert Enum.any?(Ontic.Runtime.Inbox.waiting(session.id), &(&1.text =~ "short on quota"))
-    assert File.read!(calls) == "run\nrun\n"
+    assert :delivered = WatchTick.run(watch.id, watch.next_run_at)
+    assert %{held: nil, runs_count: 1} = Repo.reload!(watch)
   end
 
   defp fake!(dir, name, used, fetched_at \\ nil) do

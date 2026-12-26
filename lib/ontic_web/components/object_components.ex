@@ -3526,15 +3526,15 @@ defmodule OnticWeb.ObjectComponents do
   def home_object(%{row: %Row{kind: :paused_watch}} = assigns) do
     data = assigns.row.data
     w = data[:watch]
-    quota? = data[:quota_held?] == true or (w && w.held != nil)
-    assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, w: w, quota?: quota?)
+    held? = w && w.held == :budget
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, w: w, held?: held?)
 
     ~H"""
     <.object_card id={@id} raised data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
       <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
       <:lamp>
-        <.lamp kind="turn">{if @quota?, do: "Held", else: "Paused"}</.lamp>
+        <.lamp kind="turn">{if @held?, do: "Held", else: "Paused"}</.lamp>
       </:lamp>
       <:body>
         <p :if={@w} class="text-body-sm text-ink-2">
@@ -3545,7 +3545,7 @@ defmodule OnticWeb.ObjectComponents do
         </p>
       </:body>
       <:actions
-        :if={!@quota?}
+        :if={!@held?}
         id={@id <> "-keep"}
         type="button"
         intent={:secondary}

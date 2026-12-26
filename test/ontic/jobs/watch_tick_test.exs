@@ -82,7 +82,7 @@ defmodule Ontic.Jobs.WatchTickTest do
 
   @tag spec: "ontic.runtime.session.req.watch_wake"
   test "a crash retry reuses only today's reservation", %{seeded: s} do
-    put_env(Ontic.Watches, daily_cap: 1)
+    put_env(:watch_daily_cap, 1)
     pm = ToolsHelpers.session!(s.pm)
     now = DateTime.utc_now()
     midnight = Governance.midnight(now)
@@ -93,13 +93,15 @@ defmodule Ontic.Jobs.WatchTickTest do
     assert %{reserved: false, budget_count: 1} = Repo.reload!(same)
     assert :deferred = WatchTick.run(stale.id, now)
 
-    assert %{held: :budget, reserved: false, budget_count: 0, next_run_at: ^midnight} =
+    assert %{held: :budget, reserved: false, budget_count: 0, next_run_at: at} =
              Repo.reload!(stale)
+
+    assert at == Enum.min([DateTime.add(now, 300), midnight], DateTime)
   end
 
   @tag spec: "ontic.runtime.session.req.watch_wake"
   test "cancelling a crashed tick frees the last wake without waiting for its retry", %{seeded: s} do
-    put_env(Ontic.Watches, daily_cap: 1)
+    put_env(:watch_daily_cap, 1)
     pm = ToolsHelpers.session!(s.pm)
     watch = create!(pm, %{"label" => "Crashed", "interval_seconds" => 60})
     now = watch.next_run_at
@@ -130,7 +132,7 @@ defmodule Ontic.Jobs.WatchTickTest do
   end
 
   defp stop_during_delivery!(pm) do
-    put_env(Ontic.Watches, daily_cap: 1)
+    put_env(:watch_daily_cap, 1)
     {watch, _job} = executing_watch!(pm)
     now = watch.next_run_at
 
@@ -156,7 +158,8 @@ defmodule Ontic.Jobs.WatchTickTest do
   end
 
   defp stalled_watch!(s, opts \\ [], check) do
-    put_env(Ontic.Watches, daily_cap: 1, ready: true)
+    put_env(Ontic.Watches, ready: true)
+    put_env(:watch_daily_cap, 1)
     put_env(Runtime, watch_timeout: 25)
     id = start!(s.pm, opts)
     await_event(id, {:session_started, _})
@@ -214,7 +217,8 @@ defmodule Ontic.Jobs.WatchTickTest do
 
   @tag spec: "ontic.runtime.session.req.watch_wake"
   test "a wake its sender never dispatched is freed once the recipient answers", %{seeded: s} do
-    put_env(Ontic.Watches, daily_cap: 2, ready: true)
+    put_env(Ontic.Watches, ready: true)
+    put_env(:watch_daily_cap, 2)
     id = start!(s.pm)
     await_event(id, {:session_started, _})
     session = Repo.get!(Session, id)
@@ -248,7 +252,7 @@ defmodule Ontic.Jobs.WatchTickTest do
   test "an active retry records a delivered run without messaging a replacement session", %{
     seeded: s
   } do
-    put_env(Ontic.Watches, daily_cap: 1)
+    put_env(:watch_daily_cap, 1)
     original = ToolsHelpers.session!(s.pm)
     watch = watch_row!(original, %{runs_count: 2, quiet_streak: 9, backoff: :x1_5})
     now = watch.next_run_at
@@ -282,7 +286,7 @@ defmodule Ontic.Jobs.WatchTickTest do
   @tag spec: "ontic.runtime.session.req.watch_wake"
   test "a retry ignores an undelivered inbox row stranded on an ended session and wakes the replacement",
        %{seeded: s} do
-    put_env(Ontic.Watches, daily_cap: 1)
+    put_env(:watch_daily_cap, 1)
     original = ToolsHelpers.session!(s.pm)
     watch = watch_row!(original, %{runs_count: 2})
     now = watch.next_run_at
@@ -368,7 +372,7 @@ defmodule Ontic.Jobs.WatchTickTest do
 
   @tag spec: "ontic.runtime.session.req.watch_wake"
   test "a quota refund frees the only wake at the competing watch's scheduled retry", %{seeded: s} do
-    put_env(Ontic.Watches, daily_cap: 1)
+    put_env(:watch_daily_cap, 1)
     now = ~U[2026-12-13 15:00:00.000000Z]
     pm = ToolsHelpers.session!(s.pm)
     constrained = watch_row!(pm, %{next_run_at: now, expires_at: nil})
@@ -381,22 +385,39 @@ defmodule Ontic.Jobs.WatchTickTest do
     assert retry_at == DateTime.add(now, 60)
     assert [%{scheduled_at: ^retry_at}] = waiting_jobs(healthy)
 
-    assert :deferred = WatchTick.record(constrained.id, 1, :quota_hold, now)
-    assert %{held: :quota, reserved: false, budget_count: 0} = Repo.reload!(constrained)
+    assert :failed_delivery = WatchTick.record(constrained.id, 1, :failed, now)
+    assert %{reserved: false, budget_count: 0} = Repo.reload!(constrained)
     assert :delivered = WatchTick.run(healthy.id, retry_at)
     assert %{held: nil, runs_count: 1, budget_count: 1} = Repo.reload!(healthy)
     assert [%{text: text}] = Inbox.waiting(pm.id)
-    assert text =~ "daily wake budget"
-    refute text =~ "budget reset"
+    assert text =~ "waited for the owner's limit of wakes a day"
   end
 
   @tag spec: "ontic.runtime.session.req.watch_wake"
-  test "the daily cap is scoped per target, skips timers and releases at midnight", %{seeded: s} do
-    assert Governance.daily_cap() == 500
-    put_env(Ontic.Instances.Config, seed_set: :starter)
-    assert Governance.daily_cap() == 50
-    put_env(Ontic.Instances.Config, seed_set: :home)
-    put_env(Ontic.Watches, daily_cap: 1)
+  test "wakes have no daily limit until the owner sets one, and are counted all the same", %{
+    seeded: s
+  } do
+    pm = ToolsHelpers.session!(s.pm)
+    now = ~U[2026-12-13 15:00:00.000000Z]
+    midnight = Governance.midnight(now)
+    busy = watch_row!(pm, %{next_run_at: now, budget_until: midnight, budget_count: 5_000})
+    assert :delivered = WatchTick.run(busy.id, now)
+    assert Governance.wakes_today(Repo.reload!(busy), now) == 5_001
+    assert Governance.most_wakes_today(now) == 5_001
+
+    due!(busy, now)
+    put_env(:watch_daily_cap, 5_001)
+    assert :deferred = WatchTick.run(busy.id, now)
+    assert %{held: :budget, next_run_at: at} = Repo.reload!(busy)
+
+    # A higher limit counts at the next look, with no wait for midnight.
+    put_env(:watch_daily_cap, 5_002)
+    assert :delivered = WatchTick.run(busy.id, at)
+  end
+
+  @tag spec: "ontic.runtime.session.req.watch_wake"
+  test "the daily limit is scoped per target, skips timers and releases at midnight", %{seeded: s} do
+    put_env(:watch_daily_cap, 1)
     pm = ToolsHelpers.session!(s.pm)
     other = ToolsHelpers.session!(Ontic.Agents.get("chief-of-staff"))
     a = watch_row!(pm, %{})
@@ -407,13 +428,14 @@ defmodule Ontic.Jobs.WatchTickTest do
     assert :delivered = WatchTick.run(a.id, now)
     # Another target is NOT starved by pm hitting its per-target daily cap.
     assert :delivered = WatchTick.run(other_target.id, now)
-    # A second interval watch on the SAME target IS held until midnight.
+    # A second interval watch on the SAME target IS held.
     assert :deferred = WatchTick.run(same_target.id, now)
     assert :delivered = WatchTick.run(timer.id, now)
     assert %{held: :budget, runs_count: 0, next_run_at: at} = Repo.reload!(same_target)
-    assert_in_delta DateTime.diff(at, now), Ontic.House.until_midnight(now), 1
-    assert :delivered = WatchTick.run(same_target.id, at)
-    assert Enum.any?(Inbox.waiting(pm.id), &(&1.text =~ "daily wake budget"))
+    midnight = Governance.midnight(now)
+    assert at == Enum.min([DateTime.add(now, 300), midnight], DateTime)
+    assert :delivered = WatchTick.run(same_target.id, midnight)
+    assert Enum.any?(Inbox.waiting(pm.id), &(&1.text =~ "limit of wakes a day"))
     assert is_nil(Repo.reload!(same_target).held)
   end
 
@@ -532,7 +554,7 @@ defmodule Ontic.Jobs.WatchTickTest do
   test "failed deliveries wait 60, 180 and 600 seconds, and the fourth fails the watch",
        %{seeded: s} do
     pm = ToolsHelpers.session!(s.pm)
-    put_env(Ontic.Watches, daily_cap: 1)
+    put_env(:watch_daily_cap, 1)
     watch = watch_row!(pm, %{target_type: :worker, target_id: "bw-nobody"})
 
     for {wait, errors} <- [{60, 1}, {180, 2}, {600, 3}] do

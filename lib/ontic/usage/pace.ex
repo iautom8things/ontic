@@ -16,21 +16,10 @@ defmodule Ontic.Usage.Pace do
   """
 
   @near 80
-  @exhausted 95
   @ahead_floor 20
   @ahead_points 15
 
   @type level :: :used_up | :near | :ahead | nil
-
-  @doc """
-  Whether a quota window is genuinely exhausted (`:blocked` or >= #{@exhausted}%
-  used) and should hold repeating watches. Soft pace levels (`:ahead`, `:near`)
-  must never freeze repeating watches.
-  """
-  @spec exhausted?(map()) :: boolean()
-  def exhausted?(%{state: :blocked}), do: true
-  def exhausted?(%{used: used}) when is_number(used) and used >= @exhausted, do: true
-  def exhausted?(_window), do: false
 
   @doc """
   The window's level: `:used_up`, `:near`, `:ahead` or nil when it has

@@ -1,11 +1,15 @@
 defmodule Ontic.Watches.Governance do
-  @moduledoc "Reserves a repeating wake under the daily cap and records its outcome."
+  @moduledoc """
+  Counts the repeating wakes of a day for each chat, thread or worker, holds one
+  that goes over the owner's limit (`watch_daily_cap`, off unless they set it) and
+  records how each ended.
+  """
   import Ecto.Query
   import Ontic.Repo.Dialect, only: [json_text: 2]
 
   require Logger
 
-  alias Ontic.{House, Instances, Repo, Runtime, Watches}
+  alias Ontic.{House, Repo, Runtime, Settings, Watches}
   alias Ontic.Jobs.WatchTick
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.{Session, Turn}
@@ -13,12 +17,36 @@ defmodule Ontic.Watches.Governance do
 
   @min_interval 15
   @quiet_backoff_after 10
+  # A held watch looks again this often, so a new limit works without a restart.
+  @recheck_seconds 300
 
   defp budget_lock(%Watch{target_type: type, target_id: id}),
     do: "watch_daily_budget:#{type}:#{id}"
 
+  @doc "How often a day watches may wake one chat, thread or worker, or nil without a limit."
+  @spec daily_cap() :: pos_integer() | nil
   def daily_cap do
-    Ontic.Env.get(Watches, [])[:daily_cap] || if(Instances.starter?(), do: 50, else: 500)
+    case Settings.limit(:watch_daily_cap) do
+      0 -> nil
+      cap -> cap
+    end
+  end
+
+  @doc "How often `watch` woke its chat, thread or worker today."
+  @spec wakes_today(Watch.t(), DateTime.t()) :: non_neg_integer()
+  def wakes_today(%Watch{} = watch, now \\ DateTime.utc_now()),
+    do: if(watch.budget_until == midnight(now), do: watch.budget_count, else: 0)
+
+  @doc "The most wakes one chat, thread or worker had from its watches today."
+  @spec most_wakes_today(DateTime.t()) :: non_neg_integer()
+  def most_wakes_today(now \\ DateTime.utc_now()) do
+    Repo.all(
+      from w in Watch,
+        where: w.budget_until == ^midnight(now),
+        group_by: [w.target_type, w.target_id],
+        select: sum(w.budget_count)
+    )
+    |> Enum.max(fn -> 0 end)
   end
 
   @doc "Minimum watch interval in seconds (15s)."
@@ -58,12 +86,12 @@ defmodule Ontic.Watches.Governance do
     cap = daily_cap()
 
     cond do
-      used - reserved >= cap ->
-        {:hold, :budget, until}
+      cap && used - reserved >= cap ->
+        {:hold, Enum.min([DateTime.add(now, @recheck_seconds), until], DateTime)}
 
-      used >= cap ->
+      cap && used >= cap ->
         # A delivery still in flight can refund its wake.
-        {:hold, :budget, Enum.min([DateTime.add(now, 60), until], DateTime)}
+        {:hold, Enum.min([DateTime.add(now, 60), until], DateTime)}
 
       true ->
         count = if watch.budget_until == until, do: watch.budget_count, else: 0
@@ -72,8 +100,8 @@ defmodule Ontic.Watches.Governance do
     end
   end
 
-  def hold(watch, reason, at) do
-    watch = update!(watch, held: reason, next_run_at: at)
+  def hold(watch, at) do
+    watch = update!(watch, held: :budget, next_run_at: at)
 
     case Watches.schedule_confirmed(watch, at) do
       {:ok, _} ->

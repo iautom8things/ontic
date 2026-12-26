@@ -18,7 +18,7 @@ defmodule Ontic.Watches.Reconcile do
   require Logger
 
   alias Ontic.{Repo, Watches}
-  alias Ontic.Jobs.{ReliabilitySweep, WatchReaper, WatchTick, WatchUsage}
+  alias Ontic.Jobs.{ReliabilitySweep, WatchReaper, WatchTick}
   alias Ontic.Watches.{Governance, Watch}
 
   @incomplete ~w(available scheduled executing retryable)
@@ -40,7 +40,7 @@ defmodule Ontic.Watches.Reconcile do
     requeued = requeue(before)
     result = %{expired: expire(now), requeued: requeued, inserted: catch_up(now)}
     WatchReaper.schedule(now)
-    WatchUsage.schedule(0)
+    drop_usage_jobs()
     _ = ReliabilitySweep.schedule(120)
     _ = Ontic.House.reconcile_interrupted(before: before, now: now)
     if Keyword.get(opts, :ready, true), do: mark_ready()
@@ -54,8 +54,8 @@ defmodule Ontic.Watches.Reconcile do
   @doc """
   Periodic sweep hook (`Ontic.Jobs.ReliabilitySweep`): expires overdue watches,
   releases stranded `reserved: true` slots on jobless active watches, re-enqueues
-  any active watch missing a live WatchTick job, and ensures WatchReaper and
-  WatchUsage chains are still alive.
+  any active watch missing a live WatchTick job, and ensures the WatchReaper
+  chain is still alive.
   """
   @spec sweep(DateTime.t()) :: %{
           expired: non_neg_integer(),
@@ -66,9 +66,13 @@ defmodule Ontic.Watches.Reconcile do
     expired = expire(now)
     {inserted, released} = heal_jobless(now)
     ensure_chain(WatchReaper, fn -> WatchReaper.schedule(now) end)
-    ensure_chain(WatchUsage, fn -> WatchUsage.schedule(60) end)
     %{expired: expired, inserted: inserted, released: released}
   end
+
+  # An older release measured quota for watches every minute. Its waiting job has
+  # no worker any more.
+  defp drop_usage_jobs,
+    do: Repo.delete_all(from j in Oban.Job, where: j.worker == "Ontic.Jobs.WatchUsage")
 
   defp ensure_chain(worker, schedule_fn) do
     exists? =

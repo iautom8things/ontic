@@ -520,9 +520,9 @@ defmodule Ontic.Watches do
         fn -> guard_delegated_count(target) end
       ])
 
-    active_watches = Enum.count(watches, &(&1.status == :active))
+    active_watches = Enum.count(watches, &(&1.status == :active and &1.held != :budget))
     paused_watches = Enum.count(watches, &(&1.status == :paused))
-    quota_held = Enum.count(watches, &(&1.status == :active and &1.held == :quota))
+    held_watches = Enum.count(watches, &(&1.status == :active and &1.held == :budget))
     active_pr = Enum.count(pr_watches, &(&1.status == :active))
 
     errored_pr =
@@ -543,7 +543,7 @@ defmodule Ontic.Watches do
     %{
       active_watches: active_watches,
       paused_watches: paused_watches,
-      quota_held: quota_held,
+      held_watches: held_watches,
       pr_watches: active_pr,
       errored_pr_watches: errored_pr,
       routines: length(routines),
@@ -559,7 +559,7 @@ defmodule Ontic.Watches do
     %{
       active_watches: 0,
       paused_watches: 0,
-      quota_held: 0,
+      held_watches: 0,
       pr_watches: 0,
       errored_pr_watches: 0,
       routines: 0,

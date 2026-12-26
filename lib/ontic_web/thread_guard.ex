@@ -155,7 +155,7 @@ defmodule OnticWeb.ThreadGuard do
             ),
           paused_watches:
             subquery(from w in watches, where: w.status == :paused, select: count(w.id)),
-          quota_held:
+          held_watches:
             subquery(
               from w in watches,
                 where: w.status == :active and not is_nil(w.held),
@@ -188,7 +188,7 @@ defmodule OnticWeb.ThreadGuard do
         {fires, counts} = Map.split(row, [:watch_at, :routine_at])
 
         total =
-          counts.active_watches + counts.paused_watches + counts.quota_held + counts.pr_watches +
+          counts.active_watches + counts.paused_watches + counts.held_watches + counts.pr_watches +
             counts.routines
 
         Map.merge(counts, %{
@@ -373,7 +373,7 @@ defmodule OnticWeb.ThreadGuard do
     %{
       active_watches: 0,
       paused_watches: 0,
-      quota_held: 0,
+      held_watches: 0,
       pr_watches: 0,
       errored_pr_watches: 0,
       routines: 0,
@@ -436,8 +436,8 @@ defmodule OnticWeb.ThreadGuard do
       Map.get(raw, :paused_watches) ||
         Enum.count(watches, &(&1.status == :paused))
 
-    quota_held =
-      Map.get(raw, :quota_held) ||
+    held_watches =
+      Map.get(raw, :held_watches) ||
         Enum.count(watches, &(&1.status == :active and not is_nil(&1.held)))
 
     pr_active =
@@ -471,12 +471,12 @@ defmodule OnticWeb.ThreadGuard do
             end)
         )
 
-    total = active_watches + paused_watches + quota_held + pr_active + routines_count
+    total = active_watches + paused_watches + held_watches + pr_active + routines_count
 
     %{
       active_watches: active_watches,
       paused_watches: paused_watches,
-      quota_held: quota_held,
+      held_watches: held_watches,
       pr_watches: pr_active,
       errored_pr_watches: errored_pr,
       routines: routines_count,

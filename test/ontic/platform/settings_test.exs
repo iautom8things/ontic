@@ -17,6 +17,7 @@ defmodule Ontic.Platform.SettingsTest do
           {:worker_cap, &Ontic.Workers.cap/0, 8},
           {:thread_open_cap, &Ontic.ThreadGroups.Open.cap/0, 25},
           {:watch_per_target_cap, fn -> Ontic.Watches.caps().per_target end, 100},
+          {:watch_daily_cap, &Ontic.Watches.Governance.daily_cap/0, nil},
           {:house_daily_cap, &Ontic.House.cap/0, 500},
           {:session_idle_minutes, fn -> div(Core.defaults().idle_ms, 60_000) end, 60},
           {:session_hang_minutes, fn -> div(Core.defaults().hang_ms, 60_000) end, 20},
@@ -33,7 +34,7 @@ defmodule Ontic.Platform.SettingsTest do
 
     # The attachment limit is gone. A revision saved with one still reads.
     assert {:error, :invalid_settings} =
-             Settings.put(:owner, :workspace, "max_attachment_mb", 16, 8)
+             Settings.put(:owner, :workspace, "max_attachment_mb", 16, 9)
 
     saved = %{"private" => %{"limits" => %{"max_attachment_mb" => 50, "worker_cap" => 7}}}
     assert %{"worker_cap" => 7} = decoded = Schema.decode(saved)

@@ -23,7 +23,7 @@ defmodule Ontic.Jobs.WorkerNotify do
   # Spans ~46 minutes across 9 retries so busy, updating, or quota-held targets
   # never drop worker completion notices after 3 minutes.
   @backoffs [10, 30, 60, 120, 240, 360, 480, 600, 900]
-  @max_quota_snoozes 15
+  @max_deploy_snoozes 15
 
   @doc "Enqueues a durable worker notice job."
   @spec enqueue(String.t(), Workers.notice_event()) :: {:ok, Oban.Job.t()} | {:error, term()}
@@ -100,11 +100,7 @@ defmodule Ontic.Jobs.WorkerNotify do
 
             :ok
 
-          {:error, :quota_hold} when job.attempt < @max_quota_snoozes ->
-            Logger.info("worker notice for #{ticket_ref} deferred for quota hold; snoozing")
-            {:snooze, 300}
-
-          {:error, :deploy_verifying} when job.attempt < @max_quota_snoozes ->
+          {:error, :deploy_verifying} when job.attempt < @max_deploy_snoozes ->
             {:snooze, 15}
 
           {:error, reason} ->
