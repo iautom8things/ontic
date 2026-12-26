@@ -211,7 +211,8 @@ defmodule Ontic.Workers.TrackTest do
     refute Enum.any?(jobs, &(&1 =~ ~r/Worker|GitHub|PullRequest/)),
            "a job polls for workers: #{inspect(jobs)}"
 
-    # Only the token source runs gh. Scribe reads PR evidence on demand.
+    # Only the token source runs gh. Scribe reads PR evidence on demand, and the
+    # open Updates page what a new build changed.
     for path <- Path.wildcard("lib/**/*.ex") do
       source = File.read!(path)
 
@@ -229,6 +230,9 @@ defmodule Ontic.Workers.TrackTest do
 
           "lib/ontic/scribe/reader.ex" ->
             [[~S(api.github.com/repos/#{repo}/pulls/#{suffix})]]
+
+          "lib/ontic/updates/nightlies.ex" ->
+            [[~S(api.github.com/repos/#{@repo}/#{path})]]
 
           _ ->
             []

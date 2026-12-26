@@ -2,6 +2,7 @@ defmodule OnticWeb.UpdatesLive do
   use OnticWeb, :live_view
   import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, lamp: 1]
   alias Ontic.{Stamp, Updates}
+  alias Ontic.Updates.Nightlies
   alias OnticWeb.UpdateComponents
 
   @steps [
@@ -17,7 +18,12 @@ defmodule OnticWeb.UpdatesLive do
     snapshot = if connected?(socket), do: Updates.watch(), else: Updates.snapshot()
     machine = if connected?(socket), do: Updates.Machine.watch(), else: Updates.Machine.status()
 
-    {:ok, socket |> assign(:machine_update, machine) |> put_snapshot(snapshot)}
+    {:ok,
+     socket
+     |> assign(machine_update: machine, builds: [])
+     |> put_snapshot(snapshot)
+     |> put_builds(machine && Nightlies.known())
+     |> read_builds()}
   end
 
   @impl Phoenix.LiveView
@@ -38,7 +44,28 @@ defmodule OnticWeb.UpdatesLive do
   def handle_info({:updates, snapshot}, socket), do: {:noreply, put_snapshot(socket, snapshot)}
 
   def handle_info({:machine_update, status}, socket),
-    do: {:noreply, assign(socket, :machine_update, status)}
+    do:
+      {:noreply,
+       socket |> assign(:machine_update, status) |> put_builds(Nightlies.known()) |> read_builds()}
+
+  # Home's list changed, which the shell has drawn already.
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  # Offline, the page keeps what this machine already read.
+  @impl Phoenix.LiveView
+  def handle_async(:builds, {:ok, builds}, socket), do: {:noreply, put_builds(socket, builds)}
+  def handle_async(:builds, {:exit, _reason}, socket), do: {:noreply, socket}
+
+  defp read_builds(%{assigns: %{machine_update: status}} = socket) do
+    if status && connected?(socket),
+      do: start_async(socket, :builds, fn -> Nightlies.refresh(status) end),
+      else: socket
+  end
+
+  defp put_builds(%{assigns: %{machine_update: nil}} = socket, _builds), do: socket
+
+  defp put_builds(%{assigns: %{machine_update: status}} = socket, builds),
+    do: assign(socket, :builds, Nightlies.shown(builds, status))
 
   defp put_snapshot(socket, snapshot) do
     socket
@@ -156,6 +183,32 @@ defmodule OnticWeb.UpdatesLive do
           <section id="changelog" class="grid min-w-0 gap-3">
             <h2 class="text-lead font-semibold text-ink">Changelog</h2>
             <article
+              :for={{place, build} <- @builds}
+              id={"build-" <> String.replace(build.version, ".", "-")}
+              class="grid min-w-0 gap-3 rounded-xl border border-line bg-raised p-4 desk:p-5"
+            >
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <h3 class="text-body font-semibold text-ink">{build.version}</h3>
+                <span :if={build.at} class="text-meta text-graphite">{Stamp.stamp(build.at)}</span>
+                <.lamp :if={place == :waiting} kind="quiet" variant={:text}>Not installed yet</.lamp>
+              </div>
+              <div :for={{title, changes} <- grouped(build.changes)} class="grid gap-2">
+                <h4 class="text-meta font-semibold text-graphite">{title}</h4>
+                <ul class="grid list-disc gap-2 pl-5 text-body-sm wrap-anywhere text-ink-2 marker:text-graphite">
+                  <li :for={change <- changes}>
+                    <a
+                      href={change.url}
+                      target="_blank"
+                      rel="noopener"
+                      class="underline decoration-line-strong underline-offset-2 hover:text-ink"
+                    >
+                      {change.text}
+                    </a>
+                  </li>
+                </ul>
+              </div>
+            </article>
+            <article
               :for={section <- @history}
               class="grid min-w-0 gap-3 rounded-xl border border-line bg-raised p-4 desk:p-5"
             >
@@ -172,6 +225,12 @@ defmodule OnticWeb.UpdatesLive do
       </.settings_page>
     </Layouts.app>
     """
+  end
+
+  defp grouped(changes) do
+    for title <- ["New", "Fixed", "Other"],
+        [_ | _] = changes <- [Enum.filter(changes, &(&1.group == title))],
+        do: {title, changes}
   end
 
   defp step(_, phase, phase), do: "live"

@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""List what merged since the last stable release, as facts for its changelog.
+
+    bin/ontic-changelog [--since REF] [--until REF] > facts.md
+
+Each fact has a number, the title of its pull request, a link, and the part of
+the text that speaks to a user: everything before the first section about tests
+or how it is built. REF defaults to the latest release that is not a prerelease,
+and to origin/main. It needs the GitHub CLI and changes nothing.
+"""
+import argparse
+import json
+import re
+import subprocess
+
+GROUPS = (("New", ("feat",)), ("Fixed", ("fix", "perf")), ("Other", ()))
+INSIDE = re.compile(r"^(#+ |\*\*)?(checks?|checked|tests?|tested|ran|what was run|not checked|"
+                    r"how it is built)\b.{0,40}$|^(tests? |tested |checked |ran the )", re.I)
+
+
+def run(*command):
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+def user_part(body):
+    lines = []
+    for line in body.replace("\r", "").split("\n"):
+        if INSIDE.match(line.strip()):
+            break
+        if "claude.ai/code/" not in line:
+            lines.append(line)
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return re.sub(r"^", "> ", text, flags=re.M) if text else ""
+
+
+def group(title):
+    kind = re.match(r"([a-z]+)(\([^)]*\))?!?: ", title)
+    return next(name for name, kinds in GROUPS if not kinds or kind and kind[1] in kinds)
+
+
+def facts(commits, pulls, repo):
+    """Yields (group, title, link, text) for each commit, oldest first."""
+    for sha, subject in commits:
+        number = re.search(r" \(#(\d+)\)$", subject)
+        pull = pulls.get(int(number[1])) if number else None
+        if pull:
+            yield group(pull["title"]), pull["title"], pull["url"], user_part(pull["body"])
+        else:
+            yield group(subject), subject, f"https://github.com/{repo}/commit/{sha}", ""
+
+
+def render(found, since, until):
+    out = [f"# Merged since {since}, up to {until}"]
+    number = 0
+    for name, _kinds in GROUPS:
+        rows = [row for row in found if row[0] == name]
+        if rows:
+            out.append(f"## {name}")
+        for _group, title, link, text in rows:
+            number += 1
+            out.append(f"### F{number}. {title}\n{link}" + (f"\n\n{text}" if text else ""))
+    return "\n\n".join(out) + "\n"
+
+
+def last_stable(repo):
+    tag = run("gh", "release", "list", "-R", repo, "--exclude-pre-releases", "--exclude-drafts",
+              "-L", "1", "--json", "tagName", "--jq", ".[].tagName").strip()
+    if not tag:
+        raise SystemExit("No stable release yet. Name where to start with --since.")
+    return tag
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--since")
+    parser.add_argument("--until", default="origin/main")
+    options = parser.parse_args()
+    repo = run("gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
+    since = options.since or last_stable(repo)
+    log = run("git", "log", "--reverse", "--format=%H %s", f"{since}..{options.until}")
+    commits = [line.split(" ", 1) for line in log.splitlines()]
+    pulls = json.loads(run("gh", "pr", "list", "-R", repo, "--state", "merged", "--limit", "1000",
+                           "--json", "number,title,url,body"))
+    pulls = {pull["number"]: pull for pull in pulls}
+    print(render(list(facts(commits, pulls, repo)), since, options.until), end="")
+
+
+if __name__ == "__main__":
+    main()
