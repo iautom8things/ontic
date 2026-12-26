@@ -10,8 +10,7 @@ defmodule Ontic.Worktrees.Inventory do
 
   `for_project/1` lists the worktrees of a project's repo with what runs in
   each: its project's open threads bound there, the workers whose worktree
-  it is, their active PR watches, whether a session is live in it and
-  whether Ontic made it (`Ontic.Worktrees.ontic_made/1`). The
+  it is, their active PR watches and whether a session is live in it. The
   repo is the project's catalog entry, or else its working folder when that
   is a git checkout, and only when the repo's domain under
   `Ontic.Repos.Domain` is the project's; a worker from the other domain
@@ -41,8 +40,7 @@ defmodule Ontic.Worktrees.Inventory do
           required(:threads) => [Thread.t()],
           required(:workers) => [Worker.t()],
           required(:prs) => [Watch.t()],
-          required(:live?) => boolean(),
-          required(:ontic?) => boolean()
+          required(:live?) => boolean()
         }
 
   @doc "The worktrees of the repo at `repo` (any of its checkouts), primary first, then by name."
@@ -180,8 +178,6 @@ defmodule Ontic.Worktrees.Inventory do
       |> List.flatten()
       |> MapSet.new()
 
-    made = Worktrees.ontic_made(paths)
-
     rows =
       for entry <- entries do
         threads = Enum.filter(bound, &(&1.worktree == entry.path))
@@ -193,8 +189,7 @@ defmodule Ontic.Worktrees.Inventory do
           threads: threads,
           workers: workers,
           prs: Enum.filter(prs, &MapSet.member?(targets, {&1.target_kind, &1.target_ref})),
-          live?: MapSet.member?(live, entry.path),
-          ontic?: MapSet.member?(made, entry.path)
+          live?: MapSet.member?(live, entry.path)
         }
       end
 

@@ -21,9 +21,9 @@ defmodule Ontic.Worktrees do
   `ensure/3` reuses a worktree already registered for the branch, read from
   git's own files, so no command runs. A branch that exists with no worktree
   is checked out as it is (ontic.worktrees.existing_branch). It refuses a
-  branch name outside `valid_branch?/1` before any command, and with
-  `new: true` a branch that exists. One setup per repo and branch runs at a
-  time, so a second start waits for the first and reuses what it made.
+  branch name outside `valid_branch?/1` before any command. One setup per
+  repo and branch runs at a time, so a second start waits for the first and
+  reuses what it made.
 
   A setup that goes wrong never deletes anything
   (ontic.workers.setup_never_blocks). When git has the worktree, the start
@@ -59,6 +59,7 @@ defmodule Ontic.Worktrees do
   @default_timeout to_timeout(minute: 10)
   @fetch_timeout to_timeout(second: 10)
   @remove_timeout to_timeout(minute: 1)
+  @end_timeout to_timeout(second: 15)
   @branch ~r/\A[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}\z/
   @bad_branch "A branch name starts with a letter or digit, then takes letters, digits and . _ / - up to 100 characters, with no .. and no .lock at the end."
   @tail_lines 200
@@ -71,7 +72,7 @@ defmodule Ontic.Worktrees do
   The worktree of `branch` in `repo`: the registered one, or a new one
   from the configured implementation. Options: `:root` sets where the git
   fallback puts it (default: `repo`'s parent directory), and `new: true`
-  refuses a branch that exists.
+  refuses a folder that holds another branch.
   """
   @spec ensure(Path.t(), String.t(), keyword()) :: {:ok, Path.t()} | {:error, String.t()}
   def ensure(repo, branch, opts \\ []) do
@@ -90,23 +91,14 @@ defmodule Ontic.Worktrees do
           {:ok, Path.t(), map()} | {:error, String.t(), map()}
   def ensure_detailed(repo, branch, opts \\ []) do
     root = opts[:root] || Path.dirname(Path.expand(repo))
-    new? = opts[:new] == true
 
     if valid_branch?(branch) do
       :global.trans(
         {{__MODULE__, Path.expand(repo), branch}, self()},
         fn ->
-          existing? = branch_exists?(repo, branch)
-
           case registered(repo, branch) do
-            path_or_nil when new? and (existing? or path_or_nil != nil) ->
-              {:error, taken(branch), %{}}
-
-            nil ->
-              normalize_create(impl().create(repo, branch, root, new: new?))
-
-            path ->
-              {:ok, path, %{}}
+            nil -> normalize_create(impl().create(repo, branch, root, new: opts[:new] == true))
+            path -> {:ok, path, %{}}
           end
         end,
         [node()],
@@ -122,17 +114,9 @@ defmodule Ontic.Worktrees do
   defp normalize_create({:error, message, meta}) when is_map(meta), do: {:error, message, meta}
   defp normalize_create({:error, message}), do: {:error, message, %{}}
 
-  @doc """
-  The words `ensure/3` refuses with: `:bad_branch` for a name outside
-  `valid_branch?/1`, `:taken` for a new worktree on a branch that exists.
-  """
-  @spec refusal(:bad_branch | :taken, String.t()) :: String.t()
-  def refusal(:bad_branch, _branch), do: @bad_branch
-  def refusal(:taken, branch), do: taken(branch)
-
-  defp taken(branch),
-    do:
-      "A branch named #{branch} already exists. Pick another name, or open a thread in its worktree."
+  @doc "The words `ensure/3` refuses a name outside `valid_branch?/1` with."
+  @spec bad_branch() :: String.t()
+  def bad_branch, do: @bad_branch
 
   @doc """
   Whether `branch` is a name `ensure/3` takes: a letter or digit first,
@@ -186,15 +170,40 @@ defmodule Ontic.Worktrees do
   remove --force`. It refuses the primary checkout and a worktree any live
   session (a thread or a worker) runs in, and it never deletes the branch. A
   worker whose worktree it was gets `worktree_removed_at`.
+
+  `end_sessions: true`, the owner's End session and remove, first ends the
+  sessions that run in it, as End session on their page does.
   """
   @spec remove(Path.t(), keyword()) :: :ok | {:error, String.t()}
   def remove(path, opts \\ []) do
     path = Path.expand(path)
+    if opts[:end_sessions] && match?({:ok, _common}, linked(path)), do: end_sessions(path)
 
     locked(path, fn ->
       with :ok <- take_away(path, opts[:force] == true),
            do: record!(path, DateTime.utc_now(), :owner, "Removed")
     end)
+  end
+
+  # A session that does not stop in time stays live in the record, so its folder
+  # stays too. A row with no process, as Recovery leaves an idle one, just ends.
+  defp end_sessions(path) do
+    for session <- Ontic.Repo.all(live(path)) do
+      case Ontic.Runtime.whereis(session.id) do
+        pid when is_pid(pid) ->
+          ref = Process.monitor(pid)
+          _ = Ontic.Runtime.end_session(session.id)
+
+          receive do
+            {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+          after
+            @end_timeout -> Process.demonitor(ref, [:flush])
+          end
+
+        _none ->
+          Ontic.Runtime.Records.end_row!(session, :ended_by_owner, DateTime.utc_now())
+      end
+    end
   end
 
   @doc """
@@ -373,9 +382,7 @@ defmodule Ontic.Worktrees do
   """
   @spec live_in?(Path.t(), {:thread | :worker, String.t()} | nil) :: boolean()
   def live_in?(path, except \\ nil) do
-    query =
-      from s in Ontic.Sessions.Session,
-        where: s.status != :ended and (s.cwd == ^path or s.worktree == ^path)
+    query = live(path)
 
     query =
       case except do
@@ -385,6 +392,11 @@ defmodule Ontic.Worktrees do
       end
 
     Ontic.Repo.exists?(query)
+  end
+
+  defp live(path) do
+    from s in Ontic.Sessions.Session,
+      where: s.status != :ended and (s.cwd == ^path or s.worktree == ^path)
   end
 
   # Workers are audited, so their rows change inside a ledger change.
@@ -405,26 +417,6 @@ defmodule Ontic.Worktrees do
     end
 
     :ok
-  end
-
-  @doc """
-  The paths among `paths` that Ontic made (ontic.worktrees.ontic_made): a
-  worker's worktree it has not removed, or one a thread is bound to, which
-  is either `Ontic.Jobs.WorktreeCreate`'s or itself one Ontic made. Only
-  these take a bound thread.
-  """
-  @spec ontic_made([Path.t()]) :: MapSet.t(Path.t())
-  def ontic_made([]), do: MapSet.new()
-
-  def ontic_made(paths) do
-    workers =
-      from w in Ontic.Workers.Worker,
-        where: w.worktree in ^paths and is_nil(w.worktree_removed_at),
-        select: w.worktree
-
-    threads = from t in Ontic.Threads.Thread, where: t.worktree in ^paths, select: t.worktree
-
-    MapSet.new(Ontic.Repo.all(workers) ++ Ontic.Repo.all(threads))
   end
 
   @doc """
@@ -586,13 +578,21 @@ defmodule Ontic.Worktrees do
 
     args =
       cond do
-        branch_exists?(repo, branch) -> [path, branch]
+        branch_exists?(repo, branch) or remote_branch?(repo, branch) -> [path, branch]
         base = base(repo) -> ["--no-track", "-b", branch, path, base]
         true -> ["-b", branch, path]
       end
 
     with {:ok, _output} <- run("git worktree add", "git", ["worktree", "add" | args], repo),
          do: {:ok, path, %{}}
+  end
+
+  # Git makes a local branch that tracks this one.
+  defp remote_branch?(repo, branch) do
+    case common_dir(repo) do
+      {:ok, common} -> ref?(common, "refs/remotes/origin/" <> branch)
+      :error -> false
+    end
   end
 
   # The remote's default branch, fetched first when the remote answers, or

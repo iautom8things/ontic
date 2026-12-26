@@ -7,18 +7,17 @@ defmodule OnticWeb.ProjectLive.Worktrees do
   changed and how far it is ahead or behind, the threads and workers in
   it and their PRs.
 
-    * New thread here opens a thread bound to that worktree and lands in it.
-      It shows only on worktrees Ontic made (`Ontic.Worktrees.ontic_made/1`),
-      so ending the thread's session never reaps the owner's own processes in
-      their main checkout or a worktree from their terminal.
-    * New worktree takes a branch name and opens a thread bound to it while
+    * New thread here opens a thread bound to that checkout and lands in it.
+    * New worktree takes a branch name. A branch checked out in one of the
+      worktrees opens a thread there. Any other gets a thread bound to it while
       `Ontic.Jobs.WorktreeCreate` makes the worktree; the row reads Setting
       up until the job broadcasts on `Ontic.Threads.worktree_topic/1`, then
       the thread shows under its worktree.
     * A setup that failed shows its words with Diagnose and Archive thread.
-    * Remove runs `Ontic.Worktrees.remove/2` on a linked worktree no session
-      runs in. When git keeps it because of changes, the row says so and
-      offers Remove and lose its changes, the owner's irreversible call.
+    * Remove runs `Ontic.Worktrees.remove/2` on a linked worktree. While a
+      session runs there it reads End session and remove. When git keeps it
+      because of changes, the row says so and offers Remove and lose its
+      changes, the owner's irreversible call.
 
   `OnticWeb.ProjectLive` calls `load/1` from its tab load. This module
   attaches its own hooks once per page: "wt-" events, the topic's
@@ -127,6 +126,10 @@ defmodule OnticWeb.ProjectLive.Worktrees do
     branch = String.trim(branch)
 
     case Threads.create_in_worktree(socket.assigns.project, {:new, branch}, %{}, by: :owner) do
+      {:ok, %{worktree_state: :ready} = thread} ->
+        thread_changed(thread)
+        {:halt, push_navigate(socket, to: "/chat/" <> thread.id)}
+
       {:ok, thread} ->
         thread_changed(thread)
 
@@ -157,11 +160,11 @@ defmodule OnticWeb.ProjectLive.Worktrees do
   end
 
   def handle_event("wt-remove", %{"path" => path} = params, socket) do
-    force? = params["force"] == "true"
+    opts = [force: params["force"] == "true", end_sessions: params["end"] == "true"]
 
     case row(socket, path) do
       %{entry: %{primary?: false} = entry} ->
-        case Worktrees.remove(path, force: force?) do
+        case Worktrees.remove(path, opts) do
           :ok ->
             {:halt,
              socket
@@ -170,7 +173,10 @@ defmodule OnticWeb.ProjectLive.Worktrees do
              |> put_flash(:info, "Removed the worktree #{entry.name}. Its branch stays.")}
 
           {:error, text} ->
-            {:halt, update_wt(socket, refused: Map.put(socket.assigns.wt.refused, path, text))}
+            {:halt,
+             socket
+             |> update_wt(refused: Map.put(socket.assigns.wt.refused, path, text))
+             |> load_sync()}
         end
 
       _primary_or_gone ->
@@ -281,14 +287,6 @@ defmodule OnticWeb.ProjectLive.Worktrees do
           </li>
         </ul>
 
-        <p
-          :if={Enum.any?(@wt.rows, &(not &1.ontic?))}
-          id="worktrees-own-only"
-          class="text-meta text-graphite"
-        >
-          Ontic opens threads only in worktrees it made, so ending one never stops your own programs.
-        </p>
-
         <ul :if={@wt.pending != []} id="worktrees-pending" class="grid grid-cols-1 gap-2">
           <li :for={thread <- @wt.pending} id={"worktree-pending-" <> thread.id}>
             <p
@@ -339,7 +337,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
           />
           <.refusal :if={@wt.error} id="worktree-new-refused">{@wt.error}</.refusal>
           <p class="text-meta text-graphite">
-            Ontic makes the branch, then a thread with {(@lead && @lead.name) || "the PM"} that works in it.
+            Ontic opens the branch, or makes it when it is new, and starts a thread in it.
           </p>
           <div>
             <.button
@@ -416,7 +414,6 @@ defmodule OnticWeb.ProjectLive.Worktrees do
 
     <div class="flex flex-wrap items-center gap-2">
       <.button
-        :if={@row.ontic?}
         id={"worktree-new-thread-" <> @id}
         type="button"
         size="sm"
@@ -433,14 +430,12 @@ defmodule OnticWeb.ProjectLive.Worktrees do
         intent={:tertiary}
         phx-click="wt-remove"
         phx-value-path={@entry.path}
-        disabled={@row.live?}
+        phx-value-end={@row.live? && "true"}
       >
-        <.icon name="hero-trash-mini" class="size-4" /> Remove worktree
+        <.icon name="hero-trash-mini" class="size-4" />
+        {if @row.live?, do: "End session and remove", else: "Remove worktree"}
       </.button>
     </div>
-    <p :if={@row.live? and not @entry.primary?} class="text-meta text-graphite">
-      A session is running here. End it to remove this worktree.
-    </p>
     <.refusal :if={@refused} id={"worktree-refused-" <> @id}>
       {@refused}
       <span class="mt-2 block">

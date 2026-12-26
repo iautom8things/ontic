@@ -34,7 +34,6 @@ defmodule Ontic.Threads do
   alias Ontic.Worktrees.Inventory
 
   @picks ~w(title description harness profile model effort service_tier permission)a
-  @own_only "Ontic opens threads only in worktrees it made, so ending one never stops your own programs. Make one with New worktree."
   @unscreened "Ontic could not check the title for secrets, so nothing changed. Try again."
 
   # The plain chat agent's slug: a New thread with no project talks to it.
@@ -83,13 +82,13 @@ defmodule Ontic.Threads do
   Opens a project thread bound to a git worktree of `project`'s repo
   (ontic.worktrees.thread_binding), with `attrs` and `opts` as in
   `create/3`. `worktree` is either the path of one of the repo's worktrees
-  (`Ontic.Worktrees.Inventory.list/1`) that Ontic made
-  (`Ontic.Worktrees.ontic_made/1`), bound ready at once, or `{:new,
-  branch}`: the thread is bound pending to that branch and
+  (`Ontic.Worktrees.Inventory.list/1`), the main checkout included, bound
+  ready at once, or `{:new, branch}`. A branch checked out in one of them
+  binds to that one. For any other the thread is bound pending and
   `Ontic.Jobs.WorktreeCreate` makes the worktree in the same transaction,
-  so the page never waits on git. A new branch must pass
-  `Ontic.Worktrees.valid_branch?/1` and must not exist yet, nor be set up
-  for another of the project's threads. A thread given no title takes the
+  on the branch as it is when it exists, so the page never waits on git.
+  The branch must pass `Ontic.Worktrees.valid_branch?/1` and must not be
+  set up for another of the project's threads. A thread given no title takes the
   branch's name (the folder's for a detached worktree), so it reads apart
   from the PM's other threads. Errors in words come back as
   `{:error, text}`.
@@ -111,10 +110,10 @@ defmodule Ontic.Threads do
   defp bind(project, repo, {:new, branch}, attrs, opts) do
     cond do
       not Worktrees.valid_branch?(branch) ->
-        {:error, Worktrees.refusal(:bad_branch, branch)}
+        {:error, Worktrees.bad_branch()}
 
-      Worktrees.branch_exists?(repo, branch) or Worktrees.registered(repo, branch) ->
-        {:error, Worktrees.refusal(:taken, branch)}
+      entry = Enum.find(Inventory.list(repo), &(&1.branch == branch)) ->
+        bind_ready(project, entry, attrs, opts)
 
       setting_up?(project, branch) ->
         {:error, "A worktree for #{branch} is already being set up."}
@@ -146,18 +145,13 @@ defmodule Ontic.Threads do
         {:error, "That worktree is not in this project's repo any more."}
 
       entry ->
-        bind_made(project, entry, attrs, opts)
+        bind_ready(project, entry, attrs, opts)
     end
   end
 
-  # Only a worktree Ontic made takes a thread (ontic.worktrees.ontic_made).
-  defp bind_made(project, entry, attrs, opts) do
-    if MapSet.member?(Worktrees.ontic_made([entry.path]), entry.path) do
-      bind = %{worktree: entry.path, worktree_branch: entry.branch, worktree_state: :ready}
-      create(project, titled(attrs, entry.branch || entry.name), Keyword.put(opts, :bind, bind))
-    else
-      {:error, @own_only}
-    end
+  defp bind_ready(project, entry, attrs, opts) do
+    bind = %{worktree: entry.path, worktree_branch: entry.branch, worktree_state: :ready}
+    create(project, titled(attrs, entry.branch || entry.name), Keyword.put(opts, :bind, bind))
   end
 
   defp titled(attrs, name) do
@@ -389,7 +383,7 @@ defmodule Ontic.Threads do
         end
       end)
     else
-      {:error, Worktrees.refusal(:bad_branch, branch)}
+      {:error, Worktrees.bad_branch()}
     end
   end
 

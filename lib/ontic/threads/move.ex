@@ -19,7 +19,7 @@ defmodule Ontic.Threads.Move do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Agents, Domains, Ledger, Pending, Projects, Repo, Runtime, Threads, Worktrees}
+  alias Ontic.{Agents, Domains, Ledger, Pending, Projects, Repo, Runtime, Threads}
   alias Ontic.Agents.Agent
   alias Ontic.Harness.Models
   alias Ontic.Pending.Item
@@ -261,15 +261,7 @@ defmodule Ontic.Threads.Move do
 
   defp bind(thread, nil), do: {:ok, thread}
 
-  defp bind(thread, repo) do
-    branch = branch(thread)
-
-    if Worktrees.branch_exists?(repo, branch) or Worktrees.registered(repo, branch) do
-      {:error, Worktrees.refusal(:taken, branch)}
-    else
-      Threads.bind_worktree(thread, repo, branch)
-    end
-  end
+  defp bind(thread, repo), do: Threads.bind_worktree(thread, repo, branch(thread))
 
   defp receipt(project, nil), do: "Attached to #{project.name}"
   defp receipt(project, _repo), do: "Moved into #{project.name}"

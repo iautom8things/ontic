@@ -3,7 +3,8 @@ defmodule Ontic.Jobs.WorktreeCreate do
   Makes the new worktree a thread is bound to (ontic.worktrees.async_create),
   so no page waits on git or a build. `Ontic.Threads.create_in_worktree/3`
   inserts it with the pending thread, in one transaction. It runs
-  `Ontic.Worktrees.ensure_detailed/3` with `new: true`, then marks the thread
+  `Ontic.Worktrees.ensure_detailed/3` with `new: true`, on the branch as it
+  is when it exists, then marks the thread
   ready with the path and any problem the setup named, or failed with the
   setup's words, and broadcasts
   `{:thread_worktree, thread_id, state}` on `Ontic.Threads.worktree_topic/1`

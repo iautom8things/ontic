@@ -10,6 +10,7 @@ defmodule OnticWeb.ProjectWorktreesTest do
   @moduletag :web_pages
 
   import Phoenix.LiveViewTest
+  import Ontic.ToolsHelpers, only: [session!: 2]
   import Ontic.WorktreeFixtures
 
   alias Ontic.{Repo, Threads}
@@ -64,7 +65,6 @@ defmodule OnticWeb.ProjectWorktreesTest do
   test "lists worktrees with status, binds New thread here, renders badge, and matches in Cmd K",
        ctx do
     %{conn: conn, project: project, repo: repo, feat: feat} = ctx
-    made!(project, feat)
     {:ok, thread} = Threads.create_in_worktree(project, feat, %{title: "Login fix"}, by: :owner)
     worker!(feat)
 
@@ -92,8 +92,8 @@ defmodule OnticWeb.ProjectWorktreesTest do
     assert has_element?(view, "#worktree-name-app-loose", "0123456")
     assert has_element?(view, "#worktree-detached-app-loose")
     assert has_element?(view, "#worktree-new-thread-app-feat-x")
-    refute has_element?(view, "#worktree-new-thread-app")
-    refute has_element?(view, "#worktree-new-thread-app-loose")
+    assert has_element?(view, "#worktree-new-thread-app")
+    assert has_element?(view, "#worktree-new-thread-app-loose")
 
     assert {:error, {:live_redirect, %{to: "/chat/" <> bound_id}}} =
              view |> element("#worktree-new-thread-app-feat-x") |> render_click()
@@ -185,6 +185,18 @@ defmodule OnticWeb.ProjectWorktreesTest do
 
     assert git_calls(log) == ["worktree remove --force #{feat}"]
     refute has_element?(view, "#worktree-refused-app-feat-x")
+
+    linked!(ctx.repo, "app-busy", "ref: refs/heads/busy")
+    busy = Path.join(Path.dirname(ctx.repo), "app-busy")
+    session = session!(ctx.pm, %{cwd: busy, status: :idle})
+    view = tab(conn, project)
+
+    view
+    |> element("#worktree-remove-app-busy", "End session and remove")
+    |> render_click()
+
+    assert %{status: :ended, end_reason: :ended_by_owner} = Repo.reload!(session)
+    assert List.last(git_calls(log)) == "worktree remove #{busy}"
 
     assert {:cont, _} =
              OnticWeb.ProjectLive.Worktrees.handle_event("other", %{}, %Phoenix.LiveView.Socket{})

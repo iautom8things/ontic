@@ -11,7 +11,7 @@ defmodule Ontic.Threads.WorktreeBindingTest do
 
   import Ontic.WorktreeFixtures
 
-  alias Ontic.{Repo, Runtime, Threads}
+  alias Ontic.{Repo, Runtime, Threads, Worktrees}
   alias Ontic.Jobs.WorktreeCreate
   alias Ontic.Sessions.Session
 
@@ -19,8 +19,7 @@ defmodule Ontic.Threads.WorktreeBindingTest do
 
   describe "binding" do
     @tag spec: "ontic.worktrees.thread_binding"
-    @tag spec: "ontic.worktrees.ontic_made"
-    test "binds at creation to an Ontic-made worktree of the project's repo, refusing main and external worktrees" do
+    test "binds at creation to any checkout of the project's repo, and a branch that exists to its own" do
       repo = repo!()
       feat = linked!(repo, "app-feat-x", "ref: refs/heads/feat/x")
       terminal = linked!(repo, "app-term", "ref: refs/heads/term")
@@ -30,20 +29,21 @@ defmodule Ontic.Threads.WorktreeBindingTest do
       assert {:error, "That worktree is not in this project's repo" <> _} =
                Threads.create_in_worktree(project, Path.dirname(repo), %{}, by: :owner)
 
-      for path <- [repo, terminal] do
-        assert {:error, "Ontic opens threads only in worktrees it made" <> _} =
-                 Threads.create_in_worktree(project, path, %{}, by: :owner)
+      for {path, branch} <- [{repo, "main"}, {terminal, "term"}],
+          pick <- [path, {:new, branch}] do
+        assert {:ok, %{worktree: ^path, worktree_branch: ^branch, worktree_state: :ready}} =
+                 Threads.create_in_worktree(project, pick, %{}, by: :owner)
       end
 
       assert {:error, "A branch name starts with" <> _} =
                Threads.create_in_worktree(project, {:new, "-x"}, %{}, by: :owner)
 
-      assert {:error, "A branch named taken already exists" <> _} =
-               Threads.create_in_worktree(project, {:new, "taken"}, %{}, by: :owner)
-
       refute_enqueued(worker: WorktreeCreate)
 
-      made!(project, feat)
+      assert {:ok, %{worktree_state: :pending}} =
+               Threads.create_in_worktree(project, {:new, "taken"}, %{}, by: :owner)
+
+      assert_enqueued(worker: WorktreeCreate, args: %{repo: repo, branch: "taken"})
       assert {:ok, thread} = Threads.create_in_worktree(project, feat, %{}, by: :owner)
 
       assert %{worktree: ^feat, worktree_branch: "feat/x", worktree_state: :ready} = thread
@@ -216,6 +216,24 @@ defmodule Ontic.Threads.WorktreeBindingTest do
       assert Runtime.start_session(pm, thread_id: second.id) == {:error, :worktree_busy}
       assert rows(second) == []
       assert {:ok, ^id} = Runtime.start_session(pm, thread_id: first.id)
+    end
+
+    @tag spec: "ontic.worktrees.safe_remove"
+    test "End session and remove ends the running session before the worktree goes" do
+      repo = repo!()
+      feat = linked!(repo, "app-feat-x", "ref: refs/heads/feat/x")
+      %{project: project, pm: pm} = project!(repo)
+      {:ok, thread} = Threads.create_in_worktree(project, feat, %{}, by: :owner)
+      id = start!(pm, thread_id: thread.id)
+
+      log = fake_git!()
+      assert {:error, "A thread or worker is running" <> _} = Worktrees.remove(feat)
+      assert git_calls(log) == []
+
+      assert :ok = Worktrees.remove(feat, end_sessions: true)
+      assert Runtime.whereis(id) == nil
+      assert %{status: :ended, end_reason: :ended_by_owner} = Repo.get!(Session, id)
+      assert git_calls(log) == ["worktree remove #{feat}"]
     end
   end
 end
