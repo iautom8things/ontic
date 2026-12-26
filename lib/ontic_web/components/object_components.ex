@@ -26,10 +26,12 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.{Attention, Holds, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.Bw.Store
+  alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.Remote
-  alias Ontic.Attention.Row
+  alias Ontic.Attention.{Commands, Row}
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.Fact
+  alias OnticWeb.Components.CommandComponents
   alias OnticWeb.{FactComponents, Glyphs, ProjectComponents, ThreadComponents, TicketComponents}
 
   @doc "An object entry by its type: :ask, :hold or :ended."
@@ -191,9 +193,11 @@ defmodule OnticWeb.ObjectComponents do
 
   # A worker's thread name is its ticket's title, an imperative, so its
   # cards' sentences name it by its ref (Ontic.Workers.subject/1).
-  defp who_name(%{kind: :worker, ref: ref}) when is_binary(ref), do: Ontic.Workers.subject(ref)
-  defp who_name(%{name: name}), do: name
-  defp who_name(_thread), do: "The agent"
+  @doc "The name a card's sentences give a thread's agent."
+  @spec who_name(map() | nil) :: String.t()
+  def who_name(%{kind: :worker, ref: ref}) when is_binary(ref), do: Ontic.Workers.subject(ref)
+  def who_name(%{name: name}), do: name
+  def who_name(_thread), do: "The agent"
 
   defp pick(%{mark: mark}), do: mark
   defp pick(_thread), do: nil
@@ -1524,7 +1528,8 @@ defmodule OnticWeb.ObjectComponents do
   Inline thread object for a durable `:routine_proposal` hold (`routines.propose`):
   renders the routine name, cadence and target agent, reason, bounded prompt
   preview, `Dismiss` (`deny_hold`), and `Approve routine` (`approve_hold`), or
-  its settled receipt once decided.
+  its settled receipt once decided. A command draws `command_approval/1` in place
+  of the preview.
   """
   attr :hold, Hold, required: true
   attr :who, :string, required: true
@@ -1553,6 +1558,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns =
       assign(assigns,
         pending?: hold.status == :pending,
+        command?: payload["runs"] == "command",
         id: assigns.prefix <> "routine-proposal-" <> hold.ref,
         name: name,
         cadence: cadence,
@@ -1578,7 +1584,10 @@ defmodule OnticWeb.ObjectComponents do
           <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
       </.tray>
-      <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
+      <div :if={@pending? && @command?} class="px-4 py-3.5">
+        <.command_approval id={@id <> "-command"} hold={@hold} who={@who} />
+      </div>
+      <div :if={@pending? && !@command?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
         <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
           <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
           {@who} proposed this routine {Stamp.at(@hold.inserted_at)}.
@@ -1626,6 +1635,121 @@ defmodule OnticWeb.ObjectComponents do
     </section>
     """
   end
+
+  @doc """
+  The approval of a command an agent proposes (ontic.command_routines.req.approval):
+  all of what it runs, then Dismiss, Approve and Approve and run now. The thread, its
+  Ledger, Review and Home each put it under a head of their own with the routine's
+  name. On Home `row` names the Waiting on you row its taps go to.
+  """
+  attr :id, :string, required: true
+  attr :hold, Hold, required: true
+  attr :who, :string, default: "The agent", doc: "who proposed it, by name"
+  attr :size, :string, default: "sm"
+  attr :row, :string, default: nil
+  attr :path, :string, default: nil, doc: "the thread it was proposed in"
+  attr :down, :boolean, default: false
+
+  def command_approval(assigns) do
+    {approve, deny, target} =
+      if assigns.row,
+        do: {"att_approve", "att_deny", [{"phx-value-row", assigns.row}]},
+        else: {"approve_hold", "deny_hold", [{"phx-value-id", assigns.hold.id}]}
+
+    assigns = assign(assigns, approve: approve, deny: deny, target: target)
+
+    ~H"""
+    <CommandComponents.command_proposal
+      id={@id}
+      payload={@hold.payload}
+      who={@who}
+      at={@hold.inserted_at}
+    >
+      <:actions>
+        <div class="flex w-full flex-wrap items-center justify-end gap-2">
+          <.button
+            :if={@path}
+            id={@id <> "-open"}
+            size={@size}
+            intent={:tertiary}
+            navigate={@path}
+            class={grow()}
+          >
+            Open thread
+          </.button>
+          <.button
+            id={@id <> "-dismiss"}
+            type="button"
+            size={@size}
+            intent={:tertiary}
+            phx-click={@deny}
+            disabled={@down}
+            class={grow()}
+            {@target}
+          >
+            Dismiss
+          </.button>
+          <.button
+            id={@id <> "-approve"}
+            type="button"
+            size={@size}
+            intent={:secondary}
+            phx-click={@approve}
+            disabled={@down}
+            class={grow()}
+            {@target}
+          >
+            Approve
+          </.button>
+          <.button
+            id={@id <> "-run"}
+            type="button"
+            size={@size}
+            intent={:tertiary}
+            phx-click={@approve}
+            phx-value-run="now"
+            disabled={@down}
+            class={grow()}
+            {@target}
+          >
+            Approve and run now
+          </.button>
+        </div>
+      </:actions>
+    </CommandComponents.command_proposal>
+    """
+  end
+
+  @doc "`Ontic.Holds.approve/3`'s options for a tap on Approve or Approve and run now."
+  @spec approval_opts(map()) :: keyword()
+  def approval_opts(%{"run" => "now"}), do: [run_now: true]
+  def approval_opts(_params), do: []
+
+  @doc "What the page says after that tap."
+  @spec approval_done(map()) :: String.t()
+  def approval_done(%{"run" => "now"}), do: "Approved. It starts now."
+  def approval_done(_params), do: "Approved."
+
+  @doc "Why an approval did not go through, in words. A field that is wrong gives its first error."
+  @spec approval_failed(term()) :: String.t()
+  def approval_failed(%Ecto.Changeset{errors: [_ | _] = errors}) do
+    {field, {message, opts}} = List.last(errors)
+
+    message =
+      Regex.replace(~r/%{(\w+)}/, message, fn _all, key ->
+        opts |> Enum.find_value("", fn {k, v} -> to_string(k) == key && v end) |> to_string()
+      end)
+
+    # Ecto's own messages leave the field out: "can't be blank".
+    if message =~ ~r/\A[a-z]/,
+      do: "Could not approve. #{Phoenix.Naming.humanize(field)} #{full_stop(message)}",
+      else: "Could not approve. #{full_stop(message)}"
+  end
+
+  def approval_failed({:refused, text}) when is_binary(text), do: "Could not approve. #{text}"
+  def approval_failed(_reason), do: "Could not approve. Try again."
+
+  defp full_stop(text), do: String.trim_trailing(text, ".") <> "."
 
   defp non_empty_text(value) when is_binary(value) do
     case String.trim(value) do
@@ -3149,6 +3273,34 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  def home_object(
+        %{row: %Row{kind: :routine_proposal, data: %{hold: %{payload: %{"runs" => "command"}}}}} =
+          assigns
+      ) do
+    assigns = assign(assigns, id: "object-" <> assigns.row.id, data: assigns.row.data)
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="turn">Routine</.lamp>
+      </:lamp>
+      <:body>
+        <.command_approval
+          id={@id <> "-command"}
+          hold={@data.hold}
+          who={@row.who[:name] || "The agent"}
+          row={@row.id}
+          path={@data[:path]}
+          down={@down}
+        />
+      </:body>
+    </.object_card>
+    """
+  end
+
   def home_object(%{row: %Row{kind: :routine_proposal}} = assigns) do
     data = assigns.row.data
     cron = data[:cron]
@@ -3401,6 +3553,145 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  def home_object(%{row: %Row{kind: :failed_command, data: data}} = assigns) do
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        routine: data.routine,
+        run: data.run,
+        said: data.said,
+        undelivered?: data.said != nil and data.said.tell == "failed",
+        told: failure_told(data)
+      )
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="stuck">Failing</.lamp>
+      </:lamp>
+      <:body>
+        <.failure id={@id <> "-failure"} failure={command_failure(@routine, @run)}>
+          {failing_words(@routine, @run)}
+        </.failure>
+        <code
+          :if={@run && @run.last_line}
+          id={@id <> "-line"}
+          class="min-w-0 rounded-md bg-well px-3 py-2 font-mono text-code whitespace-pre-wrap text-ink-2 wrap-anywhere"
+          phx-no-format
+        >{@run.last_line}</code>
+        <.command_text :if={@said && @said.result} id={@id <> "-text"} text={@said.result} />
+        <p :if={@told} id={@id <> "-told"} class="text-meta text-graphite wrap-anywhere">{@told}</p>
+      </:body>
+      <:actions
+        id={@id <> "-log"}
+        intent={:secondary}
+        navigate={if @run, do: Run.path(@run), else: Routine.path(@routine)}
+      >
+        {if @run, do: "Open the log", else: "Open routine"}
+      </:actions>
+      <:actions
+        id={@id <> "-run"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_retry"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Run now
+      </:actions>
+      <:actions
+        :if={@undelivered?}
+        id={@id <> "-send"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_send_again"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Send again
+      </:actions>
+      <:actions
+        id={@id <> "-dismiss"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_deny"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Dismiss
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  def home_object(%{row: %Row{kind: :command_result, data: data}} = assigns) do
+    {headline, text} = Commands.split(data.run.result)
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        routine: data.routine,
+        run: data.run,
+        headline: headline,
+        text: text,
+        undelivered?: data.run.tell == "failed",
+        told: undelivered(data.run, data.reader)
+      )
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.lamp kind="turn">Result</.lamp>
+      </:lamp>
+      <:body>
+        <p id={@id <> "-from"} class="text-meta text-graphite wrap-anywhere">
+          {if @headline, do: @routine.name <> " · "}{Stamp.stamp(@run.finished_at)}
+        </p>
+        <p :if={!@headline && @run.reason} class="text-body-sm text-ink wrap-anywhere">
+          {ended_words(@run)}
+        </p>
+        <p :if={@run.tell_note} class="text-body-sm text-ink wrap-anywhere">{@run.tell_note}</p>
+        <.command_text :if={@text != ""} id={@id <> "-text"} text={@text} />
+        <p :if={@told} id={@id <> "-told"} class="text-meta text-graphite wrap-anywhere">{@told}</p>
+      </:body>
+      <:actions
+        id={@id <> "-open"}
+        intent={if @undelivered?, do: :tertiary, else: :secondary}
+        navigate={Run.path(@run)}
+      >
+        Open run
+      </:actions>
+      <:actions
+        :if={@undelivered?}
+        id={@id <> "-send"}
+        type="button"
+        intent={:secondary}
+        phx-click="att_send_again"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Send again
+      </:actions>
+      <:actions
+        id={@id <> "-dismiss"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_deny"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Dismiss
+      </:actions>
+    </.object_card>
+    """
+  end
+
   def home_object(%{row: %Row{kind: :errored_pr_watch}} = assigns) do
     data = assigns.row.data
     w = data[:pr_watch]
@@ -3558,6 +3849,104 @@ defmodule OnticWeb.ObjectComponents do
 
   defp ago(nil, _now), do: nil
   defp ago(at, now), do: Attention.checked_ago(at, now)
+
+  ## Command routines on Home
+
+  @text_lines 12
+  @text_characters 1_000
+
+  # What a script wrote, as it wrote it: 12 lines, then Show all.
+  attr :id, :string, required: true
+  attr :text, :string, required: true
+
+  defp command_text(assigns) do
+    shown =
+      assigns.text
+      |> String.split("\n")
+      |> Enum.take(@text_lines)
+      |> Enum.join("\n")
+      |> String.slice(0, @text_characters)
+
+    assigns = assign(assigns, shown: shown, rest: String.replace_prefix(assigns.text, shown, ""))
+
+    ~H"""
+    <div class="grid min-w-0 justify-items-start gap-1">
+      <p
+        id={@id}
+        class="w-full min-w-0 text-body-sm whitespace-pre-wrap text-ink wrap-anywhere"
+        phx-no-format
+      >{@shown}<span :if={@rest != ""} id={@id <> "-rest"} class="hidden">{@rest}</span></p>
+      <.disclosure_button
+        :if={@rest != ""}
+        id={@id <> "-all"}
+        controls={@id <> "-rest"}
+        show="Show all"
+        hide="Show less"
+        display="inline"
+        class="-ml-2"
+      />
+    </div>
+    """
+  end
+
+  defp failing_words(routine, %Run{} = run) do
+    case routine.failed_runs do
+      n when n > 1 ->
+        "#{ended_words(run)} #{n} runs in a row since #{Stamp.stamp(routine.failing_since)}."
+
+      _one ->
+        ended_words(run)
+    end
+  end
+
+  defp failing_words(%{missed_runs: n} = routine, nil) when n > 0,
+    do: "It missed its last #{n} slots. #{last_good(routine.last_success_at)}"
+
+  defp failing_words(_routine, nil), do: "Its last run failed."
+
+  defp last_good(nil), do: "It has had no good run yet."
+  defp last_good(at), do: "Last good run #{Stamp.at(at)}."
+
+  # "Exit code 1 after 33 min.", or the run's own reason, which can be two sentences.
+  defp ended_words(%Run{reason: "Exit code " <> _ = reason, started_at: %DateTime{}} = run) do
+    took = DateTime.diff(run.finished_at, run.started_at, :millisecond)
+    "#{String.trim_trailing(reason, ".")} after #{Ontic.Activity.duration(took)}."
+  end
+
+  defp ended_words(%Run{reason: reason}), do: reason || "It failed."
+
+  defp failure_told(%{said: %Run{tell: "failed"} = said, reader: reader}),
+    do: undelivered(said, reader)
+
+  defp failure_told(%{run: %Run{tell: "pending"}}), do: nil
+
+  defp failure_told(%{agent: agent, routine: %{failure_told_at: %DateTime{} = at}})
+       when is_binary(agent),
+       do: "#{agent} was told #{Stamp.at(at)}."
+
+  defp failure_told(_data), do: nil
+
+  defp undelivered(%Run{tell: "failed", tell_error: error}, reader),
+    do: String.trim("It did not reach #{reader || "its agent"}. #{error}")
+
+  defp undelivered(_run, _reader), do: nil
+
+  defp command_failure(routine, run) do
+    error = if run, do: run.reason, else: failing_words(routine, run)
+
+    Ontic.Diagnose.failure(
+      what: "The command routine #{routine.name}",
+      error:
+        Enum.join(
+          [String.trim_trailing(error || "", ".") | List.wrap(run && run.last_line)],
+          ": "
+        ),
+      at: (run && run.finished_at) || routine.failing_since,
+      records: [{"command routine", routine.id}, {"command run", run && run.id}],
+      modules: ["Ontic.CommandRoutines", "Ontic.CommandRoutines.Runner"],
+      page: if(run, do: Run.path(run), else: Routine.path(routine))
+    )
+  end
 
   # A home object's title: what the row says, and with `fold` the toggle
   # that folds the object back into its Waiting on you row. Its chevron
@@ -4093,6 +4482,8 @@ defmodule OnticWeb.ObjectComponents do
           <.icon name="hero-chat-bubble-left-right-micro" class="size-3" />
         <% :mcpd -> %>
           <.icon name="hero-shield-check-micro" class="size-3" />
+        <% :command -> %>
+          <.icon name="hero-command-line-micro" class="size-3" />
         <% _other -> %>
           <.icon name="hero-inbox-micro" class="size-3" />
       <% end %>
