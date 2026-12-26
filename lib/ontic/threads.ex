@@ -496,7 +496,7 @@ defmodule Ontic.Threads do
 
   @doc """
   Names an untitled thread, in a project or not, after the owner's first
-  message: its first line, cut at a word to #{@snippet} characters, screened
+  message: its first line without a leading command, cut at a word to #{@snippet} characters, screened
   for secrets like an agent's title. A thread with a title keeps it, but one
   named after a mere greeting ("hi", `Ontic.House.greeting?/1`) takes the next
   message that says more (ontic.house.req.first_name). If another send or
@@ -1074,10 +1074,29 @@ defmodule Ontic.Threads do
 
   defp chat_agent(_ref), do: nil
 
+  # A leading command says how the agent works, and what follows it says on what:
+  # "/implement Fix the invoices" is about the invoices. One that stands alone
+  # reads as words, "/dev:code-review" as Code review. A path is no command.
+  @command ~r/\A\s*[\/$](?:[a-z][\w-]*:)?([a-z][\w-]*)(?=\s|\z)/
+
+  defp without_command(text) do
+    case Regex.run(@command, text) do
+      [command, name] ->
+        rest = String.replace_prefix(text, command, "")
+        if String.trim(rest) == "", do: spoken(name), else: rest
+
+      nil ->
+        text
+    end
+  end
+
+  defp spoken(name), do: name |> String.replace(~r/[-_]+/, " ") |> String.capitalize()
+
   # The first line with words, its whitespace folded, cut at a word.
   defp snippet(text) do
     line =
       text
+      |> without_command()
       |> String.split("\n")
       |> Enum.map(&(&1 |> String.split() |> Enum.join(" ")))
       |> Enum.find("", &(&1 != ""))
