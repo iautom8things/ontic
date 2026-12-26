@@ -7,6 +7,7 @@ defmodule OnticWeb.PaletteComponents do
   alias Ontic.{Attention, HostCatalog, Repos, Search, Workers}
   alias Ontic.Search.Transcripts
   alias Ontic.Agents.{Agent, Icon}
+  alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Store
   alias Ontic.Projects.Project
   alias Ontic.Workers.Worker
@@ -28,7 +29,8 @@ defmodule OnticWeb.PaletteComponents do
 
   # Groups that show this many rows, then Show all: sessions repeat one
   # agent's name many times over, so they never push threads off screen.
-  @capped %{"Sessions" => 5, "Messages" => 8}
+  @linked "Messages on other machines"
+  @capped %{"Sessions" => 5, "Messages" => 8, @linked => 8}
 
   # Reading 30 days of messages waits for a pause in the typing; the next
   # letter cancels it.
@@ -36,7 +38,7 @@ defmodule OnticWeb.PaletteComponents do
 
   # Each task runs on its own and its groups show as it lands. The order
   # here is the order on screen, so a late group only ever appends:
-  # Transcripts, the slowest, comes last (ontic.web.shell.req.palette_streaming).
+  # Transcripts and the linked machines', the slowest, come last (ontic.web.shell.req.palette_streaming).
   # Names land together, so the best one is known when the first of them
   # shows, and another machine's stand among this machine's (:fleet).
   @tasks [
@@ -49,7 +51,8 @@ defmodule OnticWeb.PaletteComponents do
     host: [{"Machines", [:machines]}, {"Skills", [:skills]}, {"MCP servers", [:mcp]}],
     facts: [{"Facts", [:facts]}],
     sessions: [{"Sessions", [:sessions]}],
-    transcripts: [{"Messages", [:transcripts]}]
+    transcripts: [{"Messages", [:transcripts]}],
+    linked: [{@linked, [:linked]}]
   ]
   @named ["Threads", "Projects", "Agents", "Tickets"]
   @fleet_kinds %{"Threads" => [:threads, :workers], "Projects" => [:projects]}
@@ -137,7 +140,7 @@ defmodule OnticWeb.PaletteComponents do
       Repos.ensure_fresh(60_000)
       # Cmd+K follows the domain focus (OnticWeb.DomainFocus) like the lists.
       focus = Map.get(socket.assigns, :domain_focus, :all)
-      tasks = tasks(query)
+      tasks = tasks(query, focus)
 
       send_update(__MODULE__,
         id: "palette-content",
@@ -209,7 +212,7 @@ defmodule OnticWeb.PaletteComponents do
 
   defp palette_async({:palette_search, task}, {:ok, {query, {found, errors, note}}}, socket) do
     group = {query, task, {found, errors}}
-    send_update(__MODULE__, id: "palette-content", group: group, searched: {query, note})
+    send_update(__MODULE__, id: "palette-content", group: group, note: {query, task, note})
     {:halt, socket}
   end
 
@@ -228,13 +231,19 @@ defmodule OnticWeb.PaletteComponents do
 
   defp palette_async(_name, _result, socket), do: {:cont, socket}
 
-  defp tasks(query) do
+  defp tasks(query, focus) do
     base = [:names, :facts, :sessions]
 
-    if String.length(query) >= Transcripts.min_chars(),
-      do: base ++ [:transcripts],
-      else: base
+    cond do
+      String.length(query) < Transcripts.min_chars() -> base
+      linked(focus) == [] -> base ++ [:transcripts]
+      true -> base ++ [:transcripts, :linked]
+    end
   end
+
+  # A space is this machine's own, so it shows no other machine's rows.
+  defp linked({:space, _slug}), do: []
+  defp linked(_focus), do: Enum.filter(Store.list(), & &1.enabled)
 
   # One task's groups as `{[{key, rows}], ticket errors}`, or :error.
   defp run(:transcripts, _search, query, focus) do
@@ -245,6 +254,32 @@ defmodule OnticWeb.PaletteComponents do
   rescue
     error ->
       Logger.warning("Palette transcript search failed: #{inspect(error.__struct__)}")
+      :error
+  end
+
+  # Each machine searches its own messages, and one that cannot is named. It
+  # waits twice as long for a pause, since every search is work over there.
+  defp run(:linked, _search, query, focus) do
+    Process.sleep(2 * @transcripts_pause_ms)
+
+    answers =
+      focus
+      |> linked()
+      |> Task.async_stream(&{&1.name, Fleet.search_messages(&1, query, focus)},
+        max_concurrency: 8,
+        timeout: :infinity
+      )
+      |> Enum.map(fn {:ok, answer} -> answer end)
+
+    rows =
+      for({_name, {:ok, found}} <- answers, hit <- found.hits, do: hit)
+      |> Enum.sort_by(&(&1.at || ~U[1970-01-01 00:00:00Z]), {:desc, DateTime})
+      |> Enum.map(&linked_row(&1, query))
+
+    {[{@linked, rows}], [], searched_linked(answers)}
+  rescue
+    error ->
+      Logger.warning("Palette search of linked machines failed: #{inspect(error.__struct__)}")
       :error
   end
 
@@ -388,33 +423,74 @@ defmodule OnticWeb.PaletteComponents do
         n -> "#{n} conversations were not finished."
       end
 
-    peers = Enum.map(Store.list(), & &1.name)
-    elsewhere = if peers != [], do: "Messages on #{Enum.join(peers, ", ")} were not searched."
     text = "Messages of the last #{Transcripts.days()} days on this machine."
-    [text, unread, elsewhere] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+    [text, unread] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+  end
+
+  defp searched_linked(answers) do
+    done = for {name, {:ok, _found}} <- answers, do: name
+
+    rest =
+      Enum.map(answers, fn
+        {_name, {:ok, %{left: 0}}} ->
+          nil
+
+        {name, {:ok, %{left: 1}}} ->
+          "One conversation on #{name} was not finished."
+
+        {name, {:ok, %{left: n}}} ->
+          "#{n} conversations on #{name} were not finished."
+
+        {name, {:error, :updating}} ->
+          "#{name} needs an update before its messages can be searched."
+
+        {name, {:error, :offline}} ->
+          "#{name} is out of reach, so its messages were not searched."
+
+        {name, {:error, _reason}} ->
+          "Messages on #{name} could not be searched."
+      end)
+
+    also = if done != [], do: "Also on #{Enum.join(done, ", ")}."
+    [also | rest] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
   end
 
   # A hit is named as the rail names its thread, with the agent before what it said.
   defp transcript_row(hit, query) do
-    agent = (hit.agent && hit.agent.name) || "Unknown agent"
-
-    name =
-      cond do
-        hit.worker && hit.worker.title -> hit.worker.title
-        hit.thread -> Ontic.Threads.label(hit.thread, agent)
-        true -> agent
-      end
-
-    said = hit.snippet |> String.replace(~r/\*\*|`/, "") |> Search.snippet(query)
+    {name, agent} = Transcripts.names(hit)
 
     %{
       label: name,
       path: hit.path,
       mark: transcript_mark(hit),
-      snippet: if(name == agent, do: said, else: [{agent <> ": ", false} | said]),
+      snippet: said(hit.snippet, name, agent, query),
       time: hit.at && Ontic.Stamp.stamp(hit.at)
     }
   end
+
+  defp linked_row(hit, query) do
+    %{
+      label: hit.name,
+      path: hit.path,
+      mark: hit.mark || :unknown,
+      instance: hit.instance,
+      snippet: said(hit.snippet, hit.name, hit.agent, query),
+      time: hit.at && Ontic.Stamp.stamp(hit.at)
+    }
+  end
+
+  defp said(snippet, name, agent, query) do
+    said = snippet |> String.replace(~r/\*\*|`/, "") |> Search.snippet(query) |> near()
+    if name == agent, do: said, else: [{agent <> ": ", false} | said]
+  end
+
+  # A row is short, so only the last words before the match stay.
+  defp near([{before, false} | [_match | _] = rest]) when byte_size(before) > 24 do
+    [_cut | words] = before |> String.slice(-24..-1//1) |> String.split(" ", parts: 2)
+    [{"…" <> List.first(words, ""), false} | rest]
+  end
+
+  defp near(parts), do: parts
 
   defp transcript_mark(%{worker: %Worker{} = worker}), do: Icon.mark_for(worker)
   defp transcript_mark(%{agent: %Agent{} = agent}), do: Icon.mark_for(agent)
@@ -624,6 +700,7 @@ defmodule OnticWeb.PaletteComponents do
          focus: :all,
          pending: [],
          results: %{},
+         notes: %{},
          signoff: nil,
          ctx: nil,
          expanded: MapSet.new()
@@ -635,12 +712,19 @@ defmodule OnticWeb.PaletteComponents do
   def update(assigns, socket) do
     socket =
       socket
-      |> assign(Map.drop(assigns, [:search, :group]))
+      |> assign(Map.drop(assigns, [:search, :group, :note]))
       |> start(assigns[:search])
       |> landed(assigns[:group])
+      |> noted(assigns[:note])
 
     {:ok, socket}
   end
+
+  # How far one search went, kept with the query it belongs to.
+  defp noted(%{assigns: %{query: query}} = socket, {query, task, note}),
+    do: update(socket, :notes, &Map.put(&1, task, note))
+
+  defp noted(socket, _none_or_stale), do: socket
 
   defp start(socket, nil), do: socket
 
@@ -658,6 +742,7 @@ defmodule OnticWeb.PaletteComponents do
       focus: focus,
       pending: tasks,
       results: %{},
+      notes: %{},
       expanded: MapSet.new(),
       ctx: nil,
       more_failed: false
@@ -835,11 +920,10 @@ defmodule OnticWeb.PaletteComponents do
               &label_hit?(&1, assigns.query)
             ),
         searching: searching(assigns.pending),
-        # Kept with its query, so a late one never stands under another search.
         searched_note:
-          case assigns[:searched] do
-            {query, note} when query == assigns.query -> note
-            _none -> nil
+          case for task <- [:transcripts, :linked], note = assigns[:notes][task], do: note do
+            [] -> nil
+            notes -> Enum.join(notes, " ")
           end
       )
 
@@ -1244,7 +1328,11 @@ defmodule OnticWeb.PaletteComponents do
   defp searching([]), do: nil
 
   defp searching(pending),
-    do: if(:transcripts in pending, do: "Searching messages", else: "Searching")
+    do:
+      if(:transcripts in pending or :linked in pending,
+        do: "Searching messages",
+        else: "Searching"
+      )
 
   # The .Palette hook's filter, so No matches waits for a place or an
   # action too.
@@ -1485,7 +1573,11 @@ defmodule OnticWeb.PaletteComponents do
             <OnticWeb.ObjectComponents.ref_after ref={@row.ref} />
           </span>
           <span :if={@row[:detail]} class="block text-meta text-graphite">{@row.detail}</span>
-          <.snippet :if={@row[:snippet] not in [nil, []]} parts={@row.snippet} />
+          <.snippet
+            :if={@row[:snippet] not in [nil, []]}
+            parts={@row.snippet}
+            said={@row[:time] != nil}
+          />
           <span :if={@row[:worktree]} class="block">
             <OnticWeb.WorktreeComponents.badge name={@row.worktree} />
           </span>
@@ -1559,12 +1651,19 @@ defmodule OnticWeb.PaletteComponents do
   end
 
   # Line 2 of a row: the text with the query's words marked.
+  # What was said gets one more line, so the marked words show beside a name.
   attr :parts, :list, required: true
+  attr :said, :boolean, default: false
 
   defp snippet(assigns) do
     ~H"""
     <span class="mt-0.5 block min-w-0 text-meta whitespace-normal text-graphite">
-      <.marked parts={@parts} class="max-desk:line-clamp-2 desk:truncate" />
+      <.marked
+        parts={@parts}
+        class={
+          if(@said, do: "line-clamp-3 desk:line-clamp-2", else: "max-desk:line-clamp-2 desk:truncate")
+        }
+      />
     </span>
     """
   end

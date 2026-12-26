@@ -78,6 +78,7 @@ defmodule OnticWeb.AgentRouter do
     get "/projects/:slug", ReadController, :project
     get "/sessions/:id", ReadController, :session
     get "/tickets/:ref", ReadController, :ticket
+    get "/messages", ReadController, :messages, log: false
     post "/operator/approvals/:kind/:id", OperatorController, :approve
 
     # The owner's worker actions from another machine (ontic.workers.remote_operator).

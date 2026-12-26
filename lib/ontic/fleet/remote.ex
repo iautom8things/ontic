@@ -41,6 +41,8 @@ defmodule Ontic.Fleet.Remote do
 
   @decide_ms to_timeout(second: 5)
   @worker_operate_ms to_timeout(second: 35)
+  # A machine searches its messages for up to 4 seconds.
+  @messages_ms to_timeout(second: 6)
 
   @kinds ~w(draft tool_hold ask question decision_ask routine_proposal field_change
             cross_domain card report digest
@@ -1185,6 +1187,49 @@ defmodule Ontic.Fleet.Remote do
     }
   end
 
+  @doc """
+  What was said on `peer` in the last 30 days that holds `text`, under
+  `focus`: `GET /peer/v1/messages`. Each hit carries the thread's `name`,
+  its `agent`, `mark`, `snippet`, `at`, the machine as `instance` and the
+  `path` that opens it here at the match. `left` counts the conversations the
+  peer did not finish. A peer on an older release answers `:updating`.
+  """
+  @spec search_messages(map(), String.t(), OnticWeb.DomainFocus.focus()) ::
+          {:ok, %{hits: [map()], left: non_neg_integer()}} | {:error, term()}
+  def search_messages(peer, text, focus) do
+    params = [q: text, domains: Peer.snapshot_domains(focus)]
+    query = params |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> URI.encode_query()
+
+    with false <- down?(peer) && {:error, :offline},
+         {:ok, %{"hits" => hits} = found} <-
+           get(peer.name, "/peer/v1/messages?" <> query,
+             receive_timeout: @messages_ms,
+             retry: false
+           ) do
+      hits =
+        for %{"id" => id, "snippet" => snippet} = hit <- hits,
+            in_focus?(domain(peer, hit), focus) do
+          %{
+            instance: peer.name,
+            name: hit["name"] || id,
+            agent: hit["agent"] || hit["name"] || id,
+            mark: mark(hit["mark"]),
+            snippet: snippet,
+            at: time(hit["at"]),
+            path: hit_path(peer.name, hit) <> "?" <> URI.encode_query(find: text)
+          }
+        end
+
+      {:ok, %{hits: hits, left: found["left"] || 0}}
+    else
+      {:ok, _unknown} -> {:error, :updating}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp hit_path(instance, %{"place" => "session", "id" => id}), do: session_path(instance, id)
+  defp hit_path(instance, %{"id" => slug}), do: thread_path(instance, slug)
+
   defp unix(%DateTime{} = at), do: DateTime.to_unix(at)
   defp unix(_unknown), do: 0
 
@@ -1215,9 +1260,9 @@ defmodule Ontic.Fleet.Remote do
     )
   end
 
-  defp get(instance, path) do
+  defp get(instance, path, opts \\ []) do
     with {:ok, req} <- Peer.rpc(instance) do
-      req |> Req.get(url: path) |> answer()
+      req |> Req.get([url: path] ++ opts) |> answer()
     end
   end
 

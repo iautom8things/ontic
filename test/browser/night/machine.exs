@@ -315,6 +315,13 @@ if name == "laptop" do
   Seed.live!(payments, "Load test for the sale", "Run the load test until I say stop.")
 else
   Seed.past!(payments, "Payments lead", 1, talk.(4), root)
+
+  # Said long before its end, so finding it from the other machine reads back to it.
+  keep =
+    {"How long do we keep the backups?",
+     "Keep the nightly copies for ninety days, then only the monthly one."}
+
+  Seed.past!(payments, "Backup policy", 6, List.insert_at(talk.(60), 4, keep), root)
   Seed.live!(payments, "Restore test of the backup", "Restore the backup and compare the rows.")
 end
 

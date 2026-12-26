@@ -352,11 +352,14 @@ defmodule OnticWeb.ThreadLive do
   # so this machine's Triage PM and the remote host's are two threads and a patch
   # between them switches.
   @impl Phoenix.LiveView
-  def handle_params(%{"instance" => instance, "slug" => slug}, _uri, socket)
+  def handle_params(%{"instance" => instance, "slug" => slug} = params, _uri, socket)
       when socket.assigns.live_action == :remote_show do
-    if identity(socket) == {instance, slug},
-      do: {:noreply, socket},
-      else: {:noreply, socket |> close_local() |> Remote.close() |> Remote.open(instance, slug)}
+    socket =
+      if identity(socket) == {instance, slug},
+        do: socket,
+        else: socket |> close_local() |> Remote.close() |> Remote.open(instance, slug)
+
+    {:noreply, Remote.find(socket, params["find"])}
   end
 
   # The plain chat agent has no chat of its own: its link opens a New thread.

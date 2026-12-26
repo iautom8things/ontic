@@ -68,6 +68,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @limit 50
   @limit_max 200
+  # How many pages of @limit_max a search hit may read back to its message.
+  @find_pages 60
   @backoff [1_000, 2_000, 5_000, 15_000, 30_000]
 
   # The waiting items that stand in a thread where their call ran.
@@ -371,6 +373,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       cursor: nil,
       loaded: false,
       earlier: false,
+      find: nil,
       ref: nil,
       pid: nil,
       buffer: "",
@@ -400,6 +403,43 @@ defmodule OnticWeb.ThreadLive.Remote do
       socket |> connect() |> put_kept()
     else
       socket
+    end
+  end
+
+  @doc """
+  Lands on the newest message that holds `query`, where a search hit's
+  `?find=` points (ontic.web.threads.req.remote_find): in the newest page,
+  else in the first older one that has it.
+  """
+  @spec find(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
+  def find(socket, query) when is_binary(query) and query != "" do
+    socket = put(socket, find: %{query: String.trim(query), pages: @find_pages})
+
+    # An open thread starts again from its newest page.
+    if connected?(socket) and socket.assigns.remote.loaded,
+      do: stop_and_connect(socket),
+      else: socket
+  end
+
+  def find(socket, _none), do: socket
+
+  defp look(%{assigns: %{remote: %{find: nil}}} = socket, _entries), do: socket
+
+  defp look(%{assigns: %{remote: %{find: find, cursor: cursor}}} = socket, entries) do
+    said = String.downcase(find.query)
+    holds? = &(is_binary(&1[:text]) and String.contains?(String.downcase(&1.text), said))
+
+    case {entries |> Enum.reverse() |> Enum.find(holds?), cursor} do
+      {%{id: id}, _cursor} ->
+        socket
+        |> put(find: nil)
+        |> push_event("thread-find:reveal", %{id: "entry-" <> id, query: find.query})
+
+      {nil, "" <> _} when find.pages > 0 ->
+        socket |> put(find: %{find | pages: find.pages - 1}) |> earlier(@limit_max)
+
+      _not_there ->
+        socket |> put(find: nil) |> put_flash(:info, "Could not find that message here.")
     end
   end
 
@@ -573,6 +613,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> status(page)
     |> stream(:entries, entries, reset: true)
     |> put_kept()
+    |> look(entries)
   end
 
   defp on_event({"entries", %{"entries" => entries} = data}, socket) do
@@ -817,16 +858,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: {:noreply, action(socket, :switch, %{"effort" => level})}
 
   def handle_event("show_earlier", _params, %{assigns: %{remote: %{cursor: cursor}}} = socket)
-      when is_binary(cursor) do
-    %{instance: instance, slug: slug} = socket.assigns.remote
-
-    {:noreply,
-     socket
-     |> put(earlier: true)
-     |> start_async({:remote, :earlier, cursor}, fn ->
-       Fleet.get_thread(instance, slug, before: cursor, limit: @limit)
-     end)}
-  end
+      when is_binary(cursor),
+      do: {:noreply, earlier(socket, @limit)}
 
   def handle_event("inspect_tab", %{"tab" => "usage", "profile" => key}, socket) do
     socket =
@@ -866,6 +899,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp earlier(%{assigns: %{remote: remote}} = socket, limit) do
+    %{instance: instance, slug: slug, cursor: cursor} = remote
+
+    socket
+    |> put(earlier: true)
+    |> start_async({:remote, :earlier, cursor}, fn ->
+      Fleet.get_thread(instance, slug, before: cursor, limit: limit)
+    end)
+  end
 
   defp stop_and_connect(%{assigns: %{remote: remote}} = socket) do
     stop_stream(remote)
@@ -918,11 +961,11 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> Enum.reverse()
       |> Enum.reduce(socket, &stream_insert(&2, :entries, &1, at: 0))
 
-    {:noreply, put(socket, cursor: page["cursor"], earlier: false)}
+    {:noreply, socket |> put(cursor: page["cursor"], earlier: false) |> look(entries)}
   end
 
   def handle_async({:remote, :earlier, _cursor}, result, socket) do
-    socket = put(socket, earlier: false)
+    socket = put(socket, earlier: false, find: nil)
 
     case result do
       {:ok, {:ok, _stale}} ->
@@ -1254,6 +1297,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           </div>
         </div>
       </div>
+      <.reveal id="thread-find-reveal" on="thread-find:reveal" />
     </Layouts.app>
     """
   end
