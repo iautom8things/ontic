@@ -116,10 +116,11 @@ defmodule OnticWeb.RailDaysTest do
     assert recency.(row("past", 0, hours.(49)), []) == :older
     assert recency.(row("day", 1), hours: 12) == :older
     assert recency.(old, open: "old") == :inbox
+    # Every project starts pinned to the rail, so it keeps no PM in the inbox.
+    assert recency.(Map.put(old, :rail_pinned?, true), []) == :older
 
     for kept <- [
           %{pinned?: true},
-          %{rail_pinned?: true},
           %{unread?: true},
           %{count: 1},
           %{waiting: 1},

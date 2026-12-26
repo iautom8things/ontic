@@ -413,7 +413,13 @@ defmodule OnticWeb.ThreadHelpersTest do
 
     {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
     row = "#rail-working #thread-row-" <> hid
-    assert has_element?(view, "#rail-working #thread-row-triage-pm")
+    pm_row = "#rail-working #thread-row-triage-pm"
+
+    # Its parent's row counts it, and its own waits in the folded Running.
+    assert has_element?(view, pm_row <> " [data-delegated][data-tip='1 helper']", "1")
+    assert has_element?(view, "#rail-working-fold:not([open]) #thread-row-" <> hid)
+    view |> element("#rail-filter-all") |> render_click()
+    refute has_element?(view, pm_row <> " [data-delegated]")
     assert has_element?(view, row <> " [data-name]", "Claude Opus")
     refute has_element?(view, row <> " [data-meta]")
 

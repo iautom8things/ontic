@@ -319,6 +319,12 @@ defmodule Ontic.Harness.Models do
   defp word("gpt"), do: "GPT"
   defp word(word), do: String.capitalize(word)
 
+  @doc ~s(A model and the effort it was given, for a tooltip: "Claude Opus 5.5 · High", the model alone at its default effort, nil with no model.)
+  @spec with_effort(String.t() | nil, String.t() | atom() | nil) :: String.t() | nil
+  def with_effort(model, _effort) when model in [nil, ""], do: nil
+  def with_effort(model, nil), do: label(model)
+  def with_effort(model, effort), do: "#{label(model)} · #{effort_label(effort)}"
+
   @doc "How a harness reads: Claude, Codex, Antigravity or Grok."
   @spec name(harness()) :: String.t()
   def name(:claude), do: "Claude"

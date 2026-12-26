@@ -68,7 +68,7 @@ defmodule OnticWeb.ThreadsLiveTest do
            } = OnticWeb.Live.Shell.threads()
 
     assert has_element?(view, "#threads #thread-row-triage-pm[href='/chat/triage-pm']")
-    assert has_element?(view, "#threads-working h2", "Running")
+    assert has_element?(view, "#threads-working summary", "Running")
     assert has_element?(view, "#threads-working #thread-row-bw-9k1[href='/chat/bw-9k1']")
     refute has_element?(view, "#thread-row-worker")
     refute has_element?(view, "#thread-row-backfill-extractor")

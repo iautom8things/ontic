@@ -7,8 +7,8 @@ defmodule OnticWeb.ThreadsLive do
   Recent, and the folded Snoozed and Older lines, workers among the chats. All
   shows every thread by day, and Keep threads in place puts every row under its
   day, which More's switch moves here too. Each row is \`#thread-row-<slug>\`, with each
-  thread's live helpers right under it (\`OnticWeb.Rail.helper_rows/1\`, a
-  council as one row), the chief's under its row, and each PM's project
+  thread's live helpers counted on it, or under All right under it
+  (\`OnticWeb.Rail.helper_rows/1\`, a council as one row), and each PM's project
   threads that are not off under its row (\`OnticWeb.Rail.project_thread_rows/1\`). With no thread
   besides the chief's it reads "No other threads yet." A desktop-width page
   has the rail, so the list moves on to / (the .Wide hook asks once it
@@ -164,9 +164,6 @@ defmodule OnticWeb.ThreadsLive do
        |> sync_view_state()}
 
   def handle_info({:shell_rail_mode, _mode}, socket),
-    do: {:noreply, sync_view_state(socket)}
-
-  def handle_info({:rail_activity, _id, _word}, socket),
     do: {:noreply, sync_view_state(socket)}
 
   def handle_info({:host_load_changed, load}, socket),
@@ -368,6 +365,8 @@ defmodule OnticWeb.ThreadsLive do
 
   @impl Phoenix.LiveView
   def render(assigns) do
+    assigns = assign(assigns, :home, home(assigns))
+
     ~H"""
     <Layouts.app
       chief_pick={@chief_pick}
@@ -417,13 +416,10 @@ defmodule OnticWeb.ThreadsLive do
         <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts">
           <.thread_row
             id="threads-home"
-            row={Rail.home_row(OnticWeb.Nav.place(:home).label, @chief, if(@loaded?, do: @waiting))}
+            row={@home}
             link={[navigate: ~p"/"]}
           />
-          <OnticWeb.Rail.helper_rows
-            helpers={Map.get(@threads, "home", [])}
-            link={&[navigate: &1]}
-          />
+          <OnticWeb.Rail.helper_rows helpers={@home.helpers} link={&[navigate: &1]} />
           <div
             :if={@loaded? and @threads_loading?}
             id="threads-loading"
@@ -446,12 +442,20 @@ defmodule OnticWeb.ThreadsLive do
             rename={@rename}
             here={Rail.here_tag(@machines)}
           />
-          <.section
+          <section
             :if={not @threads_loading? and @list.working != nil}
-            section={@list.working}
-            rename={@rename}
-            here={Rail.here_tag(@machines)}
-          />
+            id="threads-working"
+            aria-label={@list.working.label}
+          >
+            <Rail.fold_section
+              id="threads-working"
+              label={@list.working.label}
+              count={@list.working.count}
+              remember="ontic:running"
+            >
+              <.rows section={@list.working} rename={@rename} here={Rail.here_tag(@machines)} />
+            </Rail.fold_section>
+          </section>
           <div
             :if={not @threads_loading? and (@list.days != [] or @list.more > 0)}
             id={"threads-" <> @list.key}
@@ -530,13 +534,29 @@ defmodule OnticWeb.ThreadsLive do
     <section id={@id || "threads-" <> @section.key} aria-label={@section.label} class="mt-3">
       <h2 class="mx-2.5 mb-1 text-meta leading-meta font-semibold text-graphite">
         {@section.label}
-        <span :if={@section[:count]} class="font-regular tabular-nums">{@section.count}</span>
       </h2>
-      <div :for={entry <- @section.entries} class="contents">
-        <Rail.entry entry={entry} link={&[navigate: &1]} rename={@rename} here={@here} />
-      </div>
-      <Rail.peer_thread_row :for={row <- @section.peers} row={row} />
+      <.rows section={@section} rename={@rename} here={@here} />
     </section>
     """
+  end
+
+  attr :section, :map, required: true
+  attr :rename, :map, required: true
+  attr :here, :string, default: nil
+
+  defp rows(assigns) do
+    ~H"""
+    <div :for={entry <- @section.entries} class="contents">
+      <Rail.entry entry={entry} link={&[navigate: &1]} rename={@rename} here={@here} />
+    </div>
+    <Rail.peer_thread_row :for={row <- @section.peers} row={row} />
+    """
+  end
+
+  defp home(assigns) do
+    OnticWeb.Nav.place(:home).label
+    |> Rail.home_row(assigns.chief, if(assigns.loaded?, do: assigns.waiting))
+    |> Map.put(:helpers, Map.get(assigns.threads, "home", []))
+    |> Rail.roll_up(assigns.view, nil)
   end
 end
