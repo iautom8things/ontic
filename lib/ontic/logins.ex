@@ -364,12 +364,18 @@ defmodule Ontic.Logins do
   @doc "The logins the linked machines' snapshots name. An older release names none."
   @spec linked([map()]) :: [login()]
   def linked(peers \\ Store.list()) do
-    for %{enabled: true, name: name, snapshot: %{"logins" => logins}} <- peers,
+    for %{enabled: true, name: name, snapshot: %{"logins" => logins}} = peer <- peers,
         is_list(logins),
         json <- logins,
         login = from_json(json, name),
-        do: login
+        do: %{login | mark: allowed(login.mark, peer)}
   end
+
+  # A machine linked for one domain marks nothing as the other.
+  defp allowed(%{domain: domain} = mark, %{allowed_domains: allowed}),
+    do: if(domain in allowed, do: mark)
+
+  defp allowed(_none, _peer), do: nil
 
   @doc "The login `machine` sent as `json`, or nil when it makes no sense."
   @spec from_json(term(), String.t()) :: login() | nil

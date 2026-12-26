@@ -36,7 +36,9 @@ defmodule Ontic.Domains.AccountMarksTest do
     mark = %{"domain" => domain, "at" => DateTime.add(DateTime.utc_now(), minutes, :minute)}
     login = %{"harness" => "claude", "profile" => "there", "key" => key, "mark" => mark}
     logins = [login |> Map.merge(more) |> Jason.encode!() |> Jason.decode!()]
-    Ontic.FleetStub.peer!("annex", %{status: :online, snapshot: %{"logins" => logins}})
+    both = [:work, :personal]
+    fields = %{status: :online, allowed_domains: both, snapshot: %{"logins" => logins}}
+    Ontic.FleetStub.peer!("annex", fields)
     AccountMarks.sync()
   end
 
@@ -80,6 +82,19 @@ defmodule Ontic.Domains.AccountMarksTest do
     assert told() == %{"acc" => :personal}
 
     annex!("acc", "nonsense", 20)
+    assert marked("mine") == :personal
+
+    # A machine linked for personal only cannot mark an account Work.
+    Ontic.Fleet.Store.update("annex", &%{&1 | allowed_domains: [:personal]})
+
+    work = %{
+      "domain" => "work",
+      "at" => DateTime.to_iso8601(DateTime.add(DateTime.utc_now(), 30, :minute))
+    }
+
+    login = %{"harness" => "claude", "profile" => "there", "key" => "acc", "mark" => work}
+    Ontic.Fleet.Store.update("annex", &%{&1 | snapshot: %{"logins" => [login]}})
+    AccountMarks.sync()
     assert marked("mine") == :personal
   end
 
