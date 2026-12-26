@@ -17,8 +17,7 @@ defmodule OnticWeb.UpdatesLive do
     snapshot = if connected?(socket), do: Updates.watch(), else: Updates.snapshot()
     machine = if connected?(socket), do: Updates.Machine.watch(), else: Updates.Machine.status()
 
-    {:ok,
-     socket |> assign(machine_update: machine, update_confirm: nil) |> put_snapshot(snapshot)}
+    {:ok, socket |> assign(:machine_update, machine) |> put_snapshot(snapshot)}
   end
 
   @impl Phoenix.LiveView
@@ -74,7 +73,6 @@ defmodule OnticWeb.UpdatesLive do
               id="machine-update"
               name={Ontic.Instances.name()}
               status={@machine_update}
-              confirm={@update_confirm}
               check
             />
           </section>

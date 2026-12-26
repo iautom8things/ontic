@@ -44,8 +44,9 @@ defmodule OnticWeb.Peer.OperatorController do
   answers `Ontic.Workers`'s answer, or 422 with its words.
 
   `POST /peer/v1/operator/updates` asks this machine's updater for one of the
-  owner's actions (ontic.web.shell.req.linked_updates): `ask` names it, and
-  `commit` the build an `approve` is about.
+  owner's actions (ontic.web.shell.req.linked_updates): `ask` names it,
+  `commit` the build an `approve` is about, and `hours` how long a `pause`
+  lasts, 0 until `resume`.
 
   GET /peer/v1/operator/threads lists the default chat and projects
   available to this peer. POST takes an optional project slug and returns
@@ -359,7 +360,7 @@ defmodule OnticWeb.Peer.OperatorController do
   ## Updates
 
   def update(conn, params) do
-    with action when action != nil <- Updater.action(params["ask"], params["commit"]),
+    with action when action != nil <- Updater.action(params),
          {:ok, status} <- Machine.run(action) do
       Logger.info("peer #{conn.assigns.peer_name} asked the updater for #{params["ask"]}")
       json(conn, status)

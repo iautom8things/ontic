@@ -10,6 +10,7 @@ defmodule OnticWeb.UpdateComponents do
   use OnticWeb, :html
 
   import OnticWeb.ShellComponents, only: [lamp: 1]
+  import OnticWeb.Components.Surfaces, only: [menu: 1]
   import Phoenix.LiveView, only: [put_flash: 3]
 
   alias Ontic.Fleet.Remote
@@ -17,13 +18,19 @@ defmodule OnticWeb.UpdateComponents do
   alias Ontic.Updates.{Machine, Updater}
 
   @shown_files 8
+  @pauses [
+    {"For 4 hours", 4},
+    {"For a day", 24},
+    {"For 3 days", 72},
+    {"For a week", 168},
+    {"Until I resume", 0}
+  ]
 
   attr :id, :string, required: true
   attr :name, :string, required: true, doc: "the machine"
   attr :status, :map, required: true, doc: "what `Ontic.Updates.Updater` says"
   attr :machine, :string, default: nil, doc: "a linked machine, nil for this one"
   attr :down, :boolean, default: false, doc: "it is out of reach, so its buttons are off"
-  attr :confirm, :any, default: nil, doc: "the machine whose Go back was tapped once"
   attr :check, :boolean, default: false, doc: "offers a look for a newer build"
 
   def update_row(assigns) do
@@ -33,7 +40,7 @@ defmodule OnticWeb.UpdateComponents do
       assign(assigns,
         kind: kind,
         word: word,
-        confirm: assigns.status.back != nil and assigns.confirm == (assigns.machine || :this),
+        pauses: @pauses,
         act: %{"phx-value-machine": assigns.machine, disabled: assigns.down}
       )
 
@@ -60,61 +67,78 @@ defmodule OnticWeb.UpdateComponents do
         id={@id <> "-files"}
         waiting={@status.waiting}
       />
-      <p :if={@confirm} id={@id <> "-confirm"} class="text-body-sm text-ink-2">
-        Ontic restarts on {Updater.name(@status.back)} and stays there until a newer build comes.
+      <p
+        :if={restart?(@status)}
+        id={@id <> "-restart-note"}
+        class="text-meta text-pretty text-graphite"
+      >
+        A restart now stops the running turns. They go on once Ontic is back.
       </p>
       <div class="flex flex-wrap items-center gap-2">
-        <%= if @confirm do %>
-          <.act id={@id <> "-back-yes"} {@act} ask="back" intent={:primary}>Go back</.act>
-          <.act id={@id <> "-back-no"} {@act} ask="back-cancel" intent={:tertiary}>Cancel</.act>
-        <% else %>
-          <.act
-            :if={approval?(@status)}
-            id={@id <> "-approve"}
-            {@act}
-            ask="approve"
-            intent={:primary}
-            phx-value-commit={@status.waiting.commit}
+        <.act
+          :if={approval?(@status)}
+          id={@id <> "-approve"}
+          {@act}
+          ask="approve"
+          intent={:primary}
+          phx-value-commit={@status.waiting.commit}
+        >
+          Approve
+        </.act>
+        <.act
+          :if={@status.work == nil and not approval?(@status)}
+          id={@id <> "-now"}
+          {@act}
+          ask="now"
+          intent={if(ready?(@status), do: :primary, else: :secondary)}
+        >
+          Update now
+        </.act>
+        <.act :if={restart?(@status)} id={@id <> "-restart"} {@act} ask="restart">
+          Restart now anyway
+        </.act>
+        <.act :if={@check and @status.work == nil} id={@id <> "-check"} {@act} ask="check">
+          Check for updates
+        </.act>
+        <.menu
+          :if={@status.automatic == :on and not @down}
+          id={@id <> "-pause"}
+          label="Pause automatic updates"
+          title
+          class="*:last:right-auto *:last:left-0"
+        >
+          <:trigger
+            label="Pause automatic updates"
+            chevron="hero-chevron-down-micro"
+            class="inline-flex min-h-(--o-hit) items-center gap-1.5 rounded-md border border-edge px-3 text-meta font-semibold hover:bg-hover aria-expanded:bg-hover desk:min-h-(--o-control-sm)"
           >
-            Approve
-          </.act>
-          <.act
-            :if={update_now?(@status)}
-            id={@id <> "-now"}
-            {@act}
-            ask="now"
-            intent={if(ready?(@status), do: :primary, else: :secondary)}
+            Pause
+          </:trigger>
+          <:item
+            :for={{words, hours} <- @pauses}
+            id={"#{@id}-pause-#{hours}"}
+            on_pick={
+              JS.push("machine-update", value: %{ask: "pause", hours: hours, machine: @machine})
+            }
           >
-            Update now
-          </.act>
-          <.act :if={@check and @status.work == nil} id={@id <> "-check"} {@act} ask="check">
-            Check for updates
-          </.act>
-          <.act
-            :if={@status.automatic == :on}
-            id={@id <> "-pause"}
-            {@act}
-            ask="pause"
-            intent={:tertiary}
-          >
-            Pause for a day
-          </.act>
-          <.act :if={@status.automatic == :paused} id={@id <> "-resume"} {@act} ask="resume">
-            Resume
-          </.act>
-          <.act :if={@status.automatic == :off} id={@id <> "-on"} {@act} ask="on" intent={:tertiary}>
-            Turn on automatic updates
-          </.act>
-          <.act
-            :if={@status.back && @status.work == nil}
-            id={@id <> "-back"}
-            {@act}
-            ask="back-ask"
-            intent={:tertiary}
-          >
-            Go back to {Updater.name(@status.back)}
-          </.act>
-        <% end %>
+            {words}
+          </:item>
+        </.menu>
+        <.act :if={@status.automatic == :paused} id={@id <> "-resume"} {@act} ask="resume">
+          Resume
+        </.act>
+        <.act :if={@status.automatic == :off} id={@id <> "-on"} {@act} ask="on" intent={:tertiary}>
+          Turn on automatic updates
+        </.act>
+        <.act
+          :if={@status.back && @status.work == nil}
+          id={@id <> "-back"}
+          {@act}
+          ask="back"
+          intent={:tertiary}
+        >
+          Go back to {Updater.name(@status.back)}
+        </.act>
       </div>
     </div>
     """
@@ -224,8 +248,9 @@ defmodule OnticWeb.UpdateComponents do
 
   defp ready?(status), do: match?(%{why: why} when why in [:ready, :quiet], status.waiting)
 
-  defp update_now?(status),
-    do: status.work == nil and status.automatic != :paused and not approval?(status)
+  # Only work that runs holds this one back.
+  defp restart?(%{work: work, waiting: waiting}),
+    do: work == :waiting or (work == nil and match?(%{why: :quiet}, waiting))
 
   defp state(%{work: :installing}), do: {"live", "Updating"}
   defp state(%{work: :checking}), do: {"live", "Checking"}
@@ -242,7 +267,11 @@ defmodule OnticWeb.UpdateComponents do
 
   defp waiting_line(%{work: :installing}), do: "Switching now. Ontic restarts."
   defp waiting_line(%{work: :checking}), do: "Looking for a newer build."
-  defp waiting_line(%{work: :waiting}), do: "The newest build goes in once Ontic is quiet."
+
+  defp waiting_line(%{work: :waiting, waiting: %{why: :quiet, text: text}}) when text != nil,
+    do: text
+
+  defp waiting_line(%{work: :waiting}), do: "Ontic switches once it is quiet."
   defp waiting_line(%{waiting: nil}), do: "Nothing"
 
   defp waiting_line(%{waiting: %{why: :approval} = waiting}),
@@ -266,16 +295,11 @@ defmodule OnticWeb.UpdateComponents do
 
   @doc """
   What a tap on a row does: asks the updater and says so in a flash. The page
-  keeps `:update_confirm` and draws the status that comes back on the topic.
+  draws the status that comes back on the topic.
   """
   @spec take(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
-  def take(socket, %{"ask" => "back-ask"} = params),
-    do: assign(socket, :update_confirm, params["machine"] || :this)
-
   def take(socket, params) do
-    socket = assign(socket, :update_confirm, nil)
-
-    with action when action != nil <- Updater.action(params["ask"], params["commit"]),
+    with action when action != nil <- Updater.action(params),
          {:ok, socket} <- ask(socket, params["machine"], action) do
       put_flash(socket, :info, done(action))
     else
@@ -296,7 +320,8 @@ defmodule OnticWeb.UpdateComponents do
   @doc "What the flash says once the updater took an action."
   @spec done(Updater.action()) :: String.t()
   def done({:approve, _commit}), do: "Approved. It goes in as soon as Ontic is quiet."
-  def done({:pause, _hours}), do: "Updates are paused for a day."
+  def done({:pause, _hours}), do: "Automatic updates are paused."
+  def done(:restart), do: "Ontic restarts now."
   def done(:now), do: "The newest build goes in as soon as Ontic is quiet."
   def done(:back), do: "Ontic goes back as soon as it is quiet."
   def done(:check), do: "Looking for a newer build."

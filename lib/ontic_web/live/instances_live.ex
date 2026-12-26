@@ -81,7 +81,6 @@ defmodule OnticWeb.InstancesLive do
         instance: Instances.local!(),
         local_build: Remote.local_build(),
         machine_update: if(loaded?, do: Ontic.Updates.Machine.watch()),
-        update_confirm: nil,
         local_workers: 0,
         local_flows: 0,
         peers: [],
@@ -811,7 +810,6 @@ defmodule OnticWeb.InstancesLive do
           instance={@instance}
           local_build={@local_build}
           update={@machine_update}
-          update_confirm={@update_confirm}
           local_workers={@local_workers}
           local_flows={@local_flows}
           host={@host}

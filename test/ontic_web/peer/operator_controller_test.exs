@@ -345,6 +345,7 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
       assert {403, _} = ask_updater("/updates", %{ask: "now"}, "personal-key")
       assert {422, _} = ask_updater("/updates", %{ask: "status"})
       assert {422, _} = ask_updater("/updates", %{ask: "approve", commit: "--now"})
+      assert {422, _} = ask_updater("/updates", %{ask: "pause", hours: "--now"})
 
       assert {409, %{"error" => text}} =
                ask_updater("/updates", %{ask: "approve", commit: String.duplicate("d", 40)})
@@ -355,7 +356,8 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
       assert {200, %{"runs" => %{"version" => "0.2.50"}}} =
                ask_updater("/updates", %{ask: "pause"})
 
-      assert UpdaterStub.asked(dir) == ["pause 24"]
+      assert {200, _} = ask_updater("/updates", %{ask: "pause", hours: 0})
+      assert UpdaterStub.asked(dir) == ["pause 24", "pause"]
     end
 
     @tag spec: ["ontic.attention.machine_updates", "ontic.web.shell.req.linked_updates"]
