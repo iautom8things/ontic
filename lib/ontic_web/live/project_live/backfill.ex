@@ -1074,6 +1074,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   defp host_word(%{status: :offline}), do: "Offline"
   defp host_word(%{status: :needs_update}), do: "Needs an update"
   defp host_word(%{status: :domain_excluded}), do: "Does not share this domain"
+  defp host_word(%{status: :one_way}), do: "This machine takes nothing from it"
   defp host_word(%{status: :repo_not_on_host}), do: "Repo not on this machine"
   defp host_word(%{status: :no_remote_key}), do: "Repo has no remote to match"
   defp host_word(%{status: :domain_mismatch}), do: "Repo is in the other domain"

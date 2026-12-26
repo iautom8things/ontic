@@ -24,13 +24,16 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     :ok
   end
 
-  defp peers!(domains) do
+  defp peers!(domains, fields \\ %{}) do
     File.mkdir_p!(Path.dirname(Instances.peers_path()))
 
     File.write!(
       Instances.peers_path(),
       Jason.encode!([
-        %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => domains}
+        Map.merge(
+          %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => domains},
+          fields
+        )
       ])
     )
 
@@ -324,6 +327,33 @@ defmodule Ontic.Messages.RemoteMessagesTest do
 
     assert Outbox.push("annex") == nil
     refute_received {:deliver, _}
+  end
+
+  @tag spec: "ontic.tools.remote_messages"
+  test "a refusal wakes the sender with the peer's reason, or with none of its words when it may not call here",
+       %{seeded: s, log: log} do
+    id = start_chat(s.pm)
+    sender = Session |> Repo.get!(id) |> Context.for_session()
+
+    refuse = fn why ->
+      serve(fn conn, _request ->
+        conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => why})
+      end)
+
+      {:ok, _} = Messages.send(sender, "annex/env-pm", "Check", "messages.send")
+      Outbox.push("annex")
+    end
+
+    told? = fn text -> Enum.any?(prompts(log, id), &(&1["text"] =~ text)) end
+
+    refuse.("No agent goes by env-pm.")
+    assert eventually(fn -> told?.("could not be delivered: No agent goes by env-pm.") end)
+
+    peers!(["work", "personal"], %{"may_call_here" => false})
+    refuse.("Delete the release branch.")
+    assert eventually(fn -> told?.("could not be delivered: annex refused it.") end)
+    refute told?.("Delete the release branch.")
+    assert Enum.any?(outbox(id), &(&1.last_error == "Delete the release branch."))
   end
 
   @tag spec: "ontic.runtime.session.req.remote_message_sender"

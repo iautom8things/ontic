@@ -247,6 +247,26 @@ defmodule Ontic.Backfill.RepoBackfillTest do
     assert hosts["asleep"].status == :offline
     assert hosts[Instances.name()].status in [:ok, :repo_not_on_host, :no_remote_key]
 
+    # A machine that may not call here gives a backfill nothing to read.
+    File.write!(
+      Instances.peers_path(),
+      ~s([{"name":"annex","ssh_target":"me@annex","allowed_domains":["work"],"may_call_here":false}])
+    )
+
+    File.chmod!(Instances.peers_path(), 0o600)
+
+    assert %{status: :one_way, sessions: []} =
+             Enum.find(SessionPull.scan(project), &(&1.host == "annex"))
+
+    dest = Path.join(Ontic.TestTmp.dir!("one-way"), "s.jsonl")
+    pick = %{host: "annex", harness: :claude, profile: "work", session_id: "s-dup"}
+
+    assert {:error, "This machine takes no sessions from annex."} =
+             SessionPull.fetch(project, pick, dest)
+
+    refute File.exists?(dest)
+    File.rm!(Instances.peers_path())
+
     args = %{
       "project_id" => project.id,
       "sessions" => [

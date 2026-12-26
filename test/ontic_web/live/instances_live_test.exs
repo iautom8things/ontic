@@ -257,16 +257,19 @@ defmodule OnticWeb.InstancesLiveTest do
       %{name: "annex-#{u}"}
     end
 
-    defp live_peer!(name, fields) do
+    defp live_peer!(name, fields, entry \\ %{}) do
       File.write!(
         Ontic.Instances.peers_path(),
         Jason.encode!([
-          %{
-            name: name,
-            ssh_target: "me@" <> name <> ".tailnet",
-            ssh_key_path: "/k",
-            allowed_domains: ["work"]
-          }
+          Map.merge(
+            %{
+              name: name,
+              ssh_target: "me@" <> name <> ".tailnet",
+              ssh_key_path: "/k",
+              allowed_domains: ["work"]
+            },
+            entry
+          )
         ])
       )
 
@@ -332,7 +335,21 @@ defmodule OnticWeb.InstancesLiveTest do
       refute has_element?(view, "#peer-instance-#{name}-follower", name)
 
       refute has_element?(view, "#peer-instance-#{name}-problem")
+      refute has_element?(view, "#peer-instance-#{name}-one-way")
       refute render(view) =~ ".tailnet"
+    end
+
+    @tag spec: "ontic.web.shell.req.instances_page"
+    test "a machine that may not call here says so on its row and in its drawer", %{
+      conn: conn,
+      name: name
+    } do
+      live_peer!(name, %{status: :online, snapshot: @snapshot}, %{may_call_here: false})
+      {:ok, view, _html} = live(conn, ~p"/instances?item=#{name}")
+      render_async(view)
+
+      assert has_element?(view, "#peer-instance-#{name}-one-way", "Can't call this machine")
+      assert has_element?(view, "#peer-sheet-one-way", "#{name} can't call this machine")
     end
   end
 

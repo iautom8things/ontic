@@ -115,6 +115,31 @@ defmodule OnticWeb.Peer.TruthTest do
   end
 
   @tag spec: "ontic.ontology.req.signed_truth"
+  test "facts are never asked of a machine that may not call here" do
+    FleetStub.use_stub!()
+    test = self()
+    project = Projects.get_by_slug("triage", as: :owner)
+    {public, _seed} = :crypto.generate_key(:eddsa, :ed25519)
+
+    FleetStub.online!("annex", %{}, fn conn ->
+      send(test, {:asked, conn.request_path})
+      Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    assert {:error, :unavailable} = TruthSnapshot.request("annex", project, public)
+    assert_received {:asked, "/peer/v1/projects/triage/truth"}
+
+    File.write!(
+      Instances.peers_path(),
+      ~s([{"name":"annex","ssh_target":"me@annex","allowed_domains":["work"],"may_call_here":false}])
+    )
+
+    File.chmod!(Instances.peers_path(), 0o600)
+    assert {:error, :unavailable} = TruthSnapshot.request("annex", project, public)
+    refute_received {:asked, _}
+  end
+
+  @tag spec: "ontic.ontology.req.signed_truth"
   test "a snapshot is scanned with no transaction open, and only the scanned bytes are issued" do
     FleetStub.use_stub!()
     project = Projects.get_by_slug("triage", as: :owner)

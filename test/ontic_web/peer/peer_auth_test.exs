@@ -59,6 +59,53 @@ defmodule OnticWeb.Peer.PeerAuthTest do
              |> json_response(200)
   end
 
+  defp peers!(json) do
+    File.write!(Ontic.Instances.peers_path(), json)
+    File.chmod!(Ontic.Instances.peers_path(), 0o600)
+  end
+
+  @tag spec: "ontic.access.req.peer_bearer"
+  test "a machine that may not call here is refused for every scope with the right key", %{
+    conn: conn
+  } do
+    FleetStub.write_key!("annex", "personal-key-for-tests", :agent_personal)
+
+    calls =
+      for(path <- @routes, do: {path, "operator-key-for-tests"}) ++
+        [
+          {"/peer/v1/outbox/pending", "operator-key-for-tests"},
+          {"/peer/v1/operator/threads", "operator-key-for-tests"},
+          {"/peer/v1/agent/threads", "agent-key-for-tests"},
+          {"/peer/v1/agent/workers/status", "personal-key-for-tests"}
+        ]
+
+    entry = ~s("name":"annex","ssh_target":"me@annex","allowed_domains":["work","personal"])
+
+    # The last two could hide the setting, so they let nobody through either.
+    for json <- [
+          ~s([{#{entry},"may_call_here":false}]),
+          ~s([{#{entry},"may_call_here":"no"}]),
+          ~s([{#{entry},"may_call_here":false)
+        ] do
+      peers!(json)
+
+      for {path, key} <- calls do
+        assert %{"error" => "wrong peer key"} =
+                 conn |> read(path, "annex", key) |> json_response(401)
+      end
+    end
+
+    peers!(~s([{#{entry}}]))
+
+    assert conn
+           |> read("/peer/v1/snapshot", "annex", "operator-key-for-tests")
+           |> json_response(200)
+
+    assert conn
+           |> read("/peer/v1/agent/threads", "annex", "agent-key-for-tests")
+           |> json_response(200)
+  end
+
   @tag spec: "ontic.access.req.peer_bearer"
   test "PeerAuth compares keys with secure_compare and never with ==" do
     source = File.read!("lib/ontic_web/peer/peer_auth.ex")

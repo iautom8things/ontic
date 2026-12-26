@@ -145,7 +145,8 @@ defmodule Ontic.Instances do
           remote_port: pos_integer(),
           ssh_key_path: String.t() | nil,
           allowed_domains: [:work | :personal],
-          enabled: boolean()
+          enabled: boolean(),
+          may_call_here: boolean()
         }
 
   @doc "Where the peer list lives: peers.json in the config directory."
@@ -155,10 +156,11 @@ defmodule Ontic.Instances do
   @doc """
   Reads the peer list at `path`: a JSON array of objects with `name`,
   `ssh_target`, `remote_port` (default 4849), `ssh_key_path`,
-  `allowed_domains` (work, personal or both) and `enabled` (default
-  true). A missing file is no peers. An entry with a bad field, a name
-  that repeats, or this machine's name is refused with the reason, and the
-  rest still load. A file other users can read loads with a warning.
+  `allowed_domains` (work, personal or both), `enabled` (default true) and
+  `may_call_here` (default true, `may_call_here?/1`). A missing file is no
+  peers. An entry with a bad field, a name that repeats, or this machine's
+  name is refused with the reason, and the rest still load. A file other
+  users can read loads with a warning.
   """
   @spec read_peers(Path.t()) ::
           {:ok, %{peers: [peer()], refused: [{String.t(), String.t()}]}} | {:error, String.t()}
@@ -224,7 +226,8 @@ defmodule Ontic.Instances do
          {:ok, port} <- remote_port(Map.get(entry, "remote_port", 4849)),
          {:ok, key_path} <- key_path(entry["ssh_key_path"]),
          {:ok, domains} <- allowed_domains(entry["allowed_domains"]),
-         {:ok, enabled} <- enabled(Map.get(entry, "enabled", true)) do
+         {:ok, enabled} <- flag("enabled", Map.get(entry, "enabled", true)),
+         {:ok, may_call_here} <- flag("may_call_here", Map.get(entry, "may_call_here", true)) do
       {:ok,
        %{
          name: name,
@@ -232,7 +235,8 @@ defmodule Ontic.Instances do
          remote_port: port,
          ssh_key_path: key_path,
          allowed_domains: domains,
-         enabled: enabled
+         enabled: enabled,
+         may_call_here: may_call_here
        }}
     end
   end
@@ -267,8 +271,8 @@ defmodule Ontic.Instances do
 
   defp allowed_domains(_other), do: {:error, "needs allowed_domains: work, personal or both"}
 
-  defp enabled(value) when is_boolean(value), do: {:ok, value}
-  defp enabled(_value), do: {:error, "needs enabled as true or false"}
+  defp flag(_field, value) when is_boolean(value), do: {:ok, value}
+  defp flag(field, _value), do: {:error, "needs #{field} as true or false"}
 
   defp warn_mode(path) do
     case File.stat(path) do
@@ -277,6 +281,29 @@ defmodule Ontic.Instances do
 
       _private_or_gone ->
         :ok
+    end
+  end
+
+  @doc """
+  Whether the machine `name` may call this one. False when its peers.json
+  entry says `"may_call_here": false`: this machine calls it and shows what
+  runs there, but refuses its calls and takes no messages, facts or sessions
+  from it. Reads the file each time, so an edit holds from the next request.
+  A machine the file does not list may call with its key. A file Ontic cannot
+  read, or an entry it refused, lets nobody through, since the setting may be
+  in the part it could not read.
+  """
+  @spec may_call_here?(String.t()) :: boolean()
+  def may_call_here?(name) do
+    case read_peers() do
+      {:ok, %{peers: peers, refused: refused}} ->
+        case Enum.find(peers, &(&1.name == name)) do
+          %{may_call_here: allowed?} -> allowed?
+          nil -> not List.keymember?(refused, name, 0)
+        end
+
+      {:error, _why} ->
+        false
     end
   end
 

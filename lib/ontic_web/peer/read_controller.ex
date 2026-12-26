@@ -859,7 +859,7 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   def project(conn, %{"slug" => slug}) do
-    case Projects.get_by_slug(slug) do
+    case Projects.get_by_slug(slug, as: :owner) do
       nil ->
         not_found(conn, "no project #{slug}")
 

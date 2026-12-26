@@ -61,7 +61,8 @@ defmodule Ontic.Ontology.TruthSnapshot do
   def request(peer, project, public) do
     url = "/peer/v1/projects/#{project.slug}/truth"
 
-    with {:ok, req} <- Peer.rpc(peer),
+    with true <- Ontic.Instances.may_call_here?(peer),
+         {:ok, req} <- Peer.rpc(peer),
          {:ok, %{status: 200, body: bytes}} when is_binary(bytes) <-
            Req.get(req, url: url, redirect: false, decode_body: false),
          {:ok, ids} <-

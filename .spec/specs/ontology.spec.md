@@ -121,7 +121,8 @@ decisions:
     their dependents stay local. A failed secret scan blocks sharing.
     A file export atomically renames an exclusive temporary file in the same
     directory and removes the temporary file if the rename fails.
-    Peers need an operator key, domain access and a project grant.
+    Peers need an operator key, domain access and a project grant. A receiver
+    asks nothing of a peer that may not call it (ontic.platform.peer_registry).
     Signing sorts nested object keys and unique withdrawal refs.
     Import verifies the pinned publisher key and scope before any writes.
     Import takes the shared owner lock before recording withdrawals or

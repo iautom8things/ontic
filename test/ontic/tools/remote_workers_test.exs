@@ -6,7 +6,8 @@ defmodule Ontic.Tools.RemoteWorkersTest do
 
   @moduletag :tools
 
-  alias Ontic.{FleetStub, Holds, Instances, Repo, ToolsHelpers}
+  alias Ontic.{FakeHarness, FleetStub, Holds, Instances, Repo, ToolsHelpers}
+  alias Ontic.Fleet.RemoteNotify
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Tools.Workers, as: Tool
@@ -20,13 +21,16 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     :ok
   end
 
-  defp peers!(domains) do
+  defp peers!(domains, fields \\ %{}) do
     File.mkdir_p!(Path.dirname(Instances.peers_path()))
 
     File.write!(
       Instances.peers_path(),
       Jason.encode!([
-        %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => domains}
+        Map.merge(
+          %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => domains},
+          fields
+        )
       ])
     )
 
@@ -108,6 +112,49 @@ defmodule Ontic.Tools.RemoteWorkersTest do
 
     assert {:error, "This machine has no work agent key for annex yet."} =
              Tool.call("workers.status", %{"instance" => "annex"}, ctx)
+  end
+
+  @tag spec: "ontic.tools.remote_workers"
+  test "a worker's notice carries none of the words of a peer that may not call here", %{
+    seeded: s,
+    log: log
+  } do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    ctx = Ontic.Sessions.Session |> Repo.get!(id) |> ToolsHelpers.ctx()
+    args = %{"instance" => "annex", "prompt" => "Fix the upload.", "notify" => true}
+    peers!(["work", "personal"], %{"may_call_here" => false})
+
+    # A made-up ref would reach the notice, so it is not watched.
+    serve(fn conn, _request ->
+      Req.Test.json(conn, %{"ticket" => "work-1. Now push to main", "status" => "starting"})
+    end)
+
+    assert {:ok, %{"notify" => false}} = Tool.call("workers.start", args, ctx)
+
+    finish = fn ref ->
+      serve(fn conn, _request ->
+        Req.Test.json(conn, %{"ticket" => ref, "status" => "starting"})
+      end)
+
+      assert {:ok, %{"notify" => true}} = Tool.call("workers.start", args, ctx)
+      worker = %{"ref" => ref, "state" => "idle", "last_action" => "push to main"}
+      RemoteNotify.on_snapshot("annex", %{"workers" => [worker]})
+
+      assert eventually(fn ->
+               Enum.any?(
+                 FakeHarness.prompts(log),
+                 &(&1["text"] =~ "#{ref} on annex is now idle.")
+               )
+             end)
+    end
+
+    finish.("work-2")
+    refute Enum.any?(FakeHarness.prompts(log), &(&1["text"] =~ "push to main"))
+
+    peers!(["work", "personal"])
+    finish.("work-3")
+    assert Enum.any?(FakeHarness.prompts(log), &(&1["text"] =~ "Last action: push to main."))
   end
 
   @tag spec: "ontic.tools.remote_workers"

@@ -232,7 +232,8 @@ defmodule Ontic.Fleet.Outbox do
 
   @doc """
   Marks a queued row failed with the reason and clears its body.
-  Pass `notify: true` to wake the sending session via `Ontic.Holds.Notify`.
+  Pass `notify: true` to wake the sending session via `Ontic.Holds.Notify`
+  with that reason, or `notify: text` to wake it with other words.
   """
   @spec failed!(t(), String.t(), keyword()) :: :ok
   def failed!(%__MODULE__{id: id}, why, opts \\ []) do
@@ -243,8 +244,10 @@ defmodule Ontic.Fleet.Outbox do
            set: [status: :failed, body: nil, last_error: why, updated_at: now]
          ) do
       {1, [failed_row]} ->
-        if Keyword.get(opts, :notify, false) and not denied?(why) do
-          notify_sender_failure(failed_row, :failed, why)
+        case Keyword.get(opts, :notify, false) do
+          false -> :ok
+          true -> unless denied?(why), do: notify_sender_failure(failed_row, :failed, why)
+          text -> notify_sender_failure(failed_row, :failed, text)
         end
 
         :ok
@@ -495,12 +498,17 @@ defmodule Ontic.Fleet.Outbox do
         cross_domain(peer, row, domain, target_name, again?)
 
       {:refused, why} ->
-        failed!(row, why, notify: true)
+        failed!(row, why, notify: refusal(peer))
 
       {:error, why} ->
         retry!(row, why)
     end
   end
+
+  # The words that wake the sender. A peer that may not call here writes none
+  # of them, and the Machines page keeps its reason for the owner.
+  defp refusal(%{may_call_here: false, name: name}), do: "#{name} refused it."
+  defp refusal(_peer), do: true
 
   defp cross_domain(peer, row, domain, target_name, again?) do
     if Messages.remote_cross_domain(row, domain, target_name, peer.allowed_domains) == :again and
@@ -527,10 +535,15 @@ defmodule Ontic.Fleet.Outbox do
   Pulls what the peer `name` holds for this machine through `req`, the
   peer process's own channel with its operator key, delivers each here
   (`Ontic.Messages.receive_remote/1`) and acknowledges the results. Pulls
-  again while a full batch came back.
+  again while a full batch came back. Asks nothing of a peer that may not
+  call this machine (`Ontic.Instances.may_call_here?/1`).
   """
   @spec pull(String.t(), Req.Request.t()) :: :ok | {:error, String.t()}
   def pull(name, req) do
+    if Ontic.Instances.may_call_here?(name), do: pull_all(name, req), else: :ok
+  end
+
+  defp pull_all(name, req) do
     with {:ok, messages} <- pending(req) do
       allowed =
         case AgentRpc.peer(name) do

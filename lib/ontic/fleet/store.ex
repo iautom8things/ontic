@@ -36,6 +36,7 @@ defmodule Ontic.Fleet.Store do
           required(:enabled) => boolean(),
           required(:status) => status(),
           required(:last_seen_at) => DateTime.t() | nil,
+          optional(:may_call_here) => boolean(),
           optional(:instance_id) => Ecto.UUID.t() | nil,
           optional(:snapshot) => map() | nil,
           optional(:error) => String.t() | nil,

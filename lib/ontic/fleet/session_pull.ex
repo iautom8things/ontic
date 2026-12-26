@@ -18,8 +18,11 @@ defmodule Ontic.Fleet.SessionPull do
   `scan/1` answers one row per host, this one first, each with a status:
   `:ok`, `:offline`, `:needs_update` (its snapshot does not advertise
   `backfill_sessions`, or it has no such route), `:domain_excluded` (its
-  peers.json entry does not allow the project's domain), `:busy`,
-  `:repo_not_on_host`, `:no_remote_key`, `:domain_mismatch` or `:error`.
+  peers.json entry does not allow the project's domain), `:one_way` (its
+  entry says it may not call this machine,
+  `Ontic.Instances.may_call_here?/1`, so no backfill here reads what it
+  wrote), `:busy`, `:repo_not_on_host`, `:no_remote_key`,
+  `:domain_mismatch` or `:error`.
 
   `fetch/4` streams one session into a staging file, stops past 512 MiB,
   and checks the bytes against the `x-ontic-sha256` the peer sent. For a
@@ -80,6 +83,9 @@ defmodule Ontic.Fleet.SessionPull do
     cond do
       project.domain not in peer.allowed_domains ->
         row(peer.name, :domain_excluded, nil)
+
+      not Ontic.Instances.may_call_here?(peer.name) ->
+        row(peer.name, :one_way, nil)
 
       peer.status != :online ->
         row(peer.name, :offline, nil)
@@ -216,7 +222,8 @@ defmodule Ontic.Fleet.SessionPull do
         harness -> Map.put(body, "harness", Atom.to_string(harness))
       end
 
-    with {:ok, req} <- offline(Peer.stream(session.host)),
+    with :ok <- takes_from(session.host),
+         {:ok, req} <- offline(Peer.stream(session.host)),
          {:ok, io} <- open(dest) do
       result =
         try do
@@ -233,6 +240,12 @@ defmodule Ontic.Fleet.SessionPull do
 
       if match?({:ok, _}, result), do: result, else: tap(result, fn _ -> File.rm(dest) end)
     end
+  end
+
+  defp takes_from(host) do
+    if Ontic.Instances.may_call_here?(host),
+      do: :ok,
+      else: {:error, "This machine takes no sessions from #{host}."}
   end
 
   defp offline({:ok, req}), do: {:ok, req}
