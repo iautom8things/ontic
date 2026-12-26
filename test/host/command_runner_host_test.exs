@@ -5,6 +5,7 @@ defmodule Ontic.Host.CommandRunnerHostTest do
   # few seconds. Every rule of the shell text runs under sh and under dash.
   use ExUnit.Case, async: true
 
+  alias Ontic.CommandPeer
   alias Ontic.CommandRoutines.{Environment, Exec, Log, Run, Runner}
   alias Ontic.Runtime.Reaper
 
@@ -476,31 +477,7 @@ defmodule Ontic.Host.CommandRunnerHostTest do
   end
 
   describe "a BEAM that is killed" do
-    # A BEAM with erlexec and Ontic's code and configuration. A command needs no more.
-    defp peer!(opts \\ []) do
-      paths = Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
-      {:ok, peer, _node} = :peer.start(%{connection: :standard_io, args: paths})
-
-      for app <- [:elixir, :erlexec],
-          do: {:ok, _apps} = :peer.call(peer, :application, :ensure_all_started, [app])
-
-      env = [
-        {Ontic.Paths, Application.fetch_env!(:ontic, Ontic.Paths)},
-        {Ontic.CommandRoutines, [exec: Exec, runner: Keyword.merge(@quick, opts)]},
-        {:start_background, true}
-      ]
-
-      :ok = :peer.call(peer, Application, :put_all_env, [[ontic: env]])
-      peer
-    end
-
-    defp exec(peer, function, args), do: :peer.call(peer, Exec, function, args, 30_000)
-
-    defp kill_beam!(peer) do
-      beam = peer |> :peer.call(:os, :getpid, []) |> to_string()
-      {_out, 0} = signal("KILL", beam)
-      await(fn -> not alive?(beam) end)
-    end
+    defp peer!(opts \\ []), do: CommandPeer.start!(Keyword.merge(@quick, opts))
 
     @tag spec: "ontic.command_routines.req.survives"
     test "leaves its command running, and the next one follows the same pid to its one end" do
@@ -510,18 +487,18 @@ defmodule Ontic.Host.CommandRunnerHostTest do
       env = Environment.build(run, dir(run), nil)
 
       first = peer!()
-      assert {:ok, _group} = exec(first, :launch, [run, env])
+      assert {:ok, _group} = CommandPeer.exec(first, :launch, [run, env])
       child = child!(run)
-      assert %{file: {:running, pid}, process: :alive} = exec(first, :look, [run])
-      kill_beam!(first)
+      assert %{file: {:running, pid}, process: :alive} = CommandPeer.exec(first, :look, [run])
+      CommandPeer.kill!(first)
 
       second = peer!()
-      assert %{file: {:running, ^pid}, process: :alive} = exec(second, :look, [run])
+      assert %{file: {:running, ^pid}, process: :alive} = CommandPeer.exec(second, :look, [run])
       assert alive?(child)
       # A look from before the kill can make the next Ontic launch once more.
-      assert {:ok, _group} = exec(second, :launch, [run, env])
+      assert {:ok, _group} = CommandPeer.exec(second, :launch, [run, env])
 
-      assert ended!(run, &exec(second, :look, [&1])) == {:exit, 6}
+      assert ended!(run, &CommandPeer.exec(second, :look, [&1])) == {:exit, 6}
       :peer.stop(second)
       assert printed(run) =~ ~r/\Achild #{child}\n(step \d\n){7}step 8\z/
       assert [_one] = states(run)
@@ -531,9 +508,12 @@ defmodule Ontic.Host.CommandRunnerHostTest do
     test "takes neither the limit nor the clean-up along" do
       run = run!("sleep 60 & echo child $!; wait")
       first = peer!(limit: 4)
-      assert {:ok, _group} = exec(first, :launch, [run, Environment.build(run, dir(run), nil)])
+
+      assert {:ok, _group} =
+               CommandPeer.exec(first, :launch, [run, Environment.build(run, dir(run), nil)])
+
       child = child!(run)
-      kill_beam!(first)
+      CommandPeer.kill!(first)
       assert {:limit, _code} = ended!(run)
       refute alive?(child)
     end

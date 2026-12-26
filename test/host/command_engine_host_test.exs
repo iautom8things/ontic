@@ -3,23 +3,27 @@ defmodule Ontic.Host.CommandEngineHostTest do
   # and the database. The runner alone is in command_runner_host_test.exs.
   use Ontic.DataCase, async: true
 
-  alias Ontic.{CommandRoutines, CommandWorld}
-  alias Ontic.CommandRoutines.{Exec, Reconcile, Run}
+  alias Ontic.{CommandPeer, CommandRoutines, CommandWorld}
+  alias Ontic.CommandRoutines.{Environment, Exec, Reconcile, Run, Runs}
 
   @moduletag :host
   @moduletag timeout: 60_000
 
+  @runner [tick: 1, grace: 3, last: 1]
+
   setup do
     Ontic.TestEnv.put(:start_background, true)
-    runner = [tick: 1, grace: 3, last: 1]
-    Ontic.TestEnv.put(Ontic.CommandRoutines, exec: Exec, runner: runner)
+    Ontic.TestEnv.put(Ontic.CommandRoutines, exec: Exec, runner: @runner)
   end
 
   defp start!(script) do
     attrs = %{"name" => "Steps", "script" => script, "folder" => "/", "domain" => "work"}
     {:ok, routine} = CommandRoutines.create(attrs)
     {:ok, run} = CommandRoutines.run_now(routine, :owner)
+    clean_up(run)
+  end
 
+  defp clean_up(run) do
     on_exit(fn ->
       with %{file: {:running, pid}} <- Exec.look(run), do: Exec.ask_stop(pid)
     end)
@@ -56,6 +60,38 @@ defmodule Ontic.Host.CommandEngineHostTest do
     assert %{pid: ^pid, restarts: 1, exit_code: 0, attempt: 1, last_line: "step 4"} = ended
     assert String.trim(ended.result) == "Four steps done"
     assert ended.environment == ""
+  end
+
+  @tag spec: "ontic.command_routines.req.survives"
+  test "a run outlives the Ontic that started it, and the next one records its one end" do
+    # The first Ontic claims the launch, starts the command, saves its pid and is killed.
+    Ontic.TestEnv.put(:start_background, false)
+    run = start!("for n in 1 2 3 4 5; do echo step $n; sleep 1; done; exit 6")
+    {:ok, run} = Runs.claim(run, Exec.boot_id())
+    first = CommandPeer.start!(@runner)
+    env = Environment.build(run, Exec.dir(run.id, 1), nil)
+    assert {:ok, _group} = CommandPeer.exec(first, :launch, [run, env])
+    pid = runner!(first, run)
+    {:ok, _run} = Runs.follow(run, pid, CommandPeer.exec(first, :group, [pid]))
+    CommandPeer.kill!(first)
+
+    Ontic.TestEnv.put(:start_background, true)
+    assert Reconcile.boot(before: DateTime.utc_now()) == :ok
+    ended = await(run, :failed)
+    assert %{pid: ^pid, restarts: 1, attempt: 1, exit_code: 6, last_line: "step 5"} = ended
+
+    # Nothing of a later boot changes it or starts another.
+    assert Reconcile.boot(before: DateTime.utc_now()) == :ok
+    assert CommandWorld.keeper(run.id) == nil
+    assert CommandRoutines.runs(run.routine_id) == [ended]
+    assert %{failed_runs: 1} = CommandRoutines.get(run.routine_id)
+  end
+
+  defp runner!(peer, run, tries \\ 100) do
+    case CommandPeer.exec(peer, :look, [run]) do
+      %{file: {:running, pid}, process: :alive} -> pid
+      _not_yet when tries > 0 -> receive(after: (100 -> runner!(peer, run, tries - 1)))
+    end
   end
 
   @tag spec: "ontic.command_routines.req.stop"
