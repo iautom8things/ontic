@@ -2,8 +2,10 @@
 
 Every push to main whose tests pass on both databases is published as a
 prerelease. Its version is 0.2 and the number of commits on main. No one can
-change it later. The newest 30 stay. There is a build for Apple silicon on
-SQLite and one for Linux on ARM on Postgres.
+change it later. The newest 30 stay. There is a build for Apple silicon and one
+for Linux on Intel on SQLite, and one for Linux on ARM on Postgres. The build for
+Intel Macs is on SQLite too. It takes longer, so it follows in a release of its
+own, whose tag ends in `-darwin-x86_64`.
 
 ```sh
 bin/ontic-fetch --database postgres --installed "$running"

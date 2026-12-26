@@ -1,0 +1,52 @@
+name: Intel Mac build
+# The Intel Mac runner is slow, and the other builds must not wait for it. A published release cannot
+# take another file later, so this build gets a release of its own.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# One runs and the newest one waits.
+concurrency:
+  group: nightly-intel
+
+jobs:
+  tested:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Wait until the tests of this commit passed
+        run: |
+          until [ "${state:-}" = completed ]; do
+            sleep 20
+            state=$(gh run list --workflow ci.yml --event push --commit "$GITHUB_SHA" --limit 1 --json status --jq '.[].status') || true
+          done
+          test "$(gh run list --workflow ci.yml --event push --commit "$GITHUB_SHA" --limit 1 --json conclusion --jq '.[].conclusion')" = success
+
+  pack:
+    needs: tested
+    permissions: {}
+    uses: ./.github/workflows/pack.yml
+    with:
+      target: darwin-x86_64
+      database: sqlite
+      runner: macos-15-intel
+      line: "0.2"
+
+  publish:
+    needs: pack
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/nightly.yml
+    with:
+      line: "0.2"
+      only: darwin-x86_64

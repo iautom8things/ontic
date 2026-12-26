@@ -222,8 +222,8 @@ inputs, toolchain, epoch and disposable RSA key. It compares the hashes of
 both archive pairs. The release cookie is fixed because rel/env.sh.eex
 disables Erlang distribution. Never enable distribution with this cookie.
 
-The verifier boots with a fresh home and no Postgres tools on PATH. It tests a synthetic CLI and an absent CLI. REQUIRE_BROWSER=1 makes a missing
-Chromium fatal. Each native runner must capture a PNG through Ontic.Parts.Snap.
+The verifier boots with a fresh home and no Postgres tools on PATH. It tests a synthetic CLI and an absent CLI. REQUIRE_BROWSER=1 also
+captures a PNG through Ontic.Parts.Snap, and a missing Chromium is fatal then. Each native runner must pass that.
 
 To package once, run `MIX_ENV=prod mix release`, then
 `bin/ontic-release --database sqlite --key PRIVATE.pem --release _build/sqlite/prod/rel/ontic --out DIR`.

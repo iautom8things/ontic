@@ -145,6 +145,16 @@ class FetchTests(unittest.TestCase):
         self.releases = [self.release("0.2.43", NAME.replace("sqlite", "postgres"))]
         self.refused("No published build for linux-arm64 on sqlite")
 
+    def test_takes_the_intel_mac_build_only_from_its_own_workflow(self):
+        self.subject = NAME.replace("linux-arm64", "darwin-x86_64")
+        self.releases.append(self.release("0.2.43-darwin-x86_64", self.subject))
+        with patch.object(fetcher, "this_platform", return_value="darwin-x86_64"):
+            self.refused("The proof says buildConfigURI")
+            self.certificate["buildConfigURI"] = fetcher.INTEL_MAC_CALLER
+            self.assertEqual(self.fetch().name, self.subject.removesuffix(".tar.gz"))
+        self.subject = NAME
+        self.refused("The proof says buildConfigURI")
+
     def test_refuses_a_build_that_is_not_newer(self):
         for build in (43, 44):
             self.refused("is the newest", fetcher.NothingNewer, installed=self.installed(build))
