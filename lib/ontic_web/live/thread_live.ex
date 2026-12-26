@@ -11602,7 +11602,7 @@ defmodule OnticWeb.ThreadLive do
             const rows = this.el.querySelector("#entries").children
             const from = rows[0]?.id + rows[1]?.id
             this.setReady(false)
-            if (btn && from === this.seekFrom) return
+            if (btn && (btn.disabled || from === this.seekFrom)) return
             if (!btn || this.savedRow(this.seeking) || this.pages >= this.seeking.pages) return this.stopSeek()
             this.seekFrom = from
             this.markEarlierBusy(btn)
