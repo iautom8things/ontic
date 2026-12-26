@@ -8,6 +8,7 @@ defmodule Ontic.CommandRoutines.Slots do
   alias Ontic.CommandRoutines
   alias Ontic.CommandRoutines.{Keeper, Routine, Run, Runs}
   alias Ontic.Jobs.CommandTick
+  alias Ontic.Projects.LeadRecord
   alias Ontic.Repo
   alias Ontic.Schedules.{Cadence, Reconcile}
 
@@ -33,7 +34,8 @@ defmodule Ontic.CommandRoutines.Slots do
   Takes the `slot` of routine `id` at `now`. In one transaction the routine moves to
   its next slot and gets that tick, and this slot becomes one run. While another run
   is open it adds to that one's count. A slot over two hours late becomes a closed
-  run that says so. A routine that was moved, paused or deleted takes nothing.
+  run that says so. A routine that was moved, paused or deleted takes nothing, and
+  neither does one whose project another machine leads.
   """
   @spec claim(String.t(), DateTime.t(), DateTime.t()) ::
           {:started | :passed | :missed, Run.t()} | :not_due
@@ -41,7 +43,12 @@ defmodule Ontic.CommandRoutines.Slots do
     {:ok, result} =
       Repo.transaction(fn ->
         routine = Runs.lock(id)
-        if due?(routine, slot), do: take!(routine, slot, now), else: :not_due
+
+        cond do
+          not due?(routine, slot) -> :not_due
+          led_elsewhere?(routine) -> pass!(routine, slot, now)
+          true -> take!(routine, slot, now)
+        end
       end)
 
     with {what, run} <- result, do: announce(what, run)
@@ -52,6 +59,14 @@ defmodule Ontic.CommandRoutines.Slots do
     do: DateTime.compare(at, slot) == :eq
 
   defp due?(_routine, _slot), do: false
+
+  defp led_elsewhere?(routine),
+    do: !!LeadRecord.paused_by(routine.project_id, routine.inserted_at)
+
+  defp pass!(routine, slot, now) do
+    advance!(routine, Enum.max([slot, now], DateTime))
+    :not_due
+  end
 
   # Oban can run a tick a moment early, and the next slot must not be the same one.
   defp take!(routine, slot, now) do

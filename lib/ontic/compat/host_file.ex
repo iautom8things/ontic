@@ -68,6 +68,7 @@ defmodule Ontic.Compat.HostFile do
     registry: :string,
     diagnose: :string,
     boards: {:list, @place},
+    lead_records: :string,
     shim_dir: :string,
     repos: {:record, roots: {:list, :string}, domain_rules: {:list, @place}},
     profiles: {:list, {:tuple, harness: @harnesses, name: :string, domain: @domains}}

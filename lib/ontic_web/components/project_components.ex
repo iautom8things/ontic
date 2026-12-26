@@ -694,6 +694,66 @@ defmodule OnticWeb.ProjectComponents do
   end
 
   @doc """
+  Which machine leads the project (`Ontic.Projects.LeadRecord`), and Move lead here.
+  A host with no lead records draws nothing.
+  """
+  attr :place, :any, required: true, doc: "from LeadRecord.place/1"
+  attr :error, :string, default: nil
+  attr :moving, :boolean, default: false
+
+  def lead_place(assigns) do
+    ~H"""
+    <section
+      :if={@place != :off}
+      id="lead-place"
+      class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-body-sm text-ink-2"
+    >
+      <div class="min-w-0 max-w-(--o-measure) grow basis-56 text-pretty wrap-anywhere">
+        <%= case @place do %>
+          <% :none -> %>
+            <p>No machine is set as this project's lead yet. Another machine may have one too.</p>
+          <% {:here, record} -> %>
+            <p>
+              Led on this machine since {Ontic.Stamp.stamp(record.at)}.
+              <span :if={record.from not in [nil, record.machine] and record.handovers == %{}}>
+                The handover from {record.from} is missing so far.
+              </span>
+            </p>
+          <% {:elsewhere, record} -> %>
+            <p>
+              <b class="font-semibold text-ink">Led on {record.machine}.</b>
+              You can still start work here. The lead on {record.machine} does not know about it.
+            </p>
+        <% end %>
+        <p :if={@error} id="lead-place-error" role="status" class="font-semibold text-ink">
+          {@error}
+        </p>
+      </div>
+      <.button
+        :if={match?({:elsewhere, %{url: url}} when is_binary(url), @place)}
+        id="lead-chat-elsewhere"
+        size="sm"
+        href={elem(@place, 1).url}
+        target="_blank"
+        rel="noopener"
+      >
+        Open chat on {elem(@place, 1).machine}
+      </.button>
+      <.button
+        :if={not match?({:here, _}, @place)}
+        id="move-lead"
+        type="button"
+        size="sm"
+        phx-click="move-lead"
+        disabled={@moving}
+      >
+        {if @moving, do: "Moving", else: "Move lead here"}
+      </.button>
+    </section>
+    """
+  end
+
+  @doc """
   The New thread popover: the harness and profile pairs the project's
   domain allows, each drawn as the thread's picker draws it. A pick opens
   the new thread, which starts its session with the first message.

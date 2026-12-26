@@ -421,6 +421,7 @@ defmodule Ontic.Runtime.Inbox do
   defp origin(:peer, %{via: "helpers.council" = via}), do: {nil, via}
   defp origin(:peer, %{via: "pm.handoff" = via}), do: {nil, via}
   defp origin(:peer, %{via: "schedules" = via}), do: {nil, via}
+  defp origin(:peer, %{via: "lead.move" = via}), do: {nil, via}
   defp origin(:peer, %{via: "command.routine" = via}), do: {nil, via}
   defp origin(:system, %{via: via}), do: {nil, via}
   defp origin(:owner, %{via: "pm.workspace"}), do: {nil, "pm.workspace"}
@@ -459,6 +460,9 @@ defmodule Ontic.Runtime.Inbox do
 
   defp stamp(:peer, id, body, %{via: "pm.handoff"}, _sender),
     do: {id, "[Ontic: PM handoff]\n\n" <> body}
+
+  defp stamp(:peer, id, body, %{via: "lead.move"}, _sender),
+    do: {id, "[Ontic: Which machine leads this project]\n\n" <> body}
 
   # A council's one message to its parent comes from no single session:
   # its header names every member it gathered (Ontic.Helpers).

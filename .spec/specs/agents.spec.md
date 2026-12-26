@@ -24,6 +24,7 @@ surface:
   - lib/ontic_web/live/agent_live/diff.ex
   - lib/ontic/agents.ex
   - lib/ontic/projects/lead.ex
+  - lib/ontic/projects/lead_record.ex
   - lib/ontic/agents/writing_rule.ex
   - lib/ontic_web/live/agent_live.ex
   - lib/ontic_web/components/agent_components.ex
@@ -96,6 +97,9 @@ decisions:
 - id: ontic.agents.project_lead
   priority: must
   statement: "`Ontic.Projects.Lead.ensure/3` answers a project's lead agent and, when the project has none, makes one in a single ledger change under a transaction lock on the project, so concurrent calls make one agent and the project's `lead_agent_id` names it. The new lead is a chat agent of the project, slug `<project slug>-pm` (numbered `-2`, `-3` when taken) and name `<project name> PM` within 60 characters, built from the `project-manager` template's current version (falling back to `Ontic.Projects.Lead.default_charter/0` and `Ontic.Projects.Lead.tools/0` when absent or when the slug belongs to anything except a projectless worker template on a profile allowed for projectless agents): it renders `{{project}}` (the project's name), `{{owner}}` (`Ontic.Identity.display_name()` when `identity.json` sets one, else `\"the owner\"`, via `Ontic.Identity.reference/0`) and `{{review_label}}` (`Ontic.Identity.board_label()`) in the template's instructions and takes the template's tool grants (by default `ontology.*`, `sources.*`, `bw.*`, `workers.*`, `status.*`, `projects.list`, `conversations.read`, `messages.*`, `helpers.*`, `thread.*`, `shared.*`, `watches.*` and `pr.*`, with no outbox tool) and `builtin_tools`. The runtime (`harness`, `model`, `profile`, `effort`) still comes from `Ontic.Domains.default_runtime/1` for the project's domain. On Home and Work-only hosts it runs free and a work project manager starts with the default work mcpd mounts (`slack`, `jira`, `sentry`, `datadog`, then the host's `HostDefaults.work_mounts/0`) and skills (`HostDefaults.work_skills/0`), filtered to mounts installed and permitted for its runtime profile and non-broken skills when `Ontic.HostCatalog` has scanned cleanly; a personal project manager starts with no mcpd mounts and no skills. On starter hosts it starts in ask mode with no mcpd mounts, no pinned skills and the same rendered charter (neutral because `{{owner}}` falls back to `\"the owner\"` and `{{review_label}}` resolves to `\"human\"`). `Ontic.Agents.insert_in_tx/3` writes it inside that change with the checks `create/2` runs. When the host has no allowed profile, the call answers `{:error, {:no_allowed_profile, domain}}` and writes nothing. The owner's call opens no pending item. After the change commits, and only for the owner, a repo project whose catalog entry has a bw board at the project's working folder, classified in the project's domain, gets that board added with `watch_on_home: false`; any other project adds no board."
+- id: ontic.agents.lead_record
+  priority: must
+  statement: "When host.json names a git repository as `lead_records`, `Ontic.Projects.LeadRecord` keeps there which machine leads a project, on the branch `lead/<repo key>`. A move is one push of a child of the commit that was read, so git takes only one of two moves made at the same moment, and a record that changed since the owner saw it moves nothing. Without the repository nothing moves and the last record that was read counts. Every five minutes, and never on a stage or a lane, a machine reads the records. One that finds another machine's name asks its lead once to stop planning and to write a handover file, sends that file unless it looks like it holds a secret, and pauses the lead's routines and chat watches from before the move. The new lead is told at once, whether or not the old machine is online, and gets the handover once when it arrives. Run now, new threads and workers started by hand still work on every machine. A host without the setting, and a project with no shared repository, have no record."
 - id: ontic.agents.seed_chief_of_staff
   priority: must
   statement: "Seeds create `chief-of-staff`: kind chat, no project, Claude on a personal profile, permission run_free, holding the status, projects and agents tool families, `shared.*`, `look.set_tokens` and the read-only `ontology.search` and `ontology.explain`. It is the only seeded agent that holds `look.set_tokens`. A chief still at the seeded v1 from before the ontology reads gains them as v2 at the next seed run. A seed run never rewrites an agent that exists, so the seeded permission reaches fresh installs only and an install's chief and Triage PM keep theirs."
@@ -408,6 +412,7 @@ decisions:
     - ontic.agents.seed_diagnose
     - ontic.agents.writing_rule
     - ontic.agents.project_lead
+    - ontic.agents.lead_record
     - ontic.agents.starter_activation
     - ontic.agents.blueprint_autonomy_loops
     - ontic.agents.archive_lifecycle
