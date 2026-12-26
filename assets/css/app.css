@@ -578,6 +578,12 @@ html[data-snapping] [data-snap-ui] * {
     -webkit-user-select: none;
     user-select: none;
   }
+  /* A ticket or an agent named in a sentence is part of it, so selecting the
+     sentence takes it along. */
+  #entries .md-prose :is(p, li, td, th) :is(a, button) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
 
   :is(a, button, [role="button"], [role="option"])[class~="hover:bg-hover"]:active,
   button[class~="not-disabled:hover:bg-hover"]:active:not(:disabled) {

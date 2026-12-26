@@ -300,6 +300,13 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
     Enum.filter(targets, &String.contains?(String.downcase(&1.label), q))
   end
 
+  # The whole message for the annotator, with where to read it.
+  defp comment_quote(ctx, thread, reference) do
+    where = thread && title(thread)
+    label = if where in [nil, ctx.label], do: ctx.label, else: "#{ctx.label} in #{where}"
+    Map.merge(quote_params(ctx), %{"kind" => "quote", "label" => label, "ref" => reference})
+  end
+
   @doc "What Ask in side chat puts in the composer: /btw and the message's gist."
   @spec side_prefill(String.t()) :: String.t()
   def side_prefill(text) do
@@ -381,6 +388,16 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         }
       >
         Quote in reply
+      </:item>
+      <:item
+        :if={@message?}
+        id="msg-ctx-comment"
+        icon="hero-pencil-square-mini"
+        on_pick={
+          JS.dispatch("ontic:snap", detail: %{quote: comment_quote(@ctx, @thread, @reference)})
+        }
+      >
+        Comment
       </:item>
       <:item
         :if={@message?}

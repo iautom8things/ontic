@@ -301,6 +301,75 @@ defmodule OnticWeb.PageSnapTest do
     end
   end
 
+  describe "a comment on words they selected" do
+    @describetag spec: "ontic.web.shell.req.selection_comment"
+
+    @words %{
+      "kind" => "quote",
+      "label" => "Pull requests",
+      "ref" => "/prs",
+      "body" => "Two checks fail"
+    }
+    @lines %{
+      "kind" => "diff_line",
+      "path" => "lib/a.ex",
+      "from" => 3,
+      "to" => 4,
+      "body" => "+one\n token"
+    }
+
+    defp comment(conn, chip, comment, status \\ 200) do
+      params = %{
+        "send" => "true",
+        "target" => "triage-pm",
+        "comment" => comment,
+        "chip" => Jason.encode!(chip)
+      }
+
+      conn |> post(~p"/snaps", params) |> json_response(status)
+    end
+
+    test "opens on the words with no composer to put them on", %{conn: conn, s: s} do
+      {:ok, view, _html} = live(conn, ~p"/chat/#{s.pm.slug}")
+      hook(view, "open", Map.merge(@open, %{"thread" => s.pm.slug, "quote" => @lines}))
+
+      assert has_element?(view, "#annotator-quote figcaption", "lib/a.ex:3-4")
+      assert has_element?(view, "#annotator-quote blockquote", "+one")
+      assert has_element?(view, "#annotator-stage[hidden]")
+      assert goes_to(view) == s.pm.slug
+      refute has_element?(view, "#annotator-attach")
+    end
+
+    test "sends the words, where they are and the comment", %{conn: conn, log: log} do
+      assert %{"error" => "Draw or write something first."} = comment(conn, @words, " ", 422)
+
+      assert %{"sent" => "Triage PM"} = comment(conn, @words, "Which two?")
+
+      assert prompt!(log, "Which two?")["text"] =~
+               "[Pull requests](/prs)\n> Two checks fail\n\nWhich two?"
+
+      assert %{"sent" => "Triage PM"} = comment(conn, @lines, "Rename this")
+      assert prompt!(log, "Rename this")["text"] =~ "`lib/a.ex:3-4`:\n```diff\n+one"
+    end
+
+    @tag :capture_log
+    test "keeps a secret out of the message, and sends nothing it could not check", %{
+      conn: conn,
+      log: log
+    } do
+      Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.FoundSecrets)
+      found = %{@words | "body" => "It prints ghp_" <> String.duplicate("a", 36)}
+      comment(conn, found, "Is this live?")
+      text = prompt!(log, "Is this live?")["text"]
+      assert text =~ "[redacted]"
+      refute text =~ "ghp_"
+
+      Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.UnfinishedSecrets)
+      assert %{"error" => words} = comment(conn, @words, "Not checked", 422)
+      assert words =~ "could not be checked"
+    end
+  end
+
   describe "the handoff to another thread" do
     @tag spec: "ontic.web.shell.req.page_snap_handoff"
     test "Diagnose opens with the picture, the page and their comment ready to send, running free",

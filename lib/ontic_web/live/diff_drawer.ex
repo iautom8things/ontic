@@ -1085,6 +1085,18 @@ defmodule OnticWeb.DiffDrawer do
       </.button>
       <.button
         :if={@chip.ok?}
+        id="diff-comment-send"
+        intent={:secondary}
+        size="sm"
+        phx-click={
+          JS.dispatch("ontic:snap", detail: %{quote: @chip.result})
+          |> JS.push("unpick", target: @myself)
+        }
+      >
+        <.icon name="hero-pencil-square-mini" class="size-4" /> Comment
+      </.button>
+      <.button
+        :if={@chip.ok?}
         id="diff-comment"
         size="sm"
         phx-click={

@@ -378,6 +378,8 @@ defmodule Ontic.PhoneProbes do
 
     input = %{"kind" => "html", "spec" => %{"title" => "Import settings", "html" => html}}
     at = "2026-12-09T06:00:00Z"
+    shown = Path.join(tmp, "batch.ex")
+    File.write!(shown, Enum.map_join(1..20, "", &"  wait_for(#{&1})\n"))
     intro = String.duplicate("Review the schedule before the next import.\n\n", 35)
 
     {id, pointer} =
@@ -393,7 +395,21 @@ defmodule Ontic.PhoneProbes do
           at
         ),
         result("settings", Jason.encode!(%{part_ref: "p-0123456789abcdef", source: nil}), at),
-        said("ready", "Try changing the batch size.", at)
+        said("ready", "Try changing the batch size.", at),
+        thinks_and_calls(
+          "file",
+          "Show the batch code",
+          "shown",
+          "mcp__ontic__thread_show_file",
+          %{"files" => [%{"path" => shown, "lines" => "11-14"}]},
+          at
+        ),
+        result(
+          "shown",
+          Jason.encode!(%{files: [%{path: shown, name: "lib/batch.ex", lines: "11-14"}]}),
+          at
+        ),
+        said("file-ready", "This is the part that waits.", at)
       ])
 
     ToolsHelpers.session!(seeds.pm, %{

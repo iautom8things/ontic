@@ -3481,6 +3481,7 @@ defmodule OnticWeb.ThreadComponents do
         %{
           id: id,
           name: file.name,
+          from: from,
           range: range_words(from, to, total),
           lang: Ontic.Tools.Thread.language(file.path),
           writer: writer,
@@ -3533,7 +3534,13 @@ defmodule OnticWeb.ThreadComponents do
 
   defp file_block(assigns) do
     ~H"""
-    <div id={@block.id} class="md-code" data-file data-long={@block.long?}>
+    <div
+      id={@block.id}
+      class="md-code"
+      data-file
+      data-from={@block.from}
+      data-long={@block.long?}
+    >
       <div class="md-code-bar layer-sticky">
         <span class="min-w-0 break-words">
           <span data-path class="font-mono text-ink-2">{@block.name}</span>
@@ -8187,8 +8194,8 @@ defmodule OnticWeb.ThreadComponents do
            nor an entry. The toasts stand above it from Layouts.app, on the
            top layer (Surfaces.toasts/1, dock :composer; docs/design/STYLE.md,
            Placement). --%>
-      <%!-- The band also runs the selection's Quote pill (.SelectionQuote),
-           cloned from the same template: the ask pill stays its first child. --%>
+      <%!-- The band also takes Quote from the selection's bar and opens a
+           message's menu (.SelectionQuote). --%>
       <div
         id="dock-band"
         phx-hook=".SelectionQuote"
@@ -8201,7 +8208,7 @@ defmodule OnticWeb.ThreadComponents do
           phx-update="ignore"
           class="hidden w-full justify-center pb-2 has-[button]:flex"
         >
-          <template><.ask_pill /><.selection_quote /></template>
+          <template><.ask_pill /></template>
         </div>
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".AskPill">
@@ -8282,7 +8289,6 @@ defmodule OnticWeb.ThreadComponents do
       </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".SelectionQuote">
         const MESSAGE = "#entries [data-entry=agent], #entries [data-entry=you]"
-        const GAP = 8
         const within = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest(MESSAGE)
         // A message's context menu (ontic.web.threads.req.message_menu): a
         // right click on their prompt or on a finished reply, or a tap on a
@@ -8333,64 +8339,20 @@ defmodule OnticWeb.ThreadComponents do
             }
             document.addEventListener("contextmenu", this.onMenu)
             document.addEventListener("click", this.onMore)
-            // The pill lives on the page, outside what LiveView patches, as
-            // a clone of the dock template's <.button>.
-            this.pill = this.el.querySelector("#ask-pill > template").content.querySelector("#selection-quote-pill").cloneNode(true)
-            document.body.append(this.pill)
-            this.queue = () => { this.frame ||= requestAnimationFrame(() => { this.frame = null; this.place() }) }
-            document.addEventListener("selectionchange", this.queue)
-            this.scroller = document.getElementById("main") || window
-            this.scroller.addEventListener("scroll", this.onScroll = () => { if (!this.pill.hidden) this.queue() }, {passive: true})
-            // A press on the pill can clear the selection before the click
-            // lands, so the pill keeps what it quotes while the pointer is on it.
-            this.pill.addEventListener("pointerover", () => { this.over = true })
-            this.pill.addEventListener("pointerout", () => { this.over = false })
-            this.pill.addEventListener("click", () => this.quote())
+            // Quote, from the bar beside the text they selected
+            // (assets/js/selection_bar.js).
+            this.onQuote = e => this.quote(e.detail)
+            window.addEventListener("ontic:quote", this.onQuote)
           },
           destroyed() {
             document.removeEventListener("contextmenu", this.onMenu)
             document.removeEventListener("click", this.onMore)
-            document.removeEventListener("selectionchange", this.queue)
-            this.scroller.removeEventListener("scroll", this.onScroll)
-            cancelAnimationFrame(this.frame)
-            this.pill.remove()
+            window.removeEventListener("ontic:quote", this.onQuote)
           },
-          picked() {
-            if (!this.el.dataset.quoteAuthor) return null
-            const selection = document.getSelection()
-            if (!selection || selection.isCollapsed || !selection.rangeCount) return null
-            const range = selection.getRangeAt(0)
-            const entry = within(range.startContainer)
-            if (!entry || entry !== within(range.endContainer)) return null
-            const text = selection.toString().trim()
-            return text ? {range, text, entry} : null
-          },
-          hide() {
-            this.current = null
-            if (!this.pill.hidden) this.pill.hidden = true
-          },
-          place() {
-            const picked = this.picked()
-            if (!picked && this.over && this.current) return
-            if (!picked) return this.hide()
-            this.current = picked
-            const box = picked.range.getBoundingClientRect()
-            this.pill.hidden = false
-            const {offsetWidth: w, offsetHeight: h} = this.pill
-            const touch = matchMedia("(pointer: coarse)").matches
-            let top = touch || box.top - h - GAP < GAP ? box.bottom + GAP : box.top - h - GAP
-            top = Math.max(GAP, Math.min(top, innerHeight - h - GAP))
-            const left = Math.max(GAP, Math.min(box.left + box.width / 2 - w / 2, innerWidth - w - GAP))
-            this.pill.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`
-          },
-          quote() {
-            const picked = this.current
-            if (!picked) return
-            const by = picked.entry.dataset.entry === "you" ? "owner" : "agent"
+          quote({body, by}) {
             const label = by === "owner" ? "You" : this.el.dataset.quoteAuthor
-            this.pushEvent("chip-add", {kind: "quote", label, by, body: picked.text})
-            document.getSelection()?.removeAllRanges()
-            this.hide()
+            if (!label) return
+            this.pushEvent("chip-add", {kind: "quote", label, by, body})
             const input = document.getElementById("composer-input")
             input?.dispatchEvent(new CustomEvent("composer:reopen", {bubbles: true}))
             input?.focus({preventScroll: true})
@@ -9689,35 +9651,6 @@ defmodule OnticWeb.ThreadComponents do
         }
       </script>
     </div>
-    """
-  end
-
-  @doc """
-  The Quote pill (ontic.web.threads.req.selection_quote), which the
-  `.SelectionQuote` hook on the composer's #dock-band clones from the dock's
-  template onto the page. Text they select inside one of the thread's
-  messages, an agent's reply or their own, shows it beside the selection:
-  above it on the desk, under it on a touch screen so the system's own menu
-  keeps its place. A tap sends `chip-add` with the quoted text and its
-  author, the band's `data-quote-author` and `by` agent for a reply, You
-  and `by` owner for their own,
-  clears the selection and puts the cursor in the field. No key quotes, so
-  typing never does. The pill is fixed on layer-menu with an opaque fill,
-  and the hook reads layout only while text is selected. A composer with no
-  chips leaves the author out, and the hook shows nothing.
-  """
-  def selection_quote(assigns) do
-    ~H"""
-    <.button
-      id="selection-quote-pill"
-      type="button"
-      intent={:secondary}
-      size="sm"
-      hidden
-      class="fixed top-0 left-0 layer-menu rounded-full shadow-raise"
-    >
-      <.icon name="hero-chat-bubble-bottom-center-text-mini" class="size-4" /> Quote
-    </.button>
     """
   end
 

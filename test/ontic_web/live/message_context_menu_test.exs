@@ -75,6 +75,11 @@ defmodule OnticWeb.MessageContextMenuTest do
     assert has_element?(view, "#msg-ctx-menu[phx-hook$=Overlay][data-x='240'][data-y='360']")
     assert has_element?(view, "#msg-ctx-copy[data-copy-menu='Ship the poller fix today.']")
 
+    comment = view |> element("#msg-ctx-comment") |> render()
+    assert comment =~ "ontic:snap"
+    assert comment =~ "Triage PM"
+    assert comment =~ "/chat/triage-pm?"
+
     assert view |> element("#msg-ctx-side") |> render() =~
              "/btw Regarding \\&quot;Ship the poller fix today.\\&quot;: "
 
@@ -120,7 +125,7 @@ defmodule OnticWeb.MessageContextMenuTest do
       |> LazyHTML.query("[role=menuitem]")
       |> LazyHTML.attribute("id")
 
-    assert Enum.take(ids, 3) == ~w(msg-ctx-quote msg-ctx-forward msg-ctx-side)
+    assert Enum.take(ids, 4) == ~w(msg-ctx-quote msg-ctx-comment msg-ctx-forward msg-ctx-side)
     assert Enum.take(ids, -3) == ~w(msg-ctx-copy msg-ctx-reference msg-ctx-menu-annotate)
   end
 

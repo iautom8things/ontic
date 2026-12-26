@@ -40,7 +40,7 @@ defmodule OnticWeb.ThreadComposerChipsTest do
              "#dock-band[phx-hook$=SelectionQuote][data-quote-author='Triage PM']"
            )
 
-    assert view |> element("#ask-pill") |> render() =~ ~s(id="selection-quote-pill")
+    assert has_element?(view, "#selection-bar[hidden] [data-selection-quote]", "Quote")
     refute has_element?(view, "#composer-chips")
 
     quote_text(view, "Triage PM", "Ship the poller fix.\nThen watch the queue.")
@@ -196,7 +196,7 @@ defmodule OnticWeb.ThreadComposerChipsTest do
     assert composer =~ ~s|this.uploadFiles([new File([text], "pasted.txt"|
 
     quote = HookSource.read!("lib/ontic_web/components/thread_components.ex", ".SelectionQuote")
-    assert quote =~ ~s|dataset.entry === "you" ? "owner" : "agent"|
+    assert quote =~ ~s|window.addEventListener("ontic:quote"|
     assert quote =~ ~s|this.pushEvent("chip-add", {kind: "quote"|
     refute quote =~ "keydown"
   end

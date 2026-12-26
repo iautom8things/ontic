@@ -15,6 +15,10 @@ defmodule OnticWeb.PageSnap do
   (priv/parts/picker.js, ontic.web.shell.req.page_picker), and the part they
   tap comes back named in the annotator, boxed in the picture.
 
+  Text they select on any page shows #selection-bar
+  (assets/js/selection_bar.js, ontic.web.shell.req.selection_comment), whose
+  Comment opens the annotator with those words and no picture.
+
   The picture comes from Ontic.app when the page runs there
   (`webkit.messageHandlers.onticSnap`). Any other browser sends a copy of the
   page as it stands, open sheets and typed text included, and
@@ -38,6 +42,7 @@ defmodule OnticWeb.PageSnap do
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.ContextMenu
+  alias Ontic.Composer.Chip
 
   @salt "page snap"
   @age 300
@@ -93,6 +98,7 @@ defmodule OnticWeb.PageSnap do
       theme: if(params["theme"] == "dark", do: "dark", else: "light"),
       widget?: params["widget"] == true,
       about: text(params["about"], 80),
+      quote: quoted(params["quote"]),
       thread: thread,
       decision: decision,
       choice: "",
@@ -160,6 +166,23 @@ defmodule OnticWeb.PageSnap do
 
   defp text(_value, _max), do: nil
 
+  # The words or lines they selected, to show above their comment. The browser
+  # sends them again with the comment.
+  defp quoted(%{"kind" => kind} = params) do
+    case Chip.new(kind, params) do
+      {:ok, %{kind: :diff_line} = chip} ->
+        %{label: Chip.range(chip.meta), body: chip.body, code?: true}
+
+      {:ok, %{kind: :quote} = chip} ->
+        %{label: chip.label, body: chip.body, code?: false}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp quoted(_none), do: nil
+
   # What POST /snaps takes as its target, nil while they have picked no thread.
   defp goes_to(%{to: "decision", decision: %{id: id}}), do: "decision:" <> id
   defp goes_to(%{to: "thread", thread: thread}), do: thread
@@ -168,6 +191,9 @@ defmodule OnticWeb.PageSnap do
   defp goes_to(%{picked: slug}), do: slug
 
   # A linked machine's thread, a new one and a decision have no composer here.
+  # Quote is the way to put words on it.
+  defp composer?(%{quote: %{}}), do: false
+
   defp composer?(snap) do
     case goes_to(snap) do
       nil -> false
@@ -270,6 +296,28 @@ defmodule OnticWeb.PageSnap do
           </span>
         </div>
       </div>
+      <%!-- Beside text they select, on any page and over any sheet. --%>
+      <div
+        id="selection-bar"
+        phx-update="ignore"
+        role="toolbar"
+        aria-label="Selected text"
+        hidden
+        class="fixed top-0 left-0 layer-toast flex gap-0.5 rounded-full border border-edge bg-raised p-0.5 shadow-raise"
+      >
+        <.button type="button" intent={:tertiary} size="sm" data-selection-quote class="rounded-full">
+          <.icon name="hero-chat-bubble-bottom-center-text-mini" class="size-4" /> Quote
+        </.button>
+        <.button
+          type="button"
+          intent={:tertiary}
+          size="sm"
+          data-selection-comment
+          class="rounded-full"
+        >
+          <.icon name="hero-pencil-square-mini" class="size-4" /> Comment
+        </.button>
+      </div>
       <%!-- The way to another thread: a link, so a page with unsaved text
            still asks before they leave it. --%>
       <.link id="page-snap-go" navigate="/" class="hidden" tabindex="-1" aria-hidden="true">
@@ -327,6 +375,20 @@ defmodule OnticWeb.PageSnap do
         send_off={goes_to(@snap) == nil}
         composer={composer?(@snap)}
       >
+        <:about :if={@snap.quote}>
+          <figure id="annotator-quote" class="grid min-w-0 gap-1">
+            <figcaption class={["truncate text-meta text-graphite", @snap.quote.code? && "font-mono"]}>
+              {@snap.quote.label}
+            </figcaption>
+            <blockquote
+              class={[
+                "max-h-40 overflow-auto rounded-md bg-well px-3 py-2 whitespace-pre-wrap text-ink wrap-anywhere",
+                if(@snap.quote.code?, do: "font-mono text-code", else: "text-body-sm")
+              ]}
+              phx-no-format
+            >{@snap.quote.body}</blockquote>
+          </figure>
+        </:about>
         <:about :if={@snap.about}>
           <p id="annotator-about" class="flex min-w-0 items-center gap-2 text-meta text-ink">
             <.icon name="hero-cursor-arrow-rays-mini" class="size-4 shrink-0 text-icon" />

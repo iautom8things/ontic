@@ -167,6 +167,7 @@ defmodule OnticWeb.DiffComponents do
       :if={@view != :split}
       id={@id}
       data-view="unified"
+      data-diff-path={@path}
       class={[
         "grid min-w-0 grid-cols-1 border-y border-line bg-canvas font-mono text-meta",
         "*:data-[kind=add]:bg-diff-add *:data-[kind=del]:bg-diff-del *:data-[kind=hunk]:bg-well *:data-[kind=hunk]:text-graphite *:data-[kind=note]:text-graphite",

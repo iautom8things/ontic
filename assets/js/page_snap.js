@@ -4,11 +4,13 @@
 // page this one sends (page_copy.js). A widget's Snap and draw comes here too.
 import {pageCopy} from "./page_copy.js"
 import * as drawings from "./drawings.js"
+import {selectionBar} from "./selection_bar.js"
 import {picker, source, name} from "../../priv/parts/picker.js"
 
 const root = document.documentElement
 const dark = () => (root.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark"
 const phone = () => matchMedia("(max-width: 760px)").matches
+const pageTitle = () => document.title.replace(/ · Ontic$/, "").replace(/^\(\d+\) /, "")
 const main = () => document.getElementById("main")
 const frames = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
 export const nativeSnap = () => window.webkit?.messageHandlers?.onticSnap
@@ -69,6 +71,7 @@ export const PageSnap = {
     const options = {signal: this.listeners.signal}
     window.addEventListener("ontic:snap", e => {
       if (e.detail?.part) this.part()
+      else if (e.detail?.quote) this.begin({quote: e.detail.quote})
       else this.begin({widget: e.detail?.widget})
     }, options)
     this.handleEvent("part:snapped", ({part, png}) => {
@@ -105,6 +108,10 @@ export const PageSnap = {
       if (!phone()) this.move()
     }, options)
     this.el.querySelector("[data-pick-move]").addEventListener("click", () => this.move(), options)
+    selectionBar(this.el.querySelector("#selection-bar"), {
+      ...options, title: pageTitle, comment: quote => this.begin({quote}),
+      off: () => this.stopPick || document.getElementById("annotator"),
+    })
     this.reopen()
   },
   // Ontic restarted under an open annotator, so the server forgot it.
@@ -179,27 +186,27 @@ export const PageSnap = {
     while (Date.now() < until && [...document.querySelectorAll(COVERS)].some(seen)) await frames()
     await frames()
   },
-  async begin({element = null, widget = null} = {}) {
+  async begin({element = null, widget = null, quote = null} = {}) {
     if (this.busy || this.stopPick || document.getElementById("annotator")) return
     this.busy = true
     try {
       await this.settled()
       const page = this.page = {
         id: Date.now().toString(36) + Math.random().toString(36).slice(2),
-        element, widget, thread: here(), decision: decision(),
+        element, widget, quote, thread: here(), decision: decision(),
         path: location.pathname + location.search,
-        title: widget?.title || document.title.replace(/ · Ontic$/, "").replace(/^\(\d+\) /, ""),
+        title: widget?.title || pageTitle(),
         theme: widget?.theme || (dark() ? "dark" : "light"),
         viewport: {w: innerWidth, h: innerHeight},
         full: false,
       }
-      const src = widget ? null : await this.native(false)
-      if (!src && !widget) page.copy = await pageCopy().catch(() => null)
+      const src = widget || quote ? null : await this.native(false)
+      if (!src && !widget && !quote) page.copy = await pageCopy().catch(() => null)
       this.open(() => {
         if (this.kept) { document.getElementById("annotator-comment").value = this.kept; this.kept = null }
         if (src) this.show(src, this.boxes())
         else this.render(false)
-        drawings.newest(page.id).then(drawing => {
+        drawings.newest(page.id, !!quote).then(drawing => {
           this.earlier = drawing
           if (drawing && this.page === page) this.tell("earlier")
         })
@@ -207,8 +214,8 @@ export const PageSnap = {
     } finally { this.busy = false }
   },
   open(then) {
-    const {title, theme, thread, decision, viewport, element, widget} = this.page
-    this.pushEventTo(this.el, "open", {title, theme, thread, decision, deciding: !!document.getElementById("shell-quick-act-sheet"), width: viewport.w, about: element?.label, widget: !!widget}, then)
+    const {title, theme, thread, decision, viewport, element, widget, quote} = this.page
+    this.pushEventTo(this.el, "open", {title, theme, thread, decision, deciding: !!document.getElementById("shell-quick-act-sheet"), width: viewport.w, about: element?.label, widget: !!widget, quote}, then)
   },
   // Every change is kept at once, so a reload, a closed tab or a crash loses
   // nothing.
@@ -263,7 +270,9 @@ export const PageSnap = {
   },
   // The server's picture of the copy, or of the widget.
   async render(full) {
-    const page = this.page, {copy, theme, viewport, widget} = page
+    const page = this.page, {copy, theme, viewport, widget, quote} = page
+    // Words they selected need no picture.
+    if (quote) return this.tell("words")
     this.tell("wait")
     if (widget) return this.pushEvent("part_snap", widget)
     try {
@@ -303,7 +312,8 @@ export const PageSnap = {
   csrf() { return document.querySelector("meta[name='csrf-token']").content },
   // Where the picture was taken, as the composer's chip carries it.
   chip() {
-    const {element, title, path, theme, viewport, full} = this.page
+    const {element, title, path, theme, viewport, full, quote} = this.page
+    if (quote) return quote
     const page = {kind: element ? "element" : "page", label: title, path, theme, viewport, full}
     if (!element) return page
     const {label, selector, text, html, rect, source} = element
