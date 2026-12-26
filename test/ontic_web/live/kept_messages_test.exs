@@ -139,5 +139,12 @@ defmodule OnticWeb.KeptMessagesTest do
     refute has_element?(view, "#entry-you-m-2", "Sends when annex is back")
   end
 
+  test "a worker that cannot go on for its worktree says so" do
+    worker = %Thread{kind: :worker}
+    assert Thread.wake_error(worker, :worktree_gone) =~ "worktree is gone"
+    assert Thread.wake_error(worker, :no_worktree) =~ "worktree is gone"
+    assert Thread.wake_error(worker, :worktree_busy) =~ "Another live session"
+  end
+
   defp again(text, mid), do: %{"text" => text, "message_id" => mid, "again" => true}
 end

@@ -836,6 +836,13 @@ defmodule OnticWeb.ThreadLive.Thread do
   def wake_error(%{kind: :worker}, :not_resumable),
     do: "This worker's harness cannot pick it up again. Retry it on another profile instead."
 
+  def wake_error(%{kind: :worker}, reason) when reason in [:no_worktree, :worktree_gone],
+    do:
+      "This worker's worktree is gone and could not be brought back. Start a new worker on its ticket."
+
+  def wake_error(%{kind: :worker}, :worktree_busy),
+    do: "Another live session works in this worker's worktree. End that one, then send again."
+
   def wake_error(%{kind: :worker}, :not_running),
     do: "This worker isn't running, so it can't take a message."
 

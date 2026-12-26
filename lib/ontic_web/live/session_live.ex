@@ -304,12 +304,10 @@ defmodule OnticWeb.SessionLive do
     end
   end
 
-  defp way_on(%Session{kind: :worker, status: status} = session, agent, _check) do
+  # The thread picks an ended worker up again (`Thread.wake/1`).
+  defp way_on(%Session{kind: :worker} = session, agent, _check) do
     go = if path = thread_path(session, agent), do: {:thread, path}
-
-    if status == :ended,
-      do: line("This worker isn't running, so it can't take a message.", go),
-      else: line("This worker takes messages in its thread.", go)
+    line("This worker takes messages in its thread.", go)
   end
 
   # A helper takes messages in its own thread: live, or picked up again in
