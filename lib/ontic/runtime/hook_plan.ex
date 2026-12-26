@@ -1,10 +1,13 @@
 defmodule Ontic.Runtime.HookPlan do
   @moduledoc "Session-only Codex settings. No provider config files are written."
+  alias Ontic.Harness.Models.Refresh
+
   @external_resource "priv/bin/ontic-gate"
   @digest :crypto.hash(:sha256, File.read!(@external_resource))
   # hooks/list returns this hash for the exact command and default timeout.
   @hash "sha256:443b5df3467da80d39b3f80f3e4d561e4c8b6bee5a2e104de413eafc73fb14a5"
   @command ~s(exec "$ONTIC_GATE_BIN")
+  @ours ~s("/<session-flags>/config.toml:pre_tool_use:0:0"={trusted_hash="#{@hash}"})
 
   def path, do: Application.app_dir(:ontic, "priv/bin/ontic-gate")
 
@@ -31,7 +34,7 @@ defmodule Ontic.Runtime.HookPlan do
       "-c",
       ~s(hooks.PreToolUse=[{hooks=[{type="command",command=#{Jason.encode!(@command)}}]}]),
       "-c",
-      ~s(hooks.state={"/<session-flags>/config.toml:pre_tool_use:0:0"={trusted_hash="#{@hash}"}}),
+      "hooks.state={#{@ours}}",
       "-c",
       ~s(shell_environment_policy.inherit="all"),
       "-c",
@@ -52,7 +55,7 @@ defmodule Ontic.Runtime.HookPlan do
       "-c",
       ~s(hooks.PreToolUse=[{hooks=[{type="command",command=#{Jason.encode!(@command)}}]}]),
       "-c",
-      ~s(hooks.state={"/<session-flags>/config.toml:pre_tool_use:0:0"={trusted_hash="#{@hash}"}}),
+      "hooks.state={#{@ours}}",
       "-c",
       ~s(shell_environment_policy.inherit="all"),
       "-c",
@@ -64,27 +67,29 @@ defmodule Ontic.Runtime.HookPlan do
     ]
   end
 
-  def trusted?(%{
-        "data" => [
-          %{
-            "errors" => [],
-            "hooks" => [
-              %{
-                "eventName" => "preToolUse",
-                "enabled" => true,
-                "trustStatus" => "trusted",
-                "source" => "sessionFlags",
-                "currentHash" => @hash,
-                "command" => @command
-              }
-            ]
-          }
-        ]
-      }),
-      do: intact?()
+  @doc "Whether Ontic's own hook is the only one that would run."
+  def trusted?(%{"data" => [%{"errors" => [], "hooks" => hooks}]}) when is_list(hooks) do
+    match?(
+      [
+        %{
+          "eventName" => "preToolUse",
+          "enabled" => true,
+          "trustStatus" => "trusted",
+          "source" => "sessionFlags",
+          "currentHash" => @hash,
+          "command" => @command
+        }
+      ],
+      Enum.reject(hooks, &match?(%{"enabled" => false}, &1))
+    ) and intact?()
+  end
 
   def trusted?(_), do: false
 
+  @doc """
+  The flags that leave this session with no MCP server and no hook of the
+  user's own settings. Their files stay as they are.
+  """
   # Codex merges an empty mcp_servers table into the user's settings.
   # Ask the CLI to resolve the effective config without starting any server.
   def isolate(exe, env, cwd) do
@@ -102,11 +107,22 @@ defmodule Ontic.Runtime.HookPlan do
       {:ok,
        Enum.flat_map(entries, fn %{"name" => name} ->
          ["-c", "mcp_servers.#{name}.enabled=false"]
-       end)}
+       end) ++ (exe |> Refresh.hooks(env, cwd) |> without_hooks())}
     else
       _ -> {:error, :native_mcp_config}
     end
   end
+
+  @doc false
+  # The last hooks.state wins whole, so it carries Ontic's own trust again. With
+  # no answer nothing is switched off, and trusted?/1 still refuses the session.
+  def without_hooks({:ok, %{"data" => rows}}) when is_list(rows) do
+    keys = for %{"hooks" => hooks} <- rows, %{"key" => key} <- hooks, uniq: true, do: key
+    off = Enum.map(keys, &"#{Jason.encode!(&1)}={enabled=false}")
+    if off == [], do: [], else: ["-c", "hooks.state={#{Enum.join(off ++ [@ours], ",")}}"]
+  end
+
+  def without_hooks(_no_answer), do: []
 
   defp safe_name?(%{"name" => name}) when is_binary(name),
     do: name != "ontic" and Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, name)

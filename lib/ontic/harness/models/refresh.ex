@@ -109,7 +109,14 @@ defmodule Ontic.Harness.Models.Refresh do
     end
   end
 
-  defp run(harness, argv, env) do
+  @doc "The hooks Codex would run in `cwd` under its own settings. No thread starts."
+  @spec hooks(Path.t(), list(), Path.t()) :: {:ok, map()} | {:error, failure()}
+  def hooks(exe, env, cwd), do: ask(exe, env, "hooks/list", %{cwds: [cwd]})
+
+  defp ask(exe, env, method, params),
+    do: run({:ask, method, params}, [exe | argv(:codex)], env, to_timeout(second: 8))
+
+  defp run(harness, argv, env, timeout \\ @timeout) do
     cwd = Path.join(Ontic.Paths.state_dir(), "models-probe")
     _ = File.mkdir_p(cwd)
 
@@ -127,7 +134,7 @@ defmodule Ontic.Harness.Models.Refresh do
 
     case :exec.run(argv, options) do
       {:ok, pid, os_pid} ->
-        deadline = System.monotonic_time(:millisecond) + @timeout
+        deadline = System.monotonic_time(:millisecond) + timeout
 
         try do
           exchange(harness, os_pid, deadline)
@@ -176,6 +183,21 @@ defmodule Ontic.Harness.Models.Refresh do
       {:ok, HookPlan.account(account), true, true}
     else
       _ -> {:error, :native_handshake}
+    end
+  end
+
+  defp exchange({:ask, method, params}, os_pid, deadline) do
+    initialize = %{id: 1, method: "initialize", params: Codex.initialize_params()}
+
+    with :ok <- send_line(os_pid, initialize),
+         {:ok, _init, rest} <- await(os_pid, "", deadline, &(&1["id"] == 1)),
+         :ok <- send_line(os_pid, %{method: "initialized"}),
+         :ok <- send_line(os_pid, %{id: 2, method: method, params: params}),
+         {:ok, reply, _rest} <- await(os_pid, rest, deadline, &(&1["id"] == 2)) do
+      case reply do
+        %{"result" => result} -> {:ok, result}
+        other -> {:error, {:refused, error_code(other)}}
+      end
     end
   end
 
