@@ -391,14 +391,23 @@ defmodule OnticWeb.Rail do
       |> peer_members(assigns.peer_agents, assigns.peers)
       |> Enum.filter(&shown_member?(&1, assigns.focus, open))
 
-    assign(socket, :peer_activity, hold_peer_activity(members, assigns.peer_activity))
+    activity = hold_peer_activity(members, assigns.peer_agents, assigns.peer_activity)
+    assign(socket, :peer_activity, activity)
   end
 
   defp put_peer_activity(socket), do: socket
 
-  @doc "Keeps each peer group's initial activity time, including nil for an inactive group."
-  def hold_peer_activity(members, held) do
+  @doc """
+  Keeps the first activity time this page saw for each of the other machines'
+  threads and for each group of them, nil for a group with nothing running.
+  """
+  def hold_peer_activity(members, agents, held) do
     now = DateTime.utc_now()
+
+    seen =
+      for %{last_active_at: %DateTime{} = at} = a <- agents, into: %{}, do: {"peer:" <> a.key, at}
+
+    held = Map.merge(seen, held)
 
     members
     |> Enum.group_by(& &1.group_id)
@@ -884,11 +893,8 @@ defmodule OnticWeb.Rail do
 
     peers =
       if assigns.rows?,
-        do:
-          assigns.peer_agents
-          |> live_ungrouped(members)
-          |> peer_groups(assigns.focus, assigns.nav_active),
-        else: %{}
+        do: peer_rows(assigns.peer_agents, members, assigns.focus, open),
+        else: []
 
     sections = sections(assigns, open)
 
@@ -1153,7 +1159,6 @@ defmodule OnticWeb.Rail do
             <h2 class={group_heading_class()}>{@list.needs.label}</h2>
             <.section_rows
               entries={@list.needs.entries}
-              peers={@list.needs.peers}
               nav_active={@nav_active}
               target={@myself}
               rename={@rename}
@@ -1171,7 +1176,6 @@ defmodule OnticWeb.Rail do
             >
               <.section_rows
                 entries={@list.working.entries}
-                peers={@list.working.peers}
                 nav_active={@nav_active}
                 target={@myself}
                 rename={@rename}
@@ -1185,7 +1189,6 @@ defmodule OnticWeb.Rail do
               <h2 class={group_heading_class()}>{day.label}</h2>
               <.section_rows
                 entries={day.entries}
-                peers={day.peers}
                 nav_active={@nav_active}
                 target={@myself}
                 rename={@rename}
@@ -1478,7 +1481,7 @@ defmodule OnticWeb.Rail do
     counts = assigns.counts || %{snoozed_count: 0, settled_count: 0}
     {snoozed, settled} = if assigns.counts, do: {snoozed, settled}, else: {[], []}
     read? = assigns.settled != nil
-    aside = length(assigns.aside.entries) + length(assigns.aside.peers)
+    aside = length(assigns.aside)
 
     assigns =
       assign(assigns,
@@ -1522,7 +1525,7 @@ defmodule OnticWeb.Rail do
           target={@target}
         />
         <div :if={"older" in @folds} id={@prefix <> "-older-rows"}>
-          <%= for entry <- @aside.entries do %>
+          <%= for entry <- @aside do %>
             <.entry
               entry={entry}
               link={@link}
@@ -1533,7 +1536,6 @@ defmodule OnticWeb.Rail do
               menu={@menu}
             />
           <% end %>
-          <.peer_thread_row :for={row <- @aside.peers} row={row} size={@size} target={@target} />
           <.thread_block
             :for={row <- @put_down}
             row={row}
@@ -1602,6 +1604,8 @@ defmodule OnticWeb.Rail do
   """
   attr :id, :string, required: true
   attr :count, :integer, required: true
+  attr :noun, :string, default: "workers"
+  attr :icon, :string, default: "hero-users-micro"
   attr :working, :integer, default: 0
   attr :size, :integer, default: 32, doc: "its rows' mark size, so the label starts on their edge"
   slot :inner_block, required: true
@@ -1630,10 +1634,12 @@ defmodule OnticWeb.Rail do
         <span class="flex min-w-0 flex-1" data-fold-label>
           <span
             class="flex items-center gap-1 text-body-sm leading-meta text-ink-2 tabular-nums"
-            title={"#{@count} workers"}
+            title={"#{@count} #{@noun}"}
           >
-            <.icon name="hero-users-micro" class="size-3.5 text-icon" />
-            <span>{@count}<span class="sr-only"> workers</span></span>
+            <.icon name={@icon} class="size-3.5 text-icon" />
+            <span class="min-w-0 truncate">
+              {@count}<span class={@noun == "workers" && "sr-only"}>{" " <> @noun}</span>
+            </span>
           </span>
         </span>
         <span
@@ -1670,14 +1676,12 @@ defmodule OnticWeb.Rail do
   end
 
   attr :entries, :list, required: true
-  attr :peers, :list, required: true
   attr :nav_active, :any, required: true
   attr :target, :any, required: true
   attr :rename, :map, default: nil
   attr :here, :string, default: nil
 
-  # One section's entries, a thread group or a thread's rows, then the
-  # live agents of the owner's other machines that join it.
+  # One section's entries, each a thread group or a thread's rows.
   defp section_rows(assigns) do
     ~H"""
     <%= for entry <- @entries do %>
@@ -1692,14 +1696,6 @@ defmodule OnticWeb.Rail do
         menu
       />
     <% end %>
-    <.peer_thread_row
-      :for={row <- @peers}
-      row={row}
-      active={@nav_active == {:thread, "peer:" <> row.key}}
-      patch={thread?(@nav_active)}
-      target={@target}
-      size={32}
-    />
     """
   end
 
@@ -1875,13 +1871,12 @@ defmodule OnticWeb.Rail do
     end
   end
 
-  @typedoc "One drawn section: this machine's entries, then other machines' live agents."
+  @typedoc "One drawn section: the entries of this machine and of the others."
   @type section :: %{
           key: String.t(),
           label: String.t(),
           count: non_neg_integer(),
-          entries: [entry()],
-          peers: [map()]
+          entries: [entry()]
         }
 
   @doc """
@@ -1904,9 +1899,10 @@ defmodule OnticWeb.Rail do
 
   Options: `mode`, `view`, `machine` (keeps the rows of one machine and the
   open thread's), `index` (the thread groups), `members` (their rows on other
-  machines), `peers` (other machines' live agents by group), `open`, `all?` and
+  machines), `peers` (other machines' open threads, `peer_rows/4`, which
+  `OnticWeb.Live.Shell.with_peers/2` puts among the rows), `open`, `all?` and
   `at`, as `OnticWeb.RailDays.split/2` takes them, and `peer_activity` (the
-  peer groups' activity times held on this page).
+  other machines' activity times held on this page).
   """
   @spec list([{String.t(), [map()]}], keyword()) :: %{
           key: String.t(),
@@ -1914,7 +1910,7 @@ defmodule OnticWeb.Rail do
           days: [RailDays.day()],
           more: non_neg_integer(),
           working: section() | nil,
-          aside: %{entries: [entry()], peers: [map()]}
+          aside: [entry()]
         }
   def list(sections, opts) do
     fixed? = opts[:mode] == "fixed"
@@ -1925,7 +1921,9 @@ defmodule OnticWeb.Rail do
     place = if fixed?, do: fn _presence -> "threads" end, else: &group_section/1
 
     {sections, members, peers} =
-      on_machine({sections, opts[:members] || [], opts[:peers] || %{}}, opts[:machine], open)
+      on_machine({sections, opts[:members] || [], opts[:peers] || []}, opts[:machine], open)
+
+    sections = Shell.with_peers(sections, peers)
 
     {index, members, lone} = without_lone(opts[:index], sections, members, open)
 
@@ -1947,9 +1945,7 @@ defmodule OnticWeb.Rail do
     sections = with_lone(sections, lone, if(fixed?, do: place, else: &row_section/1))
 
     {shown, aside} = sections |> grouped(index, open, place) |> put_aside(inbox?, open, now)
-    {peers, stale} = if inbox?, do: split_stale(peers, now), else: {peers, []}
 
-    here = if fixed?, do: for({_key, rows} <- peers, row <- rows, do: say_working(row)), else: []
     at = opts[:at] || (& &1[:last_active_at])
 
     day_time =
@@ -1959,7 +1955,6 @@ defmodule OnticWeb.Rail do
       RailDays.split(shown[key],
         open: open,
         all?: opts[:all?],
-        peers: here,
         older: MapSet.new(older, & &1.slug),
         at: day_time,
         now: now,
@@ -1971,11 +1966,11 @@ defmodule OnticWeb.Rail do
 
     %{
       key: key,
-      needs: "needs-you" |> section(shown, peers, fixed?) |> rolled.(),
+      needs: "needs-you" |> section(shown, fixed?) |> rolled.(),
       days: Enum.map(days, rolled),
       more: more,
-      working: "working" |> section(shown, peers, fixed?) |> roll_up_entries(running, open),
-      aside: rolled.(%{entries: aside, peers: stale})
+      working: "working" |> section(shown, fixed?) |> roll_up_entries(running, open),
+      aside: rolled.(%{entries: aside}).entries
     }
   end
 
@@ -2028,8 +2023,7 @@ defmodule OnticWeb.Rail do
     on? = &(&1.instance == name or "peer:" <> &1.key == open)
 
     {for({key, rows} <- sections, do: {key, Enum.filter(rows, &(here? or holds?(&1, open)))}),
-     Enum.filter(members, on?),
-     Map.new(peers, fn {key, rows} -> {key, Enum.filter(rows, on?)} end)}
+     Enum.filter(members, on?), Enum.filter(peers, on?)}
   end
 
   # A group with one row in the list draws as that row, in the section the
@@ -2116,14 +2110,6 @@ defmodule OnticWeb.Rail do
 
   defp idle_worker?(_group, _open), do: false
 
-  # Another machine's workers go stale as this one's do.
-  defp split_stale(peers, now) do
-    stale? = &(Presence.recency(&1, now: now) == :stale_stuck)
-
-    {Map.new(peers, fn {key, rows} -> {key, Enum.reject(rows, stale?)} end),
-     for({_key, rows} <- peers, row <- rows, stale?.(row), do: row)}
-  end
-
   defp peer_day_time(entries, held, at, now) do
     times =
       for {:group, %{id: id, members: members}} <- entries,
@@ -2133,24 +2119,15 @@ defmodule OnticWeb.Rail do
           into: %{},
           do: {row.slug, time}
 
-    fn row -> at.(row) || times[row.slug] end
+    fn row -> held[row.slug] || at.(row) || times[row.slug] end
   end
 
-  defp section(_key, _shown, _peers, true), do: nil
+  defp section(_key, _shown, true), do: nil
 
-  defp section(key, shown, peers, false) do
+  defp section(key, shown, false) do
     entries = Map.get(shown, key, [])
-    theirs = Map.get(peers, key, [])
     {^key, label} = List.keyfind(Shell.groups(), key, 0)
-
-    if entries != [] or theirs != [],
-      do: %{
-        key: key,
-        label: label,
-        count: length(entries) + length(theirs),
-        entries: entries,
-        peers: theirs
-      }
+    if entries != [], do: %{key: key, label: label, count: length(entries), entries: entries}
   end
 
   # When a row was active, for its day: as they arrived while rows keep their
@@ -2548,7 +2525,10 @@ defmodule OnticWeb.Rail do
              20 px down rather than at a two-line row's middle. --%>
         <div
           :for={row <- @rows}
-          class={["o-group-member", ShellComponents.compact_row?(row, @size) && "before:h-5!"]}
+          class={[
+            "o-group-member",
+            (is_nil(row[:instance]) and ShellComponents.compact_row?(row, @size)) && "before:h-5!"
+          ]}
         >
           <.thread_block
             row={row}
@@ -2719,93 +2699,50 @@ defmodule OnticWeb.Rail do
   end
 
   @doc """
-  The peers' live agents a thread group does not hold. A machine out of reach
-  has none: its last snapshot says what ran then, not what runs now, and
-  nothing here could act on it.
+  The open threads of the owner's other machines that no thread group holds, as
+  rows like this machine's (ontic.web.shell.req.federated_views):
+  #peer-thread-<instance>--<slug>, with that machine's tag, opening the live
+  thread there. What was archived, settled or snoozed there is not in the
+  snapshot, and a worker that ended is no open thread. A machine out of reach
+  has none: its last snapshot says what ran then, not what runs now. Under a
+  domain focus a thread of the other domain shows only while it is `open`.
+  `list/2` puts them in place.
   """
-  @spec live_ungrouped([map()], [map()]) :: [map()]
-  def live_ungrouped(agents, members) do
+  @spec peer_rows([map()], [map()], DomainFocus.focus(), String.t() | nil) :: [map()]
+  def peer_rows(agents, members, focus, open \\ nil) do
     grouped = MapSet.new(members, & &1.key)
 
-    Enum.reject(
-      agents,
-      &(&1[:down] == true or &1.presence in [:off, :idle] or MapSet.member?(grouped, &1.key))
-    )
+    for agent <- agents,
+        agent[:down] != true and agent[:open] == true,
+        not MapSet.member?(grouped, agent.key),
+        Remote.in_focus?(agent.domain, focus) or open == "peer:" <> agent.key,
+        do: peer_row(agent)
   end
 
-  @doc """
-  The live agents of the owner's other machines by the group they join:
-  waiting or stuck under Needs you, working under Working. Under a domain
-  focus an agent of the other domain shows only while its thread is open
-  (`active`), so the open thread keeps its one lit row.
-  """
-  @spec peer_groups([map()], DomainFocus.focus(), term()) :: %{String.t() => [map()]}
-  def peer_groups(agents, focus, active \\ nil) do
-    agents
-    |> Enum.filter(
-      &(Remote.in_focus?(&1.domain, focus) or active == {:thread, "peer:" <> &1.key})
-    )
-    |> Enum.group_by(&if(&1.presence == :working, do: "working", else: "needs-you"))
-  end
+  defp peer_row(agent) do
+    label = agent[:label] || agent.name
 
-  @doc """
-  A live agent on another of the owner's machines,
-  #peer-thread-<instance>--<slug>, drawn by `thread_row/1` like this
-  machine's: its stored mark with its presence ring and harness badge, its
-  name (a worker's ticket title, its ref muted after), its presence word
-  and its waiting count, with the machine's `<.instance_tag>`. It opens
-  the agent's live thread on that machine
-  (ontic.web.threads.req.remote_thread), and lights while that thread is
-  open. The rail and /threads draw it.
-  """
-  attr :row, :map, required: true
-  attr :active, :boolean, default: false
-  attr :patch, :boolean, default: false, doc: "patches from a thread page, as its rows do"
-  attr :target, :any, default: nil
-  attr :size, :integer, default: 40, doc: "the row's mark size, 32 in the desk rail"
-
-  def peer_thread_row(assigns) do
-    row = assigns.row
-
-    assigns =
-      assign(assigns,
-        thread: %{
-          slug: row.key,
-          label: row[:label] || row.name,
-          ref: row[:ref],
-          sub: Presence.word(row.presence),
-          mark: row.mark || :unknown,
-          presence: row.presence,
-          harness: row.harness,
-          count: row[:waiting] || 0,
-          say_working?: row[:say_working?] == true,
-          instance: row.instance,
-          stuck_session: row[:session_id]
-        }
-      )
-
-    ~H"""
-    <div class="o-triage-row">
-      <.thread_row
-        row={@thread}
-        link={[
-          {if(@patch, do: :patch, else: :navigate), Remote.thread_path(@row.instance, @row.slug)},
-          {:"data-thread-row", true}
-        ]}
-        id={"peer-thread-" <> @row.key}
-        instance={@row.instance}
-        active={@active}
-        size={@size}
-      />
-      <QuickAct.row_count row={@thread} dom={"peer-thread-" <> @row.key} />
-      <RailTriage.actions
-        row={@thread}
-        dom={"peer-thread-" <> @row.key}
-        target={@target}
-        menu={false}
-      />
-    </div>
-    """
+    %{
+      key: agent.key,
+      slug: "peer:" <> agent.key,
+      id: "peer-thread-" <> agent.key,
+      instance: agent.instance,
+      label: label,
+      ref: agent[:ref],
+      sub: Presence.word(agent.presence),
+      path: Remote.thread_path(agent.instance, agent.slug),
+      mark: agent.mark || :unknown,
+      presence: agent.presence,
+      harness: agent.harness,
+      count: agent[:waiting] || 0,
+      domain: agent.domain,
+      project: if(agent[:project] != label, do: agent[:project]),
+      project_slug: agent[:project_slug],
+      pinned?: agent[:pinned] == true,
+      last_active_at: agent[:last_active_at],
+      created_at: agent[:created_at],
+      stuck_session: agent[:session_id]
+    }
   end
 
   @doc """
@@ -2867,69 +2804,103 @@ defmodule OnticWeb.Rail do
     candidates =
       Enum.filter(
         assigns.threads,
-        &(&1.presence != :off or (&1[:guard_count] || 0) > 0 or &1.slug == assigns.open)
+        &(&1.presence != :off or (&1[:guard_count] || 0) > 0 or &1.slug == assigns.open or
+            &1[:instance] != nil)
       )
 
     # Keep urgent/open/guarded nested threads plus at most @max_idle_nested idle
-    # threads so a busy PM never inflates #rail-frame.
-    {priority, idle} =
+    # threads of each machine, so a busy PM never inflates #rail-frame.
+    {_priority, idle} =
       Enum.split_with(candidates, fn t ->
         t.slug == assigns.open or t.presence in [:waiting, :stuck, :working] or
           (t[:count] || 0) > 0 or (t[:guard_count] || 0) > 0
       end)
 
-    kept_slugs =
-      MapSet.new(
-        Enum.map(priority, & &1.slug) ++
-          (idle |> Enum.take(@max_idle_nested) |> Enum.map(& &1.slug))
-      )
+    over =
+      idle
+      |> Enum.group_by(& &1[:instance])
+      |> Enum.flat_map(fn {_machine, rows} -> Enum.drop(rows, @max_idle_nested) end)
+      |> MapSet.new(& &1.slug)
 
-    assigns =
-      assign(
-        assigns,
-        :shown,
-        Enum.filter(candidates, &MapSet.member?(kept_slugs, &1.slug))
-      )
+    {folded, shown} = Enum.split_with(candidates, &MapSet.member?(over, &1.slug))
+
+    # This machine's own rest is on the project's page. Another machine's has no
+    # other list here, so it folds.
+    folded = folded |> Enum.filter(& &1[:instance]) |> Enum.group_by(& &1.instance)
+    assigns = assign(assigns, shown: shown, folded: folded)
 
     ~H"""
     <%= for row <- @shown do %>
-      <div class="o-triage-row">
-        <.nav_row
-          {@link.(row.path)}
-          id={"thread-row-" <> row.slug}
-          current={@open == row.slug}
-          data-thread-row
-          data-presence={row.presence}
-          class="pl-8 max-desk:min-h-(--o-hit)"
-        >
-          <.agent_mark mark={row.mark} size={24} presence={ring(row)} />
-          <span class="flex min-w-0 flex-1 flex-col gap-0.5" data-row-main>
-            <span class="truncate" data-name>{row.label}</span>
-            <ShellComponents.row_meta
-              row={Map.put_new_lazy(row, :sub, fn -> Presence.word(row.presence) end)}
-              bare={row.presence == :working}
-              quiet?={row.presence in [:idle, :off]}
-              class="text-caption leading-caption"
-            />
-          </span>
-          <.token_size :if={row[:tokens] && (row[:count] || 0) == 0} tokens={row.tokens} />
-          <.guard_mark :if={(row[:guard_count] || 0) > 0} count={row.guard_count} />
-          <.badge :if={(row[:count] || 0) > 0} id={"thread-row-" <> row.slug <> "-count"}>
-            {row.count}
-          </.badge>
-          <ShellComponents.worker_mark row={row} />
-          <.harness_slot harness={row[:harness]} runs={ShellComponents.harness_tip(row)} />
-        </.nav_row>
-        <QuickAct.row_count row={row} dom={"thread-row-" <> row.slug} />
-        <RailTriage.actions
+      <.nested_row row={row} link={@link} open={@open} target={@target} menu={@menu} />
+    <% end %>
+    <%= for {machine, rows} <- @folded do %>
+      <.worker_fold
+        id={"peer-more-" <> hd(rows).key}
+        count={length(rows)}
+        noun={"more on " <> machine}
+        icon="hero-chat-bubble-left-right-micro"
+      >
+        <.nested_row
+          :for={row <- rows}
           row={row}
-          dom={"thread-row-" <> row.slug}
+          link={@link}
+          open={@open}
           target={@target}
           menu={@menu}
         />
-      </div>
-      <.helper_rows helpers={row[:helpers] || []} link={@link} open={@open} />
+      </.worker_fold>
     <% end %>
+    """
+  end
+
+  attr :row, :map, required: true
+  attr :link, :any, required: true
+  attr :open, :string, default: nil
+  attr :target, :any, default: nil
+  attr :menu, :boolean, default: false
+
+  defp nested_row(assigns) do
+    assigns = assign(assigns, :dom, assigns.row[:id] || "thread-row-" <> assigns.row.slug)
+
+    ~H"""
+    <div class="o-triage-row">
+      <.nav_row
+        {@link.(@row.path)}
+        id={@dom}
+        current={@open == @row.slug}
+        data-thread-row
+        data-presence={@row.presence}
+        class="pl-8 max-desk:min-h-(--o-hit)"
+      >
+        <.agent_mark mark={@row.mark} size={24} presence={ring(@row)} />
+        <span class="flex min-w-0 flex-1 flex-col gap-0.5" data-row-main>
+          <span class="truncate" data-name>{@row.label}</span>
+          <ShellComponents.machine_line :if={@row[:instance]} row={@row} instance={@row.instance} />
+          <ShellComponents.row_meta
+            :if={!@row[:instance]}
+            row={Map.put_new_lazy(@row, :sub, fn -> Presence.word(@row.presence) end)}
+            bare={@row.presence == :working}
+            quiet?={@row.presence in [:idle, :off]}
+            class="text-caption leading-caption"
+          />
+        </span>
+        <.token_size :if={@row[:tokens] && (@row[:count] || 0) == 0} tokens={@row.tokens} />
+        <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} />
+        <.badge :if={(@row[:count] || 0) > 0} id={@dom <> "-count"}>
+          {@row.count}
+        </.badge>
+        <ShellComponents.worker_mark row={@row} />
+        <.harness_slot harness={@row[:harness]} runs={ShellComponents.harness_tip(@row)} />
+      </.nav_row>
+      <QuickAct.row_count row={@row} dom={@dom} />
+      <RailTriage.actions
+        row={@row}
+        dom={@dom}
+        target={@target}
+        menu={@menu}
+      />
+    </div>
+    <.helper_rows helpers={@row[:helpers] || []} link={@link} open={@open} />
     """
   end
 

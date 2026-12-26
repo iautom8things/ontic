@@ -30,10 +30,9 @@ defmodule OnticWeb.ThreadsLive do
   with each new set of rows, and a group's fold, Rename and Ungroup work
   here as there.
 
-  The live agents of the owner's other machines follow this machine's rows in
-  Needs you and Working (`OnticWeb.Rail.peer_thread_row/1`,
-  #peer-thread-<instance>--<slug>), from their last snapshots, and move
-  when the Shell hook says the fleet changed. A group's members on those
+  The open threads of the owner's other machines stand among this machine's
+  rows (`OnticWeb.Rail.peer_rows/4`, #peer-thread-<instance>--<slug>), from
+  their last snapshots, and move when the Shell hook says the fleet changed. A group's members on those
   machines draw inside it, as in the rail (`OnticWeb.Rail.peer_members/3`,
   ontic.web.shell.req.remote_group_members), from the same snapshots.
   """
@@ -235,10 +234,7 @@ defmodule OnticWeb.ThreadsLive do
     {threads, hidden} = focus(assigns.threads, assigns.domain_focus)
     {members, away} = peer_members(assigns)
 
-    peers =
-      assigns.peer_agents
-      |> Rail.live_ungrouped(members ++ away)
-      |> Rail.peer_groups(assigns.domain_focus)
+    peers = Rail.peer_rows(assigns.peer_agents, members ++ away, assigns.domain_focus)
 
     sections = for {key, _label} <- Shell.groups(), do: {key, Map.get(threads, key, [])}
     socket = put_machines(socket)
@@ -260,7 +256,7 @@ defmodule OnticWeb.ThreadsLive do
     {paged_days, remaining} = paginate_days(list.days, assigns[:threads_limit] || @page_size)
 
     empty? =
-      Rail.list_empty?(list) and list.aside.entries == [] and list.aside.peers == [] and
+      Rail.list_empty?(list) and list.aside == [] and
         assigns.tuck_counts.settled_count + assigns.tuck_counts.snoozed_count == 0
 
     socket
@@ -288,7 +284,7 @@ defmodule OnticWeb.ThreadsLive do
   defp paginate_days(days, limit) do
     {kept_rev, rem_budget, overflow} =
       Enum.reduce(days, {[], limit, 0}, fn day, {acc, budget, over} ->
-        n = length(day.entries) + length(day.peers)
+        n = length(day.entries)
 
         cond do
           budget <= 0 ->
@@ -298,14 +294,7 @@ defmodule OnticWeb.ThreadsLive do
             {[day | acc], budget - n, over}
 
           true ->
-            entries_take = min(length(day.entries), budget)
-            peers_take = max(budget - entries_take, 0)
-
-            trimmed = %{
-              day
-              | entries: Enum.take(day.entries, entries_take),
-                peers: Enum.take(day.peers, peers_take)
-            }
+            trimmed = %{day | entries: Enum.take(day.entries, budget)}
 
             {[trimmed | acc], 0, over + (n - budget)}
         end
@@ -324,7 +313,7 @@ defmodule OnticWeb.ThreadsLive do
       days: [],
       more: 0,
       working: nil,
-      aside: %{entries: [], peers: []}
+      aside: []
     }
 
   # The peers' agents and states, read from the fleet store; nothing goes
@@ -340,7 +329,8 @@ defmodule OnticWeb.ThreadsLive do
 
   defp put_peer_activity(%{assigns: assigns} = socket) do
     {members, _away} = peer_members(assigns)
-    assign(socket, :peer_activity, Rail.hold_peer_activity(members, assigns.peer_activity))
+    activity = Rail.hold_peer_activity(members, assigns.peer_agents, assigns.peer_activity)
+    assign(socket, :peer_activity, activity)
   end
 
   defp peer_members(assigns) do
@@ -556,7 +546,6 @@ defmodule OnticWeb.ThreadsLive do
     <div :for={entry <- @section.entries} class="contents">
       <Rail.entry entry={entry} link={&[navigate: &1]} rename={@rename} here={@here} />
     </div>
-    <Rail.peer_thread_row :for={row <- @section.peers} row={row} />
     """
   end
 

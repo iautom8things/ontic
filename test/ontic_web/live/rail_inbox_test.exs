@@ -54,12 +54,17 @@ defmodule OnticWeb.RailInboxTest do
         ref: nil,
         presence: presence,
         waiting: 0,
+        open: true,
+        harness: :claude,
+        mark: nil,
         domain: nil,
         last_active_at: DateTime.utc_now()
       },
       Map.new(attrs)
     )
   end
+
+  defp peer_rows(agents, open \\ nil), do: Rail.peer_rows(agents, [], :all, open)
 
   defp list(sections, opts \\ []) do
     sections = for {key, _} <- OnticWeb.Live.Shell.groups(), do: {key, sections[key] || []}
@@ -110,12 +115,12 @@ defmodule OnticWeb.RailInboxTest do
       assert slugs(list.working) == ~w(runs builds)
       assert [%{key: "recent", label: "Recent"} = recent] = list.days
       assert Enum.sort(slugs(recent)) == ~w(fresh open pinned)
-      assert ["stale" | rest] = slugs(list.aside.entries)
+      assert ["stale" | rest] = slugs(list.aside)
       assert Enum.sort(rest) == ~w(old rests)
 
       # All puts every row back in the list, by day.
       all = list(sections, open: "open", view: :all)
-      assert all.aside.entries == []
+      assert all.aside == []
       assert "stale" in slugs(all.needs)
       assert Enum.map(all.days, & &1.key) == ~w(pinned today earlier)
     end
@@ -157,20 +162,79 @@ defmodule OnticWeb.RailInboxTest do
     test "a picked machine keeps its own rows and the open thread's" do
       sections = %{"quiet" => [row("here", :off), row("open", :off)]}
 
-      peers = %{
-        "working" => [
+      peers =
+        peer_rows([
           peer_agent("annex", "ev-1", :working, ref: "ev-1"),
           peer_agent("depot", "ev-2", :working, ref: "ev-2")
-        ]
-      }
+        ])
 
       there = list(sections, peers: peers, machine: "annex", open: "open")
-      assert Enum.map(there.working.peers, & &1.slug) == ~w(ev-1)
+      assert slugs(there.working) == ~w(peer:annex--ev-1)
       assert Enum.flat_map(there.days, &slugs/1) == ~w(open)
 
       here = list(sections, peers: peers, machine: Ontic.Instances.name())
       assert here.working == nil
       assert Enum.flat_map(here.days, &slugs/1) |> Enum.sort() == ~w(here open)
+    end
+
+    @tag spec: "ontic.web.shell.req.federated_views"
+    test "another machine's idle threads stand among this machine's by the same rules" do
+      quiet = [
+        row("new", :idle, last_active_at: ago(1)),
+        row("pm", :idle, last_active_at: ago(3), project_slug: "harbor", domain: nil),
+        row("old", :idle, last_active_at: ago(5))
+      ]
+
+      peers =
+        peer_rows([
+          peer_agent("annex", "idle", :idle, last_active_at: ago(2)),
+          peer_agent("annex", "off", :off, last_active_at: ago(4)),
+          peer_agent("annex", "aged", :idle, last_active_at: ago(72)),
+          peer_agent("annex", "away", :idle, open: false),
+          peer_agent("annex", "far", :idle, down: true),
+          peer_agent("annex", "ours", :off, project_slug: "harbor"),
+          peer_agent("annex", "busy", :working, project_slug: "harbor"),
+          peer_agent("annex", "theirs", :idle, project_slug: "quay", last_active_at: ago(6))
+        ])
+
+      list = list(%{"quiet" => quiet}, peers: peers)
+
+      assert [%{key: "recent", entries: recent}] = list.days
+
+      assert slugs(recent) ==
+               ~w(new peer:annex--idle pm peer:annex--off old peer:annex--theirs)
+
+      # A thread of a project that exists here goes under its lead's row, and
+      # one that runs stands in Running, as this machine's do.
+      {:row, pm} = Enum.at(recent, 2)
+      assert Enum.map(pm.threads, & &1.slug) == ~w(peer:annex--ours)
+      assert slugs(list.working) == ~w(peer:annex--busy)
+      assert slugs(list.aside) == ~w(peer:annex--aged)
+    end
+
+    @tag spec: "ontic.web.shell.req.federated_views"
+    test "a hundred linked threads under one project draw five and fold the rest" do
+      agents =
+        for n <- 1..100,
+            do:
+              peer_agent("annex", "t#{n}", :idle,
+                project_slug: "harbor",
+                last_active_at: ago((n / 60) |> ceil())
+              )
+
+      pm = row("pm", :idle, project_slug: "harbor", domain: nil)
+      list = list(%{"quiet" => [pm]}, peers: peer_rows(agents))
+      assert [%{entries: [{:row, %{threads: threads}}]}] = list.days
+
+      html =
+        render_component(&Rail.project_thread_rows/1, threads: threads, link: &[navigate: &1])
+        |> LazyHTML.from_fragment()
+
+      assert html |> LazyHTML.query("a[data-thread-row]") |> Enum.count() == 100
+      assert html |> LazyHTML.query("details a[data-thread-row]") |> Enum.count() == 95
+
+      assert html |> LazyHTML.query("details summary") |> LazyHTML.text() =~
+               "95 more on annex"
     end
   end
 
