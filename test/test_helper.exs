@@ -1,7 +1,3 @@
-# Wait out a ship gate on this checkout and hold the next one off until this
-# run ends (Ontic.TestLock).
-Ontic.TestLock.hold!()
-
 # Refuse to run beside live systems: no Ontic.Paths root under the real home
 # and no configured URL on mcpd's port 7425 (Ontic.TestTripwire).
 Ontic.TestTripwire.check!()
