@@ -265,7 +265,7 @@ defmodule OnticWeb.PaletteComponents do
     answers =
       focus
       |> linked()
-      |> Task.async_stream(&{&1.name, Fleet.search_messages(&1, query, focus)},
+      |> Task.async_stream(&{&1.name, linked_messages(&1, query, focus)},
         max_concurrency: 8,
         timeout: :infinity
       )
@@ -285,6 +285,15 @@ defmodule OnticWeb.PaletteComponents do
 
   defp run(task, search, query, focus) do
     search_groups(@tasks[task], search, query, focus, @limit)
+  end
+
+  # These tasks are linked to the page, so one that raises would take it down.
+  defp linked_messages(peer, query, focus) do
+    Fleet.search_messages(peer, query, focus)
+  rescue
+    error ->
+      Logger.warning("Message search on #{peer.name} failed: #{inspect(error.__struct__)}")
+      {:error, :failed}
   end
 
   defp search_groups(groups, search, query, focus, size) do

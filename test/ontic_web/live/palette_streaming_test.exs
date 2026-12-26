@@ -132,6 +132,27 @@ defmodule OnticWeb.PaletteStreamingTest do
     assert has_element?(view, "#palette-searched", "barn is out of reach")
   end
 
+  @tag spec: "ontic.web.shell.req.palette_linked_messages"
+  test "a linked machine whose search breaks is named, and the page stays", %{conn: conn} do
+    seed!()
+    Ontic.FleetStub.use_stub!()
+
+    Ontic.FleetStub.online!("annex", Ontic.FleetStub.snapshot(), fn
+      %{request_path: "/peer/v1/messages"} -> raise "torn answer"
+      conn -> Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      view |> element("#palette-form") |> render_change(%{"q" => "triage"})
+      render_async(view, 5_000)
+    end)
+
+    assert has_element?(view, "[data-palette-row]", "Triage PM")
+    assert has_element?(view, "#palette-searched", "Messages on annex could not be searched.")
+  end
+
   @tag spec: "ontic.web.shell.req.palette_transcripts"
   test "transcript search reads recent sessions of the domain within its deadline" do
     s = seed!()
@@ -176,6 +197,16 @@ defmodule OnticWeb.PaletteStreamingTest do
 
     assert hits == []
     assert micros < 190_000
+
+    # One that cannot be read is counted and takes nothing down with it.
+    broken = fn
+      %{id: id}, _cursor when id == session.id -> raise "torn transcript"
+      _session, _cursor -> %{messages: [], cursor: nil}
+    end
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert %{hits: [], left: 1} = Transcripts.scan("poller", session.domain, window: broken)
+    end)
 
     # What it did not finish is counted, so the palette can say so.
     assert %{hits: [], left: 26} =

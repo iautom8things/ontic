@@ -22,6 +22,8 @@ defmodule Ontic.Search.Transcripts do
   """
   import Ecto.Query
 
+  require Logger
+
   alias Ontic.Agents.Agent
   alias Ontic.Harness.History.Search
   alias Ontic.Repo
@@ -74,7 +76,7 @@ defmodule Ontic.Search.Transcripts do
       read =
         rows
         |> Task.async_stream(
-          &read(&1, window, use_fast?, query, deadline, per_session_budget),
+          &read_safe(&1, window, use_fast?, query, deadline, per_session_budget),
           max_concurrency: 6,
           ordered: true,
           timeout: max(deadline - now(), 1),
@@ -110,6 +112,16 @@ defmodule Ontic.Search.Transcripts do
 
     query = if domain, do: where(query, [s], s.domain == ^domain), else: query
     Repo.all(query)
+  end
+
+  # A transcript that cannot be read counts as not finished. The task is linked
+  # to the page that searches, so raising here would take the page down.
+  defp read_safe(row, window, use_fast?, query, deadline, budget) do
+    read(row, window, use_fast?, query, deadline, budget)
+  rescue
+    error ->
+      Logger.warning("Session #{row.session.id} not searched: #{inspect(error.__struct__)}")
+      :left
   end
 
   defp read(%{session: session} = row, window, use_fast?, query, deadline, per_session_budget) do
