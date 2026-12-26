@@ -420,6 +420,28 @@ defmodule OnticWeb.PaletteTest do
     refute html =~ "0f3a9c21"
   end
 
+  @tag spec: "ontic.attention.bw_index_snapshot"
+  test "a ticket on a project's own board names the project, not its id", %{conn: conn} do
+    {:ok, project} = Projects.create(:owner, %{name: "Quokka", domain: :personal})
+    path = Ontic.Bw.Links.companion(project.id)
+
+    {:ok, _} =
+      Ledger.transact(:owner, "Add a board for the test", fn _change ->
+        {:ok, Repo.insert!(%Ontic.Bw.Board{path: path, domain: :personal})}
+      end)
+
+    board = Enum.find(Ontic.Bw.Boards.entries(), &(&1.path == path))
+    ticket = %{"id" => "quo-1", "title" => "Rotate the deploy key", "status" => "open"}
+    Ontic.Bw.Store.put_for_test(board, [ticket])
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    search_palette(view, "rotate")
+
+    row = view |> element("#palette-tickets-0") |> render() |> LazyHTML.from_fragment()
+    assert LazyHTML.text(row) =~ "Quokka"
+    refute LazyHTML.text(row) =~ project.id
+  end
+
   defp search_palette(view, query) do
     view |> form("#palette-form", %{"q" => query}) |> render_change()
     render_async(view)

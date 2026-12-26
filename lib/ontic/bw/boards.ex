@@ -3,14 +3,17 @@ defmodule Ontic.Bw.Boards do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Bw.Board
+  alias Ontic.Bw.{Board, Links}
   alias Ontic.Ops.Disk
+  alias Ontic.Projects.Project
   alias Ontic.Repo
 
   @doc """
   Configured boards followed by added boards, including paths unavailable on
   disk. A board shows its labeled tickets on Home (`watch_on_home`) when
-  configuration lists it or any of its rows asks to.
+  configuration lists it or any of its rows asks to. A project's companion
+  board sits in a folder named by the project's id, so it goes by the
+  project's name.
   """
   def entries do
     configured =
@@ -27,6 +30,7 @@ defmodule Ontic.Bw.Boards do
 
     entries = configured ++ added
     by_path = Enum.group_by(entries, &elem(&1, 0))
+    names = companion_names(Map.keys(by_path))
 
     {boards, _slugs} =
       entries
@@ -36,8 +40,8 @@ defmodule Ontic.Bw.Boards do
         domain = if Enum.all?(rows, &(elem(&1, 1) == :work)), do: :work, else: :personal
         watch_on_home = Enum.any?(rows, &elem(&1, 3))
 
-        name = Path.basename(path)
-        base = String.downcase(name)
+        folder = Path.basename(path)
+        base = String.downcase(folder)
 
         slug =
           if MapSet.member?(slugs, base) do
@@ -53,11 +57,27 @@ defmodule Ontic.Bw.Boards do
            configured?: configured?,
            watch_on_home: watch_on_home,
            slug: slug,
-           name: name
+           name: names[path] || folder
          }, MapSet.put(slugs, slug)}
       end)
 
     boards
+  end
+
+  defp companion_names(paths) do
+    ids =
+      for path <- paths,
+          {:ok, id} <- [Ecto.UUID.cast(Path.basename(path))],
+          path == Links.companion(id),
+          do: id
+
+    if ids == [],
+      do: %{},
+      else:
+        Map.new(
+          Repo.all(from p in Project, where: p.id in ^ids, select: {p.id, p.name}),
+          fn {id, name} -> {Links.companion(id), name} end
+        )
   end
 
   defp available_slug(base, slugs) do
