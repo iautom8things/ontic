@@ -1,0 +1,453 @@
+// The night checks: 28 things a user does all day, clicked and typed in two linked installs.
+// scripts/night_checks.sh runs them. NIGHT_ONLY=palette,phone runs the checks whose names start so.
+//
+// A check with `known` fails today, and says why. It does not fail the night. Once it passes,
+// the table says so, and whoever fixed it takes `known` out.
+const {chromium} = require("playwright")
+const {spawn, execFileSync} = require("node:child_process")
+const fs = require("node:fs")
+const net = require("node:net")
+const os = require("node:os")
+const path = require("node:path")
+const readline = require("node:readline")
+
+const repo = path.join(__dirname, "../../..")
+const proof = process.env.NIGHT_PROOF || fs.mkdtempSync(path.join(os.tmpdir(), "ontic-night-"))
+const only = (process.env.NIGHT_ONLY || "").split(",").filter(Boolean)
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+function must(ok, why) {
+  if (!ok) throw Error(why)
+}
+
+// Waits until `read` gives something true, and returns it.
+async function until(read, why, ms = 8000) {
+  const end = Date.now() + ms
+  for (;;) {
+    const value = await read()
+    if (value) return value
+    if (Date.now() > end) throw Error(why)
+    await wait(50)
+  }
+}
+
+const freePort = () => new Promise(resolve => {
+  const server = net.createServer().listen(0, "127.0.0.1", () => {
+    const {port} = server.address()
+    server.close(() => resolve(port))
+  })
+})
+
+function machine(dir, name, ports, other) {
+  const home = path.join(dir, name + "-home")
+  fs.mkdirSync(path.join(home, ".cache"), {recursive: true})
+  // The annotator's picture comes from the browser below the home folder.
+  const browsers = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), ".cache/ms-playwright")
+  if (fs.existsSync(browsers)) fs.symlinkSync(browsers, path.join(home, ".cache/ms-playwright"))
+  const versions = path.join(os.homedir(), ".tool-versions")
+  if (fs.existsSync(versions)) fs.copyFileSync(versions, path.join(home, ".tool-versions"))
+  const child = spawn("mix", ["run", "--no-start", "test/browser/night/machine.exs", dir, name,
+    ports[name].web, ports[name].agent, other, ports[other].agent].map(String), {
+    cwd: repo,
+    env: {
+      PATH: process.env.PATH,
+      LANG: "C.UTF-8",
+      USER: os.userInfo().username,
+      SHELL: "/bin/bash",
+      HOME: home,
+      MIX_HOME: process.env.MIX_HOME,
+      HEX_HOME: process.env.HEX_HOME || path.join(os.homedir(), ".hex"),
+      ASDF_DATA_DIR: process.env.ASDF_DATA_DIR || path.join(os.homedir(), ".asdf"),
+      MISE_DATA_DIR: process.env.MISE_DATA_DIR || path.join(os.homedir(), ".local/share/mise"),
+      ONTIC_DB: "sqlite",
+      MIX_ENV: "test"
+    }
+  })
+  const log = fs.createWriteStream(path.join(proof, name + ".log"))
+  child.stderr.pipe(log)
+  const waiting = []
+  let ready
+  const started = new Promise((resolve, reject) => {
+    ready = resolve
+    child.once("exit", code => reject(Error(name + " ended with " + code + ", see " + name + ".log")))
+  })
+  readline.createInterface({input: child.stdout}).on("line", line => {
+    log.write(line + "\n")
+    if (line === "READY") ready()
+    if (line.startsWith("ANSWER ")) waiting.shift()(JSON.parse(line.slice(7)))
+  })
+  const ask = command => new Promise(resolve => {
+    waiting.push(resolve)
+    child.stdin.write(JSON.stringify(command) + "\n")
+  })
+  return {child, started, ask}
+}
+
+// A connection to the first machine that a check can cut and bring back.
+function cable(port, target) {
+  const sockets = new Set()
+  let server
+  const plug = () => new Promise(resolve => {
+    server = net.createServer(near => {
+      const far = net.connect(target, "127.0.0.1")
+      for (const socket of [near, far]) {
+        sockets.add(socket)
+        socket.on("error", () => {}).on("close", () => { near.destroy(); far.destroy(); sockets.delete(socket) })
+      }
+      near.pipe(far).pipe(near)
+    }).listen(port, "127.0.0.1", resolve)
+  })
+  const cut = () => {
+    server.close()
+    for (const socket of sockets) socket.destroy()
+  }
+  return {plug, cut}
+}
+
+// What the checks share. `page` is one browser page, signed in.
+function hand(page, base) {
+  const go = async to => {
+    await page.goto(base + to)
+    await page.locator(".phx-connected").first().waitFor()
+  }
+  const rows = page.locator("[data-palette-row]:visible")
+  const key = combo => page.keyboard.press(combo)
+  const palette = async text => {
+    await key("ControlOrMeta+k")
+    await page.locator("#palette-query").waitFor()
+    if (text) await page.keyboard.type(text, {delay: 15})
+  }
+  // `bare` for a live thread: the fake agent leaves no transcript to show.
+  const open = async (title, {bare = false} = {}) => {
+    await go("/")
+    await palette(title)
+    await rows.filter({hasText: title}).first().click()
+    await page.waitForURL(/\/chat\//)
+    await page.locator("#composer-input").waitFor()
+    if (!bare) await page.locator("[data-entry]").first().waitFor()
+    else await wait(800)
+  }
+  // Focused, and nothing lies over the field.
+  const paletteOnTop = () => page.evaluate(() => {
+    const field = document.querySelector("#palette-query")
+    if (!field || document.activeElement !== field) return false
+    const box = field.getBoundingClientRect()
+    return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === field
+  })
+  const fromEnd = () => page.locator("#main").evaluate(el => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))
+  const inView = text => page.locator("#main").evaluate((el, text) => {
+    const box = el.getBoundingClientRect()
+    return [...el.querySelectorAll("[data-entry]")].some(entry => {
+      const at = entry.getBoundingClientRect()
+      return entry.innerText.includes(text) && at.bottom > box.top + 60 && at.top < box.bottom - 60
+    })
+  }, text)
+  const threads = page.locator("a[data-thread-row]:visible")
+  return {go, rows, key, palette, open, paletteOnTop, fromEnd, inView, threads, composer: page.locator("#composer-input")}
+}
+
+const checks = [
+  {name: "palette opens a thread by its exact name", async run({page, go, palette, key, composer}) {
+    await go("/")
+    await palette("Fix duplicate invoice emails")
+    await page.locator("[data-palette-row][aria-selected=true]", {hasText: "Fix duplicate invoice emails"}).waitFor()
+    await key("Enter")
+    await page.waitForURL(/\/chat\//)
+    await composer.waitFor()
+    must((await page.title()).includes("Fix duplicate"), "Another thread opened: " + await page.title())
+  }},
+  {name: "palette finds a linked machine's thread first", known: "an exact name on another machine does not come first", async run({go, palette, rows}) {
+    await go("/")
+    await palette("Payments lead")
+    await wait(3000)
+    const first = await rows.first().innerText()
+    must(first.includes("Payments lead"), "First is " + first)
+  }},
+  {name: "palette opens over a drawer, a menu and a picker", async run({page, open, key, paletteOnTop}) {
+    await open("Fix duplicate invoice emails")
+    for (const id of ["#inspector-toggle", "#thread-more-toggle", "#composer-model-picker-button"]) {
+      await page.click(id)
+      await wait(300)
+      await key("ControlOrMeta+k")
+      await until(paletteOnTop, "The palette is not on top after " + id, 2000)
+      await key("Escape")
+      await wait(300)
+      await key("Escape")
+      await wait(300)
+    }
+  }},
+  {name: "palette opens over the shortcuts list", async run({page, open, key, paletteOnTop}) {
+    await open("Fix duplicate invoice emails")
+    await page.evaluate(() => document.activeElement?.blur())
+    await key("Shift+?")
+    await page.locator("#shortcuts").waitFor()
+    await key("ControlOrMeta+k")
+    await until(paletteOnTop, "Something lies over the palette", 2000)
+  }},
+  {name: "palette opens over the annotator", async run({page, open, key, paletteOnTop}) {
+    await open("Fix duplicate invoice emails")
+    await key("ControlOrMeta+Shift+s")
+    await page.locator("#annotator textarea").waitFor()
+    await key("ControlOrMeta+k")
+    await until(paletteOnTop, "Something lies over the palette", 2000)
+  }},
+  {name: "palette keeps half-typed text", async run({open, composer, palette, key}) {
+    await open("Fix duplicate invoice emails")
+    await composer.fill("The key must stay the same and")
+    await palette("refund")
+    await key("Escape")
+    must(await composer.inputValue() === "The key must stay the same and", "The text is gone")
+  }},
+  {name: "palette offers no approval in an unrelated search", known: "Approve request stands first, and Down with Enter approves it", async run({ask, go, palette, rows}) {
+    await ask({hold: "Checkout on narrow screens", command: "git push --force origin main"})
+    await go("/")
+    await palette("zebra crossing")
+    await wait(1500)
+    must(await rows.filter({hasText: "Approve request"}).count() === 0, "An approval is listed for a search it does not match")
+  }},
+  {name: "palette finds a message from last week", known: "the search reads only the 20 newest sessions", async run({go, palette, rows}) {
+    await go("/")
+    await palette("attempt number")
+    await until(() => rows.filter({hasText: "attempt number"}).count(), "No match", 3000)
+  }},
+  {name: "palette names the thread of a found message", known: "a hit carries the agent's name", async run({go, palette, rows}) {
+    await go("/")
+    await palette("matches the bank file")
+    const hit = rows.filter({hasText: "bank file"}).first()
+    await hit.waitFor()
+    must(/Refund report|Store money|Question \d/.test(await hit.innerText()), "The hit does not name its thread")
+  }},
+  {name: "find in a thread goes to an old message", async run({page, open, key, inView}) {
+    await open("Fix duplicate invoice emails")
+    await key("ControlOrMeta+f")
+    await page.locator("#thread-find-input").fill("attempt number")
+    await page.waitForFunction(() => document.querySelector("#thread-find-count")?.textContent.trim() === "1 of 1")
+    await key("Enter")
+    await until(() => inView("attempt number"), "The message is not in view")
+  }},
+  {name: "back returns to the place that was read", known: "the thread opens at its end", async run({page, open, threads, fromEnd}) {
+    await open("Fix duplicate invoice emails")
+    await page.mouse.move(800, 400)
+    for (let i = 0; i < 6; i++) {
+      await page.mouse.wheel(0, -500)
+      await wait(100)
+    }
+    await wait(600)
+    const before = await fromEnd()
+    must(before > 800, "The page did not scroll")
+    await threads.filter({hasText: "Question 1"}).first().click()
+    await wait(1200)
+    await page.goBack()
+    await wait(1500)
+    const after = await fromEnd()
+    must(Math.abs(after - before) < 200, before + " px from the end before, " + after + " px after")
+  }},
+  {name: "a held call never takes the Enter of a message", async run({ask, open, composer, key}) {
+    await open("Checkout on narrow screens", {bare: true})
+    await composer.click()
+    await composer.pressSequentially("Use the bottom one")
+    const {hold} = await ask({hold: "Checkout on narrow screens", command: "git push --force origin fix/pay"})
+    await wait(500)
+    must(await composer.evaluate(el => el === document.activeElement), "The field lost the focus")
+    await key("Enter")
+    await wait(1000)
+    must((await ask({holds: true})).holds[hold] === "pending", "Enter decided the held call")
+  }},
+  {name: "a question from another agent leaves the draft alone", async run({ask, open, composer}) {
+    await open("Fix duplicate invoice emails")
+    await composer.fill("Half a thought")
+    await composer.click()
+    await ask({ask: "Checkout on narrow screens", question: "Keep the old retries?"})
+    await wait(1500)
+    must(await composer.inputValue() === "Half a thought", "The text changed")
+    must(await composer.evaluate(el => el === document.activeElement), "The field lost the focus")
+  }},
+  {name: "a question from another agent shows in the open thread", known: "only a number in the sidebar changes", async run({ask, page, open}) {
+    await open("Fix duplicate invoice emails")
+    await ask({ask: "Checkout on narrow screens", question: "How long do we retry?"})
+    await page.locator("#main, #toasts").getByText("How long do we retry?").first().waitFor({timeout: 5000})
+  }},
+  {name: "running threads show without a tap", known: "Running starts folded", async run({go, threads}) {
+    await go("/")
+    await until(() => threads.filter({hasText: "Load test"}).count(), "The running thread is not visible", 4000)
+  }},
+  {name: "a project thread with an unread reply is listed", known: "a thread whose session ended has no row", async run({page, go, threads}) {
+    await go("/threads")
+    await page.locator("#rail").getByText("All", {exact: true}).first().click()
+    await until(() => threads.filter({hasText: "Refund report"}).count(), "It is in no list", 4000)
+  }},
+  {name: "a machine filter shows only that machine", async run({page, go, threads}) {
+    await go("/")
+    await page.locator("#rail button", {hasText: "buildbox"}).first().click()
+    await until(async () => await threads.filter({hasText: "Question"}).count() === 0, "Threads of the other machine show", 3000)
+    must(await threads.filter({hasText: "Payments lead"}).count(), "Its idle thread is missing")
+  }},
+  {name: "a sidebar row keeps its name under the pointer", async run({page, go}) {
+    await go("/")
+    const names = page.locator("#rail .o-triage-row:visible")
+    for (let i = 0; i < Math.min(await names.count(), 30); i++) {
+      const row = names.nth(i)
+      await row.scrollIntoViewIfNeeded()
+      await row.hover()
+      must(await row.locator("[data-name]").first().isVisible(), "Row " + i + " lost its name")
+    }
+  }},
+  {name: "every row of More has a name", async run({page, open}) {
+    await open("Fix duplicate invoice emails")
+    await page.click("#thread-more-toggle")
+    const button = page.locator("#thread-snooze-button")
+    await button.waitFor()
+    must((await button.innerText()).trim(), "Snooze or settle has no words")
+  }},
+  {name: "a copied reference opens anywhere", known: "it has no address, only a path", async run({page, open}) {
+    await open("Fix duplicate invoice emails")
+    await page.locator("[data-entry]:visible").last().click({button: "right"})
+    await page.getByText("Copy reference").filter({visible: true}).first().click()
+    const text = await until(() => page.evaluate(() => navigator.clipboard.readText()), "Nothing was copied")
+    must(text.startsWith("http"), "Copied " + text)
+  }},
+  {name: "annotate is ready in 5 s and offers this thread", async run({page, open, key}) {
+    await open("Fix duplicate invoice emails")
+    await key("ControlOrMeta+Shift+s")
+    const canvas = page.locator("[data-annotate-canvas]")
+    await until(() => canvas.evaluate(el => el.width > 400 && el.getContext("2d").getImageData(el.width / 2, el.height / 2, 1, 1).data[3] > 0).catch(() => false), "No picture", 5000)
+    await page.locator("#annotator textarea").fill("The button is cut off here.")
+    await page.locator("#annotator").getByText("Attach to this thread").click()
+    await until(async () => (await page.locator("#composer-input").inputValue()).includes("cut off"), "The note is not in the message field")
+  }},
+  {name: "phone keeps a draft over a reload", size: "phone", async run({page, open, composer}) {
+    await open("Fix duplicate invoice emails")
+    await composer.tap()
+    await composer.pressSequentially("Before I choose")
+    await wait(1000)
+    await page.reload()
+    await until(async () => await composer.inputValue() === "Before I choose", "The draft is gone")
+  }},
+  {name: "phone opens the diff of a branch", size: "phone", known: "the diff has no button on the phone", async run({page, open}) {
+    await open("Store money as cents")
+    await page.locator("#thread-more-toggle").tap()
+    await page.getByText("Diff", {exact: true}).filter({visible: true}).first().waitFor({timeout: 3000})
+  }},
+  {name: "phone answers a linked machine's question", size: "phone", known: "the linked thread shows no question", async run({other, page, go, threads}) {
+    await other({ask: "Restore test of the backup", question: "Delete the old backups?"})
+    await go("/threads")
+    await until(() => threads.filter({hasText: "Restore test"}).filter({hasText: "Waiting"}).count(), "The row does not wait", 20000)
+    await threads.filter({hasText: "Restore test"}).first().tap()
+    await page.locator("#main").getByText("Delete the old backups?").first().waitFor({timeout: 8000})
+  }},
+  {name: "phone stops a turn right after opening it", size: "phone", known: "a tap in the first 0.3 s does nothing and says nothing", async run({page, open}) {
+    await open("Load test for the sale")
+    const stop = page.locator("#composer-stop")
+    await stop.waitFor()
+    await stop.tap()
+    await stop.waitFor({state: "hidden", timeout: 3000})
+  }},
+  {name: "phone stops a turn in 2 s", size: "phone", async run({page, open}) {
+    await open("Load test for the sale")
+    const stop = page.locator("#composer-stop")
+    if (!await stop.isVisible()) {
+      await page.locator("#composer-input").fill("Run it again until I say stop.")
+      await page.locator("#composer-send").tap()
+    }
+    await stop.waitFor()
+    await wait(1000)
+    const at = Date.now()
+    await stop.tap()
+    await stop.waitFor({state: "hidden", timeout: 2000})
+    await page.getByText("You stopped the turn").last().waitFor()
+    return Date.now() - at + " ms"
+  }},
+  {name: "phone sends once what was written with no connection", size: "phone", cuttable: true, async run({page, open, composer, line}) {
+    await open("Checkout on narrow screens", {bare: true})
+    await composer.tap()
+    await composer.pressSequentially("Use the balcony sensor.")
+    line.cut()
+    await page.getByText("No connection.").first().waitFor()
+    await page.locator("#composer-send").tap()
+    await wait(1500)
+    await line.plug()
+    const sent = page.locator("[data-entry=you]", {hasText: "balcony sensor"})
+    await until(() => sent.count(), "It never arrived", 20000)
+    await wait(3000)
+    must(await sent.count() === 1, "It arrived " + await sent.count() + " times")
+  }},
+  {name: "phone approves nothing with no connection", size: "phone", cuttable: true, async run({ask, page, go, line}) {
+    const {hold} = await ask({hold: "Checkout on narrow screens", command: "git push --force origin release"})
+    await go("/")
+    const approve = page.getByRole("button", {name: "Approve"}).filter({visible: true}).first()
+    await approve.scrollIntoViewIfNeeded()
+    line.cut()
+    await page.getByText("No connection.").first().waitFor()
+    await approve.tap({force: true})
+    await wait(1000)
+    await line.plug()
+    await wait(4000)
+    must((await ask({holds: true})).holds[hold] === "pending", "The tap went through later, unseen")
+  }}
+]
+
+async function main() {
+  fs.mkdirSync(proof, {recursive: true})
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ontic-night-data-"))
+  const ports = {
+    laptop: {web: await freePort(), agent: await freePort()},
+    buildbox: {web: await freePort(), agent: await freePort()}
+  }
+  process.env.MIX_HOME ||= execFileSync("elixir", ["-e", "IO.write(Mix.Utils.mix_home())"]).toString()
+  const laptop = machine(dir, "laptop", ports, "buildbox")
+  const buildbox = machine(dir, "buildbox", ports, "laptop")
+  let browser
+  let failed = 0
+  try {
+    await Promise.all([laptop.started, buildbox.started])
+    const base = "http://localhost:" + ports.laptop.web
+    const cut = await freePort()
+    const line = cable(cut, ports.laptop.web)
+    await line.plug()
+    browser = await chromium.launch({executablePath: process.env.NIGHT_BROWSER || undefined})
+    const first = await browser.newPage()
+    await first.goto(base + "/login")
+    await first.locator(".phx-connected #login-password").fill("correct horse battery staple")
+    await first.click("#login-submit")
+    await first.waitForURL(base + "/")
+    const storageState = await first.context().storageState()
+    await first.context().close()
+
+    console.log("Pictures and logs in " + proof)
+    for (const check of checks) {
+      if (only.length && !only.some(start => check.name.startsWith(start))) continue
+      const size = check.size === "phone"
+        ? {viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true}
+        : {viewport: {width: 1440, height: 900}}
+      const context = await browser.newContext({...size, storageState, permissions: ["clipboard-read", "clipboard-write"]})
+      const page = await context.newPage()
+      page.setDefaultTimeout(8000)
+      const at = Date.now()
+      let error, note
+      try {
+        note = await check.run({page, line, ask: laptop.ask, other: buildbox.ask, ...hand(page, check.cuttable ? "http://localhost:" + cut : base)})
+      } catch (e) {
+        error = e.message.split("\n")[0]
+        await page.screenshot({path: path.join(proof, check.name.replace(/\W+/g, "-") + ".png")}).catch(() => {})
+      }
+      await context.close()
+      const result = error ? (check.known ? "known" : "FAIL") : (check.known ? "FIXED" : "ok")
+      if (result === "FAIL") failed++
+      const says = {known: check.known + " (" + error + ")", FAIL: error, FIXED: "passes now, take known out", ok: note || ""}[result]
+      console.log(result.padEnd(6), ((Date.now() - at) / 1000).toFixed(1).padStart(5) + " s ", check.name.padEnd(56), says)
+    }
+  } finally {
+    await browser?.close()
+    for (const {child} of [laptop, buildbox]) {
+      child.removeAllListeners("exit")
+      child.kill("SIGKILL")
+    }
+    fs.rmSync(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 200})
+  }
+  return failed
+}
+
+main().then(failed => process.exit(failed ? 1 : 0), error => {
+  console.error(error)
+  process.exit(1)
+})

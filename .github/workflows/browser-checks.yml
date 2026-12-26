@@ -1,0 +1,48 @@
+name: Browser checks
+# A user's day in a real browser, on main every night. It is on no pull request, so it holds none up.
+on:
+  schedule:
+    - cron: "40 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-checks-${{ github.ref }}
+
+env:
+  OTP_VERSION: "28.3.1"
+  ELIXIR_VERSION: "1.19.5"
+
+# A private copy of the repository pays for its minutes, so there it runs only by hand.
+jobs:
+  night:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@fc68ffb90438ef2936bbb3251622353b3dcb2f93 # v1.24.0
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+      - run: mix deps.get --check-locked
+      - name: Install Playwright and its Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/node" --no-save playwright@1.66.1
+          "$RUNNER_TEMP/node/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Run the checks
+        env:
+          NODE_PATH: ${{ runner.temp }}/node/node_modules
+          NIGHT_PROOF: ${{ runner.temp }}/night
+        run: scripts/night_checks.sh
+      - name: Keep the pictures and logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: night
+          path: ${{ runner.temp }}/night
+          retention-days: 7

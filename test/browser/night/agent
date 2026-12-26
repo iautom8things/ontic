@@ -1,0 +1,66 @@
+#!/usr/bin/python3
+"""The fake harness, with an answer that streams like an agent's. No model call.
+
+A message with "until I say stop" keeps its turn running. Every other one gets
+a short answer. Directives ("!approval Bash") work as in the fake harness.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SOURCE = os.path.join(HERE, "../../support/fake_harness/fake_harness")
+ANSWER = "Done. The lock wait went from 4.1 s to 40 ms, because the backfill now takes 500 rows at a time."
+
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("fake_harness", SOURCE)
+fake_harness = importlib.util.module_from_spec(importlib.util.spec_from_loader("fake_harness", loader))
+loader.exec_module(fake_harness)
+
+lock = threading.Lock()
+print_event = fake_harness.out
+
+
+def out(event):
+    with lock:
+        print_event(event)
+
+
+fake_harness.out = out
+
+
+class Agent(fake_harness.Fake):
+    stop = threading.Event()
+
+    def handle(self, cmd):
+        text = cmd.get("text", "")
+        if cmd.get("type") == "cancel":
+            self.stop.set()
+        if cmd.get("type") != "prompt" or text.lstrip().startswith("!"):
+            return super().handle(cmd)
+        if "until I say stop" in text:
+            return super().handle(dict(cmd, text="!reply The load test runs.\n!tool Bash k6 run load.js\n!hang"))
+        self.turn += 1
+        self.running = True
+        self.stop = threading.Event()
+        out({"event": "turn_started", "turn": self.turn})
+        threading.Thread(target=self.answer, args=(self.stop,), daemon=True).start()
+
+    def answer(self, stop):
+        self.message += 1
+        message = "night-%s-%d" % (self.run_id, self.message)
+        for word in ANSWER.split(" "):
+            if stop.is_set():
+                break
+            out({"event": "text_delta", "message_id": message, "text": word + " "})
+            time.sleep(0.03)
+        out({"event": "message_done", "message_id": message})
+        if not stop.is_set():
+            self.end("end_turn")
+
+
+fake_harness.Fake = Agent
+fake_harness.main()
