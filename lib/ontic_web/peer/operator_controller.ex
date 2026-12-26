@@ -1121,12 +1121,8 @@ defmodule OnticWeb.Peer.OperatorController do
   defp run(%Row{data: %{item: item}}, "settle", actor, _peer, _params),
     do: Attention.settle(item.id, actor: actor)
 
-  defp run(%Row{kind: :agent_changed, data: %{item: item}}, "restore", actor, _peer, params),
-    do:
-      Attention.agent_change(item.id, :restore,
-        actor: actor,
-        confirm_run_free: params["confirm_run_free"] == true
-      )
+  defp run(%Row{kind: :agent_changed, data: %{item: item}}, "restore", actor, _peer, _params),
+    do: Attention.agent_change(item.id, :restore, actor: actor)
 
   defp mcpd_actor(peer), do: "ontic-peer-" <> peer
 
@@ -1140,7 +1136,6 @@ defmodule OnticWeb.Peer.OperatorController do
        do: {200, %{outcome: "already"}}
 
   defp outcome({:error, :gone}), do: {410, %{error: "gone"}}
-  defp outcome({:error, :confirm_run_free}), do: {422, %{error: "confirm_run_free"}}
   defp outcome({:error, :short_name}), do: {422, %{error: "short_name"}}
   defp outcome({:error, :no_mcpd}), do: {409, %{error: "no_mcpd"}}
 

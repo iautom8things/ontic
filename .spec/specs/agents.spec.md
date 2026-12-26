@@ -88,9 +88,9 @@ decisions:
 - id: ontic.agents.permission_picker
   priority: must
   statement: "The permission picker on /agents/new and /agents/:slug offers exactly two choices, run free and ask. A native draft starts on Codex in Ask. Every harness takes either choice on every install. Picking a changed permission saves a new version with permission run_free or ask, and a chat agent's live session takes it at once (ontic.runtime.floor.live_permission). A pick that saves no version, such as a stale one the page refuses, leaves the live session as it is."
-- id: ontic.agents.harness_confirm_mid_turn
+- id: ontic.agents.first_tap
   priority: must
-  statement: "A harness change keeps the permission. On starter hosts a restore of a Codex version from Ask to Run free asks for confirmation. Home and peer Restore leave the item open on cancellation. If Keep wins the pending item lock, a competing Restore writes no version and cannot grant Run free. Confirm restores the selected version with its history intact. Changing the harness on /agents/:slug asks for confirmation only while the agent's chat session has a running turn. While the confirm is open nothing is saved, and cancelling it keeps the current version."
+  statement: "A harness change keeps the permission. A harness change on /agents/:slug, a Restore there, on Home and on a peer's item act on the first tap, on every install and also when the version runs free. A Restore writes the selected version as a new one with its history intact. If Keep wins the pending item lock, a competing Restore writes no version and cannot grant Run free."
 - id: ontic.agents.agent_actor_holds
   priority: must
   statement: "When the actor is an agent, an `Agents.update` or `Agents.restore_version` writes its version at once, whatever fields it changes. A change to permission, profile, tools or mcpd mounts also opens one `agent_changed` pending item naming the agent and the fields, which offers Restore to the version before the change. Its summary reads '<who> changed <agent>'s <fields> (now vN).', '<agent> changed its own <fields> (now vN).' when the agent edits itself, or '<who> restored <agent> to vK (now vN).'; the version's change reads 'Changed <fields>' or 'Restored vK', since its own page already names the agent. An agent that creates an agent reports '<who> created the agent <name>. It runs free on <harness> <profile>.', or '... It runs on <harness> <profile> and asks you before each tool.' The domain check still runs, so a profile the rule forbids is refused and nothing is written. An agent's change that touches only instructions, skills, harness or model reaches the owner as the `agent_changed` item `ontic.domains.req.other_fields_act` describes. The owner's changes to any field save at once with no item."
@@ -280,22 +280,22 @@ decisions:
     - "the picker offered exactly two choices, and v4 has permission run_free"
 - id: ontic.agents.scenario.swap_with_no_turn_saves_at_once
   covers:
-    - ontic.agents.harness_confirm_mid_turn
+    - ontic.agents.first_tap
   given:
     - "triage-pm at v5 on Claude with no live session"
   when:
     - "the owner picks Codex on team in the Runs on grid"
   then:
     - "no confirm step shows and v6 has harness Codex and profile team"
-- id: ontic.agents.scenario.swap_mid_turn_asks
+- id: ontic.agents.scenario.restore_run_free_first_tap
   covers:
-    - ontic.agents.harness_confirm_mid_turn
+    - ontic.agents.first_tap
   given:
-    - "triage-pm at v5 on Claude whose chat session has a running turn"
+    - "a Codex agent at v5 in Ask on a starter host, whose v4 runs free"
   when:
-    - "the owner picks Codex on team, then cancels the confirm, then picks Codex again and confirms"
+    - "the owner taps Restore on v4"
   then:
-    - "the first pick opens a confirm and saves nothing, the cancel leaves v5 current, and the confirmed pick writes v6 with harness Codex"
+    - "no question shows and v6 holds v4's definition with Run free"
 - id: ontic.agents.scenario.chief_asks_for_permission_change
   covers:
     - ontic.agents.agent_actor_holds
@@ -402,7 +402,7 @@ decisions:
     - ontic.agents.runs_on_domain_rule
     - ontic.agents.profile_moves
     - ontic.agents.permission_picker
-    - ontic.agents.harness_confirm_mid_turn
+    - ontic.agents.first_tap
     - ontic.agents.agent_actor_holds
     - ontic.agents.seed_chief_of_staff
     - ontic.agents.seed_triage_pm

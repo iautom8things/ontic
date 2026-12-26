@@ -121,8 +121,8 @@ defmodule OnticWeb.HomeTest do
     view
   end
 
-  @tag spec: "ontic.agents.harness_confirm_mid_turn"
-  test "Home cancels and restores Run free once", %{conn: conn} do
+  @tag spec: "ontic.agents.first_tap"
+  test "Restore brings Run free back on the first tap", %{conn: conn} do
     alias Ontic.NativeRestore
     mcpd!(fn -> [] end)
     item = NativeRestore.change!()
@@ -131,13 +131,6 @@ defmodule OnticWeb.HomeTest do
     view = home(conn) |> open_row(id)
 
     view |> element(object <> "-restore") |> render_click()
-    view |> element(object <> "-cancel") |> render_click()
-    render_click(view, "att_confirm_restore", %{"row" => id})
-    assert %{n: 2, permission: :ask} = NativeRestore.current()
-
-    view |> element(object <> "-restore") |> render_click()
-    view |> element(object <> "-confirm") |> render_click()
-    render_click(view, "att_confirm_restore", %{"row" => id})
     assert %{n: 3, harness: :codex, permission: :run_free} = NativeRestore.current()
     assert Pending.get(item.id).status == :settled
   end

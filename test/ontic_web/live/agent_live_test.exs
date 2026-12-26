@@ -558,18 +558,9 @@ defmodule OnticWeb.AgentLiveTest do
       view |> element("#pick-codex-default") |> render_click()
       assert %Version{n: 4, harness: :codex, permission: :run_free} = free = current(agent.slug)
       view |> element("#permission-ask") |> render_click()
-      assert %Version{n: 5, harness: :codex, permission: :ask} = codex = current(agent.slug)
+      assert %Version{n: 5, harness: :codex, permission: :ask} = current(agent.slug)
 
       view |> element("#restore-4") |> render_click()
-      assert has_element?(view, "#history #native-switch-confirm")
-      assert current(agent.slug) == codex
-      view |> element("#native-switch-cancel") |> render_click()
-      refute has_element?(view, "#native-switch-confirm")
-      render_click(view, "confirm_native_switch")
-      assert current(agent.slug) == codex
-
-      view |> element("#restore-4") |> render_click()
-      view |> element("#native-switch-confirm-save") |> render_click()
       assert has_element?(view, "#toast-info", "Restored v4 as v6.")
       assert %Version{n: 6} = restored = current(agent.slug)
       assert Version.definition(restored) == Version.definition(free)
@@ -710,7 +701,7 @@ defmodule OnticWeb.AgentLiveTest do
     @tag spec: [
            "ontic.web.shell.req.switch_states",
            "ontic.agents.helpers_granted",
-           "ontic.agents.harness_confirm_mid_turn"
+           "ontic.agents.first_tap"
          ]
     test "tool switches show on and off, a click saves toggle_tool, and off Claude the built-in switch is locked on",
          %{conn: conn} do

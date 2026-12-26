@@ -2585,43 +2585,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :now, :any, required: true
 
   attr :decision, :any, default: nil
-  attr :confirm_restore, :boolean, default: false
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its head"
-
-  def home_object(%{row: %Row{kind: :agent_changed}, confirm_restore: true} = assigns) do
-    assigns = assign(assigns, :id, "object-" <> assigns.row.id)
-
-    ~H"""
-    <.object_card id={@id} raised data-kind={@row.kind}>
-      <:mark><.row_who who={@row.who} /></:mark>
-      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
-      <:lamp>
-        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
-        <.instance_tag :if={@row.source == :peer} name={@row.data.instance} />
-        <.lamp kind="turn">Your call</.lamp>
-      </:lamp>
-      <:body>Run free lets this agent use tools without asking you first.</:body>
-      <:actions
-        id={@id <> "-cancel"}
-        type="button"
-        intent={:tertiary}
-        phx-click="att_cancel_restore"
-        phx-value-row={@row.id}
-      >
-        Cancel
-      </:actions>
-      <:actions
-        id={@id <> "-confirm"}
-        type="button"
-        phx-click="att_confirm_restore"
-        phx-value-row={@row.id}
-        disabled={@down}
-      >
-        Restore and allow Run free
-      </:actions>
-    </.object_card>
-    """
-  end
 
   def home_object(%{row: %Row{source: :peer}} = assigns) do
     ~H"""

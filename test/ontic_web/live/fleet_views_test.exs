@@ -106,7 +106,7 @@ defmodule OnticWeb.FleetViewsTest do
   end
 
   @tag spec: "ontic.attention.remote_home_actions"
-  test "Home sends a peer Run free consent only after confirmation", %{conn: conn} do
+  test "Restore on a peer acts on the first tap, also on an older release", %{conn: conn} do
     test = self()
     detail = %{"restore" => true}
     digest = Ontic.Fleet.Remote.digest(detail)
@@ -132,6 +132,7 @@ defmodule OnticWeb.FleetViewsTest do
       params = Jason.decode!(body)
       send(test, {:restore, params})
 
+      # An older release answers 422 without it.
       if params["confirm_run_free"] do
         Req.Test.json(conn, %{"outcome" => "decided"})
       else
@@ -144,24 +145,15 @@ defmodule OnticWeb.FleetViewsTest do
     object = "#object-" <> id
     view |> element(object <> "-restore") |> render_click()
     render_async(view)
-    assert_received {:restore, %{"decision" => "restore", "digest" => ^digest} = first}
-    refute Map.has_key?(first, "confirm_run_free")
-    view |> element(object <> "-cancel") |> render_click()
-    render_click(view, "att_confirm_restore", %{"row" => id})
-    refute_received {:restore, _}
-
-    view |> element(object <> "-restore") |> render_click()
-    render_async(view)
-    assert_received {:restore, %{"idempotency_key" => key}}
-    view |> element(object <> "-confirm") |> render_click()
-    render_async(view)
 
     assert_received {:restore,
-                     %{"confirm_run_free" => true, "digest" => ^digest, "idempotency_key" => next}}
+                     %{
+                       "decision" => "restore",
+                       "digest" => ^digest,
+                       "confirm_run_free" => true
+                     }}
 
-    refute next == key
-    render_click(view, "att_confirm_restore", %{"row" => id})
-    refute_received {:restore, _}
+    assert has_element?(view, "#toast-info", "Restored on annex.")
   end
 
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.index_primary_actions"]

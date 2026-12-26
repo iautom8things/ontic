@@ -2926,14 +2926,13 @@ defmodule Ontic.Attention do
   @doc """
   Restore on an `agent_changed` item about an agent or a project
   (`Ontic.Pending.restore/3`), Confirm or Override on one about a fact.
-  Pass `confirm_run_free: true` only after the owner accepts the Run free prompt.
   Takes `actor:`, the owner by default.
   """
   @spec agent_change(String.t(), :restore | :confirm | :override, keyword()) ::
           {:ok, term()} | {:error, term()}
   def agent_change(item_id, decision, opts \\ [])
 
-  def agent_change(item_id, :restore, opts), do: Pending.restore(actor(opts), item_id, opts)
+  def agent_change(item_id, :restore, opts), do: Pending.restore(actor(opts), item_id)
 
   def agent_change(item_id, decision, opts) when decision in [:confirm, :override] do
     case Pending.get(item_id) do
