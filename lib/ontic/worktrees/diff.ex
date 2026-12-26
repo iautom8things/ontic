@@ -404,7 +404,7 @@ defmodule Ontic.Worktrees.Diff do
          {:ok, counts, _capped?} <- read(git(root, git, numstat), "diff") do
       counts = counts |> parse_changes() |> elem(1)
 
-      {shown, rest} = status |> parse_status() |> Enum.split(limit)
+      {shown, rest} = status |> parse_status() |> in_order() |> Enum.split(limit)
       {:ok, Enum.map(shown, &counted(&1, counts, root, real)), length(rest), capped?}
     end
   end
@@ -414,7 +414,20 @@ defmodule Ontic.Worktrees.Diff do
 
     with {:ok, out, capped?} <- read(git(root, git, args), "branch diff", base) do
       {entries, counts} = parse_changes(out)
-      {:ok, Enum.map(entries, &counted(&1, counts, root, nil)), 0, capped?}
+      {:ok, entries |> in_order() |> Enum.map(&counted(&1, counts, root, nil)), 0, capped?}
+    end
+  end
+
+  @doc "Entries by path, with the numbers in it as numbers: step_2 before step_10."
+  @spec in_order([entry()]) :: [entry()]
+  def in_order(entries), do: Enum.sort_by(entries, &{path_key(&1.path), &1.path})
+
+  defp path_key(path) do
+    for [part] <- Regex.scan(~r/[0-9]+|[^0-9]+/, path) do
+      case Integer.parse(part) do
+        {number, ""} -> {0, number}
+        _ -> {1, part}
+      end
     end
   end
 

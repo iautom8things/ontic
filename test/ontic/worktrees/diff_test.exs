@@ -39,6 +39,14 @@ defmodule Ontic.Worktrees.DiffTest do
              Diff.hunks(@root, listing, "a.ex")
   end
 
+  @tag spec: "ontic.git_diff.drawer"
+  test "files stand by path, with numbers read as numbers" do
+    paths = ~w(lib/step_10.ex lib/step_2.ex 9.md lib/step_1.ex lib/a/b.ex step_2b.ex)
+
+    assert paths |> Enum.map(&%{path: &1}) |> Diff.in_order() |> Enum.map(& &1.path) ==
+             ~w(9.md lib/a/b.ex lib/step_1.ex lib/step_2.ex lib/step_10.ex step_2b.ex)
+  end
+
   @tag spec: "ontic.git_diff.comment_chip"
   test "an excerpt comes from the shown lines, on the side that still has them, screened" do
     lines =

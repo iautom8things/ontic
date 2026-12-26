@@ -135,6 +135,11 @@ defmodule OnticWeb.DiffDrawerTest do
     assert has_element?(view, "#diff-file-0[aria-expanded=false]", "lib/a.ex")
     assert has_element?(view, "#diff-file-0", "+2")
 
+    # .env is held as a secret, so its lines stay out of the total.
+    assert has_element?(view, "#diff-total", "3 files")
+    assert has_element?(view, "#diff-total", "+2")
+    assert has_element?(view, "#diff-total", "-1")
+
     assert has_element?(
              view,
              "#diff-file-1[data-hold=secret]",
