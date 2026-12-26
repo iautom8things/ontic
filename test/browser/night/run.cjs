@@ -452,7 +452,7 @@ const checks = [
     await threads.filter({hasText: "Restore test"}).first().tap()
     await page.locator("#main").getByText("Delete the old backups?").first().waitFor({timeout: 8000})
   }},
-  {name: "phone reaches every choice of a long decision", size: "phone", async run({ask, other, page, go}) {
+  {name: "phone shows every choice of a long decision", size: "phone", async run({ask, other, page, go}) {
     const long = {
       topic: "Update path for older installs",
       question: "Older installs cannot update by themselves, because the first release has no updater. " +
@@ -485,14 +485,10 @@ const checks = [
         for (const name of ["Merge it", "Not yet", "Dismiss"]) {
           const choice = sheet.getByRole("button", {name, exact: true})
           const seen = await choice.evaluate(el => {
-            // Scrolls only what a finger can, so a choice a card cuts off stays out of reach.
-            let list = el.parentElement
-            while (list && !/auto|scroll/.test(getComputedStyle(list).overflowY)) list = list.parentElement
-            if (list) list.scrollTop += el.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 8
             const {x, y, width, height} = el.getBoundingClientRect()
             return [y + 2, y + height / 2, y + height - 2].every(at => el.contains(document.elementFromPoint(x + width / 2, at)))
           })
-          must(seen, name + " is cut off in " + title + " at " + width + "x" + height)
+          must(seen, name + " is not in sight in " + title + " at " + width + "x" + height)
         }
       }
     }

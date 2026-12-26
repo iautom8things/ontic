@@ -433,6 +433,18 @@ html[data-snapping] [data-snap-ui] * {
   max-height: 64dvh;
 }
 
+/* A phone sheet that fits its content stops at 92 percent of what is in sight,
+   which the keyboard makes less. */
+@utility max-h-sheet {
+  max-height: calc(var(--o-vv-h, 100dvh) * 0.92);
+}
+
+/* What a sheet pins at its foot keeps its height, up to half of what is in
+   sight, and scrolls past that. */
+@utility max-h-sheet-foot {
+  max-height: calc(var(--o-vv-h, 100dvh) * 0.5);
+}
+
 /* A sheet with detents opens at its medium one, 64 percent, from its first
    frame, before the .Overlay hook sizes it by the visual viewport. */
 @utility h-sheet-medium {

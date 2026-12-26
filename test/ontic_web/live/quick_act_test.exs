@@ -124,6 +124,34 @@ defmodule OnticWeb.QuickActTest do
     refute_redirected(view)
   end
 
+  test "a decision's choices stand outside what scrolls and a long impact folds", %{conn: conn} do
+    at = agent!("Release desk")
+
+    {:ok, hold} =
+      Holds.open_decision_ask(row_of(at), %{
+        topic: "The bridge",
+        question: "Merge it now?",
+        impact: String.duplicate("Older installs wait. ", 20),
+        options: [%{"label" => "Merge it"}, %{"label" => "Not yet"}]
+      })
+
+    view = open!(conn, at)
+    id = "act-decision-ask-#{hold.ref}"
+
+    for choice <- ~w(opt-0 opt-1 dismiss) do
+      assert has_element?(view, "#shell-quick-act-choices ##{id}-#{choice}")
+      refute has_element?(view, "#shell-quick-act-body ##{id}-#{choice}")
+    end
+
+    assert has_element?(view, "label[for=shell-quick-act-note]", "Add a note")
+    assert has_element?(view, "##{id}-impact-more[aria-expanded=false]", "More")
+
+    # The thread draws the same decision whole, with its choices in the card.
+    {:ok, thread, _html} = live(conn, "/chat/" <> at.slug)
+    assert has_element?(thread, "#decision-ask-#{hold.ref} #decision-ask-#{hold.ref}-opt-0")
+    refute has_element?(thread, "#decision-ask-#{hold.ref}-impact-more")
+  end
+
   test "a held call takes Approve and Deny, and each answer brings the next", %{conn: conn} do
     at = agent!("Cleaner")
     [first, second, third] = for path <- ~w(/a /b /c), do: tool!(at, "rm -rf " <> path)

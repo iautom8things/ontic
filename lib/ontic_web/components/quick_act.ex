@@ -12,7 +12,8 @@ defmodule OnticWeb.QuickAct do
   machine's from its snapshot, and draws one at a time with the thread's own
   objects (`OnticWeb.ObjectComponents`), oldest first. An answer brings the
   next, and the last one closes the dialog. The Shell hook refreshes it when
-  what waits changes (`refresh/0`).
+  what waits changes (`refresh/0`). A decision's choices stand under the card
+  it scrolls, so they are in sight however long it is.
 
   `question_line/1` is the line above an open thread's message field that says
   another agent asked something. Its Answer opens the same dialog on that
@@ -20,7 +21,7 @@ defmodule OnticWeb.QuickAct do
   """
   use OnticWeb, :live_component
 
-  import OnticWeb.ObjectComponents, only: [object: 1, remote_object: 1]
+  import OnticWeb.ObjectComponents, only: [object: 1, pinned_choices: 1, remote_object: 1]
 
   alias Ontic.{Agents, Attention, Holds, Threads, Workers}
   alias Ontic.Agents.{Icon, Presence}
@@ -702,6 +703,7 @@ defmodule OnticWeb.QuickAct do
     assigns =
       assign(assigns,
         item: item,
+        pinned?: decision?(item),
         place: place,
         total: length(items),
         previous: place && place > 0 && Enum.at(items, place - 1).id,
@@ -725,7 +727,7 @@ defmodule OnticWeb.QuickAct do
         data-comeback={
           JS.push("open", target: "#" <> @id, value: %{rows: @rows, from: @from, at: @at})
         }
-        class="max-desk:max-h-11/12 desk:w-140!"
+        class="max-desk:max-h-sheet desk:w-140!"
       >
         <header class="flex shrink-0 items-center gap-2 px-4 pb-3 desk:pt-3">
           <.agent_mark :if={@item && @item.mark} mark={@item.mark} size={24} />
@@ -771,56 +773,113 @@ defmodule OnticWeb.QuickAct do
         </header>
         <div
           id={@id <> "-body"}
-          class="grid min-h-0 min-w-0 flex-1 grid-cols-1 content-start gap-3 overflow-y-auto overscroll-contain px-4"
+          class="grid min-h-0 min-w-0 flex-1 grid-cols-1 content-start gap-3 overflow-y-auto overscroll-contain px-4 pb-3"
         >
           <.object
             :if={@item[:entry]}
-            entry={Map.put(@item.entry, :name, @names[draft_row(@item.entry)])}
+            entry={Map.merge(@item.entry, %{name: @names[draft_row(@item.entry)], pinned: @pinned?})}
             events_to={@myself}
           />
           <.remote_object
             :if={@item[:row]}
             row={@item.row}
             within="act-"
+            pinned={@pinned?}
             name={@names[@item.id]}
             decision={@sent[@item.id]}
             down={@item.row.data.down}
             events_to={@myself}
           />
+          <p :if={!@item} id={@id <> "-elsewhere"} class="text-body-sm text-ink-2">
+            {if @home?, do: "Home lists what waits.", else: "Its thread shows what waits."}
+          </p>
+          <.more :if={@pinned?} id={@id} item={@item} more={@more} home?={@home?} />
+        </div>
+        <footer
+          :if={@pinned?}
+          id={@id <> "-choices"}
+          class="group/choices relative flex max-h-sheet-foot shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain border-t border-line px-4 pt-3 pb-safe-sheet desk:pb-3"
+        >
+          <%!-- Folded behind Add a note. Its label focuses it inside the tap, so Safari opens the
+               keyboard, and it stays open while it holds text. --%>
           <.form
-            :if={decision?(@item)}
             for={%{}}
             id={@id <> "-note-form"}
             phx-change="note"
             phx-submit="noop"
             phx-target={@myself}
+            class="not-focus-within:not-has-[:not(:placeholder-shown)]:sr-only"
           >
             <.input
+              bare
               id={@id <> "-note"}
               name="note"
               value={@note}
-              label="Note to send with your choice (optional)"
+              placeholder="Note to send with your choice"
+              aria-label="Note to send with your choice (optional)"
               autocomplete="off"
               phx-debounce="200"
             />
           </.form>
-          <p :if={!@item} id={@id <> "-elsewhere"} class="text-body-sm text-ink-2">
-            {if @home?, do: "Home lists what waits.", else: "Its thread shows what waits."}
-          </p>
-        </div>
-        <footer class="flex shrink-0 items-center justify-between gap-3 px-4 pt-3 pb-safe-sheet desk:pb-3">
-          <p id={@id <> "-more"} class="min-w-0 text-meta text-graphite">
-            <span :if={@item && @more > 0}>
-              {@more} more {if @home?, do: "on Home", else: "in the thread"}
-            </span>
-          </p>
-          <.button id={@id <> "-open"} size="sm" intent={:tertiary} navigate={@path}>
-            {if @item || !@home?, do: "Open thread", else: "Open Home"}
-            <.icon name="hero-arrow-right-mini" class="size-4" />
-          </.button>
+          <.pinned_choices
+            entry={@item[:entry]}
+            row={@item[:row]}
+            within="act-"
+            decision={@sent[@item.id]}
+            down={@item[:row] != nil and @item.row.data.down}
+            events_to={@myself}
+          >
+            <.button
+              id={@id <> "-add-note"}
+              as="label"
+              for={@id <> "-note"}
+              size="sm"
+              intent={:tertiary}
+              class="group-has-[input:focus]/choices:hidden group-has-[input:not(:placeholder-shown)]/choices:hidden"
+            >
+              Add a note
+            </.button>
+            <.open_link id={@id} path={@path} class="-mr-2" />
+          </.pinned_choices>
+        </footer>
+        <footer
+          :if={!@pinned?}
+          class="flex shrink-0 items-center justify-between gap-3 px-4 pt-3 pb-safe-sheet desk:pb-3"
+        >
+          <.more id={@id} item={@item} more={@more} home?={@home?} />
+          <.open_link id={@id} path={@path} home?={!@item and @home?} />
         </footer>
       </.sheet>
     </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :item, :map, required: true
+  attr :more, :integer, required: true
+  attr :home?, :boolean, required: true
+
+  defp more(assigns) do
+    ~H"""
+    <p id={@id <> "-more"} class="min-w-0 text-meta text-graphite">
+      <span :if={@item && @more > 0}>
+        {@more} more {if @home?, do: "on Home", else: "in the thread"}
+      </span>
+    </p>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :path, :string, required: true
+  attr :home?, :boolean, default: false
+  attr :class, :string, default: nil
+
+  defp open_link(assigns) do
+    ~H"""
+    <.button id={@id <> "-open"} size="sm" intent={:tertiary} navigate={@path} class={@class}>
+      {if @home?, do: "Open Home", else: "Open thread"}
+      <.icon name="hero-arrow-right-mini" class="size-4" />
+    </.button>
     """
   end
 
