@@ -379,10 +379,20 @@ const checks = [
     await page.reload()
     await until(async () => await composer.inputValue() === "Before I choose", "The draft is gone")
   }},
-  {name: "phone opens the diff of a branch", size: "phone", known: "the diff has no button on the phone", async run({page, open}) {
+  {name: "phone opens the diff of a branch", size: "phone", async run({page, open}) {
     await open("Store money as cents")
     await page.locator("#thread-more-toggle").tap()
-    await page.getByText("Diff", {exact: true}).filter({visible: true}).first().waitFor({timeout: 3000})
+    await page.getByText("Diff", {exact: true}).filter({visible: true}).first().tap({timeout: 3000})
+    await page.locator("#diff-body").waitFor()
+    await until(() => page.locator("#diff-sheet").evaluate(el => {
+      const box = el.getBoundingClientRect()
+      return Math.round(box.top) === 0 && Math.round(box.bottom) === innerHeight
+    }), "The diff does not fill the screen")
+    const at = page.url()
+    await wait(500)
+    await page.goBack()
+    await page.locator("#diff-sheet").waitFor({state: "detached"})
+    must(page.url() === at, "Back left the thread")
   }},
   {name: "phone answers a linked machine's question", size: "phone", async run({other, page, go, threads}) {
     await other({ask: "Restore test of the backup", question: "Delete the old backups?"})

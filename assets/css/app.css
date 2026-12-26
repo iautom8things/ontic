@@ -2161,15 +2161,10 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   opacity: 1;
 }
 
-/* On the phone the diff and the artifacts open from Session info, right
-   under Find in this thread, so More keeps one way there and the header
-   keeps its room for the title (OnticWeb.DiffDrawer, OnticWeb.ArtifactsDrawer). */
+/* On the phone Session info lists the artifacts right under Find in this
+   thread (OnticWeb.ArtifactsDrawer). */
 @media (width < 47.5625rem) {
-  #thread-more #diff-drawer-toggle {
-    display: none;
-  }
-
-  #session-info > #thread-find-phone ~ :not(#diff-drawer-phone, #artifacts-phone) {
+  #session-info > #thread-find-phone ~ :not(#artifacts-phone) {
     order: 1;
   }
 }

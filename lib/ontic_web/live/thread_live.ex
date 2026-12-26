@@ -10435,7 +10435,6 @@ defmodule OnticWeb.ThreadLive do
         <.turn_index :if={@thread} />
         <.session_info
           :if={@info_open && @thread && @thread.version}
-          diff_available={@diff_available}
           thread={@thread}
           watches={@watches}
           groups={assigns[:group_picker]}
