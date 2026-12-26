@@ -884,7 +884,8 @@ decisions:
     config/test.exs shall default Ontic.Secrets to Ontic.Secrets.Clean and
     Ontic.Bw to Ontic.Bw.Forbidden, and make gates shall run the precommit
     suite partitioned across parallel BEAMs via bin/ontic-test-partitioned,
-    by default two partitions of five concurrent tests each.
+    by default two partitions of five concurrent tests each, or eight of
+    two on a host with 16 cores or more.
   priority: must
   stability: evolving
 - id: ontic.platform.reads_never_stall

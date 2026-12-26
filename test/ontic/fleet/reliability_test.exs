@@ -51,10 +51,10 @@ defmodule Ontic.Fleet.ReliabilityTest do
     end)
 
     start_supervised!({Peer, name: name, callers: [self()]})
-    assert_receive {:fleet_changed, ^name, :status}, 2_000
+    assert_receive {:fleet_changed, ^name, :status}
     assert Store.get(name).status == :degraded
 
-    assert_receive {:fleet_changed, ^name, :snapshot}, 2_000
+    assert_receive {:fleet_changed, ^name, :snapshot}
     assert Store.get(name).status == :online
   end
 
@@ -83,11 +83,11 @@ defmodule Ontic.Fleet.ReliabilityTest do
         })
       end)
 
-    assert_receive {:opened, gen}, 2_000
-    assert_receive :request_in_flight, 2_000
+    assert_receive {:opened, gen}
+    assert_receive :request_in_flight
     Process.exit(task.pid, :kill)
 
-    assert_receive {:closed, ^gen}, 2_000
+    assert_receive {:closed, ^gen}
     refute_receive {:stderr, _, _}, 50
     assert RuntimeCase.eventually(fn -> not Process.alive?(task.pid) end)
   end

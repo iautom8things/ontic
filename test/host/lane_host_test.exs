@@ -47,7 +47,9 @@ defmodule Ontic.Host.LaneTest do
     end
 
     File.mkdir_p!(Path.join(dir, "_build"))
-    {_, 0} = System.cmd("cp", ["-cR", "_build/test", Path.join(dir, "_build/test")])
+    # GNU cp clones by itself where the disk can.
+    copy = if :os.type() == {:unix, :darwin}, do: "-cR", else: "-R"
+    {_, 0} = System.cmd("cp", [copy, "_build/test", Path.join(dir, "_build/test")])
 
     File.write!(Path.join(dir, "test/test_helper.exs"), """
     Code.require_file(#{inspect(Path.expand("test/test_helper.exs"))})

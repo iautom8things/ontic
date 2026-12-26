@@ -83,7 +83,7 @@ defmodule Ontic.Fleet.PeerTest do
     )
 
     send(pid, {:stub_down, :normal})
-    assert_receive {:fleet_changed, ^name, :status}, 1_000
+    assert_receive {:fleet_changed, ^name, :status}
 
     assert %{status: :offline, error: "ssh: connect to host peer: Connection refused"} =
              Store.get(name)
