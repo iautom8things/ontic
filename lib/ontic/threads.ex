@@ -4,7 +4,7 @@ defmodule Ontic.Threads do
   thread talks to a project's PM (ontic.runtime.session.req.project_threads).
   A standalone thread (ontic.runtime.session.req.standalone_threads) starts
   with no project, on the host's general chat agent, so the owner can just
-  start talking; `attach_project/3` files it under a project later, or
+  start talking; `attach_project/3` moves any thread to a project, or
   takes it out again. Each thread keeps its own harness, profile, model,
   effort and permission picks, and its sessions run under the runtime key
   `{:thread, id}`, in their own workdir (`Ontic.Paths.thread_workdir/2`),
@@ -17,7 +17,7 @@ defmodule Ontic.Threads do
 
   A thread made with `create_in_worktree/3` is bound to one git worktree of
   its project's repo for life (ontic.worktrees.thread_binding): its
-  sessions run there, and it never moves to another project.
+  sessions run there, also after it moved to another project.
   """
   import Ecto.Query, only: [from: 2]
 
@@ -207,6 +207,13 @@ defmodule Ontic.Threads do
       {:ok, thread}
     end
   end
+
+  @doc "The checkout of the repo `thread`'s worktree belongs to, or nil."
+  @spec repo(Thread.t()) :: Path.t() | nil
+  def repo(%Thread{worktree_repo: "/" <> _ = repo}), do: repo
+
+  def repo(%Thread{project_id: id}),
+    do: with(%Project{} = project <- id && project(id), do: Inventory.repo(project))
 
   @doc "The topic a project's thread worktree changes go out on."
   @spec worktree_topic(String.t()) :: String.t()
@@ -437,37 +444,55 @@ defmodule Ontic.Threads do
 
   @doc """
   Files a thread under `project` (a project, its id, or nil to take it out
-  of any). Only a thread whose agent belongs to no project moves: a PM's
-  project thread stays in its project (`{:error, :pm_thread}`), and a
-  thread bound to a worktree stays with its repo's project
-  (`{:error, :worktree_bound}`). The thread
-  keeps its agent, picks and history, and its next session runs for the
-  new project; the live one, if any, keeps running as it started. The
-  thread's profile must pass the domain rule for the new project, or
-  nothing changes (`{:error, {:refused, text}}`).
+  of any). It keeps its picks, history and worktree. An agent of no project
+  stays with the thread, and the live session keeps running as it started. A
+  project's PM hands it to the new project's PM, or to `default_agent/0` when
+  there is none, and the live session ends after its turn. The thread's
+  profile must pass the domain rule for the new project, or nothing changes
+  (`{:error, {:refused, text}}`).
   """
   @spec attach_project(Thread.t(), Project.t() | String.t() | nil, keyword()) ::
           {:ok, Thread.t()} | {:error, term()}
-  def attach_project(thread, project, opts \\ [])
-
-  def attach_project(%Thread{worktree_state: state}, _project, _opts) when state != nil,
-    do: {:error, :worktree_bound}
-
-  def attach_project(%Thread{} = thread, project, _opts) do
-    profile = {thread.harness, thread.profile}
-
-    with %Agent{project_id: nil} <- Agents.get(thread.agent_id) || :no_agent,
-         {:ok, project} <- target(project),
-         true <- Domains.allowed?(project, profile) || {:refused, profile} do
-      thread
-      |> Ecto.Changeset.change(project_id: project && project.id)
-      |> Repo.update()
+  def attach_project(%Thread{} = thread, project, _opts \\ []) do
+    with {:ok, project} <- target(project),
+         %Agent{id: agent_id} <- agent_in(Agents.get(thread.agent_id), project),
+         nil <-
+           Domains.refusal(
+             domain_target(%{agent_id: agent_id}, project),
+             {thread.harness, thread.profile}
+           ),
+         {:ok, moved} <-
+           thread
+           |> Ecto.Changeset.change(
+             project_id: project && project.id,
+             agent_id: agent_id,
+             worktree_repo: worktree_repo(thread)
+           )
+           |> Repo.update() do
+      if agent_id != thread.agent_id, do: restart_live(moved)
+      {:ok, moved}
     else
-      %Agent{} -> {:error, :pm_thread}
-      :no_agent -> {:error, :no_agent}
-      {:refused, profile} -> {:error, {:refused, Domains.refusal(project(project), profile)}}
       {:error, _} = error -> error
+      text when is_binary(text) -> {:error, {:refused, text}}
+      :no_agent -> {:error, :no_agent}
     end
+  end
+
+  # Who the thread talks to in `project`.
+  defp agent_in(%Agent{project_id: nil} = agent, _project), do: agent
+  defp agent_in(%Agent{project_id: id} = agent, %Project{id: id}), do: agent
+
+  defp agent_in(_pm, project),
+    do: Agents.get(project && project.lead_agent_id) || default_agent() || :no_agent
+
+  # The new project can have another repo, so the thread names its own from here on.
+  defp worktree_repo(%Thread{worktree_state: nil}), do: nil
+  defp worktree_repo(thread), do: repo(thread)
+
+  defp restart_live(%Thread{id: id}) do
+    from(s in Session, where: s.thread_id == ^id and s.kind == :chat and s.status != :ended)
+    |> Repo.all()
+    |> Enum.each(&Runtime.restart_session(&1.id))
   end
 
   @doc """
@@ -507,8 +532,7 @@ defmodule Ontic.Threads do
 
   @doc """
   Changes a thread's title or picks, checked as `create/3` checks them. It
-  never moves a thread to another project, so a worktree-bound thread
-  stays with its repo's project. A
+  never moves a thread to another project (`attach_project/3`). A
   harness change without a model takes the new harness's default model,
   and without an effort keeps the current one when the new harness takes
   it. An effort given as nil or "" picks the harness's default. The live

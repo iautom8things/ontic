@@ -170,9 +170,8 @@ defmodule Ontic.Threads.Move do
   thread goes back to pending on the same branch and the job runs anew.
   """
   @spec retry(Thread.t()) :: {:ok, Thread.t()} | {:error, term()}
-  def retry(%Thread{worktree_state: :failed, project_id: id} = thread) when is_binary(id) do
-    with %Project{} = project <- Projects.get(id, as: :owner),
-         repo when is_binary(repo) <- Inventory.repo(project) do
+  def retry(%Thread{worktree_state: :failed} = thread) do
+    with repo when is_binary(repo) <- Threads.repo(thread) do
       Repo.transact(fn ->
         thread
         |> Ecto.Changeset.change(worktree_state: nil, worktree_error: nil)

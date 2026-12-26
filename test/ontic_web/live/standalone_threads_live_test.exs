@@ -132,7 +132,7 @@ defmodule OnticWeb.StandaloneThreadsLiveTest do
     {:ok, project_thread} = Threads.create(s.triage, %{}, by: :owner)
     filed = page(conn, "/chat/" <> project_thread.id)
     filed |> element("#thread-info") |> render_click()
-    refute has_element?(filed, "#session-info-project")
+    assert has_element?(filed, "#session-info-project-#{s.triage.id}[aria-checked=true]")
 
     assert has_element?(filed, "#thread-agent + #thread-definition[href='/agents/triage-pm']")
     assert has_element?(filed, "#thread-title + #thread-rename .hero-pencil-mini")

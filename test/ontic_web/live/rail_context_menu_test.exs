@@ -50,10 +50,9 @@ defmodule OnticWeb.RailContextMenuTest do
 
     assert has_element?(view, "#rail-ctx-copy-link[data-copy-menu$='/chat/#{thread.id}']")
 
-    for id <- ~w(rename pin settle hour tomorrow monday snooze-at archive group new),
+    for id <- ~w(rename pin settle hour tomorrow monday snooze-at archive move group new),
         do: assert(has_element?(view, "#rail-ctx-#{id}"), id)
 
-    refute has_element?(view, "#rail-ctx-move")
     refute has_element?(view, "#rail-ctx-handoff")
 
     refute has_element?(view, "##{row} [data-pinned]")

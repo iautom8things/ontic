@@ -3237,7 +3237,6 @@ defmodule OnticWeb.Rail do
       live: Ontic.Sessions.live_id(agent, record.id),
       target: target,
       group: ThreadGroups.group_of(target),
-      movable?: agent.project_id == nil and record.worktree_state == nil,
       new_here: record.project_id && %{project_id: record.project_id}
     })
   end
@@ -3357,7 +3356,7 @@ defmodule OnticWeb.Rail do
   defp ctx_pick("snooze_at", _params, %{tuck: %{}} = ctx, socket),
     do: assign(socket, :ctx_sheet, %{kind: :snooze, ctx: ctx})
 
-  defp ctx_pick("project", %{"id" => id}, %{record: record, movable?: true} = ctx, socket) do
+  defp ctx_pick("project", %{"id" => id}, %{record: record} = ctx, socket) do
     case Ontic.Threads.attach_project(record, if(id == "", do: nil, else: id)) do
       {:ok, record} ->
         Shell.moved(record)
@@ -3585,10 +3584,9 @@ defmodule OnticWeb.Rail do
         Suggest a name
       </:item>
       <:item
-        :if={@ctx[:movable?]}
+        :if={@record}
         id="rail-ctx-move"
         stay
-        separated={!@record}
         icon="hero-folder-mini"
         on_pick={pick("page", @target, %{page: "project"})}
       >

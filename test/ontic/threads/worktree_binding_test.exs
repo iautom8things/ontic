@@ -48,7 +48,36 @@ defmodule Ontic.Threads.WorktreeBindingTest do
 
       assert %{worktree: ^feat, worktree_branch: "feat/x", worktree_state: :ready} = thread
       assert thread.title == "feat/x"
-      assert Threads.attach_project(thread, nil) == {:error, :worktree_bound}
+    end
+
+    @tag spec: "ontic.worktrees.thread_binding"
+    test "a thread moved to a project with another repo keeps its worktree and gets it back when it is gone" do
+      repo = repo!()
+      feat = linked!(repo, "app-feat-x", "ref: refs/heads/feat/x")
+      branch!(repo, "feat/x")
+      %{project: project, pm: pm} = project!(repo)
+      %{project: other, pm: other_pm} = project!(repo!("other"))
+      made!(project, feat)
+      {:ok, thread} = Threads.create_in_worktree(project, feat, %{}, by: :owner)
+      old = start!(pm, thread_id: thread.id)
+
+      assert {:ok, moved} = Threads.attach_project(thread, other)
+      assert {moved.project_id, moved.agent_id} == {other.id, other_pm.id}
+      assert {moved.worktree, moved.worktree_repo} == {feat, repo}
+      assert eventually(fn -> Repo.get!(Session, old).status == :ended end)
+
+      File.rm_rf!(feat)
+      log = fake_git!()
+      new = start!(other_pm, thread_id: thread.id)
+      assert git_calls(log) == ["worktree add #{feat} feat/x"]
+      assert %{cwd: ^feat, project_id: project_id} = Repo.get!(Session, new)
+      assert project_id == other.id
+      :ok = Runtime.end_session(new)
+
+      assert {:ok, out} = Threads.attach_project(moved, nil)
+      assert {out.project_id, out.worktree} == {nil, feat}
+      assert out.agent_id == Threads.default_agent().id
+      assert {:ok, _id} = Runtime.start_session(Threads.default_agent(), thread_id: thread.id)
     end
   end
 

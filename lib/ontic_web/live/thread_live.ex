@@ -1578,20 +1578,11 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  # The projects a thread can move to, read as Session info opens. Only a
-  # thread whose agent belongs to no project moves; every other thread
-  # shows no picker.
-  defp load_projects(
-         %{assigns: %{thread: %Thread{record: %ThreadRecord{} = record, agent: agent}}} = socket
-       ) do
-    if agent.project_id == nil do
-      projects =
-        for p <- Ontic.Projects.list(as: :owner), do: Map.take(p, [:id, :name, :domain])
-
-      assign(socket, project_picker: %{projects: projects, current: record.project_id})
-    else
-      assign(socket, project_picker: nil)
-    end
+  # The projects a thread can move to, read as Session info opens. An agent's
+  # own chat, a worker and a helper show no picker.
+  defp load_projects(%{assigns: %{thread: %Thread{record: %ThreadRecord{} = record}}} = socket) do
+    projects = for p <- Ontic.Projects.list(as: :owner), do: Map.take(p, [:id, :name, :domain])
+    assign(socket, project_picker: %{projects: projects, current: record.project_id})
   end
 
   defp load_projects(socket), do: assign(socket, project_picker: nil)
