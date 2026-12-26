@@ -2886,12 +2886,15 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
   }
 }
 
-/* A remembered fold (Rail.fold_section/1) still shows, folded, the open
-   thread's row, as a folded thread group does. */
+/* A remembered fold still shows, folded, what is current in it: the open
+   thread's row (Rail.fold_section/1), as a folded thread group does, and the
+   machine that filters the list (MachineStrip.folded/1). */
 .o-fold-current:not([open]) {
   &::details-content { content-visibility: visible; }
   & .o-triage-row:not(:has(> [aria-current="page"])),
-  & a[data-thread-row]:not([aria-current="page"]) { display: none; }
+  & a[data-thread-row]:not([aria-current="page"]),
+  & [data-machine]:not(:has(> [aria-pressed="true"])),
+  & [data-offline] { display: none; }
 }
 
 /* What an icon says on hover (data-tip), at its left so neither the list's edge

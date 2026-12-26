@@ -417,6 +417,35 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     @tag spec: "ontic.web.shell.req.machine_strip"
+    test "/threads folds the machines into one line that says what needs a look" do
+      folded = fn rows, peers ->
+        (&MachineStrip.folded/1)
+        |> render_component(id: "m", machines: MachineStrip.machines(rows, [], peers, nil))
+        |> LazyHTML.from_fragment()
+      end
+
+      rows = [row("w", :working, ref: "w"), row("b", :waiting, ref: "b")]
+      doc = folded.(rows, [peer("annex", :online), peer("depot", :offline)])
+      fold = LazyHTML.query(doc, "details#m-fold:not([open])[data-starts=folded]")
+      line = fold |> LazyHTML.query("summary") |> LazyHTML.text() |> String.replace(~r/\s+/, " ")
+
+      assert line =~ "3 machines"
+      assert line =~ "1 waiting"
+      assert line =~ "1 offline"
+      refute line =~ "working"
+      refute line =~ "stuck"
+      assert Enum.any?(LazyHTML.query(fold, "#m #m-pick-annex"))
+
+      calm = folded.([], [peer("annex", :online)])
+      refute calm |> LazyHTML.query("summary") |> LazyHTML.text() =~ ~r/waiting|offline/
+
+      # One machine is one line already.
+      lone = folded.(rows, [])
+      assert Enum.empty?(LazyHTML.query(lone, "details"))
+      assert Enum.any?(LazyHTML.query(lone, "#m"))
+    end
+
+    @tag spec: "ontic.web.shell.req.machine_strip"
     test "the sheet reads the averages it was sent and what the agents do" do
       name = Ontic.Instances.name()
       load = HostLoad.snapshot({18.0, 12.5, nil}, 10)
