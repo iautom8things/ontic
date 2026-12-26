@@ -161,6 +161,25 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
     refute "messages.*" in Agents.current_version(Agents.get("triage-pm")).tools
   end
 
+  @tag spec: ["ontic.agents.seed_diagnose", "ontic.command_routines.req.tools"]
+  test "a deployed Diagnose gains the two routine reads once" do
+    Instances.local!()
+    Domains.seed!()
+    reads = ~w(routines.list routines.read)
+    diagnose = Enum.find(Agents.Seeds.definitions(nil), &(&1.slug == "diagnose"))
+
+    {:ok, _} =
+      Agents.create({:system, :seeds}, %{diagnose | tools: diagnose.tools -- reads})
+
+    Ontology.Seeds.run!()
+    agent = Agents.get("diagnose")
+    assert Agents.current_version(agent).tools == diagnose.tools
+
+    {:ok, _} = Agents.update(:owner, agent, %{tools: diagnose.tools -- reads}, agent.version)
+    Ontology.Seeds.run!()
+    assert Agents.current_version(Agents.get("diagnose")).tools == diagnose.tools -- reads
+  end
+
   @tag spec: "ontic.agents.plain_reads"
   test "a deployed plain chat gains its read tools and instructions once" do
     Instances.local!()

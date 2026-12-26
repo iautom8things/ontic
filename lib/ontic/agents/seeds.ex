@@ -26,8 +26,8 @@ defmodule Ontic.Agents.Seeds do
     * `backfill-extractor`: system, Claude on the work profile, archive and
       candidate tools only, Claude's built-in tools off.
     * `diagnose`: chat, no project, Claude on a personal profile, run free,
-      the status tools, `conversations.read`, the read-only logs tools and
-      bw, with Claude's own tools on to read Ontic's repo. Every failure's
+      the status tools, `conversations.read`, the read-only logs and routine
+      tools and bw, with Claude's own tools on to read Ontic's repo. Every failure's
       Diagnose sends it the failure (`Ontic.Diagnose`); it finds the cause
       with evidence, states it in words with where it found it under
       Evidence, gives fix options with a lean and offers to file a ticket.
@@ -392,7 +392,9 @@ defmodule Ontic.Agents.Seeds do
           "bw.*",
           "helpers.*",
           "thread.*",
-          "messages.*"
+          "messages.*",
+          "routines.list",
+          "routines.read"
         ],
         harness: :claude,
         model: "opus",
@@ -439,6 +441,8 @@ defmodule Ontic.Agents.Seeds do
     {:seed_lead, "messages.*"},
     {"worker", "messages.*"},
     {"diagnose", "messages.*"},
+    {"diagnose", "routines.list"},
+    {"diagnose", "routines.read"},
     {:seed_lead, "projects.list"},
     {:seed_lead, "watches.*"},
     {"chief-of-staff", "watches.*"},
@@ -640,7 +644,9 @@ defmodule Ontic.Agents.Seeds do
           "bw.*",
           "helpers.*",
           "thread.*",
-          "messages.*"
+          "messages.*",
+          "routines.list",
+          "routines.read"
         ],
         mcpd_mounts: [],
         skills: [],
