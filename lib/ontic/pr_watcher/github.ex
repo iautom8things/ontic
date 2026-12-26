@@ -146,16 +146,6 @@ defmodule Ontic.PrWatcher.GitHub do
   defp post(query, variables, token) do
     req_opts = Ontic.Env.get(:req_options, [])
 
-    ssl_opts =
-      if Keyword.has_key?(req_opts, :plug) or Keyword.has_key?(req_opts, :connect_options) do
-        []
-      else
-        case safe_cacerts() do
-          [_ | _] = certs -> [connect_options: [transport_opts: [cacerts: certs]]]
-          _ -> []
-        end
-      end
-
     options =
       Keyword.merge(
         [
@@ -165,7 +155,7 @@ defmodule Ontic.PrWatcher.GitHub do
           headers: [{"user-agent", "ontic-pr-watcher"}],
           retry: false,
           receive_timeout: 15_000
-        ] ++ ssl_opts,
+        ] ++ tls_options(req_opts),
         req_opts
       )
 
@@ -205,6 +195,22 @@ defmodule Ontic.PrWatcher.GitHub do
     struct_name in ["Elixir.ExUnit.AssertionError", "Elixir.Req.Test.OwnershipError"] or
       (Keyword.has_key?(options, :plug) and
          match?(%RuntimeError{message: "cannot find mock" <> _}, e))
+  end
+
+  @doc """
+  The Req options for a request to GitHub: the system's certificates without those
+  that OTP cannot read. None when `req_options` name a connection of their own.
+  """
+  @spec tls_options(keyword()) :: keyword()
+  def tls_options(req_options) do
+    if Keyword.has_key?(req_options, :plug) or Keyword.has_key?(req_options, :connect_options) do
+      []
+    else
+      case safe_cacerts() do
+        [_ | _] = certs -> [connect_options: [transport_opts: [cacerts: certs]]]
+        _ -> []
+      end
+    end
   end
 
   # OTP 28's strict ASN.1 decoder can reject an individual system keychain CA

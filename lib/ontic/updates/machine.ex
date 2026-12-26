@@ -12,13 +12,16 @@ defmodule Ontic.Updates.Machine do
   the restart it leads to. So a page can say what became of a tap until the new
   build has run for a few minutes.
 
+  When the build that runs or waits is another one, it has `Ontic.Updates.Nightlies`
+  read what changed, so the changelog is there before a page asks for it.
+
   `run/1` is for the owner's own taps. No tool and no agent route calls it.
   """
   use GenServer
 
   alias Ontic.Attention
   alias Ontic.Ops.Quiet
-  alias Ontic.Updates.Updater
+  alias Ontic.Updates.{Nightlies, Updater}
 
   @idle to_timeout(minute: 1)
   @watched to_timeout(second: 10)
@@ -161,9 +164,16 @@ defmodule Ontic.Updates.Machine do
     else
       Phoenix.PubSub.broadcast(Ontic.PubSub, state.topic, {:machine_update, status})
       if on_home(status) != on_home(state.status), do: Attention.broadcast()
+
+      if versions(status) != versions(state.status),
+        do: Task.Supervisor.start_child(Ontic.Updates.Tasks, fn -> Nightlies.refresh(status) end)
+
       %{state | status: status}
     end
   end
+
+  defp versions(nil), do: nil
+  defp versions(status), do: {status.runs.version, status.waiting && status.waiting.version}
 
   defp on_home(nil), do: nil
 

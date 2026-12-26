@@ -1,6 +1,7 @@
 defmodule OnticWeb.UpdatesLive do
   use OnticWeb, :live_view
   import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, lamp: 1]
+  require Logger
   alias Ontic.{Stamp, Updates}
   alias Ontic.Updates.Nightlies
   alias OnticWeb.UpdateComponents
@@ -20,7 +21,7 @@ defmodule OnticWeb.UpdatesLive do
 
     {:ok,
      socket
-     |> assign(machine_update: machine, builds: [])
+     |> assign(machine_update: machine, builds: [], builds_error: nil, reading_builds: false)
      |> put_snapshot(snapshot)
      |> put_builds(machine && Nightlies.known())
      |> read_builds()}
@@ -40,6 +41,8 @@ defmodule OnticWeb.UpdatesLive do
   def handle_event("machine-update", params, socket),
     do: {:noreply, UpdateComponents.take(socket, params)}
 
+  def handle_event("retry-builds", _, socket), do: {:noreply, read_builds(socket)}
+
   @impl Phoenix.LiveView
   def handle_info({:updates, snapshot}, socket), do: {:noreply, put_snapshot(socket, snapshot)}
 
@@ -51,14 +54,26 @@ defmodule OnticWeb.UpdatesLive do
   # Home's list changed, which the shell has drawn already.
   def handle_info(_message, socket), do: {:noreply, socket}
 
-  # Offline, the page keeps what this machine already read.
+  # Offline, the page keeps what this machine already read, and says why there is no more.
   @impl Phoenix.LiveView
-  def handle_async(:builds, {:ok, builds}, socket), do: {:noreply, put_builds(socket, builds)}
-  def handle_async(:builds, {:exit, _reason}, socket), do: {:noreply, socket}
+  def handle_async(:builds, {:ok, {:ok, builds}}, socket),
+    do:
+      {:noreply, socket |> assign(builds_error: nil, reading_builds: false) |> put_builds(builds)}
+
+  def handle_async(:builds, {:ok, {:error, error}}, socket),
+    do: {:noreply, assign(socket, builds_error: error, reading_builds: false)}
+
+  def handle_async(:builds, {:exit, reason}, socket) do
+    Logger.error("Reading what the builds changed stopped: " <> Exception.format_exit(reason))
+    {:noreply, assign(socket, builds_error: :stopped, reading_builds: false)}
+  end
 
   defp read_builds(%{assigns: %{machine_update: status}} = socket) do
     if status && connected?(socket),
-      do: start_async(socket, :builds, fn -> Nightlies.refresh(status) end),
+      do:
+        socket
+        |> assign(:reading_builds, true)
+        |> start_async(:builds, fn -> Nightlies.refresh(status) end),
       else: socket
   end
 
@@ -182,6 +197,35 @@ defmodule OnticWeb.UpdatesLive do
 
           <section id="changelog" class="grid min-w-0 gap-3">
             <h2 class="text-lead font-semibold text-ink">Changelog</h2>
+            <div
+              :if={@builds_error}
+              class="rounded-xl border border-line bg-raised p-4 desk:p-5"
+            >
+              <.failure
+                id="builds-failure"
+                failure={
+                  Ontic.Diagnose.failure(
+                    what: "The list of new builds could not be read",
+                    error: builds_message(@builds_error),
+                    modules: ["Ontic.Updates.Nightlies"]
+                  )
+                }
+              >
+                <:title>The newest builds are missing here</:title>
+                {builds_message(@builds_error)}
+                <:retry>
+                  <.button
+                    id="retry-builds"
+                    type="button"
+                    size="sm"
+                    phx-click="retry-builds"
+                    disabled={@reading_builds}
+                  >
+                    {if @reading_builds, do: "Reading", else: "Retry"}
+                  </.button>
+                </:retry>
+              </.failure>
+            </div>
             <article
               :for={{place, build} <- @builds}
               id={"build-" <> String.replace(build.version, ".", "-")}
@@ -226,6 +270,25 @@ defmodule OnticWeb.UpdatesLive do
     </Layouts.app>
     """
   end
+
+  defp builds_message({:limit, nil}),
+    do: "GitHub takes no more requests from your network for now. Try again in an hour."
+
+  defp builds_message({:limit, at}),
+    do: "GitHub takes no more requests from your network until #{Stamp.clock(at)}."
+
+  defp builds_message({:status, status}),
+    do: "GitHub answered with error #{status}. Try again in a few minutes."
+
+  defp builds_message(:connection),
+    do: "Ontic could not connect to GitHub. Check this machine’s connection and try again."
+
+  defp builds_message(:empty), do: "GitHub lists no builds of Ontic."
+
+  defp builds_message(:file),
+    do: "Ontic could not save the list on this machine. Check that its disk has space."
+
+  defp builds_message(:stopped), do: "Reading the list from GitHub stopped early. Try again."
 
   defp grouped(changes) do
     for title <- ["New", "Fixed", "Other"],
