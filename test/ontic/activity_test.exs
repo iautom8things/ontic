@@ -157,6 +157,21 @@ defmodule Ontic.ActivityTest do
     refute what =~ "  "
   end
 
+  @tag spec: "ontic.web.threads.req.activity_copy"
+  test "a duration reads in hours from an hour on" do
+    minute = 60_000
+
+    for {ms, words} <- [
+          {102_000, "1:42"},
+          {12 * minute, "12 min"},
+          {59 * minute + 29_999, "59 min"},
+          {59 * minute + 30_000, "1 h"},
+          {179 * minute, "2 h 59 min"},
+          {180 * minute, "3 h"}
+        ],
+        do: assert(Activity.duration(ms) == words)
+  end
+
   @tag spec: "ontic.tools.wire_names"
   @tag spec: "ontic.tools.scn.thread_reads_both_names"
   test "an Ontic tool reads the same by its dotted or its wire name, on every harness's form" do

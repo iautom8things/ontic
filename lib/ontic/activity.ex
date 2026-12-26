@@ -2265,7 +2265,7 @@ defmodule Ontic.Activity do
     Enum.join(Enum.reject([lead, target && call[:prep], target], &(&1 in [nil, ""])), " ")
   end
 
-  @doc ~s(A duration in the clock's format: "2.1s", "21s", "1:42", "12 min".)
+  @doc ~s(A duration in the clock's format: "2.1s", "21s", "1:42", "12 min", "3 h", "2 h 59 min".)
   @spec duration(integer() | nil) :: String.t() | nil
   def duration(nil), do: nil
 
@@ -2279,7 +2279,15 @@ defmodule Ontic.Activity do
     "#{div(s, 60)}:#{String.pad_leading(to_string(rem(s, 60)), 2, "0")}"
   end
 
-  def duration(ms), do: "#{round(ms / 60_000)} min"
+  def duration(ms) do
+    minutes = round(ms / 60_000)
+
+    case {div(minutes, 60), rem(minutes, 60)} do
+      {0, minutes} -> "#{minutes} min"
+      {hours, 0} -> "#{hours} h"
+      {hours, minutes} -> "#{hours} h #{minutes} min"
+    end
+  end
 
   ## Text
 
