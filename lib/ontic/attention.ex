@@ -1763,7 +1763,8 @@ defmodule Ontic.Attention do
       pinned?: t[:pinned?] == true,
       created_at: t[:created_at],
       since: if(t.presence == :working, do: t[:since]),
-      said: t[:said]
+      said: t[:said],
+      leader: t[:leader]
     }
   end
 

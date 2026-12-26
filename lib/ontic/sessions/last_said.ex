@@ -65,6 +65,8 @@ defmodule Ontic.Sessions.LastSaid do
         line
         |> String.replace(~r/^[\s#>*+|-]+|\*\*|`/, "")
         |> String.replace(~r/\[([^\]]+)\]\([^)]*\)/, "\\1")
+        # A cited fact is a chip in the thread, and only an id here.
+        |> String.replace(~r/\s*\[\[f-\w+\]\]/, "")
         |> String.trim()
 
       if line =~ ~r/[\p{L}\p{N}]/u, do: String.slice(line, 0, @max)

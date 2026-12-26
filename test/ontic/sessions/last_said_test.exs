@@ -14,6 +14,7 @@ defmodule Ontic.Sessions.LastSaidTest do
              "Merged PR 7 with gh"
 
     assert LastSaid.line("```sh\nmix test\n```\nThe tests pass.") == "The tests pass."
+    assert LastSaid.line("Zuri owns it [[f-7k2q9mx]], since May.") == "Zuri owns it, since May."
     assert LastSaid.line("```\nstill open") == nil
     assert LastSaid.line(" \n***") == nil
     assert String.length(LastSaid.line(String.duplicate("é", 400))) == 160

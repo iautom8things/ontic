@@ -32,7 +32,7 @@ defmodule OnticWeb.ProjectLiveTest do
     :ok
   end
 
-  @tag spec: "ontic.web.project.req.lead_place"
+  @tag spec: ["ontic.web.project.req.lead_place", "ontic.web.shell.req.lead_mark"]
   test "Move lead here makes this machine the lead, and another machine's move shows its name", %{
     conn: conn
   } do
@@ -56,6 +56,18 @@ defmodule OnticWeb.ProjectLiveTest do
     render_async(view, 5_000)
     assert has_element?(view, "#lead-place", "Led on this machine since")
     refute has_element?(view, "#move-lead")
+
+    leader = fn ->
+      id = Projects.get(project.id, as: :owner).lead_agent_id
+
+      Enum.find_value(
+        Agents.Presence.threads([Agents.get(id)]),
+        &(&1.key == {:chat, id} && &1.leader)
+      )
+    end
+
+    assert leader.() == :here
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Agents.Presence.topic())
 
     # Another machine moves it: a child commit with that machine's id.
     {_, record} = LeadRecord.place(Projects.get(project.id, as: :owner))
@@ -103,6 +115,8 @@ defmodule OnticWeb.ProjectLiveTest do
 
     :ok = LeadRecord.refresh()
     assert has_element?(view, "#lead-place", "Led on cedar.")
+    assert leader.() == "cedar"
+    assert_received {:thread_changed, :lead_records}
     assert has_element?(view, "#lead-place", "does not know about it")
     assert has_element?(view, "#lead-chat-elsewhere[href='http://localhost:4858/chat/led-pm']")
     assert has_element?(view, "#move-lead", "Move lead here")
