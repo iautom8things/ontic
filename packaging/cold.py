@@ -43,7 +43,8 @@ def cold(root, home, host_path):
     os.chdir(home)
     require_browser = os.getenv("REQUIRE_BROWSER", "0")
     isolated = clean_path(home, host_path)
-    bundled = (root / "release/postgres").exists()
+    sqlite = json.loads((root / "release/share/release.json").read_text())["store"] == "sqlite"
+    bundled = sqlite or (root / "release/postgres").exists()
     host_path = isolated if bundled else isolated + os.pathsep + host_path
     os.environ.clear()
     os.environ.update(HOME=str(home), PATH=host_path, ERL_FLAGS="+S 2:2", LANG="en_US.UTF-8",
@@ -51,17 +52,21 @@ def cold(root, home, host_path):
                       ONTIC_CODEX_BIN=str(home / "absent"), REQUIRE_BROWSER=require_browser)
     os.environ["ONTIC_CLAUDE_BIN"] = str(home / ".local/bin/claude")
     sys.path.insert(0, str(root / "bin"))
-    from ontic_db import Database, postgres_env, run, read
+    from ontic_db import open_database, postgres_env, run, read
 
     release = root / "release"
     tools = postgres_env(release)
     for name in ("initdb", "pg_ctl", "psql", "pg_dump", "pg_restore"):
         if bundled:
             check(not shutil.which(name), f"Host {name} visible")
+        if sqlite:
+            continue
+        if bundled:
             check(Path(shutil.which(name, path=tools["PATH"])) == release / "postgres/bin" / name,
                   f"Unbundled {name}")
         check("PostgreSQL) 17." in run(name, "--version", env=tools), name)
-    print("PostgreSQL 17 tools OK", "(host PG hidden)" if bundled else "(host)")
+    print("No Postgres tools on PATH" if sqlite else
+          "PostgreSQL 17 tools OK " + ("(host PG hidden)" if bundled else "(host)"))
     pins = read(release / "share/helpers.json")
     run(release / pins["bw"]["path"], "--help", timeout=10)
     gate = sp.run([release / pins["ontic-gate"]["path"]], input=b"{}", timeout=5,
@@ -85,12 +90,17 @@ def cold(root, home, host_path):
                   proc.stdout.readline().startswith("Open http://127.0.0.1:"), "Boot failed")
             run(cli, "status")
             settings = read(home / ".local/state/ontic/local/install.json")
-            db = Database(home, settings)
-            check(db.sql("SELECT similarity('ontic', 'ontic')") == "1", "pg_trgm not loaded")
+            db = open_database(home, settings)
             db.dump(os.devnull)  # Doctor also probes a full backup.
-            db.dump(home / "probe.dump")
-            run("pg_restore", "--list", home / "probe.dump", env=db.env)
-            print("pg_trgm, pg_dump and pg_restore OK")
+            if sqlite:
+                check(settings["mode"] == "sqlite" and not (db.root / "postgres17").exists() and
+                      not any(db.config.glob("*.password")), "SQLite install made Postgres files")
+                print("SQLite install and snapshot OK")
+            else:
+                check(db.sql("SELECT similarity('ontic', 'ontic')") == "1", "pg_trgm not loaded")
+                db.dump(home / "probe.dump")
+                run("pg_restore", "--list", home / "probe.dump", env=db.env)
+                print("pg_trgm, pg_dump and pg_restore OK")
             with urlopen(f"http://127.0.0.1:{agent}/healthz", timeout=10) as response:
                 report = json.load(response)
             check(report["status"] == "ok" and report["pending_migrations"] == "ok", "Unhealthy")

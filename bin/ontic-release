@@ -108,6 +108,7 @@ def package(args, root):
     require(target in TARGETS and target == args.platform, "Build on the requested platform")
     if target.startswith("linux"):
         require(os.confstr("CS_GNU_LIBC_VERSION").startswith("glibc "), "Requires glibc")
+    require(not (args.postgres and args.database == "sqlite"), "A SQLite release takes no --postgres")
     release = root / "release"
     shutil.copytree(args.release, release, symlinks=True)
     postgres.internal_links(release)
@@ -129,7 +130,8 @@ def package(args, root):
         shutil.copyfile(args.public_key, root / "share/update.pem")
     _, version = (release / "releases/start_erl.data").read_text().split()
     priv = release / f"lib/ontic-{version}/priv"
-    for pattern in ("erts-*/bin/beam.smp", "lib/erlexec-*/priv/exec-port",
+    sqlite = ("lib/exqlite-*/priv/sqlite3_nif.so",) if args.database == "sqlite" else ()
+    for pattern in (*sqlite, "erts-*/bin/beam.smp", "lib/erlexec-*/priv/exec-port",
                     "lib/bcrypt_elixir-*/priv/bcrypt_nif.so", "lib/mdex_native-*/priv/native/*.so",
                     "lib/ontic-*/priv/static/cache_manifest.json", "lib/ontic-*/priv/static/assets/*/app.js",
                     "lib/ontic-*/priv/static/assets/*/app.css"):

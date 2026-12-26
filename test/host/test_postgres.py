@@ -104,8 +104,8 @@ class StarterPackaging(unittest.TestCase):
         serve = cli["serve"]
         run = Mock(side_effect=[({}, self.receipt), None])
         stage = Mock(side_effect=cli["Error"]("rejected"))
-        original = dict(release="old")
-        with patch.dict(serve.__globals__, serve_until_update=run, stage_candidate=stage, Database=Mock()):
+        original = dict(release="old", mode="managed")
+        with patch.dict(serve.__globals__, serve_until_update=run, stage_candidate=stage, open_database=Mock()):
             serve(original, Mock(), lambda: False)
         self.assertEqual(run.call_args.args[0], original)
         self.assertEqual(cli["read"](cli["INSTALL"]), original)

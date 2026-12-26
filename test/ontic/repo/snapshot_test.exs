@@ -198,6 +198,26 @@ defmodule Ontic.Repo.SnapshotTest do
   end
 
   @tag spec: "ontic.platform.sqlite_restore"
+  test "a restore through a link replaces the file it names and keeps the link", %{
+    path: path,
+    dir: dir
+  } do
+    add!("old")
+    copy = Path.join(dir, "copy.db")
+    assert Snapshot.take(path, copy) == :ok
+    add!("new")
+    stop_supervised!(Sqlite)
+    link = Path.join(Ontic.TestTmp.dir!("link"), "ontic.db")
+    File.ln_s!(path, link)
+
+    assert {:ok, kept} = Snapshot.restore(copy, link)
+    assert File.read_link!(link) == path
+    assert Path.dirname(kept) == dir
+    assert names(link) == ["old"]
+    assert names(kept) == ["new", "old"]
+  end
+
+  @tag spec: "ontic.platform.sqlite_restore"
   test "a restore refuses a database in use, and a file that is no sound Ontic database", %{
     path: path,
     dir: dir

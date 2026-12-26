@@ -64,18 +64,12 @@ def terminate(proc):
         proc.wait()
 
 
-def cluster(home):
-    return home / ".local/state/ontic/local/postgres17"
-
-
 @contextmanager
 def trial_home():
     home = Path(tempfile.mkdtemp(dir="/tmp", prefix="ontic-cold-")).resolve()
     try:
         yield home
     finally:
-        # Preserve the data directory if even the fallback stop failed.
-        check(not (cluster(home) / "postmaster.pid").exists(), "Cluster still running")
         shutil.rmtree(home)
 
 
@@ -95,12 +89,6 @@ def launcher(root, home, env, browser, agent):
             terminate(proc)
     finally:
         os.close(master)
-        data = cluster(home)
-        pid = data / "postmaster.pid"
-        if pid.exists():
-            sp.run([root / "release/postgres/bin/pg_ctl", "-D", data, "-m", "fast", "-w", "stop"],
-                   cwd=home, env=env, check=True, timeout=75, stdout=sp.DEVNULL)
-            check(not pid.exists(), "Cluster still running")
 
 
 def trial(archive, home, repo, page, row):
@@ -134,7 +122,6 @@ def trial(archive, home, repo, page, row):
     row["stage"] = "boot"
     for tool in ("pg_ctl", "psql", "initdb", "pg_dump", "pg_restore"):
         check(not shutil.which(tool, path=isolated), "Host PG visible")
-        check(b"17." in run(root / "release/postgres/bin" / tool, "--version"), "Expected PG17")
     bw = next(root.glob("release/lib/ontic-*/priv/beadwork/bw"))
     with launcher(root, home, env, browser, agent) as master:
         code = ready(master, browser, agent)

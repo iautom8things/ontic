@@ -172,33 +172,6 @@ class PackagingTests(unittest.TestCase):
         proc.kill.assert_called_once()
         self.assertEqual(proc.wait.call_count, 2)
 
-    @unittest.skipUnless(os.getenv("TRIAL_ARCHIVE"), "Requires native starter")
-    def test_abort_stops_postgres_after_launcher_crash(self):
-        with cold.trial_home() as home:
-            archive = Path(os.environ["TRIAL_ARCHIVE"])
-            cold.verify(archive, Path(os.environ["TRIAL_KEY"]))
-            with tarfile.open(archive) as tar:
-                tar.extractall(home, filter="data")
-            cli = home / "bin/ontic"
-            cli.write_text("""#!/bin/sh
-set -e
-data="$HOME/.local/state/ontic/local/postgres17"
-release/postgres/bin/initdb -D "$data" --auth-host=reject --auth-local=trust >/dev/null
-release/postgres/bin/pg_ctl -D "$data" -o "-h '' -k $HOME" -l "$HOME/log" -w start >/dev/null
-echo started
-""")
-            env = dict(HOME=str(home), PATH=os.defpath, LANG="en_US.UTF-8")
-            with self.assertRaises(TimeoutError):
-                with cold.launcher(home, home, env, 0, 0) as master:
-                    self.assertTrue(select.select([master], [], [], 30)[0])
-                    self.assertIn(b"started", os.read(master, 1024))
-                    pidfile = cold.cluster(home) / "postmaster.pid"
-                    pid = int(pidfile.read_text().splitlines()[0])
-                    raise TimeoutError("abort")
-            self.assertFalse(pidfile.exists())
-            with self.assertRaises(ProcessLookupError):
-                os.kill(pid, 0)
-
     @unittest.skipUnless(os.getenv("TRIAL_ARCHIVE"), "Requires signed native starter and Chrome")
     def test_one_install(self):
         with tempfile.TemporaryDirectory() as tmp:

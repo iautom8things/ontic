@@ -19,8 +19,8 @@ you can download the versioned installer. Verify the script and obtain the
 release key independently before use. Follow the [install guide](docs/install.md)
 for checksums, the first owner login and your first project.
 
-By default Ontic manages PostgreSQL 17. For a database in Docker, use
-`ontic start --database compose` on first launch. Ontic itself runs on the host.
+Ontic keeps its data in one SQLite file and needs no database server. An older
+install on Postgres can [move to SQLite](docs/updates-rollback.md#move-from-postgres-to-sqlite).
 
 Read the [platform matrix](docs/platform-matrix.md) and
 [native CLI guide](docs/native-harnesses.md) before choosing a model.

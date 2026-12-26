@@ -1,8 +1,8 @@
 # Install Ontic
 
 Use a regular account with Python 3.12 or newer, Git, OpenSSL, curl and jq.
-Official starter bundles include PostgreSQL 17. Keep the whole directory
-together. Run the first start in a terminal so you can see the setup code.
+Ontic keeps its data in one SQLite file and needs no database server. Keep the
+whole directory together. Run the first start in a terminal so you can see the setup code.
 
 ## Choose a download
 
@@ -36,14 +36,8 @@ tar -xzf "$archive" -C "$HOME/ontic"
 export PATH="$HOME/ontic/bin:$PATH"
 ```
 
-## Choose PostgreSQL 17 once
-
-- Run `ontic start` for a private cluster with a local socket.
-- Run `ontic start --database compose` for a persistent Docker Compose volume.
-  Only the database runs in Docker. The default address is 127.0.0.1:55432.
-- For your own database, prepare ontic_local, pg_trgm, the restricted logins
-  and password files in [database setup](local-install.md#select-the-database-on-first-start).
-  Set ONTIC_DB_HOST and ONTIC_DB_PORT and run `ontic start --database external`.
+An install from before SQLite keeps its Postgres data until you
+[move it](updates-rollback.md#move-from-postgres-to-sqlite).
 
 ## First five minutes
 

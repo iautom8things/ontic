@@ -1,7 +1,7 @@
 # Back up and restore
 
 Choose an empty location outside Ontic state. Protect the backup like a
-private key. It contains config, peer keys, a database dump and executable
+private key. It contains config, peer keys, a copy of the database and executable
 code. Back up external checkouts, their Git branches and provider settings
 separately.
 
@@ -11,7 +11,7 @@ ontic backup create "$HOME/backup-1"
 ontic backup verify "$HOME/backup-1"
 ```
 
-Verification checks digests and reads the dump. Restore only a backup you
+Verification checks digests and reads the database. Restore only a backup you
 trust. Choose a new home directory that does not exist.
 
 ```sh
@@ -19,8 +19,8 @@ ontic backup restore "$HOME/backup-1" "$HOME/restored"
 env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME HOME="$HOME/restored" ontic start --foreground
 ```
 
-Restore creates a managed cluster with fresh database passwords and checks
-the instance identity. Keep the original stopped while the copy runs.
+Restore writes a new SQLite file, or on Postgres a managed cluster with fresh
+database passwords. It checks the instance identity. Keep the original stopped while the copy runs.
 Sign in, open a project and check a saved decision before retiring the original.
 
 ## A SQLite build
@@ -48,7 +48,8 @@ bin/ontic eval 'Ontic.Release.migrate()'
 
 Restore checks the snapshot before it changes anything, and refuses while Ontic
 has the database open. The old database stays beside the new one as
-`ontic.db.replaced-TIME`. Delete it once you no longer need it. Migrate brings
+`ontic.db.replaced-TIME`. In a starter install `ontic.db` is a link to a file in
+`local`, and the old database stays beside that file. Delete it once you no longer need it. Migrate brings
 an older snapshot up to the release you run.
 
 ## Start quietly

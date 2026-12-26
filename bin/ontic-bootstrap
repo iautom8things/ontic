@@ -47,6 +47,7 @@ die() { printf 'ontic-bootstrap: %s\n' "$*" >&2; exit 1; }
 RELEASE_DIR=""
 CONFIG_DIR_EXPLICIT=""
 DATABASE_EXPLICIT=""
+SQLITE_FILE=""
 DOMAINS="personal"
 HARNESSES="claude,codex,antigravity,grok"
 PG_PORT="${PGPORT:-5432}"
@@ -108,6 +109,13 @@ if [ -n "$RELEASE_DIR" ]; then
       die "invalid private database target"
     DATABASE="$ONTIC_LOCAL_DATABASE"
   fi
+  if grep -qs '"store": *"sqlite"' "$RELEASE_DIR/share/release.json"; then
+    SQLITE_FILE="$HOME/.local/state/ontic/ontic.db"
+    if [[ "$OSTYPE" == linux* && "${XDG_STATE_HOME:-}" == /* ]]; then
+      SQLITE_FILE="${XDG_STATE_HOME%/}/ontic/ontic.db"
+    fi
+    SKIP_DB_SETUP="1"
+  fi
   BROWSER_PORT="${BROWSER_PORT_EXPLICIT:-4848}"
   AGENT_PORT="${AGENT_PORT_EXPLICIT:-4849}"
 else
@@ -127,8 +135,11 @@ require_port "--agent-port" "$AGENT_PORT"
 
 # Pin PGHOST (matching Postgrex's localhost default) and MIX_ENV=dev in Mix mode
 # so psql, ecto.create, migrations, and claim issuance always target one server.
-export PGHOST="${PGHOST:-localhost}"
-export PGPORT="$PG_PORT"
+# A SQLite release refuses to start with PGHOST set, since its data would be elsewhere.
+if [ -z "$SQLITE_FILE" ]; then
+  export PGHOST="${PGHOST:-localhost}"
+  export PGPORT="$PG_PORT"
+fi
 if [ -z "$RELEASE_DIR" ]; then
   export MIX_ENV=dev
   export ONTIC_DEV_DATABASE="$DATABASE"
@@ -222,6 +233,12 @@ run_psql_query() {
 }
 
 query_db_self_id() {
+  if [ -n "$SQLITE_FILE" ]; then
+    PYTHONPATH="$SCRIPT_DIR" "${ONTIC_PYTHON:-python3}" -B -c \
+      'import sys; from ontic_db import self_id; print(self_id(*sys.argv[1:]))' "$RELEASE_DIR" "$SQLITE_FILE" ||
+      die "failed to read $SQLITE_FILE"
+    return
+  fi
   local has_table
   has_table="$(run_psql_query "SELECT to_regclass('public.instances') IS NOT NULL;" | tr -d '[:space:]')"
   if [ "$has_table" = "t" ]; then

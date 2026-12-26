@@ -435,6 +435,26 @@ defmodule Ontic.Host.ImportPostgresHostTest do
     refuses!(source, target, ~r/Postgres is at migration 29990101000000/)
   end
 
+  test "a database one migration behind goes over, and the migrate brings it up to date",
+       %{source: source, conn: conn, target: target} do
+    pg(conn, "DROP TABLE command_runs, command_routines")
+    pg(conn, "DELETE FROM schema_migrations WHERE version = 20261226120000")
+
+    counts = import!(source, target)
+    assert counts["facts"] == 2
+    refute Map.has_key?(counts, "command_runs")
+
+    Ontic.SqliteRepo.migrate!(Sqlite, target)
+    open!(target)
+    assert [[2]] = lite("SELECT count(*) FROM facts")
+    assert [[0]] = lite("SELECT count(*) FROM command_runs")
+    stop_supervised!(Sqlite)
+
+    pg(conn, "DELETE FROM schema_migrations WHERE version >= 20261225120000")
+    older = Path.join(Ontic.TestTmp.dir!("older"), "ontic.db")
+    refuses!(source, older, ~r/SQLite schema goes from 20261225120000 to/)
+  end
+
   # Changes the file as soon as the import has sent SQL that starts with `sent`.
   defp after_sql(sent, change) do
     test = self()
