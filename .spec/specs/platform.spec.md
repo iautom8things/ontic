@@ -451,11 +451,13 @@ decisions:
   statement: >-
     Ontic.Release.import_postgres/2 on a SQLite build shall copy a Postgres
     database into a new file, with Ontic stopped. The database must be at one of the
-    build's SQLite migrations. Behind the newest one, the migrate that follows makes the
-    triggers.
+    build's SQLite migrations, or a little older as below. Behind the newest one,
+    the migrate that follows makes the triggers.
     It reads one read-only snapshot, from a source named in full by its options,
-    and never writes to it. It makes the tables, empties them, copies every row,
-    makes the triggers, and then compares each row by a conversion the copy does
+    and never writes to it. A database from the schema of 0.1.6 up to the first SQLite
+    one goes over too. The columns made in between get their defaults, and the
+    owner's old tag is renamed after the comparison. It makes the tables, empties
+    them, copies every row, makes the triggers, and then compares each row by a conversion the copy does
     not share. So no imported row leaves history and none is dropped. Each value
     shall be stored as the SQLite build itself stores it, also a time in
     change_rows.old, and a running job shall become available, one attempt lower.
@@ -513,7 +515,9 @@ decisions:
     without any Postgres tool. An update works on a checked snapshot, and install.json
     selects the release and its database file in one rename. A Postgres install that
     takes a SQLite release shall be imported into a new file, with the rows of each
-    table counted on both sides, and its release and cluster shall stay. Rollback
+    table counted on both sides, and its release and cluster shall stay. An update
+    with no folder named shall take the signed one in the state directory, or the
+    release the launcher came with when that is newer. Rollback
     over that move selects both again and deletes neither. A failure shall leave the
     old release and database in place. A SQLite release shall refuse to start under a
     launcher that passes it a Postgres host.

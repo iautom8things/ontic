@@ -140,7 +140,8 @@ Keep the original installation stopped while running the copy. External
 checkouts, provider accounts and files outside Ontic need separate backups.
 
 Run ontic update DIRECTORY with an offline bundle or place it under
-~/.local/state/ontic/local/update. The distributor must supply a trusted
+~/.local/state/ontic/local/update. Without either, a newer launcher's ontic update
+takes the release beside it. The distributor must supply a trusted
 share/update.pem beside bin, independently of the bundle. The CLI verifies
 update.sig over the exact bytes of update.json with OpenSSL dgst -sha256.
 The manifest contains the lowercase SHA-256 of release.tar.gz in sha256,

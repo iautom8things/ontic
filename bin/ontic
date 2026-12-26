@@ -38,6 +38,8 @@ PENDING = ROOT / "pending.json"
 JOURNAL = CONFIG / ".bootstrap-journal.json"
 MAC = sys.platform == "darwin"
 LABEL = "io.ontic.server"
+# The schema of 0.1.6, the oldest one Ontic.Repo.ImportPostgres takes over.
+OLDEST_POSTGRES = 20261218181830
 DOMAIN = f"gui/{os.getuid()}"
 UNIT = unit_file(HOME, CONFIG)
 SYSTEM = ["systemctl", "--user"]
@@ -495,6 +497,16 @@ def release_reader(release):
     return meta
 
 
+def waiting_update(settings):
+    """The signed update in the state directory, or the release this launcher came with when that is newer."""
+    own, bundle = release_reader(DEFAULT_RELEASE)["reader"], ROOT / "update"
+    try:
+        waiting = read(bundle / "update.json")["reader"]
+    except (OSError, ValueError, KeyError, TypeError):
+        waiting = 0
+    return DEFAULT_RELEASE if own > max(waiting, settings["metadata"]["reader"]) else bundle
+
+
 def refresh_reader(settings):
     # Offline releases keep their signed metadata. Homebrew can replace
     # the release behind a stable opt path between starts.
@@ -526,22 +538,25 @@ def prepare_candidate(settings, db, bundle, cleanup, expected=None):
     schema = db.schema()
     candidate = dict(settings)
     if bundle:
-        dest = RELEASES / db.project / secrets.token_hex(12)
-        private(dest.parent)
-        key = CLI.parent.parent / "share/update.pem"
-        require(key.is_file(), "Install the trusted update public key from the distributor")
-        cleanup.callback(shutil.rmtree, dest, ignore_errors=True)
-        meta = unpack(bundle, dest, key, schema, settings["floor"])
+        if bundle == DEFAULT_RELEASE:
+            # It is as trusted as this launcher, and stays in its own folder, as after a first start.
+            dest, meta = bundle, release_reader(bundle)
+            compatible(meta, schema, settings["floor"], before_migration=True)
+        else:
+            dest = RELEASES / db.project / secrets.token_hex(12)
+            private(dest.parent)
+            key = CLI.parent.parent / "share/update.pem"
+            require(key.is_file(), "Install the trusted update public key from the distributor")
+            cleanup.callback(shutil.rmtree, dest, ignore_errors=True)
+            meta = unpack(bundle, dest, key, schema, settings["floor"])
         require(expected is None or meta["sha256"] == expected, "Update changed")
         require(meta["reader"] > settings["metadata"]["reader"], "Update requires a newer release")
         candidate.update(database="ontic_local_" + secrets.token_hex(8), release=str(dest),
                          metadata=meta, floor=max(settings["floor"], meta["min_reader"]))
         if store(dest) == "sqlite" and db.mode != "sqlite":
             candidate["mode"] = "sqlite"
-            oldest = min(int(file.name.split("_", 1)[0]) for file in
-                         dest.glob("lib/ontic-*/priv/sqlite/migrations/[0-9]*_*.exs"))
-            require(schema >= oldest, f"This release takes over Postgres data from migration {oldest} on, and "
-                    f"yours is at {schema}. Update to a newer Postgres release first")
+            require(schema >= OLDEST_POSTGRES, "This release takes over data from Ontic 0.1.6 and newer. "
+                    "Update to 0.1.6 first")
         require(fits(candidate), "This install runs on SQLite and the update is for Postgres")
     else:
         require(settings.get("previous"), "No previous release")
@@ -610,7 +625,7 @@ def arguments():
     start.add_argument("--browser-port", type=int)
     start.add_argument("--agent-port", type=int)
     commands.add_parser("uninstall").add_argument("--erase-data", action="store_true")
-    commands.add_parser("update").add_argument("bundle", type=Path, nargs="?", default=ROOT / "update")
+    commands.add_parser("update").add_argument("bundle", type=Path, nargs="?")
     backup = commands.add_parser("backup")
     backup.add_argument("action", choices=("create", "verify", "restore"), nargs="?", default="create")
     backup.add_argument("directory", type=Path, nargs="?", default=ROOT / "backup")
@@ -685,7 +700,7 @@ def main():
             require(first or recover or (CONFIG / "instance").is_file(),
                     "Missing instance file. Run ontic start --recover-config")
             require(fits(settings), "Your data is in Postgres and this release runs on SQLite. "
-                    "Move it with ontic update DIR" if settings["mode"] != "sqlite" else
+                    "Move it with ontic update" if settings["mode"] != "sqlite" else
                     "Your data is in SQLite and this release runs on Postgres. Install a SQLite release")
             if not first:
                 refresh_reader(settings)
@@ -754,7 +769,7 @@ def main():
                 archive(HOME, settings, args.directory.resolve())
                 print("Backup verified")
             else:
-                switch(settings, db, getattr(args, "bundle", None))
+                switch(settings, db, None if cmd == "rollback" else args.bundle or waiting_update(settings))
                 chosen = read(INSTALL)
                 selected = open_database(HOME, chosen)
                 if selected.mode == "sqlite":

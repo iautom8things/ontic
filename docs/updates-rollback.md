@@ -99,9 +99,13 @@ one where it is, since going back needs it. Then use the new `ontic`:
 
 ```sh
 ontic stop
-ontic update "$HOME/ontic-update"
+ontic update
 ontic start
 ```
+
+Without a folder the update takes the release that came with this `ontic`, unless a
+newer signed one waits in the state directory. Keep the folder of the new version
+where it is, since Ontic runs from there.
 
 The update copies every row into a new SQLite file, compares each one, counts
 the rows of each table on both sides, migrates the file and probes it. Only then
@@ -109,8 +113,8 @@ does it switch. A failure leaves Postgres in place, and stage.log says why. Once
 the new `ontic` has started the old install, **Settings → Updates** can make the
 move too. It works for a managed, a Compose and an external database.
 
-An install whose schema is older than the first SQLite one must take a newer
-Postgres release first. The update says so and changes nothing.
+This works from Ontic 0.1.6 on. An older install must update to 0.1.6 first. The
+update says so and changes nothing.
 
 The old release and its Postgres data stay, stopped. `ontic rollback` goes back
 to them, as they were at the move. What Ontic wrote since stays only in the SQLite
