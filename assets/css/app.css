@@ -515,6 +515,17 @@ html[data-snapping] [data-snap-ui] * {
     text-rendering: optimizeLegibility;
   }
 
+  /* What scrolls keeps its content whole. A card clips its overflow, so a grid
+     row or a column could shrink it to the room left and cut its last buttons
+     off, with nothing to scroll. */
+  .grid:is([class*="overflow-y-auto"], [class*="overflow-auto"]) {
+    grid-auto-rows: max-content;
+  }
+
+  .flex-col:is([class*="overflow-y-auto"], [class*="overflow-auto"]) > * {
+    flex-shrink: 0;
+  }
+
   :focus-visible {
     outline: 2px solid var(--o-focus);
     outline-offset: 2px;
