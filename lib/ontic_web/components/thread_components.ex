@@ -577,6 +577,7 @@ defmodule OnticWeb.ThreadComponents do
         <.tuck_menu
           :if={@thread && @thread.record && !@thread.record.archived_at}
           record={@thread.record}
+          row
         />
         <.button
           :if={@thread && @thread.version}
@@ -676,6 +677,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :id, :string, default: "thread-snooze"
   attr :record, :map, required: true
   attr :phone, :boolean, default: false, doc: "a labeled trigger that opens up, for Session info"
+  attr :row, :boolean, default: false, doc: "a labeled trigger that reads as a row of More"
   attr :class, :any, default: nil
 
   defp tuck_menu(assigns) do
@@ -695,7 +697,15 @@ defmodule OnticWeb.ThreadComponents do
     ~H"""
     <div class={@class}>
       <.menu id={@id} label="Snooze or settle this thread" up={@phone}>
-        <:trigger :if={!@phone} icon={@icon} label={@label} />
+        <:trigger :if={!@phone and !@row} icon={@icon} label={@label} />
+        <:trigger
+          :if={@row}
+          label={@label}
+          class="flex min-h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md px-3.5 text-meta font-semibold text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink aria-expanded:bg-hover max-desk:min-h-(--o-hit)"
+        >
+          <.icon name={@icon} class="size-4 shrink-0" />
+          <span class="min-w-0 truncate">{@words}</span>
+        </:trigger>
         <:trigger
           :if={@phone}
           label={@label}

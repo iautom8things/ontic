@@ -317,7 +317,7 @@ defmodule OnticWeb.ShellComponents do
           badge={false}
         />
       </span>
-      <span class="flex min-w-0 flex-1 flex-col">
+      <span class="flex min-w-0 flex-1 flex-col" data-row-main>
         <span class="flex min-w-0 items-baseline gap-x-1.5 overflow-hidden" data-name>
           <span class={[
             "min-w-0 truncate text-body-sm leading-meta",
