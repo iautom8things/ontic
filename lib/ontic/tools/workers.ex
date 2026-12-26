@@ -245,11 +245,14 @@ defmodule Ontic.Tools.Workers do
             if notify(args["notify"]) and not Map.has_key?(body, :hold) do
               ref = body["ticket"] || optional(args, "ticket_ref")
 
-              if is_binary(ref) and ref != "" do
-                _ = RemoteNotify.register(peer.name, ref, ctx.session, body["status"])
-              end
+              watched? =
+                is_binary(ref) and
+                  match?(
+                    {:ok, _watch},
+                    RemoteNotify.register(peer.name, ref, ctx.session, body["status"])
+                  )
 
-              {:ok, Map.put(body, "notify", true)}
+              {:ok, Map.put(body, "notify", watched?)}
             else
               {:ok, body}
             end

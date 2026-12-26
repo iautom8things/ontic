@@ -37,11 +37,18 @@ defmodule Ontic.Instances.PeersTest do
         %{"name" => a, "ssh_target" => "me@" <> a, "allowed_domains" => ["work"]},
         %{"name" => "--", "ssh_target" => "me@x", "allowed_domains" => ["work"]},
         %{"name" => Instances.name(), "ssh_target" => "me@me", "allowed_domains" => ["work"]},
-        %{"name" => "nodomain", "ssh_target" => "me@x", "allowed_domains" => ["play"]}
+        %{"name" => "nodomain", "ssh_target" => "me@x", "allowed_domains" => ["play"]},
+        %{
+          "name" => "vague",
+          "ssh_target" => "me@x",
+          "allowed_domains" => ["work"],
+          "may_call_here" => "no"
+        }
       ])
 
     assert {:ok, %{peers: [%{name: ^a}], refused: refused}} = Instances.read_peers(bad_path)
-    assert length(refused) == 3
+    assert length(refused) == 4
+    assert {"vague", "needs may_call_here as true or false"} in refused
 
     path =
       write!(dir, [
@@ -55,7 +62,8 @@ defmodule Ontic.Instances.PeersTest do
           "name" => b,
           "ssh_target" => "me@" <> b,
           "allowed_domains" => ["work"],
-          "enabled" => false
+          "enabled" => false,
+          "may_call_here" => false
         }
       ])
 
@@ -67,10 +75,11 @@ defmodule Ontic.Instances.PeersTest do
            ] = peer_rows()
 
     assert [
-             %{name: ^a, status: :offline, last_seen_at: nil, enabled: true} = fleet_a,
-             %{name: ^b, status: :offline, enabled: false}
+             %{name: ^a, status: :offline, enabled: true, may_call_here: true} = fleet_a,
+             %{name: ^b, status: :offline, enabled: false, may_call_here: false}
            ] = Store.list()
 
+    assert fleet_a.last_seen_at == nil
     assert fleet_a.instance_id == row_a.id
     assert fleet_a.ssh_key_path == "~/.ssh/ontic-peer"
 

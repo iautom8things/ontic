@@ -692,7 +692,17 @@ decisions:
     from peers.json in the config directory (Ontic.Paths.config_dir/0), a
     JSON array kept at mode 600 that holds no secret, each entry with
     name, ssh_target, remote_port (default 4849), ssh_key_path,
-    allowed_domains (work, personal or both) and enabled (default true).
+    allowed_domains (work, personal or both), enabled (default true) and
+    may_call_here (default true). False means that this machine calls the
+    peer and the peer never calls this machine: it still shows the peer's
+    threads, waiting items and workers and sends it messages and actions,
+    but refuses its calls (ontic.access.req.peer_bearer), pulls none of its
+    messages (ontic.tools.remote_messages), asks it for no signed facts
+    (ontic.ontology.req.signed_truth) and no sessions
+    (ontic.repo_backfill.peer_pull), and puts none of its words into a
+    notice that wakes an agent (ontic.tools.remote_workers).
+    Ontic.Instances.may_call_here?/1 reads the file on each use, and
+    answers false while the file cannot be read or for a refused entry.
     A missing file is no peers. An entry whose name is not lowercase
     letters, digits and single dashes (so -- is refused), repeats an
     earlier name or takes this machine's name, or whose other fields are

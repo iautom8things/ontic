@@ -33,7 +33,8 @@ defmodule Ontic.Fleet.Peer do
   peer comes online, when a message is queued here and when a retry is
   due; it pulls what the peer queued for this machine when the stream
   opens and on each `outbox` event, so the peer needs no key for this
-  machine.
+  machine. From a peer that may not call this machine
+  (`Ontic.Instances.may_call_here?/1`) it pulls nothing.
   """
   use GenServer
 

@@ -194,6 +194,13 @@ defmodule OnticWeb.InstancesComponents do
               </span>
               <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <.domain_tag :for={domain <- peer.allowed_domains} domain={domain} />
+                <span
+                  :if={one_way?(peer)}
+                  id={"peer-instance-" <> peer.name <> "-one-way"}
+                  class="text-meta text-graphite"
+                >
+                  Can't call this machine
+                </span>
                 <.peer_activity peer={peer} id={"peer-instance-" <> peer.name <> "-activity"} />
                 <span
                   :if={peer[:status] == :online and is_map(peer[:snapshot])}
@@ -787,6 +794,13 @@ defmodule OnticWeb.InstancesComponents do
             <.domain_tag :for={domain <- @peer.allowed_domains} domain={domain} />
           </div>
         </section>
+        <section :if={one_way?(@peer)} id="peer-sheet-one-way" class="grid grid-cols-1 gap-1.5">
+          <h3 class="text-meta font-semibold text-graphite">Calls go one way</h3>
+          <p class="text-body-sm text-ink-2">
+            This machine calls {@peer.name} and shows what runs there. {@peer.name} can't call this
+            machine, and this machine takes no messages, facts or sessions from it.
+          </p>
+        </section>
         <section :if={@target} id="peer-sheet-target" class="grid grid-cols-1 gap-1.5">
           <h3 class="text-meta font-semibold text-graphite">SSH address</h3>
           <p class="text-body-sm text-ink-2">
@@ -798,6 +812,9 @@ defmodule OnticWeb.InstancesComponents do
     </.sheet>
     """
   end
+
+  # peers.json says this machine calls the peer and the peer never calls back.
+  defp one_way?(peer), do: peer[:may_call_here] == false
 
   @doc """
   Whether a switched-on peer has been out of reach for 24 hours or more by

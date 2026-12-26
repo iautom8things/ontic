@@ -202,6 +202,16 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
+  test "a personal project reads as a work one does" do
+    slug = "home-#{System.unique_integer([:positive])}"
+
+    {:ok, _} = Ontic.Projects.create(:owner, %{slug: slug, name: "Home", domain: :personal})
+
+    assert %{"slug" => ^slug, "domain" => "personal", "workers" => []} =
+             read("/peer/v1/projects/#{slug}") |> json_response(200)
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
   test "projects and sessions this machine does not hold answer 404" do
     assert read("/peer/v1/projects/no-such-project") |> json_response(404)
     assert read("/peer/v1/sessions/not-a-uuid") |> json_response(404)

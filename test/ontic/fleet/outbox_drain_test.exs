@@ -18,19 +18,17 @@ defmodule Ontic.Fleet.OutboxDrainTest do
   setup do
     FleetStub.use_stub!()
     ToolsHelpers.put_env(Ontic.Instances.Config, name: "homebox")
-    File.mkdir_p!(Path.dirname(Instances.peers_path()))
-
-    File.write!(
-      Instances.peers_path(),
-      Jason.encode!([
-        %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => ["work"]}
-      ])
-    )
-
-    File.chmod!(Instances.peers_path(), 0o600)
+    peers!(%{})
     FleetStub.peer!("annex")
     FleetStub.write_key!("annex", "work-key", :agent_work)
     %{s: ToolsHelpers.seed!()}
+  end
+
+  defp peers!(fields) do
+    entry = %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => ["work"]}
+    File.mkdir_p!(Path.dirname(Instances.peers_path()))
+    File.write!(Instances.peers_path(), Jason.encode!([Map.merge(entry, fields)]))
+    File.chmod!(Instances.peers_path(), 0o600)
   end
 
   # annex: its stream says ready and stays open, its outbox hands over
@@ -55,6 +53,7 @@ defmodule Ontic.Fleet.OutboxDrainTest do
           FleetStub.snapshot_json(conn)
 
         "/peer/v1/outbox/pending" ->
+          send(test, :pulled)
           messages = Agent.get_and_update(left, fn messages -> {messages, []} end)
           Req.Test.json(conn, %{"messages" => messages})
 
@@ -119,5 +118,37 @@ defmodule Ontic.Fleet.OutboxDrainTest do
                Repo.all(from o in Outbox, where: o.sender_session_id == ^pm.id)
              )
            end)
+  end
+
+  @tag spec: "ontic.tools.remote_messages"
+  test "from an annex that may not call here nothing is pulled, and messages to it still go",
+       %{s: s} do
+    peers!(%{"may_call_here" => false})
+    pm = ToolsHelpers.session!(s.pm, status: :running)
+
+    serve([
+      %{
+        "message_id" => "msg-" <> Ecto.UUID.generate(version: 7),
+        "to" => pm.id,
+        "text" => "Run this.",
+        "via" => "messages.send",
+        "sender_session_id" => Ecto.UUID.generate(version: 7),
+        "sender_name" => "Env PM",
+        "sender_domain" => "work"
+      }
+    ])
+
+    peer = start_peer!()
+    assert eventually(fn -> match?(%{status: :online}, Ontic.Fleet.Store.get("annex")) end)
+    %{gen: gen} = :sys.get_state(peer)
+    send(peer, {:fleet_stream, gen, "event: outbox\ndata: {}\n\n"})
+
+    {:ok, _} = Messages.send(Context.for_session(pm), "annex/env-pm", "Green?", "messages.send")
+
+    # One drain runs at a time, so this push comes after both pulls.
+    assert_receive {:deliver, ["Bearer work-key"], %{"text" => "Green?"}}, 5_000
+    refute_received :pulled
+    refute_received {:ack, _}
+    assert Repo.all(from r in Inbox.Row, where: r.session_id == ^pm.id) == []
   end
 end

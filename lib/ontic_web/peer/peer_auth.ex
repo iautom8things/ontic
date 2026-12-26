@@ -12,7 +12,10 @@ defmodule OnticWeb.Peer.PeerAuth do
   allowed domains peers.json gives that machine, none when it lists it
   not). A missing or wrong name or key, the ops key and the browser
   cookie get 401; a key whose scope the route does not take gets 403.
-  Every key file is read on each request, so a rotated key works at once.
+  A machine this one calls but that never calls back
+  (`Ontic.Instances.may_call_here?/1`) gets the wrong key's 401 for every
+  scope, even with the right key. Every key file is read on each request, so a
+  rotated key works at once.
 
   A quiet boot (`Ontic.Application.quiet?/0`) answers 503 to every request, so
   the other machine keeps what it has to send and asks again later.
@@ -76,8 +79,9 @@ defmodule OnticWeb.Peer.PeerAuth do
     end
   end
 
-  # Every scope's key is compared, so the time taken does not say which
-  # file matched.
+  # Every scope's key is compared and the peer's entry is read before either
+  # counts, so neither the answer nor the time taken says which file matched
+  # or that a refused machine holds the right key.
   defp scope(name, presented) do
     matches =
       for scope <- @scopes,
@@ -85,9 +89,11 @@ defmodule OnticWeb.Peer.PeerAuth do
           Plug.Crypto.secure_compare(presented, key),
           do: scope
 
+    may_call? = Ontic.Instances.may_call_here?(name)
+
     case matches do
-      [scope | _] -> {:ok, scope}
-      [] -> {:error, "wrong peer key"}
+      [scope | _] when may_call? -> {:ok, scope}
+      _none_or_refused -> {:error, "wrong peer key"}
     end
   end
 

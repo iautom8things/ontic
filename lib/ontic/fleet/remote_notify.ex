@@ -21,6 +21,7 @@ defmodule Ontic.Fleet.RemoteNotify do
   @type t :: %__MODULE__{}
 
   @hint_table :ontic_remote_notify_hint
+  @ref ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z/
   @terminal_states ~w(idle failed ended_early ended merged stopped dequeued)
 
   @doc false
@@ -90,12 +91,19 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   @doc """
   Registers (or refreshes) a remote worker completion watch for `session` on
-  `{peer, ticket_ref}`.
+  `{peer, ticket_ref}`. The ref can be the peer's own answer and goes into the
+  notice, so one that is not a ref is refused.
   """
   @spec register(String.t(), String.t(), Session.t(), String.t() | nil) ::
           {:ok, t()} | {:error, term()}
   def register(peer, ticket_ref, %Session{} = session, initial_state \\ nil)
       when is_binary(peer) and is_binary(ticket_ref) do
+    if Regex.match?(@ref, ticket_ref),
+      do: watch(peer, ticket_ref, session, initial_state),
+      else: {:error, :invalid_ref}
+  end
+
+  defp watch(peer, ticket_ref, session, initial_state) do
     existing =
       Repo.one(
         from w in __MODULE__,
@@ -328,14 +336,15 @@ defmodule Ontic.Fleet.RemoteNotify do
     end
   end
 
+  # The last action is the peer's own text and this notice wakes an agent, so
+  # a peer that may not call here gets none of its words in.
   defp notice_text(watch, state, worker) do
     detail =
-      case worker do
-        %{"last_action" => action} when is_binary(action) and action != "" ->
-          " Last action: #{action}."
-
-        _ ->
-          ""
+      with %{"last_action" => action} when is_binary(action) and action != "" <- worker,
+           true <- Ontic.Instances.may_call_here?(watch.peer) do
+        " Last action: #{action}."
+      else
+        _ -> ""
       end
 
     "Remote worker #{watch.ticket_ref} on #{watch.peer} is now #{state}.#{detail} " <>
