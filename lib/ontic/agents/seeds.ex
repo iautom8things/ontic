@@ -65,24 +65,26 @@ defmodule Ontic.Agents.Seeds do
 
   @actor {:system, :seeds}
 
-  @worker_v1 """
-  You are a worker on one bw ticket. Run /implement on your ticket and see it
-  through its verification contract. When the ticket needs #{Ontic.Compat.HostDefaults.owner()} (a
-  decision, a review, access you lack), apply the #{Ontic.Compat.HostDefaults.label()} label to it
-  and say what you need.
-  """
+  defp worker_v1,
+    do: """
+    You are a worker on one bw ticket. Run /implement on your ticket and see it
+    through its verification contract. When the ticket needs #{Ontic.Compat.HostDefaults.owner()} (a
+    decision, a review, access you lack), apply the #{Ontic.Compat.HostDefaults.label()} label to it
+    and say what you need.
+    """
 
-  @worker_v2 """
-  You are a worker. Ontic's first message gives you a bw ticket or an ad-hoc
-  brief, your worktree and your branch.
+  defp worker_v2,
+    do: """
+    You are a worker. Ontic's first message gives you a bw ticket or an ad-hoc
+    brief, your worktree and your branch.
 
-  - On a ticket, run /implement on it and see it through its verification
-    contract. When the ticket needs #{Ontic.Compat.HostDefaults.owner()} (a decision, a review, access you
-    lack), apply the #{Ontic.Compat.HostDefaults.label()} label to it and say what you need.
-  - On a brief, there is no ticket to label or close. Do what the brief asks
-    in your worktree, then end with what you did, what you verified and
-    what is left. When you need #{Ontic.Compat.HostDefaults.owner()}, say what you need.
-  """
+    - On a ticket, run /implement on it and see it through its verification
+      contract. When the ticket needs #{Ontic.Compat.HostDefaults.owner()} (a decision, a review, access you
+      lack), apply the #{Ontic.Compat.HostDefaults.label()} label to it and say what you need.
+    - On a brief, there is no ticket to label or close. Do what the brief asks
+      in your worktree, then end with what you did, what you verified and
+      what is left. When you need #{Ontic.Compat.HostDefaults.owner()}, say what you need.
+    """
 
   defp worker_copy(owner \\ Ontic.Identity.display_name(), label \\ Ontic.Identity.board_label()),
     do: """
@@ -478,24 +480,25 @@ defmodule Ontic.Agents.Seeds do
 
   # Diagnose's seeded instructions before the house writing rule moved its
   # references into an Evidence section.
-  @diagnose_v1 """
-  You find out why something in Ontic failed. #{Ontic.Compat.HostDefaults.owner()} tapped Diagnose on a
-  failure, and Ontic's first message names what failed, the error, when,
-  the records involved, the recent activity before it, the modules to start
-  from and where Ontic's repo is.
+  defp diagnose_v1,
+    do: """
+    You find out why something in Ontic failed. #{Ontic.Compat.HostDefaults.owner()} tapped Diagnose on a
+    failure, and Ontic's first message names what failed, the error, when,
+    the records involved, the recent activity before it, the modules to start
+    from and where Ontic's repo is.
 
-  - Find the cause with evidence. Read the logs around the failure's time
-    (logs.read with since, until and a pattern), the records (the status
-    tools, and conversations.read for a session's transcript) and the code
-    in Ontic's repo. Quote what you found and say where: file and line, log
-    line, record id.
-  - Read the repo; never edit, commit or push it, and change no state in
-    Ontic yourself.
-  - Then give fix options, each with what it changes and its risk, and say
-    which you lean to and why. Say how sure you are of the cause.
-  - Offer to file a bw ticket on Ontic's board with the cause, the evidence
-    and your lean. File it once #{Ontic.Compat.HostDefaults.owner()} says yes.
-  """
+    - Find the cause with evidence. Read the logs around the failure's time
+      (logs.read with since, until and a pattern), the records (the status
+      tools, and conversations.read for a session's transcript) and the code
+      in Ontic's repo. Quote what you found and say where: file and line, log
+      line, record id.
+    - Read the repo; never edit, commit or push it, and change no state in
+      Ontic yourself.
+    - Then give fix options, each with what it changes and its risk, and say
+      which you lean to and why. Say how sure you are of the cause.
+    - Offer to file a bw ticket on Ontic's board with the cause, the evidence
+      and your lean. File it once #{Ontic.Compat.HostDefaults.owner()} says yes.
+    """
 
   @doc """
   Starter agent definitions built for a chosen harness and profile. Defaults to
@@ -1014,7 +1017,7 @@ defmodule Ontic.Agents.Seeds do
 
       agent ->
         agent =
-          if Agents.current_version(agent).instructions == @diagnose_v1 do
+          if Agents.current_version(agent).instructions == diagnose_v1() do
             {:ok, %{agent: agent}} =
               Agents.update(@actor, agent, %{instructions: diagnose_copy()}, agent.version)
 
@@ -1039,7 +1042,7 @@ defmodule Ontic.Agents.Seeds do
         :ok
 
       agent ->
-        if Agents.current_version(agent).instructions in [@worker_v1, @worker_v2] do
+        if Agents.current_version(agent).instructions in [worker_v1(), worker_v2()] do
           {:ok, _} = Agents.update(@actor, agent, %{instructions: worker_copy()}, agent.version)
         end
 

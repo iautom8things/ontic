@@ -38,6 +38,43 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
     dir
   end
 
+  @tag spec: "ontic.platform.host_file"
+  test "a home host starts on its host.json, and still starts once that file breaks" do
+    home = Ontic.TestTmp.dir!("host-file-runtime") |> write_starter_home!()
+    Ontic.InstanceFixture.write!(home, %{"seed_set" => "home", "enabled_harnesses" => ["claude"]})
+    file = Path.join(home, ".config/ontic/host.json")
+
+    File.write!(
+      file,
+      Jason.encode!(%{
+        github_account: "robin",
+        diagnose: "src/app",
+        shim_dir: "shims",
+        boards: [%{path: "boards/app", domain: "work"}],
+        repos: %{roots: ["src"], domain_rules: []}
+      })
+    )
+
+    Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
+
+    ontic = read_prod_runtime(home)
+    assert ontic[:host_file].diagnose == "src/app"
+    assert ontic[:host_file_problem] == nil
+    assert ontic[:github_accounts] == %{personal: "robin", work: "robin"}
+    assert ontic[Ontic.Diagnose][:repo] == Path.join(home, "src/app")
+    assert ontic[Ontic.Ops.Health][:shims] == [Path.join(home, "shims/claude")]
+    assert ontic[Ontic.Bw][:boards] == [{Path.join(home, "boards/app"), :work}]
+    assert ontic[Ontic.Repos][:roots] == [Path.join(home, "src")]
+
+    File.write!(file, "{")
+    broken = read_prod_runtime(home)
+    assert broken[:host_file] == ontic[:host_file]
+    assert broken[Ontic.Bw] == ontic[Ontic.Bw]
+
+    assert broken[:host_file_problem] =~
+             "host.json is not valid JSON. Ontic runs on the last copy"
+  end
+
   @tag spec: "ontic.platform.instance_config"
   @tag spec: "ontic.ontology.req.starter_vocabulary_phase"
   test "starter runtime keeps private config empty, gates launcher setup on local DB, and preserves home config" do

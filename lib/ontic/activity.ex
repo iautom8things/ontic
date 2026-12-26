@@ -2,10 +2,11 @@ defmodule Ontic.Activity do
   @moduledoc """
   Every word a thread line shows about a tool call (ontic.web.threads.req.activity_copy).
 
-  Pure: it reads a tool's name, its input and its output and answers words,
-  with no process, file or database. The session process calls it before it
-  stamps a tool event (`Ontic.Runtime.Session.Core`), so the events a page
-  receives carry these words and never the raw input or output.
+  It reads a tool's name, its input and its output and answers words, with no
+  process, file or database. Only the host's own service names come from config.
+  The session process calls it before it stamps a tool event
+  (`Ontic.Runtime.Session.Core`), so the events a page receives carry these
+  words and never the raw input or output.
 
     * `call/2`: what a call is, from its name and input: its family, the
       clause it adds to a run's line, its done and running words, the target
@@ -86,20 +87,20 @@ defmodule Ontic.Activity do
     "remove" => {"Deleted", "Deleting", :write}
   }
 
-  @services Map.merge(Ontic.Compat.HostDefaults.services(), %{
-              "jira" => "Jira",
-              "slack" => "Slack",
-              "datadog" => "Datadog",
-              "sentry" => "Sentry",
-              "github" => "GitHub",
-              "gh" => "GitHub",
-              "gmail" => "Gmail",
-              "google_calendar" => "Google Calendar",
-              "google_drive" => "Google Drive",
-              "linear" => "Linear",
-              "notion" => "Notion",
-              "playwright" => "Playwright"
-            })
+  @services %{
+    "jira" => "Jira",
+    "slack" => "Slack",
+    "datadog" => "Datadog",
+    "sentry" => "Sentry",
+    "github" => "GitHub",
+    "gh" => "GitHub",
+    "gmail" => "Gmail",
+    "google_calendar" => "Google Calendar",
+    "google_drive" => "Google Drive",
+    "linear" => "Linear",
+    "notion" => "Notion",
+    "playwright" => "Playwright"
+  }
 
   @aggregators ~w(mcpd)
 
@@ -1270,14 +1271,15 @@ defmodule Ontic.Activity do
   @spec service(String.t()) :: String.t()
   def service(word) do
     key = word |> String.replace_prefix("claude_ai_", "") |> String.replace_prefix("plugin_", "")
+    services = services()
 
-    case Map.get(@services, String.downcase(key)) do
+    case Map.get(services, String.downcase(key)) do
       nil ->
         key
         |> String.split(["_", "-"], trim: true)
         |> Enum.dedup_by(&String.downcase/1)
         |> Enum.map_join(" ", fn w ->
-          Map.get(@services, String.downcase(w), String.capitalize(w))
+          Map.get(services, String.downcase(w), String.capitalize(w))
         end)
 
       name ->
@@ -1285,16 +1287,20 @@ defmodule Ontic.Activity do
     end
   end
 
+  # The host's own services, then the ones every host knows.
+  defp services, do: Map.merge(Ontic.Compat.HostDefaults.services(), @services)
+
   # {service, tool words}: an aggregator's or a known service's first tool
   # word names the service, else the server does.
   defp service_words(server, tool) do
     words = tool |> String.split(["_", "-", "."], trim: true) |> Enum.map(&String.downcase/1)
+    services = services()
 
     case words do
-      [first | rest] when server in @aggregators or is_map_key(@services, first) ->
+      [first | rest] when server in @aggregators or is_map_key(services, first) ->
         two = Enum.take(words, 2) |> Enum.join("_")
 
-        if is_map_key(@services, two) and length(words) > 2,
+        if is_map_key(services, two) and length(words) > 2,
           do: {service(two), Enum.drop(words, 2)},
           else: {service(first), rest}
 

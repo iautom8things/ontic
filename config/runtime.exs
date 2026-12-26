@@ -123,6 +123,17 @@ if config_env() == :prod do
 
   config_dir = roots[:config]
 
+  # This host's own values (ontic.platform.host_file). HostDefaults answers from
+  # them in the rest of this file too, so they are set here and not only at the end.
+  {host_file, host_file_problem} =
+    Ontic.Compat.HostFile.read(
+      Path.join(config_dir, "host.json"),
+      Path.join(roots[:state], "host.json.good")
+    )
+
+  Application.put_env(:ontic, :host_file, host_file)
+  config :ontic, host_file: host_file, host_file_problem: host_file_problem
+
   # What this host is: its name, domains, seed set, harnesses and ports, from
   # the instance file beside the secrets and the fleet alias. A missing or
   # wrong instance file stops the boot with a message that names it

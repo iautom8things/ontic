@@ -60,6 +60,7 @@ summary: >-
   file server once and reports it on /healthz.
 surface:
   - lib/ontic/compat/host_defaults.ex
+  - lib/ontic/compat/host_file.ex
   - .github/workflows/ci.yml
   - packaging/build_paths.py
   - packaging/cold_trial.py
@@ -650,6 +651,21 @@ decisions:
     once when it is missing, keeping the id of ontic_prod's self row, with
     work and personal, the home seed set and every harness; with no file
     and no self row they stop with nothing built.
+  priority: must
+  stability: evolving
+- id: ontic.platform.host_file
+  statement: >-
+    Values private to one machine shall come from host.json beside its instance
+    file, never from the build, so one public build serves every machine.
+    config/runtime.exs reads it once at start with Ontic.Compat.HostFile. Each
+    key replaces the function of the same name in Ontic.Compat.HostDefaults, a
+    missing key or a missing file keeps the public default, and no module reads
+    HostDefaults while it compiles. A file that cannot be read, is not JSON or
+    holds a value of the wrong shape shall never stop the start. Ontic then
+    runs on the last file that worked, which it keeps as host.json.good in the
+    state folder with mode 600, or on the public defaults when there is none.
+    A key it does not know is left out. Home names the file and what is wrong
+    until a start reads a good one.
   priority: must
   stability: evolving
 - id: ontic.platform.peer_registry
@@ -1495,6 +1511,7 @@ decisions:
     - ontic.platform.project_id_on_rows
     - ontic.platform.instances_local
     - ontic.platform.instance_config
+    - ontic.platform.host_file
     - ontic.platform.peer_registry
     - ontic.platform.fleet_store
     - ontic.platform.fleet_transport

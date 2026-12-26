@@ -607,6 +607,16 @@ defmodule OnticWeb.HomeTest do
     assert has_element?(view, "#home-lamp", "All clear")
   end
 
+  @tag spec: "ontic.platform.host_file"
+  test "Home says when this machine's host.json is broken", %{conn: conn} do
+    refute has_element?(home(conn), "#home-host-file")
+
+    put_env(:host_file_problem, "/c/host.json is not valid JSON.")
+    view = home(conn)
+    assert has_element?(view, "#home-host-file-message", "/c/host.json is not valid JSON. Fix")
+    assert has_element?(view, "#home-host-file-diagnose")
+  end
+
   @tag spec: "ontic.attention.one_board_fails"
   @tag spec: "ontic.attention.scn.one_board_fails"
   test "one failing board costs only its own tickets, and its lamp's sheet names the board",

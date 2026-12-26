@@ -57,10 +57,6 @@ defmodule Ontic.Mcpd.Client do
   @doc "Reconciles session resources against Ontic's active launches."
   @callback reconcile_sessions(map(), keyword()) :: {:ok, map()} | {:error, api_error()}
 
-  # The one profile Ontic names to mcpd: on every Jira read, and on a
-  # work-domain hold's submit (Ontic.Holds.Sender).
-  @work_profile Ontic.Compat.HostDefaults.mcp_profile()
-
   # Read tools, each with the mount that serves it.
   @reads %{
     "slack_unreads" => "slack",
@@ -76,9 +72,12 @@ defmodule Ontic.Mcpd.Client do
     "artifact_read" => "exoterm-artifacts"
   }
 
-  @doc "The mcpd profile Ontic names for Jira, which mcpd's jira mount lists."
+  @doc """
+  The one profile Ontic names to mcpd: on every Jira read, and on a work-domain
+  hold's submit (`Ontic.Holds.Sender`). mcpd's jira mount lists it.
+  """
   @spec work_profile() :: String.t()
-  def work_profile, do: @work_profile
+  def work_profile, do: Ontic.Compat.HostDefaults.mcp_profile()
 
   @doc "The tools Ontic may call through mcpd."
   @spec read_list() :: [String.t()]
@@ -99,7 +98,7 @@ defmodule Ontic.Mcpd.Client do
     end
   end
 
-  defp read_profile("jira"), do: [profile: @work_profile]
+  defp read_profile("jira"), do: [profile: work_profile()]
   defp read_profile(_unfenced), do: []
 
   @doc "Submits a card: see the `c:submit/5` callback."

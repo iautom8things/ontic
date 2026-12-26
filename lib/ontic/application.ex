@@ -5,6 +5,8 @@ defmodule Ontic.Application do
 
   use Application
 
+  require Logger
+
   @boot_id_key {__MODULE__, :ontic_boot_id}
 
   @doc "The identity of this Ontic boot."
@@ -24,6 +26,7 @@ defmodule Ontic.Application do
   @impl Application
   def start(_type, _args) do
     if path = Ontic.Env.get(:service_path), do: System.put_env("PATH", path)
+    if problem = Ontic.Compat.HostFile.problem(), do: Logger.warning(problem)
     :persistent_term.put(@boot_id_key, Ontic.Mcpd.Keys.nonce())
     Ontic.Mcpd.Keys.init()
 

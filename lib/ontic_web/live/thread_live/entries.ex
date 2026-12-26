@@ -88,12 +88,6 @@ defmodule OnticWeb.ThreadLive.Entries do
   alias Ontic.Runtime.Inbox
   alias OnticWeb.Markdown
 
-  @grok_provenance [HouseLines.provenance(:home), HouseLines.provenance(:starter)]
-                   |> Enum.uniq()
-                   |> Enum.map_join("|", &Regex.escape/1)
-
-  @grok_context ~r/(?:#{@grok_provenance})(?:\n- [^\n]+)*\n\n<ontic-context>/
-
   @marker ~r/\[\[(f-\w+)\]\]/
 
   # The start of a marker the text may still be finishing: a prefix of one
@@ -1292,13 +1286,24 @@ defmodule OnticWeb.ThreadLive.Entries do
   # prompt when the harness has no system prompt channel. House lines can
   # follow the provenance rule before the context begins.
   def prompt_text(text) when is_binary(text) do
-    case Regex.split(@grok_context, text, parts: 2) do
-      [_, tail] -> prompt_text("<ontic-context>" <> tail)
-      [_] -> text
+    with true <- String.contains?(text, "<ontic-context>"),
+         [_, tail] <- Regex.split(grok_context(), text, parts: 2) do
+      prompt_text("<ontic-context>" <> tail)
+    else
+      _ -> text
     end
   end
 
   def prompt_text(_text), do: ""
+
+  defp grok_context do
+    provenance =
+      [HouseLines.provenance(:home), HouseLines.provenance(:starter)]
+      |> Enum.uniq()
+      |> Enum.map_join("|", &Regex.escape/1)
+
+    ~r/(?:#{provenance})(?:\n- [^\n]+)*\n\n<ontic-context>/
+  end
 
   defp at(%{at: at}), do: time(at)
   defp at(_message), do: nil
