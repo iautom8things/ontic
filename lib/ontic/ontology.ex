@@ -107,6 +107,7 @@ defmodule Ontic.Ontology do
     LinkKind,
     MergeRejection,
     Node,
+    Numbered,
     Qualifiers,
     Ref,
     Source
@@ -250,13 +251,14 @@ defmodule Ontic.Ontology do
   one alias of exactly one standing node (`node_named/3`), in the new
   node's domain first. Attributes: `kind`, `name`, `aliases`, `props`,
   `project_id` and `domain` (default: the project's domain, else
-  personal). Two concurrent creates of one name give one node.
+  personal). Two concurrent creates of one name give one node. A pull
+  request is named by its repository and number (`Ontic.Ontology.Numbered`).
   """
   @spec create_node(actor(), map()) :: {:ok, Node.t()} | {:error, term()}
   def create_node(actor, attrs) do
     attrs = Map.new(attrs)
     kind = to_string(Map.fetch!(attrs, :kind))
-    name = Map.fetch!(attrs, :name)
+    name = Numbered.name(kind, Map.fetch!(attrs, :name), Map.get(attrs, :project_id))
 
     with {:ok, _kind} <- approved_kind(kind),
          {:ok, domain} <- node_domain(attrs) do
@@ -453,7 +455,8 @@ defmodule Ontic.Ontology do
   The near-match review list: pairs of standing nodes of one kind and one
   domain whose normalized names are close by trigram similarity, closest
   first, leaving out each pair the owner said is not the same
-  (`reject_merge/3`). Option `:kind` limits it to one kind. With
+  (`reject_merge/3`) and each whose ticket ids, pull request numbers or
+  repositories differ. Option `:kind` limits it to one kind. With
   `:project_id` or `:touched_ids`, at least one side must belong to that
   project or be among those ids. At most `:limit` pairs (200).
 
@@ -473,9 +476,10 @@ defmodule Ontic.Ontology do
         on: r.node_a_id == p.lo and r.node_b_id == p.hi,
         where: is_nil(r.id),
         order_by: [desc: p.similarity, asc: p.lo, asc: p.hi],
-        limit: ^Keyword.get(opts, :limit, @near_match_limit),
         select: %{a: a, b: b, similarity: p.similarity}
     )
+    |> Stream.reject(&Numbered.different?(&1.a.kind_key, &1.a.name_key, &1.b.name_key))
+    |> Enum.take(Keyword.get(opts, :limit, @near_match_limit))
   end
 
   if @db == :sqlite do

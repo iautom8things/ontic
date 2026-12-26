@@ -396,7 +396,10 @@ decisions:
     matches an existing node's kind and normalized name returns that node,
     also when two sessions create it at once, and so does a name that is an
     alias of exactly one standing node (nodes.alias_keys holds each alias
-    normalized); an alias two nodes hold names neither. A name close to an
+    normalized); an alias two nodes hold names neither. Creating a pull
+    request by number alone names it owner/repo#number after its project's
+    repository, and by a tracked repository's short name or GitHub URL after
+    that repository, so the same number in two repositories is two nodes. A name close to an
     existing node's name by trigram similarity but not equal to it gets its
     own node, and the pair joins the near-match review list. Nothing merges
     nodes on similarity alone. The one-name-per-kind index of the release before
@@ -443,7 +446,8 @@ decisions:
   statement: >-
     The near-match review list (near_matches/1) pairs only standing nodes of
     one kind and one domain, and leaves out every pair the owner said is not the
-    same. Ontic.Ontology.reject_merge/3 records that once per pair, lower id
+    same and, before its limit applies, every pair whose ticket ids, pull request
+    numbers or repositories differ. Ontic.Ontology.reject_merge/3 records that once per pair, lower id
     first, in the audited node_merge_rejections table; saying it again writes
     nothing. near_matches/1 reads from its scoped side (the project's nodes
     or the touched ids, else every standing node), finds each node's close

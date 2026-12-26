@@ -62,6 +62,36 @@ defmodule Ontic.Backfill.MergeTest do
     {"90 seconds", :current, ~U[2026-12-01 00:00:00.000000Z], nil}
   ]
 
+  @tag spec: "ontic.ontology.req.nodes_unique_by_normalized_name"
+  test "one project's pull request never ends the status of another's with the same number",
+       %{triage: app, run: run} do
+    %{triage: api} = fresh_project!()
+    u = System.unique_integer([:positive])
+
+    runs =
+      for {project, run, repo, status, at} <- [
+            {app, run, "acme/app#{u}", "merged", ~U[2026-09-16 00:00:00Z]},
+            {api, run!(api), "acme/api#{u}", "up for review", ~U[2026-11-05 00:00:00Z]}
+          ] do
+        {:ok, _} = Ontic.Projects.update(:owner, project, %{repo_key: repo})
+        chunk = chunk!(run, :archive, 1, [{uuid(1), at}])
+
+        candidate!(chunk, uuid(1),
+          subject: "PR #60",
+          subject_kind: "pull_request",
+          predicate: "status",
+          value: status
+        )
+
+        status!(chunk, :done)
+        merge!(run)
+        {repo, status}
+      end
+
+    for {repo, status} <- runs,
+        do: assert([{^status, :current, _from, nil}] = history("status", repo <> "#60"))
+  end
+
   @tag spec: "ontic.backfill.merge_checks_link_kinds"
   test "only valid candidates make nodes and facts, and the digest counts each violation",
        %{run: run} do
