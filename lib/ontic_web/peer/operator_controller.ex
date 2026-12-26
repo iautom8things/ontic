@@ -101,7 +101,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.Peer.ReadController
   alias OnticWeb.ThreadLive.{Delivery, Entries}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.RemoteUsage
+  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.UpdateComponents
 
@@ -701,9 +701,13 @@ defmodule OnticWeb.Peer.OperatorController do
 
   def thread_send(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- load_thread(conn, slug) do
-      case {text(params["text"]), text(params["message_id"])} do
+      files = files(thread, params["attachments"])
+      # A message can be its files alone.
+      said = text(params["text"]) || (files != [] && "")
+
+      case {said, text(params["message_id"])} do
         {text, mid} when is_binary(text) and is_binary(mid) ->
-          case Delivery.send(thread, mid, text, picture(thread, params["picture"])) do
+          case Delivery.send(thread, mid, text, files ++ picture(thread, params["picture"])) do
             {:ok, outcome, id} ->
               json(conn, %{"session_id" => id, "outcome" => to_string(outcome)})
 
@@ -714,6 +718,95 @@ defmodule OnticWeb.Peer.OperatorController do
         _missing ->
           reply(conn, 422, %{error: "Write a message first."})
       end
+    end
+  end
+
+  @doc "Takes one file for the thread's next message: its bytes are the body, its name a parameter."
+  def thread_file(conn, %{"slug" => slug, "name" => name}) when is_binary(name) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      path = Path.join(System.tmp_dir!(), "ontic-peer-" <> Ecto.UUID.generate())
+
+      try do
+        with {:ok, conn} <- File.open(path, [:write, :binary, :exclusive], &save_body(conn, &1)),
+             {:ok, ref} <- Attachments.receive_file(file_scope(thread), path, name) do
+          json(conn, Map.take(ref, [:id, :name, :mime, :width, :height]))
+        else
+          {:error, reason} -> reply(conn, 422, %{error: Attachments.file_message(reason)})
+        end
+      after
+        File.rm(path)
+      end
+    end
+  end
+
+  def thread_file(conn, _params), do: reply(conn, 422, %{error: "Name the file."})
+
+  defp save_body(conn, device) do
+    case read_body(conn, length: 1_000_000) do
+      {:more, bytes, conn} ->
+        :ok = IO.binwrite(device, bytes)
+        save_body(conn, device)
+
+      {:ok, bytes, conn} ->
+        :ok = IO.binwrite(device, bytes)
+        conn
+
+      {:error, reason} ->
+        raise "the other machine stopped sending: #{inspect(reason)}"
+    end
+  end
+
+  defp file_scope(thread), do: Thread.image_scope(thread, Runtime.lookup(thread.key))
+
+  # Only files this thread took, by what is stored and never by a path it was sent.
+  defp files(thread, sent) when is_list(sent) do
+    scope = file_scope(thread)
+
+    for %{"id" => id, "name" => name} = file when is_binary(id) and is_binary(name) <- sent,
+        Attachments.in_scope?(%{id: id}, scope),
+        {:ok, path, mime} <- [Attachments.locate(id, false)],
+        do: %{
+          id: id,
+          path: path,
+          mime: mime,
+          name: Path.basename(name),
+          width: file["width"],
+          height: file["height"]
+        }
+  end
+
+  defp files(_thread, _none), do: []
+
+  @doc "One attachment of a thread the other machine may see, or its thumbnail."
+  def file(conn, %{"id" => id} = params) do
+    with true <- Enum.any?(conn.assigns.peer_domains, &String.starts_with?(id, "#{&1}-")),
+         {:ok, path, mime} <- Attachments.locate(id, params["thumb"] == "1") do
+      conn |> put_resp_header("content-type", mime) |> send_file(200, path)
+    else
+      _none -> reply(conn, 404, %{error: "No such file."})
+    end
+  end
+
+  def thread_activity(conn, %{"slug" => slug} = params) do
+    with %Thread{} = thread <- allowed_thread(conn, slug),
+         do: json(conn, %{"turn" => RemoteActivity.turn(thread, text(params["run"]))})
+  end
+
+  def thread_call(conn, %{"slug" => slug, "id" => id}) do
+    with %Thread{} = thread <- allowed_thread(conn, slug) do
+      case RemoteActivity.call(thread, id) do
+        nil -> reply(conn, 410, %{error: "gone"})
+        call -> json(conn, call)
+      end
+    end
+  end
+
+  # What a tool answered stays in the domains the other machine may see.
+  defp allowed_thread(conn, slug) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      if Thread.domain(thread) in conn.assigns.peer_domains,
+        do: thread,
+        else: reply(conn, 403, %{error: "This thread is outside the allowed domains."})
     end
   end
 

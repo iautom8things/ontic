@@ -35,6 +35,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     only: [
       connected?: 1,
       push_event: 3,
+      push_patch: 2,
       put_flash: 3,
       start_async: 3,
       stream: 4,
@@ -49,6 +50,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       folder: 1,
       folder_row: 1,
       permission_toggle: 1,
+      evidence_drawer: 1,
       remote_switch: 1,
       work_row: 1
     ]
@@ -64,7 +66,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Runtime.Inbox
   alias OnticWeb.{Nav, QuickAct, ThreadComponents}
   alias OnticWeb.ThreadLive
-  alias OnticWeb.ThreadLive.{Entries, Kept, RemoteUsage, Thread}
+  alias OnticWeb.ThreadLive.{Entries, Kept, RemoteActivity, RemoteUsage, Thread}
 
   @limit 50
   @limit_max 200
@@ -114,6 +116,14 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
 
     {json, read.state, id}
+  end
+
+  @doc "The turns in the history window `window` of `thread`, the running one last, and the window before it."
+  @spec runs(Thread.t(), String.t() | nil, term()) :: {[map()], term()}
+  def runs(thread, id, window) do
+    read = read(thread, id, window)
+    finished = for %{type: :run} = run <- read.entries, do: run
+    {finished ++ List.wrap(Entries.open_run(read.state)), read.cursor}
   end
 
   # What the thread holds: the stored window at `window` (nil for the
@@ -202,6 +212,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       "domain" => runs[:domain] && to_string(runs[:domain]),
       "permission" => permission,
       "cwd" => Thread.cwd(thread, session),
+      # What this machine takes and answers, for one that asks (req.remote_activity).
+      "takes" => ["files", "activity"],
       "next_step" => session != nil and Ontic.Harness.steers(session.harness) != nil,
       "switch" => switch_json(thread),
       "switching" => switching(thread, session)
@@ -249,7 +261,12 @@ defmodule OnticWeb.ThreadLive.Remote do
         "queued" => Map.get(entry, :queued, false),
         "read_at" => entry[:read_at],
         "kept" => entry[:kept],
-        "message_id" => entry[:message_id]
+        "message_id" => entry[:message_id],
+        "attachments" =>
+          for(
+            ref <- entry[:attachments] || [],
+            do: Map.take(ref, [:id, :name, :mime, :width, :height])
+          )
       })
     ]
 
@@ -391,6 +408,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       live: nil,
       info: false,
       usage: false,
+      activity: nil,
       limits: nil,
       profiles: [],
       selected_profile: nil,
@@ -567,6 +585,16 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_info({:remote_thread, _old, _payload}, socket), do: {:noreply, socket}
 
+  def handle_info({:remote_activity, key}, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, activity: %{timer: _} = activity} ->
+        {:noreply, socket |> put(activity: Map.delete(activity, :timer)) |> read_turn()}
+
+      _closed ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_info({:remote_reconnect, key}, %{assigns: %{remote: %{key: key}}} = socket),
     do: {:noreply, socket |> put(retry: nil) |> connect()}
 
@@ -638,9 +666,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     entries
     |> decode_entries(socket)
     |> Enum.reduce(socket, &stream_insert(&2, :entries, &1))
+    |> follow_turn()
   end
 
-  defp on_event({"status", data}, socket), do: status(socket, data)
+  defp on_event({"status", data}, socket), do: socket |> status(data) |> follow_turn()
 
   defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
 
@@ -708,6 +737,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       next_step: json["next_step"] == true,
       switch: choices(json["switch"]),
       switching: json["switching"],
+      takes: List.wrap(json["takes"]),
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
     }
   end
@@ -761,7 +791,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         do: entry
   end
 
-  defp decode("you", json, _instance),
+  defp decode("you", json, instance),
     do: %{
       id: json["id"],
       type: :you,
@@ -770,7 +800,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       queued: json["queued"] == true,
       read_at: time(json["read_at"]),
       kept: json["kept"],
-      message_id: json["message_id"] || json["id"]
+      message_id: json["message_id"] || json["id"],
+      attachments: attachments(json["attachments"], instance)
     }
 
   defp decode("agent", json, _instance),
@@ -817,21 +848,49 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp decode(_type, _json, _instance), do: nil
 
-  ## Taps
+  # A picture draws by its size, so one that came without it reads as a file.
+  defp attachments(refs, instance) do
+    for %{"id" => id, "name" => name, "mime" => mime} = ref <- List.wrap(refs),
+        is_binary(id) and is_binary(name) and is_binary(mime) do
+      {width, height} = {ref["width"], ref["height"]}
+      sized? = is_integer(width) and width > 0 and is_integer(height) and height > 0
+      picture? = mime == "image/svg+xml" or sized?
 
-  @doc "Handles a tap on the remote thread's page."
-  @spec handle_event(String.t(), map(), Phoenix.LiveView.Socket.t()) ::
-          {:noreply, Phoenix.LiveView.Socket.t()}
-  def handle_event("send", %{"text" => text, "message_id" => mid}, socket)
-      when is_binary(text) and is_binary(mid) and mid != "" do
+      %{
+        id: id,
+        name: name,
+        mime: if(picture?, do: mime, else: "application/octet-stream"),
+        width: width,
+        height: height,
+        instance: instance
+      }
+    end
+  end
+
+  ## Sending
+
+  @doc "Where this machine keeps what is attached to a message for that thread until it is sent."
+  @spec file_scope(map()) :: {atom(), String.t()}
+  def file_scope(remote) do
+    <<id::binary-size(16), _rest::binary>> = :crypto.hash(:sha256, "peer:" <> remote.key)
+    {:ok, id} = Ecto.UUID.cast(id)
+    {remote.thread.runs[:domain] || remote.thread[:domain] || :personal, id}
+  end
+
+  @doc "Sends the owner's message with its files `refs`, or keeps it for a machine out of reach."
+  @spec send_message(Phoenix.LiveView.Socket.t(), String.t(), String.t(), [map()]) ::
+          Phoenix.LiveView.Socket.t()
+  def send_message(socket, text, mid, refs) do
     remote = socket.assigns.remote
 
     cond do
-      String.trim(text) == "" ->
-        {:noreply, socket}
+      String.trim(text) == "" and refs == [] ->
+        socket
 
-      remote.offline or Kept.waiting?({remote.instance, remote.slug}) ->
-        {:noreply, keep(socket, mid, text)}
+      # Files take their time, so they go as a message this machine keeps until that
+      # one has it all.
+      refs != [] or remote.offline or Kept.waiting?({remote.instance, remote.slug}) ->
+        keep(socket, mid, text, refs)
 
       true ->
         entry = %{
@@ -846,17 +905,109 @@ defmodule OnticWeb.ThreadLive.Remote do
 
         {instance, slug} = {remote.instance, remote.slug}
 
-        {:noreply,
-         socket
-         |> put(error: nil)
-         |> stream_insert(:entries, entry)
-         |> start_async({:remote, :send, mid}, fn ->
-           body = %{"text" => text, "message_id" => mid}
-           {text, Fleet.thread_action(instance, slug, :send, body)}
-         end)}
+        socket
+        |> put(error: nil)
+        |> stream_insert(:entries, entry)
+        |> start_async({:remote, :send, mid}, fn ->
+          body = %{"text" => text, "message_id" => mid}
+          {text, Fleet.thread_action(instance, slug, :send, body)}
+        end)
     end
   end
 
+  ## Activity
+
+  @doc """
+  Opens the turn `?evidence=` names in Activity, `latest` for the running or newest
+  one, and the call `?call=` names in it (ontic.web.threads.req.remote_activity).
+  """
+  @spec activity(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def activity(%{assigns: %{remote: %{activity: was}}} = socket, %{"evidence" => asked} = params)
+      when is_binary(asked) and asked != "" do
+    socket =
+      if was && asked in [was.asked, was.run && was.run.id],
+        do: socket,
+        else:
+          socket
+          |> put(
+            activity: %{asked: asked, state: :loading, run: nil, detail: nil},
+            info: false,
+            usage: false
+          )
+          |> read_turn()
+
+    open_call(socket, params["call"])
+  end
+
+  def activity(socket, _params), do: put(socket, activity: nil)
+
+  defp read_turn(%{assigns: %{remote: %{activity: %{asked: asked}} = remote}} = socket) do
+    %{instance: instance, slug: slug, key: key} = remote
+
+    if connected?(socket) do
+      start_async(socket, {:remote, :activity, {key, asked}}, fn ->
+        Fleet.get_activity(instance, slug, if(asked != "latest", do: asked))
+      end)
+    else
+      socket
+    end
+  end
+
+  defp open_call(%{assigns: %{remote: %{activity: %{detail: %{id: id}}}}} = socket, id),
+    do: socket
+
+  defp open_call(%{assigns: %{remote: %{activity: activity}}} = socket, id)
+       when is_binary(id) and id != "" do
+    %{instance: instance, slug: slug, key: key} = remote = socket.assigns.remote
+    words = activity.run && Enum.find(activity.run.calls, &(&1.call_id == id))
+    reader = remote.session_id && Fleet.session_path(instance, remote.session_id)
+    detail = %{id: id, state: :loading, words: words, raw: nil, reader: reader}
+    socket = put(socket, activity: %{activity | detail: detail})
+
+    if connected?(socket),
+      do:
+        start_async(socket, {:remote, :call, {key, id}}, fn ->
+          Fleet.get_call(instance, slug, id)
+        end),
+      else: socket
+  end
+
+  defp open_call(%{assigns: %{remote: %{activity: activity}}} = socket, _none),
+    do: put(socket, activity: %{activity | detail: nil})
+
+  # A running turn in the drawer reads again while it works, once a second at most.
+  defp follow_turn(%{assigns: %{remote: %{activity: %{} = activity} = remote}} = socket) do
+    waits? = activity.state == :none or match?(%{done?: false}, activity.run)
+
+    if waits? and not Map.has_key?(activity, :timer) do
+      timer = Process.send_after(self(), {:remote_activity, remote.key}, 1_000)
+      put(socket, activity: Map.put(activity, :timer, timer))
+    else
+      socket
+    end
+  end
+
+  defp follow_turn(socket), do: socket
+
+  defp put_turn(socket, activity, {:ok, {:ok, %{"turn" => %{"id" => _} = json}}}),
+    do: put(socket, activity: %{activity | state: :ok, run: RemoteActivity.run(json)})
+
+  defp put_turn(socket, activity, {:ok, {:ok, _none}}),
+    do: put(socket, activity: %{activity | state: if(activity.run, do: :ok, else: :none)})
+
+  # A turn already on the page stays when one more read of it fails.
+  defp put_turn(socket, %{run: %{}}, _failed), do: socket
+
+  defp put_turn(socket, activity, failed) do
+    words = refused(failed, socket.assigns.remote.instance)
+    put(socket, activity: Map.merge(activity, %{state: :error, error: words}))
+  end
+
+  ## Taps
+
+  @doc "Handles a tap on the remote thread's page."
+  @spec handle_event(String.t(), map(), Phoenix.LiveView.Socket.t()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
   def handle_event("cancel_queued", %{"message_id" => mid}, socket) when is_binary(mid) do
     case Kept.cancel(mid) do
       {:ok, text} ->
@@ -870,6 +1021,21 @@ defmodule OnticWeb.ThreadLive.Remote do
       :gone ->
         {:noreply, action(socket, :cancel, %{"message_id" => mid})}
     end
+  end
+
+  def handle_event("inspect_tab", %{"tab" => "evidence"}, socket),
+    do: {:noreply, push_patch(socket, to: activity_path(socket.assigns.remote, "latest"))}
+
+  def handle_event("inspect_tab", %{"tab" => "usage"} = params, socket)
+      when not is_map_key(params, "profile") do
+    socket = put(socket, usage: true, selected_profile: nil, activity: nil, info: false)
+
+    {:noreply,
+     socket
+     |> assign(:usage_now, DateTime.utc_now())
+     |> push_patch(
+       to: Fleet.thread_path(socket.assigns.remote.instance, socket.assigns.remote.slug)
+     )}
   end
 
   def handle_event("stop", _params, socket), do: {:noreply, action(socket, :stop, %{})}
@@ -895,7 +1061,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         usage: true,
         selected_profile: key,
         usage_reveal: System.unique_integer(),
-        info: false
+        info: false,
+        activity: nil
       )
 
     {:noreply, assign(socket, :usage_now, DateTime.utc_now())}
@@ -959,13 +1126,43 @@ defmodule OnticWeb.ThreadLive.Remote do
   @doc "Handles the answer of a call the remote thread's page made."
   @spec handle_async(term(), term(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
+  def handle_async({:remote, :activity, {key, asked}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, activity: %{asked: ^asked} = activity} ->
+        {:noreply, put_turn(socket, activity, result)}
+
+      _left ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async({:remote, :call, {key, id}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, activity: %{detail: %{id: ^id} = detail} = activity} ->
+        detail =
+          with {:ok, {:ok, %{"name" => _} = json}} <- result do
+            raw = RemoteActivity.raw(json)
+            state = if raw.status in [:running, :waiting], do: :running, else: :done
+            words = detail.words || Entries.raw_words(raw)
+            %{detail | state: state, raw: raw, words: words}
+          else
+            _failed -> %{detail | state: :gone}
+          end
+
+        {:noreply, put(socket, activity: %{activity | detail: detail})}
+
+      _left ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_async({:remote, :send, mid}, {:ok, {_text, {:ok, _answer}}}, socket),
     do: {:noreply, push_event(socket, "composer:sent", %{message_id: mid})}
 
   # The machine is out of reach or restarting, so the message waits for it.
   def handle_async({:remote, :send, mid}, {:ok, {text, {:error, reason}}}, socket)
       when reason in [:offline, :timeout, :updating],
-      do: {:noreply, keep(socket, mid, text)}
+      do: {:noreply, keep(socket, mid, text, [])}
 
   def handle_async({:remote, :send, mid}, result, socket) do
     result = with {:ok, {_text, answer}} <- result, do: {:ok, answer}
@@ -1043,10 +1240,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, _action, _}, result, socket),
     do: {:noreply, put_flash(socket, :error, refused(result, socket.assigns.remote.instance))}
 
-  defp keep(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket, mid, text) do
+  defp keep(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket, mid, text, refs) do
     socket
     |> put(error: nil)
-    |> stream_insert(:entries, Kept.keep({instance, slug}, mid, text))
+    |> stream_insert(:entries, Kept.keep({instance, slug}, mid, text, refs))
     |> push_event("composer:sent", %{message_id: mid})
   end
 
@@ -1118,7 +1315,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         holds: holds,
         presence: if(holds != [], do: :waiting, else: remote.presence),
         running: remote.status in [:running, :waiting],
-        permission?: remote.thread.permission != nil
+        permission?: remote.thread.permission != nil,
+        files?: "files" in (remote.thread[:takes] || [])
       )
 
     ~H"""
@@ -1164,6 +1362,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             reveal={@remote.usage_reveal}
           />
         </.sheet>
+        <.remote_activity :if={@remote.activity} remote={@remote} links={assigns[:links]} />
         <.remote_info
           :if={@remote.info}
           profiles={@remote.profiles}
@@ -1175,7 +1374,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       <div
         id="thread"
         data-instance={@remote.instance}
-        data-inspector-open={@remote.usage}
+        data-inspector-open={@remote.usage or @remote.activity != nil}
         class="flex min-h-full flex-col"
       >
         <div id="thread-top" data-band="top" class="sticky top-0 layer-header">
@@ -1263,7 +1462,12 @@ defmodule OnticWeb.ThreadLive.Remote do
                   data-provisional={entry[:provisional]}
                   class="min-w-0"
                 >
-                  <.run_line :if={entry.type == :remote_run} entry={entry} thread={@remote.thread} />
+                  <.run_line
+                    :if={entry.type == :remote_run}
+                    entry={entry}
+                    thread={@remote.thread}
+                    href={activity?(@remote) && activity_path(@remote, entry.id)}
+                  />
                   <.entry
                     :if={entry.type != :remote_run}
                     entry={entry}
@@ -1306,6 +1510,14 @@ defmodule OnticWeb.ThreadLive.Remote do
               placeholder={"Message #{@remote.thread.name}"}
               error={@remote.error}
               waiting={@waiting}
+              images={if @files?, do: Map.get(@image_drafts, "peer:" <> @remote.key, []), else: []}
+              image_upload={@files? && @uploads.images}
+              image_error={@image_error}
+              chips={if @files?, do: Map.get(assigns[:chips] || %{}, "peer:" <> @remote.key, [])}
+              file_upload={@files? && @uploads[:files]}
+              harness={@remote.thread.runs[:harness]}
+              quote_author={@remote.thread.name}
+              quote_mark={@remote.thread.mark}
             >
               <:question>
                 <QuickAct.question_line
@@ -1452,6 +1664,22 @@ defmodule OnticWeb.ThreadLive.Remote do
         mode={@remote.mode}
         class="max-desk:hidden"
       />
+      <.button
+        :if={activity?(@remote)}
+        id="inspector-toggle"
+        intent={:tertiary}
+        size="sm"
+        aria-label="Activity"
+        aria-expanded={to_string(@remote.activity != nil)}
+        patch={
+          if @remote.activity,
+            do: Fleet.thread_path(@remote.instance, @remote.slug),
+            else: activity_path(@remote, "latest")
+        }
+      >
+        <.icon name="hero-view-columns" class="size-5" />
+        <span class="max-desk:sr-only">Activity</span>
+      </.button>
       <.icon_button
         id="thread-info"
         icon="hero-information-circle"
@@ -1543,11 +1771,71 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp presence_ink(:stuck), do: "text-stuck-ink"
   defp presence_ink(_quiet), do: "text-graphite"
 
+  # From a machine whose Ontic does not answer it yet, the page offers none.
+  defp activity?(remote), do: "activity" in (remote.thread[:takes] || [])
+
+  defp activity_path(remote, id, call \\ nil) do
+    query = if call, do: [evidence: id, call: call], else: [evidence: id]
+    Fleet.thread_path(remote.instance, remote.slug) <> "?" <> URI.encode_query(query)
+  end
+
+  attr :remote, :map, required: true
+  attr :links, :map, required: true
+
+  defp remote_activity(%{remote: %{activity: %{run: %{}}}} = assigns) do
+    ~H"""
+    <.evidence_drawer
+      run={@remote.activity.run}
+      links={@links}
+      remote={@remote}
+      thread={@remote.thread}
+      detail={@remote.activity.detail}
+      href={&activity_path(@remote, @remote.activity.run.id, &1)}
+      back={activity_path(@remote, @remote.activity.run.id)}
+      close={Fleet.thread_path(@remote.instance, @remote.slug)}
+    />
+    """
+  end
+
+  defp remote_activity(assigns) do
+    ~H"""
+    <.sheet
+      id="evidence-drawer"
+      class="o-inspector"
+      keep="#inspector-toggle"
+      close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
+      desk={:drawer}
+      detents={[:large]}
+      pad={false}
+      role="dialog"
+      aria-label="Activity"
+    >
+      <OnticWeb.Inspector.tabs
+        tab="evidence"
+        remote
+        close_id="evidence-close"
+        close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
+      />
+      <div id="remote-activity-state" role="status" class="px-4 py-3 text-meta text-graphite">
+        <%= case @remote.activity.state do %>
+          <% :loading -> %>
+            <span class="flex items-center gap-2"><.spinner size="sm" /> Loading</span>
+          <% :none -> %>
+            No turn here has used a tool yet.
+          <% :error -> %>
+            {@remote.activity.error}
+        <% end %>
+      </div>
+    </.sheet>
+    """
+  end
+
   attr :entry, :map, required: true
   attr :thread, :map, required: true
+  attr :href, :any, default: nil, doc: "opens the turn in Activity"
 
   # A finished turn's one line on the other machine: what its evidence
-  # holds. The drawer it opens lives on that machine.
+  # holds.
   defp run_line(assigns) do
     ~H"""
     <div data-entry="run" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
@@ -1567,7 +1855,14 @@ defmodule OnticWeb.ThreadLive.Remote do
         class="flex min-w-0 items-center gap-2 text-body-sm text-graphite"
       >
         <.icon name="hero-list-bullet-micro" class="size-4 shrink-0 text-icon" />
-        <span class="min-w-0 truncate">{@entry.label}</span>
+        <span :if={!@href} class="min-w-0 truncate">{@entry.label}</span>
+        <.link
+          :if={@href}
+          patch={@href}
+          class="flex min-w-0 items-center truncate rounded-md underline-offset-4 hover:underline max-desk:min-h-(--o-hit)"
+        >
+          {@entry.label}
+        </.link>
       </p>
     </div>
     """

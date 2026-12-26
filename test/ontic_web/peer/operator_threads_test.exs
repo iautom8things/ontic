@@ -83,6 +83,10 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
         {method, path} <- [
           {:get, "/peer/v1/operator/threads/triage-pm"},
           {:get, "/peer/v1/operator/threads/triage-pm/stream"},
+          {:get, "/peer/v1/operator/threads/triage-pm/activity"},
+          {:get, "/peer/v1/operator/threads/triage-pm/calls/c-1"},
+          {:post, "/peer/v1/operator/threads/triage-pm/files"},
+          {:get, "/peer/v1/operator/files/work-1"},
           {:post, "/peer/v1/operator/threads/triage-pm/send"},
           {:post, "/peer/v1/operator/threads/triage-pm/cancel"},
           {:post, "/peer/v1/operator/threads/triage-pm/stop"},
@@ -95,6 +99,101 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     assert Runtime.lookup({:chat, Agents.get("triage-pm").id}) == nil
     assert call("operator-key", :get, "/peer/v1/operator/threads/no-such-agent").status == 404
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "activity names a turn's calls without what they were asked, and a call answers both", %{
+    s: s
+  } do
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        %{
+          message_id: "u-1",
+          role: :user,
+          text: "Check the disk",
+          tools: [],
+          at: ~U[2026-12-09 08:00:00Z]
+        },
+        %{
+          message_id: "a-1",
+          role: :assistant,
+          text: "It is fine.",
+          at: ~U[2026-12-09 08:00:05Z],
+          tools: [
+            %{
+              call_id: "c-1",
+              name: "Bash",
+              input: %{"command" => "df -h /copies"},
+              output: "300G free"
+            }
+          ]
+        }
+      ]
+    )
+
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.end_session(id)
+    await_status(id, :ended)
+
+    path = "/peer/v1/operator/threads/triage-pm"
+    assert call("operator-key", :get, path <> "/activity").status == 403
+    assert call("operator-key", :get, path <> "/calls/c-1").status == 403
+
+    grant!([:work, :personal])
+    turn = (call("operator-key", :get, path <> "/activity") |> json_response(200))["turn"]
+    assert [%{"call_id" => "c-1", "status" => "completed"} = line] = turn["calls"]
+    refute Map.has_key?(line, "input") or Map.has_key?(line, "output")
+
+    # The line of the turn in the page opens that turn.
+    page = call("operator-key", :get, path) |> json_response(200)
+    assert "activity" in page["thread"]["takes"]
+    assert %{"id" => run} = Enum.find(page["entries"], &(&1["type"] == "run"))
+    assert run == turn["id"]
+    again = call("operator-key", :get, path <> "/activity", %{"run" => run}) |> json_response(200)
+    assert again["turn"] == turn
+
+    asked = call("operator-key", :get, path <> "/calls/c-1") |> json_response(200)
+    assert %{"input" => %{"command" => "df -h /copies"}, "output" => "300G free"} = asked
+    assert call("operator-key", :get, path <> "/calls/c-9").status == 410
+
+    none = call("operator-key", :get, path <> "/activity", %{"run" => "run-x"})
+    assert json_response(none, 200) == %{"turn" => nil}
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_files"
+  test "a file sent ahead goes with the message that names it, and comes back by its id" do
+    grant!([:work, :personal])
+    path = "/peer/v1/operator/threads/triage-pm"
+
+    sent =
+      build_conn()
+      |> put_req_header("x-ontic-peer", "homebox")
+      |> put_req_header("authorization", "Bearer operator-key")
+      |> put_req_header("content-type", "application/octet-stream")
+      |> dispatch(OnticWeb.AgentEndpoint, :post, path <> "/files?name=copies.log", "copy 1 done")
+      |> json_response(200)
+
+    assert %{"id" => file, "name" => "copies.log", "mime" => "text/plain"} = sent
+    refute Map.has_key?(sent, "path")
+
+    # Only a file this thread took goes along, whatever id is named.
+    other = String.replace(file, ~r/-[0-9a-f]{12}-/, "-000000000000-")
+    body = %{"message_id" => "m-file", "attachments" => [sent, %{sent | "id" => other}]}
+
+    assert %{"session_id" => id} =
+             call("operator-key", :post, path <> "/send", body) |> json_response(200)
+
+    assert is_binary(id)
+
+    row = Repo.get_by!(Ontic.Runtime.Inbox.Row, message_id: "m-file")
+    assert [%{id: ^file, path: stored}] = Ontic.Runtime.Inbox.Row.images(row.attachments)
+    assert File.read!(stored) == "copy 1 done"
+
+    assert call("operator-key", :get, "/peer/v1/operator/files/" <> file).resp_body ==
+             "copy 1 done"
+
+    assert call("operator-key", :get, "/peer/v1/operator/files/" <> other).status == 404
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread_api"

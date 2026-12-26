@@ -1624,6 +1624,81 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
+  @file_ms to_timeout(second: 30)
+
+  @doc """
+  Sends the files `refs` (`Ontic.Attachments`) to the peer's thread, each as the body
+  of its own `POST .../files` and never through memory whole, and answers what a
+  `:send` then names as its `attachments`. The peer stores a file by its content, so a
+  second try leaves one copy. A peer on an older release answers `:updating`.
+  """
+  @spec put_files(String.t(), String.t(), [map()]) :: {:ok, [map()]} | {:error, term()}
+  def put_files(instance, slug, refs) do
+    with {:ok, files} <-
+           Enum.reduce_while(refs, {:ok, []}, fn ref, {:ok, files} ->
+             case put_file(instance, slug, ref) do
+               {:ok, file} -> {:cont, {:ok, [file | files]}}
+               error -> {:halt, error}
+             end
+           end),
+         do: {:ok, Enum.reverse(files)}
+  end
+
+  defp put_file(instance, slug, %{path: path, name: name}) do
+    with {:ok, req} <- Peer.rpc(instance),
+         true <- File.regular?(path) || {:error, {:refused, "#{name} is no longer here."}} do
+      req
+      |> Req.post(
+        url: thread_url(slug) <> "/files",
+        params: [name: name],
+        headers: [{"content-type", "application/octet-stream"}],
+        body: File.stream!(path, 65_536),
+        receive_timeout: @file_ms
+      )
+      |> answer()
+    end
+  end
+
+  @doc "Reads the peer's attachment `id`, or its thumbnail, into the file `path`, and answers its type."
+  @spec get_file(String.t(), String.t(), boolean(), Path.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def get_file(instance, id, thumbnail?, path) do
+    with {:ok, req} <- Peer.rpc(instance),
+         {:ok, %Req.Response{status: 200} = response} <-
+           Req.get(req,
+             url: "/peer/v1/operator/files/" <> URI.encode(id, &URI.char_unreserved?/1),
+             params: if(thumbnail?, do: [thumb: 1], else: []),
+             into: File.stream!(path),
+             receive_timeout: @file_ms
+           ) do
+      {:ok, response |> Req.Response.get_header("content-type") |> List.first("")}
+    else
+      {:ok, %Req.Response{}} -> {:error, :not_found}
+      {:error, :offline} -> {:error, :offline}
+      {:error, _exception} -> {:error, :offline}
+    end
+  end
+
+  @doc """
+  Reads one turn of a peer's thread for Activity: `GET .../activity`, the turn
+  `run`, or the running or newest one for nil. `"turn"` is nil when there is none.
+  """
+  @spec get_activity(String.t(), String.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
+  def get_activity(instance, slug, run),
+    do:
+      get(instance, thread_url(slug) <> "/activity",
+        params: if(run, do: [run: run], else: []),
+        receive_timeout: @update_ms
+      )
+
+  @doc "Reads one call of a peer's thread, what it was asked and what came back."
+  @spec get_call(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_call(instance, slug, id),
+    do:
+      get(instance, thread_url(slug) <> "/calls/" <> URI.encode(id, &URI.char_unreserved?/1),
+        receive_timeout: @update_ms
+      )
+
   @doc """
   Opens the live stream of a peer's thread, `GET
   /peer/v1/operator/threads/:slug/stream?limit=50`, on the peer's stream

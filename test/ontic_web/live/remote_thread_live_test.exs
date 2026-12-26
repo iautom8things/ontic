@@ -245,6 +245,115 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert page_title(view) =~ "Plan the winter backup"
   end
 
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "Activity opens the newest turn and a call, and the turn's own line opens it too", %{
+    conn: conn
+  } do
+    call = %{
+      "call_id" => "c-1",
+      "tool" => "Bash",
+      "verb" => "Checked free space",
+      "running" => "Checking free space",
+      "clause" => "checked free space",
+      "icon" => "hero-command-line-micro",
+      "status" => "completed"
+    }
+
+    turn = %{
+      "id" => "run-a-0",
+      "done" => true,
+      "calls" => [call],
+      "subagents" => [],
+      "sources" => []
+    }
+
+    raw = %{
+      "name" => "Bash",
+      "input" => %{"command" => "df -h"},
+      "output" => "300G free",
+      "status" => "completed"
+    }
+
+    page = page() |> put_in(["thread", "takes"], ["files", "activity"])
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      case conn.request_path do
+        "/peer/v1/operator/threads/triage-pm/activity" ->
+          Req.Test.json(conn, %{"turn" => turn})
+
+        "/peer/v1/operator/threads/triage-pm/calls/c-1" ->
+          Req.Test.json(conn, raw)
+
+        "/peer/v1/operator/threads/triage-pm/stream" ->
+          {owner, ref} = conn.private.req_private.ontic_thread
+          send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+
+          receive do
+            :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+          end
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
+    assert has_element?(view, "#composer-add-image")
+    assert has_element?(view, "#entry-run-a-0 a[href$='?evidence=run-a-0']", "2 commands")
+
+    view |> element("#inspector-toggle") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#evidence-drawer #call-c-1", "Checked free space")
+    refute has_element?(view, "#evidence-drawer #inspector-tabs", "Ledger")
+
+    view |> element("#call-c-1") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#call-detail-body", "300G free")
+
+    view |> element("#inspector-toggle") |> render_click()
+    refute has_element?(view, "#evidence-drawer")
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_files"
+  test "a file of annex's thread comes through this machine, a picture inline and others as a download",
+       %{conn: conn} do
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      case conn.request_path do
+        "/peer/v1/operator/files/work-a.png" ->
+          conn
+          |> Plug.Conn.put_resp_header("content-type", "image/png")
+          |> Plug.Conn.send_resp(200, "PNG")
+
+        "/peer/v1/operator/files/work-b.html" ->
+          conn
+          |> Plug.Conn.put_resp_header("content-type", "text/html")
+          |> Plug.Conn.send_resp(200, "<b>")
+
+        _other ->
+          Plug.Conn.send_resp(conn, 404, "")
+      end
+    end)
+
+    picture = get(conn, "/instances/annex/files/a/work-a.png")
+    assert response(picture, 200) == "PNG"
+    assert get_resp_header(picture, "content-type") == ["image/png"]
+
+    page = get(conn, "/instances/annex/files/a/work-b.html?name=b.html")
+    assert response(page, 200) == "<b>"
+    assert get_resp_header(page, "content-type") == ["application/octet-stream"]
+    assert ["attachment" <> _] = get_resp_header(page, "content-disposition")
+
+    assert get(conn, "/instances/annex/files/a/work-c.png").status == 404
+    assert get(build_conn(), "/instances/annex/files/a/work-a.png").status == 302
+  end
+
+  @tag spec: ["ontic.web.threads.req.remote_activity", "ontic.web.threads.req.remote_files"]
+  test "a machine on an older Ontic offers neither Activity nor attach", %{conn: conn} do
+    annex!()
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
+    assert has_element?(view, "#composer")
+    refute has_element?(view, "#composer-add-image")
+    refute has_element?(view, "#inspector-toggle")
+    refute has_element?(view, "#entry-run-a-0 a")
+  end
+
   @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.web.shell.req.active_state"]
   test "a patch from this machine's Triage PM to annex's switches threads and lights annex's row",
        %{conn: conn} do
