@@ -793,6 +793,57 @@ defmodule OnticWeb.HomeTest do
     assert {review(unreviewed), review(confirmed)} == {:confirmed, :confirmed}
   end
 
+  @tag spec: "ontic.outbox.decide_with_mcpd_digest"
+  @tag spec: "ontic.web.shell.req.quick_act"
+  test "the sidebar's dialog approves a draft with the digest it drew, never a newer card's",
+       %{conn: conn, s: s} do
+    hold = s.pm |> session!(%{turn: 2}) |> draft!([]) |> set!(card_state: :live)
+    ref = hold.ref
+
+    listed =
+      &%{
+        "cards" => [card("ap_draft", client: "ontic", hold: ref, digest: &1)],
+        "draining" => false
+      }
+
+    {:ok, cards} = Agent.start_link(fn -> listed.("sha256:one") end)
+    test = self()
+
+    mcpd!(fn -> [] end, %{
+      cards: fn -> Agent.get(cards, & &1) end,
+      decide: fn body ->
+        send(test, {:decide, body})
+        ScratchMcpd.decide_golden(body)
+      end
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/settings")
+    view |> element("#act-thread-row-triage-pm") |> render_click()
+    approve = "#act-signoff-#{ref}-approve"
+    assert has_element?(view, approve <> "[phx-value-digest='sha256:one']")
+
+    # The card changes under the dialog: a tap on the old one sends nothing.
+    Agent.update(cards, fn _ -> listed.("sha256:two") end)
+    :ok = Ontic.Mcpd.Poller.poll()
+    Attention.broadcast()
+
+    assert eventually(
+             fn -> has_element?(view, approve <> "[phx-value-digest='sha256:two']") end,
+             5000
+           )
+
+    view
+    |> with_target("#shell-quick-act")
+    |> render_click("att_signoff", %{"hold" => ref, "digest" => "sha256:one"})
+
+    refute_received {:decide, _body}
+    assert has_element?(view, "#toast-info-text", "This changed before your tap.")
+
+    # A tap on the one drawn now sends that one's digest.
+    view |> element(approve) |> render_click()
+    assert_receive {:decide, %{"hold" => ^ref, "decision" => "approve", "digest" => "sha256:two"}}
+  end
+
   @tag spec: "ontic.attention.hold_state_lines"
   @tag spec: "ontic.attention.scn.expired_card"
   @tag spec: "ontic.attention.scn.decided_in_slack"

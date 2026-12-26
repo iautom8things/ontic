@@ -261,6 +261,73 @@ defmodule OnticWeb.QuickActTest do
     assert has_element?(view, "#act-object-peer-annex--hold-h-8", "rm -rf /srv/old-cases")
   end
 
+  test "a peer's thread shows only what its own session raised", %{conn: conn} do
+    FleetStub.use_stub!()
+    snapshot = FleetStub.snapshot()
+    [ask | _] = snapshot["waiting"]
+    session = "0193a0a0-0000-7000-8000-0000000000b2"
+    other = Map.merge(ask, %{"id" => "ask-h-20", "session_id" => session})
+    loose = Map.merge(ask, %{"id" => "ask-h-21", "session_id" => nil})
+
+    # A project thread wears its PM's name.
+    thread = %{
+      "slug" => "0193a0a0-0000-7000-8000-0000000000c3",
+      "name" => "Triage PM",
+      "session_id" => session,
+      "presence" => "working"
+    }
+
+    FleetStub.online!("annex", %{
+      snapshot
+      | "waiting" => snapshot["waiting"] ++ [other, loose],
+        "agents" => [thread | snapshot["agents"]]
+    })
+
+    {:ok, view, _html} = live(conn, "/settings")
+    view |> element("#act-peer-thread-annex--#{thread["slug"]}") |> render_click()
+    assert has_element?(view, "#{@dialog} #act-object-peer-annex--ask-h-7")
+    refute has_element?(view, "#shell-quick-act-place")
+    assert has_element?(view, "#shell-quick-act-more", "1 more in the thread")
+    assert has_element?(view, "#{@dialog} [phx-value-row='peer-annex--ask-h-20']")
+    refute has_element?(view, "#{@dialog} [phx-value-row='peer-annex--ask-h-7']")
+
+    view |> element("#shell-quick-act-close") |> render_click()
+    view |> element("#act-peer-thread-annex--triage-pm") |> render_click()
+    assert has_element?(view, "#shell-quick-act-place", "1 of 3")
+    assert has_element?(view, "#{@dialog} [phx-value-row='peer-annex--ask-h-7']")
+  end
+
+  test "only the item in view takes an answer, and only one its card offers", %{conn: conn} do
+    at = agent!("Release desk")
+    decision = decision!(at, "the parser")
+    call = tool!(at, "rm -rf /a")
+    {:ok, view, _html} = live(conn, "/settings")
+    send_event = &(view |> with_target("#shell-quick-act") |> render_click(&1, &2))
+
+    # Closed, it takes nothing.
+    send_event.("approve", %{"hold" => call.id})
+    send_event.("answer_decision_ask", %{"id" => decision.id, "choice" => "Wait"})
+    assert {status(decision), status(call)} == {:pending, :pending}
+
+    # Open on the decision: not the call behind it, no choice it does not
+    # list and no action of another kind.
+    view |> element(count(at)) |> render_click()
+    send_event.("approve", %{"hold" => call.id})
+    assert has_element?(view, "#toast-info-text", "This changed before your tap.")
+    send_event.("answer_decision_ask", %{"id" => decision.id, "choice" => "Never"})
+    send_event.("approve_hold", %{"id" => decision.id})
+    send_event.("allow_session", %{"hold" => decision.id})
+    send_event.("att_signoff", %{"hold" => decision.ref})
+    assert {status(decision), status(call)} == {:pending, :pending}
+
+    view |> element("#shell-quick-act-after") |> render_click()
+    send_event.("answer_decision_ask", %{"id" => decision.id, "choice" => "Wait"})
+    send_event.("deny_hold", %{"id" => call.id})
+    assert {status(decision), status(call)} == {:pending, :pending}
+    send_event.("approve", %{"hold" => call.id})
+    assert {status(decision), status(call)} == {:pending, :approved}
+  end
+
   test "a row is named by what its thread is" do
     assert QuickAct.token(%{slug: "home"}) == "home"
     assert QuickAct.token(%{slug: "pm", ref: nil}) == "chat:pm"

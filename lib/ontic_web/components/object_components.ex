@@ -2153,7 +2153,8 @@ defmodule OnticWeb.ObjectComponents do
           {click(@remote, "approve", %{
             "phx-click" => "att_signoff",
             "phx-value-row" => @row,
-            "phx-value-hold" => @hold.ref
+            "phx-value-hold" => @hold.ref,
+            "phx-value-digest" => (@view[:card] || %{})["digest"]
           })}
           disabled={
             @disabled or @preparing or @preparation_failure != nil or

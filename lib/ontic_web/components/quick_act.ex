@@ -23,7 +23,7 @@ defmodule OnticWeb.QuickAct do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote
   alias Ontic.Holds.Hold
-  alias Ontic.Mcpd.Poller
+  alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.{DomainFocus, ObjectComponents}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.{Home, Thread}
@@ -127,84 +127,145 @@ defmodule OnticWeb.QuickAct do
       else: {:noreply, socket}
   end
 
-  def handle_event("note", %{"note" => note}, socket), do: {:noreply, assign(socket, :note, note)}
   def handle_event(noop, _params, socket) when noop in ~w(noop att_noop), do: {:noreply, socket}
 
-  def handle_event("att_name", %{"row" => id} = params, socket),
-    do: {:noreply, update(socket, :names, &Map.put(&1, id, params["name"] || ""))}
+  # Everything else acts on the item in view, so a tap that names another
+  # one, or an action its card does not offer, writes nothing.
+  def handle_event(event, params, socket) do
+    item = Enum.find(socket.assigns.items, &(&1.id == socket.assigns.at))
 
-  def handle_event("answer_decision_ask", %{"id" => id, "choice" => choice}, socket) do
-    result = Holds.answer_decision(id, choice, socket.assigns.note)
-    {:noreply, decided(socket, result, "Decision recorded: #{choice}.")}
-  end
+    cond do
+      item == nil ->
+        {:noreply, socket}
 
-  def handle_event("approve_hold", %{"id" => id} = params, socket) do
-    result = Holds.approve(:owner, id, ObjectComponents.approval_opts(params))
-    {:noreply, decided(socket, result, ObjectComponents.approval_done(params))}
-  end
+      offered?(event, params, item) ->
+        {:noreply, act(event, params, item, socket)}
 
-  def handle_event("deny_hold", %{"id" => id}, socket),
-    do: {:noreply, decided(socket, Holds.deny(:owner, id), "Dismissed.")}
-
-  def handle_event("answer_question", %{"hold" => id} = params, socket) do
-    result =
-      case Holds.get(id) do
-        %Hold{kind: :question} = hold ->
-          answers = ObjectComponents.question_answers(hold, params["answers"])
-          Holds.answer_question(:owner, hold, answers)
-
-        _gone ->
-          {:error, :decided}
-      end
-
-    {:noreply, decided(socket, result, "Answers sent.")}
-  end
-
-  def handle_event("dismiss_question", %{"hold" => id}, socket) do
-    result = Holds.dismiss_question(:owner, id)
-    {:noreply, decided(socket, result, "Dismissed the question.")}
-  end
-
-  def handle_event("att_signoff", %{"hold" => ref} = params, socket) do
-    name = socket.assigns.names[params["row"]]
-    result = Attention.approve_draft(ref, Shell.actor(), Poller.card_for(ref), name)
-    {:noreply, signed_off(socket, result, "Approved.")}
-  end
-
-  def handle_event("att_deny", %{"hold" => ref}, socket) do
-    result = Attention.deny_draft(ref, Shell.actor())
-    {:noreply, signed_off(socket, result, "Denied. Nothing was sent.")}
-  end
-
-  def handle_event("att_remote", %{"row" => id, "decision" => decision}, socket),
-    do: {:noreply, send_peer(socket, id, decision)}
-
-  def handle_event("att_approve", %{"row" => id}, socket),
-    do: {:noreply, send_peer(socket, id, "approve")}
-
-  def handle_event("att_deny", %{"row" => id}, socket),
-    do: {:noreply, send_peer(socket, id, "deny")}
-
-  def handle_event(decision, %{"hold" => id}, socket) do
-    case decision do
-      "allow_once" ->
-        {:noreply, decided(socket, Holds.approve(:owner, id, scope: :once), "Allowed once.")}
-
-      "allow_session" ->
-        result = Holds.approve(:owner, id, scope: :session)
-        {:noreply, decided(socket, result, "Allowed for this session.")}
-
-      "raise_limit" ->
-        result = Holds.approve(:owner, id, scope: :permanent)
-        {:noreply, decided(socket, result, "Allowed and saved the workspace limit.")}
-
-      "approve" ->
-        {:noreply, decided(socket, Holds.approve(:owner, id), "Approved. It can run once.")}
-
-      "deny" ->
-        {:noreply, decided(socket, Holds.deny(:owner, id), "Denied.")}
+      true ->
+        {:noreply, said(socket, :info, "This changed before your tap. Nothing was sent.")}
     end
   end
+
+  defp offered?(event, params, %{row: %Row{} = row}) do
+    params["row"] == row.id and
+      case event do
+        "att_name" -> true
+        "att_remote" -> params["decision"] in Remote.offered(row)
+        "att_approve" -> "approve" in Remote.offered(row)
+        "att_deny" -> "deny" in Remote.offered(row)
+        _other -> false
+      end
+  end
+
+  defp offered?(event, params, %{entry: %{hold: %Hold{kind: :draft} = hold} = entry}) do
+    case event do
+      "att_name" ->
+        params["row"] == draft_row(entry)
+
+      "att_signoff" ->
+        params["hold"] == hold.ref and params["digest"] == shown_card(entry)["digest"]
+
+      "att_deny" ->
+        params["hold"] == hold.ref
+
+      _other ->
+        false
+    end
+  end
+
+  defp offered?("note", _params, %{entry: %{hold: hold}}), do: hold.kind == :decision_ask
+
+  defp offered?("answer_decision_ask", params, %{
+         entry: %{hold: %Hold{kind: :decision_ask} = hold}
+       }) do
+    options = ThreadTrustComponents.normalize_decision_options(hold.payload["options"] || [])
+    params["id"] == hold.id and Enum.any?(options, &(&1.label == params["choice"]))
+  end
+
+  defp offered?(event, params, %{entry: %{hold: %Hold{id: id, kind: kind}}}),
+    do: (params["id"] || params["hold"]) == id and event in actions(kind)
+
+  defp actions(:decision_ask), do: ~w(deny_hold)
+  defp actions(:routine_proposal), do: ~w(approve_hold deny_hold)
+  defp actions(:question), do: ~w(answer_question dismiss_question)
+  defp actions(:ask), do: ~w(allow_once allow_session raise_limit deny)
+  defp actions(:tool), do: ~w(approve deny)
+  defp actions(_kind), do: []
+
+  defp act("att_name", %{"row" => id} = params, _item, socket),
+    do: update(socket, :names, &Map.put(&1, id, params["name"] || ""))
+
+  defp act("note", params, _item, socket), do: assign(socket, :note, params["note"] || "")
+
+  defp act("att_remote", %{"decision" => decision}, item, socket),
+    do: send_peer(socket, item, decision)
+
+  defp act("att_approve", _params, item, socket), do: send_peer(socket, item, "approve")
+  defp act("att_deny", _params, %{row: _} = item, socket), do: send_peer(socket, item, "deny")
+
+  # The card they read goes with the tap, never a newer one: mcpd refuses a
+  # digest that is no longer its own. With no card drawn there is no digest.
+  defp act("att_signoff", params, %{entry: %{hold: hold} = entry}, socket) do
+    name = socket.assigns.names[params["row"]]
+
+    case Attention.approve_draft(hold.ref, Shell.actor(), shown_card(entry), name) do
+      {:ok, :submitted} ->
+        signed_off(socket, {:ok, hold}, "mcpd has the draft now. Approve its card here.")
+
+      result ->
+        signed_off(socket, result, "Approved.")
+    end
+  end
+
+  defp act("att_deny", _params, %{entry: %{hold: hold}}, socket) do
+    result = Attention.deny_draft(hold.ref, Shell.actor())
+    signed_off(socket, result, "Denied. Nothing was sent.")
+  end
+
+  defp act("answer_decision_ask", %{"choice" => choice}, %{entry: %{hold: hold}}, socket) do
+    result = Holds.answer_decision(hold.id, choice, socket.assigns.note)
+    decided(socket, result, "Decision recorded: #{choice}.")
+  end
+
+  defp act("answer_question", params, %{entry: %{hold: hold}}, socket) do
+    answers = ObjectComponents.question_answers(hold, params["answers"])
+    decided(socket, Holds.answer_question(:owner, hold.id, answers), "Answers sent.")
+  end
+
+  defp act(event, params, %{entry: %{hold: %Hold{id: id}}}, socket) do
+    {result, done} =
+      case event do
+        "approve_hold" ->
+          {Holds.approve(:owner, id, ObjectComponents.approval_opts(params)),
+           ObjectComponents.approval_done(params)}
+
+        "deny_hold" ->
+          {Holds.deny(:owner, id), "Dismissed."}
+
+        "dismiss_question" ->
+          {Holds.dismiss_question(:owner, id), "Dismissed the question."}
+
+        "allow_once" ->
+          {Holds.approve(:owner, id, scope: :once), "Allowed once."}
+
+        "allow_session" ->
+          {Holds.approve(:owner, id, scope: :session), "Allowed for this session."}
+
+        "raise_limit" ->
+          {Holds.approve(:owner, id, scope: :permanent), "Allowed and saved the workspace limit."}
+
+        "approve" ->
+          {Holds.approve(:owner, id), "Approved. It can run once."}
+
+        "deny" ->
+          {Holds.deny(:owner, id), "Denied."}
+      end
+
+    decided(socket, result, done)
+  end
+
+  defp shown_card(%{signoff: %{card: %{} = card}}), do: card
+  defp shown_card(_entry), do: %{}
 
   @impl Phoenix.LiveComponent
   def handle_async({:peer, id, name, decision}, result, socket) do
@@ -259,6 +320,9 @@ defmodule OnticWeb.QuickAct do
     said(socket, :info, done)
   end
 
+  defp signed_off(socket, {:error, :no_rendering}, _done),
+    do: said(socket, :error, "mcpd has not shown this draft yet. Try again in a moment.")
+
   defp signed_off(socket, {:error, reason}, _done),
     do: said(socket, :error, Home.message(reason))
 
@@ -278,13 +342,10 @@ defmodule OnticWeb.QuickAct do
     reload(socket)
   end
 
-  defp send_peer(socket, id, decision) do
-    item = Enum.find(socket.assigns.items, &(&1.id == id))
-
-    if item == nil or socket.assigns.sent[id] == :sending do
+  defp send_peer(socket, %{id: id, row: %Row{kind: kind, data: data}}, decision) do
+    if data.down or socket.assigns.sent[id] == :sending do
       socket
     else
-      %Row{kind: kind, data: data} = item.row
       opts = [decision: decision, confirm: socket.assigns.names[id], digest: data.digest]
       target = {kind, data.remote_id}
 
@@ -425,19 +486,27 @@ defmodule OnticWeb.QuickAct do
     %{name: agent.name, who: agent.name, mark: Icon.mark_for(agent), path: path}
   end
 
-  # The items a peer's row counts are the ones its snapshot names its agent on.
+  # A peer's items stand in the thread whose session raised them. Its project
+  # threads share their PM's name, so a name never says whose an item is. One
+  # with the row's name that no listed thread's session raised is only counted.
   defp peer_items("peer:" <> key) do
-    case Enum.find(Remote.agents(), &(&1.key == key)) do
+    agents = Remote.agents()
+
+    case Enum.find(agents, &(&1.key == key)) do
       nil ->
         {[], 0}
 
-      agent ->
-        items =
-          for %Row{who: %{name: name}, data: %{instance: instance}} = row <- Remote.rows(),
-              instance == agent.instance and name == agent.name,
-              do: peer_item(row, agent.path)
+      %{instance: instance, session_id: session, name: name, path: path} ->
+        rows = for %Row{data: %{instance: ^instance}} = row <- Remote.rows(), do: row
+        listed = for %{instance: ^instance, session_id: id} when is_binary(id) <- agents, do: id
 
-        {items, max(agent.waiting - length(items), 0)}
+        items =
+          for %Row{data: %{session_id: id}} = row when is_binary(id) <- rows,
+              id == session,
+              do: peer_item(row, path)
+
+        more = Enum.count(rows, &(&1.who[:name] == name and &1.data.session_id not in listed))
+        {items, more}
     end
   end
 
