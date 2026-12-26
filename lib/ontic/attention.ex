@@ -1871,7 +1871,7 @@ defmodule Ontic.Attention do
       when kind in [:quota, :stuck_session],
       do: handled(QuotaAck.turn_key(session.id), "Marked a #{kind} turn handled on home", opts)
 
-  def ack(%Row{kind: :update_failed, data: %{last: last}}, opts),
+  def ack(%Row{kind: :update_failed, data: %{update: %{last: last}}}, opts),
     do: handled(Updates.key(last), "Dismissed a failed update on home", opts)
 
   def ack(%Row{}, _opts), do: {:error, :not_settleable}

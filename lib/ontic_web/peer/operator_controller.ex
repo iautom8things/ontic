@@ -43,6 +43,10 @@ defmodule OnticWeb.Peer.OperatorController do
   never the one that ended, and its answer names it as `pair`. Each
   answers `Ontic.Workers`'s answer, or 422 with its words.
 
+  `POST /peer/v1/operator/updates` asks this machine's updater for one of the
+  owner's actions (ontic.web.shell.req.linked_updates): `ask` names it, and
+  `commit` the build an `approve` is about.
+
   GET /peer/v1/operator/threads lists the default chat and projects
   available to this peer. POST takes an optional project slug and returns
   the new thread's slug and path. Both accept a comma-separated domains
@@ -83,11 +87,13 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Agents
   alias Ontic.Runtime
   alias Ontic.Runtime.Inbox
+  alias Ontic.Updates.{Machine, Updater}
   alias OnticWeb.FactComponents
   alias OnticWeb.Peer.ReadController
   alias OnticWeb.ThreadLive.Entries
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.UpdateComponents
 
   # What a peer's object draws of a hold's payload: an ask's call and
   # offers, a held command and where it runs, a cross-domain message, a
@@ -349,6 +355,19 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp parse_positive_int(_), do: nil
+
+  ## Updates
+
+  def update(conn, params) do
+    with action when action != nil <- Updater.action(params["ask"], params["commit"]),
+         {:ok, status} <- Machine.run(action) do
+      Logger.info("peer #{conn.assigns.peer_name} asked the updater for #{params["ask"]}")
+      json(conn, status)
+    else
+      nil -> reply(conn, 422, %{error: "Name an action this machine's updater knows."})
+      {:error, reason} -> reply(conn, 409, %{error: UpdateComponents.problem(reason)})
+    end
+  end
 
   ## Threads
 
@@ -1068,6 +1087,10 @@ defmodule OnticWeb.Peer.OperatorController do
   def detail(%Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}}}}),
     do: %{"local_only" => true}
 
+  def detail(%Row{kind: kind, data: %{update: update}})
+      when kind in [:update_approval, :update_failed],
+      do: update |> Jason.encode!() |> Jason.decode!()
+
   def detail(_row), do: nil
 
   defp compact(map), do: Map.reject(map, fn {_key, value} -> value in [nil, false] end)
@@ -1155,8 +1178,14 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp run(%Row{kind: kind} = row, "mark_handled", actor, _peer, _params)
-       when kind in [:bw, :slack, :quota],
+       when kind in [:bw, :slack, :quota, :update_failed],
        do: Attention.ack(row, actor: actor)
+
+  defp run(%Row{kind: :update_approval, data: %{update: update}}, "approve", _actor, _peer, _) do
+    with {:error, reason} when reason != :changed <-
+           Machine.run({:approve, update.waiting.commit}),
+         do: {:error, {:refused, UpdateComponents.problem(reason)}}
+  end
 
   defp run(%Row{data: %{item: item}}, "settle", actor, _peer, _params),
     do: Attention.settle(item.id, actor: actor)

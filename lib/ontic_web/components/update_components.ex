@@ -3,13 +3,16 @@ defmodule OnticWeb.UpdateComponents do
   One machine's updates (ontic.web.shell.req.machine_updates): which build runs,
   what waits and why, how the last update went, and the owner's buttons. The
   Machines page and Settings, Updates draw the same row, and Home's cards use
-  its words. `take/2` is what a tap does on either page.
+  its words. `take/2` is what a tap does on either page. A linked machine's row
+  comes from its last snapshot, and its taps go to that machine
+  (ontic.web.shell.req.linked_updates).
   """
   use OnticWeb, :html
 
   import OnticWeb.ShellComponents, only: [lamp: 1]
   import Phoenix.LiveView, only: [put_flash: 3]
 
+  alias Ontic.Fleet.Remote
   alias Ontic.Stamp
   alias Ontic.Updates.{Machine, Updater}
 
@@ -18,12 +21,21 @@ defmodule OnticWeb.UpdateComponents do
   attr :id, :string, required: true
   attr :name, :string, required: true, doc: "the machine"
   attr :status, :map, required: true, doc: "what `Ontic.Updates.Updater` says"
-  attr :confirm, :boolean, default: false, doc: "Go back was tapped once"
+  attr :machine, :string, default: nil, doc: "a linked machine, nil for this one"
+  attr :down, :boolean, default: false, doc: "it is out of reach, so its buttons are off"
+  attr :confirm, :any, default: nil, doc: "the machine whose Go back was tapped once"
   attr :check, :boolean, default: false, doc: "offers a look for a newer build"
 
   def update_row(assigns) do
-    {kind, word} = state(assigns.status)
-    assigns = assign(assigns, kind: kind, word: word)
+    {kind, word} = if assigns.down, do: {"quiet", "Offline"}, else: state(assigns.status)
+
+    assigns =
+      assign(assigns,
+        kind: kind,
+        word: word,
+        confirm: assigns.status.back != nil and assigns.confirm == (assigns.machine || :this),
+        act: %{"phx-value-machine": assigns.machine, disabled: assigns.down}
+      )
 
     ~H"""
     <div id={@id} data-state={@status.waiting && @status.waiting.why} class="grid gap-3 px-4 py-3">
@@ -53,12 +65,13 @@ defmodule OnticWeb.UpdateComponents do
       </p>
       <div class="flex flex-wrap items-center gap-2">
         <%= if @confirm do %>
-          <.act id={@id <> "-back-yes"} ask="back" intent={:primary}>Go back</.act>
-          <.act id={@id <> "-back-no"} ask="back-cancel" intent={:tertiary}>Cancel</.act>
+          <.act id={@id <> "-back-yes"} {@act} ask="back" intent={:primary}>Go back</.act>
+          <.act id={@id <> "-back-no"} {@act} ask="back-cancel" intent={:tertiary}>Cancel</.act>
         <% else %>
           <.act
             :if={approval?(@status)}
             id={@id <> "-approve"}
+            {@act}
             ask="approve"
             intent={:primary}
             phx-value-commit={@status.waiting.commit}
@@ -68,26 +81,34 @@ defmodule OnticWeb.UpdateComponents do
           <.act
             :if={update_now?(@status)}
             id={@id <> "-now"}
+            {@act}
             ask="now"
             intent={if(ready?(@status), do: :primary, else: :secondary)}
           >
             Update now
           </.act>
-          <.act :if={@check and @status.work == nil} id={@id <> "-check"} ask="check">
+          <.act :if={@check and @status.work == nil} id={@id <> "-check"} {@act} ask="check">
             Check for updates
           </.act>
-          <.act :if={@status.automatic == :on} id={@id <> "-pause"} ask="pause" intent={:tertiary}>
+          <.act
+            :if={@status.automatic == :on}
+            id={@id <> "-pause"}
+            {@act}
+            ask="pause"
+            intent={:tertiary}
+          >
             Pause for a day
           </.act>
-          <.act :if={@status.automatic == :paused} id={@id <> "-resume"} ask="resume">
+          <.act :if={@status.automatic == :paused} id={@id <> "-resume"} {@act} ask="resume">
             Resume
           </.act>
-          <.act :if={@status.automatic == :off} id={@id <> "-on"} ask="on" intent={:tertiary}>
+          <.act :if={@status.automatic == :off} id={@id <> "-on"} {@act} ask="on" intent={:tertiary}>
             Turn on automatic updates
           </.act>
           <.act
             :if={@status.back && @status.work == nil}
             id={@id <> "-back"}
+            {@act}
             ask="back-ask"
             intent={:tertiary}
           >
@@ -102,7 +123,7 @@ defmodule OnticWeb.UpdateComponents do
   attr :id, :string, required: true
   attr :ask, :string, required: true
   attr :intent, :atom, default: :secondary
-  attr :rest, :global
+  attr :rest, :global, include: ~w(disabled)
   slot :inner_block, required: true
 
   defp act(assigns) do
@@ -167,6 +188,34 @@ defmodule OnticWeb.UpdateComponents do
     """
   end
 
+  @doc "What an update that failed did, and the build that runs now."
+  attr :id, :string, required: true
+  attr :update, :map, required: true
+  attr :machine, :string, default: nil
+
+  def failed_update(assigns) do
+    ~H"""
+    <.failure
+      id={@id <> "-failure"}
+      failure={
+        Ontic.Diagnose.failure(
+          what: "Updating Ontic",
+          error: @update.last.text,
+          at: @update.last.at,
+          host: @machine,
+          modules: ["Ontic.Updates.Updater"],
+          page: "/instances"
+        )
+      }
+    >
+      {@update.last.text || "The updater gave no reason."}
+    </.failure>
+    <p id={@id <> "-runs"} class="text-body-sm text-ink-2">
+      Ontic {Updater.name(@update.runs)} runs now. The update failed {Stamp.at(@update.last.at)}.
+    </p>
+    """
+  end
+
   ## Words
 
   @doc "Whether a build waits only for the owner."
@@ -220,29 +269,29 @@ defmodule OnticWeb.UpdateComponents do
   keeps `:update_confirm` and draws the status that comes back on the topic.
   """
   @spec take(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
-  def take(socket, %{"ask" => "back-ask"}), do: assign(socket, :update_confirm, true)
-  def take(socket, %{"ask" => "back-cancel"}), do: assign(socket, :update_confirm, false)
+  def take(socket, %{"ask" => "back-ask"} = params),
+    do: assign(socket, :update_confirm, params["machine"] || :this)
 
   def take(socket, params) do
-    socket = assign(socket, :update_confirm, false)
+    socket = assign(socket, :update_confirm, nil)
 
-    with action when action != nil <- action(params),
-         {:ok, status} <- Machine.run(action) do
-      socket |> assign(:machine_update, status) |> put_flash(:info, done(action))
+    with action when action != nil <- Updater.action(params["ask"], params["commit"]),
+         {:ok, socket} <- ask(socket, params["machine"], action) do
+      put_flash(socket, :info, done(action))
     else
       nil -> socket
       {:error, reason} -> put_flash(socket, :error, problem(reason))
     end
   end
 
-  defp action(%{"ask" => "approve", "commit" => commit}), do: {:approve, commit}
-  defp action(%{"ask" => "pause"}), do: {:pause, 24}
-  defp action(%{"ask" => "now"}), do: :now
-  defp action(%{"ask" => "check"}), do: :check
-  defp action(%{"ask" => "back"}), do: :back
-  defp action(%{"ask" => "resume"}), do: :resume
-  defp action(%{"ask" => "on"}), do: :on
-  defp action(_params), do: nil
+  defp ask(socket, nil, action) do
+    with {:ok, status} <- Machine.run(action), do: {:ok, assign(socket, :machine_update, status)}
+  end
+
+  # Its next snapshot brings what changed.
+  defp ask(socket, machine, action) do
+    with {:ok, _status} <- Remote.operate_update(machine, action), do: {:ok, socket}
+  end
 
   @doc "What the flash says once the updater took an action."
   @spec done(Updater.action()) :: String.t()
@@ -256,6 +305,12 @@ defmodule OnticWeb.UpdateComponents do
   @doc "Why the updater did not take an action, and what comes next."
   @spec problem(term()) :: String.t()
   def problem(:changed), do: "Another build waits now. Read its changes first."
+
+  def problem({:refused, text}), do: text
+  def problem(:updating), do: "That machine's Ontic is too old for this."
+
+  def problem(reason) when reason in [:offline, :timeout],
+    do: "That machine did not answer. Try again once it is back."
 
   def problem(text) when is_binary(text) and text != "" do
     if text =~ "already",

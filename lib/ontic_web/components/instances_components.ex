@@ -39,7 +39,7 @@ defmodule OnticWeb.InstancesComponents do
   attr :instance, :map, required: true
   attr :local_build, :map, default: nil
   attr :update, :map, default: nil, doc: "what this machine's updater says, nil without one"
-  attr :update_confirm, :boolean, default: false
+  attr :update_confirm, :any, default: nil, doc: "the machine whose Go back was tapped once"
   attr :local_workers, :integer, default: 0
   attr :local_flows, :integer, default: 0
   attr :host, :map, required: true
@@ -60,6 +60,8 @@ defmodule OnticWeb.InstancesComponents do
           assigns.problem &&
             Enum.find(assigns.peers, &(&1.name == assigns.problem and failing?(&1))),
         now: assigns.now || DateTime.utc_now(),
+        peer_updates:
+          for(peer <- assigns.peers, status = Remote.updates(peer), do: {peer, status}),
         daemon: daemon(assigns.host, assigns.mcpd),
         harness_profiles:
           for(
@@ -165,7 +167,7 @@ defmodule OnticWeb.InstancesComponents do
       </footer>
     </article>
     <section
-      :if={@update}
+      :if={@update || @peer_updates != []}
       id="machine-updates"
       aria-labelledby="machine-updates-title"
       class="mt-6 grid grid-cols-1 gap-2"
@@ -173,9 +175,19 @@ defmodule OnticWeb.InstancesComponents do
       <h2 id="machine-updates-title" class="px-1 text-meta font-semibold text-graphite">Updates</h2>
       <div class="divide-y divide-line rounded-xl border border-line bg-raised">
         <OnticWeb.UpdateComponents.update_row
+          :if={@update}
           id="machine-update"
           name={@instance.name}
           status={@update}
+          confirm={@update_confirm}
+        />
+        <OnticWeb.UpdateComponents.update_row
+          :for={{peer, status} <- @peer_updates}
+          id={"peer-update-" <> peer.name}
+          name={peer.name}
+          machine={peer.name}
+          down={Remote.down?(peer)}
+          status={status}
           confirm={@update_confirm}
         />
       </div>
@@ -665,6 +677,8 @@ defmodule OnticWeb.InstancesComponents do
   sha; nil while it keeps up on its own.
   """
   @spec follower_line(map()) :: String.t() | nil
+  def follower_line(%{snapshot: %{"updates" => %{}}}), do: nil
+
   def follower_line(%{status: :online, snapshot: %{"follower" => %{"state" => state}}})
       when is_binary(state) do
     cond do

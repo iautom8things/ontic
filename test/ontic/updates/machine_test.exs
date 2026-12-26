@@ -76,7 +76,7 @@ defmodule Ontic.Updates.MachineTest do
     refute :update_approval in kinds.()
 
     row = Enum.find(Attention.state().rows, &(&1.kind == :update_failed))
-    assert row.data.last.text =~ "0.2.50 runs again"
+    assert row.data.update.last.text =~ "0.2.50 runs again"
     assert {:ok, _} = Attention.ack(row)
     refute :update_failed in kinds.()
 
