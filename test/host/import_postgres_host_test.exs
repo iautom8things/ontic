@@ -101,6 +101,7 @@ defmodule Ontic.Host.ImportPostgresHostTest do
     refute Enum.any?(counts, fn {_table, count} -> count == 0 end)
 
     open!(target)
+    assert [[_ | _] | _] = lite("SELECT stat FROM sqlite_stat1 WHERE tbl = 'facts'")
     schemas = schemas()
     # The rest are tables the app reads by name.
     assert length(schemas) > 80
@@ -373,21 +374,30 @@ defmodule Ontic.Host.ImportPostgresHostTest do
     end
   end
 
-  test "a JSON number SQLite's side would round stops it by row",
+  test "a JSON number keeps every digit, and one that lost some stops it by row",
        %{source: source, conn: conn, target: target} do
     fact = Rows.id("facts", 1)
-    set = &force(conn, "UPDATE facts SET value = '#{&1}' WHERE id = '#{fact}'")
 
-    for number <- ~w(0.1000000000000000055511151231257827 12345678901234567.5 1e-400) do
-      set.(~s({"n": [#{number}]}))
-      refuses!(source, target, ~r/facts #{fact} went over wrong in value/)
-    end
+    numbers =
+      ~w(0.44373600000000002 0.1000000000000000055511151231257827 12345678901234567.5) ++
+        ["1.5#{String.duplicate("0", 40)}", "0.0", "-0.1", "12345678901234567890"]
 
-    set.(
-      "[1.5#{String.duplicate("0", 40)}, 0.0, -0.1, 1e-7, 1.5e300, 5e-324, 12345678901234567890]"
-    )
+    small = "[1e-400, 1e-7, 1.5e300, 5e-324, null]"
+    json = ~s({"n": [#{Enum.join(numbers, ", ")}], "small": #{small}})
+    force(conn, "UPDATE facts SET value = '#{json}' WHERE id = '#{fact}'")
 
-    import!(source, target, check: true)
+    # A run that finds a digit gone.
+    after_sql("CREATE TRIGGER", fn ->
+      sql = "UPDATE facts SET value = replace(value, '0.44373600000000002', '0.443736')"
+      Sqlite.query!(sql, [], write: true)
+    end)
+
+    refuses!(source, target, ~r/facts #{fact} went over wrong in value/)
+
+    import!(source, target)
+    open!(target)
+    [[value]] = lite("SELECT value FROM facts WHERE id = ?", [fact])
+    assert value =~ ~s("n":[#{Enum.join(numbers, ",")}])
   end
 
   test "a folder that is not there yet is made", %{source: source, target: target} do

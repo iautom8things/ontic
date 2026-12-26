@@ -8,7 +8,7 @@ defmodule Ontic.Jobs.Backup do
 
   A SQLite build writes a checked copy of its own database file there instead,
   to nightly-<local date>.db (`Ontic.Repo.Snapshot`), and keeps the newest 14 of
-  those. It reads no Postgres option below and leaves the .dump files alone.
+  those. It first renews the counts SQLite plans its queries by. It reads no Postgres option below and leaves the .dump files alone.
 
   A failed dump deletes nothing and fails the job. The job never touches the
   pre-<sha>.dump files bin/ontic-ship writes.
@@ -24,6 +24,8 @@ defmodule Ontic.Jobs.Backup do
   """
 
   use Oban.Worker, queue: :default, max_attempts: 3
+
+  require Logger
 
   alias Ontic.Ops.Cmd
   alias Ontic.Repo.Snapshot
@@ -52,8 +54,16 @@ defmodule Ontic.Jobs.Backup do
   defp save(path, opts) do
     case Application.fetch_env!(:ontic, :db) do
       :postgres -> dump(path, opts)
-      :sqlite -> with :ok <- Snapshot.take(Ontic.Repo.config()[:database], path), do: {:ok, path}
+      :sqlite -> snapshot(path)
     end
+  end
+
+  # The copy matters more, so a busy writer only leaves the counts for tomorrow.
+  defp snapshot(path) do
+    with {:error, error} <- Ontic.Repo.Pool.count_for_planner(Ontic.Repo),
+         do: Logger.warning("SQLite's planner kept its old counts: #{Exception.message(error)}")
+
+    with :ok <- Snapshot.take(Ontic.Repo.config()[:database], path), do: {:ok, path}
   end
 
   defp date(%{"date" => date}), do: Date.from_iso8601!(date)
