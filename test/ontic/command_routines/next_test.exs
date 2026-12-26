@@ -187,9 +187,10 @@ defmodule Ontic.CommandRoutines.NextTest do
     assert ends(asked, gone.("a")) == {"stopped", "Stopped by the owner."}
   end
 
-  ## A model of the runner, the files and Ontic's restarts
+  ## A model of the runner, the files and Ontic's restarts. A look and what follows
+  ## from it are two steps, so anything can happen in between.
 
-  @events ~w(look look look look runner runner finish vanish restart reboot stop wait sleep)a
+  @events ~w(look look act act act runner runner finish vanish restart reboot stop wait sleep)a
 
   @tag spec: "ontic.command_routines.req.ends"
   test "whatever happens in between, a try starts once at most and the run ends once" do
@@ -202,7 +203,7 @@ defmodule Ontic.CommandRoutines.NextTest do
 
       world = Enum.reduce(events, world(), &happen/2)
       # From here on nothing goes wrong, so it has to end.
-      calm = List.duplicate([:runner, :look, :finish, :wait], 60) |> List.flatten()
+      calm = List.duplicate([:runner, :look, :act, :finish, :wait], 60) |> List.flatten()
       world = Enum.reduce(calm, world, &happen/2)
 
       story = "seed #{seed}: #{inspect(events)}"
@@ -223,7 +224,8 @@ defmodule Ontic.CommandRoutines.NextTest do
       ends: 0,
       now: @now,
       boot: 1,
-      keeper: keeper()
+      keeper: keeper(),
+      next: :wait
     }
   end
 
@@ -247,8 +249,10 @@ defmodule Ontic.CommandRoutines.NextTest do
         since_stop_ms: since(keeper.asked, world.now)
       )
 
-    world |> act(Next.next(world.run, look)) |> tick(1)
+    tick(%{world | next: Next.next(world.run, look)}, 1)
   end
+
+  defp happen(:act, world), do: act(%{world | next: :wait}, world.next)
 
   # One launched runner gets to the file. Only a new one can be taken.
   defp happen(:runner, %{queued: 0} = world), do: world
@@ -268,10 +272,10 @@ defmodule Ontic.CommandRoutines.NextTest do
 
   defp happen(:finish, world), do: world
   defp happen(:vanish, world), do: %{world | alive?: false}
-  defp happen(:restart, world), do: %{world | keeper: keeper()}
+  defp happen(:restart, world), do: %{world | keeper: keeper(), next: :wait}
 
   defp happen(:reboot, world),
-    do: %{world | alive?: false, queued: 0, boot: world.boot + 1, keeper: keeper()}
+    do: %{world | alive?: false, queued: 0, boot: world.boot + 1} |> then(&happen(:restart, &1))
 
   defp happen(:stop, world) do
     run = %{world.run | stop_requested_at: world.now, stopped_by: "owner"}
@@ -282,6 +286,9 @@ defmodule Ontic.CommandRoutines.NextTest do
   defp happen(:sleep, world), do: tick(world, 3 * 3600)
 
   defp act(world, :wait), do: world
+
+  # A launch is claimed in the row first, and a stop refuses the claim.
+  defp act(%{run: %{stop_requested_at: %DateTime{}}} = world, :launch), do: world
 
   defp act(world, :launch) do
     file = if world.file == :none, do: :new, else: world.file
@@ -303,6 +310,8 @@ defmodule Ontic.CommandRoutines.NextTest do
 
   defp act(world, :kill), do: %{world | alive?: false}
   defp act(%{file: :new} = world, :give_up), do: %{world | file: :dropped}
+  # A slow runner has it after all.
+  defp act(world, :give_up), do: world
 
   defp act(world, {:end, ending}) do
     %{run: run} = world
