@@ -50,6 +50,8 @@ class FetchTests(unittest.TestCase):
         (self.root / "gh").write_text(GH)
         (self.root / "gh").chmod(0o755)
         self.archive = pack()
+        # gzip stamps the second, so a second pack() can differ from the first.
+        self.digest = hashlib.sha256(self.archive).hexdigest()
         self.certificate = dict(
             sourceRepositoryURI=fetcher.SOURCE, sourceRepositoryRef="refs/heads/main", sourceRepositoryDigest=NEW,
             buildSignerURI=fetcher.SIGNER, buildConfigURI=fetcher.CALLER, runnerEnvironment="github-hosted")
@@ -79,7 +81,7 @@ class FetchTests(unittest.TestCase):
 
     def download(self, url, file):
         self.downloads.append(url)
-        subject = [dict(name=self.subject, digest=dict(sha256=hashlib.sha256(pack()).hexdigest()))]
+        subject = [dict(name=self.subject, digest=dict(sha256=self.digest))]
         proof = dict(signature=dict(certificate=self.certificate), statement=dict(subject=subject))
         file.write_bytes(json.dumps(proof).encode() if url == fetcher.PROOF else self.archive)
 
