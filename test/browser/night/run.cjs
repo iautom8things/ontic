@@ -1,4 +1,4 @@
-// The night checks: 28 things a user does all day, clicked and typed in two linked installs.
+// The night checks: 29 things a user does all day, clicked and typed in two linked installs.
 // scripts/night_checks.sh runs them. NIGHT_ONLY=palette,phone runs the checks whose names start so.
 //
 // A check with `known` fails today, and says why. It does not fail the night. Once it passes,
@@ -209,6 +209,20 @@ const checks = [
     await go("/")
     await palette("attempt number")
     await until(() => rows.filter({hasText: "attempt number"}).count(), "No match", 3000)
+  }},
+  {name: "palette finds a linked machine's message and opens it there", async run({page, go, palette, rows, inView}) {
+    await go("/")
+    await palette("copies for ninety days")
+    const hit = rows.filter({hasText: "Backup policy"}).first()
+    await hit.waitFor()
+    must((await hit.innerText()).includes("buildbox"), "The hit does not name its machine")
+    await page.screenshot({path: path.join(proof, "linked-message-found.png")})
+    await hit.click()
+    await page.waitForURL(/\/instances\/buildbox\/chat\//)
+    await until(() => inView("copies for ninety days"), "The message is not in view", 10000)
+    await wait(1000)
+    must(await inView("copies for ninety days"), "The message did not stay in view")
+    await page.screenshot({path: path.join(proof, "linked-message-open.png")})
   }},
   {name: "palette names the thread of a found message", async run({go, palette, rows}) {
     await go("/")

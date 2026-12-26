@@ -14,9 +14,11 @@ defmodule Ontic.Search.Transcripts do
   the conversations it did not finish, so the palette can say so. Matching reads prose only and hides secret paths, as Find in
   this thread does.
 
-  Each hit is `%{session:, agent:, worker:, thread:, snippet:, at:, path:}`, the
-  shape `OnticWeb.DomainFocus.domain_of/2` reads, with `path` opening its
-  thread at the match through `?find=`.
+  Each hit is `%{session:, agent:, worker:, thread:, snippet:, at:, place:, path:}`,
+  the shape `OnticWeb.DomainFocus.domain_of/2` reads. `place` is `{:chat, slug}`
+  or `{:session, id}`, and `path` opens it at the match through `?find=`.
+  `OnticWeb.Peer.ReadController` sends the same hits to another of the owner's
+  machines.
   """
   import Ecto.Query
 
@@ -137,7 +139,8 @@ defmodule Ontic.Search.Transcripts do
           Map.merge(row, %{
             snippet: match.snippet,
             at: parse_at(Map.get(match.message, :at)),
-            path: path(row) <> "?" <> URI.encode_query(find: query)
+            place: place(row),
+            path: path(place(row)) <> "?" <> URI.encode_query(find: query)
           })
         end
 
@@ -145,13 +148,28 @@ defmodule Ontic.Search.Transcripts do
     end
   end
 
-  defp path(%{session: %Session{thread_id: id}}) when is_binary(id), do: "/chat/" <> id
+  @doc "What a hit's thread is called, as the rail names it, and its agent's name."
+  @spec names(map()) :: {String.t(), String.t()}
+  def names(hit) do
+    agent = (hit.agent && hit.agent.name) || "Unknown agent"
 
-  defp path(%{session: %Session{kind: :worker, ticket_ref: ref}}) when is_binary(ref),
-    do: "/chat/" <> ref
+    cond do
+      hit.worker && hit.worker.title -> {hit.worker.title, agent}
+      hit.thread -> {Ontic.Threads.label(hit.thread, agent), agent}
+      true -> {agent, agent}
+    end
+  end
 
-  defp path(%{agent: %Agent{slug: slug}}), do: "/chat/" <> slug
-  defp path(%{session: session}), do: "/sessions/" <> session.id
+  defp place(%{session: %Session{thread_id: id}}) when is_binary(id), do: {:chat, id}
+
+  defp place(%{session: %Session{kind: :worker, ticket_ref: ref}}) when is_binary(ref),
+    do: {:chat, ref}
+
+  defp place(%{agent: %Agent{slug: slug}}), do: {:chat, slug}
+  defp place(%{session: session}), do: {:session, session.id}
+
+  defp path({:chat, slug}), do: "/chat/" <> slug
+  defp path({:session, id}), do: "/sessions/" <> id
 
   defp parse_at(%DateTime{} = at), do: at
 

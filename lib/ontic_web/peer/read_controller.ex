@@ -31,6 +31,9 @@ defmodule OnticWeb.Peer.ReadController do
     * `GET /peer/v1/projects/:slug`, `GET /peer/v1/sessions/:id` (turns
       a page at a time) and `GET /peer/v1/tickets/:ref` (a lookup on the
       listed boards that opens nothing).
+    * `GET /peer/v1/messages?q=` - what was said here in the last 30 days
+      (`Ontic.Search.Transcripts`), of the domains the reading machine's
+      key serves only, for the palette there.
   """
   use OnticWeb, :controller
 
@@ -43,6 +46,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.HostLoad
   alias Ontic.Projects.Project
+  alias Ontic.Search.Transcripts
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
@@ -961,6 +965,37 @@ defmodule OnticWeb.Peer.ReadController do
     else
       _missing -> not_found(conn, "no session #{id}")
     end
+  end
+
+  def messages(conn, params) do
+    key_focus = key_focus(conn.assigns[:peer_domains])
+    query = if is_binary(params["q"]), do: params["q"], else: ""
+
+    found =
+      case {key_focus, effective_domain_filter(focus(params["domains"]), key_focus)} do
+        {:none, _} -> %{hits: [], left: 0}
+        {_, :none} -> %{hits: [], left: 0}
+        {_, :all} -> Transcripts.scan(query, nil)
+        {_, domain} -> Transcripts.scan(query, domain)
+      end
+
+    json(conn, %{"hits" => Enum.map(found.hits, &hit_json/1), "left" => found.left})
+  end
+
+  defp hit_json(hit) do
+    {name, agent} = Transcripts.names(hit)
+    {place, id} = hit.place
+
+    %{
+      "place" => place,
+      "id" => id,
+      "name" => name,
+      "agent" => agent,
+      "domain" => hit.session.domain,
+      "mark" => pick_json((hit.worker || hit.agent) && Icon.mark_for(hit.worker || hit.agent)),
+      "snippet" => hit.snippet,
+      "at" => hit.at
+    }
   end
 
   def ticket(conn, %{"ref" => ref} = params) do

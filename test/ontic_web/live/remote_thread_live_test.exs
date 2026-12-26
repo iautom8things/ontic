@@ -464,6 +464,25 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_push_event(view, "composer:sent", %{message_id: "m-off"})
   end
 
+  @tag spec: "ontic.web.threads.req.remote_find"
+  test "a search hit lands on its message, in the newest page or an older one", %{conn: conn} do
+    annex!()
+    {view, _stream} = open!(conn, "/instances/annex/chat/triage-pm?find=Ships")
+    assert has_element?(view, "#thread-find-reveal")
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-a-0"})
+    refute_received {:read, _query}
+
+    {view, _stream} = open!(conn, "/instances/annex/chat/triage-pm?find=older question")
+    assert_receive {:read, query}
+    assert URI.decode_query(query) == %{"before" => "older", "limit" => "200"}
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-you-m-old"})
+
+    {view, _stream} = open!(conn, "/instances/annex/chat/triage-pm?find=never said")
+    assert_receive {:read, _query}
+    render_async(view)
+    assert render(view) =~ "Could not find that message here."
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread"
   test "a stream that ends reconnects on a fresh bounded page, and Show earlier reads 50 before the cursor",
        %{conn: conn} do

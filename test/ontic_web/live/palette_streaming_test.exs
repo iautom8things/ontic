@@ -88,6 +88,50 @@ defmodule OnticWeb.PaletteStreamingTest do
     assert Search.snippet("<b>x</b>", "b") == [{"<b>x</b>", false}]
   end
 
+  @tag spec: "ontic.web.shell.req.palette_linked_messages"
+  test "messages of linked machines come last, by thread and machine, and the rest is named",
+       %{conn: conn} do
+    seed!()
+    Ontic.FleetStub.use_stub!()
+
+    Ontic.FleetStub.online!("annex", Ontic.FleetStub.snapshot(), fn
+      %{request_path: "/peer/v1/messages"} = conn ->
+        assert %{"q" => "wombat"} = URI.decode_query(conn.query_string)
+
+        Req.Test.json(conn, %{
+          "left" => 2,
+          "hits" => [
+            %{
+              "place" => "chat",
+              "id" => "triage-pm",
+              "name" => "Keeper rota",
+              "agent" => "Triage PM",
+              "snippet" => "The wombat keeper is on duty.",
+              "at" => "2026-12-09T09:00:00Z"
+            }
+          ]
+        })
+
+      conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    Ontic.FleetStub.peer!("barn")
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    view |> element("#palette-form") |> render_change(%{"q" => "wombat"})
+    render_async(view, 5_000)
+
+    row = "#palette-messages-on-other-machines-0"
+    assert has_element?(view, row <> " a[href='/instances/annex/chat/triage-pm?find=wombat']")
+    assert has_element?(view, row, "Keeper rota")
+    assert has_element?(view, row, "Triage PM: ")
+    assert has_element?(view, row, "annex")
+    assert has_element?(view, "#palette-searched", "Also on annex.")
+    assert has_element?(view, "#palette-searched", "2 conversations on annex were not finished.")
+    assert has_element?(view, "#palette-searched", "barn is out of reach")
+  end
+
   @tag spec: "ontic.web.shell.req.palette_transcripts"
   test "transcript search reads recent sessions of the domain within its deadline" do
     s = seed!()

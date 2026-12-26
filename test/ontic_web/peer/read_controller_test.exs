@@ -68,6 +68,42 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     }
   end
 
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "messages answers what was said here in the domains the key serves only" do
+    s = Ontic.ToolsHelpers.seed!()
+    stamp = DateTime.to_iso8601(DateTime.utc_now())
+    said = Ontic.ClaudeTranscript.said("m-1", "The wombat poller backs off.", stamp)
+    {id, pointer} = Ontic.ClaudeTranscript.write!([said])
+
+    session =
+      Ontic.ToolsHelpers.session!(s.pm, %{
+        harness: :claude,
+        harness_session_id: id,
+        pointer: pointer,
+        domain: :work
+      })
+
+    peers = Path.join(Ontic.Paths.config_dir(), "peers.json")
+
+    serves = fn domains ->
+      peer = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+      File.write!(peers, Jason.encode!([peer]))
+    end
+
+    serves.(["work"])
+
+    assert %{"hits" => [hit], "left" => 0} =
+             json_response(read("/peer/v1/messages?q=wombat"), 200)
+
+    assert %{"place" => "chat", "name" => name, "agent" => name, "snippet" => snippet} = hit
+    assert name == s.pm.name and hit["domain"] == to_string(session.domain)
+    assert snippet =~ "wombat poller"
+
+    serves.(["personal"])
+    assert %{"hits" => []} = json_response(read("/peer/v1/messages?q=wombat"), 200)
+    assert %{"hits" => []} = json_response(read("/peer/v1/messages?q=wombat&domains=work"), 200)
+  end
+
   @tag spec: ["ontic.access.req.peer_read_api", "ontic.platform.account_usage"]
   test "the snapshot names the account of each login a machine may see" do
     account =
