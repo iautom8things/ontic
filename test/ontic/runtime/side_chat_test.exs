@@ -97,6 +97,30 @@ defmodule Ontic.Runtime.SideChatTest do
       assert List.last(view.turns).answer == "Still four."
     end
 
+    @tag spec: ["ontic.runtime.session.req.side_chat", "ontic.tools.side_chat_reads"]
+    test "runs on its thread's own harness in Ask when no Claude profile works there",
+         %{seeded: s, log: log} do
+      thread = thread!(s.triage, %{harness: :codex, profile: "work"})
+
+      for {:claude, profile, :work} <- Ontic.Domains.table(),
+          do: {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {:claude, profile}, true)
+
+      assert {:ok, _view} = SideChat.ask(thread, "!reply From Codex.")
+      view = await_view(thread.id, &match?([%{status: :done}], &1.turns))
+      assert [%{answer: "From Codex."}] = view.turns
+
+      row = Repo.get!(Session, side_session(thread))
+
+      assert {row.kind, row.harness, row.profile, row.model} ==
+               {:side_chat, :codex, "work", thread.model}
+
+      assert Runtime.info(row.id).mode == :ask
+
+      assert Enum.any?(Ontic.FakeHarness.starts(log), &(&1["session"] == row.id))
+      tools = Context.for_session(row).version.tools
+      assert tools != [] and tools -- Evals.ToolSet.reads() == []
+    end
+
     @tag spec: "ontic.runtime.session.req.side_chat"
     test "is one per thread, and Close and archive end it with its session", %{seeded: s} do
       thread = thread!(s.triage)

@@ -80,12 +80,17 @@ defmodule Ontic.Tools.Context do
   the eval read tools it grants (`Ontic.Evals.ToolSet.reads/0`) but
   `sources.read`, which marks a source gone when its file is missing, run
   free with no mcpd mount and none of the harness's own tools. A side chat
-  reads and writes nothing.
+  reads and writes nothing. Only Claude can turn its own tools off, so on any
+  other harness they ask the owner before they change something.
   """
   @spec side_chat(Version.t()) :: Version.t()
   def side_chat(%Version{} = version) do
     narrowed = Ontic.Evals.ToolSet.narrow(version)
-    %{narrowed | tools: narrowed.tools -- ["sources.read"], builtin_tools: false}
+    narrowed = %{narrowed | tools: narrowed.tools -- ["sources.read"]}
+
+    if version.harness == :claude,
+      do: %{narrowed | builtin_tools: false},
+      else: %{narrowed | builtin_tools: true, permission: :ask}
   end
 
   @doc "Project-aware reads only. Remote calls and unrelated tools keep the profile scope."
