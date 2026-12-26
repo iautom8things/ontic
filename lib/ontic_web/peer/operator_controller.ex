@@ -188,8 +188,8 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   # A Retry that names no pair runs on the pair this machine's own Retry
-  # offers first for the worker's last session (`Thread.retry/2`): never
-  # the pair that ended, most headroom first. The answer names it as `pair`.
+  # offers first for the worker's last session (`Thread.retry/2`): most
+  # headroom first, the pair that ended last. The answer names it as `pair`.
   defp retry_elsewhere(caller, ref, stuck) do
     with %Worker{} = worker <- Workers.get(ref),
          %Session{} = ended <- last_session(ref) do
@@ -206,7 +206,7 @@ defmodule OnticWeb.Peer.OperatorController do
                do: {:ok, Map.put(answer, :pair, pair.label)}
 
         %{allowed: []} ->
-          {:error, "The domain rule allows no other profile for #{ref}."}
+          {:error, "The domain rule allows no profile for #{ref}."}
       end
     else
       _none -> Workers.retry(caller, ref, stuck: stuck)

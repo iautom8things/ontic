@@ -69,9 +69,7 @@
 #                stop below the header, with the first choice tappable.
 #   dock         downscroll at 390 px folds the composer. A tap on Message
 #                opens it and focuses the field.
-#   in view      Session info, a mid-turn switch's confirm (Cancel
-#                focused; only while a turn runs, since a pick with no turn
-#                switches for real), ?item=<ITEM>'s #pinned-item whether
+#   in view      Session info, ?item=<ITEM>'s #pinned-item whether
 #                loaded or patched in from the thread's end, and the sheet of
 #                a file reference just above the dock at the thread's end (on
 #                the desk within 16 px of the reference), land between the
@@ -772,8 +770,6 @@ read -r -d '' toasttap <<'JS'
 }
 JS
 
-# A mid-turn switch: the confirm lands in view with Cancel focused, so a
-# reflex Enter keeps the turn running.
 # A drop under the reconnect banner's 2 s grace changes nothing on the page
 # (ontic.web.threads.req.honest_connection): 1 s after the socket drops,
 # html carries no data-offline, the banner and the composer's offline row
@@ -793,21 +789,6 @@ async () => {
   if ([...document.querySelectorAll("body > canvas")].some((c) => c.style.display === "block")) miss.push("topbar draws");
   liveSocket.connect();
   return hex((miss.length ? "FAIL " + miss.join(", ") : "PASS") + " | 1 s after the drop, nothing changed");
-}
-JS
-
-read -r -d '' confirm <<'JS'
-() => {
-  const hex = (s) => [...new TextEncoder().encode(s)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  const c = document.getElementById("switch-confirm");
-  if (!c) return hex("FAIL no #switch-confirm | -");
-  const r = c.getBoundingClientRect();
-  const top = document.getElementById("thread-top");
-  const sheet = getComputedStyle(c).position === "fixed";
-  const lo = sheet ? 0 : top ? top.getBoundingClientRect().bottom - 1 : 0;
-  const inView = r.top >= lo && r.bottom <= innerHeight + 0.5;
-  const focused = document.activeElement && document.activeElement.id === "switch-cancel";
-  return hex((inView && focused ? "PASS" : "FAIL" + (inView ? "" : " out of view") + (focused ? "" : " Cancel not focused")) + " | top " + Math.round(r.top) + ", bottom " + Math.round(r.bottom) + (sheet ? ", a sheet" : ""));
 }
 JS
 
@@ -1204,20 +1185,6 @@ placement_check() {
   line="$(pw eval "$toasttap" | verdict)"
   row "$scheme" "$route (toast tap over Session info)" "${line:-FAIL no measurement | -}"
   pw press Escape >/dev/null 2>&1
-  # Only mid-turn: with no turn running a pick switches for real.
-  if [ "$(pw eval '() => !!document.querySelector("#composer[data-running=true]")' | result)" = true ]; then
-    pw run-code "$open_info" >/dev/null 2>&1
-    pw run-code "async page => { await page.locator('#harness-select-phone-button').click(); await page.locator('#harness-select-phone-menu [aria-checked=false]').first().click() }" >/dev/null 2>&1
-    sleep 1
-    line="$(pw eval "$confirm" | verdict)"
-    pw screenshot --filename="$out/$scheme-$width-thread-switch-confirm.png" >/dev/null 2>&1
-    row "$scheme" "$route (mid-turn confirm)" "${line:-FAIL no measurement | -}"
-    pw press Escape >/dev/null 2>&1
-    sleep 0.5
-    pw goto "$base$route" >/dev/null 2>&1
-    connected
-    sleep 0.5
-  fi
   line="$(pw eval "$blip" | verdict)"
   row "$scheme" "$route (a 1 s drop)" "${line:-FAIL no measurement | -}"
   connected

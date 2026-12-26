@@ -433,13 +433,14 @@ defmodule OnticWeb.WorkersLiveTest do
     render_async(view, 5_000)
 
     # The offered pairs follow each profile's headroom, which differs by
-    # machine, so the test takes the last one offered.
+    # machine, so the test takes the last one that is not the pair that ended.
     pair =
       view
       |> render()
       |> LazyHTML.from_fragment()
       |> LazyHTML.query("#worker-bw-2x8-retry-form input[name=pair]")
       |> LazyHTML.attribute("value")
+      |> List.delete("grok:personal")
       |> List.last()
 
     [harness, profile] = String.split(pair, ":")

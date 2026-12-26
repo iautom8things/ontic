@@ -1151,6 +1151,17 @@ defmodule Ontic.Runtime do
   @spec switch_harness(String.t()) :: :ok | {:error, :not_live}
   def switch_harness(session_id), do: call(session_id, {:command, :switch_harness})
 
+  @doc """
+  Ends the live session as harness_switched once its running turn is over, or
+  now with none. Messages queued behind the turn start the next session.
+  """
+  @spec switch_after_turn(String.t()) :: :ok | {:error, :not_live}
+  def switch_after_turn(session_id), do: call(session_id, {:command, :switch_after_turn})
+
+  @doc "Takes `switch_after_turn/1` back while the turn still runs."
+  @spec keep_harness(String.t()) :: :ok | {:error, :not_live}
+  def keep_harness(session_id), do: call(session_id, {:command, :keep_harness})
+
   @doc "A live session's status, seq and ring, with the turn number in `:turn` and its details in `:current_turn`."
   @spec info(String.t()) :: map() | {:error, :not_live}
   def info(session_id), do: call(session_id, :info)

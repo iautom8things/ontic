@@ -200,7 +200,7 @@ defmodule OnticWeb.ThreadLive do
        quota: nil,
        item: nil,
        info_open: false,
-       confirm: nil,
+       switching: false,
        composer_picker: nil,
        composer_headroom: %{},
        call_query: %{},
@@ -748,7 +748,7 @@ defmodule OnticWeb.ThreadLive do
           if(thread, do: Autonomy.effective(thread.project, thread.version), else: %{}),
         diff_available: OnticWeb.DiffDrawer.available?(thread),
         info_open: false,
-        confirm: nil,
+        switching: false,
         composer_picker: nil,
         composer_headroom: %{},
         pairs: [],
@@ -1113,7 +1113,8 @@ defmodule OnticWeb.ThreadLive do
       running_version: nil,
       catalog: nil,
       mcp: nil,
-      mcp_refreshing: false
+      mcp_refreshing: false,
+      switching: false
     )
     |> assign_presence()
     |> push_slash()
@@ -1145,6 +1146,7 @@ defmodule OnticWeb.ThreadLive do
     |> load_history(id, opts[:since] == true, session: session)
     |> load_continuity_stats()
     |> assign_running_version()
+    |> assign_switching()
     |> assign_presence()
     |> push_slash()
     |> maybe_refresh_context_tab()
@@ -2137,6 +2139,7 @@ defmodule OnticWeb.ThreadLive do
       end
 
     rejoin_entries = Enum.reverse(socket.assigns.rejoin_entries)
+    waiting = socket.assigns.queued
 
     socket =
       if socket.assigns.rejoining? do
@@ -2193,6 +2196,7 @@ defmodule OnticWeb.ThreadLive do
       |> open_file(socket.assigns.evidence_selection)
       |> place_holds(load.hold_entries, MapSet.new(load.entries, & &1.id))
       |> restore_rejoin_entries(rejoin_entries)
+      |> then(&if(live?, do: settle_queued(&1, load, waiting, buffer), else: &1))
       |> drop_empty_since()
       |> subscribe_ship_receipt(load[:verifying_session_id])
 
@@ -5967,7 +5971,7 @@ defmodule OnticWeb.ThreadLive do
         {:noreply, socket}
 
       {harness, profile} ->
-        current = current_runs(socket.assigns.thread, nil)
+        current = current_runs(socket.assigns.thread)
 
         model =
           if harness == current.harness,
@@ -6000,10 +6004,10 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("whole_usage", _params, socket), do: {:noreply, socket}
 
   def handle_event("open_composer_picker", %{"picker" => "model"}, socket) do
-    %{thread: thread, pairs: pairs, confirm: confirm} = socket.assigns
+    %{thread: thread, pairs: pairs} = socket.assigns
 
     if thread && pairs != [] do
-      runs = current_runs(thread, confirm)
+      runs = current_runs(thread)
       harnesses = composer_harnesses(pairs)
       harness = if runs.harness in harnesses, do: runs.harness, else: List.first(harnesses)
       {:noreply, browse_composer_harness(socket, harness)}
@@ -6013,10 +6017,10 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_event("open_composer_picker", %{"picker" => "effort"}, socket) do
-    %{thread: thread, pairs: pairs, confirm: confirm} = socket.assigns
+    %{thread: thread, pairs: pairs} = socket.assigns
 
     if thread && pairs != [] do
-      runs = current_runs(thread, confirm)
+      runs = current_runs(thread)
       levels = Models.efforts(runs.harness, runs.profile, runs.model)
       {:noreply, assign(socket, :composer_picker, if(levels != [], do: :effort))}
     else
@@ -6050,7 +6054,7 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("pick_model", %{"pick" => pick}, socket) do
     socket = assign(socket, composer_picker: nil)
-    current = current_runs(socket.assigns.thread, nil)
+    current = current_runs(socket.assigns.thread)
 
     with [h, profile, model] <- String.split(pick, ":", parts: 3),
          harness when not is_nil(harness) <- Grid.harness(h),
@@ -6080,7 +6084,7 @@ defmodule OnticWeb.ThreadLive do
   # default.
   def handle_event("pick_effort", %{"effort" => level}, socket) do
     socket = assign(socket, composer_picker: nil)
-    current = current_runs(socket.assigns.thread, nil)
+    current = current_runs(socket.assigns.thread)
 
     if level == "" or level in Models.efforts(current.harness, current.profile, current.model),
       do: {:noreply, request_switch(socket, %{current | effort: Ontic.Helpers.effort(level)})},
@@ -6118,7 +6122,7 @@ defmodule OnticWeb.ThreadLive do
   # Session info's Refresh models: the model-free refresher reads the
   # thread's profile again in the background (ontic.helpers.models_refresh).
   def handle_event("refresh_models", _params, socket) do
-    %{harness: harness, profile: profile} = current_runs(socket.assigns.thread, nil)
+    %{harness: harness, profile: profile} = current_runs(socket.assigns.thread)
     Ontic.Harness.Models.Catalog.refresh(harness, profile)
 
     {:noreply,
@@ -6132,7 +6136,7 @@ defmodule OnticWeb.ThreadLive do
   # The composer's Fast control: a tier the model offers, or "" for its
   # default (ontic.web.threads.req.fast_tier).
   def handle_event("pick_tier", %{"tier" => tier}, socket) do
-    current = current_runs(socket.assigns.thread, nil)
+    current = current_runs(socket.assigns.thread)
     tiers = Models.tiers(current.harness, current.profile, current.model)
 
     cond do
@@ -6146,15 +6150,6 @@ defmodule OnticWeb.ThreadLive do
         {:noreply, socket}
     end
   end
-
-  def handle_event("confirm_switch", _params, %{assigns: %{confirm: %{} = picked}} = socket),
-    do: {:noreply, socket |> assign(confirm: nil) |> switch(picked)}
-
-  def handle_event("confirm_switch", _params, socket), do: {:noreply, socket}
-
-  # The picker shows the pending pick while the confirm waits, so dropping
-  # it moves the picker back to the saved pair.
-  def handle_event("cancel_switch", _params, socket), do: {:noreply, assign(socket, confirm: nil)}
 
   def handle_event("pick_permission", params, socket),
     do: handle_event(:apply_permission, params, socket)
@@ -6735,12 +6730,12 @@ defmodule OnticWeb.ThreadLive do
   # switch divider before the retried session's turn.
   def handle_event("retry", %{"pair" => pair}, socket) do
     %{thread: thread} = socket.assigns
-    before = current_runs(thread, nil)
+    before = current_runs(thread)
 
     with {harness, profile} = picked <- parse_pair(pair),
          {:ok, id} <- Thread.retry_on(thread.agent, Thread.thread_id(thread), picked) do
       socket = reload_thread(socket)
-      now = current_runs(socket.assigns.thread, nil)
+      now = current_runs(socket.assigns.thread)
 
       socket =
         if Threads.switched?(before, now),
@@ -6828,18 +6823,14 @@ defmodule OnticWeb.ThreadLive do
   defp parse_pair(_pair), do: nil
 
   # A pick of where the thread runs (ontic.web.threads.req.composer_switch):
-  # the same as now changes nothing, one while a turn runs waits on the
-  # confirm, which opens where Session info was, so that closes, and any
-  # other saves at once.
+  # the same as now changes nothing, and any other saves at once. A running
+  # turn finishes first.
   defp request_switch(socket, picked) do
     socket = assign(socket, composer_refusal: nil)
-    %{thread: thread, status: status} = socket.assigns
 
-    cond do
-      picked == current_runs(thread, nil) -> socket
-      status in [:running, :waiting] -> assign(socket, confirm: picked, info_open: false)
-      true -> switch(socket, picked)
-    end
+    if picked == current_runs(socket.assigns.thread),
+      do: socket,
+      else: switch(socket, picked)
   end
 
   # A model the profile's catalog or the static list offers, or the one
@@ -6858,8 +6849,8 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp browse_composer_harness(socket, harness) do
-    %{thread: thread, pairs: pairs, confirm: confirm} = socket.assigns
-    runs = current_runs(thread, confirm)
+    %{thread: thread, pairs: pairs} = socket.assigns
+    runs = current_runs(thread)
     profiles = for %{harness: ^harness, profile: profile} <- pairs, do: profile
 
     if harness in composer_harnesses(pairs) do
@@ -6981,11 +6972,11 @@ defmodule OnticWeb.ThreadLive do
     |> stream_delete_by_dom_id(:entries, "entry-" <> id)
   end
 
-  # What the mid-turn confirm names: the pair as well when it moves.
-  defp confirm_words(picked, thread) do
-    now = current_runs(thread, nil)
+  # What runs after this turn: the pair as well when it moves.
+  defp switch_words(thread, session) do
+    picked = current_runs(thread)
 
-    if {now.harness, now.profile} == {picked.harness, picked.profile},
+    if {session.harness, session.profile} == {picked.harness, picked.profile},
       do: switch_label(picked),
       else: "#{Thread.pair_label(picked.harness, picked.profile)}, #{switch_label(picked)}"
   end
@@ -6993,19 +6984,34 @@ defmodule OnticWeb.ThreadLive do
   # The session's end line goes in first, under the id its end event
   # fills in place, so the divider always reads after it.
   defp switched(socket, picked) do
-    before = current_runs(socket.assigns.thread, nil)
+    before = current_runs(socket.assigns.thread)
     now = DateTime.utc_now()
     id = socket.assigns.session_id
-    ended? = id != nil and Runtime.switch_harness(id) == :ok
+    live? = id != nil and end_for_switch(socket.assigns.session, picked) == :ok
     broadcast(socket, :switched)
 
     socket = reload_thread(socket)
-    socket = if ended?, do: switch_line(socket, id, now), else: socket
+    ended? = live? and not match?(%{status: s} when s in [:running, :waiting], Runtime.info(id))
 
-    if ended? or MapSet.size(socket.assigns.seen) > 0,
-      do: put_switch(socket, before, picked, now),
-      else: socket
+    cond do
+      ended? -> socket |> switch_line(id, now) |> put_switch(before, picked, now)
+      live? or MapSet.size(socket.assigns.seen) == 0 -> socket
+      true -> put_switch(socket, before, picked, now)
+    end
   end
+
+  # A pick of what the session runs already lets it go on.
+  defp end_for_switch(%Session{} = session, picked) do
+    if Threads.switched?(session, picked),
+      do: Runtime.switch_after_turn(session.id),
+      else: Runtime.keep_harness(session.id)
+  end
+
+  # The pick waits for the running turn on every page of the thread.
+  defp assign_switching(%{assigns: %{session_id: id}} = socket) when is_binary(id),
+    do: assign(socket, switching: match?(%{switching?: true}, Runtime.info(id)))
+
+  defp assign_switching(socket), do: assign(socket, switching: false)
 
   # The live session takes the pick and reads its line in the thread; with
   # none, the next session launches with it, and a toast says so.
@@ -7115,6 +7121,7 @@ defmodule OnticWeb.ThreadLive do
     |> OnticWeb.Live.Preview.load()
     |> assign_picker(thread)
     |> assign_presence()
+    |> assign_switching()
     |> refresh_proposals()
   end
 
@@ -8321,15 +8328,15 @@ defmodule OnticWeb.ThreadLive do
   # A switch from another page draws its divider here too; this page's own
   # switch reloaded the thread already, so its broadcast finds no change.
   defp on_thread(%{assigns: %{thread: %Thread{version: %{}} = thread}} = socket, :switched) do
-    before = current_runs(thread, nil)
+    before = current_runs(thread)
     had_session? = socket.assigns.session_id != nil
     socket = reload_thread(socket)
 
     case socket.assigns.thread do
       %Thread{version: %{}} = now ->
-        after_switch = current_runs(now, nil)
+        after_switch = current_runs(now)
 
-        if Threads.switched?(before, after_switch) and
+        if Threads.switched?(before, after_switch) and not socket.assigns.switching and
              (had_session? or MapSet.size(socket.assigns.seen) > 0),
            do: put_switch(socket, before, after_switch, DateTime.utc_now()),
            else: socket
@@ -8789,7 +8796,7 @@ defmodule OnticWeb.ThreadLive do
       |> finish_turn()
       |> stop_work()
       |> detach()
-      |> assign(starting: false, queued: %{})
+      |> assign(starting: false, queued: carried(socket.assigns.queued, session))
       |> keep_record(session)
       |> refresh_settled()
       |> refresh_threads()
@@ -8826,7 +8833,12 @@ defmodule OnticWeb.ThreadLive do
         restarted(socket, id)
 
       :harness_switched ->
-        switch_line(socket, id, session.ended_at)
+        socket = switch_line(socket, id, session.ended_at)
+        now = current_runs(socket.assigns.thread)
+
+        if Threads.switched?(session, now),
+          do: put_switch(socket, session, now, session.ended_at),
+          else: socket
 
       :idle ->
         pending_end_line(
@@ -8849,6 +8861,24 @@ defmodule OnticWeb.ThreadLive do
           "hero-exclamation-circle-micro"
         )
     end
+  end
+
+  # The next session takes the messages that waited behind the turn, and its
+  # history says which of them it still has to send.
+  defp carried(queued, %{end_reason: reason}) when reason in [:harness_switched, :restarted],
+    do: queued
+
+  defp carried(_queued, _session), do: %{}
+
+  defp settle_queued(socket, %{has_newer?: true}, _before, _buffer), do: socket
+
+  defp settle_queued(socket, load, before, buffer) do
+    said = for {:said, %{message_id: mid}} <- buffer, do: mid
+    sent = Map.drop(before, Map.keys(load.queued) ++ said)
+
+    socket
+    |> update(:queued, &Map.drop(&1, Map.keys(sent)))
+    |> put_entries(for {_mid, entry} <- sent, do: %{entry | queued: false})
   end
 
   defp switch_line(socket, id, at) do
@@ -10305,7 +10335,7 @@ defmodule OnticWeb.ThreadLive do
   # A plain thread names the harness its next message goes to: the pick
   # saved now, even before a session runs on it.
   defp placeholder(%Thread{agent: %{slug: "plain"}} = thread),
-    do: "Message " <> OnticWeb.Components.Marks.harness_text(current_runs(thread, nil).harness)
+    do: "Message " <> OnticWeb.Components.Marks.harness_text(current_runs(thread).harness)
 
   defp placeholder(%{slug: "chief-of-staff"}), do: "Ask the chief of staff"
   defp placeholder(%{kind: :helper, name: name}), do: "Ask " <> name
@@ -10600,7 +10630,6 @@ defmodule OnticWeb.ThreadLive do
           presence={@presence}
           pairs={@pairs}
           profile_domains={@profile_domains}
-          confirm={@confirm}
           whole_usage={@whole_usage}
         />
         <.quota_sheet
@@ -10609,36 +10638,7 @@ defmodule OnticWeb.ThreadLive do
           thread={@thread}
           pairs={@pairs}
           profile_domains={@profile_domains}
-          picked={@confirm}
         />
-        <.sheet
-          :if={@confirm}
-          id="switch-confirm"
-          close="cancel_switch"
-          anchor="#composer-model-picker"
-          follow
-          focus="#switch-cancel"
-          role="alertdialog"
-          aria-labelledby="switch-confirm-text"
-        >
-          <p id="switch-confirm-text" class="text-body-sm text-ink">
-            A turn is running. Switch to <b class="font-semibold">{confirm_words(@confirm, @thread)}</b>? The session ends and the turn stops.
-          </p>
-          <div class="grid grid-cols-2 gap-2 desk:flex desk:justify-end">
-            <.button
-              id="switch-cancel"
-              type="button"
-              intent={:tertiary}
-              size="sm"
-              phx-click="cancel_switch"
-            >
-              Cancel
-            </.button>
-            <.button id="switch-confirm-button" type="button" size="sm" phx-click="confirm_switch">
-              Switch now
-            </.button>
-          </div>
-        </.sheet>
       </:overlays>
       <div
         id="thread"
@@ -10690,7 +10690,6 @@ defmodule OnticWeb.ThreadLive do
             mode={@mode}
             pairs={@pairs}
             profile_domains={@profile_domains}
-            confirm={@confirm}
             info_open={@info_open}
             find_open={@find != nil}
             waiting={@waiting}
@@ -11030,6 +11029,17 @@ defmodule OnticWeb.ThreadLive do
               slash
             >
               <:above_card>
+                <p
+                  :if={@switching && @session}
+                  id="composer-switching"
+                  role="status"
+                  class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-meta text-ink-2"
+                >
+                  Switches to {switch_words(@thread, @session)} after this turn.
+                  <.button id="switch-stop-now" type="button" size="sm" phx-click="stop">
+                    Stop now
+                  </.button>
+                </p>
                 <ThreadTrustComponents.delegations_bar
                   workers={@delegated_workers}
                   hold_workers={(@thread_ledger && @thread_ledger[:hold_workers]) || %{}}
@@ -11044,11 +11054,10 @@ defmodule OnticWeb.ThreadLive do
                   refused={@refused_pairs}
                   profile_domains={@profile_domains}
                   harnesses={Ontic.Instances.enabled_harnesses()}
-                  picked={@confirm}
                   live={@status not in [nil, :ended]}
                 />
-                <.effort_switch thread={@thread} picked={@confirm} />
-                <.fast_switch thread={@thread} picked={@confirm} />
+                <.effort_switch thread={@thread} />
+                <.fast_switch thread={@thread} />
               </:controls>
             </.composer>
           </div>
@@ -11057,7 +11066,6 @@ defmodule OnticWeb.ThreadLive do
             harness={@composer_picker.harness}
             profile={@composer_picker.profile}
             thread={@thread}
-            picked={@confirm}
             pairs={@pairs}
             harnesses={composer_harnesses(@pairs)}
             profile_domains={@profile_domains}
@@ -11068,7 +11076,6 @@ defmodule OnticWeb.ThreadLive do
           <.effort_sheet
             :if={@thread && @composer_picker == :effort}
             thread={@thread}
-            picked={@confirm}
           />
           <div
             id="evidence-memory"

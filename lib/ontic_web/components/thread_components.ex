@@ -72,7 +72,6 @@ defmodule OnticWeb.ThreadComponents do
   attr :mode, :atom, default: nil, doc: "the live session's mode, nil with none"
   attr :pairs, :list, default: []
   attr :profile_domains, :map, default: %{}
-  attr :confirm, :any, default: nil, doc: "the pick waiting on the mid-turn confirm"
   attr :info_open, :boolean, default: false
   attr :find_open, :boolean, default: false, doc: "whether Find in this thread is open"
 
@@ -892,13 +891,11 @@ defmodule OnticWeb.ThreadComponents do
   attr :pairs, :list, required: true
   attr :profile_domains, :map, default: %{}
   attr :thread, :map, required: true
-  attr :picked, :any, default: nil, doc: "a {harness, profile} pick waiting on the confirm"
   attr :up, :boolean, default: false
   attr :class, :any, default: nil
 
   def harness_picker(assigns) do
-    {harness, profile} =
-      assigns.picked || {assigns.thread.version.harness, assigns.thread.version.profile}
+    %{harness: harness, profile: profile} = assigns.thread.version
 
     assigns =
       assign(assigns,
@@ -939,21 +936,18 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc """
   Where a thread runs now, as its composer's switches read it
-  (ontic.web.threads.req.composer_switch): `picked`, the pick waiting on
-  the mid-turn confirm, else the thread's own harness, profile, model,
+  (ontic.web.threads.req.composer_switch): its harness, profile, model,
   effort and service tier. A project thread's effort is its own pick; a
   chat agent's is its definition's, and only a thread picks a tier.
   """
-  @spec current_runs(Thread.t(), map() | nil) :: %{
+  @spec current_runs(Thread.t()) :: %{
           harness: atom(),
           profile: String.t(),
           model: String.t() | nil,
           effort: atom() | nil,
           service_tier: String.t() | nil
         }
-  def current_runs(_thread, %{harness: _} = picked), do: Map.put_new(picked, :service_tier, nil)
-
-  def current_runs(%Thread{version: version} = thread, _picked) do
+  def current_runs(%Thread{version: version} = thread) do
     %{
       harness: version.harness,
       profile: version.profile,
@@ -1006,7 +1000,6 @@ defmodule OnticWeb.ThreadComponents do
   attr :refused, :list, default: [], doc: "{harness, profile, reason} the rule refuses"
   attr :profile_domains, :map, default: %{}
   attr :harnesses, :list, required: true, doc: "the harnesses this host runs"
-  attr :picked, :map, default: nil, doc: "the pick waiting on the mid-turn confirm"
   attr :live, :boolean, default: false, doc: "whether a session runs now"
 
   attr :headroom, :map,
@@ -1015,7 +1008,7 @@ defmodule OnticWeb.ThreadComponents do
       "each profile's headroom in percent (`OnticWeb.ThreadLive.Quota`): the Profile group lists the roomiest first, each with what it has left"
 
   def model_switch(assigns) do
-    runs = current_runs(assigns.thread, assigns.picked)
+    runs = current_runs(assigns.thread)
     runs = Map.put(runs, :domain, Map.get(assigns.profile_domains, {runs.harness, runs.profile}))
 
     active? =
@@ -1185,10 +1178,9 @@ defmodule OnticWeb.ThreadComponents do
   """
   attr :id, :string, default: "composer-effort-picker"
   attr :thread, :map, required: true
-  attr :picked, :map, default: nil, doc: "the pick waiting on the mid-turn confirm"
 
   def effort_switch(assigns) do
-    runs = current_runs(assigns.thread, assigns.picked)
+    runs = current_runs(assigns.thread)
 
     current = runs.effort && to_string(runs.effort)
     default = Models.default_effort(runs.harness, runs.profile, runs.model)
@@ -1243,7 +1235,6 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc "The phone model picker browses a harness and profile before a model is picked."
   attr :thread, :map, required: true
-  attr :picked, :map, default: nil
   attr :harness, :atom, required: true
   attr :profile, :string, required: true
   attr :pairs, :list, required: true
@@ -1254,7 +1245,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :live, :boolean, default: false
 
   def model_sheet(assigns) do
-    runs = current_runs(assigns.thread, assigns.picked)
+    runs = current_runs(assigns.thread)
     %{harness: harness, profile: profile} = assigns
     active? = runs.harness == harness
     selected = if active? and runs.profile == profile, do: runs.model
@@ -1387,10 +1378,9 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc "The phone effort picker lists the levels the current model takes."
   attr :thread, :map, required: true
-  attr :picked, :map, default: nil
 
   def effort_sheet(assigns) do
-    runs = current_runs(assigns.thread, assigns.picked)
+    runs = current_runs(assigns.thread)
 
     assigns =
       assign(assigns,
@@ -1500,10 +1490,9 @@ defmodule OnticWeb.ThreadComponents do
   """
   attr :id, :string, default: "composer-fast"
   attr :thread, :map, required: true
-  attr :picked, :map, default: nil
 
   def fast_switch(assigns) do
-    runs = current_runs(assigns.thread, assigns.picked)
+    runs = current_runs(assigns.thread)
     assigns = assign(assigns, runs: runs, tiers: thread_tiers(assigns.thread, runs))
 
     ~H"""
@@ -1583,7 +1572,7 @@ defmodule OnticWeb.ThreadComponents do
           "#{and_list(names)} can't run this thread. #{why}"
       end)
 
-    refusals ++ if(live, do: ["Switching ends this session."], else: [])
+    refusals ++ if(live, do: ["Switching ends this session after its turn."], else: [])
   end
 
   defp agent_name(%{agent: %{name: name}}) when is_binary(name), do: name
@@ -1947,7 +1936,6 @@ defmodule OnticWeb.ThreadComponents do
   attr :presence, :atom, required: true, doc: "the header's presence, so the two agree"
   attr :pairs, :list, default: []
   attr :profile_domains, :map, default: %{}
-  attr :confirm, :any, default: nil, doc: "the pick waiting on the mid-turn confirm"
   attr :mcp, :map, default: nil, doc: "the live session's MCP report, or nil"
   attr :missing, :list, default: [], doc: "pinned skills the harness did not load"
   attr :refreshing, :boolean, default: false
@@ -2192,7 +2180,6 @@ defmodule OnticWeb.ThreadComponents do
             pairs={@pairs}
             profile_domains={@profile_domains}
             thread={@thread}
-            picked={@confirm && {@confirm.harness, @confirm.profile}}
             up
             class="desk:mr-auto"
           />
@@ -7797,12 +7784,11 @@ defmodule OnticWeb.ThreadComponents do
   attr :thread, :map, required: true
   attr :pairs, :list, required: true
   attr :profile_domains, :map, default: %{}
-  attr :picked, :map, default: nil
 
   def quota_sheet(assigns) do
     # The pair the quota was read for: a worker's own session, never its template.
     {harness, profile} = assigns.quota.pair
-    runs = %{current_runs(assigns.thread, assigns.picked) | harness: harness, profile: profile}
+    runs = %{current_runs(assigns.thread) | harness: harness, profile: profile}
 
     roomier =
       for choice <-
@@ -9502,7 +9488,7 @@ defmodule OnticWeb.ThreadComponents do
           busy() {
             return document.activeElement === this.input || this.input.value.length > 0 ||
               this.form.querySelector("#composer-recovery:not([hidden]), #composer-images, #composer-chips, #composer-error, #composer-refusal, [role=alert], [data-state=open], [aria-expanded=true]") ||
-              document.querySelector("#switch-confirm, #session-info, #composer-quota-sheet[data-state=open], #composer-model-sheet, #composer-effort-sheet, #turn-index[data-state=open]")
+              document.querySelector("#session-info, #composer-quota-sheet[data-state=open], #composer-model-sheet, #composer-effort-sheet, #turn-index[data-state=open]")
           },
           resetScroll() {
             this.lastTop = this.scrollFloor = Math.max(0, this.main.scrollTop)

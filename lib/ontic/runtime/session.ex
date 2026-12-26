@@ -440,6 +440,7 @@ defmodule Ontic.Runtime.Session do
       idle_worker_turn: idle_worker_turn(s.core),
       current_turn: s.core.turn,
       ring: Core.ring(s.core),
+      switching?: s.core.end_after_turn == :harness_switched,
       recent_events: Enum.reverse(s.recent_events),
       recent_calls: recent_calls(s.core),
       stderr: utf8_tail(s.stderr, @stderr_persist_bytes),
@@ -751,7 +752,7 @@ defmodule Ontic.Runtime.Session do
   def terminate(:normal, %{
         finished?: true,
         session: %{kind: :chat} = session,
-        core: %{end_reason: :restarted, queue: [_ | _]},
+        core: %{end_reason: reason, end_after_turn: reason, queue: [_ | _]},
         test_callers: callers
       }) do
     Task.Supervisor.start_child(Ontic.Ops.Health.Tasks, fn ->

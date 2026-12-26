@@ -208,7 +208,7 @@ defmodule Ontic.Runtime.Session.Core do
             crons: %{recurring: 0, once: 0},
             timers: %{},
             next_token: 0,
-            restart?: false,
+            end_after_turn: nil,
             idle_rechecks: 0,
             pace: %Pace{},
             limits: @defaults
@@ -247,6 +247,8 @@ defmodule Ontic.Runtime.Session.Core do
           | :close
           | :restart
           | :switch_harness
+          | :switch_after_turn
+          | :keep_harness
           | :arm_steer_wait
           | :ensure_idle
           | {:end, atom()}
@@ -942,7 +944,18 @@ defmodule Ontic.Runtime.Session.Core do
   defp on_command(acc, :ensure_idle, _now), do: ensure_idle(acc)
 
   defp on_command({s, effects}, :restart, now),
-    do: next_turn({%{s | restart?: true}, effects}, now)
+    do: next_turn({%{s | end_after_turn: :restarted}, effects}, now)
+
+  # A pick of another harness, model or effort lets the running turn finish.
+  # The messages behind it go to the session that starts on the pick.
+  defp on_command({s, effects}, :switch_after_turn, now),
+    do: next_turn({%{s | end_after_turn: :harness_switched}, effects}, now)
+
+  # They picked again what this session already runs.
+  defp on_command({%{end_after_turn: :harness_switched} = s, effects}, :keep_harness, _now),
+    do: {%{s | end_after_turn: nil}, effects}
+
+  defp on_command(acc, :keep_harness, _now), do: acc
 
   defp on_command(acc, :end, now), do: end_session(acc, :ended_by_owner, now)
   defp on_command(acc, :close, now), do: end_session(acc, :finished, now)
@@ -1017,7 +1030,10 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp next_turn({%{steering: pending}, _} = acc, _now) when map_size(pending) > 0, do: acc
 
-  defp next_turn({%{restart?: true, turn: nil} = s, _} = acc, now) do
+  defp next_turn({%{end_after_turn: :harness_switched, turn: nil}, _} = acc, now),
+    do: end_session(acc, :harness_switched, now)
+
+  defp next_turn({%{end_after_turn: :restarted, turn: nil} = s, _} = acc, now) do
     if s.approvals == %{} and s.work == %{} and s.jobs == %{},
       do: end_session(acc, :restarted, now),
       else: acc
@@ -1250,7 +1266,8 @@ defmodule Ontic.Runtime.Session.Core do
     |> status(if(work_asks == %{}, do: :idle, else: :waiting), now)
     |> arm(:idle, s.limits.idle_ms)
     |> then(fn {next_s, _} = next_acc ->
-      if stop == :context_exhausted and next_s.kind in [:chat, :worker] and not next_s.restart? do
+      if stop == :context_exhausted and next_s.kind in [:chat, :worker] and
+           next_s.end_after_turn == nil do
         next_acc
         |> then(fn {st, effs} -> {%{st | paused?: true}, effs} end)
         |> effect({:rotate, :context_exhausted})
@@ -1406,7 +1423,7 @@ defmodule Ontic.Runtime.Session.Core do
       s.crons.recurring > 0 or s.crons.once > 0
   end
 
-  defp idle_after_work({%{restart?: true}, _} = acc, now), do: next_turn(acc, now)
+  defp idle_after_work({%{end_after_turn: :restarted}, _} = acc, now), do: next_turn(acc, now)
 
   defp idle_after_work({%{turn: nil, work: work, jobs: jobs} = s, _} = acc, _now)
        when work == %{} and jobs == %{},

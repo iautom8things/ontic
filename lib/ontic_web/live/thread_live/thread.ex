@@ -726,8 +726,8 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   @doc """
   The "Run it again on" list for a session that ended early: up to three
-  pairs `Domains.allowed?/2` permits for the project, leaving out the pair
-  that ended, most headroom first (`Ontic.Usage.headroom/2`), each with its
+  pairs `Domains.allowed?/2` permits for the project, most headroom first
+  (`Ontic.Usage.headroom/2`), then the pair that ended, each with its
   domain and headroom; and every pair the rule refuses, with its reason.
   `limit: :all` keeps every allowed pair, as home's quota object lists
   them (ontic.domains.req.retry_list).
@@ -737,7 +737,7 @@ defmodule OnticWeb.ThreadLive.Thread do
     rows = Grid.rows(t.project, in_use())
 
     candidates =
-      for row <- rows, p <- row.profiles, {row.key, p.name} != {ended.harness, ended.profile} do
+      for row <- rows, p <- row.profiles do
         %{
           harness: row.key,
           profile: p.name,
@@ -751,18 +751,19 @@ defmodule OnticWeb.ThreadLive.Thread do
     {allowed, refused} = Enum.split_with(candidates, & &1.allowed?)
     headroom = headroom(allowed |> Enum.map(& &1.harness) |> Enum.uniq())
 
-    allowed =
+    {same, others} =
       allowed
       |> Enum.map(&Map.put(&1, :headroom, get_in(headroom, [&1.harness, &1.profile])))
       |> Enum.sort_by(&(&1.headroom || -1), :desc)
-      |> then(fn allowed ->
-        case Keyword.get(opts, :limit, 3) do
-          :all -> allowed
-          n -> Enum.take(allowed, n)
-        end
-      end)
+      |> Enum.split_with(&({&1.harness, &1.profile} == {ended.harness, ended.profile}))
 
-    %{allowed: allowed, refused: refused}
+    others =
+      case Keyword.get(opts, :limit, 3) do
+        :all -> others
+        n -> Enum.take(others, n)
+      end
+
+    %{allowed: others ++ same, refused: refused}
   end
 
   defp headroom(harnesses) do

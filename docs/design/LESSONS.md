@@ -22,7 +22,7 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 - What went wrong: the header's i button rendered Session info in page flow at the top of the thread. At the bottom of a long thread nothing seemed to happen, and the chat moved.
 - Rule: what opens appears where the user is and never shifts content (Placement).
 - Component: `overlay/1` in ThreadComponents, which B5 promoted to `<.anchored_panel>` and B7 to `<.sheet>` in Surfaces.
-- Check: test/ontic_web/live/thread_live_test.exs asserts Session info and the mid-turn confirm open over the thread, outside its body; scripts/phone_check.sh gains the in-view and no-shift probes in B5.
+- Check: test/ontic_web/live/thread_live_test.exs asserts Session info opens over the thread, outside its body; scripts/phone_check.sh gains the in-view and no-shift probes in B5.
 
 ### 2026-12-06. A failure shows its message and nothing to find the cause
 - What went wrong: the Backfill row read "The backfill did not start. The archive could not be read ..." with Retry alone. Finding why took an agent outside Ontic reading code and logs by hand.

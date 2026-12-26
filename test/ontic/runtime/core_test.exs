@@ -1014,6 +1014,22 @@ defmodule Ontic.Runtime.Session.CoreTest do
     assert :stop in effects
   end
 
+  @tag spec: "ontic.web.threads.req.harness_select"
+  test "a switch waits for the turn and keeps the messages behind it, unless it is taken back" do
+    {s, _} = Core.handle(running(), {:message, msg("m-next"), at(1)})
+    {s, []} = Core.handle(s, {:command, :switch_after_turn, at(2)})
+    done = {:event, {:turn_done, %{stop: :end_turn}}, at(3)}
+
+    {switched, effects} = Core.handle(s, done)
+    assert {switched.status, switched.end_reason} == {:ended, :harness_switched}
+    assert for({:record, {:turn_ended, t}} <- effects, do: t.stop_reason) == ["end_turn"]
+    assert [%{message_id: "m-next"}] = switched.queue
+
+    {s, []} = Core.handle(s, {:command, :keep_harness, at(3)})
+    {kept, _} = Core.handle(s, done)
+    assert {kept.status, kept.queue} == {:running, []}
+  end
+
   @tag spec: "ontic.runtime.session.req.paced_text"
   test "the running ring bounds thought previews with truncation marker and keeps them out of turn checks" do
     input = fn text -> {:event, {:thinking_delta, %{message_id: "a", text: text}}, @t0} end

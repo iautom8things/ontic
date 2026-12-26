@@ -1877,7 +1877,8 @@ defmodule OnticWeb.ThreadLiveTest do
       |> LazyHTML.query("#{object}-retry-form input[name=pair]")
       |> LazyHTML.attribute("value")
 
-    assert offered == ["claude:personal", "claude:k3", "codex:team"]
+    # The profile that ended comes last.
+    assert offered == ["claude:personal", "claude:k3", "codex:team", "claude:work"]
 
     assert offered ==
              Enum.map(
@@ -1886,7 +1887,6 @@ defmodule OnticWeb.ThreadLiveTest do
              )
 
     assert has_element?(view, "#{object}-retry-claude\\:personal", "90% left")
-    refute has_element?(view, "#{object}-retry-claude\\:work")
   end
 
   @tag spec: "ontic.web.threads.req.turn_end_lines"
@@ -2274,9 +2274,9 @@ defmodule OnticWeb.ThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.harness_select"
-  @tag spec: "ontic.web.threads.scenario.swap_mid_turn_confirms"
+  @tag spec: "ontic.web.threads.scenario.swap_mid_turn_waits"
   @tag spec: "ontic.web.threads.scenario.swap_with_no_turn"
-  test "a pick while a turn runs asks first; Cancel saves nothing, Switch saves and ends the session",
+  test "a pick while a turn runs saves at once and waits for the turn; the old pick takes it back",
        %{conn: conn, s: s} do
     id = start!(s.pm)
     await_event(id, {:session_started, _})
@@ -2290,23 +2290,33 @@ defmodule OnticWeb.ThreadLiveTest do
     pending = "#composer-model-picker-button svg[data-harness=codex]"
 
     pick(view, "codex:work")
-    assert has_element?(view, "#switch-confirm", "Codex, work")
+    assert has_element?(view, "#composer-switching", "Switches to Codex, work")
     assert has_element?(view, pending)
+    assert Agents.get("triage-pm").version == n + 1
+    assert %{status: :waiting, switching?: true} = Runtime.info(id)
 
-    # Cancel moves the composer's switch back to the saved pick.
-    view |> element("#switch-cancel") |> render_click()
+    pick(view, "#{harness}:work")
+    refute has_element?(view, "#composer-switching")
     assert has_element?(view, saved)
-    refute has_element?(view, pending)
-
-    assert Agents.get("triage-pm").version == n
-    assert Runtime.lookup({:chat, s.pm.id}) == id
-    assert %{status: :waiting} = Runtime.info(id)
+    assert %{status: :waiting, switching?: false} = Runtime.info(id)
 
     pick(view, "codex:work")
-    view |> element("#switch-confirm-button") |> render_click()
-    assert Agents.get("triage-pm").version == n + 1
+    # A page opened meanwhile offers Stop now too.
+    late = page(conn, ~p"/chat/triage-pm")
+    assert has_element?(late, "#composer-switching")
+
+    # A message behind the turn starts the next session by itself.
+    say(view, "Go on there", "m-5")
+    assert has_element?(view, "#cancel-queued-m-5")
+    view |> element("#switch-stop-now") |> render_click()
     await_status(id, :ended)
     assert Repo.get!(Session, id).end_reason == :harness_switched
+    assert eventually(fn -> Runtime.lookup({:chat, s.pm.id}) not in [nil, id] end, 5_000)
+    next = Runtime.lookup({:chat, s.pm.id})
+    assert Repo.get!(Session, next).harness == :codex
+    assert Repo.get_by!(Ontic.Runtime.Inbox.Row, message_id: "m-5").session_id == next
+    assert eventually(fn -> not has_element?(view, "#cancel-queued-m-5") end, 5_000)
+    refute has_element?(view, "#composer-switching")
   end
 
   @tag spec: "ontic.web.threads.req.session_info_in_view"
