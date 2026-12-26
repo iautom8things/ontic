@@ -195,9 +195,11 @@ defmodule Ontic.StandaloneThreadsTest do
     assert named.title == "Draft the plan for moving the poller onto the new fleet…"
     assert {:ok, ^named} = Threads.name_from_message(named, "Something else")
 
-    # A greeting names nothing (ontic.house.req.substantive); a short ask stays whole.
+    # A greeting names it until a message says more (ontic.house.req.first_name).
     {:ok, short} = Threads.create_standalone(%{agent: "chief-of-staff"}, by: :owner)
-    assert {:ok, %Thread{title: nil}} = Threads.name_from_message(short, "Hi there")
+
+    assert {:ok, %Thread{title: "Hi there"} = short} =
+             Threads.name_from_message(short, "Hi there")
 
     assert {:ok, %Thread{title: "Check the backup ran last night"}} =
              Threads.name_from_message(short, "Check the backup ran last night")

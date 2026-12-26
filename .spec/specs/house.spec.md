@@ -40,7 +40,10 @@ decisions:
   statement: "`Ontic.Threads.update/3` that moves a thread with no project from a personal profile to a work one clears the title and description whose source is ontic, since they summarize personal text. The owner's and an agent's text stay."
 - id: ontic.house.req.substantive
   priority: must
-  statement: "`Ontic.House.substantive?/2` passes a message that, with greetings and filler words dropped, keeps at least 4 words and 20 characters, or one with an attached file. \"hi\", \"hey\", \"thanks\", \"ok\" and \"test\" never pass, and `Ontic.Threads.name_from_message/3` names a thread from a message only when it passes."
+  statement: "`Ontic.House.substantive?/2` passes a message that, with greetings and filler words dropped, keeps at least 4 words and 20 characters, or one with an attached file. \"hi\", \"hey\", \"thanks\", \"ok\" and \"test\" never pass."
+- id: ontic.house.req.first_name
+  priority: must
+  statement: "A thread has a name as soon as its first message is sent, in a project or not, from any page or linked machine, and with no model: `Ontic.Threads.name_from_session/2` takes the message's first line, cut at a word to 60 characters and screened for secrets. A name that is only a greeting gives way to the next message that says more. Ontic's model may write a better one after it (ontic.house.req.jobs). At boot `Ontic.Threads.Names` names the open threads that have a message and no title from the start of their transcript. Each new name is announced on the threads topic, so the lists and the linked machines show it."
 - id: ontic.house.req.jobs
   priority: must
   statement: "the owner's message to a thread's chat session (`Ontic.Runtime.send_message/4`) that passes `substantive?/2` counts in the thread's substantive_turns and queues `Ontic.Jobs.House`: name_thread for the first 3 such messages while the title's source is nil or first_message, and describe_thread after 2, then every 8 after the last description, 90 seconds out. Messages to workers, helpers and side chats queue nothing. Starting a helper without a topic or a prompt worker without a title queues name_session with up to 4,000 characters of encrypted brief. House screens a plain three to six word title, replaces only the original fallback and announces the change to the rail. The job is unique per task and id while it waits, and a new message moves its time back. A new project queues describe_project, and a nightly sweep queues it for up to 10 projects with no description. The input is the thread's prose, tool calls and output left out, capped at 4,000 characters for naming and 6,000 for describing, or a project's name, README head and up to 20 standing facts in its domain. The answer is JSON `{title, description}`, flattened to one line, cut to length and screened with `Ontic.Secrets.screen/2`; a failed run is recorded in words and not retried."
@@ -71,7 +74,7 @@ decisions:
   when:
     - "the owner sends \"hi\", then \"Plan the Lisbon trip in March with the kids\""
   then:
-    - "the greeting queues nothing and names nothing, and the second message queues one name_thread job"
+    - "the greeting queues nothing and names the thread only until the second message, which queues one name_thread job"
 ```
 
 ```spec-verification
@@ -83,6 +86,7 @@ decisions:
     - ontic.house.req.sources
     - ontic.house.req.wall_clear
     - ontic.house.req.substantive
+    - ontic.house.req.first_name
     - ontic.house.req.jobs
     - ontic.house.req.daily_cap
     - ontic.house.req.suggest_name

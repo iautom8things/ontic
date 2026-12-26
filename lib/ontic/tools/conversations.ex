@@ -159,6 +159,35 @@ defmodule Ontic.Tools.Conversations do
     end
   end
 
+  @doc """
+  The first thing the user's side said in `session` that `keep` gives words for,
+  read from the start of its transcript, however long that is. Nil when there is
+  none or it cannot be read.
+  """
+  @spec first_message(Session.t(), (String.t() -> String.t() | nil)) :: String.t() | nil
+  def first_message(%Session{pointer: %{"harness" => harness} = pointer} = session, keep) do
+    messages =
+      case harness do
+        "claude" -> from_start(ClaudeHistory.locate(pointer), &claude_message/1)
+        "codex" -> from_start(CodexHistory.locate(pointer), &CodexHistory.conversation_line/1)
+        _paged -> whole(read(session))
+      end
+
+    Enum.find_value(messages, fn
+      %{role: role, text: text} when role in ["user", :user] and is_binary(text) -> keep.(text)
+      _message -> nil
+    end)
+  end
+
+  def first_message(_session, _keep), do: nil
+
+  defp from_start({:ok, path}, decode), do: path |> File.stream!() |> Stream.flat_map(decode)
+  defp from_start(_unreadable, _decode), do: []
+
+  # A conversation read in part starts in its middle.
+  defp whole({:ok, %{earlier_left_out: 0, messages: messages}}), do: messages
+  defp whole(_partial), do: []
+
   defp read(%Session{pointer: %{"harness" => "claude"} = pointer}) do
     result =
       with {:ok, path} <- ClaudeHistory.locate(pointer) do

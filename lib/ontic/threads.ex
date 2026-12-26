@@ -23,7 +23,7 @@ defmodule Ontic.Threads do
 
   require Logger
 
-  alias Ontic.{Agents, Domains, Projects, Repo, Runtime, Secrets, Worktrees}
+  alias Ontic.{Agents, Domains, House, Projects, Repo, Runtime, Secrets, Worktrees}
   alias Ontic.Agents.Agent
   alias Ontic.Harness.Models
   alias Ontic.Ops.LocalZone
@@ -505,20 +505,19 @@ defmodule Ontic.Threads do
   end
 
   @doc """
-  Names an untitled standalone thread after the owner's first message: its
-  first line, cut at a word to #{@snippet} characters, screened for secrets
-  like an agent's title. A thread with a title, or in a project, keeps
-  what it has, and so does one whose message says nothing yet ("hi",
-  "thanks", `Ontic.House.substantive?/1`), so a greeting never becomes a
-  title (ontic.house.req.substantive). If another send or rename won the
-  race, returns the saved thread without changing it.
+  Names an untitled thread, in a project or not, after the owner's first
+  message: its first line, cut at a word to #{@snippet} characters, screened
+  for secrets like an agent's title. A thread with a title keeps it, but one
+  named after a mere greeting ("hi", `Ontic.House.greeting?/1`) takes the next
+  message that says more (ontic.house.req.first_name). If another send or
+  rename won the race, returns the saved thread without changing it.
   """
   @spec name_from_message(Thread.t(), String.t(), keyword()) ::
           {:ok, Thread.t()} | {:error, term()}
   def name_from_message(thread, text, opts \\ [])
 
-  def name_from_message(%Thread{title: nil, project_id: nil} = thread, text, opts) do
-    with true <- Ontic.House.substantive?(text, opts),
+  def name_from_message(%Thread{} = thread, text, _opts) do
+    with true <- names?(thread, text),
          title when title != "" <- snippet(text) do
       update(thread, %{title: title}, by: :first_message)
     else
@@ -526,7 +525,37 @@ defmodule Ontic.Threads do
     end
   end
 
-  def name_from_message(%Thread{} = thread, _text, _opts), do: {:ok, thread}
+  defp names?(%Thread{title: nil}, text), do: is_binary(text)
+
+  defp names?(%Thread{title: title, title_source: :first_message}, text),
+    do: is_binary(text) and House.greeting?(title) and not House.greeting?(text)
+
+  defp names?(_named, _text), do: false
+
+  @doc """
+  `name_from_message/3` for the thread of chat session `session_id`, whichever
+  page or machine sent the message, and tells the lists and the linked machines
+  when the name is new.
+  """
+  @spec name_from_session(String.t(), String.t()) :: :ok
+  def name_from_session(session_id, text) do
+    thread =
+      Repo.one(
+        from t in Thread,
+          join: s in Session,
+          on: s.thread_id == t.id,
+          where:
+            s.id == ^session_id and s.kind == :chat and
+              (is_nil(t.title) or t.title_source == :first_message),
+          select: t
+      )
+
+    with %Thread{} <- thread,
+         {:ok, %{title: title}} when title != thread.title <- name_from_message(thread, text),
+         do: changed(thread.id)
+
+    :ok
+  end
 
   @doc """
   What a list calls a thread: its title, else "New thread" for a standalone
@@ -1167,13 +1196,19 @@ defmodule Ontic.Threads do
     %{current | effort: string(thread.effort)} == Map.take(picks, fields)
   end
 
-  # Session startup can outlast another send, a rename or a move into a project.
+  # Session startup can outlast another send or a rename.
   defp persist(changeset, :first_message) do
     with {:ok, thread} <- Ecto.Changeset.apply_action(changeset, :update) do
       untitled =
         from t in Thread,
-          where: t.id == ^thread.id and is_nil(t.title) and is_nil(t.project_id),
+          where: t.id == ^thread.id,
           select: t
+
+      untitled =
+        case changeset.data.title do
+          nil -> from t in untitled, where: is_nil(t.title)
+          greeting -> from t in untitled, where: t.title == ^greeting
+        end
 
       case Repo.update_all(untitled,
              set: [
