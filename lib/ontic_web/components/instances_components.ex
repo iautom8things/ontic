@@ -1662,7 +1662,10 @@ defmodule OnticWeb.InstancesComponents do
       <div class="flex min-w-0 w-full desk:flex-1 flex-col gap-0.5">
         <p class="flex min-w-0 items-center gap-1.5">
           <.domain_mark domain={@row.domain || :work} />
-          <span class="min-w-0 truncate text-body-sm font-semibold text-ink" data-profile={@row.name}>
+          <span
+            class="min-w-0 text-body-sm font-semibold wrap-anywhere text-ink"
+            data-profile={@row.name}
+          >
             {(@row.account && @row.account.name) || @row.name}
           </span>
           <span :if={@row.disabled} class="text-meta text-graphite">Disabled</span>
@@ -1682,7 +1685,7 @@ defmodule OnticWeb.InstancesComponents do
           <span :if={@state == :signed_out} id={@id <> "-signin"}>Not signed in</span>
           <span :if={@state == :signed_in} id={@id <> "-signin"} class="min-w-0 wrap-anywhere">
             {if @row.account && @row.account.name,
-              do: "Signed in as #{profile_words(@row.names)}",
+              do: "Signed in, #{profile_words(@row.names)}",
               else: "Signed in"}
           </span>
           <.link

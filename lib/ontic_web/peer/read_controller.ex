@@ -862,9 +862,9 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp local_change?({:attention, _}), do: true
 
-  # A hold that opens or settles says nothing but this.
+  # A hold that opens or settles, and a login's mark, say nothing but this.
   defp local_change?({:ledger_changed, %{tables: tables}}),
-    do: "holds" in tables or "pending_items" in tables
+    do: Enum.any?(tables, &(&1 in ["holds", "pending_items", "profile_domains"]))
 
   defp local_change?({:thread_changed, _}), do: true
   defp local_change?({:workers, :activity, _}), do: true
@@ -874,7 +874,6 @@ defmodule OnticWeb.Peer.ReadController do
   defp local_change?({:flow_changed, _}), do: true
   defp local_change?({:flows, _}), do: true
   defp local_change?({:machine_update, _}), do: true
-  defp local_change?({:ledger_changed, _}), do: true
   defp local_change?(_other), do: false
 
   defp schedule_flush do

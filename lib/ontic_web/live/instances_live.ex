@@ -11,7 +11,7 @@ defmodule OnticWeb.InstancesLive do
   Profiles leads with Ontic's own model, its pick and its runs, with Change
   (ontic.house.req.settings_card), then has one card per harness with a
   row per profile: its domain, its sign-in state and weekly headroom from
-  `Ontic.Usage.windows/1`, and inline controls for its domain, availability and note
+  `Ontic.Logins.windows/1`, and inline controls for its domain, availability and note
   (ontic.web.shell.req.instances_profiles). Add a profile shows the
   profile manager commands that make one. Skills lists the shared skills
   grouped Active, Manual only and Hidden in Ontic and names their folder,
@@ -42,7 +42,6 @@ defmodule OnticWeb.InstancesLive do
     Instances,
     Logins,
     Repo,
-    Usage,
     Workers
   }
 
@@ -151,7 +150,7 @@ defmodule OnticWeb.InstancesLive do
   defp load_limits(%{assigns: %{domains: domains}} = socket) do
     if connected?(socket) do
       OnticWeb.Live.Shell.assign_windows(socket, :limits, fn ->
-        Usage.windows(shell_domains: domains || Domains.snapshot(nil))
+        Logins.windows(shell_domains: domains || Domains.snapshot(nil))
       end)
     else
       assign(socket, :limits, AsyncResult.loading())

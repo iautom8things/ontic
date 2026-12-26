@@ -1324,7 +1324,7 @@ defmodule OnticWeb.ThreadComponents do
               profile={choice.profile}
               account={choice.account}
               domain={Map.get(@profile_domains, {@harness, choice.profile})}
-              class="min-w-0 shrink! [&>span]:wrap-anywhere"
+              class="min-w-0 shrink! [&>span]:whitespace-normal [&>span]:wrap-anywhere"
             />
           </span>
           <span :if={choice.left != nil} class="shrink-0 font-normal text-ink-2 tabular-nums">
