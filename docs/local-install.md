@@ -201,6 +201,22 @@ For offline updates, extract the matching platform-update.tar into a new
 directory and pass that directory to `ontic update`. The launcher verifies
 the inner archive and signed metadata against the installed key.
 
+## Write the changelog
+
+A build of main needs nothing. **Settings → Updates** reads its changes from GitHub, one line per merged
+pull request. The type in the title decides the group: feat is New, fix and perf are Fixed.
+
+A stable release has an entry in `priv/updates/CHANGELOG.md`, written for the people who use Ontic. Start
+from the facts:
+
+```sh
+bin/ontic-changelog > facts.md
+```
+
+It lists every pull request since the last stable release with the part of its text that speaks to a user.
+`--since` names another start. A maintainer lets a model write a first draft from that list, checks that
+each item rests on a fact, and commits the entry before tagging the release.
+
 ## Build and verify starter downloads
 
 Downloads use SQLite. Use a native macOS or glibc Linux host on arm64 or x86_64. Install the

@@ -102,9 +102,14 @@ defmodule OnticWeb.MachineUpdatesTest do
   end
 
   test "Settings shows the same row in place of the git checkout's", %{conn: conn} do
-    dir = UpdaterStub.install!()
+    dir = UpdaterStub.install!(UpdaterStub.approval())
+    Ontic.TestEnv.put(:nightlies_file, Path.join(dir, "nightlies.json"))
+    Ontic.NightliesStub.github!()
     assert eventually(fn -> Machine.status() != nil end)
     {:ok, view, _html} = live(conn, ~p"/updates")
+    render_async(view)
+    assert has_element?(view, "#build-0-2-51 a[href$='/pull/50']", "Open a preview")
+    assert has_element?(view, "#build-0-2-51", "Not installed yet")
     refute has_element?(view, "#update-status")
     UpdaterStub.says!(dir, "check", %{work: "checking"})
     press(view, "check")

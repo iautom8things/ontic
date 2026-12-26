@@ -59,6 +59,7 @@ jobs:
           python3 -B test/host/test_packaging.py
           python3 -B test/host/test_postgres.py
           python3 -B test/host/test_fetch.py
+          python3 -B test/host/test_changelog.py
 
   test:
     needs: build

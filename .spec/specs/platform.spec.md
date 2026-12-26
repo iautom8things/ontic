@@ -74,6 +74,8 @@ surface:
   - .github/workflows/nightly.yml
   - bin/ontic-fetch
   - test/host/test_fetch.py
+  - bin/ontic-changelog
+  - test/host/test_changelog.py
   - test/host/test_packaging.py
   - config/config.exs
   - lib/ontic/paths.ex

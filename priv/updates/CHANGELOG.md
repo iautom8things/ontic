@@ -5,6 +5,7 @@
 ### Updates
 
 - Open Updates in Settings to check a signed release and read its changes.
+- Read in Settings, Updates what each build changed since the one before, also for a build that is not installed yet.
 - Ask Ontic to restart when chats, workers and helpers finish their work.
 - See in Settings, Instances which build each machine runs, what waits and why, and update, pause, resume or go back there.
 - Approve a build that changes how Ontic is built or installed, and hear about a failed update, on Home.
