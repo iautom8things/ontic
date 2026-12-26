@@ -22,6 +22,9 @@ defmodule Ontic.CommandRoutines.Exec.Stub do
   def look(run), do: answer(:look, [run], fn _run -> %{file: :none, process: :none} end)
 
   @impl true
+  def group(pid), do: answer(:group, [pid], fn pid -> pid end)
+
+  @impl true
   def ask_stop(pid), do: answer(:ask_stop, [pid], fn _pid -> :ok end)
 
   @impl true
