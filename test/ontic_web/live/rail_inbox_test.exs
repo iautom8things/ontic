@@ -212,6 +212,29 @@ defmodule OnticWeb.RailInboxTest do
       assert slugs(list.aside) == ~w(peer:annex--aged)
     end
 
+    @tag spec: "ontic.web.shell.req.project_thread_rows"
+    test "All draws a project's ended threads and folds what is over five, the inbox leaves them out" do
+      threads = for n <- 1..7, do: row("t#{n}", :off)
+      sections = %{"quiet" => [row("pm", :off, threads: threads)]}
+
+      links = fn view ->
+        [%{entries: [{:row, pm}]}] = list(sections, view: view).days
+
+        html =
+          render_component(&Rail.project_thread_rows/1,
+            threads: pm.threads,
+            link: &[navigate: &1]
+          )
+          |> LazyHTML.from_fragment()
+
+        count = &(html |> LazyHTML.query(&1) |> Enum.count())
+        {count.("a[data-thread-row]"), count.("details a[data-thread-row]")}
+      end
+
+      assert links.(:all) == {7, 2}
+      assert links.(:inbox) == {0, 0}
+    end
+
     @tag spec: "ontic.web.shell.req.federated_views"
     test "a hundred linked threads under one project draw five and fold the rest" do
       agents =

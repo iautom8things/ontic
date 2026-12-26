@@ -1746,8 +1746,9 @@ defmodule OnticWeb.Live.Shell do
 
   # Each project thread goes under its PM's row (`threads`), in the PM's
   # group, unless it needs the owner sooner than its PM does, runs while its
-  # PM is off, or is pinned: then it stands as a row of its own in its own
-  # group, so nothing live or pinned hides under a quiet or folded PM.
+  # PM is off, is pinned, or ended with an unread reply: then it stands as a
+  # row of its own in its own group, so nothing live, pinned or unread hides
+  # under a quiet or folded PM.
   defp nest(rows) do
     pms = for row <- rows, is_nil(row[:pm]), row.ref == nil, into: %{}, do: {row.slug, row}
 
@@ -1820,6 +1821,8 @@ defmodule OnticWeb.Live.Shell do
 
   defp stands_alone?(row, pm) when row.domain != pm.domain, do: true
   defp stands_alone?(%{pinned?: true}, _pm), do: true
+  # Nested, an ended thread shows only under All, so its unread reply would wait unseen.
+  defp stands_alone?(%{unread?: true, presence: :off}, _pm), do: true
   defp stands_alone?(%{presence: presence}, %{presence: :off}), do: presence != :off
 
   defp stands_alone?(row, pm),

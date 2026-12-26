@@ -17,8 +17,9 @@ defmodule OnticWeb.Rail do
   each member's harness mark. A PM's project threads that are not off
   follow its row the same way (`project_thread_rows/1`), each
   #thread-row-<thread id> with the PM's mark at 24 px, its presence ring,
-  its harness's mark and its waiting count; an off one shows only while it
-  is open, so its row still lights.
+  its harness's mark and its waiting count; an off one shows under All, and
+  in the inbox only while it is open, so its row still lights. With an unread
+  reply it stands as a row of its own.
   Inside a thread, #nav-home and the thread rows patch, since ThreadLive
   serves every thread from one socket; on any other page they navigate.
 
@@ -1927,7 +1928,7 @@ defmodule OnticWeb.Rail do
     {sections, members, peers} =
       on_machine({sections, opts[:members] || [], opts[:peers] || []}, opts[:machine], open)
 
-    sections = Shell.with_peers(sections, peers)
+    sections = sections |> Shell.with_peers(peers) |> list_threads(inbox?)
 
     {index, members, lone} = without_lone(opts[:index], sections, members, open)
 
@@ -2055,6 +2056,22 @@ defmodule OnticWeb.Rail do
 
   defp row_section(:working), do: "working"
   defp row_section(presence), do: group_section(presence)
+
+  # All keeps a PM's ended threads too. The inbox leaves them to All.
+  defp list_threads(sections, true), do: sections
+
+  defp list_threads(sections, false) do
+    for {key, rows} <- sections do
+      {key,
+       Enum.map(rows, fn
+         %{threads: threads} = row ->
+           %{row | threads: Enum.map(threads, &Map.put(&1, :listed?, true))}
+
+         row ->
+           row
+       end)}
+    end
+  end
 
   # A reply the owner has not read needs them, after what is stuck or waits.
   defp unread_first(sections) do
@@ -2314,7 +2331,7 @@ defmodule OnticWeb.Rail do
   they stood; every other row stays `{:row, row}`. A grouped project
   thread leaves its PM's row and joins its group in the section `place`
   gives its presence (`group_section/1`: Needs you, else Quiet, so a group
-  never sits in Working); an off one shows only while it is open, as
+  never sits in Working); an off one shows under All or while it is open, as
   under its PM.
   """
   @spec grouped(
@@ -2368,7 +2385,7 @@ defmodule OnticWeb.Rail do
 
     [{key, row}] ++
       for thread <- lifted,
-          thread.presence != :off or thread.slug == open,
+          thread.presence != :off or thread[:listed?] or thread.slug == open,
           do: {place.(thread.presence), thread}
   end
 
@@ -2795,8 +2812,8 @@ defmodule OnticWeb.Rail do
   PM's mark at 24 px with the thread's presence ring, its title, its
   harness's mark and its waiting count, or its token size while nothing
   waits (ontic.web.shell.req.rail_tokens), then its own live helpers. An off
-  thread shows only while it is open (`open`), so the open thread's row
-  always lights. `link` takes a path and gives the row's link.
+  thread shows under All, and else only while it is open (`open`), so the
+  open thread's row always lights. `link` takes a path and gives the row's link.
   """
   attr :threads, :list, required: true
   attr :link, :any, required: true
@@ -2809,7 +2826,7 @@ defmodule OnticWeb.Rail do
       Enum.filter(
         assigns.threads,
         &(&1.presence != :off or (&1[:guard_count] || 0) > 0 or &1.slug == assigns.open or
-            &1[:instance] != nil)
+            &1[:listed?] == true or &1[:instance] != nil)
       )
 
     # Keep urgent/open/guarded nested threads plus at most @max_idle_nested idle
@@ -2828,9 +2845,11 @@ defmodule OnticWeb.Rail do
 
     {folded, shown} = Enum.split_with(candidates, &MapSet.member?(over, &1.slug))
 
-    # This machine's own rest is on the project's page. Another machine's has no
-    # other list here, so it folds.
-    folded = folded |> Enum.filter(& &1[:instance]) |> Enum.group_by(& &1.instance)
+    # All folds the rest, so nothing is missing there. In the inbox this machine's
+    # rest is left to All, and another machine's folds.
+    folded =
+      folded |> Enum.filter(&(&1[:listed?] || &1[:instance])) |> Enum.group_by(& &1[:instance])
+
     assigns = assign(assigns, shown: shown, folded: folded)
 
     ~H"""
@@ -2839,9 +2858,9 @@ defmodule OnticWeb.Rail do
     <% end %>
     <%= for {machine, rows} <- @folded do %>
       <.worker_fold
-        id={"peer-more-" <> hd(rows).key}
+        id={if machine, do: "peer-more-" <> hd(rows).key, else: "threads-more-" <> hd(rows).slug}
         count={length(rows)}
-        noun={"more on " <> machine}
+        noun={if machine, do: "more on " <> machine, else: "more"}
         icon="hero-chat-bubble-left-right-micro"
       >
         <.nested_row
