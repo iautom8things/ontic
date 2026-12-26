@@ -421,7 +421,7 @@ decisions:
     none. The file gets its name when every check has passed, and a failure
     leaves none. It has mode 600 from the start. Each run writes a file of its
     own, and never replaces one that is at the target, also one that appears
-    during the import. A JSON number that would lose digits shall stop it. With
+    during the import. A JSON number shall keep every digit Postgres holds. With
     check: true it does all of this and keeps no file.
   priority: must
   stability: evolving
@@ -445,7 +445,8 @@ decisions:
     do not touch each other's, and it deletes those that killed copies left in the
     folder over a day ago. On a SQLite build Ontic.Jobs.Backup shall save
     the running release's own database this way as nightly-<date>.db and keep the
-    newest 14. A failed copy deletes no saved one, and the job deletes only
+    newest 14. Before that the job, and any migrate or import, renews the counts
+    SQLite plans its queries by. A failed copy deletes no saved one, and the job deletes only
     its own .db files. Ontic.Release.snapshot/1 writes one to a given path.
   priority: must
   stability: evolving

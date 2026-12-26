@@ -11,7 +11,7 @@ defmodule Ontic.Repo.ImportPostgres do
     1. Make the tables with the SQLite migrations, and no triggers.
     2. Empty them, since Postgres holds the starting rows as they are now.
     3. Copy every row.
-    4. Make the triggers, and fill the search tables.
+    4. Make the triggers, fill the search tables, and count the rows for SQLite's planner.
     5. Compare each row with Postgres, then check the foreign keys and the file.
 
   The columns come from both databases. A table or a column on one side only, or
@@ -28,7 +28,7 @@ defmodule Ontic.Repo.ImportPostgres do
 
   alias Ecto.Adapters.SQL
   alias Ontic.Ledger.Triggers
-  alias Ontic.Repo.Snapshot
+  alias Ontic.Repo.{Pool, Snapshot}
 
   # Who leads Oban's cluster now, and the change a transaction is writing.
   @only_postgres ["oban_peers", "schema_migrations"]
@@ -170,6 +170,7 @@ defmodule Ontic.Repo.ImportPostgres do
     continue_ids!(postgres, repo)
 
     Triggers.refresh!(repo)
+    {:ok, _} = Pool.count_for_planner(repo)
 
     # A row SQLite did not take has nothing to compare with.
     counts = if broken == [], do: Map.new(tables, &{elem(&1, 0), compare!(postgres, repo, &1)})
@@ -350,17 +351,17 @@ defmodule Ontic.Repo.ImportPostgres do
   defp encode(:bytes, value), do: {:blob, value}
   defp encode(:uuid, value), do: Ecto.UUID.load!(value)
   defp encode(:time, value), do: time(value)
-  defp encode(:json, value), do: value |> Jason.decode!() |> Jason.encode!()
+  defp encode(:json, value), do: value |> decode!() |> Jason.encode!()
   defp encode(:list, value), do: Jason.encode!(value)
 
   defp encode(:maps, value) do
-    maps = Jason.decode!(value)
+    maps = decode!(value)
     is_list(maps) || raise "a list of maps holds something else"
     maps |> Enum.map(&(&1 && Jason.encode!(&1))) |> Jason.encode!()
   end
 
   defp encode({:old, times}, value) do
-    [table, old] = Jason.decode!(value)
+    [table, old] = decode!(value)
 
     for name <- Map.get(times, table, []), is_binary(old[name]), reduce: old do
       old -> Map.update!(old, name, &(&1 |> NaiveDateTime.from_iso8601!() |> time()))
@@ -369,6 +370,12 @@ defmodule Ontic.Repo.ImportPostgres do
   end
 
   defp encode(_kind, value), do: value
+
+  # A number with a fraction goes over as Postgres wrote it. A float would drop digits.
+  defp decode!(text) do
+    {value, _, ""} = :json.decode(text, nil, %{float: &Jason.Fragment.new/1, null: nil})
+    value
+  end
 
   # As Ecto writes one, with all six digits.
   defp time(%{microsecond: {microsecond, _}} = at) do

@@ -8,5 +8,6 @@
 2 lib/ontic/release.ex
 5 lib/ontic/repo.ex
 5 lib/ontic/repo/import_postgres.ex
+1 lib/ontic/repo/pool.ex
 22 lib/ontic/search.ex
 2 lib/ontic/search/index.ex

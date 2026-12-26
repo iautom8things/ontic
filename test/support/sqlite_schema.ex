@@ -11,7 +11,7 @@ defmodule Ontic.SqliteSchema do
       for [name, sql] <-
             rows(
               repo,
-              "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL AND name NOT GLOB 'search_*'"
+              "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL AND name NOT GLOB 'search_*' AND name NOT GLOB 'sqlite_stat*'"
             ),
           name != "schema_migrations",
           into: %{},

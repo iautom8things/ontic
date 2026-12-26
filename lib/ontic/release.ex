@@ -82,8 +82,8 @@ defmodule Ontic.Release do
   end
 
   @doc """
-  The migrations, the foreign key check and the triggers of a SQLite repo that
-  is running with `foreign_keys: :off`. With them on, a migration that builds a
+  The migrations, the foreign key check, the triggers and the planner's counts of
+  a SQLite repo that is running with `foreign_keys: :off`. With them on, a migration that builds a
   table again would delete the rows that point at the old one. `:paths` names
   other migration folders than the repo's own.
   """
@@ -105,6 +105,8 @@ defmodule Ontic.Release do
     end
 
     Triggers.refresh!(repo)
+    {:ok, _} = Ontic.Repo.Pool.count_for_planner(repo)
+    :ok
   end
 
   @doc """
