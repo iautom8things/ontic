@@ -51,7 +51,7 @@ defmodule OnticWeb.PaletteStreamingTest do
     refute has_element?(view, "#palette-searching")
     assert has_element?(view, "#palette-places-0")
 
-    found = [{"Transcripts", [%{label: "Triage PM", path: "/chat/triage-pm?find=poller"}]}]
+    found = [{"Messages", [%{label: "Triage PM", path: "/chat/triage-pm?find=poller"}]}]
 
     html =
       render_component(&PaletteComponents.render/1,
@@ -72,10 +72,10 @@ defmodule OnticWeb.PaletteStreamingTest do
     assert doc
            |> LazyHTML.query("#palette-options h3")
            |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim())) ==
-             ["On this page", "Places", "Threads", "Transcripts", "Actions"]
+             ["On this page", "Places", "Threads", "Messages", "Actions"]
 
     assert doc |> LazyHTML.query("#palette-searching[role=status]") |> LazyHTML.text() =~
-             "Searching transcripts"
+             "Searching messages"
 
     assert Search.snippet("Support triage · Wombat Keeper", "wombat keep") == [
              {"Support triage · ", false},
@@ -108,6 +108,9 @@ defmodule OnticWeb.PaletteStreamingTest do
 
     assert [] = Transcripts.search("po", nil, window: window)
 
+    # More newer sessions than the group once read, none of which said it.
+    for _ <- 1..25, do: session!(s.pm, %{pointer: pointer, started_at: DateTime.utc_now()})
+
     hits = Transcripts.search("poller", session.domain, window: window)
     assert [%{session: %{id: id}, path: path, snippet: snippet}] = hits
     assert id == session.id
@@ -129,6 +132,11 @@ defmodule OnticWeb.PaletteStreamingTest do
 
     assert hits == []
     assert micros < 190_000
+
+    # What it did not finish is counted, so the palette can say so.
+    assert %{hits: [], left: 26} =
+             Transcripts.scan("poller", session.domain, window: slow, deadline_ms: 50)
+
     assert Repo.get!(Ontic.Sessions.Session, session.id)
   end
 end

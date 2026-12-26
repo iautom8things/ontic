@@ -103,8 +103,32 @@ defmodule OnticWeb.ThreadFindTest do
     {:ok, palette, _html} = live(conn, ~p"/instances")
     palette |> element("#palette-form") |> render_change(%{"q" => "needle"})
     render_async(palette)
-    assert has_element?(palette, "#palette-transcripts-0 a[href='/chat/env-pm?find=needle']")
-    assert has_element?(palette, "#palette-transcripts-0 mark", "needle")
+    assert has_element?(palette, "#palette-messages-0 a[href='/chat/env-pm?find=needle']")
+    assert has_element?(palette, "#palette-messages-0 mark", "needle")
+    assert has_element?(palette, "#palette-searched", "last 30 days on this machine")
+
+    # A thread's hit is named by its title, with the agent before what it said.
+    {:ok, thread} = Ontic.Threads.create_standalone(%{title: "Bank file import"})
+    plain = Ontic.Agents.get("plain")
+
+    row!(plain, %{
+      thread_id: thread.id,
+      harness_session_id: hsid,
+      pointer: pointer,
+      started_at: DateTime.utc_now()
+    })
+
+    {:ok, palette, _html} = live(conn, ~p"/instances")
+    palette |> element("#palette-form") |> render_change(%{"q" => "needle"})
+    render_async(palette, 5_000)
+
+    assert has_element?(
+             palette,
+             "#palette-messages-0 a[href='/chat/#{thread.id}?find=needle']",
+             "Bank file import"
+           )
+
+    assert has_element?(palette, "#palette-messages-0", plain.name <> ": ")
 
     {:ok, view, _html} = live(conn, ~p"/chat/env-pm?find=needle")
     render_async(view)

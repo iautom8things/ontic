@@ -46,6 +46,9 @@ config :ontic, Ontic.Repo,
   queue_target: 5_000,
   queue_interval: 10_000
 
+# Cmd K's message search waits for no pause in the typing here.
+config :ontic, :message_search_pause_ms, 0
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :ontic, OnticWeb.Endpoint,

@@ -203,14 +203,14 @@ const checks = [
     await go("/")
     await palette("zebra crossing")
     await wait(1500)
-    must(await rows.filter({hasText: "Approve request"}).count() === 0, "An approval is listed for a search it does not match")
+    must(await rows.filter({hasText: /(Approve|Review) request/}).count() === 0, "An approval is listed for a search it does not match")
   }},
-  {name: "palette finds a message from last week", known: "the search reads only the 20 newest sessions", async run({go, palette, rows}) {
+  {name: "palette finds a message from last week", async run({go, palette, rows}) {
     await go("/")
     await palette("attempt number")
     await until(() => rows.filter({hasText: "attempt number"}).count(), "No match", 3000)
   }},
-  {name: "palette names the thread of a found message", known: "a hit carries the agent's name", async run({go, palette, rows}) {
+  {name: "palette names the thread of a found message", async run({go, palette, rows}) {
     await go("/")
     await palette("matches the bank file")
     const hit = rows.filter({hasText: "bank file"}).first()
