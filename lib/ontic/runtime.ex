@@ -93,12 +93,12 @@ defmodule Ontic.Runtime do
   A `/btw` side chat (`:side_chat`, `Ontic.Runtime.SideChat`) takes the
   conversation it sits beside as `:side_of`: a project or standalone
   thread, or a chat agent's canonical chat (the agent itself). It starts
-  fresh on Claude for that thread's project or the agent's own (none for
-  the chief of staff), on the thread's or the agent's current profile when
-  it runs on Claude, else on a Claude profile installed here in its
-  domain; with none it answers `{:error, :no_claude_profile}` having
-  written nothing. It runs with no harness tools and the reads that write
-  nothing, and its row carries neither `thread_id` nor
+  fresh for that thread's project or the agent's own (none for the chief of
+  staff), on the thread's or the agent's current profile when it runs on
+  Claude, else on a Claude profile installed here in its domain, else on
+  the thread's or the agent's own harness. On Claude it runs with no
+  harness tools, elsewhere in Ask, and always with the reads that write
+  nothing. Its row carries neither `thread_id` nor
   `parent_session_id`. Every lookup of a canonical chat's sessions reads
   `kind: :chat` only, so a side chat beside it is never taken for it.
 
@@ -1229,11 +1229,11 @@ defmodule Ontic.Runtime do
     end
   end
 
-  # A /btw side chat (ontic.runtime.session.req.side_chat) runs on Claude for
-  # the project of what it sits beside, a thread or the agent's canonical
-  # chat: on that one's own profile when it runs on Claude, else on the
-  # first Claude profile installed here in its domain, and with none it
-  # starts nothing. Its row carries neither the thread nor a parent
+  # A /btw side chat (ontic.runtime.session.req.side_chat) runs for the
+  # project of what it sits beside, a thread or the agent's canonical chat:
+  # on that one's own profile when it runs on Claude, else on the first
+  # Claude profile installed here in its domain, since only Claude runs with
+  # its own tools off, and with none where that one runs. Its row carries neither the thread nor a parent
   # session, so nothing that follows a thread's sessions ever finds it.
   defp launch(%Agent{id: agent_id} = agent, :side_chat, opts) do
     case opts[:side_of] do
@@ -1251,28 +1251,23 @@ defmodule Ontic.Runtime do
   defp launch(agent, kind, opts), do: launch(agent, kind, nil, opts)
 
   defp side_chat(agent, picks, project_id, opts) do
-    case side_chat_profile(picks) do
-      {:ok, profile, model} ->
-        project = project_id && Repo.get!(Project, project_id)
+    {harness, profile, model} = side_chat_runs(picks)
+    project = project_id && Repo.get!(Project, project_id)
 
-        opts =
-          opts
-          |> Keyword.drop([:thread_id, :parent_session_id, :resume])
-          |> Keyword.merge(harness: :claude, profile: profile, model: model, project: project)
+    opts =
+      opts
+      |> Keyword.drop([:thread_id, :parent_session_id, :resume])
+      |> Keyword.merge(harness: harness, profile: profile, model: model, project: project)
 
-        launch(agent, :side_chat, nil, opts)
-
-      :error ->
-        {:error, :no_claude_profile}
-    end
+    launch(agent, :side_chat, nil, opts)
   end
 
   # `picks` is a thread or an agent's current version: its harness, profile
   # and model.
-  defp side_chat_profile(%{harness: :claude, profile: profile, model: model}),
-    do: {:ok, profile, model || Models.default_model(:claude)}
+  defp side_chat_runs(%{harness: :claude, profile: profile, model: model}),
+    do: {:claude, profile, model || Models.default_model(:claude)}
 
-  defp side_chat_profile(%{harness: harness, profile: profile}) do
+  defp side_chat_runs(%{harness: harness, profile: profile, model: model}) do
     domain = Domains.domain_of({harness, profile})
 
     Domains.table()
@@ -1281,8 +1276,8 @@ defmodule Ontic.Runtime do
         Ontic.Runtime.Profiles.installed?(:claude, p)
     end)
     |> case do
-      {:claude, profile, _domain} -> {:ok, profile, Models.default_model(:claude)}
-      nil -> :error
+      {:claude, profile, _domain} -> {:claude, profile, Models.default_model(:claude)}
+      nil -> {harness, profile, model || Models.default_model(harness)}
     end
   end
 
@@ -1530,10 +1525,9 @@ defmodule Ontic.Runtime do
   # with nothing to ask the owner, and no mcpd mount.
   defp narrow(:eval, version), do: Ontic.Evals.ToolSet.narrow(version)
 
-  # A /btw side chat runs Claude with none of its own tools and only the
-  # reads that write nothing (`Ontic.Tools.Context.side_chat/1`).
-  defp narrow(:side_chat, version),
-    do: Ontic.Tools.Context.side_chat(%{version | harness: :claude})
+  # A /btw side chat gets only the reads that write nothing
+  # (`Ontic.Tools.Context.side_chat/1`).
+  defp narrow(:side_chat, version), do: Ontic.Tools.Context.side_chat(version)
 
   defp narrow(_kind, version), do: version
 

@@ -478,9 +478,6 @@ defmodule Ontic.Runtime.SideChat do
   defp view(s),
     do: %{thread_id: s.id, status: s.status, error: s.error, failure: s.failure, turns: s.turns}
 
-  defp refusal(:no_claude_profile),
-    do: "Side chats run on Claude, and no Claude profile here works in this chat's domain."
-
   defp refusal({:refused, why}), do: why
   defp refusal(:no_thread), do: "This chat is gone, so there is nothing to ask about."
   defp refusal(_reason), do: "The side chat could not start. Close it and try again."
@@ -488,7 +485,7 @@ defmodule Ontic.Runtime.SideChat do
   # A refusal by a rule names the rule and its way out, with no Diagnose;
   # any other start that failed is a failure, which Diagnose reads.
   defp failure(_s, reason, _error)
-       when reason in [:no_claude_profile, :no_thread] or
+       when reason == :no_thread or
               (is_tuple(reason) and elem(reason, 0) == :refused),
        do: nil
 
