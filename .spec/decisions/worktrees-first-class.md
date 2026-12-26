@@ -18,7 +18,7 @@ The owner works in many git worktrees at once, from terminals, workers and threa
 
 `Ontic.Worktrees.Inventory` reads git's own files (`<common>/HEAD`, `<common>/worktrees/*/HEAD`, `gitdir`, `locked`) with no command and no cache. Only a single project's Worktrees tab asks git for status, through a behaviour that test config stubs, and off the page process.
 
-A thread binds to a worktree at creation only and never moves project. Its sessions carry the worktree as `sessions.cwd`, never as `sessions.worktree`, so `Launch.cwd/2` and the Gate's roots honor it while the own-worktree rule stays a worker's alone. Launch, Gate, Session and `thread.open` are unchanged. One lock per worktree path keeps one live session in it across threads and workers, so the Reaper's cwd scan never reaches a sibling's processes.
+A thread binds to a worktree at creation only and never moves project. Its sessions carry the worktree as `sessions.cwd`, never as `sessions.worktree`, so `Launch.cwd/2` and the Gate's roots honor it while the own-worktree rule stays a worker's alone. Launch, Gate, Session and `thread.open` are unchanged. One lock per worktree path keeps one live session in it across threads and workers, so two sessions never edit the same files at once.
 
 A thread binds only to a worktree Ontic made, a worker's or one the New worktree job made. The Reaper kills every same-user orphan under a session's cwd when the session ends. The owner's main checkout and their terminal worktrees hold their own long-running processes, such as a dev BEAM or a tmux server, so a thread there would kill them. Narrowing the Reaper to orphans the session started would keep those checkouts open to threads, and is left to a Reaper change outside this stage.
 
@@ -31,6 +31,10 @@ Ontic used to leave every worktree in place and to refuse a start whose folder w
 Ontic asks `wt` for a worktree by its path, not by its branch. An agent can switch branches in one, and a detached one has none.
 
 The sweep asks `wt` which worktrees are unused and puts each one away itself, under the lock a session's start takes and after the same live session check. `wt sweep --apply` alone looks for processes once and moves folders after, so a session that started in between would lose its folder, and it cannot see a session that Recovery left idle.
+
+## Changed on 2026-12-26
+
+The Reaper no longer matches by folder in a checkout. There it ends only processes whose environment carries the session's `ONTIC_SESSION`, and their children. The owner's own servers in the same folder keep running. On macOS a leftover that hides its environment, such as a detached /bin/sleep, stays too.
 
 ## Consequences
 

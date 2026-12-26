@@ -14,8 +14,7 @@ defmodule Ontic.Threads.Move do
   (`project.lead_agent_id`), so it gets the project's context and tools,
   and when the project has a repo the thread is bound to a new Ontic
   worktree on `thread/<short id>` (`Ontic.Jobs.WorktreeCreate`), never the
-  main checkout, whose processes the Reaper would kill when a session
-  there ends. The live session then ends, so the next message starts
+  main checkout. The live session then ends, so the next message starts
   there with the handoff. `decline/1` is their no.
   """
   import Ecto.Query, only: [from: 2]

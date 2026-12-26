@@ -168,6 +168,42 @@ defmodule Ontic.Host.RuntimeHostTest do
     assert os_alive?(unmanaged_orphan)
   end
 
+  @tag spec: "ontic.runtime.session.req.end_cleanup"
+  test "cleanup in a thread's worktree ends the session's server and leaves the owner's running",
+       %{seeded: s} do
+    tree = Ontic.TestTmp.dir!("shared-tree")
+    {:ok, thread} = Ontic.Threads.create(s.triage, %{})
+    thread |> Ecto.Changeset.change(worktree: tree) |> Repo.update!()
+
+    File.write!(Path.join(tree, "server.py"), """
+    import os, socket, time
+    os.setsid()
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    time.sleep(120)
+    """)
+
+    # The subshell exits at once, so neither server has a parent or a terminal.
+    server = fn env ->
+      start = "(python3 server.py >/dev/null 2>&1 & echo $!)"
+      {out, 0} = System.cmd("sh", ["-c", start], cd: tree, env: env)
+      out |> String.trim() |> String.to_integer()
+    end
+
+    theirs = server.([{"ONTIC_SESSION", nil}])
+    on_exit(fn -> System.cmd("kill", ["-9", to_string(theirs)], stderr_to_stdout: true) end)
+
+    id = Ecto.UUID.generate()
+    own = server.([{"ONTIC_SESSION", id}])
+    assert eventually(fn -> os_alive?(theirs) and os_alive?(own) end)
+
+    assert Enum.map(Reaper.leftovers(id, tree, nil), & &1.pid) == [own]
+    assert Enum.map(Reaper.reap(id, tree), & &1.pid) == [own]
+    assert eventually(fn -> not os_alive?(own) end)
+    assert os_alive?(theirs)
+  end
+
   @tag spec: "ontic.helpers.own_workdir"
   @tag spec: "ontic.runtime.session.req.project_threads"
   @tag spec: "ontic.runtime.session.req.end_cleanup"

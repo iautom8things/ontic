@@ -13,17 +13,14 @@ defmodule Ontic.Runtime.Reaper do
       macOS hides the environment of SIP-protected binaries such as
       /bin/zsh, /bin/sh and /bin/sleep, even for the user's own processes
       (S0e), so this alone misses them.
-    * the cwd: an orphan (parent pid 1) of the same user whose cwd is a
-      managed Ontic state directory or registered Ontic worktree, from one
-      `lsof -d cwd` call on macOS (procfs on Linux). Outside managed
-      directories and registered Ontic worktrees, cwd reaping is disabled on
-      both macOS and Linux so resuming an external session in a user's own
-      repo checkout never reaps unrelated user daemons/watchers/LSPs;
-      cleanup relies on `ONTIC_SESSION` env matching instead. An orphan
-      whose environment names another session is left alone. The owner's own
-      shells have a terminal as their parent, so they never match.
+    * the cwd: an orphan (parent pid 1) of the same user whose cwd is in
+      Ontic's own state directory, from one `lsof -d cwd` call on macOS
+      (procfs on Linux). An orphan whose environment names another session is
+      left alone. A checkout is a folder the owner works in too, so there only
+      the environment counts, and a server they started in the same folder
+      keeps running. On macOS a leftover that hides its environment stays too.
 
-  Linux limits cwd matches to terminal-free orphans in managed state directories.
+  Linux limits cwd matches to orphans with no terminal.
   It reads procfs directly and rechecks the start time before signaling.
 
   The idle check also matches descendants that left the harness group. It
@@ -154,39 +151,12 @@ defmodule Ontic.Runtime.Reaper do
       ) ->
         cwd
 
-      registered_worktree?(cwd, resolved) ->
-        cwd
-
       true ->
         nil
     end
   end
 
   defp managed_cwd(_), do: nil
-
-  defp registered_worktree?(cwd, resolved) do
-    candidates = Enum.uniq([cwd, Path.expand(cwd), resolved])
-
-    case Ontic.Env.get(__MODULE__, [])[:managed_worktrees] do
-      list when is_list(list) ->
-        roots = Enum.map(list, &realpath/1)
-        Enum.any?(roots, &(resolved == &1 or String.starts_with?(resolved, &1 <> "/")))
-
-      _ ->
-        if Process.whereis(Ontic.Repo) != nil do
-          try do
-            made = Ontic.Worktrees.ontic_made(candidates)
-            Enum.any?(candidates, &MapSet.member?(made, &1))
-          rescue
-            _ -> false
-          catch
-            :exit, _ -> false
-          end
-        else
-          false
-        end
-    end
-  end
 
   defp scan({procs, envs, dirs}, session_id, cwd, group, harness, _os \\ elem(:os.type(), 1)) do
     cwd = managed_cwd(cwd)
