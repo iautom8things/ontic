@@ -712,7 +712,7 @@ defmodule Ontic.Attention do
 
   defp hold_rows(holds, cards, who) do
     by_ref = for %{"client" => "ontic", "hold" => ref} = card <- cards, into: %{}, do: {ref, card}
-    paths = question_paths(holds)
+    paths = thread_paths(holds)
 
     for hold <- holds do
       card = by_ref[hold.ref]
@@ -826,16 +826,11 @@ defmodule Ontic.Attention do
 
   defp extra_hold_data(_hold), do: %{}
 
-  # The thread each question, decision ask, or routine proposal's session belongs to:
+  # The thread each hold's session belongs to:
   # /chat/<thread id> for a project thread's chat, /chat/<slug> for another
   # chat agent, /chat/<ticket> for a worker, /chat/<id> for a helper.
-  defp question_paths(holds) do
-    ids =
-      for %Hold{kind: kind, session_id: id} <- holds,
-          kind in [:question, :decision_ask, :routine_proposal],
-          is_binary(id),
-          uniq: true,
-          do: id
+  defp thread_paths(holds) do
+    ids = for %Hold{session_id: id} <- holds, is_binary(id), uniq: true, do: id
 
     if ids == [] do
       %{}

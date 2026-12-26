@@ -42,7 +42,8 @@ defmodule Ontic.Fleet.Remote do
   @decide_ms to_timeout(second: 5)
   @worker_operate_ms to_timeout(second: 35)
 
-  @kinds ~w(draft tool_hold ask question field_change cross_domain card report digest
+  @kinds ~w(draft tool_hold ask question decision_ask routine_proposal field_change
+            cross_domain card report digest
             conflict proposal agent_changed note handover bw slack quota
             update_approval update_failed)a
   @groups Keyword.keys(Row.groups())
@@ -65,7 +66,8 @@ defmodule Ontic.Fleet.Remote do
 
   # The kinds whose object draws the peer's detail; without it their
   # decisions stay off.
-  @detailed ~w(ask cross_domain tool_hold field_change draft card question update_approval)a
+  @detailed ~w(ask cross_domain tool_hold field_change draft card question decision_ask
+               routine_proposal update_approval other)a
 
   # The decisions a peer takes for each kind of row.
   @decisions %{
@@ -76,6 +78,8 @@ defmodule Ontic.Fleet.Remote do
     draft: ~w(approve deny),
     card: ~w(approve deny),
     question: ~w(answer dismiss),
+    decision_ask: ~w(decide dismiss),
+    routine_proposal: ~w(approve deny),
     report: ~w(thumbs_up),
     digest: ~w(thumbs_up),
     proposal: ~w(approve),
@@ -148,12 +152,13 @@ defmodule Ontic.Fleet.Remote do
   The decisions a peer's row offers now: none of Mark handled, Settle and
   Restore from a peer whose snapshot does not say `home_actions`, Restore
   only on a change it undoes, and only Deny on a row that came without
-  the detail its decisions need.
+  the detail its decisions need. A routine without its detail offers none,
+  since a machine that sends none takes no answer to it.
   """
   @spec offered(Row.t()) :: [String.t()]
   def offered(%Row{kind: kind, data: data}) do
     for decision <- decisions(kind),
-        not data.blind? or decision == "deny",
+        not data.blind? or (decision == "deny" and kind != :routine_proposal),
         kind != :cross_domain or decision != "allow_session" or
           data.hold.payload["crosses_project"] == false,
         kind != :ask or decision != "allow_session" or
@@ -204,20 +209,24 @@ defmodule Ontic.Fleet.Remote do
   from an older snapshot (ontic.attention.remote_home_actions). Only a
   row whose decision a peer takes keeps its one-tap action, and a row of
   a kind that needs its detail but came without it (`blind?`) takes none.
+  `thread` is the thread it came from there (`slug`, `name` and the `path`
+  that opens it here), or nil. A hold of a kind this build does not know shows
+  as `:other`, with no decision, so what waits is never hidden.
   """
   @spec rows([map()]) :: [Row.t()]
   def rows(peers \\ Store.list()) do
     for {peer, snapshot} <- with_snapshot(peers),
         marks = agent_marks(snapshot),
+        threads = threads(snapshot),
         item <- List.wrap(snapshot["waiting"]),
-        row = row(peer, item, marks),
+        row = row(peer, item, marks, threads),
         do: row
   end
 
-  defp row(peer, %{"id" => id, "kind" => kind, "group" => group} = item, marks)
+  defp row(peer, %{"id" => id, "kind" => _, "group" => group} = item, marks, threads)
        when is_binary(id) do
-    with kind when kind != nil <- atom(kind, @kinds),
-         group when group != nil <- atom(group, @groups) do
+    with kind when kind != nil <- row_kind(item),
+         group when group != nil <- atom(group, @groups) || if(kind == :other, do: :decide) do
       action = atom(item["action"], [:approve, :thumbs_up])
       detail = detail(kind, item["detail"])
 
@@ -242,6 +251,7 @@ defmodule Ontic.Fleet.Remote do
             instance: peer.name,
             remote_id: id,
             session_id: string(item["session_id"]),
+            thread: thread(peer, item, threads),
             down: down?(peer),
             domain: domain(peer, item),
             mcpd?: mcpd_cards?(peer),
@@ -255,7 +265,40 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
-  defp row(_peer, _item, _marks), do: nil
+  defp row(_peer, _item, _marks, _threads), do: nil
+
+  defp row_kind(%{"kind" => kind} = item),
+    do: atom(kind, @kinds) || if(match?(%{"detail" => %{"hold" => %{}}}, item), do: :other)
+
+  # The snapshot's threads by slug, and the slug of each one's session.
+  defp threads(snapshot) do
+    workers = workers_by_ref(snapshot)
+    agents = for %{"slug" => slug} = a <- List.wrap(snapshot["agents"]), is_binary(slug), do: a
+
+    %{
+      names:
+        Map.new(agents, fn %{"slug" => slug} = a ->
+          {slug, present(workers[slug]["title"]) || present(a["name"]) || slug}
+        end),
+      sessions:
+        for(
+          %{"session_id" => id} = a when is_binary(id) <- agents,
+          into: %{},
+          do: {id, a["slug"]}
+        )
+    }
+  end
+
+  defp thread(peer, item, threads) do
+    slug =
+      present(item["thread"]) || threads.sessions[item["session_id"]] ||
+        present(chat_slug(item["detail"]))
+
+    if slug, do: %{slug: slug, name: threads.names[slug], path: thread_path(peer.name, slug)}
+  end
+
+  defp chat_slug(%{"chat_slug" => slug}), do: slug
+  defp chat_slug(_detail), do: nil
 
   # The peer's detail as the objects read it: a %Hold{} for a hold, plus a
   # sign-off view for a draft, or the card map. Anything malformed reads
@@ -269,7 +312,15 @@ defmodule Ontic.Fleet.Remote do
   end
 
   defp detail(kind, %{"hold" => hold})
-       when kind in [:ask, :cross_domain, :tool_hold, :field_change, :question] do
+       when kind in [
+              :ask,
+              :cross_domain,
+              :tool_hold,
+              :field_change,
+              :question,
+              :decision_ask,
+              :routine_proposal
+            ] do
     case hold(hold) do
       %Hold{} = hold -> %{hold: hold}
       nil -> %{}
@@ -467,7 +518,8 @@ defmodule Ontic.Fleet.Remote do
   defp open?(%{"open" => open}, _slug, _presence, _worker), do: open == true
   defp open?(_older, _slug, presence, _worker), do: presence != :off
 
-  # Several threads can carry one name, so an item goes to the agent whose
+  # An item goes to the thread it names. One from an older release names none.
+  # Several threads can carry one name, so that goes to the agent whose
   # session it came from, and by name only to an agent alone with that name.
   defp waiting_by_agent(snapshot) do
     agents = for %{"slug" => slug} = a <- List.wrap(snapshot["agents"]), is_binary(slug), do: a
@@ -480,8 +532,14 @@ defmodule Ontic.Fleet.Remote do
           into: %{},
           do: {name, slug}
 
+    slugs = MapSet.new(agents, & &1["slug"])
+
     for item <- List.wrap(snapshot["waiting"]),
-        slug = by_session[item["session_id"]] || by_name[item["who"]],
+        slug =
+          if(item["thread"] in slugs,
+            do: item["thread"],
+            else: by_session[item["session_id"]] || by_name[item["who"]]
+          ),
         reduce: %{},
         do: (acc -> Map.update(acc, slug, 1, &(&1 + 1)))
   end
@@ -1163,8 +1221,9 @@ defmodule Ontic.Fleet.Remote do
   `instance`: `POST /peer/v1/operator/approvals/:kind/:id` with a fresh
   idempotency key, within 5 seconds and never retried. `opts`: `:scope`,
   `:note`, `:confirm` (the short name a high-risk card asks for),
-  `:digest` (of the detail the owner saw, which the peer checks) and
-  `:domain` (a board proposal's).
+  `:digest` (of the detail the owner saw, which the peer checks),
+  `:domain` (a board proposal's), `:answers` (a question's), `:choice` (a
+  decision ask's) and `:run_now` (a proposed command's).
 
   Answers `{:ok, outcome}` (`"decided"`, or `"already"` when the peer had
   settled it), or `{:error, reason}`: `:offline`, `:timeout`, `:updating`
@@ -1185,7 +1244,9 @@ defmodule Ontic.Fleet.Remote do
         "confirm_run_free" => if(opts[:decision] == "restore", do: true),
         "digest" => opts[:digest],
         "domain" => opts[:domain] && to_string(opts[:domain]),
-        "answers" => opts[:answers]
+        "answers" => opts[:answers],
+        "choice" => opts[:choice],
+        "run_now" => opts[:run_now]
       }
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 

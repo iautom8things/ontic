@@ -33,7 +33,8 @@ defmodule OnticWeb.QuickAct do
 
   # What the chief's count offers from another machine: the kinds decided
   # with a tap. Home lists the rest.
-  @peer_kinds ~w(ask tool_hold cross_domain field_change draft)a
+  @peer_kinds ~w(ask tool_hold cross_domain field_change draft question decision_ask
+                 routine_proposal other)a
 
   @closed %{rows: nil, items: [], more: 0, at: nil, names: %{}, note: "", sent: %{}, done: []}
 
@@ -147,9 +148,13 @@ defmodule OnticWeb.QuickAct do
     end
   end
 
+  defp offered?("note", _params, %{row: %Row{kind: kind}}), do: kind == :decision_ask
+
   defp offered?(event, params, %{row: %Row{} = row}) do
     params["row"] == row.id and
       case event do
+        "att_decide" -> "decide" in Remote.offered(row) and option?(row.data.hold, params)
+        "att_answer" -> "answer" in Remote.offered(row)
         "att_name" -> true
         "att_remote" -> params["decision"] in Remote.offered(row)
         "att_approve" -> "approve" in Remote.offered(row)
@@ -178,13 +183,16 @@ defmodule OnticWeb.QuickAct do
 
   defp offered?("answer_decision_ask", params, %{
          entry: %{hold: %Hold{kind: :decision_ask} = hold}
-       }) do
-    options = ThreadTrustComponents.normalize_decision_options(hold.payload["options"] || [])
-    params["id"] == hold.id and Enum.any?(options, &(&1.label == params["choice"]))
-  end
+       }),
+       do: params["id"] == hold.id and option?(hold, params)
 
   defp offered?(event, params, %{entry: %{hold: %Hold{id: id, kind: kind}}}),
     do: (params["id"] || params["hold"]) == id and event in actions(kind)
+
+  defp option?(%Hold{payload: payload}, params) do
+    options = ThreadTrustComponents.normalize_decision_options(payload["options"])
+    Enum.any?(options, &(&1.label == params["choice"]))
+  end
 
   defp actions(:decision_ask), do: ~w(deny_hold)
   defp actions(:routine_proposal), do: ~w(approve_hold deny_hold)
@@ -201,7 +209,17 @@ defmodule OnticWeb.QuickAct do
   defp act("att_remote", %{"decision" => decision}, item, socket),
     do: send_peer(socket, item, decision)
 
-  defp act("att_approve", _params, item, socket), do: send_peer(socket, item, "approve")
+  defp act("att_approve", params, item, socket),
+    do: send_peer(socket, item, "approve", ObjectComponents.approval_opts(params))
+
+  defp act("att_decide", %{"choice" => choice}, item, socket),
+    do: send_peer(socket, item, "decide", choice: choice, note: socket.assigns.note)
+
+  defp act("att_answer", params, %{row: %{data: %{hold: hold}}} = item, socket) do
+    answers = ObjectComponents.question_answers(hold, params["answers"])
+    send_peer(socket, item, "answer", answers: answers)
+  end
+
   defp act("att_deny", _params, %{row: _} = item, socket), do: send_peer(socket, item, "deny")
 
   # The card they read goes with the tap, never a newer one: mcpd refuses a
@@ -339,11 +357,13 @@ defmodule OnticWeb.QuickAct do
     reload(socket)
   end
 
-  defp send_peer(socket, %{id: id, row: %Row{kind: kind, data: data}}, decision) do
+  defp send_peer(socket, %{id: id, row: %Row{kind: kind, data: data}}, decision, answer \\ []) do
     if data.down or socket.assigns.sent[id] == :sending do
       socket
     else
-      opts = [decision: decision, confirm: socket.assigns.names[id], digest: data.digest]
+      opts =
+        [decision: decision, confirm: socket.assigns.names[id], digest: data.digest] ++ answer
+
       target = {kind, data.remote_id}
 
       socket
@@ -401,7 +421,7 @@ defmodule OnticWeb.QuickAct do
     peer =
       for %Row{kind: kind, data: data} = row <- peer,
           kind in @peer_kinds and Remote.in_focus?(data.domain, focus),
-          do: peer_item(row, Remote.thread_path(data.instance))
+          do: peer_item(row, data.thread[:path] || Remote.thread_path(data.instance))
 
     items = hold_items(holds) ++ peer
     {items, max(Shell.waiting(state, focus) - length(items), 0)}
@@ -493,22 +513,29 @@ defmodule OnticWeb.QuickAct do
       nil ->
         {[], 0}
 
-      %{instance: instance, session_id: session, name: name, path: path} ->
+      %{instance: instance, slug: slug, session_id: session, name: name, path: path} ->
         rows = for %Row{data: %{instance: ^instance}} = row <- Remote.rows(), do: row
         listed = for %{instance: ^instance, session_id: id} when is_binary(id) <- agents, do: id
 
         items =
-          for %Row{data: %{session_id: id}} = row when is_binary(id) <- rows,
-              id == session,
+          for %Row{data: data} = row <- rows,
+              data.thread[:slug] == slug or (is_binary(session) and data.session_id == session),
               do: peer_item(row, path)
 
-        more = Enum.count(rows, &(&1.who[:name] == name and &1.data.session_id not in listed))
+        more =
+          Enum.count(
+            rows,
+            &(&1.who[:name] == name and &1.data.thread == nil and
+                &1.data.session_id not in listed)
+          )
+
         {items, more}
     end
   end
 
   defp peer_item(%Row{} = row, path) do
-    name = row.who[:name] || row.data.instance
+    name = row.data.thread[:name] || row.who[:name] || row.data.instance
+    row = put_in(row.data.thread, nil)
     %{id: row.id, row: row, name: name, mark: row.who[:pick], path: path}
   end
 
@@ -630,7 +657,7 @@ defmodule OnticWeb.QuickAct do
             events_to={@myself}
           />
           <.form
-            :if={match?(%{entry: %{hold: %{kind: :decision_ask}}}, @item)}
+            :if={decision?(@item)}
             for={%{}}
             id={@id <> "-note-form"}
             phx-change="note"
@@ -665,6 +692,10 @@ defmodule OnticWeb.QuickAct do
     </div>
     """
   end
+
+  defp decision?(%{entry: %{hold: %{kind: kind}}}), do: kind == :decision_ask
+  defp decision?(%{row: row}), do: row.kind == :decision_ask and "decide" in Remote.offered(row)
+  defp decision?(_none), do: false
 
   defp draft_row(%{hold: hold}), do: Row.dom_id(["hold", hold.ref])
 end

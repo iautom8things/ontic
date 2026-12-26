@@ -117,6 +117,16 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     # What stays of the finished ones is the newest.
     finished_kept = for "bw-" <> n <- kept, String.to_integer(n) <= 300, do: String.to_integer(n)
     assert finished_kept == Enum.to_list(1..length(finished_kept))
+
+    # Items too large together lose the largest detail, never the item.
+    large = &%{"id" => &1, "detail" => %{"script" => String.duplicate("s", &2)}, "digest" => "d"}
+    items = [large.("a", 200_000), large.("b", 100_000)]
+
+    fitted =
+      ReadController.fit(%{snapshot | "waiting" => items, "workers" => []}, Peer.snapshot_max())
+
+    assert [%{"id" => "a", "detail" => nil, "digest" => nil}, %{"id" => "b", "digest" => "d"}] =
+             fitted["waiting"]
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
@@ -300,6 +310,14 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
     pid = stream.pid
     for _ <- 1..3, do: Attention.broadcast()
+    assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+    refute_received {:flush_timer, _, _, _}
+
+    # A hold that opens says so only through the ledger.
+    send(pid, {:ledger_changed, %{tables: ["look_versions"], project_ids: []}})
+    send(pid, {:ledger_changed, %{tables: ["holds", "pending_items"], project_ids: []}})
     assert_receive {:flush_timer, ^pid, :peer_flush, 200}
     send(pid, :peer_flush)
     assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
