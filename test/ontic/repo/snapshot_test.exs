@@ -82,7 +82,8 @@ defmodule Ontic.Repo.SnapshotTest do
   test "a failed snapshot leaves what was there and no partial file", %{path: path, dir: dir} do
     copy = Path.join(dir, "copy.db")
     File.write!(copy, "yesterday")
-    before = File.ls!(dir)
+    # The test's own database may still be opening, with a journal beside it.
+    copies = fn -> Enum.filter(File.ls!(dir), &String.starts_with?(&1, "copy")) end
 
     text = Path.join(Ontic.TestTmp.dir!("text"), "ontic.db")
     File.write!(text, String.duplicate("not a database", 100))
@@ -90,7 +91,8 @@ defmodule Ontic.Repo.SnapshotTest do
     for {from, why} <- [{text, "not a database"}, {text <> ".gone", "cannot open"}] do
       assert {:error, message} = Snapshot.take(from, copy)
       assert message =~ why
-      assert File.ls!(dir) == before
+      assert copies.() == ["copy.db"]
+      assert File.read!(copy) == "yesterday"
     end
 
     # A row that points at a missing one, which SQLite lets a repo without
@@ -115,7 +117,7 @@ defmodule Ontic.Repo.SnapshotTest do
     assert {:error, message} = Snapshot.take(path, copy)
     assert message =~ "thread_group_members"
     assert File.read!(copy) == "yesterday"
-    assert File.ls!(dir) |> Enum.filter(&(&1 =~ "partial")) == []
+    assert copies.() == ["copy.db"]
 
     assert {:error, message} = Snapshot.take(path, Path.join(dir, "no/folder.db"))
     assert message =~ "no such file"
