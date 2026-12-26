@@ -2,17 +2,19 @@
 
 The owner wants some prompts to go out on their own: a weekday morning brief, a Friday digest, a daily sweep of errors and open pull requests. Before this subject the only clock in Ontic belonged to agents. A watch wakes a session the agent asked to check back on, and a PR watch wakes it when GitHub changes. Neither lets them write a prompt once and have it sent every weekday at 08:30.
 
-A routine is that prompt. They name it, picks one of their chat agents, picks a cadence and says where it lands: one thread named after the routine, reused by every run, or the agent's main chat. Ontic sends it on the wall clock of this Mac, so 08:30 stays 08:30 across a daylight saving change. The cadence is a five-field cron expression and nothing else; the page reads it back as Daily, Weekdays, Weekly, Hourly or Custom. A routine runs at most once an hour, so a typo can't burn a quota.
+A routine is that prompt. They name it, picks one of their chat agents, picks a cadence and says where it lands: one thread named after the routine, reused by every run, or the agent's main chat. Ontic sends it on the wall clock of this Mac, so 08:30 stays 08:30 across a daylight saving change. The cadence is a five-field cron expression and nothing else; the page reads it back as Daily, Weekdays, Weekly, Hourly or Custom. A routine runs at most once every 5 minutes, so a typo can't burn a quota.
 
-The prompt reaches the agent as the owner's own words. The inbox header says it is their routine, sent on schedule or run by hand, and never "Not from the owner". The name and prompt are screened for secrets at save. The domain rule is asked at save, where a refusal shows in the sheet, and again at every run, where a refusal records a skipped run naming the rule. Version 1 has no agent tool: only the owner writes routines.
+The prompt reaches the agent as the owner's own words. The inbox header says it is their routine, sent on schedule or run by hand, and never "Not from the owner". The name and prompt are screened for secrets at save. The domain rule is asked at save, where a refusal shows in the sheet, and again at every run, where a refusal records a skipped run naming the rule. An agent can propose a routine, which waits for the owner's approval unless its instructions let it start routines on its own.
 
-Out of scope: agent tools that create routines, and a distinct header for a routine's message in the thread stream.
+A routine can also run a script with no agent and no tokens. Those are command routines, with tables and rules of their own in ontic.command_routines. Both stand on /schedules and share the cadence and the way to a thread.
+
+Out of scope: a distinct header for a routine's message in the thread stream.
 
 ```spec-meta
 id: ontic.schedules
 kind: module
 status: draft
-summary: "Ontic.Schedules keeps the owner's routines in the unaudited schedules and schedule_runs tables: a name, a prompt, a chat agent, a five-field cron expression read on this Mac's wall clock by Ontic.Schedules.Cadence (DST-safe, at most once an hour), and delivery into the routine's own thread or the agent's main chat. One Ontic.Jobs.ScheduleTick on the watches queue waits per enabled routine; a slot runs once (a partial unique index per scheduled slot), moves the routine to its next slot in the same transaction, and reaches the agent through Ontic.Watches.Deliver.to_target/4 under the message id sched-<run id>, stamped as the owner's routine. Saves screen the name and prompt for secrets and ask the domain rule; runs ask it again and record a skipped run when it refuses. Delete only marks deleted_at so Undo restores it, and Reconcile prunes it a day later. At boot a slot missed by two hours or less runs once and an older one records one skipped run. The page can stop any agent watch or PR watch by id, and reads Ontic's own nightly work from the running crontab."
+summary: "Ontic.Schedules keeps the owner's routines in the unaudited schedules and schedule_runs tables: a name, a prompt, a chat agent, a five-field cron expression read on this Mac's wall clock by Ontic.Schedules.Cadence (DST-safe, at most once every 5 minutes), and delivery into the routine's own thread or the agent's main chat. One Ontic.Jobs.ScheduleTick on the watches queue waits per enabled routine; a slot runs once (a partial unique index per scheduled slot), moves the routine to its next slot in the same transaction, and reaches the agent through Ontic.Watches.Deliver.to_target/4 under the message id sched-<run id>, stamped as the owner's routine. Saves screen the name and prompt for secrets and ask the domain rule; runs ask it again and record a skipped run when it refuses. Delete only marks deleted_at so Undo restores it, and Reconcile prunes it a day later. At boot a slot missed by two hours or less runs once and an older one records one skipped run. The page can stop any agent watch or PR watch by id, and reads Ontic's own nightly work from the running crontab."
 surface:
   - lib/ontic/schedules.ex
   - lib/ontic/schedules/schedule.ex
@@ -27,6 +29,7 @@ surface:
   - lib/ontic/pr_watcher.ex
 decisions:
   - ontic.decision.routines_wall_clock
+  - ontic.decision.command_routines
   - ontic.decision.test_tiers
 ```
 
