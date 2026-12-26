@@ -38,7 +38,7 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-options a[href='/look']", "Look")
     refute has_element?(view, "#palette-actions", "Change the look")
     assert has_element?(view, "#palette-actions button", "Flip the theme")
-    refute has_element?(view, "#palette-approve")
+    refute has_element?(view, "#palette-review")
 
     assert %{projects: [%{name: "Support triage"} | _]} = Search.search("trage", [])
 
@@ -80,11 +80,11 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-missing #palette-retry", "Retry")
     assert has_element?(view, "#palette-places-0")
     assert has_element?(view, "#palette-actions a", "Start a worker")
-    refute has_element?(view, "#palette-approve")
+    refute has_element?(view, "#palette-review")
   end
 
   @tag spec: "ontic.web.shell.req.palette"
-  test "approving a tool sign-off updates the hold and shows no Undo", %{conn: conn} do
+  test "a sign-off in the palette opens its card and decides nothing", %{conn: conn} do
     %{pm: pm, triage: project} = ToolsHelpers.seed!()
     session = ToolsHelpers.session!(pm)
 
@@ -118,30 +118,23 @@ defmodule OnticWeb.PaletteTest do
 
     {:ok, view, _html} = live(conn, ~p"/instances")
 
-    assert has_element?(view, "#palette-approve button", "Approve request from Triage PM")
+    # Hidden until the .Palette hook sees its verb or its title typed.
+    assert has_element?(view, "#palette-review[hidden] button", "Review request from Triage PM")
 
     {hold, _target} =
       Enum.find(holds, fn {_hold, target} ->
-        has_element?(view, "#palette-approve button", target)
+        has_element?(view, "#palette-review button", target)
       end)
 
-    [{other, other_target}] = List.keydelete(holds, hold, 0)
-    search_palette(view, "zzqx")
-    assert has_element?(view, "#palette-approve[aria-selected=false]")
-    refute has_element?(view, "#palette-options [aria-selected=true]")
-    refute has_element?(view, "#palette-query[aria-activedescendant]")
+    render_click(view, "palette-review", %{"row" => "hold-no-longer-waiting"})
+    assert has_element?(view, "#toast-info", "no longer waiting")
 
-    render_click(view, "palette-approve", %{"row" => "hold-no-longer-waiting"})
-    assert Holds.get(hold.id).status == :pending
+    path = "/?" <> URI.encode_query(item: hold.ref)
 
-    view |> element("#palette-approve button") |> render_click()
-    assert Holds.get(hold.id).status == :approved
-    assert Holds.get(other.id).status == :pending
-    assert has_element?(view, "#toast-info", "Approved.")
-    refute has_element?(view, "#toast-info-undo")
+    assert {:error, {:live_redirect, %{to: ^path}}} =
+             view |> element("#palette-review button") |> render_click()
 
-    {:ok, view, _html} = live(conn, ~p"/instances")
-    assert has_element?(view, "#palette-approve button", other_target)
+    for {hold, _target} <- holds, do: assert(Holds.get(hold.id).status == :pending)
   end
 
   @tag spec: [

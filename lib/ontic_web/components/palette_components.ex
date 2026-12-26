@@ -4,7 +4,7 @@ defmodule OnticWeb.PaletteComponents do
 
   require Logger
 
-  alias Ontic.{Attention, HostCatalog, Holds, Repos, Search, Workers}
+  alias Ontic.{Attention, HostCatalog, Repos, Search, Workers}
   alias Ontic.Search.Transcripts
   alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Fleet.Store
@@ -180,103 +180,28 @@ defmodule OnticWeb.PaletteComponents do
     end
   end
 
-  defp handle_palette("palette-approve", %{"row" => id}, socket, _search) do
-    signoff = Attention.row(socket.assigns.attention, id)
+  # Search only ever opens a sign-off's card. It decides nothing itself: a row
+  # they reach with Down and Enter says too little to approve a call on.
+  defp handle_palette("palette-review", %{"row" => id}, socket, _search) do
+    case Attention.row(socket.assigns.attention, id) do
+      %{group: :sign_off} = row ->
+        path = card_path(row)
 
-    socket =
-      case signoff do
-        row when row == nil or row.group != :sign_off ->
-          put_flash(socket, :info, "That sign-off is no longer waiting.")
+        if socket.assigns.nav_active == :home,
+          do: {:halt, push_patch(socket, to: path)},
+          else: {:halt, push_navigate(socket, to: path)}
 
-        %{source: :peer, id: id, data: %{down: down, high?: high}} when down or high ->
-          path = Nav.place(:home).path <> "#object-" <> id
-
-          if socket.assigns.nav_active == :home,
-            do: push_patch(socket, to: path),
-            else: push_navigate(socket, to: path)
-
-        %{source: :peer, data: data} = row ->
-          remote_approve(socket, row, data.instance)
-
-        %{id: id, data: %{card: %{"risk" => "high"}} = data} ->
-          path =
-            case data[:hold] do
-              %{ref: ref} -> Nav.place(:home).path <> "?" <> URI.encode_query(item: ref)
-              nil -> Nav.place(:home).path <> "#object-" <> id
-            end
-
-          if socket.assigns.nav_active == :home,
-            do: push_patch(socket, to: path),
-            else: push_navigate(socket, to: path)
-
-        row ->
-          id = socket.assigns.current_scope.user.id
-
-          case approve(row, "ontic-user-#{id}") do
-            {:ok, _result} ->
-              Attention.broadcast()
-              put_flash(socket, :info, "Approved.")
-
-            {:error, reason} ->
-              Logger.warning("Palette approval failed: #{inspect(reason)}")
-
-              put_flash(
-                socket,
-                :error,
-                "Could not approve the sign-off. Open it on Home to try again."
-              )
-          end
-      end
-
-    {:halt, socket}
+      _settled ->
+        {:halt, put_flash(socket, :info, "That sign-off is no longer waiting.")}
+    end
   end
 
   defp handle_palette(_event, _params, socket, _search), do: {:cont, socket}
 
-  # A sign-off on another machine goes there; a machine that does not
-  # answer leaves it as it was.
-  defp remote_approve(%{assigns: %{home_on: true}} = socket, row, _instance),
-    do: OnticWeb.ThreadLive.Home.approve_remote(socket, row)
+  defp card_path(%{source: source, data: %{hold: %{ref: ref}}}) when source != :peer,
+    do: Nav.place(:home).path <> "?" <> URI.encode_query(item: ref)
 
-  defp remote_approve(socket, row, instance) do
-    case Ontic.Fleet.Remote.decide_approval(
-           instance,
-           {row.kind, row.data.remote_id},
-           decision: "approve",
-           digest: row.data.digest
-         ) do
-      {:ok, "already"} ->
-        put_flash(socket, :info, "Already settled on #{instance}. Nothing changed.")
-
-      {:ok, _decided} ->
-        put_flash(socket, :info, "Approved on #{instance}.")
-
-      {:error, :updating} ->
-        put_flash(
-          socket,
-          :error,
-          "#{instance} is updating to a newer release. Try again in a minute."
-        )
-
-      {:error, reason} ->
-        Logger.warning("Palette approval on #{instance} failed: #{inspect(reason)}")
-
-        put_flash(
-          socket,
-          :error,
-          "#{instance} did not take the approval, so nothing changed. Open it on Home to try again."
-        )
-    end
-  end
-
-  defp approve(%{kind: :draft, data: %{hold: hold, card: card}}, actor),
-    do: Attention.approve_draft(hold.ref, actor, card)
-
-  defp approve(%{kind: :card, data: %{card: card}}, actor),
-    do: Attention.approve_card(card, actor)
-
-  defp approve(%{kind: :tool_hold, data: %{hold: hold}}, _actor),
-    do: Holds.approve(:owner, hold.ref)
+  defp card_path(%{id: id}), do: Nav.place(:home).path <> "#object-" <> id
 
   defp palette_async({:palette_search, task}, {:ok, {query, result}}, socket) do
     send_update(__MODULE__, id: "palette-content", group: {query, task, result})
@@ -1122,19 +1047,22 @@ defmodule OnticWeb.PaletteComponents do
             const q = this.text().toLowerCase()
             const places = this.el.querySelector("#palette-places")
             const actions = [...this.el.querySelectorAll("#palette-here, #palette-actions")]
+            // A sign-off shows only when they type its verb or its title.
+            const review = q !== "" && ["approve", ...actions.flatMap(section =>
+              [...section.querySelectorAll("#palette-review")].map(words))].some(text => text.startsWith(q))
             const keep = (section, hit) => {
               let any = false
               for (const row of section?.querySelectorAll("[data-palette-row]") || []) {
-                row.hidden = q !== "" && !hit(words(row), row)
+                row.hidden = row.id === "palette-review" ? !review : q !== "" && !hit(words(row))
                 any = any || !row.hidden
               }
               if (section) section.hidden = !any
               return any
             }
             keep(places, label => label.includes(q))
-            // A sign-off names an agent and a command, so only its verb finds it.
-            for (const section of actions)
-              keep(section, (label, row) => row.id === "palette-approve" ? label.startsWith(q) : (" " + label).includes(" " + q))
+            for (const section of actions) keep(section, label => (" " + label).includes(" " + q))
+            const none = this.el.querySelector("#palette-no-results")
+            if (none) none.hidden = !!this.el.querySelector("#palette-review:not([hidden])")
             this.filterRailThreads(q)
             // An action they named leads, unless something is called just that.
             const named = q !== "" && [...this.el.querySelectorAll("[data-palette-row]")]
@@ -1221,7 +1149,7 @@ defmodule OnticWeb.PaletteComponents do
             // still load, and never a sign-off.
             const waiting = text !== "" && this.synced() && this.el.hasAttribute("data-query") &&
               this.el.querySelector("#palette-searching") && !this.el.dataset.named
-            this.mark(pick || rows.find(row => row.id !== "palette-approve" && (!waiting || row.closest(LOCAL))))
+            this.mark(pick || rows.find(row => row.id !== "palette-review" && (!waiting || row.closest(LOCAL))))
           },
           mark(pick) {
             this.key = keyOf(pick) || null
@@ -1310,7 +1238,7 @@ defmodule OnticWeb.PaletteComponents do
   defp palette_id(group, %{action: "show_all"}, _index),
     do: "palette-show-all-" <> group_key(group)
 
-  defp palette_id("Actions", %{signoff_id: id}, _index) when is_binary(id), do: "palette-approve"
+  defp palette_id("Actions", %{signoff_id: id}, _index) when is_binary(id), do: "palette-review"
 
   # Each remote kind pages independently, so new threads can move existing projects.
   defp palette_id(group, %{remote_id: id}, _index),
@@ -1421,21 +1349,14 @@ defmodule OnticWeb.PaletteComponents do
   defp approval(nil), do: []
 
   defp approval(row) do
-    {verb, icon} =
-      case row.data do
-        %{card: %{"risk" => "high"}} -> {"Review", "hero-eye"}
-        %{high?: true} -> {"Review", "hero-eye"}
-        _ -> {"Approve", "hero-check"}
-      end
-
     {label, detail} = signoff_label(row)
 
     [
       %{
-        label: "#{verb} #{label}",
+        label: "Review #{label}",
         detail: detail,
-        icon: icon,
-        action: "approve",
+        icon: "hero-eye",
+        action: "review",
         signoff_id: row.id,
         mark: row.who[:pick]
       }
@@ -1470,6 +1391,7 @@ defmodule OnticWeb.PaletteComponents do
       data-key={@row[:path] || "#{@row[:action]} #{@row[:group] || @row[:machine]}"}
       role="option"
       aria-selected="false"
+      hidden={@row[:signoff_id] != nil}
       class={[current_bar(:row), "group", @row[:desk?] && "max-desk:hidden"]}
     >
       <.button
@@ -1535,9 +1457,9 @@ defmodule OnticWeb.PaletteComponents do
 
   defp palette_command(row, target) do
     case row[:action] do
-      "approve" ->
+      "review" ->
         close_sheet("palette")
-        |> JS.push("palette-approve", value: %{row: row.signoff_id})
+        |> JS.push("palette-review", value: %{row: row.signoff_id})
 
       "theme" ->
         close_sheet("palette") |> JS.dispatch("ontic:flip-theme")
