@@ -16,7 +16,8 @@ This repository is public. A push publishes every commit it carries, including f
 
 ## Tests
 
-- On a branch, run the test files you touched and one round of the fast checks: `MIX_ENV=test mix do compile --warnings-as-errors + format --check-formatted + ontic.lint.migrations + ontic.lint.literals + ontic.lint.controls + ontic.lint.tests + spec.validate`. Leave the whole suite (`make gates`, `mix precommit`) to `bin/ontic-ship`, which runs it once on the combined `main` commit.
+- On a branch, run the test files you touched and one round of the fast checks: `MIX_ENV=test mix do compile --warnings-as-errors + format --check-formatted + ontic.lint.migrations + ontic.lint.literals + ontic.lint.controls + ontic.lint.tests + spec.validate`. Leave the whole suite (`make gates`, `mix precommit`) to CI, which runs it on both databases. A release needs that pass and runs no tests again.
+- CI cannot run the `:host` tests. If you change `lib/ontic/runtime/`, `lib/ontic/harness/`, `lib/ontic/mcpd/` or `gate_controller.ex`, run the host tests that cover it with `make host-tests TEST_ARGS=test/host/FILE` before you open the pull request.
 - Baseline seeds (`Ontic.Ontology.Seeds.run!/0`) are pre-committed once in `test/test_helper.exs`. Never `UPDATE` pre-committed seed rows (`triage`, `triage-pm`, `chief-of-staff`, seeded `pending_items`) in `async: true` tests; create fresh projects/agents instead. Empty-DB tests must be `async: false` and call `Ontic.DataCase.truncate_seeds!/0`.
 
 ## Database
