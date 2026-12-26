@@ -23,7 +23,7 @@ defmodule Ontic.Backfill.Candidates do
 
   alias Ontic.{Ledger, Ontology, Repo}
   alias Ontic.Backfill.{Candidate, Chunk, Records}
-  alias Ontic.Ontology.{LinkKind, Node}
+  alias Ontic.Ontology.{LinkKind, Node, Numbered}
   alias Ontic.Projects.Project
 
   @fields [:subject, :subject_kind, :predicate, :value, :object_kind, :equivalents, :excerpt]
@@ -64,7 +64,8 @@ defmodule Ontic.Backfill.Candidates do
     domain = Repo.get!(Project, chunk.project_id).domain
     scope = [as: {:agent, domain}]
 
-    node = Ontology.node_named(kind_key, name_key, domain: domain)
+    name = Numbered.name(kind_key, name_key, chunk.project_id)
+    node = Ontology.node_named(kind_key, name, domain: domain)
 
     with %Node{id: id} <- node,
          {:ok, %Node{}} <- Ontology.get(id, scope) do

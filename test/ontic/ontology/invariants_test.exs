@@ -129,6 +129,70 @@ defmodule Ontic.Ontology.InvariantsTest do
       assert Repo.aggregate(MergeRejection, :count) == 1
       assert pairs.() == []
     end
+
+    @tag spec: "ontic.ontology.req.merge_review_list"
+    test "different ticket ids, pull request numbers and repositories never pair", %{u: u} do
+      ticket = node!(:ticket, "app#{u}-k3v.1")
+      node!(:ticket, "app#{u}-k3v.2")
+      titled = node!(:ticket, "app#{u}-k3v.1 poll")
+
+      pr = node!(:pull_request, "acme/app#{u}#41")
+      node!(:pull_request, "acme/app#{u}#42")
+      node!(:pull_request, "acme/api#{u}#41")
+      url = node!(:pull_request, "acme/app#{u}#41 (0.2.0)")
+
+      pairs = fn node, opts ->
+        for %{a: a, b: b} <- Ontology.near_matches([touched_ids: [node.id]] ++ opts),
+            do: MapSet.new([a.id, b.id])
+      end
+
+      assert pairs.(ticket, limit: 1) == [MapSet.new([ticket.id, titled.id])]
+      assert pairs.(pr, limit: 1) == [MapSet.new([pr.id, url.id])]
+      assert pairs.(pr, []) == [MapSet.new([pr.id, url.id])]
+    end
+  end
+
+  describe "pull request names" do
+    @tag spec: "ontic.ontology.req.nodes_unique_by_normalized_name"
+    test "one number in two repositories is two nodes, and every spelling of one is one node",
+         %{u: u} do
+      [app, api, loose] =
+        for {name, repo_key} <- [{"App", "acme/app#{u}"}, {"Api", "acme/api#{u}"}, {"Loose", nil}] do
+          {:ok, project} =
+            Ontic.Projects.create(:owner, %{
+              name: "#{name} #{u}",
+              slug: "#{String.downcase(name)}-#{u}",
+              domain: :work
+            })
+
+          {:ok, project} = Ontic.Projects.update(:owner, project, %{repo_key: repo_key})
+          project
+        end
+
+      pr = &node!(:pull_request, &1, %{project_id: &2.id})
+
+      in_app = pr.("PR #60", app)
+      assert in_app.name == "acme/app#{u}#60"
+
+      for name <- [
+            "PR 60",
+            "#60",
+            "pull request 60",
+            "App#{u} PR #60",
+            "app#{u}#60",
+            "https://github.com/acme/app#{u}/pull/60"
+          ],
+          do: assert(pr.(name, app).id == in_app.id)
+
+      in_api = pr.("PR #60", api)
+      assert in_api.name == "acme/api#{u}#60"
+      assert pr.("app#{u} PR 60", api).id == in_app.id
+
+      assert pr.("PR #60 #{u}", app).name == "PR #60 #{u}"
+      assert pr.("other#{u} PR 60", app).name == "other#{u} PR 60"
+      assert pr.("PR #60", loose).name == "PR #60"
+      assert node!(:ticket, "PR #60", %{project_id: app.id}).name == "PR #60"
+    end
   end
 
   describe "aliases" do

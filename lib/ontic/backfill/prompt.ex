@@ -31,7 +31,8 @@ defmodule Ontic.Backfill.Prompt do
     "note" => "a short written note.",
     "ticket" => "a bw or Jira ticket.",
     "repo" => "a code repository.",
-    "pull_request" => "a pull request.",
+    "pull_request" =>
+      "a pull request, named by repository and number, such as acme/app#12. A number alone is read as this project's repository, so name the repository when the text is about another one.",
     "domain" => "work or personal."
   }
 
