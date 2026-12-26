@@ -239,6 +239,20 @@ const checks = [
     await until(whole, "The card is not in view from another page", 5000)
     must((await other({holds: true})).holds[hold] === "pending", "The search decided the request")
   }},
+  {name: "palette lists a waiting decision before an exact name", async run({page, ask, other, go, palette, rows}) {
+    const {hold} = await ask({ask: "Checkout on narrow screens", question: "Store money as cents from May?"})
+    await other({ask: "Restore test of the backup", question: "Store money as cents there too?"})
+    await go("/")
+    await page.locator("[data-request*='there too']").waitFor({state: "attached"})
+    await palette("Store money as cents")
+    await page.locator("#palette-content[data-named]").waitFor()
+    const list = await rows.allInnerTexts()
+    must(list.slice(0, 2).every(row => row.includes("Store money as cents ")), "First are " + list.slice(0, 2).join(", "))
+    must(list[2]?.includes("Store money as cents"), "The exact name is not next but " + list[2])
+    await rows.filter({hasText: "from May"}).click()
+    await page.waitForURL(url => url.search.includes(hold))
+    must((await ask({holds: true})).holds[hold] === "pending", "The search answered the decision")
+  }},
   {name: "palette finds a message from last week", async run({go, palette, rows}) {
     await go("/")
     await palette("attempt number")

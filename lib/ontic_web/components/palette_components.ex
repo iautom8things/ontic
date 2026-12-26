@@ -27,8 +27,7 @@ defmodule OnticWeb.PaletteComponents do
   @limit 12
   @fleet_limit 5
 
-  # What waits for a yes or no, each listed with its machine when they search
-  # for it. The rest of Waiting on you is behind Answer what waits on you.
+  # What waits for a yes or no also answers to the words approve and review.
   @requests [:sign_off, :allow]
 
   # Groups that show this many rows, then Show all: sessions repeat one
@@ -104,7 +103,7 @@ defmodule OnticWeb.PaletteComponents do
 
       requests =
         rows
-        |> Enum.filter(&(&1.group in @requests and Attention.waits?(&1)))
+        |> Enum.filter(&Attention.waits?/1)
         |> requests_in_focus(focus)
 
       waiting? = rows != []
@@ -215,7 +214,7 @@ defmodule OnticWeb.PaletteComponents do
   # they reach with Down and Enter says too little to approve a call on.
   defp handle_palette("palette-review", %{"row" => id}, socket, _search) do
     case Attention.row(socket.assigns.attention, id) do
-      %{group: group} = row when group in @requests ->
+      %{} = row ->
         path = card_path(row)
 
         if socket.assigns.nav_active == :home,
@@ -836,7 +835,7 @@ defmodule OnticWeb.PaletteComponents do
     sections =
       [{"Places", places(chief)}] ++
         palette_groups(assigns) ++
-        [{"Here", here(assigns)}, {"Actions", actions(assigns)}]
+        [{"Waiting", requests(assigns)}, {"Here", here(assigns)}, {"Actions", actions()}]
 
     row =
       Enum.find_value(sections, fn {group, rows} ->
@@ -934,8 +933,9 @@ defmodule OnticWeb.PaletteComponents do
         places: places,
         groups: groups,
         frequencies: frequencies,
+        requests: requests(assigns),
         here: here(assigns),
-        actions: actions(assigns),
+        actions: actions(),
         named:
           case results do
             %{names: :error} -> "failed"
@@ -949,7 +949,7 @@ defmodule OnticWeb.PaletteComponents do
         empty?:
           assigns.query != nil and assigns.pending == [] and groups == [] and not failed? and
             not Enum.any?(
-              places ++ here(assigns) ++ actions(assigns),
+              places ++ here(assigns) ++ actions(),
               &label_hit?(&1, assigns.query)
             ),
         searching: searching(assigns.pending),
@@ -1020,6 +1020,24 @@ defmodule OnticWeb.PaletteComponents do
           role="listbox"
           aria-label="Search results"
         >
+          <%!-- What waits on them comes first, before an exact name too. --%>
+          <section
+            :if={@requests != []}
+            id="palette-waiting"
+            role="group"
+            aria-labelledby="palette-group-waiting"
+            class="order-first mb-3 shrink-0"
+            hidden
+          >
+            <h3 id="palette-group-waiting" class="px-2 py-1 text-meta font-semibold text-graphite">
+              Waiting on you
+            </h3>
+            <.palette_row
+              :for={{row, index} <- Enum.with_index(@requests)}
+              id={palette_id("Waiting", row, index)}
+              row={row}
+            />
+          </section>
           <section
             :if={@here != []}
             id="palette-here"
@@ -1150,7 +1168,7 @@ defmodule OnticWeb.PaletteComponents do
         // Enter runs the row they saw.
         const shown = el => el.getClientRects().length > 0
         const railRowSelector = "[data-thread-row], a[id^='thread-row-'], a[id^='peer-thread-']"
-        const LOCAL = "#palette-here, #palette-places, #palette-local-threads, #palette-actions"
+        const LOCAL = "#palette-waiting, #palette-here, #palette-places, #palette-local-threads, #palette-actions"
         const keyOf = row => row && (row.dataset.key || row.id)
         const words = el => (el.dataset.label || "").toLowerCase()
 
@@ -1213,8 +1231,8 @@ defmodule OnticWeb.PaletteComponents do
             const q = this.text().toLowerCase()
             const places = this.el.querySelector("#palette-places")
             const actions = [...this.el.querySelectorAll("#palette-here, #palette-actions")]
-            // A request shows only for its verb or for words of what it asks.
-            const asked = row => q !== "" && (["approve", "review"].some(verb => verb.startsWith(q)) ||
+            // What waits shows only for its verb or for words of what it asks.
+            const asked = row => q !== "" && ((row.dataset.verbs || "").split(" ").some(verb => verb && verb.startsWith(q)) ||
               (" " + row.dataset.request.toLowerCase()).includes(q.length > 2 ? q : " " + q))
             const keep = (section, hit) => {
               let any = false
@@ -1225,6 +1243,7 @@ defmodule OnticWeb.PaletteComponents do
               if (section) section.hidden = !any
               return any
             }
+            keep(this.el.querySelector("#palette-waiting"))
             keep(places, label => label.includes(q))
             for (const section of actions) keep(section, label => (" " + label).includes(" " + q))
             const none = this.el.querySelector("#palette-no-results")
@@ -1312,7 +1331,7 @@ defmodule OnticWeb.PaletteComponents do
               pick = results.find(row => !expansion.seen.has(keyOf(row))) || pick || results.at(-1)
             }
             // Nothing is marked for them on a fact or a session while the names
-            // still load, and never a sign-off.
+            // still load, and never what waits on them.
             const waiting = text !== "" && this.synced() && this.el.hasAttribute("data-query") &&
               this.el.querySelector("#palette-searching") && !this.el.dataset.named
             this.mark(pick || rows.find(row => !("request" in row.dataset) && (!waiting || row.closest(LOCAL))))
@@ -1408,7 +1427,7 @@ defmodule OnticWeb.PaletteComponents do
   defp palette_id(group, %{action: "show_all"}, _index),
     do: "palette-show-all-" <> group_key(group)
 
-  defp palette_id("Actions", %{request_id: id}, _index), do: "palette-review-" <> id
+  defp palette_id("Waiting", %{request_id: id}, _index), do: "palette-review-" <> id
 
   # Each remote kind pages independently, so new threads can move existing projects.
   defp palette_id(group, %{remote_id: id}, _index),
@@ -1448,19 +1467,18 @@ defmodule OnticWeb.PaletteComponents do
   end
 
   # What works anywhere.
-  defp actions(assigns) do
-    Enum.map(assigns[:requests] || [], &request/1) ++
-      [
-        %{label: "New thread", icon: "hero-pencil-square-mini", action: "new_thread"},
-        %{
-          label: "Import CLI Session...",
-          icon: "hero-arrow-down-tray-mini",
-          action: "import_cli"
-        },
-        %{label: "New ticket", icon: "hero-plus-mini", path: ~p"/tickets/new"},
-        %{label: "Start a worker", icon: "hero-play-mini", path: ~p"/workers?start=worker"},
-        %{label: "Flip the theme", icon: "hero-moon", action: "theme"}
-      ] ++ machines()
+  defp actions do
+    [
+      %{label: "New thread", icon: "hero-pencil-square-mini", action: "new_thread"},
+      %{
+        label: "Import CLI Session...",
+        icon: "hero-arrow-down-tray-mini",
+        action: "import_cli"
+      },
+      %{label: "New ticket", icon: "hero-plus-mini", path: ~p"/tickets/new"},
+      %{label: "Start a worker", icon: "hero-play-mini", path: ~p"/workers?start=worker"},
+      %{label: "Flip the theme", icon: "hero-moon", action: "theme"}
+    ] ++ machines()
   end
 
   defp waiting(true),
@@ -1516,16 +1534,29 @@ defmodule OnticWeb.PaletteComponents do
       else: []
   end
 
+  defp requests(assigns), do: Enum.map(assigns[:requests] || [], &request/1)
+
   # `asks` holds the words that find it. An agent's name is not among them, so
   # looking for an agent lists no request.
-  defp request(row) do
+  defp request(%{group: group} = row) when group in @requests do
     target = request_target(row.data)
     name = row.who[:name]
 
-    %{
+    Map.merge(waiting_row(row), %{
       label: if(name && target, do: "Review request from #{name}", else: "Review #{row.title}"),
       detail: target,
       asks: Enum.join([row.title, target, row.data[:instance]], " "),
+      verbs: "approve review"
+    })
+  end
+
+  defp request(row), do: waiting_row(row)
+
+  defp waiting_row(row) do
+    %{
+      label: row.title,
+      detail: row.who[:name],
+      asks: Enum.join([row.title, row.data[:instance]], " "),
       icon: "hero-eye",
       action: "review",
       request_id: row.id,
@@ -1554,6 +1585,7 @@ defmodule OnticWeb.PaletteComponents do
       data-expand={@row[:action] in ["more", "show_all"]}
       data-label={@row.label}
       data-request={@row[:asks]}
+      data-verbs={@row[:verbs]}
       data-key={
         @row[:path] || "#{@row[:action]} #{@row[:group] || @row[:machine] || @row[:request_id]}"
       }
