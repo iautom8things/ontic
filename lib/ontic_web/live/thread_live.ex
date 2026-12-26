@@ -10104,7 +10104,9 @@ defmodule OnticWeb.ThreadLive do
 
   defp day(socket, _entry), do: socket
 
-  defp day_entry(date, today) do
+  @doc "The line that names a day between a thread's entries."
+  @spec day_entry(Date.t(), Date.t()) :: map()
+  def day_entry(date, today) do
     label =
       cond do
         date == today -> "Today"
@@ -10115,7 +10117,7 @@ defmodule OnticWeb.ThreadLive do
     %{id: "day-" <> Date.to_iso8601(date), type: :day, label: label, at: nil}
   end
 
-  defp local_date(at), do: at |> Ontic.Stamp.local() |> DateTime.to_date()
+  defp local_date(at), do: Ontic.Stamp.local_date(at)
 
   # The thread's presence, which the header's word and ring and Session
   # info read (ontic.web.shell.req.presence_words): the live session's, or

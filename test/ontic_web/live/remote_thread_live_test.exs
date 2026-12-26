@@ -70,7 +70,10 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   # annex online with the stub's snapshot. Its thread stream sends `page`
   # first and stays open; the test gets {:stream, stub, owner, ref, query}
   # for each and closes one by sending the stub :close_stream.
-  defp annex!(page \\ page()) do
+  defp annex!(
+         page \\ page(),
+         earlier \\ [%{"id" => "you-m-old", "type" => "you", "text" => "An older question"}]
+       ) do
     test = self()
 
     FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
@@ -89,9 +92,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
           send(test, {:read, conn.query_string})
 
           Req.Test.json(conn, %{
-            "entries" => [
-              %{"id" => "you-m-old", "type" => "you", "text" => "An older question"}
-            ],
+            "entries" => earlier,
             "cursor" => nil
           })
 
@@ -647,6 +648,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
     {view, stream} = open!(conn)
     assert has_element?(view, "#entry-msg-a-0", "It ships tonight on annex.")
+    assert has_element?(view, "#entries > :first-child [data-entry=divider]")
     refute has_element?(view, "#loading-history")
     assert has_element?(view, "#show-earlier[disabled]")
 
@@ -708,6 +710,44 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute_received {:read, _query}
     render_async(view)
     assert render(view) =~ "Could not find that message here."
+  end
+
+  @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.web.shell.req.stamps"]
+  test "a line names each day, once where pages meet, and a message of today brings its own", %{
+    conn: conn
+  } do
+    now = DateTime.utc_now()
+    day = &DateTime.add(now, -&1, :day)
+    line = &ThreadLive.day_entry(DateTime.to_date(day.(&1)), DateTime.to_date(now)).label
+
+    entry = fn id, days ->
+      %{"id" => id, "type" => "agent", "head" => true, "text" => "Said #{id}", "at" => day.(days)}
+    end
+
+    annex!(
+      page(%{"entries" => [entry.("a", 9), entry.("b", 8), entry.("c", 8)]}),
+      [entry.("y", 10), entry.("z", 9)]
+    )
+
+    {view, stream} = open!(conn)
+
+    lines = fn ->
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("[data-entry=divider]")
+      |> Enum.map(&String.trim(LazyHTML.text(&1)))
+    end
+
+    assert lines.() == [line.(9), line.(8)]
+    assert has_element?(view, "#entry-c time", ~r/\w+ \d+, \d+:\d+/)
+
+    emit(stream, "entries", %{"entries" => [entry.("a", 9), entry.("d", 0)]})
+    assert lines.() == [line.(9), line.(8), "Today"]
+
+    view |> element("#show-earlier") |> render_click()
+    render_async(view)
+    assert lines.() == [line.(10), line.(9), line.(8), "Today"]
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread"

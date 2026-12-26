@@ -412,6 +412,21 @@ const checks = [
       must(!cut, "Cut: " + await name.innerText())
     }
   }},
+  {name: "an old message names its day", async run({page, open, palette, go, rows, inView}) {
+    const day = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun|[A-Z][a-z]{2} \d+,) \d+:\d+/
+    await go("/")
+    await palette("attempt number")
+    await rows.filter({hasText: "attempt number"}).first().click()
+    await until(() => inView("attempt number"), "The message is not in view")
+    const said = page.locator("[data-entry]", {hasText: "attempt number"}).last()
+    must(day.test(await said.innerText()), "It reads " + await said.innerText())
+    await page.screenshot({path: path.join(proof, "day-found.png")})
+    await open("Payments lead")
+    const line = page.locator("[data-entry=divider]")
+    must(await line.count() === 1, "The linked thread has " + await line.count() + " day lines")
+    await line.scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, "day-linked.png")})
+  }},
   {name: "every row of More has a name", async run({page, open}) {
     await open("Fix duplicate invoice emails")
     await page.click("#thread-more-toggle")

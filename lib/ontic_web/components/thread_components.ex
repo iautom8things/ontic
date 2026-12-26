@@ -2898,7 +2898,7 @@ defmodule OnticWeb.ThreadComponents do
             Cancel
           </.button>
         </span>
-        <span :if={!@entry.queued && @entry.at}>{Stamp.clock(@entry.at)}</span>
+        <span :if={!@entry.queued && @entry.at}>{Stamp.stamp(@entry.at)}</span>
         <span :if={!@entry.queued && @entry[:read_at]} data-read>
           Read {Stamp.clock(@entry.read_at)}
         </span>
@@ -2942,7 +2942,7 @@ defmodule OnticWeb.ThreadComponents do
           <% end %>
         </.who>
         <time :if={@entry.at} class="ml-auto shrink-0 pr-1 tabular-nums">
-          {Stamp.clock(@entry.at)}
+          {Stamp.stamp(@entry.at)}
         </time>
       </summary>
       <div class="grid justify-items-start gap-(--o-gap-item) pt-(--o-gap-item)">
@@ -3686,8 +3686,8 @@ defmodule OnticWeb.ThreadComponents do
   # name and time, gap-head-after above the first line. From the hang
   # breakpoint the 24 px mark hangs in the margin, 12 px left of the text;
   # narrower, where the lane leaves no room for it, and on the phone, a
-  # 20 px mark sits in the line. Its time reads the clock alone, since the
-  # thread's day dividers name the day.
+  # 20 px mark sits in the line. Its time names the day unless that
+  # is today: a search or a link lands far below the day's own line.
   defp agent_head(assigns) do
     ~H"""
     <div
@@ -3702,7 +3702,7 @@ defmodule OnticWeb.ThreadComponents do
       </span>
       <b class="min-w-0 truncate text-body-sm font-semibold">{@thread && @thread.name}</b>
       <time :if={@at} class="shrink-0 text-caption text-graphite tabular-nums">
-        {Stamp.clock(@at)}
+        {Stamp.stamp(@at)}
       </time>
       <.reply_actions :if={@run} id={@reply} run={@run} />
     </div>

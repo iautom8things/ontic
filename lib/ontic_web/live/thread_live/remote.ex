@@ -442,6 +442,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       status: nil,
       mode: nil,
       cursor: nil,
+      # The day of the newest entry, and the oldest one's with its line's id.
+      last_day: nil,
+      first_day: nil,
       loaded: false,
       # Whether the page came from that machine since this thread opened here.
       fresh: false,
@@ -522,6 +525,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp draw_kept(socket, nil), do: socket
 
   defp draw_kept(socket, page) do
+    {lined, first, last} = (page["entries"] || []) |> decode_entries(socket) |> with_days()
+
     socket
     |> put(
       thread: thread(page["thread"], socket.assigns.remote.thread),
@@ -530,12 +535,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     )
     |> put_limits()
     |> refresh_worker()
-    |> stream(:entries, decode_entries(page["entries"] || [], socket), reset: true)
+    |> put(first_day: first, last_day: last)
+    |> stream(:entries, lined, reset: true)
   end
 
   # The owner's messages that wait on this machine until that one answers.
   defp put_kept(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket),
-    do: Enum.reduce(Kept.entries({instance, slug}), socket, &stream_insert(&2, :entries, &1))
+    do: Enum.reduce(Kept.entries({instance, slug}), socket, &add(&2, &1))
 
   # The header's facts from the snapshot, until the stream's page names them.
   defp seed(nil, slug),
@@ -667,7 +673,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         %{assigns: %{remote: %{instance: instance, slug: slug}}} = socket
       ) do
     case change do
-      {:said, entry} -> {:noreply, stream_insert(socket, :entries, entry)}
+      {:said, entry} -> {:noreply, add(socket, entry)}
       {:unsaid, mid} -> {:noreply, unsay(socket, mid)}
     end
   end
@@ -707,9 +713,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{instance: instance, slug: slug} = socket.assigns.remote
     page = Store.put_page(instance, slug, page)
     entries = page |> Map.get("entries", []) |> decode_entries(socket)
+    {lined, first, last} = with_days(entries)
 
     socket
     |> put(
+      first_day: first,
+      last_day: last,
       thread: thread(page["thread"], socket.assigns.remote.thread),
       cursor: page["cursor"],
       loaded: true,
@@ -722,7 +731,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_limits()
     |> refresh_worker()
     |> status(page)
-    |> stream(:entries, entries, reset: true)
+    |> stream(:entries, lined, reset: true)
     |> put_kept()
     |> look(entries)
   end
@@ -736,7 +745,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     entries
     |> decode_entries(socket)
-    |> Enum.reduce(socket, &stream_insert(&2, :entries, &1))
+    |> Enum.reduce(socket, &add(&2, &1))
     |> follow_turn()
   end
 
@@ -762,6 +771,73 @@ defmodule OnticWeb.ThreadLive.Remote do
       nav_title: name,
       page_title: Nav.document_title(name, socket.assigns.waiting)
     )
+  end
+
+  # A line with the date before the first entry of each day, as in a thread of
+  # this machine. A thread that is all of today has none. Answers the entries
+  # with their lines, the first day with its line's id, and the last day.
+  defp with_days(entries) do
+    today = Stamp.today()
+
+    {lined, first, last} =
+      Enum.reduce(entries, {[], nil, nil}, fn entry, {lined, first, last} ->
+        day = entry.at && Stamp.local_date(entry.at)
+
+        cond do
+          day in [nil, last] ->
+            {[entry | lined], first, last}
+
+          last == nil and day == today ->
+            {[entry | lined], {day, nil}, day}
+
+          true ->
+            line = day_line(day, entry)
+            {[entry, line | lined], first || {day, line.id}, day}
+        end
+      end)
+
+    {Enum.reverse(lined), first, last}
+  end
+
+  defp day_line(day, entry) do
+    line = ThreadLive.day_entry(day, Stamp.today())
+    %{line | id: line.id <> "-" <> entry.id}
+  end
+
+  # Older entries join above: a day that goes on needs its line only where it now
+  # starts, and today, which had none, gets one.
+  defp meet_days(%{assigns: %{remote: %{first_day: first}}} = socket, last) do
+    case first do
+      {^last, "" <> id} ->
+        Phoenix.LiveView.stream_delete_by_dom_id(socket, :entries, "entry-" <> id)
+
+      {day, nil} when last not in [nil, day] ->
+        stream_insert(socket, :entries, ThreadLive.day_entry(day, Stamp.today()), at: 0)
+
+      _ ->
+        socket
+    end
+  end
+
+  # An entry that is new or changed. The first of a later day brings its line.
+  defp add(%{assigns: %{remote: remote}} = socket, entry) do
+    day = entry[:at] && Stamp.local_date(entry.at)
+
+    cond do
+      day == nil or (remote.last_day != nil and Date.compare(day, remote.last_day) != :gt) ->
+        stream_insert(socket, :entries, entry)
+
+      remote.last_day == nil and day == Stamp.today() ->
+        socket |> put(first_day: {day, nil}, last_day: day) |> stream_insert(:entries, entry)
+
+      true ->
+        line = day_line(day, entry)
+
+        socket
+        |> put(first_day: remote.first_day || {day, line.id}, last_day: day)
+        |> stream_insert(:entries, line)
+        |> stream_insert(:entries, entry)
+    end
   end
 
   defp unsay(socket, mid),
@@ -989,7 +1065,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
         socket
         |> put(error: nil)
-        |> stream_insert(:entries, entry)
+        |> add(entry)
         |> start_async({:remote, :send, mid}, fn ->
           body = %{"text" => text, "message_id" => mid}
           {text, Fleet.thread_action(instance, slug, :send, body)}
@@ -1263,11 +1339,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       ) do
     Store.put_earlier(remote.instance, remote.slug, cursor, page)
     entries = page |> Map.get("entries", []) |> decode_entries(socket)
+    {lined, first, last} = with_days(entries)
 
     socket =
-      entries
+      lined
       |> Enum.reverse()
-      |> Enum.reduce(socket, &stream_insert(&2, :entries, &1, at: 0))
+      |> Enum.reduce(meet_days(socket, last), &stream_insert(&2, :entries, &1, at: 0))
+      |> put(first_day: first || socket.assigns.remote.first_day)
 
     {:noreply, socket |> put(cursor: page["cursor"], earlier: false) |> look(entries)}
   end
@@ -1326,7 +1404,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp keep(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket, mid, text, refs) do
     socket
     |> put(error: nil)
-    |> stream_insert(:entries, Kept.keep({instance, slug}, mid, text, refs))
+    |> add(Kept.keep({instance, slug}, mid, text, refs))
     |> push_event("composer:sent", %{message_id: mid})
   end
 
