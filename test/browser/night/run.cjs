@@ -567,6 +567,22 @@ const checks = [
     await wait(3000)
     must(await sent.count() === 1, "It arrived " + await sent.count() + " times")
   }},
+  {name: "phone keeps the next card still after an answer", size: "phone", async run({ask, page, go}) {
+    for (const branch of ["one", "two"]) await ask({hold: "Checkout on narrow screens", command: "git push --force origin " + branch})
+    await go("/")
+    const [one, two] = ["one", "two"].map(branch => page.locator("#waiting-index > li", {hasText: "origin " + branch}))
+    const top = () => two.evaluate(el => Math.round(el.getBoundingClientRect().top))
+    const deny = one.getByRole("button", {name: "Deny"})
+    await deny.scrollIntoViewIfNeeded()
+    await wait(500)
+    const before = await top()
+    await deny.tap()
+    await one.getByText("Denied.").waitFor()
+    must(await top() === before, "The next card moved " + (await top() - before) + " px")
+    const toast = await page.locator("#toasts").boundingBox()
+    must(toast.y < 200, "The toast is " + toast.y + " px down")
+    await until(async () => await one.count() === 0, "The answered card never leaves", 5000)
+  }},
   {name: "phone approves nothing with no connection", size: "phone", cuttable: true, async run({ask, page, go, line}) {
     const {hold} = await ask({hold: "Checkout on narrow screens", command: "git push --force origin release"})
     await go("/")

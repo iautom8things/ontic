@@ -25,9 +25,9 @@ defmodule OnticWeb.Layouts do
   Placement). On a touch screen it pads by the status bar, and the shell pads by
   the side insets in landscape; the Mac app's window takes neither (docs/design/STYLE.md, Phone shell). The toasts (`Surfaces.toasts/1`) come last, on the top layer
   over every scrim and sheet. `dock` names what sits at the bottom of the
-  page: with the default `:tabbar` the toasts sit above the phone's tab bar
-  and at the bottom of the desk page; with `:composer` or `:save_bar` they
-  stand above the page's own dock, marked `data-band="bottom"`, so a toast
+  page: on the phone the toasts sit under the page's header; on the desk they sit
+  at the bottom with the default `:tabbar`, and with `:composer` or `:save_bar`
+  above the page's own dock, marked `data-band="bottom"`, so a toast
   never covers the composer, its ask pill or a save button.
 
   ## Examples

@@ -1002,6 +1002,66 @@ defmodule OnticWeb.HomeTest do
     assert has_element?(view, "#{object}-thumbs")
   end
 
+  @tag spec: "ontic.attention.answered_stays"
+  test "an answered card keeps its place with Undo, and a denied call with none", %{
+    conn: conn,
+    s: s
+  } do
+    mcpd!(fn -> [] end)
+    put_env(:home_answered_ms, 60_000)
+    [first, second, third] = for n <- 1..3, do: item!(:report, "Report #{n}", %{}).id
+    view = home(conn)
+    assert [^first, ^second, ^third] = waiting_items(view)
+
+    view |> element("#waiting-row-item-#{first}-thumbs") |> render_click()
+    view |> element("#waiting-row-item-#{second}-thumbs") |> render_click()
+    assert [^first, ^second, ^third] = waiting_items(view)
+    assert has_element?(view, "#home-count", "1")
+    assert has_element?(view, "#waiting-row-item-#{first}[data-answered] [inert]")
+
+    view |> element("#waiting-row-item-#{first}-answered-undo") |> render_click()
+    assert Pending.get(first).status == :open
+    refute has_element?(view, "#waiting-row-item-#{first}[data-answered]")
+    assert has_element?(view, "#waiting-row-item-#{second}[data-answered]")
+
+    # A call cannot be taken back. The last answer lets every kept card go.
+    assert {:ok, pm} = Runtime.start_session(s.pm, kind: :chat)
+
+    limit = %{
+      "setting" => "helper_cap",
+      "label" => "helpers",
+      "running" => 0,
+      "needed" => 2,
+      "limit" => 1
+    }
+
+    session = Repo.get!(Session, pm)
+    {:ok, %{hold: ref}} = Ontic.Holds.open_limit(session, "helpers.council", limit, "digest")
+    deny = "#object-ask-#{ref}-deny"
+    :ok = Attention.broadcast()
+    assert eventually(fn -> has_element?(view, "#waiting-row-ask-#{ref}") end, 5000)
+    unless has_element?(view, deny), do: open_row(view, "ask-" <> ref)
+
+    put_env(:home_answered_ms, 1_000)
+    view |> element(deny) |> render_click()
+    :ok = Attention.broadcast()
+    kept = "#waiting-row-ask-#{ref}-answered"
+    assert eventually(fn -> has_element?(view, kept, "Denied.") end, 5000)
+    refute has_element?(view, kept <> "-undo")
+    assert eventually(fn -> not has_element?(view, "[data-answered]") end, 5000)
+    assert [^first, ^third] = waiting_items(view)
+  end
+
+  defp waiting_items(view) do
+    for "waiting-row-item-" <> id <-
+          view
+          |> render()
+          |> LazyHTML.from_fragment()
+          |> LazyHTML.query("#waiting-index > li")
+          |> LazyHTML.attribute("id"),
+        do: id
+  end
+
   @tag spec: "ontic.attention.routine_confirm"
   @tag spec: "ontic.web.shell.req.keyboard_actions"
   test "the digest offers Confirm N facts beside Thumbs up, with Undo, and a settle moves focus on",

@@ -47,15 +47,14 @@ defmodule OnticWeb.Components.Surfaces do
 
   Layouts.app renders the one stack on every page, fixed on layer-toast
   and after the page, so no scrim, sheet or panel ever covers a toast or
-  its Undo. `dock` says what sits at the bottom of the page. `:tabbar`,
-  the default, puts the stack above the phone's tab bar and at the bottom
-  of the desk page. With `:composer` or `:save_bar` the .DockStack hook
-  stands it above the highest visible `[data-band=bottom]` (a thread's
-  #composer-dock, a sticky save bar) and the composer's ask pill, so a
-  toast never covers the composer, the pill or a save button. On any page
-  a phone bottom sheet lifts the stack above its top, held inside the
-  viewport at every detent; with none open the tab bar's stack keeps the
-  place its classes give it.
+  its Undo. On the phone the .DockStack hook stands it under the page's
+  sticky header, or at the top of the screen over an open sheet, so it
+  never lies on the buttons under the thumb. On the desk `dock` says what
+  sits at the bottom of the page: `:tabbar`, the default, puts the stack
+  at the bottom; with `:composer` or `:save_bar` the hook stands it above
+  the highest visible `[data-band=bottom]` (a thread's #composer-dock, a
+  sticky save bar) and the composer's ask pill, so a toast never covers
+  the composer, the pill or a save button.
   """
   attr :flash, :map, required: true
   attr :look_toast, :map, default: nil
@@ -71,7 +70,7 @@ defmodule OnticWeb.Components.Surfaces do
       phx-hook=".DockStack"
       class={[
         "pointer-events-none fixed inset-x-0 bottom-7 layer-toast flex flex-col items-center gap-2 px-4 desk:pl-(--o-layout-side) desk:ml-(--o-sp-14)",
-        @dock == :tabbar && "max-desk:bottom-safe-tabbar"
+        "max-desk:top-13 max-desk:bottom-auto"
       ]}
     >
       <.toast
@@ -99,22 +98,17 @@ defmodule OnticWeb.Components.Surfaces do
       {render_slot(@inner_block)}
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".DockStack">
-      // A docked stack (data-dock composer or save_bar) stands GAP px above
-      // the page's dock: the highest visible [data-band=bottom] (the
-      // composer's dock, a save bar) or the ask pill over the composer. On
-      // any page a phone bottom sheet open over them (Session info, a call
-      // detail, a fact, More) lifts it above the sheet's top, or a menu
-      // open out of it, at every detent, and the stack never leaves the
-      // viewport: past the top it rests GAP px under it, over the sheet. A
-      // sheet's top is where it settles, its layout height up from the
-      // viewport's bottom, so its slide-in (a transform, which no observer
-      // sees end) never skews it, and a sheet sliding out (data-state
-      // closed) no longer counts. It moves when the stack, a dock or a
-      // sheet changes size, when a sheet opens or closes (ontic:layers from
-      // the .Overlay hook), when the page scrolls (a save bar not yet stuck
-      // rides the page) and when the window resizes. With no sheet open the
-      // tab bar's stack keeps its place from its classes.
+      // On the phone the stack stands GAP px under the page's sticky top
+      // ([data-band=top]), away from the buttons under the thumb, or at the
+      // viewport's top while a sheet covers that header. On the desk a docked
+      // stack (data-dock composer or save_bar) stands GAP px above the page's
+      // dock: the highest visible [data-band=bottom] (the composer's dock, a
+      // save bar) or the ask pill over the composer. It moves when the stack,
+      // a dock or a sheet changes size, when a sheet opens or closes
+      // (ontic:layers from the .Overlay hook), when the page scrolls (a save
+      // bar not yet stuck rides the page) and when the window resizes.
       const GAP = 8
+      const phone = matchMedia("(width < 47.5625rem)")
       const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 }
       const bottomSheet = (el, bottom) => {
         const r = el.getBoundingClientRect()
@@ -146,29 +140,26 @@ defmodule OnticWeb.Components.Surfaces do
         },
         place() {
           const docks = [...document.querySelectorAll("[data-band=bottom], #ask-pill")]
+          const tops = [...document.querySelectorAll("[data-band=top]")]
           const sheets = [...document.querySelectorAll(".o-sheet")]
-          for (const el of [...docks, ...sheets]) if (!this.watched.has(el)) { this.watched.add(el); this.sizes.observe(el) }
+          for (const el of [...docks, ...tops, ...sheets]) if (!this.watched.has(el)) { this.watched.add(el); this.sizes.observe(el) }
           const viewport = window.visualViewport
           const inset = viewport?.offsetTop ?? 0
           const root = getComputedStyle(document.documentElement)
           const height = viewport?.height || parseFloat(root.getPropertyValue("--o-vv-h")) ||
             window.innerHeight - (parseFloat(root.getPropertyValue("--o-kb-h")) || 0)
           const bottom = Math.min(window.innerHeight, inset + height)
-          const open = sheets.filter(el => el.dataset.state !== "closed" && shown(el) && bottomSheet(el, bottom))
-          if (this.el.dataset.dock === "tabbar" && !open.length && bottom === window.innerHeight) {
+          if (phone.matches) {
+            const covered = sheets.some(el => el.dataset.state !== "closed" && shown(el) && bottomSheet(el, bottom))
+            const under = Math.max(inset, ...(covered ? [] : tops.filter(shown).map(el => el.getBoundingClientRect().bottom)))
+            this.js().setAttribute(this.el, "style", "top: " + Math.round(under + GAP) + "px")
+            return
+          }
+          if (this.el.dataset.dock === "tabbar") {
             if (this.el.hasAttribute("style")) this.js().removeAttribute(this.el, "style")
             return
           }
-          // A menu open out of a sheet (Session info's harness picker) counts
-          // as the sheet's top, so a toast never lands on its items. It rides
-          // the sheet's slide, so it is measured where the sheet settles too.
-          const top = el => {
-            const settled = window.innerHeight - (parseFloat(getComputedStyle(el).bottom) || 0) - el.offsetHeight
-            const slide = el.getBoundingClientRect().top - settled
-            return Math.min(settled, ...[...el.querySelectorAll(".o-menu")].filter(shown).map(m => m.getBoundingClientRect().top - slide))
-          }
-          const tops = [...docks.filter(shown).map(el => el.getBoundingClientRect().top), ...open.map(top)]
-          const want = window.innerHeight - Math.min(bottom, ...tops) + GAP
+          const want = window.innerHeight - Math.min(bottom, ...docks.filter(shown).map(el => el.getBoundingClientRect().top)) + GAP
           const room = Math.max(GAP, window.innerHeight - inset - this.el.offsetHeight - GAP)
           this.js().setAttribute(this.el, "style", "bottom: " + Math.round(Math.min(want, room)) + "px")
         }
