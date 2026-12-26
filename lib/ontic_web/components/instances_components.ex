@@ -38,6 +38,8 @@ defmodule OnticWeb.InstancesComponents do
   """
   attr :instance, :map, required: true
   attr :local_build, :map, default: nil
+  attr :update, :map, default: nil, doc: "what this machine's updater says, nil without one"
+  attr :update_confirm, :boolean, default: false
   attr :local_workers, :integer, default: 0
   attr :local_flows, :integer, default: 0
   attr :host, :map, required: true
@@ -162,6 +164,22 @@ defmodule OnticWeb.InstancesComponents do
         <.checked host={@host} />
       </footer>
     </article>
+    <section
+      :if={@update}
+      id="machine-updates"
+      aria-labelledby="machine-updates-title"
+      class="mt-6 grid grid-cols-1 gap-2"
+    >
+      <h2 id="machine-updates-title" class="px-1 text-meta font-semibold text-graphite">Updates</h2>
+      <div class="divide-y divide-line rounded-xl border border-line bg-raised">
+        <OnticWeb.UpdateComponents.update_row
+          id="machine-update"
+          name={@instance.name}
+          status={@update}
+          confirm={@update_confirm}
+        />
+      </div>
+    </section>
     <section
       :if={@peers != []}
       id="peer-instances"

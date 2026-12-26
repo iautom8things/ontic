@@ -2,6 +2,7 @@ defmodule OnticWeb.UpdatesLive do
   use OnticWeb, :live_view
   import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, lamp: 1]
   alias Ontic.{Stamp, Updates}
+  alias OnticWeb.UpdateComponents
 
   @steps [
     waiting_for_quiet: "Wait for quiet",
@@ -14,7 +15,10 @@ defmodule OnticWeb.UpdatesLive do
   @impl Phoenix.LiveView
   def mount(_, _, socket) do
     snapshot = if connected?(socket), do: Updates.watch(), else: Updates.snapshot()
-    {:ok, put_snapshot(socket, snapshot)}
+    machine = if connected?(socket), do: Updates.Machine.watch(), else: Updates.Machine.status()
+
+    {:ok,
+     socket |> assign(machine_update: machine, update_confirm: false) |> put_snapshot(snapshot)}
   end
 
   @impl Phoenix.LiveView
@@ -28,8 +32,14 @@ defmodule OnticWeb.UpdatesLive do
     {:noreply, socket}
   end
 
+  def handle_event("machine-update", params, socket),
+    do: {:noreply, UpdateComponents.take(socket, params)}
+
   @impl Phoenix.LiveView
   def handle_info({:updates, snapshot}, socket), do: {:noreply, put_snapshot(socket, snapshot)}
+
+  def handle_info({:machine_update, status}, socket),
+    do: {:noreply, assign(socket, :machine_update, status)}
 
   defp put_snapshot(socket, snapshot) do
     socket
@@ -55,6 +65,21 @@ defmodule OnticWeb.UpdatesLive do
         <.page_head crumbs={@crumbs} show_current_crumb={false} />
         <div class="grid min-w-0 max-w-(--o-layout-object) gap-5">
           <section
+            :if={@machine_update}
+            id="machine-updates"
+            aria-live="polite"
+            class="rounded-xl border border-line bg-raised"
+          >
+            <UpdateComponents.update_row
+              id="machine-update"
+              name={Ontic.Instances.name()}
+              status={@machine_update}
+              confirm={@update_confirm}
+              check
+            />
+          </section>
+          <section
+            :if={!@machine_update}
             id="update-status"
             data-phase={@update.phase}
             aria-live="polite"
@@ -99,7 +124,7 @@ defmodule OnticWeb.UpdatesLive do
             </.failure>
           </section>
 
-          <.object_card :if={@update.target} id="update-target">
+          <.object_card :if={@update.target && !@machine_update} id="update-target">
             <:mark><.icon name="hero-arrow-down-tray" class="size-5 text-icon" /></:mark>
             <:title>
               <h2 class="text-body font-semibold text-ink">
@@ -121,7 +146,7 @@ defmodule OnticWeb.UpdatesLive do
           </.object_card>
 
           <ol
-            :if={Keyword.has_key?(@steps, @update.phase)}
+            :if={!@machine_update && Keyword.has_key?(@steps, @update.phase)}
             id="update-progress"
             class="flex flex-wrap gap-x-4 gap-y-2"
           >

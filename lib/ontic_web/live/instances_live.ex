@@ -47,6 +47,7 @@ defmodule OnticWeb.InstancesLive do
   alias Ontic.Fleet.{Manager, Outbox, Peer, Remote, RemoteNotify, Store}
   alias Ontic.Flows.Run
   alias Ontic.Mcpd.Poller
+  alias OnticWeb.UpdateComponents
   alias Phoenix.LiveView.AsyncResult
 
   require Logger
@@ -79,6 +80,8 @@ defmodule OnticWeb.InstancesLive do
         image_gen_edit: nil,
         instance: Instances.local!(),
         local_build: Remote.local_build(),
+        machine_update: if(loaded?, do: Ontic.Updates.Machine.watch()),
+        update_confirm: false,
         local_workers: 0,
         local_flows: 0,
         peers: [],
@@ -267,6 +270,9 @@ defmodule OnticWeb.InstancesLive do
      |> assign(peers: Store.list())
      |> reload_fleet_queues()}
   end
+
+  def handle_event("machine-update", params, socket),
+    do: {:noreply, UpdateComponents.take(socket, params)}
 
   def handle_event("retry-outbox", %{"id" => id}, socket) do
     case Repo.get(Outbox, id) do
@@ -621,6 +627,9 @@ defmodule OnticWeb.InstancesLive do
   def handle_info({:host_catalog, :updated}, socket), do: {:noreply, read_host(socket)}
   def handle_info({:mcpd_cards, _cards}, socket), do: {:noreply, read_host(socket)}
 
+  def handle_info({:machine_update, status}, socket),
+    do: {:noreply, assign(socket, :machine_update, status)}
+
   def handle_info({:fleet_changed, _name, _kind}, socket) do
     socket = assign(socket, :peers, Store.list())
 
@@ -799,6 +808,8 @@ defmodule OnticWeb.InstancesLive do
           :if={@loaded? and not @tab_loading? and @tab == "machines" and @instance != nil}
           instance={@instance}
           local_build={@local_build}
+          update={@machine_update}
+          update_confirm={@update_confirm}
           local_workers={@local_workers}
           local_flows={@local_flows}
           host={@host}

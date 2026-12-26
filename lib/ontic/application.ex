@@ -138,6 +138,7 @@ defmodule Ontic.Application do
       {Ontic.Ops.ShipReceipt, preload: background?},
       {Ontic.Holds.Delivery, enabled: background?},
       {Task.Supervisor, name: Ontic.Updates.Tasks},
+      {Ontic.Updates.Machine, background: background?},
       {Ontic.Updates, background: background?},
       # One Keeper per open run of a command routine. The command itself runs
       # detached, so stopping these never touches it (Ontic.CommandRoutines).

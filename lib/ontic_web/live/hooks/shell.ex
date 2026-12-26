@@ -496,12 +496,16 @@ defmodule OnticWeb.Live.Shell do
 
   def visit_pm(socket, _thread), do: socket
 
-  defp handle_info({:updates, snapshot}, socket) do
+  defp handle_info({kind, _status}, socket) when kind in [:updates, :machine_update] do
+    available = Ontic.Updates.available?()
+
     for id <- ~w(rail-update more-update) do
-      send_update(OnticWeb.UpdateDot, id: id, available: snapshot.phase == :available)
+      send_update(OnticWeb.UpdateDot, id: id, available: available)
     end
 
-    if socket.view == OnticWeb.UpdatesLive, do: {:cont, socket}, else: {:halt, socket}
+    if socket.view in [OnticWeb.UpdatesLive, OnticWeb.InstancesLive],
+      do: {:cont, socket},
+      else: {:halt, socket}
   end
 
   defp handle_info({:attention, :changed}, socket) do

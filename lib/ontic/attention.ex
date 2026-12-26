@@ -56,7 +56,7 @@ defmodule Ontic.Attention do
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Flows.Run, as: FlowRun
   alias Ontic.Agents.{Icon, Presence}
-  alias Ontic.Attention.{Ack, Bw, Commands, QuotaAck, Row, Slack, Store}
+  alias Ontic.Attention.{Ack, Bw, Commands, QuotaAck, Row, Slack, Store, Updates}
   alias Ontic.Holds.{Draft, Hold, Sender}
   alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Ontology
@@ -188,6 +188,7 @@ defmodule Ontic.Attention do
         slack_rows(sources.slack.items, acks),
         quota_rows(quota_sessions, who, names, handled),
         stuck_sessions,
+        Updates.rows(Ontic.Updates.Machine.status()),
         if(Keyword.get(opts, :fleet, true), do: Remote.rows(), else: [])
       ])
       |> sort()
@@ -1867,12 +1868,18 @@ defmodule Ontic.Attention do
   # A quota-ended or stuck chat turn they handled elsewhere: one `quota_acks` row keyed by
   # the session (`QuotaAck.turn_key/1`), which no thread's quota line uses.
   def ack(%Row{kind: kind, data: %{session: session}}, opts)
-      when kind in [:quota, :stuck_session] do
-    key = QuotaAck.turn_key(session.id)
+      when kind in [:quota, :stuck_session],
+      do: handled(QuotaAck.turn_key(session.id), "Marked a #{kind} turn handled on home", opts)
 
+  def ack(%Row{kind: :update_failed, data: %{last: last}}, opts),
+    do: handled(Updates.key(last), "Dismissed a failed update on home", opts)
+
+  def ack(%Row{}, _opts), do: {:error, :not_settleable}
+
+  defp handled(key, what, opts) do
     opts
     |> actor()
-    |> Ledger.transact("Marked a #{kind} turn handled on home", fn _change ->
+    |> Ledger.transact(what, fn _change ->
       {:ok,
        Repo.insert!(%QuotaAck{key: key, marker: "handled"},
          on_conflict: [set: [updated_at: DateTime.utc_now()]],
@@ -1882,8 +1889,6 @@ defmodule Ontic.Attention do
     end)
     |> unwrap()
   end
-
-  def ack(%Row{}, _opts), do: {:error, :not_settleable}
 
   @doc """
   Writes the ack for `kind` and `key` at `marker`. Every decision here
