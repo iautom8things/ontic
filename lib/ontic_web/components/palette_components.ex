@@ -27,6 +27,10 @@ defmodule OnticWeb.PaletteComponents do
   @limit 12
   @fleet_limit 5
 
+  # What waits for a yes or no, each listed with its machine when they search
+  # for it. The rest of Waiting on you is behind Answer what waits on you.
+  @requests [:sign_off, :allow]
+
   # Groups that show this many rows, then Show all: sessions repeat one
   # agent's name many times over, so they never push threads off screen.
   @linked "Messages on other machines"
@@ -69,7 +73,7 @@ defmodule OnticWeb.PaletteComponents do
   end
 
   defp palette_params(params, uri, socket) do
-    worker_params(params, uri, update_signoff(socket))
+    worker_params(params, uri, update_requests(socket))
   end
 
   defp worker_params(
@@ -93,15 +97,21 @@ defmodule OnticWeb.PaletteComponents do
   defp palette_info(_message, socket), do: {:cont, socket}
 
   @doc false
-  def update_signoff(socket) do
+  def update_requests(socket) do
     if connected?(socket) do
       rows = socket.assigns.attention.rows
-      signoff = Enum.find(rows, &(&1.group == :sign_off))
+      focus = Map.get(socket.assigns, :domain_focus, :all)
+
+      requests =
+        rows
+        |> Enum.filter(&(&1.group in @requests and Attention.waits?(&1)))
+        |> requests_in_focus(focus)
+
       waiting? = rows != []
 
-      if {signoff, waiting?} != socket.private[:palette_signoff] do
-        send_update(__MODULE__, id: "palette-content", signoff: signoff, waiting?: waiting?)
-        put_private(socket, :palette_signoff, {signoff, waiting?})
+      if {requests, waiting?} != socket.private[:palette_requests] do
+        send_update(__MODULE__, id: "palette-content", requests: requests, waiting?: waiting?)
+        put_private(socket, :palette_requests, {requests, waiting?})
       else
         socket
       end
@@ -110,8 +120,22 @@ defmodule OnticWeb.PaletteComponents do
     end
   end
 
+  # Under a focus the other domain's requests stay out of the search too.
+  defp requests_in_focus(rows, focus) when rows == [] or focus == :all, do: rows
+
+  defp requests_in_focus(rows, focus) do
+    hidden = rows |> Enum.reject(&(&1.source == :peer)) |> DomainFocus.hidden_rows(focus)
+
+    Enum.filter(rows, fn
+      %{source: :peer, data: %{domain: domain}} -> Fleet.in_focus?(domain, focus)
+      row -> not MapSet.member?(hidden, row.id)
+    end)
+  end
+
   @doc false
   def refocus(socket) do
+    socket = update_requests(socket)
+
     case socket.private[:palette_query] do
       {query, search} ->
         {:halt, socket} = handle_palette("palette-search", %{"q" => query}, socket, search)
@@ -187,11 +211,11 @@ defmodule OnticWeb.PaletteComponents do
     end
   end
 
-  # Search only ever opens a sign-off's card. It decides nothing itself: a row
+  # Search only ever opens a request's card. It decides nothing itself: a row
   # they reach with Down and Enter says too little to approve a call on.
   defp handle_palette("palette-review", %{"row" => id}, socket, _search) do
     case Attention.row(socket.assigns.attention, id) do
-      %{group: :sign_off} = row ->
+      %{group: group} = row when group in @requests ->
         path = card_path(row)
 
         if socket.assigns.nav_active == :home,
@@ -199,7 +223,7 @@ defmodule OnticWeb.PaletteComponents do
           else: {:halt, push_navigate(socket, to: path)}
 
       _settled ->
-        {:halt, put_flash(socket, :info, "That sign-off is no longer waiting.")}
+        {:halt, put_flash(socket, :info, "That request is no longer waiting.")}
     end
   end
 
@@ -710,7 +734,7 @@ defmodule OnticWeb.PaletteComponents do
          pending: [],
          results: %{},
          notes: %{},
-         signoff: nil,
+         requests: [],
          ctx: nil,
          expanded: MapSet.new()
        )}
@@ -1189,13 +1213,13 @@ defmodule OnticWeb.PaletteComponents do
             const q = this.text().toLowerCase()
             const places = this.el.querySelector("#palette-places")
             const actions = [...this.el.querySelectorAll("#palette-here, #palette-actions")]
-            // A sign-off shows only when they type its verb or its title.
-            const review = q !== "" && ["approve", ...actions.flatMap(section =>
-              [...section.querySelectorAll("#palette-review")].map(words))].some(text => text.startsWith(q))
+            // A request shows only for its verb or for words of what it asks.
+            const asked = row => q !== "" && (["approve", "review"].some(verb => verb.startsWith(q)) ||
+              (" " + row.dataset.request.toLowerCase()).includes(q.length > 2 ? q : " " + q))
             const keep = (section, hit) => {
               let any = false
               for (const row of section?.querySelectorAll("[data-palette-row]") || []) {
-                row.hidden = row.id === "palette-review" ? !review : q !== "" && !hit(words(row))
+                row.hidden = "request" in row.dataset ? !asked(row) : q !== "" && !hit(words(row))
                 any = any || !row.hidden
               }
               if (section) section.hidden = !any
@@ -1204,7 +1228,7 @@ defmodule OnticWeb.PaletteComponents do
             keep(places, label => label.includes(q))
             for (const section of actions) keep(section, label => (" " + label).includes(" " + q))
             const none = this.el.querySelector("#palette-no-results")
-            if (none) none.hidden = !!this.el.querySelector("#palette-review:not([hidden])")
+            if (none) none.hidden = !!this.el.querySelector("[data-request]:not([hidden])")
             this.filterRailThreads(q)
             // An action they named leads, unless something is called just that.
             const named = q !== "" && [...this.el.querySelectorAll("[data-palette-row]")]
@@ -1291,7 +1315,7 @@ defmodule OnticWeb.PaletteComponents do
             // still load, and never a sign-off.
             const waiting = text !== "" && this.synced() && this.el.hasAttribute("data-query") &&
               this.el.querySelector("#palette-searching") && !this.el.dataset.named
-            this.mark(pick || rows.find(row => row.id !== "palette-review" && (!waiting || row.closest(LOCAL))))
+            this.mark(pick || rows.find(row => !("request" in row.dataset) && (!waiting || row.closest(LOCAL))))
           },
           mark(pick) {
             this.key = keyOf(pick) || null
@@ -1384,7 +1408,7 @@ defmodule OnticWeb.PaletteComponents do
   defp palette_id(group, %{action: "show_all"}, _index),
     do: "palette-show-all-" <> group_key(group)
 
-  defp palette_id("Actions", %{signoff_id: id}, _index) when is_binary(id), do: "palette-review"
+  defp palette_id("Actions", %{request_id: id}, _index), do: "palette-review-" <> id
 
   # Each remote kind pages independently, so new threads can move existing projects.
   defp palette_id(group, %{remote_id: id}, _index),
@@ -1425,7 +1449,7 @@ defmodule OnticWeb.PaletteComponents do
 
   # What works anywhere.
   defp actions(assigns) do
-    approval(assigns[:signoff]) ++
+    Enum.map(assigns[:requests] || [], &request/1) ++
       [
         %{label: "New thread", icon: "hero-pencil-square-mini", action: "new_thread"},
         %{
@@ -1492,33 +1516,28 @@ defmodule OnticWeb.PaletteComponents do
       else: []
   end
 
-  defp approval(nil), do: []
+  # `asks` holds the words that find it. An agent's name is not among them, so
+  # looking for an agent lists no request.
+  defp request(row) do
+    target = request_target(row.data)
+    name = row.who[:name]
 
-  defp approval(row) do
-    {label, detail} = signoff_label(row)
-
-    [
-      %{
-        label: "Review #{label}",
-        detail: detail,
-        icon: "hero-eye",
-        action: "review",
-        signoff_id: row.id,
-        mark: row.who[:pick]
-      }
-    ]
+    %{
+      label: if(name && target, do: "Review request from #{name}", else: "Review #{row.title}"),
+      detail: target,
+      asks: Enum.join([row.title, target, row.data[:instance]], " "),
+      icon: "hero-eye",
+      action: "review",
+      request_id: row.id,
+      instance: row.data[:instance],
+      mark: row.who[:pick]
+    }
   end
 
-  defp signoff_label(%{kind: :tool_hold, data: %{hold: hold}, who: who, title: title}) do
-    target = hold.target || hold.payload["command"] || title
-    name = who[:name] || "Unknown agent"
-    {"request from #{name}", target}
-  end
-
-  defp signoff_label(%{source: :peer, data: %{instance: instance}} = row),
-    do: {row.title, "On " <> instance}
-
-  defp signoff_label(row), do: {row.title, nil}
+  defp request_target(%{hold: %{target: "" <> target}}), do: target
+  defp request_target(%{hold: %{payload: %{"command" => "" <> command}}}), do: command
+  defp request_target(%{card: %{"target" => "" <> target}}), do: target
+  defp request_target(_data), do: nil
 
   attr :id, :string, required: true
   attr :row, :map, required: true
@@ -1534,10 +1553,13 @@ defmodule OnticWeb.PaletteComponents do
       data-palette-row
       data-expand={@row[:action] in ["more", "show_all"]}
       data-label={@row.label}
-      data-key={@row[:path] || "#{@row[:action]} #{@row[:group] || @row[:machine]}"}
+      data-request={@row[:asks]}
+      data-key={
+        @row[:path] || "#{@row[:action]} #{@row[:group] || @row[:machine] || @row[:request_id]}"
+      }
       role="option"
       aria-selected="false"
-      hidden={@row[:signoff_id] != nil}
+      hidden={@row[:request_id] != nil}
       class={[current_bar(:row), "group", @row[:desk?] && "max-desk:hidden"]}
     >
       <.button
@@ -1553,10 +1575,14 @@ defmodule OnticWeb.PaletteComponents do
         <.agent_mark :if={@row[:mark]} mark={@row.mark} size={24} />
         <Glyphs.kind_glyph :if={@row[:glyph]} kind={@row.glyph} class="size-5" />
         <.harness_mark :if={@row[:harness]} harness={@row.harness} />
-        <.icon :if={@row[:icon]} name={@row.icon} class="size-5 text-icon" />
+        <.icon
+          :if={@row[:icon] && !(@row[:request_id] && @row[:mark])}
+          name={@row.icon}
+          class="size-5 text-icon"
+        />
         <span class={[
           "min-w-0 flex-1",
-          if(@row[:signoff_id], do: "wrap-break-word", else: "truncate")
+          if(@row[:request_id], do: "whitespace-normal wrap-break-word", else: "truncate")
         ]}>
           <%= cond do %>
             <% @row[:time] -> %>
@@ -1609,7 +1635,7 @@ defmodule OnticWeb.PaletteComponents do
     case row[:action] do
       "review" ->
         close_sheet("palette")
-        |> JS.push("palette-review", value: %{row: row.signoff_id})
+        |> JS.push("palette-review", value: %{row: row.request_id})
 
       "theme" ->
         close_sheet("palette") |> JS.dispatch("ontic:flip-theme")

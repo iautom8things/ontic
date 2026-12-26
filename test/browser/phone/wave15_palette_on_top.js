@@ -86,6 +86,7 @@ async page => {
       await tab.evaluate(() => getSelection().removeAllRanges())
       await tab.keyboard.press("?")
       await el("#shortcuts[data-state=open]").waitFor()
+      await tab.waitForFunction(() => document.activeElement?.closest("#shortcuts"))
       await over("a dialog")
       await tab.keyboard.press("Escape")
       await el("#shortcuts").waitFor({state: "hidden"})

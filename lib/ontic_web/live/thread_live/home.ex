@@ -2272,6 +2272,22 @@ defmodule OnticWeb.ThreadLive.Home do
            carries att_reveal, so the object is measured open and lands in
            the band between the header and the composer. --%>
       <.reveal id="home-reveal" on="att_reveal" />
+      <span id="home-linked" phx-hook=".LinkedRow" hidden></span>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".LinkedRow">
+        // /#object-<row> comes from search and from an alert. It opens that row as
+        // a tap does, since the browser's own jump runs before Home has its height.
+        export default {
+          mounted() {
+            this.open = () => {
+              const [, row] = location.hash.match(/^#object-(.+)$/) || []
+              if (row) this.pushEvent("att_open", {row: decodeURIComponent(row)})
+            }
+            window.addEventListener("phx:navigate", this.open)
+            this.open()
+          },
+          destroyed() { window.removeEventListener("phx:navigate", this.open) }
+        }
+      </script>
       <div :if={@focus} class="flex min-w-0 items-start gap-3">
         <span class="hidden w-8 desk:block hang:hidden" aria-hidden="true"></span>
         <.focus_note
