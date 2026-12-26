@@ -99,7 +99,7 @@ defmodule Ontic.Tools.Watches do
   # A work session reads no personal watch (ontic.domains.req.scoped_reads).
   def call("watches.list", _args, %Context{} = ctx) do
     mine = mine(ctx)
-    watches = Watches.list(work_only: Context.work?(ctx), include_paused: true)
+    watches = Watches.list(work_only: Context.work?(ctx), mine: mine, include_paused: true)
     {:ok, %{watches: Enum.map(watches, &Watches.describe(&1, mine))}}
   end
 

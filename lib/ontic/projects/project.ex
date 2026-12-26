@@ -22,7 +22,6 @@ defmodule Ontic.Projects.Project do
       :refresh_marks,
       :repo_key,
       :repo_node_id,
-      :allow_work_profiles,
       :rail_pinned,
       :autonomy,
       :archived_at
@@ -45,7 +44,6 @@ defmodule Ontic.Projects.Project do
     field :workdir, :string
     field :repo_key, :string
     field :repo_node_id, Ecto.UUID
-    field :allow_work_profiles, :boolean, default: false
     field :rail_pinned, :boolean, default: true
     field :handover_from, :string
     field :refresh_marks, :map, default: %{}

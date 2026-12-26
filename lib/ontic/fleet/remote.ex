@@ -1299,7 +1299,7 @@ defmodule Ontic.Fleet.Remote do
       %{enabled: true, status: :online} = peer ->
         case thread_domains(peer, focus) do
           [] -> domain_refusal()
-          domains -> {:ok, domains}
+          domains -> {:ok, %{standalone: peer.allowed_domains, project: domains}}
         end
 
       _ ->
@@ -1314,13 +1314,13 @@ defmodule Ontic.Fleet.Remote do
 
   @doc "Read the peer's available standalone and project threads on demand."
   def thread_choices(instance, focus) do
-    with {:ok, domains} <- thread_access(instance, focus),
+    with {:ok, access} <- thread_access(instance, focus),
          {:ok, req} <- Peer.rpc(instance),
          {:ok, %{"choices" => choices}} when is_list(choices) <-
            answer(
              Req.get(req,
                url: @threads,
-               params: [domains: Enum.join(domains, ",")],
+               params: [domains: Enum.join(access.project, ",")],
                redirect: false,
                receive_timeout: @decide_ms
              )
@@ -1333,7 +1333,7 @@ defmodule Ontic.Fleet.Remote do
             do: %{project: project, name: name, domain: domain}
 
       if length(parsed) == length(choices),
-        do: {:ok, Enum.filter(parsed, &(&1.domain in domains))},
+        do: {:ok, Enum.filter(parsed, &open?(&1, access))},
         else: invalid_thread_reply()
     else
       {:error, _} = error -> error
@@ -1341,10 +1341,15 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
+  # The focus narrows the projects. A chat with no project follows the login
+  # that machine starts it on, so only the grant decides it.
+  defp open?(%{project: nil, domain: domain}, access), do: domain in access.standalone
+  defp open?(%{domain: domain}, access), do: domain in access.project
+
   @doc "Create once on the selected machine, checking the current focus and grant again."
   def create_thread(instance, focus, choice) do
-    with {:ok, domains} <- thread_access(instance, focus),
-         true <- choice.domain in domains,
+    with {:ok, access} <- thread_access(instance, focus),
+         true <- open?(choice, access),
          {:ok, req} <- Peer.rpc(instance),
          {:ok, %{"slug" => slug}} <-
            answer(

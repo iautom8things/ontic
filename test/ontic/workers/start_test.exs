@@ -493,7 +493,7 @@ defmodule Ontic.Workers.StartTest do
   @tag spec: "ontic.workers.domain_rule_before_side_effects"
   @tag spec: "ontic.workers.scenario.personal_project_refuses_work_profile"
   @tag spec: "ontic.workers.scenario.personal_profile_starts"
-  test "a work profile on a personal project is refused before any worktree, queue row or bearer, even at a full cap",
+  test "a work login an agent picks for a personal project is refused before any worktree, queue row or bearer, even at a full cap",
        %{bearer: bearer} do
     %{agent: env_pm} = env_pm!()
     {:ok, _} = Agents.update(:owner, env_pm, %{tools: ["workers.start"]}, env_pm.version)
@@ -520,10 +520,10 @@ defmodule Ontic.Workers.StartTest do
       "harness" => "claude"
     }
 
-    assert {:tool_error, "Work profiles never run personal projects."} =
+    assert {:tool_error, "Agent environment is personal and Claude k3 is a work login." <> _} =
              call!(env_bearer, "workers.start", Map.put(target, "profile", "k3"))
 
-    assert {:tool_error, "Work profiles never run personal projects."} =
+    assert {:tool_error, _reason} =
              call!(bearer, "workers.start", Map.put(target, "profile", "personal"))
 
     assert calls(t.log, "git") == []

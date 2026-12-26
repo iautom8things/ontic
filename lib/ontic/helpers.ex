@@ -20,8 +20,8 @@ defmodule Ontic.Helpers do
   the answer.
 
   The profile, when the call names none, is the caller's when the harness
-  matches, else the harness's first profile the domain rule allows for the
-  caller's project (Antigravity's is personal).
+  matches, else the harness's default for the caller's project
+  (`Ontic.Domains.default_profile/2`).
 
   A helper runs in its parent's permission (`permission/1`): a run-free or
   gate-answered parent starts a run-free helper, an ask-first parent an
@@ -228,46 +228,44 @@ defmodule Ontic.Helpers do
   defp project(%Session{project_id: nil}), do: nil
   defp project(%Session{project_id: id}), do: Repo.get(Project, id)
 
-  defp profile(_parent, project, harness, named) when is_binary(named) do
+  defp profile(parent, project, harness, named) when is_binary(named) do
     cond do
       not known?(harness, named) -> {:error, unknown_profile(harness, named)}
-      Domains.allowed?(project, {harness, named}) -> {:ok, named}
-      true -> {:error, Domains.refusal(project, {harness, named})}
+      reason = refusal(parent, project, {harness, named}) -> {:error, reason}
+      true -> {:ok, named}
     end
   end
 
-  defp profile(%Session{harness: harness, profile: profile}, project, harness, nil)
+  # On the parent's own harness a helper runs on its login, which the owner picked.
+  defp profile(%Session{harness: harness, profile: profile} = parent, project, harness, nil)
        when is_binary(profile) do
-    if Domains.allowed?(project, {harness, profile}),
+    if Domains.enabled?({harness, profile}),
       do: {:ok, profile},
-      else: first_allowed(project, harness)
+      else: default_profile(parent, project, harness)
   end
 
-  defp profile(_parent, project, harness, nil), do: first_allowed(project, harness)
+  defp profile(parent, project, harness, nil), do: default_profile(parent, project, harness)
 
-  defp first_allowed(project, harness) do
-    case Enum.find(profiles(harness), &Domains.allowed?(project, {harness, &1})) do
-      nil -> {:error, "No #{Models.name(harness)} profile may run this project's work."}
-      name -> {:ok, name}
+  defp default_profile(parent, project, harness) do
+    name = Domains.default_profile(harness, project)
+
+    cond do
+      name == nil -> {:error, "This machine has no #{Models.name(harness)} login."}
+      reason = refusal(parent, project, {harness, name}) -> {:error, reason}
+      true -> {:ok, name}
     end
   end
 
-  # The owner's table, then the mapped profiles, that the harness can launch.
-  defp profiles(harness), do: harness |> names() |> Enum.filter(&known?(harness, &1))
-
-  defp names(harness) do
-    table = for {^harness, name, _domain} <- Domains.table(), do: name
-    mapped = for {^harness, name} <- Domains.mapped(), name not in table, do: name
-    table ++ mapped
-  end
+  defp refusal(parent, project, profile),
+    do: Domains.agent_refusal(project, profile, {parent.harness, parent.profile})
 
   # A profile the harness can launch: one in its registry, or for
   # Antigravity, which has one home and no registry, one the owner mapped.
-  defp known?(:antigravity, name), do: name in names(:antigravity)
+  defp known?(:antigravity, name), do: name in Domains.names(:antigravity)
   defp known?(harness, name), do: match?({:ok, _}, Profiles.fetch(harness, name))
 
   defp unknown_profile(harness, name) do
-    case profiles(harness) do
+    case Domains.names(harness) do
       [] ->
         "#{Models.name(harness)} has no profile #{name}."
 
@@ -361,7 +359,7 @@ defmodule Ontic.Helpers do
 
   defp lock_helper(parent, id) do
     helper =
-      Lifecycle.lock_target(parent, from(s in Session, where: s.id == ^id and s.kind == :helper))
+      Lifecycle.lock_target(from s in Session, where: s.id == ^id and s.kind == :helper)
 
     if match?(%Session{}, helper) and owned?(parent, helper), do: helper
   end
@@ -960,7 +958,13 @@ defmodule Ontic.Helpers do
           model: run.model,
           effort: effort(run.effort),
           profile: run.profile,
-          domain: Domains.domain_of({run.harness, run.profile}),
+          domain:
+            Domains.reads(%{
+              kind: :helper,
+              parent_session_id: parent.id,
+              harness: run.harness,
+              profile: run.profile
+            }),
           project_id: project && project.id,
           parent_session_id: parent.id,
           status: :ended,
@@ -1894,7 +1898,7 @@ defmodule Ontic.Helpers do
   defp continued(_session, {:error, reason}, _text, _from), do: classify_relaunch_error(reason)
 
   defp classify_relaunch_error(reason)
-       when reason in [:archived, :no_thread, :gone, :domain_revoked, :not_found],
+       when reason in [:archived, :no_thread, :gone, :not_found],
        do: {:error, :undeliverable}
 
   defp classify_relaunch_error(reason), do: {:error, {:transient, reason}}

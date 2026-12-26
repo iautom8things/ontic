@@ -1296,10 +1296,10 @@ defmodule OnticWeb.HomeTest do
   @tag spec: "ontic.attention.scn.retry_with_handoff"
   @tag spec: "ontic.domains.req.retry_list"
   @tag spec: "ontic.domains.req.one_launch_path"
-  @tag spec: "ontic.domains.scn.retry_forged"
+  @tag spec: "ontic.domains.scn.disabled_profile_refused"
   @tag spec: "ontic.attention.quota_per_thread"
   @tag spec: "ontic.attention.scn.login_expired_retry"
-  test "Retry lists every allowed profile, starts one session on the tapped one, and a forged pair starts none",
+  test "Retry lists every profile, starts one session on the tapped one, and one that is off starts none",
        %{conn: conn, log: log} do
     usage!([{"claude", "personal", 10}, {"codex", "team", 30}])
     %{agent: env} = env_pm!()
@@ -1317,8 +1317,7 @@ defmodule OnticWeb.HomeTest do
     render_async(view)
     object = "#object-quota-" <> ended.id
 
-    retry = Thread.retry(Thread.load("env-pm"), ended, limit: :all)
-    assert retry.refused != []
+    retry = Thread.retry(Thread.load("env-pm"), ended)
     [best | _] = retry.allowed
 
     assert has_element?(
@@ -1338,11 +1337,11 @@ defmodule OnticWeb.HomeTest do
 
     assert offered == Enum.map(retry.allowed, &"#{&1.harness}:#{&1.profile}")
 
-    [forged | _] = retry.refused
+    {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {:claude, "k3"}, true)
 
     render_click(view, "att_retry", %{
       "row" => "quota-" <> ended.id,
-      "pair" => "#{forged.harness}:#{forged.profile}"
+      "pair" => "claude:k3"
     })
 
     assert starts(log, env) == []

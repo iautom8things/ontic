@@ -10,9 +10,9 @@ defmodule Ontic.Tools.Context do
   tool call can arrive before C1 has written turn 1, so a session with no
   turn record calls from turn 1.
 
-  The read scope comes from the session's profile as mapped now
-  (`Ontic.Domains.domain_of/1`): a work profile reads work and its own shared project,
-  a personal profile reads both. An unmapped profile counts as work.
+  The read scope is `Ontic.Domains.reads/1`: a work profile reads work and the
+  personal project its session runs for, and a personal profile or an agent
+  with no project reads both. An unmarked profile counts as work.
   """
   import Ecto.Query, only: [from: 2]
 
@@ -61,7 +61,7 @@ defmodule Ontic.Tools.Context do
     turn =
       Repo.one(from t in Turn, where: t.session_id == ^session.id, select: max(t.seq)) || 1
 
-    domain = Domains.domain_of({session.harness, session.profile})
+    domain = Domains.reads(session)
 
     %__MODULE__{
       shared_project_id: Domains.shared_project_id(domain, session.project_id),
@@ -101,7 +101,7 @@ defmodule Ontic.Tools.Context do
     end
   end
 
-  @doc "Whether the call runs on a work profile."
+  @doc "Whether the call reads the work domain only."
   @spec work?(t()) :: boolean()
   def work?(%__MODULE__{scope: scope}), do: scope == {:agent, :work}
 end

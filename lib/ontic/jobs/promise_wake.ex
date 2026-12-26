@@ -24,7 +24,7 @@ defmodule Ontic.Jobs.PromiseWake do
   alias Ontic.Workers.{Commitment, Promise}
 
   @incomplete ~w(available scheduled executing retryable)
-  @permanent_errors [:gone, :archived, :no_thread, :domain_revoked, :not_found]
+  @permanent_errors [:gone, :archived, :no_thread, :not_found]
 
   @doc "The deterministic inbox message id for a promise wake."
   @spec message_id(String.t()) :: String.t()

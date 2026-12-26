@@ -177,7 +177,7 @@ defmodule Ontic.Jobs.ScheduleTick do
 
   # A scheduled slot more than two hours late (its tick waited in the
   # database while the Mac was off or asleep) is missed, as at boot; else
-  # the domain rule and the machine that leads the project decide.
+  # a profile that is off and the machine that leads the project decide.
   defp skip_reason(schedule, %{scheduled_for: %DateTime{} = at}, now) do
     if Reconcile.late?(at, now),
       do: Reconcile.missed(),
@@ -305,7 +305,7 @@ defmodule Ontic.Jobs.ScheduleTick do
     end
   end
 
-  defp permanent_error?(reason) when reason in [:gone, :archived, :domain_revoked], do: true
+  defp permanent_error?(reason) when reason in [:gone, :archived], do: true
   defp permanent_error?({:refused, _}), do: true
   defp permanent_error?(_), do: false
 

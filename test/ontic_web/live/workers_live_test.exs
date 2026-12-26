@@ -664,9 +664,9 @@ defmodule OnticWeb.WorkersLiveTest do
     assert has_element?(view, "#worker-setup-mode-prompt[aria-checked=true]")
     refute has_element?(view, "#worker-setup-ticket")
 
-    # A personal repo keeps the picker to personal profiles.
+    # A personal repo starts on a personal login, and every login can be picked.
     view |> form("#worker-setup-form", %{"repo" => "octocat/api"}) |> render_change()
-    assert has_element?(view, "#worker-setup-claude-work[data-allowed=false]")
+    assert has_element?(view, "#worker-setup-claude-work[data-allowed=true]")
 
     view
     |> form("#worker-setup-form", %{
@@ -764,9 +764,10 @@ defmodule OnticWeb.WorkersLiveTest do
          "ontic.workers.setup_picker",
          "ontic.workers.scenario.picker_for_personal_project"
        ]
-  test "for a personal project's ticket the picker lists work profiles disabled with the rule", %{
-    conn: conn
-  } do
+  test "for a personal project's ticket the picker offers every login and starts on a personal one",
+       %{
+         conn: conn
+       } do
     env_pm!()
 
     boards!(%{
@@ -780,17 +781,13 @@ defmodule OnticWeb.WorkersLiveTest do
     render_async(view)
 
     for id <- ~w(claude-work claude-k3 codex-work),
-        do: assert(has_element?(view, "#worker-setup-#{id}[data-allowed=false]"))
+        do: assert(has_element?(view, "#worker-setup-#{id}[data-allowed=true]"))
 
     for id <- ~w(claude-personal codex-team),
         do: assert(has_element?(view, "#worker-setup-#{id}[data-allowed=true]"))
 
-    assert has_element?(
-             view,
-             "#worker-setup-claude",
-             "Work profiles never run personal projects."
-           )
-
+    assert has_element?(view, "#worker-setup-claude-personal input[checked]")
+    refute has_element?(view, "#worker-setup-claude-work input[checked]")
     assert has_element?(view, "#worker-setup-claude svg[data-harness=claude]")
 
     assert has_element?(

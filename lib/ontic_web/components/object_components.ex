@@ -1162,9 +1162,9 @@ defmodule OnticWeb.ObjectComponents do
   agent's reason, and its facts are the project, its domain, and the repo
   and new branch the thread runs on. Move into the project is
   `:reversible` and Stay here `:tertiary`, full width on the phone. A
-  project with no repo reads Attach. When the thread's profile may not run
-  the project, the rule shows as `<.refusal>`, naming the thread's profile
-  and the way out, and up to three allowed profiles, each by its harness
+  project with no repo reads Attach. When the thread's profile is off,
+  a `<.refusal>` says so, naming the thread's profile
+  and the way out, and up to three other profiles, each by its harness
   mark and profile tag, replace the Move button. A move that fails for
   another reason says so in the card and keeps the Move button. Then it
   reads setting up, the setup's failure with Retry and Diagnose, or the
@@ -1245,9 +1245,6 @@ defmodule OnticWeb.ObjectComponents do
           <span phx-no-format>This thread runs on <.harness_name harness={@entry.current.harness} /> <span class="whitespace-nowrap"><.profile_tag profile={@entry.current.profile} domain={@entry.current.domain} class="pr-0" />.</span> {@entry.refusal} {if(@entry.choices == [], do: "No profile here may run it, so it stays for now.", else: "Pick a profile below to move it.")}</span>
         </.refusal>
         <.refusal :if={@entry.notice} id={@id <> "-notice"}>{@entry.notice}</.refusal>
-        <p :if={@entry.refusal && @entry.choices != []} class="text-meta text-graphite">
-          A new session starts there without this conversation.
-        </p>
         <div
           id={@id <> "-controls"}
           class="grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:justify-end"
@@ -1827,8 +1824,8 @@ defmodule OnticWeb.ObjectComponents do
   @doc """
   A turn that ended early: the tray "Turn ended" with no lamp, since the
   thread's header already says Stuck, what happened and when, one sentence on what the next message does, and,
-  for a crash, a quota or an expired login, "Run it again on" with up to three allowed
-  profiles, most headroom first, a fold of the refused ones with their
+  for a crash, a quota or an expired login, "Run it again on" with the profiles that
+  can run it, a fold of the ones that can't with their
   reasons, and Retry on the picked profile. A restart that Recovery
   resumed by id is a quiet line, not this object.
   """

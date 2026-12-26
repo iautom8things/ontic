@@ -5,17 +5,14 @@ defmodule Ontic.Agents.ProfileMoves do
   to one login for each CLI.
 
   Only a harness with exactly one profile here gets moves, so there is never a
-  choice to make. A move keeps the domain: the profile here has the same domain
-  as the missing one, or the project shares its owner's work profiles. The
-  owner alone maps a profile's domain, and each save asks the domain rule again.
-  Whatever may not move stays and says so when it starts.
+  choice to make. The marks have no say: the login that is here is the one that
+  can answer.
 
-  It runs once at boot and after the owner maps a profile.
+  It runs once at boot and after the owner marks a profile.
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Agents, Domains, Instances, Repo, Threads}
-  alias Ontic.Projects.Project
+  alias Ontic.{Agents, Instances, Repo, Threads}
   alias Ontic.Runtime.Profiles
 
   require Logger
@@ -29,17 +26,17 @@ defmodule Ontic.Agents.ProfileMoves do
   @spec run() :: :ok
   def run do
     for harness <- Instances.enabled_harnesses(), [here] <- [Profiles.list(harness)] do
-      agents = for a <- Agents.list(), do: {a, Agents.current_version(a), a.project_id}
+      agents = for a <- Agents.list(), do: {a, Agents.current_version(a)}
 
-      for {agent, %{harness: ^harness, profile: old}, project} <- agents,
-          move?(harness, old, here, project),
+      for {agent, %{harness: ^harness, profile: old}} <- agents,
+          old != here,
           do:
             @actor
             |> Agents.update(agent, %{profile: here}, agent.version)
             |> report("agent #{agent.slug}", here)
 
       for thread <- Repo.all(from t in Threads.Thread, where: t.harness == ^harness),
-          move?(harness, thread.profile, here, thread.project_id),
+          thread.profile != here,
           do:
             thread
             |> Threads.update(%{profile: here}, by: :profile_moves)
@@ -49,21 +46,8 @@ defmodule Ontic.Agents.ProfileMoves do
     :ok
   end
 
-  defp move?(harness, old, here, project_id) do
-    old != here and
-      (Domains.domain_of({harness, old}) == Domains.domain_of({harness, here}) or
-         shared?(project_id))
-  end
-
-  defp shared?(nil), do: false
-
-  defp shared?(project_id) do
-    project = Repo.get(Project, project_id)
-    project != nil and Domains.shared_personal?(project)
-  end
-
   defp report({:ok, _saved}, what, here), do: Logger.info("Moved #{what} to profile #{here}")
 
   defp report({:error, _reason}, what, here),
-    do: Logger.warning("Left #{what} on its profile. #{here} may not run it.")
+    do: Logger.warning("Left #{what} on its profile. The move to #{here} did not save.")
 end

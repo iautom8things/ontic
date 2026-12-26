@@ -14,7 +14,7 @@ defmodule OnticWeb.WorkerComponents do
   A worker whose session ended on its quota or an expired login draws as a
   turn-ended object instead, with "Run it again on" (`quota_object/1`),
   and the setup object (`setup_object/1`) starts a worker, on a ticket or an
-  ad-hoc brief, with the domain rule shown in its picker. A worker on a
+  ad-hoc brief, on any login. A worker on a
   brief carries a quiet Ad-hoc tag beside its ref, and one whose code lives
   in a devbox lane a quiet Devbox tag (ontic.workers.devbox_target). A merged worker reads "Merged <HH:MM>", never
   Done or Finished.
@@ -721,7 +721,7 @@ defmodule OnticWeb.WorkerComponents do
                 Run it again on
               </p>
               <p :if={retry.allowed == []} class="text-meta text-graphite">
-                The domain rule allows no other profile for this project.
+                No other profile is signed in here.
               </p>
               <form
                 :if={retry.allowed != []}
@@ -835,8 +835,8 @@ defmodule OnticWeb.WorkerComponents do
   The worker setup object, `#worker-setup` (ontic.workers.setup_picker): a
   Ticket or Ad-hoc brief choice (ontic.workers.prompt_workers), then a
   ticket, or a repo, a title and the brief, then Claude, Codex, Antigravity
-  and Grok, each with its model and every profile. A profile the domain rule refuses for the ticket's project
-  stays listed, disabled, with the reason. With `devbox` on, a Local or
+  and Grok, each with its model and every profile. A profile that is signed out or
+  not installed stays listed, disabled, with the reason. With `devbox` on, a Local or
   Devbox choice says where the code lives (ontic.workers.devbox_target);
   `devbox_refusal` disables Devbox with its reason. Start worker goes
   through the workers.start path with the owner as the actor.

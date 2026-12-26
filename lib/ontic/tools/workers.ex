@@ -47,7 +47,7 @@ defmodule Ontic.Tools.Workers do
             str("For a prompt: a few words its adhoc- ref is made from. Default: the title."),
           "harness" => enum(~w(claude codex antigravity grok), "Default: the Worker template's."),
           "model" => str("Default: the Worker template's, or the harness's first model."),
-          "profile" => str("Default: the Worker template's. The domain rule applies."),
+          "profile" => str("Default: a login of the ticket's domain."),
           "target" =>
             enum(
               ~w(local devbox),

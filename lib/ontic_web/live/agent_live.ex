@@ -35,9 +35,9 @@ defmodule OnticWeb.AgentLive do
   has from `Ontic.HostCatalog`'s snapshot. A connected page asks for a scan
   when that snapshot is stale and redraws when one lands.
 
-  The domain rule is `Ontic.Domains.allowed?/2`'s alone: the grid draws
-  what it answers (`OnticWeb.AgentLive.Grid`), and a save the rule refuses
-  shows `Agents.update`'s reason and writes nothing.
+  The owner puts an agent on any profile the grid offers
+  (`OnticWeb.AgentLive.Grid`). A save on one they turned off shows
+  `Agents.update`'s reason and writes nothing.
   """
   use OnticWeb, :live_view
 
@@ -75,7 +75,14 @@ defmodule OnticWeb.AgentLive do
   @toast_ms 30_000
   @history_page_size 10
   @new_project "__new__"
-  @new_project_keys [:new_project?, :new_project_name, :new_project_domain, :make_lead?]
+  # What only the form of a new agent holds.
+  @form_keys [
+    :new_project?,
+    :new_project_name,
+    :new_project_domain,
+    :make_lead?,
+    :login_picked?
+  ]
   @blueprint_icons %{
     "project_pm" => "hero-clipboard-document-check",
     "slack_jira_monitor" => "hero-inbox-stack",
@@ -185,7 +192,8 @@ defmodule OnticWeb.AgentLive do
       new_project?: false,
       new_project_name: "",
       new_project_domain: :work,
-      make_lead?: true
+      make_lead?: true,
+      login_picked?: false
     }
 
     socket
@@ -428,12 +436,21 @@ defmodule OnticWeb.AgentLive do
 
     rows = Grid.rows(project, in_use, host)
 
+    # The owner's own pick stays. Until they make one, the login follows the
+    # project's domain.
     draft =
-      if Grid.allowed?(rows, draft.harness, draft.profile),
+      if draft.login_picked? and Grid.allowed?(rows, draft.harness, draft.profile),
         do: draft,
-        else: %{draft | profile: Grid.first_allowed(rows, draft.harness)}
+        else: %{draft | profile: default_profile(rows, draft.harness, draft.profile, project)}
 
     socket |> assign(project: project, rows: rows) |> assign_profile(draft)
+  end
+
+  defp default_profile(rows, harness, profile, project) do
+    rows = Enum.filter(rows, &(&1.key == harness))
+    domain = Domains.snapshot_loaded(project).project_domain || :personal
+
+    with {_harness, name} <- Grid.default_login(rows, {harness, profile}, domain), do: name
   end
 
   defp assign_profile(socket, draft) do
@@ -521,6 +538,11 @@ defmodule OnticWeb.AgentLive do
   # A change from the shared parts: on /agents/new it edits the draft, and
   # the grid shows the draft's harness; on an agent page it saves a version.
   # A refusal shows inside the card whose control was refused (`card`).
+  defp login_picked(%{assigns: %{live_action: :new}} = socket),
+    do: update(socket, :draft, &%{&1 | login_picked?: true})
+
+  defp login_picked(socket), do: socket
+
   defp change(%{assigns: %{live_action: :new}} = socket, attrs, _card) do
     draft = Map.merge(socket.assigns.draft, attrs)
     socket = assign(socket, draft: draft, browse: draft.harness, browse_model: nil, refusal: nil)
@@ -912,7 +934,7 @@ defmodule OnticWeb.AgentLive do
 
   def handle_event("pick_profile", %{"harness" => harness, "profile" => profile}, socket) do
     current = definition(socket)
-    socket = assign(socket, :pending_switch, nil)
+    socket = socket |> assign(:pending_switch, nil) |> login_picked()
 
     case Grid.harness(harness) do
       nil ->
@@ -1013,40 +1035,6 @@ defmodule OnticWeb.AgentLive do
        socket
        |> change(%{permission: permission}, "permission")
        |> live_permission(before, permission)}
-    end
-  end
-
-  def handle_event("mark_personal", %{"harness" => harness, "profile" => profile}, socket) do
-    case Domains.set_profile_domain(@actor, {harness, profile}, :personal) do
-      {:ok, row} ->
-        socket =
-          case socket.assigns.live_action do
-            :new ->
-              regrid(socket)
-
-            # Refresh choices but keep the loaded version for the stale check.
-            :show ->
-              rows = grid_rows(socket)
-              assign(socket, rows: rows, local_choices: local_choices(rows, definition(socket)))
-          end
-
-        label = Domains.label_profile({row.harness, row.profile})
-        {:noreply, put_flash(socket, :info, "#{label} is personal now.")}
-
-      {:error, reason} ->
-        Logger.warning(
-          "agent page: marking #{harness}:#{profile} personal failed: #{inspect(reason)}"
-        )
-
-        label = Domains.label_profile({harness, profile})
-
-        {:noreply,
-         assign(socket,
-           refusal:
-             {"runs-on",
-              {:refused,
-               "#{label} is still a work profile. Marking it personal failed, so try again."}}
-         )}
     end
   end
 
@@ -1298,18 +1286,17 @@ defmodule OnticWeb.AgentLive do
   end
 
   defp agent_attrs(draft),
-    do: draft |> Map.drop(@new_project_keys) |> Map.put(:slug, slugify(draft.name))
+    do: draft |> Map.drop(@form_keys) |> Map.put(:slug, slugify(draft.name))
 
-  # Create agent with a new project: the project's name and the agent, with
-  # the domain rule against the project's domain, are checked first, so a
-  # refusal writes nothing. Then three writes, each its own change: the
+  # Create agent with a new project: the project's name and the agent are
+  # checked first, so a refusal writes nothing. Then three writes, each its own change: the
   # project, the agent in it, and the agent as its lead. A write that fails
   # after the project exists lands on the project and says what was made.
   defp create_with_project(socket, draft) do
     attrs = agent_attrs(draft)
 
     with nil <- new_project_error(draft, :submit),
-         :ok <- check_agent(attrs, %Project{domain: draft.new_project_domain}),
+         :ok <- check_agent(attrs),
          {:ok, project} <- create_project(draft) do
       made(socket, project, attrs, draft)
     else
@@ -1321,13 +1308,13 @@ defmodule OnticWeb.AgentLive do
     end
   end
 
-  defp check_agent(attrs, project) do
+  defp check_agent(attrs) do
     agent_cs = Agent.changeset(%Agent{version: 1}, attrs)
     version_cs = Version.changeset(%Version{n: 1}, attrs)
 
     refusal =
       if attrs.kind != :worker_template,
-        do: Domains.refusal(project, {attrs.harness, attrs.profile})
+        do: Domains.refusal({attrs.harness, attrs.profile})
 
     cond do
       not agent_cs.valid? -> {:error, "agent-basics", agent_cs}
@@ -1460,7 +1447,7 @@ defmodule OnticWeb.AgentLive do
       socket,
       %{
         harness: key,
-        profile: Grid.first_allowed(rows, key),
+        profile: default_profile(rows, key, nil, socket.assigns.project),
         model: Grid.model_for(key, draft.model),
         effort: Models.keep_effort(key, draft.effort)
       },
@@ -1840,9 +1827,6 @@ defmodule OnticWeb.AgentLive do
                   label_class={label_class()}
                   class={nil}
                 />
-                <p :if={!@draft.new_project?} class="mt-1.5 text-meta text-graphite">
-                  {project_caption(@project)}
-                </p>
               </div>
               <.new_project_fields
                 :if={@draft.new_project?}
@@ -2204,7 +2188,7 @@ defmodule OnticWeb.AgentLive do
                   hosts={@hosts}
                 />
                 <:note>
-                  {project_caption(@project)} The agent uses the saved settings in its next session.
+                  The agent uses the saved settings in its next session.
                 </:note>
               </.card>
 
@@ -2715,20 +2699,8 @@ defmodule OnticWeb.AgentLive do
     end
   end
 
-  defp domain_note(:work), do: "Any profile can run this agent."
-  defp domain_note(:personal), do: "Only a personal profile can run this agent."
-
-  defp project_caption(nil),
-    do: "Only personal profiles can run it, since it has no project and reads both domains."
-
-  defp project_caption(%{domain: :work} = project),
-    do: "Any profile can run it, since #{project.name} is a work project."
-
-  defp project_caption(%{domain: :personal, allow_work_profiles: true} = project),
-    do: "#{project.name} allows work profiles on this personal project."
-
-  defp project_caption(%{domain: :personal} = project),
-    do: "Only personal profiles can run it, since #{project.name} is a personal project."
+  defp domain_note(domain),
+    do: "Starts on a #{domain} profile by default. Any profile can run it."
 
   @external_autonomy_keys ~w(slack_reply slack_post slack_react_mark jira_comment jira_transition jira_edit)
 
@@ -2737,9 +2709,9 @@ defmodule OnticWeb.AgentLive do
     external_active? = Enum.any?(@external_autonomy_keys, &(eff[&1] == true))
 
     if external_active? do
-      "With either setting, external writes without an Allow grant below still come to you as drafts, and you decide which personal projects allow work profiles."
+      "With either setting, external writes without an Allow grant below still come to you as drafts."
     else
-      "With either setting, Slack and Jira posts come to you as drafts unless granted under Autonomy below, and you decide which personal projects allow work profiles."
+      "With either setting, Slack and Jira posts come to you as drafts unless granted under Autonomy below."
     end
   end
 

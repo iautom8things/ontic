@@ -792,7 +792,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp retry_list(agent, session) do
     case Thread.load(agent.slug) do
-      %Thread{} = thread -> Thread.retry(thread, session, limit: :all)
+      %Thread{} = thread -> Thread.retry(thread, session)
       nil -> %{allowed: [], refused: []}
     end
   end
@@ -1965,7 +1965,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   # Retry on a quota-ended turn saves the pair they tapped as the thread's
   # pick and runs the turn again there, as the thread page's Retry does
-  # (Thread.retry_on/3), so the domain rule refuses a forbidden profile and
+  # (Thread.retry_on/3), so a profile that is off or unknown is refused and
   # nothing starts (ontic.domains.req.retry_list).
   defp retry(%Row{data: %{session: session, agent: agent}}, pair) do
     with {harness, profile} <- parse_pair(pair) || {:error, :unknown_pair},

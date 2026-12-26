@@ -29,8 +29,8 @@ defmodule OnticWeb.DomainsLive do
   alias OnticWeb.Glyphs
 
   @walls [
-    %{domain: :work, rule: "Runs on any profile."},
-    %{domain: :personal, rule: "Runs on personal profiles only."}
+    %{domain: :work, rule: "Starts on a work profile when this machine has one."},
+    %{domain: :personal, rule: "Starts on a personal profile when this machine has one."}
   ]
 
   @impl Phoenix.LiveView

@@ -1134,7 +1134,7 @@ defmodule Ontic.PrWatcher.Poller do
       {:error, {:timeout, recipient}} ->
         {:timeout, recipient}
 
-      {:error, reason} when reason in [:domain_revoked, :gone, :not_resumable] ->
+      {:error, reason} when reason in [:gone, :not_resumable] ->
         Logger.warning("pr watch #{watch.id} wake refused permanently: #{inspect(reason)}")
         {:error, :permanent, "Ontic could not wake this PR's session."}
 

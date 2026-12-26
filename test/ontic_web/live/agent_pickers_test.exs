@@ -216,10 +216,10 @@ defmodule OnticWeb.AgentPickersTest do
 
     [grok] = for row <- Grid.rows(nil, []), row.key == :grok, do: row
     solo = Enum.find(grok.profiles, &(&1.name == "solo"))
-    assert %{allowed?: false, mark_personal?: false, reason: "Not signed in. " <> _} = solo
+    assert %{allowed?: false, reason: "Not signed in. " <> _} = solo
 
-    # A shared project lists the logins of this machine although none has a domain yet.
-    project = %Projects.Project{domain: :personal, allow_work_profiles: true}
+    # A personal project lists the logins of this machine although none has a domain yet.
+    project = %Projects.Project{domain: :personal}
     thread = %OnticWeb.ThreadLive.Thread{kind: :chat, project: project}
     {pairs, refused, _domains} = OnticWeb.ThreadLive.Thread.choices(thread)
 
@@ -230,10 +230,6 @@ defmodule OnticWeb.AgentPickersTest do
            ]
 
     assert [{:grok, "solo", "Not signed in. Sign in to Grok on this machine first."}] = refused
-
-    # The rule stays as strict in a project that shares nothing.
-    unshared = %{thread | project: %{project | allow_work_profiles: false}}
-    assert {[], _refused, _domains} = OnticWeb.ThreadLive.Thread.choices(unshared)
   end
 
   @tag spec: "ontic.agents.runs_on_domain_rule"

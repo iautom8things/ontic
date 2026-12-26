@@ -156,7 +156,7 @@ defmodule Ontic.Evals do
   already running for the same project, harness and set, which starts no
   session. A new Claude acceptance run settles the older run's open
   grade_run item, since the row shows only the latest run. A refusal
-  (`ready/3`, no lead agent, the domain rule) answers
+  (`ready/3`, no lead agent, no login) answers
   `{:error, {:refused, why}}` having started nothing and written nothing.
 
   Options: `:set`, `:acceptance` (default) or `:rehearsal`.
@@ -257,27 +257,17 @@ defmodule Ontic.Evals do
 
   defp no_lead, do: "This project has no lead agent. Pick one in Edit project, then run."
 
-  # The domain rule refuses only a personal project on a profile that is
-  # not personal, so a work project's refusal means no profile at all.
-  defp no_profile(%Project{domain: :personal} = project, label),
-    do:
-      "No #{label} profile can run #{project.name}. Work profiles never run personal projects, and Ontic has no personal #{label} profile."
-
-  defp no_profile(project, label), do: "No #{label} profile can run #{project.name}."
+  defp no_profile(project, label),
+    do: "No #{label} profile is signed in here to run #{project.name}. Sign in to one first."
 
   # The profile and model of the PM's definition on its own harness; on
-  # another, the first profile in the owner's table the domain rule allows for
-  # the project, with the definition's model where that harness offers it.
+  # another, that harness's default for the project (Ontic.Domains.default_profile/2),
+  # with the definition's model where that harness offers it.
   defp pair(_project, %{harness: harness} = version, harness),
     do: {:ok, version.profile, version.model}
 
   defp pair(project, version, harness) do
-    profile =
-      Enum.find_value(Domains.table(), fn {h, name, _domain} ->
-        h == harness and Domains.allowed?(project, {h, name}) and name
-      end)
-
-    case profile do
+    case Domains.default_profile(harness, project) do
       nil ->
         {:error, {:refused, no_profile(project, Harness.label(harness))}}
 

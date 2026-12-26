@@ -16,8 +16,6 @@ defmodule OnticWeb.AgentLiveTest do
   alias OnticWeb.{AgentComponents, AgentLive, Glyphs}
   alias OnticWeb.AgentLive.Diff
 
-  @rule "Work profiles never run personal projects."
-
   setup :register_and_log_in_owner
 
   defp seed(_context) do
@@ -318,7 +316,7 @@ defmodule OnticWeb.AgentLiveTest do
     setup :seed
 
     @tag spec: "ontic.agents.new_agent_inline_project"
-    test "a work project allows work profiles, and one submit makes the project, the agent and the lead",
+    test "one submit makes the project, the agent and the lead",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/agents/new")
 
@@ -337,7 +335,9 @@ defmodule OnticWeb.AgentLiveTest do
       })
 
       assert has_element?(view, "#agent-new-project-lead[checked]")
-      assert text(view, "#agent-new-project-domain-note") == "Any profile can run this agent."
+
+      assert text(view, "#agent-new-project-domain-note") ==
+               "Starts on a work profile by default. Any profile can run it."
 
       view |> element("#harness-claude") |> render_click()
       refute has_element?(view, "#pick-claude-work[disabled]")
@@ -364,7 +364,7 @@ defmodule OnticWeb.AgentLiveTest do
     end
 
     @tag spec: "ontic.agents.new_agent_inline_project"
-    test "a personal project refuses a work profile, and a taken or blank name refuses, all before any write",
+    test "a personal project takes a work profile, and a taken or blank name refuses before any write",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/agents/new")
 
@@ -375,19 +375,12 @@ defmodule OnticWeb.AgentLiveTest do
       })
 
       assert text(view, "#agent-new-project-domain-note") ==
-               "Only a personal profile can run this agent."
+               "Starts on a personal profile by default. Any profile can run it."
 
       view |> element("#harness-claude") |> render_click()
-      assert has_element?(view, "#pick-claude-work[disabled]")
-      assert text(view, "#reason-claude-work") == @rule
-
+      view |> element("#pick-claude-work") |> render_click()
+      assert has_element?(view, "#create-agent:not([disabled])")
       before = rows()
-      render_click(view, "pick_profile", %{"harness" => "claude", "profile" => "work"})
-      assert has_element?(view, "#create-agent[disabled]")
-      render_submit(view, "create", %{"agent" => %{}})
-
-      assert has_element?(view, "#runs-on #agent-refusal", @rule)
-      assert rows() == before
 
       # Support triage lives at /projects/triage.
       new_project(view, %{new_project_name: "Triage"})
@@ -609,13 +602,7 @@ defmodule OnticWeb.AgentLiveTest do
       assert %Version{n: 2, permission: :ask} = current("triage-pm")
     end
 
-    @tag spec: [
-           "ontic.domains.req.runs_on_grid",
-           "ontic.agents.runs_on_domain_rule",
-           "ontic.domains.req.owner_only_fields"
-         ]
-    test "an unmapped profile offers Mark personal, and a harness with no allowed profile is off",
-         %{conn: conn} do
+    test "every login can be picked, marked or not, and nothing asks for a mark", %{conn: conn} do
       project = agent_env()
       create!("env-pm-al", %{name: "Env PM", project_id: project.id})
 
@@ -624,47 +611,31 @@ defmodule OnticWeb.AgentLiveTest do
         profile: "contractor"
       })
 
-      {:ok, _} = Domains.set_profile_domain(:owner, {:antigravity, "personal"}, :work)
-
       {:ok, view, _html} = live(conn, ~p"/agents/env-pm-al")
       render_async(view)
 
-      assert has_element?(view, "#pick-claude-contractor[disabled]")
+      for name <- ~w(contractor work k3 personal),
+          do: assert(has_element?(view, "#pick-claude-#{name}:not([disabled])"))
 
-      assert text(view, "#reason-claude-contractor") ==
-               @rule <> " Mark it personal to use it here."
+      refute has_element?(view, "[id^=mark-personal]")
+      refute has_element?(view, "[id^=reason-claude]")
 
-      assert has_element?(view, "#harness-antigravity[disabled]", "No personal profile")
-
-      view |> element("#mark-personal-claude-contractor") |> render_click()
-
-      assert %ProfileDomain{domain: :personal} =
-               Repo.get_by(ProfileDomain, harness: :claude, profile: "contractor")
-
-      assert Repo.exists?(
-               from c in Change,
-                 where:
-                   c.actor_kind == :owner and c.reason == "Mapped Claude contractor to personal"
-             )
-
-      refute has_element?(view, "#pick-claude-contractor[disabled]")
-      refute has_element?(view, "#mark-personal-claude-contractor")
+      view |> element("#pick-claude-contractor") |> render_click()
+      refute has_element?(view, "#agent-refusal")
     end
 
-    @tag spec: ["ontic.domains.req.saves_keep_rule", "ontic.agents.runs_on_domain_rule"]
-    test "a forged save of a refused profile shows the refusal and writes nothing", %{conn: conn} do
+    @tag spec: ["ontic.domains.req.owner_any_login", "ontic.agents.runs_on_domain_rule"]
+    test "the page of a personal project's agent saves a work login", %{conn: conn} do
       project = agent_env()
       create!("env-pm-al", %{name: "Env PM", project_id: project.id})
       {:ok, _} = Agents.update(:owner, "env-pm-al", %{skills: ["ticket"]}, 1)
 
       {:ok, view, _html} = live(conn, ~p"/agents/env-pm-al")
       render_async(view)
-      assert has_element?(view, "#pick-claude-k3[disabled]")
-
       render_click(view, "pick_profile", %{"harness" => "claude", "profile" => "k3"})
 
-      assert text(view, "#agent-refusal-text") == @rule
-      assert %Version{n: 2, profile: "personal"} = current("env-pm-al")
+      refute has_element?(view, "#agent-refusal")
+      assert %Version{n: 3, profile: "k3"} = current("env-pm-al")
     end
 
     @tag spec: "ontic.web.shell.req.field_states"

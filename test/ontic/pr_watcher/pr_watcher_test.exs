@@ -337,8 +337,8 @@ defmodule Ontic.PrWatcherTest do
     assert PrWatcher.parse_repo("not a repo") == :error
   end
 
-  @tag spec: "ontic.domains.req.grant_parity"
-  test "a Personal PR event cannot enter the same worker inbox after revocation" do
+  @tag spec: "ontic.domains.req.owner_any_login"
+  test "a personal PR event reaches its worker after the profile is marked work" do
     %{log: log} = Ontic.FakeHarness.setup()
     profile = {:claude, "team"}
     {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :personal)
@@ -378,11 +378,10 @@ defmodule Ontic.PrWatcherTest do
 
     {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :work)
     github!(pr("FAILURE", sha: "def456"))
-    assert %{checked: 1, woke: 0} = Poller.run(@account, DateTime.add(now, 120))
+    assert %{checked: 1, woke: 1} = Poller.run(@account, DateTime.add(now, 120))
     assert Repo.reload!(watch).head_sha == "def456"
     assert Ontic.Runtime.lookup({:worker, session.ticket_ref}) == id
-    assert Inbox.waiting(id) == []
-    assert [_first] = Ontic.FakeHarness.prompts(log)
+    assert Ontic.RuntimeCase.eventually(fn -> length(Ontic.FakeHarness.prompts(log)) == 2 end)
   end
 
   @tag spec: "ontic.workers.pr_watch"

@@ -46,7 +46,7 @@ defmodule Ontic.ImageGenTest do
   end
 
   @tag spec: "ontic.tools.image_gen_setting"
-  test "a custom pick wins where the domain rule lets it run, and Off turns it all off" do
+  test "a custom pick serves both domains, and Off turns it all off" do
     assert {:ok, %{mode: :custom, harness: :grok, saved?: true} = setting} =
              ImageGen.save({"grok", "home"})
 
@@ -58,7 +58,7 @@ defmodule Ontic.ImageGenTest do
     assert ImageGen.label(setting) == "Grok · home"
 
     assert {:ok, _work} = ImageGen.save({:codex, "acme"})
-    assert ImageGen.resolve(:personal) == nil
+    assert %{harness: :codex, profile: "acme"} = ImageGen.resolve(:personal)
     assert %{harness: :codex, profile: "acme"} = ImageGen.resolve(:work)
 
     assert {:ok, off} = ImageGen.save(:off)

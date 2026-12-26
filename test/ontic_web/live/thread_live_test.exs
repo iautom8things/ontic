@@ -1276,11 +1276,10 @@ defmodule OnticWeb.ThreadLiveTest do
 
   @tag spec: "ontic.web.threads.req.first_message_starts_session"
   @tag spec: "ontic.web.threads.scenario.refusal_keeps_text"
-  test "a refused start shows the rule and keeps the text", %{conn: conn, log: log} do
+  test "a refused start says why and keeps the text", %{conn: conn, log: log} do
     %{agent: env} = env_pm!()
-    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "k3"}, :personal)
     {:ok, _} = Agents.update(:owner, env, %{profile: "k3"}, env.version)
-    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "k3"}, :work)
+    {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {:claude, "k3"}, true)
 
     before = count(Session)
     view = page(conn, ~p"/chat/env-pm")
@@ -1288,7 +1287,7 @@ defmodule OnticWeb.ThreadLiveTest do
     render_async(view)
 
     # The start runs async, so its refusal lands after the send's reply.
-    wait_for(view, "#composer-error", "Work profiles never run personal projects.")
+    wait_for(view, "#composer-error", "Claude k3 is disabled. Enable it in Settings")
     refute_push_event(view, "composer:sent", %{message_id: "m-refused"})
     assert count(Session) == before
     assert starts(log) == []
@@ -1832,7 +1831,7 @@ defmodule OnticWeb.ThreadLiveTest do
   @tag spec: "ontic.web.threads.req.turn_end_lines"
   @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
   @tag spec: "ontic.web.threads.scenario.quota_retry_list"
-  test "a quota object names the reset and lists the allowed profiles, most headroom first", %{
+  test "a quota object names the reset and lists the other profiles, most headroom first", %{
     conn: conn,
     s: s
   } do
@@ -1877,7 +1876,8 @@ defmodule OnticWeb.ThreadLiveTest do
       |> LazyHTML.query("#{object}-retry-form input[name=pair]")
       |> LazyHTML.attribute("value")
 
-    assert offered == ["claude:personal", "claude:k3", "codex:team"]
+    assert Enum.take(offered, 3) == ["claude:personal", "claude:k3", "codex:team"]
+    assert "codex:work" in offered
 
     assert offered ==
              Enum.map(
@@ -1916,8 +1916,7 @@ defmodule OnticWeb.ThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
-  @tag spec: "ontic.web.threads.scenario.retry_refused_profiles_folded"
-  test "Retry on an allowed profile starts there with the handoff; refused profiles fold with the rule",
+  test "Retry offers every login by headroom and starts there with the handoff",
        %{conn: conn, log: log} do
     usage!([{"claude", "personal", 10}, {"codex", "team", 30}, {"antigravity", "personal", 70}])
     %{agent: env} = env_pm!()
@@ -1948,17 +1947,8 @@ defmodule OnticWeb.ThreadLiveTest do
 
     assert Enum.take(offered, 3) == ["claude:personal", "codex:team", "antigravity:personal"]
 
-    # A card names its profile once, and the fold says each reason once
-    # after the profiles it covers.
+    for pair <- ~w(claude:work claude:k3 codex:work), do: assert(pair in offered)
     assert text(view, "#{object}-retry-claude\\:personal") == "Claude personal 90% left"
-
-    for pair <- ~w(claude:work claude:k3 codex:work),
-        do: assert(has_element?(view, "#{object}-out-#{String.replace(pair, ":", "\\:")}"))
-
-    refused = text(view, "#{object}-refused")
-    assert length(String.split(refused, "Work profiles never run personal projects.")) == 2
-
-    refute has_element?(view, "#{object}-refused button")
 
     view |> element("#{object}-retry") |> render_click()
     wait(fn -> length(starts(log)) == 2 end)
@@ -2212,7 +2202,7 @@ defmodule OnticWeb.ThreadLiveTest do
   @tag spec: "ontic.web.threads.req.harness_marks"
   @tag spec: "ontic.web.threads.scenario.select_offers_allowed_pairs"
   @tag spec: "ontic.web.threads.scenario.picker_marks_each_pair"
-  test "the header names the agent and its picker offers only the allowed pairs, each with its mark",
+  test "the header names the agent and its picker offers every login, each with its mark",
        %{conn: conn} do
     env_pm!()
     view = page(conn, ~p"/chat/env-pm")
@@ -2235,7 +2225,8 @@ defmodule OnticWeb.ThreadLiveTest do
     offered = LazyHTML.attribute(rows, "data-value")
 
     assert offered ==
-             ~w(claude:personal codex:team codex:personal antigravity:personal grok:personal)
+             ~w(claude:work claude:k3 claude:personal codex:work codex:team codex:personal
+                antigravity:personal grok:personal)
 
     assert offered ==
              Enum.map(Thread.pairs(Thread.load("env-pm")), &"#{&1.harness}:#{&1.profile}")
@@ -2255,12 +2246,14 @@ defmodule OnticWeb.ThreadLiveTest do
       if h != "antigravity" do
         assert has_element?(
                  view,
-                 "#{row} [data-profile='#{profile}'].text-domain-personal .size-3"
+                 "#{row} [data-profile='#{profile}'] .size-3"
                )
       end
     end
 
-    assert LazyHTML.attribute(rows, "aria-checked") == ~w(true false false false false)
+    assert LazyHTML.attribute(rows, "aria-checked") ==
+             ~w(false false true false false false false false)
+
     assert has_element?(view, "#harness-select-phone-button svg[data-harness=claude]")
     assert has_element?(view, "#harness-select-phone-button", "personal")
 

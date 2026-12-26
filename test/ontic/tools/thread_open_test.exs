@@ -207,8 +207,7 @@ defmodule Ontic.Tools.ThreadOpenTest do
   end
 
   defp shared_caller do
-    %{project: project, agent: agent} = env_pm!()
-    {:ok, _} = Projects.update(:owner, project, %{allow_work_profiles: true})
+    %{agent: agent} = env_pm!()
     {:ok, _} = Ontic.Agents.update(:owner, agent, %{tools: ["thread.open"]}, agent.version)
     ctx(agent, "work")
   end

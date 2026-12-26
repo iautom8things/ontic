@@ -143,7 +143,7 @@ defmodule Ontic.CommandRoutines.TellingFlowTest do
 
   @tag fake_opts: [extra_profiles: ["telling-remap"]]
   @tag spec: "ontic.command_routines.req.domain"
-  test "a personal result that waits is not read by a profile that turned to work", %{
+  test "a personal result that waits still arrives after its profile is marked work", %{
     seeded: s,
     log: log
   } do
@@ -155,11 +155,8 @@ defmodule Ontic.CommandRoutines.TellingFlowTest do
 
     {:ok, _} = Domains.set_profile_domain(:owner, {:claude, name}, :work)
     :ok = Runtime.stop_turn(id)
-    assert eventually(fn -> Repo.reload!(run).tell == "failed" end)
-
-    assert %{result: "Done", tell_error: "Its profile may not read what is personal."} =
-             Repo.reload!(run)
-
-    refute Run.message_id(run) in Enum.map(FakeHarness.prompts(log), & &1["id"])
+    message_id = Run.message_id(run)
+    assert eventually(fn -> Enum.any?(FakeHarness.prompts(log), &(&1["id"] == message_id)) end)
+    assert %{tell: "sent"} = Repo.reload!(run)
   end
 end

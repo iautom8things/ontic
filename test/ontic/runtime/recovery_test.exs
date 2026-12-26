@@ -381,17 +381,16 @@ defmodule Ontic.Runtime.RecoveryTest do
   end
 
   @tag spec: "ontic.domains.req.one_launch_path"
-  @tag spec: "ontic.domains.scn.recovery_rechecks"
-  test "a relaunch checks the domain rule again", %{log: log} do
+  @tag spec: "ontic.domains.scn.disabled_profile_refused"
+  test "a relaunch checks that its login is still on", %{log: log} do
     %{agent: env_pm} = env_pm!()
-    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, "team"}, :personal)
 
     row =
       env_pm
       |> row!(%{harness: :codex, profile: "team", domain: :personal})
       |> mid_turn!("thr-1")
 
-    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, "team"}, :work)
+    {:ok, _} = Domains.set_profile_disabled(:owner, {:codex, "team"}, true)
 
     assert [{_, :host_restarted}] =
              Recovery.run([row], &Runtime.start_session(&1.agent_id, resume: &1), now: @now)

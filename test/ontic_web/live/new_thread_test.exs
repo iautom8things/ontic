@@ -106,6 +106,32 @@ defmodule OnticWeb.NewThreadTest do
   end
 
   @tag spec: "ontic.web.threads.req.new_thread"
+  @tag spec: "ontic.domains.req.focus_never_fences"
+  test "a focus narrows the projects and never hides a chat on the login a machine has" do
+    owner = self()
+
+    FleetStub.online!("office", FleetStub.snapshot(), fn conn ->
+      if conn.method == "POST" do
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(owner, {:created, Jason.decode!(body)})
+        Req.Test.json(conn, %{slug: Ecto.UUID.generate()})
+      else
+        Req.Test.json(conn, %{
+          choices: [
+            %{name: "Standalone", project: nil, domain: "work"},
+            %{name: "Office", project: "office", domain: "work"}
+          ]
+        })
+      end
+    end)
+
+    Store.update("office", &%{&1 | allowed_domains: [:work, :personal]})
+    assert {:ok, [%{project: nil} = chat]} = Remote.thread_choices("office", :personal)
+    assert {:ok, _path} = Remote.create_thread("office", :personal, chat)
+    assert_received {:created, %{"domains" => "work"}}
+  end
+
+  @tag spec: "ontic.web.threads.req.new_thread"
   test "neither choice listing nor creation follows a redirect" do
     owner = self()
 

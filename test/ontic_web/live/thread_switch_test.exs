@@ -187,7 +187,7 @@ defmodule OnticWeb.ThreadSwitchTest do
 
     assert values(view, "composer-model-picker") ==
              ~w(claude:personal:opus claude:personal:fable claude:personal:sonnet claude:personal:haiku
-                codex:personal:gpt-6.3-astra antigravity:personal:gemini-4-neon grok:personal:grok-4.7)
+                claude:work:opus claude:k3:opus claude:personal:opus codex:personal:gpt-6.3-astra antigravity:personal:gemini-4-neon grok:personal:grok-4.7)
 
     assert values(view, "composer-effort-picker") == ~w(default low medium high xhigh max)
 

@@ -25,19 +25,16 @@ decisions:
 ```spec-requirements
 - id: ontic.house.req.pick
   priority: must
-  statement: "Ontic's model is one pick per host: harness, model and profile in the singleton house_model row, whose boolean key the house_model_singleton check holds true. `Ontic.House.save_pick/3` writes it as one ledger change by the owner, and only for a Claude or Codex profile `Ontic.House.choices/0` offers with no refusal. With no row, `pick/0` answers Claude Haiku on the profile `Ontic.Domains.default_runtime/1` picks for a personal agent, or a work one on a host that serves work only, marked not saved. Saving a pick is one ledger change by the owner."
+  statement: "Ontic's model is one pick per host: harness, model and profile in the singleton house_model row, whose boolean key the house_model_singleton check holds true. `Ontic.House.save_pick/3` writes it as one ledger change by the owner, and only for a Claude or Codex profile `Ontic.House.choices/0` offers. With no row, `pick/0` answers Claude Haiku on the profile `Ontic.Domains.default_runtime/1` picks for a personal agent, or a work one on a host that serves work only, marked not saved. Saving a pick is one ledger change by the owner."
 - id: ontic.house.req.lean_runner
   priority: must
   statement: "`Ontic.House.Runner.run/3` starts the pick's harness through its agent shim under the profile's home, with an agent shell's variables unset (`Ontic.Runtime.Profiles.process_env/2`), HOME set, in an empty state/house folder, under erlexec with kill_group, and stops it after 60 seconds. Claude runs `--print --output-format json --max-turns 1 --no-session-persistence --tools \"\" --strict-mcp-config` with an empty MCP config, `--setting-sources \"\"`, hooks off and `--system-prompt`, the prompt on stdin, and answers in under 2,000 input tokens with its login intact, no session file and no hook. Codex runs `exec --ephemeral --skip-git-repo-check -s read-only` with approvals never, no MCP servers and `--output-last-message`. Restricted Scribe runs also disable shell tools, unified execution, hooks, plugins and search. Antigravity and Grok are refused."
 - id: ontic.house.req.domain_guard
   priority: must
-  statement: "The pick serves a thread or project only when `Ontic.Domains.allowed?/2` lets its profile run that domain (a thread's is `Ontic.Threads.domain/1`). An enabled personal pick serves threads and projects in both domains. The default and picker skip disabled profiles. A disabled pin stays saved and runs no tasks. For helper and prompt worker briefs the pick must also match the domain of the originating project or, without one, the parent session or target repo. A work pick at home leaves personal threads and projects as they are, and `Ontic.House.note/1` says so on the settings card. A host that serves work only refuses a personal profile in `choices/0` with its reason and serves every input."
+  statement: "The owner's saved pick reads threads, projects and briefs of both domains, whatever its mark. Until they save one, `Ontic.House.serves?/2` lets the default read personal text only on a profile an agent may pick for it (`Ontic.Domains.agent_refusal/3`), so a default on a work profile leaves personal threads and projects as they are while the machine has another login. The default and picker skip disabled profiles. A disabled pin stays saved and runs no tasks, and `Ontic.House.note/1` says so on the settings card."
 - id: ontic.house.req.sources
   priority: must
   statement: "Threads keep title_source (manual, agent, first_message, ontic) and description_source, and projects description_source (manual, agent, ontic), set by whoever writes the text: the owner's rename, Rename sheet and project form are manual, an agent's write is agent, `Ontic.Threads.name_from_message/3` is first_message and Ontic's model is ontic. Ontic's model rewrites a title only while its source is nil or first_message, and a description only while its source is nil or ontic. The migration marks every thread that already had a title manual."
-- id: ontic.house.req.wall_clear
-  priority: must
-  statement: "`Ontic.Threads.update/3` that moves a thread with no project from a personal profile to a work one clears the title and description whose source is ontic, since they summarize personal text. The owner's and an agent's text stay."
 - id: ontic.house.req.substantive
   priority: must
   statement: "`Ontic.House.substantive?/2` passes a message that, with greetings and filler words dropped, keeps at least 4 words and 20 characters, or one with an attached file. \"hi\", \"hey\", \"thanks\", \"ok\" and \"test\" never pass, and `Ontic.Threads.name_from_message/3` names a thread from a message only when it passes."
@@ -58,7 +55,7 @@ decisions:
   statement: "The first card on /instances?tab=profiles is Ontic's model: the harness's mark, the model, the profile's tag and Default until a pick is saved; \"Names new threads and describes projects.\" with today's count and the last run's time; the note when a work pick at home skips personal threads; and the last run's failure with Diagnose, as \"Last run failed.\" and the run's words as a sentence. Change opens a panel-width sheet that lists, as choices inside the sheet and never as menus over it, Runs on: each profile with its harness's mark and name and its tag, grouped by harness, a refused one disabled with its reason; then Model from that profile's catalog; and Save model saves the pick."
 - id: ontic.house.req.starter_defaults
   priority: must
-  statement: "On a starter host (`Ontic.Instances.starter?/0`), `Ontic.House.default_pick/0` leaves `profile` nil (so auto-naming stays off until the owner saves a pick), `Ontic.House.cap/0` defaults to 50 runs per day, `Ontic.House.choices/0` refuses unmapped profiles and profiles outside `Ontic.Instances.local_domains/0`, and thread prompts label user lines as Owner rather than the owner."
+  statement: "On a starter host (`Ontic.Instances.starter?/0`), `Ontic.House.default_pick/0` leaves `profile` nil (so auto-naming stays off until the owner saves a pick), `Ontic.House.cap/0` defaults to 50 runs per day, and thread prompts label user lines as Owner rather than the owner."
 ```
 
 ```spec-scenarios
@@ -81,7 +78,6 @@ decisions:
     - ontic.house.req.lean_runner
     - ontic.house.req.domain_guard
     - ontic.house.req.sources
-    - ontic.house.req.wall_clear
     - ontic.house.req.substantive
     - ontic.house.req.jobs
     - ontic.house.req.daily_cap

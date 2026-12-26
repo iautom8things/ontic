@@ -12,7 +12,6 @@ defmodule Ontic.Ontology.Impact do
   alias Ontic.Sessions.Session
   alias Ontic.Tools.Tokens
 
-  # Project policy can prohibit a work profile even on a shared personal project.
   # Never include private rule text or references in a refusal or correction.
   def rules(id), do: id |> Resolver.rules(:personal) |> restricting()
 
@@ -56,8 +55,8 @@ defmodule Ontic.Ontology.Impact do
 
       rules = rules(project.id)
 
-      unless Domains.allowed?(project, {pick.harness, pick.profile}),
-        do: Repo.rollback({:refused, "Profile access changed."})
+      if reason = Domains.refusal({pick.harness, pick.profile}),
+        do: Repo.rollback({:refused, reason})
 
       case check(pick, rules) do
         :ok ->
@@ -91,10 +90,8 @@ defmodule Ontic.Ontology.Impact do
       bind(kind, id, row.project_id, row, rules)
     end
 
-    if is_nil(row.project_id) or
-         Domains.allowed?(%Project{id: row.project_id}, {row.harness, row.profile}),
-       do: check(row, rules),
-       else: {:error, {:refused, "Profile access changed."}}
+    reason = row.project_id && Domains.refusal({row.harness, row.profile})
+    if reason, do: {:error, {:refused, reason}}, else: check(row, rules)
   end
 
   def session(id) do
@@ -116,8 +113,7 @@ defmodule Ontic.Ontology.Impact do
   defp bind(operation, id, project_id, pick, rules) do
     blocked =
       denial(pick, rules) != nil or
-        (not is_nil(project_id) and
-           not Domains.allowed?(%Project{id: project_id}, {pick.harness, pick.profile}))
+        (not is_nil(project_id) and not Domains.enabled?({pick.harness, pick.profile}))
 
     bind(operation, id, project_id, pick, rules, blocked)
   end
@@ -158,8 +154,7 @@ defmodule Ontic.Ontology.Impact do
         bind(:worker, worker.id, project_id, worker, proposed)
 
         with nil <- denial(worker, previous),
-             {_, kind} <- denial(worker, proposed),
-             true <- Domains.allowed?(%Project{id: project_id}, {worker.harness, worker.profile}) do
+             {_, kind} <- denial(worker, proposed) do
           correct(worker, change_id, "A project agreement now prohibits this #{kind}.")
         end
       end
@@ -168,21 +163,13 @@ defmodule Ontic.Ontology.Impact do
     result
   end
 
-  def project_changed(%Project{id: id} = previous, updated, change_id) do
-    before = Domains.snapshot_loaded(previous)
-    after_change = Domains.snapshot_loaded(updated)
+  @doc "Binds a project's pending work and live workers again after its domain changed."
+  def project_changed(%Project{id: id}) do
     rules = rules(id)
     refresh_pending(id, rules)
 
-    for worker <- Repo.all(from s in live_workers(), where: s.project_id == ^id) do
-      profile = {worker.harness, worker.profile}
-      bind(:worker, worker.id, id, worker, rules)
-
-      if Domains.snapshot_allowed?(before, profile) and
-           not Domains.snapshot_allowed?(after_change, profile) and is_nil(denial(worker, rules)) do
-        correct(worker, change_id, "This project no longer allows this profile.")
-      end
-    end
+    for worker <- Repo.all(from s in live_workers(), where: s.project_id == ^id),
+        do: bind(:worker, worker.id, id, worker, rules)
   end
 
   defp refresh_pending(project_id, rules) do
@@ -205,36 +192,6 @@ defmodule Ontic.Ontology.Impact do
 
     for row <- Repo.all(pending),
         do: bind(row.operation, row.operation_id, project_id, row, rules)
-  end
-
-  def remapped(harness, profile, previous, proposed, change_id) do
-    affected =
-      from b in RuntimeBinding,
-        where:
-          b.harness == ^to_string(harness) and b.profile == ^profile and
-            not is_nil(b.project_id) and b.operation in ["queue", "hold"],
-        distinct: true,
-        select: b.project_id
-
-    for id <- Repo.all(affected), do: refresh_pending(id, rules(id))
-
-    for worker <-
-          Repo.all(
-            from s in live_workers(),
-              where: s.harness == ^harness and s.profile == ^profile and not is_nil(s.project_id)
-          ) do
-      rules = rules(worker.project_id)
-      bind(:worker, worker.id, worker.project_id, worker, rules)
-
-      if previous == :personal and proposed == :work and is_nil(denial(worker, rules)) and
-           not Domains.allowed?(%Project{id: worker.project_id}, {harness, profile}) do
-        correct(
-          worker,
-          change_id,
-          "The account mapping no longer allows this profile on the project."
-        )
-      end
-    end
   end
 
   defp live_workers, do: from(s in Session, where: s.kind == :worker and s.status != :ended)

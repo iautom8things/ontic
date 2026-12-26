@@ -39,7 +39,7 @@ defmodule OnticWeb.HouseLiveTest do
   end
 
   @tag spec: "ontic.house.req.settings_card"
-  test "the card reads Default, tracks runs and failures, saves a pick, and guards work-only hosts",
+  test "the card reads Default, tracks runs and failures, and saves a pick",
        %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/instances?tab=profiles")
     render_async(view)
@@ -71,10 +71,10 @@ defmodule OnticWeb.HouseLiveTest do
     refute has_element?(view, "#house-sheet")
     refute has_element?(view, "#house-default")
     assert has_element?(view, "#house-pick [data-profile='work']")
-    assert has_element?(view, "#house-note", "Personal ones keep their names")
+    refute has_element?(view, "#house-note")
     assert %{profile: "work", saved?: true} = House.pick()
 
-    # A failed last run renders Diagnose, and a work-only host disables personal profiles.
+    # A failed last run renders Diagnose, and a work-only host offers every profile.
     Repo.insert!(%Run{
       task: "describe_project",
       harness: :claude,
@@ -96,9 +96,7 @@ defmodule OnticWeb.HouseLiveTest do
     assert has_element?(view, "#house-failure-diagnose")
 
     view |> element("#house-change") |> render_click()
-    assert has_element?(view, "#house-runs-on-claude-personal-input[disabled]")
-    assert has_element?(view, "#house-runs-on-claude-personal", "serves work only")
-    refute has_element?(view, "#house-runs-on-claude-work-input[disabled]")
+    refute has_element?(view, "#house-sheet input[disabled]")
   end
 
   @tag spec: "ontic.house.req.suggest_name"

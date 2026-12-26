@@ -22,7 +22,7 @@ defmodule Ontic.Flows do
   alias Ontic.Holds.Notify
   alias Ontic.Jobs.FlowAdvance
   alias Ontic.Projects.Project
-  alias Ontic.Runtime.{Inbox, Profiles, Records}
+  alias Ontic.Runtime.{Inbox, Records}
   alias Ontic.Sessions.Session
   alias Ontic.Watches.Deliver
 
@@ -882,25 +882,17 @@ defmodule Ontic.Flows do
 
     cond do
       parent && parent.harness == harness && is_binary(parent.profile) &&
-          Domains.allowed?(target, {harness, parent.profile}) ->
+          Domains.enabled?({harness, parent.profile}) ->
         {:ok, parent.profile}
 
       true ->
-        case Enum.find(available_profiles(harness), &Domains.allowed?(target, {harness, &1})) do
-          nil -> {:error, "No #{Models.name(harness)} profile is allowed for this flow."}
-          profile -> {:ok, profile}
+        profile = Domains.default_profile(harness, target)
+
+        cond do
+          profile == nil -> {:error, "This machine has no #{Models.name(harness)} login."}
+          reason = Domains.agent_refusal(target, {harness, profile}) -> {:error, reason}
+          true -> {:ok, profile}
         end
-    end
-  end
-
-  defp available_profiles(harness) do
-    table = for {^harness, name, _domain} <- Domains.table(), do: name
-    mapped = for {^harness, name} <- Domains.mapped(), name not in table, do: name
-    names = table ++ mapped
-
-    case harness do
-      :antigravity -> names
-      other -> Enum.filter(names, &match?({:ok, _}, Profiles.fetch(other, &1)))
     end
   end
 

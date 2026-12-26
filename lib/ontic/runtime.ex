@@ -13,7 +13,7 @@ defmodule Ontic.Runtime do
 
   require Logger
 
-  alias Ontic.{Agents, Context, Domains, Harness, Instances, Repo, Worktrees}
+  alias Ontic.{Agents, Context, Domains, Harness, Repo, Worktrees}
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Harness.{Codex, Models}
   alias Ontic.Mcpd.Keys
@@ -26,7 +26,6 @@ defmodule Ontic.Runtime do
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Tools.Tokens
-  alias Ontic.Workers.Worker
 
   @registry Ontic.Runtime.Registry
   @supervisor Ontic.Runtime.SessionSupervisor
@@ -39,8 +38,6 @@ defmodule Ontic.Runtime do
   @resume_after ~w(idle crashed hung host_restarted quota login_expired harness_switched)a
 
   @updating "Ontic is restarting for an update. Try again shortly."
-  @work_host_refusal "This host runs work only, so it starts nothing on a personal project or profile. " <>
-                       "Start it from a host that also runs personal."
 
   @doc """
   Starts a session of `agent` (a struct, id or slug), the only launch path
@@ -56,13 +53,9 @@ defmodule Ontic.Runtime do
        on the key, so one launches and the other gets its id. Resuming an
        ended row while the key has a row still live in the record answers
        `{:error, :live}` and writes nothing;
-    2. on a host that serves work only, refuses a personal project or a
-       personal profile with `{:error, {:refused, why}}`, having written
-       nothing (ontic.domains.req.work_host_refuses_personal); then asks
-       `Ontic.Domains.allowed?/2` about the project and profile, read
-       now, and on a refusal returns `{:error, {:refused, why}}` with
-       `Ontic.Domains.refusal/2`'s sentence for that project and profile,
-       having written nothing;
+    2. on a profile the owner turned off (`Ontic.Domains.refusal/1`),
+       returns `{:error, {:refused, why}}`, having written nothing. Marks
+       refuse nothing here: whoever picked the login answered for it;
     3. writes the `sessions` row (or reuses the one it resumes), issues the
        MCP bearer and builds the launch (`Ontic.Runtime.Launch.build/3`);
     4. starts the session process, which starts the harness.
@@ -246,7 +239,7 @@ defmodule Ontic.Runtime do
     profile = {row.harness, row.profile}
 
     if row.status != :ended and (whereis(row.id) != nil or Records.open_turn(row.id) != nil) do
-      row.domain || Domains.domain_of(profile)
+      row.domain || Domains.reads(row)
     else
       opts = [
         resume: row,
@@ -259,14 +252,13 @@ defmodule Ontic.Runtime do
       ]
 
       project = project(agent, kind, thread, opts)
-      target = launch_target(thread, project, kind, opts)
 
-      if not work_host_refuses?(target, profile) and Domains.allowed?(target, profile) do
+      if Domains.enabled?(profile) do
         case route(agent, kind, row, DateTime.utc_now(), Keyword.put(opts, :project, project)) do
           %{row: nil, domain: domain} -> domain
-          %{row: %Session{}} -> row.domain || Domains.domain_of(profile)
+          %{row: %Session{}} -> row.domain || Domains.reads(row)
           # Wake replaces a lost idle conversation using its saved profile.
-          {:error, :not_resumable} when row.status != :ended -> Domains.domain_of(profile)
+          {:error, :not_resumable} when row.status != :ended -> Domains.reads(row)
           {:error, :not_resumable} -> nil
         end
       end
@@ -1273,17 +1265,9 @@ defmodule Ontic.Runtime do
     do: {:ok, profile, model || Models.default_model(:claude)}
 
   defp side_chat_profile(%{harness: harness, profile: profile}) do
-    domain = Domains.domain_of({harness, profile})
-
-    Domains.table()
-    |> Enum.find(fn {h, p, d} ->
-      h == :claude and d == domain and Domains.allowed?(domain, {h, p}) and
-        Ontic.Runtime.Profiles.installed?(:claude, p)
-    end)
-    |> case do
-      {:claude, profile, _domain} -> {:ok, profile, Models.default_model(:claude)}
-      nil -> :error
-    end
+    if profile = Domains.default_profile(:claude, Domains.domain_of({harness, profile})),
+      do: {:ok, profile, Models.default_model(:claude)},
+      else: :error
   end
 
   # Each pick resolves resume > opts > thread > version: a resumed row runs
@@ -1322,13 +1306,8 @@ defmodule Ontic.Runtime do
 
     project = Keyword.get_lazy(opts, :project, fn -> project(agent, kind, thread, opts) end)
 
-    target = launch_target(thread, project, kind, opts)
-
-    cond do
-      work_host_refuses?(target, {harness, profile}) ->
-        {:error, {:refused, @work_host_refusal}}
-
-      Domains.allowed?(target, {harness, profile}) ->
+    case Domains.refusal({harness, profile}) do
+      nil ->
         now = DateTime.utc_now()
 
         native_policy? = Ontic.Runtime.Profiles.native_policy?(harness)
@@ -1373,39 +1352,10 @@ defmodule Ontic.Runtime do
           start(agent, kind, version, project, plan, now, opts)
         end
 
-      true ->
-        {:error, {:refused, Domains.refusal(target, {harness, profile})}}
+      reason ->
+        {:error, {:refused, reason}}
     end
   end
-
-  defp launch_target(nil, project, kind, opts), do: project || worker_domain(kind, opts)
-
-  defp launch_target(thread, project, _kind, _opts),
-    do: Ontic.Threads.domain_target(thread, project)
-
-  # A host that serves work only starts nothing personal
-  # (ontic.domains.req.work_host_refuses_personal): no personal project and
-  # no personal profile, whatever the domain rule would allow. It refuses
-  # before any row, bearer or harness.
-  defp work_host_refuses?(target, profile) do
-    Instances.local_domains() == [:work] and
-      (target_domain(target) == :personal or Domains.domain_of(profile) == :personal)
-  end
-
-  defp target_domain(%Project{domain: domain}), do: domain
-  defp target_domain(domain), do: domain
-
-  # A worker on a repo no project owns runs in its repo's domain, which its
-  # row holds (ontic.workers.prompt_workers): the start passes it, and a
-  # resume or a wake reads it from the row.
-  defp worker_domain(:worker, opts) do
-    ref = opts[:ticket_ref] || (opts[:resume] && opts[:resume].ticket_ref)
-
-    opts[:domain] ||
-      (ref && Repo.one(from w in Worker, where: w.ticket_ref == ^ref, select: w.domain))
-  end
-
-  defp worker_domain(_kind, _opts), do: nil
 
   defp launch_tier(:codex, %Thread{service_tier: tier}), do: tier
   defp launch_tier(_harness, _thread), do: nil
@@ -1548,8 +1498,8 @@ defmodule Ontic.Runtime do
          false <- Ontic.Runtime.Profiles.native_policy?(version.harness),
          true <- Map.get(version, :builtin_tools, true) != false,
          %Session{} = parent <- Repo.get(Session, id),
-         parent_domain = parent.domain || Domains.domain_of({parent.harness, parent.profile}),
-         true <- Domains.domain_of({version.harness, version.profile}) == parent_domain,
+         parent_domain = parent.domain || Domains.reads(parent),
+         true <- helper_domain(version, id) == parent_domain,
          %Version{} = parent_version <-
            parent.agent_version_id && Repo.get(Version, parent.agent_version_id),
          [_ | _] = parent_mounts <- Version.normalize_mounts(parent_version.mcpd_mounts) do
@@ -1563,6 +1513,15 @@ defmodule Ontic.Runtime do
   end
 
   defp inherit_helper_mounts(version, _kind, _opts), do: version
+
+  defp helper_domain(%{harness: harness, profile: profile}, parent_id),
+    do:
+      Domains.reads(%{
+        kind: :helper,
+        parent_session_id: parent_id,
+        harness: harness,
+        profile: profile
+      })
 
   defp helper_mount_served?(%{mcpd_off?: true}, _name, _version), do: false
   defp helper_mount_served?(%{checked_at: nil}, _name, _version), do: true
@@ -1630,6 +1589,20 @@ defmodule Ontic.Runtime do
       %Version{harness: ^harness} = current -> current
       current -> %{current | model: model}
     end
+  end
+
+  # What Domains.reads/1 asks of a session that has no row yet.
+  defp session_fields(agent, kind, version, opts) do
+    parent = opts[:parent_session_id] || (opts[:resume] && opts[:resume].parent_session_id)
+
+    %{
+      kind: kind,
+      agent_id: agent.id,
+      project_id: opts[:project] && opts[:project].id,
+      parent_session_id: parent,
+      harness: version.harness,
+      profile: version.profile
+    }
   end
 
   # How the session continues: in place (a row still live in the record),
@@ -1770,9 +1743,10 @@ defmodule Ontic.Runtime do
   defp bound_thread(_kind, _opts), do: nil
 
   defp route(agent, kind, version, now, opts) do
-    domain = Domains.domain_of({version.harness, version.profile})
+    domain = Domains.reads(session_fields(agent, kind, version, opts))
     previous = if opts[:resume], do: opts[:resume], else: previous(agent, kind, opts)
     module = Harness.module(version.harness)
+
     same_scope? = domain != :work or same_work_scope?(previous, opts[:project])
 
     # Claude's --resume is scoped to its cwd's store, so a thread that moved
@@ -1830,21 +1804,28 @@ defmodule Ontic.Runtime do
         {:error, :not_resumable}
 
       true ->
-        %{row: nil, resume_id: nil, previous: if(same_scope?, do: previous), domain: domain}
+        carried = if domain != :work or carries?(previous, opts[:project]), do: previous
+        %{row: nil, resume_id: nil, previous: carried, domain: domain}
     end
   end
 
-  # A resumed harness both reads and appends to the original transcript.
+  # A resumed harness both reads and appends to the original transcript, and
+  # every work session may read a transcript of no personal project.
   defp same_work_scope?(nil, _project), do: true
   defp same_work_scope?(%{project_id: id}, %{id: id, domain: :work}), do: true
-  defp same_work_scope?(%{domain: domain}, _) when domain != :work, do: false
+  defp same_work_scope?(%{domain: domain}, _project) when domain != :work, do: false
   defp same_work_scope?(%{project_id: id}, %{id: id}), do: true
-  defp same_work_scope?(_, %{domain: :personal}), do: false
-  defp same_work_scope?(%{project_id: nil}, _), do: true
+  defp same_work_scope?(_previous, %{domain: :personal}), do: false
+  defp same_work_scope?(previous, project), do: carries?(previous, project)
 
-  defp same_work_scope?(%{project_id: id}, _) do
-    not is_nil(Ontic.Projects.get(id, as: {:agent, :work}))
-  end
+  # A thread keeps its conversation on whichever login the owner moves it to,
+  # but one that leaves a personal project leaves the project's text behind.
+  defp carries?(nil, _project), do: true
+  defp carries?(%{project_id: nil}, _project), do: true
+  defp carries?(%{project_id: id}, %{id: id}), do: true
+
+  defp carries?(%{project_id: id}, _project),
+    do: not is_nil(Ontic.Projects.get(id, as: {:agent, :work}))
 
   # A thread's new row that resumes its harness session by id runs where
   # that session ran, so filing a standalone thread under a project later

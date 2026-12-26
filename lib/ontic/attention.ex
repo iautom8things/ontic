@@ -1146,7 +1146,7 @@ defmodule Ontic.Attention do
   #
   #   * {:lead, agent}: the lead of the board's project (a `Workers` `:boards`
   #     `:project` override, else the project working in the board), when the
-  #     domain rule lets its profile run the project and it holds bw.show;
+  #     lead's profile is on and it holds bw.show;
   #   * {:ensure, project}: that project has no lead, and this host can run
   #     one, so the tap makes it (`Ontic.Projects.Lead.ensure/3`);
   #   * {:repo, repo_key, opts}: no project works there, but the repo catalog
@@ -1212,11 +1212,11 @@ defmodule Ontic.Attention do
         do: {board, target}
   end
 
-  defp handoff_target(board, %{lead_agent_id: id} = project, look) when is_binary(id) do
+  defp handoff_target(board, %{lead_agent_id: id}, look) when is_binary(id) do
     agent = look.agents[id]
     version = look.versions[id]
 
-    if agent && version && lead_takes?(project, version, look.profiles),
+    if agent && version && lead_takes?(version, look.profiles),
       do: {:lead, agent},
       else: triage(board, look)
   end
@@ -1258,10 +1258,8 @@ defmodule Ontic.Attention do
     end
   end
 
-  defp lead_takes?(project, version, profiles) do
-    snapshot = %{profiles | project_domain: project.domain}
-
-    Ontic.Domains.snapshot_allowed?(snapshot, {version.harness, version.profile}) and
+  defp lead_takes?(version, profiles) do
+    not Ontic.Domains.disabled?(profiles, {version.harness, version.profile}) and
       Ontic.Tools.grants?(version.tools || [], "bw.show")
   end
 

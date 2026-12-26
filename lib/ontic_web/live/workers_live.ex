@@ -10,7 +10,7 @@ defmodule OnticWeb.WorkersLive do
   the workers.start path.
 
   `#start-worker` opens the setup object `#worker-setup`, whose picker
-  applies the domain rule. It starts from a bw ticket or, with Ad-hoc brief
+  offers every login. It starts from a bw ticket or, with Ad-hoc brief
   picked, from a brief on a listed repo (ontic.workers.prompt_workers).
   On a Mac with the devbox, a Local or Devbox choice says where the code
   lives (ontic.workers.devbox_target), read from config with no command
@@ -974,9 +974,8 @@ defmodule OnticWeb.WorkersLive do
     repo = params["repo"] || setup.repo
 
     setup = %{
-      setup
-      | pick: params["pair"] || setup.pick,
-        title: params["title"] || setup.title,
+      picked(setup, params)
+      | title: params["title"] || setup.title,
         brief: params["brief"] || setup.brief,
         repo: repo
     }
@@ -996,7 +995,7 @@ defmodule OnticWeb.WorkersLive do
     ref = String.trim(params["ticket_ref"] || "")
     setup = socket.assigns.setup
 
-    setup = %{setup | pick: params["pair"] || setup.pick}
+    setup = picked(setup, params)
 
     socket =
       if ref == setup.ref do
@@ -1072,9 +1071,8 @@ defmodule OnticWeb.WorkersLive do
     socket =
       if changed? do
         setup = %{
-          setup
+          picked(setup, params)
           | ref: ref,
-            pick: params["pair"] || setup.pick,
             lookup_id: make_ref(),
             found: nil,
             duplicate: nil,
@@ -1492,6 +1490,7 @@ defmodule OnticWeb.WorkersLive do
       board: selected_board(slug),
       found: nil,
       pick: "#{template.harness}:#{template.profile}",
+      picked?: false,
       template: template,
       rows: [],
       form: nil,
@@ -1660,7 +1659,7 @@ defmodule OnticWeb.WorkersLive do
     end)
   end
 
-  # What the picker's domain rule reads: a brief's repo's project or
+  # What the picker's default reads: a brief's repo's project or
   # domain, a found ticket's project, else the page's filter.
   defp setup_project(%{mode: :prompt, repo: key}, filter) when key not in [nil, ""] do
     case Workers.brief_target(Workers.owner(), repo: key) do
@@ -1679,9 +1678,7 @@ defmodule OnticWeb.WorkersLive do
   defp setup_picker(%{machine: machine, local: local} = setup, _filter) when machine != local do
     setup_form(%{setup | rows: remote_rows(setup), devbox_refusal: nil, target: :local})
     |> then(fn setup ->
-      allowed = for row <- setup.rows, p <- row.profiles, p.allowed?, do: "#{row.key}:#{p.name}"
-      pick = if setup.pick in allowed, do: setup.pick, else: List.first(allowed)
-      setup_form(%{setup | pick: pick})
+      setup_form(%{setup | pick: default_pick(setup, setup.rows, nil)})
     end)
   end
 
@@ -1694,12 +1691,30 @@ defmodule OnticWeb.WorkersLive do
         Map.put(row, :model, model(row.key, setup.template))
       end
 
-    allowed = for row <- rows, p <- row.profiles, p.allowed?, do: "#{row.key}:#{p.name}"
-    pick = if setup.pick in allowed, do: setup.pick, else: List.first(allowed)
+    pick = default_pick(setup, rows, project)
     refusal = devbox_refusal(setup, project)
     target = if refusal, do: :local, else: setup.target
 
     setup_form(%{setup | rows: rows, pick: pick, devbox_refusal: refusal, target: target})
+  end
+
+  # The owner's own pick stays while the rows offer it. Until they make one, the
+  # template's login gives way to one that fits the work's domain.
+  defp default_pick(setup, rows, where) do
+    {harness, profile} = login = parse_pair(setup.pick) || {nil, nil}
+    domain = if is_struct(where, Projects.Project), do: where.domain, else: where
+
+    if setup.picked? and Grid.allowed?(rows, harness, profile) do
+      setup.pick
+    else
+      with {harness, profile} <- Grid.default_login(rows, login, domain),
+           do: "#{harness}:#{profile}"
+    end
+  end
+
+  defp picked(setup, params) do
+    pair = params["pair"] || setup.pick
+    %{setup | pick: pair, picked?: setup.picked? or pair != setup.pick}
   end
 
   # Devbox takes only its domain's repos. With nothing picked yet it stays
@@ -1733,9 +1748,7 @@ defmodule OnticWeb.WorkersLive do
   end
 
   # A peer's harnesses and installed profiles from its snapshot, under the
-  # rule its one domain sets; a profile it lacks stays out of its rows. A peer that serves work only refuses a
-  # personal profile, as its launch would; a peer that serves both checks
-  # its project's domain when the start arrives.
+  # marks of this machine. A profile it lacks stays out of its rows.
   defp remote_rows(%{machine: machine} = setup) do
     peer = Ontic.Fleet.Store.get(machine)
     caps = peer && Remote.capabilities(peer)
@@ -1746,19 +1759,16 @@ defmodule OnticWeb.WorkersLive do
 
     for row <- rows do
       profiles =
-        for p <- row.profiles, caps == nil or p.installed?, do: remote_profile(p, machine, domain)
+        for p <- row.profiles, caps == nil or p.installed?, do: remote_profile(p, machine)
 
       Map.merge(row, %{profiles: profiles, model: model(row.key, setup.template)})
     end
   end
 
-  defp remote_profile(%{installed?: false} = p, machine, _domain),
+  defp remote_profile(%{installed?: false} = p, machine),
     do: %{p | allowed?: false, reason: "Not installed on #{machine}."}
 
-  defp remote_profile(%{domain_key: :personal} = p, machine, :work),
-    do: %{p | allowed?: false, reason: "#{machine} runs work only."}
-
-  defp remote_profile(p, _machine, _domain), do: p
+  defp remote_profile(p, _machine), do: p
 
   defp model(harness, %{harness: harness, model: model}), do: model
   defp model(harness, template), do: Grid.model_for(harness, template.model)

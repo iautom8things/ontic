@@ -12,7 +12,7 @@ defmodule Ontic.Runtime.RuntimeTest do
   alias Ontic.Runtime.{Asks, Inbox, Recovery, Records}
   alias Ontic.Sessions.{McpToken, Session, Turn}
 
-  @rule "Work profiles never run personal projects."
+  @off "Claude work is disabled. Enable it in Settings → Profiles and models."
 
   defp counts, do: {count(Session), count(McpToken)}
 
@@ -101,12 +101,12 @@ defmodule Ontic.Runtime.RuntimeTest do
     @tag spec: "ontic.runtime.session.req.launch_order"
     @tag spec: "ontic.runtime.session.scenario.domain_refusal_writes_nothing"
     @tag spec: "ontic.domains.req.launch_refuses"
-    @tag spec: "ontic.domains.scn.launch_refused"
-    test "a work profile on a personal project is refused before anything is written", %{log: log} do
+    test "a login the owner turned off is refused before anything is written", %{log: log} do
       %{agent: env_pm} = env_pm!()
+      {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {:claude, "work"}, true)
       before = counts()
 
-      assert {:error, {:refused, @rule}} = Runtime.start_session(env_pm, profile: "k3")
+      assert {:error, {:refused, @off}} = Runtime.start_session(env_pm, profile: "work")
       assert counts() == before
       assert FakeHarness.starts(log) == []
       assert Registry.lookup(Ontic.Runtime.Registry, {:chat, env_pm.id}) == []
@@ -489,13 +489,14 @@ defmodule Ontic.Runtime.RuntimeTest do
 
   describe "one launch path" do
     @tag spec: "ontic.domains.req.one_launch_path"
-    @tag spec: "ontic.domains.scn.every_caller_refused"
+    @tag spec: "ontic.domains.scn.disabled_profile_refused"
     test "every caller that exists gets the refusal, and only start_session/2 starts sessions",
          %{log: log} do
       %{agent: env_pm} = env_pm!()
+      {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {:claude, "work"}, true)
 
       # A direct call, as a chat's first message makes it.
-      assert {:error, {:refused, @rule}} = Runtime.start_session(env_pm, profile: "work")
+      assert {:error, {:refused, @off}} = Runtime.start_session(env_pm, profile: "work")
 
       # Recovery, relaunching a session of the same pair.
       row =
@@ -533,7 +534,7 @@ defmodule Ontic.Runtime.RuntimeTest do
           pointer: %{"id" => "h-2"}
         })
 
-      assert {:error, {:refused, @rule}} = OnticWeb.SessionLive.resume(ended)
+      assert {:error, {:refused, @off}} = OnticWeb.SessionLive.resume(ended)
 
       assert Ontic.DataCase.owned_sessions(self()) == []
       assert FakeHarness.starts(log) == []
@@ -627,28 +628,27 @@ defmodule Ontic.Runtime.RuntimeTest do
     assert FakeHarness.starts(log) == []
   end
 
-  @tag spec: "ontic.domains.req.work_host_refuses_personal"
-  test "a work-only host refuses personal projects and profiles while still starting work", %{
+  @tag spec: "ontic.domains.req.owner_any_login"
+  test "any agent starts on any login, on a host that serves work only too", %{
     seeded: s,
     log: log
   } do
+    %{agent: env_pm} = env_pm!()
+
+    # The chief of staff reads both domains wherever the owner puts it. An
+    # agent with a project reads that project and work on a work login.
+    for {agent, reads} <- [{s.chief, :personal}, {env_pm, :work}] do
+      assert {:ok, id} = Runtime.start_session(agent, profile: "work")
+      assert %{profile: "work", domain: ^reads} = Repo.get!(Session, id)
+    end
+
     Ontic.TestEnv.put(Ontic.Instances.Config,
       id: Ecto.UUID.generate(),
       domains: [:work],
       seed_set: :work
     )
 
-    %{agent: env_pm} = env_pm!()
-    before = counts()
-
-    assert {:error, {:refused, msg}} = Runtime.start_session(env_pm)
-    assert msg =~ "This host runs work only"
-    assert {:error, {:refused, ^msg}} = Runtime.start_session(s.pm, profile: "personal")
-    assert counts() == before
-    assert FakeHarness.starts(log) == []
-
-    assert {:ok, id} = Runtime.start_session(s.pm, profile: "work")
-    assert eventually(fn -> FakeHarness.starts(log) != [] end)
-    assert [%{"env" => %{"ONTIC_SESSION" => ^id}}] = FakeHarness.starts(log)
+    assert {:ok, id} = Runtime.start_session(s.pm, profile: "personal")
+    assert eventually(fn -> Enum.any?(FakeHarness.starts(log), &(&1["session"] == id)) end)
   end
 end

@@ -219,7 +219,7 @@ defmodule Ontic.ThreadsTest do
 
     @tag spec: "ontic.runtime.session.req.project_threads"
     @tag spec: "ontic.visibility.agent_text_screened"
-    test "a save checks the model, domain rule and secret screening, and writes nothing on a refusal",
+    test "a save checks the model, the login and secret screening, and writes nothing on a refusal",
          %{seeded: s} do
       %{project: env, agent: env_pm} = env_pm!()
       {:ok, env} = Projects.update(:owner, env, %{lead_agent_id: env_pm.id})
@@ -228,10 +228,12 @@ defmodule Ontic.ThreadsTest do
       assert {:error, "Claude has no model gpt-6.2-sol." <> _} =
                Threads.create(s.triage, %{model: "gpt-6.2-sol"})
 
-      assert {:error, {:refused, "Work profiles never run personal projects."}} =
-               Threads.create(env, %{profile: "work"})
+      # An agent keeps to the default. The owner picks any login.
+      assert {:error, {:refused, "Agent environment is personal" <> _}} =
+               Threads.create(env, %{profile: "work"}, by: :agent)
 
       assert count(Thread) == before
+      assert {:ok, %{profile: "work"}} = Threads.create(env, %{profile: "work"}, by: :owner)
       prefix = String.duplicate("a", Thread.title_max())
       title = prefix <> "more"
 
@@ -305,10 +307,9 @@ defmodule Ontic.ThreadsTest do
     end
   end
 
-  describe "personal refusal" do
-    @tag spec: "ontic.domains.req.saves_keep_rule"
-    @tag spec: "ontic.domains.scn.open_work_thread_blocks_personal"
-    test "an open work-profile thread blocks a move to personal until it is archived" do
+  describe "any login" do
+    @tag spec: "ontic.domains.req.owner_any_login"
+    test "a project moves to personal with a thread open on a work login" do
       {:ok, project} =
         Projects.create(:owner, %{name: "Release desk", slug: "release-desk", domain: :work})
 
@@ -327,18 +328,8 @@ defmodule Ontic.ThreadsTest do
       {:ok, project} = Projects.update(:owner, project, %{lead_agent_id: pm.id})
       thread = thread!(project, %{title: "Release notes", profile: "work"})
 
-      assert {:error, {:domain_rule, reason}} =
-               Projects.update(:owner, project, %{domain: :personal})
-
-      assert reason ==
-               "Work profiles never run personal projects. " <>
-                 ~s(The thread "Release notes" runs on Claude work. ) <>
-                 "Archive that thread or switch it to a personal profile first."
-
-      assert Projects.get(project.id, as: :owner).domain == :work
-
-      {:ok, _} = Threads.archive(thread)
       assert {:ok, %{domain: :personal}} = Projects.update(:owner, project, %{domain: :personal})
+      assert Threads.get(thread.id).profile == "work"
     end
   end
 end

@@ -116,7 +116,7 @@ defmodule Ontic.Projects.LeadTest do
   end
 
   @tag spec: "ontic.domains.req.default_runtime"
-  test "the default runtime follows the domain, and a host without the profile falls back or refuses" do
+  test "the default runtime follows the domain, and a host without that profile takes the login it has" do
     assert {:ok, %{harness: :claude, model: "opus", profile: "work"}} =
              Domains.default_runtime(:work)
 
@@ -137,12 +137,11 @@ defmodule Ontic.Projects.LeadTest do
     put_env(Ontic.Ops.Health, shims: [])
 
     assert {:ok, %{profile: "work"}} = Domains.default_runtime(:work)
-    assert {:error, {:no_allowed_profile, :personal}} = Domains.default_runtime(:personal)
+    assert {:ok, %{profile: "work"}} = Domains.default_runtime(:personal)
 
     project = project!(:personal)
-    assert {:error, {:no_allowed_profile, :personal}} = Lead.ensure(:owner, project)
-    assert Repo.get!(Project, project.id).lead_agent_id == nil
-    refute Repo.exists?(from(g in Agent, where: g.project_id == ^project.id))
+    assert {:ok, lead} = Lead.ensure(:owner, project)
+    assert Ontic.Agents.current_version(lead).profile == "work"
 
     # An agy shim on disk makes Antigravity's one account available.
     agy = Path.join(root, "agy")

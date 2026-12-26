@@ -32,27 +32,6 @@ defmodule OnticWeb.ProjectLiveTest do
     :ok
   end
 
-  @tag spec: "ontic.web.project.req.project_form"
-  test "the owner can enable and revoke work profiles in the personal project editor", %{
-    conn: conn
-  } do
-    {:ok, project} = Projects.create(:owner, %{name: "Shared tooling", domain: :personal})
-
-    for enabled <- [true, false] do
-      {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}/edit")
-      assert has_element?(view, "#project-work-profiles[aria-checked='#{not enabled}']")
-
-      view
-      |> element("#project-form")
-      |> render_submit(%{"project" => %{"allow_work_profiles" => to_string(enabled)}})
-
-      assert Repo.reload!(project).allow_work_profiles == enabled
-    end
-
-    {:ok, work, _} = live(conn, ~p"/projects/triage/edit")
-    refute has_element?(work, "#project-work-profiles")
-  end
-
   @tag spec: "ontic.web.project.req.lead_place"
   test "Move lead here makes this machine the lead, and another machine's move shows its name", %{
     conn: conn
@@ -661,33 +640,19 @@ defmodule OnticWeb.ProjectLiveTest do
     end
 
     @tag spec: "ontic.web.project.req.form_domain_refusal"
-    test "Personal with a work-profile lead is refused on the form and on a forced submit", %{
+    test "a project whose lead runs on a work login can be marked personal", %{
       conn: conn,
       triage: triage
     } do
       {:ok, view, _} = live(conn, ~p"/projects/triage/edit")
-
       view |> form("#project-form", project: %{domain: "personal"}) |> render_change()
-
-      assert has_element?(
-               view,
-               "#domain-refusal",
-               "Work profiles never run personal projects. Triage PM runs on Claude, work, a work profile. " <>
-                 "Pick another lead, or move Triage PM to a personal profile first."
-             )
-
-      assert has_element?(view, "#project-submit[disabled]")
-      refusal = triage |> Form.changeset(%{"domain" => "personal"}) |> Form.refusal()
-      assert has_element?(view, "#domain-refusal", refusal)
-
-      changes = count("changes")
+      assert has_element?(view, "#project-submit:not([disabled])")
 
       render_submit(view, "save", %{
         "project" => %{"domain" => "personal", "name" => "Support triage"}
       })
 
-      assert count("changes") == changes
-      assert %{domain: :work, lead_agent_id: lead} = Projects.get(triage.id, as: :owner)
+      assert %{domain: :personal, lead_agent_id: lead} = Projects.get(triage.id, as: :owner)
       assert lead == Agents.get("triage-pm").id
     end
 
@@ -729,7 +694,7 @@ defmodule OnticWeb.ProjectLiveTest do
         pm = Agents.get(project.lead_agent_id)
         assert %{name: ^name <> " PM", kind: :chat} = pm
         assert pm.project_id == project.id
-        assert Domains.allowed?(project, runs_on(pm))
+        assert Domains.domain_of(runs_on(pm)) == project.domain
         assert has_element?(page, "#toast-info", "Created #{name} with #{name} PM as its lead.")
       end
 
@@ -745,7 +710,7 @@ defmodule OnticWeb.ProjectLiveTest do
       assert Projects.get(triage.id, as: :owner).lead_agent_id == Agents.get("triage-pm").id
     end
 
-    @tag spec: "ontic.domains.req.saves_keep_rule"
+    @tag spec: "ontic.web.project.req.form_domain_refusal"
     test "Work with a working folder that holds a personal repo is refused under the folder", %{
       conn: conn
     } do
@@ -771,8 +736,7 @@ defmodule OnticWeb.ProjectLiveTest do
       assert has_element?(
                view,
                "#workdir-refusal",
-               "Work profiles never run personal projects. This folder holds specled_ex, a personal repo. " <>
-                 "Pick Personal, or another folder."
+               "This folder holds specled_ex, a personal repo. Pick Personal, or another folder."
              )
 
       assert has_element?(view, "#project-submit[disabled]")

@@ -46,7 +46,7 @@ defmodule Ontic.Agents.AgentsTest do
   end
 
   @tag spec: "ontic.agents.runs_on_domain_rule"
-  test "create and profile switches recheck local reads and stale grants can be removed" do
+  test "create and profile switches check local reads, and a grant never keeps an agent off a login" do
     mount = %{
       transport: {:stdio, "/opt/bin/driver", []},
       reads: %{"inspect" => %{}, "list" => %{}}
@@ -59,11 +59,10 @@ defmodule Ontic.Agents.AgentsTest do
     assert {:error, {:domain_rule, _}} = Agents.create(:owner, attrs)
     assert {:error, {:domain_rule, _}} = Agents.update(:owner, pm, %{tools: tools}, 1)
     assert {:ok, %{agent: agent}} = Agents.create(:owner, %{attrs | profile: "personal"})
-    assert {:error, {:domain_rule, _}} = Agents.update(:owner, agent, %{profile: "work"}, 1)
-    assert Agents.get(agent.slug).version == 1
+    assert {:ok, _} = Agents.update(:owner, agent, %{profile: "work"}, 1)
     Ontic.TestEnv.put(Ontic.Mcp.Mounts, %{})
-    assert {:ok, _} = Agents.update(:owner, agent, %{tools: tl(tools)}, 1)
-    assert {:ok, _} = Agents.update(:owner, agent, %{tools: []}, 2)
+    assert {:ok, _} = Agents.update(:owner, agent, %{tools: tl(tools)}, 2)
+    assert {:ok, _} = Agents.update(:owner, agent, %{tools: []}, 3)
   end
 
   defp count(table), do: Repo.one!(from(r in table, select: count()))

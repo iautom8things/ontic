@@ -74,21 +74,16 @@ defmodule Ontic.Threads.MoveTest do
     assert chief.agent_id == Agents.get("chief-of-staff").id
   end
 
-  @tag spec: "ontic.domains.req.plain_thread_any_profile"
-  test "a plain thread may run on a work profile; the chief's thread still may not" do
+  @tag spec: "ontic.domains.req.owner_any_login"
+  test "a plain thread and the chief's thread move to a work profile" do
     thread = plain_thread!()
-
-    assert Domains.allowed?(:plain, {:claude, "work"})
-
-    assert Domains.refusal(:plain, {:claude, "nope"}) ==
-             "nope has no domain yet, so it counts as work."
 
     assert {:ok, %{profile: "work"}} =
              Threads.update(thread, %{profile: "work"}, by: :owner)
 
     {:ok, chief} = Threads.create_standalone(%{agent: "chief-of-staff"}, by: :owner)
 
-    assert {:error, {:refused, _rule}} =
+    assert {:ok, %{profile: "work"}} =
              Threads.update(chief, %{profile: "work"}, by: :owner)
   end
 
@@ -118,19 +113,15 @@ defmodule Ontic.Threads.MoveTest do
   end
 
   @tag spec: "ontic.runtime.session.req.move_into_project"
-  test "yes files the thread under the project and hands it to the PM; the project's rule decides the profile" do
+  test "yes files the thread under the project and hands it to the PM on the profile it had" do
     thread = plain_thread!(%{profile: "work"})
     project = project_with_pm!(:personal)
     {:ok, %{proposal_id: id}} = propose(thread, project.slug)
 
-    # work is a work profile, which never runs a personal project.
-    assert {:error, "Work profiles never run personal projects."} = Move.accept(id)
-    assert %{project_id: nil} = Threads.get(thread.id)
-
-    assert {:ok, moved} = Move.accept(id, {:claude, "personal"})
+    assert {:ok, moved} = Move.accept(id)
     assert moved.project_id == project.id
     assert moved.agent_id == project.lead_agent_id
-    assert {moved.harness, moved.profile} == {:claude, "personal"}
+    assert {moved.harness, moved.profile} == {:claude, "work"}
     assert moved.worktree_state == nil
     assert %{status: :settled, receipt: "Attached to " <> _} = Pending.get(id)
     assert {:error, "This ask was already answered."} = Move.accept(id)

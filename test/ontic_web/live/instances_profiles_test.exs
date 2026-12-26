@@ -91,7 +91,7 @@ defmodule OnticWeb.InstancesProfilesTest do
   end
 
   @tag spec: ["ontic.web.shell.req.instances_profiles", "ontic.web.shell.req.row_menus"]
-  test "a profile's menu asks before Work to Personal and names the rule; back to Work has Undo",
+  test "a profile's menu marks it for personal or work at once, and back to Work has Undo",
        %{
          conn: conn,
          fresh: fresh
@@ -109,32 +109,12 @@ defmodule OnticWeb.InstancesProfilesTest do
     refute has_element?(view, "#profile-ctx-work")
 
     view |> element("#profile-ctx-personal", "Use for personal") |> render_click()
-    assert has_element?(view, "#confirm-personal-sheet[data-state=open]")
-
-    assert has_element?(
-             view,
-             "#confirm-personal-rule",
-             "Personal projects can then run on #{fresh}. Work profiles never run personal projects."
-           )
-
-    assert has_element?(view, "#confirm-personal-map[data-intent=primary]", "Map to personal")
-    assert has_element?(view, "#confirm-personal-cancel[data-intent=tertiary]", "Cancel")
-    refute Domains.mapped?({:claude, fresh})
-
-    view |> element("#confirm-personal-cancel") |> render_click()
-    refute has_element?(view, "#confirm-personal-sheet")
-    refute Domains.mapped?({:claude, fresh})
-
-    open_menu(view, row)
-    view |> element("#profile-ctx-personal") |> render_click()
-    view |> element("#confirm-personal-map") |> render_click()
     assert Domains.domain_of({:claude, fresh}) == :personal
     assert has_element?(view, "##{row} [data-domain=personal]")
 
     open_menu(view, row)
     view |> element("#profile-ctx-work", "Use for work") |> render_click()
     assert Domains.domain_of({:claude, fresh}) == :work
-    refute has_element?(view, "#confirm-personal-sheet")
     assert has_element?(view, "#profile-undo-toast", "#{fresh} is work now.")
 
     view |> element("#profile-undo-toast-undo") |> render_click()
@@ -201,7 +181,7 @@ defmodule OnticWeb.InstancesProfilesTest do
   end
 
   @tag spec: "ontic.web.shell.req.instances_profiles"
-  test "work-only host blocks personal mapping and Add a profile generates sanitized harness commands",
+  test "a work-only host marks a profile personal too, and Add a profile generates sanitized harness commands",
        %{conn: conn, fresh: fresh} do
     Ontic.TestEnv.put(Instances.Config,
       id: Ecto.UUID.generate(),
@@ -218,16 +198,8 @@ defmodule OnticWeb.InstancesProfilesTest do
     refute has_element?(view, "#profiles-codex")
     open_menu(view, profile_row(view, fresh))
     assert has_element?(view, "#profile-ctx-menu")
-    refute has_element?(view, "#profile-ctx-personal")
-
-    render_click(view, "map-profile", %{
-      "harness" => "claude",
-      "profile" => fresh,
-      "domain" => "personal"
-    })
-
-    refute has_element?(view, "#confirm-personal-sheet")
-    refute Domains.mapped?({:claude, fresh})
+    view |> element("#profile-ctx-personal") |> render_click()
+    assert Domains.domain_of({:claude, fresh}) == :personal
 
     view |> element("#add-profile") |> render_click()
     assert has_element?(view, "#add-profile-sheet[data-state=open]")

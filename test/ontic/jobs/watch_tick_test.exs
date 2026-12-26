@@ -652,7 +652,7 @@ defmodule Ontic.Jobs.WatchTickTest do
   end
 
   @tag spec: "ontic.runtime.session.req.watch_wake"
-  test "a busy chat drops a queued Personal timer after revocation and drains Work", %{
+  test "a busy chat keeps a queued personal timer after its profile is marked work", %{
     seeded: s,
     log: log
   } do
@@ -668,24 +668,18 @@ defmodule Ontic.Jobs.WatchTickTest do
     assert private.attachments["watch_domain"] == "personal"
 
     {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :work)
-    assert [%{message_id: "work"}] = Inbox.waiting(id)
-
-    assert %{text: nil, delivered_at: %DateTime{}, attachments: %{"skipped" => "domain_revoked"}} =
-             Repo.reload!(private)
-
-    # Restoring access must not resurrect the scrubbed message in the live queue.
-    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :personal)
     :ok = Runtime.stop_turn(id)
     assert eventually(fn -> Inbox.waiting(id) == [] end)
-    assert eventually(fn -> Enum.any?(FakeHarness.prompts(log), &(&1["id"] == "work")) end)
-    assert Enum.map(FakeHarness.prompts(log), & &1["id"]) == ["busy", "work"]
-    assert %{text: nil, attachments: %{"skipped" => "domain_revoked"}} = Repo.reload!(private)
-    refute_receive {:session, ^id, {:inbox_delivered, %{message_id: "timer"}}}
-    refute Enum.any?(Inbox.deliveries([id]), &(&1.message_id == "timer"))
+
+    assert eventually(fn ->
+             Enum.map(FakeHarness.prompts(log), & &1["id"]) == ["busy", "timer", "work"]
+           end)
+
+    assert Repo.reload!(private).delivered_at
   end
 
-  @tag spec: "ontic.domains.req.grant_parity"
-  test "a live chat cannot receive a Personal timer or its expiry after revocation", %{
+  @tag spec: "ontic.domains.req.owner_any_login"
+  test "a live chat hears its personal timer after its profile is marked work", %{
     seeded: seeded,
     log: log
   } do
@@ -697,11 +691,8 @@ defmodule Ontic.Jobs.WatchTickTest do
     assert watch.domain == :personal
     {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :work)
     assert Deliver.live({:agent, seeded.pm.id}) == id
-    assert :failed_delivery = WatchTick.run(watch.id, watch.next_run_at)
-    assert :expired = WatchTick.run(watch.id, watch.expires_at)
-    assert Repo.reload!(watch).runs_count == 0
-    assert Inbox.waiting(id) == []
-    assert FakeHarness.prompts(log) == []
+    assert :delivered = WatchTick.run(watch.id, watch.next_run_at)
+    assert eventually(fn -> FakeHarness.prompts(log) != [] end)
   end
 
   @tag spec: "ontic.runtime.session.req.restart"

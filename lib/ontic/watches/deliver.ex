@@ -21,7 +21,7 @@ defmodule Ontic.Watches.Deliver do
 
   require Logger
 
-  alias Ontic.{Agents, Domains, Repo, Runtime, Watches}
+  alias Ontic.{Agents, Repo, Runtime, Watches}
   alias Ontic.Ontology.Impact
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
@@ -86,7 +86,7 @@ defmodule Ontic.Watches.Deliver do
   """
   @spec to_target(Watches.target(), String.t(), map(), String.t()) :: :ok | {:error, term()}
   def to_target(target, text, from, message_id, before_dispatch \\ nil) do
-    with {:ok, id} <- session(target, from),
+    with {:ok, id} <- session(target),
          :ok <- send_live(id, text, from, message_id, before_dispatch) do
       restore(target)
     end
@@ -106,8 +106,7 @@ defmodule Ontic.Watches.Deliver do
 
     # A wake or resume can select a different session. Check the actual
     # recipient immediately before enqueueing, even when it is already live.
-    with :ok <- authorize(id, from),
-         :ok <- managed_delivery(id, from) do
+    with :ok <- managed_delivery(id, from) do
       case Runtime.send_peer(id, text, from,
              message_id: message_id,
              report_delivery: true,
@@ -126,53 +125,31 @@ defmodule Ontic.Watches.Deliver do
 
   defp managed_delivery(_, _), do: :ok
 
-  defp authorize(id, from) when is_binary(id) do
-    if from[:watch_domain] == :personal,
-      do: authorize(Repo.get(Session, id), from),
-      else: :ok
-  end
+  defp newest_open(nil, target), do: fresh(target)
 
-  defp authorize(nil, _from), do: {:error, :gone}
-  defp authorize(%Session{} = row, from), do: check_domain(row, from)
+  # Workers cannot start a fresh replacement.
+  defp newest_open(%Session{status: :ended} = row, {:worker, _} = target), do: open(row, target)
 
-  defp check_domain(row, from) do
-    if from[:watch_domain] == :personal and
-         not Domains.allowed?(:personal, {row.harness, row.profile}),
-       do: {:error, :domain_revoked},
-       else: :ok
-  end
-
-  defp open_allowed(nil, target, from), do: open_fresh(target, from)
-
-  defp open_allowed(%Session{status: :ended} = row, {:worker, _} = target, from) do
-    # Workers cannot start a fresh replacement; keep the domain check on the worker's profile.
-    with :ok <- check_domain(row, from), do: open(row, target, from)
-  end
-
-  defp open_allowed(%Session{status: :ended} = row, target, from) do
+  defp newest_open(%Session{status: :ended} = row, target) do
     # Only resume an ended chat/thread session when its harness, profile and agent
-    # still match the target's current effective picks, its domain is still allowed,
-    # and its end_reason is resumable. Otherwise open fresh on the current picks
-    # so watches never get trapped on a switched, revoked, or exhausted old profile.
-    if resumable_target?(row, target, from) do
-      open(row, target, from)
-    else
-      open_fresh(target, from)
-    end
+    # still match the target's current effective picks and its
+    # end_reason is resumable. Otherwise open fresh on the current picks, so
+    # watches never get trapped on a switched or exhausted old profile.
+    if row.end_reason in @resume_after and same_picks?(row, target),
+      do: open(row, target),
+      else: fresh(target)
   end
 
-  defp open_allowed(row, target, from) do
-    with :ok <- authorize(row, from), do: open(row, target, from)
-  end
+  defp newest_open(row, target), do: open(row, target)
 
   defp key({:agent, id}), do: {:chat, id}
   defp key({:thread, id}), do: {:thread, id}
   defp key({:worker, ref}), do: {:worker, ref}
 
   # The live session, else the newest row woken, resumed or replaced.
-  defp session(target, from) do
+  defp session(target) do
     case live(target) do
-      nil -> open_allowed(newest(target), target, from)
+      nil -> newest_open(newest(target), target)
       id -> {:ok, id}
     end
   end
@@ -192,9 +169,9 @@ defmodule Ontic.Watches.Deliver do
   defp rows({:worker, ref}),
     do: from(s in Session, where: s.kind == :worker and s.ticket_ref == ^ref)
 
-  defp open(%Session{status: status} = row, target, from) when status in [:idle, :starting] do
+  defp open(%Session{status: status} = row, target) when status in [:idle, :starting] do
     case Runtime.wake_for_message(row) do
-      :unchanged -> verify_live_or_held(row, target, from)
+      :unchanged -> verify_live_or_held(row, target)
       {:ok, id} -> {:ok, id}
       {:error, reason} -> {:error, reason}
     end
@@ -203,21 +180,21 @@ defmodule Ontic.Watches.Deliver do
   # A running or waiting row with no process is only queueable while Recovery
   # is still running or ShipReceipt holds the launch key. After Recovery, a
   # process-less non-ended row must never be silently queued into a dead inbox.
-  defp open(%Session{status: status} = row, target, from) when status != :ended do
-    verify_live_or_held(row, target, from)
+  defp open(%Session{status: status} = row, target) when status != :ended do
+    verify_live_or_held(row, target)
   end
 
-  defp open(%Session{} = row, {:worker, _} = target, from) do
+  defp open(%Session{} = row, {:worker, _} = target) do
     if row.end_reason in @worker_resume_after do
-      resume_ended(row, target, from)
+      resume_ended(row, target)
     else
       {:error, :not_resumable}
     end
   end
 
-  defp open(%Session{} = row, target, from), do: resume_ended(row, target, from)
+  defp open(%Session{} = row, target), do: resume_ended(row, target)
 
-  defp resume_ended(%Session{} = row, target, from) do
+  defp resume_ended(%Session{} = row, target) do
     case Runtime.resume_for_message(row) do
       {:ok, id} ->
         {:ok, id}
@@ -229,11 +206,11 @@ defmodule Ontic.Watches.Deliver do
         end
 
       {:error, reason} ->
-        if match?({:worker, _}, target), do: {:error, reason}, else: open_fresh(target, from)
+        if match?({:worker, _}, target), do: {:error, reason}, else: fresh(target)
     end
   end
 
-  defp verify_live_or_held(row, target, from) do
+  defp verify_live_or_held(row, target) do
     cond do
       id = live(target) ->
         {:ok, id}
@@ -244,7 +221,7 @@ defmodule Ontic.Watches.Deliver do
       true ->
         case Repo.get(Session, row.id) do
           %Session{status: :ended} = ended ->
-            open_allowed(ended, target, from)
+            newest_open(ended, target)
 
           _still_non_ended ->
             if not recovery_ready?() or Ontic.Ops.ShipReceipt.held?(key(target)) do
@@ -266,11 +243,6 @@ defmodule Ontic.Watches.Deliver do
       {:ok, ready} -> ready
       :error -> Ontic.Runtime.Recovery.ready?()
     end
-  end
-
-  defp resumable_target?(%Session{} = row, target, from) do
-    row.end_reason in @resume_after and check_domain(row, from) == :ok and
-      same_picks?(row, target)
   end
 
   defp same_picks?(row, target) do
@@ -309,26 +281,6 @@ defmodule Ontic.Watches.Deliver do
   end
 
   defp current_picks({:worker, _ref}), do: {:error, :not_applicable}
-
-  defp open_fresh(target, from) do
-    with :ok <- check_target_domain(target, from) do
-      fresh(target)
-    end
-  end
-
-  defp check_target_domain(target, %{watch_domain: :personal}) do
-    case current_picks(target) do
-      {:ok, %{harness: harness, profile: profile}} ->
-        if Domains.allowed?(:personal, {harness, profile}),
-          do: :ok,
-          else: {:error, :domain_revoked}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp check_target_domain(_target, _from), do: :ok
 
   defp fresh({:agent, id}), do: Runtime.start_session(id, kind: :chat)
 

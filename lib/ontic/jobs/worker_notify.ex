@@ -19,7 +19,7 @@ defmodule Ontic.Jobs.WorkerNotify do
   alias Ontic.Compat.LegacyOwner
   alias Ontic.Workers
 
-  @permanent_errors [:gone, :archived, :domain_revoked, :not_found]
+  @permanent_errors [:gone, :archived, :not_found]
   # Spans ~46 minutes across 9 retries so busy, updating, or quota-held targets
   # never drop worker completion notices after 3 minutes.
   @backoffs [10, 30, 60, 120, 240, 360, 480, 600, 900]

@@ -10,11 +10,10 @@ defmodule Ontic.House do
       personal agent, or for a work one on a host that serves work only.
       Only Claude and Codex are offered, the two that run with every tool
       off.
-    * The domain guard (ontic.house.req.domain_guard) is the launch rule:
-      the pick serves a thread or project only when
-      `Ontic.Domains.allowed?/2` lets its profile run that domain. A
-      personal pick serves both; a work pick at home serves work only, and
-      personal threads and projects keep what they have.
+    * The domain guard (ontic.house.req.domain_guard): the owner's saved pick
+      reads threads and projects of both domains. Until they save one, a
+      default on a work profile leaves personal ones alone while this
+      machine has another login.
     * Who wrote a title or description decides whether Ontic may rewrite
       it (ontic.house.req.sources): only what Ontic or a first message
       wrote.
@@ -100,7 +99,7 @@ defmodule Ontic.House do
 
           _ ->
             Enum.find_value(choices(domains), fn
-              %{harness: :claude, refusal: nil, profile: profile} -> profile
+              %{harness: :claude, profile: profile} -> profile
               _ -> nil
             end)
         end
@@ -110,46 +109,22 @@ defmodule Ontic.House do
   end
 
   @doc """
-  The profiles the pick may run on, as `%{harness:, profile:, domain:,
-  refusal:}`: each installed Claude and Codex profile this host runs. A
-  host that serves work only refuses a personal profile, with its reason.
-  Starter hosts also refuse unmapped profiles and profiles outside the host's
-  configured domains.
+  The profiles the pick may run on, as `%{harness:, profile:, domain:}`: each
+  installed Claude and Codex profile this host runs that the owner left on.
   """
   @spec choices() :: [map()]
   def choices(domains \\ Domains.snapshot(nil)) do
-    work_host? = Instances.work_default?()
-    starter? = Instances.starter?()
-    local_domains = Instances.local_domains()
-
     for {harness, profile} <- Refresh.pairs(),
         harness in Runner.harnesses(),
         not Domains.disabled?(domains, {harness, profile}) do
-      mapped = Domains.mapped_domain(domains, {harness, profile})
-      domain = mapped || :work
-
-      refusal =
-        cond do
-          work_host? and domain == :personal ->
-            "This machine serves work only, so it runs work profiles only."
-
-          starter? and is_nil(mapped) ->
-            "Map this profile to a domain first."
-
-          starter? and domain not in local_domains ->
-            "This machine serves #{Enum.join(local_domains, " and ")} only."
-
-          true ->
-            nil
-        end
-
-      %{harness: harness, profile: profile, domain: domain, refusal: refusal}
+      domain = Domains.mapped_domain(domains, {harness, profile}) || :work
+      %{harness: harness, profile: profile, domain: domain}
     end
   end
 
   @doc """
   Saves the owner's pick as one ledger change. The profile must be one of
-  `choices/0` with no refusal, and the model a name.
+  `choices/0`, and the model a name.
   """
   @spec save_pick(atom() | String.t(), String.t(), String.t()) ::
           {:ok, pick()} | {:error, String.t()}
@@ -163,9 +138,6 @@ defmodule Ontic.House do
     cond do
       choice == nil ->
         {:error, "That profile is not one Ontic's model can run on here."}
-
-      choice.refusal ->
-        {:error, choice.refusal}
 
       model == "" ->
         {:error, "Pick a model."}
@@ -192,36 +164,27 @@ defmodule Ontic.House do
     do: Enum.find(Runner.harnesses(), &(Atom.to_string(&1) == harness))
 
   @doc """
-  Whether `pick` may read text of `domain` (ontic.house.req.domain_guard):
-  the launch rule, `Ontic.Domains.allowed?/2`, for the pick's profile.
+  Whether `pick` may read text of `domain` (ontic.house.req.domain_guard): the
+  owner's saved pick reads both, and Ontic's own default what an agent may
+  send there (`Ontic.Domains.agent_refusal/3`).
   """
   @spec serves?(pick(), Domains.domain()) :: boolean()
   def serves?(%{profile: nil}, _domain), do: false
-  def serves?(pick, domain), do: Domains.allowed?(domain, {pick.harness, pick.profile})
 
-  @doc """
-  The line the settings card shows when a work pick at home leaves
-  personal threads and projects alone, else nil.
-  """
+  def serves?(%{saved?: true} = pick, _domain),
+    do: Domains.enabled?({pick.harness, pick.profile})
+
+  def serves?(pick, domain),
+    do: is_nil(Domains.agent_refusal(domain, {pick.harness, pick.profile}))
+
+  @doc "The line the settings card shows when the pick's profile is off, else nil."
   @spec note(pick()) :: String.t() | nil
   def note(pick), do: note(pick, Domains.snapshot(nil))
   def note(%{profile: nil}, _domains), do: nil
 
   def note(pick, domains) do
-    pair = {pick.harness, pick.profile}
-
-    cond do
-      Domains.disabled?(domains, pair) ->
-        "This profile is disabled. Enable it or choose another profile."
-
-      Domains.mapped_domain(domains, pair) == :personal ->
-        nil
-
-      true ->
-        unless Instances.work_default?(),
-          do:
-            "A work profile names work threads and projects only. Personal ones keep their names."
-    end
+    if Domains.disabled?(domains, {pick.harness, pick.profile}),
+      do: "This profile is disabled. Enable it or choose another profile."
   end
 
   ## Substantive messages
@@ -454,7 +417,7 @@ defmodule Ontic.House do
     :ok
   end
 
-  @doc "Name a brief only with a House profile in the same domain."
+  @doc "Names a helper or a prompt worker from its brief."
   def name_session(id, token) do
     pick = pick()
 
@@ -462,7 +425,6 @@ defmodule Ontic.House do
          {:ok, {^id, domain, fallback, brief}} <-
            Phoenix.Token.decrypt(OnticWeb.Endpoint, @brief_salt, token, max_age: 2 * 86_400),
          :ok <- guard(pick, domain),
-         ^domain <- Domains.domain_of({pick.harness, pick.profile}),
          %{} = row <- untitled(id, fallback) do
       run(pick, "name_session", id, system(:session), brief, fn
         %{"title" => title} ->
@@ -536,7 +498,8 @@ defmodule Ontic.House do
         {:error, "Ontic's model has no profile on this Mac. Pick one under Instances."}
 
       not serves?(pick, Threads.domain(thread)) ->
-        {:error, "Ontic's model runs on a work profile, so it does not read personal threads."}
+        {:error,
+         "Pick a profile for Ontic's model in Settings, Profiles and models, to name this one."}
 
       true ->
         case run_on_thread(thread, :name, @suggest) do

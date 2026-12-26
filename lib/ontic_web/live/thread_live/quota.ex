@@ -87,8 +87,7 @@ defmodule OnticWeb.ThreadLive.Quota do
 
   @doc """
   The profiles a one-tap switch offers from the gauge's popover: the
-  thread's other `pairs` on its harness (each already allowed by the
-  domain rule, `Ontic.Domains.allowed?/2`) with more headroom than its
+  thread's other `pairs` on its harness with more headroom than its
   own, roomiest first, each `%{profile, left}`.
   """
   @spec roomier([map()], atom(), String.t(), %{String.t() => number()}) :: [map()]

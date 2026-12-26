@@ -115,12 +115,15 @@ defmodule Ontic.Domains.StarterDomainsTest do
     Ontic.TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: true)
 
     assert Instances.starter?()
-    assert {:error, {:no_allowed_profile, :personal}} = Domains.default_runtime(:personal)
+
+    # One login serves everything, unmarked or marked with the other domain.
+    for mark <- [nil, :work, :personal], project <- [:personal, :work, nil] do
+      if mark, do: Domains.set_profile_domain(:owner, {:codex, "solo-codex"}, mark)
+      assert {:ok, %{profile: "solo-codex"}} = Domains.default_runtime(project)
+      assert Domains.agent_refusal(project, {:codex, "solo-codex"}) == nil
+    end
 
     {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "solo-claude"}, :personal)
-    assert {:error, {:no_allowed_profile, :personal}} = Domains.default_runtime(:personal)
-
-    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, "solo-codex"}, :personal)
 
     assert {:ok, %{harness: :codex, profile: "solo-codex", model: model}} =
              Domains.default_runtime(:personal)
@@ -138,7 +141,7 @@ defmodule Ontic.Domains.StarterDomainsTest do
     assert {:ok, %{harness: :codex, profile: "solo-codex"}} =
              Domains.default_runtime(:personal)
 
-    # Explicit :defaults override is honored when installed and allowed
+    # Explicit :defaults override is honored when installed
     Ontic.TestEnv.put(Ontic.Domains,
       defaults: %{personal: {:claude, "sonnet", "solo-claude"}}
     )
@@ -148,7 +151,7 @@ defmodule Ontic.Domains.StarterDomainsTest do
   end
 
   @tag spec: "ontic.house.req.starter_defaults"
-  test "House defaults stay off until saved, cap at 50 runs/day, and refuse unmapped or out-of-domain profiles on starter" do
+  test "House defaults stay off until saved, cap at 50 runs/day, and take any profile of a starter" do
     root = make_registry!(claude: ~w(solo-unmapped solo-personal solo-work))
     set_starter!(enabled_harnesses: [:claude, :codex])
     Ontic.TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: true)
@@ -163,21 +166,11 @@ defmodule Ontic.Domains.StarterDomainsTest do
     refute House.serves?(pick, :personal)
     assert House.cap() == 50
 
-    choices = House.choices()
-
-    assert %{refusal: "Map this profile to a domain first."} =
-             Enum.find(choices, &(&1.profile == "solo-unmapped"))
-
-    assert %{refusal: "This machine serves personal only."} =
-             Enum.find(choices, &(&1.profile == "solo-work"))
-
-    assert %{refusal: nil} = Enum.find(choices, &(&1.profile == "solo-personal"))
-
-    assert {:error, "Map this profile to a domain first."} =
-             House.save_pick(:claude, "solo-unmapped", "haiku")
-
-    assert {:error, "This machine serves personal only."} =
-             House.save_pick(:claude, "solo-work", "haiku")
+    for profile <- ~w(solo-unmapped solo-work) do
+      assert Enum.any?(House.choices(), &(&1.profile == profile))
+      assert {:ok, %{saved?: true} = pick} = House.save_pick(:claude, profile, "haiku")
+      assert House.serves?(pick, :personal) and House.serves?(pick, :work)
+    end
 
     assert {:ok, %{profile: "solo-personal", saved?: true}} =
              House.save_pick(:claude, "solo-personal", "haiku")

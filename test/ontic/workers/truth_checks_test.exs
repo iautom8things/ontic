@@ -403,7 +403,6 @@ defmodule Ontic.Workers.TruthChecksTest do
 
     for {name, reason} <- [
           {"the profile domain", {:refused, "Profile access changed."}},
-          {"the project domain", {:refused, "Profile access changed."}},
           {"a project agreement on the profile",
            {:refused, "A project agreement prohibits this profile."}},
           {"the version that grants the tool", :session_changed},
@@ -714,9 +713,6 @@ defmodule Ontic.Workers.TruthChecksTest do
     profile = {:claude, ctx.session.profile}
     {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :personal)
   end
-
-  defp lose("the project domain", ctx),
-    do: {:ok, _} = Ontic.Projects.update(:owner, ctx.project, %{domain: :personal})
 
   defp lose("a project agreement on the profile", ctx) do
     text = "deny profile claude/#{ctx.session.profile}"

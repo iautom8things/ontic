@@ -118,10 +118,10 @@ defmodule Ontic.Tools.Visible do
     dynamic(
       [f, s, o, p, sp, op],
       ((s.domain == :work and (is_nil(sp.id) or sp.domain == :work)) or
-         (sp.id in ^ids and sp.allow_work_profiles)) and
+         sp.id in ^ids) and
         (is_nil(o.id) or (o.domain == :work and (is_nil(op.id) or op.domain == :work)) or
-           (op.id in ^ids and op.allow_work_profiles)) and
-        (is_nil(p.id) or p.domain == :work or (p.id in ^ids and p.allow_work_profiles))
+           op.id in ^ids) and
+        (is_nil(p.id) or p.domain == :work or p.id in ^ids)
     )
   end
 
@@ -130,7 +130,7 @@ defmodule Ontic.Tools.Visible do
     dynamic(
       [n, p],
       (n.domain == :work and (is_nil(p.id) or p.domain == :work)) or
-        (p.id in ^ids and p.allow_work_profiles)
+        p.id in ^ids
     )
   end
 
