@@ -847,7 +847,7 @@ defmodule Ontic.Workers.Commitment do
         "On hold. No new worker can start for #{target}."
 
       "resume" when not row.approved ->
-        "Hold lifted for #{target}. Starting work still needs your approval."
+        "Hold lifted for #{target}. Start it yourself, or accept it so its lead can."
 
       "resume" ->
         "#{target} is no longer on hold."
@@ -912,12 +912,13 @@ defmodule Ontic.Workers.Commitment do
               caller.agent_id == project.lead_agent_id and active?(row) ->
                 authorize_lead(caller, project, ticket, to_string(row.revision))
 
-              # Allow owner retries on already-accepted (non-held) tickets.
-              caller[:actor] == :owner and active?(row) ->
-                case ready(project, row) do
-                  :ok -> {:ok, row.id}
-                  _ -> {:error, @stale}
-                end
+              # The owner's own tap needs no earlier approval. When this one does
+              # not let the work begin, the start records a new one
+              # (`approve_start!/1`).
+              owner?(caller[:actor]) ->
+                if active?(row) and ready(project, row) == :ok,
+                  do: {:ok, row.id},
+                  else: {:ok, nil}
 
               true ->
                 {:error, @stale}
@@ -928,6 +929,53 @@ defmodule Ontic.Workers.Commitment do
         {:ok, nil}
     end
   end
+
+  @doc "Whether `actor` is the owner, here or on another of their machines."
+  @spec owner?(Ontic.Ledger.actor() | nil) :: boolean()
+  def owner?(:owner), do: true
+  def owner?({:owner, _from}), do: true
+  def owner?(_actor), do: false
+
+  # The request ids of the owner's taps on Start. Only `approve_start!/1` writes one.
+  @start "start-"
+
+  @doc """
+  Records the owner's tap on Start for `worker`'s ticket as its newest instruction,
+  if the ticket has any. The tap is the approval, also after a hold or a change. A
+  hold they place later still stops the worker. Runs in the transaction that takes
+  the worker.
+  """
+  @spec approve_start!(Ontic.Workers.Worker.t()) :: :ok
+  def approve_start!(%{pm_instruction_id: nil, project_id: project_id} = worker)
+      when is_binary(project_id) do
+    ticket = worker.ticket_id || worker.ticket_ref
+    lock_instruction(project_id, ticket)
+    row = current(project_id, ticket)
+
+    if row && protected_board?(row.board, worker.board) do
+      Repo.insert!(%__MODULE__{
+        project_id: project_id,
+        owner_id: Repo.get!(Project, project_id).lead_agent_id || row.owner_id,
+        board: row.board,
+        ticket: ticket,
+        revision: row.revision + 1,
+        instruction: "accept",
+        outcome: row.outcome,
+        source: "/workers",
+        request_id: @start <> Ecto.UUID.generate(),
+        quote: "Start",
+        approved: true,
+        # The worker starts with this tap, so the lead is not asked to start one.
+        dispatched_at: DateTime.utc_now()
+      })
+    end
+
+    :ok
+  end
+
+  def approve_start!(_worker), do: :ok
+
+  defp owner_started?(row), do: active?(row) and String.starts_with?(row.request_id, @start)
 
   defp authorize_lead(caller, project, ticket, revision) do
     with %Session{agent_id: lead, kind: :chat, project_id: pid} = session
@@ -1097,7 +1145,8 @@ defmodule Ontic.Workers.Commitment do
         reserve!(session, worker, row, opts)
 
       row && (is_nil(worker) || protected_board?(row.board, worker.board)) ->
-        unless resume?(worker, row, session, opts[:resume]), do: refuse!()
+        unless owner_started?(row) or resume?(worker, row, session, opts[:resume]),
+          do: refuse!()
 
       worker && worker.pm_instruction_id ->
         refuse!()
