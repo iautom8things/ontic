@@ -244,6 +244,8 @@ defmodule Ontic.Tools.ThreadOpenTest do
   # Recovery's launch, after the session's process died with the app.
   defp restart!(session_id) do
     {pid, ref} = monitor!(session_id)
+    # A kill in the middle of a query would take the test's connection with it.
+    :ok = :sys.suspend(pid)
     Process.exit(pid, :kill)
     assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
     assert eventually(fn -> is_nil(Runtime.whereis(session_id)) end)
@@ -318,6 +320,24 @@ defmodule Ontic.Tools.ThreadOpenTest do
     %{agent: agent} = env_pm!()
     {:ok, _} = Ontic.Agents.update(:owner, agent, %{tools: ["thread.open"]}, agent.version)
     ctx(agent, "work")
+  end
+
+  @tag spec: "ontic.tools.thread_open"
+  test "a thread on a work login opens threads in its own personal project and in no other" do
+    caller = shared_caller()
+    own = Repo.get!(Projects.Project, caller.session.project_id)
+    assert own.domain == :personal
+    {:ok, _} = Projects.update(:owner, own, %{lead_agent_id: caller.agent.id})
+    assert Ontic.Tools.Context.work?(caller)
+    u = System.unique_integer([:positive])
+
+    {:ok, other} =
+      Projects.create(:owner, %{name: "Other #{u}", slug: "other-#{u}", domain: :personal})
+
+    assert {:ok, %{thread: _}} = open(caller, args(%{"project" => own.slug}))
+    assert {:error, refusal} = open(caller, args(%{"project" => other.slug}))
+    assert refusal =~ "personal project"
+    assert Repo.aggregate(Hold, :count) == 0
   end
 
   @tag spec: "ontic.tools.thread_open"
