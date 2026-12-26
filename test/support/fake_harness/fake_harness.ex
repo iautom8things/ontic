@@ -21,10 +21,12 @@ defmodule Ontic.FakeHarness do
 
   alias Ontic.Harness.Command
 
-  @executable Path.expand("fake_harness", __DIR__)
+  # Expanded when a test runs. A new worktree starts with a build copied from another
+  # one, and a path fixed at compile time would point into that one.
+  @executable "test/support/fake_harness/fake_harness"
 
   @doc "The fake executable."
-  def executable, do: @executable
+  def executable, do: Path.expand(@executable)
 
   @impl Ontic.Harness
   def argv(launch) do
@@ -302,7 +304,7 @@ defmodule Ontic.FakeHarness do
     log = Path.join(root, "fake.log")
     File.mkdir_p!(shims)
 
-    for name <- ~w(claude codex agy grok), do: File.ln_s!(@executable, Path.join(shims, name))
+    for name <- ~w(claude codex agy grok), do: File.ln_s!(executable(), Path.join(shims, name))
 
     env = Map.merge(%{"FAKE_HARNESS_LOG" => log}, Map.new(Keyword.get(opts, :profile_env, [])))
 

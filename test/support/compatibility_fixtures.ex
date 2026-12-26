@@ -37,7 +37,7 @@ defmodule Ontic.CompatibilityFixtures do
   @session_token "tok-compat-session-9f8e7d"
   @mcpd_session_token "tok-compat-mcpd-session-4c3b2a"
   @mcpd_client_token "tok-compat-mcpd-client-1a2b3c"
-  @usage_fixture Path.expand("../fixtures/claude/agent_usage.json", __DIR__)
+  @usage_fixture "test/fixtures/claude/agent_usage.json"
 
   # Pinned baseline constants. Update only when the corresponding production
   # contract intentionally changes.
