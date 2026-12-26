@@ -226,6 +226,30 @@ defmodule Ontic.Agents.Seeds do
   """
 
   @doc """
+  Makes the `backfill-extractor` where no seed set did, on the Claude `profile`
+  and in `project`, whose domain lets that profile run, or answers the one that
+  is there. The owner's Start backfill calls it.
+  """
+  @spec ensure_extractor(Ledger.actor(), Ontic.Projects.Project.t(), String.t()) ::
+          {:ok, Agent.t()} | {:error, term()}
+  def ensure_extractor(actor, project, profile) do
+    case Agents.get("backfill-extractor") do
+      %Agent{} = agent ->
+        {:ok, agent}
+
+      nil ->
+        [harness: :claude, profile: profile, extractor_capable?: true]
+        |> starter_definitions()
+        |> Enum.find(&(&1.slug == "backfill-extractor"))
+        |> then(&Agents.create(actor, %{&1 | project_id: project.id}))
+        |> case do
+          {:ok, %{agent: agent}} -> {:ok, agent}
+          error -> error
+        end
+    end
+  end
+
+  @doc """
   Whether `harness` supports tool-free background extraction (`builtin_tools: false`).
   Only Claude supports turning built-in shell and file tools off at launch today.
   """

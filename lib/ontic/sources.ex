@@ -71,48 +71,15 @@ defmodule Ontic.Sources do
   that names it and the configured boards, so the agent proposes again.
   Returns `{:ok, list}` with its pending item.
 
-  It answers `{:error, :approved}` while a backfill pass runs, and on a
-  handover project once a list is approved. On a project with no handover
-  whose pass is done, a list that drops a source the run already read is
-  refused with an error naming it, since the run's digest reads its list.
+  A list can be proposed at any time and may drop a source a backfill read:
+  a pass keeps the list it started with, and the next one reads what is new.
   """
   @spec propose_list(Ledger.actor(), Project.t(), [map()]) :: {:ok, List.t()} | {:error, term()}
   def propose_list(actor, %Project{} = project, sources) do
-    with :ok <- open_list(project),
-         {:ok, sources} <- validate(sources),
+    with {:ok, sources} <- validate(sources),
          sources = normalize(sources),
-         :ok <- keeps_read(project, sources),
          :ok <- bw_boards(sources, Bw.scope(actor)),
          do: propose(actor, project, sources)
-  end
-
-  defp open_list(project) do
-    cond do
-      Ontic.Backfill.active_run?(project) -> {:error, :approved}
-      Ontic.Handover.handover?(project) and approved_list(project) != nil -> {:error, :approved}
-      true -> :ok
-    end
-  end
-
-  defp keeps_read(project, sources) do
-    case Ontic.Backfill.run_for(project) do
-      nil ->
-        :ok
-
-      run ->
-        run
-        |> Ontic.Backfill.covered_sources()
-        |> Enum.find(fn {kind, target} ->
-          not Enum.any?(sources, &(&1["kind"] == kind and target in [&1["id"], &1["name"]]))
-        end)
-        |> case do
-          nil ->
-            :ok
-
-          {_kind, target} ->
-            {:error, "The backfill already read #{target}, so it stays on the list."}
-        end
-    end
   end
 
   # A bw source the backfill could never read is refused before the owner

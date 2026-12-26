@@ -48,7 +48,8 @@ defmodule Ontic.Evals do
   @count 10
   @rehearsal_count 3
   @save_first "Save your questions first"
-  @review_first "Runs after the backfill and your review"
+  @few "Best with all #{@count} questions saved"
+  @review_first "Best after the backfill and your review"
   @no_rehearsal "No rehearsal questions are saved yet"
   @failed_reasons ~w(quota login_expired crashed hung host_restarted error)a
 
@@ -84,17 +85,18 @@ defmodule Ontic.Evals do
   end
 
   @doc """
-  Whether a run of `set` on `harness` may start: `:ok`, or `{:refused,
-  why}`. Fewer than 10 saved questions reads "#{@save_first}"; an
+  Whether a run of `set` on `harness` is worth starting: `:ok`, or `{:advice,
+  why}`, which the row shows and which holds no run. Only a set with no
+  question at all answers `{:refused, why}`, since there is nothing to ask.
+  Fewer than 10 saved questions reads "#{@few}"; an
   acceptance run before the backfill is done and its digest settled reads
   "#{@review_first}", as the Acceptance row does
-  (ontic.handover.acceptance_waits), so home's "Re-run acceptance" starts
-  nothing the row would hide; on Codex, Antigravity or Grok, a question
+  (ontic.handover.acceptance_waits); on Codex, Antigravity or Grok, a question
   without accepted sources reads "Mark a Claude answer Right for every
   question first. Codex grades against the sources those answers cite"
   (ontic.evals.run_refused_until_ready).
   """
-  @spec ready(Project.t(), atom(), set()) :: :ok | {:refused, String.t()}
+  @spec ready(Project.t(), atom(), set()) :: :ok | {:advice | :refused, String.t()}
   def ready(%Project{} = project, harness, set \\ :acceptance) do
     questions = questions(project, set)
     reviewed? = set == :acceptance and reviewed?(project)
@@ -120,17 +122,17 @@ defmodule Ontic.Evals do
 
   defp readiness(questions, reviewed?, harness, set) do
     cond do
+      questions == [] ->
+        {:refused, if(set == :acceptance, do: @save_first, else: @no_rehearsal)}
+
       set == :acceptance and Enum.count(questions, &(not &1.missed)) < @count ->
-        {:refused, @save_first}
+        {:advice, @few}
 
       set == :acceptance and not reviewed? ->
-        {:refused, @review_first}
-
-      set == :rehearsal and length(questions) < @rehearsal_count ->
-        {:refused, @no_rehearsal}
+        {:advice, @review_first}
 
       harness != :claude and Enum.any?(questions, &(&1.accepted_source_ids == [])) ->
-        {:refused, grade_first(harness)}
+        {:advice, grade_first(harness)}
 
       true ->
         :ok
@@ -186,6 +188,7 @@ defmodule Ontic.Evals do
   end
 
   defp refusal(:ok), do: :ok
+  defp refusal({:advice, _why}), do: :ok
   defp refusal({:refused, why}), do: {:error, {:refused, why}}
 
   defp project!(%Project{} = project), do: project

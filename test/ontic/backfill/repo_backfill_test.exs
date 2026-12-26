@@ -347,7 +347,12 @@ defmodule Ontic.Backfill.RepoBackfillTest do
        %{project: project} do
     assert Backfill.missing(project) == [:inputs]
     assert {:error, {:missing, [:inputs]}} = Backfill.start(project)
-    assert Backfill.message(:inputs) =~ "Import sessions or add a source first"
+    assert Backfill.message(:inputs) =~ "Import sessions or add a source"
+
+    # The owner's own tap starts it anyway, and the run says what it needs.
+    assert {:ok, %Run{} = early} = Backfill.start(project, now: true)
+    assert %{cancelled: 1} = Oban.drain_queue(queue: :default)
+    assert %Run{status: :start_failed, reason: "Nothing to read yet." <> _} = Repo.reload!(early)
 
     empty = Path.join(downloads(), "empty.jsonl")
     File.mkdir_p!(downloads())
@@ -422,10 +427,24 @@ defmodule Ontic.Backfill.RepoBackfillTest do
     :ok
   end
 
+  @tag spec: "ontic.repo_backfill.import_job"
+  test "an import waits for the one that started first, even a younger one", %{project: project} do
+    now = DateTime.utc_now()
+
+    [older, younger] =
+      for {id, started} <- [{"sa", now}, {"sb", DateTime.add(now, -1)}] do
+        {:ok, job} = ImportSessions.enqueue(project, [session(id)])
+        job |> Ecto.Changeset.change(state: "executing", attempted_at: started) |> Repo.update!()
+      end
+
+    assert {:snooze, _} = ImportSessions.perform(older)
+    assert :ok = ImportSessions.perform(younger)
+  end
+
   @tag spec: "ontic.repo_backfill.one_shot"
   @tag spec: "ontic.repo_backfill.incremental"
   @tag spec: "ontic.repo_backfill.harness_records"
-  test "while running nothing joins a pass, and a done run reads only new sessions and sources",
+  test "an import and a source list wait for the next pass, and a done run reads only what is new",
        %{project: project} do
     put_env(FakeExtractor, test: self(), script: fn chunk, ctx -> note!(ctx, chunk) end)
     first_notes = notes!()
@@ -445,7 +464,17 @@ defmodule Ontic.Backfill.RepoBackfillTest do
     assert {:error, :run_exists} =
              Archive.import(project, [b], append: true, sessions: [session("sb")])
 
-    assert {:error, :run_exists} = ImportSessions.enqueue(project, [session("sb")])
+    # An import waits for the pass, and a new list leaves the pass its own.
+    assert {:ok, import} = ImportSessions.enqueue(project, [session("sb")])
+    assert {:snooze, _} = perform_job(ImportSessions, import.args)
+    Oban.cancel_job(import)
+
+    assert {:ok, _} =
+             Sources.propose_list(:owner, project, [
+               %{"kind" => "artifacts", "name" => first_notes, "reason" => "Notes"}
+             ])
+
+    assert Repo.reload!(run).source_list_id == first_list.id
     assert {:error, :running} = Backfill.continue(project)
 
     drain!()
@@ -476,12 +505,14 @@ defmodule Ontic.Backfill.RepoBackfillTest do
       {:ok, _} = Archive.import(project, [path], append: true, sessions: [s])
     end
 
-    # A newer list must keep the source the run read, and its approval
+    # A newer list may drop the source the run read, and its approval
     # replaces the older approved list.
     second_notes = notes!()
     new_source = %{"kind" => "artifacts", "name" => second_notes, "reason" => "More notes"}
-    assert {:error, why} = Sources.propose_list(:owner, project, [new_source])
-    assert why =~ "already read #{first_notes}"
+
+    assert {:ok, %{sources: [%{"name" => ^second_notes}]}} =
+             Sources.propose_list(:owner, project, [new_source])
+
     old_source = %{"kind" => "artifacts", "name" => first_notes, "reason" => "Notes"}
     {:ok, list} = Sources.propose_list(:owner, project, [old_source, new_source])
 
@@ -552,10 +583,8 @@ defmodule Ontic.Backfill.RepoBackfillTest do
     assert [item] = Pending.open_for(:digest, "backfill_run_id", run.id)
     assert item.id == run.digest_item_id
 
-    # The refresh's newer mark stays, and handover projects never continue.
+    # The refresh's newer mark stays.
     assert Sources.marks(project)[key] == "2099-01-01T00:00:00Z"
     assert {:error, :nothing_new} = Backfill.continue(project)
-    %{triage: handover} = fresh_project!(handover_from: "triage-chief")
-    assert {:error, :handover_project} = Backfill.continue(handover)
   end
 end

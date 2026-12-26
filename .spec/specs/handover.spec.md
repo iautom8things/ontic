@@ -102,7 +102,7 @@ decisions:
   statement: "Each merge the digest proposes that still stands shows Merge, and a node pair also shows Keep separate. Merge folds the second side into the first (`Ontic.Ontology.merge_nodes/3` for nodes, `merge_facts/3` for facts) and raises a toast naming what merged, whose Undo unmerges a node merge (`unmerge/2`) or undoes a fact merge. Keep separate records the pair (`reject_merge/3`), so it leaves the digest and the near-match list for good, with a toast and no Undo. A merge the ontology refuses (work and personal, two kinds, two projects) changes nothing and says why in words."
 - id: ontic.handover.acceptance_waits
   priority: must
-  statement: "Until the questions are saved, the Acceptance row reads 'Save your questions first.' Until the backfill run is done and its digest is settled, it reads 'Runs once the backfill finishes and you review its digest.' In both states it offers no Run on <harness> control. Once both hold, it offers Run on <harness> for each harness, #run-claude among them."
+  statement: "With no question saved, the Acceptance row reads 'Save your questions first.' and offers no run. With some, it offers Run on <harness> for each harness, #run-claude among them. Until all are saved it advises 'Best with all your questions saved.', and until the backfill run is done and its digest is settled, 'Best once the backfill finishes and you review its digest.'"
 - id: ontic.handover.missed_question
   priority: must
   statement: "Saving non-blank text in the 'Questions Ontic missed' field adds one eval question marked missed with that text to the project's eval set, and queues one system message in the session inbox of the project's Triage PM chat session. The message carries the question and tells the PM to search the sources for it, assert what was missing and report. The inbox delivers it as one turn's prompt at the PM session's next turn boundary, exactly once, also across an Ontic restart. Blank text adds no question and queues nothing, and the toast offers no Undo. The prompt is stamped \"[Ontic: handover]\"."
@@ -366,7 +366,7 @@ decisions:
   when:
     - "the owner opens the Handover tab"
   then:
-    - "the Acceptance row reads 'Save your questions first.' and #run-claude is absent"
+    - "the Acceptance row reads 'Best with all your questions saved.' beside #run-claude"
 - id: ontic.handover.scn.acceptance_after_review
   covers:
     - ontic.handover.acceptance_waits
@@ -375,8 +375,8 @@ decisions:
   when:
     - "the owner opens the tab, then the run finishes and they give the digest a thumbs up"
   then:
-    - "while the run runs, the Acceptance row reads 'Runs once the backfill finishes and you review its digest.' and #run-claude is absent"
-    - "after the thumbs up the row shows #run-claude and a Run on control for each other harness"
+    - "while the run runs, the Acceptance row reads 'Best once the backfill finishes and you review its digest.' beside #run-claude"
+    - "after the thumbs up that line is gone, and the row shows a Run on control for each harness"
 - id: ontic.handover.scn.missed_question_queues_turn
   covers:
     - ontic.handover.missed_question

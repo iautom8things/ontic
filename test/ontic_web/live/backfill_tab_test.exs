@@ -300,9 +300,9 @@ defmodule OnticWeb.BackfillTabTest do
     refute has_element?(view, "#hs-backfill-lamp", "Done")
     assert has_element?(view, "#backfill-done", "The last pass finished at")
     assert has_element?(view, "#bf-read-0", "Read")
-    refute has_element?(view, "#bf-remove-0")
+    assert has_element?(view, "#bf-remove-0")
 
-    # A new source joins the list; the read one stays.
+    # A new source joins the list beside the read one.
     view |> element("#bf-kind-artifacts") |> render_click()
     view |> form("#bf-source-form", source: %{value: notes!()}) |> render_submit()
     assert has_element?(view, "#bf-remove-1")
@@ -398,23 +398,23 @@ defmodule OnticWeb.BackfillTabTest do
              "Waiting for a backfill slot while Cedar finishes its current parts."
            )
 
-    # Sessions and sources wait with it: no done check, no reading claim.
-    assert has_element?(view, "#bf-sessions[data-state=held]")
+    # Sessions and sources stay open, with no reading claim.
+    assert has_element?(view, "#bf-sessions[data-state=active]")
     assert has_element?(view, "#bf-sessions-lamp[data-lamp=quiet]", "None imported")
 
     assert has_element?(
              view,
              "#bf-sessions-locked",
-             "Queued. Import sessions once the backfill finishes."
+             "Queued. What you import now is for the next pass."
            )
 
-    assert has_element?(view, "#hs-sources[data-state=held]")
+    assert has_element?(view, "#bf-remove-0")
     assert has_element?(view, "#hs-sources-lamp[data-lamp=quiet]", "1 added")
 
     assert has_element?(
              view,
              "#sources-locked",
-             "Queued for backfill. Add more once it finishes."
+             "Queued for backfill. What you change now is for the next pass."
            )
 
     refute has_element?(view, "#sources-locked", "reading")

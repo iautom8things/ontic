@@ -191,10 +191,11 @@ defmodule OnticWeb.HandoverTest do
       assert has_element?(
                view,
                "#backfill-missing",
-               "Save your 10 questions first. 0 of 10 are written."
+               "Best with your 10 questions saved. 0 of 10 are written."
              )
 
-      assert has_element?(view, "#backfill-missing", "Approve the source list first.")
+      assert has_element?(view, "#backfill-missing", "Best with an approved source list.")
+      assert has_element?(view, "#start-backfill:not([disabled])", "Start backfill")
       assert has_element?(view, "#hs-digest", "The digest shows here when the backfill is done.")
       assert has_element?(view, "#hs-acceptance", "Save your questions first.")
     end
