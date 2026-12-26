@@ -7,7 +7,7 @@ defmodule Ontic.Workers.Preflight do
   grants no such guarantee. No stock launcher is certified by default.
   """
   import Ecto.Query
-  alias Ontic.{Domains, Env, Ontology, Repo}
+  alias Ontic.{Domains, Env, Repo}
   alias Ontic.Agents.Version
   alias Ontic.Runtime.Profiles
   alias Ontic.Runtime.Gate.Rows
@@ -51,22 +51,15 @@ defmodule Ontic.Workers.Preflight do
     permission || if(Profiles.native_policy?(session.harness), do: :ask, else: :run_free)
   end
 
-  # Publication never acquires a fact slot. Writers may hold several
-  # slots and share a project lock until their transaction commits.
-  def with_rules(session, fun) do
-    Repo.with_session_lock("profile_domain:#{session.harness}:#{session.profile}", fn ->
-      if project = session.project_id do
-        Repo.with_session_lock(Ontology.decision_key(project), fun)
-      else
-        fun.()
-      end
-    end)
+  @doc "The profile's domain and the project rules it may see now."
+  def rules(session) do
+    domain = Domains.domain_of({session.harness, session.profile})
+    {domain, Ontic.Ontology.Resolver.rules(session.project_id, domain)}
   end
 
-  def check(session, paths) do
-    domain = Domains.domain_of({session.harness, session.profile})
-    rules = Ontic.Ontology.Resolver.rules(session.project_id, domain)
+  def check(session, paths), do: check(session, paths, rules(session))
 
+  def check(session, paths, {domain, rules}) do
     refs =
       for {ref, _, "protect:" <> path} <- rules, Enum.any?(paths, &matches?(&1, path)), do: ref
 

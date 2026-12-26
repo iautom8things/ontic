@@ -39,7 +39,7 @@ defmodule Ontic.Backfill.BackfillMergeTest do
     Repo.put_dynamic_repo(repo)
     Ontology.Seeds.run!()
     link_kinds!()
-    %{repo: repo, db: db}
+    %{repo: repo}
   end
 
   defp connection(overrides) do
@@ -53,6 +53,11 @@ defmodule Ontic.Backfill.BackfillMergeTest do
       Repo.put_dynamic_repo(repo)
       Merge.run(run)
     end)
+  end
+
+  defp waiting?(%{pid: pid}) do
+    {:current_stacktrace, stack} = Process.info(pid, :current_stacktrace)
+    Enum.any?(stack, &match?({:global, _, _, _}, &1))
   end
 
   @tag spec: "ontic.backfill.merge_upserts"
@@ -105,7 +110,7 @@ defmodule Ontic.Backfill.BackfillMergeTest do
   @tag spec: "ontic.backfill.merge_upserts"
   @tag spec: "ontic.backfill.merge_world_time_order"
   test "a second merge of a run waits on the first's lock and commits each candidate once",
-       %{repo: repo, db: db} do
+       %{repo: repo} do
     Repo.put_dynamic_repo(repo)
     {:ok, project} = Projects.create(:owner, %{name: "Lock", slug: "lock", domain: :work})
     run = run!(project)
@@ -119,33 +124,19 @@ defmodule Ontic.Backfill.BackfillMergeTest do
       candidate!(chunk, uuid(n), subject: "Case lock", predicate: "poll_interval", value: value)
     end
 
-    # The test's own session takes the run's merge lock first, so both
-    # passes must queue on it, each from its own pooled connection.
-    {:ok, holder} = Postgrex.start_link(connection(database: db))
-    key = "backfill_merge:" <> run.id
-    Postgrex.query!(holder, "SELECT pg_advisory_lock(hashtextextended($1, 0))", [key])
+    # The test takes the run's merge lock first, so both passes must queue on it.
+    passes =
+      Repo.with_vm_lock("backfill_merge:" <> run.id, fn ->
+        passes = [merge_task(repo, run), merge_task(repo, run)]
+        assert eventually(fn -> Enum.all?(passes, &waiting?/1) end)
 
-    passes = [merge_task(repo, run), merge_task(repo, run)]
+        assert Repo.all(from c in Candidate, where: c.run_id == ^run.id, select: c.status) ==
+                 List.duplicate(:pending, 3)
 
-    waiting = fn ->
-      %{rows: [[n]]} =
-        Postgrex.query!(
-          holder,
-          "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
-          []
-        )
+        passes
+      end)
 
-      n == 2
-    end
-
-    assert eventually(waiting)
-
-    assert Repo.all(from c in Candidate, where: c.run_id == ^run.id, select: c.status) ==
-             List.duplicate(:pending, 3)
-
-    Postgrex.query!(holder, "SELECT pg_advisory_unlock(hashtextextended($1, 0))", [key])
     [{:ok, a}, {:ok, b}] = Task.await_many(passes, 30_000)
-    GenServer.stop(holder)
 
     history =
       Repo.all(

@@ -606,6 +606,11 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
       assert LazyHTML.query(html, "[data-kind='turn']") |> Enum.count() == 1
       assert LazyHTML.query(html, "[data-kind='quiet']") |> Enum.count() == 0
       assert LazyHTML.query(html, "[data-kind='ghost']") |> Enum.count() == 1
+
+      # A report that lists no facts says nothing about their review.
+      text = LazyHTML.text(html)
+      assert text =~ "Thumbs up clears it."
+      refute text =~ "reviewed"
     end
 
     @tag spec: "ontic.attention.live_operations_strip"

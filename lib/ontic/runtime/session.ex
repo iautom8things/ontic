@@ -241,7 +241,7 @@ defmodule Ontic.Runtime.Session do
     with :ok <- check_module(module),
          :ok <- write_mcp_config(launch.mcp_config),
          :ok <- check_executable(launch.executable),
-         :ok <- Impact.before_exec(args.session),
+         :ok <- Impact.recheck(args.session),
          {:ok, exec_pid, os_pid} <- exec(launch, module) do
       {writes, hstate} = module.handshake(launch)
 

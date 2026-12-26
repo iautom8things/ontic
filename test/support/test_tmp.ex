@@ -29,6 +29,26 @@ defmodule Ontic.TestTmp do
   end
 
   @doc """
+  Every file and folder of the Git checkout `dir` with its mode, times and
+  bytes, and the bytes of its index. Equal before and after means untouched.
+  """
+  def checkout!(dir) do
+    {index, 0} = System.cmd("git", ~w(rev-parse --path-format=absolute --git-path index), cd: dir)
+    {tree!(dir), File.read(String.trim_trailing(index, "\n"))}
+  end
+
+  defp tree!(path) do
+    stat = File.lstat!(path)
+
+    below =
+      if stat.type == :directory,
+        do: for(name <- File.ls!(path), name != ".git", do: {name, tree!(Path.join(path, name))}),
+        else: File.read(path)
+
+    {stat.type, stat.mode, stat.inode, stat.mtime, stat.ctime, Enum.sort(List.wrap(below))}
+  end
+
+  @doc """
   Makes `path` a git repository with one commit and, unless
   `beadwork: false`, a local beadwork branch: a bw board as
   `Ontic.Bw.board?/1` sees it. Returns `path`.

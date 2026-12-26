@@ -318,11 +318,20 @@ decisions:
     On SQLite, a query's row lock shall be dropped before it is sent, and
     Ontic.Repo's transaction locks shall check that a transaction is open and
     raise when none is. The one writer already runs transactions one at a time.
-    Ontic.Repo.with_session_lock/3 shall hold a lock of this VM there, with the
-    same shared, wait and test scoping rules as on Postgres, and shall raise
-    inside a transaction, since its holder may be waiting for the writer. It
-    shall also raise when its process already holds the key. A transaction that
-    takes the same key does not wait for it.
+  priority: must
+  stability: evolving
+- id: ontic.platform.vm_locks
+  statement: >-
+    Work too long for one transaction, which is copying archive files and a
+    merge pass of a backfill run, shall hold a lock of this VM through
+    Ontic.Repo.with_vm_lock/2 on both databases. It shall wait until the key is
+    free, and a holder that dies shall let go. It shall raise inside a
+    transaction, since its holder may be waiting for a write, and when its
+    process already holds the key. Each async test has keys of its own. No
+    database lock or transaction shall stay open during Git or file work. The
+    lock says nothing to another OS process. The ship step waits for the old
+    release to exit before it starts the new one, and a stage run has a database
+    of its own, so no two releases do this work on one database.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_null_json
@@ -1454,6 +1463,7 @@ decisions:
     - ontic.platform.database_setting
     - ontic.platform.sqlite_write_gate
     - ontic.platform.sqlite_locks
+    - ontic.platform.vm_locks
     - ontic.platform.sqlite_null_json
     - ontic.platform.sqlite_baseline
     - ontic.platform.sqlite_upgrade

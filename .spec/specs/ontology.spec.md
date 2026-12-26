@@ -69,8 +69,8 @@ decisions:
     against current rules. Preflight shares the resolver and its existing
     certification limits. These checks cannot constrain unrestricted shell access.
     Admission commits the session, bearer and governing revisions together.
-    A side chat with no rules needs no revision row. Ontic pins side chat policy
-    through startup and rechecks other sessions before starting the harness.
+    A side chat with no rules needs no revision row. A side chat is admitted like
+    any other session, and Ontic rechecks each one before starting the harness.
     It checks live approvals before sending an answer and again when recording it.
     Agreement, profile mapping, project domain and sharing changes compare old
     and new access. Only newly prohibited live workers get a durable explanation

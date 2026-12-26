@@ -88,7 +88,12 @@ defmodule Ontic.Tools.Patch do
 
   defp error_message(:publish_failed),
     do:
-      "Git could not finalize the approved tree in the worktree (working tree restored). Check git status and retry."
+      "Git could not finalize the approved tree in the worktree. The patch's files are as they were. Check git status and retry."
+
+  defp error_message(:not_restored),
+    do:
+      "The patch did not land, and Ontic could not put all of its files back, so some may be changed or missing. " <>
+        "Restore them from Git before you retry. The originals are in a folder named .ontic-patch-* in the Git folder or beside the checkout."
 
   defp error_message(reason),
     do: "Ontic couldn't apply this patch (#{inspect(reason)})."

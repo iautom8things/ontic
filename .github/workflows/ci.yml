@@ -193,3 +193,4 @@ jobs:
           --only mcpd --only ontology --only ops --only projects
           --only repos --only runtime --only secrets --only tools
           --only web_pages --only web_platform --only web_threads
+          --only workers

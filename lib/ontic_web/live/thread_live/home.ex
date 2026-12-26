@@ -1934,7 +1934,7 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp thumbs_text(:digest, _n), do: "Thumbs up on the digest."
-  defp thumbs_text(_report, 0), do: "Thumbs up. Its facts were already reviewed."
+  defp thumbs_text(_report, 0), do: "Thumbs up. No facts to confirm."
   defp thumbs_text(_report, 1), do: "Thumbs up. 1 fact confirmed."
   defp thumbs_text(_report, n), do: "Thumbs up. #{n} facts confirmed."
 

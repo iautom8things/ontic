@@ -15,6 +15,15 @@ defmodule Ontic.Workers.TruthChecksTest do
   +after
   """
 
+  @add """
+  diff --git a/allowed b/allowed
+  new file mode 100644
+  --- /dev/null
+  +++ b/allowed
+  @@ -0,0 +1 @@
+  +new
+  """
+
   setup %{tmp_dir: dir, seeded: s} do
     git(dir, ~w(init -q))
     file = Path.join(dir, "frozen")
@@ -229,22 +238,13 @@ defmodule Ontic.Workers.TruthChecksTest do
   } do
     enforce()
 
-    patch = """
-    diff --git a/allowed b/allowed
-    new file mode 100644
-    --- /dev/null
-    +++ b/allowed
-    @@ -0,0 +1 @@
-    +new
-    """
-
     # An unrelated dirty tracked file does NOT block patching a clean target file.
     unrelated = Path.join(dir, "unrelated")
     File.write!(unrelated, "v1\n")
     git(dir, ~w(add unrelated))
     File.write!(unrelated, "dirty unrelated\n")
 
-    assert {:ok, []} = Apply.submit(id, patch)
+    assert {:ok, []} = Apply.submit(id, @add)
     assert File.read!(Path.join(dir, "allowed")) == "new\n"
     assert File.read!(unrelated) == "dirty unrelated\n"
     File.write!(file, "local edits\n")
@@ -309,63 +309,445 @@ defmodule Ontic.Workers.TruthChecksTest do
 
   @tag spec: "ontic.workers.req.truth_checks"
   @tag spec: "ontic.ontology.req.project_decision_writes"
-  test "a new decision waits through checkout after authorization commits", %{
+  test "a decision saved while Git writes does not wait, and its owner is told the patch landed",
+       %{id: id, node: node, frozen: file, seeded: s} do
+    enforce()
+    {:held, check, hold} = Apply.submit(id, @patch)
+    {:ok, _} = Holds.approve(:owner, hold)
+    parent = self()
+
+    result =
+      during_git(file, fn -> Apply.submit(id, @patch, check) end, fn ->
+        assert is_nil(Holds.get(hold).used_at)
+        send(parent, {:rule, protect(node, "other")})
+      end)
+
+    assert_received {:rule, rule}
+    assert {:ok, [_]} = result
+    assert File.read!(file) == "after\n"
+    assert Holds.get(hold).used_at
+    receipt = Repo.get!(TruthCheck, check)
+    assert receipt.published_at
+
+    assert [report] = reports()
+    assert report.project_id == s.triage.id
+    assert report.refs["check_id"] == check
+    assert report.refs["fact_refs"] == [rule]
+    assert report.summary =~ "1 file, patch #{String.slice(receipt.patch_digest, 0, 12)}"
+    assert report.summary =~ "“#{node.name}” (#{rule}) was added."
+
+    row =
+      Enum.find(Ontic.Attention.state().rows, &(&1.data[:item] && &1.data.item.id == report.id))
+
+    assert row.title == report.summary
+
+    assert {:error, _} = Apply.submit(id, @patch, check)
+    assert [_] = reports()
+  end
+
+  @tag spec: "ontic.workers.req.truth_checks"
+  test "a decision that protects the patched file while Git writes is reported, not enforced", %{
+    id: id,
+    node: node,
+    frozen: file
+  } do
+    enforce()
+    parent = self()
+
+    assert {:ok, []} =
+             during_git(file, fn -> Apply.submit(id, @add) end, fn ->
+               send(parent, {:rule, protect(node, "allowed")})
+             end)
+
+    assert_received {:rule, rule}
+    assert File.read!(Path.join(Path.dirname(file), "allowed")) == "new\n"
+    assert [%{refs: %{"fact_refs" => [^rule]}}] = reports()
+  end
+
+  describe "a permission lost while Git writes stops the patch and costs no approval:" do
+    setup %{seeded: s, tmp_dir: dir} do
+      profile = Ecto.UUID.generate()
+      {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, profile}, :work)
+
+      {:ok, project} =
+        Ontic.Projects.create(:owner, %{name: Ecto.UUID.generate(), domain: :work})
+
+      {:ok, node} =
+        Ontology.create_node(:owner, %{
+          kind: "decision",
+          name: Ecto.UUID.generate(),
+          project_id: project.id
+        })
+
+      protect(node, "frozen")
+      File.write!(Path.join(dir, "unrelated"), "v1\n")
+      git(dir, ~w(add unrelated))
+      File.write!(Path.join(dir, "unrelated"), "my edit\n")
+
+      session =
+        Ontic.ToolsHelpers.session!(s.worker, %{
+          kind: :worker,
+          harness: :claude,
+          profile: profile,
+          project_id: project.id,
+          mode: :ask,
+          worktree: dir,
+          ticket_ref: "test"
+        })
+
+      enforce()
+      {:held, check, hold} = Apply.submit(session.id, @patch <> @add)
+      {:ok, _} = Holds.approve(:owner, hold)
+      %{session: session, project: project, check: check, hold: hold, worker: s.worker}
+    end
+
+    for {name, reason} <- [
+          {"the profile domain", {:refused, "Profile access changed."}},
+          {"the project domain", {:refused, "Profile access changed."}},
+          {"a project agreement on the profile",
+           {:refused, "A project agreement prohibits this profile."}},
+          {"the version that grants the tool", :session_changed},
+          {"the approval", :invalid_approval},
+          {"the session", :invalid_worker},
+          {"the mode", :session_changed}
+        ] do
+      @tag change: name, reason: reason
+      @tag spec: "ontic.workers.req.truth_checks"
+      test name, %{change: change, reason: reason, tmp_dir: dir, frozen: file} = ctx do
+        before = Ontic.TestTmp.checkout!(dir)
+        submit = fn -> Apply.submit(ctx.session.id, @patch <> @add, ctx.check) end
+
+        assert {:error, ^reason} = during_git(file, submit, fn -> lose(change, ctx) end)
+        assert Ontic.TestTmp.checkout!(dir) == before
+        assert is_nil(Holds.get(ctx.hold).used_at)
+        assert is_nil(Repo.get!(TruthCheck, ctx.check).published_at)
+        assert reports() == []
+
+        if change == "the mode" do
+          set_mode(ctx.session, :ask)
+          assert {:ok, [_]} = submit.()
+          assert File.read!(file) == "after\n"
+        end
+      end
+    end
+  end
+
+  @tag spec: "ontic.workers.req.truth_checks"
+  @tag :capture_log
+  test "a patch killed at its deadline leaves the checkout alone and keeps the approval", %{
     id: id,
     tmp_dir: dir
   } do
-    file = Path.join(dir, "allowed")
-    parent = self()
+    enforce()
+    {:held, check, hold} = Apply.submit(id, @patch <> @add)
+    {:ok, _} = Holds.approve(:owner, hold)
+    slow_git(dir)
+    before = Ontic.TestTmp.checkout!(dir)
+    put_env(Apply, git_timeout: 3_000)
+    assert {:error, :publish_failed} = Apply.submit(id, @patch <> @add, check)
+    assert File.exists?(Path.join(dir, ".git/writing"))
+    assert Ontic.TestTmp.checkout!(dir) == before
+    assert Path.wildcard(dir <> "/.git/.ontic-patch-*", match_dot: true) == []
+    assert is_nil(Holds.get(hold).used_at)
 
-    put_env(Preflight,
-      mode: :enforce,
-      certify: fn session ->
-        if Repo.exists?(TruthCheck) do
-          refute Repo.in_transaction?()
-          refute File.exists?(file)
+    put_env(Apply, [])
+    assert {:ok, [_]} = Apply.submit(id, @patch <> @add, check)
+  end
 
-          writer =
-            Task.async(fn ->
-              :ok = Ecto.Adapters.SQL.Sandbox.checkout(Repo)
-              [[pid]] = Repo.query!("SELECT pg_backend_pid()").rows
-              send(parent, {:backend, pid})
+  @tag spec: "ontic.workers.req.truth_checks"
+  @tag :capture_log
+  test "a move that fails partway puts the originals back and keeps the approval", %{
+    id: id,
+    frozen: file,
+    tmp_dir: dir
+  } do
+    enforce()
+    closed = Path.join(dir, "ro")
+    patch = @patch <> two_files(dir, "ro/x")
+    {:held, check, hold} = Apply.submit(id, patch)
+    {:ok, _} = Holds.approve(:owner, hold)
+    base = git(dir, ~w(write-tree))
+    File.chmod!(closed, 0o555)
+    on_exit(fn -> File.chmod(closed, 0o755) end)
 
-              {:ok, node} =
-                Ontology.create_node(:owner, %{
-                  kind: "decision",
-                  name: Ecto.UUID.generate(),
-                  project_id: session.project_id
-                })
+    assert {:error, :publish_failed} = Apply.submit(id, patch, check)
+    assert File.read!(file) == "before\n"
+    assert File.read!(Path.join(closed, "x")) == "before\n"
+    assert git(dir, ~w(write-tree)) == base
+    assert git(dir, ~w(diff-files --name-only)) == ""
+    assert is_nil(Holds.get(hold).used_at)
 
-              protect(node, "allowed")
-              File.read(file)
-            end)
+    File.chmod!(closed, 0o755)
+    assert {:ok, [_]} = Apply.submit(id, patch, check)
+    assert File.read!(Path.join(closed, "x")) == "after\n"
+  end
 
-          assert_receive {:backend, pid}, 5000
+  @tag spec: "ontic.workers.req.truth_checks"
+  @tag :capture_log
+  test "a patch never writes over a local file that Git ignores", %{
+    id: id,
+    frozen: file,
+    tmp_dir: dir
+  } do
+    File.write!(Path.join(dir, ".git/info/exclude"), "allowed\nlocal\n")
+    allowed = Path.join(dir, "allowed")
+    File.write!(allowed, "local only\n")
 
-          assert eventually(fn ->
-                   Repo.query!("SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", [pid]).rows ==
-                     [[true]]
-                 end)
+    assert {:error, {:refused, why}} = Publish.submit(id, @patch <> @add)
+    assert why =~ "does not track"
+    assert {File.read!(allowed), File.read!(file)} == {"local only\n", "before\n"}
 
-          send(parent, {:writer, writer})
-        end
+    # The same where the patch needs a folder.
+    File.write!(Path.join(dir, "local"), "local only\n")
+    nested = String.replace(@add, "allowed", "local/file")
+    assert {:error, {:refused, _}} = Publish.submit(id, nested)
+    assert File.read!(Path.join(dir, "local")) == "local only\n"
 
-        :read_only
-      end
-    )
+    File.rm!(allowed)
+    assert {:ok, []} = Publish.submit(id, @add)
+    assert File.read!(allowed) == "new\n"
+  end
+
+  @tag spec: "ontic.workers.req.truth_checks"
+  @tag :capture_log
+  test "a patch whose files Git cannot write leaves the checkout alone", %{id: id, tmp_dir: dir} do
+    patch = @patch <> two_files(dir, "zz")
+    File.mkdir_p!(Path.join(dir, ".git/info"))
+    File.write!(Path.join(dir, ".git/info/attributes"), "zz filter=broken\n")
+    git(dir, ~w(config filter.broken.smudge false))
+    git(dir, ~w(config filter.broken.required true))
+    git(dir, ~w(config filter.broken.clean cat))
+    before = Ontic.TestTmp.checkout!(dir)
+
+    assert {:error, message} =
+             Ontic.Tools.Patch.call("patch.apply", %{"patch" => patch}, %{session: %{id: id}})
+
+    assert message =~ "files are as they were"
+    assert Ontic.TestTmp.checkout!(dir) == before
+    assert Repo.all(TruthCheck) == []
+  end
+
+  @tag spec: "ontic.workers.req.truth_checks"
+  test "confirming a confirmed rule while Git writes opens no report", %{
+    id: id,
+    ref: ref,
+    frozen: file
+  } do
+    fact = Repo.get_by!(Ontology.Fact, ref: ref)
+
+    assert {:ok, [^ref]} =
+             during_git(file, fn -> Apply.submit(id, @patch) end, fn ->
+               {:ok, again} = Ontology.confirm(:owner, fact.id)
+               assert DateTime.after?(again.updated_at, fact.updated_at)
+             end)
+
+    assert reports() == []
+  end
+
+  @tag spec: "ontic.workers.req.truth_checks"
+  test "a decision note that restricts nothing, saved while Git writes, opens no report", %{
+    id: id,
+    node: node,
+    frozen: file
+  } do
+    assert {:ok, [_]} =
+             during_git(file, fn -> Apply.submit(id, @patch) end, fn ->
+               {:ok, _} =
+                 Ontology.assert(:owner, %{
+                   subject_id: node.id,
+                   project_id: node.project_id,
+                   predicate: "note",
+                   value: "We talked about colors."
+                 })
+             end)
+
+    assert reports() == []
+  end
+
+  @tag spec: "ontic.workers.req.truth_checks"
+  @tag spec: "ontic.tools.reads_scoped"
+  test "a work session sees no report that names a personal rule", %{
+    frozen: file,
+    tmp_dir: dir,
+    seeded: s
+  } do
+    {:ok, project} = Ontic.Projects.create(:owner, %{name: Ecto.UUID.generate(), domain: :work})
+    name = Ecto.UUID.generate()
+
+    {:ok, node} =
+      Ontology.create_node(:owner, %{
+        kind: "decision",
+        name: name,
+        domain: :personal,
+        project_id: project.id
+      })
+
+    session = fn attrs ->
+      Ontic.ToolsHelpers.session!(
+        s.worker,
+        Map.merge(%{harness: :claude, project_id: project.id, mode: :ask}, attrs)
+      )
+    end
+
+    since = DateTime.utc_now()
+    worker = session.(%{kind: :worker, profile: "personal", worktree: dir, ticket_ref: "test"})
 
     assert {:ok, []} =
-             Apply.submit(id, """
-             diff --git a/allowed b/allowed
-             new file mode 100644
-             --- /dev/null
-             +++ b/allowed
-             @@ -0,0 +1 @@
-             +new
-             """)
+             during_git(file, fn -> Apply.submit(worker.id, @patch) end, fn ->
+               protect(node, "other")
+             end)
 
-    assert_received {:writer, writer}
-    assert Task.await(writer) == {:ok, "new\n"}
+    [report] = reports()
+    assert report.summary =~ name
+
+    sees = fn domain ->
+      session = session.(%{profile: to_string(domain), domain: domain})
+      ctx = Ontic.ToolsHelpers.ctx(session)
+      since = %{"since" => DateTime.to_iso8601(since)}
+      {:ok, waiting} = Ontic.Tools.Status.call("status.waiting", %{}, ctx)
+      {:ok, changes} = Ontic.Tools.Status.call("status.since", since, ctx)
+      open = from i in Ontic.Pending.Item, where: i.status == :open
+      now = DateTime.utc_now()
+
+      %{
+        named: inspect({waiting, changes}, limit: :infinity) =~ name,
+        waiting: Enum.any?(waiting.items, &(&1.id == report.id)),
+        brief: Enum.any?(Ontic.Context.Snapshot.build(session).asks, &(&1.kind == :report)),
+        since:
+          open
+          |> Ontic.Context.Since.pending(project.id, session.domain, now)
+          |> Enum.any?(&(&1.kind == :report))
+      }
+    end
+
+    assert sees.(:personal) == %{named: true, waiting: true, brief: true, since: true}
+
+    # Thumbs up on Home quotes the report in its change and confirms no rule.
+    assert {:ok, %{confirmed: 0, change_id: change}} = Ontic.Attention.thumbs_up(report.id)
+    refute sees.(:work).named
+    assert :ok = Ontic.Attention.undo(change)
+    assert sees.(:work) == %{named: false, waiting: false, brief: false, since: false}
+  end
+
+  @tag spec: "ontic.workers.req.truth_checks"
+  @tag :capture_log
+  test "an index that cannot be put in place gives back the approval and settles the report", %{
+    id: id,
+    node: node,
+    frozen: file,
+    tmp_dir: dir
+  } do
+    enforce()
+    {:held, check, hold} = Apply.submit(id, @patch)
+    {:ok, _} = Holds.approve(:owner, hold)
+    handler = "lose-index-#{check}"
+    :telemetry.attach(handler, [:ontic, :repo, :query], &__MODULE__.lose_index/4, {self(), dir})
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    assert {:error, :publish_failed} =
+             during_git(file, fn -> Apply.submit(id, @patch, check) end, fn ->
+               protect(node, "other")
+             end)
+
+    :telemetry.detach(handler)
+    assert File.read!(file) == "before\n"
+    assert is_nil(Holds.get(hold).used_at)
+    assert is_nil(Repo.get!(TruthCheck, check).published_at)
+    assert reports() == []
+    assert [%{receipt: "The patch did not land."}] = reports(:settled)
+  end
+
+  # Loses the new index once the landing is saved.
+  def lose_index(_event, _measurements, %{query: "UPDATE \"truth_checks\"" <> _}, {test, dir}) do
+    if test in Process.get(:"$callers", []),
+      do: Enum.each(Path.wildcard(dir <> "/.git/index.*-*"), &File.rm!/1)
+  end
+
+  def lose_index(_event, _measurements, _meta, _config), do: :ok
+
+  defp reports(status \\ :open) do
+    Repo.all(from i in Ontic.Pending.Item, where: i.kind == :report and i.status == ^status)
+    |> Enum.filter(&(&1.refs["about"] == "patch_rule_changed"))
+  end
+
+  # Tracks `path` beside `frozen` and returns the same edit for it.
+  defp two_files(dir, path) do
+    file = Path.join(dir, path)
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "before\n")
+    git(dir, ["add", path])
+    String.replace(@patch, "frozen", path)
+  end
+
+  # The first file Git writes waits for .git/go, so the test runs in the middle.
+  defp slow_git(dir) do
+    git = Path.join(dir, ".git")
+    File.mkdir_p!(Path.join(git, "info"))
+    File.write!(Path.join(git, "info/attributes"), "* filter=slow\n")
+
+    script = """
+    if mkdir "#{git}/writing" 2>/dev/null; then
+      while [ ! -e "#{git}/go" ]; do sleep 0.02; done
+    fi
+    cat
+    """
+
+    path = Path.join(git, "slow.sh")
+    File.write!(path, script)
+    git(dir, ["config", "filter.slow.smudge", "sh '#{path}'"])
+    git
+  end
+
+  defp during_git(file, submit, fun) do
+    git = slow_git(Path.dirname(file))
+    task = Task.async(submit)
+    ready = fn -> File.exists?(Path.join(git, "writing")) or not Process.alive?(task.pid) end
+    assert eventually(ready, 20_000)
+    assert Task.yield(task, 0) == nil
+    fun.()
+    assert Task.yield(task, 0) == nil
+    File.write!(Path.join(git, "go"), "")
+    Task.await(task, 30_000)
+  end
+
+  defp lose("the profile domain", ctx) do
+    profile = {:claude, ctx.session.profile}
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :personal)
+  end
+
+  defp lose("the project domain", ctx),
+    do: {:ok, _} = Ontic.Projects.update(:owner, ctx.project, %{domain: :personal})
+
+  defp lose("a project agreement on the profile", ctx) do
+    text = "deny profile claude/#{ctx.session.profile}"
+    {:ok, _} = Ontology.capture_agreement(:owner, ctx.project, "Account", text, %{})
+  end
+
+  defp lose("the version that grants the tool", ctx) do
+    {:ok, %{version: version}} =
+      Ontic.Agents.update(:owner, ctx.worker, %{tools: ["ontology.*"]}, ctx.worker.version)
+
+    Repo.update_all(from(s in Ontic.Sessions.Session, where: s.id == ^ctx.session.id),
+      set: [agent_version_id: version.id]
+    )
+  end
+
+  defp lose("the approval", ctx) do
+    {:ok, _} =
+      Ontic.Ledger.transact(:owner, "Took back an approval", fn _ ->
+        Repo.update(Ecto.Changeset.change(Holds.get(ctx.hold), status: :denied))
+      end)
+  end
+
+  defp lose("the session", ctx),
+    do: Ontic.Runtime.Records.end_row!(ctx.session, :finished, DateTime.utc_now())
+
+  defp lose("the mode", ctx), do: set_mode(ctx.session, :run_free)
+
+  defp set_mode(session, mode) do
+    Repo.update_all(from(s in Ontic.Sessions.Session, where: s.id == ^session.id),
+      set: [mode: mode]
+    )
   end
 
   @tag spec: "ontic.runtime.floor.decision_via_inbox"

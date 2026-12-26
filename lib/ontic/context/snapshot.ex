@@ -1057,6 +1057,7 @@ defmodule Ontic.Context.Snapshot do
       Enum.flat_map(items, fn %Item{refs: refs} ->
         List.wrap(refs["fact_id"]) ++
           List.wrap(refs["fact_ids"]) ++
+          List.wrap(refs["rule_ids"]) ++
           List.wrap(refs["fact_a_id"]) ++ List.wrap(refs["fact_b_id"])
       end)
 
@@ -1066,6 +1067,7 @@ defmodule Ontic.Context.Snapshot do
       ids =
         List.wrap(refs["fact_id"]) ++
           List.wrap(refs["fact_ids"]) ++
+          List.wrap(refs["rule_ids"]) ++
           List.wrap(refs["fact_a_id"]) ++ List.wrap(refs["fact_b_id"])
 
       Enum.all?(ids, &Map.has_key?(seen, &1))

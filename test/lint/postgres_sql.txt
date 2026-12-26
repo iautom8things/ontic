@@ -6,7 +6,7 @@
 14 lib/ontic/ontology.ex
 2 lib/ontic/ops/health.ex
 2 lib/ontic/release.ex
-8 lib/ontic/repo.ex
+5 lib/ontic/repo.ex
 5 lib/ontic/repo/import_postgres.ex
 22 lib/ontic/search.ex
 2 lib/ontic/search/index.ex
