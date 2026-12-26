@@ -54,7 +54,9 @@ defmodule Ontic.Threads do
   Option `:by`: `:owner` skips secret screening; anyone else's title is
   screened for secrets and stored with any secret redacted. `:agent` may not
   send a personal project to a work login the owner did not pick for it
-  (`Ontic.Domains.agent_refusal/3`).
+  (`Ontic.Domains.agent_refusal/3`). `:account` is the account another machine asks for
+  (`Ontic.Logins.key/1`): with no `:profile`, the thread takes the login of that account
+  here when the harness has one and its mark fits, else the default as always.
   """
   @spec create(Project.t() | String.t(), map(), keyword()) ::
           {:ok, Thread.t()} | {:error, term()}
@@ -64,6 +66,7 @@ defmodule Ontic.Threads do
       version = Agents.current_version(agent)
       attrs = normalize(attrs)
       harness = harness(attrs[:harness]) || version.harness
+      attrs = on_account(attrs, harness, project, opts[:account])
 
       defaults = %{
         harness: version.harness,
@@ -231,6 +234,7 @@ defmodule Ontic.Threads do
         version = Agents.current_version(agent)
         attrs = normalize(attrs)
         harness = harness(attrs[:harness]) || version.harness
+        attrs = on_account(attrs, harness, nil, opts[:account])
 
         defaults = %{
           harness: version.harness,
@@ -1103,6 +1107,21 @@ defmodule Ontic.Threads do
 
   defp harness(harness) when is_binary(harness),
     do: Enum.find(~w(claude codex antigravity grok)a, &(Atom.to_string(&1) == harness))
+
+  # Another machine names an account, not a profile, which can be another account's here.
+  defp on_account(attrs, harness, project, key) do
+    with nil <- attrs[:profile],
+         {_, profile} = login <- Ontic.Logins.of_account(key, harness),
+         true <- keeps_domain?(project, login) do
+      Map.put(attrs, :profile, profile)
+    else
+      _ -> attrs
+    end
+  end
+
+  # A chat with no project sits in its login's domain, which stays the one offered.
+  defp keeps_domain?(nil, login), do: Domains.domain_of(login) == standalone_domain()
+  defp keeps_domain?(project, login), do: Domains.fits?(project, login)
 
   # Without a pick, a new thread on starter Codex starts in Ask.
   defp default_permission(harness, saved) do

@@ -160,7 +160,7 @@ defmodule OnticWeb.Peer.ReadController do
       "flows" => flows,
       "pr_watches" => pr_watches,
       "outbox_summary" => outbox_summary,
-      "logins" => Ontic.Logins.to_json(domains, &login_visible?(&1, focus, key_focus)),
+      "logins" => Ontic.Logins.to_json(domains, &login_visible?(&1, key_focus)),
       "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0},
       "follower" => follower(),
       "updates" => Ontic.Updates.Machine.status(),
@@ -183,9 +183,9 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   # Stricter than a row: a login with no domain goes only to a machine that
-  # serves both, and a machine Ontic cannot place learns of none.
-  defp login_visible?(domain, focus, key_focus),
-    do: focus in [:all, domain] and key_focus in [:all, domain]
+  # serves both, and a machine Ontic cannot place learns of none. The focus only
+  # narrows what a page shows, and marks and numbers cross under any.
+  defp login_visible?(domain, key_focus), do: key_focus in [:all, domain]
 
   defp scanned?(host, error_key), do: host.checked_at != nil and Map.get(host, error_key) == nil
 
@@ -769,7 +769,7 @@ defmodule OnticWeb.Peer.ReadController do
   @doc """
   The local topics a peer's event stream follows: attention, threads,
   workers, flows, pull request watches, the host catalog's scans and the CPU
-  load and the updater, never `fleet`.
+  load, the updater and the marks, never `fleet`.
   """
   @spec local_topics() :: [String.t()]
   def local_topics,
@@ -781,6 +781,7 @@ defmodule OnticWeb.Peer.ReadController do
       PrWatcher.topic(),
       HostLoad.topic(),
       Ontic.Updates.topic(),
+      "profiles",
       Ontic.Env.test_topic("flows")
     ]
 
@@ -873,6 +874,7 @@ defmodule OnticWeb.Peer.ReadController do
   defp local_change?({:flow_changed, _}), do: true
   defp local_change?({:flows, _}), do: true
   defp local_change?({:machine_update, _}), do: true
+  defp local_change?({:ledger_changed, _}), do: true
   defp local_change?(_other), do: false
 
   defp schedule_flush do

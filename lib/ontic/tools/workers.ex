@@ -216,6 +216,9 @@ defmodule Ontic.Tools.Workers do
     with {:ok, method, path, params, carried} <- remote_request(tool, args),
          {:ok, peer} <- AgentRpc.peer(instance),
          {:ok, from} <- key_domain(domain(ctx), peer) do
+      params =
+        if tool == "workers.start", do: Context.with_account(params, ctx, peer), else: params
+
       request = {method, path, params, carried}
 
       if tool == "workers.message" and from == :personal do

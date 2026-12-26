@@ -1463,7 +1463,11 @@ defmodule Ontic.Fleet.Remote do
            answer(
              Req.post(req,
                url: @threads,
-               json: %{project: choice.project, domains: to_string(choice.domain)},
+               json: %{
+                 project: choice.project,
+                 domains: to_string(choice.domain),
+                 account: account(instance, choice.project)
+               },
                redirect: false,
                receive_timeout: @decide_ms
              )
@@ -1474,6 +1478,23 @@ defmodule Ontic.Fleet.Remote do
       false -> domain_refusal()
       {:error, _} = error -> error
       _ -> invalid_thread_reply()
+    end
+  end
+
+  # The account a new thread would run on here, so it runs on the same one there.
+  defp account(instance, project) do
+    agent =
+      if project,
+        do:
+          with(
+            %{} = here <- Ontic.Projects.get_by_slug(project, as: :owner),
+            do: Ontic.Projects.Lead.lead(here)
+          ),
+        else: Ontic.Threads.default_agent()
+
+    with %{} <- agent, %{} = peer <- Store.get(instance) do
+      version = Ontic.Agents.current_version(agent)
+      Ontic.Logins.key_for({version.harness, version.profile}, peer)
     end
   end
 

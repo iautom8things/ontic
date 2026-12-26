@@ -154,6 +154,14 @@ defmodule Ontic.Domains do
     do: domain(project) == :work or mapping(profile).domain != :work
 
   @doc """
+  Whether `profile` is marked with the domain of `project` or not at all, so work that
+  another machine starts may take it for the account it has there.
+  """
+  @spec fits?(Project.t() | domain() | nil, profile()) :: boolean()
+  def fits?(project, profile),
+    do: mapping(profile).domain in [nil, domain(project) || :personal]
+
+  @doc """
   Why an agent may not pick `profile` for `project` on its own, or nil when it
   may. The one login it may not pick is a work login for a personal project,
   while the machine has another. `own` is the login the calling session runs
@@ -351,12 +359,15 @@ defmodule Ontic.Domains do
   @doc """
   Sets a profile's domain. Applies directly for owner, system, and agent
   actors; agent-driven changes open a non-blocking report item and are audited
-  in the ledger.
+  in the ledger. The mark belongs to the profile's account, which
+  `Ontic.Domains.AccountMarks` gives it to.
   """
   @spec set_profile_domain(Ledger.actor(), profile(), domain()) ::
           {:ok, ProfileDomain.t()} | {:error, term()}
-  def set_profile_domain(actor, {harness, name}, domain)
-      when domain in [:work, :personal] do
+  def set_profile_domain(actor, profile, domain), do: mark(actor, profile, domain, "Mapped")
+
+  # `did` starts the reason. AccountMarks reads who marked a profile by "Mapped".
+  defp mark(actor, {harness, name}, domain, did) when domain in [:work, :personal] do
     with {:ok, harness} <- harness(harness) do
       if owner_or_system_actor?(actor) or agent?(actor) do
         in_transaction(fn ->
@@ -370,7 +381,7 @@ defmodule Ontic.Domains do
               label = "#{label(harness)} #{name}"
 
               actor
-              |> Ledger.transact("Mapped #{label} to #{domain}", fn _change ->
+              |> Ledger.transact("#{did} #{label} to #{domain}", fn _change ->
                 with {:ok, mapping} <- save_mapping(current, harness, name, domain) do
                   if agent?(actor) do
                     Pending.open!(actor, %{
@@ -396,7 +407,7 @@ defmodule Ontic.Domains do
     end
   end
 
-  def set_profile_domain(_actor, _profile, domain), do: {:error, {:invalid_domain, domain}}
+  defp mark(_actor, _profile, domain, _did), do: {:error, {:invalid_domain, domain}}
 
   def set_profile_disabled(actor, profile, disabled) when is_boolean(disabled),
     do: set_option(actor, profile, :disabled, disabled)
@@ -442,9 +453,43 @@ defmodule Ontic.Domains do
 
   defp save_mapping(current, harness, name, domain) do
     (current || %ProfileDomain{harness: harness, profile: name})
-    |> Ecto.Changeset.change(domain: domain)
+    |> Ecto.Changeset.change(domain: domain, account_key: nil)
     |> Repo.insert_or_update()
   end
+
+  @doc """
+  Gives a profile the mark of the account it is signed in to, or none when that has none.
+  `seen` is the row the mark was worked out from. A profile the owner marked since then
+  stays as it is.
+  """
+  @spec follow_account(profile(), ProfileDomain.t() | nil, String.t(), domain() | nil) :: :ok
+  def follow_account(_profile, nil, _key, nil), do: :ok
+  def follow_account(_profile, %{domain: nil, account_key: nil}, _key, nil), do: :ok
+  def follow_account(_profile, %{domain: domain, account_key: key}, key, domain), do: :ok
+
+  def follow_account({harness, name}, seen, key, domain) do
+    {:ok, _} =
+      Repo.transact(fn ->
+        lock_mapping!(harness, name)
+        current = row({harness, name})
+
+        if version(current) == version(seen) do
+          reason = "Gave #{label(harness)} #{name} the mark of its account, #{domain || "none"}"
+
+          Ledger.transact({:system, :accounts}, reason, fn _change ->
+            (current || %ProfileDomain{harness: harness, profile: name})
+            |> Ecto.Changeset.change(domain: domain, account_key: key)
+            |> Repo.insert_or_update()
+          end)
+        else
+          {:ok, :changed}
+        end
+      end)
+
+    :ok
+  end
+
+  defp version(row), do: row && {row.id, row.domain, row.account_key, row.updated_at}
 
   @doc """
   Atomically ensures `{harness, name}` has a `profile_domains` row mapped to
@@ -501,7 +546,7 @@ defmodule Ontic.Domains do
         {:ok, existing}
 
       %ProfileDomain{domain: nil} ->
-        set_profile_domain(actor, {harness, name}, domain)
+        mark(actor, {harness, name}, domain, "Set")
 
       %ProfileDomain{domain: other} ->
         {:error, {:profile_domain_mismatch, other, domain}}
@@ -516,7 +561,7 @@ defmodule Ontic.Domains do
   # `on_conflict: :nothing` drops only the unused ledger change and leaves any
   # outer `Repo.transaction` (such as starter activation) healthy.
   defp insert_profile_domain_if_absent(actor, harness, name, domain) do
-    reason = "Mapped #{label(harness)} #{name} to #{domain}"
+    reason = "Set #{label(harness)} #{name} to #{domain}"
     savepoint = "ontic_ensure_profile_domain"
 
     Repo.query!("SAVEPOINT #{savepoint}")

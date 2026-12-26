@@ -416,7 +416,7 @@ defmodule OnticWeb.Peer.OperatorController do
     result =
       Repo.transact(fn ->
         with [_ | _] <- domains,
-             {:ok, thread} <- create_thread(params["project"], domains),
+             {:ok, thread} <- create_thread(params["project"], domains, text(params["account"])),
              true <- Ontic.Threads.domain(thread) in domains do
           {:ok, thread}
         else
@@ -455,13 +455,14 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  defp create_thread(nil, _domains), do: Ontic.Threads.create_standalone(%{}, by: :owner)
+  defp create_thread(nil, _domains, account),
+    do: Ontic.Threads.create_standalone(%{}, by: :owner, account: account)
 
-  defp create_thread(slug, domains) when is_binary(slug) do
+  defp create_thread(slug, domains, account) when is_binary(slug) do
     case Ontic.Projects.get_by_slug(slug, as: :owner) do
       %Project{} = project ->
         if project.domain in domains,
-          do: Ontic.Threads.create(project, %{}, by: :owner),
+          do: Ontic.Threads.create(project, %{}, by: :owner, account: account),
           else: {:error, :domain}
 
       nil ->
@@ -469,7 +470,7 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  defp create_thread(_, _), do: {:error, :invalid}
+  defp create_thread(_, _, _), do: {:error, :invalid}
 
   def thread(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- load_thread(conn, slug) do

@@ -247,7 +247,7 @@ defmodule Ontic.Workers do
            Commitment.authorize(caller, ticket, opts[:pm_revision]),
          {:ok, run} <- run_on(opts),
          {:ok, target} <- target(opts[:target]),
-         run = for_domain(run, ticket_domain(ticket)),
+         run = place(run, ticket_domain(ticket), opts[:account]),
          :ok <- domain(caller, ticket.project || ticket_domain(ticket), run),
          :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), ticket.project),
          :ok <- devbox(target, ticket_domain(ticket), ref) do
@@ -425,6 +425,20 @@ defmodule Ontic.Workers do
        }}
     end
   end
+
+  # A caller on another machine names the account it runs on. The worker takes the
+  # login of that account here when its mark fits (ontic.domains.account_starts).
+  defp place(%{requested: %{profile: nil}} = run, domain, account) do
+    with {harness, profile} = login <- Ontic.Logins.of_account(account, run.harness),
+         true <- Domains.fits?(domain, login) do
+      requested = %{run.requested | harness: harness, profile: profile}
+      %{run | profile: profile, requested: requested}
+    else
+      _ -> for_domain(run, domain)
+    end
+  end
+
+  defp place(run, domain, _account), do: for_domain(run, domain)
 
   # A worker the call names no profile for runs on a login of its ticket's
   # domain (ontic.workers.work_profile_default), so it answers its PM inside
@@ -838,7 +852,7 @@ defmodule Ontic.Workers do
                message:
                  String.trim_trailing(
                    "Started a worker on #{worker.ticket_ref}: #{Harness.label(session.harness)}, " <>
-                     "#{session.model} on #{session.profile}, #{launched_in(worker)}. " <>
+                     "#{session.model} on #{Ontic.Logins.label({session.harness, session.profile})}, #{launched_in(worker)}. " <>
                      setup_problem(worker)
                  )
              }
@@ -1387,7 +1401,7 @@ defmodule Ontic.Workers do
          {:ok, run} <- run_on(opts),
          {:ok, on} <- target(opts[:target]),
          {:ok, target} <- brief_target(caller, opts),
-         run = for_domain(run, brief_domain(target.project, target.domain)),
+         run = place(run, brief_domain(target.project, target.domain), opts[:account]),
          :ok <- domain(caller, target.project || target.domain, run),
          :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), target.project),
          :ok <- devbox(on, brief_domain(target.project, target.domain), nil),

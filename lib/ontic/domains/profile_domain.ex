@@ -1,11 +1,13 @@
 defmodule Ontic.Domains.ProfileDomain do
   @moduledoc """
   The domain of one harness profile. A nil domain keeps settings without assigning a domain.
+  `account_key` is the account the domain came from (`Ontic.Domains.AccountMarks`), nil until
+  a mark made on the profile is given to its account.
   """
   use Ontic, :schema
 
   use Ontic.Ledger.Schema,
-    system_only: [:harness, :profile, :domain, :note],
+    system_only: [:harness, :profile, :domain, :note, :account_key],
     topics: ["agents", "profiles"]
 
   @type t :: %__MODULE__{}
@@ -16,6 +18,7 @@ defmodule Ontic.Domains.ProfileDomain do
     field :domain, Ecto.Enum, values: [:work, :personal]
     field :disabled, :boolean, default: false
     field :note, :string
+    field :account_key, :string
     timestamps()
   end
 

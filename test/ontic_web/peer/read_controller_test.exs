@@ -88,8 +88,8 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
     assert names.(:all, :all) == ~w(free-x job-x own-x)
     assert names.(:all, :work) == ~w(job-x)
-    assert names.(:personal, :all) == ~w(own-x)
-    assert names.(:personal, :work) == []
+    assert names.(:personal, :all) == ~w(free-x job-x own-x)
+    assert names.(:personal, :work) == ~w(job-x)
     assert names.(:all, :none) == []
   end
 

@@ -11,7 +11,9 @@ defmodule OnticWeb.Peer.AgentController do
 
     * `POST /peer/v1/agent/workers/start` - a worker on `ticket_ref`, or
       on an ad-hoc brief (`prompt` with `repo`, `project`, `title`,
-      `name`), as `workers.start` takes them. A work key reads no
+      `name`), as `workers.start` takes them. `account` is the key of the
+      account the caller runs on (`Ontic.Logins.key/1`), whose login here
+      the worker takes when the call names no `profile`. A work key reads no
       personal board or repo (`Ontic.Bw.scope/1`).
     * `GET /peer/v1/agent/workers/status` - every worker, or `ticket_ref`'s;
       a work key sees work workers only.
@@ -32,7 +34,7 @@ defmodule OnticWeb.Peer.AgentController do
     * `POST /peer/v1/agent/threads` - a project thread here, opened for
       the calling agent (ontic.tools.thread_open) by
       `Ontic.ThreadGroups.Open`: `title`, `brief`, `project`, and
-      optionally `harness`, `model` and `profile`, plus an
+      optionally `harness`, `model`, `profile` and `account`, plus an
       `idempotency_key`. A project in the other domain answers 409 with
       that domain, so the caller's machine picks the other key or refuses.
       The same `idempotency_key` from the same machine within 10 minutes
@@ -51,7 +53,7 @@ defmodule OnticWeb.Peer.AgentController do
   alias Ontic.Tools.Conversations
   alias Ontic.Workers
 
-  @run ~w(harness model profile target board)
+  @run ~w(harness model profile account target board)
   @brief ~w(repo project title name)
   @label ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
 

@@ -10,6 +10,7 @@ defmodule Ontic.Logins do
   """
 
   alias Ontic.{Domains, HostCatalog, Instances, Usage}
+  alias Ontic.Domains.AccountMarks
   alias Ontic.Fleet.Store
   alias Ontic.HostCatalog.Accounts
 
@@ -31,7 +32,8 @@ defmodule Ontic.Logins do
           domain: :work | :personal | nil,
           key: String.t() | nil,
           account: String.t() | nil,
-          usage: reading() | nil
+          usage: reading() | nil,
+          mark: AccountMarks.mark() | nil
         }
 
   @doc """
@@ -168,6 +170,42 @@ defmodule Ontic.Logins do
   defp read_at(%{fetched_at: %DateTime{} = at}), do: DateTime.to_unix(at, :microsecond)
   defp read_at(_undated), do: 0
 
+  @doc "The key of the account `login` is signed in to here, or nil when it is not known."
+  @spec key({atom(), String.t()}) :: String.t() | nil
+  def key(login), do: HostCatalog.snapshot() |> account(login) |> Map.get(:key)
+
+  @doc """
+  `key/1` for the linked machine `peer`, or nil when that one may not see the login
+  (ontic.decision.account_is_the_login).
+  """
+  @spec key_for({atom(), String.t()}, %{allowed_domains: [Domains.domain()]}) :: String.t() | nil
+  def key_for(login, %{allowed_domains: allowed}) do
+    needs = nil |> Domains.snapshot() |> Domains.mapped_domain(login) |> List.wrap()
+    needs = if needs == [], do: @domains, else: needs
+    if needs -- allowed == [], do: key(login)
+  end
+
+  @doc """
+  The login of `harness` here that is signed in to the account `key` and turned on, or nil.
+  Something that starts here from another machine takes it.
+  """
+  @spec of_account(String.t() | nil, atom()) :: {atom(), String.t()} | nil
+  def of_account(key, harness) when is_binary(key) do
+    host = HostCatalog.snapshot()
+
+    Enum.find(
+      for(name <- Map.get(host.profiles, harness, []), do: {harness, name}),
+      &(account(host, &1)[:key] == key and Domains.enabled?(&1))
+    )
+  end
+
+  def of_account(_unknown, _harness), do: nil
+
+  @doc "How a login reads: its account's name, or its profile when that is not known."
+  @spec label({atom(), String.t()}) :: String.t()
+  def label({_harness, profile} = login),
+    do: account(HostCatalog.snapshot(), login)[:name] || profile
+
   @doc "Where `login`'s account is signed in, `login` first."
   @spec places(login(), [login()]) :: [%{machine: String.t(), profile: String.t()}]
   def places(login, logins) do
@@ -213,7 +251,8 @@ defmodule Ontic.Logins do
         domain: read[pair][:domain] || Domains.mapped_domain(domains, pair),
         key: account[:key],
         account: account[:name],
-        usage: reading(read[pair])
+        usage: reading(read[pair]),
+        mark: nil
       }
     end
   end
@@ -229,17 +268,32 @@ defmodule Ontic.Logins do
 
   @doc """
   The logins this machine tells a linked one about, those `visible?` answers
-  true for by their domain: which account each is, and its last known numbers.
+  true for by their domain: which account each is, its last known numbers and the mark
+  the owner gave it.
   Never a token, a login file or the words of a failed read.
   """
   @spec to_json(Domains.snapshot(), (atom() | nil -> boolean())) :: [map()]
   def to_json(domains, visible?) do
-    domains
-    |> Usage.known()
-    |> here(domains)
-    |> Enum.reject(&Domains.disabled?(domains, {&1.harness, &1.profile}))
-    |> Enum.filter(&visible?.(&1.domain))
-    |> Enum.map(&login_json/1)
+    logins =
+      domains
+      |> Usage.known()
+      |> here(domains)
+      |> Enum.reject(&Domains.disabled?(domains, {&1.harness, &1.profile}))
+      |> Enum.filter(&visible?.(&1.domain))
+
+    marks = AccountMarks.by_owner(for %{key: key} when is_binary(key) <- logins, do: key)
+
+    for login <- logins do
+      case marks[login.key] do
+        nil ->
+          login_json(login)
+
+        mark ->
+          login
+          |> login_json()
+          |> Map.put("mark", %{"domain" => mark.domain, "at" => mark.marked_at})
+      end
+    end
   end
 
   @doc "One login as JSON (`to_json/2`)."
@@ -295,12 +349,26 @@ defmodule Ontic.Logins do
         domain: atom(json["domain"], @domains),
         key: text(json["key"]),
         account: text(json["account"]),
-        usage: usage(json)
+        usage: usage(json),
+        mark: mark(json["mark"])
       }
     end
   end
 
   def from_json(_other, _machine), do: nil
+
+  # A linked machine is the owner's own, so the marks it sends are theirs.
+  defp mark(%{"domain" => domain, "at" => at}) do
+    with domain when domain != nil <- atom(domain, @domains),
+         %DateTime{} = at <- time(at),
+         do: %{
+           domain: domain,
+           by_owner: true,
+           marked_at: %{at | microsecond: {elem(at.microsecond, 0), 6}}
+         }
+  end
+
+  defp mark(_none), do: nil
 
   defp usage(%{"windows" => windows} = json) when is_list(windows) do
     %{
