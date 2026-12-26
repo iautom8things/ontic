@@ -1,4 +1,4 @@
-// The night checks: 30 things a user does all day, clicked and typed in two linked installs.
+// The night checks: things a user does all day, clicked and typed in two linked installs.
 // scripts/night_checks.sh runs them. NIGHT_ONLY=palette,phone runs the checks whose names start so.
 //
 // A check with `known` fails today, and says why. It does not fail the night. Once it passes,
@@ -423,6 +423,51 @@ const checks = [
     await until(() => threads.filter({hasText: "Restore test"}).filter({hasText: "Waiting"}).count(), "The row does not wait", 20000)
     await threads.filter({hasText: "Restore test"}).first().tap()
     await page.locator("#main").getByText("Delete the old backups?").first().waitFor({timeout: 8000})
+  }},
+  {name: "phone reaches every choice of a long decision", size: "phone", async run({ask, other, page, go}) {
+    const long = {
+      topic: "Update path for older installs",
+      question: "Older installs cannot update by themselves, because the first release has no updater. " +
+        "The new one can move them, but only once it runs there. Shall we merge the bridge now?",
+      impact: "The bridge installs the new release beside the old one, copies the database and switches over. " +
+        "It was tried on two throwaway installs. ".repeat(6) + "Until it is merged, every older install stops halfway.",
+      options: [
+        {label: "Merge it", summary: "Older installs move over the next time they check. " + "Nobody has to do anything by hand. ".repeat(3)},
+        {label: "Not yet", summary: "Nothing changes, and older installs stay where they are. " + "The question comes back next week. ".repeat(3)}
+      ]
+    }
+    await ask({ask: "Checkout on narrow screens", ...long})
+    await other({ask: "Restore test of the backup", ...long})
+    for (const [width, height] of [[393, 660], [375, 550]]) {
+      await page.setViewportSize({width, height})
+      for (const title of ["Checkout on narrow screens", "Restore test of the backup"]) {
+        await go("/threads")
+        await page.locator(".o-triage-row:visible", {hasText: title}).locator("[title^='Act on']").first().click({timeout: 20000})
+        const sheet = page.locator("#shell-quick-act-sheet")
+        await sheet.waitFor()
+        // The oldest comes first, and an earlier check may have left one.
+        const next = page.locator("#shell-quick-act-after")
+        const mine = sheet.getByText("Update path for older installs").first()
+        await until(async () => {
+          if (await mine.isVisible()) return true
+          if (await next.count() && await next.isEnabled()) await next.click()
+          return false
+        }, "The decision is not in the sheet of " + title)
+        await wait(500)
+        for (const name of ["Merge it", "Not yet", "Dismiss"]) {
+          const choice = sheet.getByRole("button", {name, exact: true})
+          const seen = await choice.evaluate(el => {
+            // Scrolls only what a finger can, so a choice a card cuts off stays out of reach.
+            let list = el.parentElement
+            while (list && !/auto|scroll/.test(getComputedStyle(list).overflowY)) list = list.parentElement
+            if (list) list.scrollTop += el.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 8
+            const {x, y, width, height} = el.getBoundingClientRect()
+            return [y + 2, y + height / 2, y + height - 2].every(at => el.contains(document.elementFromPoint(x + width / 2, at)))
+          })
+          must(seen, name + " is cut off in " + title + " at " + width + "x" + height)
+        }
+      }
+    }
   }},
   {name: "phone stops a turn right after opening it", size: "phone", async run({page, open}) {
     await open("Load test for the sale")

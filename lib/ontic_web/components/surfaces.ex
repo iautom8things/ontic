@@ -2387,7 +2387,7 @@ defmodule OnticWeb.Components.Surfaces do
           id={@id <> "-list"}
           role="listbox"
           aria-label={@label}
-          class="max-h-combobox min-h-0 overflow-y-auto overscroll-contain empty:hidden"
+          class="max-h-combobox min-h-0 shrink overflow-y-auto overscroll-contain empty:hidden"
         >
         </ul>
         <p
