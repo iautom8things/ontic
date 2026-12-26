@@ -118,6 +118,9 @@ defmodule Ontic.SchedulesTest do
     assert {"A routine runs at most once every 5 minutes. Pick a slower schedule.", _} =
              cs.errors[:cron]
 
+    assert {:error, cs} = Schedules.create(attrs(s.pm, %{"cron" => "0 0 30 2 *"}))
+    assert {"That schedule never comes" <> _, _} = cs.errors[:cron]
+
     ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
     assert {:error, cs} = Schedules.create(attrs(s.pm, %{"prompt" => "Use ghp_abc to read it"}))
     assert {"This prompt looks like it holds a secret. Leave it out.", _} = cs.errors[:prompt]

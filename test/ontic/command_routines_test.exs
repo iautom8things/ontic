@@ -125,6 +125,8 @@ defmodule Ontic.CommandRoutinesTest do
            "Names that start with ONTIC_ are taken."},
           {%{"cron" => "* * * * *"}, :cron,
            "A routine runs at most once every 5 minutes. Pick a slower schedule."},
+          {%{"cron" => "0 0 30 2 *"}, :cron,
+           "That schedule never comes, since none of its months has that day. Pick another day or month."},
           {%{"cron" => "tomorrow"}, :cron,
            "That schedule does not read as minute, hour, day, month and weekday."},
           {%{"time_limit_minutes" => "0"}, :time_limit_minutes,
