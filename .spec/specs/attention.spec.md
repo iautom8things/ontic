@@ -12,6 +12,8 @@ the morning lead line, the Waiting on you index, whose rows open their
 objects in place, and Your agents. Settling a bw or Slack row writes an
 `attention_acks` row through the ledger, keyed by kind, key and newest marker,
 because Ontic cannot mark a Slack message read without a gated mcpd write.
+`Ontic.Jobs.SharedSync` syncs every board that was synced before with its remote every five
+minutes. A board that fails waits longer each time, up to an hour.
 `status.waiting` gives the lead line its backlog figure and the harnesses with
 uncited answers, and the page title carries the count.
 
@@ -47,6 +49,8 @@ surface:
   - lib/ontic/bw/watcher.ex
   - lib/ontic/bw/boards.ex
   - lib/ontic/bw/board_server.ex
+  - lib/ontic/bw/auto_sync.ex
+  - lib/ontic/jobs/shared_sync.ex
   - lib/ontic/attention/row.ex
   - lib/ontic/attention/commands.ex
   - lib/ontic/attention/slack.ex
