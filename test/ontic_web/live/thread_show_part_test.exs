@@ -331,10 +331,11 @@ defmodule OnticWeb.ThreadShowPartTest do
   end
 
   @tag spec: "ontic.web.threads.req.widget_annotator"
-  test "Snap and draw captures the widget the page validated and hands the annotator its PNG", %{
-    conn: conn,
-    ctx: ctx
-  } do
+  test "Snap and draw captures the widget the page validated and answers its PNG or the failure",
+       %{
+         conn: conn,
+         ctx: ctx
+       } do
     Ontic.TestEnv.put(:part_snap, Ontic.Parts.SnapStub)
     history!([call!(ctx, "c-snap", widget())])
     view = page(conn)
@@ -344,17 +345,6 @@ defmodule OnticWeb.ThreadShowPartTest do
     |> element("#part-c-snap-frame")
     |> render_hook("part_snap", %{"part" => "part-c-snap", "width" => "phone", "theme" => "dark"})
 
-    assert has_element?(view, "#annotator[data-state=open]")
-    assert has_element?(view, "#annotator-title", "Pricing")
-
-    assert has_element?(
-             view,
-             "#annotator-body[phx-hook$=Annotator][data-part=part-c-snap][data-width=phone][data-theme=dark]"
-           )
-
-    assert has_element?(view, "#annotator-tool [role=radio][data-value=arrow]")
-    assert has_element?(view, "#annotator-canvas.touch-none")
-    assert has_element?(view, "#annotator-attach[disabled]")
     assert_push_event(view, "part:snapped", %{part: "part-c-snap", png: ^png})
 
     Ontic.TestEnv.put(:part_snap_result, {:error, :busy})
@@ -368,16 +358,12 @@ defmodule OnticWeb.ThreadShowPartTest do
     })
 
     assert_push_event(view, "part:snap_failed", %{part: "part-c-snap"})
-    assert has_element?(view, "#annotator-failure-diagnose")
-
-    view |> element("#annotator-body") |> render_hook("annotate_close", %{})
-    refute has_element?(view, "#annotator")
 
     view
     |> element("#part-c-snap-frame")
     |> render_hook("part_snap", %{"part" => "part-nope", "width" => "desktop", "theme" => "light"})
 
-    refute has_element?(view, "#annotator")
+    assert_push_event(view, "part:snap_failed", %{part: "part-nope"})
   end
 
   defp call!(ctx, id, input) do

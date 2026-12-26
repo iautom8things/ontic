@@ -10,7 +10,7 @@ import {hooks as colocatedHooks} from "phoenix-colocated/ontic"
 import topbar from "../vendor/topbar"
 import {observeCode} from "./highlight.js"
 import {Annotator} from "./annotator.js"
-import {PageSnap} from "./page_snap.js"
+import {PageSnap, TopLayer} from "./page_snap.js"
 import {Comeback} from "./comeback.js"
 
 const root = document.documentElement
@@ -676,7 +676,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     zone: localStorage.getItem("ontic-zone"),
     clock: localStorage.getItem("ontic-clock"),
   }),
-  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, Comeback, Annotator},
+  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, TopLayer, Comeback, Annotator},
   sessionStorage: tabStorage,
   // Show all is theirs: a patch to a streaming reply keeps the fence open.
   // Keep viewport-gated animation play-state across morphdom updates.

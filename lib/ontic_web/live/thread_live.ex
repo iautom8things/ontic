@@ -338,7 +338,6 @@ defmodule OnticWeb.ThreadLive do
       asks: %{},
       runs: %{},
       parts: %{},
-      annotate: nil,
       run_of: %{},
       helper_links: %{},
       holds: %{},
@@ -4880,21 +4879,16 @@ defmodule OnticWeb.ThreadLive do
         doc = Ontic.Parts.Html.document(widget, theme: theme, snap: true)
 
         {:noreply,
-         socket
-         |> assign(annotate: %{part: id, title: widget.title, width: width, theme: theme})
-         |> start_async({:part_snap, id}, fn ->
+         start_async(socket, {:part_snap, id}, fn ->
            snap.capture(doc, width: Ontic.Parts.width(width), dpr: 2, theme: theme)
          end)}
 
       _ ->
-        {:noreply, socket}
+        {:noreply, push_event(socket, "part:snap_failed", %{part: id})}
     end
   end
 
   def handle_event("part_snap", _params, socket), do: {:noreply, socket}
-
-  def handle_event("annotate_close", _params, socket),
-    do: {:noreply, assign(socket, annotate: nil)}
 
   def handle_event("visibility", %{"hidden" => true}, socket) do
     socket = if is_nil(socket.assigns.hidden), do: assign(socket, seen_at: nil), else: socket
@@ -10328,7 +10322,6 @@ defmodule OnticWeb.ThreadLive do
       <.find_keys :if={@thread && @thread.version} open={@find != nil} />
       <.reveal id="thread-find-reveal" on="thread-find:reveal" />
       <.reveal id="thread-turn-reveal" on="thread-turn:reveal" />
-      <.annotator :if={@annotate} snap={@annotate} close="annotate_close" />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Seen">
         export default {
           mounted() {

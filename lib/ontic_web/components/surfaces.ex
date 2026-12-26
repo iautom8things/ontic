@@ -3041,296 +3041,345 @@ defmodule OnticWeb.Components.Surfaces do
   end
 
   @doc """
-  Snap and draw (ontic.web.threads.req.widget_annotator,
-  ontic.web.shell.req.page_annotator): a wide drawer over the page that
-  draws on a snapshot. A thread renders it while it is open, from a
-  widget's Snap and draw, with `snap` naming the part, its title and the
-  width and theme it showed at, and closes it on `close`; it answers
-  `part:snapped` with the PNG, or `part:snap_failed`. `OnticWeb.PageSnap`
-  renders it for a page of Ontic's own, with `page`.
+  The annotator (ontic.web.shell.req.page_annotator,
+  ontic.web.threads.req.widget_annotator): a wide drawer that draws on a
+  picture of a page of Ontic's, or of a widget when `snap.widget?`.
+  `OnticWeb.PageSnap` renders it on every page while it is open, in a dialog
+  the browser holds in its top layer, so it covers whatever was open.
 
   Pen, Circle, Box and Arrow draw in the chosen color over a contrasting
   halo. Strokes keep the image's own pixels. Undo reverses the last edit
-  and Clear takes them all. Attach draws the snapshot and its strokes into
-  one PNG and sends it, with the comment, to the thread's composer as
-  `ontic:attach`, which takes it like a pasted image.
+  and Clear takes them all. For a page the toolbar adds Viewport and Full page
+  and a button that picks a part. A Viewport picture fits its stage whole while
+  a full page scrolls. `about` names the picked part above the comment, `find`
+  and `destination` hold where it goes and `attach` words its button
+  (`attach_off` while no thread is picked).
 
-  With `page` the toolbar adds Viewport and Full page and a button that
-  picks a part, a Viewport picture fits its stage whole while a full page
-  scrolls, `note` says what the snapshot leaves out, `about` names the
-  picked part above the comment, `find` and `destination` hold where it
-  goes and `attach` words its button (`attach_off` while no thread is picked). The
-  hook then takes its image from `annotator:image` on #annotator-body,
+  The hook takes its image from `annotator:image` on #annotator-body,
   `{src, boxes}` with each box in image pixels, shows `annotator:wait` and
-  `annotator:failed`, and sends `annotator:area`, `annotator:part` and
-  `annotator:attach` with the PNG and the comment.
+  `annotator:failed`, and sends `annotator:area`, `annotator:part`,
+  `annotator:drawing` after each change and `annotator:attach` with the PNG
+  and the comment.
   """
-  attr :snap, :map, required: true, doc: "%{part, title}, with width and theme for a widget"
+  attr :snap, :map, required: true, doc: "%{part, title, widget?}, with width and theme"
   attr :close, :any, required: true
-  attr :page, :boolean, default: false, doc: "a snapshot of a page of Ontic's, not of a widget"
-  attr :note, :string, default: nil
-  attr :attach, :string, default: "Attach to message"
+  attr :attach, :string, required: true
   attr :attach_off, :boolean, default: false
   slot :about
   slot :find, doc: "over the buttons: how they find another thread"
   slot :destination
 
   def annotator(assigns) do
-    assigns = assign(assigns, :what, if(assigns.page, do: "page", else: "widget"))
+    assigns =
+      assign(assigns,
+        page: !assigns.snap.widget?,
+        what: if(assigns.snap.widget?, do: "widget", else: "page")
+      )
 
     ~H"""
-    <.sheet
-      id="annotator"
-      data-keys-dialog
-      close={@close}
-      desk={:drawer}
-      detents={[:large]}
-      pad={false}
-      class="o-wide-drawer"
+    <dialog
+      id="annotator-layer"
+      phx-hook="TopLayer"
+      phx-mounted={JS.ignore_attributes("open")}
       aria-labelledby="annotator-title"
+      class="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden bg-transparent p-0 text-ink backdrop:bg-transparent"
     >
-      <div
-        id="annotator-body"
-        phx-hook="Annotator"
-        data-part={@snap.part}
-        data-title={@snap.title}
-        data-width={@snap[:width]}
-        data-theme={@snap[:theme]}
-        data-page={@page}
-        data-about={@about != []}
-        data-attach-off={@attach_off}
-        class="flex min-h-0 flex-1 flex-col"
+      <.sheet
+        id="annotator"
+        data-keys-dialog
+        close={@close}
+        desk={:drawer}
+        detents={[:large]}
+        pad={false}
+        class="o-wide-drawer"
+        aria-labelledby="annotator-title"
       >
         <div
-          id="annotator-bar"
-          phx-update="ignore"
-          class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-4 py-2 max-desk:justify-center max-desk:gap-x-1 max-desk:px-1"
+          id="annotator-body"
+          phx-hook="Annotator"
+          data-part={@snap.part}
+          data-title={@snap.title}
+          data-width={@snap[:width]}
+          data-theme={@snap[:theme]}
+          data-about={@about != []}
+          data-attach-off={@attach_off}
+          class="flex min-h-0 flex-1 flex-col"
         >
-          <h2
-            id="annotator-title"
-            class={[
-              "min-w-0 flex-1 basis-40 truncate text-body-sm font-semibold text-ink",
-              @page && "max-desk:sr-only"
-            ]}
-          >
-            {@snap.title}
-          </h2>
-          <.segmented
-            :if={@page}
-            id="annotator-area"
-            label="How much of the page"
-            size="sm"
-            lit_by={:aria}
-            value="viewport"
-            options={[
-              %{value: "viewport", label: "Viewport"},
-              %{value: "full", label: "Full page"}
-            ]}
-          />
-          <.segmented
-            id="annotator-tool"
-            label="Drawing tool"
-            size="sm"
-            class="max-desk:order-2"
-            lit_by={:aria}
-            value="pen"
-            options={[
-              %{
-                value: "pen",
-                tooltip: "Pen",
-                label: tool_label("M4 16 16 4a2.83 2.83 0 0 1 4 4L8 20l-5 1z M14 6l4 4")
-              },
-              %{
-                value: "circle",
-                tooltip: "Circle",
-                label: tool_label("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z")
-              },
-              %{value: "box", tooltip: "Box", label: tool_label("M3 5h18v14H3z")},
-              %{value: "arrow", tooltip: "Arrow", label: tool_label("M4 20 20 4M7 4h13v13")}
-            ]}
-          />
-          <.segmented
-            id="annotator-color"
-            label="Stroke color"
-            size="sm"
-            lit_by={:aria}
-            value="annotate"
-            options={
-              for {token, name} <- [
-                    {"annotate", "Pink"},
-                    {"switch-on", "Blue"},
-                    {"live-ink", "Green"},
-                    {"ink", "Ink"},
-                    {"canvas", "Canvas"}
-                  ],
-                  do: %{value: token, tooltip: name, label: swatch(token)}
-            }
-          />
-          <div class="flex items-center max-desk:order-3">
-            <.icon_button
-              id="annotator-undo"
-              icon="hero-arrow-uturn-left"
-              label="Undo"
-              title="Undo"
-              size="sm"
-              disabled
-              data-annotate="undo"
-            />
-            <.icon_button
-              id="annotator-clear"
-              icon="hero-trash"
-              label="Clear all"
-              title="Clear all"
-              size="sm"
-              data-annotate="clear"
-            />
-            <.icon_button
-              id="annotator-camera"
-              icon="hero-camera"
-              label="Capture annotator"
-              title="Capture annotator"
-              size="sm"
-              hidden
-              data-annotate="camera"
-            />
-            <.icon_button
-              :if={@page}
-              id="annotator-part"
-              icon="hero-cursor-arrow-rays"
-              label="Comment on a part"
-              title="Comment on a part"
-              size="sm"
-              data-annotate="part"
-            />
-          </div>
-          <div :if={@page} id="annotator-import" hidden>
-            <.button
-              id="annotator-use"
-              type="button"
-              size="sm"
-              intent={:secondary}
-              data-annotate="use"
-              title="Choose a screenshot or paste an image"
-            >
-              Use screenshot
-            </.button>
-            <.input
-              bare
-              type="file"
-              id="annotator-file"
-              name="screenshot"
-              value={nil}
-              accept="image/*"
-              hidden
-            />
-          </div>
-        </div>
-        <div
-          id="annotator-stage"
-          phx-update="ignore"
-          data-annotate-stage
-          class="min-h-0 flex-1 overflow-auto bg-well p-3 max-desk:p-2"
-        >
-          <div data-annotate-wait class="grid h-full min-h-40 place-items-center">
-            <span class="flex items-center gap-2 text-meta text-ink-2">
-              <.spinner size="sm" /> Taking a snapshot of the {@what}
-            </span>
-          </div>
-          <div data-annotate-failed hidden class="rounded-obj bg-raised p-3">
-            <.failure id="annotator-failure" failure={annotator_failure(@page)}>
-              Could not take a snapshot of this {@what}. {if @page,
-                do: "Try again.",
-                else: "Close this and try again."}
-              <:retry :if={@page}>
-                <.button id="annotator-retry" type="button" size="sm" data-annotate="retry">
-                  Retry
-                </.button>
-              </:retry>
-            </.failure>
-          </div>
-          <canvas
-            id="annotator-canvas"
-            tabindex="-1"
-            data-annotate-canvas
-            hidden
-            aria-label="Snapshot to draw on"
-            class="mx-auto block h-auto max-w-full data-fit:max-h-full cursor-crosshair touch-none rounded-obj border border-edge bg-canvas"
-          >
-          </canvas>
-        </div>
-        <div class="grid shrink-0 gap-3 border-t border-line px-4 pt-3 pb-safe-sheet max-desk:gap-2 max-desk:pt-2 desk:pb-3">
-          <div :if={@page} id="annotator-import-error" phx-update="ignore" hidden role="alert">
-            <.failure id="annotator-import-failure" failure={annotator_failure(@page)}>
-              Could not read this image. Try a PNG or JPEG.
-            </.failure>
-          </div>
-          <div id="annotator-camera-error" phx-update="ignore" hidden role="alert">
-            <.failure id="annotator-camera-failure" failure={annotator_failure(@page)}>
-              Could not capture the annotator. Try the camera again.
-            </.failure>
-          </div>
-          <p :if={@note} id="annotator-note" class="text-meta text-graphite">{@note}</p>
-          {render_slot(@about)}
-          <div id="annotator-comment-box" phx-update="ignore">
-            <.input
-              type="textarea"
-              id="annotator-comment"
-              name="annotator-comment"
-              value=""
-              rows="2"
-              placeholder="What should change?"
-              bare
-              class="block max-desk:max-h-24 max-desk:min-h-(--o-hit)"
-            />
-          </div>
-          {render_slot(@find)}
           <div
-            :if={@page}
-            id="annotator-unsent"
+            id="annotator-bar"
             phx-update="ignore"
-            data-annotate-unsent
-            hidden
+            class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-4 py-2 max-desk:justify-center max-desk:gap-x-1 max-desk:px-1"
           >
-            <.failure
-              id="annotator-unsent-failure"
-              failure={
+            <h2
+              id="annotator-title"
+              class={[
+                "min-w-0 flex-1 basis-40 truncate text-body-sm font-semibold text-ink",
+                @page && "max-desk:sr-only"
+              ]}
+            >
+              {@snap.title}
+            </h2>
+            <.segmented
+              :if={@page}
+              id="annotator-area"
+              label="How much of the page"
+              size="sm"
+              class="max-desk:order-4"
+              lit_by={:aria}
+              value="viewport"
+              options={[
                 %{
-                  what: "Sending a page snapshot to a thread",
-                  error: "The snapshot did not reach the thread.",
-                  modules: ["OnticWeb.SnapController", "OnticWeb.PageSnap"]
+                  value: "viewport",
+                  tooltip: "Viewport",
+                  label: area_label("Viewport", "hero-device-phone-mobile-mini")
+                },
+                %{
+                  value: "full",
+                  tooltip: "Full page",
+                  label: area_label("Full page", "hero-document-text-mini")
                 }
+              ]}
+            />
+            <.segmented
+              id="annotator-tool"
+              label="Drawing tool"
+              size="sm"
+              lit_by={:aria}
+              value="pen"
+              options={[
+                %{
+                  value: "pen",
+                  tooltip: "Pen",
+                  label: tool_label("M4 16 16 4a2.83 2.83 0 0 1 4 4L8 20l-5 1z M14 6l4 4")
+                },
+                %{
+                  value: "circle",
+                  tooltip: "Circle",
+                  label: tool_label("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z")
+                },
+                %{value: "box", tooltip: "Box", label: tool_label("M3 5h18v14H3z")},
+                %{value: "arrow", tooltip: "Arrow", label: tool_label("M4 20 20 4M7 4h13v13")}
+              ]}
+            />
+            <.segmented
+              id="annotator-color"
+              label="Stroke color"
+              size="sm"
+              class="max-desk:order-3"
+              lit_by={:aria}
+              value="annotate"
+              options={
+                for {token, name} <- [
+                      {"annotate", "Pink"},
+                      {"switch-on", "Blue"},
+                      {"live-ink", "Green"},
+                      {"ink", "Ink"},
+                      {"canvas", "Canvas"}
+                    ],
+                    do: %{value: token, tooltip: name, label: swatch(token)}
               }
-            >
-              The snapshot did not reach the thread. Try again.
-            </.failure>
-          </div>
-          <div class="flex flex-wrap items-center justify-end gap-2">
-            <div :if={@destination != []} class="max-desk:basis-full desk:mr-auto">
-              {render_slot(@destination)}
+            />
+            <div class="flex items-center max-desk:order-2">
+              <.icon_button
+                id="annotator-undo"
+                icon="hero-arrow-uturn-left"
+                label="Undo"
+                title="Undo"
+                size="sm"
+                disabled
+                data-annotate="undo"
+              />
+              <.icon_button
+                id="annotator-clear"
+                icon="hero-trash"
+                label="Clear all"
+                title="Clear all"
+                size="sm"
+                data-annotate="clear"
+              />
+              <.icon_button
+                id="annotator-camera"
+                icon="hero-camera"
+                label="Capture annotator"
+                title="Capture annotator"
+                size="sm"
+                hidden
+                data-annotate="camera"
+              />
+              <.icon_button
+                :if={@page}
+                id="annotator-part"
+                icon="hero-cursor-arrow-rays"
+                label="Comment on a part"
+                title="Comment on a part"
+                size="sm"
+                data-annotate="part"
+              />
             </div>
-            <.button
-              id="annotator-cancel"
-              type="button"
-              intent={:tertiary}
-              size="sm"
-              data-annotate="cancel"
+            <div id="annotator-import" class="max-desk:order-5" hidden>
+              <.button
+                id="annotator-use"
+                type="button"
+                size="sm"
+                intent={:secondary}
+                data-annotate="use"
+                title="Choose a screenshot or paste an image"
+                aria-label="Use screenshot"
+                class="max-desk:border-0! max-desk:px-3!"
+              >
+                <.icon name="hero-photo" class="size-5 desk:hidden" />
+                <span class="max-desk:hidden">Use screenshot</span>
+              </.button>
+              <.input
+                bare
+                type="file"
+                id="annotator-file"
+                name="screenshot"
+                value={nil}
+                accept="image/*"
+                hidden
+              />
+            </div>
+          </div>
+          <div
+            id="annotator-stage"
+            phx-update="ignore"
+            data-annotate-stage
+            class="min-h-0 flex-1 overflow-auto bg-well p-3 max-desk:p-2"
+          >
+            <div data-annotate-wait class="grid h-full min-h-40 place-items-center">
+              <span class="flex items-center gap-2 text-meta text-ink-2">
+                <.spinner size="sm" /> Taking a snapshot of the {@what}
+              </span>
+            </div>
+            <div data-annotate-failed hidden class="rounded-obj bg-raised p-3">
+              <.failure id="annotator-failure" failure={annotator_failure(@page)}>
+                Could not take a picture of this {@what}. Add your own, or send your words without one.
+                <:retry>
+                  <.button
+                    id="annotator-retry"
+                    type="button"
+                    intent={:tertiary}
+                    size="sm"
+                    data-annotate="retry"
+                  >
+                    Try again
+                  </.button>
+                </:retry>
+              </.failure>
+              <.button
+                type="button"
+                size="sm"
+                id="annotator-add"
+                data-annotate="use"
+                class="mt-3 max-desk:w-full"
+              >
+                <.icon name="hero-photo" class="size-5" /> Add a screenshot
+              </.button>
+            </div>
+            <canvas
+              id="annotator-canvas"
+              tabindex="-1"
+              data-annotate-canvas
+              hidden
+              aria-label="Snapshot to draw on"
+              class="mx-auto block h-auto max-w-full data-fit:max-h-full cursor-crosshair touch-none rounded-obj border border-edge bg-canvas"
             >
-              Cancel
-            </.button>
-            <.button
-              id="annotator-attach"
-              type="button"
-              intent={:primary}
-              size="sm"
-              data-annotate="attach"
-              disabled
+            </canvas>
+          </div>
+          <div class="grid shrink-0 gap-3 border-t border-line px-4 pt-3 pb-safe-sheet max-desk:gap-2 max-desk:pt-2 desk:pb-3">
+            <div id="annotator-import-error" phx-update="ignore" hidden role="alert">
+              <.failure id="annotator-import-failure" failure={annotator_failure(@page)}>
+                Could not read this image. Try a PNG or JPEG.
+              </.failure>
+            </div>
+            <div id="annotator-camera-error" phx-update="ignore" hidden role="alert">
+              <.failure id="annotator-camera-failure" failure={annotator_failure(@page)}>
+                Could not capture the annotator. Try the camera again.
+              </.failure>
+            </div>
+            {render_slot(@about)}
+            <div id="annotator-earlier" phx-update="ignore" hidden>
+              <.button
+                id="annotator-earlier-back"
+                type="button"
+                intent={:tertiary}
+                size="sm"
+                data-annotate="earlier"
+              >
+                <.icon name="hero-arrow-uturn-left-mini" class="size-4 shrink-0" />
+                Bring back your last drawing
+              </.button>
+            </div>
+            <div id="annotator-comment-box" phx-update="ignore">
+              <.input
+                type="textarea"
+                id="annotator-comment"
+                name="annotator-comment"
+                value=""
+                rows="2"
+                placeholder="What should change?"
+                bare
+                class="block max-desk:max-h-24 max-desk:min-h-(--o-hit)"
+              />
+            </div>
+            {render_slot(@find)}
+            <div
+              id="annotator-unsent"
+              phx-update="ignore"
+              data-annotate-unsent
+              hidden
             >
-              {@attach}
-            </.button>
+              <.failure
+                id="annotator-unsent-failure"
+                failure={
+                  %{
+                    what: "Sending a page snapshot to a thread",
+                    error: "The snapshot did not reach the thread.",
+                    modules: ["OnticWeb.SnapController", "OnticWeb.PageSnap"]
+                  }
+                }
+              >
+                The snapshot did not reach the thread. Try again.
+              </.failure>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-2">
+              <div :if={@destination != []} class="max-desk:basis-full desk:mr-auto">
+                {render_slot(@destination)}
+              </div>
+              <.button
+                id="annotator-cancel"
+                type="button"
+                intent={:tertiary}
+                size="sm"
+                data-annotate="cancel"
+              >
+                Cancel
+              </.button>
+              <.button
+                id="annotator-attach"
+                type="button"
+                intent={:primary}
+                size="sm"
+                data-annotate="attach"
+                disabled
+              >
+                {@attach}
+              </.button>
+            </div>
           </div>
         </div>
-      </div>
-    </.sheet>
+      </.sheet>
+    </dialog>
+    """
+  end
+
+  defp area_label(words, icon) do
+    assigns = %{words: words, icon: icon}
+
+    ~H"""
+    <span class="max-desk:hidden">{@words}</span>
+    <.icon name={@icon} class="size-4 desk:hidden" />
     """
   end
 

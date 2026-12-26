@@ -16,10 +16,13 @@ defmodule OnticWeb.PageSnap do
   tap comes back named in the annotator, boxed in the picture.
 
   The picture comes from Ontic.app when the page runs there
-  (`webkit.messageHandlers.onticSnap`, the page as it stands, open sheets
-  and all). Any other browser asks `OnticWeb.SnapController` for a fresh
-  render at its size, theme and scroll, and the annotator says so, since
-  that can differ from what they saw.
+  (`webkit.messageHandlers.onticSnap`). Any other browser sends a copy of the
+  page as it stands, open sheets and typed text included, and
+  `OnticWeb.SnapController` draws it. A widget's Snap and draw opens the same
+  annotator, on the picture ThreadLive takes of the widget.
+
+  The browser keeps each drawing that was not sent (assets/js/drawings.js), so
+  a reload, a restart of Ontic or a closed tab loses none.
 
   Attach to this thread hands the picture, a chip that says where it was
   taken and their comment to the composer on the page, as `ontic:attach`.
@@ -81,8 +84,7 @@ defmodule OnticWeb.PageSnap do
       title: text(params["title"], 80) || "Page",
       width: int(params["width"]),
       theme: if(params["theme"] == "dark", do: "dark", else: "light"),
-      overlay?: is_binary(params["overlay"]),
-      fresh: params["fresh"] == true,
+      widget?: params["widget"] == true,
       about: text(params["about"], 80),
       thread: thread,
       to: if(thread, do: "thread", else: "diagnose"),
@@ -94,15 +96,12 @@ defmodule OnticWeb.PageSnap do
     {:reply, %{}, assign(socket, menu: nil, snap: snap)}
   end
 
-  def handle_event("fresh", _, %{assigns: %{snap: %{} = snap}} = socket) do
-    {:noreply, assign(socket, snap: %{snap | fresh: true})}
-  end
-
   def handle_event("captured", _, %{assigns: %{snap: %{} = snap}} = socket) do
-    {:noreply, assign(socket, snap: %{snap | about: nil, fresh: false})}
+    {:noreply, assign(socket, snap: %{snap | about: nil})}
   end
 
-  def handle_event("close", _params, socket), do: {:noreply, assign(socket, snap: nil)}
+  def handle_event("close", _params, socket),
+    do: {:noreply, socket |> assign(snap: nil) |> push_event("annotator:closed", %{})}
 
   # The threads are read when they ask for another one, never on open.
   def handle_event("to", %{"to" => to}, %{assigns: %{snap: %{} = snap}} = socket)
@@ -262,16 +261,8 @@ defmodule OnticWeb.PageSnap do
       </.context_menu>
       <.annotator
         :if={@snap}
-        page
         snap={@snap}
         close={JS.push("close", target: @myself)}
-        note={
-          @snap.fresh &&
-            if(@snap.overlay?,
-              do: "Fresh render. The drawer may look different. Use a screenshot for an exact copy.",
-              else: "Unsaved edits are not shown."
-            )
-        }
         attach={attach_label(@snap)}
         attach_off={goes_to(@snap) == nil}
       >

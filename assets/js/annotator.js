@@ -42,18 +42,25 @@ function screenshot(image) {
   return small
 }
 
+const blobOf = src => fetch(src).then(response => response.blob())
+
 export const Annotator = {
   mounted() {
     this.canvas = this.el.querySelector("[data-annotate-canvas]")
     this.ctx = this.canvas.getContext("2d")
     this.open()
-    if (this.page && !nativeSnap()) {
+    this.file = this.el.querySelector("#annotator-file")
+    this.file.addEventListener("change", () => {
+      this.useScreenshot(this.file.files[0])
+      this.file.value = ""
+    })
+    this.el.querySelector("#annotator-comment").addEventListener("input", () => {
+      this.sync()
+      clearTimeout(this.typed)
+      this.typed = setTimeout(() => this.remember(), 250)
+    })
+    if (!nativeSnap()) {
       this.el.querySelector("#annotator-import").hidden = false
-      this.file = this.el.querySelector("#annotator-file")
-      this.file.addEventListener("change", () => {
-        this.useScreenshot(this.file.files[0])
-        this.file.value = ""
-      })
       this.onPaste = e => {
         if (!this.el.closest("#annotator[data-state=open]")) return
         const data = e.clipboardData
@@ -88,11 +95,10 @@ export const Annotator = {
     }
     window.addEventListener("ontic:menu", this.onHistory)
     window.addEventListener("keydown", this.onHistory)
-    this.handleEvent("part:snapped", ({part, png}) => { if (part === this.part) this.load("data:image/png;base64," + png) })
-    this.handleEvent("part:snap_failed", ({part}) => { if (part === this.part) this.state("failed") })
     this.el.addEventListener("annotator:wait", () => this.state("wait"))
     this.el.addEventListener("annotator:failed", () => this.state("failed"))
     this.el.addEventListener("annotator:image", e => this.load(e.detail.src, e.detail))
+    this.el.addEventListener("annotator:earlier", () => { this.earlier.hidden = false })
     this.el.addEventListener("annotator:unsent", () => { this.unsent(true); this.sending = false; this.sync() })
     this.el.addEventListener("click", e => {
       if (this.capturing || this.live || this.sending) return
@@ -117,6 +123,7 @@ export const Annotator = {
       else if (act === "camera") this.capture()
       else if (act === "cancel") this.close()
       else if (act === "retry") this.area(this.full ? "full" : "viewport", true)
+      else if (act === "earlier") this.tell("earlier")
       else if (act === "part") this.tell("part", {comment: this.comment()})
       else if (act === "attach") this.attach()
     })
@@ -185,6 +192,7 @@ export const Annotator = {
   },
   destroyed() {
     this.releaseImport()
+    clearTimeout(this.typed)
     window.removeEventListener("paste", this.onPaste)
     delete this.el.dataset.nativeEdit
     window.removeEventListener("ontic:menu", this.onHistory)
@@ -211,6 +219,15 @@ export const Annotator = {
     this.undo.push({strokes: this.strokes, index: this.selected})
     this.redo = []
     this.apply(strokes, index)
+    this.remember()
+  },
+  // What they drew and wrote, for PageSnap to keep. A picture alone is not
+  // worth keeping.
+  remember() {
+    clearTimeout(this.typed)
+    const comment = this.comment(), {strokes, picture, imageFull} = this
+    if (this.sending || !(strokes.length || comment || this.undo.length)) return
+    this.tell("drawing", {picture, strokes, comment, full: !!imageFull})
   },
   history(redo) {
     const [from, to] = redo ? [this.redo, this.undo] : [this.undo, this.redo]
@@ -218,6 +235,7 @@ export const Annotator = {
     to.push({strokes: this.strokes, index: this.selected})
     const {strokes, index} = from.pop()
     this.apply(strokes, index)
+    this.remember()
   },
   releaseImport() {
     if (this.importUrl) URL.revokeObjectURL(this.importUrl)
@@ -246,7 +264,7 @@ export const Annotator = {
       this.tell("captured")
       this.full = false
       this.light("annotator-area", "viewport")
-      this.replaceImage(source, [])
+      this.replaceImage(source, [], file)
     } catch {
       error.hidden = false
     } finally {
@@ -273,7 +291,7 @@ export const Annotator = {
       this.tell("captured")
       this.full = false
       this.light("annotator-area", "viewport")
-      this.replaceImage(snapshot, [])
+      this.replaceImage(snapshot, [], await blobOf(snapshot.src))
     } catch {
       if (this.image !== image || !this.el.isConnected) return
       this.draw()
@@ -293,20 +311,20 @@ export const Annotator = {
     this.releaseImport()
     this.pendingImage = null
     this.part = this.el.dataset.part
-    this.page = "page" in this.el.dataset
-    this.image = this.live = null
+    this.image = this.live = this.picture = null
+    this.earlier = this.el.querySelector("#annotator-earlier")
+    this.earlier.hidden = true
     this.color = "annotate"
     this.camera = this.el.querySelector("#annotator-camera")
     this.camera.hidden = !nativeSnap()
     this.reset()
-    this.title = this.el.dataset.title || "Widget"
-    this.thread = document.getElementById("composer")?.dataset.thread
+    this.title = this.el.dataset.title
     this.sending = false
     this.el.querySelector("#annotator-title").textContent = this.title
     this.el.querySelector("#annotator-comment").value = ""
     this.pick("pen")
     this.full = false
-    if (this.page) this.light("annotator-area", "viewport")
+    this.light("annotator-area", "viewport")
     this.state("wait")
   },
   close() { this.js().exec(this.el.closest("#annotator").dataset.close) },
@@ -315,14 +333,14 @@ export const Annotator = {
   state(name) {
     this.live = null
     this.shown = name
-    if (this.page) this.el.querySelector("#annotator-import-error").hidden = true
+    this.el.querySelector("#annotator-import-error").hidden = true
     this.el.querySelector("#annotator-camera-error").hidden = true
     this.el.querySelector("[data-annotate-wait]").hidden = name !== "wait"
     this.el.querySelector("[data-annotate-failed]").hidden = name !== "failed"
     this.canvas.hidden = name !== "ready"
     // A Viewport picture fits its stage whole; a full page keeps the
     // stage's width and scrolls.
-    this.canvas.toggleAttribute("data-fit", this.page && !this.full)
+    this.canvas.toggleAttribute("data-fit", !this.full)
     this.unsent(false)
     this.sync()
   },
@@ -336,13 +354,13 @@ export const Annotator = {
       ? [this.undo.length && "undo", this.redo.length && "redo"].filter(Boolean).join(" ")
       : ""
   },
-  // Attach waits for the picture. A picked part says enough without
-  // one, so it can still go when the snapshot failed.
+  // Attach waits for the picture. A picked part or their words say enough
+  // without one, so they can still go when the snapshot failed.
   sync() {
     this.syncMenu()
     this.camera.disabled = this.shown !== "ready"
     this.el.querySelector("#annotator-undo").disabled = this.shown !== "ready" || !this.undo.length
-    const bare = this.shown === "failed" && !this.image && "about" in this.el.dataset
+    const bare = this.shown === "failed" && !this.image && ("about" in this.el.dataset || !!this.comment())
     const off = "attachOff" in this.el.dataset || this.sending
     this.el.querySelector("#annotator-attach").disabled = off || !(this.shown === "ready" || bare)
   },
@@ -368,10 +386,11 @@ export const Annotator = {
     if (restore) this.draw()
     this.tell("area", {full: this.full, restore: !!restore})
   },
-  // A new picture starts with no strokes but the boxes that came
-  // with it, since the old ones lie in the old picture's pixels.
-  load(src, {boxes = [], current, finish} = {}) {
+  // A new picture starts with no strokes but the boxes or the drawing that
+  // came with it, since the old ones lie in the old picture's pixels.
+  async load(src, {boxes = [], strokes, full, current, finish} = {}) {
     const image = new Image()
+    const picture = blobOf(src)
     this.pendingImage = image
     const active = () => this.pendingImage === image && this.el.isConnected && (!current || current())
     const failed = () => {
@@ -382,10 +401,16 @@ export const Annotator = {
       finish?.(false)
     }
     image.onerror = failed
-    image.onload = () => {
+    image.onload = async () => {
       if (!active()) return finish?.(false)
       try {
+        const blob = await picture
+        if (!active()) return finish?.(false)
         const source = screenshot(image)
+        if (full !== undefined) {
+          this.full = full
+          this.light("annotator-area", full ? "full" : "viewport")
+        }
         // Page picks use viewport units. Other boxes already use image pixels.
         const width = source.naturalWidth ?? source.width
         const height = source.naturalHeight ?? source.height
@@ -394,7 +419,8 @@ export const Annotator = {
           const sx = scale * width / image.naturalWidth, sy = scale * height / image.naturalHeight
           return {x: b.x * sx, y: b.y * sy, w: b.w * sx, h: b.h * sy}
         })
-        this.replaceImage(source, scaled)
+        this.replaceImage(source, scaled, blob)
+        if (strokes?.length) this.commit(strokes, -1)
       } catch {
         return failed()
       }
@@ -404,13 +430,14 @@ export const Annotator = {
     }
     image.src = src
   },
-  replaceImage(image, boxes) {
-    const {image: prior, imageFull, strokes, selected, undo, redo} = this
+  replaceImage(image, boxes, picture) {
+    const {image: prior, imageFull, strokes, selected, undo, redo, picture: before} = this
+    this.picture = picture
     const {width, height} = this.canvas
     try {
       this.drawImage(image, boxes)
     } catch (error) {
-      Object.assign(this, {image: prior, imageFull, strokes, selected, undo, redo})
+      Object.assign(this, {image: prior, picture: before, imageFull, strokes, selected, undo, redo})
       this.canvas.width = width
       this.canvas.height = height
       if (!this.canvas.hidden) this.draw()
@@ -554,8 +581,6 @@ export const Annotator = {
       if (!blob) { this.sending = false; return this.state("failed") }
       files = [new File([blob], name, {type: "image/png"})]
     }
-    if (this.page) return this.tell("attach", {files, comment})
-    window.dispatchEvent(new CustomEvent("ontic:attach", {detail: {thread: this.thread, files, text: comment}}))
-    this.close()
+    this.tell("attach", {files, comment})
   },
 }

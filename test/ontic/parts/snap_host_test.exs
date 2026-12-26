@@ -127,13 +127,21 @@ defmodule Ontic.Parts.SnapHostTest do
     assert {_out, 1} = System.cmd("pgrep", ["-f", "ontic-snap-"])
   end
 
-  # One of Ontic's pages as the capture sees it: not yet connected, then
-  # connected with its real content, in a #main that scrolls.
+  # The copy of a page as the browser sent it: a modal dialog closed, a #main
+  # that was scrolled, a picture still to load and nothing that may run.
   defmodule Page do
     @moduledoc false
     import Plug.Conn
 
     def init(test), do: test
+
+    def call(%{request_path: "/slow.svg"} = conn, _test) do
+      Process.sleep(400)
+
+      conn
+      |> put_resp_content_type("image/svg+xml")
+      |> send_resp(200, ~s(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>))
+    end
 
     def call(conn, test) do
       send(test, {:hit, conn.request_path})
@@ -142,33 +150,19 @@ defmodule Ontic.Parts.SnapHostTest do
       |> put_resp_content_type("text/html")
       |> send_resp(200, """
       <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-      <style>body{margin:0}#main{height:100vh;overflow:auto;background:#f00}
-      .joined #main{background:#0f0}@media (prefers-color-scheme:dark){.joined #main{background:#00f}}</style>
-      <div data-phx-main><main id="main"><div style="height:2000px;position:relative">
-      <b id="part" style="position:absolute;top:1500px;left:20px;width:80px;height:30px">Part</b>
-      </div></main></div>
-      <script>
-        const button = document.createElement("button")
-        button.id = "artifacts-toggle"
-        button.hidden = true
-        button.onclick = () => {
-          if (!document.querySelector(".phx-connected")) return
-          setTimeout(() => {
-            const drawer = document.createElement("div")
-            drawer.id = "artifacts-sheet"
-            drawer.style = "position:fixed;top:10px;left:20px;width:300px;height:500px"
-            document.body.appendChild(drawer)
-          }, 350)
-        }
-        setTimeout(() => document.body.appendChild(button), 850)
-        new Image().src = "http://example.com/out"
-        setTimeout(() => document.querySelector("[data-phx-main]").classList.add("phx-connected", "joined"), 700)
-      </script>
+      <style>body{margin:0}#main{height:100vh;overflow:auto;scroll-behavior:smooth}
+      #top{height:900px;background:#f00}#rest{height:1100px;background:#0f0}
+      dialog{position:fixed;inset:0;margin:0;border:0;padding:0;width:20px;height:20px;max-width:none;background:#00f}
+      dialog::backdrop{background:transparent}
+      @media (prefers-color-scheme:dark){#rest{background:#ff0}}</style>
+      <main id="main" data-copy-scroll="0 900"><div id="top"></div><div id="rest"></div></main>
+      #{if conn.request_path == "/modal", do: "<dialog data-copy-modal></dialog>"}
+      <img src="/slow.svg" style="position:absolute;top:0;left:100px">
       """)
     end
   end
 
-  defp page!(shot) do
+  defp page!(shot, path \\ "/page") do
     server =
       start_supervised!({Bandit, plug: {Page, self()}, ip: :loopback, port: 0}, id: :page)
 
@@ -176,11 +170,11 @@ defmodule Ontic.Parts.SnapHostTest do
 
     shot =
       Map.merge(
-        %{width: 390, height: 844, dpr: 1, theme: "light", full: false, scroll: 0, pick: "#part"},
+        %{width: 390, height: 844, dpr: 1, theme: "light", full: false},
         shot
       )
 
-    result = Snap.Browser.capture(Snap.browser(), "http://127.0.0.1:#{port}/usage", shot)
+    result = Snap.Browser.capture(Snap.browser(), "http://127.0.0.1:#{port}#{path}", shot)
     stop_supervised!(:page)
     result
   end
@@ -203,40 +197,27 @@ defmodule Ontic.Parts.SnapHostTest do
     do: chunks(rest)
 
   @tag spec: "ontic.web.shell.req.page_snap_capture"
-  test "a page is taken once its LiveView has joined, at their size, theme and scroll" do
-    assert {:ok, %{png: png, rect: rect}} = page!(%{scroll: 900})
+  test "a copy is drawn at their size, theme and scroll, with its modal dialog over it" do
+    assert {:ok, png} = page!(%{})
     assert size(png) == {390, 844}
-    # Green is the joined page: the red one before it would show too early.
     assert corner(png) == {0, 255, 0}
-    assert rect == %{"x" => 20, "y" => 1500 - 900, "w" => 80, "h" => 30}
 
-    assert {:ok, %{png: png}} = page!(%{theme: "dark", dpr: 2})
+    assert {:ok, png} = page!(%{theme: "dark", dpr: 2})
     assert size(png) == {780, 1688}
+    assert corner(png) == {255, 255, 0}
+
+    assert {:ok, png} = page!(%{}, "/modal")
     assert corner(png) == {0, 0, 255}
   end
 
   @tag spec: "ontic.web.shell.req.page_snap_capture"
-  test "a full page captures full scroll height, waits for drawers, and leaves no browser running" do
-    assert {:ok, %{rect: drawer_rect}} =
-             page!(%{overlay: "artifacts", pick: "#artifacts-sheet"})
-
-    assert drawer_rect == %{"x" => 20, "y" => 10, "w" => 300, "h" => 500}
-
-    assert {:ok, %{png: png, rect: rect}} = page!(%{full: true})
+  test "a full page is as tall as what it scrolls, from its top, and leaves no browser running" do
+    assert {:ok, png} = page!(%{full: true})
     assert size(png) == {390, 2000}
-    assert rect["y"] == 1500
+    assert corner(png) == {255, 0, 0}
 
-    assert {:error, :failed} =
-             Snap.Browser.capture(Snap.browser(), "http://127.0.0.1:9/", %{
-               width: 390,
-               height: 844,
-               dpr: 1,
-               theme: "light",
-               full: false,
-               scroll: 0,
-               pick: nil
-             })
-
+    shot = %{width: 390, height: 844, dpr: 1, theme: "light", full: false}
+    assert {:error, :failed} = Snap.Browser.capture(Snap.browser(), "http://127.0.0.1:9/", shot)
     assert {"", 1} = System.cmd("pgrep", ["-f", "ontic-page-snap-"])
   end
 

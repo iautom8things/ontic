@@ -72,15 +72,22 @@ defmodule Ontic.Parts.Snap do
   end
 
   @doc """
-  The picture of Ontic's page at `path`, signed in as `user`, drawn fresh at
-  `shot`'s size and theme. The browser opens `base` at /snaps/enter/:ticket,
-  a ticket that works once and for 30 seconds, and holds a session token
-  made for this capture alone. The token is deleted when the capture ends,
-  however it ends, and a ticket nobody used goes with it.
+  The picture of `copy`, one of Ontic's pages as `user` has it open: its
+  `html`, and the `live_socket_id` its widgets are shown under. It is drawn at
+  `shot`'s size and theme. The browser opens `base` at
+  /snaps/enter/:ticket, a ticket that works once and for 30 seconds, and holds
+  a session token made for this capture alone, so the copy's own files load.
+  The token is deleted when the capture ends, however it ends, and a ticket
+  nobody used goes with it.
   """
-  @spec page(User.t(), String.t(), String.t(), Browser.shot()) ::
-          {:ok, Browser.taken()} | {:error, error()}
-  def page(%User{} = user, base, path, shot) do
+  @spec page(
+          User.t(),
+          String.t(),
+          %{html: String.t(), live_socket_id: String.t() | nil},
+          Browser.shot()
+        ) ::
+          {:ok, binary()} | {:error, error()}
+  def page(%User{} = user, base, copy, shot) do
     driver = Ontic.Env.get(:page_browser, Browser)
 
     case browser() do
@@ -90,7 +97,7 @@ defmodule Ontic.Parts.Snap do
       exe ->
         supervised(fn ->
           token = Accounts.generate_user_session_token(user)
-          ticket = Snaps.put(%{token: token, path: path, theme: shot.theme}, @ticket_ms)
+          ticket = Snaps.put(Map.merge(copy, %{token: token, theme: shot.theme}), @ticket_ms)
 
           try do
             driver.capture(exe, base <> "/snaps/enter/" <> ticket, shot)

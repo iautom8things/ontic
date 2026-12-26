@@ -34,6 +34,11 @@ defmodule Ontic.PhoneProbes do
       File.rm_rf!(TestTmp.run_root())
     end)
 
+    # A page's picture is drawn by a browser that enters through the endpoint.
+    endpoint = Application.get_env(:ontic, OnticWeb.Endpoint)
+    http = Keyword.merge(endpoint[:http] || [], ip: {127, 0, 0, 1}, port: 0)
+    TestEnv.put(OnticWeb.Endpoint, Keyword.merge(endpoint, server: true, http: http))
+
     # This app commits for real, so its pages get change notices as in production.
     TestEnv.put(:change_listener, Ontic.Ledger.Listener)
     {:ok, _} = Application.ensure_all_started(:ontic)
