@@ -51,7 +51,18 @@ defmodule Ontic.Holds do
   import Ontic.Repo.Dialect, only: [clock_now: 0]
   require Logger
 
-  alias Ontic.{Agents, Ledger, Messages, Pending, Projects, Repo, Runtime, Schedules}
+  alias Ontic.{
+    Agents,
+    CommandRoutines,
+    Ledger,
+    Messages,
+    Pending,
+    Projects,
+    Repo,
+    Runtime,
+    Schedules
+  }
+
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.{DecisionAsk, Impact}
   alias Ontic.Projects.Project
@@ -419,9 +430,36 @@ defmodule Ontic.Holds do
   Opens a durable `:routine_proposal` hold for `routines.propose`.
   One-tap approval via `approve/3` creates the real `Ontic.Schedules.Schedule`
   and wakes the proposing session/thread.
+
+  A map with `"runs" => "command"` is the payload of `routines.propose_command`,
+  kept as it is, and its approval creates an `Ontic.CommandRoutines.Routine`. When
+  the screen finds a secret in it, no hold opens and the answer is
+  `{:error, :secret}`: with the secret replaced, the owner would approve another
+  script than the one proposed.
   """
   @spec open_routine_proposal(Ontic.Tools.Context.t() | map(), map()) ::
           {:ok, Hold.t()} | {:error, term()}
+  def open_routine_proposal(ctx_or_row, %{"runs" => "command"} = payload) do
+    {row, turn} = extract_row_and_turn(ctx_or_row)
+    listener = payload["agent_id"] && Agents.get(payload["agent_id"])
+    row = %{row | project_id: (listener && listener.project_id) || row.project_id}
+    actor = {:agent, row.agent_id, row.session_id, turn}
+    %{"name" => name, "cadence" => cadence} = payload
+
+    open(actor, "Proposed command #{clip(name, 100)}", %{
+      kind: :routine_proposal,
+      class: nil,
+      tool: "routines.propose_command",
+      digest: nil,
+      target: clip("#{name} (#{cadence})"),
+      payload: Map.put(payload, "turn", turn),
+      as_given?: true,
+      summary: "#{Pending.who(actor)} proposes command #{clip(name, 120)} (#{cadence}).",
+      offers: ~w(approve deny),
+      row: row
+    })
+  end
+
   def open_routine_proposal(ctx_or_row, attrs) when is_map(attrs) do
     {row, turn} = extract_row_and_turn(ctx_or_row)
     target_agent = attrs.target_agent
@@ -521,6 +559,9 @@ defmodule Ontic.Holds do
       reason,
       fn change ->
         row = attrs.row
+
+        if attrs[:as_given?] && change.texts.payload != attrs.payload,
+          do: Repo.rollback(:secret)
 
         if attrs.kind in [:ask, :question] and
              is_nil(Runtime.Records.lock_live_session(row.session_id)),
@@ -786,11 +827,18 @@ defmodule Ontic.Holds do
   whose request no longer waits answers `{:error, :decided}`, and one whose
   live session did not answer in time `{:error, :not_live}`, writing nothing.
   During an update, chats and workers return `{:error, :draining}` and keep the hold pending.
+
+  A proposed command also takes `run_now: true` (Approve and run now), which starts
+  it once in the proposer's name, so the proposer hears how that run ended. A
+  routine that can't be saved any more answers with its changeset or
+  `{:refused, text}` and keeps the hold pending.
   """
   @spec approve(Ledger.actor(), Hold.t() | String.t(), keyword()) ::
           {:ok, Hold.t()}
           | {:error,
-             :owner_only
+             Ecto.Changeset.t()
+             | {:refused, String.t()}
+             | :owner_only
              | :not_found
              | :decided
              | :not_offered
@@ -1228,6 +1276,28 @@ defmodule Ontic.Holds do
     end
   end
 
+  # The proposal was screened when its hold opened. A scan here would hold the
+  # ledger's write transaction, and SQLite has one writer.
+  defp maybe_create_routine(
+         %Hold{kind: :routine_proposal, payload: %{"runs" => "command"} = payload} = hold,
+         :approved,
+         _note,
+         _opts
+       ) do
+    attrs =
+      Map.take(
+        payload,
+        ~w(name script folder environment cron time_limit_minutes retries retry_minutes
+           agent_id instruction delivery domain)
+      )
+
+    with {:ok, routine} <-
+           CommandRoutines.create(attrs, proposed_by: hold.agent_id, allow_secret: true) do
+      {:ok, [payload: created(payload, "routine_id", routine)],
+       "Approved. Created routine \"#{routine.name}\"."}
+    end
+  end
+
   defp maybe_create_routine(
          %Hold{kind: :routine_proposal, payload: payload},
          :approved,
@@ -1244,16 +1314,8 @@ defmodule Ontic.Holds do
 
     case Schedules.create(attrs) do
       {:ok, schedule} ->
-        updated_payload =
-          payload
-          |> Map.put("schedule_id", schedule.id)
-          |> Map.put(
-            "next_run_at",
-            schedule.next_run_at && DateTime.to_iso8601(schedule.next_run_at)
-          )
-
         summary = "Approved. Created routine \"#{schedule.name}\"."
-        {:ok, [payload: updated_payload], summary}
+        {:ok, [payload: created(payload, "schedule_id", schedule)], summary}
 
       {:error, _reason} = error ->
         error
@@ -1262,6 +1324,10 @@ defmodule Ontic.Holds do
 
   defp maybe_create_routine(hold, status, note, opts),
     do: {:ok, [], result(hold, status, note, opts)}
+
+  defp created(payload, key, %{id: id, next_run_at: next}) do
+    Map.merge(payload, %{key => id, "next_run_at" => next && DateTime.to_iso8601(next)})
+  end
 
   defp kept_answers(%Hold{kind: :ask, payload: %{"soft_limit" => _} = payload}, opts),
     do: [payload: Map.put(payload, "scope", to_string(opts[:scope] || :once))]
@@ -1479,20 +1545,21 @@ defmodule Ontic.Holds do
          %Hold{kind: :routine_proposal, session_id: sid, payload: payload} = hold,
          :approved,
          _note,
-         _opts
+         opts
        )
        when is_binary(sid) do
     owner = Ontic.Identity.display_name()
     name = payload["name"] || hold.target || hold.ref
     cadence = payload["cadence"] || payload["cron"] || ""
-    schedule_id = payload["schedule_id"]
+    schedule_id = payload["schedule_id"] || payload["routine_id"]
     next_run = payload["next_run_at"]
 
     next_clause = if is_binary(next_run), do: " Next run at #{next_run}.", else: ""
     id_clause = if is_binary(schedule_id), do: " (routine #{schedule_id})", else: ""
 
     text =
-      "Routine proposal #{hold.ref} (\"#{name}\", #{cadence}) was approved by #{owner}#{id_clause}.#{next_clause}"
+      "Routine proposal #{hold.ref} (\"#{name}\", #{cadence}) was approved by #{owner}#{id_clause}.#{next_clause}" <>
+        first_run(hold, opts[:run_now])
 
     Ontic.Holds.Notify.deliver_or_enqueue(
       sid,
@@ -1528,6 +1595,23 @@ defmodule Ontic.Holds do
   end
 
   defp after_decision(_hold, _status, _note, _opts), do: :ok
+
+  # What the approval of a command says of its first run, after starting it when
+  # the owner asked for that.
+  defp first_run(%Hold{payload: %{"runs" => "command", "routine_id" => id}} = hold, true) do
+    by = {:agent, hold.agent_id, hold.session_id}
+
+    case id |> CommandRoutines.get() |> CommandRoutines.run_now(by) do
+      {:ok, _run} -> " It is running now, and you get one message when it ends."
+      {:error, {:running, _run}} -> " It is running now, on its schedule."
+      {:error, {:refused, why}} -> " It could not start now: #{why}"
+    end
+  end
+
+  defp first_run(%Hold{payload: %{"runs" => "command"}}, _later),
+    do: " Start it once with routines_control to see that it works."
+
+  defp first_run(_prompt, _run_now), do: ""
 
   defp target_domain(%Hold{payload: %{"target_domain" => "work"}}), do: :work
   defp target_domain(%Hold{payload: %{"target_domain" => "personal"}}), do: :personal

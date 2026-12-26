@@ -224,7 +224,8 @@ defmodule Ontic.Activity do
             agents.update agents.restore_version look.set_tokens look.tokens candidates.propose
             candidates.standing thread.show_file watches.create watches.list watches.cancel
             pr.watch pr.unwatch pr.status helpers.council
-            decisions.ask commitments.track commitments.resolve routines.propose)
+            decisions.ask commitments.track commitments.resolve routines.propose
+            routines.propose_command routines.list routines.read routines.control)
 
   defp ontic_known?(name), do: name in @ontic
 
@@ -688,6 +689,58 @@ defmodule Ontic.Activity do
       hint: "Waits on you",
       clause: "proposed a routine" <> if(name, do: " #{name}", else: ""),
       many: "proposed %n routines"
+    )
+  end
+
+  defp describe({:ontic, "routines.propose_command"}, input, _raw) do
+    name = text(input["name"])
+
+    ontic_write(
+      "routines.propose_command",
+      "Proposed a command",
+      "Proposing a command",
+      "hero-command-line-micro",
+      target: name,
+      hint: "Waits on you",
+      clause: "proposed a command" <> if(name, do: " #{name}", else: ""),
+      many: "proposed %n commands"
+    )
+  end
+
+  defp describe({:ontic, "routines.list"}, _input, _raw) do
+    base(:status, :status, "Listed routines", "Listing routines", "hero-clock-micro",
+      noun: "routines",
+      clause: "checked status",
+      many: "checked status %n times"
+    )
+  end
+
+  defp describe({:ontic, "routines.read"}, input, _raw) do
+    what = if text(input["run_id"]), do: "a run", else: "a routine"
+
+    base(:status, :status, "Read #{what}", "Reading #{what}", "hero-command-line-micro",
+      noun: "runs",
+      clause: "checked status",
+      many: "checked status %n times"
+    )
+  end
+
+  defp describe({:ontic, "routines.control"}, input, _raw) do
+    {done, doing} =
+      case text(input["action"]) do
+        "stop" -> {"Stopped", "Stopping"}
+        "pause" -> {"Paused", "Pausing"}
+        "resume" -> {"Resumed", "Resuming"}
+        _run -> {"Started", "Starting"}
+      end
+
+    ontic_write(
+      "routines.control",
+      "#{done} a routine",
+      "#{doing} a routine",
+      "hero-command-line-micro",
+      clause: "#{String.downcase(done)} a routine",
+      many: "changed %n routines"
     )
   end
 

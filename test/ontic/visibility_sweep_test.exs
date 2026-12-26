@@ -394,6 +394,7 @@ defmodule Ontic.VisibilitySweepTest do
     bw.label workers.start workers.stop workers.message sources.refresh sources.propose_list
     projects.create projects.update agents.create agents.update agents.restore_version
     look.set_tokens candidates.propose helpers.ask helpers.council pr.watch pr.unwatch
+    routines.propose_command routines.control
   )
 
   @tag spec: "ontic.visibility.eval_tools_read_only"
