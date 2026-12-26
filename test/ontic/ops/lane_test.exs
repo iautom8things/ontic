@@ -103,6 +103,46 @@ defmodule Ontic.Ops.LaneTest do
                [Ontic.Runtime.Recovery, Ontic.Ops.FileServerWatch]
   end
 
+  @tag spec: "ontic.platform.quiet_boot"
+  test "a quiet boot starts no background work, runs no job and sends no request" do
+    home = Ontic.TestTmp.dir!("quiet")
+    config = Path.join(home, ".config/ontic")
+    File.mkdir_p!(config)
+    File.write!(Path.join(config, "secret_key_base"), String.duplicate("k", 64))
+    File.write!(Path.join(config, "ontic_app.password"), "for-tests")
+    Ontic.InstanceFixture.write!(home)
+
+    boot = fn mode ->
+      base = Config.Reader.read!("config/config.exs", env: :prod, target: :host)
+      env = %{"ONTIC_STAGE_MODE" => mode, "ONTIC_LOCAL_DATABASE" => nil}
+      Config.Reader.merge(base, Ontic.InstanceFixture.runtime(home, env))
+    end
+
+    quiet = boot.("quiet")
+    assert quiet[:ontic][:start_background] == :quiet
+    assert quiet[:ontic][Ontic.House][:enabled] == false
+    assert quiet[:ontic][:github_accounts] == %{}
+    assert quiet[:ontic][Ontic.Bw][:boards] == []
+    assert quiet[:ontic][Ontic.Ops.Health][:mcpd_url] == nil
+    assert quiet[:ontic][Ontic.Ops.Health][:shims] == []
+
+    # No queue takes a job. Staging, pruning and the rescue of a job left
+    # executing need a leader, and this peer is none.
+    oban = Oban.Config.new(quiet[:ontic][Oban])
+    assert {oban.queues, oban.plugins} == {[], []}
+    assert oban.peer == {Oban.Peers.Isolated, [leader?: false]}
+
+    assert Ontic.Application.children(:quiet) == Ontic.Application.children(false)
+
+    adapter = quiet[:req][:default_options][:adapter]
+    assert {:error, error} = Req.get("http://127.0.0.1:1", adapter: adapter)
+    assert Exception.message(error) =~ "sends no requests"
+
+    assert boot.("1")[:ontic][:start_background] == :stage
+    assert boot.(nil)[:ontic][:start_background] == true
+    assert_raise RuntimeError, ~r/ONTIC_STAGE_MODE is 1 or quiet/, fn -> boot.("Quiet") end
+  end
+
   @tag spec: "ontic.platform.worktree_databases"
   test "a linked worktree gets its own databases and ports, unless a lane or an override names them" do
     for name <- ~w(ONTIC_LANE ONTIC_DEV_DATABASE MIX_TEST_PARTITION PORT AGENT_PORT),

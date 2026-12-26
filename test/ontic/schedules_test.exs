@@ -263,7 +263,8 @@ defmodule Ontic.SchedulesTest do
     assert Schedules.maintenance() == []
 
     dir = Ontic.TestTmp.dir!("sched-backups")
-    File.write!(Path.join(dir, "nightly-2026-12-09.dump"), "")
+    # Postgres and SQLite builds each read their own kind.
+    for kind <- ["dump", "db"], do: File.write!(Path.join(dir, "nightly-2026-12-09.#{kind}"), "")
     File.write!(Path.join(dir, "notes.txt"), "")
 
     # The plugins as the running Oban holds them, after Oban.Config renames

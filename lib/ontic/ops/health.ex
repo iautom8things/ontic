@@ -16,6 +16,11 @@ defmodule Ontic.Ops.Health do
       (ontic.decision.friction_floor). `file_server` reads what
       `Ontic.Ops.FileServerWatch` last saw of the VM's file server, and "not
       installed" where no watch runs, as in tests.
+    * On a SQLite build `database` also fails once a check of the writer has
+      waited a minute for its turn (ontic.platform.sqlite_writer_health). The
+      minute runs from the first report that found the writer busy, so a single
+      report never sees a stuck one. The check takes a turn like any write
+      and changes nothing.
     * A field reads "not installed" until config opts it in, and never fails
       the status. `acceptance_running` reads true while an acceptance run is
       running and false once none is (`Ontic.Evals.running?/0`), "degraded"
@@ -52,6 +57,8 @@ defmodule Ontic.Ops.Health do
       "not installed")
     * `:release_root` - the release directory, by default `$RELEASE_ROOT`
     * `:timeout` - milliseconds each field gets, 3000 by default.
+    * `:writer_wait` - milliseconds a write may wait for its turn, a minute by
+      default.
 
   Every field runs in its own task, in parallel, under one shared deadline,
   so the fields hold an answer at most `deadline_ms/1` however many of them
@@ -126,7 +133,7 @@ defmodule Ontic.Ops.Health do
 
     fields =
       [
-        database: &database/0,
+        database: fn -> database(opts) end,
         pending_migrations: &pending_migrations/0,
         oban: &oban/0,
         look_cache: fn -> look_cache(opts) end,
@@ -211,11 +218,72 @@ defmodule Ontic.Ops.Health do
     end
   end
 
-  defp database do
+  defp database(opts) do
     case Repo.query("SELECT 1", [], timeout: 2_000, log: false) do
-      {:ok, _result} -> "ok"
+      {:ok, _result} -> writer(opts)
       {:error, error} -> "fail: " <> Exception.message(error)
     end
+  end
+
+  if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
+    @writer_wait to_timeout(minute: 1)
+    @turn Module.concat(__MODULE__, WriterTurn)
+
+    # One process at a time waits for the writer, over many reports if need be, so
+    # its age is how long no write has had a turn. A free writer ends it at once.
+    defp writer(opts) do
+      limit = Keyword.get(opts, :writer_wait, @writer_wait)
+
+      pid =
+        with nil <- Process.whereis(@turn) do
+          {:ok, pid} = Task.Supervisor.start_child(@tasks, &take_turn/0)
+          pid
+        end
+
+      ref = Process.monitor(pid)
+
+      receive do
+        {:DOWN, ^ref, :process, ^pid, _reason} -> "ok"
+      after
+        min(limit, 1_000) ->
+          waited = System.monotonic_time(:millisecond) - started(pid)
+          Process.demonitor(ref, [:flush])
+
+          if waited < limit,
+            do: "ok",
+            else: "fail: no write has had its turn for #{div(waited, 1_000)} s"
+      end
+    end
+
+    defp started(pid) do
+      with {:dictionary, dictionary} <- Process.info(pid, :dictionary),
+           {:started, at} <- List.keyfind(dictionary, :started, 0) do
+        at
+      else
+        _just_ended -> System.monotonic_time(:millisecond)
+      end
+    end
+
+    defp take_turn do
+      Process.put(:started, System.monotonic_time(:millisecond))
+      Process.register(self(), @turn)
+      wait_for_turn()
+    rescue
+      # Another report started one first.
+      ArgumentError -> :ok
+    end
+
+    defp wait_for_turn do
+      {:ok, :ok} = Repo.transaction(fn -> :ok end, log: false)
+    rescue
+      _error in [DBConnection.ConnectionError, Exqlite.Error] ->
+        receive do
+        after
+          1_000 -> wait_for_turn()
+        end
+    end
+  else
+    defp writer(_opts), do: "ok"
   end
 
   defp pending_migrations do

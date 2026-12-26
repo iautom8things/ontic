@@ -22,3 +22,46 @@ env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME HOME="$HOME/restored" 
 Restore creates a managed cluster with fresh database passwords and checks
 the instance identity. Keep the original stopped while the copy runs.
 Sign in, open a project and check a saved decision before retiring the original.
+
+## A SQLite build
+
+A release built with `ONTIC_DB=sqlite` keeps its database in `ontic.db` in
+Ontic's state directory. Never copy that file by hand while Ontic runs. Recent
+writes sit in `ontic.db-wal` beside it. Leave these files out of file backup
+tools too, and back up the snapshots. The commands below run in the release's
+own folder.
+
+Every night at 03:30 Ontic writes a checked snapshot to
+`backups/nightly-DATE.db` in the state directory. It keeps the newest 14.
+To take one by hand, whether Ontic runs or not:
+
+```sh
+bin/ontic eval 'Ontic.Release.snapshot("/absolute/path/ontic-copy.db")'
+```
+
+To restore one, stop Ontic first, then run
+
+```sh
+bin/ontic eval 'Ontic.Release.restore("/absolute/path/ontic-copy.db")'
+bin/ontic eval 'Ontic.Release.migrate()'
+```
+
+Restore checks the snapshot before it changes anything, and refuses while Ontic
+has the database open. The old database stays beside the new one as
+`ontic.db.replaced-TIME`. Delete it once you no longer need it. Migrate brings
+an older snapshot up to the release you run.
+
+## Start quietly
+
+`ONTIC_STAGE_MODE=quiet` starts a release only for signing in and reading, on
+Postgres or SQLite. No job, agent, worker or poller runs, and Ontic calls no outside
+service. It answers your other machines with 503, so messages for them stay queued.
+It runs no git either, so a worktree's status and diff do not show. Jobs and queued
+workers keep their place, and the next ordinary start runs them. Use it to look at
+a restored database before you put it to work:
+
+```sh
+ONTIC_STAGE_MODE=quiet PHX_SERVER=true bin/ontic start
+```
+
+A session that was running when the copy was made still shows as running.

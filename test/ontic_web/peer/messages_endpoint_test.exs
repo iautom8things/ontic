@@ -66,6 +66,33 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
     end
   end
 
+  @tag spec: "ontic.platform.quiet_boot"
+  test "a quiet boot answers no peer, so a waiting message stays queued", %{s: s} do
+    sender = ToolsHelpers.session!(s.pm) |> Ontic.Tools.Context.for_session()
+
+    {:ok, %{message_id: id}} =
+      Ontic.Messages.send(sender, "annex/env-pm", "Wait here", "messages.send")
+
+    receipt = %{"message_id" => id, "status" => "delivered"}
+    Ontic.TestEnv.put(:start_background, :quiet)
+
+    for {method, path, key, body} <- [
+          {:get, "/peer/v1/outbox/pending", "operator-key", nil},
+          {:post, "/peer/v1/outbox/ack", "operator-key", %{"results" => [receipt]}},
+          {:post, "/peer/v1/agent/messages/deliver", "work-key", message(%{})}
+        ] do
+      assert %{"error" => "Ontic runs quiet" <> _} =
+               method |> call(path, key, body) |> json_response(503)
+    end
+
+    assert %Outbox{status: :queued, body: "Wait here"} = Repo.get_by!(Outbox, message_id: id)
+
+    Ontic.TestEnv.put(:start_background, false)
+
+    assert %{"messages" => [%{"message_id" => ^id}]} =
+             call(:get, "/peer/v1/outbox/pending", "operator-key") |> json_response(200)
+  end
+
   @tag spec: "ontic.domains.req.remote_message_notice"
   test "operator-only pulls wait for approval, honor denial and deliver under work", %{
     s: s

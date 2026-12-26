@@ -111,6 +111,12 @@ defmodule Ontic.House.Runner do
   @spec exec([String.t()], iodata(), Path.t(), list(), timeout()) ::
           {:ok, String.t()} | {:error, String.t()}
   def exec(argv, input, cwd, env, timeout \\ @timeout) do
+    if Ontic.Application.quiet?(),
+      do: {:error, "Ontic runs quiet, for reading only"},
+      else: run_model(argv, input, cwd, env, timeout)
+  end
+
+  defp run_model(argv, input, cwd, env, timeout) do
     options = [
       :stdin,
       :stdout,

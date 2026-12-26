@@ -33,9 +33,9 @@ defmodule Ontic.Jobs.ReliabilitySweepTest do
     now =
       DateTime.utc_now()
       |> then(fn t ->
-        if DateTime.diff(t, Ontic.Watches.Governance.midnight(t), :second) < 700,
-          do: DateTime.add(t, 900, :second),
-          else: t
+        # A run that began ten minutes ago must still be one of today's.
+        last_midnight = DateTime.add(Ontic.Watches.Governance.midnight(t), -1, :day)
+        if DateTime.diff(t, last_midnight) < 700, do: DateTime.add(t, 900), else: t
       end)
 
     pm = ToolsHelpers.session!(s.pm)
@@ -120,9 +120,9 @@ defmodule Ontic.Jobs.ReliabilitySweepTest do
     now =
       DateTime.utc_now()
       |> then(fn t ->
-        if DateTime.diff(t, Ontic.Watches.Governance.midnight(t), :second) < 700,
-          do: DateTime.add(t, 900, :second),
-          else: t
+        # A run that began ten minutes ago must still be one of today's.
+        last_midnight = DateTime.add(Ontic.Watches.Governance.midnight(t), -1, :day)
+        if DateTime.diff(t, last_midnight) < 700, do: DateTime.add(t, 900), else: t
       end)
 
     pm = ToolsHelpers.session!(s.pm)

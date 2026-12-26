@@ -8,6 +8,7 @@ defmodule Ontic.Ops.BackupJobTest do
   @moduletag :ops
   use Oban.Testing, repo: Ontic.Repo
 
+  import Ontic.DataCase, only: [only: 1]
   import Ontic.RuntimeCase, only: [eventually: 2]
 
   alias Ontic.Jobs.Backup
@@ -61,6 +62,7 @@ defmodule Ontic.Ops.BackupJobTest do
   defp nightly(backups),
     do: backups |> File.ls!() |> Enum.filter(&String.starts_with?(&1, "nightly-")) |> Enum.sort()
 
+  @tag skip: only(:postgres)
   @tag spec: "ontic.deploy.req.nightly_backup"
   @tag spec: "ontic.deploy.req.no_secrets_in_output"
   test "nightly dump rotates to 14, leaves pre-ship dumps alone, passes password via private PGPASSFILE, and bounds timeout",
@@ -114,6 +116,7 @@ defmodule Ontic.Ops.BackupJobTest do
     assert File.ls!(Path.join(dir, "runtime")) == []
   end
 
+  @tag skip: only(:postgres)
   @tag spec: "ontic.deploy.req.nightly_backup"
   test "a failed or timed-out dump fails the job, kills pg_dump, and leaves backups intact", %{
     dir: dir,
@@ -157,6 +160,38 @@ defmodule Ontic.Ops.BackupJobTest do
            )
 
     assert Enum.sort(File.ls!(backups)) == before
+  end
+
+  @tag skip: only(:sqlite)
+  @tag spec: "ontic.platform.sqlite_snapshot"
+  test "a SQLite build saves its own file, keeps 14 of those and touches no other", %{
+    backups: backups
+  } do
+    for day <- 1..14 do
+      File.write!(Path.join(backups, "nightly-2026-12-#{pad(day)}.db"), "old")
+    end
+
+    # The options config/runtime.exs gives the Postgres dump change nothing.
+    Ontic.TestEnv.put(Backup, dir: backups, pg_dump: "/nowhere", database: "ontic_prod", port: 1)
+    others = backups |> File.ls!() |> Enum.reject(&String.ends_with?(&1, ".db"))
+    # What a copy killed on an earlier night left.
+    killed = Path.join(backups, "nightly-2026-12-13.db.0a1b2c3d.partial")
+    File.write!(killed, "half")
+    File.touch!(killed, System.os_time(:second) - 2 * 86_400)
+
+    assert :ok = perform_job(Backup, %{"date" => "2026-12-15"})
+    names = File.ls!(backups)
+    saved = Enum.filter(names, &String.ends_with?(&1, ".db"))
+    assert Enum.sort(saved) == for(day <- 2..15, do: "nightly-2026-12-#{pad(day)}.db")
+    assert Enum.sort(names -- saved) == Enum.sort(others)
+    assert Ontic.Repo.Snapshot.check(Path.join(backups, "nightly-2026-12-15.db")) == :ok
+
+    # One that fails deletes nothing.
+    before = File.ls!(backups)
+    File.mkdir!(Path.join(backups, "nightly-2026-12-16.db"))
+    assert {:error, reason} = perform_job(Backup, %{"date" => "2026-12-16"})
+    assert reason =~ "Could not copy"
+    assert Enum.sort(File.ls!(backups) -- ["nightly-2026-12-16.db"]) == Enum.sort(before)
   end
 
   @tag spec: "ontic.deploy.req.nightly_backup"

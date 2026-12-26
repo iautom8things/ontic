@@ -110,4 +110,30 @@ defmodule Ontic.Ops.HealthTest do
     assert poll_log == ""
     assert Health.restart_storm_status(state_dir: state_dir, now: base + 400) == "ok"
   end
+
+  @tag skip: only(:sqlite)
+  @tag spec: "ontic.platform.sqlite_writer_health"
+  test "the report fails once no write has had its turn for the limit, and not before" do
+    test = self()
+
+    holder =
+      Task.async(fn ->
+        Repo.transaction(fn ->
+          send(test, :held)
+          receive do: (:go_on -> :ok)
+        end)
+      end)
+
+    assert_receive :held
+
+    # A write that runs long is no failure.
+    assert {200, %{database: "ok"}} = Health.report(writer_wait: to_timeout(minute: 1))
+
+    assert {503, %{database: "fail: no write has had its turn for " <> _, failing: [:database]}} =
+             Health.report(writer_wait: 50)
+
+    send(holder.pid, :go_on)
+    assert {:ok, :ok} = Task.await(holder)
+    assert {200, %{database: "ok"}} = Health.report(writer_wait: 5_000)
+  end
 end

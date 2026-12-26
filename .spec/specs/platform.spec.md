@@ -72,6 +72,7 @@ surface:
   - lib/ontic/repo/dialect.ex
   - lib/ontic/repo/pool.ex
   - lib/ontic/repo/sqlite_json.ex
+  - lib/ontic/repo/snapshot.ex
   - lib/ontic/search/index.ex
   - lib/ontic/release.ex
   - lib/mix/tasks/ontic.sqlite.baseline.ex
@@ -88,6 +89,7 @@ surface:
   - lib/mix/tasks/ontic.lint.migrations.ex
   - lib/mix/tasks/ontic.lint.tests.ex
   - lib/ontic/ops/cmd.ex
+  - lib/ontic/ops/no_requests.ex
   - lib/ontic/ops/disk.ex
   - lib/ontic/ops/file_server_watch.ex
   - lib/ontic/ops/host_load.ex
@@ -400,6 +402,60 @@ decisions:
     write transaction, so that unique jobs asked for at once give one row. It
     shall cancel and delete jobs in one write transaction too, so that no queue
     claims a job between the read and the write.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_snapshot
+  statement: >-
+    Ontic.Repo.Snapshot.take/2 shall copy a SQLite database to one file with
+    VACUUM INTO on a connection of its own that only reads, so the copy holds what
+    is committed and no write waits for it. It checks the copy's integrity and
+    foreign keys and that a migration has run on it, syncs it to disk, and only
+    then renames it into place with mode 600. A failure leaves the file that was
+    there and nothing partial. It refuses a path that is a database in use, the
+    copied one included. Each copy writes a partial file of its own, so two at once
+    do not touch each other's, and it deletes those that killed copies left in the
+    folder over a day ago. On a SQLite build Ontic.Jobs.Backup shall save
+    the running release's own database this way as nightly-<date>.db and keep the
+    newest 14. A failed copy deletes no saved one, and the job deletes only
+    its own .db files. Ontic.Release.snapshot/1 writes one to a given path.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_restore
+  statement: >-
+    Ontic.Release.restore/1 shall put a copy of a snapshot in place of a SQLite
+    build's database. It refuses a snapshot that fails the checks of a new one, and
+    a database another process has open, and then changes nothing. It folds the
+    writes beside the old database into it, keeps it under a second name
+    that ends in .replaced- and the time, and renames the copy over the first name.
+    So a crash at any point leaves the old or the new database there, whole,
+    and no file beside it that belongs to the other. An old database SQLite cannot
+    read stays, with a message that says to move it away.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sqlite_writer_health
+  statement: >-
+    On a SQLite build /healthz's database field shall fail once its check of the
+    writer has waited a minute for a turn. The minute runs from the first report that
+    found the writer busy, so only a report at least a minute after that one can
+    fail, and Ontic.Repo.Pool can refuse writes before then. A write that holds the
+    writer for less is no failure. One process at a time waits for a turn, over many
+    reports if need be, and writes nothing when it gets one.
+  priority: must
+  stability: evolving
+- id: ontic.platform.quiet_boot
+  statement: >-
+    ONTIC_STAGE_MODE=quiet shall boot a release for signing in and reading. It
+    starts no Oban queue, plugin or cron entry, and its Oban peer never leads, so
+    each job keeps its state and a later ordinary boot runs it once. It starts no
+    child that needs background work: no session recovery, poller, watcher,
+    fleet manager or worker supervisor. What a page could still start is refused:
+    an agent session, a model run, a tunnel to a peer, the delivery of a draft,
+    before its claim, a worker start, before its row changes, any HTTP request, and
+    any outside command but sqlite3, secret-scan and the browser that takes a picture
+    of one of Ontic's own pages. That includes every git command, so a worktree's
+    status and diff do not show. Every /peer/v1 route answers 503, so a message
+    waiting for another machine stays queued. ONTIC_STAGE_MODE=1 keeps its session recovery, and any
+    other value stops the boot.
   priority: must
   stability: evolving
 - id: ontic.platform.reference_checks
@@ -1385,6 +1441,10 @@ decisions:
     - ontic.platform.sqlite_search_tables
     - ontic.platform.sqlite_column_types
     - ontic.platform.sqlite_unique_jobs
+    - ontic.platform.sqlite_snapshot
+    - ontic.platform.sqlite_restore
+    - ontic.platform.sqlite_writer_health
+    - ontic.platform.quiet_boot
     - ontic.platform.reference_checks
     - ontic.platform.postgres_sql_counts
     - ontic.platform.paths_prod_layout

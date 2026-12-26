@@ -43,7 +43,10 @@ defmodule Ontic.Holds.Delivery do
   def handle_info(_message, state), do: {:noreply, state}
 
   def approve(%Hold{kind: :draft, backend: backend} = hold, actor) when backend != "mcpd" do
-    with {:ok, mount, tool, args} <- route(hold),
+    # Refused before the claim, since a later boot never sends a claimed draft.
+    with false <-
+           Ontic.Application.quiet?() && {:error, "Ontic runs quiet, so it sends nothing."},
+         {:ok, mount, tool, args} <- route(hold),
          true <- Transport.valid?(mount.transport) || {:error, :invalid_mount},
          {:ok, {_, intent}} <- claim(hold, actor) do
       deliver(hold, intent, mount, tool, args)
