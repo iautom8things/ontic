@@ -106,6 +106,66 @@ defmodule Ontic.Runtime.NativeTest do
     refute HookPlan.sandbox?(run_free_policy, cwd, :ask)
   end
 
+  @tag spec: "ontic.harness.codex.write_fence"
+  test "hooks of the user's own settings are off, and one that stays on refuses the session" do
+    own = %{
+      "key" => "/x/hooks.json:stop:0:0",
+      "source" => "user",
+      "enabled" => true
+    }
+
+    [_, ours, "-c", state | _] =
+      Enum.drop_while(HookPlan.argv(:ask), &(not String.starts_with?(&1, "approval_policy")))
+      |> Enum.drop(1)
+
+    assert ours =~ "ONTIC_GATE_BIN"
+    [trust] = Regex.run(~r/^hooks.state=\{(.*)\}$/, state, capture: :all_but_first)
+    [hash] = Regex.run(~r/sha256:[0-9a-f]+/, trust)
+
+    gate = %{
+      "eventName" => "preToolUse",
+      "enabled" => true,
+      "trustStatus" => "trusted",
+      "source" => "sessionFlags",
+      "currentHash" => hash,
+      "command" => ~s(exec "$ONTIC_GATE_BIN")
+    }
+
+    listed = &%{"data" => [%{"errors" => [], "hooks" => &1}]}
+    assert HookPlan.trusted?(listed.([gate]))
+    assert HookPlan.trusted?(listed.([%{own | "enabled" => false}, gate]))
+    refute HookPlan.trusted?(listed.([own, gate]))
+    refute HookPlan.trusted?(listed.([%{gate | "enabled" => false}]))
+
+    # The last hooks.state replaces the ones before it, so Ontic's trust is in it too.
+    assert HookPlan.without_hooks({:ok, listed.([own])}) == [
+             "-c",
+             ~s(hooks.state={"/x/hooks.json:stop:0:0"={enabled=false},#{trust}})
+           ]
+
+    assert HookPlan.without_hooks({:ok, listed.([])}) == []
+    assert HookPlan.without_hooks({:error, :timed_out}) == []
+  end
+
+  @tag spec: "ontic.harness.codex.write_fence"
+  test "Ontic reads the hooks of a Codex home before the session starts" do
+    exe = Path.join(Ontic.TestTmp.dir!("codex-hooks"), "codex")
+
+    File.write!(exe, """
+    #!/bin/sh
+    [ "$1" = app-server ] || { echo '[{"name":"docs"}]'; exit; }
+    read -r _; echo '{"id":1,"result":{}}'
+    read -r _; read -r _
+    echo '{"id":2,"result":{"data":[{"errors":[],"hooks":[{"key":"/x/hooks.json:stop:0:0","enabled":true}]}]}}'
+    read -r _
+    """)
+
+    File.chmod!(exe, 0o755)
+    assert {:ok, ["-c", mcp, "-c", hooks]} = HookPlan.isolate(exe, [], "/")
+    assert mcp == "mcp_servers.docs.enabled=false"
+    assert hooks =~ ~s(hooks.state={"/x/hooks.json:stop:0:0"={enabled=false},)
+  end
+
   test "ontic-gate forwards built-in read tools and prints .reason from /gate on deny" do
     {:ok, listen} =
       :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
