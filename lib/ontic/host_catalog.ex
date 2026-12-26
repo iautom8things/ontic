@@ -25,12 +25,14 @@ defmodule Ontic.HostCatalog do
 
     * the active profiles, through `Ontic.Runtime.Profiles.list/1` and
       `profileless?/0`;
+    * the account each of them is signed in with, as its CLI says
+      (`Ontic.HostCatalog.Accounts`);
     * the shared skills, each `<name>/SKILL.md`'s first 4 KiB under
       the profile manager's llms/skills (`Ontic.HostCatalog.Skills`);
     * mcpd's released mounts.json, its disabled switch and the per-mount
       profile fences in its config.json (`Ontic.HostCatalog.Mcp`).
 
-  It never reads a harness's .claude.json or mcpd's token.
+  It never reads a harness's .claude.json or login file, or mcpd's token.
 
   Config, `config :ontic, Ontic.HostCatalog`: `:skills_root` (default: the
   skills folder beside the folder the Claude profile registry links to),
@@ -39,7 +41,7 @@ defmodule Ontic.HostCatalog do
   """
   use GenServer
 
-  alias Ontic.HostCatalog.{Mcp, Skills}
+  alias Ontic.HostCatalog.{Accounts, Mcp, Skills}
   alias Ontic.Runtime.{Executables, Profiles}
 
   require Logger
@@ -58,6 +60,7 @@ defmodule Ontic.HostCatalog do
     checked_at: nil,
     profileless?: false,
     profiles: %{},
+    accounts: %{},
     skills: [],
     skills_root: nil,
     skills_error: nil,
@@ -74,6 +77,7 @@ defmodule Ontic.HostCatalog do
           checked_at: DateTime.t() | nil,
           profileless?: boolean(),
           profiles: %{atom() => [String.t()]},
+          accounts: Accounts.accounts(),
           skills: [skill()],
           skills_root: Path.t() | nil,
           skills_error: term(),
@@ -147,6 +151,19 @@ defmodule Ontic.HostCatalog do
     do: profile in Map.get(profiles, harness, [])
 
   @doc """
+  The account `profile` of `harness` is signed in with, or nil when its CLI
+  has not said. `signed_in?` false means that it has no login here.
+  """
+  @spec account(map(), atom(), String.t()) :: Accounts.account() | nil
+  def account(snapshot, harness, profile),
+    do: snapshot |> Map.get(:accounts, %{}) |> Map.get({harness, profile})
+
+  @doc "Whether the CLI said that `profile` has no login on this machine."
+  @spec signed_out?(map(), atom(), String.t()) :: boolean()
+  def signed_out?(snapshot, harness, profile),
+    do: match?(%{signed_in?: false}, account(snapshot, harness, profile))
+
+  @doc """
   At most `limit` bytes (4 KiB by default) from the start of the file at
   `path`, read raw, past the file server, through `io`.
   """
@@ -167,8 +184,11 @@ defmodule Ontic.HostCatalog do
     end)
   end
 
-  @doc "Probe the starter CLI or scan a selected legacy registry."
-  def discover(config, notify \\ fn _ -> :ok end) do
+  @doc """
+  Probe the starter CLI or scan a selected legacy registry. `known` holds the
+  accounts the last scan found.
+  """
+  def discover(config, notify \\ fn _ -> :ok end, known \\ %{}) do
     if Profiles.native?() do
       matrix = Map.new(@harnesses, &{&1, Profiles.Native.probe(&1)})
       report = Map.put(matrix.codex, :harnesses, matrix)
@@ -176,13 +196,15 @@ defmodule Ontic.HostCatalog do
 
       %{readiness: report, profiles: profiles, profileless?: true, mcpd_off?: true}
     else
-      snapshot = scan(config, notify)
+      snapshot = config |> scan(notify) |> only_runnable()
+      notify.({"the account of each profile", Accounts.deadline_ms(snapshot.profiles)})
+      snapshot = Map.put(snapshot, :accounts, Accounts.read(snapshot.profiles, known))
 
       if Ontic.Instances.starter?() do
         rows =
           Map.new(Ontic.Instances.enabled_harnesses(), fn harness ->
             notify.("registry readiness for #{harness}")
-            {harness, registry_status(harness, snapshot.profiles[harness])}
+            {harness, registry_status(harness, snapshot)}
           end)
 
         Map.put(snapshot, :registry_readiness, %{harnesses: rows})
@@ -192,20 +214,41 @@ defmodule Ontic.HostCatalog do
     end
   end
 
-  defp registry_status(harness, names) do
-    installed =
-      if harness == :antigravity, do: names != [], else: Executables.catalog_installed?(harness)
+  # A registry can name profiles of a CLI that a starter host never installed.
+  defp only_runnable(snapshot) do
+    if Ontic.Instances.starter?() do
+      Map.update!(snapshot, :profiles, fn profiles ->
+        Map.new(profiles, fn {harness, names} ->
+          {harness, if(Executables.catalog_installed?(harness), do: names, else: [])}
+        end)
+      end)
+    else
+      snapshot
+    end
+  end
 
-    configured = Enum.any?(names, &match?({:ok, _}, Profiles.fetch(harness, &1)))
-    ready = installed and configured
+  defp registry_status(harness, snapshot) do
+    names = snapshot.profiles[harness]
+
+    installed = Executables.catalog_installed?(harness)
+    configured = Enum.filter(names, &match?({:ok, _}, Profiles.fetch(harness, &1)))
+    usable = Enum.reject(configured, &signed_out?(snapshot, harness, &1))
+    ready = installed and usable != []
     modes = if Profiles.native_policy?(harness), do: [:ask], else: [:ask, :run_free]
 
     %{
       installed: installed,
-      account: if(configured, do: "Configured", else: "Missing"),
+      account: account_word(configured, usable, snapshot, harness),
       ready: ready,
       modes: if(ready, do: modes, else: [])
     }
+  end
+
+  defp account_word([], _usable, _snapshot, _harness), do: "Missing"
+  defp account_word(_configured, [], _snapshot, _harness), do: "Sign in required"
+
+  defp account_word(_configured, usable, snapshot, harness) do
+    if Enum.any?(usable, &account(snapshot, harness, &1)), do: "Signed in", else: "Configured"
   end
 
   @doc """
@@ -390,14 +433,15 @@ defmodule Ontic.HostCatalog do
     cond do
       state.task != nil -> {:reply, :running, state}
       cooling?(state) -> {:reply, :cooldown, state}
-      true -> {:reply, :started, start_scan(state)}
+      true -> {:reply, :started, start_scan(state, %{})}
     end
   end
 
   @impl GenServer
-  def handle_info({:reading, pid, path}, %{task: %Task{pid: pid}} = state) do
+  def handle_info({:reading, pid, reading}, %{task: %Task{pid: pid}} = state) do
+    {path, deadline} = if is_tuple(reading), do: reading, else: {reading, state.deadline}
     seq = state.seq + 1
-    Process.send_after(self(), {:deadline, seq}, state.deadline)
+    Process.send_after(self(), {:deadline, seq}, deadline)
     {:noreply, %{state | reading: path, seq: seq}}
   end
 
@@ -445,14 +489,16 @@ defmodule Ontic.HostCatalog do
   defp why(reason) when is_atom(reason), do: inspect(reason)
   defp why(_reason), do: "an exit"
 
-  defp start_scan(state) do
+  # Check now asks every CLI again, so it starts with no known account.
+  defp start_scan(state, known \\ nil) do
+    known = known || current(state).accounts
     parent = self()
     config = state.config || Ontic.Env.get(__MODULE__, [])
 
     task =
       Task.Supervisor.async_nolink(state.tasks, fn ->
         me = self()
-        discover(config, &send(parent, {:reading, me, &1}))
+        discover(config, &send(parent, {:reading, me, &1}), known)
       end)
 
     publish(state, %{current(state) | scanning?: true})

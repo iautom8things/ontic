@@ -126,6 +126,9 @@ config :ontic, Ontic.Mcpd, helper: nil
 # host check's own tests turn it on (ontic.domains.req.default_runtime).
 config :ontic, Ontic.Runtime.Profiles, check_installed: false
 
+# A test never asks this machine's own CLIs who is signed in.
+config :ontic, Ontic.HostCatalog.Accounts, ask: false
+
 # The profiles watcher, the mcpd poller and Recovery stay off.
 config :ontic, :start_background, false
 

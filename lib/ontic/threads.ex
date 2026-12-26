@@ -295,6 +295,7 @@ defmodule Ontic.Threads do
           name <- Map.get(catalog.profiles, harness, []),
           pair = {harness, name},
           not Domains.disabled?(domains, pair),
+          not Ontic.HostCatalog.signed_out?(catalog, harness, name),
           domain <- [Domains.mapped_domain(domains, pair)],
           domain == :personal or (is_nil(domain) and name in ["default", "personal"]),
           Ontic.Runtime.Profiles.installed?(harness, name) do

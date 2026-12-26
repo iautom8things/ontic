@@ -171,6 +171,7 @@ defmodule Ontic.Application do
     do:
       if(Ontic.Runtime.Profiles.native?(), do: [], else: [Ontic.Mcpd.Poller, Ontic.Canary]) ++
         [
+          Ontic.Agents.ProfileMoves,
           Ontic.Runtime.Recovery,
           Ontic.Ops.FileServerWatch,
           Ontic.Bw.Watcher,

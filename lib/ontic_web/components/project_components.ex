@@ -740,7 +740,7 @@ defmodule OnticWeb.ProjectComponents do
       <div
         :if={@primary_pairs != [] or @shared_work_pairs != []}
         id="new-thread-pairs"
-        class="grid gap-0.5"
+        class="grid grid-cols-1 gap-0.5"
       >
         <.button
           :for={p <- @primary_pairs}
@@ -749,18 +749,19 @@ defmodule OnticWeb.ProjectComponents do
           intent={:tertiary}
           phx-click="new_thread"
           phx-value-pair={"#{p.harness}:#{p.profile}"}
-          class="w-full justify-start"
+          class="w-full justify-start py-1.5 whitespace-normal"
         >
           <OnticWeb.ThreadComponents.pair
             harness={p.harness}
             profile={p.profile}
             domain={Map.get(@picker.domains, {p.harness, p.profile}, :work)}
+            account={p.account}
           />
         </.button>
         <div
           :if={@shared_work_pairs != []}
           id="new-thread-shared-work"
-          class="mt-1.5 grid gap-0.5 border-t border-line pt-2"
+          class="mt-1.5 grid grid-cols-1 gap-0.5 border-t border-line pt-2"
         >
           <p class="px-2 pb-0.5 text-caption font-semibold text-graphite">
             Work profiles allowed on this personal project
@@ -772,12 +773,13 @@ defmodule OnticWeb.ProjectComponents do
             intent={:tertiary}
             phx-click="new_thread"
             phx-value-pair={"#{p.harness}:#{p.profile}"}
-            class="w-full justify-start"
+            class="w-full justify-start py-1.5 whitespace-normal"
           >
             <OnticWeb.ThreadComponents.pair
               harness={p.harness}
               profile={p.profile}
               domain={Map.get(@picker.domains, {p.harness, p.profile}, :work)}
+              account={p.account}
             />
           </.button>
         </div>

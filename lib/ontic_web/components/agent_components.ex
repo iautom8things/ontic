@@ -1322,6 +1322,8 @@ defmodule OnticWeb.AgentComponents do
           <%= cond do %>
             <% not h.installed? -> %>
               {Grid.absent()}
+            <% h.profiles != [] and Enum.all?(h.profiles, & &1.signed_out?) -> %>
+              {Grid.signed_out()}
             <% not h.allowed? -> %>
               No personal profile
             <% h.key == @harness -> %>
@@ -1387,6 +1389,7 @@ defmodule OnticWeb.AgentComponents do
             <span class="text-meta text-graphite">
               {if p.installed?, do: p.domain, else: Grid.absent()}
             </span>
+            <span :if={p.account} class="text-meta wrap-anywhere text-graphite">{p.account}</span>
           </span>
         </button>
         <div

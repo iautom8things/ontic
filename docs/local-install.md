@@ -67,6 +67,12 @@ Antigravity accepts `ONTIC_ANTIGRAVITY_BIN` or the shorter `ONTIC_AGY_BIN`.
 The longer name wins when both are set. Empty values count as unset.
 Health checks skip shims that a binary pin overrides.
 
+Set `AGENTIC_PROFILELESS=1` as well on a machine with one login for each CLI
+and no named profiles. Ontic then lists one profile, `default`, which is the
+login in `~/.claude` and `~/.codex`. Choose whether it is personal or work in
+Settings, Profiles and models. Agents and threads on a profile that the machine
+does not have move to `default` when that keeps their domain.
+
 Starter Codex sessions always use Ask and the workspace sandbox. Ontic
 checks the account, hook and sandbox on start and resume, including when
 you choose a named profile from the registry. New threads and threads

@@ -188,6 +188,54 @@ defmodule OnticWeb.AgentPickersTest do
     refute has_element?(view, "#harness-antigravity[disabled]")
   end
 
+  @tag spec: "ontic.domains.req.runs_on_grid"
+  @tag spec: "ontic.platform.profile_accounts"
+  test "the grid and a thread's menu name each account, and a profile with no login cannot be picked",
+       %{conn: conn} do
+    at = DateTime.utc_now()
+
+    catalog!(%{
+      profileless?: true,
+      profiles: %{
+        claude: ["default"],
+        codex: ["default"],
+        antigravity: ["default"],
+        grok: ["solo"]
+      },
+      accounts: %{
+        {:claude, "default"} => %{signed_in?: true, name: "sam@example.test, Acme", at: at},
+        {:codex, "default"} => %{signed_in?: true, name: "sam@example.test", at: at},
+        {:grok, "solo"} => %{signed_in?: false, name: nil, at: at}
+      }
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/agents/new")
+    assert has_element?(view, "#pick-claude-default", "sam@example.test, Acme")
+    view |> element("#harness-codex") |> render_click()
+    assert has_element?(view, "#pick-codex-default", "sam@example.test")
+
+    [grok] = for row <- Grid.rows(nil, []), row.key == :grok, do: row
+    solo = Enum.find(grok.profiles, &(&1.name == "solo"))
+    assert %{allowed?: false, mark_personal?: false, reason: "Not signed in. " <> _} = solo
+
+    # A shared project lists the logins of this machine although none has a domain yet.
+    project = %Projects.Project{domain: :personal, allow_work_profiles: true}
+    thread = %OnticWeb.ThreadLive.Thread{kind: :chat, project: project}
+    {pairs, refused, _domains} = OnticWeb.ThreadLive.Thread.choices(thread)
+
+    assert for(p <- pairs, do: {p.harness, p.profile, p.account}) == [
+             {:claude, "default", "sam@example.test, Acme"},
+             {:codex, "default", "sam@example.test"},
+             {:antigravity, "default", nil}
+           ]
+
+    assert [{:grok, "solo", "Not signed in. Sign in to Grok on this machine first."}] = refused
+
+    # The rule stays as strict in a project that shares nothing.
+    unshared = %{thread | project: %{project | allow_work_profiles: false}}
+    assert {[], _refused, _domains} = OnticWeb.ThreadLive.Thread.choices(unshared)
+  end
+
   @tag spec: "ontic.agents.runs_on_domain_rule"
   test "an open grid drops disabled profiles and restores enabled ones", %{conn: conn} do
     catalog!(%{profiles: Map.put(@profiles, :claude, ["personal", "trial"])})

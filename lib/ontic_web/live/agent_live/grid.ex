@@ -18,8 +18,10 @@ defmodule OnticWeb.AgentLive.Grid do
   with Mark personal stays pickable when no agent runs on it) or that an
   agent runs on. Once the catalog has answered, a profile this machine lacks
   stays listed and disabled as "Not installed on this machine", and a
-  harness with none of its profiles here says the same. The rows read the
-  profile domains in one query and the catalog from memory.
+  harness with none of its profiles here says the same. One whose CLI has no
+  login here is disabled too and says so, and a signed-in one names its
+  account. The rows read the profile domains in one query and the catalog
+  from memory.
   """
   alias Ontic.{Domains, HostCatalog, Instances}
   alias Ontic.Harness.Models
@@ -33,6 +35,7 @@ defmodule OnticWeb.AgentLive.Grid do
 
   @no_project "An agent with no project runs only on personal profiles."
   @absent "Not installed on this machine"
+  @signed_out "Not signed in"
 
   @type profile_row :: %{
           name: String.t(),
@@ -41,7 +44,9 @@ defmodule OnticWeb.AgentLive.Grid do
           allowed?: boolean(),
           reason: String.t() | nil,
           mark_personal?: boolean(),
-          installed?: boolean()
+          installed?: boolean(),
+          account: String.t() | nil,
+          signed_out?: boolean()
         }
 
   @type harness_row :: %{
@@ -169,7 +174,9 @@ defmodule OnticWeb.AgentLive.Grid do
   defp row(snapshot, host, {harness, name} = profile) do
     domain = Domains.mapped_domain(snapshot, profile)
     installed? = HostCatalog.installed?(host, harness, name) != false
-    allowed? = installed? and Domains.snapshot_allowed?(snapshot, profile)
+    signed_out? = installed? and HostCatalog.signed_out?(host, harness, name)
+    usable? = installed? and not signed_out?
+    allowed? = usable? and Domains.snapshot_allowed?(snapshot, profile)
 
     %{
       name: name,
@@ -177,10 +184,25 @@ defmodule OnticWeb.AgentLive.Grid do
       domain_key: domain,
       allowed?: allowed?,
       installed?: installed?,
-      reason: reason(snapshot, profile, domain, allowed?, installed?),
-      mark_personal?: installed? and not allowed? and is_nil(domain)
+      account: with(%{name: account} <- HostCatalog.account(host, harness, name), do: account),
+      signed_out?: signed_out?,
+      reason:
+        if(signed_out?,
+          do: signed_out(harness),
+          else: reason(snapshot, profile, domain, allowed?, installed?)
+        ),
+      mark_personal?: usable? and not allowed? and is_nil(domain)
     }
   end
+
+  @doc "What a profile with no login on this machine reads, with the way out."
+  @spec signed_out(atom()) :: String.t()
+  def signed_out(harness),
+    do: "#{@signed_out}. Sign in to #{harness_name(harness)} on this machine first."
+
+  @doc ~s(What a harness reads when none of its profiles has a login here: "#{@signed_out}".)
+  @spec signed_out() :: String.t()
+  def signed_out, do: @signed_out
 
   defp reason(_snapshot, _profile, _domain, true, _installed?), do: nil
   defp reason(_snapshot, _profile, _domain, false, false), do: @absent <> "."

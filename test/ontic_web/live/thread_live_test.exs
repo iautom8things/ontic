@@ -1890,6 +1890,32 @@ defmodule OnticWeb.ThreadLiveTest do
     refute has_element?(view, "#{object}-retry-claude\\:work")
   end
 
+  @tag spec: "ontic.web.threads.req.turn_end_lines"
+  @tag spec: "ontic.platform.profile_accounts"
+  test "a turn on a profile with no login says so, not that a login expired", %{conn: conn, s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+
+    Ontic.HostCatalog.put_for_test(%{
+      profiles: %{claude: ["personal", "work"]},
+      accounts: %{{:claude, "work"} => %{signed_in?: false, name: nil, at: DateTime.utc_now()}}
+    })
+
+    view = page(conn, ~p"/chat/triage-pm")
+    say(view, "Triage the queue\n!login_expired", "m-2")
+    await_status(id, :ended)
+
+    wait_for(view, "#ended-#{id}-title", "Claude is not signed in on this machine")
+
+    assert has_element?(
+             view,
+             "#ended-#{id}",
+             "The work profile has no login here. Sign in to Claude"
+           )
+
+    refute has_element?(view, "#ended-#{id}", "login expired")
+  end
+
   @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
   @tag spec: "ontic.web.threads.scenario.retry_refused_profiles_folded"
   test "Retry on an allowed profile starts there with the handoff; refused profiles fold with the rule",
