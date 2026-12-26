@@ -220,6 +220,9 @@ decisions:
 - id: ontic.attention.safe_batch_triage
   priority: must
   statement: "Ontic.Pending.settle_batch/3 atomically settles multiple safe, non-irreversible pending items under one shared ledger change_id so a single Undo restores the entire batch, refusing any unsafe or irreversible kind (:hold, :conflict, :proposal, :agent_changed, :handover_step, :grade_run, :thread_move) with {:error, :unsafe_item} and writing nothing. Ontic.Attention.batch_thumbs_up/1 confirms unreviewed facts and settles local :report and :digest items under one change_id; Ontic.Attention.batch_ack/1 settles safe local ackable rows (:bw, :slack, :quota, :stuck_session, safe :note items); Ontic.Attention.batch_clear_stale/2 clears local safe items older than 3 days without confirming unreviewed facts; all three strictly refuse :draft, :tool_hold, :ask, :card, :cross_domain, :field_change, decision items, and peer rows. Inside #waiting-on-you, Home offers a <.segmented size=\"sm\"> By action | By project grouping toggle and one-click safe batch buttons ('Thumbs up all N', 'Mark N handled', and 'Clear N stale' beside #home-backlog) shown only when eligible visible items exceed one, with 1-click Undo toasts on pending-item batches. Home's open approval objects (OnticWeb.ObjectComponents.home_object/1, ask_object/1, hold_object/1, cross_domain_object/1, signoff_object/1, card_object/1, remote_object/1) show quiet project and machine attribution in By action mode and keep the action-row budget of at most one non-tertiary button and one orange irreversible action per item."
+- id: ontic.attention.approval_place
+  priority: must
+  statement: "An approval says where it comes from in its head, on this machine as on a linked one: the thread it was asked in, by title and as a link, and the machine as `<.instance_tag>`. It holds for an ask, a held call, a field change, a cross-domain message, a draft's sign-off and a proposed routine on Home (a helper's names its parent's thread). In its own thread and in the dialog of ontic.web.shell.req.quick_act the title above already names the thread, so the card names the machine alone. An mcpd card has no thread and names the machine. On a call the gate reads as a delete (`Ontic.Holds.delete?/1`: a delete outside the working folders, a remote delete or an SQL delete, held or asked in Ask me), Deny is the filled button, on the --o-safe-* tokens, and Approve or Allow once is bordered, on Home, in a thread, in the dialog and in a worker's compact hold row. The buttons keep their places."
 ```
 
 ```spec-scenarios
@@ -829,4 +832,5 @@ decisions:
     - ontic.attention.remote_approvals
     - ontic.attention.remote_home_actions
     - ontic.attention.slack_plain_preview
+    - ontic.attention.approval_place
 ```

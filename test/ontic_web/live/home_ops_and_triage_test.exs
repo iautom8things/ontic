@@ -457,6 +457,43 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
       refute has_element?(view, "#object-item-#{n1.id}-project")
     end
 
+    @tag spec: "ontic.attention.approval_place"
+    test "an approval names its thread and machine, and a delete leads with Deny",
+         %{conn: conn, project_a: project_a, agent_a: agent_a} do
+      {:ok, _pm} = Projects.Lead.ensure(:owner, project_a)
+      project_a = Projects.get_by_slug(project_a.slug, as: :owner)
+      {:ok, thread} = Ontic.Threads.create(project_a, %{title: "Clean up branches"})
+      session = session!(agent_a, %{status: :waiting, thread_id: thread.id})
+
+      row = %{agent_id: agent_a.id, session_id: session.id, project_id: project_a.id, turn: 1}
+      call = &%Ontic.Runtime.Gate.Call{tool: "Bash", command: &1, cwd: "/tmp"}
+      {:ok, delete} = Holds.open_tool(row, call.("git push -d origin old"), :remote_delete, "d-1")
+      {:ok, spend} = Holds.open_tool(row, call.("buy it"), :spending, "d-2")
+      asked = Map.merge(call.("rm -rf /srv/old"), %{input: %{}, tool_use_id: "t"})
+      {:ok, ask} = Holds.open_ask(row, asked, "r-1", ~w(allow_once deny), nil, :delete)
+
+      {:ok, view, _html} = live(conn, ~p"/")
+      render_async(view)
+
+      for {id, approve, deny} <- [
+            {"object-hold-#{delete.ref}", "#object-hold-#{delete.ref}-approve", "primary"},
+            {"object-hold-#{spend.ref}", "#object-hold-#{spend.ref}-approve", "secondary"},
+            {"object-ask-#{ask.ref}", "#object-ask-#{ask.ref}-allow-once", "primary"}
+          ] do
+        unless has_element?(view, "##{id}"),
+          do:
+            view
+            |> element("[id$='#{String.replace(id, "object-", "row-")}-open']")
+            |> render_click()
+
+        assert has_element?(view, "##{id}-thread[href='/chat/#{thread.id}']", "Clean up branches")
+        assert has_element?(view, "##{id}-instance", Ontic.Instances.name())
+        assert has_element?(view, "##{id}-deny[data-intent=#{deny}]")
+        approves = if deny == "primary", do: "secondary", else: "irreversible"
+        assert has_element?(view, approve <> "[data-intent=#{approves}]")
+      end
+    end
+
     @tag spec: "ontic.attention.safe_batch_triage"
     test "Thumbs up all N settles only safe reports/digests with 1-click Undo and never touches holds",
          %{conn: conn, project_a: project_a, agent_a: agent_a} do

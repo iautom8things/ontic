@@ -12,7 +12,8 @@ defmodule OnticWeb.ObjectComponents do
   conversations, quota-ended turns, and command routines that fail or have
   something to say. Their buttons follow the button
   table: filled orange only for Approve, "Approve and confirm N facts" and
-  Thumbs up; Deny, Retry and every other control are bordered. Their events
+  Thumbs up; Deny, Retry and every other control are bordered. On a delete
+  Deny is filled and the approval bordered. Their events
   start with `att_` and `OnticWeb.ThreadLive.Home` handles them.
 
   Decision controls draw only on the seed-only --o-safe-* tokens, so no look
@@ -48,6 +49,7 @@ defmodule OnticWeb.ObjectComponents do
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
       prefix={@entry[:prefix] || ""}
+      instance={here(@entry.hold)}
       events_to={@events_to}
     />
     """
@@ -85,6 +87,7 @@ defmodule OnticWeb.ObjectComponents do
       pick={@pick}
       name={@entry[:name]}
       preparing={@entry[:signoff_loading] == true}
+      instance={here(@entry.hold)}
       preparation_failure={@entry[:preparation_failure]}
       events_to={@events_to}
     />
@@ -97,6 +100,7 @@ defmodule OnticWeb.ObjectComponents do
       hold={@entry.hold}
       pick={@entry[:pick] || pick(@thread)}
       prefix={@entry[:prefix] || ""}
+      instance={here(@entry.hold)}
       events_to={@events_to}
     />
     """
@@ -133,6 +137,7 @@ defmodule OnticWeb.ObjectComponents do
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
       prefix={@entry[:prefix] || ""}
+      instance={here(@entry.hold)}
       events_to={@events_to}
     />
     """
@@ -210,6 +215,10 @@ defmodule OnticWeb.ObjectComponents do
   def who_name(%{name: name}), do: name
   def who_name(_thread), do: "The agent"
 
+  # This machine's name, on what waits for the owner here.
+  defp here(%Hold{status: :pending}), do: Ontic.Instances.name()
+  defp here(_settled), do: nil
+
   defp pick(%{mark: mark}), do: mark
   defp pick(_thread), do: nil
 
@@ -237,8 +246,8 @@ defmodule OnticWeb.ObjectComponents do
     default: nil,
     doc: "the Waiting on you row id of a peer's hold, whose decisions go to that peer"
 
-  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
-  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
@@ -379,6 +388,7 @@ defmodule OnticWeb.ObjectComponents do
           <.button
             id={@id <> "-deny"}
             type="button"
+            intent={deny_intent(@hold)}
             safe
             phx-target={@events_to}
             {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
@@ -415,7 +425,8 @@ defmodule OnticWeb.ObjectComponents do
           <.button
             id={@id <> "-allow-once"}
             type="button"
-            intent={:irreversible}
+            intent={approve_intent(@hold)}
+            safe
             phx-target={@events_to}
             {click(@remote, "allow_once", %{"phx-click" => "allow_once", "phx-value-hold" => @hold.id})}
             disabled={@down}
@@ -464,8 +475,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :link, :string, default: nil, doc: "where they answer it, for a card that only shows it"
   attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
   attr :remote, :string, default: nil, doc: "the row id of a peer's hold, whose answer goes there"
-  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
-  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
@@ -833,6 +844,14 @@ defmodule OnticWeb.ObjectComponents do
       if(secondaries == 2, do: "grid-cols-2", else: "grid-cols-1")
     ]
 
+  @doc "How Deny draws on a held call: filled on a delete, else bordered."
+  @spec deny_intent(Hold.t()) :: :primary | :secondary
+  def deny_intent(hold), do: if(Holds.delete?(hold), do: :primary, else: :secondary)
+
+  @doc "How the approval beside Deny draws: bordered on a delete, else the filled orange."
+  @spec approve_intent(Hold.t()) :: :secondary | :irreversible
+  def approve_intent(hold), do: if(Holds.delete?(hold), do: :secondary, else: :irreversible)
+
   # A decision button's click: its event on this machine's hold, or, on a
   # peer's (`remote`, its row id), att_remote with the decision, which Home
   # sends to that peer.
@@ -1039,8 +1058,8 @@ defmodule OnticWeb.ObjectComponents do
     default: nil,
     doc: "the Waiting on you row id of a peer's hold, whose decisions go to that peer"
 
-  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
-  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :session?, :boolean, default: true
@@ -1381,8 +1400,8 @@ defmodule OnticWeb.ObjectComponents do
     default: nil,
     doc: "the Waiting on you row id of a peer's hold, whose decisions go to that peer"
 
-  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
-  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
@@ -1433,6 +1452,7 @@ defmodule OnticWeb.ObjectComponents do
           <.button
             id={@id <> "-deny"}
             type="button"
+            intent={deny_intent(@hold)}
             safe
             phx-target={@events_to}
             {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
@@ -1444,7 +1464,8 @@ defmodule OnticWeb.ObjectComponents do
           <.button
             id={@id <> "-approve"}
             type="button"
-            intent={:irreversible}
+            intent={approve_intent(@hold)}
+            safe
             phx-target={@events_to}
             {click(@remote, "approve", %{"phx-click" => "approve", "phx-value-hold" => @hold.id})}
             disabled={@down}
@@ -1488,8 +1509,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :prefix, :string, default: ""
   attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
   attr :remote, :string, default: nil, doc: "the row id of a peer's hold, whose answer goes there"
-  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
-  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
@@ -1618,8 +1639,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :prefix, :string, default: ""
   attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
   attr :remote, :string, default: nil, doc: "the row id of a peer's hold, whose answer goes there"
-  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
-  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
@@ -2078,8 +2099,8 @@ defmodule OnticWeb.ObjectComponents do
     default: nil,
     doc: "the Waiting on you row id of a peer's draft, whose decisions go to that peer"
 
-  attr :instance, :string, default: nil, doc: "the peer it waits on, tagged in its tray"
-  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
+  attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's draft"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
@@ -2668,6 +2689,8 @@ defmodule OnticWeb.ObjectComponents do
       name={@name}
       disabled={@down}
       project={@project}
+      instance={here(@row.data.hold)}
+      thread={@row.data[:asked_in]}
       fold={@fold && @row.id}
     />
     """
@@ -2682,6 +2705,8 @@ defmodule OnticWeb.ObjectComponents do
       prefix="object-"
       down={@down}
       project={@project}
+      instance={here(@row.data.hold)}
+      thread={@row.data[:asked_in]}
       fold={@fold && @row.id}
     />
     """
@@ -2695,6 +2720,8 @@ defmodule OnticWeb.ObjectComponents do
       prefix="object-"
       down={@down}
       project={@project}
+      instance={here(@row.data.hold)}
+      thread={@row.data[:asked_in]}
       fold={@fold && @row.id}
     />
     """
@@ -2709,6 +2736,8 @@ defmodule OnticWeb.ObjectComponents do
       prefix="object-"
       down={@down}
       project={@project}
+      instance={here(@row.data.hold)}
+      thread={@row.data[:asked_in]}
       fold={@fold && @row.id}
     />
     """
@@ -2736,6 +2765,7 @@ defmodule OnticWeb.ObjectComponents do
       down={@down}
       checked={ago(@checked, @now)}
       project={@project}
+      instance={Ontic.Instances.name()}
       fold={@fold}
     />
     """
@@ -3366,6 +3396,7 @@ defmodule OnticWeb.ObjectComponents do
       <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
       <:lamp>
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.peer_place id={@id} instance={here(@data.hold)} thread={@data[:asked_in]} />
         <.lamp kind="turn">Routine</.lamp>
       </:lamp>
       <:body>
@@ -3401,6 +3432,7 @@ defmodule OnticWeb.ObjectComponents do
       <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
       <:lamp>
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.peer_place id={@id} instance={here(@data.hold)} thread={@data[:asked_in]} />
         <.lamp kind="turn">Routine</.lamp>
       </:lamp>
       <:body>
@@ -4172,7 +4204,7 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  # Where a peer's object came from: its thread, which opens here, and its machine.
+  # Where an object came from: its thread, which opens here, and its machine.
   attr :id, :string, required: true
   attr :instance, :string, required: true
   attr :thread, :map, default: nil
@@ -4223,7 +4255,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :down, :boolean, default: false
   attr :checked, :string, default: nil
   attr :instance, :string, default: nil
-  attr :thread, :map, default: nil, doc: "the peer's thread it came from"
+  attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
   attr :project, :string, default: nil
   attr :note, :string, default: nil
   attr :fold, :boolean, default: false, doc: "its title folds it back into its index row"
@@ -4726,7 +4758,7 @@ defmodule OnticWeb.ObjectComponents do
           phx-value-row={@fold}
           aria-expanded="true"
           data-row-toggle
-          class="group flex min-w-0 cursor-pointer items-start gap-1.5 text-left desk:flex-1 desk:items-center"
+          class="group flex min-w-0 cursor-pointer items-start gap-1.5 text-left desk:grow desk:basis-60 desk:items-center"
         >
           <b id={@id} class="line-clamp-2 min-w-0 break-words wrap-anywhere text-body font-semibold">
             {render_slot(@inner_block)}
@@ -4739,11 +4771,11 @@ defmodule OnticWeb.ObjectComponents do
         <b
           :if={!@fold}
           id={@id}
-          class="line-clamp-2 min-w-0 break-words wrap-anywhere text-body font-semibold desk:flex-1"
+          class="line-clamp-2 min-w-0 break-words wrap-anywhere text-body font-semibold desk:grow desk:basis-60"
         >
           {render_slot(@inner_block)}
         </b>
-        <span class="flex max-w-full flex-wrap items-center gap-2 desk:shrink-0 desk:flex-nowrap">
+        <span class="flex max-w-full flex-wrap items-center gap-2 desk:flex-nowrap">
           {render_slot(@lamp)}
         </span>
       </div>
@@ -4753,7 +4785,7 @@ defmodule OnticWeb.ObjectComponents do
 
   defp tray_stack_class,
     do:
-      "flex min-w-0 flex-1 flex-col items-start gap-1 desk:flex-row desk:items-center desk:gap-2"
+      "flex min-w-0 flex-1 flex-col items-start gap-1 desk:flex-row desk:flex-wrap desk:items-center desk:gap-x-2"
 
   @doc "An id after the words that name its thing, muted and kept whole, as in a hold's tray."
   attr :ref, :string, required: true

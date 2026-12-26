@@ -10,7 +10,15 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   use OnticWeb, :html
 
   import OnticWeb.ShellComponents, only: [badge: 1, harness_slot: 1, lamp: 1]
-  import OnticWeb.ObjectComponents, only: [command_approval: 1, ref_after: 1, who_name: 1]
+
+  import OnticWeb.ObjectComponents,
+    only: [
+      approve_intent: 1,
+      command_approval: 1,
+      deny_intent: 1,
+      ref_after: 1,
+      who_name: 1
+    ]
 
   alias Ontic.{Diagnose, Holds, Paths, Stamp}
   alias Ontic.Agents.{Icon, Presence}
@@ -395,6 +403,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         id={"#{@id_prefix}-deny-#{@hold.id}"}
         type="button"
         size="xs"
+        intent={deny_intent(@hold)}
         safe
         phx-click="deny_hold"
         phx-value-id={@hold.id}
@@ -416,7 +425,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         id={"#{@id_prefix}-approve-#{@hold.id}"}
         type="button"
         size="xs"
-        intent={:irreversible}
+        intent={approve_intent(@hold)}
+        safe
         phx-click="approve_hold"
         phx-value-id={@hold.id}
       >
@@ -434,6 +444,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         id={"#{@id_prefix}-deny-#{@hold.id}"}
         type="button"
         size="xs"
+        intent={deny_intent(@hold)}
         safe
         phx-click="deny_hold"
         phx-value-id={@hold.id}
@@ -444,7 +455,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         id={"#{@id_prefix}-approve-#{@hold.id}"}
         type="button"
         size="xs"
-        intent={:irreversible}
+        intent={approve_intent(@hold)}
+        safe
         phx-click="approve_hold"
         phx-value-id={@hold.id}
       >
@@ -1957,6 +1969,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <:actions
         :if={@direct_approve?}
         id={"ledger-hold-deny-" <> @hold.id}
+        intent={deny_intent(@hold)}
         safe
         phx-click="deny_hold"
         phx-value-id={@hold.id}
@@ -1975,7 +1988,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <:actions
         :if={@direct_approve?}
         id={"ledger-hold-approve-" <> @hold.id}
-        intent={:irreversible}
+        intent={approve_intent(@hold)}
+        safe
         phx-click="approve_hold"
         phx-value-id={@hold.id}
       >

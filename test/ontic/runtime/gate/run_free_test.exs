@@ -127,11 +127,11 @@ defmodule Ontic.Runtime.Gate.RunFreeTest do
     call = &%{tool: "Bash", input: %{"command" => &1}, tool_use_id: &2, request_id: &2}
 
     assert {:ask, %Hold{kind: :ask} = safe} = Gate.ask(call.("mix test", "req-1"), context)
-    assert safe.payload["offers"] == ~w(deny allow_once allow_session)
+    assert {safe.class, safe.payload["offers"]} == {nil, ~w(deny allow_once allow_session)}
 
     assert {:ask, %Hold{kind: :ask} = rm} =
              Gate.ask(call.("rm -rf /Users/example/dev/home/other", "req-2"), context)
 
-    assert rm.payload["offers"] == ~w(allow_once deny)
+    assert {rm.class, rm.payload["offers"]} == {:delete, ~w(allow_once deny)}
   end
 end
