@@ -411,9 +411,7 @@ defmodule Ontic.Worktrees do
   The paths among `paths` that Ontic made (ontic.worktrees.ontic_made): a
   worker's worktree it has not removed, or one a thread is bound to, which
   is either `Ontic.Jobs.WorktreeCreate`'s or itself one Ontic made. Only
-  these take a bound thread. A session's end reaps orphans by cwd
-  (`Ontic.Runtime.Reaper`), and in the owner's main checkout or a worktree
-  from their terminal that would kill their own processes.
+  these take a bound thread.
   """
   @spec ontic_made([Path.t()]) :: MapSet.t(Path.t())
   def ontic_made([]), do: MapSet.new()

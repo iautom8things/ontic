@@ -157,40 +157,21 @@ defmodule Ontic.Runtime.ReaperTest do
   end
 
   @tag spec: "ontic.runtime.session.req.end_cleanup"
-  test "macOS enforces managed_cwd and registered Ontic worktrees, sparing unrelated orphans in user repo cwds" do
-    user_repo = Ontic.TestTmp.dir!("user-repo-cwd")
-    managed_wt = Ontic.TestTmp.dir!("ontic-registered-wt")
-    managed_state = Ontic.Paths.workdir("managed-mac")
-    File.mkdir_p!(managed_state)
+  test "in a checkout only the session's own programs match, and in Ontic's folders its orphans too" do
+    checkout = Ontic.TestTmp.dir!("checkout-cwd")
+    state = Ontic.Paths.workdir("managed-mac")
+    File.mkdir_p!(state)
 
-    Ontic.TestEnv.put(Reaper, managed_worktrees: [managed_wt])
+    procs =
+      Map.new(500..502, &{&1, %{ppid: 1, pgid: &1, uid: 501, command: "/usr/bin/python3"}})
 
-    refute Reaper.managed_cwd?(user_repo)
-    assert Reaper.managed_cwd?(managed_wt)
-    assert Reaper.managed_cwd?(managed_state)
+    # 500 and 501 name no session, and 502 names this one.
+    snapshot = {procs, %{502 => "s"}, [{500, checkout}, {501, state}]}
 
-    procs = %{
-      500 => %{ppid: 1, pgid: 500, uid: 501, command: "/usr/local/bin/elixir-ls"},
-      501 => %{ppid: 1, pgid: 501, uid: 501, command: "/bin/sleep"},
-      502 => %{ppid: 1, pgid: 502, uid: 501, command: "/usr/bin/python3"}
-    }
+    pids =
+      &Enum.map(Reaper.scan_snapshot(snapshot, "s", &1, nil, :claude, :darwin), fn p -> p.pid end)
 
-    # 500 is an unrelated ppid==1 orphan in user_repo; 502 carries ONTIC_SESSION.
-    snapshot = {procs, %{502 => "ext-sess"}, [{500, user_repo}, {501, managed_wt}]}
-
-    # On macOS (:darwin), unmanaged user_repo ONLY matches by ONTIC_SESSION env (502),
-    # NEVER reaping unrelated ppid==1 orphan 500 in the user's repo!
-    assert Enum.map(
-             Reaper.scan_snapshot(snapshot, "ext-sess", user_repo, nil, :claude, :darwin),
-             & &1.pid
-           ) ==
-             [502]
-
-    # Inside a registered Ontic worktree, macOS still reaps cwd orphans (501) plus env matches (502).
-    assert Enum.map(
-             Reaper.scan_snapshot(snapshot, "ext-sess", managed_wt, nil, :claude, :darwin),
-             & &1.pid
-           ) ==
-             [501, 502]
+    assert pids.(checkout) == [502]
+    assert pids.(state) == [501, 502]
   end
 end

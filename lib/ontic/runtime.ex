@@ -1962,9 +1962,8 @@ defmodule Ontic.Runtime do
   defp thread_filter(thread_id), do: Ecto.Query.dynamic([s], s.thread_id == ^thread_id)
 
   # A session in a git worktree, a bound thread's or a worker's, starts
-  # under a lock on the path, so two keys never both take one worktree: a
-  # second live session there would let the Reaper's cwd scan kill the
-  # first one's orphans (ontic.worktrees.one_live_session).
+  # under a lock on the path, so two keys never both take one worktree and
+  # edit the same files at once (ontic.worktrees.one_live_session).
   defp start(agent, kind, version, project, plan, now, opts) do
     case in_worktree(kind, plan, opts) do
       nil ->
