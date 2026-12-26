@@ -145,8 +145,8 @@ defmodule Ontic.Stamp do
   def range(from, to, now), do: stamp(from, now) <> " to " <> stamp(to, utc(from))
 
   @doc ~S"""
-  The clock alone, "06:41", for a time listed under a heading that already
-  names its day: a thread's day divider. Anything else reads `stamp/2`.
+  The clock alone, "06:41", for a time beside one that already names its day,
+  such as when a message was read. Anything else reads `stamp/2`.
   """
   @spec clock(time()) :: String.t()
   def clock(nil), do: ""
@@ -176,6 +176,10 @@ defmodule Ontic.Stamp do
   @doc "Today's date on the display clock, for comparing a date-only field such as a deferral."
   @spec today() :: Date.t()
   def today, do: DateTime.utc_now() |> local() |> DateTime.to_date()
+
+  @doc "The day a time falls on, on the display clock."
+  @spec local_date(DateTime.t()) :: Date.t()
+  def local_date(at), do: at |> local() |> DateTime.to_date()
 
   @doc "Parses the offset-free UTC minute printed by bw history."
   @spec parse_local(String.t()) :: {:ok, DateTime.t()} | {:error, atom()}
