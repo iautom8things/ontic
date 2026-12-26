@@ -141,7 +141,7 @@ defmodule Ontic.Instances do
   @typedoc "One peer as peers.json describes it. The file holds no secret."
   @type peer :: %{
           name: String.t(),
-          ssh_target: String.t(),
+          ssh_target: String.t() | nil,
           remote_port: pos_integer(),
           ssh_key_path: String.t() | nil,
           allowed_domains: [:work | :personal],
@@ -155,7 +155,8 @@ defmodule Ontic.Instances do
 
   @doc """
   Reads the peer list at `path`: a JSON array of objects with `name`,
-  `ssh_target`, `remote_port` (default 4849), `ssh_key_path`,
+  `ssh_target` (none needed when `enabled` is false), `remote_port` (default
+  4849), `ssh_key_path`,
   `allowed_domains` (work, personal or both), `enabled` (default true) and
   `may_call_here` (default true, `may_call_here?/1`). A missing file is no
   peers. An entry with a bad field, a name that repeats, or this machine's
@@ -222,11 +223,11 @@ defmodule Ontic.Instances do
 
   defp parse_peer(entry) when is_map(entry) do
     with {:ok, name} <- peer_name(entry["name"]),
-         {:ok, target} <- ssh_target(entry["ssh_target"]),
          {:ok, port} <- remote_port(Map.get(entry, "remote_port", 4849)),
          {:ok, key_path} <- key_path(entry["ssh_key_path"]),
          {:ok, domains} <- allowed_domains(entry["allowed_domains"]),
          {:ok, enabled} <- flag("enabled", Map.get(entry, "enabled", true)),
+         {:ok, target} <- ssh_target(entry["ssh_target"], enabled),
          {:ok, may_call_here} <- flag("may_call_here", Map.get(entry, "may_call_here", true)) do
       {:ok,
        %{
@@ -251,8 +252,13 @@ defmodule Ontic.Instances do
 
   defp peer_name(_name), do: {:error, "needs a name"}
 
-  defp ssh_target(target) when is_binary(target) and target != "", do: {:ok, target}
-  defp ssh_target(_target), do: {:error, "needs an ssh_target"}
+  # ssh would take a leading dash for an option.
+  defp ssh_target("-" <> _option, _enabled),
+    do: {:error, "needs an ssh_target with no leading dash"}
+
+  defp ssh_target(target, _enabled) when is_binary(target) and target != "", do: {:ok, target}
+  defp ssh_target(nil, false), do: {:ok, nil}
+  defp ssh_target(_target, _enabled), do: {:error, "needs an ssh_target"}
 
   defp remote_port(port) when is_integer(port) and port in 1..65_535, do: {:ok, port}
   defp remote_port(_port), do: {:error, "needs a remote_port from 1 to 65535"}

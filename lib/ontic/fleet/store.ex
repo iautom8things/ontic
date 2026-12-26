@@ -29,7 +29,7 @@ defmodule Ontic.Fleet.Store do
   @typedoc "One configured peer as the pages read it."
   @type peer :: %{
           required(:name) => String.t(),
-          required(:ssh_target) => String.t(),
+          required(:ssh_target) => String.t() | nil,
           required(:remote_port) => pos_integer(),
           required(:ssh_key_path) => String.t() | nil,
           required(:allowed_domains) => [:work | :personal],

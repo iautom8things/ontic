@@ -22,8 +22,9 @@ defmodule OnticWeb.InstancesLive do
 
   Everything shown comes from `Ontic.HostCatalog`'s snapshot, the mcpd
   poller's table, the canary cache, agent-usage's cached limits and the
-  peers' snapshots, so the page reads no host file and writes none; a fix
-  is a command to copy. Profile settings live in `Ontic.Domains`.
+  peers' snapshots. Link a machine opens
+  `OnticWeb.InstancesLive.LinkSheet`, which writes the link's files.
+  Profile settings live in `Ontic.Domains`.
   """
   use OnticWeb, :live_view
 
@@ -44,7 +45,7 @@ defmodule OnticWeb.InstancesLive do
     Workers
   }
 
-  alias Ontic.Fleet.{Manager, Outbox, Peer, Remote, RemoteNotify, Store}
+  alias Ontic.Fleet.{Links, Manager, Outbox, Peer, Remote, RemoteNotify, Store}
   alias Ontic.Flows.Run
   alias Ontic.Mcpd.Poller
   alias OnticWeb.UpdateComponents
@@ -70,6 +71,7 @@ defmodule OnticWeb.InstancesLive do
         tab: "machines",
         item: nil,
         problem: nil,
+        link: nil,
         limits: nil,
         confirm: nil,
         ctx: nil,
@@ -340,6 +342,17 @@ defmodule OnticWeb.InstancesLive do
      socket
      |> assign(problem: nil, peers: Store.list())
      |> put_flash(:info, "Trying #{name} again.")}
+  end
+
+  # The owner's links to other machines (ontic.platform.peer_links).
+  def handle_event("link-machine", params, socket),
+    do: {:noreply, assign(socket, link: %{name: params["name"]}, problem: nil)}
+
+  def handle_event("undo-unlink", %{"name" => name}, socket) do
+    case Links.restore(name) do
+      :ok -> {:noreply, socket |> clear_flash() |> assign(peers: Store.list())}
+      {:error, text} -> {:noreply, put_flash(socket, :error, text)}
+    end
   end
 
   def handle_event("filter", %{"q" => q}, socket), do: {:noreply, assign(socket, :q, q)}
@@ -632,6 +645,31 @@ defmodule OnticWeb.InstancesLive do
   def handle_info({:machine_update, status}, socket),
     do: {:noreply, assign(socket, :machine_update, status)}
 
+  def handle_info({:machine_link, :closed}, socket), do: {:noreply, assign(socket, :link, nil)}
+
+  # A new link still needs its SSH key let in, so the sheet stays and shows how.
+  def handle_info({:machine_link, {:saved, name}}, %{assigns: %{link: link}} = socket) do
+    step? = link != nil and link.name == nil and match?(%{enabled: true}, Store.get(name))
+
+    {:noreply,
+     socket
+     |> assign(link: if(step?, do: %{name: name}), peers: Store.list())
+     |> put_flash(:info, "The link to #{name} is saved.")
+     |> push_patch(to: tab_path("machines"))}
+  end
+
+  def handle_info({:machine_link, {:removed, name}}, socket) do
+    {:noreply,
+     socket
+     |> assign(link: nil, peers: Store.list())
+     |> put_flash(:info, %{
+       text: "Unlinked #{name}.",
+       undo: "undo-unlink",
+       undo_value: %{name: name}
+     })
+     |> push_patch(to: tab_path("machines"))}
+  end
+
   def handle_info({:fleet_changed, _name, _kind}, socket) do
     socket = assign(socket, :peers, Store.list())
 
@@ -820,7 +858,15 @@ defmodule OnticWeb.InstancesLive do
           outbox={@outbox}
           remote_watches={@remote_watches}
           item={@item}
+          linking?={@link != nil}
           problem={@problem}
+        />
+        <.live_component
+          :if={@link}
+          module={OnticWeb.InstancesLive.LinkSheet}
+          id="link-sheet-component"
+          name={@link.name}
+          local_name={@instance.name}
         />
         <.profiles
           :if={
