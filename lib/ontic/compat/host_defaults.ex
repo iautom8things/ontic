@@ -49,6 +49,8 @@ defmodule Ontic.Compat.HostDefaults do
   def registry, do: value(:registry, "ontic")
   def diagnose, do: value(:diagnose, "src/ontic")
   def boards, do: value(:boards, [])
+  # The private git repository that says which machine leads a project, or nil.
+  def lead_records, do: value(:lead_records, nil)
   def shim_dir, do: value(:shim_dir, ".local/bin")
   def shim(name), do: "#{shim_dir()}/#{name}"
 

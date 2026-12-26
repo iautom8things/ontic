@@ -455,8 +455,10 @@ defmodule Ontic.Projects.Lead do
 
   defp default_skills(_project), do: []
 
-  defp lead(%Project{lead_agent_id: id}) when is_binary(id), do: Agents.get(id)
-  defp lead(_project), do: nil
+  @doc "The project's lead agent, or nil."
+  @spec lead(Project.t()) :: Agent.t() | nil
+  def lead(%Project{lead_agent_id: id}) when is_binary(id), do: Agents.get(id)
+  def lead(_project), do: nil
 
   defp reload(%Project{id: id}), do: Repo.get!(Project, id)
   defp reload(id) when is_binary(id), do: Repo.get!(Project, id)

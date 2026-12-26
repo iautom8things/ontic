@@ -24,6 +24,7 @@ install on Postgres can [move to SQLite](docs/updates-rollback.md#move-from-post
 
 Read the [platform matrix](docs/platform-matrix.md) and
 [native CLI guide](docs/native-harnesses.md) before choosing a model.
+[One lead](docs/one-lead.md) is for a project on several machines.
 [Worktrees](docs/worktrees.md) says where workers run and what puts their
 folders away. [Command routines](docs/command-routines.md) run your scripts on a
 schedule.

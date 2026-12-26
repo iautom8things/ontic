@@ -6,6 +6,8 @@ defmodule Ontic.TestHostDefaults do
   def default_seed_set, do: :home
   def work_owners, do: ["northwind"]
 
+  def lead_records, do: nil
+
   def boards do
     [{"dev/home/ontic", :personal}, {"dev/work/birch", :work}, {"dev/work/cedar", :work}]
   end

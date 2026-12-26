@@ -61,7 +61,7 @@ defmodule OnticWeb.ProjectLive do
 
   alias Ontic.Bw.{Boards, Workbench}
   alias Ontic.Fleet.Remote
-  alias Ontic.Projects.{Lead, Project}
+  alias Ontic.Projects.{Lead, LeadRecord, Project}
   alias Ontic.Ontology.Resolver
   alias Ontic.Repos.Domain
 
@@ -94,7 +94,10 @@ defmodule OnticWeb.ProjectLive do
         ctx: nil,
         author_sheet: nil,
         autonomy_error: nil,
-        archive_toast: nil
+        archive_toast: nil,
+        lead_place: :off,
+        lead_error: nil,
+        lead_moving?: false
       )
 
     mount_action(socket.assigns.live_action, params, socket)
@@ -156,8 +159,17 @@ defmodule OnticWeb.ProjectLive do
         {:ok, form(socket, project)}
 
       project ->
+        socket = assign(socket, lead_place: LeadRecord.place(project))
+
         if connected?(socket) do
           Phoenix.PubSub.subscribe(Ontic.PubSub, "project:#{project.id}")
+          Phoenix.PubSub.subscribe(Ontic.PubSub, LeadRecord.topic())
+          # A record another machine changed comes back as :lead_records.
+          socket =
+            if socket.assigns.lead_place == :off,
+              do: socket,
+              else: start_async(socket, :lead_records, &LeadRecord.refresh/0)
+
           Phoenix.PubSub.subscribe(Ontic.PubSub, "bw:tickets")
           Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.PrWatcher.topic())
 
@@ -1819,6 +1831,27 @@ defmodule OnticWeb.ProjectLive do
     end
   end
 
+  def handle_event("move-lead", _params, %{assigns: %{project: project}} = socket) do
+    seen =
+      case socket.assigns.lead_place do
+        {_where, record} -> record.move
+        _none -> nil
+      end
+
+    address = %URI{
+      scheme: socket.host_uri.scheme,
+      host: socket.host_uri.host,
+      port: socket.host_uri.port
+    }
+
+    {:noreply,
+     socket
+     |> assign(lead_moving?: true, lead_error: nil)
+     |> start_async(:move_lead, fn ->
+       LeadRecord.move(project, seen, URI.to_string(address))
+     end)}
+  end
+
   def handle_event("pin-toggle", _params, socket),
     do: {:noreply, pin(socket, not socket.assigns.project.rail_pinned, :toast)}
 
@@ -2807,6 +2840,29 @@ defmodule OnticWeb.ProjectLive do
   def handle_async(key, _result, socket) when key in [:downloads, :bw_check],
     do: {:noreply, socket}
 
+  def handle_async(:lead_records, _result, socket), do: {:noreply, socket}
+
+  def handle_async(:move_lead, result, socket) do
+    project = Projects.get(socket.assigns.project.id, as: :owner)
+
+    error =
+      case result do
+        {:ok, :ok} -> nil
+        {:ok, {:error, :changed}} -> "Another machine took the lead first. Nothing changed here."
+        {:ok, {:error, :offline}} -> "Ontic cannot reach the lead record. Nothing changed."
+        _failed -> "The lead did not move. Nothing changed."
+      end
+
+    {:noreply,
+     assign(socket,
+       project: project,
+       lead: lead(project),
+       lead_place: LeadRecord.place(project),
+       lead_moving?: false,
+       lead_error: error
+     )}
+  end
+
   def handle_async(:remote_project, {:ok, {:ok, %{} = project}}, socket),
     do: {:noreply, assign(socket, remote: {:ok, project})}
 
@@ -2979,6 +3035,9 @@ defmodule OnticWeb.ProjectLive do
 
   def handle_info({:domain_focus_changed, focus}, %{assigns: %{live_action: :index}} = socket),
     do: {:noreply, socket |> assign(domain: focus_domain(focus)) |> assign_index_view()}
+
+  def handle_info(:lead_records, %{assigns: %{project: %Project{} = project}} = socket),
+    do: {:noreply, assign(socket, lead_place: LeadRecord.place(project))}
 
   def handle_info(:fleet_refreshed, %{assigns: %{live_action: :index}} = socket),
     do: {:noreply, assign(socket, peer_projects: Remote.projects())}
@@ -4079,6 +4138,12 @@ defmodule OnticWeb.ProjectLive do
             <.stats_row stats={@stats} base={"/projects/" <> @project.slug} />
           </details>
         </.project_head>
+        <.lead_place
+          :if={is_nil(@project.archived_at)}
+          place={@lead_place}
+          error={@lead_error}
+          moving={@lead_moving?}
+        />
         <.upload_list upload={@uploads.transcript} refused={@refused} />
         <.project_threads
           :if={@lead && @tab == "overview" && not @loading?}

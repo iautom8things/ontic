@@ -10,6 +10,7 @@ defmodule OnticWeb.ProjectLiveTest do
   alias Ontic.{Agents, Archive, Domains, Handover, Ontology, Paths, Pending, Projects, Repo}
   alias Ontic.Ledger.Change
   alias Ontic.Ontology.{Fact, Node, Source}
+  alias Ontic.Projects.LeadRecord
   alias Ontic.Sessions.Session
   alias OnticWeb.{FactComponents, Nav, ProjectComponents, ProjectLive}
   alias OnticWeb.ProjectLive.{Facts, Form}
@@ -50,6 +51,83 @@ defmodule OnticWeb.ProjectLiveTest do
 
     {:ok, work, _} = live(conn, ~p"/projects/triage/edit")
     refute has_element?(work, "#project-work-profiles")
+  end
+
+  @tag spec: "ontic.web.project.req.lead_place"
+  test "Move lead here makes this machine the lead, and another machine's move shows its name", %{
+    conn: conn
+  } do
+    hub = Path.join(Ontic.TestTmp.dir!("lead-hub"), "hub.git")
+    {_, 0} = System.cmd("git", ["init", "--quiet", "--bare", hub])
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Led #{u}", domain: :work, repo_key: "owner/led-#{u}"})
+
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    refute has_element?(view, "#lead-place")
+
+    Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
+    Ontic.TestEnv.put(:host_file, %{lead_records: hub})
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    render_async(view)
+    assert has_element?(view, "#lead-place", "No machine is set as this project's lead yet.")
+
+    view |> element("#move-lead") |> render_click()
+    render_async(view, 5_000)
+    assert has_element?(view, "#lead-place", "Led on this machine since")
+    refute has_element?(view, "#move-lead")
+
+    # Another machine moves it: a child commit with that machine's id.
+    {_, record} = LeadRecord.place(Projects.get(project.id, as: :owner))
+
+    lead =
+      Jason.encode!(%{
+        move: "m2",
+        id: "x",
+        machine: "cedar",
+        at: record.at,
+        url: "http://localhost:4858/chat/led-pm"
+      })
+
+    repo = Path.join(Paths.state_dir(), "lead-records.git")
+    file = Path.join(Paths.state_dir(), "lead.json")
+    File.write!(file, lead)
+
+    git = fn args ->
+      "git"
+      |> System.cmd([
+        "--git-dir",
+        repo,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com" | args
+      ])
+      |> elem(0)
+      |> String.trim()
+    end
+
+    blob = git.(["hash-object", "-w", file])
+    index = [env: [{"GIT_INDEX_FILE", file <> ".index"}]]
+
+    {_, 0} =
+      System.cmd(
+        "git",
+        ["--git-dir", repo, "update-index", "--add", "--cacheinfo", "100644,#{blob},lead.json"],
+        index
+      )
+
+    {tree, 0} = System.cmd("git", ["--git-dir", repo, "write-tree"], index)
+    sha = git.(["commit-tree", String.trim(tree), "-p", record.sha, "-m", "move"])
+    git.(["push", "--quiet", hub, "#{sha}:refs/heads/lead/#{project.repo_key}"])
+
+    :ok = LeadRecord.refresh()
+    assert has_element?(view, "#lead-place", "Led on cedar.")
+    assert has_element?(view, "#lead-place", "does not know about it")
+    assert has_element?(view, "#lead-chat-elsewhere[href='http://localhost:4858/chat/led-pm']")
+    assert has_element?(view, "#move-lead", "Move lead here")
+    assert has_element?(view, "#new-thread")
   end
 
   ## Fixtures

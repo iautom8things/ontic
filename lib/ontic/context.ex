@@ -26,7 +26,7 @@ defmodule Ontic.Context do
   alias Ontic.Agents.Agent
   alias Ontic.Context.{Checkpoint, Handoff, Since, Snapshot}
   alias Ontic.Ontology.Node
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{LeadRecord, Project}
   alias Ontic.Runtime.Records
   alias Ontic.Sessions.Session
 
@@ -255,7 +255,21 @@ defmodule Ontic.Context do
       "# #{project.name}",
       "Kind: #{project.kind}. Domain: #{project.domain}. Lead: #{(lead && lead.name) || "none"}.",
       "Shared folder: #{Paths.shared_dir(project.slug)}. Documents for this project's other agents go there."
-    ] ++ repo_lines(project, domain, worktree)
+    ] ++ led_elsewhere(project) ++ repo_lines(project, domain, worktree)
+  end
+
+  defp led_elsewhere(project) do
+    case LeadRecord.place(project) do
+      {:elsewhere, record} ->
+        [
+          "Led on #{record.machine}, not here. Plan nothing and start no work on your own. " <>
+            "When the owner asks for work here, do it, and say that the lead on " <>
+            "#{record.machine} does not know about it."
+        ]
+
+      _here_or_unknown ->
+        []
+    end
   end
 
   @doc false
