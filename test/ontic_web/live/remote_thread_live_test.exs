@@ -347,30 +347,6 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute render(view) =~ "Running mix test"
   end
 
-  @tag spec: ["ontic.web.threads.req.permission_toggle", "ontic.web.threads.req.remote_thread"]
-  test "the peer's permission lock and reason reach desktop and phone", %{conn: conn} do
-    reason = "Codex requires Ask me on the other Mac."
-
-    locked =
-      update_in(
-        page()["thread"],
-        &Map.merge(&1, %{"permission_locked" => true, "permission_lock_reason" => reason})
-      )
-
-    annex!(locked)
-    {view, _stream} = open!(conn)
-    view |> element("#thread-info") |> render_click()
-
-    for id <- ["permission-switch", "permission-switch-phone"] do
-      assert has_element?(view, "##{id}[disabled] .hero-lock-closed-micro")
-      assert has_element?(view, "##{id}-reason", reason)
-    end
-
-    render_click(view, "pick_permission", %{"permission" => "run_free"})
-    render_async(view)
-    refute_received {:posted, _, _}
-  end
-
   @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.attention.remote_approvals"]
   test "the Triage PM's ask on annex stands in its thread, and Allow once goes to annex", %{
     conn: conn

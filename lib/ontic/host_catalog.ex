@@ -234,13 +234,12 @@ defmodule Ontic.HostCatalog do
     configured = Enum.filter(names, &match?({:ok, _}, Profiles.fetch(harness, &1)))
     usable = Enum.reject(configured, &signed_out?(snapshot, harness, &1))
     ready = installed and usable != []
-    modes = if Profiles.native_policy?(harness), do: [:ask], else: [:ask, :run_free]
 
     %{
       installed: installed,
       account: account_word(configured, usable, snapshot, harness),
       ready: ready,
-      modes: if(ready, do: modes, else: [])
+      modes: if(ready, do: [:ask, :run_free], else: [])
     }
   end
 

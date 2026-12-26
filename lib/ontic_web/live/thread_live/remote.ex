@@ -184,13 +184,6 @@ defmodule OnticWeb.ThreadLive.Remote do
   def thread_json(%Thread{} = thread, session) do
     runs = thread.runs || %{}
     permission = permission(thread)
-    fixed = Runtime.Session.fixed_permission(session && session.id, runs[:harness])
-    locked = not is_nil(fixed)
-
-    free =
-      if session && session.status != :ended,
-        do: fixed == :run_free,
-        else: permission == "run_free"
 
     %{
       "slug" => thread.slug,
@@ -204,17 +197,15 @@ defmodule OnticWeb.ThreadLive.Remote do
       "profile" => runs[:profile],
       "domain" => runs[:domain] && to_string(runs[:domain]),
       "permission" => permission,
-      "permission_locked" => locked,
-      "permission_lock_reason" => if(locked, do: ThreadComponents.permission_lock_reason(free)),
       "cwd" => Thread.cwd(thread, session)
     }
   end
 
   defp permission(%Thread{version: %{permission: _} = version}),
-    do: to_string(ThreadComponents.displayed_permission(version))
+    do: to_string(version.permission)
 
   defp permission(%Thread{runs: %{permission: _} = runs}),
-    do: to_string(ThreadComponents.displayed_permission(runs))
+    do: to_string(runs.permission)
 
   defp permission(_thread), do: nil
 
@@ -563,8 +554,6 @@ defmodule OnticWeb.ThreadLive.Remote do
         domain: atom(json["domain"], [:work, :personal])
       },
       permission: atom(json["permission"], [:ask, :run_free]),
-      permission_locked: json["permission_locked"] == true,
-      permission_lock_reason: json["permission_lock_reason"],
       cwd: cwd(json["cwd"]),
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
     }
@@ -684,13 +673,6 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: {:noreply, action(socket, :cancel, %{"message_id" => mid})}
 
   def handle_event("stop", _params, socket), do: {:noreply, action(socket, :stop, %{})}
-
-  def handle_event(
-        "pick_permission",
-        _params,
-        %{assigns: %{remote: %{thread: %{permission_locked: true}}}} = socket
-      ),
-      do: {:noreply, socket}
 
   def handle_event("pick_permission", %{"permission" => value}, socket)
       when value in ~w(run_free ask) do
@@ -1209,8 +1191,6 @@ defmodule OnticWeb.ThreadLive.Remote do
         :if={@permission?}
         id="permission-switch"
         thread={%{version: %{permission: @remote.thread.permission}}}
-        locked={@remote.thread[:permission_locked] == true}
-        lock_reason={@remote.thread[:permission_lock_reason]}
         mode={@remote.mode}
         class="max-desk:hidden"
       />
@@ -1279,8 +1259,6 @@ defmodule OnticWeb.ThreadLive.Remote do
         :if={@permission?}
         id="permission-switch-phone"
         thread={%{version: %{permission: @remote.thread.permission}}}
-        locked={@remote.thread[:permission_locked] == true}
-        lock_reason={@remote.thread[:permission_lock_reason]}
         mode={@remote.mode}
         help
         class="desk:hidden"

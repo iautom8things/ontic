@@ -115,7 +115,7 @@ defmodule OnticWeb.DiagnoseTest do
     wait(fn -> :sys.get_state(thread.pid).socket.assigns.loading_history == nil end)
 
     assert render_click(thread, "pick_permission", %{"permission" => "ask"}) =~
-             "Diagnose always starts with Run free."
+             "Diagnose is not running."
 
     assert Agents.get(Diagnose.slug()).version == agent.version
   end

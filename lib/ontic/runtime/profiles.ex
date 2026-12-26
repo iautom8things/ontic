@@ -18,7 +18,7 @@ defmodule Ontic.Runtime.Profiles do
   alias Ontic.Runtime.Profiles.{Native, Registry}
   def native?, do: Ontic.Instances.starter?() and not Keyword.has_key?(config(), :root)
 
-  @doc "Starter Codex always requires sandbox verification, including named profiles."
+  @doc "Starter Codex runs Ontic's own hook, and in Ask its sandbox, including named profiles."
   def native_policy?(:codex), do: Ontic.Instances.starter?()
   def native_policy?(_harness), do: native?()
 

@@ -42,7 +42,7 @@ defmodule Ontic.Runtime.Profiles.Native do
 
   def public(report), do: Map.drop(report, [:identity, :executable])
 
-  def supports?(:codex, mode), do: mode in [nil, :ask]
+  def supports?(:codex, mode), do: mode in [nil, :ask, :run_free]
 
   def supports?(harness, :run_free) when harness in [:claude, :grok, :antigravity] do
     with %{ready: true, version: version, modes: [:run_free]} <- report(harness) do
@@ -118,7 +118,7 @@ defmodule Ontic.Runtime.Profiles.Native do
             hook: hook,
             sandbox: sandbox,
             ready: ready,
-            modes: if(ready, do: [:ask], else: [])
+            modes: if(ready, do: [:ask, :run_free], else: [])
         }
 
       _ ->

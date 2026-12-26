@@ -57,7 +57,7 @@ defmodule OnticWeb.ThreadSwitchTest do
     do: view |> element("#composer-effort-picker-menu [data-value='#{level}']") |> render_click()
 
   @tag spec: ["ontic.web.threads.req.permission_toggle", "ontic.web.threads.req.composer_switch"]
-  test "starter Codex requires Ask before switching, locks permission toggles, and rejects incompatible harnesses",
+  test "starter Codex keeps Run free on a switch and takes either permission, and incompatible harnesses are refused",
        %{conn: conn} do
     %{agent: agent} = env_pm!()
     {:ok, _} = Agents.update(:owner, agent, %{permission: :run_free}, agent.version)
@@ -68,21 +68,15 @@ defmodule OnticWeb.ThreadSwitchTest do
     )
 
     view = page(conn, ~p"/chat/env-pm")
-    before = version()
+    pick_model(view, "codex:personal:gpt-6.3-astra")
+    assert %{permission: :run_free, harness: :codex} = version()
     assert has_element?(view, "#permission-switch[aria-checked=true]:not([disabled])")
-    pick_model(view, "codex:personal:gpt-6.3-astra")
-    assert has_element?(view, "#composer-refusal", "permission")
-    assert version() == before
-
     view |> element("#permission-switch") |> render_click()
-    pick_model(view, "codex:personal:gpt-6.3-astra")
-    assert %{permission: :ask, harness: :codex} = saved = version()
-    assert has_element?(view, "#permission-switch[disabled][aria-checked=false]")
+    assert %{permission: :ask, harness: :codex} = version()
     view |> element("#thread-info") |> render_click()
-    assert has_element?(view, "#permission-switch-phone[disabled][aria-checked=false]")
-    assert has_element?(view, "#permission-switch-reason", "requires Ask")
-    render_click(view, "pick_permission", %{"permission" => "run_free"})
-    assert version() == saved
+    view |> element("#permission-switch-phone[aria-checked=false]") |> render_click()
+    assert %{permission: :run_free, harness: :codex} = version()
+    assert :ok = Runtime.Launch.check_native(version())
 
     Ontic.TestEnv.put(Runtime.Profiles, check_installed: true)
 

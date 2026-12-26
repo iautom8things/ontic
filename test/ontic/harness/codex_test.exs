@@ -240,6 +240,21 @@ defmodule Ontic.Harness.CodexTest do
   defp on_thread(record, _thread), do: record
 
   @tag spec: "ontic.harness.codex.write_fence"
+  test "the gate answers a native request in Run free, and Ask me sends it to the owner" do
+    params = %{itemId: "call", threadId: "t", turnId: "turn", command: "date", cwd: "/tmp"}
+    msg = line(%{id: 7, method: "item/commandExecution/requestApproval", params: params})
+
+    for mode <- [:run_free, :gate_answered] do
+      state = %{ready() | native?: true, mode: mode}
+      assert {[], [answer], _} = Codex.handle_line(msg, state)
+      assert [%{"id" => 7, "result" => %{"decision" => "accept"}}] = decode(answer)
+    end
+
+    assert {[approval_requested: _], [], _} =
+             Codex.handle_line(msg, %{ready() | native?: true, mode: :ask})
+  end
+
+  @tag spec: "ontic.harness.codex.write_fence"
   test "native MCP items from another server end the session, and native handshake stops without a trusted hook" do
     state = %{ready() | native?: true}
 

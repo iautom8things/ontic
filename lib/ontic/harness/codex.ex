@@ -335,10 +335,7 @@ defmodule Ontic.Harness.Codex do
     }
   end
 
-  defp policy(%{native?: true, mode: :run_free}),
-    do: %{"approvalPolicy" => "never", "sandbox" => "danger-full-access"}
-
-  defp policy(%{native?: true}) do
+  defp policy(%{native?: true, mode: :ask}) do
     %{
       "approvalPolicy" => "on-request",
       "approvalsReviewer" => "user",
@@ -1800,8 +1797,7 @@ defmodule Ontic.Harness.Codex do
       state.native? and foreign?(call.server, state) ->
         native_failure(state, "Codex requested an external MCP tool.")
 
-      foreign?(call.server, state) or
-          (not state.native? and state.mode in [:gate_answered, :run_free]) ->
+      foreign?(call.server, state) or state.mode in [:gate_answered, :run_free] ->
         verdict = if gate_answer(call, state) == :allow, do: "accept", else: "decline"
         {[], [answer_line(call, verdict)], state}
 
@@ -2159,7 +2155,23 @@ defmodule Ontic.Harness.Codex do
     }
     |> put_present("effort", Map.get(state, :effort))
     |> put_present("serviceTier", Map.get(state, :service_tier))
+    |> Map.merge(turn_policy(state))
   end
+
+  # A pick of Run free or Ask me on a live session moves the sandbox with the next turn.
+  defp turn_policy(%{native?: true, mode: mode}) do
+    sandbox =
+      if mode == :ask,
+        do: %{"type" => "workspaceWrite", "networkAccess" => false, "writableRoots" => []},
+        else: %{"type" => "dangerFullAccess"}
+
+    %{native?: true, mode: mode}
+    |> policy()
+    |> Map.delete("sandbox")
+    |> Map.put("sandboxPolicy", sandbox)
+  end
+
+  defp turn_policy(_state), do: %{}
 
   # A leading skill and each skill named mid-sentence go as `$name` in the
   # text and one skill item each (ontic.harness.codex.req.skill_mentions).

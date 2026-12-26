@@ -531,22 +531,22 @@ defmodule OnticWeb.AgentLive do
         else: socket
 
     if Map.has_key?(attrs, :harness) and not allowed?(draft),
-      do: policy_refusal(socket, "permission", draft.harness),
+      do: policy_refusal(socket, "permission"),
       else: socket
   end
 
   defp change(socket, attrs, card), do: save(socket, attrs, card)
 
   defp move_harness(socket, current, attrs) do
-    if socket.assigns.live_action == :show and Runtime.Profiles.native_policy?(attrs.harness) do
-      permission = if attrs.harness == :codex, do: :ask, else: :run_free
-      target = Map.put(attrs, :permission, permission)
+    if socket.assigns.live_action == :show and attrs.harness != :codex and
+         Runtime.Profiles.native_policy?(attrs.harness) do
+      target = Map.put(attrs, :permission, :run_free)
 
       cond do
         not allowed?(target) ->
-          policy_refusal(socket, "runs-on", attrs.harness)
+          policy_refusal(socket, "runs-on")
 
-        permission == :run_free and current.permission != :run_free ->
+        current.permission != :run_free ->
           assign(socket, pending_switch: target, refusal: nil)
 
         true ->
@@ -567,7 +567,7 @@ defmodule OnticWeb.AgentLive do
         refuse(socket, "history", {:no_version, k})
 
       not allowed?(target) ->
-        policy_refusal(socket, "history", target.harness)
+        policy_refusal(socket, "history")
 
       not confirmed? and Runtime.Profiles.native_policy?(target.harness) and
         current.permission == :ask and
@@ -584,13 +584,12 @@ defmodule OnticWeb.AgentLive do
     Runtime.Profiles.supports?(harness, permission)
   end
 
-  defp policy_refusal(socket, card, harness) do
-    text =
-      if harness == :codex,
-        do: "Codex requires Ask me.",
-        else: "This harness needs Run free and a verified opt-in on this Mac."
-
-    refuse(socket, card, {:refused, text})
+  defp policy_refusal(socket, card) do
+    refuse(
+      socket,
+      card,
+      {:refused, "This harness needs Run free and a verified opt-in on this Mac."}
+    )
   end
 
   # A chat agent's live session takes a permission once it saved as a new
@@ -611,15 +610,9 @@ defmodule OnticWeb.AgentLive do
        )
        when n != before do
     with id when is_binary(id) <- Runtime.lookup({:chat, agent.id}),
-         {:error, :unsupported_native_policy} <- Runtime.Session.set_permission(id, permission) do
-      refuse(
-        socket,
-        "permission",
-        {:refused, "Saved. The current session keeps its fixed permission."}
-      )
-    else
-      _ -> socket
-    end
+         do: Runtime.Session.set_permission(id, permission)
+
+    socket
   end
 
   defp live_permission(socket, _before, _permission), do: socket
@@ -640,7 +633,7 @@ defmodule OnticWeb.AgentLive do
       Agents.update(@actor, agent, attrs, agent.version)
       |> saved(socket, card, fn n -> "Saved as v#{n}." end)
     else
-      policy_refusal(socket, card, target.harness)
+      policy_refusal(socket, card)
     end
   end
 
@@ -1031,7 +1024,7 @@ defmodule OnticWeb.AgentLive do
     target = %{definition(socket) | permission: permission}
 
     if not allowed?(target) do
-      {:noreply, policy_refusal(socket, "permission", target.harness)}
+      {:noreply, policy_refusal(socket, "permission")}
     else
       before = socket.assigns[:version]
 
@@ -1301,7 +1294,7 @@ defmodule OnticWeb.AgentLive do
     draft = socket.assigns.draft
 
     cond do
-      not allowed?(draft) -> {:noreply, policy_refusal(socket, "permission", draft.harness)}
+      not allowed?(draft) -> {:noreply, policy_refusal(socket, "permission")}
       draft.new_project? -> {:noreply, create_with_project(socket, draft)}
       true -> create_agent(socket, draft)
     end

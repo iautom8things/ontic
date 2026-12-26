@@ -161,21 +161,8 @@ defmodule Ontic.Runtime.Session do
     :exit, _ -> nil
   end
 
-  @doc "Returns a session's fixed permission mode when explicitly pinned, else falls back to the harness policy when idle."
-  @spec fixed_permission(String.t() | nil, atom() | nil) :: :ask | :run_free | nil
-  def fixed_permission(session_id, harness \\ nil) do
-    case Ontic.Runtime.Gate.Rows.get(session_id) do
-      %{fixed_permission: mode} when mode in [:ask, :run_free] -> mode
-      %{} -> nil
-      nil -> if Ontic.Runtime.Profiles.native_policy?(harness), do: :ask
-    end
-  end
-
-  def ask_only?(session_id), do: fixed_permission(session_id) == :ask
-
   @doc """
-  Native sessions reject changes with `{:error, :unsupported_native_policy}`.
-  The owner's permission pick for a live legacy session `session_id`
+  The owner's permission pick for live session `session_id`
   (ontic.runtime.floor.live_permission), with no restart and no turn lost:
   Ask me drops it to ask-first, and Run free takes an ask-first session to
   gate-answered, where Ontic answers each request from the gate and the
@@ -183,8 +170,7 @@ defmodule Ontic.Runtime.Session do
   session's mode after the pick, or `{:error, :not_live}`.
   """
   @spec set_permission(String.t(), :run_free | :ask) ::
-          {:ok, :run_free | :ask | :gate_answered}
-          | {:error, :not_live | :unsupported_native_policy}
+          {:ok, :run_free | :ask | :gate_answered} | {:error, :not_live}
   def set_permission(session_id, permission) when permission in [:run_free, :ask] do
     case Ontic.Runtime.whereis(session_id) do
       nil -> {:error, :not_live}

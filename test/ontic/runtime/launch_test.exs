@@ -155,10 +155,32 @@ defmodule Ontic.Runtime.LaunchTest do
       assert {_, [], %{phase: :failed}} = Codex.handle_line(reply.(thread, unsafe), state)
     end
 
-    for override <- [%{permission: :run_free}, %{mcpd_mounts: ["external"]}] do
-      assert {:error, :unsupported_native_policy} =
-               Launch.build(Map.merge(version, override), session(), project())
-    end
+    assert {:error, :unsupported_native_policy} =
+             Launch.build(Map.put(version, :mcpd_mounts, ["external"]), session(), project())
+  end
+
+  @tag spec: "ontic.runtime.session.req.launch_cwd_and_fences"
+  @tag spec: "ontic.harness.codex.write_fence"
+  test "starter Codex runs free without its sandbox, and a live pick moves the next turn" do
+    put_env(Ontic.Instances.Config, seed_set: :starter, enabled_harnesses: [:codex])
+    put_env(Ontic.Runtime.Executables, codex: "/bin/sh")
+    version = Map.put(version(:codex, "team"), :permission, :run_free)
+    assert {:ok, launch} = Launch.build(version, session(), project())
+    assert ~s(sandbox_mode="danger-full-access") in launch.argv
+    {_, free} = Codex.handshake(launch)
+
+    assert %{"sandbox" => "danger-full-access", "approvalPolicy" => "untrusted"} =
+             Codex.thread_params(free)
+
+    prompt = %{message_id: "m", text: "go", context: nil}
+
+    assert %{"sandboxPolicy" => %{"type" => "dangerFullAccess"}, "approvalPolicy" => "untrusted"} =
+             Codex.turn_params(prompt, free)
+
+    {:write, [], ask} = Codex.command({:permission_mode, :ask}, free)
+
+    assert %{"sandboxPolicy" => %{"type" => "workspaceWrite"}, "approvalPolicy" => "on-request"} =
+             Codex.turn_params(prompt, ask)
   end
 
   defp listing(dir),

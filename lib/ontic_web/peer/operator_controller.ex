@@ -833,7 +833,7 @@ defmodule OnticWeb.Peer.OperatorController do
         value when value in ~w(run_free ask) ->
           permission = String.to_existing_atom(value)
 
-          case pick_permission(thread, permission, operator(conn).actor) do
+          case save_permission(thread, permission, operator(conn).actor) do
             {:ok, mode} ->
               topic = Thread.topic(thread)
               Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, :switched})
@@ -846,16 +846,6 @@ defmodule OnticWeb.Peer.OperatorController do
         _other ->
           reply(conn, 422, %{error: "Pick Run free or Ask me."})
       end
-    end
-  end
-
-  defp pick_permission(thread, permission, actor) do
-    harness = get_in(thread.version.harness)
-
-    if Runtime.Session.fixed_permission(session_id(thread.key), harness) do
-      {:error, "This harness has a fixed permission. Choose another harness to change it."}
-    else
-      save_permission(thread, permission, actor)
     end
   end
 

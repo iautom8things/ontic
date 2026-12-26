@@ -801,8 +801,7 @@ defmodule Ontic.Runtime do
   The harness changes mode mid-session where it can; the record keeps the
   mode.
   """
-  @spec permission_mode(String.t(), :ask | :gate_answered) ::
-          :ok | {:error, :not_live | :unsupported_native_policy}
+  @spec permission_mode(String.t(), :ask | :gate_answered) :: :ok | {:error, :not_live}
   def permission_mode(session_id, mode) when mode in [:ask, :gate_answered],
     do: call(session_id, {:command, {:permission_mode, mode}})
 
@@ -1336,7 +1335,7 @@ defmodule Ontic.Runtime do
               :ask
 
             native_policy? and kind == :helper and not is_nil(resume) ->
-              resume.mode || :ask
+              permission(resume, version)
 
             native_policy? and not is_nil(resume) ->
               pick(thread, :permission) || Agents.current_version(Agents.get(agent.id)).permission

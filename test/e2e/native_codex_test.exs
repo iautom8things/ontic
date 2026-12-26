@@ -72,8 +72,8 @@ defmodule Ontic.E2E.NativeCodexTest do
     assert thread.permission == :ask
     assert {:ok, id} = Runtime.start_session(Agents.get("plain"), thread_id: thread.id)
     assert Runtime.Gate.Rows.get(id).thread_id == thread.id
-    assert {:error, :unsupported_native_policy} = Runtime.Session.set_permission(id, :run_free)
-    assert {:error, :unsupported_native_policy} = Runtime.permission_mode(id, :gate_answered)
+    assert {:ok, :gate_answered} = Runtime.Session.set_permission(id, :run_free)
+    assert {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
     assert Runtime.Gate.Rows.get(id).mode == :ask
     Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
 
