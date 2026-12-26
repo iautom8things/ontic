@@ -812,14 +812,16 @@ decisions:
   stability: evolving
 - id: ontic.platform.fleet_store
   statement: >-
-    Ontic.Fleet.Store shall own two public ETS tables: :ontic_fleet, a
+    Ontic.Fleet.Store shall own three public ETS tables: :ontic_fleet, a
     set read with read_concurrency holding one entry per configured peer
     (its config, its instances row id, last_seen_at and status, offline
     until a transport reaches it, then online, offline, auth_error or
     degraded with its last snapshot, failure and when it began; reloading
     peers.json keeps what the peer's process learned and the later
-    last_seen_at), and :ontic_fleet_idem, idempotency
-    keys that answer for 10 minutes and are swept each minute. Any
+    last_seen_at), :ontic_fleet_idem, idempotency
+    keys that answer for 10 minutes and are swept each minute, and
+    :ontic_fleet_pages, the newest page of a peer's thread
+    (ontic.web.threads.req.remote_first_page). Any
     process reads and writes them without a call. In :test every entry
     sits under the async test that wrote it (Ontic.Env.async_owner/0), so
     a process outside that test sees none of its peers or keys.

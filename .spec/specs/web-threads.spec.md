@@ -25,6 +25,7 @@ surface:
   - lib/ontic/attachments.ex
   - lib/ontic_web/upload_writer.ex
   - lib/ontic_web/live/thread_live/remote.ex
+  - lib/ontic/fleet/pages.ex
   - lib/ontic/harness/history/claude.ex
   - lib/ontic/tools/conversations.ex
   - lib/mix/tasks/ontic.bench.thread.ex
@@ -96,6 +97,9 @@ decisions:
 - id: ontic.web.threads.req.remote_thread
   priority: must
   statement: "An agent, worker or helper thread on another of the owner's machines opens live at /instances/<machine>/chat/<slug> (ThreadLive :remote_show, parent Threads through the agent's #peer-thread-<machine>--<slug> row on /threads and in the rail, which patches there from a thread). ThreadLive knows a thread by {instance, slug}, nil for this machine's, so a patch between /chat/triage-pm and /instances/annex/chat/triage-pm leaves one thread and opens the other, and the rail lights that machine's row alone (Nav.active/3 gives {:thread, \"peer:<machine>--<slug>\"}). A named helper shows its topic with the model and effort below it on phones and desktops. An untitled helper shows its model and effort once. Older peers without a separate label retain their previous header. OnticWeb.ThreadLive.Remote draws it in Layout C: the agent's mark with its presence ring, its name, and under it the presence word, the machine's <.instance_tag>, the folder it works in (req.thread_place) and where it runs, and for a chat agent or a helper the Run free <.switch>; the entries as this machine draws its own (the owner's bubbles, the agent's messages streaming as they come, folded messages from Ontic or another agent, system lines and each finished turn's evidence line), the work row while a turn runs, and the composer, whose Send, Stop and Run free go to that machine. A chat thread's composer holds the model and effort menus (ThreadComponents.remote_switch/1) with the rows that machine sent; a pick is saved there and applies after a running turn, which the line above the field says with Stop now beside it. A machine whose Ontic sends no rows shows no menus. A waiting message says when that machine's agent will read it (req.queued_mid_turn). Dispatch updates that message on the remote page, removes its queued label and Cancel button and shows when it was read. Cancel on a queued message asks that machine to withdraw it and restores the text only on success. The asks, questions, decisions, routines, holds and sign-offs from that machine's snapshot stand in the thread as their objects, matched by the thread each names, so one whose session ended still shows, or by the session that raised them (each waiting item, the page and each status event name it), never by name, so a worker's, a helper's and a project thread's stand in their own thread, decided through Home's att_ taps (ontic.attention.remote_approvals). The page reads the thread's stream (Ontic.Fleet.Remote.stream_thread/3): its first event is the newest page of at most 50 entries, and a stream that ends reconnects with backoff onto a fresh page, so a reconnect never replays a whole transcript; Show earlier reads 50 entries before the oldest shown. While the machine is out of reach a calm strip under the header (#remote-offline, a quiet Offline lamp, 'Can't reach <machine>. Running turns keep going there.' and Retry <machine>), apart from the reconnect banner and with no red, says so, while Session info stays open to a tap and the composer stays on: a message sent then waits here for that machine (req.kept_messages)."
+- id: ontic.web.threads.req.remote_first_page
+  priority: must
+  statement: "A thread on a linked machine opens with its last messages at once, before that machine answers. `Ontic.Fleet.Pages` reads the newest page of the 12 most recent open threads of each machine in reach, one read at a time, once each time a thread's last activity moves. A thread at work is read when it rests, or once when no page of it is kept. A failed read waits for the thread's next activity and nothing reads on a timer. Reading a page marks nothing as read there. An open thread keeps its page current with each finished entry. The pages stay in memory (`Ontic.Fleet.Store`), at most 50 entries each, and go when the machine no longer lists the thread. The page from the machine replaces the kept one when it arrives, and Show earlier waits for it."
 - id: ontic.web.threads.req.remote_find
   priority: must
   statement: "/instances/<machine>/chat/<thread>?find=<query>, where a message hit from the palette points, lands on the newest message that holds the query: in the newest page, else it reads older pages of 200 entries, at most 60, until one has it, then scrolls it into view and flashes it. When none has it a line says so and the thread stays where it is."
@@ -1505,6 +1509,7 @@ decisions:
     - ontic.web.threads.req.edit_agent_inline
     - ontic.web.threads.req.worker_card
     - ontic.web.threads.req.remote_thread
+    - ontic.web.threads.req.remote_first_page
     - ontic.web.threads.req.remote_find
     - ontic.web.threads.req.remote_thread_api
     - ontic.web.threads.req.remote_thread_usage

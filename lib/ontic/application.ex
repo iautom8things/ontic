@@ -178,6 +178,7 @@ defmodule Ontic.Application do
           Ontic.Ops.FileServerWatch,
           Ontic.Bw.Watcher,
           Ontic.Fleet.Manager,
+          Ontic.Fleet.Pages,
           # Gives each account's Work or Personal mark to its profiles here.
           Ontic.Domains.AccountMarks,
           {Ontic.Workers.Supervisor, after: {Ontic.Supervisor, Ontic.Runtime.Recovery}}
