@@ -292,10 +292,15 @@ defmodule Ontic.Worktrees do
     end
   end
 
-  @doc "Whether `path` is in the folder `wt` keeps put-away worktrees in."
+  @doc """
+  Whether `path` is in a folder `wt` keeps put-away worktrees in: its cache, or
+  `.wt-trash` beside a repo that is on another disk than the cache.
+  """
   @spec put_away?(Path.t()) :: boolean()
-  def put_away?(path),
-    do: String.starts_with?(path, Path.join(home(env()), ".cache/wt/trash") <> "/")
+  def put_away?(path) do
+    String.starts_with?(path, Path.join(home(env()), ".cache/wt/trash") <> "/") or
+      Path.basename(Path.dirname(path)) == ".wt-trash"
+  end
 
   @doc """
   Runs `fun` under the lock on the worktree at `path` that a session's start

@@ -59,6 +59,7 @@ defmodule Ontic.Worktrees.InventoryTest do
       trash = Path.join(Ontic.Paths.home(), ".cache/wt/trash/app-new.1")
       File.write!(Path.join(repo, ".git/worktrees/app-new/gitdir"), trash <> "/.git\n")
       assert Ontic.Worktrees.put_away?(trash)
+      assert Ontic.Worktrees.put_away?(Path.join(Path.dirname(repo), ".wt-trash/app-new.1"))
       refute Ontic.Worktrees.put_away?(new)
       refute "app-new.1" in Enum.map(Inventory.list(repo), & &1.name)
 
