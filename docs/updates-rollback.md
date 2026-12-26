@@ -1,3 +1,28 @@
+# Fetch a published build
+
+Every push to main whose tests pass on both databases is published as a
+prerelease. Its version is 0.2 and the number of commits on main. No one can
+change it later. The newest 30 stay. There is a build for Apple silicon on
+SQLite and one for Linux on ARM on Postgres.
+
+```sh
+bin/ontic-fetch --database postgres --installed "$running"
+```
+
+It finds the newest build for this machine, checks it, unpacks it below
+`~/.local/lib/ontic/builds` and prints that folder. Point `--installed` at the
+folder it printed last time, or at the commit of a build you made yourself. It
+needs the GitHub CLI and no login, and it installs nothing. It refuses
+
+* bytes that differ from the ones GitHub signed,
+* a proof from another repository, workflow, branch or kind of runner,
+* a build for another platform or database,
+* a build that is not newer than the installed one.
+
+When the files that build and check releases changed in between, it exits with 3
+and names them. Read them, then run it again with `--approve` and the commit.
+Exit 4 means there is nothing newer.
+
 # Update offline
 
 [Create and verify a backup](backup-restore.md). Leave space for a dump and

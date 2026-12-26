@@ -65,6 +65,10 @@ surface:
   - packaging/build_paths.py
   - packaging/cold_trial.py
   - packaging/verify.py
+  - packaging/nightly.py
+  - .github/workflows/nightly.yml
+  - bin/ontic-fetch
+  - test/host/test_fetch.py
   - test/host/test_packaging.py
   - config/config.exs
   - lib/ontic/paths.ex
@@ -140,6 +144,20 @@ decisions:
     decision. Report nearest-rank p50, p90 and maximum. Any incomplete trial
     or install-to-Home p90 rounded to milliseconds of 180 seconds or more fails
     the batch. Stop the trial cluster before removing its data on any exit.
+  priority: must
+  stability: evolving
+- id: ontic.platform.published_builds
+  statement: >-
+    A push to main shall publish one build per followed platform and database as
+    an immutable prerelease, only after the tests passed on both databases. The
+    job that runs project code holds no permission. The job that signs and
+    publishes runs no project code. The version is the line and the number of
+    commits on main. bin/ontic-fetch shall unpack a build only when its bytes
+    match GitHub's proof, the proof names this repository, the publishing
+    workflow called from CI on main and a GitHub-hosted runner, the platform and
+    database fit, and the build is newer than the installed one. A change of the
+    release files needs a person's approval of that commit. A failed build or
+    publish leaves the CI run green.
   priority: must
   stability: evolving
 - id: ontic.platform.watches_queue

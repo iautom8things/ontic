@@ -11,7 +11,7 @@ defmodule Ontic.MixProject do
           steps: [:assemble, &stamp_otp/1, &Ontic.Bw.Distribution.package/1]
         ]
       ],
-      version: "0.1.6",
+      version: System.get_env("ONTIC_VERSION", "0.2.0"),
       build_path: build_path(db()),
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),

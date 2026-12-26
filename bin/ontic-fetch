@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Fetch the newest published Ontic build for this machine, prove where it came from and unpack it.
+
+It prints the build's folder on stdout. The Mix release is in release/ there, the launcher is
+bin/ontic, and proof.json says which commit was proven. Nothing is installed or restarted.
+
+exit 0  the folder is printed
+exit 1  refused, or GitHub did not answer
+exit 3  the files that build and check releases changed. Read them, then pass --approve COMMIT.
+exit 4  nothing newer than --installed
+
+It needs gh on PATH and no login. It imports nothing from the build it checks.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+from urllib.request import Request, urlopen
+
+SOURCE = "https://github.com/iautom8things/ontic"
+REPO = SOURCE.removeprefix("https://github.com/")
+BRANCH = "refs/heads/main"
+# The workflow that signs, and the one whose tests have to pass before it runs.
+SIGNER = f"{SOURCE}/.github/workflows/nightly.yml@{BRANCH}"
+CALLER = f"{SOURCE}/.github/workflows/ci.yml@{BRANCH}"
+# A change in these asks for a person first.
+RELEASE_FILES = (".github/workflows/nightly.yml", ".github/workflows/release.yml", "packaging/",
+                 "bin/ontic", "bin/ontic-bootstrap", "bin/ontic-fetch", "bin/ontic-release",
+                 "bin/ontic_bundle.py", "bin/ontic_db.py")
+PROOF = "proof.jsonl"
+
+
+class Refused(Exception):
+    code = 1
+
+
+class NeedsApproval(Refused):
+    code = 3
+
+
+class NothingNewer(Refused):
+    code = 4
+
+
+def require(condition, reason, error=Refused):
+    if not condition:
+        raise error(reason)
+
+
+def this_platform():
+    arch = {"aarch64": "arm64", "AMD64": "x86_64"}.get(platform.machine(), platform.machine())
+    return platform.system().lower() + "-" + arch
+
+
+def api(path):
+    request = Request(f"https://api.github.com/repos/{REPO}/{path}",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "ontic-fetch"})
+    with urlopen(request, timeout=30) as answer:
+        return json.load(answer)
+
+
+def download(url, file):
+    with urlopen(Request(url, headers={"User-Agent": "ontic-fetch"}), timeout=60) as answer, file.open("wb") as out:
+        shutil.copyfileobj(answer, out)
+
+
+def newest(releases, target, database):
+    """The highest build number that has an archive for this machine, with its two downloads."""
+    found = []
+    for release in releases:
+        match = re.fullmatch(r"v(\d+\.\d+\.(\d+))", release["tag_name"])
+        urls = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
+        name = f"ontic-{match[1]}-{target}-{database}.tar.gz" if match else None
+        if not release["draft"] and name in urls and PROOF in urls:
+            found.append((int(match[2]), match[1], name, urls[name], urls[PROOF]))
+    require(found, f"No published build for {target} on {database}")
+    return max(found)
+
+
+def verified(archive, proof):
+    """What GitHub signed about these bytes. gh checks the signature and the digest, without a login."""
+    with tempfile.TemporaryDirectory() as config:
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_REPO")}
+        result = sp.run(["gh", "attestation", "verify", archive, "--bundle", proof, "--repo", REPO,
+                         "--deny-self-hosted-runners", "--format", "json"], capture_output=True, text=True,
+                        timeout=120, env=dict(env, GH_CONFIG_DIR=config))
+    words = result.stderr.strip().splitlines()
+    require(result.returncode == 0, f"The proof does not hold for {archive.name}: {words[-1] if words else 'gh failed'}")
+    attestations = json.loads(result.stdout)
+    require(len(attestations) == 1, "Expected one proof")
+    return attestations[0]["verificationResult"]
+
+
+def proven_commit(result, name, digest):
+    """The commit in the proof, when the proof is about this file, from our workflow on main."""
+    certificate = result["signature"]["certificate"]
+    names = [s["name"] for s in result["statement"]["subject"] if s["digest"].get("sha256") == digest]
+    require(names == [name], f"The proof is for {', '.join(names) or 'another file'}, not for {name}")
+    for field, wanted in (("sourceRepositoryURI", SOURCE), ("sourceRepositoryRef", BRANCH),
+                          ("buildSignerURI", SIGNER), ("buildConfigURI", CALLER),
+                          ("runnerEnvironment", "github-hosted")):
+        require(certificate.get(field) == wanted, f"The proof says {field} {certificate.get(field)}, not {wanted}")
+    commit = certificate["sourceRepositoryDigest"]
+    require(re.fullmatch("[0-9a-f]{40}", commit), "The proof names no commit")
+    return commit
+
+
+def installed_build(value):
+    """(build number, commit) of a folder this program made, or (None, commit) of a named commit."""
+    if re.fullmatch("[0-9a-f]{7,40}", value):
+        return None, value
+    folder = Path(value).resolve()
+    for proof in (folder / "proof.json", folder.parent / "proof.json"):
+        if proof.is_file():
+            known = json.loads(proof.read_bytes())
+            return known["build"], known["commit"]
+    raise Refused(f"No proof.json in {value}. Pass the installed commit instead")
+
+
+def release_files(commit):
+    tree = api(f"git/trees/{commit}?recursive=1")
+    require(not tree["truncated"], "GitHub did not list every file")
+    return {entry["path"]: (entry["mode"], entry["sha"]) for entry in tree["tree"] if entry["type"] != "tree"
+            and any(entry["path"] == file or file.endswith("/") and entry["path"].startswith(file)
+                    for file in RELEASE_FILES)}
+
+
+def check_step(installed, commit, approved):
+    """The step from the installed commit to the new one goes forward and leaves the release files alone."""
+    number, old = installed
+    if number is None:
+        step = api(f"compare/{old}...{commit}")
+        require(step["status"] != "identical", f"{old} is the newest build", NothingNewer)
+        require(step["status"] == "ahead", f"{commit} does not come after {old}")
+        old = step["base_commit"]["sha"]
+    before, after = release_files(old), release_files(commit)
+    changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+    require(not changed or approved == commit,
+            f"These release files changed: {', '.join(changed)}\nRead {SOURCE}/compare/{old}...{commit}\n"
+            f"Then run this again with --approve {commit}", NeedsApproval)
+
+
+def fetch(database, installed=None, into=Path.home() / ".local/lib/ontic/builds", approved=None):
+    target = this_platform()
+    current = installed_build(installed) if installed else None
+    build, version, name, archive_url, proof_url = newest(api("releases?per_page=100"), target, database)
+    if current and current[0] is not None:
+        require(build > current[0], f"Build {current[0]} is installed and {build} is the newest", NothingNewer)
+    folder = into / name.removesuffix(".tar.gz")
+    into.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=into, prefix=".fetch-") as tmp:
+        if not folder.exists():
+            tmp = Path(tmp)
+            archive, proof, unpacked = tmp / name, tmp / PROOF, tmp / "build"
+            download(proof_url, proof)
+            download(archive_url, archive)
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            commit = proven_commit(verified(archive, proof), name, digest)
+            unpacked.mkdir()
+            sp.run(["tar", "-xzf", archive, "-C", unpacked], check=True)
+            (unpacked / "proof.json").write_text(json.dumps(dict(
+                build=build, version=version, commit=commit, platform=target, database=database, sha256=digest)) + "\n")
+            unpacked.rename(folder)
+        # Kept while it waits for approval, so the second call downloads nothing.
+        if current:
+            check_step(current, json.loads((folder / "proof.json").read_bytes())["commit"], approved)
+    return folder
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--database", required=True, choices=("postgres", "sqlite"))
+    parser.add_argument("--installed", metavar="DIR_OR_COMMIT",
+                        help="what runs now: a folder this program made, or the commit of any other build")
+    parser.add_argument("--into", type=Path, default=Path.home() / ".local/lib/ontic/builds")
+    parser.add_argument("--approve", metavar="COMMIT", help="a person read the release files of this commit")
+    args = parser.parse_args()
+    try:
+        print(fetch(args.database, args.installed, args.into.absolute(), args.approve))
+    except Refused as error:
+        print(f"ontic-fetch: {error}", file=sys.stderr)
+        return error.code
+    except (OSError, KeyError, ValueError, sp.SubprocessError) as error:
+        print(f"ontic-fetch: {type(error).__name__}: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

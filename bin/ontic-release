@@ -21,6 +21,7 @@ from ontic_bundle import digest, platform_id, verify_helpers
 from ontic_db import read, require
 
 TARGETS = ("darwin-arm64", "darwin-x86_64", "linux-arm64", "linux-x86_64")
+MIGRATIONS = dict(postgres="repo/migrations", sqlite="sqlite/migrations")
 
 
 
@@ -30,6 +31,9 @@ def version_reader(version):
     require(match, "Use --reader for custom versions")
     major, minor, patch = map(int, match.groups()[:3])
     stage, serial = match.groups()[3:]
+    if (major, minor) >= (0, 2) and not stage:
+        # The patch counts the commits on main, so it is the order. All of 0.1 is below 5 million.
+        return 5_000_000 + patch
     number = int(serial or 0)
     require(max(minor, patch, number) < 1000, "Use --reader for large versions")
     base = major * 1_000_000 + minor * 1000 + patch
@@ -118,8 +122,9 @@ def package(args, root):
     for name in ("ontic", "ontic_db.py", "ontic_bundle.py", "ontic-bootstrap"):
         shutil.copy(Path("bin") / name, root / "bin")
     shutil.copy("docker-compose.db.yml", root)
-    sp.run(["openssl", "pkey", "-in", args.key, "-pubout", "-out", root / "share/update.pem"],
-           check=True)
+    if args.key:
+        sp.run(["openssl", "pkey", "-in", args.key, "-pubout", "-out", root / "share/update.pem"],
+               check=True)
     if args.public_key:
         shutil.copyfile(args.public_key, root / "share/update.pem")
     _, version = (release / "releases/start_erl.data").read_text().split()
@@ -158,7 +163,7 @@ def package(args, root):
             pin(tool, exe, rev)
         packages["postgres"].update(version=rev, license="PostgreSQL")
     inventory(root, release, priv, packages, pins, native_texts)
-    schema = max(int(p.name.split("_")[0]) for p in (priv / "repo/migrations").glob("[0-9]*_*.exs"))
+    schema = max(int(p.name.split("_")[0]) for p in (priv / MIGRATIONS[args.database]).glob("[0-9]*_*.exs"))
     if args.reader is None:
         args.reader = version_reader(version)
     require(args.reader >= args.min_reader >= 1, "Invalid reader range")
@@ -170,12 +175,15 @@ def package(args, root):
     revision = sp.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
     sha = revision.stdout.strip() if revision.returncode == 0 else ""
     write(share / "release.json", dict(mode="starter", sha=sha[:8] or "unknown",
-          full_sha=sha or None, built_at=(datetime.fromtimestamp(args.epoch, timezone.utc) if args.epoch else datetime.now(timezone.utc)).isoformat()))
+          full_sha=sha or None, store=args.database, built_at=(datetime.fromtimestamp(args.epoch, timezone.utc) if args.epoch else datetime.now(timezone.utc)).isoformat()))
     write(share / "reader.json", reader)
     write(share / "helpers.json", pins)
     verify_helpers(release, dict(helpers=pins))
     shutil.copytree(root / "share/licenses", share / "licenses")
     shutil.copy(root / "share/deps-manifest.json", share)
+    if not args.key:
+        archive(root, out / f"ontic-{version}-{target}-{args.database}.tar.gz", args.epoch)
+        return
     dist = out / f"ontic-{version}-{target}.tar.gz"
     update = out / "release.tar.gz"
     archive(release, update, args.epoch)
@@ -194,7 +202,8 @@ if __name__ == "__main__":
     parser.add_argument("--platform", default=platform_id(), choices=TARGETS)
     parser.add_argument("--postgres", type=Path, help="Homebrew or PGDG PostgreSQL 17 prefix")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--key", type=Path, required=True)
+    parser.add_argument("--key", type=Path, help="Signing key. Without it the build is one unsigned archive")
+    parser.add_argument("--database", default="postgres", choices=MIGRATIONS)
     parser.add_argument("--public-key", type=Path, help="Distribution key when testing with a disposable signer")
     parser.add_argument("--note", action="append", default=[])
     parser.add_argument("--reader", type=int)

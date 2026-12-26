@@ -1,0 +1,62 @@
+name: Publish a build
+# Only the CI workflow calls this, on a push to main, once every test passed. It proves the archives
+# that run built and publishes them. It checks out nothing and runs no code of the project.
+on:
+  workflow_call:
+    inputs:
+      line:
+        description: The first two numbers of the version
+        type: string
+        required: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # A build that cannot be published must not turn the tests red.
+    continue-on-error: true
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LINE: ${{ inputs.line }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nightly-*
+          path: builds
+          merge-multiple: true
+      # The proof carries these names, so the build number comes from GitHub, not from the build.
+      - name: Check the names of the builds
+        shell: bash
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          build=$(gh api -i "repos/$GH_REPO/commits?sha=$GITHUB_SHA&per_page=1" |
+            sed -nE 's/^link:.*[?&]page=([0-9]+)>; rel="last".*/\1/Ip')
+          version="$LINE.${build:?}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          for file in builds/*; do
+            [[ -f "$file" && "${file#builds/}" =~ ^ontic-"$version"-(darwin|linux)-arm64-(postgres|sqlite)\.tar\.gz$ ]]
+          done
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: builds/*
+      # GitHub refuses any change to a published release, so gh uploads to a draft first.
+      - name: Publish
+        env:
+          PROOF: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$PROOF" builds/proof.jsonl
+          gh release create "v$VERSION" --prerelease --target "$GITHUB_SHA" --title "$VERSION" \
+            --notes "Built from $GITHUB_SHA after its tests passed. bin/ontic-fetch checks the proof." builds/*
+      - name: Keep the newest 30
+        shell: bash
+        run: |
+          gh release list --limit 200 --json tagName,isPrerelease --jq '
+            [.[] | select(.isPrerelease and (.tagName | test("^v0[.][0-9]+[.][0-9]+$"))) | .tagName]
+            | sort_by(split(".")[2] | tonumber) | reverse | .[30:][]' |
+            xargs -r -n1 gh release delete --yes --cleanup-tag
