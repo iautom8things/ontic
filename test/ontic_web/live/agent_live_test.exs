@@ -1097,10 +1097,10 @@ defmodule OnticWeb.AgentLiveTest do
       u = System.unique_integer([:positive])
       agent = create!("arch-ui-#{u}", %{name: "Arch UI #{u}"})
 
-      # Protected system/seeded agents never show Archive agent on their page.
-      {:ok, chief_view, _html} = live(conn, ~p"/agents/chief-of-staff")
-      render_async(chief_view)
-      refute has_element?(chief_view, "#archive-agent")
+      # Code starts the helper by name, so its page never shows Archive agent.
+      {:ok, helper_view, _html} = live(conn, ~p"/agents/helper")
+      render_async(helper_view)
+      refute has_element?(helper_view, "#archive-agent")
 
       # Archive on /agents/:slug shows Undo toast and Undo restores.
       {:ok, show, _html} = live(conn, ~p"/agents/#{agent.slug}")
@@ -1122,7 +1122,7 @@ defmodule OnticWeb.AgentLiveTest do
 
       # Protected agent row menu omits Archive agent.
       render_hook(index, "ctx_open", %{
-        "row" => "agent-row-chief-of-staff",
+        "row" => "agent-row-helper",
         "x" => 100,
         "y" => 100
       })

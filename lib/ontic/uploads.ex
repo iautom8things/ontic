@@ -1,8 +1,8 @@
 defmodule Ontic.Uploads do
   @moduledoc """
   Files the owner uploads to a project, such as Teams meeting transcripts
-  (ontic.web.project.req.uploads). The project page accepts .vtt, .txt and
-  .docx files of any size; `store/5` moves each into the project's
+  (ontic.web.project.req.uploads). The project page accepts any file of any
+  size; `store/5` moves each into the project's
   uploads directory under `Ontic.Paths` as <uuid>-<name> and, in one
   ledger change by the owner, records its sha256 and size in `uploads` with
   exactly one source of kind upload that points at it.
@@ -15,21 +15,12 @@ defmodule Ontic.Uploads do
   alias Ontic.Projects.Project
   alias Ontic.Uploads.Upload
 
-  @accept ~w(.vtt .txt .docx)
   @orphan_age_seconds 7 * 24 * 60 * 60
-
-  @doc "The file types an upload takes."
-  @spec accept() :: [String.t()]
-  def accept, do: @accept
-
-  @doc "Whether a file name has a type an upload takes."
-  @spec accepted?(String.t()) :: boolean()
-  def accepted?(name), do: String.downcase(Path.extname(name)) in @accept
 
   @doc """
   Stores the file at `tmp_path`, picked as `client_name`, for `project`
   as `actor`: `{:ok, %{upload: upload, source: source}}`. The file moves. A
-  refused type, and a move or a write that fails, leaves no file and no row.
+  move or a write that fails leaves no file and no row.
   `:sha256` in `opts` is the file's hash when `OnticWeb.UploadWriter` took it
   already. Otherwise the file is read once more.
   """
@@ -38,21 +29,17 @@ defmodule Ontic.Uploads do
   def store(actor, %Project{} = project, tmp_path, client_name, opts \\ []) do
     name = safe_name(client_name)
 
-    if accepted?(name) do
-      id = Ecto.UUID.generate(version: 7)
-      dir = Paths.uploads_dir(project.slug)
-      path = Path.join(dir, "#{id}-#{name}")
+    id = Ecto.UUID.generate(version: 7)
+    dir = Paths.uploads_dir(Project.folder(project))
+    path = Path.join(dir, "#{id}-#{name}")
 
-      with :ok <- File.mkdir_p(dir),
-           :ok <- Disk.move(tmp_path, path),
-           {:ok, %File.Stat{size: size}} <- File.stat(path),
-           sha256 = opts[:sha256] || path |> File.stream!(64 * 1024) |> sha256(),
-           {:error, _reason} = error <- record(actor, project, id, name, path, sha256, size) do
-        File.rm(path)
-        error
-      end
-    else
-      {:error, :not_accepted}
+    with :ok <- File.mkdir_p(dir),
+         :ok <- Disk.move(tmp_path, path),
+         {:ok, %File.Stat{size: size}} <- File.stat(path),
+         sha256 = opts[:sha256] || path |> File.stream!(64 * 1024) |> sha256(),
+         {:error, _reason} = error <- record(actor, project, id, name, path, sha256, size) do
+      File.rm(path)
+      error
     end
   end
 

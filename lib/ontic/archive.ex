@@ -131,7 +131,7 @@ defmodule Ontic.Archive do
 
   def import(%Project{} = project, paths, opts) do
     freeze = Keyword.get_lazy(opts, :freeze, &Freeze.impl/0)
-    dir = Paths.archive_dir(project.slug)
+    dir = Paths.archive_dir(Project.folder(project))
 
     with :ok <- protection(freeze, opts),
          {:ok, sessions} <- sessions(paths, Keyword.get(opts, :sessions)),

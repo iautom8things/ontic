@@ -629,35 +629,35 @@ defmodule OnticWeb.ProjectLiveTest do
     end
 
     @tag spec: "ontic.web.project.req.project_form"
-    test "edit keeps the short name and Takes over from read only", %{conn: conn} do
-      {:ok, proj} =
-        Projects.create(:owner, %{
-          name: "Support triage edit",
-          slug: "triage-edit-ro",
-          domain: :work,
-          handover_from: "triage-chief"
-        })
+    test "a new short name keeps every file, and Takes over from can be set later", %{conn: conn} do
+      attrs = %{name: "Harbor move", slug: "harbor-move", domain: :work}
+      {:ok, project} = Projects.create(:owner, attrs)
+      shared = Path.join(Paths.shared_dir("harbor-move"), "plan.md")
+      File.mkdir_p!(Path.dirname(shared))
+      File.write!(shared, "The plan")
 
-      {:ok, view, html} = live(conn, ~p"/projects/#{proj.slug}/edit")
-      assert has_element?(view, "#project-slug[readonly]")
-      assert has_element?(view, "#project-handover[readonly][value='triage-chief']")
-      assert html =~ "Set when the project was created. It adds the Handover tab."
+      {:ok, view, _html} = live(conn, ~p"/projects/harbor-move/edit")
       assert has_element?(view, "#project-submit[disabled]", "Save changes")
 
-      view |> form("#project-form", project: %{name: "Support triage desk"}) |> render_change()
-      refute has_element?(view, "#project-submit[disabled]")
-
-      {:ok, _page, _} =
+      {:ok, page, _} =
         view
-        |> render_submit("save", %{
-          "project" => %{"name" => "Support triage desk", "slug" => "triage-desk"}
-        })
-        |> follow_redirect(conn, ~p"/projects/#{proj.slug}")
+        |> form("#project-form", project: %{slug: "harbor", handover_from: "harbor-chief"})
+        |> render_submit()
+        |> follow_redirect(conn, ~p"/projects/harbor")
 
-      assert %{name: "Support triage desk", slug: "triage-edit-ro"} =
-               Projects.get_by_slug(proj.slug, as: :owner)
+      render_async(page)
+      assert has_element?(page, "a[href*='tab=handover']")
 
-      assert Projects.get_by_slug("triage-desk", as: :owner) == nil
+      renamed = Projects.get(project.id, as: :owner)
+      assert %{slug: "harbor", folder: "harbor-move", handover_from: "harbor-chief"} = renamed
+      assert {:ok, %{files: [%{path: path}]}} = Ontic.Shared.list(renamed)
+      assert File.read!(path) == "The plan"
+
+      # The old short name is free, and its next project gets folders of its own.
+      assert {:ok, %{slug: "harbor-move", folder: "harbor-move-2"} = next} =
+               Projects.create(:owner, attrs |> Map.put(:name, "Harbor move again"))
+
+      assert {:ok, %{files: []}} = Ontic.Shared.list(next)
     end
 
     @tag spec: "ontic.web.project.req.form_domain_refusal"
@@ -1514,7 +1514,7 @@ defmodule OnticWeb.ProjectLiveTest do
 
     @tag spec: "ontic.web.project.req.override"
     @tag spec: "ontic.ontology.req.confirmed_fact_change_needs_evidence"
-    test "Override restores the value the agent's change replaced, and refuses while a conflict is open",
+    test "Override restores the value the agent's change replaced, and settles an open conflict",
          ctx do
       sixty = poll!(ctx, ctx.poller, "60 seconds", at: ~U[2026-11-01 00:00:00.000000Z])
       {:ok, _} = Ontology.confirm(:owner, sixty.id)
@@ -1549,7 +1549,7 @@ defmodule OnticWeb.ProjectLiveTest do
       {:ok, %{fact: five}} =
         Ontology.replace(ctx.pm, three.id, %{value: "5 tries"}, fetched(slack("7.3")))
 
-      {:ok, %{outcome: :conflict}} =
+      {:ok, %{outcome: :conflict, fact: seven}} =
         Ontology.assert(ctx.pm, %{
           subject_id: other.id,
           predicate: "poll_interval_plive",
@@ -1557,9 +1557,23 @@ defmodule OnticWeb.ProjectLiveTest do
           project_id: ctx.triage.id
         })
 
-      before = count("changes")
-      assert {:error, :open_conflict} = Ontology.override(:owner, five.id)
-      assert count("changes") == before
+      {:ok, view, _} = live(ctx.conn, ~p"/projects/triage?fact=#{five.ref}")
+      render_async(view)
+      view |> element("#fact-override") |> render_click()
+
+      assert %Fact{status: :current, replaced_by_id: nil} = Repo.reload!(three)
+      assert %Fact{status: :replaced, review: :overridden} = Repo.reload!(five)
+      assert %Fact{status: :replaced, end_reason: :conflict_lost} = Repo.reload!(seven)
+
+      refute Repo.exists?(
+               from c in Ontic.Ontology.Conflict,
+                 where: c.status == :open and (c.fact_a_id == ^five.id or c.fact_b_id == ^five.id)
+             )
+
+      # Undo opens the conflict again.
+      view |> element("#fact-toast-undo") |> render_click()
+      assert %Fact{status: :conflict} = Repo.reload!(five)
+      assert %Fact{status: :conflict} = Repo.reload!(seven)
     end
   end
 
@@ -1725,25 +1739,22 @@ defmodule OnticWeb.ProjectLiveTest do
     end
 
     @tag spec: "ontic.web.project.req.uploads"
-    test "a .pdf is refused inline and leaves nothing, and a transcript of any size is stored",
+    test "a .pdf is stored and Ontic says it cannot read it, and a transcript of any size is stored",
          %{conn: conn, triage: triage} do
       {:ok, view, _} = live(conn, ~p"/projects/triage")
       render_async(view)
-      uploads = count("uploads")
-      sources = count("sources")
 
       pdf =
         file_input(view, "#upload-form", :transcript, [
-          %{name: "deck.pdf", content: "%PDF-1.4", type: "application/pdf"}
+          %{name: "deck.pdf", content: "%PDF-1.4" <> <<0, 255>>, type: "application/pdf"}
         ])
 
-      assert render_upload(pdf, "deck.pdf") =~ "deck.pdf"
-      assert render(view) =~ "Not uploaded. Ontic takes .vtt, .txt and .docx files."
-      assert count("uploads") == uploads
-      assert count("sources") == sources
-      dir = Paths.uploads_dir("triage")
-      stored = if File.dir?(dir), do: File.ls!(dir), else: []
-      refute Enum.any?(stored, &(&1 =~ "deck.pdf"))
+      assert render_upload(pdf, "deck.pdf") =~
+               "Uploaded deck.pdf. Ontic can&#39;t read this kind of file, so it finds no facts in it."
+
+      deck = Repo.one!(from u in Ontic.Uploads.Upload, where: u.name == "deck.pdf")
+      assert File.read!(deck.path) == "%PDF-1.4" <> <<0, 255>>
+      refute Ontic.Sources.readable?(deck.path)
 
       big = :binary.copy("a", 21 * 1024 * 1024)
 

@@ -672,7 +672,7 @@ defmodule OnticWeb.Rail do
       label: thread.name,
       ref: nil,
       sub: tuck_word(thread),
-      path: "/chat/" <> thread.slug,
+      path: if(thread.slug == "chief-of-staff", do: "/", else: "/chat/" <> thread.slug),
       mark: thread.mark,
       # They have seen how it ended, so it rests without a ring.
       presence: if(thread.presence == :stuck, do: :off, else: thread.presence),
@@ -1131,7 +1131,7 @@ defmodule OnticWeb.Rail do
           class="min-h-0 flex-1 overflow-auto px-2.5 pt-2 pb-6 mask-t-from-transparent mask-t-to-6 mask-t-to-shelf mask-b-from-transparent mask-b-to-2 mask-b-to-shelf"
           aria-label="Threads and places"
         >
-          <div class="o-triage-row">
+          <div :if={@home} class="o-triage-row">
             <.thread_row
               id="nav-home"
               pinned
@@ -1143,6 +1143,7 @@ defmodule OnticWeb.Rail do
             <QuickAct.row_count row={@home} dom="nav-home" />
           </div>
           <.helper_rows
+            :if={@home}
             helpers={@home.helpers}
             link={&thread_row_link(@nav_active, &1)}
             open={open_thread(@nav_active)}
@@ -3099,10 +3100,12 @@ defmodule OnticWeb.Rail do
   end
 
   defp home(assigns, open) do
-    Nav.place(:home).label
-    |> home_row(assigns.chief, assigns.waiting, Shell.chief_tokens(assigns.threads))
-    |> Map.put(:helpers, Map.get(assigns.threads, "home", []))
-    |> roll_up(assigns.view, open)
+    if not Shell.home_away?(assigns.threads, assigns.waiting) do
+      Nav.place(:home).label
+      |> home_row(assigns.chief, assigns.waiting, Shell.chief_tokens(assigns.threads))
+      |> Map.put(:helpers, Map.get(assigns.threads, "home", []))
+      |> roll_up(assigns.view, open)
+    end
   end
 
   defp home_subtitle(nil), do: nil

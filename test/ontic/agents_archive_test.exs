@@ -65,8 +65,8 @@ defmodule Ontic.AgentsArchiveTest do
   end
 
   @tag spec: "ontic.agents.archive_lifecycle"
-  test "protected seeded system agents and templates cannot be archived" do
-    for slug <- ~w(chief-of-staff diagnose plain worker helper project-manager backfill-extractor) do
+  test "the agents code starts by name cannot be archived" do
+    for slug <- ~w(worker helper project-manager backfill-extractor) do
       agent = Agents.get(slug)
       assert agent, "expected seeded agent #{slug}"
       assert Agents.protected?(agent)

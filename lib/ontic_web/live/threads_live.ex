@@ -353,7 +353,7 @@ defmodule OnticWeb.ThreadsLive do
   # helpers and token size stay: the chief's thread is Home.
   defp focus(threads, focus) do
     Enum.map_reduce(threads, 0, fn
-      {key, rows}, hidden when key in ["home", "chief", "blank"] ->
+      {key, rows}, hidden when key in ["home", "chief", "away", "blank"] ->
         {{key, rows}, hidden}
 
       {key, rows}, hidden ->
@@ -414,7 +414,7 @@ defmodule OnticWeb.ThreadsLive do
           <MachineStrip.strip id="threads-machines" machines={@machines} picked={@picked} />
         </div>
         <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts">
-          <div class="o-triage-row">
+          <div :if={@home} class="o-triage-row">
             <.thread_row
               id="threads-home"
               row={@home}
@@ -422,7 +422,11 @@ defmodule OnticWeb.ThreadsLive do
             />
             <OnticWeb.QuickAct.row_count row={@home} dom="threads-home" />
           </div>
-          <OnticWeb.Rail.helper_rows helpers={@home.helpers} link={&[navigate: &1]} />
+          <OnticWeb.Rail.helper_rows
+            :if={@home}
+            helpers={@home.helpers}
+            link={&[navigate: &1]}
+          />
           <div
             :if={@loaded? and @threads_loading?}
             id="threads-loading"
@@ -557,9 +561,11 @@ defmodule OnticWeb.ThreadsLive do
   end
 
   defp home(assigns) do
-    OnticWeb.Nav.place(:home).label
-    |> Rail.home_row(assigns.chief, if(assigns.loaded?, do: assigns.waiting))
-    |> Map.put(:helpers, Map.get(assigns.threads, "home", []))
-    |> Rail.roll_up(assigns.view, nil)
+    if not Shell.home_away?(assigns.threads, assigns.waiting) do
+      OnticWeb.Nav.place(:home).label
+      |> Rail.home_row(assigns.chief, if(assigns.loaded?, do: assigns.waiting))
+      |> Map.put(:helpers, Map.get(assigns.threads, "home", []))
+      |> Rail.roll_up(assigns.view, nil)
+    end
   end
 end

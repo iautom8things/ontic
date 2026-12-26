@@ -66,12 +66,12 @@ defmodule Ontic.Agents.SettleSnoozeTest do
   end
 
   @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
-  test "the chief, a template and a past time are refused", %{pm: pm} do
-    chief = Agents.get("chief-of-staff")
-    assert Agents.settle(chief) == {:error, :not_tuckable}
-    assert Agents.snooze(chief, soon()) == {:error, :not_tuckable}
+  test "plain, a template and a past time are refused", %{pm: pm} do
+    plain = Agents.get("plain")
+    assert Agents.settle(plain) == {:error, :not_tuckable}
+    assert Agents.snooze(plain, soon()) == {:error, :not_tuckable}
     assert Agents.settle(Agents.get("worker")) == {:error, :not_tuckable}
-    refute Agents.tucked?(%{chief | settled_at: DateTime.utc_now()}, :off, DateTime.utc_now())
+    refute Agents.tucked?(%{plain | settled_at: DateTime.utc_now()}, :off, DateTime.utc_now())
 
     assert Agents.snooze(pm, DateTime.add(DateTime.utc_now(), -60)) == {:error, :past}
     refute_enqueued(worker: SnoozeWake)
@@ -95,14 +95,14 @@ defmodule Ontic.Agents.SettleSnoozeTest do
 
   @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
   test "eligibility is read from the row, not from the caller's copy", %{pm: pm} do
-    chief = Agents.get("chief-of-staff")
+    plain = Agents.get("plain")
     calls = [&Agents.settle/1, &Agents.unsettle/1, &Agents.snooze(&1, soon()), &Agents.unsnooze/1]
 
     {:ok, _archived} = Agents.archive(:owner, pm)
     assert Agents.tuckable?(pm)
     changes = count(Ledger.Change)
 
-    for agent <- [pm, chief, Agents.get("worker"), %{chief | slug: "tuck-pm"}], call <- calls do
+    for agent <- [pm, plain, Agents.get("worker"), %{plain | slug: "tuck-pm"}], call <- calls do
       assert call.(agent) == {:error, :not_tuckable}
     end
 

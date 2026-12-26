@@ -12,7 +12,7 @@ defmodule OnticWeb.LiveRailTest do
   import Ecto.Query
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Repo, ToolsHelpers}
+  alias Ontic.{Agents, Repo, Threads, ToolsHelpers}
   alias Ontic.Agents.Presence
   alias Ontic.Sessions.Session
   alias OnticWeb.Live.Shell
@@ -43,6 +43,35 @@ defmodule OnticWeb.LiveRailTest do
       refute has_element?(view, "#toolbar-usage")
       assert has_element?(view, "#more-rings a[phx-click*='more-sheet']")
     end
+  end
+
+  @tag spec: ["ontic.runtime.session.req.chat_settle_snooze", "ontic.agents.archive_lifecycle"]
+  test "a settled chief of staff leaves the lists, and an archived one leaves Home an empty state",
+       %{conn: conn} do
+    ToolsHelpers.seed!()
+    chief = Agents.get("chief-of-staff")
+    refute Shell.home_away?(Shell.threads(), 0)
+
+    {:ok, chief} = Agents.settle(chief)
+    assert Shell.home_away?(Shell.threads(), 0)
+    refute Shell.home_away?(Shell.threads(), 1)
+    {:ok, chief} = Agents.unsettle(chief)
+
+    for slug <- ~w(chief-of-staff plain), do: {:ok, _} = Agents.archive(:owner, slug)
+    assert Shell.home_away?(Shell.threads(), 0)
+    assert %{archived_at: nil} = Threads.default_agent()
+
+    {:ok, home, _html} = live(conn, ~p"/")
+    assert has_element?(home, "#home-archived", "#{chief.name} is archived.")
+    refute has_element?(home, "#composer")
+
+    home |> element("#restore-chief") |> render_click()
+    assert_redirect(home, ~p"/")
+    assert %{archived_at: nil} = Agents.get("chief-of-staff")
+    refute Shell.home_away?(Shell.threads(), 0)
+    {:ok, home, _html} = live(conn, ~p"/")
+    refute has_element?(home, "#home-archived")
+    assert has_element?(home, "#composer")
   end
 
   @tag spec: "ontic.web.shell.req.waiting_count"

@@ -1716,7 +1716,13 @@ defmodule OnticWeb.Live.Shell do
     |> put_group("chief", chief_size(chief))
   end
 
-  defp home(groups, []), do: groups
+  # No row for a chief that exists: they settled, snoozed or archived it. A
+  # host without one keeps Home's row.
+  defp home(groups, []) do
+    if Ontic.Agents.get("chief-of-staff"),
+      do: put_group(groups, "away", [%{slug: nil}]),
+      else: groups
+  end
 
   defp chief_size(%{tokens: tokens} = chief) when is_integer(tokens),
     do: [%{slug: chief.slug, tokens: tokens}]
@@ -1725,6 +1731,13 @@ defmodule OnticWeb.Live.Shell do
 
   defp put_group(groups, _key, []), do: groups
   defp put_group(groups, key, rows), do: Map.put(groups, key, rows)
+
+  @doc """
+  Whether Home's row leaves the lists: its chief of staff is settled, snoozed
+  or archived, and nothing waits on the owner (`waiting`).
+  """
+  @spec home_away?(%{String.t() => [row()]}, non_neg_integer() | nil) :: boolean()
+  def home_away?(threads, waiting), do: is_map_key(threads, "away") and waiting in [nil, 0]
 
   @doc "The token size `threads/0` gives Home's row, or nil under 100,000."
   @spec chief_tokens(%{String.t() => [row()]}) :: pos_integer() | nil

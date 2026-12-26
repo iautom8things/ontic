@@ -102,7 +102,7 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
   def perform(%Oban.Job{args: %{"project_id" => id, "sessions" => sessions}} = job) do
     project = Repo.get!(Project, id)
     staging = Path.join([Paths.state_dir(), "backfill-staging", "#{project.slug}-#{job.id}"])
-    _ = Archive.sweep_orphans(slug: project.slug)
+    _ = Archive.sweep_orphans(slug: Project.folder(project))
     _ = File.rm_rf(staging)
 
     try do

@@ -9,6 +9,9 @@ defmodule Ontic.Projects.Project do
   `description_source` says who wrote it (ontic.house.req.sources):
   The owner, an agent or Ontic's own model, which never rewrites the other
   two's.
+
+  `folder` is the name of the project's folders on disk, once it is not the
+  slug: a project whose slug changes keeps the folders it has (`folder/1`).
   """
   use Ontic, :schema
 
@@ -25,7 +28,8 @@ defmodule Ontic.Projects.Project do
       :allow_work_profiles,
       :rail_pinned,
       :autonomy,
-      :archived_at
+      :archived_at,
+      :folder
     ],
     topics: [:project, "projects"]
 
@@ -54,6 +58,7 @@ defmodule Ontic.Projects.Project do
     field :description_source, Ecto.Enum, values: [:manual, :agent, :ontic]
     field :described_at, :utc_datetime_usec
     field :archived_at, :utc_datetime_usec
+    field :folder, :string
     timestamps()
   end
 
@@ -76,6 +81,11 @@ defmodule Ontic.Projects.Project do
 
   @doc "The longest description a project keeps."
   def description_max, do: @description_max
+
+  @doc "The name of the project's folders below the state, archive and uploads roots, as `Ontic.Paths` takes it."
+  @spec folder(%{required(:slug) => String.t(), optional(atom()) => any()}) :: String.t()
+  def folder(%{folder: folder}) when is_binary(folder), do: folder
+  def folder(%{slug: slug}), do: slug
 
   @doc "A slug from a project name: lower case, runs of other characters as one dash."
   @spec slugify(String.t() | nil) :: String.t() | nil

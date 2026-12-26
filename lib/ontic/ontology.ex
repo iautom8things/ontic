@@ -1066,15 +1066,15 @@ defmodule Ontic.Ontology do
   defp ref_of(%Fact{ref: ref}), do: ref
   defp ref_of(nil), do: "a later value"
 
-  # The owner's correction answers the conflicts the corrected fact was in: the
-  # corrected value stands and each fact it disagreed with reads replaced
-  # by it.
-  defp corrected_wins!(change, old, fact) do
+  # The owner's correction or Override answers the conflicts the old fact was
+  # in: the values in `wins` stand and each other fact it disagreed with reads
+  # replaced by the first of them.
+  defp owner_wins!(change, old, [fact | _] = wins, receipt) do
     for conflict <- open_conflicts([old.id]) do
       [a, b] = Enum.map(Conflict.fact_ids(conflict), &Repo.get!(Fact, &1))
       other = if a.id == old.id, do: b, else: a
 
-      if other.id != fact.id and Fact.standing?(other) do
+      if other.id not in Enum.map(wins, & &1.id) and Fact.standing?(other) do
         other
         |> Ecto.Changeset.change(
           status: :replaced,
@@ -1085,7 +1085,7 @@ defmodule Ontic.Ontology do
       end
 
       [a, b] = Enum.map([a, b], &Repo.get!(Fact, &1.id))
-      close_conflict!(change, conflict, a, b, "Corrected to #{text_of(fact)} (#{fact.ref}).")
+      close_conflict!(change, conflict, a, b, receipt)
     end
   end
 
@@ -1678,10 +1678,12 @@ defmodule Ontic.Ontology do
 
     cite!(fact, [correction_source(old)])
 
-    for item <- Pending.open_agent_changed_for_facts([old.id]),
-        do: Pending.settle!(change, item, "Corrected to #{text_of(fact)} (#{fact.ref}).")
+    receipt = "Corrected to #{text_of(fact)} (#{fact.ref})."
 
-    corrected_wins!(change, old, fact)
+    for item <- Pending.open_agent_changed_for_facts([old.id]),
+        do: Pending.settle!(change, item, receipt)
+
+    owner_wins!(change, old, [fact], receipt)
     settle_conflicts!(:owner, change, old.subject_id, old.predicate)
     {:ok, %{fact: Repo.get!(Fact, fact.id), corrected: old}}
   end
@@ -2150,9 +2152,9 @@ defmodule Ontic.Ontology do
   values are the facts those items name as `previous_fact_id`, one item per
   confirmed value the agent's change replaced, so Override from any of them
   puts every one back. Returns the first value kept. A fact that is no longer
-  standing answers `{:error, :not_standing}`; one in an open conflict
-  `{:error, :open_conflict}`, so the conflict is resolved first; one no
-  agent changed, one the owner has since confirmed or corrected, or one with no
+  standing answers `{:error, :not_standing}`. Override answers the conflicts
+  the fact is in too: the fact it disagreed with reads replaced by the value
+  kept. One no agent changed, one the owner has since confirmed or corrected, or one with no
   open `agent_changed` item, `{:error, :nothing_to_override}`. When another
   standing fact already holds the earlier value, that fact is the one kept.
   """
@@ -2163,7 +2165,6 @@ defmodule Ontic.Ontology do
         lock_fact_slot!(fact.subject_id, fact.predicate)
 
         with {:ok, fact} <- override_target(fact.id),
-             :ok <- no_open_conflict(fact),
              {:ok, previous} <- overridden_values(fact) do
           [kept | _] = all_kept = previous |> Enum.map(&keep!(fact, &1)) |> Enum.uniq_by(& &1.id)
 
@@ -2184,7 +2185,9 @@ defmodule Ontic.Ontology do
           for item <- Pending.open_agent_changed_for_facts([fact.id]),
               do: Pending.settle!(change, item, receipt)
 
-          {:ok, kept}
+          owner_wins!(change, fact, all_kept, receipt)
+          settle_conflicts!(:owner, change, fact.subject_id, fact.predicate)
+          {:ok, Repo.get!(Fact, kept.id)}
         end
       end)
     end
@@ -2217,15 +2220,6 @@ defmodule Ontic.Ontology do
       {:ok, id} -> match?(%Fact{review: :corrected}, Repo.get(Fact, id))
       :error -> false
     end
-  end
-
-  defp no_open_conflict(fact) do
-    if Repo.exists?(
-         from c in Conflict,
-           where: c.status == :open and (c.fact_a_id == ^fact.id or c.fact_b_id == ^fact.id)
-       ),
-       do: {:error, :open_conflict},
-       else: :ok
   end
 
   # The facts an agent's change replaced, as its open agent_changed items
