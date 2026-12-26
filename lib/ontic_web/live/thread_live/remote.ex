@@ -619,7 +619,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event({"page", page}, socket) do
     %{instance: instance, slug: slug} = socket.assigns.remote
-    Store.put_page(instance, slug, page)
+    page = Store.put_page(instance, slug, page)
     entries = page |> Map.get("entries", []) |> decode_entries(socket)
 
     socket
@@ -982,8 +982,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async(
         {:remote, :earlier, cursor},
         {:ok, {:ok, page}},
-        %{assigns: %{remote: %{cursor: cursor}}} = socket
+        %{assigns: %{remote: %{cursor: cursor} = remote}} = socket
       ) do
+    Store.put_earlier(remote.instance, remote.slug, cursor, page)
     entries = page |> Map.get("entries", []) |> decode_entries(socket)
 
     socket =

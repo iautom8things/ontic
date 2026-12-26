@@ -536,7 +536,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_push_event(view, "thread-find:reveal", %{id: "entry-you-m-old"})
 
     {view, _stream} = open!(conn, "/instances/annex/chat/triage-pm?find=never said")
-    assert_receive {:read, _query}
+    # The older page read just now is still kept, back to the thread's start.
+    refute_received {:read, _query}
     render_async(view)
     assert render(view) =~ "Could not find that message here."
   end
