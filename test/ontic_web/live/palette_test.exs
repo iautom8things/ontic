@@ -133,7 +133,7 @@ defmodule OnticWeb.PaletteTest do
     path = "/?" <> URI.encode_query(item: hold.ref)
 
     assert {:error, {:live_redirect, %{to: ^path}}} =
-             view |> element("#palette-review-hold-#{hold.ref} button") |> render_click()
+             choose(view, "#palette-review-hold-#{hold.ref}", "hold-#{hold.ref}")
 
     for {hold, _target} <- holds, do: assert(Holds.get(hold.id).status == :pending)
   end
@@ -174,7 +174,7 @@ defmodule OnticWeb.PaletteTest do
     path = "/?" <> URI.encode_query(item: decision.ref)
 
     assert {:error, {:live_redirect, %{to: ^path}}} =
-             view |> element(decided <> " button") |> render_click()
+             choose(view, decided, "decision-#{decision.ref}")
 
     for hold <- [decision, question], do: assert(Holds.get(hold.id).status == :pending)
   end
@@ -192,7 +192,7 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-review-peer-annex--ask-h-7", "git push origin main")
 
     assert {:error, {:live_redirect, %{to: "/#object-peer-annex--hold-h-8"}}} =
-             view |> element(row <> " button") |> render_click()
+             choose(view, row, "peer-annex--hold-h-8")
 
     OnticWeb.DomainFocus.set(:personal)
     {:ok, view, _html} = live(conn, ~p"/instances")
@@ -545,6 +545,12 @@ defmodule OnticWeb.PaletteTest do
     assert "Kiln check" in last and "Kiln door" in last and "Kiln far 1" in last
     assert has_element?(view, "#palette-group-threads [data-worktree='kln-3']")
     refute has_element?(view, "#palette-group-threads [data-worktree='kln-2']")
+  end
+
+  # The browser pushes the event itself, once the sheet has closed.
+  defp choose(view, row, id) do
+    assert has_element?(view, "#{row} button[phx-click*='palette-review'][phx-click*='#{id}']")
+    render_click(view, "palette-review", %{"row" => id})
   end
 
   defp search_palette(view, query) do

@@ -220,7 +220,6 @@ const checks = [
     await there.waitFor()
     must(await rows.filter({hasText: "git push --force"}).count() === 0, "A request is listed for another one's word")
     await page.screenshot({path: path.join(proof, "requests-curl.png")})
-    await key("ArrowDown")
     await key("Enter")
     await page.waitForURL(/#object-peer-buildbox/)
     const card = page.locator("section[id^='object-peer-buildbox--hold']").filter({hasText: "example.com/wipe"}).first()
@@ -252,6 +251,71 @@ const checks = [
     await rows.filter({hasText: "from May"}).click()
     await page.waitForURL(url => url.search.includes(hold))
     must((await ask({holds: true})).holds[hold] === "pending", "The search answered the decision")
+  }},
+  {name: "palette opens its first row with Enter, also one that waits", async run({page, ask, go, palette, rows, key}) {
+    const long = "The deploy key of the pipeline changed from one host to another. ".repeat(12)
+    const {hold} = await ask({ask: "Checkout on narrow screens", topic: long, question: long})
+    await go("/")
+    await page.locator("[data-request*='deploy key']").waitFor({state: "attached"})
+    const marked = page.locator("[data-palette-row][aria-selected=true]")
+    for (const [width, height] of [[390, 844], [760, 900], [1440, 900]]) {
+      await page.setViewportSize({width, height})
+      await palette("")
+      for (const query of ["deploy key", "batch", "payments"]) {
+        await page.locator("#palette-query").fill(query)
+        await page.locator("#palette-content[data-query='" + query + "'][data-named]").waitFor()
+        await page.locator("#palette-searching").waitFor({state: "detached"})
+        await wait(300)
+        await page.screenshot({path: path.join(proof, "lines-" + query.replace(" ", "-") + "-" + width + ".png")})
+        const tall = await rows.evaluateAll(rows => rows.map(row => {
+          const range = document.createRange()
+          range.selectNodeContents(row.querySelector("button > .flex-1, a > .flex-1"))
+          const middles = [...range.getClientRects()].filter(box => box.width > 1 && box.height > 1 && box.height < 30)
+            .map(box => box.top + box.height / 2).sort((a, b) => a - b)
+          const lines = middles.filter((at, i) => i === 0 || at - middles[i - 1] > 7).length
+          return {lines, label: row.innerText.slice(0, 60)}
+        }).filter(row => row.lines > 2))
+        must(!tall.length, "More than two lines at " + width + " px: " + JSON.stringify(tall))
+      }
+      await key("Escape")
+    }
+    await palette("deploy key")
+    must(await rows.first().getAttribute("aria-selected") === "true", "The first row is not marked")
+    const {hold: late} = await ask({ask: "Load test for the sale", question: "Rotate the deploy key too?"})
+    await rows.filter({hasText: "Rotate the deploy key"}).waitFor()
+    await page.locator("#palette-searching").waitFor({state: "detached"})
+    must((await marked.innerText()).includes("changed from one host"), "A late row took the mark")
+    await key("Enter")
+    await page.waitForURL(url => url.search.includes(hold))
+    // Neither a second Enter nor a held one decides on the card.
+    for (let i = 0; i < 3; i++) {
+      await wait(200)
+      await key("Enter")
+    }
+    await wait(500)
+    const {holds} = await ask({holds: true})
+    must(holds[hold] === "pending" && holds[late] === "pending", "Enter answered a decision")
+  }},
+  {name: "phone search on Home goes to the card that waits", size: "phone", async run({page, ask, other, go, rows}) {
+    const mine = await ask({ask: "Checkout on narrow screens", question: "Which harbour gets the crane?"})
+    await other({ask: "Restore test of the backup", question: "Which harbour gets the ferry?"})
+    for (const [word, at] of [["crane", mine.hold], ["ferry", "#object-peer-buildbox"]]) {
+      await go("/")
+      await page.locator("[data-request*='" + word + "']").waitFor({state: "attached"})
+      await page.locator("#thread-more-toggle").tap()
+      await page.locator("#thread-more-search").tap()
+      await page.locator("#palette-query").fill(word)
+      await rows.filter({hasText: word}).first().tap()
+      const inSight = async () => {
+        const words = await page.locator("#main").getByText(word).filter({visible: true}).all()
+        const tops = await Promise.all(words.map(async word => (await word.boundingBox())?.y))
+        return page.url().includes(at) && tops.some(y => y >= 50 && y < 600)
+      }
+      await until(inSight, "The card of the " + word + " is not in sight at " + page.url(), 4000)
+      await wait(1000)
+      must(await inSight(), "The card of the " + word + " did not stay in sight")
+      await page.screenshot({path: path.join(proof, "phone-card-" + word + ".png")})
+    }
   }},
   {name: "palette finds a message from last week", async run({go, palette, rows}) {
     await go("/")

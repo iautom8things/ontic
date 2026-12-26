@@ -1401,7 +1401,8 @@ defmodule OnticWeb.ThreadLive.Home do
             do: socket,
             else: toggle_detail(socket, id)
 
-        push_event(socket, "att_reveal", %{id: "object-" <> id})
+        # A linked decision's card has an id of its own, so its row stands in.
+        push_event(socket, "att_reveal", %{id: "object-" <> id, row: "waiting-row-" <> id})
 
       nil ->
         socket

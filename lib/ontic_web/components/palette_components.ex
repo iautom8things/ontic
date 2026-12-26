@@ -505,7 +505,8 @@ defmodule OnticWeb.PaletteComponents do
       label: name,
       path: hit.path,
       mark: transcript_mark(hit),
-      snippet: said(hit.snippet, name, agent, query),
+      said_by: agent != name && agent,
+      snippet: said(hit.snippet, query),
       time: hit.at && Ontic.Stamp.stamp(hit.at)
     }
   end
@@ -516,19 +517,18 @@ defmodule OnticWeb.PaletteComponents do
       path: hit.path,
       mark: hit.mark || :unknown,
       instance: hit.instance,
-      snippet: said(hit.snippet, hit.name, hit.agent, query),
+      said_by: hit.agent != hit.name && hit.agent,
+      snippet: said(hit.snippet, query),
       time: hit.at && Ontic.Stamp.stamp(hit.at)
     }
   end
 
-  defp said(snippet, name, agent, query) do
-    said = snippet |> String.replace(~r/\*\*|`/, "") |> Search.snippet(query) |> near()
-    if name == agent, do: said, else: [{agent <> ": ", false} | said]
-  end
+  defp said(snippet, query),
+    do: snippet |> String.replace(~r/\*\*|`/, "") |> Search.snippet(query) |> near()
 
   # A row is short, so only the last words before the match stay.
-  defp near([{before, false} | [_match | _] = rest]) when byte_size(before) > 24 do
-    [_cut | words] = before |> String.slice(-24..-1//1) |> String.split(" ", parts: 2)
+  defp near([{before, false} | [_match | _] = rest]) when byte_size(before) > 12 do
+    [_cut | words] = before |> String.slice(-12..-1//1) |> String.split(" ", parts: 2)
     [{"…" <> List.first(words, ""), false} | rest]
   end
 
@@ -1360,10 +1360,11 @@ defmodule OnticWeb.PaletteComponents do
               pick = results.find(row => !expansion.seen.has(keyOf(row))) || pick || results.at(-1)
             }
             // Nothing is marked for them on a fact or a session while the names
-            // still load, and never what waits on them.
+            // still load. A row that waits on them may be marked, since choosing it
+            // only opens its card.
             const waiting = text !== "" && this.synced() && this.el.hasAttribute("data-query") &&
               this.el.querySelector("#palette-searching") && !this.el.dataset.named
-            this.mark(pick || rows.find(row => !("request" in row.dataset) && (!waiting || row.closest(LOCAL))))
+            this.mark(pick || rows.find(row => !waiting || row.closest(LOCAL)))
           },
           mark(pick) {
             this.key = keyOf(pick) || null
@@ -1641,10 +1642,7 @@ defmodule OnticWeb.PaletteComponents do
           name={@row.icon}
           class="size-5 text-icon"
         />
-        <span class={[
-          "min-w-0 flex-1",
-          if(@row[:request_id], do: "whitespace-normal wrap-break-word", else: "truncate")
-        ]}>
+        <span class="min-w-0 flex-1 truncate">
           <%= cond do %>
             <% @row[:time] -> %>
               <span class="flex items-baseline gap-2">
@@ -1656,26 +1654,30 @@ defmodule OnticWeb.PaletteComponents do
             <% true -> %>
               {@row.label}
           <% end %>
-          <span
-            :if={@context}
-            data-palette-context
-            class="hidden text-caption leading-caption font-regular text-graphite pointer-coarse:block"
-          >
-            {@context}
-          </span>
-          <span :if={@row[:board]} class="flex flex-wrap items-center gap-x-2 text-meta text-graphite">
-            {@row.board.name}
-            <.domain_tag :if={@row.board[:domain]} domain={@row.board.domain} />
-            <OnticWeb.ObjectComponents.ref_after ref={@row.ref} />
-          </span>
-          <span :if={@row[:detail]} class="block text-meta text-graphite">{@row.detail}</span>
-          <.snippet
-            :if={@row[:snippet] not in [nil, []]}
-            parts={@row.snippet}
-            said={@row[:time] != nil}
-          />
-          <span :if={@row[:worktree]} class="block">
-            <OnticWeb.WorktreeComponents.badge name={@row.worktree} />
+          <%!-- All else a row says shares its second line. The rest is on what it opens. --%>
+          <span class="flex min-w-0 items-center gap-2 text-meta text-graphite">
+            <span
+              :if={@context}
+              data-palette-context
+              class="hidden shrink-0 text-caption leading-caption font-regular pointer-coarse:block"
+            >
+              {@context}
+            </span>
+            <span :if={@row[:board]} class="truncate">{@row.board.name}</span>
+            <.domain_tag
+              :if={@row[:board][:domain]}
+              domain={@row.board.domain}
+              class="shrink-0"
+            />
+            <OnticWeb.ObjectComponents.ref_after :if={@row[:board]} ref={@row.ref} />
+            <span :if={@row[:detail]} class="truncate">{@row.detail}</span>
+            <span :if={@row[:said_by]} class="max-w-1/3 shrink-0 truncate">{@row.said_by}:</span>
+            <.marked :if={@row[:snippet] not in [nil, []]} parts={@row.snippet} />
+            <OnticWeb.WorktreeComponents.badge
+              :if={@row[:worktree]}
+              name={@row.worktree}
+              class="*:last:truncate"
+            />
           </span>
         </span>
         <.domain_tag :if={@row[:domain]} domain={@row.domain} class="shrink-0" />
@@ -1696,7 +1698,7 @@ defmodule OnticWeb.PaletteComponents do
     case row[:action] do
       "review" ->
         close_sheet("palette")
-        |> JS.push("palette-review", value: %{row: row.request_id})
+        |> after_close("palette-review", %{row: row.request_id})
 
       "theme" ->
         close_sheet("palette") |> JS.dispatch("ontic:flip-theme")
@@ -1744,24 +1746,6 @@ defmodule OnticWeb.PaletteComponents do
       nil ->
         close_sheet("palette")
     end
-  end
-
-  # Line 2 of a row: the text with the query's words marked.
-  # What was said gets one more line, so the marked words show beside a name.
-  attr :parts, :list, required: true
-  attr :said, :boolean, default: false
-
-  defp snippet(assigns) do
-    ~H"""
-    <span class="mt-0.5 block min-w-0 text-meta whitespace-normal text-graphite">
-      <.marked
-        parts={@parts}
-        class={
-          if(@said, do: "line-clamp-3 desk:line-clamp-2", else: "max-desk:line-clamp-2 desk:truncate")
-        }
-      />
-    </span>
-    """
   end
 
   # Text with the query's words canvas on ink, tight as Find in this
