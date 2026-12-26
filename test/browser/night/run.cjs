@@ -287,8 +287,11 @@ const checks = [
     await key("Enter")
     await until(() => inView("attempt number"), "The message is not in view")
   }},
-  {name: "back returns to the place that was read", known: "the thread opens at its end", async run({page, open, threads, fromEnd}) {
+  {name: "back returns to the place, the caret and the focus", async run({page, open, composer, threads, fromEnd}) {
     await open("Fix duplicate invoice emails")
+    await composer.click()
+    await composer.pressSequentially("Half a thought")
+    await composer.evaluate(el => el.setSelectionRange(4, 4))
     await page.mouse.move(800, 400)
     for (let i = 0; i < 6; i++) {
       await page.mouse.wheel(0, -500)
@@ -303,6 +306,8 @@ const checks = [
     await wait(1500)
     const after = await fromEnd()
     must(Math.abs(after - before) < 200, before + " px from the end before, " + after + " px after")
+    must(await composer.evaluate(el => el === document.activeElement), "The field lost the focus")
+    must(await composer.evaluate(el => el.selectionStart) === 4, "The caret moved")
   }},
   {name: "a held call never takes the Enter of a message", async run({ask, open, composer, key}) {
     await open("Checkout on narrow screens", {bare: true})
