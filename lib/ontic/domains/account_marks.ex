@@ -116,19 +116,17 @@ defmodule Ontic.Domains.AccountMarks do
   # Who marked the profile last and when, from the ledger. The seeds and the login the
   # first agents start on are the system's.
   defp author(%ProfileDomain{id: id, inserted_at: inserted_at}) do
-    last =
-      Repo.one(
+    changes =
+      Repo.all(
         from c in Change,
           join: r in "change_rows",
           on: type(r.change_id, Ecto.UUID) == c.id,
           where: r.table_name == "profile_domains" and r.row_id == ^id,
-          where: like(c.reason, "Mapped %"),
           order_by: [desc: c.at],
-          limit: 1,
-          select: %{kind: c.actor_kind, at: c.at, op: r.op}
+          select: %{kind: c.actor_kind, at: c.at, op: r.op, reason: c.reason}
       )
 
-    case last do
+    case Enum.find(changes, &String.starts_with?(&1.reason || "", "Mapped ")) do
       nil -> %{by_owner: false, marked_at: inserted_at}
       last -> %{by_owner: last.kind == :owner and not first_agents?(last), marked_at: last.at}
     end

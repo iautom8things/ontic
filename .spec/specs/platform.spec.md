@@ -1129,7 +1129,8 @@ decisions:
     whatever its age. A login this machine could not measure shows a linked
     machine's reading. Numbers read before a profile changed its account are
     dropped and measured again. The snapshot's logins carry the harness,
-    profile, domain, account name, key and last known numbers, only of logins
+    profile, domain, account name, key, last known numbers and the owner's
+    mark (ontic.domains.account_marks), under any domain focus, only of logins
     in a domain the reading machine's key serves, one with no domain only to a
     machine that serves both, and never a token or the words of a failed read.
     Building a snapshot measures nothing and asks for a catalog scan when the

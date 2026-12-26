@@ -40,6 +40,7 @@ defmodule OnticWeb.InstancesLive do
     House,
     ImageGen,
     Instances,
+    Logins,
     Repo,
     Usage,
     Workers
@@ -408,7 +409,13 @@ defmodule OnticWeb.InstancesLive do
 
   def handle_event("profile-toggle", %{"disabled" => value} = params, socket)
       when value in ["true", "false"] do
-    save_option(socket, params, &Domains.set_profile_disabled(@actor, &1, value == "true"))
+    save_option(socket, params, fn pair ->
+      # The row stands for the account, so for each profile signed in to it.
+      for one <- Logins.same(pair), reduce: {:ok, nil} do
+        {:error, _} = error -> error
+        _ok -> Domains.set_profile_disabled(@actor, one, value == "true")
+      end
+    end)
   end
 
   def handle_event("profile-note", %{"note" => note} = params, socket) do
@@ -616,6 +623,7 @@ defmodule OnticWeb.InstancesLive do
   defp map_profile(socket, {harness, name} = profile, domain, undo) do
     case Domains.set_profile_domain(@actor, profile, domain) do
       {:ok, _row} ->
+        Domains.AccountMarks.sync()
         Agents.ProfileMoves.run()
 
         socket
@@ -764,7 +772,7 @@ defmodule OnticWeb.InstancesLive do
 
     %{
       pick: pick,
-      choices: choices,
+      choices: one_each(choices, pick),
       runs_today: runs_today,
       last_run: last_run,
       note: House.note(pick, domains)
@@ -782,10 +790,16 @@ defmodule OnticWeb.InstancesLive do
 
     %{
       setting: setting,
-      choices: choices,
+      choices: one_each(choices, setting),
       auto: auto,
       resolved: if(setting.mode == :auto, do: auto)
     }
+  end
+
+  # Each account once, on the profile already picked where it has several.
+  defp one_each(choices, %{harness: harness, profile: profile}) do
+    for choice <- Logins.one_each(choices, {harness, profile}),
+        do: Map.put(choice, :account, Logins.name({choice.harness, choice.profile}))
   end
 
   defp pick?(choice, harness, profile),

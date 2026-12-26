@@ -1087,7 +1087,11 @@ defmodule OnticWeb.WorkerComponents do
                   disabled={not p.allowed?}
                   class="size-3.5 accent-ink"
                 />
-                <.profile_tag profile={p.name} domain={setup_profile_domain(p.domain)} />
+                <.profile_tag
+                  profile={p.name}
+                  account={p.account}
+                  domain={setup_profile_domain(p.domain)}
+                />
                 <span :if={!setup_profile_domain(p.domain)} class="text-graphite">{p.domain}</span>
               </label>
             </div>

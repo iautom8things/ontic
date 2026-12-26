@@ -194,7 +194,7 @@ defmodule OnticWeb.AgentPickersTest do
        %{conn: conn} do
     at = DateTime.utc_now()
 
-    catalog!(%{
+    once = %{
       profileless?: true,
       profiles: %{
         claude: ["default"],
@@ -207,7 +207,9 @@ defmodule OnticWeb.AgentPickersTest do
         {:codex, "default"} => %{signed_in?: true, name: "sam@example.test", at: at},
         {:grok, "solo"} => %{signed_in?: false, name: nil, at: at}
       }
-    })
+    }
+
+    catalog!(once)
 
     {:ok, view, _html} = live(conn, ~p"/agents/new")
     assert has_element?(view, "#pick-claude-default", "sam@example.test, Acme")
@@ -217,6 +219,24 @@ defmodule OnticWeb.AgentPickersTest do
     [grok] = for row <- Grid.rows(nil, []), row.key == :grok, do: row
     solo = Enum.find(grok.profiles, &(&1.name == "solo"))
     assert %{allowed?: false, reason: "Not signed in. " <> _} = solo
+
+    # Two profiles signed in to one account are one login.
+    twice = fn name -> %{signed_in?: true, name: name, key: name, since: nil, at: at} end
+
+    catalog!(%{
+      profiles: %{claude: ["one", "two", "three"]},
+      accounts: %{
+        {:claude, "one"} => twice.("sam@example.test"),
+        {:claude, "two"} => twice.("sam@example.test"),
+        {:claude, "three"} => twice.("sam@example.test, Acme")
+      }
+    })
+
+    version = %Ontic.Agents.Version{harness: :claude, profile: "two"}
+    thread = %OnticWeb.ThreadLive.Thread{kind: :chat, version: version}
+    {pairs, _, _} = OnticWeb.ThreadLive.Thread.choices(thread)
+    assert for(%{harness: :claude} = p <- pairs, do: p.profile) |> Enum.sort() == ["three", "two"]
+    catalog!(once)
 
     # A personal project lists the logins of this machine although none has a domain yet.
     project = %Projects.Project{domain: :personal}

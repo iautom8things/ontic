@@ -520,9 +520,11 @@ defmodule OnticWeb.Components.Marks do
 
   @doc """
   A profile's tag, `[data-profile]`: its name tinted by its domain, after
-  the domain's mark. A profile with no known domain reads neutral.
+  the domain's mark. A profile with no known domain reads neutral. With `account`, the
+  name of the account it is signed in to, the tag reads that instead, as every picker does.
   """
   attr :profile, :string, required: true
+  attr :account, :string, default: nil
   attr :domain, :atom, default: nil, values: [nil, :work, :personal]
   attr :class, :any, default: nil
 
@@ -531,9 +533,16 @@ defmodule OnticWeb.Components.Marks do
     <span
       data-profile={@profile}
       data-domain={@domain}
-      class={[tag_class(), "gap-1", Map.get(domain_text(), @domain, "text-ink-2"), @class]}
+      title={@account}
+      class={[
+        tag_class(),
+        "gap-1",
+        @account && "min-w-0 max-w-full shrink!",
+        Map.get(domain_text(), @domain, "text-ink-2"),
+        @class
+      ]}
       phx-no-format
-    ><.icon :if={@domain} name={Map.fetch!(domain_icons(), @domain)} class="size-3 shrink-0" /><span>{@profile}</span></span>
+    ><.icon :if={@domain} name={Map.fetch!(domain_icons(), @domain)} class="size-3 shrink-0" /><span class={@account && "truncate"}>{@account || @profile}</span></span>
     """
   end
 

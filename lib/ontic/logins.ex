@@ -201,10 +201,44 @@ defmodule Ontic.Logins do
 
   def of_account(_unknown, _harness), do: nil
 
+  @doc "The name of the account `login` is signed in to here, or nil when it is not known."
+  @spec name({atom(), String.t()}) :: String.t() | nil
+  def name(login), do: HostCatalog.snapshot() |> account(login) |> Map.get(:name)
+
   @doc "How a login reads: its account's name, or its profile when that is not known."
   @spec label({atom(), String.t()}) :: String.t()
-  def label({_harness, profile} = login),
-    do: account(HostCatalog.snapshot(), login)[:name] || profile
+  def label({_harness, profile} = login), do: name(login) || profile
+
+  @doc "The logins here of the account `login` is signed in to, `login` alone when it is not known."
+  @spec same({atom(), String.t()}) :: [{atom(), String.t()}]
+  def same({harness, _profile} = login) do
+    host = HostCatalog.snapshot()
+    key = account(host, login)[:key]
+
+    others =
+      for name <- Map.get(host.profiles, harness, []),
+          key != nil and account(host, {harness, name})[:key] == key,
+          do: {harness, name}
+
+    Enum.uniq([login | others])
+  end
+
+  @doc """
+  `items` with each account once, for a picker: the login a thread already runs on
+  (`current`) where its account has several, else the first. `login` reads an item's
+  `{harness, profile}`.
+  """
+  @spec one_each([item], {atom(), String.t()} | nil, (item -> {atom(), String.t()})) :: [item]
+        when item: term()
+  def one_each(items, current \\ nil, login \\ &{&1.harness, &1.profile}) do
+    kept =
+      items
+      |> Enum.map(login)
+      |> Enum.sort_by(&(&1 != current))
+      |> Enum.uniq_by(&(key(&1) || &1))
+
+    Enum.filter(items, &(login.(&1) in kept))
+  end
 
   @doc "Where `login`'s account is signed in, `login` first."
   @spec places(login(), [login()]) :: [%{machine: String.t(), profile: String.t()}]

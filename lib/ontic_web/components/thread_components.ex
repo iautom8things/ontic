@@ -1029,6 +1029,7 @@ defmodule OnticWeb.ThreadComponents do
   def model_switch(assigns) do
     runs = current_runs(assigns.thread)
     runs = Map.put(runs, :domain, Map.get(assigns.profile_domains, {runs.harness, runs.profile}))
+    runs = Map.put(runs, :account, account_in(assigns.pairs, runs.harness, runs.profile))
 
     active? =
       Enum.any?(assigns.pairs, &(&1.harness == runs.harness and &1.profile == runs.profile))
@@ -1080,8 +1081,9 @@ defmodule OnticWeb.ThreadComponents do
         <.profile_tag
           :if={profile_shown?(@runs)}
           profile={@runs.profile}
+          account={@runs.account}
           domain={@runs.domain}
-          class="whitespace-nowrap group-aria-expanded:bg-transparent max-desk:hidden"
+          class="max-w-48 whitespace-nowrap group-aria-expanded:bg-transparent max-desk:hidden"
         />
         <.domain_mark
           :if={profile_shown?(@runs) && @runs.domain}
@@ -1145,16 +1147,10 @@ defmodule OnticWeb.ThreadComponents do
       >
         <.profile_tag
           profile={choice.profile}
+          account={choice.account}
           domain={Map.get(@profile_domains, {@runs.harness, choice.profile})}
-          class="whitespace-nowrap"
+          class="max-w-64 whitespace-nowrap"
         />
-        <span
-          :if={choice.account}
-          class="max-w-64 min-w-0 truncate text-graphite"
-          title={choice.account}
-        >
-          {choice.account}
-        </span>
         <span :if={choice.left} class="ml-auto pl-3 whitespace-nowrap text-graphite tabular-nums">
           {choice.left}% left
         </span>
@@ -1326,10 +1322,10 @@ defmodule OnticWeb.ThreadComponents do
           <span class="flex min-w-0 flex-wrap items-center gap-x-2">
             <.profile_tag
               profile={choice.profile}
+              account={choice.account}
               domain={Map.get(@profile_domains, {@harness, choice.profile})}
               class="min-w-0 shrink! [&>span]:wrap-anywhere"
             />
-            <span :if={choice.account} class="font-normal text-graphite">{choice.account}</span>
           </span>
           <span :if={choice.left != nil} class="shrink-0 font-normal text-ink-2 tabular-nums">
             {choice.left}% left
@@ -1636,8 +1632,8 @@ defmodule OnticWeb.ThreadComponents do
         %{
           "value" => choice.value,
           "harness" => to_string(runs.harness),
-          "label" => Thread.pair_label(runs.harness, choice.profile),
-          "note" => choice.account
+          "label" => Thread.pair_label(runs.harness, choice.profile, choice.account),
+          "note" => nil
         }
       end
 
@@ -1812,14 +1808,16 @@ defmodule OnticWeb.ThreadComponents do
       %{
         harness: harness,
         model: model,
-        account:
-          Enum.find_value(pairs, &({&1.harness, &1.profile} == {harness, profile} && &1.account)),
+        account: account_in(pairs, harness, profile),
         # The name already leads the row: "Claude Opus", not "Claude Claude Opus".
         words: String.replace_prefix(Models.label(model), Models.name(harness) <> " ", ""),
         value: "#{harness}:#{profile}:#{model}"
       }
     end
   end
+
+  defp account_in(pairs, harness, profile),
+    do: Enum.find_value(pairs, &({&1.harness, &1.profile} == {harness, profile} && &1.account))
 
   defp other_profile(harness, runs, pairs) do
     if Enum.any?(pairs, &(&1.harness == harness and &1.profile == runs.profile)),
@@ -1863,7 +1861,11 @@ defmodule OnticWeb.ThreadComponents do
     domain = Map.get(runs, :domain)
 
     if profile_shown?(runs),
-      do: Enum.join([model, runs.profile] ++ if(domain, do: [to_string(domain)], else: []), ", "),
+      do:
+        Enum.join(
+          [model, runs[:account] || runs.profile] ++ if(domain, do: [to_string(domain)], else: []),
+          ", "
+        ),
       else: model
   end
 
@@ -1963,10 +1965,7 @@ defmodule OnticWeb.ThreadComponents do
     ~H"""
     <span class={["flex min-w-0 items-center gap-x-2", @account && "flex-wrap"]}>
       <.harness_name harness={@harness} />
-      <.profile_tag :if={@tag} profile={@tag} domain={@domain} />
-      <span :if={@account} class="min-w-0 text-left font-normal wrap-anywhere text-graphite">
-        {@account}
-      </span>
+      <.profile_tag :if={@tag} profile={@tag} account={@account} domain={@domain} />
     </span>
     """
   end

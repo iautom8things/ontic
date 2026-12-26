@@ -33,6 +33,10 @@ summary: "Work and personal marks pick the login something starts on and refuse 
 surface:
   - "lib/ontic/autonomy.ex"
   - "lib/ontic/domains.ex"
+  - "lib/ontic/domains/account_marks.ex"
+  - "lib/ontic/domains/account_mark.ex"
+  - "priv/repo/migrations/20261227010000_add_account_marks.exs"
+  - "priv/sqlite/migrations/20261227010000_add_account_marks.exs"
   - "priv/repo/migrations/20261226230000_let_any_login_hear_personal_wakes.exs"
   - "priv/sqlite/migrations/20261226230000_let_any_login_hear_personal_wakes.exs"
   - "priv/repo/migrations/20261212233015_create_domains_and_profile_grants.exs"
@@ -46,6 +50,7 @@ surface:
 decisions:
   - ontic.decision.domain_rule
   - ontic.decision.owner_picks_any_login
+  - ontic.decision.account_is_the_login
   - ontic.decision.one_launch_path
   - ontic.decision.one_tap_target
   - ontic.decision.friction_floor
@@ -71,6 +76,12 @@ decisions:
 - id: ontic.domains.req.profile_domains
   priority: must
   statement: "`Domains.domain_of/1` returns work for Claude work, Claude k3 and Codex work, and personal for Claude personal, Codex team, Codex personal, Grok personal and the Antigravity account. An unmapped profile counts as work. Saving a note or toggling it leaves it unmapped for plain chat and starter activation. The owner may disable a profile and save an optional note without changing credentials or historical sessions. A disabled profile keeps its domain but is unavailable for launches, switches, automatic choices, helpers and active usage."
+- id: ontic.domains.account_marks
+  priority: must
+  statement: "A Work or Personal mark belongs to the account a profile is signed in to (ontic.decision.account_is_the_login). `Ontic.Domains.AccountMarks.sync/0` keeps the mark of each account by its key in `account_marks`, with whether the owner made it and when, and writes it to every profile here that is signed in to the account, which is what the rest of Ontic reads. It picks the owner's mark before the system's, then the newest, from the account's last mark, the owner's marks in the linked machines' snapshots, and a mark made on a profile since. A profile that signs in to another account takes that one's mark, or none. A login whose account is not known keeps the mark of its profile. It runs after a scan, a linked machine's snapshot and a change of a mark, and writes nothing when nothing changed."
+- id: ontic.domains.account_starts
+  priority: must
+  statement: "A thread or worker that starts here from another machine and names no profile takes the login here of the account it has there: the calling session's for `thread.open` and `workers.start`, and for New thread on that machine the login the same project's PM or the default chat runs on. The request carries only the account's key, and only to a machine that may see the login (`Ontic.Logins.key_for/2`). The harness has to be the same and the mark must not be the other domain's, else the default login applies. The answer names the account. The worker setup keeps the picked account when the owner changes the machine. A picker and Settings name a login by its account, or by its profile when the account is not known, and list each account once per machine."
 - id: ontic.domains.req.launch_refuses
   priority: must
   statement: "`Runtime.start_session/2` checks that the owner left the profile on (`Domains.refusal/1`) before it issues an MCP bearer, builds the launch or starts a harness process. For one that is off it returns `{:error, {:refused, \"<Harness> <profile> is disabled. Enable it in Settings → Profiles and models.\"}}`, writes no `sessions` or `mcp_tokens` row, registers no session process and starts no OS process. No mark refuses a launch. A start for a key that is already live returns that session's id without asking again, since nothing launches. The session reader's Resume of an ended row, while the key has a row still live in the record with no process, returns `{:error, :live}` without asking either, and writes nothing. While `Ontic.Ops.ShipReceipt.held?/1` holds a logical key for an active deploy verification, `start_session/2` returns `{:error, :deploy_verifying}` and writes or starts nothing. A page that hears a refusal says why and what to do (`OnticWeb.ThreadLive.Thread.start_refusal/3`), naming a signed-out login or a missing CLI, and a linked machine's thread shows the same words with that machine's name."
