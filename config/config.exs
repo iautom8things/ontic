@@ -134,6 +134,14 @@ config :ontic, :db, Ontic.MixProject.db()
 # Ontic's engine for a SQLite one, and would pick Postgres's prefix, notifier
 # and peer.
 if Ontic.MixProject.db() == :sqlite do
+  # Erlang's allocator and SQLite's own memory count each take one lock for all
+  # connections, so with both, queries get slower the more of them run at once.
+  # The count can only be left out when SQLite is compiled.
+  config :exqlite,
+    disable_erlang_allocator: true,
+    force_build: true,
+    make_env: %{"EXQLITE_SYSTEM_CFLAGS" => "-DSQLITE_DEFAULT_MEMSTATUS=0"}
+
   config :ontic, Ontic.Repo,
     pool: Ontic.Repo.Pool,
     busy_timeout: 5_000,
