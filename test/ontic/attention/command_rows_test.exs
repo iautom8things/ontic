@@ -161,6 +161,7 @@ defmodule Ontic.Attention.CommandRowsTest do
     end
   end
 
+  @tag spec: "ontic.command_routines.req.home"
   test "split/1 cuts the headline off, and leaves a long first line whole in the text" do
     assert Commands.split("One line") == {"One line", ""}
     assert Commands.split("\n## Head\n\n- a\n- b\n") == {"Head", "- a\n- b"}

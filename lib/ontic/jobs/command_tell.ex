@@ -109,8 +109,7 @@ defmodule Ontic.Jobs.CommandTell do
       )
 
     if settled == 1 do
-      message = {:command_routine, routine_id, id}
-      Phoenix.PubSub.broadcast(Ontic.PubSub, CommandRoutines.topic(), message)
+      CommandRoutines.broadcast(routine_id, id)
       Attention.broadcast()
     end
 

@@ -8,7 +8,7 @@ defmodule OnticWeb.CommandCardsTest do
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, FakeHarness, Holds, Ledger, Projects, Repo}
+  alias Ontic.{Agents, CommandRoutines, FakeHarness, Holds, Ledger, Projects, Repo}
   alias Ontic.Attention.Row
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Holds.Hold
@@ -237,6 +237,29 @@ defmodule OnticWeb.CommandCardsTest do
     end
 
     @tag spec: "ontic.command_routines.req.approval"
+    test "Approve and run now makes the routine and one run of it, asked for by the proposer", %{
+      conn: conn,
+      agent: agent,
+      session: session
+    } do
+      hold = proposal!(session, command(agent))
+      view = home(conn)
+      row = "routine-prop-" <> hold.ref
+
+      view |> element("#object-#{row}-command-run", "Approve and run now") |> render_click()
+      render_async(view)
+
+      assert %{status: :approved, payload: %{"routine_id" => id}} = Holds.get(hold.id)
+      assert %Routine{script: @script, enabled: true} = CommandRoutines.get(id)
+
+      assert [%Run{trigger: "agent", script: @script, finished_at: nil} = run] =
+               CommandRoutines.runs(id)
+
+      assert {run.asked_by_agent_id, run.asked_by_session_id} == {agent.id, session.id}
+      refute has_element?(view, "#waiting-row-#{row}")
+    end
+
+    @tag spec: "ontic.command_routines.req.approval"
     test "Approve and run now asks Holds to run it, and Approve does not" do
       assert ObjectComponents.approval_opts(%{"id" => "h", "run" => "now"}) == [run_now: true]
       assert ObjectComponents.approval_opts(%{"id" => "h"}) == []
@@ -349,6 +372,10 @@ defmodule OnticWeb.CommandCardsTest do
 
       assert view |> element(object <> "-dismiss", "Dismiss") |> render_click() =~
                "It comes back if it still fails in 6 days."
+
+      render_async(view)
+      refute has_element?(view, "#waiting-row-#{row}")
+      refute has_element?(home(conn), "#waiting-row-#{row}")
     end
 
     @tag spec: "ontic.command_routines.req.home"
@@ -383,6 +410,7 @@ defmodule OnticWeb.CommandCardsTest do
     @tag spec: "ontic.attention.command_rows"
     test "a result shows its text, 12 lines first, and is put away with one tap", %{conn: conn} do
       routine = routine!([])
+      older = run!(routine, tell: "home", tell_kind: "result", result: "2 suites failed")
       text = "3 suites failed\n" <> Enum.map_join(1..20, "\n", &"suite #{&1} of 20")
       run = run!(routine, tell: "home", tell_kind: "result", result: text)
 
@@ -401,6 +429,11 @@ defmodule OnticWeb.CommandCardsTest do
       refute has_element?(view, object <> "-send")
 
       assert view |> element(object <> "-dismiss") |> render_click() =~ "Dismissed."
+      render_async(view)
+      refute has_element?(view, "#waiting-row-#{row}")
+      refute has_element?(home(conn), "[id^=waiting-row-command-result-]")
+      # The one it stood for is put away too, so no page looks for it again.
+      assert Repo.reload!(older).seen_at != nil
     end
 
     @tag spec: "ontic.command_routines.req.home"

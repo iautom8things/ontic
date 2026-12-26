@@ -447,15 +447,12 @@ defmodule Ontic.CommandRoutines do
     end
   end
 
-  # Home shows a failing routine only while it is enabled and there.
-  defp change_routine(routine, fun) do
-    result = Repo.transaction(fn -> routine |> current() |> fun.() end)
-    if match?({:ok, _}, result), do: Repo.after_commit(&Attention.broadcast/0)
-    announce(result)
-  end
+  defp change_routine(routine, fun),
+    do: Repo.transaction(fn -> routine |> current() |> fun.() end) |> announce()
 
+  # Home names a failing routine, and only while it is enabled and there.
   defp announce({:ok, %Routine{id: id}} = saved) do
-    Repo.after_commit(fn -> broadcast(id, nil) end)
+    told(id, nil)
     saved
   end
 
@@ -621,17 +618,27 @@ defmodule Ontic.CommandRoutines do
     told(routine_id, nil)
   end
 
-  @doc "Puts run `id`'s result on Home away."
+  @doc "Puts run `id`'s result on Home away, with the older ones of its routine it stood for."
   @spec dismiss_result(String.t()) :: :ok
   def dismiss_result(run_id) do
-    now = DateTime.utc_now()
+    # The test of a draft has no routine and is never on Home.
+    with %Run{routine_id: routine_id} = run when routine_id != nil <- get_run(run_id) do
+      now = DateTime.utc_now()
 
-    {_count, ids} =
-      Repo.update_all(from(r in Run, where: r.id == ^run_id, select: r.routine_id),
+      Repo.update_all(
+        from(r in Run,
+          where:
+            r.id == ^run.id or
+              (r.routine_id == ^routine_id and r.tell in ["home", "failed"] and
+                 is_nil(r.seen_at) and r.inserted_at <= ^run.inserted_at)
+        ),
         set: [seen_at: now, updated_at: now]
       )
 
-    told(List.first(ids), run_id)
+      told(routine_id, run.id)
+    end
+
+    :ok
   end
 
   @doc """
