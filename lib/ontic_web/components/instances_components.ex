@@ -39,7 +39,6 @@ defmodule OnticWeb.InstancesComponents do
   attr :instance, :map, required: true
   attr :local_build, :map, default: nil
   attr :update, :map, default: nil, doc: "what this machine's updater says, nil without one"
-  attr :update_confirm, :any, default: nil, doc: "the machine whose Go back was tapped once"
   attr :local_workers, :integer, default: 0
   attr :local_flows, :integer, default: 0
   attr :host, :map, required: true
@@ -179,7 +178,6 @@ defmodule OnticWeb.InstancesComponents do
           id="machine-update"
           name={@instance.name}
           status={@update}
-          confirm={@update_confirm}
         />
         <OnticWeb.UpdateComponents.update_row
           :for={{peer, status} <- @peer_updates}
@@ -188,7 +186,6 @@ defmodule OnticWeb.InstancesComponents do
           machine={peer.name}
           down={Remote.down?(peer)}
           status={status}
-          confirm={@update_confirm}
         />
       </div>
     </section>

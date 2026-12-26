@@ -39,20 +39,17 @@ defmodule OnticWeb.MachineUpdatesTest do
     refute render(view) =~ "port 4858"
 
     UpdaterStub.says!(dir, "pause", %{automatic: "paused", paused_until: "2026-12-27T14:00:00Z"})
-    press(view, "pause")
+    render_click(view, "machine-update", %{ask: "pause", hours: 72})
     assert has_element?(view, "#machine-update-automatic", "Paused until")
-    refute has_element?(view, "#machine-update-now")
+    # A pause stops only what goes in by itself.
+    assert has_element?(view, "#machine-update-now")
 
     UpdaterStub.says!(dir, "resume", %{})
     press(view, "resume")
 
-    # Go back asks once more, since Ontic restarts.
+    assert has_element?(view, "#machine-update-pause-168", "For a week")
+    render_click(view, "machine-update", %{ask: "pause", hours: 0})
     press(view, "back")
-    assert has_element?(view, "#machine-update-confirm", "0.2.49")
-    press(view, "back-no")
-    refute has_element?(view, "#machine-update-confirm")
-    press(view, "back")
-    press(view, "back-yes")
 
     UpdaterStub.says!(dir, "now", %{
       waiting: %{why: "building", text: "GitHub is still building aaaaaaa."}
@@ -60,11 +57,27 @@ defmodule OnticWeb.MachineUpdatesTest do
 
     press(view, "now")
     assert has_element?(view, "#machine-update-waiting", "GitHub is still building aaaaaaa.")
-    assert UpdaterStub.asked(dir) == ["pause 24", "resume", "back", "now"]
+    assert UpdaterStub.asked(dir) == ["pause 72", "resume", "pause", "back", "now"]
 
     UpdaterStub.refuses!(dir, "Unit ontic-update.service was already loaded")
     press(view, "now")
     assert render(view) =~ "An update is already under way."
+  end
+
+  test "a build that waits for quiet can go in at once", %{conn: conn} do
+    waiting = %{why: "quiet", text: "0.2.51 waits until Ontic is quiet: 2 sessions still busy."}
+    {dir, view} = machines(conn, %{})
+    refute has_element?(view, "#machine-update-restart")
+
+    UpdaterStub.says!(dir, "now", %{work: "waiting", waiting: waiting})
+    press(view, "now")
+    assert has_element?(view, "#machine-update-waiting", "2 sessions still busy")
+    assert has_element?(view, "#machine-update-restart-note")
+
+    UpdaterStub.says!(dir, "restart", %{work: "installing"})
+    press(view, "restart")
+    refute has_element?(view, "#machine-update-restart")
+    assert UpdaterStub.asked(dir) == ["now", "restart"]
   end
 
   test "an approval names the files and the changes, and goes for that commit", %{conn: conn} do
@@ -153,13 +166,15 @@ defmodule OnticWeb.MachineUpdatesTest do
     assert commit == UpdaterStub.commit()
     assert render(view) =~ "Approved."
     view |> element("#peer-update-annex-back") |> render_click()
-    view |> element("#peer-update-annex-back-yes") |> render_click()
     assert_receive {"/peer/v1/operator/updates", %{"ask" => "back"}}
+    render_click(view, "machine-update", %{ask: "pause", hours: 168, machine: "annex"})
+    assert_receive {"/peer/v1/operator/updates", %{"ask" => "pause", "hours" => 168}}
 
     # Out of reach, it keeps what it said last and takes no tap.
     Ontic.Fleet.Store.update("annex", &Map.put(&1, :status, :offline))
     send(view.pid, {:fleet_changed, "annex", :status})
     assert has_element?(view, "#peer-update-annex-lamp", "Offline")
-    assert has_element?(view, "#peer-update-annex-pause[disabled]")
+    assert has_element?(view, "#peer-update-annex-back[disabled]")
+    refute has_element?(view, "#peer-update-annex-pause")
   end
 end

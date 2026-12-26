@@ -3,7 +3,8 @@ defmodule Ontic.Updates.Updater do
   This machine's own updater, a program outside of Ontic: `ontic-upgrade` on
   Linux, the deploy controller's `ontic-ship` on a Mac, or the one
   `ONTIC_UPDATER` names. Each takes the word `auto` and then `status --json`,
-  `now`, `check`, `back`, `approve COMMIT`, `pause HOURS`, `resume` or `on`.
+  `now`, `restart`, `check`, `back`, `approve COMMIT`, `pause [HOURS]`, `resume`
+  or `on`. `now` and `back` wait until Ontic is quiet, and `restart` ends that wait.
 
   The updater starts a switch outside of Ontic, because the switch restarts it.
   So every call here answers at once, and `status/0` says how it goes.
@@ -29,7 +30,14 @@ defmodule Ontic.Updates.Updater do
           last: %{ok: boolean(), at: DateTime.t(), text: String.t() | nil} | nil
         }
   @type action ::
-          :now | :check | :back | :resume | :on | {:approve, String.t()} | {:pause, pos_integer()}
+          :now
+          | :restart
+          | :check
+          | :back
+          | :resume
+          | :on
+          | {:approve, String.t()}
+          | {:pause, non_neg_integer()}
 
   @whys [:approval, :quiet, :ready, :building, :tests_failed, :skipped, :hold, :other]
   @commit ~r/\A[0-9a-f]{40}\z/
@@ -48,19 +56,21 @@ defmodule Ontic.Updates.Updater do
     with {:ok, _output} <- action |> words() |> call(), do: :ok
   end
 
-  @doc "The action a page or another machine names, or nil for a word nobody offers."
-  @spec action(term(), term()) :: action() | nil
-  def action("approve", commit) when is_binary(commit),
+  @doc """
+  The action a page or another machine names, or nil for a word nobody offers.
+  A pause of 0 hours lasts until the owner resumes updates.
+  """
+  @spec action(map()) :: action() | nil
+  def action(%{"ask" => "approve", "commit" => commit}) when is_binary(commit),
     do: if(commit =~ @commit, do: {:approve, commit})
 
-  def action("pause", _commit), do: {:pause, 24}
-
-  def action(word, _commit) when is_binary(word),
-    do: Enum.find([:now, :check, :back, :resume, :on], &(Atom.to_string(&1) == word))
-
-  def action(_word, _commit), do: nil
+  def action(%{"ask" => "pause", "hours" => hours}) when hours in 0..8760, do: {:pause, hours}
+  def action(%{"ask" => "pause"} = params) when not is_map_key(params, "hours"), do: {:pause, 24}
+  def action(%{"ask" => word}), do: one_of(word, [:now, :restart, :check, :back, :resume, :on])
+  def action(_params), do: nil
 
   defp words({:approve, commit}), do: ["approve", commit]
+  defp words({:pause, 0}), do: ["pause"]
   defp words({:pause, hours}), do: ["pause", Integer.to_string(hours)]
   defp words(action), do: [Atom.to_string(action)]
 

@@ -1263,7 +1263,7 @@ defmodule Ontic.Fleet.Remote do
     body =
       case action do
         {:approve, commit} -> %{ask: "approve", commit: commit}
-        {:pause, _hours} -> %{ask: "pause"}
+        {:pause, hours} -> %{ask: "pause", hours: hours}
         word -> %{ask: word}
       end
 
