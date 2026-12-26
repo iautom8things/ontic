@@ -1138,16 +1138,15 @@ decisions:
   stability: evolving
 - id: ontic.platform.versioned_settings
   statement: >-
-    Workspace limits accept positive integers. Runtime overrides take precedence over edits and defaults.
-    Helpers default to 5 (maximum 50), opened threads to 5, workers to 4, watches to 25 per target,
-    and house runs to 100 per day (10 on starter). Idle and hang timers default to 60 and 20 minutes.
+    Workspace limits accept positive integers. A limit saved on the page wins over the config file, and the file wins over the default.
+    Helpers default to 20 as advice and 200 at most, councils to 20 members, opened threads to 25,
+    workers to 8, watches to 100 per target, and house runs to 500 per day (50 on starter). Idle and hang timers default to 60 and 20 minutes.
     Each peer queue defaults to 100 messages. Attachments and uploads have no size limit; a stored
     max_attachment_mb from before is ignored.
     Read helper_limit as helper_cap, including batch edits. Keep helper_limit on disk.
     Store other explicit limits in private.limits so release 7074a0bac can still edit
     settings after rollback. That release ignores these limits and preserves them
     for the next upgrade. Carry unknown stored keys through edits but reject new unknown inputs.
-    A runtime override removes the permanent choice and blocks stale permanent approvals.
     A permanent approval commits the decision and any increase together.
     It preserves a higher limit and all unrelated settings.
     Settings shall validate typed workspace and project edits, serialize writes

@@ -165,7 +165,7 @@ defmodule Ontic.Helpers.LaunchTest do
       assert launch.instructions =~ "Read past threads with conversations_read."
       assert launch.instructions =~ "Notes live in notes.md."
       assert launch.instructions =~ "call `helpers_ask`"
-      assert launch.instructions =~ "call `helpers_council` with 2 to 20 members"
+      assert launch.instructions =~ "call `helpers_council` with 2 or more members"
       assert launch.instructions =~ "goes to `workers_start`"
 
       refute launch.instructions =~

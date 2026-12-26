@@ -6,8 +6,7 @@ defmodule OnticWeb.DomainsLive do
   A space row shows its tile, its name, how many projects it holds, a
   pencil to rename it and a menu with Delete. New space opens a sheet
   under the card's button (a bottom sheet on the phone) with the name, a
-  mark made from it that they can change, the four tints with the ones in
-  use disabled and saying which space has each, and a live preview of the
+  mark made from it that they can change, the four tints, and a live preview of the
   tile. A space's domain is the card it was made in and never changes.
 
   Deleting a space that holds projects is refused inside its card, naming
@@ -108,7 +107,7 @@ defmodule OnticWeb.DomainsLive do
       id: nil,
       slug: nil,
       domain: domain,
-      params: %{"label" => "", "mark" => "", "tint" => List.first(Spaces.free_tints())},
+      params: %{"label" => "", "mark" => "", "tint" => Spaces.next_tint()},
       mark_set?: false,
       error: nil
     }
@@ -220,7 +219,7 @@ defmodule OnticWeb.DomainsLive do
          put_flash(
            socket,
            :error,
-           "Another space took its name or tint since, so it stays deleted. Make it again with another."
+           "That didn't come back. Try again."
          )}
     end
   end
@@ -248,9 +247,6 @@ defmodule OnticWeb.DomainsLive do
   defp deleted_text(space, moved),
     do:
       "Deleted #{space.label} and moved #{count(length(moved))} to #{domain_word(space.domain)}."
-
-  defp refused(:full),
-    do: "You have four spaces, the most the strip holds. Delete one to make room."
 
   defp refused(:not_found), do: "That space is gone. Close this and try again."
 
@@ -292,13 +288,12 @@ defmodule OnticWeb.DomainsLive do
             :for={wall <- @walls}
             wall={wall}
             spaces={Enum.filter(@spaces, &(&1.domain == wall.domain))}
-            full?={length(@spaces) >= Spaces.max()}
             counts={@counts}
             projects={Enum.filter(@projects, &(&1.domain == wall.domain))}
             refused={@refused}
           />
         </div>
-        <.space_sheet :if={@sheet} sheet={@sheet} spaces={@spaces} />
+        <.space_sheet :if={@sheet} sheet={@sheet} />
       </.settings_page>
     </Layouts.app>
     """
@@ -306,7 +301,6 @@ defmodule OnticWeb.DomainsLive do
 
   attr :wall, :map, required: true
   attr :spaces, :list, required: true
-  attr :full?, :boolean, required: true
   attr :counts, :map, required: true
   attr :projects, :list, required: true
   attr :refused, :map, default: nil
@@ -406,16 +400,11 @@ defmodule OnticWeb.DomainsLive do
           <.button
             id={"wall-" <> @key <> "-new-space"}
             size="sm"
-            disabled={@full?}
-            aria-describedby={@full? && "wall-" <> @key <> "-full"}
             phx-click="new_space"
             phx-value-domain={@key}
           >
             <.icon name="hero-plus-mini" class="size-4" /> New space
           </.button>
-          <p :if={@full?} id={"wall-" <> @key <> "-full"} class="mt-1 text-meta text-graphite">
-            Four spaces is the most the strip holds. Delete one to make another.
-          </p>
         </div>
       </div>
 
@@ -463,12 +452,9 @@ defmodule OnticWeb.DomainsLive do
   end
 
   attr :sheet, :map, required: true
-  attr :spaces, :list, required: true
 
   defp space_sheet(assigns) do
-    %{sheet: sheet, spaces: spaces} = assigns
-    others = Enum.reject(spaces, &(&1.id == sheet.id))
-    taken = Map.new(others, &{&1.tint, &1.label})
+    sheet = assigns.sheet
 
     tints =
       for tint <- Space.tints() do
@@ -476,9 +462,7 @@ defmodule OnticWeb.DomainsLive do
           value: tint,
           label: tint_name(tint),
           swatch: OnticWeb.Components.Marks.space_fill(tint),
-          group: :tints,
-          disabled: sheet.mode == :rename or Map.has_key?(taken, tint),
-          reason: taken[tint] && "#{tint_name(tint)} is #{taken[tint]}'s."
+          group: :tints
         }
       end
 

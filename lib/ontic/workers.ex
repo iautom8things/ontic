@@ -105,9 +105,9 @@ defmodule Ontic.Workers do
           project: Project.t() | nil
         }
 
-  @doc "How many worker sessions run at once: config's `:cap`, 8 by default."
+  @doc "How many worker sessions run at once, a workspace limit."
   @spec cap() :: pos_integer()
-  def cap, do: config()[:cap] || Ontic.Settings.limit(:worker_cap)
+  def cap, do: Ontic.Settings.limit(:worker_cap)
 
   @doc "The owner as a caller, with the project a page is filtered to."
   @spec owner(Project.t() | nil) :: caller()

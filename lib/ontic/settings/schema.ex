@@ -1,7 +1,9 @@
 defmodule Ontic.Settings.Schema do
   @moduledoc "Closed vocabulary for edits. The private map carries host metadata and limits added after the first release."
   @limits %{
-    "helper_cap" => 1..200,
+    "helper_cap" => 1..2_147_483_647,
+    "helper_max" => 1..2_147_483_647,
+    "council_max" => 2..2_147_483_647,
     "thread_open_cap" => 1..2_147_483_647,
     "worker_cap" => 1..2_147_483_647,
     "watch_per_target_cap" => 1..2_147_483_647,
@@ -14,6 +16,8 @@ defmodule Ontic.Settings.Schema do
   }
   @defaults %{
     "helper_cap" => 20,
+    "helper_max" => 200,
+    "council_max" => 20,
     "thread_open_cap" => 25,
     "worker_cap" => 8,
     "watch_per_target_cap" => 100,

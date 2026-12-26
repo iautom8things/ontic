@@ -306,10 +306,6 @@ defmodule OnticWeb.QuickAct do
       {:error, :not_live} ->
         said(socket, :error, "The session did not answer in time. Try again.")
 
-      {:error, :runtime_override} ->
-        text = "A runtime override fixes this limit. Allow once or for this session."
-        said(socket, :error, text)
-
       {:error, reason} ->
         said(socket, :error, ObjectComponents.approval_failed(reason))
     end

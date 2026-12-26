@@ -52,7 +52,6 @@ defmodule Ontic.Spaces.Space do
     |> validate_exclusion(:slug, @reserved, message: "is a name the focus already uses")
     |> validate_format(:slug, ~r/\A[a-z0-9][a-z0-9-]{0,39}\z/)
     |> unique_constraint(:slug, name: :spaces_slug_index, message: "is taken by another space")
-    |> unique_constraint(:tint, name: :spaces_tint_index, message: "is used by another space")
     |> check_constraint(:slug, name: :spaces_slug)
   end
 end

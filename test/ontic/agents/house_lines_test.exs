@@ -90,7 +90,7 @@ defmodule Ontic.Agents.HouseLinesTest do
     end
   end
 
-  test "WritingRule allows inline file:line and code snippets; tool schemas strip dead approval params and helpers cap is 200" do
+  test "WritingRule allows inline file:line and code snippets; tool schemas strip dead approval params" do
     rule = Ontic.Agents.WritingRule.text()
     assert rule =~ "file:line"
     assert rule =~ "optional"
@@ -105,9 +105,5 @@ defmodule Ontic.Agents.HouseLinesTest do
     thread_open = Enum.find(Ontic.Tools.Thread.tools(), &(&1.name == "thread.open"))
     refute Map.has_key?(thread_open.input_schema["properties"], "approval")
     refute thread_open.description =~ "needs owner approval"
-
-    assert Ontic.Helpers.max_helpers() == 200
-    assert Ontic.Settings.Schema.limit?("helper_cap", 200)
-    refute Ontic.Settings.Schema.limit?("helper_cap", 201)
   end
 end

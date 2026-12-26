@@ -13,8 +13,8 @@ defmodule Ontic.Spaces do
   `spaces`, and each write here refreshes them once it commits. In tests
   each async owner keeps its own entry.
 
-  At most four spaces live at once, one per tint, so the strip holds seven
-  tiles at most. A space with projects deletes only with `move: true`,
+  There is no most: past four, spaces share the four tints, and the strip
+  scrolls. A space with projects deletes only with `move: true`,
   which moves them back to the space's domain in the same change;
   `restore/2` takes a delete back.
   """
@@ -24,11 +24,8 @@ defmodule Ontic.Spaces do
   alias Ontic.Projects.Project
   alias Ontic.Spaces.Space
 
-  @max 4
-
   @type error ::
-          :full
-          | :not_found
+          :not_found
           | {:holds_projects, pos_integer()}
           | {:wrong_wall, :work | :personal}
           | Ecto.Changeset.t()
@@ -57,13 +54,12 @@ defmodule Ontic.Spaces do
   @spec in_domain(:work | :personal) :: [Space.t()]
   def in_domain(domain), do: Enum.filter(list(), &(&1.domain == domain))
 
-  @doc "The most spaces that live at once."
-  @spec max() :: pos_integer()
-  def max, do: @max
-
-  @doc "The tints no live space wears."
-  @spec free_tints() :: [String.t()]
-  def free_tints, do: Space.tints() -- Enum.map(list(), & &1.tint)
+  @doc "The tint the fewest live spaces wear, the first of them on a tie."
+  @spec next_tint([Space.t()]) :: String.t()
+  def next_tint(spaces \\ list()) do
+    worn = Enum.frequencies_by(spaces, & &1.tint)
+    Enum.min_by(Space.tints(), &Map.get(worn, &1, 0))
+  end
 
   @doc "How many projects each live space holds, by space id."
   @spec project_counts() :: %{String.t() => pos_integer()}
@@ -111,8 +107,8 @@ defmodule Ontic.Spaces do
 
   @doc """
   Makes a space in `domain` named `label`, with `opts`' `:mark` (else its
-  monogram) and `:tint` (else the first one free), as `opts[:actor]`
-  (default `:owner`). Refuses with `:full` when four spaces live.
+  monogram) and `:tint` (else `next_tint/1`), as `opts[:actor]` (default
+  `:owner`).
   """
   @spec create(:work | :personal, String.t(), keyword()) :: {:ok, Space.t()} | {:error, error()}
   def create(domain, label, opts \\ []) when domain in [:work, :personal] do
@@ -122,24 +118,18 @@ defmodule Ontic.Spaces do
 
     write(actor, "Made the space #{label}", fn _change ->
       live = Repo.all(from s in Space, where: is_nil(s.deleted_at))
+      position = live |> Enum.filter(&(&1.domain == domain)) |> length()
 
-      if length(live) >= @max do
-        {:error, :full}
-      else
-        tint = blank(opts[:tint]) || List.first(Space.tints() -- Enum.map(live, & &1.tint))
-        position = live |> Enum.filter(&(&1.domain == domain)) |> length()
-
-        %Space{}
-        |> Space.changeset(%{
-          slug: slugify(label),
-          label: label,
-          mark: mark,
-          domain: domain,
-          tint: tint,
-          position: position
-        })
-        |> Repo.insert()
-      end
+      %Space{}
+      |> Space.changeset(%{
+        slug: slugify(label),
+        label: label,
+        mark: mark,
+        domain: domain,
+        tint: blank(opts[:tint]) || next_tint(live),
+        position: position
+      })
+      |> Repo.insert()
     end)
   end
 
@@ -189,7 +179,8 @@ defmodule Ontic.Spaces do
 
   @doc """
   Takes a delete back: the space lives again and the projects it held
-  return to it. Refuses when its name or tint went to another space since.
+  return to it. When another space took its name since, it comes back under
+  the next free slug.
   """
   @spec restore(String.t(), [String.t()], keyword()) :: {:ok, Space.t()} | {:error, error()}
   def restore(id, project_ids, opts \\ []) do
@@ -201,7 +192,7 @@ defmodule Ontic.Spaces do
         space ->
           with {:ok, space} <-
                  space
-                 |> Space.changeset(%{})
+                 |> Space.changeset(%{slug: free_slug(space.slug)})
                  |> Ecto.Changeset.put_change(:deleted_at, nil)
                  |> Repo.update() do
             Repo.update_all(
@@ -213,6 +204,16 @@ defmodule Ontic.Spaces do
           end
       end
     end)
+  end
+
+  defp free_slug(slug) do
+    taken = Repo.all(from s in Space, where: is_nil(s.deleted_at), select: s.slug)
+
+    [slug]
+    |> Stream.concat(
+      Stream.map(Stream.iterate(2, &(&1 + 1)), &"#{String.slice(slug, 0, 36)}-#{&1}")
+    )
+    |> Enum.find(&(&1 not in taken))
   end
 
   @doc """

@@ -254,7 +254,6 @@ defmodule OnticWeb.ObjectComponents do
         pending?: hold.status == :pending,
         session?: "allow_session" in offers,
         limit: limit,
-        pinned?: limit && !assigns.remote && Ontic.Settings.overridden?(limit["setting"]),
         permanent?: "raise_limit" in offers,
         id: assigns.prefix <> "ask-" <> hold.ref,
         cwd: hold.payload["cwd"],
@@ -346,10 +345,7 @@ defmodule OnticWeb.ObjectComponents do
           </details>
         </div>
         <p :if={@cwd} class="text-meta text-graphite wrap-anywhere">In {@cwd}.</p>
-        <p :if={@pinned?} class="text-meta text-graphite">
-          A runtime override fixes this limit. You can allow this request once or for this session.
-        </p>
-        <p :if={@permanent? && !@pinned? && !@remote} class="text-meta text-graphite">
+        <p :if={@permanent? && !@remote} class="text-meta text-graphite">
           Raising the limit changes it for every session.
         </p>
         <dl
@@ -403,7 +399,7 @@ defmodule OnticWeb.ObjectComponents do
             Allow for this session
           </.button>
           <.button
-            :if={@limit && @permanent? && !@pinned? && !@remote}
+            :if={@limit && @permanent? && !@remote}
             id={@id <> "-raise-limit"}
             type="button"
             safe

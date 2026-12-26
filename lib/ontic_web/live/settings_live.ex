@@ -18,7 +18,9 @@ defmodule OnticWeb.SettingsLive do
   @groups [
     {"concurrency", "Concurrency",
      [
-       {:helper_cap, "Helpers per session"},
+       {:helper_cap, "Helpers per session before a note in the log"},
+       {:helper_max, "Most helpers per session"},
+       {:council_max, "Most members in a council"},
        {:thread_open_cap, "Threads opened per session"},
        {:worker_cap, "Workers running at once"}
      ]},
@@ -81,7 +83,7 @@ defmodule OnticWeb.SettingsLive do
     end
   end
 
-  # A limit's range in words, never its raw integer bounds: "Up to 200",
+  # A limit's range in words, never its raw integer bounds: "Up to 500",
   # or "1 or more" where only a machine caps it: Postgres's integer, or the
   # longest timer Erlang sets, in minutes.
   @machine_bounds [2_147_483_647, div(4_294_967_295, 60_000)]
@@ -104,7 +106,11 @@ defmodule OnticWeb.SettingsLive do
   defp limits_form(socket) do
     head = Settings.current(:workspace)
     saved = if head, do: Settings.Revision.public_values(head), else: %{}
-    values = Map.merge(Schema.defaults(), saved) |> Map.take(Map.keys(Schema.limits()))
+
+    values =
+      Map.new(Schema.limits(), fn {key, _range} ->
+        {key, saved[key] || Settings.default_limit(String.to_existing_atom(key))}
+      end)
 
     assign(socket,
       groups: @groups,
@@ -191,8 +197,9 @@ defmodule OnticWeb.SettingsLive do
           <section class="grid gap-2 rounded-xl border border-line bg-raised p-4 desk:p-5 max-desk:rounded-none max-desk:border-x-0 max-desk:border-t-0 max-desk:bg-transparent max-desk:px-0 max-desk:pt-0 max-desk:pb-6">
             <h2 class="text-body font-semibold text-ink">Limits</h2>
             <p class="text-meta text-graphite">
-              Ontic asks before adding extra helpers, threads or watches, even in Run free.
-              Council members count as helpers. Extra workers wait in the queue.
+              Past its opened threads or watches, a session goes on and Ontic notes it in the log.
+              An agent can't start more than the most helpers or council members, and
+              council members count as helpers. Extra workers wait in the queue.
             </p>
             <.form id="limits" for={@limit_form} phx-submit="set_limits" class="grid gap-4">
               <fieldset

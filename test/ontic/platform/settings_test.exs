@@ -6,7 +6,7 @@ defmodule Ontic.Platform.SettingsTest do
   alias Ontic.Settings.{Import, Resolve, Revision, Schema, SessionRef}
 
   @tag spec: "ontic.platform.versioned_settings"
-  test "workspace limits override defaults and runtime overrides win" do
+  test "a limit saved on the page wins over the config file, which wins over the default" do
     alias Ontic.Runtime.Session.Core
     Ontic.TestEnv.put(Ontic.Instances.Config, seed_set: :starter)
     assert Ontic.House.cap() == 50
@@ -14,6 +14,8 @@ defmodule Ontic.Platform.SettingsTest do
 
     for {key, read, default} <- [
           {:helper_cap, &Ontic.Helpers.cap/0, 20},
+          {:helper_max, &Ontic.Helpers.max_helpers/0, 200},
+          {:council_max, &Ontic.Helpers.council_max/0, 20},
           {:worker_cap, &Ontic.Workers.cap/0, 8},
           {:thread_open_cap, &Ontic.ThreadGroups.Open.cap/0, 25},
           {:watch_per_target_cap, fn -> Ontic.Watches.caps().per_target end, 100},
@@ -24,13 +26,16 @@ defmodule Ontic.Platform.SettingsTest do
           {:outbox_max_queued, &Ontic.Fleet.Outbox.max_queued/0, 100}
         ] do
       assert read.() == default
+      Ontic.TestEnv.put(key, 9)
+      assert read.() == 9
       head = Settings.current(:workspace)
       version = if head, do: head.version, else: 0
       assert {:ok, _} = Settings.put(:owner, :workspace, Atom.to_string(key), 7, version)
       assert read.() == 7
-      Ontic.TestEnv.put(key, 9)
-      assert read.() == 9
     end
+
+    Ontic.TestEnv.put(Ontic.Workers, cap: 3)
+    assert Ontic.Workers.cap() == 7
 
     # The attachment limit is gone. A revision saved with one still reads.
     assert {:error, :invalid_settings} =

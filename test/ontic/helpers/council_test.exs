@@ -789,6 +789,29 @@ defmodule Ontic.Helpers.CouncilTest do
     end)
   end
 
+  @tag spec: ["ontic.helpers.council_refusals", "ontic.helpers.soft_limit"]
+  test "the most members and the most helpers are the owner's settings", %{seeded: s} do
+    pm = start!(s.pm)
+
+    args = %{
+      "topic" => "t",
+      "brief" => "!hang",
+      "members" => List.duplicate(%{"harness" => "claude"}, 3)
+    }
+
+    assert {:ok, _} = Ontic.Settings.put_limits(:owner, %{"council_max" => 2}, 0)
+    assert {:error, "members must name 2 to 2 agents."} = council(pm, args)
+
+    assert {:ok, _} =
+             Ontic.Settings.put_limits(:owner, %{"council_max" => 3, "helper_max" => 2}, 1)
+
+    assert {:error, "A session can run at most 2 helpers." <> _} = council(pm, args)
+
+    assert {:ok, _} = Ontic.Settings.put_limits(:owner, %{"helper_max" => 3}, 2)
+    assert {:ok, answer} = council(pm, args)
+    assert length(seats(answer.council_id)) == 3
+  end
+
   @tag spec: "ontic.helpers.council_refusals"
   test "a bad member, a domain refusal, a secret in the topic or too few members write nothing",
        %{seeded: s} do
