@@ -12,6 +12,7 @@ exit 4  nothing newer than --installed
 It needs gh on PATH and no login. It imports nothing from the build it checks.
 """
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -71,16 +72,20 @@ def download(url, file):
         shutil.copyfileobj(answer, out)
 
 
-def newest(releases, target, database):
-    """The highest build number that has an archive for this machine, with its two downloads."""
+def newest(releases, target, database, min_age=0):
+    """The highest build number that has an archive for this machine, with its two downloads.
+
+    With min_age it passes over a build GitHub published less than that many minutes ago."""
+    limit = f"{datetime.now(timezone.utc) - timedelta(minutes=min_age):%Y-%m-%dT%H:%M:%SZ}"
     found = []
     for release in releases:
         match = re.fullmatch(r"v(\d+\.\d+\.(\d+))", release["tag_name"])
         urls = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
         name = f"ontic-{match[1]}-{target}-{database}.tar.gz" if match else None
-        if not release["draft"] and name in urls and PROOF in urls:
+        young = min_age and not release["draft"] and release["published_at"] > limit
+        if not release["draft"] and not young and name in urls and PROOF in urls:
             found.append((int(match[2]), match[1], name, urls[name], urls[PROOF]))
-    require(found, f"No published build for {target} on {database}")
+    require(found, f"No published build for {target} on {database}" + (f" is {min_age} minutes old" if min_age else ""))
     return max(found)
 
 
@@ -148,10 +153,10 @@ def check_step(installed, commit, approved):
             f"Then run this again with --approve {commit}", NeedsApproval)
 
 
-def fetch(database, installed=None, into=Path.home() / ".local/lib/ontic/builds", approved=None):
+def fetch(database, installed=None, into=Path.home() / ".local/lib/ontic/builds", approved=None, min_age=0):
     target = this_platform()
     current = installed_build(installed) if installed else None
-    build, version, name, archive_url, proof_url = newest(api("releases?per_page=100"), target, database)
+    build, version, name, archive_url, proof_url = newest(api("releases?per_page=100"), target, database, min_age)
     if current and current[0] is not None:
         require(build > current[0], f"Build {current[0]} is installed and {build} is the newest", NothingNewer)
     folder = into / name.removesuffix(".tar.gz")
@@ -182,9 +187,11 @@ def main():
                         help="what runs now: a folder this program made, or the commit of any other build")
     parser.add_argument("--into", type=Path, default=Path.home() / ".local/lib/ontic/builds")
     parser.add_argument("--approve", metavar="COMMIT", help="a person read the release files of this commit")
+    parser.add_argument("--min-age", type=int, default=0, metavar="MINUTES",
+                        help="pass over builds that are younger, so one that was taken back is never installed")
     args = parser.parse_args()
     try:
-        print(fetch(args.database, args.installed, args.into.absolute(), args.approve))
+        print(fetch(args.database, args.installed, args.into.absolute(), args.approve, args.min_age))
     except Refused as error:
         print(f"ontic-fetch: {error}", file=sys.stderr)
         return error.code

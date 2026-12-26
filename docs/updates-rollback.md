@@ -21,7 +21,8 @@ needs the GitHub CLI and no login, and it installs nothing. It refuses
 
 When the files that build and check releases changed in between, it exits with 3
 and names them. Read them, then run it again with `--approve` and the commit.
-Exit 4 means there is nothing newer.
+Exit 4 means there is nothing newer. With `--min-age 60` it passes over builds that
+are less than an hour old, so a bad build can still be taken back.
 
 # Update offline
 
