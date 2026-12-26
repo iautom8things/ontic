@@ -2813,6 +2813,9 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
    the jump hints instead. */
 .o-triage-row { position: relative; }
 
+/* A row's name takes at most two lines, its ref included. */
+.o-row-name { max-block-size: calc(var(--o-lh-meta) * 2); }
+
 /* The orange count as a button (QuickAct.row_count/1), right over the one the
    link draws: left of the harness column, and of the worker count when a row
    has one. */

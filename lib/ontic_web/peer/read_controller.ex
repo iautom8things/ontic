@@ -340,6 +340,8 @@ defmodule OnticWeb.Peer.ReadController do
       "open" => agent.open?,
       "pinned" => agent.pinned?,
       "created_at" => agent.created_at,
+      "since" => agent.since,
+      "said" => agent.said,
       "project_slug" => agent.project_slug,
       "project_name" => agent.project
     }

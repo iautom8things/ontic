@@ -127,10 +127,29 @@ defmodule OnticWeb.LiveRailTest do
   # The read the page has armed: its token and its timer.
   defp armed(view), do: :sys.get_state(view.pid).socket.private[:ontic_threads]
 
-  @tag spec: ["ontic.web.shell.req.live_fields", "ontic.web.shell.req.attention_flow"]
-  test "a working row holds still under an open Running in both lists", %{conn: conn} do
+  @tag spec: [
+         "ontic.web.shell.req.live_fields",
+         "ontic.web.shell.req.attention_flow",
+         "ontic.web.shell.req.last_said"
+       ]
+  test "a working row under an open Running says how long its turn runs and what was said, in both lists",
+       %{conn: conn} do
     s = ToolsHelpers.seed!()
-    ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-calm"})
+    worker = ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-calm", turn: 0})
+    now = DateTime.utc_now()
+
+    # The turn of 9 min ago ended; the one that runs is 4 min old.
+    for {seq, from, to} <- [{1, -9, DateTime.add(now, -5, :minute)}, {2, -4, nil}] do
+      Repo.insert!(%Ontic.Sessions.Turn{
+        session_id: worker.id,
+        seq: seq,
+        by: :owner,
+        started_at: DateTime.add(now, from, :minute),
+        ended_at: to
+      })
+    end
+
+    Ontic.Sessions.LastSaid.heard(worker, "**Copied** the rows.\n\nNext is the index.")
     row = "#thread-row-bw-calm"
 
     for {route, prefix} <- [{~p"/threads", "threads"}, {~p"/projects", "rail"}] do
@@ -141,7 +160,9 @@ defmodule OnticWeb.LiveRailTest do
       assert has_element?(view, fold <> " summary", "Running")
       assert has_element?(view, fold <> " " <> row <> " [data-word].sr-only", "Working")
       assert has_element?(view, fold <> "[open]")
-      refute has_element?(view, row <> " time")
+      assert has_element?(view, row <> " [data-since-turn] time", "4 min")
+      assert has_element?(view, row <> " [data-said]", "Copied the rows.")
+      refute has_element?(view, row <> " [data-said]", "Next")
       refute has_element?(view, row <> " [data-stamp]")
     end
   end
