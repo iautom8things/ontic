@@ -598,6 +598,9 @@ defmodule Ontic.PhoneProbes do
           {:DOWN, ^monitor, :process, ^owner, _} -> Plug.Conn.send_resp(conn, 200, "")
         end
 
+      %{request_path: "/peer/v1/messages"} = conn ->
+        Req.Test.json(conn, %{"hits" => [], "left" => 0})
+
       %{request_path: "/peer/v1/operator/threads/triage-pm/send"} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         %{"text" => text} = sent = Jason.decode!(body)
