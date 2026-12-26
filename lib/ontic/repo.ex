@@ -241,111 +241,36 @@ defmodule Ontic.Repo do
   end
 
   @doc """
-  Runs `fun` holding a lock that spans its transactions, or returns
-  `{:error, :publication_busy}` when another holder has it. `shared: true`
-  lets other shared holders in. `wait: true` waits up to ten minutes for the
-  lock, and `wait: :infinity` as long as it takes.
+  Runs `fun` holding this VM's lock on `key`, for work too long for one
+  transaction, such as copying files. It waits as long as another process holds
+  the key, and a holder that dies lets go.
 
-  SQLite has no such lock, so there it is one of this VM. It is refused inside a
-  transaction, since the holder may be waiting for the one that writes. A process
-  that holds a key may not take it again there, since the VM counts one hold per
-  process and the inner call would release the outer one's.
+  It raises inside a transaction, where a wait would block the writes the holder
+  may still have to make. It also raises when this process already holds the key,
+  since the inner call would let go of the outer one's lock. It says nothing to
+  another OS process, and a release never runs beside another on one database.
   """
-  @spec with_session_lock(String.t(), (-> result), keyword()) ::
-          result | {:error, :publication_busy}
-        when result: term()
-  def with_session_lock(key, fun, opts \\ []) do
-    wait = Keyword.get(opts, :wait, false)
-    shared? = Keyword.get(opts, :shared, false)
+  @spec with_vm_lock(String.t(), (-> result)) :: result when result: term()
+  def with_vm_lock(key, fun) do
+    key = scoped(key)
+    held = {__MODULE__, :vm_lock, key}
+    if in_transaction?(), do: raise("VM lock #{inspect(key)} inside a transaction")
+    if Process.get(held), do: raise("VM lock #{inspect(key)} is already held here")
 
-    timeout =
-      case wait do
-        false -> to_timeout(minute: 1)
-        true -> to_timeout(minute: 10)
-        :infinity -> :infinity
-      end
-
-    hold_session_lock(scoped(key), fun, wait != false, shared?, timeout)
-  end
-
-  if @db == :sqlite do
-    @poll_ms 50
-
-    defp hold_session_lock(key, fun, wait?, shared?, timeout) do
-      if in_transaction?(), do: raise("session lock #{inspect(key)} inside a transaction")
-
-      held = {__MODULE__, :session_lock, key}
-      if Process.get(held), do: raise("session lock #{inspect(key)} is already held here")
-
-      # :global lets every process that gives the same second term hold the lock.
-      lock = {{__MODULE__, key}, if(shared?, do: :shared, else: self())}
-
-      if take(lock, wait?, timeout) do
+    :global.trans(
+      {{__MODULE__, key}, self()},
+      fn ->
         Process.put(held, true)
 
         try do
           fun.()
         after
           Process.delete(held)
-          :global.del_lock(lock, [node()])
         end
-      else
-        {:error, :publication_busy}
-      end
-    end
-
-    # Each try gives up at once, as :global's own retry waits up to 8 s.
-    defp take(lock, wait?, left) do
-      cond do
-        :global.set_lock(lock, [node()], 0) ->
-          true
-
-        not wait? ->
-          false
-
-        left != :infinity and left <= 0 ->
-          raise "timed out waiting for session lock #{inspect(lock)}"
-
-        true ->
-          Process.sleep(@poll_ms)
-          take(lock, wait?, if(left == :infinity, do: left, else: left - @poll_ms))
-      end
-    end
-  else
-    # Pin the connection across independent transactions. Never wait for a
-    # writer while holding another session lock or Git's index lock.
-    defp hold_session_lock(key, fun, wait?, shared?, timeout) do
-      suffix = if shared?, do: "_shared", else: ""
-      args = [key]
-
-      checkout(
-        fn ->
-          locked? =
-            if wait? do
-              query!("SELECT pg_advisory_lock#{suffix}(hashtextextended($1, 0))", args,
-                timeout: timeout
-              )
-
-              true
-            else
-              query!("SELECT pg_try_advisory_lock#{suffix}(hashtextextended($1, 0))", args).rows ==
-                [[true]]
-            end
-
-          if locked? do
-            try do
-              fun.()
-            after
-              [[true]] =
-                query!("SELECT pg_advisory_unlock#{suffix}(hashtextextended($1, 0))", args).rows
-            end
-          else
-            {:error, :publication_busy}
-          end
-        end,
-        timeout: timeout
-      )
-    end
+      end,
+      [node()],
+      :infinity
+    )
   end
 
   @doc """

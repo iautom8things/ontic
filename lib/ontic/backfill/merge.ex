@@ -12,8 +12,8 @@ defmodule Ontic.Backfill.Merge do
   A Slack source takes its channel's name from the run's approved list as its
   title (ontic.backfill.slack_sources_titled).
 
-  One merge of a run runs at a time: a pass holds a session advisory lock
-  on the run, so a second pass of the same run waits for the first and then
+  One merge of a run runs at a time: a pass holds this VM's lock on
+  the run, so a second pass of the same run waits for the first and then
   reads only what is still pending.
 
   The merge reads the pending candidates of the run's finished chunks, each
@@ -139,7 +139,7 @@ defmodule Ontic.Backfill.Merge do
 
   # The lock spans the pass's many ledger changes, and goes when its process ends.
   defp locked(%Run{id: id}, fun),
-    do: Repo.with_session_lock("backfill_merge:" <> id, fun, wait: :infinity)
+    do: Repo.with_vm_lock("backfill_merge:" <> id, fun)
 
   @doc "The candidates a merge of `run` would read: pending, from finished chunks' last attempts."
   @spec pending(Run.t()) :: [Candidate.t()]

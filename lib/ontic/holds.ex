@@ -718,29 +718,33 @@ defmodule Ontic.Holds do
     end
   end
 
+  @doc "Whether a patch approval could be spent now."
+  def patch_approved?(check, digest), do: Repo.exists?(patch_approval(check, digest))
+
   @doc "Spend exactly one patch approval while its receipt is still valid."
   def spend_patch(check, digest) do
     Ledger.transact({:system, :gate}, "Used a patch exception", fn _ ->
       hold = Repo.one(from h in Hold, where: h.id == ^check.hold_id, lock: "FOR UPDATE")
       now = DateTime.utc_now()
 
-      eligible =
-        from h in Hold,
-          join: receipt in Ontic.Workers.TruthCheck,
-          on: receipt.hold_id == h.id,
-          where:
-            receipt.id == ^check.id and receipt.expires_at == ^check.expires_at and
-              is_nil(receipt.published_at) and h.id == ^check.hold_id and
-              h.session_id == ^check.session_id and
-              h.agent_id == ^check.agent_id and h.kind == :tool and h.tool == "patch.apply" and
-              h.digest == ^digest and h.status == :approved and is_nil(h.used_at) and
-              receipt.expires_at > clock_now()
-
-      case Repo.update_all(eligible, set: [used_at: now, updated_at: now]) do
+      case Repo.update_all(patch_approval(check, digest), set: [used_at: now, updated_at: now]) do
         {1, _} -> {:ok, hold.id}
         _ -> {:error, :invalid_approval}
       end
     end)
+  end
+
+  defp patch_approval(check, digest) do
+    from h in Hold,
+      join: receipt in Ontic.Workers.TruthCheck,
+      on: receipt.hold_id == h.id,
+      where:
+        receipt.id == ^check.id and receipt.expires_at == ^check.expires_at and
+          is_nil(receipt.published_at) and h.id == ^check.hold_id and
+          h.session_id == ^check.session_id and
+          h.agent_id == ^check.agent_id and h.kind == :tool and h.tool == "patch.apply" and
+          h.digest == ^digest and h.status == :approved and is_nil(h.used_at) and
+          receipt.expires_at > clock_now()
   end
 
   defp allowance_scope(%{kind: :worker, ticket: "" <> _ = ticket} = row),

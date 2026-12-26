@@ -308,6 +308,7 @@ defmodule Ontic.Context.Since do
   defp fact_ids(%Item{refs: refs}) do
     List.wrap(refs["fact_id"]) ++
       List.wrap(refs["fact_ids"]) ++
+      List.wrap(refs["rule_ids"]) ++
       List.wrap(refs["fact_a_id"]) ++ List.wrap(refs["fact_b_id"])
   end
 

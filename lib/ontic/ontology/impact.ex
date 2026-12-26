@@ -14,9 +14,11 @@ defmodule Ontic.Ontology.Impact do
 
   # Project policy can prohibit a work profile even on a shared personal project.
   # Never include private rule text or references in a refusal or correction.
-  def rules(id) do
-    Resolver.rules(id, :personal)
-    |> Enum.filter(fn
+  def rules(id), do: id |> Resolver.rules(:personal) |> restricting()
+
+  @doc "The rules that can stop something. Plain decision notes and prose agreements cannot."
+  def restricting(rules) do
+    Enum.filter(rules, fn
       {_, _, {:deny, _, _, _}} -> true
       {_, _, "protect:" <> _} -> true
       _ -> false
@@ -43,33 +45,14 @@ defmodule Ontic.Ontology.Impact do
     end
   end
 
-  # Side chats never resume. Pin their policy across preparation and exec
-  # without holding a transaction or rereading the same rules at each step.
-  def with_side_chat_policy(nil, _, fun), do: fun.()
-
-  def with_side_chat_policy(project, profile, fun) do
-    Domains.with_profile_lock({:claude, profile}, fn ->
-      Repo.with_session_lock(Ontology.decision_key(project.id), fun, shared: true)
-    end)
-  end
-
-  # A side chat resolves its rules once in admit/4 under the session locks.
-  def before_plan(:side_chat, _, _), do: :ok
-  def before_plan(_, project, version), do: authorize(project && project.id, version)
-
-  def before_exec(%Session{kind: :side_chat}), do: :ok
-  def before_exec(session), do: recheck(session)
-
-  def admit(nil, _, _, fun) do
+  def admit(nil, _, fun) do
     Repo.transaction(fn -> admitted(fun.(), []) end)
   end
 
-  def admit(project, pick, kind, fun) do
+  def admit(project, pick, fun) do
     Repo.transaction(fn ->
-      unless kind == :side_chat do
-        Repo.advisory_shared_lock!("profile_domain:#{pick.harness}:#{pick.profile}")
-        Repo.advisory_shared_lock!(Ontology.decision_key(project.id))
-      end
+      Domains.share_mapping!(pick)
+      Repo.advisory_shared_lock!(Ontology.decision_key(project.id))
 
       rules = rules(project.id)
 

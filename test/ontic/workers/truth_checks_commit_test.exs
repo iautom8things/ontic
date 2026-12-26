@@ -21,7 +21,7 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
   @tag spec: "ontic.ontology.req.project_decision_writes"
   @tag spec: "ontic.domains.req.project_node_domains"
   @tag timeout: 120_000
-  test "a committed spend blocks held profile approval and cross-project domain sync through checkout",
+  test "a profile change and a cross-project domain sync commit while Git writes, and the patch stops",
        %{tmp_dir: dir} do
     file = Path.join(dir, "frozen")
     File.write!(file, "before\n")
@@ -54,7 +54,7 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
         domain: :personal
       })
 
-    {:ok, %{fact: %{ref: ref}}} =
+    {:ok, _} =
       Ontology.assert(:owner, %{
         subject_id: node.id,
         project_id: s.triage.id,
@@ -67,31 +67,50 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
     {:held, check, hold} = Apply.submit(session.id, @patch)
     {:ok, _} = Holds.approve(:owner, hold)
 
-    put_env(Preflight,
-      mode: :enforce,
-      certify: fn _ ->
-        if Holds.get(hold).used_at do
-          refute Repo.in_transaction?()
-          assert File.read!(file) == "before\n"
+    git = Path.join(dir, ".git")
+    File.mkdir_p!(Path.join(git, "info"))
+    File.write!(Path.join(git, "info/attributes"), "* filter=slow\n")
 
-          writers =
-            for write <- [
-                  fn -> Ontic.Domains.set_profile_domain(:owner, profile, :work) end,
-                  fn -> Ontic.Projects.update(:owner, owner, %{domain: :work}) end
-                ] do
-              blocked_writer(repo, hold, file, write)
-            end
+    File.write!(Path.join(git, "slow.sh"), """
+    if mkdir "#{git}/writing" 2>/dev/null; then
+      while [ ! -e "#{git}/go" ]; do sleep 0.02; done
+    fi
+    cat
+    """)
 
-          send(self(), {:writers, writers})
-        end
+    {_, 0} =
+      System.cmd("git", ["config", "filter.slow.smudge", "sh '#{git}/slow.sh'"], cd: dir)
 
-        :read_only
-      end
-    )
+    patch =
+      Task.async(fn ->
+        Repo.put_dynamic_repo(repo)
+        Apply.submit(session.id, @patch, check)
+      end)
 
-    assert {:ok, [^ref]} = Apply.submit(session.id, @patch, check)
-    assert_received {:writers, writers}
-    for writer <- writers, do: assert(Task.await(writer) == "after\n")
+    assert Ontic.RuntimeCase.eventually(fn -> File.exists?(Path.join(git, "writing")) end)
+
+    # Each writer has a connection of its own, so a lock held through Git's work
+    # would keep it waiting.
+    for write <- [
+          fn -> Ontic.Domains.set_profile_domain(:owner, profile, :work) end,
+          fn -> Ontic.Projects.update(:owner, owner, %{domain: :work}) end
+        ] do
+      assert {:ok, _} =
+               Task.await(
+                 Task.async(fn ->
+                   Repo.put_dynamic_repo(repo)
+                   write.()
+                 end)
+               )
+    end
+
+    refute Task.yield(patch, 0)
+    refute Holds.get(hold).used_at
+    File.write!(Path.join(git, "go"), "")
+
+    assert {:error, {:refused, "Profile access changed."}} = Task.await(patch, 30_000)
+    assert File.read!(file) == "before\n"
+    refute Holds.get(hold).used_at
     assert Ontic.Domains.domain_of(profile) == :work
     assert Repo.get!(Ontic.Ontology.Node, node.id).domain == :work
   end
@@ -198,14 +217,6 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
 
     assert {:ok, ^existing} = Task.await(creator)
     refute Ontology.node_named("decision", nickname, domain: :work, aliases: false)
-  end
-
-  defp blocked_writer(repo, hold, file, write) do
-    blocked_task(repo, fn ->
-      assert Holds.get(hold).used_at
-      assert {:ok, _} = write.()
-      File.read!(file)
-    end)
   end
 
   defp blocked_task(repo, fun) do

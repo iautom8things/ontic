@@ -278,102 +278,73 @@ defmodule Ontic.Ledger.TransactTest do
     end
   end
 
-  describe "a session lock" do
-    # The Postgres sandbox has one connection, whose own locks never refuse it.
-    @describetag skip: only(:sqlite)
-    @describetag spec: "ontic.platform.sqlite_locks"
+  describe "a VM lock" do
+    @describetag spec: "ontic.platform.vm_locks"
 
-    @busy {:error, :publication_busy}
-
-    # Holds the lock in another process until told to go.
-    defp hold!(key, opts \\ []) do
+    # Holds the lock in a process of its own until told to go.
+    defp hold!(key) do
       test = self()
 
-      task =
-        Task.async(fn ->
-          Repo.with_session_lock(
-            key,
-            fn ->
-              send(test, :held)
-              receive(do: (:go -> :released))
-            end,
-            opts
-          )
+      holder =
+        spawn(fn ->
+          Process.put(:"$callers", [test])
+
+          Repo.with_vm_lock(key, fn ->
+            send(test, {:held, self()})
+            receive(do: (:go -> send(test, :released)))
+          end)
         end)
 
-      assert_receive :held
-      task
+      assert_receive {:held, ^holder}
+      holder
     end
 
-    defp release!(task) do
-      send(task.pid, :go)
-      assert Task.await(task) == :released
+    defp wait!(key) do
+      test = self()
+      waiter = Task.async(fn -> Repo.with_vm_lock(key, fn -> send(test, :in) end) end)
+
+      assert Ontic.RuntimeCase.eventually(fn ->
+               {:current_stacktrace, stack} = Process.info(waiter.pid, :current_stacktrace)
+               Enum.any?(stack, &match?({:global, _, _, _}, &1))
+             end)
+
+      waiter
     end
 
-    test "keeps others out, and lets go after a return, a raise and a kill" do
+    test "keeps other processes out until its holder is done, and only for its key" do
       holder = hold!("a")
-      assert Repo.with_session_lock("a", fn -> :in end) == @busy
-      assert Repo.with_session_lock("a", fn -> :in end, shared: true) == @busy
-      assert Repo.with_session_lock("b", fn -> :in end) == :in
-      release!(holder)
+      waiter = wait!("a")
+      assert Repo.with_vm_lock("b", fn -> :in end) == :in
+      refute_received :in
+      send(holder, :go)
+      assert_receive :released
+      assert Task.await(waiter, 15_000) == :in
+    end
 
-      assert_raise RuntimeError, "no", fn -> Repo.with_session_lock("a", fn -> raise "no" end) end
-      assert other(fn -> Repo.with_session_lock("a", fn -> :in end) end) == :in
-
+    test "is free again once its holder dies or raises" do
       holder = hold!("a")
-      Task.shutdown(holder, :brutal_kill)
-      assert Repo.with_session_lock("a", fn -> :in end, wait: true) == :in
+      waiter = wait!("a")
+      Process.exit(holder, :kill)
+      assert Task.await(waiter, 15_000) == :in
+
+      assert_raise RuntimeError, "no", fn -> Repo.with_vm_lock("a", fn -> raise "no" end) end
+      assert Task.await(Task.async(fn -> Repo.with_vm_lock("a", fn -> :in end) end)) == :in
     end
 
-    test "is shared only among shared holders, until the last one goes" do
-      [one, two] = [hold!("a", shared: true), hold!("a", shared: true)]
-      release!(one)
-      assert Repo.with_session_lock("a", fn -> :in end) == @busy
-      assert Repo.with_session_lock("a", fn -> :in end, shared: true) == :in
-      assert Repo.with_session_lock("a", fn -> :in end) == @busy
-      release!(two)
-      assert Repo.with_session_lock("a", fn -> :in end) == :in
-    end
+    test "is refused inside a transaction, and to a process that holds it" do
+      assert Repo.with_vm_lock("a", fn ->
+               assert_raise RuntimeError, ~r/already held here/, fn ->
+                 Repo.with_vm_lock("a", fn -> :in end)
+               end
 
-    test "waits when asked" do
-      for wait <- [true, :infinity] do
-        holder = hold!("a")
-        waiter = Task.async(fn -> Repo.with_session_lock("a", fn -> :in end, wait: wait) end)
-        refute Task.yield(waiter, 100)
-        release!(holder)
-        assert Task.await(waiter) == :in
-      end
-    end
-
-    test "is refused to a process that holds it, which keeps others out" do
-      for outer <- [false, true], inner <- [false, true], wait <- [false, true] do
-        assert Repo.with_session_lock(
-                 "a",
-                 fn ->
-                   assert_raise RuntimeError, ~r/already held here/, fn ->
-                     Repo.with_session_lock("a", fn -> :in end, shared: inner, wait: wait)
-                   end
-
-                   assert Repo.with_session_lock("b", fn -> :in end) == :in
-                   other(fn -> Repo.with_session_lock("a", fn -> :in end) end)
-                 end,
-                 shared: outer
-               ) == @busy
-
-        assert Repo.with_session_lock("a", fn -> :in end) == :in
-      end
-    end
-
-    test "is refused inside a transaction, and is each async test's own" do
-      assert {:ok, _} =
+               # Work under the lock may open its own transactions.
                Repo.transaction(fn ->
-                 assert_raise RuntimeError, ~r/"test:.*:a" inside a transaction/, fn ->
-                   Repo.with_session_lock("a", fn -> :in end)
+                 assert_raise RuntimeError, ~r/"test:.*:b" inside a transaction/, fn ->
+                   Repo.with_vm_lock("b", fn -> :in end)
                  end
                end)
+             end)
     end
-
-    defp other(fun), do: fun |> Task.async() |> Task.await()
   end
 
   @tag spec: "ontic.visibility.agent_text_screened"

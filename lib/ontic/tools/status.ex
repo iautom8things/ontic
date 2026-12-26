@@ -1129,6 +1129,7 @@ defmodule Ontic.Tools.Status do
   end
 
   @fact_keys ["fact_id", "fact_a_id", "fact_b_id", "previous_fact_id"]
+  @fact_lists ["fact_ids", "rule_ids"]
 
   # The facts the changes in `window`, a query of change ids, are about, as
   # %{change_id, id}: those they wrote, and those named by the source links,
@@ -1159,14 +1160,14 @@ defmodule Ontic.Tools.Status do
       end
 
     # The facts a pending item's refs name, one id per row: under each of
-    # @fact_keys, and in the list under fact_ids. Text that is not a uuid
+    # @fact_keys, and in the lists under @fact_lists. Text that is not a uuid
     # names no fact.
     items =
       from(r in rows,
         join: i in Item,
         on: i.id == key(r, "pending_items"),
         join: e in json_each(i.refs),
-        on: e.key in ^["fact_ids" | @fact_keys],
+        on: e.key in ^(@fact_lists ++ @fact_keys),
         join: v in json_items(e.value),
         on: uuid?(v.value),
         select: %{
@@ -1221,7 +1222,7 @@ defmodule Ontic.Tools.Status do
 
   # The facts an item's refs name.
   defp item_fact_ids(%Item{refs: refs}) do
-    for id <- Enum.map(@fact_keys, &refs[&1]) ++ List.wrap(refs["fact_ids"]),
+    for id <- Enum.flat_map(@fact_lists ++ @fact_keys, &List.wrap(refs[&1])),
         is_binary(id),
         {:ok, uuid} <- [Ecto.UUID.cast(id)],
         uniq: true,

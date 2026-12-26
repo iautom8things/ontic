@@ -63,27 +63,7 @@ defmodule Ontic.Domains do
   @spec domain_of(profile()) :: domain()
   def domain_of(profile), do: mapping(profile).domain || :work
 
-  @doc "Read the profile once while a shared lock prevents changes during a side chat launch."
-  def with_profile_lock({harness, name} = profile, fun) do
-    Repo.with_session_lock(
-      "profile_domain:#{harness}:#{name}",
-      fn ->
-        key = {__MODULE__, profile}
-        previous = Process.put(key, read_mapping(profile))
-
-        try do
-          fun.()
-        after
-          if previous, do: Process.put(key, previous), else: Process.delete(key)
-        end
-      end,
-      shared: true
-    )
-  end
-
-  defp mapping(profile), do: Process.get({__MODULE__, profile}) || read_mapping(profile)
-
-  defp read_mapping({harness, name}) do
+  defp mapping({harness, name}) do
     with {:ok, harness} <- harness(harness),
          %{} = mapping <-
            Repo.one(
@@ -387,6 +367,10 @@ defmodule Ontic.Domains do
 
   @doc false
   def lock_mapping!(harness, name), do: Repo.advisory_lock!("profile_domain:#{harness}:#{name}")
+
+  @doc "Keeps the profile's mapping as it is until the open transaction ends."
+  def share_mapping!(%{harness: harness, profile: name}),
+    do: Repo.advisory_shared_lock!("profile_domain:#{harness}:#{name}")
 
   # Held changes already locked the mapping before checking the requesting session.
   def apply_mapping!(harness, name, domain, change_id) do

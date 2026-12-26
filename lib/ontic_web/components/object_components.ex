@@ -2565,7 +2565,7 @@ defmodule OnticWeb.ObjectComponents do
           </ul>
         </div>
         <p :if={@row.kind == :report} class="text-meta text-graphite">
-          {thumbs_line(@unreviewed)}
+          {if @facts == [], do: "Thumbs up clears it.", else: thumbs_line(@unreviewed)}
         </p>
         <p :if={@row.kind == :digest} class="text-meta text-graphite">
           Thumbs up clears this digest but confirms none of its facts. Confirm them in the project.

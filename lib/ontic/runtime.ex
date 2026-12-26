@@ -1257,9 +1257,7 @@ defmodule Ontic.Runtime do
           |> Keyword.drop([:thread_id, :parent_session_id, :resume])
           |> Keyword.merge(harness: :claude, profile: profile, model: model, project: project)
 
-        Impact.with_side_chat_policy(project, profile, fn ->
-          launch(agent, :side_chat, nil, opts)
-        end)
+        launch(agent, :side_chat, nil, opts)
 
       :error ->
         {:error, :no_claude_profile}
@@ -1364,7 +1362,7 @@ defmodule Ontic.Runtime do
 
         opts = opts |> Keyword.put(:effort, effort) |> Keyword.put(:service_tier, tier)
 
-        with :ok <- Impact.before_plan(kind, project, version),
+        with :ok <- Impact.authorize(project && project.id, version),
              :ok <- Launch.check_native(version),
              {:ok, plan} <- plan(agent, kind, version, project, now, opts) do
           version = Launch.with_exoterm(version, kind)
@@ -2063,7 +2061,7 @@ defmodule Ontic.Runtime do
 
     with {:ok, cwd} <- Launch.cwd(where, project),
          {:ok, {session, token}} <-
-           Impact.admit(project, version, kind, fn ->
+           Impact.admit(project, version, fn ->
              case plan.row do
                %Session{} = row ->
                  reopen!(row, version.permission)

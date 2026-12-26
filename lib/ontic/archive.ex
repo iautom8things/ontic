@@ -144,7 +144,7 @@ defmodule Ontic.Archive do
   # The same lock guards staging, publication through ledger commit or undo,
   # and each sweep. Do not hold a SQL transaction open while copying files.
   defp with_archive_lock(dir, fun) do
-    Repo.with_session_lock("archive_files:" <> Path.basename(dir), fun, wait: true)
+    Repo.with_vm_lock("archive_files:" <> Path.basename(dir), fun)
   end
 
   defp import_locked(project, paths, sessions, dir, freeze, opts) do
