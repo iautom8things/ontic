@@ -343,6 +343,7 @@ defmodule Ontic.Activity do
           adds: adds,
           dels: dels,
           files: n,
+          paths: Enum.map(many, &short_path/1),
           clause: "edited #{n} files #{stat(adds, dels)}",
           many: "edited %n files"
         )
@@ -1143,6 +1144,7 @@ defmodule Ontic.Activity do
       target: if(description, do: head),
       mono?: true,
       said: description && one_line(description),
+      tests: if(Ontic.Activity.Tests.command?(command), do: :unread),
       clause: "ran a command",
       many: "ran %n commands",
       ask: shell_ask(head)
@@ -1528,10 +1530,12 @@ defmodule Ontic.Activity do
   What a call's result reads, from the call (`call/2`), its input, its
   raw output (capped at 64 KB) and the status the harness gave:
   `status` (a grep or rg that found nothing is :completed), `hint`,
-  `error` (the error sentence of a failed call), `refs` (the facts a
+  `error` (the error sentence of a failed call), `tests` (what a test
+  command's own summary says, `Ontic.Activity.Tests`), `refs` (the facts a
   write recorded), `detail_refs` (known facts needed to show a write),
   `detail_incomplete?` (a result that cannot prove visibility in narrowed focus),
-  `hold_ref` (the hold a draft opened) and, when the
+  `hold_ref` (the hold a draft opened), `asked_ref` (the question a
+  `decisions.ask` opened, which stands on its own in the thread) and, when the
   input named a node by id only, the `target` the output names.
   `truncated?: true` says the output was cut, so a count reads "40+ lines".
   """
@@ -1547,9 +1551,11 @@ defmodule Ontic.Activity do
     %{
       status: status,
       hint: if(status == :failed, do: nil, else: hint(cut, input, output, json)),
+      tests: if(call[:tests], do: Ontic.Activity.Tests.verdict(output, status)),
       error: if(status == :failed, do: error_line(output, json)),
       refs: written,
       hold_ref: hold_ref(call, json),
+      asked_ref: asked_ref(call, json),
       part_ref: part_ref(call, json, status),
       target: late_target(call, json),
       created?: created?(call, output)
@@ -1887,6 +1893,9 @@ defmodule Ontic.Activity do
 
   defp hold_ref(%{tool: "outbox.draft"}, json), do: hold_of(json)
   defp hold_ref(_call, _json), do: nil
+
+  defp asked_ref(%{tool: "decisions.ask"}, json), do: hold_of(json)
+  defp asked_ref(_call, _json), do: nil
 
   defp hold_of(%{"hold" => "h-" <> _ = ref}), do: ref
   defp hold_of(%{"hold" => %{"ref" => ref}}) when is_binary(ref), do: ref
