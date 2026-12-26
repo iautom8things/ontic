@@ -38,7 +38,7 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-options a[href='/look']", "Look")
     refute has_element?(view, "#palette-actions", "Change the look")
     assert has_element?(view, "#palette-actions button", "Flip the theme")
-    refute has_element?(view, "[data-request]")
+    refute has_element?(view, "[data-request]:not([hidden])")
 
     assert %{projects: [%{name: "Support triage"} | _]} = Search.search("trage", [])
 
@@ -80,7 +80,7 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-missing #palette-retry", "Retry")
     assert has_element?(view, "#palette-places-0")
     assert has_element?(view, "#palette-actions a", "Start a worker")
-    refute has_element?(view, "[data-request]")
+    refute has_element?(view, "[data-request]:not([hidden])")
   end
 
   @tag spec: "ontic.web.shell.req.palette"
@@ -139,6 +139,47 @@ defmodule OnticWeb.PaletteTest do
   end
 
   @tag spec: "ontic.web.shell.req.palette"
+  test "a decision and a question that wait are found by their words and open their card", %{
+    conn: conn
+  } do
+    %{pm: pm} = ToolsHelpers.seed!()
+    session = ToolsHelpers.session!(pm)
+
+    row = %{
+      agent_id: pm.id,
+      session_id: session.id,
+      project_id: session.project_id,
+      turn: 1
+    }
+
+    topic = "Restore the deploy key that the runner needs"
+    options = [%{"label" => "Yes"}, %{"label" => "No"}]
+
+    {:ok, decision} =
+      Holds.open_decision_ask(row, %{topic: topic, question: "Restore it?", options: options})
+
+    asked = [%{"question" => "Which key do we keep?", "options" => options}]
+    call = %{tool: "AskUserQuestion", tool_use_id: "t1", questions: asked}
+    {:ok, question} = Holds.open_question(row, call, "r1")
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+
+    decided = "#palette-waiting #palette-review-decision-#{decision.ref}"
+    assert has_element?(view, decided <> "[hidden][data-request*='#{topic}']", topic)
+    asks = "#palette-waiting #palette-review-question-#{question.ref}"
+    assert has_element?(view, asks <> "[hidden]", "Which key do we keep?")
+    # Only a sign-off or an ask answers to approve.
+    refute has_element?(view, "#palette-waiting [data-verbs]")
+
+    path = "/?" <> URI.encode_query(item: decision.ref)
+
+    assert {:error, {:live_redirect, %{to: ^path}}} =
+             view |> element(decided <> " button") |> render_click()
+
+    for hold <- [decision, question], do: assert(Holds.get(hold.id).status == :pending)
+  end
+
+  @tag spec: "ontic.web.shell.req.palette"
   test "the requests of a linked machine are listed with it, and a focus hides the other domain's",
        %{conn: conn} do
     ToolsHelpers.seed!()
@@ -155,7 +196,7 @@ defmodule OnticWeb.PaletteTest do
 
     OnticWeb.DomainFocus.set(:personal)
     {:ok, view, _html} = live(conn, ~p"/instances")
-    refute has_element?(view, "[data-request]")
+    refute has_element?(view, "[data-request*='annex']")
   end
 
   @tag spec: [
