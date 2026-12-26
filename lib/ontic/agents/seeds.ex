@@ -144,8 +144,7 @@ defmodule Ontic.Agents.Seeds do
     """
 
   @helper """
-  Answer the brief. Do not edit files; code work on a ticket goes to
-  workers.start. End your turn with the answer.
+  Answer the brief. Do not edit files. End your turn with the answer.
   """
 
   @extractor """
@@ -199,8 +198,7 @@ defmodule Ontic.Agents.Seeds do
        """
 
   @starter_helper """
-  Answer the brief. Do not edit files; code work on a ticket goes to
-  workers.start. End your turn with the answer.
+  Answer the brief. Do not edit files. End your turn with the answer.
   """
 
   defp starter_diagnose_copy,
