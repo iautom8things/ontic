@@ -750,7 +750,7 @@ defmodule OnticWeb.SessionLiveTest do
          "ontic.web.threads.scenario.continue_elsewhere",
          "ontic.web.shell.req.worker_pick"
        ]
-  test "a live worker session has no composer and points to its thread", %{conn: conn} do
+  test "a worker session, live or ended, has no composer and points to its thread", %{conn: conn} do
     worker = Agents.get("worker")
 
     session =
@@ -784,11 +784,7 @@ defmodule OnticWeb.SessionLiveTest do
 
     refute has_element?(view, "#composer")
 
-    assert has_element?(
-             view,
-             "#way-on-line",
-             "This worker isn't running, so it can't take a message."
-           )
+    assert has_element?(view, "#way-on-line", "This worker takes messages in its thread.")
 
     assert has_element?(view, "#way-on-go[href='/chat/bw-9k1']", "Open thread")
   end
