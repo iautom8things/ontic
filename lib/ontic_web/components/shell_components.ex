@@ -224,7 +224,7 @@ defmodule OnticWeb.ShellComponents do
   the owner's machines (`instance`) carries that machine's `<.instance_tag>`
   on its second line, before the presence word, so its name keeps the
   row's width; while that machine is out of reach (`offline`) a calm
-  Offline lamp, `[data-offline]`, takes the word's place.
+  lamp, `last_heard/1`, takes the word's place.
   A chat thread with a reply the owner has not read (`unread?`) draws an ink
   dot, `#<id>-unread`, after its name in semibold, except while it is the
   open row (`active`) (ontic.web.shell.req.attention_flow). A thread
@@ -403,7 +403,7 @@ defmodule OnticWeb.ShellComponents do
           >
             {@ref}
           </span>
-          <.lamp :if={@offline} kind="quiet" variant={:text} data-offline>Offline</.lamp>
+          <.last_heard :if={@offline} at={@row[:heard_at]} />
           <.row_meta
             :if={!@offline}
             row={@row}
@@ -531,6 +531,17 @@ defmodule OnticWeb.ShellComponents do
       row[:presence] in [:idle, :off] and row[:unread?] == true and
         match?(%DateTime{}, row[:finished_at])
 
+  attr :at, :any, required: true, doc: "nil when Ontic never heard from it"
+
+  @doc "The calm lamp, `[data-offline]`, on a row whose machine is out of reach."
+  def last_heard(assigns) do
+    ~H"""
+    <.lamp kind="quiet" variant={:text} class="min-w-0" data-offline>
+      {if @at, do: "Last heard " <> Ontic.Stamp.stamp(@at), else: "Offline"}
+    </.lamp>
+    """
+  end
+
   attr :row, :map, required: true
   attr :instance, :string, required: true
 
@@ -539,7 +550,9 @@ defmodule OnticWeb.ShellComponents do
     ~H"""
     <span class="flex min-w-0 items-baseline gap-1.5">
       <.instance_tag name={@instance} variant={:text} class="shrink-0" />
+      <.last_heard :if={@row[:offline]} at={@row[:heard_at]} />
       <.row_meta
+        :if={!@row[:offline]}
         row={@row}
         quiet?={@row[:presence] in [:idle, :off]}
         bare={@row[:presence] == :working}

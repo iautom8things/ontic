@@ -91,6 +91,44 @@ defmodule Ontic.Fleet.PeerTest do
     assert %DateTime{} = Store.get(name).failed_at
   end
 
+  @tag spec: "ontic.platform.fleet_peer"
+  test "a peer that goes silent reads Offline with no grace, last seen at its last heartbeat", %{
+    name: name
+  } do
+    FleetStub.use_stub!(grace_ms: 60_000, backoff: [60_000])
+    FleetStub.peer!(name)
+    test = self()
+
+    Req.Test.stub(Ontic.Req, fn
+      %{request_path: "/peer/v1/snapshot"} = conn ->
+        FleetStub.snapshot_json(conn)
+
+      %{request_path: "/peer/v1/events"} = conn ->
+        {peer, gen} = conn.private.req_private.ontic_fleet
+        send(peer, {:fleet_stream, gen, "event: ready\ndata: {}\n\n"})
+        send(test, {:listening, self(), gen})
+
+        receive do
+          :silent -> Req.Test.transport_error(conn, :timeout)
+        end
+
+      conn ->
+        Req.Test.json(conn, %{"messages" => []})
+    end)
+
+    pid = start!(name)
+    assert_receive {:listening, listener, gen}
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    read_at = Store.get(name).last_seen_at
+
+    send(pid, {:fleet_stream, gen, ": heartbeat\n\n"})
+    _ = :sys.get_state(pid)
+    send(listener, :silent)
+    assert_receive {:fleet_changed, ^name, :status}
+    assert %{status: :offline, last_seen_at: heard_at} = Store.get(name)
+    assert DateTime.after?(heard_at, read_at)
+  end
+
   @tag spec: "ontic.platform.fleet_transport"
   test "a refused key or forward reads Auth error at once, with no grace", %{name: name} do
     assert Transport.classify("me@annex: Permission denied (publickey).") == :auth_error

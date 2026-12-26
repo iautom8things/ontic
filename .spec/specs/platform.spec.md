@@ -880,9 +880,11 @@ decisions:
     degraded; a 401 or 403 makes it auth_error at once. A channel that
     drops after the peer was online keeps it online for a 30 s grace
     window while it reconnects, so a restart inside the window shows
-    nothing; reconnects wait 2, 5, 15, 30, then 60 s. Each snapshot
-    updates the store's last_seen_at; instances.last_seen_at is written
-    at most every 5 minutes. It broadcasts {:fleet_changed, name, kind}
+    nothing. A peer whose open stream brings nothing for 35 s, two missed
+    heartbeats, is offline at once. Reconnects wait 2, 5, 15, 30, then
+    60 s. Each snapshot updates the store's last_seen_at, and a peer that
+    goes out of reach leaves there when it last sent anything, a heartbeat
+    included; instances.last_seen_at is written at most every 5 minutes. It broadcasts {:fleet_changed, name, kind}
     on the fleet topic only, never on attention. Check now and Retry
     (Ontic.Fleet.Manager.check_now/1) read peers.json again and have the
     peer read peers/<peer>.key again and reconnect now. A snapshot read

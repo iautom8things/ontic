@@ -19,7 +19,7 @@ defmodule Ontic.Fleet.Transport.SshTunnel do
     * Requests go through `Ontic.Fleet.Finch` (calls: 2 s to connect, 3 s
       to answer, no retry) and the event stream through
       `Ontic.Fleet.StreamFinch` (45 s between chunks, three 15 s
-      heartbeats).
+      heartbeats, unless the request says otherwise).
   """
   @behaviour Ontic.Fleet.Transport
 

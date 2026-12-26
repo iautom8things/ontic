@@ -191,7 +191,7 @@ defmodule OnticWeb.RailInboxTest do
           peer_agent("annex", "off", :off, last_active_at: ago(4)),
           peer_agent("annex", "aged", :idle, last_active_at: ago(72)),
           peer_agent("annex", "away", :idle, open: false),
-          peer_agent("annex", "far", :idle, down: true),
+          peer_agent("annex", "far", :waiting, down: true, waiting: 1, last_active_at: ago(7)),
           peer_agent("annex", "ours", :off, project_slug: "harbor"),
           peer_agent("annex", "busy", :working, project_slug: "harbor"),
           peer_agent("annex", "theirs", :idle, project_slug: "quay", last_active_at: ago(6))
@@ -202,7 +202,7 @@ defmodule OnticWeb.RailInboxTest do
       assert [%{key: "recent", entries: recent}] = list.days
 
       assert slugs(recent) ==
-               ~w(new peer:annex--idle pm peer:annex--off old peer:annex--theirs)
+               ~w(new peer:annex--idle pm peer:annex--off old peer:annex--theirs peer:annex--far)
 
       # A thread of a project that exists here goes under its lead's row, and
       # one that runs stands in Running, as this machine's do.
@@ -262,9 +262,10 @@ defmodule OnticWeb.RailInboxTest do
   end
 
   @tag spec: ["ontic.web.shell.req.federated_views", "ontic.web.shell.req.row_triage"]
-  test "a machine out of reach leaves no live row and no button, and comes back with them", %{
-    conn: conn
-  } do
+  test "a machine out of reach keeps its rows with when it was last heard, no longer live and with no button",
+       %{
+         conn: conn
+       } do
     ToolsHelpers.seed!()
     FleetStub.use_stub!()
     FleetStub.online!("annex", FleetStub.snapshot())
@@ -275,10 +276,15 @@ defmodule OnticWeb.RailInboxTest do
       assert has_element?(view, "##{prefix}-working #{row}")
       assert has_element?(view, row <> "-stop")
 
-      Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
+      heard = ~U[2026-11-02 20:55:00Z]
+      Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline, last_seen_at: heard})
       fleet_read(view)
-      assert has_element?(view, "##{prefix}-machines-offline", "annex is offline")
-      refute has_element?(view, "##{prefix} [id^='peer-thread-annex--']")
+      said = Ontic.Stamp.stamp(heard)
+      assert has_element?(view, "##{prefix}-machines-offline", "annex last heard #{said}")
+      assert has_element?(view, "##{prefix}-quiet #{row} [data-offline]", "Last heard #{said}")
+      refute has_element?(view, "##{prefix}-working #{row}")
+      refute has_element?(view, "[id^='peer-thread-annex--'][id$='-count']")
+      refute has_element?(view, row <> "-stop")
 
       Ontic.Fleet.Store.update("annex", &%{&1 | status: :online})
       fleet_read(view)
@@ -331,7 +337,7 @@ defmodule OnticWeb.RailInboxTest do
           load
         )
 
-      assert %{online: [here, annex], offline: ["depot"]} = machines
+      assert %{online: [here, annex], offline: [{"depot", nil}]} = machines
       assert %{local?: true, running: 2, blocked: 0, stuck: 0} = here
       assert %{name: "annex", running: 0, blocked: 1, load: nil} = annex
       assert MachineStrip.picked("annex", machines) == "annex"
@@ -401,7 +407,7 @@ defmodule OnticWeb.RailInboxTest do
 
       away = LazyHTML.query(doc, "#m-offline")
       assert LazyHTML.text(away) =~ "2 offline"
-      assert LazyHTML.attribute(away, "title") == ["annex, depot"]
+      assert LazyHTML.attribute(away, "title") == ["annex is offline, depot is offline"]
 
       # A pick goes when its machine does, and when nothing is left to filter.
       assert MachineStrip.keep("annex", [peer("annex", :online)]) == "annex"
