@@ -214,7 +214,7 @@ defmodule Ontic.Runtime.Recovery.Report do
   defp newest(row), do: row
 
   defp newest(row, query) do
-    Repo.one(from s in query, order_by: [desc: s.inserted_at, desc: s.id], limit: 1) || row
+    Repo.one(from s in query, order_by: [desc: s.inserted_at], limit: 1) || row
   end
 
   defp turn_since?(id, since),

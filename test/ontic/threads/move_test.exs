@@ -54,6 +54,7 @@ defmodule Ontic.Threads.MoveTest do
              "status.sessions",
              "status.instances",
              "conversations.read",
+             "messages.*",
              "watches.*",
              "helpers.*",
              "decisions.*",
