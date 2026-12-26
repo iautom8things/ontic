@@ -197,6 +197,24 @@ defmodule Ontic.SchedulesTest do
     assert manual_run.message_id == Run.message_id(manual_run.id)
   end
 
+  @tag spec: "ontic.schedules.req.tick"
+  test "a prompt refused while Ontic drains for an update waits and arrives once", %{seeded: s} do
+    dir = Ontic.TestTmp.dir!("routine-drain")
+    put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, dir))
+    schedule = create!(s.pm)
+    {:ok, %{args: args}} = Schedules.run_now(schedule)
+    job = %Oban.Job{args: args, attempt: 3, max_attempts: 3}
+
+    File.touch!(Ontic.Ops.Quiet.drain_file())
+    assert {:snooze, 30} = ScheduleTick.perform(job)
+    assert [%{finished_at: nil} = run] = Schedules.runs(schedule.id)
+
+    File.rm!(Ontic.Ops.Quiet.drain_file())
+    assert {:ok, :sent} = ScheduleTick.perform(job)
+    assert [%{status: :sent, session_id: session_id}] = Schedules.runs(schedule.id)
+    assert Inbox.message_ids(session_id) == [run.message_id]
+  end
+
   @tag spec: "ontic.schedules.req.lifecycle"
   test "pause, resume, delete and Undo move the waiting tick", %{seeded: s} do
     schedule = create!(s.pm)
