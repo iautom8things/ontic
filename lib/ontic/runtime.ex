@@ -38,6 +38,7 @@ defmodule Ontic.Runtime do
   # harness_switched only on the same harness, profile, agent and tier.
   @resume_after ~w(idle crashed hung host_restarted quota login_expired harness_switched)a
 
+  @updating "Ontic is restarting for an update. Try again shortly."
   @work_host_refusal "This host runs work only, so it starts nothing on a personal project or profile. " <>
                        "Start it from a host that also runs personal."
 
@@ -186,6 +187,10 @@ defmodule Ontic.Runtime do
       {:ok, opts}
     end
   end
+
+  @doc "Whether a start failed only because Ontic is updating, so it works after the restart."
+  @spec updating?(term()) :: boolean()
+  def updating?(reason), do: reason in [{:refused, @updating}, :deploy_verifying]
 
   @doc "Runs `fun` under the logical-key launch lock shared with `start_session/2`."
   @spec with_launch_lock(term(), (-> result)) :: result when result: var
@@ -1290,7 +1295,7 @@ defmodule Ontic.Runtime do
       fn ->
         if opts[:pm_instruction_id],
           do: {:error, :pm_defer},
-          else: {:error, {:refused, "Ontic is restarting for an update. Try again shortly."}}
+          else: {:error, {:refused, @updating}}
       end
     )
   end

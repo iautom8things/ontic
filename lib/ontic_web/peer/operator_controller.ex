@@ -91,7 +91,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Updates.{Machine, Updater}
   alias OnticWeb.FactComponents
   alias OnticWeb.Peer.ReadController
-  alias OnticWeb.ThreadLive.Entries
+  alias OnticWeb.ThreadLive.{Entries, Kept}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.UpdateComponents
@@ -554,6 +554,10 @@ defmodule OnticWeb.Peer.OperatorController do
 
         emit_entries(conn, %{s | queued: queued}, [json])
 
+      {:thread, topic, {:sent, entry}} ->
+        if s.queued[entry.message_id]["kept"], do: send(self(), {:thread, topic, {:said, entry}})
+        follow(conn, s)
+
       {:thread, _topic, {:unsaid, mid}} ->
         emit(conn, %{s | queued: Map.delete(s.queued, mid)}, "unsaid", %{"message_id" => mid})
 
@@ -625,10 +629,7 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- load_thread(conn, slug) do
       case {text(params["text"]), text(params["message_id"])} do
         {text, mid} when is_binary(text) and is_binary(mid) ->
-          case thread_session(thread) do
-            {:ok, id} -> deliver(conn, thread, id, mid, text)
-            {:error, words} -> reply(conn, 422, %{error: words})
-          end
+          take(conn, thread, mid, text)
 
         _missing ->
           reply(conn, 422, %{error: "Write a message first."})
@@ -636,97 +637,33 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  # The thread's live session, else one started as their first message here
-  # would start it. A worker that is not running takes no message.
-  defp thread_session(thread) do
-    case Runtime.lookup(thread.key) do
-      nil -> start_thread(thread)
-      id -> {:ok, id}
-    end
-  end
+  # The thread's live session takes it, else one started as their first message
+  # here would start it. While Ontic updates it is kept and sent afterwards.
+  defp take(conn, thread, mid, text) do
+    cond do
+      Kept.known?(mid) ->
+        json(conn, %{"session_id" => Runtime.lookup(thread.key), "outcome" => "duplicate"})
 
-  defp start_thread(%Thread{kind: :chat, record: record} = thread) do
-    if record && record.archived_at, do: {:ok, _record} = Ontic.Threads.unarchive(record)
+      Kept.waiting?(thread.slug) ->
+        keep(conn, thread, mid, text)
 
-    started(
-      thread,
-      Runtime.start_session(thread.agent, kind: :chat, thread_id: Thread.thread_id(thread))
-    )
-  end
-
-  defp start_thread(%Thread{kind: :helper, slug: id} = thread) do
-    case Thread.session(id) do
-      %Session{} = session ->
-        if Thread.resumable?(session),
-          do: started(thread, Runtime.start_session(thread.agent, resume: session)),
-          else:
-            {:error, "This helper's harness cannot pick it up again. Ask a new helper instead."}
-
-      nil ->
-        {:error, "This helper's session is gone."}
-    end
-  end
-
-  defp start_thread(%Thread{kind: :worker} = thread) do
-    case Thread.last_session(thread) do
-      %Session{status: status} = session when status in [:idle, :starting] ->
-        case Runtime.wake_for_message(session) do
-          :unchanged ->
-            case Runtime.lookup(thread.key) || (Runtime.whereis(session.id) && session.id) do
-              id when is_binary(id) -> {:ok, id}
-              nil -> {:error, "This worker isn't running, so it can't take a message."}
-            end
-
+      true ->
+        case Thread.wake(thread) do
           {:ok, id} ->
-            started(thread, {:ok, id})
+            deliver(conn, thread, id, mid, text)
 
           {:error, reason} ->
-            started(thread, {:error, reason})
+            if Runtime.updating?(reason),
+              do: keep(conn, thread, mid, text),
+              else: reply(conn, 422, %{error: Thread.wake_error(thread, reason)})
         end
-
-      %Session{status: :ended} = session ->
-        if Thread.resumable?(session) do
-          case Runtime.resume_for_message(session) do
-            {:ok, id} ->
-              started(thread, {:ok, id})
-
-            {:error, :live} ->
-              case Runtime.lookup(thread.key) do
-                id when is_binary(id) -> {:ok, id}
-                nil -> {:error, "This worker isn't running, so it can't take a message."}
-              end
-
-            {:error, :not_resumable} ->
-              {:error,
-               "This worker's harness cannot pick it up again. Retry it on another profile instead."}
-
-            {:error, reason} ->
-              started(thread, {:error, reason})
-          end
-        else
-          {:error,
-           "This worker's harness cannot pick it up again. Retry it on another profile instead."}
-        end
-
-      _other ->
-        {:error, "This worker isn't running, so it can't take a message."}
     end
   end
 
-  defp start_thread(_other),
-    do: {:error, "This worker isn't running, so it can't take a message."}
-
-  defp started(thread, {:ok, id}) do
-    topic = Thread.topic(thread)
-    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:session, id}})
-    {:ok, id}
-  end
-
-  defp started(_thread, {:error, {:refused, words}}) when is_binary(words), do: {:error, words}
-
-  defp started(thread, {:error, reason}) do
-    Logger.warning("peer thread start refused: #{inspect(reason)}")
-    {:error, "Ontic could not start a session on #{Thread.harness(thread)}."}
+  defp keep(conn, thread, mid, text) do
+    Kept.keep(thread.slug, mid, text)
+    name_thread(thread.record, text)
+    json(conn, %{"session_id" => nil, "outcome" => "kept"})
   end
 
   # Their bubble shows on this machine's pages too, as a send here shows it.
@@ -777,8 +714,9 @@ defmodule OnticWeb.Peer.OperatorController do
   def thread_cancel(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- load_thread(conn, slug) do
       id = session_id(thread.key)
+      mid = text(params["message_id"])
 
-      case {Thread.session(id), text(params["message_id"])} do
+      case {Thread.session(id), mid} do
         {_, nil} ->
           reply(conn, 422, %{error: "Choose a queued message."})
 
@@ -789,8 +727,10 @@ defmodule OnticWeb.Peer.OperatorController do
             reply(conn, 403, %{error: "This session is outside the allowed domains."})
           end
 
-        {nil, _} ->
-          json(conn, %{outcome: "gone"})
+        {nil, mid} ->
+          if get_in(thread.runs[:domain]) in conn.assigns.peer_domains,
+            do: cancel_message(conn, thread, id, mid),
+            else: json(conn, %{outcome: "gone"})
       end
     end
   end

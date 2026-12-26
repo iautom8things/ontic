@@ -113,6 +113,7 @@ defmodule OnticWeb.ThreadLive do
     CouncilRoom,
     Entries,
     Home,
+    Kept,
     Quota,
     Remote,
     Thread
@@ -1852,21 +1853,24 @@ defmodule OnticWeb.ThreadLive do
         fn -> Thread.ship_receipts(chain_ids) end,
         fn -> if live?, do: Thread.restarts(id), else: [] end,
         fn ->
-          if live? and not has_newer? do
-            for row <- Inbox.waiting(id),
-                row.by == :owner,
-                is_binary(row.text),
-                do:
-                  you(
-                    row.message_id,
-                    Inbox.Row.owner_text(row),
-                    row.inserted_at,
-                    working,
-                    Inbox.Row.images(row.attachments)
-                  )
-          else
-            []
-          end
+          waiting =
+            if live? and not has_newer? do
+              for row <- Inbox.waiting(id),
+                  row.by == :owner,
+                  is_binary(row.text),
+                  do:
+                    you(
+                      row.message_id,
+                      Inbox.Row.owner_text(row),
+                      row.inserted_at,
+                      working,
+                      Inbox.Row.images(row.attachments)
+                    )
+            else
+              []
+            end
+
+          if has_newer?, do: waiting, else: waiting ++ Kept.entries(thread.slug)
         end,
         fn -> if fresh?, do: Threads.switches(session, chain, top?), else: [] end,
         fn -> if live?, do: live_helpers(id), else: [] end
@@ -2183,6 +2187,17 @@ defmodule OnticWeb.ThreadLive do
       |> drop_empty_since()
       |> subscribe_ship_receipt(load[:verifying_session_id])
 
+    # With no live session, only a message kept during the load is still to show.
+    socket =
+      if live?,
+        do: socket,
+        else:
+          for(
+            {:said, %{kept: _} = entry} <- buffer,
+            reduce: socket,
+            do: (s -> replay_said(s, entry))
+          )
+
     socket =
       cond do
         live? ->
@@ -2276,21 +2291,32 @@ defmodule OnticWeb.ThreadLive do
   defp replay_session(%{assigns: %{session_id: id}} = socket, id, {:lost, reason}),
     do: lost(socket, reason)
 
-  defp replay_session(%{assigns: %{session_id: id}} = socket, id, {:said, entry}) do
-    mid = entry.message_id
-
-    if MapSet.member?(socket.assigns.seen, entry.id) or
-         MapSet.member?(socket.assigns.seen, "you-s-" <> mid) do
-      socket
-    else
-      put_entries(socket, [entry])
-    end
-  end
+  defp replay_session(%{assigns: %{session_id: id}} = socket, id, {:said, entry}),
+    do: replay_said(socket, entry)
 
   defp replay_session(%{assigns: %{session_id: id}} = socket, id, payload),
     do: on_session(socket, payload)
 
   defp replay_session(socket, _id, _payload), do: socket
+
+  # The load may have read the message as kept just before it was sent.
+  defp replay_said(socket, %{message_id: mid} = entry) do
+    cond do
+      match?(%{^mid => %{kept: note}} when is_binary(note), socket.assigns.queued) ->
+        put_you(socket, entry)
+
+      MapSet.member?(socket.assigns.seen, "you-s-" <> mid) or
+          is_map_key(socket.assigns.queued, mid) ->
+        socket
+
+      # On the page and no longer waiting, though its bubble may still say so.
+      MapSet.member?(socket.assigns.seen, entry.id) ->
+        put_entries(socket, [%{entry | queued: false}])
+
+      true ->
+        put_entries(socket, [entry])
+    end
+  end
 
   defp turn_start([%{at: at} | _]), do: at
   defp turn_start(_ring), do: DateTime.utc_now()
@@ -4361,10 +4387,16 @@ defmodule OnticWeb.ThreadLive do
         |> noreply()
 
       {:ok, {:error, reason}} ->
-        socket
-        |> assign(starting: false)
-        |> refuse(reason)
-        |> noreply()
+        if Runtime.updating?(reason) do
+          sends
+          |> Enum.reduce(socket, fn {mid, text, images}, s -> keep(s, mid, text, images) end)
+          |> noreply()
+        else
+          socket
+          |> assign(starting: false)
+          |> refuse(reason)
+          |> noreply()
+        end
 
       {:exit, reason} ->
         socket
@@ -4385,8 +4417,16 @@ defmodule OnticWeb.ThreadLive do
 
       {sends, socket} ->
         case result do
-          {:ok, {:ok, id}} -> {:noreply, deliver_away(socket, slug, id, sends)}
-          _failed -> {:noreply, put_flash(socket, :error, unsent(slug))}
+          {:ok, {:ok, id}} ->
+            {:noreply, deliver_away(socket, slug, id, sends)}
+
+          {:ok, {:error, reason}} ->
+            if Runtime.updating?(reason),
+              do: {:noreply, keep_away(socket, slug, sends)},
+              else: {:noreply, put_flash(socket, :error, unsent(slug))}
+
+          _failed ->
+            {:noreply, put_flash(socket, :error, unsent(slug))}
         end
     end
   end
@@ -4647,6 +4687,17 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  defp keep_away(socket, slug, sends) do
+    Enum.reduce(sends, socket, fn {mid, text, images}, socket ->
+      Kept.keep(slug, mid, text, images)
+
+      socket
+      |> remove_images(slug, images)
+      |> drop_sent_chips(slug, mid)
+      |> push_event("draft:sent", %{thread: slug, message_id: mid})
+    end)
+  end
+
   defp unsent(slug) do
     name = with %Thread{} = thread <- Thread.load(slug), do: thread.name
     "Your message to #{name || slug} did not send. It is still in that thread's composer."
@@ -4682,7 +4733,7 @@ defmodule OnticWeb.ThreadLive do
   defp start_failure(_socket, {:refused, _text}), do: nil
   defp start_failure(_socket, :live), do: nil
   defp start_failure(_socket, :not_resumable), do: nil
-  defp start_failure(_socket, :deploy_verifying), do: nil
+  defp start_failure(_socket, :not_running), do: nil
   defp start_failure(_socket, :quiet), do: nil
   defp start_failure(_socket, {:unknown_profile, _harness, _name}), do: nil
 
@@ -4713,9 +4764,6 @@ defmodule OnticWeb.ThreadLive do
   defp refusal(_socket, :permission_unsupported),
     do: "This harness cannot use the thread’s permission on this machine."
 
-  defp refusal(_socket, :deploy_verifying),
-    do: "Ontic is verifying a deploy right now. Send again in a moment."
-
   defp refusal(_socket, :quiet),
     do: "Ontic is running for reading only, so no agent starts. Restart it normally first."
 
@@ -4727,6 +4775,10 @@ defmodule OnticWeb.ThreadLive do
 
     "This machine has no #{harness_text(harness)} profile named #{name}. #{way_out}"
   end
+
+  defp refusal(%{assigns: %{thread: %{kind: :worker} = thread}}, reason)
+       when reason in [:not_running, :not_resumable],
+       do: Thread.wake_error(thread, reason)
 
   defp refusal(%{assigns: %{thread: thread}}, :not_resumable) do
     words = "#{Thread.harness(thread)} can't resume this helper."
@@ -5003,7 +5055,8 @@ defmodule OnticWeb.ThreadLive do
       when is_binary(typed) and is_binary(mid) and mid != "" do
     Thread.invalidate_prefetch(socket.assigns.slug)
     steer? = params["steer"] in [true, "true"]
-    send_draft(socket, typed, mid, draft_chips(socket), steer: steer?)
+    again? = params["again"] in [true, "true"]
+    send_draft(socket, typed, mid, draft_chips(socket), steer: steer?, again: again?)
   end
 
   def handle_event("toggle_diff", _params, socket) do
@@ -7210,6 +7263,14 @@ defmodule OnticWeb.ThreadLive do
              |> push_event("composer:refused", %{message_id: mid})}
         end
 
+      # A send repeated after a reconnect, and one behind a message that still
+      # waits for the update to end.
+      opts[:again] && Kept.known?(mid) ->
+        {:noreply, sent(socket, mid, refs)}
+
+      Kept.waiting?(socket.assigns.slug) ->
+        {:noreply, keep(socket, mid, text, refs)}
+
       socket.assigns.session_id ->
         {:noreply, socket |> untuck() |> deliver(mid, text, 1, refs, opts)}
 
@@ -7310,20 +7371,27 @@ defmodule OnticWeb.ThreadLive do
     socket = bring_back(socket)
     %{thread: thread} = socket.assigns
 
-    if thread.kind in [:chat, :helper] do
-      case start(thread) do
-        {:ok, id} ->
-          socket |> assign(starting: true) |> started(id) |> deliver(mid, text, tries, images)
+    case Thread.wake(thread) do
+      {:ok, id} ->
+        socket
+        |> assign(starting: true, composer_error: nil, composer_failure: nil)
+        |> attach(id)
+        |> deliver(mid, text, tries, images)
 
-        {:error, reason} ->
-          socket |> assign(starting: false) |> assign_presence() |> refuse(reason)
-      end
-    else
-      assign(socket,
-        composer_error: "This worker isn't running, so it can't take a message.",
-        composer_failure: nil
-      )
+      {:error, reason} ->
+        if Runtime.updating?(reason),
+          do: keep(socket, mid, text, images),
+          else: socket |> assign(starting: false) |> assign_presence() |> refuse(reason)
     end
+  end
+
+  # The message waits for the update to end, and the composer lets it go.
+  defp keep(socket, mid, text, images) do
+    socket
+    |> put_you(Kept.keep(socket.assigns.slug, mid, text, images))
+    |> assign(starting: false)
+    |> sent(mid, images)
+    |> assign_presence()
   end
 
   # A message to an archived project thread brings it back first.
@@ -7452,21 +7520,6 @@ defmodule OnticWeb.ThreadLive do
 
   defp start_chat(agent, thread_id),
     do: Runtime.start_session(agent.id, kind: :chat, thread_id: thread_id)
-
-  # A chat agent's live or next session, or a helper's own picked up again
-  # in its row while its harness can resume it.
-  defp start(%{kind: :chat, agent: agent} = thread),
-    do: start_chat(agent, Thread.thread_id(thread))
-
-  defp start(%{kind: :helper, agent: agent, key: key, slug: id}) do
-    session = Thread.session(id)
-
-    cond do
-      live = Runtime.lookup(key) -> {:ok, live}
-      session && Thread.resumable?(session) -> Runtime.start_session(agent, resume: session)
-      true -> {:error, :not_resumable}
-    end
-  end
 
   # The owner's message to the live session: their bubble shows on every page at
   # once (queued while a turn runs), and the session takes it once, by its
@@ -8236,6 +8289,12 @@ defmodule OnticWeb.ThreadLive do
 
   defp on_thread(socket, {:said, entry}), do: put_you(socket, entry)
   defp on_thread(socket, {:unsaid, mid}), do: unsay(socket, mid)
+
+  defp on_thread(%{assigns: %{loading_history: visit}} = socket, {:sent, entry})
+       when is_reference(visit),
+       do: update(socket, :history_buffer, &[{:said, entry} | &1])
+
+  defp on_thread(socket, {:sent, entry}), do: replay_said(socket, entry)
   defp on_thread(%{assigns: %{session_id: nil}} = socket, {:session, id}), do: attach(socket, id)
   defp on_thread(socket, {:session, _id}), do: socket
   defp on_thread(socket, :send_now), do: assign(socket, quiet_stop: true)

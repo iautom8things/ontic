@@ -262,7 +262,7 @@ defmodule OnticWeb.ThreadShipReceiptTest do
   end
 
   @tag spec: ["ontic.web.threads.req.turn_end_lines", "ontic.deploy.req.ship_receipt"]
-  test "sending to a thread held for deploy verification shows calm refusal and verifying line",
+  test "sending to a thread held for deploy verification keeps the message under the verifying line",
        %{conn: conn, s: s, ship_dir: ship_dir} do
     {:ok, thread} = Threads.create(s.triage, %{title: "Held deploy thread"})
     version = Agents.current_version(s.pm)
@@ -326,11 +326,11 @@ defmodule OnticWeb.ThreadShipReceiptTest do
     |> element("#composer")
     |> render_hook("send", %{"text" => "hello?", "message_id" => "m-held-1"})
 
-    assert render_async(view) =~ "Ontic is verifying a deploy right now. Send again in a moment."
+    assert render_async(view) =~ "Sends after the update"
 
-    # Verification began yesterday. A new day starts when the result arrives.
+    # Verification began yesterday. The kept message starts today.
     today = now |> Ontic.Stamp.local() |> DateTime.to_date()
-    refute has_element?(view, "#entry-day-#{today}")
+    assert has_element?(view, "#entry-day-#{today} + #entry-you-m-held-1")
 
     verified = %{
       deploy_id: deploy_id,
@@ -359,6 +359,6 @@ defmodule OnticWeb.ThreadShipReceiptTest do
     assert updated =~ "Deploy #{String.slice(deploy_id, 0, 8)} verified"
     assert updated =~ "serving 8b41d2f (PID 41877)"
     refute updated =~ "is verifying."
-    assert has_element?(view, "#entry-day-#{today} + #entry-sys-ship-#{deploy_id}")
+    assert has_element?(view, "#entry-you-m-held-1 + #entry-sys-ship-#{deploy_id}")
   end
 end

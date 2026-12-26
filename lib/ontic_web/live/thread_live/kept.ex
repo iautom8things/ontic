@@ -1,0 +1,236 @@
+defmodule OnticWeb.ThreadLive.Kept do
+  @moduledoc """
+  The owner's messages that no session can take yet, because Ontic is
+  updating or the thread's machine is out of reach
+  (ontic.web.threads.req.kept_messages).
+
+  Each message is one job, so it outlives the restart. The job waits until
+  Ontic is up, or that machine answers, and then sends the message as the
+  composer would have: once, by its message id, and behind the messages kept
+  for the same thread before it. The bubble stands in the thread meanwhile and
+  can be cancelled, which returns the text.
+
+  A message the thread refuses stays kept with the reason on its bubble, and
+  is tried again.
+  """
+  use Oban.Worker,
+    queue: :delivery,
+    max_attempts: 20,
+    unique: [keys: [:message_id], states: :incomplete, period: :infinity]
+
+  import Ecto.Query, only: [from: 2]
+
+  require Logger
+
+  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Ops.Quiet
+  alias Ontic.Runtime.Inbox
+  alias Ontic.{Repo, Runtime, Watches}
+  alias OnticWeb.ThreadLive.Thread
+
+  @soon 1
+  @offline 5
+  @refused 30
+
+  @typedoc "A thread here by its slug, or one on another machine."
+  @type place :: String.t() | {instance :: String.t(), slug :: String.t()}
+
+  @doc "Keeps the message for `place` and answers the bubble that shows it."
+  @spec keep(place(), String.t(), String.t(), [map()]) :: map()
+  def keep(place, message_id, text, attachments \\ []) do
+    {instance, slug} = split(place)
+    {images, files} = Enum.split_with(attachments, &Ontic.Attachments.image?/1)
+
+    job =
+      %{
+        "instance" => instance,
+        "thread" => slug,
+        "message_id" => message_id,
+        "text" => text,
+        "attachments" => %{"images" => images, "files" => files}
+      }
+      |> new(schedule_in: @soon)
+      |> Oban.insert!()
+
+    entry = entry(job)
+    broadcast(place, {:said, entry})
+    entry
+  end
+
+  @doc "Whether a message for `place` still waits, so a later one waits behind it."
+  @spec waiting?(place()) :: boolean()
+  def waiting?(place), do: jobs(place) != []
+
+  @doc "Whether the message is kept here or a session has it already."
+  @spec known?(String.t()) :: boolean()
+  def known?(message_id), do: job(message_id) != nil or taken?(message_id)
+
+  @doc "The bubbles of the messages kept for `place`, oldest first."
+  @spec entries(place()) :: [map()]
+  def entries(place) do
+    # One its session has already shows in the thread from there.
+    for job <- jobs(place), not taken?(job.args["message_id"]), do: entry(job)
+  end
+
+  @doc "Takes the message back: its text, or `:gone` once it was sent."
+  @spec cancel(String.t()) :: {:ok, String.t()} | :gone
+  def cancel(message_id) do
+    with %Oban.Job{id: id, args: args} <- job(message_id),
+         {1, _} <-
+           Repo.delete_all(from j in Oban.Job, where: j.id == ^id and j.state != "executing") do
+      broadcast(place(args), {:unsaid, message_id})
+      {:ok, args["text"]}
+    else
+      _sent -> :gone
+    end
+  end
+
+  @doc "Follows what happens to the messages kept for a thread on another machine."
+  @spec subscribe(place()) :: :ok | {:error, term()}
+  def subscribe({_, _} = place), do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic(place))
+
+  @doc "Ends `subscribe/1`."
+  @spec unsubscribe(place()) :: :ok
+  def unsubscribe({_, _} = place), do: Phoenix.PubSub.unsubscribe(Ontic.PubSub, topic(place))
+
+  @impl Oban.Worker
+  def backoff(_job), do: @refused
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{args: args} = job) do
+    place = place(args)
+
+    if Enum.any?(jobs(place), &(&1.id < job.id)),
+      do: {:snooze, @soon},
+      else: send_to(place, args, job)
+  end
+
+  defp send_to({instance, slug} = place, args, job) do
+    body = Map.take(args, ["text", "message_id"])
+
+    if Remote.down?(Store.get(instance) || %{}) do
+      {:snooze, @offline}
+    else
+      case Remote.thread_action(instance, slug, :send, body) do
+        {:ok, _answer} -> sent(place, args)
+        {:error, reason} when reason in [:offline, :timeout, :updating] -> {:snooze, @offline}
+        {:error, {:refused, words}} -> refused(place, job, words)
+        {:error, _reason} -> refused(place, job, "#{instance} did not take it.")
+      end
+    end
+  end
+
+  defp send_to(slug, args, job) do
+    cond do
+      Quiet.draining?() or not Watches.ready?() ->
+        {:snooze, @soon}
+
+      taken?(args["message_id"]) ->
+        sent(slug, args)
+
+      thread = Thread.load(slug) ->
+        start_and_send(thread, args, job)
+
+      true ->
+        Logger.warning("a kept message lost its thread #{slug}")
+        {:cancel, "The thread is gone."}
+    end
+  end
+
+  defp start_and_send(thread, args, job) do
+    with {:ok, id} <- Thread.wake(thread),
+         entry = %{entry(job) | kept: nil, queued: busy?(id)},
+         _ = broadcast(thread.slug, {:said, entry}),
+         reply when reply in [:ok, :duplicate] <-
+           Runtime.send_message(id, args["message_id"], args["text"], attachments(args)) do
+      # A page that opened in between still read the message as kept.
+      broadcast(thread.slug, {:sent, entry})
+      :ok
+    else
+      {:error, reason} ->
+        if reason in [:not_live, :live] or Runtime.updating?(reason) do
+          broadcast(thread.slug, {:said, entry(job)})
+          {:snooze, @soon}
+        else
+          refused(thread.slug, job, Thread.wake_error(thread, reason))
+        end
+    end
+  end
+
+  defp sent(place, args) do
+    broadcast(place, {:said, %{entry(args, DateTime.utc_now()) | kept: nil, queued: false}})
+    :ok
+  end
+
+  defp refused(place, %{id: id, args: args} = job, words) do
+    args = Map.put(args, "refused", words)
+    Repo.update_all(from(j in Oban.Job, where: j.id == ^id), set: [args: args])
+    broadcast(place, {:said, entry(%{job | args: args})})
+    {:snooze, @refused}
+  end
+
+  defp busy?(id), do: match?(%{status: s} when s in [:running, :waiting], Runtime.info(id))
+
+  defp taken?(message_id),
+    do: Repo.exists?(from r in Inbox.Row, where: r.message_id == ^message_id)
+
+  # Few messages wait at a time, so the args are compared here and not in SQL,
+  # which would need its own JSON operators for each database.
+  defp jobs(place) do
+    worker = inspect(__MODULE__)
+
+    from(j in Oban.Job,
+      where: j.worker == ^worker,
+      where: j.state in ["available", "scheduled", "executing", "retryable"]
+    )
+    |> Repo.all()
+    |> Enum.sort_by(& &1.id)
+    |> Enum.filter(&(place == :any or place(&1.args) == place))
+  end
+
+  defp job(message_id), do: Enum.find(jobs(:any), &(&1.args["message_id"] == message_id))
+
+  defp entry(%Oban.Job{args: args, inserted_at: at}), do: entry(args, at || DateTime.utc_now())
+
+  defp entry(args, at) do
+    %{
+      id: "you-" <> args["message_id"],
+      type: :you,
+      message_id: args["message_id"],
+      text: args["text"],
+      at: at,
+      queued: true,
+      kept: note(args),
+      attachments: attachments(args)
+    }
+  end
+
+  defp note(%{"refused" => words}), do: "Not sent yet. " <> words
+  defp note(%{"instance" => name}) when is_binary(name), do: "Sends when #{name} is back"
+  defp note(_args), do: "Sends after the update"
+
+  defp attachments(%{"attachments" => %{"images" => images, "files" => files}}),
+    do: Inbox.Row.images(%{"images" => stored(images), "files" => stored(files)})
+
+  # A job that was just inserted still holds the refs with atom keys.
+  defp stored(refs), do: refs |> Jason.encode!() |> Jason.decode!()
+
+  defp split({instance, slug}), do: {instance, slug}
+  defp split(slug), do: {nil, slug}
+
+  defp place(%{"instance" => name, "thread" => slug}) when is_binary(name), do: {name, slug}
+  defp place(%{"thread" => slug}), do: slug
+
+  defp broadcast({_, _} = place, change),
+    do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(place), {:kept, place, change})
+
+  defp broadcast(slug, change) do
+    with %Thread{} = thread <- Thread.load(slug) do
+      topic = Thread.topic(thread)
+      Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, change})
+    end
+  end
+
+  defp topic({instance, slug}),
+    do: Ontic.Env.test_topic("thread:kept:" <> Remote.key(instance, slug))
+end

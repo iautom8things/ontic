@@ -2719,11 +2719,12 @@ defmodule OnticWeb.ThreadComponents do
       <p class="flex flex-wrap items-center justify-end gap-x-2 text-caption text-graphite tabular-nums">
         <span :if={@entry[:from]} data-from>From {@entry.from}</span>
         <span :if={@entry.queued} class="inline-flex items-center gap-1 font-semibold text-ink-2">
-          <.icon name="hero-clock-micro" class="size-3.5" /> Sends after this turn
+          <.icon name="hero-clock-micro" class="size-3.5" />
+          {@entry[:kept] || "Sends after this turn"}
         </span>
         <span :if={@entry.queued} class="inline-flex flex-wrap items-center justify-end gap-2">
           <.button
-            :if={@steer_turn}
+            :if={@steer_turn && !@entry[:kept]}
             type="button"
             id={"steer-" <> @entry.message_id}
             intent={:tertiary}
@@ -2736,6 +2737,7 @@ defmodule OnticWeb.ThreadComponents do
             Steer
           </.button>
           <.button
+            :if={!@entry[:kept]}
             type="button"
             id={"send-now-" <> @entry.message_id}
             intent={:tertiary}
@@ -7887,11 +7889,10 @@ defmodule OnticWeb.ThreadComponents do
   so what scrolls under it never ends in a hard cut, and the ask pill stands in the
   dock's own flow above the card, so it never covers an entry. Enter sends except on narrow touch
   screens. Shift+Enter adds a line. Cmd+Enter or Ctrl+Enter sends everywhere.
-  An empty draft sends nothing (the .Composer hook). A send
-  while the socket is down sends nothing and keeps the text. Past the
-  reconnect banner's grace (html's data-offline, the \`offline\` variant)
-  Send dims and the row reads "Send is off until the connection is back.
-  Your text stays here." The draft and its message id live in the browser;
+  An empty draft sends nothing (the .Composer hook). A message
+  sent while the socket is down waits in the thread and goes out after the
+  reconnect. Past the reconnect banner's grace (html's data-offline, the
+  \`offline\` variant) the row says so. The draft and its message id live in the browser;
   the server clears them by pushing \`composer:sent\` once the session took
   the message.
   """
@@ -7944,8 +7945,7 @@ defmodule OnticWeb.ThreadComponents do
 
   attr :off, :string,
     default: nil,
-    doc:
-      "why sending is off, as its reason line: the field dims to half strength, Send is disabled, the Enter hint goes, and the draft stays"
+    doc: "why the compact composer's Send is disabled"
 
   attr :hint, :boolean,
     default: true,
@@ -8262,7 +8262,6 @@ defmodule OnticWeb.ThreadComponents do
         data-in-thread={to_string(@in_thread)}
         data-running={to_string(@running)}
         data-session={to_string(@live)}
-        data-off={@off && "true"}
         data-image-budget={@image_upload && Ontic.Attachments.max_bytes()}
         data-files={@chips && "true"}
         class="mx-auto grid max-w-(--o-layout-column) grid-cols-1 gap-1.5"
@@ -8442,8 +8441,7 @@ defmodule OnticWeb.ThreadComponents do
             data-controls={@controls != []}
             class={[
               "desk:pl-5.75",
-              @controls != [] && "flex-wrap",
-              @off && "opacity-50"
+              @controls != [] && "flex-wrap"
             ]}
           >
             <.composer_field id="composer" name="text" placeholder={@placeholder} />
@@ -8500,7 +8498,7 @@ defmodule OnticWeb.ThreadComponents do
                 phx-click={JS.dispatch("click", to: "#composer-image-picker")}
               />
             </div>
-            <.composer_send id="composer-send" disabled={@off != nil} />
+            <.composer_send id="composer-send" />
             <.icon_button
               id="composer-stop"
               icon="hero-stop-mini"
@@ -8515,15 +8513,7 @@ defmodule OnticWeb.ThreadComponents do
           role="status"
           class="hidden px-1 text-meta font-semibold text-ink-2 offline:block"
         >
-          Send is off until the connection is back. Your text stays here.
-        </p>
-        <p
-          :if={@off}
-          id="composer-off"
-          role="status"
-          class="px-1 text-meta font-semibold text-ink-2 offline:hidden"
-        >
-          {@off}
+          No connection. What you send goes out when it is back.
         </p>
         <.failure :if={@error && @failure} id="composer-error" failure={@failure} class="px-1">
           {@error}
@@ -8541,7 +8531,7 @@ defmodule OnticWeb.ThreadComponents do
              names do not act, and the phone has no Stop turn here, so the
              line goes. --%>
         <p
-          :if={!@off && @running}
+          :if={@running}
           id="composer-running-hint"
           class="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-caption text-graphite offline:hidden phone-keys:hidden"
         >
@@ -8562,7 +8552,7 @@ defmodule OnticWeb.ThreadComponents do
           </.button>
         </p>
         <p
-          :if={!@off && !@running && @hint}
+          :if={!@running && @hint}
           id="composer-hint"
           class="px-1 text-caption text-graphite max-desk:hidden offline:hidden phone-keys:hidden"
         >
@@ -8829,12 +8819,13 @@ defmodule OnticWeb.ThreadComponents do
             this.error = error
           },
           reopenDock() { this.el.dispatchEvent(new CustomEvent("composer:reopen", {bubbles: true})) },
-          // A send while the socket is down keeps the text and shows
-          // nothing: the page shows a drop only past the reconnect banner's
-          // grace, from html's data-offline.
+          // A message sent while the socket is down waits here and goes out
+          // after the reconnect. One the server never answered waits too: its
+          // id keeps a second try from sending it twice. What carries an
+          // attachment returns to the composer, since the page holds those.
           disconnected() {
             this.offline = true
-            for (const id of this.pending.keys()) this.finish(id, true)
+            for (const [id, {keeps}] of [...this.pending]) keeps ? this.hold(id) : this.finish(id, true)
           },
           reconnected() {
             this.offline = false
@@ -8856,6 +8847,7 @@ defmodule OnticWeb.ThreadComponents do
             if (pending?.id === this.draft.id && pending.text === this.input.value) {
               this.pushEvent("send", pending.payload, () => {})
             }
+            this.flush()
           },
           bindImages(dock) {
             const area = this.el.closest("#thread")
@@ -9163,6 +9155,7 @@ defmodule OnticWeb.ThreadComponents do
             this.syncButtons()
             this.restoreChips()
             this.syncStashNote()
+            this.loadHeld()
           },
           restoreChips() {
             if (this.el.dataset.files !== "true" || this.el.querySelector("[data-chip]")) return
@@ -9229,7 +9222,7 @@ defmodule OnticWeb.ThreadComponents do
             this.showingStop = stop
             this.el.dataset.sendable = String(sendable)
             this.el.dataset.uploading = String(uploading)
-            this.sendButton.disabled = uploading || this.el.dataset.off === "true"
+            this.sendButton.disabled = uploading
             return {attached, uploading, sendable}
           },
           recover(item) {
@@ -9255,11 +9248,14 @@ defmodule OnticWeb.ThreadComponents do
           },
           // A reload before acknowledgment must leave a copy behind in this tab.
           storeRecovery() {
-            const key = this.key() + ":restore"
-            const items = this.recoveries.concat(Array.from(this.pending.values(), p => p.item))
+            const waiting = Array.from(this.pending.values(), p => p.item)
+            const held = waiting.filter(item => item.held)
+            const items = this.recoveries.concat(waiting.filter(item => !item.held))
             try {
-              if (items.length) sessionStorage.setItem(key, JSON.stringify(items))
-              else sessionStorage.removeItem(key)
+              if (items.length) sessionStorage.setItem(this.key() + ":restore", JSON.stringify(items))
+              else sessionStorage.removeItem(this.key() + ":restore")
+              if (held.length) localStorage.setItem(this.key() + ":held", JSON.stringify(held))
+              else localStorage.removeItem(this.key() + ":held")
             } catch (_e) {}
           },
           accept(id) {
@@ -9305,8 +9301,10 @@ defmodule OnticWeb.ThreadComponents do
             this.dropRecoveries(item => this.delivered(item.id))
           },
           leave() {
-            for (const id of this.pending.keys()) {
-              this.recoveries.push(this.pending.get(id).item)
+            for (const [id, {item}] of [...this.pending]) {
+              if (this.offline && item.held) continue
+              delete item.held
+              this.recoveries.push(item)
               this.finish(id)
             }
             this.showRecovery()
@@ -9317,6 +9315,7 @@ defmodule OnticWeb.ThreadComponents do
             clearTimeout(pending.timer)
             pending.bubble.remove()
             this.pending.delete(id)
+            delete pending.item.held
             if (failed) this.recover(pending.item)
             this.storeRecovery()
           },
@@ -9335,7 +9334,10 @@ defmodule OnticWeb.ThreadComponents do
           },
           send(opts = {}) {
             const {attached, sendable} = this.syncButtons()
-            if (this.offline || this.sendButton.disabled || !sendable) return
+            const slot = document.getElementById("thread-pending")
+            const command = /^\/(btw|decide)(?:\s|$)/.test(this.input.value.trim())
+            if (this.sendButton.disabled || !sendable) return
+            if (this.offline && (attached || command || !slot)) return
             this.save(true)
             const {text, id: message_id} = this.draft
             const trimmed = text.trim()
@@ -9344,16 +9346,9 @@ defmodule OnticWeb.ThreadComponents do
             const isDecide = /^\/decide(?:\s|$)/.test(trimmed)
             const localCommand = isBtw || isDecide
             const coldStart = this.el.dataset.session === "false" && !localCommand
-            const slot = document.getElementById("thread-pending")
             this.recordHistory(text)
             if (slot) {
-              const bubble = this.el.querySelector("#composer-pending").content.firstElementChild.cloneNode(true)
-              const p = bubble.querySelector("p[data-bubble]")
-              if (trimmed) {
-                p.textContent = text
-              } else {
-                p.hidden = true
-              }
+              const bubble = this.pendingBubble(text)
               const attSlot = bubble.querySelector("[data-pending-attachments]")
               if (attached && attSlot) {
                 const previews = this.collectAttachmentPreviews()
@@ -9397,19 +9392,62 @@ defmodule OnticWeb.ThreadComponents do
               slot.append(bubble)
               const timer = setTimeout(() => this.finish(message_id, !localCommand), 8000)
               const item = {id: message_id, text, prior: this.confirmedOwners(text), reason: "Not sent"}
-              this.pending.set(message_id, {bubble, timer, item})
+              this.pending.set(message_id, {bubble, timer, item, payload, keeps: !attached && !localCommand})
               this.storeRecovery()
               this.clear()
             } else {
               this.inFlight = {id: message_id, text, payload}
             }
             this.main.dispatchEvent(new CustomEvent("thread:send", {detail: {message_id}}))
+            if (this.offline) this.hold(message_id)
+            else this.push(message_id, payload)
+          },
+          push(message_id, payload) {
             // The same refusal can be returned again without a DOM patch.
             this.pushEvent("send", payload, () => {
               if (!this.el.querySelector("#composer-error")) return
               if (this.inFlight?.id === message_id) this.inFlight = null
               this.finish(message_id, true)
             })
+          },
+          hold(id) {
+            const {bubble, item, payload, timer} = this.pending.get(id)
+            clearTimeout(timer)
+            item.held = payload
+            const note = bubble.querySelector("[data-pending-note]")
+            note.textContent = "Sends when the connection is back"
+            note.hidden = false
+            this.storeRecovery()
+          },
+          flush() {
+            for (const [id, pending] of this.pending) {
+              if (!pending.item.held) continue
+              pending.timer = setTimeout(() => this.finish(id, true), 8000)
+              this.push(id, {...pending.item.held, again: true})
+            }
+          },
+          // What waited when the page was closed or loaded again.
+          loadHeld() {
+            let held = []
+            try { held = JSON.parse(localStorage.getItem(this.key() + ":held") || "[]") } catch (_e) {}
+            const slot = document.getElementById("thread-pending")
+            if (!slot || !Array.isArray(held)) return
+            for (const item of held) {
+              if (!item?.held || this.delivered(item.id)) continue
+              const bubble = this.pendingBubble(item.text)
+              slot.append(bubble)
+              this.pending.set(item.id, {bubble, item, payload: item.held, keeps: true})
+              this.hold(item.id)
+            }
+            this.storeRecovery()
+            if (!this.offline) this.flush()
+          },
+          pendingBubble(text) {
+            const bubble = this.el.querySelector("#composer-pending").content.firstElementChild.cloneNode(true)
+            const p = bubble.querySelector("p[data-bubble]")
+            if (text.trim()) p.textContent = text
+            else p.hidden = true
+            return bubble
           },
         }
       </script>
@@ -10301,7 +10339,7 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   attr :id, :string, required: true
-  attr :disabled, :boolean, required: true
+  attr :disabled, :boolean, default: false
 
   defp composer_send(assigns) do
     ~H"""
@@ -10312,7 +10350,6 @@ defmodule OnticWeb.ThreadComponents do
       label="Send"
       tone={:primary}
       disabled={@disabled}
-      class="offline:pointer-events-none offline:opacity-40"
     />
     """
   end

@@ -63,7 +63,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Runtime.Inbox
   alias OnticWeb.ThreadComponents
   alias OnticWeb.ThreadLive
-  alias OnticWeb.ThreadLive.{Entries, Thread}
+  alias OnticWeb.ThreadLive.{Entries, Kept, Thread}
 
   @limit 50
   @limit_max 200
@@ -164,7 +164,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     %{
-      entries: entries ++ queued,
+      entries: entries ++ queued ++ if(window == nil, do: Kept.entries(thread.slug), else: []),
       session: session,
       cursor: page.cursor,
       state: if(live?, do: %{state | seq: max(state.seq, info.seq)}, else: state),
@@ -224,6 +224,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> Map.merge(%{
         "text" => entry.text,
         "queued" => Map.get(entry, :queued, false),
+        "kept" => entry[:kept],
         "message_id" => entry[:message_id]
       })
     ]
@@ -358,8 +359,17 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> refresh_worker()
       |> stream(:entries, [], reset: true)
 
-    if connected?(socket), do: connect(socket), else: socket
+    if connected?(socket) do
+      Kept.subscribe({instance, slug})
+      socket |> connect() |> put_kept()
+    else
+      socket
+    end
   end
+
+  # The owner's messages that wait on this machine until that one answers.
+  defp put_kept(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket),
+    do: Enum.reduce(Kept.entries({instance, slug}), socket, &stream_insert(&2, :entries, &1))
 
   # The header's facts from the snapshot, until the stream's page names them.
   defp seed(nil, slug),
@@ -380,6 +390,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   @spec close(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def close(%{assigns: %{remote: %{} = remote}} = socket) do
     stop_stream(remote)
+    Kept.unsubscribe({remote.instance, remote.slug})
     if remote.retry, do: Process.cancel_timer(remote.retry)
     assign(socket, remote: nil)
   end
@@ -452,6 +463,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_info({:remote_reconnect, key}, %{assigns: %{remote: %{key: key}}} = socket),
     do: {:noreply, socket |> put(retry: nil) |> connect()}
 
+  def handle_info(
+        {:kept, {instance, slug}, change},
+        %{assigns: %{remote: %{instance: instance, slug: slug}}} = socket
+      ) do
+    case change do
+      {:said, entry} -> {:noreply, stream_insert(socket, :entries, entry)}
+      {:unsaid, mid} -> {:noreply, unsay(socket, mid)}
+    end
+  end
+
   # A peer that comes back or drops out moves the strip at once.
   def handle_info({:domain_focus_changed, _focus}, socket), do: {:noreply, refresh_worker(socket)}
 
@@ -498,6 +519,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> refresh_worker()
     |> status(page)
     |> stream(:entries, entries, reset: true)
+    |> put_kept()
   end
 
   defp on_event({"entries", %{"entries" => entries} = data}, socket) do
@@ -510,13 +532,15 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event({"status", data}, socket), do: status(socket, data)
 
-  defp on_event({"unsaid", %{"message_id" => mid}}, socket),
-    do: Phoenix.LiveView.stream_delete_by_dom_id(socket, :entries, "entry-you-" <> mid)
+  defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
 
   defp on_event({"thread", data}, socket),
     do: socket |> put(thread: thread(data, socket.assigns.remote.thread)) |> refresh_worker()
 
   defp on_event(_event, socket), do: socket
+
+  defp unsay(socket, mid),
+    do: Phoenix.LiveView.stream_delete_by_dom_id(socket, :entries, "entry-you-" <> mid)
 
   defp status(socket, data) do
     remote = socket.assigns.remote
@@ -583,6 +607,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       text: json["text"] || "",
       at: time(json["at"]),
       queued: json["queued"] == true,
+      kept: json["kept"],
       message_id: json["message_id"] || json["id"]
     }
 
@@ -643,8 +668,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       String.trim(text) == "" ->
         {:noreply, socket}
 
-      remote.offline ->
-        {:noreply, put(socket, error: offline_line(remote.instance))}
+      remote.offline or Kept.waiting?({remote.instance, remote.slug}) ->
+        {:noreply, keep(socket, mid, text)}
 
       true ->
         entry = %{
@@ -664,13 +689,26 @@ defmodule OnticWeb.ThreadLive.Remote do
          |> put(error: nil)
          |> stream_insert(:entries, entry)
          |> start_async({:remote, :send, mid}, fn ->
-           Fleet.thread_action(instance, slug, :send, %{"text" => text, "message_id" => mid})
+           body = %{"text" => text, "message_id" => mid}
+           {text, Fleet.thread_action(instance, slug, :send, body)}
          end)}
     end
   end
 
-  def handle_event("cancel_queued", %{"message_id" => mid}, socket) when is_binary(mid),
-    do: {:noreply, action(socket, :cancel, %{"message_id" => mid})}
+  def handle_event("cancel_queued", %{"message_id" => mid}, socket) when is_binary(mid) do
+    case Kept.cancel(mid) do
+      {:ok, text} ->
+        thread = "peer:" <> socket.assigns.remote.key
+
+        {:noreply,
+         socket
+         |> unsay(mid)
+         |> push_event("composer:restore", %{thread: thread, text: text})}
+
+      :gone ->
+        {:noreply, action(socket, :cancel, %{"message_id" => mid})}
+    end
+  end
 
   def handle_event("stop", _params, socket), do: {:noreply, action(socket, :stop, %{})}
 
@@ -751,13 +789,20 @@ defmodule OnticWeb.ThreadLive.Remote do
   @doc "Handles the answer of a call the remote thread's page made."
   @spec handle_async(term(), term(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
-  def handle_async({:remote, :send, mid}, {:ok, {:ok, _answer}}, socket),
+  def handle_async({:remote, :send, mid}, {:ok, {_text, {:ok, _answer}}}, socket),
     do: {:noreply, push_event(socket, "composer:sent", %{message_id: mid})}
 
+  # The machine is out of reach or restarting, so the message waits for it.
+  def handle_async({:remote, :send, mid}, {:ok, {text, {:error, reason}}}, socket)
+      when reason in [:offline, :timeout, :updating],
+      do: {:noreply, keep(socket, mid, text)}
+
   def handle_async({:remote, :send, mid}, result, socket) do
+    result = with {:ok, {_text, answer}} <- result, do: {:ok, answer}
+
     {:noreply,
      socket
-     |> Phoenix.LiveView.stream_delete_by_dom_id(:entries, "entry-you-" <> mid)
+     |> unsay(mid)
      |> push_event("composer:refused", %{message_id: mid})
      |> put(error: refused(result, socket.assigns.remote.instance))}
   end
@@ -802,7 +847,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     {:noreply,
      socket
-     |> Phoenix.LiveView.stream_delete_by_dom_id(:entries, "entry-you-" <> mid)
+     |> unsay(mid)
      |> push_event("composer:restore", %{thread: thread, text: text})}
   end
 
@@ -828,11 +873,18 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, _action, _}, result, socket),
     do: {:noreply, put_flash(socket, :error, refused(result, socket.assigns.remote.instance))}
 
+  defp keep(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket, mid, text) do
+    socket
+    |> put(error: nil)
+    |> stream_insert(:entries, Kept.keep({instance, slug}, mid, text))
+    |> push_event("composer:sent", %{message_id: mid})
+  end
+
   defp refused({:ok, {:error, reason}}, instance), do: refused_text(reason, instance)
   defp refused(_exit, instance), do: refused_text(:timeout, instance)
 
   defp refused_text(reason, instance) when reason in [:offline, :timeout],
-    do: "#{instance} did not answer, so nothing was sent. Try again once it is back."
+    do: "#{instance} did not answer. Try again once it is back."
 
   defp refused_text(:updating, instance),
     do: "#{instance} is updating to a newer release. Try again in a minute."
@@ -841,7 +893,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp refused_text(_reason, instance), do: "#{instance} did not take that. Try again."
 
   defp offline_line(instance),
-    do: "#{instance} is offline. Your text stays here until it is back."
+    do: "#{instance} is offline. Try again once it is back."
 
   ## Reading values
 
@@ -1075,7 +1127,6 @@ defmodule OnticWeb.ThreadLive.Remote do
               placeholder={"Message #{@remote.thread.name}"}
               error={@remote.error}
               waiting={@waiting}
-              off={if(@remote.offline, do: "Send is off until #{@remote.instance} is back.")}
             />
           </div>
         </div>
