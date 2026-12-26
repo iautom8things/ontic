@@ -1776,7 +1776,8 @@ defmodule Ontic.Runtime do
     # that agent's instructions, and a changed service tier starts fresh,
     # since a resumed Codex thread keeps the tier it ran on.
     same? =
-      same_scope? and previous != nil and previous.harness == version.harness and
+      opts[:fresh] != true and same_scope? and previous != nil and
+        previous.harness == version.harness and
         previous.profile == version.profile and same_cwd?(previous, kind, opts) and
         same_speaker?(previous, agent, kind) and
         previous.service_tier == opts[:service_tier]
@@ -1830,11 +1831,12 @@ defmodule Ontic.Runtime do
     end
   end
 
-  # A resumed harness both reads and appends to the original transcript, and
-  # every work session may read a transcript of no personal project.
+  # A resumed harness both reads and appends to the original transcript, so a
+  # thread that left a personal project starts fresh. The marks do not count
+  # here: a session resumes only on the login it ran on, which holds the
+  # transcript already.
   defp same_work_scope?(nil, _project), do: true
   defp same_work_scope?(%{project_id: id}, %{id: id, domain: :work}), do: true
-  defp same_work_scope?(%{domain: domain}, _project) when domain != :work, do: false
   defp same_work_scope?(%{project_id: id}, %{id: id}), do: true
   defp same_work_scope?(_previous, %{domain: :personal}), do: false
   defp same_work_scope?(previous, project), do: carries?(previous, project)

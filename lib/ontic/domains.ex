@@ -164,7 +164,7 @@ defmodule Ontic.Domains do
   @doc """
   Why an agent may not pick `profile` for `project` on its own, or nil when it
   may. The one login it may not pick is a work login for a personal project,
-  while the machine has another. `own` is the login the calling session runs
+  while the machine has another of the same tool. `own` is the login the calling session runs
   on, and what the project's agents run on counts as the owner's pick too.
   The owner's own picks never come here.
   """
@@ -174,9 +174,22 @@ defmodule Ontic.Domains do
     cond do
       reason = refusal(profile) -> reason
       profile == own or default?(project, profile) or picked?(project, profile) -> nil
-      not Enum.any?(logins(), &default?(project, &1)) -> nil
+      not Enum.any?(logins(), &(same_tool?(&1, profile) and default?(project, &1))) -> nil
       true -> agent_rule(project, profile)
     end
+  end
+
+  defp same_tool?({harness, _}, {harness, _}), do: true
+  defp same_tool?(_login, _profile), do: false
+
+  @doc """
+  Whether Ontic itself may send text of `project` to `profile` when it picks the
+  tool too: a default login, or any when no tool on this machine has one.
+  """
+  @spec serves?(Project.t() | domain() | nil, profile()) :: boolean()
+  def serves?(project, profile) do
+    enabled?(profile) and
+      (default?(project, profile) or not Enum.any?(logins(), &default?(project, &1)))
   end
 
   defp agent_rule(project, profile) do

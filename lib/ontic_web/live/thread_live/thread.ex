@@ -801,7 +801,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   pair, the project's defaults first and then the most headroom
   (`Ontic.Usage.headroom/2`), with the pair that ended last, each with its
   domain and headroom; and every pair that cannot run now, with its reason
-  (ontic.domains.req.retry_list).
+  (ontic.domains.req.retry_list). When only a restart ended it, its own pair alone.
   """
   @spec retry(t(), Session.t()) :: %{allowed: [map()], refused: [map()]}
   def retry(%__MODULE__{} = t, %Session{} = ended) do
@@ -832,7 +832,10 @@ defmodule OnticWeb.ThreadLive.Thread do
       )
       |> Enum.split_with(&(&1.harness == ended.harness and ended.profile in &1.names))
 
-    %{allowed: others ++ same, refused: refused}
+    # A restart says nothing against the login, so one button is enough.
+    if ended.end_reason == :host_restarted and same != [],
+      do: %{allowed: same, refused: []},
+      else: %{allowed: others ++ same, refused: refused}
   end
 
   defp headroom(harnesses) do

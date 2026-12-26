@@ -101,12 +101,15 @@ defmodule Ontic.Runtime.HandoffCanaryTest do
           domain: :work
         ] do
       refute Map.fetch!(next, field) == value
-      Inbox.move_after_restart(previous, Map.replace!(next, field, value))
+      other = Map.replace!(next, field, value)
+      # Another login. The same one, marked anew, keeps what it already held.
+      other = if field == :domain, do: %{other | profile: "work"}, else: other
+      Inbox.move_after_restart(previous, other)
       assert [^row] = Inbox.waiting(previous.id)
       assert Inbox.waiting(next.id) == []
     end
 
-    Inbox.move_after_restart(previous, next)
+    Inbox.move_after_restart(previous, %{next | domain: :work})
     assert Inbox.waiting(previous.id) == []
     assert [%{message_id: "pending", text: "Private note"}] = Inbox.waiting(next.id)
   end

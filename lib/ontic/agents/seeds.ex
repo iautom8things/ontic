@@ -394,6 +394,7 @@ defmodule Ontic.Agents.Seeds do
           "status.sessions",
           "status.instances",
           "conversations.read",
+          "messages.*",
           "watches.*",
           "helpers.*",
           "decisions.*",
@@ -480,6 +481,7 @@ defmodule Ontic.Agents.Seeds do
     {"plain", "status.sessions"},
     {"plain", "status.instances"},
     {"plain", "conversations.read"},
+    {"plain", "messages.*"},
     {"plain", "watches.*"},
     {"plain", "helpers.*"},
     {"plain", "decisions.*"},
@@ -584,6 +586,7 @@ defmodule Ontic.Agents.Seeds do
           "status.sessions",
           "status.instances",
           "conversations.read",
+          "messages.*",
           "watches.*",
           "helpers.*",
           "decisions.*",
@@ -901,7 +904,8 @@ defmodule Ontic.Agents.Seeds do
   Diagnose starts running free (ontic.web.shell.req.diagnose_run_free).
 
   After Starter activation, boot adds only the missing Project manager
-  template using the chief's runtime. It leaves all existing agents alone.
+  template using the chief's runtime, and gives the plain agent `messages.*`
+  once, so a thread reaches the others of its project. It leaves every other agent alone.
   """
   @spec run!(String.t() | nil, Ontic.Instances.Config.seed_set()) :: :ok
   def run!(project_id, seed_set \\ Ontic.Instances.seed_set())
@@ -921,7 +925,7 @@ defmodule Ontic.Agents.Seeds do
       {:ok, _} = Agents.create(@actor, attrs)
     end
 
-    :ok
+    add_later_grants!([{"plain", "messages.*"}])
   end
 
   def run!(project_id, seed_set) when seed_set in [:home, :work] do
@@ -966,10 +970,10 @@ defmodule Ontic.Agents.Seeds do
     :ok
   end
 
-  defp add_later_grants! do
+  defp add_later_grants!(grants \\ @later_grants) do
     lead = lead_slug()
 
-    for {target, tool} <- @later_grants,
+    for {target, tool} <- grants,
         slug = if(target == :seed_lead, do: lead, else: target),
         agent <- [Agents.get(slug)],
         seeded_grant_target?(slug, agent),

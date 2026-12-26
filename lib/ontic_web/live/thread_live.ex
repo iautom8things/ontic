@@ -8803,7 +8803,8 @@ defmodule OnticWeb.ThreadLive do
       detail: ended_detail(why, session, failure),
       next: next,
       retryable?:
-        reason in [:crashed, :quota, :login_expired] and thread != nil and thread.kind == :chat,
+        reason in [:crashed, :quota, :login_expired, :host_restarted] and thread != nil and
+          thread.kind == :chat,
       retry: nil,
       pick: nil,
       diagnose: ended_failure(thread, session, failure)
@@ -8874,6 +8875,12 @@ defmodule OnticWeb.ThreadLive do
   defp ended_detail(:login_expired, session, _failure),
     do:
       "Sign in to #{harness_text(session.harness)} again on this machine, or run the turn on another profile below."
+
+  defp ended_detail(:host_restarted, session, _failure) do
+    if why = Ontic.Runtime.Recovery.Report.why(session.id),
+      do: "The agent could not go on by itself. #{why}",
+      else: "The agent did not go on by itself."
+  end
 
   defp ended_detail(_reason, _session, _failure), do: nil
 

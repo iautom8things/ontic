@@ -12,6 +12,8 @@ defmodule OnticWeb.OpsController do
       bin/ontic-ship waits on before it restarts (`Ontic.Ops.Quiet`,
       ontic.deploy.req.ship_waits_for_quiet). `?except=<session id>` leaves
       out the session the ship runs from.
+    * GET /ops/recovery answers how many of the agents a restart cut work
+      again (`Ontic.Runtime.Recovery.Report`), which the updater waits for.
     * POST /ops/look changes the look as `{:system, :ops}` through
       `Ontic.Look.set/4` and answers with the new version
       (ontic.look.req.ops_endpoint). The JSON body:
@@ -27,6 +29,7 @@ defmodule OnticWeb.OpsController do
 
   alias Ontic.Look
   alias Ontic.Ops.Quiet
+  alias Ontic.Runtime.Recovery.Report
 
   @runtime Ontic.Runtime
 
@@ -40,6 +43,10 @@ defmodule OnticWeb.OpsController do
   end
 
   def quiet(conn, params), do: json(conn, Quiet.report(except: params["except"]))
+
+  def recovery(conn, _params) do
+    json(conn, Map.put(Report.status(), :ready, Ontic.Runtime.Recovery.ready?()))
+  end
 
   def look(conn, params) do
     changes = params |> Map.get("changes", []) |> List.wrap()

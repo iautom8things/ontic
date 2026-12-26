@@ -9,6 +9,7 @@ defmodule Ontic.Runtime.RecoveryTest do
   alias Ontic.{Agents, Domains, FakeHarness, Helpers, Repo, Runtime}
   alias Ontic.Mcpd.Poller
   alias Ontic.Runtime.{Asks, Inbox, Launch, Recovery, Records}
+  alias Ontic.Runtime.Recovery.Report
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Tools.Tokens
 
@@ -281,7 +282,7 @@ defmodule Ontic.Runtime.RecoveryTest do
 
     assert outcomes == %{
              c1.id => :resumed,
-             w1.id => :host_restarted,
+             w1.id => :resumed,
              x1.id => :host_restarted,
              v1.id => :host_restarted,
              c2.id => :live,
@@ -290,6 +291,8 @@ defmodule Ontic.Runtime.RecoveryTest do
 
     assert_received {:launched, id, "h-1"}
     assert id == c1.id
+    assert_received {:launched, id, nil}
+    assert id == w1.id
     refute_received {:launched, _, _}
 
     assert [%{text: text, by: :system}] = Inbox.waiting(c1.id)
@@ -399,6 +402,76 @@ defmodule Ontic.Runtime.RecoveryTest do
     assert FakeHarness.starts(log) == []
     assert DynamicSupervisor.count_children(Ontic.Runtime.SessionSupervisor).active == 0
   end
+
+  @tag spec: "ontic.runtime.session.req.recovery_report"
+  test "the owner hears once how many agents a restart stopped, and the thread knows why", %{
+    seeded: s,
+    log: log
+  } do
+    put_env(Recovery, ready: true)
+    off = s.pm |> row!(%{}) |> mid_turn!("h-off")
+    {:ok, _} = Domains.set_profile_disabled(:owner, {:claude, off.profile}, true)
+
+    Recovery.boot()
+    assert %{worked: 1, going: 0, stopped: 1} = Report.status()
+    assert Report.why(off.id) =~ "is disabled. Enable it in Settings"
+
+    Report.watch(settle_ms: 0, limit_ms: 0)
+    :ok = Report.tell()
+
+    told = fn -> Repo.all(from i in Ontic.Pending.Item, where: i.kind == :report) end
+    assert [%{summary: summary}] = Enum.filter(told.(), &(&1.summary =~ "after Ontic restarted"))
+    assert summary == "1 of 1 agents did not go on after Ontic restarted: #{s.pm.name}."
+    assert FakeHarness.starts(log) == []
+  end
+
+  @tag spec: "ontic.runtime.session.req.recovery_report"
+  test "a session whose harness fails right after the restart gets one fresh start", %{
+    seeded: s,
+    log: log
+  } do
+    put_env(Recovery, ready: true)
+    row = s.pm |> row!(%{}) |> mid_turn!("h-lost")
+    Report.begin([row])
+    Records.end_row!(row, :crashed, DateTime.utc_now())
+
+    Report.watch(settle_ms: 0, limit_ms: 5_000)
+
+    assert [%{"resume" => nil}] = FakeHarness.starts(log)
+    assert [%{"text" => text}] = FakeHarness.prompts(log)
+    assert text =~ "<ontic-context>"
+    assert text =~ Recovery.continue_line()
+    assert %{worked: 1, going: 1, stopped: 0} = Report.status()
+  end
+
+  @tag spec: "ontic.runtime.session.req.recovery"
+  @tag spec: "ontic.runtime.session.req.inbox_survives_restart"
+  test "a login marked anew keeps the session, and a new one takes the waiting messages", %{
+    log: log
+  } do
+    %{agent: env_pm} = env_pm!()
+    login = {:claude, "personal"}
+    row = env_pm |> row!(%{domain: :personal}) |> mid_turn!("h-marked")
+    {:ok, _} = Inbox.put(row.id, %{message_id: "m-1", by: :owner, text: "And the hedge"})
+    {:ok, _} = Domains.set_profile_domain(:owner, login, :work)
+
+    assert [{_, :resumed}] = Recovery.boot()
+    assert eventually(fn -> length(FakeHarness.prompts(log)) == 2 end)
+    assert [%{"resume" => "h-marked"}] = FakeHarness.starts(log)
+    await_idle(row.id)
+
+    put_env(FakeHarness, resumable: false)
+    :ok = Runtime.end_session(row.id, :host_restarted)
+    assert eventually(fn -> ended(row.id) == {:ended, :host_restarted} end)
+    {:ok, _} = Inbox.put(row.id, %{message_id: "m-2", by: :owner, text: "And the pond"})
+
+    {:ok, id} = Runtime.start_session(env_pm)
+    assert id != row.id
+    assert eventually(fn -> List.last(FakeHarness.prompts(log))["text"] =~ "And the pond" end)
+  end
+
+  defp await_idle(id),
+    do: assert(eventually(fn -> Repo.get!(Session, id).status == :idle end))
 
   @tag spec: "ontic.runtime.session.req.inbox_survives_restart"
   @tag spec: "ontic.runtime.session.scenario.inbox_survives_restart"
@@ -636,6 +709,8 @@ defmodule Ontic.Runtime.RecoveryTest do
 
     outcomes = Recovery.run([bad, good], launcher, now: @now, isolate?: true) |> Map.new()
     assert outcomes[bad.id] == :error
+    assert ended(bad.id) == {:ended, :host_restarted}
+    assert Report.why(bad.id) == "Ontic failed while it started the agent again."
     assert outcomes[good.id] == :resumed
   end
 end

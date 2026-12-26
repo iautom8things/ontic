@@ -44,7 +44,14 @@ defmodule Ontic.Updates.Updater do
           paused_until: DateTime.t() | nil,
           work: :checking | :waiting | :installing | nil,
           waiting: waiting() | nil,
-          last: %{ok: boolean(), at: DateTime.t(), text: String.t() | nil} | nil,
+          last:
+            %{
+              ok: boolean(),
+              at: DateTime.t(),
+              text: String.t() | nil,
+              agents: %{worked: non_neg_integer(), going: non_neg_integer()} | nil
+            }
+            | nil,
           asked: asked() | nil,
           agents: non_neg_integer() | nil
         }
@@ -316,10 +323,23 @@ defmodule Ontic.Updates.Updater do
 
   # The words of a good switch name ports and addresses of this machine.
   defp last(%{"ok" => ok, "at" => at} = json) when is_boolean(ok) do
-    if at = time(at), do: %{ok: ok, at: at, text: if(!ok, do: text(json["text"]))}
+    if at = time(at),
+      do: %{
+        ok: ok,
+        at: at,
+        text: if(!ok, do: text(json["text"])),
+        agents: went_on(json["agents"])
+      }
   end
 
   defp last(_none), do: nil
+
+  # The agents that worked before the switch, and how many of them went on.
+  defp went_on(%{"worked" => worked, "going" => going})
+       when is_integer(worked) and is_integer(going) and going in 0..worked//1,
+       do: %{worked: worked, going: going}
+
+  defp went_on(_none), do: nil
 
   defp one_of(value, allowed) when is_binary(value),
     do: Enum.find(allowed, &(Atom.to_string(&1) == value))
