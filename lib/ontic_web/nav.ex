@@ -49,6 +49,7 @@ defmodule OnticWeb.Nav do
 
   alias Ontic.Agents
   alias Ontic.Agents.Agent
+  alias Ontic.CommandRoutines
   alias Ontic.Holds.Hold
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
@@ -57,6 +58,7 @@ defmodule OnticWeb.Nav do
   alias OnticWeb.{
     AgentLive,
     ArchiveLive,
+    CommandRoutineLive,
     DomainsLive,
     InstancesLive,
     LookLive,
@@ -378,6 +380,7 @@ defmodule OnticWeb.Nav do
       from: "/workers",
       via: "peer-session-row-:key"
     },
+    "/schedules/commands/:id" => %{place: :schedules, via: "command-open-:id"},
     "/tickets/new" => %{place: :tickets, via: "new-ticket"},
     "/tickets/:board/:id" => %{place: :tickets, via: "ticket-show-:id"}
   }
@@ -704,6 +707,7 @@ defmodule OnticWeb.Nav do
   def active(WorkersLive, _action, _params), do: :workers
   def active(PrsLive, _action, _params), do: :prs
   def active(SchedulesLive, _action, _params), do: :schedules
+  def active(CommandRoutineLive, _action, _params), do: :schedules
 
   def active(ProjectLive, :remote, %{"instance" => instance, "slug" => slug}),
     do: {:projects, "peer:" <> Ontic.Fleet.Remote.key(instance, slug)}
@@ -773,6 +777,16 @@ defmodule OnticWeb.Nav do
       place_crumb(:projects),
       %{label: slug, path: Ontic.Fleet.Remote.project_path(instance, slug)}
     ]
+
+  def crumbs(CommandRoutineLive, :show, %{"id" => id}) do
+    label =
+      case CommandRoutines.get(id) do
+        nil -> "Command routine"
+        routine -> routine.name
+      end
+
+    [place_crumb(:schedules), %{label: label, path: "/schedules/commands/" <> id}]
+  end
 
   def crumbs(ProjectLive, :new, _params),
     do: [place_crumb(:projects), %{label: "New project", path: "/projects/new"}]

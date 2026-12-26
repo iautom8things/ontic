@@ -22,7 +22,18 @@ defmodule OnticWeb.NavTest do
 
   alias Ontic.Ontology
   alias Ontic.Bw.Store
-  alias OnticWeb.{AgentLive, LookLive, MemoryLive, Nav, PrsLive, ThreadLive, TicketsLive}
+
+  alias OnticWeb.{
+    AgentLive,
+    CommandRoutineLive,
+    LookLive,
+    MemoryLive,
+    Nav,
+    PrsLive,
+    ThreadLive,
+    TicketsLive
+  }
+
   alias OnticWeb.Live.Shell
 
   setup [:register_and_log_in_owner, :rail_by_attention]
@@ -63,6 +74,14 @@ defmodule OnticWeb.NavTest do
     Ontic.ToolsHelpers.session!(Ontic.Agents.get("triage-pm"))
     on_exit(&Store.reset!/0)
 
+    # A command routine gives /schedules its #command-open- link.
+    routine =
+      Ontic.Repo.insert!(%Ontic.CommandRoutines.Routine{
+        name: "Nightly tests",
+        script: "make test",
+        domain: :personal
+      })
+
     # A peer's snapshot gives the rail its #peer-project- link, /threads its
     # live agent's #peer-thread- link and /workers its worker's
     # #peer-session-row- link.
@@ -75,6 +94,14 @@ defmodule OnticWeb.NavTest do
 
     assert Nav.title(TicketsLive, :show, %{"board" => "nav-test", "id" => "nav-123.1"}) ==
              "Route coverage ticket"
+
+    assert Nav.crumbs(CommandRoutineLive, :show, %{"id" => routine.id}) == [
+             %{label: "Schedules", path: "/schedules"},
+             %{label: "Nightly tests", path: "/schedules/commands/" <> routine.id}
+           ]
+
+    assert Nav.title(CommandRoutineLive, :show, %{"id" => "gone"}) == "Command routine"
+    assert Nav.active(CommandRoutineLive, :show, %{}) == :schedules
 
     paths = Enum.map(Nav.live_routes(), & &1.path)
 
@@ -99,6 +126,7 @@ defmodule OnticWeb.NavTest do
                "/projects/new",
                "/prs",
                "/schedules",
+               "/schedules/commands/:id",
                "/sessions",
                "/sessions/:id",
                "/settings",
