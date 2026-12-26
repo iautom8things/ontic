@@ -3056,7 +3056,8 @@ defmodule OnticWeb.Components.Surfaces do
   and a button that picks a part. A Viewport picture fits its stage whole while
   a full page scrolls. `about` names the picked part above the comment, `find`
   and `destination` hold where it goes. Send sends it there at once, and Add to
-  message, where there is a composer, puts it on one.
+  message, where there is a composer, puts it on one. With `snap.quote`, words
+  they selected, it is a small dialog with no picture.
 
   The hook takes its image from `annotator:image` on #annotator-body,
   `{src, boxes}` with each box in image pixels, shows `annotator:wait` and
@@ -3076,6 +3077,7 @@ defmodule OnticWeb.Components.Surfaces do
     assigns =
       assign(assigns,
         page: !assigns.snap.widget?,
+        words: assigns.snap[:quote] != nil,
         what: if(assigns.snap.widget?, do: "widget", else: "page")
       )
 
@@ -3091,10 +3093,12 @@ defmodule OnticWeb.Components.Surfaces do
         id="annotator"
         data-keys-dialog
         close={@close}
-        desk={:drawer}
-        detents={[:large]}
+        desk={if(@words, do: :dialog, else: :drawer)}
+        detents={if(@words, do: [], else: [:large])}
         pad={false}
-        class="o-wide-drawer"
+        class={!@words && "o-wide-drawer"}
+        width={if(@words, do: :panel, else: :pop)}
+        focus={@words && "#annotator-comment"}
         aria-labelledby="annotator-title"
       >
         <div
@@ -3111,6 +3115,7 @@ defmodule OnticWeb.Components.Surfaces do
           <div
             id="annotator-bar"
             data-less
+            hidden={@words}
             phx-update="ignore"
             class="group/bar flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-4 py-2 max-desk:justify-center max-desk:gap-x-1 max-desk:px-1"
           >
@@ -3262,6 +3267,7 @@ defmodule OnticWeb.Components.Surfaces do
           <div
             id="annotator-stage"
             phx-update="ignore"
+            hidden={@words}
             data-annotate-stage
             class="min-h-0 flex-1 overflow-auto bg-well p-3 max-desk:p-2"
           >
@@ -3333,7 +3339,7 @@ defmodule OnticWeb.Components.Surfaces do
                 data-annotate="earlier"
               >
                 <.icon name="hero-arrow-uturn-left-mini" class="size-4 shrink-0" />
-                Bring back your last drawing
+                {if(@words, do: "Bring back your last comment", else: "Bring back your last drawing")}
               </.button>
             </div>
             <div id="annotator-comment-box" phx-update="ignore">
@@ -3344,6 +3350,7 @@ defmodule OnticWeb.Components.Surfaces do
                 value=""
                 rows="2"
                 placeholder="What should change?"
+                aria-label="Your comment"
                 bare
                 class="block max-desk:max-h-24 max-desk:min-h-(--o-hit)"
               />

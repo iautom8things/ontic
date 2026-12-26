@@ -59,6 +59,12 @@ export const Annotator = {
       clearTimeout(this.typed)
       this.typed = setTimeout(() => this.remember(), 250)
     })
+    this.el.querySelector("#annotator-comment").addEventListener("keydown", e => {
+      const send = this.el.querySelector("#annotator-send")
+      if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.isComposing) return
+      e.preventDefault()
+      if (!send.disabled) this.attach("send")
+    })
     if (!nativeSnap()) {
       this.el.querySelector("#annotator-import").hidden = false
       this.onPaste = e => {
@@ -97,6 +103,7 @@ export const Annotator = {
     window.addEventListener("keydown", this.onHistory)
     this.el.addEventListener("annotator:wait", () => this.state("wait"))
     this.el.addEventListener("annotator:failed", () => this.state("failed"))
+    this.el.addEventListener("annotator:words", () => this.state("words"))
     this.el.addEventListener("annotator:image", e => this.load(e.detail.src, e.detail))
     this.el.addEventListener("annotator:earlier", () => { this.earlier.hidden = false })
     this.el.addEventListener("annotator:unsent", e => {
@@ -251,7 +258,7 @@ export const Annotator = {
     this.importUrl = null
   },
   async useScreenshot(file) {
-    if (!file || this.sending || this.live || this.capturing) return
+    if (!file || this.sending || this.live || this.capturing || this.shown === "words") return
     const error = this.el.querySelector("#annotator-import-error")
     // WebKit reports 300 × 150 even for a zero-size SVG.
     if (file.type === "image/svg+xml" || /\.svgz?$/i.test(file.name)) {
@@ -370,7 +377,7 @@ export const Annotator = {
     this.syncMenu()
     this.camera.disabled = this.shown !== "ready"
     this.el.querySelector("#annotator-undo").disabled = this.shown !== "ready" || !this.undo.length
-    const bare = this.shown === "failed" && !this.image && ("about" in this.el.dataset || !!this.comment())
+    const bare = !this.image && (this.shown === "failed" && "about" in this.el.dataset || ["failed", "words"].includes(this.shown) && !!this.comment())
     const off = "sendOff" in this.el.dataset || this.sending || !(this.shown === "ready" || bare)
     for (const b of this.el.querySelectorAll("#annotator-attach, #annotator-send")) b.disabled = off
   },

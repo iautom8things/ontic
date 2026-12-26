@@ -71,7 +71,8 @@ defmodule OnticWeb.SnapController do
   def create(conn, %{"send" => "true"} = params) do
     comment = comment(params["comment"])
 
-    with {:ok, chip} <- chip(params["chip"]),
+    with {:ok, chip} <- sent_chip(params["chip"]),
+         {:ok, chip} <- screened(chip),
          {:ok, picture} <- picture(params),
          true <- picture != nil or comment != "" or chip.kind == :element,
          {:ok, place} <- place(params["target"]),
@@ -300,6 +301,25 @@ defmodule OnticWeb.SnapController do
   end
 
   defp shot(_none), do: :error
+
+  # Only Send takes words they selected, and screens them.
+  defp sent_chip(json) do
+    case is_binary(json) and Jason.decode(json) do
+      {:ok, %{"kind" => "quote"} = params} -> Composer.Chip.new("quote", params)
+      _ -> chip(json)
+    end
+  end
+
+  # Words they selected on a page may hold what no message should keep.
+  defp screened(%{kind: kind, body: body} = chip) when kind in [:quote, :diff_line] do
+    case Ontic.Secrets.screen(body) do
+      :clean -> {:ok, chip}
+      {:found, findings} -> {:ok, %{chip | body: Ontic.Secrets.redact(body, findings)}}
+      {:error, _reason} -> {:error, "The words could not be checked for secrets. Try again."}
+    end
+  end
+
+  defp screened(chip), do: {:ok, chip}
 
   defp chip(json) when is_binary(json) do
     case Jason.decode(json) do

@@ -191,6 +191,8 @@ defmodule OnticWeb.DiffDrawerTest do
     assert has_element?(view, "#diff-lines-0-2[aria-current=true]")
     assert has_element?(view, "#diff-pick", "lib/a.ex:1-2")
 
+    assert view |> element("#diff-comment-send") |> render() =~ "ontic:snap"
+    refute view |> element("#diff-comment-send") |> render() =~ "ghp_"
     view |> element("#diff-comment") |> render_click()
     assert has_element?(view, "[id^='chip-diff_line-']", "lib/a.ex:1-2")
     assert has_element?(view, "#diff-open-0", "Added to your message.")

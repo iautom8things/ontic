@@ -23,11 +23,12 @@ const store = async (mode, act) => {
 
 const quietly = async act => { try { return await act() } catch (_) { return null } }
 
-export const newest = except => quietly(async () => {
+// The last one of its kind: a picture they drew on, or words on a selection.
+export const newest = (except, words) => quietly(async () => {
   const all = (await store("readonly", s => s.getAll())).sort((a, b) => b.at - a.at)
   const old = all.filter((d, i) => i >= KEEP || Date.now() - d.at > WEEK)
   if (old.length) await store("readwrite", s => { old.forEach(d => s.delete(d.id)) })
-  return all.find(d => d.id !== except && !old.includes(d)) || null
+  return all.find(d => d.id !== except && !!d.page.quote === words && !old.includes(d)) || null
 })
 export const read = id => quietly(() => store("readonly", s => s.get(id)))
 export const keep = drawing => quietly(() => store("readwrite", s => s.put({...drawing, at: Date.now()})))
