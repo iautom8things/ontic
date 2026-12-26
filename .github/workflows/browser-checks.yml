@@ -34,6 +34,8 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/node" --no-save playwright@1.66.1
           "$RUNNER_TEMP/node/node_modules/.bin/playwright" install --with-deps chromium
+      # Ontic starts a Chromium of its own for a page's picture. Ubuntu 24.04 blocks its sandbox.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the checks
         env:
           NODE_PATH: ${{ runner.temp }}/node/node_modules
