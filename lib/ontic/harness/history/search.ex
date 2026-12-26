@@ -910,8 +910,9 @@ defmodule Ontic.Harness.History.Search do
     messages
     |> Enum.reverse()
     |> Enum.reduce({[], seen}, fn message, {found, count} ->
-      count = if message.role == :user, do: count + 1, else: count
-      turn = if message.role == :user, do: count, else: count + 1
+      starts? = message.role == :user and not is_map_key(message, :mid_turn)
+      count = if starts?, do: count + 1, else: count
+      turn = if starts?, do: count, else: count + 1
 
       case match(message, ctx.regex, images) do
         nil ->
@@ -1387,7 +1388,8 @@ defmodule Ontic.Harness.History.Search do
     end
   end
 
-  defp count_prompts(messages), do: Enum.count(messages, &(&1.role == :user))
+  defp count_prompts(messages),
+    do: Enum.count(messages, &(&1.role == :user and not is_map_key(&1, :mid_turn)))
 
   defp locate_store(:claude, pointer), do: Claude.locate(pointer)
   defp locate_store(:codex, pointer), do: Codex.locate(pointer)

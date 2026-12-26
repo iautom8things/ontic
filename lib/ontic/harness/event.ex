@@ -88,6 +88,7 @@ defmodule Ontic.Harness.Event do
           | {:approval_resolved, %{request_id: term(), decision: :allow | :deny, by: atom()}}
           | {:usage, %{optional(atom()) => number() | nil}}
           | {:steer_result, %{message_id: String.t(), accepted: boolean()}}
+          | {:next_step, %{open: boolean()}}
           | {:turn_done,
              %{
                optional(:turn) => pos_integer(),

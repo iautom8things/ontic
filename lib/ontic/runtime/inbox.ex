@@ -5,7 +5,7 @@ defmodule Ontic.Runtime.Inbox do
 
   Every prompt reaches a session through a row keyed by its Ontic message
   id, so a repeated id adds nothing. A row goes to the harness at most once,
-  on explicit steering or at the next turn boundary, in the order the rows were inserted,
+  when a running turn reads it or at the next turn boundary, in the order the rows were inserted,
   and `delivered!/1` clears its text as it goes: the inbox never keeps a
   copy of what the harness already stores.
 
@@ -175,6 +175,20 @@ defmodule Ontic.Runtime.Inbox do
       start_turn.(%{msg | text: row.text, sender_name: row.sender_name})
     end)
   end
+
+  @doc "A waiting message with the sender label its reader may see now."
+  def addressed(session, %{by: :peer, id: id} = msg) do
+    case Repo.get(Row, id) do
+      %Row{} = row ->
+        row = refresh_sender(row, session, read_domain(session))
+        %{msg | text: row.text || msg.text, sender_name: row.sender_name}
+
+      nil ->
+        msg
+    end
+  end
+
+  def addressed(_session, msg), do: msg
 
   defp lock_policy(session) do
     Repo.advisory_shared_lock!("profile_domain:#{session.harness}:#{session.profile}")
@@ -943,6 +957,15 @@ defmodule Ontic.Runtime.Inbox do
   end
 
   def broadcast_delivery(%Row{by: by} = row) when by in [:peer, :system] do
+    # The sender's page says when it was read.
+    if row.sender_session_id && is_nil(row.sender_instance) do
+      Phoenix.PubSub.broadcast(
+        Ontic.PubSub,
+        Runtime.topic(row.sender_session_id),
+        {:session, row.sender_session_id, :message_read}
+      )
+    end
+
     Phoenix.PubSub.broadcast(
       Ontic.PubSub,
       Runtime.topic(row.session_id),

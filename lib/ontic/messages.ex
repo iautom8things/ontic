@@ -1516,6 +1516,7 @@ defmodule Ontic.Messages do
         mark: marks[session.id],
         via: row.via,
         inserted_at: row.inserted_at,
+        read_at: if(is_nil(row.attachments["skipped"]), do: row.delivered_at),
         message_id: String.replace_prefix(row.message_id, prefix, "")
       }
     end)
@@ -1673,6 +1674,7 @@ defmodule Ontic.Messages do
         ),
       recipient_mark: recipient.mark
     })
+    |> Map.merge(Map.take(recipient, [:read_at]))
   end
 
   defp remote_verb(nil), do: "Sent to"

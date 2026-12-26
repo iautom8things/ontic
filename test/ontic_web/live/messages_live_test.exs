@@ -84,6 +84,11 @@ defmodule OnticWeb.MessagesLiveTest do
     sender = start!(s.pm) |> allow_personal()
     receiver = start!(s.chief)
     await_event(sender, {:session_started, _})
+    :ok = Runtime.send_message(receiver, "busy", "!approval Bash")
+
+    assert %{event: {:approval_requested, %{request_id: busy}}} =
+             await_event(receiver, {:approval_requested, _})
+
     {:ok, view, _html} = live(conn, ~p"/chat/#{s.pm.slug}")
     render_async(view, 5_000)
 
@@ -106,6 +111,10 @@ defmodule OnticWeb.MessagesLiveTest do
 
     selector = "#sent-#{call_id}"
     assert eventually(fn -> has_element?(view, selector, "Sent to #{s.chief.name}") end)
+    assert has_element?(view, selector, "Not read yet")
+    :ok = Runtime.answer_waiting(receiver, busy, :allow)
+    assert eventually(fn -> has_element?(view, selector, "Read ") end)
+    refute has_element?(view, selector, "Not read yet")
     assert has_element?(view, "#sent-#{call_id} [data-mark=pick]")
     refute has_element?(view, selector <> " button[phx-click=toggle]")
     assert has_element?(view, ~s(#sent-#{call_id} a[href="/sessions/#{receiver}"]), "Open thread")

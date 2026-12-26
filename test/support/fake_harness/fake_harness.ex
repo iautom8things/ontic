@@ -28,6 +28,11 @@ defmodule Ontic.FakeHarness do
   @doc "The fake executable."
   def executable, do: Path.expand(@executable)
 
+  # When a running turn takes a message: a test sets `:steers`, and without it
+  # every message waits for the turn's end.
+  @impl Ontic.Harness
+  def steers, do: Keyword.get(config(), :steers)
+
   @impl Ontic.Harness
   def argv(launch) do
     if launch.resume_id, do: launch.argv ++ ["--resume", launch.resume_id], else: launch.argv
@@ -208,6 +213,8 @@ defmodule Ontic.FakeHarness do
   defp failure(_), do: :error
 
   @impl Ontic.Harness
+  def command({:unsteer, id}, state), do: write(%{type: "unsteer", id: id}, state)
+
   def command({:steer, prompt}, state),
     do: write(%{type: "steer", id: prompt.message_id, text: Command.text(prompt)}, state)
 

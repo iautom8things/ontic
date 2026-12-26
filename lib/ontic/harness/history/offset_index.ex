@@ -386,7 +386,8 @@ defmodule Ontic.Harness.History.OffsetIndex do
       with %{"type" => "user", "uuid" => id, "message" => %{"content" => content}} = record <-
              Ontic.Harness.History.Claude.decode(line),
            true <- is_binary(id),
-           false <- Enum.any?(~w(isSidechain isMeta isCompactSummary), &(record[&1] == true)),
+           false <-
+             Enum.any?(~w(isSidechain isMeta isCompactSummary midTurn), &(record[&1] == true)),
            true <-
              (is_binary(content) and content != "") or
                Ontic.Attachments.image_sources(content) != [] do

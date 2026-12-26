@@ -242,6 +242,29 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread"
+  test "a waiting message on annex says when it will be read, then when it was", %{conn: conn} do
+    entry = %{
+      "id" => "you-m",
+      "message_id" => "m",
+      "type" => "you",
+      "text" => "Look at 79",
+      "queued" => true
+    }
+
+    annex!(page(%{"entries" => [entry], "status" => "running"}))
+    {view, stream} = open!(conn)
+    assert has_element?(view, "#entry-you-m", "Read after this turn")
+
+    emit(stream, "thread", Map.put(page()["thread"], "next_step", true))
+    emit(stream, "entries", %{"entries" => [entry]})
+    assert has_element?(view, "#entry-you-m", "Read at the agent's next step")
+
+    read = Map.merge(entry, %{"queued" => false, "read_at" => "2026-12-09T09:05:00Z"})
+    emit(stream, "entries", %{"entries" => [read]})
+    assert has_element?(view, "#entry-you-m [data-read]", "Read ")
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread"
   test "the model and effort of annex's thread change from here", %{conn: conn} do
     # A machine whose Ontic sends no rows shows no menus.
     annex!()

@@ -222,36 +222,42 @@ defmodule Ontic.Runtime.RuntimeTest do
       assert [%{"id" => "m-7"}] = FakeHarness.prompts(log)
     end
 
-    @tag spec: "ontic.runtime.session.req.queue_and_stop"
-    test "Codex steers only the chosen row once and restores rejected messages", %{
-      seeded: s,
-      log: log
-    } do
-      id = start!(s.pm, harness: :codex, profile: "team", model: "gpt-5.2")
+    @tag spec: "ontic.runtime.session.req.next_step"
+    test "a running turn reads each message once, in order, and one it did not read starts the next",
+         %{seeded: s, log: log} do
+      FakeHarness.put_env(FakeHarness, steers: :turn)
+      id = start!(s.pm)
       say!(id, "first", "!hang")
       await_event(id, {:turn_started, _})
-      say!(id, "a", "!refuse_steer")
-      say!(id, "b", "redirect")
-      say!(id, "c", "later")
-      assert :ok = Runtime.steer(id, "b", 1)
-      assert_receive {:session, ^id, {:steered, "b"}}, 5000
-      assert :gone = Runtime.cancel_queued(id, "b")
-      assert {:error, _} = Runtime.steer(id, "b", 1)
-      assert :ok = Runtime.steer(id, "a", 1)
-      assert_receive {:session, ^id, {:steer_refused, "a"}}, 5000
-      assert Enum.map(Inbox.waiting(id), & &1.message_id) == ["a", "c"]
+      say!(id, "a", "redirect")
+      assert_receive {:session, ^id, {:owner_delivered, "a"}}, 5000
+
+      sender = %{session_id: Ecto.UUID.generate(), agent: "Env PM", via: "messages.send"}
+      :ok = Runtime.send_peer(id, "Look at PR 79", sender)
+      assert_receive {:session, ^id, {:inbox_delivered, %{by: :peer}}}, 5000
+
+      say!(id, "held", "!hold_steer")
+      say!(id, "b", "!refuse_steer")
+
+      assert eventually(fn -> length(FakeHarness.entries(log, "steer")) == 4 end)
+
+      assert ["redirect", "[Ontic: " <> peer, "!hold_steer", "!refuse_steer"] =
+               Enum.map(FakeHarness.entries(log, "steer"), & &1["text"])
+
+      assert peer =~ "Look at PR 79"
+
+      # Handed over but not read yet: it still counts as waiting and can be taken back.
+      assert Enum.map(Inbox.waiting(id), & &1.message_id) == ["held", "b"]
+      assert {:ok, "!hold_steer"} = Runtime.cancel_queued(id, "held")
+      assert :gone = Runtime.cancel_queued(id, "a")
 
       assert %{text: nil, delivered_at: %DateTime{}} =
-               Repo.get_by!(Inbox.Row, session_id: id, message_id: "b")
-
-      assert [%{"text" => "redirect"}, %{"text" => "!refuse_steer"}] =
-               FakeHarness.entries(log, "steer")
+               Repo.get_by!(Inbox.Row, session_id: id, message_id: "a")
 
       assert FakeHarness.entries(log, "cancel") == []
-      assert Repo.get!(Session, id).status == :running
       :ok = Runtime.stop_turn(id)
-      assert eventually(fn -> length(FakeHarness.prompts(log)) == 3 end)
-      assert Enum.map(FakeHarness.prompts(log), & &1["id"]) == ["first", "a", "c"]
+      assert eventually(fn -> length(FakeHarness.prompts(log)) == 2 end)
+      assert Enum.map(FakeHarness.prompts(log), & &1["id"]) == ["first", "b"]
     end
   end
 

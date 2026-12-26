@@ -582,7 +582,8 @@ defmodule OnticWeb.Peer.OperatorController do
             follow(conn, s)
 
           {entry, queued} ->
-            emit_entries(conn, %{s | queued: queued}, [%{entry | "queued" => false}])
+            read = Map.merge(entry, %{"queued" => false, "read_at" => DateTime.utc_now()})
+            emit_entries(conn, %{s | queued: queued}, [read])
         end
 
       {:session, ^id, {:inbox_delivered, row}} when is_binary(id) ->

@@ -105,12 +105,14 @@ class Fake:
             self.run()
         elif kind == "steer":
             log({"steer": {"id": cmd["id"], "text": cmd["text"]}})
-            if cmd["text"] == "!hold_steer":
+            if "!hold_steer" in cmd["text"]:
                 return
             if cmd["text"] == "!finish_before_steer":
                 self.end("end_turn")
             out({"event": "steer_result", "id": cmd["id"],
                  "accepted": self.running and cmd["text"] != "!refuse_steer"})
+        elif kind == "unsteer":
+            out({"event": "steer_result", "id": cmd["id"], "accepted": False})
         elif kind == "cancel":
             log({"cancel": True})
             if self.ignore_cancel or not self.running:

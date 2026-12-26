@@ -275,7 +275,6 @@ defmodule OnticWeb.ThreadLive do
       ended: nil,
       failure: nil,
       working: false,
-      steer_turn: nil,
       turn_at: nil,
       starting: false,
       quiet_stop: false,
@@ -1108,7 +1107,6 @@ defmodule OnticWeb.ThreadLive do
       status: nil,
       mode: nil,
       working: false,
-      steer_turn: nil,
       turn_at: nil,
       followed: false,
       running_version: nil,
@@ -2174,7 +2172,6 @@ defmodule OnticWeb.ThreadLive do
         working: load.working,
         helper_links: load.links,
         helpers: load.helpers,
-        steer_turn: live? && info.turn,
         turn_at: load.turn_at,
         since: load.since,
         ended: nil
@@ -5026,9 +5023,8 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("send", %{"text" => typed, "message_id" => mid} = params, socket)
       when is_binary(typed) and is_binary(mid) and mid != "" do
     Thread.invalidate_prefetch(socket.assigns.slug)
-    steer? = params["steer"] in [true, "true"]
     again? = params["again"] in [true, "true"]
-    send_draft(socket, typed, mid, draft_chips(socket), steer: steer?, again: again?)
+    send_draft(socket, typed, mid, draft_chips(socket), again: again?)
   end
 
   def handle_event("toggle_diff", _params, socket) do
@@ -5099,27 +5095,20 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("open_in_editor", _params, socket), do: {:noreply, socket}
 
-  def handle_event("steer_oldest_queued", _params, socket) do
+  def handle_event("send_oldest_queued", _params, socket) do
     id = socket.assigns.session_id
     queued = Map.values(socket.assigns.queued || %{})
 
     case Enum.min_by(queued, &(&1[:at] || DateTime.utc_now()), DateTime, fn -> nil end) do
       %{message_id: mid} when is_binary(id) ->
-        cond do
-          Ontic.Harness.can_steer?(socket.assigns.session && socket.assigns.session.harness) and
-              is_integer(socket.assigns.steer_turn) ->
-            _ = Runtime.steer(id, mid, socket.assigns.steer_turn)
-            {:noreply, socket}
-
-          true ->
-            broadcast(socket, :send_now)
-            Runtime.send_now(id, mid)
-            {:noreply, socket}
-        end
+        broadcast(socket, :send_now)
+        Runtime.send_now(id, mid)
 
       _ ->
-        {:noreply, socket}
+        :ok
     end
+
+    {:noreply, socket}
   end
 
   def handle_event("pull_latest_queued", _params, socket) do
@@ -5172,19 +5161,6 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("stop", _params, socket) do
     if id = socket.assigns.session_id, do: Runtime.stop_turn(id)
     {:noreply, socket}
-  end
-
-  def handle_event("steer", params, socket) do
-    with %{"message_id" => mid, "turn" => turn, "session" => id}
-         when is_binary(turn) and is_binary(id) <- params,
-         ^id <- socket.assigns.session_id,
-         {seq, ""} <- Integer.parse(turn),
-         true <- Map.has_key?(socket.assigns.queued, mid),
-         :ok <- Runtime.steer(id, mid, seq) do
-      {:noreply, socket}
-    else
-      _ -> {:noreply, assign(socket, composer_error: "Could not steer this turn.")}
-    end
   end
 
   def handle_event("cancel_queued", %{"message_id" => mid}, socket) when is_binary(mid) do
@@ -7196,7 +7172,7 @@ defmodule OnticWeb.ThreadLive do
         {:noreply, keep(socket, mid, text, refs)}
 
       socket.assigns.session_id ->
-        {:noreply, socket |> untuck() |> deliver(mid, text, 1, refs, opts)}
+        {:noreply, socket |> untuck() |> deliver(mid, text, 1, refs)}
 
       launching?(socket, socket.assigns.slug) ->
         {:noreply, enqueue(socket, mid, text, refs)}
@@ -7450,7 +7426,7 @@ defmodule OnticWeb.ThreadLive do
   # message id (req.message_once, req.queued_mid_turn). A message id the
   # session took already adds no bubble: it shows from the first submit or
   # from storage. A bubble the session never took leaves every page.
-  defp deliver(socket, mid, text, tries \\ 1, images \\ [], opts \\ []) do
+  defp deliver(socket, mid, text, tries \\ 1, images \\ []) do
     id = socket.assigns.session_id
 
     if id && Thread.taken?(id, mid) do
@@ -7464,12 +7440,6 @@ defmodule OnticWeb.ThreadLive do
 
       case Runtime.send_message(id, mid, text, images) do
         reply when reply in [:ok, :duplicate] ->
-          if opts[:steer] == true and running? and
-               Ontic.Harness.can_steer?(socket.assigns.session && socket.assigns.session.harness) and
-               is_integer(socket.assigns.steer_turn) do
-            _ = Runtime.steer(id, mid, socket.assigns.steer_turn)
-          end
-
           socket = sent(socket, mid, images)
           text = String.trim(text)
 
@@ -7586,19 +7556,7 @@ defmodule OnticWeb.ThreadLive do
     |> stream_delete_by_dom_id(:entries, "entry-you-" <> mid)
   end
 
-  defp steer_turn(%{assigns: %{session: %{harness: :codex}, session_id: id}})
-       when is_binary(id) do
-    case Runtime.info(id) do
-      %{turn: turn} -> turn
-      _ -> nil
-    end
-  end
-
-  defp steer_turn(_socket), do: nil
-
   defp put_you(%{assigns: %{loading_history: visit}} = socket, entry) when is_reference(visit) do
-    socket = if entry.queued, do: assign(socket, steer_turn: steer_turn(socket)), else: socket
-
     socket =
       if entry.queued,
         do: update(socket, :queued, &Map.put(&1, entry.message_id, entry)),
@@ -7608,27 +7566,12 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp put_you(socket, entry) do
-    socket = if entry.queued, do: assign(socket, steer_turn: steer_turn(socket)), else: socket
-
     socket =
       if entry.queued,
         do: update(socket, :queued, &Map.put(&1, entry.message_id, entry)),
         else: update(socket, :queued, &Map.delete(&1, entry.message_id))
 
     put_entries(socket, [entry])
-  end
-
-  defp refresh_steer(%{assigns: %{queued: queued}} = socket) when map_size(queued) == 0,
-    do: socket
-
-  defp refresh_steer(socket) do
-    turn = steer_turn(socket)
-
-    if turn == socket.assigns.steer_turn do
-      socket
-    else
-      socket |> assign(steer_turn: turn) |> put_entries(Map.values(socket.assigns.queued))
-    end
   end
 
   defp broadcast(%{assigns: %{thread: %Thread{} = thread}}, message) do
@@ -8402,7 +8345,6 @@ defmodule OnticWeb.ThreadLive do
           turn_at: if(turn?, do: socket.assigns.turn_at, else: DateTime.utc_now()),
           followed: turn? and socket.assigns.followed
         )
-        |> refresh_steer()
         |> refresh_threads()
 
       :idle ->
@@ -8410,7 +8352,6 @@ defmodule OnticWeb.ThreadLive do
         |> assign(working: false, starting: false, turn_at: nil, followed: false)
         |> finish_turn()
         |> turn_line(prev)
-        |> refresh_steer()
         |> refresh_settled()
         |> refresh_threads()
         |> fresh_usage()
@@ -8435,38 +8376,16 @@ defmodule OnticWeb.ThreadLive do
   defp on_session(socket, {:mcp_status, status}),
     do: assign(socket, mcp: status, mcp_refreshing: false)
 
-  defp on_session(socket, {:steered, mid}) do
-    case socket.assigns.queued[mid] do
-      nil -> socket
-      entry -> put_you(socket, Map.merge(entry, %{queued: false, steered: true}))
-    end
-  end
-
-  defp on_session(socket, {:steer_refused, mid}) do
-    case Enum.find(Inbox.waiting(socket.assigns.session_id), &(&1.message_id == mid)) do
-      nil ->
-        socket
-
-      row ->
-        socket
-        |> put_you(
-          you(
-            mid,
-            Inbox.Row.owner_text(row),
-            row.inserted_at,
-            true,
-            Inbox.Row.images(row.attachments)
-          )
-        )
-        |> assign(composer_error: "The agent declined to steer. The message stayed in the queue.")
-    end
-  end
-
   defp on_session(socket, {:owner_delivered, mid}) do
     case socket.assigns.queued[mid] do
       nil -> socket
-      entry -> put_you(socket, %{entry | queued: false})
+      entry -> put_you(socket, Map.merge(entry, %{queued: false, read_at: DateTime.utc_now()}))
     end
+  end
+
+  # An agent read a message this one sent it.
+  defp on_session(socket, :message_read) do
+    put_entries(socket, for({_, run} <- socket.assigns.runs, message_run?(run), do: run))
   end
 
   defp on_session(socket, {:inbox_delivered, row}) do
@@ -8578,7 +8497,6 @@ defmodule OnticWeb.ThreadLive do
       socket
       |> assign(working: true, starting: false, turn_at: at)
       |> assign_presence()
-      |> refresh_steer()
 
   defp after_event(socket, %{event: {kind, _}})
        when kind in [:approval_requested, :approval_resolved],
@@ -10772,10 +10690,7 @@ defmodule OnticWeb.ThreadLive do
                       <ThreadTrustComponents.worker_entry_card entry={entry} />
                     <% true -> %>
                       <.entry
-                        steer_turn={
-                          if Ontic.Harness.can_steer?(@session && @session.harness), do: @steer_turn
-                        }
-                        steer_session={@session_id}
+                        next_step={@session && Ontic.Harness.steers(@session.harness) != nil}
                         diff_available={@diff_available}
                         entry={entry}
                         thread={@thread}

@@ -623,12 +623,15 @@ defmodule OnticWeb.ThreadLive.Entries do
   # one, and what follows it is the running turn's, which the ring gives.
   # Before then storage holds only finished turns.
   defp through_prompt(messages, n) do
-    prompts = for {%{role: :user}, i} <- Enum.with_index(messages), do: i
+    prompts = for {m, i} <- Enum.with_index(messages), starts_turn?(m), do: i
 
     if length(prompts) >= n,
       do: {Enum.take(messages, List.last(prompts) + 1), true},
       else: {messages, false}
   end
+
+  # A message read during a turn belongs to that turn.
+  defp starts_turn?(m), do: m.role == :user and not is_map_key(m, :mid_turn)
 
   defp index(holds), do: Enum.reduce(holds, %{}, &index_hold(&2, &1))
 
@@ -822,7 +825,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   # stored part comes back as the seed of the live state, not as a run.
   defp stored_entries(messages, ring_calls, holds, running?, objects?, before) do
     last_prompt =
-      messages |> Enum.with_index() |> Enum.filter(&(elem(&1, 0).role == :user)) |> List.last()
+      messages |> Enum.with_index() |> Enum.filter(&starts_turn?(elem(&1, 0))) |> List.last()
 
     last_prompt = if last_prompt, do: elem(last_prompt, 1), else: -1
 
@@ -830,6 +833,9 @@ defmodule OnticWeb.ThreadLive.Entries do
       messages
       |> Enum.with_index()
       |> Enum.reduce({[], turn(before, false, MapSet.new())}, fn
+        {%{role: :user, mid_turn: true} = m, _i}, {acc, st} ->
+          {[m |> stored_prompt() |> Map.merge(%{turn: st.turn, read_at: at(m)}) | acc], st}
+
         {%{role: :user} = m, i}, {acc, st} ->
           acc = finish_stored(acc, st)
           # A wake starts its turn with no bubble, as the live turn opened

@@ -168,4 +168,40 @@ defmodule Ontic.Harness.History.ClaudeTurnMarksTest do
 
     assert {:error, :gone} = Claude.compaction(pointer, "cb-missing")
   end
+
+  @tag spec: "ontic.harness.claude.req.next_step"
+  @tag spec: "ontic.web.threads.req.queued_mid_turn"
+  test "a message read during a turn stays in that turn and is no prompt of its own" do
+    {pointer, _path} =
+      session!("claude-mid-turn", [
+        prompt("p1", "Run the suite."),
+        reply("a1", "Running."),
+        line(%{
+          type: "attachment",
+          uuid: "x1",
+          timestamp: @at,
+          attachment: %{
+            type: "queued_command",
+            prompt: "Also check Jira",
+            source_uuid: "m1",
+            commandMode: "prompt",
+            timestamp: @at
+          }
+        }),
+        reply("a2", "Jira is clean."),
+        prompt("p2", "Thanks.")
+      ])
+
+    assert {:ok, messages} = Claude.read(pointer)
+
+    assert ["Run the suite.", "Running.", "Also check Jira", "Jira is clean.", "Thanks."] =
+             Enum.map(messages, & &1.text)
+
+    assert [%{mid_turn: true, text: "Also check Jira"}] = Enum.filter(messages, & &1[:mid_turn])
+
+    assert [%{read_at: nil}, %{read_at: read_at}, %{read_at: nil}] =
+             for(%{type: :you} = e <- Entries.stored(messages), do: Map.put_new(e, :read_at, nil))
+
+    assert read_at
+  end
 end

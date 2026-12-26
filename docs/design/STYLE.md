@@ -301,7 +301,7 @@ UI copy is prose to the owner. Write it the way they would say it.
 - Prose reads in the page's sans: an agent's instructions are prose, not code. Mono is for commands, paths, ids and diffs.
 - One control per destination: two buttons that open the same page are one button. A worker card offers Open thread and Stop; its composer is one tap away in the thread.
 - An id in a call detail is behind Show raw: the title says what the call did, and a key breaks only after its dots.
-- A status word says what will happen, not what Ontic calls the state: a message sent mid-turn reads "Sends after this turn", a queued worker "Queued, all 4 slots busy".
+- A status word says what will happen, not what Ontic calls the state: a message sent mid-turn reads "Read after this turn", a queued worker "Queued, all 4 slots busy".
 - The ask pill names the action and its object, with no label in front and no id: "Allow git push", "Review the Slack reply", "3 waiting on you". An ask's tray reads the same ("Allow git push"). A hold's and a sign-off's tray keep "Hold:" and "Sign off:", with the ref muted after (ontic.web.shell.req.meaning_first).
 - An id goes last, muted and whole, after the words that name its thing, through `<.ref_after>`: in a row, a tray, a since card or a receipt. A title never carries its id in its own ink.
 - A receipt says what they decided and what came of it, in sentences with the time inside them through `Ontic.Stamp.at/2`: "Approved at 09:12. It ran at 09:14." Its lamp uses the same verb: Allowed for an ask, Approved for a hold, Withdrawn for a draft its agent took back.
