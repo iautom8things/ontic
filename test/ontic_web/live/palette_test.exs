@@ -38,7 +38,7 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-options a[href='/look']", "Look")
     refute has_element?(view, "#palette-actions", "Change the look")
     assert has_element?(view, "#palette-actions button", "Flip the theme")
-    refute has_element?(view, "#palette-review")
+    refute has_element?(view, "[data-request]")
 
     assert %{projects: [%{name: "Support triage"} | _]} = Search.search("trage", [])
 
@@ -80,7 +80,7 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-missing #palette-retry", "Retry")
     assert has_element?(view, "#palette-places-0")
     assert has_element?(view, "#palette-actions a", "Start a worker")
-    refute has_element?(view, "#palette-review")
+    refute has_element?(view, "[data-request]")
   end
 
   @tag spec: "ontic.web.shell.req.palette"
@@ -118,13 +118,14 @@ defmodule OnticWeb.PaletteTest do
 
     {:ok, view, _html} = live(conn, ~p"/instances")
 
-    # Hidden until the .Palette hook sees its verb or its title typed.
-    assert has_element?(view, "#palette-review[hidden] button", "Review request from Triage PM")
+    # Hidden until the .Palette hook sees their verb or their words typed.
+    for {hold, target} <- holds do
+      row = "#palette-review-hold-#{hold.ref}[hidden][data-request*='#{target}']"
+      assert has_element?(view, row, "Review request from Triage PM")
+      assert has_element?(view, row, target)
+    end
 
-    {hold, _target} =
-      Enum.find(holds, fn {_hold, target} ->
-        has_element?(view, "#palette-review button", target)
-      end)
+    [{hold, _target} | _] = holds
 
     render_click(view, "palette-review", %{"row" => "hold-no-longer-waiting"})
     assert has_element?(view, "#toast-info", "no longer waiting")
@@ -132,9 +133,29 @@ defmodule OnticWeb.PaletteTest do
     path = "/?" <> URI.encode_query(item: hold.ref)
 
     assert {:error, {:live_redirect, %{to: ^path}}} =
-             view |> element("#palette-review button") |> render_click()
+             view |> element("#palette-review-hold-#{hold.ref} button") |> render_click()
 
     for {hold, _target} <- holds, do: assert(Holds.get(hold.id).status == :pending)
+  end
+
+  @tag spec: "ontic.web.shell.req.palette"
+  test "the requests of a linked machine are listed with it, and a focus hides the other domain's",
+       %{conn: conn} do
+    ToolsHelpers.seed!()
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.online!("annex", Ontic.FleetStub.snapshot())
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    row = "#palette-review-peer-annex--hold-h-8"
+    assert has_element?(view, row <> "[data-request*='rm -rf /srv/old-cases annex']", "annex")
+    assert has_element?(view, "#palette-review-peer-annex--ask-h-7", "git push origin main")
+
+    assert {:error, {:live_redirect, %{to: "/#object-peer-annex--hold-h-8"}}} =
+             view |> element(row <> " button") |> render_click()
+
+    OnticWeb.DomainFocus.set(:personal)
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    refute has_element?(view, "[data-request]")
   end
 
   @tag spec: [

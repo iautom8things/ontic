@@ -57,13 +57,15 @@ async page => {
         await shot(query.replace(/\W/g, "-"))
       }
       // A sign-off shows for its own words only, and choosing it decides nothing.
-      const review = () => el("#palette-review").isVisible()
-      check(!await review(), "A sign-off is listed for another search")
+      const review = () => el("[data-request]").filter({visible: true}).count()
       for (const query of ["zebra crossing", ""]) {
         await type(query)
         check(!await review(), "A sign-off is listed for '" + query + "'")
       }
+      await type("old-batches")
+      check(await review() === 1, "A word of its command does not find a request")
       const approve = await type("approve")
+      check(await review() > 1, "Not every request is listed")
       check(await review() && approve.label === undefined, "Approve does not find the sign-off, or marks it")
       check(!await el("#palette-no-results").isVisible(), "No matches stands under a match")
       await shot("approve")

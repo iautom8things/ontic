@@ -1240,7 +1240,7 @@ defmodule OnticWeb.Live.Shell do
     socket
     |> assign(attention: state, waiting: count)
     |> assign(:page_title, Nav.document_title(socket.assigns[:nav_title] || "Ontic", count))
-    |> OnticWeb.PaletteComponents.update_signoff()
+    |> OnticWeb.PaletteComponents.update_requests()
     |> push_alerts(state, false)
   end
 
