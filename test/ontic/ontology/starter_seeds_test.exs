@@ -373,7 +373,6 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     refute Ontic.Threads.standalone_domain()
     assert {:ok, _} = Domains.set_profile_disabled(:owner, pair, false)
     refute Domains.mapped?(pair)
-    refute Domains.allowed?(:plain, pair)
     assert {:error, :no_agent} = Ontic.Threads.create_standalone()
     assert {:error, :no_agent} = Ontic.Threads.create_standalone(%{agent: "missing"}, by: :owner)
     assert Agents.list() == []

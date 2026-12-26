@@ -73,7 +73,7 @@ defmodule Ontic.Context do
 
     handoff =
       previous &&
-        handoff(previous, domain: domain, grants: grants, project_id: project && project.id)
+        handoff(previous, domain: domain, grants: grants)
 
     checkpoint_in_handoff? =
       match?(%{carried: [_ | _]}, handoff) and
@@ -141,7 +141,7 @@ defmodule Ontic.Context do
   and the tools in flight in the last events Ontic saw. With `:domain`, the
   new session's, and `previous` ended as restarted, harness_switched,
   handed_off or any end its harness session could have resumed from, `:carried`
-  holds the turns `Ontic.Context.Handoff.carry/4` carries (or its checkpoint
+  holds the turns `Ontic.Context.Handoff.carry/3` carries (or its checkpoint
   fallback), or nil when it carries none; with `:grants`, the new session's,
   its note names `conversations_read` only when they hold it. Call it only for
   a session that starts fresh.
@@ -164,12 +164,7 @@ defmodule Ontic.Context do
               :error -> true
             end
 
-          Handoff.carry(
-            previous,
-            domain,
-            read?,
-            Keyword.get(opts, :project_id, previous.project_id)
-          )
+          Handoff.carry(previous, domain, read?)
 
         _none ->
           nil

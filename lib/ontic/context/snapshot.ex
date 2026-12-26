@@ -110,7 +110,7 @@ defmodule Ontic.Context.Snapshot do
 
     domain =
       Keyword.get_lazy(extra_opts, :domain, fn ->
-        session.domain || Domains.domain_of({session.harness, session.profile})
+        session.domain || Domains.reads(session)
       end)
 
     opts =

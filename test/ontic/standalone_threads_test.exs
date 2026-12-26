@@ -13,7 +13,7 @@ defmodule Ontic.StandaloneThreadsTest do
   alias Ontic.Threads.Thread
 
   @tag spec: "ontic.runtime.session.req.standalone_threads"
-  test "a standalone thread takes the chief's picks, enforces domain rules and archives cleanly",
+  test "a standalone thread takes the chief's picks, runs on a work login too and archives cleanly",
        %{seeded: s} do
     # A New thread talks to the plain chat agent; these threads name the chief.
     assert Threads.default_agent().slug == "plain"
@@ -36,12 +36,9 @@ defmodule Ontic.StandaloneThreadsTest do
     row = Enum.find(Ontic.Agents.Presence.threads(Ontic.Agents.list()), &(&1.slug == thread.id))
     assert {row.key, row.name, row.presence} == {{:thread, thread.id}, "New thread", :off}
 
-    assert {:error, {:refused, text}} =
-             Threads.create_standalone(%{agent: "chief-of-staff", profile: "work"},
-               by: :owner
-             )
+    assert {:ok, %{profile: "work"}} =
+             Threads.create_standalone(%{agent: "chief-of-staff", profile: "work"}, by: :owner)
 
-    assert text =~ "runs only on personal profiles"
     assert {:error, :no_agent} = Threads.create_standalone(%{agent: "worker"})
 
     {:ok, _archived} = Threads.archive(thread)
@@ -95,13 +92,12 @@ defmodule Ontic.StandaloneThreadsTest do
   end
 
   @tag spec: "ontic.runtime.session.req.standalone_threads"
-  test "filing a work chat under a shared project and back keeps the original transcript clean",
+  test "filing a work chat under a personal project and back keeps the original transcript clean",
        %{seeded: s, log: log} do
     {:ok, shared} =
       Ontic.Projects.create(:owner, %{
         name: "Shared",
-        domain: :personal,
-        allow_work_profiles: true
+        domain: :personal
       })
 
     home = Ontic.TestTmp.dir!("roundtrip")
@@ -133,7 +129,10 @@ defmodule Ontic.StandaloneThreadsTest do
     assert denial =~ "personal domain"
     assert [%{"resume" => nil}, %{"resume" => nil}] = FakeHarness.starts(log)
     refute private.harness_session_id == original.harness_session_id
-    assert is_nil(private.handoff_from_id)
+    # The conversation goes into the project with its thread, and the project's
+    # own text stays there when the thread leaves.
+    assert private.handoff_from_id == original.id
+    assert is_nil(ctx.session.handoff_from_id)
   end
 
   defp append_turn(home, id, text) do

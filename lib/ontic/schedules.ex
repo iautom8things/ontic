@@ -8,8 +8,8 @@ defmodule Ontic.Schedules do
       (`Ontic.Schedules.Cadence.check/1`) and the
       delivery, screen the name and prompt through `Ontic.Secrets`
       (`{:error, {:secret, field, text}}` on a finding or on no verdict,
-      unless `allow_secret: true`), and refuse what the domain rule
-      forbids (`Ontic.Domains.refusal/2`) as `{:error, {:refused,
+      unless `allow_secret: true`), and refuse an agent whose profile
+      is off (`Ontic.Domains.refusal/1`) as `{:error, {:refused,
       text}}`. Version 1 has no agent tool: only the owner writes routines.
     * One `Ontic.Jobs.ScheduleTick` waits per enabled routine, for its
       `next_run_at`. A save, pause, resume, delete or restore cancels the
@@ -130,7 +130,7 @@ defmodule Ontic.Schedules do
   @doc """
   A changeset over `schedule` with `attrs` (string or atom keys: name,
   prompt, agent_id, cron, delivery), checked as a save checks it except
-  for secrets and the domain rule. The form reads its errors.
+  for secrets and the agent's profile. The form reads its errors.
   """
   @spec change(Schedule.t(), map()) :: Ecto.Changeset.t()
   def change(%Schedule{} = schedule, attrs) do
@@ -368,8 +368,8 @@ defmodule Ontic.Schedules do
   end
 
   @doc """
-  Where agent `agent_id` runs a routine: its project and domain, or the
-  domain rule's refusal in words (`Ontic.Domains.refusal/2`).
+  Where agent `agent_id` runs a routine: its project and domain, or why its
+  profile runs nothing (`Ontic.Domains.refusal/1`).
   """
   @spec place(String.t()) ::
           {:ok, %{project_id: String.t() | nil, domain: :work | :personal}}
@@ -380,7 +380,7 @@ defmodule Ontic.Schedules do
     profile = {version.harness, version.profile}
     project = agent.project_id && Repo.get(Project, agent.project_id)
 
-    case Domains.refusal(project, profile) do
+    case Domains.refusal(profile) do
       nil ->
         {:ok, %{project_id: agent.project_id, domain: domain(project, profile)}}
 

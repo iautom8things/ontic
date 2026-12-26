@@ -193,8 +193,10 @@ defmodule Ontic.WatchesTest do
            )
   end
 
-  @tag spec: "ontic.domains.req.grant_parity"
-  test "a saved id cannot disclose or cancel a Personal timer after remapping", %{seeded: seeded} do
+  @tag spec: "ontic.domains.req.owner_any_login"
+  test "a personal timer stays the session's own after its profile is marked work", %{
+    seeded: seeded
+  } do
     profile = {:claude, "timer-profile"}
     {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :personal)
     session = session!(seeded.pm, harness: :claude, profile: "timer-profile", domain: :personal)
@@ -202,22 +204,9 @@ defmodule Ontic.WatchesTest do
     {:ok, %{watch: watch}} = create(session, args)
     assert {:ok, %{watches: [%{mine: true}]}} = Tools.call(ctx(session), "watches.list", %{})
     {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :work)
-    assert {:ok, %{watches: []}} = Tools.call(ctx(session), "watches.list", %{})
-    assert {:error, message} = Tools.call(ctx(session), "watches.cancel", %{"id" => watch.id})
-    assert message == "This session has no active watch #{watch.id}. watches.list shows yours."
-
-    assert {:error, "This profile cannot set a watch in this domain."} =
-             create(session, Map.delete(args, "dedupe_key"))
-
-    assert {:error, _} = create(session, Map.put(args, "label", "Replace"))
-    assert Repo.get!(Watch, watch.id).status == :active
-
-    work = Repo.insert!(watch_row(%{target_type: :agent, target_id: session.agent_id}))
-    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :personal)
-
-    assert {:ok, %{status: "cancelled"}} =
-             Tools.call(ctx(session), "watches.cancel", %{"id" => work.id})
-
-    assert Repo.reload!(work).status == :cancelled
+    assert {:ok, %{watches: [%{mine: true}]}} = Tools.call(ctx(session), "watches.list", %{})
+    assert {:ok, _} = create(session, Map.delete(args, "dedupe_key"))
+    assert {:ok, _} = Tools.call(ctx(session), "watches.cancel", %{"id" => watch.id})
+    assert Repo.get!(Watch, watch.id).status == :cancelled
   end
 end

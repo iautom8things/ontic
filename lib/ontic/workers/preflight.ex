@@ -51,9 +51,9 @@ defmodule Ontic.Workers.Preflight do
     permission || if(Profiles.native_policy?(session.harness), do: :ask, else: :run_free)
   end
 
-  @doc "The profile's domain and the project rules it may see now."
+  @doc "The domain the session reads in and the project rules it may see now."
   def rules(session) do
-    domain = Domains.domain_of({session.harness, session.profile})
+    domain = Domains.reads(session)
     {domain, Ontic.Ontology.Resolver.rules(session.project_id, domain)}
   end
 

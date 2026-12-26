@@ -152,7 +152,7 @@ defmodule OnticWeb.ThreadLive.Kept do
           broadcast(thread.slug, {:said, entry(job)})
           {:snooze, @soon}
         else
-          refused(thread.slug, job, Thread.wake_error(thread, reason))
+          refused(thread.slug, job, Thread.start_refusal(thread, reason))
         end
     end
   end

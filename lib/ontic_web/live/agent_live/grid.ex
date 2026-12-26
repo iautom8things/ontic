@@ -2,22 +2,16 @@ defmodule OnticWeb.AgentLive.Grid do
   @moduledoc """
   The Runs on grid's rows (ontic.agents.runs_on_domain_rule,
   ontic.domains.req.runs_on_grid): the four harnesses, each with every
-  profile it knows, and for each profile its domain and whether it may run
-  an agent of the given project.
+  profile it knows.
 
-  Every allowed or refused answer uses a fresh `Ontic.Domains.snapshot/1` and
-  every reason from `Ontic.Domains.refusal/2`; this module never decides
-  the rule itself. An unmapped profile's reason adds the sentence a mapped
-  work profile would get, the way j-ontic joins them: "contractor has no
-  domain yet, so it counts as work. Work profiles never run personal
-  projects."
+  The owner picks any of them: a row is disabled only when nothing could start
+  there. Each says its domain, and the domain picks only where something starts
+  by default (`Ontic.Domains.default_runtime/1`).
 
   A harness's profiles are the owner's table (`Ontic.Domains.table/0`) in its
   order, then, sorted, any other profile that is active on this machine
-  (`Ontic.HostCatalog`), has a `profile_domains` row (one mapped by hand
-  with Mark personal stays pickable when no agent runs on it) or that an
-  agent runs on. Once the catalog has answered, a profile this machine lacks
-  stays listed and disabled as "Not installed on this machine", and a
+  (`Ontic.HostCatalog`), has a `profile_domains` row or that an agent runs
+  on. Once the catalog has answered, a profile this machine lacks stays listed and disabled as "Not installed on this machine", and a
   harness with none of its profiles here says the same. One whose CLI has no
   login here is disabled too and says so, and a signed-in one names its
   account. The rows read the profile domains in one query and the catalog
@@ -33,7 +27,6 @@ defmodule OnticWeb.AgentLive.Grid do
     %{key: :grok, name: "Grok"}
   ]
 
-  @no_project "An agent with no project runs only on personal profiles."
   @absent "Not installed on this machine"
   @signed_out "Not signed in"
 
@@ -43,7 +36,6 @@ defmodule OnticWeb.AgentLive.Grid do
           domain_key: :work | :personal | nil,
           allowed?: boolean(),
           reason: String.t() | nil,
-          mark_personal?: boolean(),
           installed?: boolean(),
           account: String.t() | nil,
           signed_out?: boolean()
@@ -157,11 +149,28 @@ defmodule OnticWeb.AgentLive.Grid do
     rows |> profiles_of(harness) |> Enum.any?(&(&1.name == profile and &1.allowed?))
   end
 
-  @doc "The first allowed profile of `harness` in `rows`, or nil."
-  @spec first_allowed([harness_row()], atom()) :: String.t() | nil
-  def first_allowed(rows, harness) do
-    rows |> profiles_of(harness) |> Enum.find_value(&(&1.allowed? && &1.name))
+  @doc """
+  The login a form shows while the owner has picked none, or nil when `rows`
+  allow none: for a personal domain one not marked Work before one that is,
+  then `login` itself, then the rest in order, its own harness first.
+  """
+  @spec default_login([harness_row()], {atom(), String.t() | nil}, :work | :personal | nil) ::
+          {atom(), String.t()} | nil
+  def default_login(rows, {harness, _name} = login, domain) do
+    allowed =
+      for row <- rows, p <- row.profiles, p.allowed?, do: {{row.key, p.name}, p.domain_key}
+
+    allowed
+    |> Enum.min_by(
+      fn {{key, _} = pair, mark} -> {rank(mark, domain), pair != login, key != harness} end,
+      fn -> {nil, nil} end
+    )
+    |> elem(0)
   end
+
+  defp rank(:work, :personal), do: 2
+  defp rank(nil, :personal), do: 1
+  defp rank(_mark, _domain), do: 0
 
   # A harness this host does not run has no row, so no profile.
   defp profiles_of(rows, harness) do
@@ -175,23 +184,21 @@ defmodule OnticWeb.AgentLive.Grid do
     domain = Domains.mapped_domain(snapshot, profile)
     installed? = HostCatalog.installed?(host, harness, name) != false
     signed_out? = installed? and HostCatalog.signed_out?(host, harness, name)
-    usable? = installed? and not signed_out?
-    allowed? = usable? and Domains.snapshot_allowed?(snapshot, profile)
 
     %{
       name: name,
       domain: domain_word(domain),
       domain_key: domain,
-      allowed?: allowed?,
+      allowed?: installed? and not signed_out?,
       installed?: installed?,
       account: with(%{name: account} <- HostCatalog.account(host, harness, name), do: account),
       signed_out?: signed_out?,
       reason:
-        if(signed_out?,
-          do: signed_out(harness),
-          else: reason(snapshot, profile, domain, allowed?, installed?)
-        ),
-      mark_personal?: usable? and not allowed? and is_nil(domain)
+        cond do
+          signed_out? -> signed_out(harness)
+          not installed? -> @absent <> "."
+          true -> nil
+        end
     }
   end
 
@@ -204,25 +211,11 @@ defmodule OnticWeb.AgentLive.Grid do
   @spec signed_out() :: String.t()
   def signed_out, do: @signed_out
 
-  defp reason(_snapshot, _profile, _domain, true, _installed?), do: nil
-  defp reason(_snapshot, _profile, _domain, false, false), do: @absent <> "."
-  defp reason(snapshot, profile, domain, false, true), do: reason(snapshot, profile, domain)
-
   @doc ~s(What a profile or harness this machine lacks reads: "#{@absent}".)
   @spec absent() :: String.t()
   def absent, do: @absent
 
-  defp domain_word(nil), do: "No domain yet, so it counts as work"
+  defp domain_word(nil), do: "No domain"
   defp domain_word(:work), do: "Work"
   defp domain_word(:personal), do: "Personal"
-
-  # The domain line already says an unmapped profile counts as work, so the
-  # reason gives the rule and the way out.
-  defp reason(snapshot, _profile, nil),
-    do: rule_sentence(snapshot.project_domain) <> " Mark it personal to use it here."
-
-  defp reason(snapshot, profile, _domain), do: Domains.snapshot_refusal(snapshot, profile)
-
-  defp rule_sentence(nil), do: @no_project
-  defp rule_sentence(_domain), do: Domains.rule()
 end

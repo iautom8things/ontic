@@ -111,7 +111,7 @@ defmodule Ontic.Tools.Render do
       end) <> "."
   end
 
-  def error({:domain_rule, reason}), do: "Refused by the domain rule: #{reason}"
+  def error({:domain_rule, reason}), do: "Refused: #{reason}"
 
   def error({:stale, current}),
     do:

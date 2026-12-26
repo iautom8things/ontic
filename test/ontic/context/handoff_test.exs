@@ -216,7 +216,7 @@ defmodule Ontic.Context.HandoffTest do
 
   @tag spec: "ontic.runtime.session.req.handoff"
   @tag spec: "ontic.runtime.session.req.context_visibility"
-  test "no turns cross domains, and a finding is redacted or the scan's silence carries nothing",
+  test "turns follow a thread to another login, and a finding is redacted or the scan's silence carries nothing",
        %{seeded: s, thread: thread, now: now} do
     import ClaudeTranscript
 
@@ -224,7 +224,7 @@ defmodule Ontic.Context.HandoffTest do
     attrs = Map.put(transcript(records), :thread_id, thread.id)
 
     personal = session!(s.pm, Map.merge(attrs, %{domain: :personal, profile: "personal"}))
-    assert Context.Handoff.carry(personal, :work) == nil
+    assert ["", "### Last turns" | _] = Context.Handoff.carry(personal, :work)
 
     previous = session!(s.pm, attrs)
     put_env(Ontic.Secrets, impl: Finding)

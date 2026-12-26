@@ -246,12 +246,9 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
           [%{slug: agent.slug, label: agent.name, mark: Agents.Icon.mark_for(agent), path: "/"}]
       end
 
-    work_only? = Ontic.Instances.work_default?()
-
     (chief ++ Enum.map(rows, &target/1))
     |> Enum.reject(&(&1.slug == open))
     |> Enum.map(&Map.put(&1, :domain, target_domain(&1, lookup, domains)))
-    |> Enum.reject(&(work_only? and &1.domain == :personal))
   end
 
   defp target(row) do

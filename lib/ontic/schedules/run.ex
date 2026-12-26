@@ -3,7 +3,7 @@ defmodule Ontic.Schedules.Run do
   One run of a routine (ontic.schedules): `scheduled` for a slot of its
   cadence (`scheduled_for`) or `manual` for Run now. `sent` handed the
   prompt to the agent under `message_id`, `failed` could not, and
-  `skipped` did not try, with the reason in `error`: the domain rule, or a
+  `skipped` did not try, with the reason in `error`: a profile that is off, or a
   Mac that was off past the slot. The thread's own presence shows the
   turn that follows, so a run has no running state. Each routine keeps
   its newest 20.

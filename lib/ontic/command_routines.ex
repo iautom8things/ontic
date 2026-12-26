@@ -171,7 +171,7 @@ defmodule Ontic.CommandRoutines do
 
   @doc """
   A changeset over `routine` with `attrs`, checked as a save checks it but for
-  secrets and the domain rule. The form reads its errors.
+  secrets and the agent's profile. The form reads its errors.
   """
   @spec change(Routine.t(), map()) :: Ecto.Changeset.t()
   def change(%Routine{} = routine, attrs) do

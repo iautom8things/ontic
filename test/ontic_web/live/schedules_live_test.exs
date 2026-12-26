@@ -83,12 +83,12 @@ defmodule OnticWeb.SchedulesLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.schedules_page"
-  test "Set up pre-fills and saves valid schedules while refusing domain-forbidden agents",
+  test "Set up pre-fills and saves valid schedules and any agent can be picked",
        %{conn: conn, pm: pm} do
     u = System.unique_integer([:positive])
 
     {:ok, project} =
-      Projects.create(:owner, %{name: "Home #{u}", slug: "home-#{u}", domain: :work})
+      Projects.create(:owner, %{name: "Home #{u}", slug: "home-#{u}", domain: :personal})
 
     v = Agents.current_version(pm)
 
@@ -105,21 +105,13 @@ defmodule OnticWeb.SchedulesLiveTest do
         tools: v.tools
       })
 
-    {:ok, _} =
-      Ontic.Ledger.transact({:system, :fixture}, "test moves a project", fn _change ->
-        {:ok,
-         Repo.update_all(from(p in Projects.Project, where: p.id == ^project.id),
-           set: [domain: :personal]
-         )}
-      end)
-
     view = open(conn)
     view |> element("#starter-setup-morning") |> render_click()
     assert has_element?(view, "#schedule-sheet #schedule_name[value='Weekday morning brief']")
     assert has_element?(view, "#schedule-preview", "Weekdays at 08:30")
 
     view |> element("#schedule-agent-#{lead.slug}") |> render_click()
-    assert has_element?(view, "#schedule-refusal", "Work profiles never run personal projects.")
+    refute has_element?(view, "#schedule-refusal")
 
     view |> element("#schedule-agent-triage-pm") |> render_click()
     assert has_element?(view, "#schedule-agent-triage-pm[aria-checked=true]")

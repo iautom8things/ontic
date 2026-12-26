@@ -34,8 +34,14 @@ defmodule OnticWeb.DomainsLiveTest do
     garden = project!("Garden", :personal)
     {:ok, view, _html} = live(ctx.conn, ~p"/domains")
 
-    assert has_element?(view, "#wall-work", "Runs on any profile.")
-    assert has_element?(view, "#wall-personal", "Runs on personal profiles only.")
+    assert has_element?(view, "#wall-work", "Starts on a work profile when this machine has one.")
+
+    assert has_element?(
+             view,
+             "#wall-personal",
+             "Starts on a personal profile when this machine has one."
+           )
+
     assert has_element?(view, "#rail-settings[aria-current=page]")
 
     view |> element("#wall-personal-new-space") |> render_click()

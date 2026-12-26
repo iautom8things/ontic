@@ -371,9 +371,6 @@ defmodule Ontic.CommandRoutines.Tell do
   def why(:not_resumable), do: "Its session has ended and can't go on."
   def why("agreement_changed"), do: "A rule of its project does not let it read this."
 
-  def why(reason) when reason in [:domain_revoked, "domain_revoked"],
-    do: "Its profile may not read what is personal."
-
   def why({:refused, text}) when is_binary(text), do: text
   def why(_no_answer), do: "It did not answer for about 4 hours."
 end

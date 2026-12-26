@@ -1,6 +1,6 @@
 defmodule Ontic.Domains.DomainsTest do
-  # The domain rule as data and as a decision: the owner's profile table, and
-  # allowed?/2 over every profile and project pair.
+  # The marks as data and as defaults: the owner's profile table, default?/2 and
+  # what an agent may pick by itself, over every profile and project pair.
   use Ontic.DataCase, async: true
 
   @moduletag :domains
@@ -21,15 +21,17 @@ defmodule Ontic.Domains.DomainsTest do
     {:antigravity, "personal"}
   ]
 
+  @marked_work [{:claude, "work"}, {:claude, "k3"}, {:codex, "work"}]
+
   setup do
     Ontology.Seeds.run!()
     :ok
   end
 
   @tag spec: "ontic.domains.req.profile_domains"
-  @tag spec: "ontic.domains.req.allowed"
+  @tag spec: "ontic.domains.req.agent_default"
   @tag spec: "ontic.domains.req.project_node_domains"
-  test "profile table, allowed?/2 decisions, and project node domain sync follow the domain rule" do
+  test "the profile table, the defaults and project node domains follow the marks" do
     profiles = @mapped ++ [{:claude, "contractor"}]
 
     assert Enum.map(profiles, &Domains.domain_of/1) ==
@@ -44,9 +46,12 @@ defmodule Ontic.Domains.DomainsTest do
 
     for profile <- profiles, target <- [work, personal, nil, :work, :personal] do
       domain = if is_atom(target), do: target, else: target.domain
-      expected = domain == :work or Domains.domain_of(profile) == :personal
-      assert Domains.allowed?(target, profile) == expected
-      assert Domains.refusal(target, profile) == nil == expected
+      expected = domain == :work or profile not in @marked_work
+      assert Domains.default?(target, profile) == expected
+      assert Domains.agent_refusal(target, profile) == nil == expected
+      # A login the calling session runs on itself is always fine.
+      assert Domains.agent_refusal(target, profile, profile) == nil
+      assert Domains.refusal(profile) == nil
     end
 
     {:ok, project} = Projects.create(:owner, %{name: "Changed project", domain: :work})

@@ -6,7 +6,7 @@ defmodule Ontic.Agents.ProfileMovesTest do
   @moduletag :agents
 
   alias Ontic.Agents.ProfileMoves
-  alias Ontic.{Agents, Domains, Projects, Threads}
+  alias Ontic.{Agents, Domains, Threads}
 
   setup do
     Ontic.TestEnv.put(Ontic.Instances.Config,
@@ -53,16 +53,12 @@ defmodule Ontic.Agents.ProfileMovesTest do
     do: agent.id |> Agents.get() |> Agents.current_version() |> Map.get(:profile)
 
   @tag spec: "ontic.agents.profile_moves"
-  test "an agent and its threads move only once the profile here has the same domain" do
+  test "an agent and its threads move to the login that is here, whatever its mark" do
     here!(["solo"])
     agent = agent!(nil)
     {:ok, thread} = Threads.create_standalone(%{agent: agent}, by: :owner)
 
-    ProfileMoves.run()
-    assert profile(agent) == "gone"
-    assert Threads.get(thread.id).profile == "gone"
-
-    {:ok, _} = Domains.set_profile_domain(:owner, {:grok, "solo"}, :personal)
+    {:ok, _} = Domains.set_profile_domain(:owner, {:grok, "solo"}, :work)
     ProfileMoves.run()
     assert profile(agent) == "solo"
     assert Threads.get(thread.id).profile == "solo"
@@ -74,15 +70,11 @@ defmodule Ontic.Agents.ProfileMovesTest do
   end
 
   @tag spec: "ontic.agents.profile_moves"
-  test "a project that shares work profiles moves to one, and any other project stays",
+  test "an agent of a personal project moves to a login with no mark",
        %{project: project} do
     here!(["solo"])
     agent = agent!(project)
 
-    ProfileMoves.run()
-    assert profile(agent) == "gone"
-
-    {:ok, _} = Projects.update(:owner, project, %{allow_work_profiles: true})
     ProfileMoves.run()
     assert profile(agent) == "solo"
     refute Domains.mapped?({:grok, "solo"})

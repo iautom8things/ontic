@@ -239,7 +239,6 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     peers!(["work"])
     serve(&ok/2)
     %{project: project, agent: agent} = env_pm!()
-    {:ok, _} = Ontic.Projects.update(:owner, project, %{allow_work_profiles: true})
     sender = ToolsHelpers.session!(agent, profile: "work", domain: :work)
     shared_caller = Ontic.Tools.Context.for_session(sender)
     args = %{"instance" => "annex", "ticket_ref" => "work-1", "text" => "Project note"}

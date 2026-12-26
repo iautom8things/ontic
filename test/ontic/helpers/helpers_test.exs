@@ -114,7 +114,7 @@ defmodule Ontic.HelpersTest do
   @tag spec: "ontic.helpers.ask_starts_helper"
   @tag spec: "ontic.house.req.jobs"
   @tag spec: "ontic.house.req.domain_guard"
-  test "House names only topicless helpers from the brief on a matching profile", %{
+  test "House names only topicless helpers from the brief on the pick the owner saved", %{
     seeded: s,
     log: log
   } do
@@ -141,9 +141,6 @@ defmodule Ontic.HelpersTest do
     assert [job] = all_enqueued(worker: Ontic.Jobs.House, args: %{task: "name_session"})
     assert job.args["id"] == unnamed
     refute inspect(job.args) =~ "Review the migration"
-    assert :ok = Ontic.Jobs.House.perform(job)
-    refute_received {:naming, _, _}
-
     assert {:ok, _} = Ontic.House.save_pick(:claude, "work", "haiku")
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Agents.Presence.topic())
     assert :ok = Ontic.Jobs.House.perform(job)
@@ -384,7 +381,7 @@ defmodule Ontic.HelpersTest do
     %{agent: env_pm} = env_helpers!()
     personal = start!(env_pm)
 
-    assert {:error, "Work profiles never run personal projects."} =
+    assert {:error, "Agent environment is personal and Claude work is a work login." <> _} =
              ask(personal, %{
                "brief" => "Check it.",
                "harness" => "claude",
@@ -405,7 +402,7 @@ defmodule Ontic.HelpersTest do
 
     assert {:error, "brief is required."} = ask(pm, %{"harness" => "claude"})
 
-    assert {:error, "Claude has no profile nonexistent. It takes work, k3 or personal."} =
+    assert {:error, "Claude has no profile nonexistent. It takes work, k3" <> _} =
              ask(pm, %{"brief" => "Check it.", "harness" => "claude", "profile" => "nonexistent"})
 
     assert {:error, "Antigravity has no profile work. It takes personal."} =
@@ -692,8 +689,7 @@ defmodule Ontic.HelpersTest do
     {:ok, shared} =
       Ontic.Projects.create(:owner, %{
         name: "Shared",
-        domain: :personal,
-        allow_work_profiles: true
+        domain: :personal
       })
 
     {:ok, _} = Ontic.Threads.attach_project(thread, shared)

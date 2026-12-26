@@ -66,7 +66,7 @@ defmodule OnticWeb.ModelsComposerTest do
          "ontic.web.threads.req.composer_refusal",
          "ontic.runtime.session.req.plain_thread"
        ]
-  test "the model menu reads the catalog, handles plain threads, and shows refusals inside the card",
+  test "the model menu reads the catalog, handles plain threads, and moves the chief of staff to a work login",
        %{conn: conn} do
     claude_catalog!()
     {:ok, thread} = Threads.create_standalone(%{profile: "work"}, by: :owner)
@@ -114,24 +114,12 @@ defmodule OnticWeb.ModelsComposerTest do
     assert {:error, {_kind, %{to: "/chat/" <> id}}} = live(conn, "/chat/plain")
     assert %{project_id: nil} = Threads.get(id)
 
-    # A refused switch shows inside the composer card (never as a toast) and clears on next pick.
     {:ok, chief} = Threads.create_standalone(%{agent: "chief-of-staff"}, by: :owner)
     view = page(conn, "/chat/" <> chief.id)
-    assert has_element?(view, "#composer-model-picker-menu p", "can't run this thread")
-
+    refute has_element?(view, "#composer-model-picker-menu p", "can't run this thread")
     render_click(view, "pick_model", %{"pick" => "claude:work:opus"})
-
-    assert has_element?(
-             view,
-             "#composer-card #composer-refusal",
-             "runs only on personal profiles"
-           )
-
-    assert flash(view) == %{}
-    assert %{profile: "personal"} = Threads.get(chief.id)
-
-    render_click(view, "pick_model", %{"pick" => "claude:personal:sonnet"})
     refute has_element?(view, "#composer-refusal")
+    assert %{profile: "work"} = Threads.get(chief.id)
   end
 
   @tag spec: "ontic.web.threads.req.fast_tier"
@@ -214,7 +202,7 @@ defmodule OnticWeb.ModelsComposerTest do
           Map.merge(base, %{
             status: :pending,
             repo: "ontic",
-            refusal: "Work profiles never run personal projects.",
+            refusal: "Claude work is disabled.",
             choices: [%{harness: :claude, profile: "personal", domain: :personal}]
           })
       )
@@ -224,7 +212,6 @@ defmodule OnticWeb.ModelsComposerTest do
     assert mismatch =~ ~s(data-profile="personal")
     assert mismatch =~ ~s(data-profile="work")
     assert mismatch =~ "Pick a profile below to move it."
-    assert mismatch =~ "A new session starts there without this conversation."
     assert mismatch =~ "thread/abc123"
     refute mismatch =~ "Move into Garden"
 

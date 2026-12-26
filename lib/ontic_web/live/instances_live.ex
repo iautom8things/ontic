@@ -78,7 +78,6 @@ defmodule OnticWeb.InstancesLive do
         servers: {:ok, []},
         github_open?: false,
         limits: nil,
-        confirm: nil,
         ctx: nil,
         toast: nil,
         adding: nil,
@@ -402,7 +401,7 @@ defmodule OnticWeb.InstancesLive do
   def handle_event("ctx_open", params, socket) do
     %{host: host, domains: domains} = socket.assigns
     cards = Enum.map(Instances.enabled_harnesses(), &profile_card(&1, host, domains))
-    {:noreply, assign(socket, :ctx, profile_ctx(cards, params, Instances.work_default?()))}
+    {:noreply, assign(socket, :ctx, profile_ctx(cards, params))}
   end
 
   def handle_event("ctx_close", _params, socket), do: {:noreply, assign(socket, :ctx, nil)}
@@ -416,40 +415,17 @@ defmodule OnticWeb.InstancesLive do
     save_option(socket, params, &Domains.set_profile_note(@actor, &1, note))
   end
 
-  # Work to Personal lets personal work reach that account, so it asks
-  # first; Personal to Work applies at once with Undo. A work-only host
-  # never maps a profile personal.
-  def handle_event("map-profile", %{"domain" => "personal"} = params, socket) do
-    profile = profile_param(params)
-
-    if Instances.work_default?() or
-         Domains.mapped_domain(socket.assigns.domains, profile) == :personal,
-       do: {:noreply, socket},
-       else: {:noreply, assign(socket, :confirm, profile)}
-  end
-
-  def handle_event("map-profile", %{"domain" => "work"} = params, socket) do
+  # A mark only picks where work starts, so it applies at once. Personal to Work
+  # offers Undo.
+  def handle_event("map-profile", %{"domain" => domain} = params, socket)
+      when domain in ["work", "personal"] do
     profile = profile_param(params)
     was = Domains.mapped_domain(socket.assigns.domains, profile)
+    domain = String.to_existing_atom(domain)
 
     {:noreply,
-     socket
-     |> assign(confirm: nil)
-     |> map_profile(profile, :work, if(was == :personal, do: profile))}
+     map_profile(socket, profile, domain, if({was, domain} == {:personal, :work}, do: profile))}
   end
-
-  def handle_event("confirm-personal", _params, %{assigns: %{confirm: profile}} = socket)
-      when profile != nil do
-    if Instances.work_default?(),
-      do: {:noreply, assign(socket, :confirm, nil)},
-      else:
-        {:noreply, socket |> assign(confirm: nil, toast: nil) |> map_profile(profile, :personal)}
-  end
-
-  def handle_event("confirm-personal", _params, socket), do: {:noreply, socket}
-
-  def handle_event("cancel-personal", _params, socket),
-    do: {:noreply, assign(socket, :confirm, nil)}
 
   def handle_event("undo-map", params, socket) do
     {:noreply, socket |> assign(:toast, nil) |> map_profile(profile_param(params), :personal)}
@@ -494,7 +470,7 @@ defmodule OnticWeb.InstancesLive do
 
   def handle_event("house-profile", %{"harness" => harness, "profile" => profile}, socket) do
     case Enum.find(socket.assigns.house.choices, &pick?(&1, harness, profile)) do
-      %{refusal: nil} = choice ->
+      %{} = choice ->
         models = Ontic.Harness.Models.models(choice.harness, choice.profile)
         model = socket.assigns.house_edit.model
 
@@ -559,7 +535,7 @@ defmodule OnticWeb.InstancesLive do
 
         "custom" ->
           Enum.find_value(socket.assigns.image_gen.choices, fn
-            %{refusal: nil} = choice ->
+            %{} = choice ->
               if pick?(choice, params["harness"], params["profile"]),
                 do: {choice.harness, choice.profile}
 
@@ -944,7 +920,6 @@ defmodule OnticWeb.InstancesLive do
           limits={@limits}
           profile_pins={@pins.profiles}
           work_only={Instances.work_default?()}
-          confirm={@confirm}
           adding={@adding}
           add_harnesses={add_harnesses(@instance)}
           house={@house}

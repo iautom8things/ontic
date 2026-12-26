@@ -4,7 +4,7 @@ defmodule Ontic.Spaces do
   gathers projects under a name, a mark and a tint so the focus strip can
   narrow to them, and it is never a domain: a project in a space keeps
   its own domain, and the composite foreign key `projects_space_wall`
-  holds it equal to the space's, so `Ontic.Domains.allowed?/2` answers
+  holds it equal to the space's, so `Ontic.Domains.default_runtime/1` answers
   for a project in a space exactly as it does for the space's domain.
 
   Every write goes through `Ontic.Ledger.transact/4`. The live spaces sit

@@ -92,7 +92,7 @@ defmodule Ontic.Jobs.CommandTell do
     end
   end
 
-  defp final?(reason) when reason in [:gone, :archived, :domain_revoked, :not_resumable], do: true
+  defp final?(reason) when reason in [:gone, :archived, :not_resumable], do: true
   defp final?({:refused, _text}), do: true
   defp final?(_reason), do: false
 

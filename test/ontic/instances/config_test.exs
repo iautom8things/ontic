@@ -62,16 +62,12 @@ defmodule Ontic.Instances.ConfigTest do
 
   describe "a work host" do
     @tag spec: "ontic.domains.req.work_host_no_project"
-    test "counts no project as work, so a projectless agent saves on a work profile" do
+    test "counts no project as work, so work is the default there" do
       work = {:claude, "work"}
-      refute Domains.allowed?(nil, work)
-
-      assert {:error, {:domain_rule, _reason}} =
-               Agents.create(:owner, diagnose_like("helper-home"))
+      refute Domains.default?(nil, work)
 
       work_host!()
-      assert Domains.allowed?(nil, work)
-      assert Domains.refusal(nil, work) == nil
+      assert Domains.default?(nil, work)
       assert {:ok, %{agent: agent}} = Agents.create(:owner, diagnose_like("helper-work"))
       assert agent.project_id == nil
     end
@@ -85,7 +81,6 @@ defmodule Ontic.Instances.ConfigTest do
 
       host = %{profiles: %{}, checked_at: nil}
       assert [:claude] == for(row <- Grid.rows(nil, [], host), do: row.key)
-      assert Grid.first_allowed(Grid.rows(nil, [], host), :grok) == nil
 
       # An agent already on Codex keeps its harness on its page.
       assert [:claude, :codex] ==
