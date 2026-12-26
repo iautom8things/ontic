@@ -123,24 +123,28 @@ defmodule Ontic.CommandRoutinesTest do
           {%{"environment" => "CI=1\n\nnope"}, :environment, "Line 3 is not NAME=value."},
           {%{"environment" => "ONTIC_RESULT=x"}, :environment,
            "Names that start with ONTIC_ are taken."},
-          {%{"cron" => "* * * * *"}, :cron,
-           "A routine runs at most once every 5 minutes. Pick a slower schedule."},
           {%{"cron" => "0 0 30 2 *"}, :cron,
            "That schedule never comes, since none of its months has that day. Pick another day or month."},
           {%{"cron" => "tomorrow"}, :cron,
            "That schedule does not read as minute, hour, day, month and weekday."},
           {%{"time_limit_minutes" => "0"}, :time_limit_minutes,
-           "Pick a limit from 1 minute to 24 hours."},
+           "Give it whole minutes, 1 or more."},
           {%{"time_limit_minutes" => "long"}, :time_limit_minutes,
-           "Pick a limit from 1 minute to 24 hours."},
-          {%{"retries" => 4}, :retries, "It can try again up to 3 times."},
-          {%{"retry_minutes" => 61}, :retry_minutes, "Wait 1 to 60 minutes before the next try."},
+           "Give it whole minutes, 1 or more."},
+          {%{"retries" => -1}, :retries, "Give it a whole number, 0 or more."},
+          {%{"retry_minutes" => 3_000_000_000}, :retry_minutes, "Wait whole minutes, 1 or more."},
           {%{"agent_id" => Ecto.UUID.generate()}, :agent_id, "Pick one of your chat agents."}
         ] do
       assert errors(extra) == [{field, message}]
     end
 
     assert CommandRoutines.list() == []
+
+    # The numbers are the owner's to choose.
+    often = %{"cron" => "* * * * *", "time_limit_minutes" => 20_160}
+    routine = create!(Map.merge(often, %{"retries" => 40, "retry_minutes" => 600}))
+    assert %{time_limit_minutes: 20_160, retries: 40, retry_minutes: 600} = routine
+    assert length(ticks(routine)) == 1
   end
 
   @tag spec: "ontic.command_routines.req.save"

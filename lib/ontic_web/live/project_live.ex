@@ -4660,7 +4660,7 @@ defmodule OnticWeb.ProjectLive do
     {"Coordination",
      [
        {"cross_domain", "Cross domains without asking"},
-       {"routines_auto", "Activate proposed routines automatically"},
+       {"routines_auto", "Start routines and commands without asking"},
        {"outside_agents", "Run outside agent CLIs in guarded mode"}
      ]}
   ]

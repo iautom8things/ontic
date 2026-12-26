@@ -6,7 +6,7 @@ A shell runner owns the running command, so a release or a crash of Ontic in the
 
 The exit code is the outcome. The file named by ONTIC_RESULT is the message, and an empty one means quiet. What the script prints is the log.
 
-Agents can propose a command, and one approval by the owner starts it. After that they can start it, stop it, pause it and read it. An agent that starts a run hears how it ended.
+Agents can propose a command, and one approval by the owner starts it. With the owner's switch for it on, it starts at once. After that they can start it, stop it, pause it and read it. An agent that starts a run hears how it ended.
 
 Out of scope: chains and queues of runs, triggers other than the clock and a person or agent, a store for secrets, and a sandbox. A command runs as the owner.
 
@@ -14,7 +14,7 @@ Out of scope: chains and queues of runs, triggers other than the clock and a per
 id: ontic.command_routines
 kind: module
 status: draft
-summary: "Ontic.CommandRoutines runs the owner's scripts on a wall-clock cadence or only when started, in the unaudited command_routines and command_runs tables. A shell runner (Ontic.CommandRoutines.Runner) detached from the BEAM owns each try's time limit, stop, log size and exit code, and leaves the state as a file name. One Keeper per open run looks at it and asks the pure Next what to do; Reconcile brings Keepers, ticks and messages back at boot and every two minutes. Tell decides what an agent hears: new text from ONTIC_RESULT, the start of a streak of failures and its end. Agents reach it through the routines tools and one approval."
+summary: "Ontic.CommandRoutines runs the owner's scripts on a wall-clock cadence or only when started, in the unaudited command_routines and command_runs tables. A shell runner (Ontic.CommandRoutines.Runner) detached from the BEAM owns each try's time limit, stop, log size and exit code, and leaves the state as a file name. One Keeper per open run looks at it and asks the pure Next what to do; Reconcile brings Keepers, ticks and messages back at boot and every two minutes. Tell decides what an agent hears: new text from ONTIC_RESULT, the start of a streak of failures and its end. Agents reach it through the routines tools and one approval, or none with `routines_auto`."
 surface:
   - lib/ontic/command_routines.ex
   - lib/ontic/command_routines/routine.ex
@@ -46,7 +46,7 @@ decisions:
 ```spec-requirements
 - id: ontic.command_routines.req.save
   priority: must
-  statement: "`Ontic.CommandRoutines.create/2` and `update/3` check a routine's name, script, folder, environment, cadence, time limit, retries, agent, delivery and domain, each error in words on its field, and save CRLF as LF. A blank cron means only when started. They scan the script, name, instruction and environment values for secrets before the transaction and answer `{:secret, field, text}` on a finding unless `allow_secret: true`, which skips the scan. With no verdict they save and log a warning. A saved routine that is enabled and has a cron has exactly one waiting `Ontic.Jobs.CommandTick`; one without a cron has none."
+  statement: "`Ontic.CommandRoutines.create/2` and `update/3` check a routine's name, script, folder, environment, cadence, time limit, retries, agent, delivery and domain, each error in words on its field, and save CRLF as LF. The time limit, the retries and the wait between them have no upper bound but their column's. A blank cron means only when started. They scan the script, name, instruction and environment values for secrets before the transaction and answer `{:secret, field, text}` on a finding unless `allow_secret: true`, which skips the scan. With no verdict they save and log a warning. A saved routine that is enabled and has a cron has exactly one waiting `Ontic.Jobs.CommandTick`; one without a cron has none."
 - id: ontic.command_routines.req.one_run
   priority: must
   statement: "A slot of a command routine runs once (the partial unique index command_runs_one_per_slot), and a routine has one open run at a time (command_runs_one_open), whether the clock, the owner, an agent, a test or a retry starts it. A slot that comes due while a run is open adds one to that run's `slots_passed` and writes no row. Run now while a run is open answers `{:running, run}` and starts nothing. Run now never moves `next_run_at`."
@@ -97,7 +97,7 @@ decisions:
   statement: "`Ontic.CommandRoutines.Reconcile.boot/1` prunes routines deleted over a day ago, gives interrupted jobs their attempt back, starts a Keeper for each open run, sends or gives up on pending messages, and runs a slot missed by up to two hours once or records an older one as one missed run. `sweep/1` repeats the last three every two minutes. Both do nothing in a stage, a lane, a quiet boot or a test, and a step that raises stops neither the others nor the sweep that called them. Neither job works before Recovery is done."
 - id: ontic.command_routines.req.approval
   priority: must
-  statement: "A command an agent proposes waits for one approval by the owner, also when the agent may start prompt routines on its own. A script with a secret opens no hold. Each place that shows the proposal shows the whole script, the folder and the environment, and a folded row has no one-tap Approve for it. Approve scans nothing again. Approve and run now starts the routine in the proposer's name."
+  statement: "A command an agent proposes waits for one approval by the owner. With `routines_auto` on for its project or agent it starts at once with no hold, and the ledger says so. A script with a secret does neither. Each place that shows the proposal shows the whole script, the folder and the environment, and a folded row has no one-tap Approve for it. Approve scans nothing again. Approve and run now starts the routine in the proposer's name."
 - id: ontic.command_routines.req.tools
   priority: must
   statement: "Agents propose a command with `routines.propose_command`, with or without a cron, list prompts and commands with `routines.list`, read a routine or a run with `routines.read` and start, stop, pause or resume one with `routines.control`. A script, a log or a result an agent reads is screened, and environment values are never returned. An agent resumes only what an agent paused."

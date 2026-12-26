@@ -1043,7 +1043,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   The create and edit sheet of a prompt over the page: what runs, name, agent,
   when, a preview of the next three runs, where it lands and the prompt.
   `sheet` holds the form, the draft params, the agents, the preview, any
-  refusal and the id of the sheet it took over from. A command's sheet is
+  refusal, a secret a save found and the id of the sheet it took over from. A command's sheet is
   `OnticWeb.CommandSheet`.
   """
   attr :sheet, :map, required: true
@@ -1051,7 +1051,14 @@ defmodule OnticWeb.Components.ScheduleComponents do
   def schedule_sheet(assigns) do
     params = assigns.sheet.params
     agent = Enum.find(assigns.sheet.agents, &(&1.id == params["agent_id"]))
-    assigns = assign(assigns, params: params, agent: agent, form: assigns.sheet.form)
+
+    assigns =
+      assign(assigns,
+        params: params,
+        agent: agent,
+        form: assigns.sheet.form,
+        cost: cost_words(assigns.sheet)
+      )
 
     ~H"""
     <.sheet
@@ -1083,7 +1090,10 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
           <.what_runs id="schedule-kind" value="prompt" fixed={@sheet.id != nil} />
 
-          <.input field={@form[:name]} label="Name" autocomplete="off" />
+          <div class="grid">
+            <.input field={@form[:name]} label="Name" autocomplete="off" />
+            <.secret_note id="schedule" field={:name} found={@sheet.found} />
+          </div>
 
           <div class="grid gap-1.5">
             <span class="text-meta font-semibold text-ink-2">Agent</span>
@@ -1109,7 +1119,10 @@ defmodule OnticWeb.Components.ScheduleComponents do
             </.refusal>
           </div>
 
-          <.when_field id="schedule" params={@params} preview={@sheet.preview} />
+          <div class="grid gap-2">
+            <.when_field id="schedule" params={@params} preview={@sheet.preview} />
+            <p :if={@cost} id="schedule-cost" class="text-meta text-ink-2">{@cost}</p>
+          </div>
 
           <.delivery_pick
             id="schedule-delivery"
@@ -1126,6 +1139,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
               rows="6"
             />
             <p class="text-meta text-graphite">What the agent gets each time, as if you sent it.</p>
+            <.secret_note id="schedule" field={:prompt} found={@sheet.found} />
           </div>
         </div>
         <footer class="flex shrink-0 items-center gap-2 border-t border-line px-4 py-3 pb-safe-sheet">
@@ -1150,6 +1164,45 @@ defmodule OnticWeb.Components.ScheduleComponents do
         </footer>
       </.form>
     </.sheet>
+    """
+  end
+
+  # More than once an hour, all day, a prompt's price is worth a line.
+  defp cost_words(%{preview: {:ok, _phrase, _next}, params: params}) do
+    runs = params |> CadenceForm.cron() |> Cadence.runs_a_day()
+
+    if runs > 24,
+      do:
+        "Each run is a model turn. This is up to #{runs} a day, so it can use a lot of your quota."
+  end
+
+  defp cost_words(_sheet), do: nil
+
+  @doc """
+  What a save found in `field`, with Save anyway, which sends `save_anyway`. It
+  draws nothing while that is about another field.
+  """
+  attr :id, :string, required: true, doc: "prefixes the ids: schedule or command"
+  attr :field, :atom, required: true
+  attr :found, :any, required: true, doc: "the field and its words, or nil"
+  attr :target, :any, default: nil
+
+  def secret_note(assigns) do
+    ~H"""
+    <div :if={match?({field, _text} when field == @field, @found)} class="mt-2 grid gap-2">
+      <.refusal id={@id <> "-secret"}>{elem(@found, 1)}</.refusal>
+      <.button
+        id={@id <> "-save-anyway"}
+        type="button"
+        size="sm"
+        class="justify-self-start"
+        phx-click="save_anyway"
+        phx-target={@target}
+        phx-disable-with="Saving"
+      >
+        Save anyway
+      </.button>
+    </div>
     """
   end
 

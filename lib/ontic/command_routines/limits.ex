@@ -5,11 +5,8 @@ defmodule Ontic.CommandRoutines.Limits do
   """
 
   @time_limit_minutes 240
-  @time_limit_range 1..1440
   @retries 0
-  @retries_range 0..3
   @retry_minutes 5
-  @retry_minutes_range 1..60
   @name_characters 120
   @script_bytes 64 * 1024
   @environment_bytes 16 * 1024
@@ -36,25 +33,13 @@ defmodule Ontic.CommandRoutines.Limits do
   @spec time_limit_minutes() :: pos_integer()
   def time_limit_minutes, do: @time_limit_minutes
 
-  @doc "The time limits a routine may pick, in minutes."
-  @spec time_limit_range() :: Range.t()
-  def time_limit_range, do: @time_limit_range
-
   @doc "How often a failed run is tried again by default."
   @spec retries() :: non_neg_integer()
   def retries, do: @retries
 
-  @doc "The numbers of tries again a routine may pick."
-  @spec retries_range() :: Range.t()
-  def retries_range, do: @retries_range
-
   @doc "The default wait before the next try."
   @spec retry_minutes() :: pos_integer()
   def retry_minutes, do: @retry_minutes
-
-  @doc "The waits before the next try a routine may pick."
-  @spec retry_minutes_range() :: Range.t()
-  def retry_minutes_range, do: @retry_minutes_range
 
   @doc "The longest name."
   @spec name_characters() :: pos_integer()

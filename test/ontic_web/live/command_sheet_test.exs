@@ -205,17 +205,32 @@ defmodule OnticWeb.CommandSheetTest do
 
     type(view, %{environment: "CI=1"})
     click(view, "#command-cadence-custom")
-    type(view, %{cron: "*/2 * * * *"})
-
-    assert has_element?(
-             view,
-             "#command-cron-error",
-             "A routine runs at most once every 5 minutes."
-           )
+    type(view, %{cron: "every morning"})
+    assert has_element?(view, "#command-cron-error", "That schedule does not read")
 
     save(view)
     assert view |> element("[id^=command-spot-]") |> render() =~ "#command-cron"
     assert CommandRoutines.list() == []
+  end
+
+  test "the limit, the tries and the wait take any number", %{conn: conn} do
+    view = new_command(conn)
+    refute has_element?(view, "#command_retry_minutes")
+    type(view, %{script: "make", time_limit_minutes: "2880", retries: "12"})
+    assert has_element?(view, "#command-more", "That is 48 h.")
+    type(view, %{retry_minutes: "90"})
+    assert has_element?(view, "#command-more [data-detail]", "48 h limit, 12 retries")
+
+    type(view, %{time_limit_minutes: "a while"})
+    save(view)
+    assert has_element?(view, "#command-more", "Give it whole minutes, 1 or more.")
+    assert view |> element("[id^=command-spot-]") |> render() =~ "#command_time_limit_minutes"
+
+    type(view, %{time_limit_minutes: "2880"})
+    save(view)
+
+    assert [%Routine{time_limit_minutes: 2880, retries: 12, retry_minutes: 90}] =
+             CommandRoutines.list()
   end
 
   test "a folder that is not there is said and still saves", %{conn: conn} do

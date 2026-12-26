@@ -72,30 +72,24 @@ defmodule Ontic.Schedules.CadenceTest do
            ]
   end
 
-  @tag spec: "ontic.schedules.req.frequency_floor"
-  test "a routine runs at most once every 5 minutes, and a bad expression says so in words" do
-    now = ~U[2026-03-06 14:00:00Z]
-    assert :ok = Cadence.check("0 * * * *", now, @ny)
-    assert :ok = Cadence.check("30 8 * * 1-5", now, @ny)
-    assert :ok = Cadence.check("*/5 * * * *", now, @ny)
-    assert :ok = Cadence.check("0,30 9 * * *", now, @ny)
-
-    # The day before the spring change an hourly routine still saves,
-    # though its local runs crowd around the skipped hour.
-    assert :ok = Cadence.check("15 * * * *", ~U[2026-03-07 14:00:00Z], @ny)
-
-    assert {:error, "A routine runs at most once every 5 minutes." <> _} =
-             Cadence.check("* * * * *", now)
-
-    assert {:error, "A routine runs at most once every 5 minutes." <> _} =
-             Cadence.check("*/4 * * * *", now)
+  @tag spec: "ontic.schedules.req.expression"
+  test "a routine runs as often as it says, and a bad expression says so in words" do
+    for {cron, runs} <- [
+          {"* * * * *", 1440},
+          {"*/5 * * * *", 288},
+          {"15 * * * *", 24},
+          {"0,30 9 * * 1-5", 2}
+        ] do
+      assert :ok = Cadence.check(cron)
+      assert Cadence.runs_a_day(cron) == runs
+    end
 
     assert {:error, "That schedule does not read" <> _} = Cadence.check("@reboot")
     assert {:error, "That schedule does not read" <> _} = Cadence.check("61 8 * * *")
     assert {:error, "That schedule does not read" <> _} = Cadence.check("every morning")
   end
 
-  @tag spec: "ontic.schedules.req.frequency_floor"
+  @tag spec: "ontic.schedules.req.expression"
   test "a day that never comes is refused in words, and a rare one is not" do
     for cron <- ["0 0 30 2 *", "0 9 31 4,6,9,11 *", "0 0 30-31 FEB 1"] do
       assert {:error, "That schedule never comes" <> _ = message} = Cadence.check(cron)
@@ -104,7 +98,7 @@ defmodule Ontic.Schedules.CadenceTest do
 
     # The next Monday that is February 29 comes in 2044.
     now = ~U[2026-03-06 14:00:00Z]
-    assert :ok = Cadence.check("0 0 29 2 1", now)
+    assert :ok = Cadence.check("0 0 29 2 1")
     assert Cadence.next("0 0 29 2 1", now, zone: "Etc/UTC") == ~U[2044-02-29 00:00:00Z]
 
     # Each field has to read for that sentence.

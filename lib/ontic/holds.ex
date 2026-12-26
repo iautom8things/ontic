@@ -1312,7 +1312,7 @@ defmodule Ontic.Holds do
       "delivery" => payload["delivery"] || "own_thread"
     }
 
-    case Schedules.create(attrs) do
+    case Schedules.create(attrs, DateTime.utc_now(), allow_secret: true) do
       {:ok, schedule} ->
         summary = "Approved. Created routine \"#{schedule.name}\"."
         {:ok, [payload: created(payload, "schedule_id", schedule)], summary}

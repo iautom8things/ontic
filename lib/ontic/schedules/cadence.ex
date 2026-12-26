@@ -14,18 +14,15 @@ defmodule Ontic.Schedules.Cadence do
 
   `preset/1` reads the expression back as the page's choice (daily,
   weekdays, weekly, hourly or custom) and `phrase/1` says it in words, so
-  the expression stays the only record of the cadence. `check/2` refuses
-  an expression that does not parse, `@reboot`, one whose day none of its
-  months has, and any whose next 24 runs, read on a clock without daylight
-  saving time, come less than 5 minutes apart.
+  the expression stays the only record of the cadence. `check/1` refuses
+  an expression that does not parse, `@reboot` and one whose day none of
+  its months has. How often a routine runs is the owner's choice.
   """
   alias Oban.Cron.Expression
 
   @unread "That schedule does not read as minute, hour, day, month and weekday."
   @never "That schedule never comes, since none of its months has that day. Pick another day or month."
 
-  @floor_seconds 300
-  @floor_runs 24
   @days ~w(Sundays Mondays Tuesdays Wednesdays Thursdays Fridays Saturdays)
 
   @type preset ::
@@ -41,28 +38,20 @@ defmodule Ontic.Schedules.Cadence do
     do: cron |> String.split(~r/\s+/, trim: true) |> Enum.join(" ")
 
   @doc """
-  Whether `cron` may drive a routine: five fields that parse, and no two
-  of its next #{@floor_runs} runs less than 5 minutes apart. Answers an
+  Whether `cron` may drive a routine: five fields that parse. Answers an
   error in words.
   """
-  @spec check(String.t(), DateTime.t(), keyword()) :: :ok | {:error, String.t()}
-  def check(cron, now \\ DateTime.utc_now(), opts \\ []) do
-    with {:ok, _expr} <- parse(cron),
-         runs when is_list(runs) <- next_n(cron, @floor_runs, now, floor_opts(opts)) do
-      runs
-      |> Enum.chunk_every(2, 1, :discard)
-      |> Enum.all?(fn [a, b] -> DateTime.diff(b, a) >= @floor_seconds end)
-      |> if(
-        do: :ok,
-        else: {:error, "A routine runs at most once every 5 minutes. Pick a slower schedule."}
-      )
-    end
+  @spec check(String.t()) :: :ok | {:error, String.t()}
+  def check(cron) do
+    with {:ok, _expr} <- parse(cron), do: :ok
   end
 
-  # The floor reads the expression on a clock without daylight saving
-  # time, so an hourly routine is not refused the day before the spring
-  # change, when its local runs crowd around the skipped hour.
-  defp floor_opts(opts), do: Keyword.put(opts, :zone, "Etc/UTC")
+  @doc "How often `cron`, which parses, runs on a day it runs at all."
+  @spec runs_a_day(String.t()) :: pos_integer()
+  def runs_a_day(cron) do
+    {:ok, %Expression{minutes: minutes, hours: hours}} = parse(cron)
+    Enum.count(minutes) * Enum.count(hours)
+  end
 
   @doc """
   Parses five fields. `@reboot` and any other shortcut that never runs on a clock are

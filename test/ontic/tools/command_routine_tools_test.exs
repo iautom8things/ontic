@@ -150,8 +150,8 @@ defmodule Ontic.Tools.CommandRoutineToolsTest do
     test "a proposal that could not be saved is refused with its reason", %{ctx: ctx} do
       for {args, reason} <- [
             {%{"command" => " "}, "command is required"},
-            {%{"cron" => "* * * * *"}, "cron: A routine runs at most once every 5 minutes"},
-            {%{"time_limit_minutes" => 2000}, "time_limit_minutes: "},
+            {%{"cron" => "0 0 30 2 *"}, "cron: That schedule never comes"},
+            {%{"time_limit_minutes" => 0}, "time_limit_minutes: "},
             {%{"retries" => "often"}, "retries: "},
             {%{"command" => String.duplicate("a", 70_000)}, "command: "},
             {%{"delivery" => "email"}, "delivery must be"},
@@ -171,19 +171,35 @@ defmodule Ontic.Tools.CommandRoutineToolsTest do
     end
 
     @tag spec: "ontic.command_routines.req.approval"
-    test "it waits for the owner, also for an agent that starts prompt routines on its own" do
-      {_pm, ctx} = pm!(:work, %{autonomy: %{"routines_auto" => true}})
+    test "with routines_auto it starts at once, and a prompt more often than every 5 minutes waits" do
+      {pm, ctx} = pm!(:work, %{autonomy: %{"routines_auto" => true}})
 
-      assert {:ok, %{status: "active"}} =
-               Tools.call(ctx, "routines.propose", %{
-                 "name" => "Sweep",
-                 "prompt" => "Look at the board.",
-                 "cron" => "0 9 * * *"
-               })
+      assert {:ok, %{status: "active", routine_id: id, tell: tell}} =
+               propose(ctx, %{"cron" => "* * * * *", "retries" => 5})
 
-      assert {:ok, %{status: "pending"}} = propose(ctx, %{"cron" => "0 9 * * *"})
-      assert [%{status: :pending, payload: %{"runs" => "command"}}] = holds(ctx)
-      assert CommandRoutines.list() == []
+      assert tell == pm.slug
+      assert holds(ctx) == []
+
+      assert [%{id: ^id, script: "make test", cron: "* * * * *", retries: 5} = routine] =
+               CommandRoutines.list()
+
+      assert routine.proposed_by_agent_id == pm.id
+      assert %DateTime{} = routine.next_run_at
+
+      # The owner's own words place it, since no agent hears it.
+      assert {:ok, %{status: "active", tell: "owner"}} = propose(ctx, %{"tell" => "owner"})
+
+      use_secrets(impl: FoundSecrets)
+
+      assert {:error, "This script looks like it holds a secret." <> _} =
+               propose(ctx, %{"command" => "curl -H 'x: ghp_abc' example.com"})
+
+      sweep = %{"name" => "Sweep", "prompt" => "Look at the board."}
+
+      for {cron, status} <- [{"*/5 * * * *", "active"}, {"* * * * *", "pending"}] do
+        assert {:ok, %{status: ^status}} =
+                 Tools.call(ctx, "routines.propose", Map.put(sweep, "cron", cron))
+      end
     end
 
     @tag spec: "ontic.command_routines.req.approval"
@@ -208,7 +224,7 @@ defmodule Ontic.Tools.CommandRoutineToolsTest do
       command = spec.input_schema["properties"]["command"]["description"]
 
       assert spec.description =~ "ONTIC_RESULT"
-      assert spec.description =~ "also with routines_auto"
+      assert spec.description =~ "has routines_auto autonomy enabled, it starts at once"
       assert command =~ ~S(>> "${ONTIC_RESULT:-/dev/null}")
       assert command =~ "On a Mac this is bash 3.2"
       assert spec.input_schema["required"] == ["name", "command"]

@@ -1510,9 +1510,9 @@ defmodule Ontic.CompatibilityFixtures do
     now = ~U[2026-12-12 06:00:00Z]
 
     %{
-      hourly_ok: Cadence.check("0 * * * *", now),
-      sub_hourly_refused?: match?({:error, _}, Cadence.check("*/15 * * * *", now)),
-      reboot_refused?: match?({:error, _}, Cadence.check("@reboot", now)),
+      hourly_ok: Cadence.check("0 * * * *"),
+      sub_hourly_refused?: match?({:error, _}, Cadence.check("*/15 * * * *")),
+      reboot_refused?: match?({:error, _}, Cadence.check("@reboot")),
       next_utc_daily:
         Cadence.next("30 3 * * *", now, zone: "Etc/UTC", db: Calendar.UTCOnlyTimeZoneDatabase)
     }

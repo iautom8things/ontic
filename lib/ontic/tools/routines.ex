@@ -5,12 +5,11 @@ defmodule Ontic.Tools.Routines do
   sweeps), and `routines.propose_command` a script that needs no agent
   (ontic.command_routines.req.tools).
 
-  When the project or agent has `routines_auto` autonomy enabled, a prompt
-  activates immediately as a live `Ontic.Schedules.Schedule`. Otherwise it
-  stages a durable `:routine_proposal` hold for the owner to approve
-  (`Ontic.Holds.approve/3`), which creates the schedule and wakes the proposing
-  session. A command always takes the hold: `routines_auto` was granted for
-  prompts.
+  When the project or agent has `routines_auto` autonomy enabled, either one
+  starts at once. Otherwise it stages a durable `:routine_proposal` hold for the
+  owner to approve (`Ontic.Holds.approve/3`), which creates the routine and wakes
+  the proposing session. A prompt that runs more often than every 5 minutes takes
+  the hold too, since each run is a model turn.
 
   `Ontic.Tools.Routines.Saved` answers for the routines that exist.
   """
@@ -26,19 +25,22 @@ defmodule Ontic.Tools.Routines do
   alias Ontic.Tools.Context
   alias Ontic.Tools.Routines.Saved
 
+  # Every 5 minutes, all day. An agent starts no prompt on its own that runs more often.
+  @most_a_day 288
+
+  @secret_script "This script looks like it holds a secret. Read it from the keychain or a file inside the script instead."
+
   @impl Ontic.Tools
   def tools do
     [
       tool(
         "routines.propose",
-        "Propose a recurring scheduled routine (for ongoing sweeps longer than 7 days, such as daily or hourly Jira, Slack, or CI checks). Pass either a 5-field cron expression or interval_hours (1 to 24). When the project or agent has routines_auto autonomy enabled, Ontic activates the routine immediately; otherwise it stages a proposal for #{Ontic.Identity.display_name()}'s approval and creates the routine and wakes you once approved.",
+        "Propose a recurring scheduled routine (for ongoing sweeps longer than 7 days, such as daily or hourly Jira, Slack, or CI checks). Pass either a 5-field cron expression or interval_hours (1 to 24). When the project or agent has routines_auto autonomy enabled, Ontic activates the routine immediately, unless it runs more often than every 5 minutes; otherwise it stages a proposal for #{Ontic.Identity.display_name()}'s approval and creates the routine and wakes you once approved.",
         %{
           "name" => str("Short name of the routine (e.g. \"Daily Jira and Slack sweep\")."),
           "prompt" => str("Exact instruction the target agent should execute on each run."),
           "cron" =>
-            str(
-              "5-field wall-clock cron expression (at most once every 5 minutes), e.g. \"0 9 * * 1-5\" or \"0 */2 * * *\"."
-            ),
+            str("5-field wall-clock cron expression, e.g. \"0 9 * * 1-5\" or \"0 */2 * * *\"."),
           "interval_hours" =>
             int(
               "Convenience alternative to cron: run every N hours (1, 2, 3, 4, 6, 8, 12, or 24)."
@@ -90,7 +92,7 @@ defmodule Ontic.Tools.Routines do
   defp propose_command(owner) do
     tool(
       "routines.propose_command",
-      "Propose a command that runs on a schedule, or only when started, with no agent and no tokens. It tells an agent only what the script writes to the file named by ONTIC_RESULT, and when it starts to fail or works again. It always waits for one approval by #{owner}, also with routines_auto. After that it runs without asking, and you can start it with routines.control.",
+      "Propose a command that runs on a schedule, or only when started, with no agent and no tokens. It tells an agent only what the script writes to the file named by ONTIC_RESULT, and when it starts to fail or works again. When the project or agent has routines_auto autonomy enabled, it starts at once; otherwise it waits for one approval by #{owner}. After that it runs without asking, and you can start it with routines.control.",
       %{
         "name" => str(~S(Short name of the routine, such as "Nightly tests".)),
         "command" =>
@@ -99,7 +101,7 @@ defmodule Ontic.Tools.Routines do
           ),
         "cron" =>
           str(
-            ~s(5-field wall-clock cron expression, at most once every 5 minutes, such as "47 4 * * *". Leave it out for a routine that runs only when you or #{owner} start it.)
+            ~s(5-field wall-clock cron expression, such as "47 4 * * *". Leave it out for a routine that runs only when you or #{owner} start it.)
           ),
         "folder" => str("Where it runs. Default: the home folder."),
         "environment" =>
@@ -108,12 +110,12 @@ defmodule Ontic.Tools.Routines do
             "Extra variables. $HOME and $PATH work in a value. No secrets: read them from the keychain inside the script.",
             ["name", "value"]
           ),
-        "time_limit_minutes" => int("Stop it after this long, 1 to 1440. Default 240."),
+        "time_limit_minutes" => int("Stop it after this long. Default 240."),
         "retries" =>
           int(
-            "How often to try again after a failure, 0 to 3. Default 0. Only for a script that is safe to repeat."
+            "How often to try again after a failure. Default 0. Only for a script that is safe to repeat."
           ),
-        "retry_minutes" => int("Wait before a retry, 1 to 60. Default 5."),
+        "retry_minutes" => int("Wait before a retry. Default 5."),
         "tell" =>
           str(
             ~s(Who hears about it: a chat agent's slug, or "owner" for #{owner} on Home. Default: you if you are a chat agent, else your project's PM.)
@@ -131,12 +133,12 @@ defmodule Ontic.Tools.Routines do
   def call("routines.propose", args, %Context{} = ctx) do
     with {:ok, name} <- required(args, "name"),
          {:ok, prompt} <- required(args, "prompt"),
-         {:ok, cron} <- resolve_cron(args, ctx.now),
+         {:ok, cron} <- resolve_cron(args),
          {:ok, delivery} <- resolve_delivery(args["delivery"]),
          {:ok, target_agent} <- resolve_agent(args, ctx),
          :ok <- check_domain(ctx, target_agent),
          {:ok, _place} <- Schedules.place(target_agent.id) do
-      if routines_auto?(ctx) do
+      if routines_auto?(ctx) and Cadence.runs_a_day(cron) <= @most_a_day do
         activate_routine(ctx, name, prompt, cron, delivery, target_agent)
       else
         propose_routine(ctx, args, name, prompt, cron, delivery, target_agent)
@@ -165,35 +167,27 @@ defmodule Ontic.Tools.Routines do
          :ok <- check_domain(ctx, listener),
          {:ok, place} <- command_place(listener, ctx),
          {:ok, draft} <-
-           draft(
-             %{
-               "name" => name,
-               "script" => script,
-               "environment" => environment,
-               "folder" => optional(args, "folder"),
-               "cron" => optional(args, "cron"),
-               "time_limit_minutes" => args["time_limit_minutes"],
-               "retries" => args["retries"],
-               "retry_minutes" => args["retry_minutes"],
-               "agent_id" => listener && listener.id,
-               "instruction" => optional(args, "instruction"),
-               "delivery" => delivery
-             },
-             ctx.now
-           ),
-         payload = command_payload(draft, listener, place.domain, optional(args, "reason")),
-         {:ok, hold} <- Holds.open_routine_proposal(ctx, payload) do
-      {:ok, command_answer(hold, payload)}
+           draft(%{
+             "name" => name,
+             "script" => script,
+             "environment" => environment,
+             "folder" => optional(args, "folder"),
+             "cron" => optional(args, "cron"),
+             "time_limit_minutes" => args["time_limit_minutes"],
+             "retries" => args["retries"],
+             "retry_minutes" => args["retry_minutes"],
+             "agent_id" => listener && listener.id,
+             "instruction" => optional(args, "instruction"),
+             "delivery" => delivery
+           }) do
+      payload = command_payload(draft, listener, place.domain, optional(args, "reason"))
+
+      if routines_auto?(ctx),
+        do: activate_command(ctx, payload),
+        else: propose_command(ctx, payload)
     else
       {:error, {:refused, message}} ->
         {:error, message}
-
-      {:error, :secret} ->
-        {:error,
-         "This script looks like it holds a secret. Read it from the keychain or a file inside the script instead."}
-
-      {:error, {:screen_unfinished, _fields, _why}} ->
-        {:error, "Ontic could not screen that command for secrets. Try again."}
 
       {:error, message} when is_binary(message) ->
         {:error, message}
@@ -206,6 +200,59 @@ defmodule Ontic.Tools.Routines do
   def call("routines.list", _args, %Context{} = ctx), do: Saved.list(ctx)
   def call("routines.read", args, %Context{} = ctx), do: Saved.read(args, ctx)
   def call("routines.control", args, %Context{} = ctx), do: Saved.control(args, ctx)
+
+  defp propose_command(ctx, payload) do
+    case Holds.open_routine_proposal(ctx, payload) do
+      {:ok, hold} ->
+        {:ok, command_answer(hold, payload)}
+
+      {:error, :secret} ->
+        {:error, @secret_script}
+
+      {:error, {:screen_unfinished, _fields, _why}} ->
+        {:error, "Ontic could not screen that command for secrets. Try again."}
+
+      {:error, message} when is_binary(message) ->
+        {:error, message}
+
+      {:error, reason} ->
+        {:error, "Could not propose the command (#{inspect(reason)})."}
+    end
+  end
+
+  # The payload holds the names a save reads, and its other keys are for the card.
+  defp activate_command(ctx, payload) do
+    case CommandRoutines.create(payload, now: ctx.now, proposed_by: ctx.agent.id) do
+      {:ok, routine} ->
+        record_start(ctx, "Activated command \"#{routine.name}\" via autonomy")
+
+        {:ok,
+         %{
+           routine_id: routine.id,
+           status: "active",
+           auto_activated: true,
+           name: routine.name,
+           cadence: payload["cadence"],
+           tell: payload["agent_slug"] || "owner",
+           next_run_at: routine.next_run_at && DateTime.to_iso8601(routine.next_run_at),
+           message:
+             "Activated command \"#{routine.name}\" (#{payload["cadence"]}) via autonomy. " <>
+               "If this replaces a launchd job or a crontab line, turn that one off now, or it runs twice."
+         }}
+
+      {:error, {:secret, _field, _text}} ->
+        {:error, @secret_script}
+
+      {:error, {:refused, message}} ->
+        {:error, message}
+
+      {:error, reason} ->
+        {:error, "Could not activate the command (#{inspect(reason)})."}
+    end
+  end
+
+  defp record_start(ctx, reason),
+    do: Ledger.transact(ctx.actor, reason, fn _ -> {:ok, :ok} end, screen_reason: false)
 
   # The environment is kept as lines, so a pair has to read back as it was given.
   # A name such as "#A" would be a comment there, and "A=B" another variable.
@@ -254,12 +301,12 @@ defmodule Ontic.Tools.Routines do
   defp command_place(%Agent{id: id}, _ctx), do: CommandRoutines.place(id, nil)
 
   # The routine as an approval would save it, so the card shows what will run.
-  defp draft(attrs, now) do
+  defp draft(attrs) do
     attrs = Map.reject(attrs, fn {_key, value} -> is_nil(value) end)
 
     with {:error, changeset} <-
            %Routine{}
-           |> CommandRoutines.change(attrs, now)
+           |> CommandRoutines.change(attrs)
            |> Ecto.Changeset.apply_action(:insert) do
       {:error, "Nothing was proposed. " <> problems(changeset)}
     end
@@ -329,13 +376,7 @@ defmodule Ontic.Tools.Routines do
 
     case Schedules.create(attrs, ctx.now) do
       {:ok, schedule} ->
-        _ =
-          Ledger.transact(
-            ctx.actor,
-            "Activated routine \"#{schedule.name}\" via autonomy",
-            fn _ -> {:ok, :ok} end,
-            screen_reason: false
-          )
+        record_start(ctx, "Activated routine \"#{schedule.name}\" via autonomy")
 
         {:ok,
          %{
@@ -354,6 +395,9 @@ defmodule Ontic.Tools.Routines do
 
       {:error, {:refused, message}} ->
         {:error, message}
+
+      {:error, {:secret, _field, text}} ->
+        {:error, text}
 
       {:error, %Ecto.Changeset{} = changeset} ->
         {:error, Ontic.Tools.Render.error(changeset)}
@@ -397,12 +441,12 @@ defmodule Ontic.Tools.Routines do
     end
   end
 
-  defp resolve_cron(args, now) do
+  defp resolve_cron(args) do
     case {optional(args, "cron"), integer(args, "interval_hours")} do
       {cron, _} when is_binary(cron) ->
         normalized = Cadence.normalize(cron)
 
-        case Cadence.check(normalized, now) do
+        case Cadence.check(normalized) do
           :ok -> {:ok, normalized}
           {:error, msg} -> {:error, msg}
         end

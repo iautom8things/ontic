@@ -27,7 +27,7 @@ The wall-clock decision said that agents get no tool for routines. They have had
 - A run that Ontic can't account for ends as failed or interrupted, in words, and never starts again by itself. A run that could not start within two hours does not start.
 - A command is `bash -e` with an empty stdin, no terminal and an environment built from nothing. The form's Test uses the same path, so what the owner tests is what runs at night.
 - The exit code is the outcome, and a file named by ONTIC_RESULT is the message. Printed output is the log and wakes nobody. An agent hears new text, the start of a streak of failures and its end. The same text, or a failure that goes on, is told again after 6 days. Three scheduled runs in a row that never ran count as a failure. A result is saved first and sent after, and reaches the agent as data, never as an order.
-- An agent may propose a command, read one, and start, stop or pause one the owner made or approved. Each new command waits for one approval that shows the whole script. The switch that lets an agent start prompt routines on its own does not cover commands. This replaces "agents get no tool for them" in ontic.decision.routines_wall_clock, and the rest of that decision stands.
+- An agent may propose a command, read one, and start, stop or pause one the owner made or approved. Each new command waits for one approval that shows the whole script, unless the owner turned on the switch that lets an agent start routines on its own. It covers prompts and commands alike, since an agent that runs free can run any command already. This replaces "agents get no tool for them" in ontic.decision.routines_wall_clock, and the rest of that decision stands.
 
 ## Refused
 
