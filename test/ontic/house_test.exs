@@ -104,6 +104,22 @@ defmodule Ontic.HouseTest do
     end
 
     @tag spec: "ontic.house.req.first_name"
+    test "a leading command stays out of it, and a path is no command" do
+      for {text, name} <- [
+            {"/implement Fix the duplicate invoices", "Fix the duplicate invoices"},
+            {"/dev:implement\n\nMove the harbor lights.\nThen report.",
+             "Move the harbor lights."},
+            {"$review the tide table", "the tide table"},
+            {"/code-review", "Code review"},
+            {"/dev:ship_it  ", "Ship it"},
+            {"/srv/tides is full", "/srv/tides is full"},
+            {"$HOME is wrong in the script", "$HOME is wrong in the script"}
+          ] do
+        assert {:ok, %{title: ^name}} = Threads.name_from_message(thread!(), text)
+      end
+    end
+
+    @tag spec: "ontic.house.req.first_name"
     test "an older thread takes it at boot, from the start of a long transcript" do
       opener =
         "<ontic-context>\n\n# harbor\nKind: unit.\n</ontic-context>\n\nMove the harbor lights.\nThen report."
