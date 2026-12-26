@@ -8,8 +8,8 @@ async page => {
   const check = (ok, why) => { if (!ok) throw Error(why) }
   for (const [width, height, path, strip] of [[1440, 900, "/projects", "#rail-machines"], [390, 844, "/threads", "#threads-machines"]]) {
     const at = why => why + " at " + width
-    const name = page.locator(strip + "-sparebox"), gauge = page.locator(strip + "-sparebox-load")
-    const sheet = page.locator(strip + "-sparebox-load-sheet")
+    const name = page.locator(strip + "-pick-sparebox"), gauge = page.locator(strip + "-load-sparebox")
+    const sheet = page.locator(strip + "-sheet-sparebox")
     const box = async el => await el.boundingBox()
     const closed = async why => {
       await sheet.waitFor({state: "hidden"})
@@ -21,7 +21,7 @@ async page => {
     }
     await page.setViewportSize({width, height})
     await page.goto(new URL(path, page.url()).href)
-    await page.locator(".phx-connected " + strip + "-sparebox-load").waitFor()
+    await page.locator(".phx-connected " + strip + "-load-sparebox").waitFor()
 
     await page.evaluate(() => liveSocket.enableLatencySim(3000))
     try {
@@ -52,11 +52,11 @@ async page => {
 
     const before = await box(gauge)
     await name.click()
-    await page.locator(strip + "-sparebox[aria-pressed=true]").waitFor()
+    await page.locator(strip + "-pick-sparebox[aria-pressed=true]").waitFor()
     check(await sheet.isHidden(), at("The name opened the sheet"))
     check(JSON.stringify(await box(gauge)) === JSON.stringify(before), at("The filter moved the gauge"))
     await name.click()
-    await page.locator(strip + "-sparebox[aria-pressed=false]").waitFor()
+    await page.locator(strip + "-pick-sparebox[aria-pressed=false]").waitFor()
 
     const tall = width > 760 ? 28 : 44
     for (const el of [name, gauge]) check((await box(el)).height === tall, at("Not " + tall + " px tall"))

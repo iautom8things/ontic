@@ -238,14 +238,17 @@ defmodule OnticWeb.RailInboxTest do
       text = fn selector -> doc |> LazyHTML.query(selector) |> LazyHTML.text() end
       found? = fn selector -> doc |> LazyHTML.query(selector) |> Enum.any?() end
 
-      assert text.("#m-#{here.name} [data-running]") =~ "2 working"
-      assert text.("#m-#{here.name} [data-running] .sr-only") == " working"
-      assert found?.("#m-#{here.name} [title='2 working']")
-      refute found?.("#m-#{here.name} [data-blocked]")
-      assert text.("#m-annex [data-blocked]") =~ "1 waiting"
-      assert found?.("#m-annex[aria-pressed=true]")
-      assert text.("#m-#{here.name}-load [data-load=warm]") =~ "0.90×"
-      assert text.("#m-annex-load [data-load=unknown]") =~ "–"
+      assert text.("##{MachineStrip.dom_id("m", :pick, here.name)} [data-running]") =~ "2 working"
+
+      assert text.("##{MachineStrip.dom_id("m", :pick, here.name)} [data-running] .sr-only") ==
+               " working"
+
+      assert found?.("##{MachineStrip.dom_id("m", :pick, here.name)} [title='2 working']")
+      refute found?.("##{MachineStrip.dom_id("m", :pick, here.name)} [data-blocked]")
+      assert text.("#m-pick-annex [data-blocked]") =~ "1 waiting"
+      assert found?.("#m-pick-annex[aria-pressed=true]")
+      assert text.("##{MachineStrip.dom_id("m", :load, here.name)} [data-load=warm]") =~ "0.90×"
+      assert text.("#m-load-annex [data-load=unknown]") =~ "–"
       assert found?.("#m-offline[href='/instances']")
       assert text.("#m-offline") =~ "depot is offline"
     end
@@ -260,7 +263,7 @@ defmodule OnticWeb.RailInboxTest do
             {24.6, "hot", "2.46×", "100.0%", "2.46 times core count"}
           ] do
         doc = strip([], HostLoad.snapshot({load1, 1.0, 1.0}, 10))
-        gauge = LazyHTML.query(doc, "#m-#{Ontic.Instances.name()}-load")
+        gauge = LazyHTML.query(doc, "##{MachineStrip.dom_id("m", :load, Ontic.Instances.name())}")
 
         assert gauge |> LazyHTML.query("[data-load=#{band}]") |> LazyHTML.text() =~ figure
 
@@ -277,7 +280,7 @@ defmodule OnticWeb.RailInboxTest do
       doc = strip([], HostLoad.snapshot(nil, 10))
       assert Enum.empty?(LazyHTML.query(doc, "[data-gauge]"))
 
-      assert doc |> LazyHTML.query("[id$='-load']") |> LazyHTML.attribute("aria-label") ==
+      assert doc |> LazyHTML.query("[id^='m-load-']") |> LazyHTML.attribute("aria-label") ==
                ["Show #{Ontic.Instances.name()} load, no reading"]
     end
 
@@ -285,9 +288,9 @@ defmodule OnticWeb.RailInboxTest do
     test "a lone machine is no filter, and two out of reach fold into their count" do
       name = Ontic.Instances.name()
       doc = strip([peer("annex", :offline), peer("depot", :offline)], nil)
-      assert Enum.empty?(LazyHTML.query(doc, "button#m-#{name}"))
-      assert Enum.any?(LazyHTML.query(doc, "div#m-#{name}"))
-      assert Enum.any?(LazyHTML.query(doc, "button#m-#{name}-load"))
+      assert Enum.empty?(LazyHTML.query(doc, "button##{MachineStrip.dom_id("m", :pick, name)}"))
+      assert Enum.any?(LazyHTML.query(doc, "div##{MachineStrip.dom_id("m", :pick, name)}"))
+      assert Enum.any?(LazyHTML.query(doc, "button##{MachineStrip.dom_id("m", :load, name)}"))
 
       away = LazyHTML.query(doc, "#m-offline")
       assert LazyHTML.text(away) =~ "2 offline"
@@ -313,7 +316,12 @@ defmodule OnticWeb.RailInboxTest do
         |> render_component(id: "m", machines: machines)
         |> LazyHTML.from_fragment()
 
-      sheet = LazyHTML.query(doc, "#m-#{name}-load-sheet[data-state=closed][role=dialog]")
+      sheet =
+        LazyHTML.query(
+          doc,
+          "##{MachineStrip.dom_id("m", :sheet, name)}[data-state=closed][role=dialog]"
+        )
+
       text = sheet |> LazyHTML.text() |> String.replace(~r/\s+/, " ")
 
       for words <- [
@@ -329,9 +337,45 @@ defmodule OnticWeb.RailInboxTest do
       refute text =~ "CPU"
       assert text =~ "1 working · 0 waiting · 0 stuck"
 
-      annex = doc |> LazyHTML.query("#m-annex-load-sheet") |> LazyHTML.text()
+      annex = doc |> LazyHTML.query("#m-sheet-annex") |> LazyHTML.text()
       assert annex =~ "No load reading"
       refute annex =~ "Load average"
+    end
+
+    @tag spec: "ontic.web.shell.req.machine_strip"
+    test "any machine name gives ids that are unique and safe in a selector" do
+      names = [
+        "desk.local",
+        "desk:main",
+        "my desk",
+        "my_desk",
+        "büro",
+        "box",
+        "box-load",
+        "offline"
+      ]
+
+      machines = MachineStrip.machines([], [], Enum.map(names, &peer(&1, :online)), nil)
+
+      [strip, sheets] =
+        for part <- [&MachineStrip.strip/1, &MachineStrip.sheets/1],
+            do: part |> render_component(id: "m", machines: machines) |> LazyHTML.from_fragment()
+
+      ids = Enum.flat_map([strip, sheets], &LazyHTML.attribute(LazyHTML.query(&1, "[id]"), "id"))
+      assert ids == Enum.uniq(ids)
+      assert Enum.all?(ids, &(&1 =~ ~r/\A[A-Za-z][A-Za-z0-9_-]*\z/))
+
+      for name <- names do
+        gauge = "#" <> MachineStrip.dom_id("m", :load, name)
+        sheet = "#" <> MachineStrip.dom_id("m", :sheet, name)
+        [click] = strip |> LazyHTML.query(gauge) |> LazyHTML.attribute("phx-click")
+        assert [["toggle_attr", %{"to" => ^sheet}]] = Jason.decode!(click)
+
+        panel = LazyHTML.query(sheets, sheet)
+        assert LazyHTML.attribute(panel, "data-trigger") == [gauge]
+        assert LazyHTML.attribute(panel, "data-anchor") == [gauge]
+        assert LazyHTML.text(panel) =~ name
+      end
     end
 
     defp strip(peers, load) do
@@ -352,22 +396,41 @@ defmodule OnticWeb.RailInboxTest do
         render_async(view)
         send(view.pid, {:host_load_changed, HostLoad.snapshot({12.5, 1.0, 1.0}, 10)})
         _ = render(view)
-        assert has_element?(view, "##{prefix}-machines-#{name}-load [data-load=hot]", "1.25×")
-        assert has_element?(view, "##{prefix}-machines-#{name}-load-sheet", "12.50")
-
-        # The gauge is a control of its own, which opens its sheet in the browser.
-        refute has_element?(view, "##{prefix}-machines-#{name} [data-load]")
 
         assert has_element?(
                  view,
-                 "##{prefix}-machines-#{name}-load[phx-click*='toggle_attr'][aria-controls='#{prefix}-machines-#{name}-load-sheet']"
+                 "##{MachineStrip.dom_id(prefix <> "-machines", :load, name)} [data-load=hot]",
+                 "1.25×"
                )
 
-        view |> element("##{prefix}-machines-#{name}") |> render_click()
-        assert has_element?(view, "##{prefix}-machines-#{name}[aria-pressed=true]")
+        assert has_element?(
+                 view,
+                 "##{MachineStrip.dom_id(prefix <> "-machines", :sheet, name)}",
+                 "12.50"
+               )
 
-        view |> element("##{prefix}-machines-annex") |> render_click()
-        assert has_element?(view, "##{prefix}-machines-annex[aria-pressed=true]")
+        # The gauge is a control of its own, which opens its sheet in the browser.
+        refute has_element?(
+                 view,
+                 "##{MachineStrip.dom_id(prefix <> "-machines", :pick, name)} [data-load]"
+               )
+
+        assert has_element?(
+                 view,
+                 "##{MachineStrip.dom_id(prefix <> "-machines", :load, name)}[phx-click*='toggle_attr'][aria-controls='#{MachineStrip.dom_id(prefix <> "-machines", :sheet, name)}']"
+               )
+
+        view
+        |> element("##{MachineStrip.dom_id(prefix <> "-machines", :pick, name)}")
+        |> render_click()
+
+        assert has_element?(
+                 view,
+                 "##{MachineStrip.dom_id(prefix <> "-machines", :pick, name)}[aria-pressed=true]"
+               )
+
+        view |> element("##{prefix}-machines-pick-annex") |> render_click()
+        assert has_element?(view, "##{prefix}-machines-pick-annex[aria-pressed=true]")
 
         # The filter goes with its machine and stays gone when it is back.
         Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})

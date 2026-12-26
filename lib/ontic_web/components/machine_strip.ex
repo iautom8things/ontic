@@ -89,6 +89,18 @@ defmodule OnticWeb.MachineStrip do
   @spec keep(String.t() | nil, [map()]) :: String.t() | nil
   def keep(name, peers), do: picked(name, machines([], [], peers, nil))
 
+  @doc """
+  The id of one `part` of the machine `name`'s line in the strip `id`. A name
+  may hold spaces, dots and colons, so every byte but a letter, a digit or a
+  hyphen is written as _ and its hex: the id is safe in a selector and two names
+  never share one.
+  """
+  @spec dom_id(String.t(), :pick | :load | :sheet | :title, String.t()) :: String.t()
+  def dom_id(id, part, name) do
+    safe = Regex.replace(~r/[^A-Za-z0-9-]/, name, &("_" <> Base.encode16(&1)))
+    "#{id}-#{part}-#{safe}"
+  end
+
   attr :id, :string, required: true
   attr :machines, :map, required: true, doc: "machines/4's"
   attr :picked, :string, default: nil
@@ -101,14 +113,14 @@ defmodule OnticWeb.MachineStrip do
       <div :for={m <- @machines.online} class="flex min-w-0" data-machine={m.name}>
         <div
           :if={length(@machines.online) == 1}
-          id={"#{@id}-#{m.name}"}
+          id={dom_id(@id, :pick, m.name)}
           class="flex h-7 min-w-0 flex-1 items-center gap-2 border border-transparent px-2 max-desk:h-11"
         >
           <.identity machine={m} />
         </div>
         <.button
           :if={length(@machines.online) > 1}
-          id={"#{@id}-#{m.name}"}
+          id={dom_id(@id, :pick, m.name)}
           type="button"
           intent={:tertiary}
           size="xs"
@@ -120,7 +132,11 @@ defmodule OnticWeb.MachineStrip do
         >
           <.identity machine={m} lit?={@picked == m.name} />
         </.button>
-        <.gauge_button id={"#{@id}-#{m.name}-load"} machine={m} />
+        <.gauge_button
+          id={dom_id(@id, :load, m.name)}
+          sheet={dom_id(@id, :sheet, m.name)}
+          machine={m}
+        />
       </div>
       <.button
         :if={@machines.offline != []}
@@ -215,6 +231,8 @@ defmodule OnticWeb.MachineStrip do
   attr :id, :string, required: true
   attr :machine, :map, required: true
 
+  attr :sheet, :string, required: true, doc: "the id of the sheet it opens"
+
   # One fixed width, so a new reading never moves the counts.
   defp gauge_button(assigns) do
     ~H"""
@@ -223,9 +241,9 @@ defmodule OnticWeb.MachineStrip do
       type="button"
       intent={:tertiary}
       size="xs"
-      phx-click={JS.toggle_attribute({"data-state", "open", "closed"}, to: "##{@id}-sheet")}
+      phx-click={JS.toggle_attribute({"data-state", "open", "closed"}, to: "#" <> @sheet)}
       aria-haspopup="dialog"
-      aria-controls={@id <> "-sheet"}
+      aria-controls={@sheet}
       aria-expanded="false"
       aria-label={"Show #{@machine.name} load, #{spoken(@machine.load)}"}
       class="h-7 w-16 shrink-0 flex-col items-stretch justify-center gap-0.75 px-1.75! text-caption! leading-none! aria-expanded:bg-hover max-desk:h-11 max-desk:w-20 max-desk:gap-1.5"
@@ -287,18 +305,18 @@ defmodule OnticWeb.MachineStrip do
     ~H"""
     <.sheet
       :for={m <- @machines.online}
-      id={"#{@id}-#{m.name}-load-sheet"}
-      trigger={"##{@id}-#{m.name}-load"}
-      anchor={"##{@id}-#{m.name}-load"}
+      id={dom_id(@id, :sheet, m.name)}
+      trigger={"#" <> dom_id(@id, :load, m.name)}
+      anchor={"#" <> dom_id(@id, :load, m.name)}
       follow
       align={:start}
       width={:panel}
       role="dialog"
-      aria-labelledby={"#{@id}-#{m.name}-load-title"}
+      aria-labelledby={dom_id(@id, :title, m.name)}
     >
       <div class="flex items-baseline justify-between gap-3">
         <h2
-          id={"#{@id}-#{m.name}-load-title"}
+          id={dom_id(@id, :title, m.name)}
           class="min-w-0 font-mono text-body font-semibold break-words text-ink"
         >
           {m.name}<span class="sr-only"> load</span>
