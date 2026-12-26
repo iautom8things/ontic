@@ -27,6 +27,10 @@ surface:
   - lib/ontic/worktrees/status/stub.ex
   - lib/ontic/jobs/worktree_create.ex
   - lib/ontic/jobs/worktree_sweep.ex
+  - lib/ontic/previews.ex
+  - lib/ontic/previews/systemd.ex
+  - lib/ontic_web/live/hooks/preview.ex
+  - lib/ontic_web/live/preview_live.ex
   - lib/ontic_web/components/worktree_components.ex
   - lib/ontic_web/live/project_live/worktrees.ex
 decisions:
@@ -80,6 +84,12 @@ decisions:
 - id: ontic.worktrees.project_tab
   priority: must
   statement: "The project page has a Worktrees tab at `?tab=worktrees` listing the primary checkout and each linked worktree with its branch or short sha, its folder relative to the primary checkout's parent, Main checkout, Detached and Locked when they apply, what changed and how far it is ahead or behind, the threads and workers in it and their PRs. New thread here, on a worktree Ontic made, opens a thread the owner made (`by: :owner`), bound to that worktree, and lands in it. New worktree takes a branch, shows the refusal in words inside the form, and shows Setting up until the job's broadcast, or the failure with Diagnose. Remove worktree acts only on a worktree the tab listed, is disabled with a reason while a session runs there, and when git keeps the tree shows git's words with Remove and lose its changes as the one irreversible call. A project with no git repo in its domain reads why through `Controls.empty_state/1` (#worktrees-no-repo), with no box."
+- id: ontic.worktrees.preview
+  priority: must
+  statement: "A thread or worker whose linked worktree has an executable `bin/preview` shows Open preview when the browser came in at a loopback address and the host runs systemd. It opens `/chat/:slug/preview` in a new tab, which starts the app (`Ontic.Previews.start/1`), shows Starting with the app's last lines, and goes to `http://preview-<slot>.localhost:<4860 + slot>` once it answers. The host name is the slot's own, so a preview never sees or replaces Ontic's session cookie. A start that failed shows those lines and starts again only on Try again. One worktree has at most one preview and six run at a time; past that the refusal names them. Stop preview ends it, as putting its worktree away does. It ends by itself after 3 hours with no connection, and after a day. systemd holds the state, so a restart of Ontic ends none and nothing is stored."
+- id: ontic.worktrees.preview_apart
+  priority: must
+  statement: "`Ontic.Previews.Systemd` runs `bin/preview` with its own empty network, an empty home and `/run`, a clean environment and no new privileges. It sees the system's files, the language tools and the repo's git folder read only, and may write only its worktree. The slot's loopback port is the one way in. When the host cannot give it a network of its own, the preview refuses to start."
 - id: ontic.worktrees.badge
   priority: must
   statement: "`OnticWeb.WorktreeComponents.badge/1` draws a worktree's branch or folder name in mono after the branch glyph, on existing tokens only, wrapping rather than scrolling on the phone; Cmd K's thread and worker results and the Worktrees tab use it."
@@ -136,6 +146,8 @@ decisions:
     - ontic.worktrees.put_away
     - ontic.worktrees.one_live_session
     - ontic.worktrees.project_tab
+    - ontic.worktrees.preview
+    - ontic.worktrees.preview_apart
     - ontic.worktrees.badge
     - ontic.worktrees.search
 ```

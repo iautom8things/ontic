@@ -121,6 +121,13 @@ defmodule OnticWeb.Router do
       live "/tickets/:board/:id", TicketsLive, :show
     end
 
+    # A branch's app starting in its own tab, outside the shell
+    # (ontic.worktrees.preview).
+    live_session :preview,
+      on_mount: [{OnticWeb.UserAuth, :require_authenticated}, OnticWeb.Live.Diagnose] do
+      live "/chat/:slug/preview", PreviewLive, :show
+    end
+
     # Uploads and artifact files where they live, read only, under the
     # allowlist in Ontic.Files (ontic.web.project.req.files_allowlist).
     get "/files/a/:id", FileController, :attachment
@@ -150,6 +157,8 @@ defmodule OnticWeb.Router do
 
     scope "/dev" do
       pipe_through :browser
+
+      get "/sign-in", OnticWeb.PreviewSessionController, :create
 
       live_dashboard "/dashboard", metrics: OnticWeb.Telemetry
       forward "/mailbox", Plug.Swoosh.MailboxPreview

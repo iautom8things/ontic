@@ -577,6 +577,8 @@ if lane do
 
   config :ontic, Ontic.Repos, roots: []
   config :ontic, :start_background, false
+  # bin/preview's lane, whose sign-in page has a button in place of the password.
+  config :ontic, :preview, lane == "preview"
 end
 
 if stage? or lane do

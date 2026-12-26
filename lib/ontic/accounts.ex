@@ -61,6 +61,22 @@ defmodule Ontic.Accounts do
   end
 
   @doc """
+  The owner of a branch's preview, made on first use. Nobody can sign in with a
+  password there: the stored hash is of random bytes that are thrown away, and
+  `OnticWeb.PreviewSessionController` signs the reader in.
+  """
+  @spec preview_owner() :: User.t()
+  def preview_owner do
+    owner() ||
+      %User{email: "owner@preview.test"}
+      |> Ecto.Changeset.change()
+      |> Ecto.Changeset.put_change(:hashed_password, nobody_knows())
+      |> Repo.insert!()
+  end
+
+  defp nobody_knows, do: Bcrypt.hash_pwd_salt(Base.encode64(:crypto.strong_rand_bytes(24)))
+
+  @doc """
   Issues a fresh single-use setup claim code (10-minute expiry by default),
   invalidating any prior unconsumed claim atomically. Stores only the SHA-256
   digest and returns the raw code once for local stdout display.

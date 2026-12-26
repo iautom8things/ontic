@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Starts this branch's Ontic on 127.0.0.1:$PORT with its own SQLite file in tmp/.
+# Open preview on a thread runs it (Ontic.Previews), with no logins, no network and
+# no other database in reach.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export MIX_ENV=dev ONTIC_DB=sqlite AGENT_PORT=$((PORT + 1))
+# A lane starts no background work and keeps every folder under its root. This one
+# also gets a sign-in button.
+export ONTIC_LANE=preview ONTIC_LANE_ROOT="$PWD/tmp/preview"
+mkdir -p "$ONTIC_LANE_ROOT" _build/sqlite
+# The SQLite build has its own folder. It takes the asset tools of the other one,
+# since a preview cannot download them.
+for tool in _build/esbuild-* _build/tailwind-*; do
+  [ ! -e "$tool" ] || ln -sfn "../${tool#_build/}" "_build/sqlite/${tool#_build/}"
+done
+
+mix do ecto.migrate + run priv/repo/seeds.exs
+exec mix phx.server

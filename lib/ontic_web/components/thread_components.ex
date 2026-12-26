@@ -93,6 +93,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :cwd, :string, default: nil, doc: "the folder the thread works in, whole"
 
   attr :diff_available, :boolean, default: false
+  attr :preview, :map, default: nil, doc: "what `OnticWeb.Live.Preview` read, or nil"
 
   attr :profiles, :list, default: []
   attr :activity_count, :integer, default: 0
@@ -340,6 +341,18 @@ defmodule OnticWeb.ThreadComponents do
         class="max-desk:hidden"
       />
       <.button
+        :if={@thread && @preview}
+        id="thread-preview"
+        href={"/chat/#{@thread.slug}/preview"}
+        target="_blank"
+        intent={:tertiary}
+        size="sm"
+        title="Opens this branch's app in a new tab"
+        class="max-desk:hidden"
+      >
+        <.icon name="hero-arrow-top-right-on-square" class="size-5" /> Open preview
+      </.button>
+      <.button
         :if={@thread}
         id="inspector-toggle"
         intent={:tertiary}
@@ -416,6 +429,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :info_open, :boolean, required: true
   attr :find_open, :boolean, required: true
   attr :diff_available, :boolean, required: true
+  attr :preview, :map, default: nil
 
   attr :profiles, :list,
     default: [],
@@ -536,6 +550,25 @@ defmodule OnticWeb.ThreadComponents do
           id="diff-trigger"
           look={:button}
         />
+        <.button
+          :if={@preview}
+          id="thread-more-preview"
+          href={"/chat/#{@thread.slug}/preview"}
+          target="_blank"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2 desk:hidden"
+        >
+          <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" /> Open preview
+        </.button>
+        <.button
+          :if={@preview && @preview.running?}
+          id="thread-preview-stop"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2"
+          phx-click={close_sheet("thread-more") |> JS.push("preview_stop")}
+        >
+          <.icon name="hero-stop-circle-mini" class="size-4" /> Stop preview
+        </.button>
         <.live_component
           :if={@thread && @thread.agent}
           module={OnticWeb.DrawerToggle}
