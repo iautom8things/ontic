@@ -172,6 +172,7 @@ defmodule Ontic.Attention do
     stuck_sessions = stuck_session_rows(stuck_chat_sessions, who, names, handled)
 
     bw_projects = if projects == [], do: preloaded_projects, else: projects
+    update = Ontic.Updates.Machine.status()
 
     rows =
       Enum.concat([
@@ -188,8 +189,7 @@ defmodule Ontic.Attention do
         slack_rows(sources.slack.items, acks),
         quota_rows(quota_sessions, who, names, handled),
         stuck_sessions,
-        Updates.rows(Ontic.Updates.Machine.status()),
-        if(Keyword.get(opts, :fleet, true), do: Remote.rows(), else: [])
+        if(Keyword.get(opts, :fleet, true), do: fleet_rows(update), else: Updates.rows(update))
       ])
       |> sort()
 
@@ -201,7 +201,7 @@ defmodule Ontic.Attention do
           else: []
         ),
       sources: sources,
-      count: length(rows),
+      count: Enum.count(rows, &waits?/1),
       at: now
     }
 
@@ -221,7 +221,24 @@ defmodule Ontic.Attention do
     end
   end
 
-  @doc "How many rows the Waiting on you index holds now."
+  @doc "Whether the row waits on the owner. An update they approved only says how it goes."
+  @spec waits?(Row.t()) :: boolean()
+  def waits?(%Row{data: %{waits?: waits?}}), do: waits?
+  def waits?(%Row{}), do: true
+
+  # An approval draws once, with every machine that waits for it.
+  defp fleet_rows(update) do
+    peers = FleetStore.list()
+    told = for peer <- peers, Remote.updates(peer), do: peer.name
+
+    Updates.rows(update, peers) ++
+      Enum.reject(
+        Remote.rows(peers),
+        &(&1.kind == :update_approval and &1.data.instance in told)
+      )
+  end
+
+  @doc "How many rows of the Waiting on you index wait on the owner now."
   @spec count(keyword()) :: non_neg_integer()
   def count(opts \\ []), do: state(opts).count
 

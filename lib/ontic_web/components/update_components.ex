@@ -13,6 +13,7 @@ defmodule OnticWeb.UpdateComponents do
   import OnticWeb.Components.Surfaces, only: [menu: 1]
   import Phoenix.LiveView, only: [put_flash: 3]
 
+  alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote
   alias Ontic.Stamp
   alias Ontic.Updates.{Machine, Updater}
@@ -180,13 +181,124 @@ defmodule OnticWeb.UpdateComponents do
     """
   end
 
+  @doc """
+  The machines on an approval's card: how far each is, with Restart now while it
+  waits for its agents, and Update now where the update did not go in.
+  """
+  attr :id, :string, required: true
+  attr :row, :string, required: true, doc: "the card's row, which its taps name"
+  attr :machines, :list, required: true, doc: "`t:Ontic.Attention.Updates.machine/0`"
+  attr :problems, :map, default: %{}, doc: "why the last tap did nothing, by machine"
+  attr :sending, :boolean, default: false
+
+  def machine_steps(assigns) do
+    ~H"""
+    <ul id={@id} class="grid min-w-0 divide-y divide-line">
+      <li
+        :for={machine <- @machines}
+        id={@id <> "-" <> Row.dom_id([machine.name])}
+        data-stage={Updater.stage(machine.status)}
+        class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-2 first:pt-0 last:pb-0"
+      >
+        <div class="grid min-w-0 flex-1 basis-48 gap-0.5">
+          <p class="truncate text-body-sm font-semibold text-ink">{machine.name}</p>
+          <.lamp kind={step_kind(machine)} variant={:text}>{step(machine)}</.lamp>
+          <p
+            :if={note = @problems[machine.name] || step_note(machine)}
+            class="text-meta text-pretty wrap-anywhere text-graphite"
+          >
+            {note}
+          </p>
+        </div>
+        <.button
+          :for={{ask, words} <- List.wrap(step_action(machine))}
+          id={@id <> "-" <> Row.dom_id([machine.name, ask])}
+          type="button"
+          size="sm"
+          intent={:secondary}
+          phx-click="att_update"
+          phx-value-row={@row}
+          phx-value-ask={ask}
+          phx-value-machine={machine.name}
+          phx-disable-with="Asking"
+          disabled={@sending}
+        >
+          {words}
+        </.button>
+      </li>
+    </ul>
+    <p
+      :if={Enum.any?(@machines, &match?({"restart", _}, step_action(&1)))}
+      id={@id <> "-note"}
+      class="text-meta text-pretty text-graphite"
+    >
+      Restart now stops the running turns. They go on after it.
+    </p>
+    """
+  end
+
+  defp step(%{status: status, down: down}) do
+    case {Updater.stage(status), down} do
+      {:ask, true} -> "Offline, not approved"
+      {:ask, false} -> "Waits for your approval"
+      {:approved, _} -> "Approved"
+      {:quiet, true} -> "Approved, does not answer"
+      {:quiet, false} -> quiet_line(status)
+      {:installing, _} -> "Installing"
+      {:runs, _} -> "Runs " <> Updater.name(status.runs)
+      {:stopped, _} -> "Not installed"
+    end
+  end
+
+  defp step_kind(%{status: status, down: down}) do
+    case Updater.stage(status) do
+      :ask -> if(down, do: "quiet", else: "turn")
+      :runs -> "done"
+      :stopped -> "stuck"
+      _under_way -> "live"
+    end
+  end
+
+  defp step_note(%{status: status, down: down}) do
+    case {Updater.stage(status), down} do
+      {:ask, true} -> "Approve it once it is back."
+      {:ask, false} -> if status.asked, do: "The files changed again since you approved."
+      {:approved, false} -> "It gets the build now."
+      {:quiet, true} -> "It restarts for the update, or it is offline."
+      {:installing, _} -> "Ontic restarts. This takes a minute or two."
+      {:stopped, _} -> status.waiting.text
+      _nothing -> nil
+    end
+  end
+
+  defp step_action(%{down: true}), do: nil
+
+  defp step_action(%{status: status}) do
+    case Updater.stage(status) do
+      :quiet -> {"restart", "Restart now"}
+      :stopped -> {"now", "Update now"}
+      _none -> nil
+    end
+  end
+
+  defp quiet_line(%{agents: 1}), do: "Waiting for 1 agent to pause"
+  defp quiet_line(%{agents: 0}), do: "Waiting for a background job"
+  defp quiet_line(%{agents: nil}), do: "Waiting for its agents to pause"
+  defp quiet_line(%{agents: agents}), do: "Waiting for #{agents} agents to pause"
+
   @doc "The files an approval is about, and where to read what changed in them."
   attr :id, :string, required: true
-  attr :waiting, :map, required: true
+  attr :waiting, :map, required: true, doc: "`files` and `compare`, one address or a list"
 
   def changed_files(assigns) do
     {shown, more} = Enum.split(assigns.waiting.files, @shown_files)
-    assigns = assign(assigns, shown: shown, more: length(more))
+
+    assigns =
+      assign(assigns,
+        shown: shown,
+        more: length(more),
+        compares: assigns.waiting.compare |> List.wrap() |> Enum.with_index(1)
+      )
 
     ~H"""
     <div id={@id} class="grid min-w-0 gap-2 rounded-lg bg-well px-3.5 py-2.5 text-body-sm">
@@ -198,14 +310,14 @@ defmodule OnticWeb.UpdateComponents do
         <li :if={@more > 0} class="font-sans text-meta text-graphite">and {@more} more</li>
       </ul>
       <.link
-        :if={@waiting.compare}
-        id={@id <> "-compare"}
-        href={@waiting.compare}
+        :for={{compare, n} <- @compares}
+        id={@id <> "-compare" <> if(n > 1, do: "-#{n}", else: "")}
+        href={compare}
         target="_blank"
         rel="noopener noreferrer"
         class="inline-flex min-h-(--o-hit) items-center gap-1.5 text-ink underline decoration-line-strong underline-offset-2 desk:min-h-0"
       >
-        Read the changes on GitHub
+        Read the changes on GitHub{if length(@compares) > 1, do: " (#{n} of #{length(@compares)})"}
         <.icon name="hero-arrow-top-right-on-square-micro" class="size-3.5" />
       </.link>
     </div>
@@ -236,6 +348,7 @@ defmodule OnticWeb.UpdateComponents do
     </.failure>
     <p id={@id <> "-runs"} class="text-body-sm text-ink-2">
       Ontic {Updater.name(@update.runs)} runs now. The update failed {Stamp.at(@update.last.at)}.
+      Ontic does not take that build again by itself. Update now on Machines tries it once more.
     </p>
     """
   end
@@ -244,7 +357,7 @@ defmodule OnticWeb.UpdateComponents do
 
   @doc "Whether a build waits only for the owner."
   @spec approval?(Updater.status()) :: boolean()
-  def approval?(status), do: match?(%{why: :approval}, status.waiting)
+  def approval?(status), do: Updater.stage(status) == :ask
 
   defp ready?(status), do: match?(%{why: why} when why in [:ready, :quiet], status.waiting)
 
@@ -252,32 +365,46 @@ defmodule OnticWeb.UpdateComponents do
   defp restart?(%{work: work, waiting: waiting}),
     do: work == :waiting or (work == nil and match?(%{why: :quiet}, waiting))
 
-  defp state(%{work: :installing}), do: {"live", "Updating"}
-  defp state(%{work: :checking}), do: {"live", "Checking"}
-  defp state(%{work: :waiting}), do: {"live", "Waiting for quiet"}
-  defp state(%{waiting: %{why: :approval}}), do: {"turn", "Needs your approval"}
-  defp state(%{last: %{ok: false}}), do: {"stuck", "Update failed"}
-  defp state(%{automatic: :paused}), do: {"quiet", "Paused"}
-  defp state(%{waiting: %{why: :hold}}), do: {"quiet", "On hold"}
-  defp state(%{waiting: %{why: :building}}), do: {"quiet", "Still building"}
-  defp state(%{waiting: %{why: :quiet}}), do: {"quiet", "Waiting for quiet"}
-  defp state(%{waiting: %{why: :ready}}), do: {"live", "Update ready"}
-  defp state(%{waiting: nil}), do: {"done", "Up to date"}
-  defp state(_status), do: {"quiet", "Not updated"}
+  defp state(status) do
+    case Updater.stage(status) do
+      :ask -> {"turn", "Needs your approval"}
+      :approved -> {"live", "Approved"}
+      :installing -> {"live", "Updating"}
+      _other -> update_state(status)
+    end
+  end
 
-  defp waiting_line(%{work: :installing}), do: "Switching now. Ontic restarts."
-  defp waiting_line(%{work: :checking}), do: "Looking for a newer build."
+  defp update_state(%{work: :checking}), do: {"live", "Checking"}
+  defp update_state(%{work: :waiting}), do: {"live", "Waiting for quiet"}
+  defp update_state(%{last: %{ok: false}}), do: {"stuck", "Update failed"}
+  defp update_state(%{automatic: :paused}), do: {"quiet", "Paused"}
+  defp update_state(%{waiting: %{why: :hold}}), do: {"quiet", "On hold"}
+  defp update_state(%{waiting: %{why: :building}}), do: {"quiet", "Still building"}
+  defp update_state(%{waiting: %{why: :quiet}}), do: {"quiet", "Waiting for quiet"}
+  defp update_state(%{waiting: %{why: :ready}}), do: {"live", "Update ready"}
+  defp update_state(%{waiting: nil}), do: {"done", "Up to date"}
+  defp update_state(_status), do: {"quiet", "Not updated"}
 
-  defp waiting_line(%{work: :waiting, waiting: %{why: :quiet, text: text}}) when text != nil,
+  defp waiting_line(status) do
+    case Updater.stage(status) do
+      :ask -> "#{approval_name(status.waiting)} needs your approval."
+      :approved -> "It is approved and gets the build now."
+      :installing -> "Switching now. Ontic restarts."
+      _other -> updater_line(status)
+    end
+  end
+
+  defp updater_line(%{work: :checking}), do: "Looking for a newer build."
+
+  defp updater_line(%{agents: agents} = status) when is_integer(agents) and agents > 0,
+    do: quiet_line(status) <> "."
+
+  defp updater_line(%{work: :waiting, waiting: %{why: :quiet, text: text}}) when text != nil,
     do: text
 
-  defp waiting_line(%{work: :waiting}), do: "Ontic switches once it is quiet."
-  defp waiting_line(%{waiting: nil}), do: "Nothing"
-
-  defp waiting_line(%{waiting: %{why: :approval} = waiting}),
-    do: "#{approval_name(waiting)} needs your approval."
-
-  defp waiting_line(%{waiting: %{text: text}}), do: text || "The updater gave no reason."
+  defp updater_line(%{work: :waiting}), do: "Ontic switches once it is quiet."
+  defp updater_line(%{waiting: nil}), do: "Nothing"
+  defp updater_line(%{waiting: %{text: text}}), do: text || "The updater gave no reason."
 
   @doc "The build an approval is about, as a title names it."
   @spec approval_name(Updater.waiting()) :: String.t()
@@ -300,7 +427,8 @@ defmodule OnticWeb.UpdateComponents do
   @spec take(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
   def take(socket, params) do
     with action when action != nil <- Updater.action(params),
-         {:ok, socket} <- ask(socket, params["machine"], action) do
+         {:ok, status} <- ask(params["machine"], action) do
+      socket = if params["machine"], do: socket, else: assign(socket, :machine_update, status)
       put_flash(socket, :info, done(action))
     else
       nil -> socket
@@ -308,13 +436,23 @@ defmodule OnticWeb.UpdateComponents do
     end
   end
 
-  defp ask(socket, nil, action) do
-    with {:ok, status} <- Machine.run(action), do: {:ok, assign(socket, :machine_update, status)}
-  end
+  # What a machine answers whose Ontic still ties an approval to one commit.
+  @older_refusal "Another build waits now. Read its changes first."
 
-  # Its next snapshot brings what changed.
-  defp ask(socket, machine, action) do
-    with {:ok, _status} <- Remote.operate_update(machine, action), do: {:ok, socket}
+  @doc "Asks the updater of the linked `machine`, or of this one with nil."
+  @spec ask(String.t() | nil, Updater.action()) :: {:ok, Updater.status()} | {:error, term()}
+  def ask(nil, action), do: Machine.run(action)
+
+  def ask(machine, action) do
+    case Remote.operate_update(machine, action) do
+      # A look there brings the build that waits now to this page, for the next tap.
+      {:error, {:refused, @older_refusal}} = refused ->
+        _ = Remote.operate_update(machine, :check)
+        refused
+
+      answer ->
+        answer
+    end
   end
 
   @doc "What the flash says once the updater took an action."
@@ -329,8 +467,6 @@ defmodule OnticWeb.UpdateComponents do
 
   @doc "Why the updater did not take an action, and what comes next."
   @spec problem(term()) :: String.t()
-  def problem(:changed), do: "Another build waits now. Read its changes first."
-
   def problem({:refused, text}), do: text
   def problem(:updating), do: "That machine's Ontic is too old for this."
 

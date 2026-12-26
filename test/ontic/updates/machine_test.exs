@@ -54,13 +54,75 @@ defmodule Ontic.Updates.MachineTest do
     assert {:error, "ontic-ship: there is no release to go back to"} = Machine.run(:back)
   end
 
-  test "an approval holds only for the commit that waits now" do
+  test "an approval goes to the updater with the build they read, and is followed until it runs" do
     dir = UpdaterStub.install!(UpdaterStub.approval())
-    assert {:error, :changed} = Machine.run({:approve, String.duplicate("d", 40)})
-    assert UpdaterStub.asked(dir) == []
+    # A newer build took the place of the one they read. The updater compares the files.
+    read = String.duplicate("d", 40)
+    UpdaterStub.says!(dir, "approve", Map.put(UpdaterStub.approval(), :work, "waiting"))
+    assert {:ok, status} = Machine.run({:approve, read})
+    assert Updater.stage(status) == :approved
+    assert status.asked.commit == read
+    assert UpdaterStub.asked(dir) == ["approve " <> read]
+
+    UpdaterStub.says!(dir, "status", UpdaterStub.quiet())
+    assert {:ok, status} = Machine.run({:approve, read})
+    assert {Updater.stage(status), status.agents} == {:quiet, 0}
+    assert Updater.next(status) == "0.2.52"
+
+    UpdaterStub.says!(dir, "restart", UpdaterStub.quiet())
+    assert {:ok, status} = Machine.run(:restart)
+    assert Updater.stage(status) == :installing
+    assert UpdaterStub.asked(dir) == ["approve " <> read, "restart"]
+
+    # The server that comes up after the restart still knows it.
+    UpdaterStub.says!(dir, "status", UpdaterStub.installed())
+    next = start_supervised!({Machine, name: nil, background: true, callers: [self()]}, id: :next)
+    Ontic.TestEnv.put(:updates_machine, next)
+    assert eventually(fn -> Machine.status() != nil end)
+    assert Updater.stage(Machine.status()) == :runs
+
+    UpdaterStub.says!(dir, "status", UpdaterStub.installed(-3600))
+
+    File.write!(
+      Path.join(dir, "asked.json"),
+      Jason.encode!(%{status.asked | at: DateTime.add(DateTime.utc_now(), -3600)})
+    )
+
+    old = start_supervised!({Machine, name: nil, background: true, callers: [self()]}, id: :old)
+    Ontic.TestEnv.put(:updates_machine, old)
+    assert eventually(fn -> Machine.status() != nil end)
+    assert Machine.status().asked == nil
+  end
+
+  test "a build that changes the files again asks again, and one that fails ends the approval" do
+    dir = UpdaterStub.install!(UpdaterStub.approval())
     UpdaterStub.says!(dir, "approve", %{work: "waiting"})
-    assert {:ok, %{waiting: nil}} = Machine.run({:approve, UpdaterStub.commit()})
-    assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()]
+    assert {:ok, _} = Machine.run({:approve, UpdaterStub.commit()})
+
+    UpdaterStub.says!(
+      dir,
+      "pause",
+      put_in(UpdaterStub.approval().waiting.commit, String.duplicate("e", 40))
+    )
+
+    assert {:ok, status} = Machine.run({:pause, 1})
+    assert Updater.stage(status) == :ask
+    assert status.asked.again
+
+    UpdaterStub.says!(
+      dir,
+      "approve",
+      put_in(UpdaterStub.failure().last.at, "2999-01-01T00:00:00Z")
+    )
+
+    assert {:ok, %{asked: nil}} = Machine.run({:approve, String.duplicate("e", 40)})
+  end
+
+  test "an approval that the updater refuses changes nothing, and the page gets what it says now" do
+    dir = UpdaterStub.install!(UpdaterStub.approval())
+    UpdaterStub.refuses!(dir, "That already runs.")
+    assert {:error, "That already runs."} = Machine.run({:approve, UpdaterStub.commit()})
+    assert Updater.stage(Machine.status()) == :ask
   end
 
   @tag spec: "ontic.attention.machine_updates"
@@ -71,9 +133,14 @@ defmodule Ontic.Updates.MachineTest do
     kinds = fn -> for row <- Attention.state().rows, do: row.kind end
     assert :update_approval in kinds.() and :update_failed in kinds.()
 
-    UpdaterStub.says!(dir, "approve", UpdaterStub.failure())
+    assert Attention.state().count == length(kinds.())
+
+    # Approved, the row stays to say how it goes, and waits on nobody.
+    UpdaterStub.says!(dir, "approve", Map.merge(UpdaterStub.failure(), %{work: "waiting"}))
     assert {:ok, _} = Machine.run({:approve, UpdaterStub.commit()})
-    refute :update_approval in kinds.()
+    assert :update_approval in kinds.()
+    assert Attention.state().count == length(kinds.()) - 1
+    refute :update_approval in for(row <- Attention.state(fleet: false).rows, do: row.kind)
 
     row = Enum.find(Attention.state().rows, &(&1.kind == :update_failed))
     assert row.data.update.last.text =~ "0.2.50 runs again"

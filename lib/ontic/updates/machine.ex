@@ -8,11 +8,16 @@ defmodule Ontic.Updates.Machine do
   `{:machine_update, status}`. `status/0` is nil on a machine without an
   updater, where `Ontic.Updates` does the work.
 
+  It also keeps the owner's last approval (`asked`), in a file so that it outlives
+  the restart it leads to. So a page can say what became of a tap until the new
+  build has run for a few minutes.
+
   `run/1` is for the owner's own taps. No tool and no agent route calls it.
   """
   use GenServer
 
   alias Ontic.Attention
+  alias Ontic.Ops.Quiet
   alias Ontic.Updates.Updater
 
   @idle to_timeout(minute: 1)
@@ -35,23 +40,37 @@ defmodule Ontic.Updates.Machine do
   def watch, do: GenServer.call(server(), :watch)
 
   @doc """
-  Asks the updater for `action` and answers once it took it. An approval holds
-  only for the commit that waits at this moment.
+  Asks the updater for `action` and answers once it took it.
+
+  An approval names the build the owner read. The updater compares its release
+  files with those of the build that waits now: a newer build with the same files
+  goes in, and one that changed them again asks again. An approval of something
+  that no longer asks changes nothing.
   """
   @spec run(Updater.action()) :: {:ok, Updater.status()} | {:error, term()}
   def run(action) do
-    with {:ok, status} <- Updater.status(),
-         :ok <- still_waits(action, status),
-         :ok <- Updater.run(action),
-         {:ok, status} <- Updater.status() do
-      :ok = GenServer.call(server(), {:put, status})
-      {:ok, status}
+    with {:ok, before} <- Updater.status() do
+      if match?({:approve, _}, action) and not asks?(before) do
+        put_status(before, nil)
+      else
+        case Updater.run(action) do
+          :ok -> with {:ok, status} <- Updater.status(), do: put_status(status, {action, before})
+          error -> with {:ok, _status} <- put_status(before, nil), do: error
+        end
+      end
     end
   end
 
-  defp still_waits({:approve, commit}, %{waiting: %{why: :approval, commit: commit}}), do: :ok
-  defp still_waits({:approve, _commit}, _status), do: {:error, :changed}
-  defp still_waits(_action, _status), do: :ok
+  defp asks?(status), do: match?(%{why: :approval}, status.waiting)
+
+  defp put_status(status, taken),
+    do: {:ok, GenServer.call(server(), {:put, count_agents(status), taken})}
+
+  defp count_agents(%{work: work, waiting: waiting} = status) do
+    if work == :waiting or match?(%{why: :quiet}, waiting),
+      do: %{status | agents: Quiet.report().agents},
+      else: status
+  end
 
   @impl GenServer
   def init(opts) do
@@ -66,15 +85,19 @@ defmodule Ontic.Updates.Machine do
        viewers: MapSet.new(),
        task: nil,
        timer: nil,
-       looked: now()
+       looked: now(),
+       asked: read_asked()
      }}
   end
 
   @impl GenServer
   def handle_call(:status, _from, state), do: {:reply, state.status, state}
 
-  def handle_call({:put, status}, _from, state),
-    do: {:reply, :ok, state |> put(status) |> later()}
+  def handle_call({:put, status, taken}, _from, state) do
+    # An answer still on its way is older than this one.
+    state = %{state | asked: take(state.asked, taken), task: nil} |> put(status) |> later()
+    {:reply, state.status, state}
+  end
 
   def handle_call(:watch, {pid, _tag}, state) do
     if state.status && MapSet.size(state.viewers) == 0, do: send(self(), :ask)
@@ -88,7 +111,7 @@ defmodule Ontic.Updates.Machine do
     task =
       Task.Supervisor.async_nolink(Ontic.Updates.Tasks, fn ->
         if look?, do: Updater.run(:check)
-        Updater.status()
+        with {:ok, status} <- Updater.status(), do: {:ok, count_agents(status)}
       end)
 
     {:noreply, %{state | task: task.ref, looked: if(look?, do: now(), else: state.looked)}}
@@ -124,22 +147,55 @@ defmodule Ontic.Updates.Machine do
 
   defp pace(%{status: nil}), do: @idle
   defp pace(%{status: %{work: work}}) when work != nil, do: @busy
+  defp pace(%{asked: asked}) when asked != nil, do: @watched
   defp pace(%{viewers: viewers}), do: if(MapSet.size(viewers) > 0, do: @watched, else: @idle)
 
-  defp put(%{status: status} = state, status), do: state
-
   defp put(state, status) do
-    Phoenix.PubSub.broadcast(Ontic.PubSub, state.topic, {:machine_update, status})
-    if needs_owner(status) != needs_owner(state.status), do: Attention.broadcast()
-    %{state | status: status}
+    asked = Updater.follow(state.asked, status, DateTime.utc_now())
+    if asked != (state.status && state.status.asked), do: write_asked(asked)
+    state = %{state | asked: asked}
+    status = %{status | asked: asked}
+
+    if status == state.status do
+      state
+    else
+      Phoenix.PubSub.broadcast(Ontic.PubSub, state.topic, {:machine_update, status})
+      if on_home(status) != on_home(state.status), do: Attention.broadcast()
+      %{state | status: status}
+    end
   end
 
-  defp needs_owner(nil), do: nil
+  defp on_home(nil), do: nil
 
-  defp needs_owner(status) do
-    {match?(%{why: :approval}, status.waiting) && status.waiting.commit,
+  defp on_home(status) do
+    {status.waiting, status.asked, Updater.stage(status), status.agents,
      match?(%{ok: false}, status.last) && status.last.at}
   end
+
+  ## The owner's last approval
+
+  defp take(_asked, {{:approve, commit}, before}), do: Updater.approval(commit, before)
+
+  defp take(%{} = asked, {:restart, _before}), do: %{asked | hurry: true}
+  defp take(_asked, {:back, _before}), do: nil
+  defp take(asked, _other), do: asked
+
+  defp asked_file,
+    do:
+      Ontic.Env.get(:updates_asked_file) ||
+        Path.join(Ontic.Paths.state_dir(), "update-asked.json")
+
+  defp read_asked do
+    with {:ok, text} <- File.read(asked_file()),
+         {:ok, json} <- Jason.decode(text) do
+      Updater.asked(json)
+    else
+      _nothing -> nil
+    end
+  end
+
+  defp write_asked(nil), do: File.rm(asked_file())
+  defp write_asked(asked), do: File.write(asked_file(), Jason.encode!(asked))
 
   defp now, do: System.monotonic_time(:millisecond)
 end

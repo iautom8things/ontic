@@ -26,6 +26,7 @@ defmodule Ontic.UpdaterStub do
     File.chmod!(program, 0o755)
     says!(dir, "status", status)
     Ontic.TestEnv.put(:updater, program)
+    Ontic.TestEnv.put(:updates_asked_file, Path.join(dir, "asked.json"))
 
     server =
       ExUnit.Callbacks.start_supervised!(
@@ -59,6 +60,24 @@ defmodule Ontic.UpdaterStub do
         files: ["bin/ontic-fetch", "packaging/build.py"],
         compare: "https://github.com/iautom8things/ontic/compare/b...a"
       }
+    }
+  end
+
+  @doc "What it says while an approved build waits for the agents to pause."
+  def quiet do
+    %{
+      work: "waiting",
+      waiting: %{why: "quiet", text: "0.2.52 waits until Ontic is quiet: 2 sessions still busy."}
+    }
+  end
+
+  @doc "What it says once the build of `commit/0` runs, `seconds` after now."
+  def installed(seconds \\ 0) do
+    at = DateTime.utc_now(:second) |> DateTime.add(seconds) |> DateTime.to_iso8601()
+
+    %{
+      runs: %{version: "0.2.52", commit: @commit},
+      last: %{ok: true, at: at, text: "Ontic runs 0.2.52."}
     }
   end
 

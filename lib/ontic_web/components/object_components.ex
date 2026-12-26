@@ -29,7 +29,7 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.Bw.Store
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.Remote
-  alias Ontic.Attention.{Commands, Row}
+  alias Ontic.Attention.{Commands, Row, Updates}
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.Fact
   alias OnticWeb.Components.CommandComponents
@@ -3847,28 +3847,59 @@ defmodule OnticWeb.ObjectComponents do
   end
 
   def home_object(%{row: %Row{kind: :update_approval, data: data}} = assigns) do
-    assigns = assign(assigns, id: "object-" <> assigns.row.id, waiting: data.update.waiting)
+    %{machines: machines, commit: commit} = data
+    asking = Enum.filter(machines, &Updates.asks?/1)
+    sending? = assigns.decision == :sending
+    problems = if is_map(assigns.decision), do: assigns.decision, else: %{}
+    alone? = match?([%{peer: nil, status: %{asked: nil}}], machines)
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        asking?: asking != [],
+        commit: commit,
+        machines: machines,
+        # This machine alone needs no name before the tap.
+        steps?: not alone? or problems != %{},
+        problems: problems,
+        sending?: sending?,
+        off?: sending? or Enum.all?(asking, & &1.down)
+      )
 
     ~H"""
-    <.object_card id={@id} raised data-kind={@row.kind}>
+    <.object_card id={@id} raised={@row.data.waits?} data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
       <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
       <:lamp>
-        <.lamp kind="turn">Your call</.lamp>
+        <.lamp :if={@row.data.waits?} kind="turn">Your call</.lamp>
       </:lamp>
       <:body>
-        <UpdateComponents.changed_files id={@id <> "-files"} waiting={@waiting} />
+        <UpdateComponents.changed_files
+          :if={@asking?}
+          id={@id <> "-files"}
+          waiting={@row.data}
+        />
+        <UpdateComponents.machine_steps
+          :if={@steps?}
+          id={@id <> "-steps"}
+          row={@row.id}
+          machines={@machines}
+          problems={@problems}
+          sending={@sending?}
+        />
       </:body>
       <:actions
+        :if={@asking?}
         id={@id <> "-approve"}
         type="button"
         intent={:primary}
         phx-click="att_approve"
         phx-value-row={@row.id}
+        phx-value-commit={@commit}
         phx-disable-with="Approving"
-        disabled={@down}
+        disabled={@off?}
       >
-        Approve
+        {if @sending?, do: "Approving", else: "Approve"}
       </:actions>
       <:actions id={@id <> "-machines"} intent={:tertiary} navigate="/instances">
         Open machines

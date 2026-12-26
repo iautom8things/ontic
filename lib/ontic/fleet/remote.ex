@@ -1350,22 +1350,34 @@ defmodule Ontic.Fleet.Remote do
   (ontic.web.shell.req.linked_updates), or nil from a machine without one.
   """
   @spec updates(map()) :: Updater.status() | nil
-  def updates(%{enabled: true, snapshot: %{"updates" => updates}}) do
+  def updates(%{enabled: true, snapshot: %{"updates" => updates}} = peer) do
     case Updater.parse(updates) do
-      {:ok, status} -> status
+      {:ok, status} when is_map_key(updates, "asked") -> status
+      {:ok, status} -> %{status | asked: approved_there(peer[:approved_update], status)}
       {:error, _unreadable} -> nil
     end
   end
 
   def updates(_peer), do: nil
 
+  # A machine on an older Ontic does not keep the approval, so the one that sent it
+  # does. Its updater begins within seconds of the tap.
+  defp approved_there(nil, _status), do: nil
+
+  defp approved_there(asked, status) do
+    now = DateTime.utc_now()
+    Updater.follow(%{asked | begun: DateTime.diff(now, asked.at) > 10}, status, now)
+  end
+
   @update_ms to_timeout(second: 15)
 
   @doc """
   Asks the updater of the peer `instance` for one of the owner's actions, as
-  `POST /peer/v1/operator/updates`, never retried.
+  `POST /peer/v1/operator/updates`, never retried. Its answer takes the place of
+  what its last snapshot said, so a page shows at once what a tap did.
   """
-  @spec operate_update(String.t(), Updater.action()) :: {:ok, map()} | {:error, term()}
+  @spec operate_update(String.t(), Updater.action()) ::
+          {:ok, Updater.status()} | {:error, term()}
   def operate_update(instance, action) do
     body =
       case action do
@@ -1374,12 +1386,30 @@ defmodule Ontic.Fleet.Remote do
         word -> %{ask: word}
       end
 
-    with {:ok, req} <- Peer.rpc(instance) do
-      req
-      |> Req.post(url: "/peer/v1/operator/updates", json: body, receive_timeout: @update_ms)
-      |> answer()
+    with {:ok, req} <- Peer.rpc(instance),
+         {:ok, answer} <-
+           req
+           |> Req.post(url: "/peer/v1/operator/updates", json: body, receive_timeout: @update_ms)
+           |> answer(),
+         {:ok, status} <- Updater.parse(answer) do
+      Store.update(instance, fn peer ->
+        peer
+        |> keep_approval(action, updates(peer))
+        |> Map.update(:snapshot, nil, &(&1 && Map.put(&1, "updates", answer)))
+      end)
+
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, instance, :snapshot})
+      {:ok, status}
+    else
+      {:error, :unreadable} -> {:error, {:refused, "It answered in a way Ontic could not read."}}
+      error -> error
     end
   end
+
+  defp keep_approval(peer, {:approve, commit}, %{waiting: %{why: :approval}} = before),
+    do: Map.put(peer, :approved_update, Updater.approval(commit, before))
+
+  defp keep_approval(peer, _action, _before), do: peer
 
   @thread_actions %{
     send: "send",
