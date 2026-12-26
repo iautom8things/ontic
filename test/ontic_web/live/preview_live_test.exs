@@ -48,7 +48,7 @@ defmodule OnticWeb.PreviewLiveTest do
     made!(project, feat)
     {:ok, thread} = Threads.create_in_worktree(project, feat, %{title: "Login fix"}, by: :owner)
 
-    %{conn: %{conn | host: "localhost"}, thread: thread, feat: feat, script: script}
+    %{conn: %{conn | host: "localhost"}, thread: thread, repo: repo, feat: feat, script: script}
   end
 
   @tag spec: "ontic.worktrees.preview"
@@ -131,11 +131,30 @@ defmodule OnticWeb.PreviewLiveTest do
   end
 
   @tag spec: "ontic.worktrees.preview"
+  test "a seventh offers to stop the one idle longest and starts in its place", ctx do
+    for slot <- 1..6 do
+      path = linked!(ctx.repo, "app-#{slot}", "ref: refs/heads/p#{slot}")
+      log = Path.join([ctx.repo, ".git/worktrees/app-#{slot}/preview.log"])
+      File.write!(log, "GET /\n")
+      File.touch!(log, if(slot == 4, do: 1_000, else: 2_000))
+      Host.put(%{slot: slot, path: path, state: :ready})
+    end
+
+    {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}/preview")
+    refute has_element?(view, "#preview-starting")
+    assert has_element?(view, "#preview-full [data-worktree=app-4]")
+    assert length(Host.list()) == 6
+
+    view |> element("#preview-replace", "Stop it and start this one") |> render_click()
+    refute Enum.any?(Host.list(), &(Path.basename(&1.path) == "app-4"))
+    refute has_element?(view, "#preview-full [data-worktree=app-4]")
+  end
+
+  @tag spec: "ontic.worktrees.preview"
   test "six run at a time, a failed one gives up its slot, and a worktree put away stops its own",
        ctx do
     for slot <- 1..6, do: Host.put(%{slot: slot, path: "/w/app-#{slot}", state: :ready})
-    assert {:error, message} = Previews.start(ctx.feat)
-    assert message =~ "app-3"
+    assert {:error, {:full, %{state: :ready}}} = Previews.start(ctx.feat)
 
     Host.put(%{slot: 3, path: "/w/app-3", state: :failed})
     # Another program can hold the port on the machine that runs this test.
