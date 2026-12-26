@@ -4,11 +4,11 @@ defmodule OnticWeb.ProjectLive.Acceptance do
   live component inside step 6, `#hs-acceptance`. No new route.
 
   `#acceptance` wraps the step's body in every state, so a link to
-  `#acceptance` lands on step 6 even while it waits. Until the questions
-  are saved it reads "Save your questions first.", and until the backfill
-  is done and its digest settled "Runs after the backfill and your
-  review." (ontic.handover.acceptance_waits). Then `#acceptance-runs`
-  holds one row per harness, `#run-claude`, `#run-codex`,
+  `#acceptance` lands on step 6 even while it waits. With no question
+  saved it reads "Save your questions first." With some, it says what
+  makes the result better, such as "Best once the backfill finishes and
+  you review its digest." (ontic.handover.acceptance_waits), and
+  `#acceptance-runs` holds one row per harness, `#run-claude`, `#run-codex`,
   `#run-antigravity` and `#run-grok`, each in one state for that harness's
   latest acceptance run: not run (with Run on <harness>, or the reason it
   cannot run yet), running ("Question k of N"), failed with its reason and
