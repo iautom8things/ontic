@@ -170,7 +170,7 @@ defmodule OnticWeb.RailInboxTest do
 
       Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
       fleet_read(view)
-      assert has_element?(view, "##{prefix}-machines-offline", "1 offline")
+      assert has_element?(view, "##{prefix}-machines-offline", "annex is offline")
       refute has_element?(view, "##{prefix} [id^='peer-thread-annex--']")
 
       Ontic.Fleet.Store.update("annex", &%{&1 | status: :online})
@@ -238,18 +238,113 @@ defmodule OnticWeb.RailInboxTest do
       text = fn selector -> doc |> LazyHTML.query(selector) |> LazyHTML.text() end
       found? = fn selector -> doc |> LazyHTML.query(selector) |> Enum.any?() end
 
-      assert text.("#m-#{here.name} [data-running]") =~ "2 run"
-      assert text.("#m-#{here.name} [data-load=warm]") =~ "9.0/10c"
+      assert text.("#m-#{here.name} [data-running]") =~ "2 working"
+      assert text.("#m-#{here.name} [data-running] .sr-only") == " working"
+      assert found?.("#m-#{here.name} [title='2 working']")
       refute found?.("#m-#{here.name} [data-blocked]")
-      refute found?.("#m-annex [data-load]")
+      assert text.("#m-annex [data-blocked]") =~ "1 waiting"
       assert found?.("#m-annex[aria-pressed=true]")
+      assert text.("#m-#{here.name}-load [data-load=warm]") =~ "0.90×"
+      assert text.("#m-annex-load [data-load=unknown]") =~ "–"
       assert found?.("#m-offline[href='/instances']")
-      assert text.("#m-offline") =~ "1 offline"
+      assert text.("#m-offline") =~ "depot is offline"
+    end
+
+    @tag spec: "ontic.web.shell.req.machine_strip"
+    test "the gauge runs from 0 to 2 times the cores, and its figure keeps going past that" do
+      for {load1, band, figure, width, spoken} <- [
+            {4.2, "calm", "0.42×", "21.0%", "0.42 times core count"},
+            {9.96, "warm", "0.99×", "49.8%", "0.99 times core count"},
+            {10.0, "hot", "1.00×", "50.0%", "1 times core count"},
+            {18.0, "hot", "1.80×", "90.0%", "1.8 times core count"},
+            {24.6, "hot", "2.46×", "100.0%", "2.46 times core count"}
+          ] do
+        doc = strip([], HostLoad.snapshot({load1, 1.0, 1.0}, 10))
+        gauge = LazyHTML.query(doc, "#m-#{Ontic.Instances.name()}-load")
+
+        assert gauge |> LazyHTML.query("[data-load=#{band}]") |> LazyHTML.text() =~ figure
+
+        assert LazyHTML.attribute(LazyHTML.query(gauge, "[data-fill]"), "style") == [
+                 "width: #{width}"
+               ]
+
+        assert Enum.count(LazyHTML.query(gauge, "[data-one]")) == 1
+
+        assert LazyHTML.attribute(gauge, "aria-label") ==
+                 ["Show #{Ontic.Instances.name()} load, #{spoken}"]
+      end
+
+      doc = strip([], HostLoad.snapshot(nil, 10))
+      assert Enum.empty?(LazyHTML.query(doc, "[data-gauge]"))
+
+      assert doc |> LazyHTML.query("[id$='-load']") |> LazyHTML.attribute("aria-label") ==
+               ["Show #{Ontic.Instances.name()} load, no reading"]
+    end
+
+    @tag spec: "ontic.web.shell.req.machine_strip"
+    test "a lone machine is no filter, and two out of reach fold into their count" do
+      name = Ontic.Instances.name()
+      doc = strip([peer("annex", :offline), peer("depot", :offline)], nil)
+      assert Enum.empty?(LazyHTML.query(doc, "button#m-#{name}"))
+      assert Enum.any?(LazyHTML.query(doc, "div#m-#{name}"))
+      assert Enum.any?(LazyHTML.query(doc, "button#m-#{name}-load"))
+
+      away = LazyHTML.query(doc, "#m-offline")
+      assert LazyHTML.text(away) =~ "2 offline"
+      assert LazyHTML.attribute(away, "title") == ["annex, depot"]
+
+      # A pick goes when its machine does, and when nothing is left to filter.
+      assert MachineStrip.keep("annex", [peer("annex", :online)]) == "annex"
+      assert MachineStrip.keep(name, [peer("annex", :online)]) == name
+      assert MachineStrip.keep("annex", [peer("annex", :offline), peer("depot", :online)]) == nil
+      assert MachineStrip.keep(name, [peer("annex", :offline)]) == nil
+    end
+
+    @tag spec: "ontic.web.shell.req.machine_strip"
+    test "the sheet reads the averages it was sent and what the agents do" do
+      name = Ontic.Instances.name()
+      load = HostLoad.snapshot({18.0, 12.5, nil}, 10)
+
+      machines =
+        MachineStrip.machines([row("w", :working, ref: "w")], [], [peer("annex", :online)], load)
+
+      doc =
+        (&MachineStrip.sheets/1)
+        |> render_component(id: "m", machines: machines)
+        |> LazyHTML.from_fragment()
+
+      sheet = LazyHTML.query(doc, "#m-#{name}-load-sheet[data-state=closed][role=dialog]")
+      text = sheet |> LazyHTML.text() |> String.replace(~r/\s+/, " ")
+
+      for words <- [
+            "1.80×",
+            "Load average",
+            "10 logical cores",
+            "1 minute 18.00",
+            "5 minutes 12.50"
+          ],
+          do: assert(text =~ words)
+
+      refute text =~ "15 minutes"
+      refute text =~ "CPU"
+      assert text =~ "1 working · 0 waiting · 0 stuck"
+
+      annex = doc |> LazyHTML.query("#m-annex-load-sheet") |> LazyHTML.text()
+      assert annex =~ "No load reading"
+      refute annex =~ "Load average"
+    end
+
+    defp strip(peers, load) do
+      (&MachineStrip.strip/1)
+      |> render_component(id: "m", machines: MachineStrip.machines([], [], peers, load))
+      |> LazyHTML.from_fragment()
     end
 
     @tag spec: "ontic.web.shell.req.machine_strip"
     test "a new load reaches the rail and /threads with no read of the rows", %{conn: conn} do
       ToolsHelpers.seed!()
+      FleetStub.use_stub!()
+      FleetStub.online!("annex", FleetStub.snapshot())
       name = Ontic.Instances.name()
 
       for {path, prefix} <- [{"/workers", "rail"}, {"/threads", "threads"}] do
@@ -257,10 +352,30 @@ defmodule OnticWeb.RailInboxTest do
         render_async(view)
         send(view.pid, {:host_load_changed, HostLoad.snapshot({12.5, 1.0, 1.0}, 10)})
         _ = render(view)
-        assert has_element?(view, "##{prefix}-machines-#{name} [data-load=hot]", "12.5/10c")
+        assert has_element?(view, "##{prefix}-machines-#{name}-load [data-load=hot]", "1.25×")
+        assert has_element?(view, "##{prefix}-machines-#{name}-load-sheet", "12.50")
+
+        # The gauge is a control of its own, which opens its sheet in the browser.
+        refute has_element?(view, "##{prefix}-machines-#{name} [data-load]")
+
+        assert has_element?(
+                 view,
+                 "##{prefix}-machines-#{name}-load[phx-click*='toggle_attr'][aria-controls='#{prefix}-machines-#{name}-load-sheet']"
+               )
 
         view |> element("##{prefix}-machines-#{name}") |> render_click()
         assert has_element?(view, "##{prefix}-machines-#{name}[aria-pressed=true]")
+
+        view |> element("##{prefix}-machines-annex") |> render_click()
+        assert has_element?(view, "##{prefix}-machines-annex[aria-pressed=true]")
+
+        # The filter goes with its machine and stays gone when it is back.
+        Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
+        fleet_read(view)
+        refute has_element?(view, "##{prefix}-machines [aria-pressed=true]")
+        Ontic.Fleet.Store.update("annex", &%{&1 | status: :online})
+        fleet_read(view)
+        refute has_element?(view, "##{prefix}-machines [aria-pressed=true]")
       end
     end
   end

@@ -164,6 +164,9 @@ defmodule Ontic.Look.Pairs do
            # text pairs above.
            {:non_text, "live-ink", "well"},
            {:non_text, "stuck-ink", "well"},
+           # The machine strip's load gauge: its fills on the track. Its tick
+           # stands past the track, where edge holds on every surface.
+           for(fg <- ~w(graphite ink stuck-ink), do: {:non_text, fg, "line-strong"}),
            # Floating fills, opaque.
            for(fill <- ~w(canvas shelf raised safe-ink), do: {:opaque, fill}),
            # Hue gaps.

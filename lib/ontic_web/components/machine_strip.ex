@@ -1,14 +1,20 @@
 defmodule OnticWeb.MachineStrip do
   @moduledoc """
   The machines that run the owner's agents (ontic.web.shell.req.machine_strip),
-  one line each under the rail's focus strip and at the top of /threads: the
-  machine's name, how many agents run, wait on the owner and are stuck there,
-  and its CPU load against its cores. A zero count draws nothing, and a machine
-  whose release sends no load draws none.
+  one line each under the rail's focus strip and at the top of /threads. A line
+  holds two controls side by side: the machine's name with how many agents
+  work, wait on the owner and are stuck there, and a gauge of its load against
+  its cores. A zero count draws nothing, and a machine whose release sends no
+  load draws a dash.
 
-  A tap on a machine keeps only its rows in the list, and a second tap brings
-  the rest back. Machines out of reach fold into one quiet "1 offline" that
-  opens /instances.
+  A tap on the name keeps only that machine's rows in the list, and a second
+  tap brings the rest back. A lone machine has nothing to filter, so its name is
+  plain text. A tap on the gauge opens `sheets/1`'s sheet with the load averages.
+  Machines out of reach fold into one quiet line that opens /instances.
+
+  The gauge runs from 0 to 2 times the core count with a tick at 1, on every
+  machine alike, so two bars compare at a glance. Load is the run queue against
+  the cores, never a CPU percentage, so it can pass 1.
 
   `machines/4` works the lines out from what the list already read, so the
   strip and the rows under it always agree and drawing it reads nothing.
@@ -70,10 +76,18 @@ defmodule OnticWeb.MachineStrip do
     }
   end
 
-  @doc "The machine picked, or nil once it is no longer online, so a filter never hides the way out of it."
+  @doc """
+  The machine picked, or nil once it is no longer online or is the only one
+  online, so a filter never hides the way out of it.
+  """
   @spec picked(String.t() | nil, t()) :: String.t() | nil
   def picked(nil, _machines), do: nil
+  def picked(_name, %{online: [_only]}), do: nil
   def picked(name, %{online: online}), do: if(Enum.any?(online, &(&1.name == name)), do: name)
+
+  @doc "`picked/2` against the peers alone, for a page to forget a pick when its machine leaves."
+  @spec keep(String.t() | nil, [map()]) :: String.t() | nil
+  def keep(name, peers), do: picked(name, machines([], [], peers, nil))
 
   attr :id, :string, required: true
   attr :machines, :map, required: true, doc: "machines/4's"
@@ -83,121 +97,285 @@ defmodule OnticWeb.MachineStrip do
 
   def strip(assigns) do
     ~H"""
-    <div id={@id} role="group" aria-label="Machines" class={["@container grid", @class]}>
-      <.button
-        :for={m <- @machines.online}
-        id={"#{@id}-#{m.name}"}
-        type="button"
-        intent={:tertiary}
-        size="xs"
-        pressed={@picked == m.name}
-        phx-click="pick_machine"
-        phx-value-name={m.name}
-        phx-target={@target}
-        data-machine={m.name}
-        class="group/machine w-full justify-start gap-2 px-2 font-regular!"
-      >
-        <.icon
-          name={if(@picked == m.name, do: "hero-x-mark-micro", else: "hero-server-stack-micro")}
-          class={["size-3.5 shrink-0", @picked != m.name && "text-icon"]}
-        />
-        <span class={[
-          "min-w-0 shrink truncate font-mono text-caption",
-          @picked != m.name && "text-ink"
-        ]}>
-          {m.name}
-        </span>
-        <.signals machine={m} lit?={@picked == m.name} />
-        <.load :if={m.load && m.load.load1} load={m.load} lit?={@picked == m.name} />
-      </.button>
+    <div id={@id} role="group" aria-label="Machines" class={["grid", @class]}>
+      <div :for={m <- @machines.online} class="flex min-w-0" data-machine={m.name}>
+        <div
+          :if={length(@machines.online) == 1}
+          id={"#{@id}-#{m.name}"}
+          class="flex h-7 min-w-0 flex-1 items-center gap-2 border border-transparent px-2 max-desk:h-11"
+        >
+          <.identity machine={m} />
+        </div>
+        <.button
+          :if={length(@machines.online) > 1}
+          id={"#{@id}-#{m.name}"}
+          type="button"
+          intent={:tertiary}
+          size="xs"
+          pressed={@picked == m.name}
+          phx-click="pick_machine"
+          phx-value-name={m.name}
+          phx-target={@target}
+          class="h-7 min-w-0 flex-1 justify-start gap-2 px-2! font-regular! max-desk:h-11"
+        >
+          <.identity machine={m} lit?={@picked == m.name} />
+        </.button>
+        <.gauge_button id={"#{@id}-#{m.name}-load"} machine={m} />
+      </div>
       <.button
         :if={@machines.offline != []}
         id={"#{@id}-offline"}
         navigate="/instances"
         intent={:tertiary}
         size="xs"
-        class="w-full justify-start gap-2 px-2 text-caption! font-regular!"
+        class="w-full min-w-0 justify-start gap-2 px-2! text-caption! font-regular!"
         title={Enum.join(@machines.offline, ", ")}
       >
         <.icon name="hero-signal-slash-micro" class="size-3.5 shrink-0 text-icon" />
-        <span class="text-graphite">{length(@machines.offline)} offline</span>
+        <span class="min-w-0 truncate text-graphite">{away(@machines.offline)}</span>
       </.button>
     </div>
     """
   end
 
+  defp away([name]), do: "#{name} is offline"
+  defp away(names), do: "#{length(names)} offline"
+
   attr :machine, :map, required: true
-  attr :lit?, :boolean, required: true
+  attr :lit?, :boolean, default: false
 
-  # Each count has a shape of its own, so none rests on its color. With all
-  # three on one line the words give way to screen readers.
-  defp signals(assigns) do
-    m = assigns.machine
-    shown = Enum.count([m.running, m.blocked, m.stuck], &(&1 > 0))
-    assigns = assign(assigns, word: if(shown > 2, do: "@max-sm:sr-only"))
-
+  # Each count keeps a slot of its own, so the shapes line up down the strip
+  # and a zero moves nothing.
+  defp identity(assigns) do
     ~H"""
-    <span class={[
-      "flex min-w-0 flex-1 items-center justify-end gap-2 overflow-hidden text-caption tabular-nums",
-      !@lit? && "text-ink-2"
-    ]}>
-      <span :if={@machine.running > 0} class="flex shrink-0 items-center gap-1" data-running>
-        <i
-          aria-hidden="true"
-          class={["size-1.75 rounded-round", if(@lit?, do: "bg-current", else: "bg-live")]}
-        >
-        </i>
-        <span>{@machine.running}<span class={@word}> run</span></span>
+    <.icon
+      name={if(@lit?, do: "hero-x-mark-micro", else: "hero-server-stack-micro")}
+      class={["size-3.5 shrink-0", !@lit? && "text-icon"]}
+    />
+    <span
+      class={["min-w-0 flex-1 truncate text-start font-mono text-caption", !@lit? && "text-ink"]}
+      title={@machine.name}
+    >
+      {@machine.name}
+    </span>
+    <span class={["flex shrink-0 text-caption tabular-nums", !@lit? && "text-ink-2"]}>
+      <span :for={{kind, word} <- signals()} class="flex w-6.5 items-center">
+        <.signal :if={@machine[kind] > 0} kind={kind} count={@machine[kind]} word={word} lit?={@lit?} />
       </span>
-      <span :if={@machine.blocked > 0} class="flex shrink-0 items-center gap-1" data-blocked>
-        <i
-          aria-hidden="true"
-          class={[
-            "size-2 rotate-45 rounded-2xs border-[1.5px]",
-            if(@lit?, do: "border-current", else: "border-turn-ink")
-          ]}
-        >
-        </i>
-        <span>{@machine.blocked}<span class={@word}> blocked</span></span>
+    </span>
+    """
+  end
+
+  defp signals, do: [running: "working", blocked: "waiting", stuck: "stuck"]
+
+  attr :kind, :atom, required: true
+  attr :count, :integer, required: true
+  attr :word, :string, required: true
+  attr :lit?, :boolean, default: false, doc: "draws the shape in the text's own color"
+
+  attr :spell?, :boolean,
+    default: false,
+    doc: "shows the word, which the strip leaves to screen readers"
+
+  # Each count has a shape of its own, so none rests on its color.
+  defp signal(assigns) do
+    ~H"""
+    <span
+      class={["flex items-center gap-1", @count == 0 && "text-graphite"]}
+      title={"#{@count} #{@word}"}
+      data-running={@kind == :running}
+      data-blocked={@kind == :blocked}
+      data-stuck={@kind == :stuck}
+    >
+      <i
+        :if={@kind == :running}
+        aria-hidden="true"
+        class={["size-1.75 shrink-0 rounded-round", if(@lit?, do: "bg-current", else: "bg-live")]}
+      >
+      </i>
+      <i
+        :if={@kind == :blocked}
+        aria-hidden="true"
+        class={[
+          "size-2 shrink-0 rotate-45 rounded-2xs border-[1.5px]",
+          if(@lit?, do: "border-current", else: "border-turn-ink")
+        ]}
+      >
+      </i>
+      <.icon
+        :if={@kind == :stuck}
+        name="hero-exclamation-circle-micro"
+        class={["size-3 shrink-0", !@lit? && "text-stuck-ink"]}
+      />
+      <span>{@count}<span class={!@spell? && "sr-only"}>{" " <> @word}</span></span>
+    </span>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :machine, :map, required: true
+
+  # One fixed width, so a new reading never moves the counts.
+  defp gauge_button(assigns) do
+    ~H"""
+    <.button
+      id={@id}
+      type="button"
+      intent={:tertiary}
+      size="xs"
+      phx-click={JS.toggle_attribute({"data-state", "open", "closed"}, to: "##{@id}-sheet")}
+      aria-haspopup="dialog"
+      aria-controls={@id <> "-sheet"}
+      aria-expanded="false"
+      aria-label={"Show #{@machine.name} load, #{spoken(@machine.load)}"}
+      class="h-7 w-16 shrink-0 flex-col items-stretch justify-center gap-0.75 px-1.75! text-caption! leading-none! aria-expanded:bg-hover max-desk:h-11 max-desk:w-20 max-desk:gap-1.5"
+    >
+      <span class="flex items-center justify-between">
+        <.figure load={@machine.load} />
+        <.icon name="hero-chevron-down-micro" class="size-3 shrink-0 text-icon" />
       </span>
-      <span :if={@machine.stuck > 0} class="flex shrink-0 items-center gap-1" data-stuck>
-        <.icon
-          name="hero-exclamation-circle-micro"
-          class={["size-3", !@lit? && "text-stuck-ink"]}
-        />
-        <span>{@machine.stuck}<span class={@word}> stuck</span></span>
-      </span>
+      <.gauge :if={known?(@machine.load)} load={@machine.load} class="h-1 w-12 max-desk:w-16" />
+    </.button>
+    """
+  end
+
+  attr :load, :map, required: true
+  attr :class, :any, default: nil
+
+  defp figure(assigns) do
+    ~H"""
+    <span
+      class={[
+        "tabular-nums",
+        tone(@load),
+        if(@load && @load.band in [:warm, :hot], do: "font-semibold", else: "font-regular"),
+        @class
+      ]}
+      data-load={if(@load, do: @load.band, else: :unknown)}
+    >
+      {if(known?(@load), do: times(@load) <> "×", else: "–")}
     </span>
     """
   end
 
   attr :load, :map, required: true
-  attr :lit?, :boolean, required: true
+  attr :class, :any, default: nil
 
-  # The load holds one width, so a new reading never moves the counts.
-  defp load(assigns) do
+  # The figure beside it says the reading, so screen readers skip the drawing.
+  defp gauge(assigns) do
     ~H"""
-    <span
-      class={[
-        "min-w-13 shrink-0 text-right font-mono text-caption tabular-nums",
-        !@lit? && tone(@load.band),
-        @load.band in [:warm, :hot] && "font-semibold"
-      ]}
-      data-load={@load.band}
-      title={"CPU load #{one(@load.load1)} on #{@load.cores} cores"}
-    >
-      <span class="sr-only">CPU load </span>{one(@load.load1)}/{@load.cores}c<span
-        :if={@load.band == :hot}
-        class="sr-only"
-      >, over capacity</span>
+    <span aria-hidden="true" class={["relative block rounded-full bg-line-strong", @class]} data-gauge>
+      <span
+        class={["absolute inset-y-0 left-0 rounded-full", fill(@load.band)]}
+        style={"width: #{min(Float.round(@load.ratio * 50, 1), 100.0)}%"}
+        data-fill
+      >
+      </span>
+      <span class="absolute -inset-y-0.5 left-1/2 w-0.5 -translate-x-1/2 bg-edge" data-one></span>
     </span>
     """
   end
 
-  defp tone(:hot), do: "text-stuck-ink"
-  defp tone(:warm), do: "text-ink"
+  attr :id, :string, required: true, doc: "the strip's"
+  attr :machines, :map, required: true, doc: "machines/4's"
+
+  @doc """
+  The sheet each gauge opens, held by the browser so it shows on the tap. It
+  stands apart from the strip: at the end of the rail and of /threads.
+  """
+  def sheets(assigns) do
+    ~H"""
+    <.sheet
+      :for={m <- @machines.online}
+      id={"#{@id}-#{m.name}-load-sheet"}
+      trigger={"##{@id}-#{m.name}-load"}
+      anchor={"##{@id}-#{m.name}-load"}
+      follow
+      align={:start}
+      width={:panel}
+      role="dialog"
+      aria-labelledby={"#{@id}-#{m.name}-load-title"}
+    >
+      <div class="flex items-baseline justify-between gap-3">
+        <h2
+          id={"#{@id}-#{m.name}-load-title"}
+          class="min-w-0 font-mono text-body font-semibold break-words text-ink"
+        >
+          {m.name}<span class="sr-only"> load</span>
+        </h2>
+        <.figure load={m.load} class="shrink-0 text-lead" />
+      </div>
+      <div :if={known?(m.load)} aria-hidden="true" class="grid gap-1.5">
+        <.gauge load={m.load} class="h-2" />
+        <div class="relative flex justify-between text-caption text-graphite tabular-nums">
+          <span>0</span>
+          <span class="absolute left-1/2 -translate-x-1/2">1×</span>
+          <span>2×</span>
+        </div>
+      </div>
+      <div :if={known?(m.load)} class="grid gap-2">
+        <div class="flex items-baseline justify-between gap-3">
+          <h3 class="text-meta font-semibold text-ink">Load average</h3>
+          <span class="text-meta text-graphite tabular-nums">{cores(m.load.cores)}</span>
+        </div>
+        <dl class="grid gap-1 text-meta">
+          <div :for={{span, load} <- averages(m.load)} class="flex justify-between gap-3">
+            <dt class="text-graphite">{span}</dt>
+            <dd class="text-ink tabular-nums">{decimals(load)}</dd>
+          </div>
+        </dl>
+      </div>
+      <p :if={not known?(m.load)} class="text-meta text-graphite">
+        No load reading from this machine.
+      </p>
+      <div
+        class="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line pt-3 text-meta text-ink-2 tabular-nums"
+        data-agents
+      >
+        <%= for {{kind, word}, i} <- Enum.with_index(signals()) do %>
+          <span :if={i > 0} aria-hidden="true" class="text-graphite">·</span>
+          <.signal kind={kind} count={m[kind]} word={word} lit?={m[kind] == 0} spell? />
+        <% end %>
+      </div>
+    </.sheet>
+    """
+  end
+
+  # An older release may leave out the longer averages.
+  defp averages(load) do
+    for {span, value} <- [
+          {"1 minute", load.load1},
+          {"5 minutes", load.load5},
+          {"15 minutes", load.load15}
+        ],
+        value,
+        do: {span, value}
+  end
+
+  defp cores(1), do: "1 logical core"
+  defp cores(n), do: "#{n} logical cores"
+
+  defp known?(load), do: load != nil and load.load1 != nil
+
+  defp tone(%{band: :hot}), do: "text-stuck-ink"
+  defp tone(%{band: :warm}), do: "text-ink"
   defp tone(_calm), do: "text-graphite"
 
-  defp one(load) when load >= 100, do: Integer.to_string(round(load))
-  defp one(load), do: :erlang.float_to_binary(load / 1, decimals: 1)
+  defp fill(:hot), do: "bg-stuck-ink"
+  defp fill(:warm), do: "bg-ink"
+  defp fill(_calm), do: "bg-graphite"
+
+  # Cut, not rounded: 0.996 reads 0.99 in the warm band, never 1.00.
+  defp times(%{ratio: ratio}), do: decimals(trunc(Float.round(ratio * 100, 6)) / 100)
+
+  defp spoken(load) do
+    if known?(load) do
+      figure = load |> times() |> String.trim_trailing("0") |> String.trim_trailing(".")
+      "#{figure} times core count"
+    else
+      "no reading"
+    end
+  end
+
+  defp decimals(n), do: :erlang.float_to_binary(n, decimals: 2)
 end
