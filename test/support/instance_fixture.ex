@@ -32,12 +32,14 @@ defmodule Ontic.InstanceFixture do
       |> Map.merge(overrides)
 
     previous = Map.new(env, fn {name, _} -> {name, System.get_env(name)} end)
+    host_file = Application.get_env(:ontic, :host_file, %{})
 
     try do
       apply_env(env)
       Config.Reader.read!("config/runtime.exs", env: :prod, target: :host)
     after
       apply_env(previous)
+      Application.put_env(:ontic, :host_file, host_file)
     end
   end
 

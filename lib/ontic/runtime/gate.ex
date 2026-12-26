@@ -1133,11 +1133,9 @@ defmodule Ontic.Runtime.Gate do
   @agent_cli ~S<(?:claude|cl|codex|cxy|agy|agx|gemini|grok)\b>
   @run_values ~S<(?:-s|--session|-w|--window|-c|--cwd|-b|--block|--split|--ratio|--shell|--label|--name|--on|--parent|--timeout|-S|--server|-C|--client|--color)>
 
-  @runners Enum.map_join(Ontic.Compat.HostDefaults.terminal_runners(), "|", &Regex.escape/1)
   @outside_agent [
     ~r/#{@head}agx\b/,
     ~r/#{@head}agents(?:\s+-\S+)*\s+spawn\b/,
-    ~r/#{@head}(?:#{@runners})(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+run(?:\s+#{@run_values}\s+\S+|\s+-\S+)*\s+['"]?(?:\w+=\S*\s+)*(?:[\w.\/~-]*\/)?#{@agent_cli}/,
     ~r/#{@head}(?:codex|cxy)\b[^\n;&|]*?\bexec\b/,
     ~r/#{@head}(?:claude|cl|agy|gemini)\b[^\n;&|]*?[\s'",\[](?:-p|--print)\b/,
     ~r/#{@head}grok\b/
@@ -1145,17 +1143,22 @@ defmodule Ontic.Runtime.Gate do
 
   # Text that starts an agent outside Ontic where a command starts, as
   # classify/2 reads a parsed one.
-  defp outside_agent_text?(text), do: Enum.any?(@outside_agent, &Regex.match?(&1, text))
+  defp outside_agent_text?(text) do
+    Enum.any?(@outside_agent, &Regex.match?(&1, text)) or
+      text =~
+        ~r/#{@head}(?:#{runners()})(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+run(?:\s+#{@run_values}\s+\S+|\s+-\S+)*\s+['"]?(?:\w+=\S*\s+)*(?:[\w.\/~-]*\/)?#{@agent_cli}/
+  end
 
-  @typing [
-    ~r/#{@head}(?:#{@runners})(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+send\b/,
-    ~r/#{@head}agents(?:\s+-\S+)*\s+send\b/
-  ]
+  # This host's terminal runners, read at start (Ontic.Compat.HostFile).
+  defp runners,
+    do: Enum.map_join(Ontic.Compat.HostDefaults.terminal_runners(), "|", &Regex.escape/1)
 
   @typing_note "Allowed. Typing into another session skips Ontic's record and sender line. For an Ontic session, messages_send reaches it."
 
   defp typing_note(command) when is_binary(command) do
-    if Enum.any?(@typing, &Regex.match?(&1, command)), do: @typing_note
+    if command =~ ~r/#{@head}agents(?:\s+-\S+)*\s+send\b/ or
+         command =~ ~r/#{@head}(?:#{runners()})(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+send\b/,
+       do: @typing_note
   end
 
   defp typing_note(_command), do: nil

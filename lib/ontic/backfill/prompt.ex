@@ -36,8 +36,6 @@ defmodule Ontic.Backfill.Prompt do
     "domain" => "work or personal."
   }
 
-  @definitions Map.merge(@starter_definitions, Ontic.Compat.HostDefaults.prompt_examples())
-
   @doc "The prompt for an archive chunk."
   @spec archive(Chunk.t()) :: String.t()
   def archive(%Chunk{source: :archive} = chunk) do
@@ -87,7 +85,10 @@ defmodule Ontic.Backfill.Prompt do
   defp label(%Chunk{source: :artifacts, target: target}), do: "Files under #{target}"
 
   defp rules do
-    definitions = if Ontic.Instances.starter?(), do: @starter_definitions, else: @definitions
+    definitions =
+      if Ontic.Instances.starter?(),
+        do: @starter_definitions,
+        else: Map.merge(@starter_definitions, Ontic.Compat.HostDefaults.prompt_examples())
 
     kinds =
       Repo.all(

@@ -2195,7 +2195,8 @@ defmodule OnticWeb.ThreadLive.Home do
           rows
           |> visible_rows(assigns.waiting_limit, group_by, row_projects)
           |> grouped_rows(group_by, row_projects),
-        failing: Attention.failing(state)
+        failing: Attention.failing(state),
+        host_problem: Ontic.Compat.HostFile.problem()
       )
 
     ~H"""
@@ -2230,6 +2231,22 @@ defmodule OnticWeb.ThreadLive.Home do
           now={@now}
           class="min-w-0 flex-1"
         />
+      </div>
+      <div :if={@host_problem} class="flex min-w-0 items-start gap-3">
+        <span class="hidden w-8 desk:block hang:hidden" aria-hidden="true"></span>
+        <.failure
+          id="home-host-file"
+          class="min-w-0 flex-1"
+          failure={
+            %{
+              what: "Reading this machine's own settings",
+              error: @host_problem,
+              modules: ["Ontic.Compat.HostFile"]
+            }
+          }
+        >
+          {@host_problem} Fix the file, then restart Ontic.
+        </.failure>
       </div>
       <section
         :if={@lead && @rows == [] && @hidden == 0}

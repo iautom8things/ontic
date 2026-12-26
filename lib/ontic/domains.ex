@@ -159,11 +159,6 @@ defmodule Ontic.Domains do
   @spec allowed?(Project.t() | domain() | :plain | nil, profile()) :: boolean()
   def allowed?(project, profile), do: is_nil(refusal(project, profile))
 
-  @default_runtimes %{
-    work: {:claude, "opus", Ontic.Compat.HostDefaults.profile()},
-    personal: {:claude, "opus", "personal"}
-  }
-
   @doc """
   The runtime a new agent of `project` (a project, a domain, or nil for no
   project) starts on.
@@ -207,7 +202,14 @@ defmodule Ontic.Domains do
 
         [Map.get(configured, domain) | table]
       else
-        defaults = Map.merge(@default_runtimes, configured)
+        defaults =
+          Map.merge(
+            %{
+              work: {:claude, "opus", Ontic.Compat.HostDefaults.profile()},
+              personal: {:claude, "opus", "personal"}
+            },
+            configured
+          )
 
         table =
           for {harness, profile, profile_domain} <- table(),

@@ -29,10 +29,6 @@ defmodule Ontic.Paths do
   """
 
   @configured [:lib, :state, :config, :logs]
-  @read_only [
-    downloads: "~/Downloads",
-    vault: Path.join("~/Documents", Ontic.Compat.HostDefaults.vault_folder())
-  ]
   @slug ~r/\A[a-z0-9][a-z0-9_-]*\z/
   @worker_ref ~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/
 
@@ -65,8 +61,13 @@ defmodule Ontic.Paths do
   def roots(config, opts \\ []) do
     [lib, state, config_root, logs] = Enum.map(@configured, &configured!(config, &1, opts))
 
+    read_only = [
+      downloads: "~/Downloads",
+      vault: Path.join("~/Documents", Ontic.Compat.HostDefaults.vault_folder())
+    ]
+
     [downloads, vault] =
-      for {key, default} <- @read_only,
+      for {key, default} <- read_only,
           do: configured!(Keyword.put_new(config, key, default), key, opts)
 
     %{

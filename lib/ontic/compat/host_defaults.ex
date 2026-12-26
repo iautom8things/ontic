@@ -1,44 +1,73 @@
 defmodule Ontic.Compat.HostDefaults do
   @moduledoc """
-  What this source distribution assumes about its host: nothing private. A
-  private build replaces this file before it compiles.
+  What this build assumes about its host: nothing private. This host's own
+  values come from its `host.json` (`Ontic.Compat.HostFile`), read at start.
+  A module body that calls one, however indirectly, does not compile, since it
+  would fix the public value on every host.
   """
-  def hidden_skills, do: []
-  def secret_scanner, do: Ontic.Secrets.Builtin
-  def terminal_runners, do: ~w(hc)
-  def default_seed_set, do: :starter
+  def hidden_skills, do: value(:hidden_skills, [])
+  def secret_scanner, do: value(:secret_scanner, Ontic.Secrets.Builtin)
+  def terminal_runners, do: value(:terminal_runners, ~w(hc))
+  def default_seed_set, do: value(:default_seed_set, :starter)
 
   # A Home host can seed one project with its own project manager
-  # (Ontic.Ontology.Seeds). A map with :project and :lead, or nil for none.
-  def seed_project, do: nil
+  # (Ontic.Ontology.Seeds). A map with :project and :lead, or nil for none. Its
+  # instructions may name {{owner}} and {{review_label}}.
+  def seed_project do
+    with %{lead: lead} = seed <- value(:seed_project, nil) do
+      instructions =
+        lead.instructions
+        |> String.replace("{{owner}}", Ontic.Identity.display_name())
+        |> String.replace("{{review_label}}", Ontic.Identity.board_label())
 
-  def services, do: %{}
-  def work_mounts, do: []
-  def work_skills, do: []
-  def mcpd_approved, do: []
-  def mcpd_lifecycle, do: %{}
-  def ship_label, do: "io.ontic.ship"
-  def project_label, do: "My app"
-  def prompt_examples, do: %{}
+      put_in(seed.lead.instructions, instructions)
+    end
+  end
 
-  def v1_home_row, do: "the home row"
-  def plain_v1, do: nil
+  def services, do: value(:services, %{})
+  def work_mounts, do: value(:work_mounts, [])
+  def work_skills, do: value(:work_skills, [])
+  def mcpd_approved, do: value(:mcpd_approved, [])
+  def mcpd_lifecycle, do: value(:mcpd_lifecycle, %{})
+  def ship_label, do: value(:ship_label, "io.ontic.ship")
+  def project_label, do: value(:project_label, "My app")
+  def prompt_examples, do: value(:prompt_examples, %{})
 
-  def owner, do: "Owner"
-  def label, do: "needs-owner"
-  def profile, do: "work"
-  def mcp_profile, do: "ontic-work"
-  def project, do: "my-app"
-  def remote, do: "the other computer"
-  def github_account, do: nil
-  def known_hosts, do: []
-  def work_owners, do: []
-  def vault_folder, do: "notes"
-  def registry, do: "ontic"
-  def diagnose, do: "src/ontic"
-  def boards, do: []
-  def shim_dir, do: ".local/bin"
-  def shim(name), do: ".local/bin/#{name}"
-  def repos(_home), do: [roots: [], domain_rules: [], work_owners: []]
-  def profiles, do: []
+  def v1_home_row, do: value(:v1_home_row, "the home row")
+  def plain_v1, do: value(:plain_v1, nil)
+
+  def owner, do: value(:owner, "Owner")
+  def label, do: value(:label, "needs-owner")
+  def profile, do: value(:profile, "work")
+  def mcp_profile, do: value(:mcp_profile, "ontic-work")
+  def project, do: value(:project, "my-app")
+  def remote, do: value(:remote, "the other computer")
+  def github_account, do: value(:github_account, nil)
+  def known_hosts, do: value(:known_hosts, [])
+  def work_owners, do: value(:work_owners, [])
+  def vault_folder, do: value(:vault_folder, "notes")
+  def registry, do: value(:registry, "ontic")
+  def diagnose, do: value(:diagnose, "src/ontic")
+  def boards, do: value(:boards, [])
+  def shim_dir, do: value(:shim_dir, ".local/bin")
+  def shim(name), do: "#{shim_dir()}/#{name}"
+
+  def repos(home) do
+    %{roots: roots, domain_rules: rules} = value(:repos, %{roots: [], domain_rules: []})
+
+    [
+      roots: Enum.map(roots, &Path.join(home, &1)),
+      domain_rules: for({path, domain} <- rules, do: {Path.join(home, path), domain}),
+      work_owners: work_owners()
+    ]
+  end
+
+  def profiles, do: value(:profiles, [])
+
+  defp value(key, default) do
+    if Code.can_await_module_compilation?(),
+      do: raise("HostDefaults.#{key} is read at start. Call it from a function.")
+
+    Map.get(Ontic.Env.get(:host_file, %{}), key, default)
+  end
 end

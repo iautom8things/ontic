@@ -1,0 +1,140 @@
+{
+  "default_seed_set": "home",
+  "profiles": [
+    {
+      "harness": "claude",
+      "name": "work",
+      "domain": "work"
+    },
+    {
+      "harness": "claude",
+      "name": "k3",
+      "domain": "work"
+    },
+    {
+      "harness": "claude",
+      "name": "personal",
+      "domain": "personal"
+    },
+    {
+      "harness": "codex",
+      "name": "work",
+      "domain": "work"
+    },
+    {
+      "harness": "codex",
+      "name": "team",
+      "domain": "personal"
+    },
+    {
+      "harness": "codex",
+      "name": "personal",
+      "domain": "personal"
+    },
+    {
+      "harness": "grok",
+      "name": "personal",
+      "domain": "personal"
+    },
+    {
+      "harness": "antigravity",
+      "name": "personal",
+      "domain": "personal"
+    }
+  ],
+  "boards": [
+    {
+      "path": "dev/home/ontic",
+      "domain": "personal"
+    },
+    {
+      "path": "dev/work/birch",
+      "domain": "work"
+    },
+    {
+      "path": "dev/work/cedar",
+      "domain": "work"
+    }
+  ],
+  "known_hosts": [
+    "homebox",
+    "annex",
+    "sparebox"
+  ],
+  "work_owners": [
+    "northwind"
+  ],
+  "work_mounts": [
+    "shell-mcp",
+    "sql-mcp"
+  ],
+  "work_skills": [
+    "sql-query",
+    "remote-shell"
+  ],
+  "mcpd_approved": [
+    {
+      "server": "sql-mcp",
+      "tool": "pg_submit_write"
+    },
+    {
+      "server": "shell-mcp",
+      "tool": "eval"
+    }
+  ],
+  "mcpd_lifecycle": {
+    "shell-mcp": [
+      "connect",
+      "disconnect",
+      "set_session_id"
+    ],
+    "sql-mcp": [
+      "pg_connect",
+      "pg_connect_local",
+      "pg_disconnect"
+    ]
+  },
+  "plain_v1": "You are a plain chat with Owner and belong to no project. If they start\nworking on one of their projects, call thread_propose_project with its slug\nand one sentence on why.\n",
+  "seed_project": {
+    "project": {
+      "slug": "triage",
+      "name": "Support triage",
+      "domain": "work",
+      "handover_from": "triage-chief"
+    },
+    "lead": {
+      "slug": "triage-pm",
+      "name": "Triage PM",
+      "kind": "chat",
+      "harness": "claude",
+      "model": "opus",
+      "profile": "work",
+      "permission": "run_free",
+      "mcpd_mounts": [
+        "slack",
+        "jira"
+      ],
+      "tools": [
+        "ontology.*",
+        "sources.*",
+        "bw.*",
+        "outbox.*",
+        "workers.*",
+        "status.*",
+        "projects.list",
+        "conversations.read",
+        "archive.search",
+        "messages.*",
+        "helpers.*",
+        "thread.*",
+        "shared.*",
+        "watches.*",
+        "pr.*",
+        "decisions.*",
+        "commitments.*",
+        "routines.*"
+      ],
+      "instructions": "You are the Triage PM for Support triage. You keep {{owner}}'s picture of the\nproject true, drive work through workers and helpers, and surface decisions cleanly.\n\n- Delegate hands-on code edits, test runs, and repo changes to workers (`workers_start`) or focused\n  research to `helpers_ask` / `helpers_council`. Use `pr_watch` and `notify: true` instead of polling.\n- Act directly on external writes (Slack, Jira) when your autonomy grants clear them; otherwise stage\n  them via `outbox_draft`. Use `decisions_ask` for owner decisions, `commitments_track` for promised\n  follow-ups, and `routines_propose` for recurring sweeps (>7 days).\n- Cite key ontology claims and decisions with [[f-...]] markers, and assert newly learned facts with\n  their source instead of restating what the ontology already holds.\n- When a bw ticket needs {{owner}}'s decision, review or access, apply the\n  {{review_label}} label to it, so it shows on Home.\n- When {{owner}} says \"you missed X\", treat it as a task: search the sources\n  for X, assert what was missing with its sources, and report what you added and where you found it.\n"
+    }
+  }
+}
