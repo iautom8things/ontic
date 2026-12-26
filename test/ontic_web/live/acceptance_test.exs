@@ -75,14 +75,19 @@ defmodule OnticWeb.AcceptanceTest do
            "ontic.handover.scn.acceptance_before_questions",
            "ontic.handover.scn.acceptance_after_review"
          ]
-    test "the row waits for the questions, then the backfill and the digest, then offers Run", %{
-      conn: conn,
-      triage: t
-    } do
-      Ontic.BackfillHelper.questions!(t, 6)
+    test "the row advises on the questions, then the backfill and the digest, and offers Run all along",
+         %{
+           conn: conn,
+           triage: t
+         } do
       view = tab(conn)
       assert has_element?(view, "#acceptance-waits", "Save your questions first.")
       refute has_element?(view, "#run-claude")
+
+      Ontic.BackfillHelper.questions!(t, 6)
+      view = tab(conn)
+      assert has_element?(view, "#acceptance-waits", "Best with all your questions saved.")
+      assert has_element?(view, "#run-claude-start:not([disabled])")
 
       Ontic.BackfillHelper.questions!(t, 10)
       run = Ontic.BackfillHelper.run!(t)
@@ -91,10 +96,8 @@ defmodule OnticWeb.AcceptanceTest do
       assert has_element?(
                view,
                "#acceptance-waits",
-               "Runs once the backfill finishes and you review its digest."
+               "Best once the backfill finishes and you review its digest."
              )
-
-      refute has_element?(view, "#run-claude")
 
       {:ok, _item} = Ontic.Backfill.Digest.consolidate(run)
       view = tab(conn)
@@ -102,7 +105,7 @@ defmodule OnticWeb.AcceptanceTest do
       assert has_element?(
                view,
                "#acceptance-waits",
-               "Runs once the backfill finishes and you review its digest."
+               "Best once the backfill finishes and you review its digest."
              )
 
       view |> element("#digest-thumbs-up") |> render_click()
@@ -111,7 +114,7 @@ defmodule OnticWeb.AcceptanceTest do
           do: assert(has_element?(view, "#acceptance #run-#{h}"))
 
       assert has_element?(view, "#run-claude-start:not([disabled])", "Run on Claude")
-      assert has_element?(view, "#run-codex-start[disabled]")
+      assert has_element?(view, "#run-codex-start:not([disabled])")
 
       assert has_element?(
                view,

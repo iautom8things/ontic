@@ -32,8 +32,8 @@ defmodule OnticWeb.ProjectLive.Backfill do
     4. Digest (#hs-digest): counts, review links, merges and Thumbs up.
 
   While a pass runs (`Ontic.Backfill.active_run?/1`) the sessions and the
-  sources are fixed, and the steps say so. A source the run already read
-  stays on the list. The run, the list and the digest come from
+  sources stay open, and the steps say that a change waits for the next
+  pass. The run, the list and the digest come from
   `OnticWeb.ProjectLive.Handover.load/2` (its `hs_` assigns and `hs-`
   events: Retry, Add board and retry, Thumbs up, Merge, Keep separate);
   this tab's own state is `bf_`, its events `bf-` and its messages
@@ -213,8 +213,6 @@ defmodule OnticWeb.ProjectLive.Backfill do
 
   defp draft_sources(_list), do: []
 
-  defp locked?(socket), do: Backfill.active_run?(socket.assigns.hs_run[:run])
-
   ## Events
 
   @doc "The tab's events, all named bf-..."
@@ -290,15 +288,12 @@ defmodule OnticWeb.ProjectLive.Backfill do
         {:noreply,
          assign(socket,
            bf_importing: true,
+           bf_selected: MapSet.new(),
            bf_import: %{imported: [], skipped: [], failed: [], total: length(sessions)}
          )}
 
-      {:error, :busy} ->
-        {:noreply,
-         put_flash(socket, :error, "An import is already running. Wait for it to finish.")}
-
-      {:error, :run_exists} ->
-        {:noreply, put_flash(socket, :error, Archive.message(:run_exists))}
+      {:error, _changeset} ->
+        {:noreply, put_flash(socket, :error, "The import did not start. Try again.")}
     end
   end
 
@@ -316,10 +311,6 @@ defmodule OnticWeb.ProjectLive.Backfill do
     socket = assign(socket, bf_value: value)
 
     cond do
-      locked?(socket) ->
-        {:noreply,
-         assign(socket, bf_source_error: "The backfill has started, so its sources are fixed.")}
-
       value == "" ->
         {:noreply, assign(socket, bf_source_error: blank(socket.assigns.bf_kind))}
 
@@ -338,18 +329,13 @@ defmodule OnticWeb.ProjectLive.Backfill do
   end
 
   def handle_event("bf-remove-source", %{"i" => i}, %{assigns: %{project: project}} = socket) do
-    with false <- locked?(socket),
-         %{status: status} = list when status in [:proposed, :approved] <- socket.assigns.hs_list,
+    with %{status: status} = list when status in [:proposed, :approved] <- socket.assigns.hs_list,
          {i, ""} <- Integer.parse(i),
-         true <- i in 0..(length(list.sources) - 1)//1,
-         false <- read_source?(socket, Enum.at(list.sources, i)) do
+         true <- i in 0..(length(list.sources) - 1)//1 do
       rest = List.delete_at(list.sources, i)
 
       result =
         cond do
-          rest == [] and status == :approved ->
-            {:error, :last}
-
           rest == [] ->
             drop_list(list, project, "Removed the last source", "You removed every source.")
 
@@ -403,11 +389,11 @@ defmodule OnticWeb.ProjectLive.Backfill do
 
   def handle_event("bf-start", _params, %{assigns: %{project: project}} = socket) do
     with :ok <- approve_waiting(project),
-         {:ok, _run} <- Backfill.start(project) do
+         {:ok, _run} <- Backfill.start(project, now: true) do
       {:noreply, reload(socket)}
     else
-      {:error, {:missing, steps}} ->
-        {:noreply, put_flash(socket, :error, Enum.map_join(steps, " ", &Backfill.message/1))}
+      {:error, :no_claude} ->
+        {:noreply, put_flash(socket, :error, HandoverTab.no_claude())}
 
       {:error, why} when is_binary(why) ->
         {:noreply, put_flash(socket, :error, why)}
@@ -488,12 +474,6 @@ defmodule OnticWeb.ProjectLive.Backfill do
           |> assign(bf_value: "", bf_source_error: nil, bf_resolving: false)
           |> reload()
 
-        {:error, :approved} ->
-          assign(socket,
-            bf_source_error: "A backfill pass is reading the sources. Add more once it finishes.",
-            bf_resolving: false
-          )
-
         {:error, why} when is_binary(why) ->
           assign(socket, bf_source_error: why, bf_resolving: false)
 
@@ -503,14 +483,6 @@ defmodule OnticWeb.ProjectLive.Backfill do
             bf_resolving: false
           )
       end
-    end
-  end
-
-  # A listed source the done run already read: it stays on the list.
-  defp read_source?(socket, source) do
-    case socket.assigns.bf_pending do
-      %{sources: pending} -> source not in pending
-      nil -> false
     end
   end
 
@@ -790,7 +762,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
       {:noreply,
        socket
        |> assign(
-         bf_importing: false,
+         bf_importing: ImportSessions.active?(socket.assigns.project),
          bf_archive: archive,
          bf_scan: scan,
          bf_selected: MapSet.new()
@@ -936,9 +908,6 @@ defmodule OnticWeb.ProjectLive.Backfill do
       title="Sessions"
       state={
         cond do
-          @locked and @queued -> :held
-          @locked -> :done
-          @importing -> :active
           @picked > 0 -> :call
           true -> :active
         end
@@ -960,13 +929,13 @@ defmodule OnticWeb.ProjectLive.Backfill do
         <p id="bf-sessions-locked">
           <%= cond do %>
             <% @queued and @files > 0 -> %>
-              Queued for backfill. Import more once it finishes.
+              Queued for backfill. What you import now is for the next pass.
             <% @queued -> %>
-              Queued. Import sessions once the backfill finishes.
+              Queued. What you import now is for the next pass.
             <% @files > 0 -> %>
-              The backfill is reading these {@files} {plural(@files, "session")}. Import more once it finishes.
+              The backfill is reading these {@files} {plural(@files, "session")}. What you import now is for the next pass.
             <% true -> %>
-              The backfill reads no sessions. Import some once it finishes.
+              This pass reads no sessions. What you import now is for the next one.
           <% end %>
           <.link
             id="open-archive"
@@ -1006,7 +975,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           <% nil -> %>
         <% end %>
         <div :if={@import} id="bf-import-status" class="mt-3 text-body-sm text-ink-2">
-          <.import_line import={@import} importing={@importing} />
+          <.import_line import={@import} importing={@importing} waits={@locked} />
         </div>
       <% else %>
         <p id="bf-no-repo" class="text-body-sm text-graphite">
@@ -1015,7 +984,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
       <% end %>
       <:foot :if={@project.repo_key}>
         <.link
-          :if={@files > 0}
+          :if={@files > 0 and not @locked}
           id="open-archive"
           navigate={@base <> "/archive"}
           class="self-center text-body-sm font-semibold text-ink hover:underline"
@@ -1037,7 +1006,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           id="bf-import"
           intent={:secondary}
           phx-click="bf-import"
-          disabled={@picked == 0 or @importing}
+          disabled={@picked == 0}
         >
           <.icon name="hero-arrow-down-tray-mini" class="size-4" />
           {if(@picked == 0,
@@ -1300,6 +1269,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
 
   attr :import, :map, required: true
   attr :importing, :boolean, required: true
+  attr :waits, :boolean, required: true
 
   defp import_line(assigns) do
     assigns =
@@ -1311,19 +1281,22 @@ defmodule OnticWeb.ProjectLive.Backfill do
       )
 
     ~H"""
-    <%= if @importing do %>
-      <p class="flex items-center gap-2">
-        <.spinner size="sm" />
-        Importing {min(@done + 1, @import.total || @done + 1)} of {@import.total || @done + 1}. You can close this page.
-      </p>
-    <% else %>
-      <p>
-        Imported {length(@import.imported)} {plural(length(@import.imported), "session")}.
-        <span :if={@problems != []}>{length(@problems)} not imported:</span>
-      </p>
-      <ul :if={@problems != []} class="mt-1 flex flex-col gap-0.5 text-meta text-graphite">
-        <li :for={p <- @problems}>{p.host}, {short(p.session_id)}: {p.why}</li>
-      </ul>
+    <%= cond do %>
+      <% @importing and @waits -> %>
+        <p id="bf-import-waits">The import starts when this pass ends. You can close this page.</p>
+      <% @importing -> %>
+        <p class="flex items-center gap-2">
+          <.spinner size="sm" />
+          Importing {min(@done + 1, @import.total || @done + 1)} of {@import.total || @done + 1}. You can close this page.
+        </p>
+      <% true -> %>
+        <p>
+          Imported {length(@import.imported)} {plural(length(@import.imported), "session")}.
+          <span :if={@problems != []}>{length(@problems)} not imported:</span>
+        </p>
+        <ul :if={@problems != []} class="mt-1 flex flex-col gap-0.5 text-meta text-graphite">
+          <li :for={p <- @problems}>{p.host}, {short(p.session_id)}: {p.why}</li>
+        </ul>
     <% end %>
     """
   end
@@ -1364,14 +1337,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
       id="hs-sources"
       n={2}
       title="Sources to read"
-      state={
-        cond do
-          @locked and @queued -> :held
-          @locked -> :done
-          @sources != [] -> :active
-          true -> :active
-        end
-      }
+      state={:active}
       target={@target}
     >
       <:lamp>
@@ -1391,106 +1357,96 @@ defmodule OnticWeb.ProjectLive.Backfill do
         <p id="sources-locked">
           {cond do
             @sources == [] ->
-              "The backfill reads no sources."
+              "This pass reads no sources. What you add now is for the next one."
 
             @queued ->
-              "Queued for backfill. Add more once it finishes."
+              "Queued for backfill. What you change now is for the next pass."
 
             true ->
-              "The backfill is reading these #{length(@sources)} #{plural(length(@sources), "source")}. Add more once it finishes."
+              "The backfill is reading these #{length(@sources)} #{plural(length(@sources), "source")}. What you change now is for the next pass."
           end}
         </p>
       </:receipt>
-      <%= if @locked do %>
-        <.source_lines
-          :if={@sources != []}
-          sources={@sources}
-          unlisted={@unlisted}
-          no_board={@no_board}
-        />
-      <% else %>
-        <p class="mb-3 text-body-sm text-ink-2">
-          Add the Slack channels, boards and folders where this work happened. The backfill reads them with the sessions.
-        </p>
-        <ul
-          :if={@sources != []}
-          id="bf-sources"
-          class="mb-3 flex flex-col divide-y divide-line rounded-lg border border-line"
+      <p class="mb-3 text-body-sm text-ink-2">
+        Add the Slack channels, boards and folders where this work happened. The backfill reads them with the sessions.
+      </p>
+      <ul
+        :if={@sources != []}
+        id="bf-sources"
+        class="mb-3 flex flex-col divide-y divide-line rounded-lg border border-line"
+      >
+        <li
+          :for={{source, i} <- Enum.with_index(@sources)}
+          id={"bf-source-#{i}"}
+          class="flex items-start gap-3 py-1.5 pr-1.5 pl-3"
         >
-          <li
-            :for={{source, i} <- Enum.with_index(@sources)}
-            id={"bf-source-#{i}"}
-            class="flex items-start gap-3 py-1.5 pr-1.5 pl-3"
-          >
-            <span class="grid min-w-0 flex-1 gap-0.5 py-1">
-              <span class="flex flex-wrap items-center gap-x-2 text-caption font-semibold tracking-snug text-graphite">
-                {kind_label(source["kind"])}
-                <.lamp :if={@read.(source)} id={"bf-read-#{i}"} kind="done" variant={:text}>
-                  Read
-                </.lamp>
-              </span>
-              <%= if source["kind"] in ["bw", "artifacts"] do %>
-                <code class="font-mono text-body-sm break-words text-ink">
-                  {slashes(source["name"])}
-                </code>
-              <% else %>
-                <b class="text-body-sm font-semibold break-all text-ink">{source["name"]}</b>
-              <% end %>
+          <span class="grid min-w-0 flex-1 gap-0.5 py-1">
+            <span class="flex flex-wrap items-center gap-x-2 text-caption font-semibold tracking-snug text-graphite">
+              {kind_label(source["kind"])}
+              <.lamp :if={@read.(source)} id={"bf-read-#{i}"} kind="done" variant={:text}>
+                Read
+              </.lamp>
             </span>
-            <.icon_button
-              :if={not @read.(source)}
-              id={"bf-remove-#{i}"}
-              icon="hero-x-mark-mini"
-              label={"Remove #{source["name"]}"}
-              size="sm"
-              phx-click="bf-remove-source"
-              phx-value-i={i}
-            />
-          </li>
-        </ul>
-        <.segmented
-          id="bf-kind"
-          label="Kind of source"
-          value={@kind}
-          name="kind"
-          on_pick="bf-kind"
-          options={@kinds}
-          size="sm"
-          class="mb-2"
-        />
-        <.form
-          for={%{}}
-          as={:source}
-          id="bf-source-form"
-          phx-change="bf-source-change"
-          phx-submit="bf-add-source"
-          class="flex flex-wrap items-start gap-2"
-        >
-          <div class="min-w-0 grow basis-64">
-            <.input
-              type="text"
-              id="bf-source-value"
-              name="source[value]"
-              value={@value}
-              placeholder={placeholder(@kind)}
-              aria-label={placeholder(@kind)}
-              autocomplete="off"
-            />
-          </div>
-          <.button id="bf-add" type="submit" disabled={@resolving} phx-disable-with="Adding">
-            <%= if @resolving do %>
-              <.spinner size="sm" /> Finding
+            <%= if source["kind"] in ["bw", "artifacts"] do %>
+              <code class="font-mono text-body-sm break-words text-ink">
+                {slashes(source["name"])}
+              </code>
             <% else %>
-              <.icon name="hero-plus-mini" class="size-4" /> Add
+              <b class="text-body-sm font-semibold break-all text-ink">{source["name"]}</b>
             <% end %>
-          </.button>
-        </.form>
-        <p :if={@error} id="bf-source-error" class="mt-2 text-meta text-stuck-ink">{@error}</p>
-        <p :if={@kind == "slack"} id="bf-slack-note" class="mt-2 text-meta text-graphite">
-          Reads the newest 1,000 messages per channel.
-        </p>
-      <% end %>
-      <:foot :if={not @locked and @lead != nil}>
+          </span>
+          <.icon_button
+            id={"bf-remove-#{i}"}
+            icon="hero-x-mark-mini"
+            label={"Remove #{source["name"]}"}
+            size="sm"
+            phx-click="bf-remove-source"
+            phx-value-i={i}
+          />
+        </li>
+      </ul>
+      <.segmented
+        id="bf-kind"
+        label="Kind of source"
+        value={@kind}
+        name="kind"
+        on_pick="bf-kind"
+        options={@kinds}
+        size="sm"
+        class="mb-2"
+      />
+      <.form
+        for={%{}}
+        as={:source}
+        id="bf-source-form"
+        phx-change="bf-source-change"
+        phx-submit="bf-add-source"
+        class="flex flex-wrap items-start gap-2"
+      >
+        <div class="min-w-0 grow basis-64">
+          <.input
+            type="text"
+            id="bf-source-value"
+            name="source[value]"
+            value={@value}
+            placeholder={placeholder(@kind)}
+            aria-label={placeholder(@kind)}
+            autocomplete="off"
+          />
+        </div>
+        <.button id="bf-add" type="submit" disabled={@resolving} phx-disable-with="Adding">
+          <%= if @resolving do %>
+            <.spinner size="sm" /> Finding
+          <% else %>
+            <.icon name="hero-plus-mini" class="size-4" /> Add
+          <% end %>
+        </.button>
+      </.form>
+      <p :if={@error} id="bf-source-error" class="mt-2 text-meta text-stuck-ink">{@error}</p>
+      <p :if={@kind == "slack"} id="bf-slack-note" class="mt-2 text-meta text-graphite">
+        Reads the newest 1,000 messages per channel.
+      </p>
+      <:foot :if={@lead != nil}>
         <.button id="bf-ask-pm" intent={:tertiary} phx-click="bf-ask-pm" class="max-w-full text-left">
           <.icon name="hero-chat-bubble-left-ellipsis-mini" class="size-4 shrink-0" />
           <span class="whitespace-normal">Ask {@lead.name} to propose sources</span>
@@ -1677,7 +1633,6 @@ defmodule OnticWeb.ProjectLive.Backfill do
           id="bf-start"
           intent={:secondary}
           phx-click="bf-start"
-          disabled={@missing != []}
           class="ml-auto"
         >
           <.icon name="hero-play-mini" class="size-4" /> Start backfill
