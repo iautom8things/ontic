@@ -148,7 +148,8 @@ def check_step(installed, commit, approved):
         old = step["base_commit"]["sha"]
     before, after = release_files(old), release_files(commit)
     changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
-    require(not changed or approved == commit,
+    # Approval is for what the files say, so it also holds for a later build that did not touch them.
+    require(not changed or approved == commit or approved and release_files(approved) == after,
             f"These release files changed: {', '.join(changed)}\nRead {SOURCE}/compare/{old}...{commit}\n"
             f"Then run this again with --approve {commit}", NeedsApproval)
 
@@ -186,7 +187,7 @@ def main():
     parser.add_argument("--installed", metavar="DIR_OR_COMMIT",
                         help="what runs now: a folder this program made, or the commit of any other build")
     parser.add_argument("--into", type=Path, default=Path.home() / ".local/lib/ontic/builds")
-    parser.add_argument("--approve", metavar="COMMIT", help="a person read the release files of this commit")
+    parser.add_argument("--approve", metavar="COMMIT", help="a person read the release files as they are in this commit")
     parser.add_argument("--min-age", type=int, default=0, metavar="MINUTES",
                         help="pass over builds that are younger, so one that was taken back is never installed")
     args = parser.parse_args()
