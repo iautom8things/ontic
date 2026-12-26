@@ -836,11 +836,17 @@ defmodule Ontic.Tools.Thread do
       Open.open(from, args, fn project ->
         source = Messages.personal_project(ctx.session)
 
-        if from.domain == :work and project.domain == :personal and
-             not cross_domain_autonomous?(ctx.session) do
-          {:cross_domain, :personal}
-        else
-          crossing(ctx, project.domain, args, Ontic.Instances.name(), source, project.id)
+        cond do
+          # A session's own project is open to it on any login.
+          project.id == source ->
+            :ok
+
+          from.domain == :work and project.domain == :personal and
+              not cross_domain_autonomous?(ctx.session) ->
+            {:cross_domain, :personal}
+
+          true ->
+            crossing(ctx, project.domain, args, Ontic.Instances.name(), source, project.id)
         end
       end)
 

@@ -321,6 +321,24 @@ defmodule Ontic.Tools.ThreadOpenTest do
   end
 
   @tag spec: "ontic.tools.thread_open"
+  test "a thread on a work login opens threads in its own personal project and in no other" do
+    caller = shared_caller()
+    own = Repo.get!(Projects.Project, caller.session.project_id)
+    assert own.domain == :personal
+    {:ok, _} = Projects.update(:owner, own, %{lead_agent_id: caller.agent.id})
+    assert Ontic.Tools.Context.work?(caller)
+    u = System.unique_integer([:positive])
+
+    {:ok, other} =
+      Projects.create(:owner, %{name: "Other #{u}", slug: "other-#{u}", domain: :personal})
+
+    assert {:ok, %{thread: _}} = open(caller, args(%{"project" => own.slug}))
+    assert {:error, refusal} = open(caller, args(%{"project" => other.slug}))
+    assert refusal =~ "personal project"
+    assert Repo.aggregate(Hold, :count) == 0
+  end
+
+  @tag spec: "ontic.tools.thread_open"
   test "a shared project's work brief opens directly without per-call digest walls" do
     caller = shared_caller()
     assert {:ok, %{thread: _}} = open(caller, args())
