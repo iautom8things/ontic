@@ -541,32 +541,13 @@ defmodule OnticWeb.SchedulesLive do
   def handle_event("pick_delivery", %{"delivery" => delivery}, socket),
     do: {:noreply, redraft(socket, %{"delivery" => delivery}, :keep)}
 
-  def handle_event("save", %{"schedule" => params}, socket) do
-    socket = redraft(socket, params, :validate)
-    %{id: id, params: params} = socket.assigns.sheet
-    attrs = attrs(params)
+  def handle_event("save", %{"schedule" => params}, socket),
+    do: {:noreply, socket |> redraft(params, :validate) |> save([])}
 
-    result =
-      case id && Schedules.get(id) do
-        %Schedule{} = schedule -> Schedules.update(schedule, attrs)
-        _new -> Schedules.create(attrs)
-      end
+  def handle_event("save_anyway", _params, %{assigns: %{sheet: %{}}} = socket),
+    do: {:noreply, save(socket, allow_secret: true)}
 
-    case result do
-      {:ok, schedule} ->
-        {:noreply,
-         socket
-         |> assign(sheet: nil)
-         |> mark_self_mutation({:schedules, schedule.id})
-         |> load()}
-
-      {:error, {:refused, text}} ->
-        {:noreply, update(socket, :sheet, &%{&1 | refusal: text})}
-
-      {:error, %Ecto.Changeset{} = changeset} ->
-        {:noreply, update(socket, :sheet, &%{&1 | form: to_form(changeset, as: "schedule")})}
-    end
-  end
+  def handle_event("save_anyway", _params, socket), do: {:noreply, socket}
 
   def handle_event("close_sheet", _params, socket), do: {:noreply, assign(socket, sheet: nil)}
 
@@ -868,7 +849,8 @@ defmodule OnticWeb.SchedulesLive do
   # `stand_in` is the sheet a new one takes the place of, so the drawer stays still.
   defp open_sheet(socket, id, params, stand_in \\ nil) do
     sheet = %{id: id, params: params, agents: agents(socket), form: nil, preview: nil}
-    sheet = Map.merge(sheet, %{refusal: nil, action: nil, unused: %{}, stand_in: stand_in})
+    sheet = Map.merge(sheet, %{refusal: nil, found: nil, action: nil, unused: %{}})
+    sheet = Map.put(sheet, :stand_in, stand_in)
     socket |> assign(sheet: sheet) |> redraft(%{}, :keep)
   end
 
@@ -980,7 +962,7 @@ defmodule OnticWeb.SchedulesLive do
     now = DateTime.utc_now()
     base = (sheet.id && Schedules.get(sheet.id)) || %Schedule{}
 
-    changeset = %{Schedules.change(base, Map.merge(attrs(params), unused), now) | action: action}
+    changeset = %{Schedules.change(base, Map.merge(attrs(params), unused)) | action: action}
 
     refusal =
       case Schedules.agent(params["agent_id"]) && Schedules.place(params["agent_id"]) do
@@ -996,9 +978,39 @@ defmodule OnticWeb.SchedulesLive do
           unused: unused,
           form: to_form(changeset, as: "schedule"),
           preview: CadenceForm.preview(params, now),
-          refusal: refusal
+          refusal: refusal,
+          found: if(params == sheet.params, do: sheet.found)
       }
     )
+  end
+
+  defp save(socket, opts) do
+    %{id: id, params: params} = socket.assigns.sheet
+    attrs = attrs(params)
+    now = DateTime.utc_now()
+
+    result =
+      case id && Schedules.get(id) do
+        %Schedule{} = schedule -> Schedules.update(schedule, attrs, now, opts)
+        _new -> Schedules.create(attrs, now, opts)
+      end
+
+    case result do
+      {:ok, schedule} ->
+        socket
+        |> assign(sheet: nil)
+        |> mark_self_mutation({:schedules, schedule.id})
+        |> load()
+
+      {:error, {:secret, field, text}} ->
+        update(socket, :sheet, &%{&1 | found: {field, text}})
+
+      {:error, {:refused, text}} ->
+        update(socket, :sheet, &%{&1 | refusal: text})
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        update(socket, :sheet, &%{&1 | form: to_form(changeset, as: "schedule")})
+    end
   end
 
   defp loaded(socket) do

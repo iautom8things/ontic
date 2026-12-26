@@ -43,8 +43,8 @@ defmodule OnticWeb.CadenceFormTest do
 
     assert CadenceForm.preview(%{weekdays | "preset" => "started"}, @now) == :started
 
-    assert {:error, "A routine runs at most once every 5 minutes." <> _advice} =
-             CadenceForm.preview(CadenceForm.params("*/2 * * * *"), @now)
+    assert {:error, "That schedule does not read" <> _} =
+             CadenceForm.preview(CadenceForm.params("every morning"), @now)
 
     assert {:error, _no_time} = CadenceForm.preview(%{weekdays | "time" => ""}, @now)
 

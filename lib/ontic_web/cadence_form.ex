@@ -40,7 +40,7 @@ defmodule OnticWeb.CadenceForm do
 
   @doc """
   The cron the params stand for, nil for Only when started. A custom one is taken as
-  typed, and a pick that is no time answers a cron `Cadence.check/2` refuses.
+  typed, and a pick that is no time answers a cron `Cadence.check/1` refuses.
   """
   @spec cron(params()) :: String.t() | nil
   def cron(%{"preset" => "started"}), do: nil
@@ -71,7 +71,7 @@ defmodule OnticWeb.CadenceForm do
   @spec preview(params(), DateTime.t()) :: preview()
   def preview(params, now) do
     with cron when is_binary(cron) <- cron(params),
-         :ok <- Cadence.check(cron, now),
+         :ok <- Cadence.check(cron),
          runs when is_list(runs) <- Cadence.next_n(cron, 3, now) do
       {:ok, phrase(cron), Enum.map(runs, &Stamp.stamp(&1, now))}
     else

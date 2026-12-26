@@ -125,15 +125,16 @@ defmodule OnticWeb.SchedulesLiveTest do
     assert has_element?(view, "#schedule-agent-triage-pm[aria-checked=true]")
 
     view |> element("#schedule-cadence-custom") |> render_click()
-    view |> form("#schedule-form", schedule: %{cron: "*/2 * * * *"}) |> render_change()
+    view |> form("#schedule-form", schedule: %{cron: "0 0 30 2 *"}) |> render_change()
+    assert has_element?(view, "#schedule-cron-error", "That schedule never comes")
 
-    assert has_element?(
-             view,
-             "#schedule-cron-error",
-             "A routine runs at most once every 5 minutes."
-           )
+    # Often is allowed, and its price is said.
+    view |> form("#schedule-form", schedule: %{cron: "* * * * *"}) |> render_change()
+    refute has_element?(view, "#schedule-cron-error")
+    assert has_element?(view, "#schedule-cost", "This is up to 1440 a day")
 
     view |> element("#schedule-cadence-daily") |> render_click()
+    refute has_element?(view, "#schedule-cost")
     view |> form("#schedule-form", schedule: %{time: "09:15"}) |> render_change()
     assert has_element?(view, "#schedule-preview", "Daily at 09:15")
 
@@ -147,6 +148,26 @@ defmodule OnticWeb.SchedulesLiveTest do
     assert agent_id == pm.id
     assert has_element?(view, "#routine-#{id}", "Daily at 09:15")
     assert has_element?(view, "#routine-#{id}", "Triage PM, in its own thread")
+  end
+
+  @tag spec: "ontic.web.shell.req.schedules_page"
+  test "a prompt that looks like it holds a secret says so and saves when they say so",
+       %{conn: conn, pm: pm} do
+    ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
+    view = open(conn)
+    view |> element("#schedule-new") |> render_click()
+    view |> element("#schedule-agent-#{pm.slug}") |> render_click()
+
+    view
+    |> form("#schedule-form", schedule: %{name: "Fetch", prompt: "Use ghp_abc"})
+    |> render_submit()
+
+    assert has_element?(view, "#schedule-secret", "This prompt looks like it holds a secret.")
+    assert Schedules.list() == []
+
+    view |> element("#schedule-save-anyway") |> render_click()
+    refute has_element?(view, "#schedule-sheet")
+    assert [%Schedule{name: "Fetch", prompt: "Use ghp_abc"}] = Schedules.list()
   end
 
   @tag spec: "ontic.web.shell.req.schedules_page"

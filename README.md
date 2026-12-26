@@ -25,7 +25,8 @@ install on Postgres can [move to SQLite](docs/updates-rollback.md#move-from-post
 Read the [platform matrix](docs/platform-matrix.md) and
 [native CLI guide](docs/native-harnesses.md) before choosing a model.
 [Worktrees](docs/worktrees.md) says where workers run and what puts their
-folders away.
+folders away. [Command routines](docs/command-routines.md) run your scripts on a
+schedule.
 Keep a [verified backup](docs/backup-restore.md) before
 [updating or rolling back](docs/updates-rollback.md).
 

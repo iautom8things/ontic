@@ -851,38 +851,19 @@ defmodule OnticWeb.AgentLive do
         %{"loop" => params},
         %{assigns: %{live_action: :show, agent: agent, loop_sheet: sheet}} = socket
       )
-      when not is_nil(sheet) do
-    merged = Map.merge(sheet.params, params)
-    cron = loop_cron(merged)
-
-    attrs = %{
-      "name" => merged["name"],
-      "prompt" => merged["prompt"],
-      "agent_id" => agent.id,
-      "cron" => cron,
-      "delivery" => merged["delivery"] || "own_thread"
-    }
-
-    case Schedules.create(attrs) do
-      {:ok, schedule} ->
-        {:noreply,
-         socket
-         |> assign(loop_sheet: nil, routines: agent_routines(agent))
-         |> put_flash(:info, "Added routine #{schedule.name}.")}
-
-      {:error, {:refused, message}} ->
-        {:noreply, assign(socket, :loop_sheet, build_loop_sheet(merged, message))}
-
-      {:error, %Ecto.Changeset{} = changeset} ->
-        message =
-          changeset.errors
-          |> Enum.map_join(" ", fn {_field, {msg, _opts}} -> msg end)
-
-        {:noreply, assign(socket, :loop_sheet, build_loop_sheet(merged, message))}
-    end
-  end
+      when not is_nil(sheet),
+      do: {:noreply, save_loop(socket, agent, Map.merge(sheet.params, params), [])}
 
   def handle_event("save_loop", _params, socket), do: {:noreply, socket}
+
+  def handle_event(
+        "save_loop_anyway",
+        _params,
+        %{assigns: %{live_action: :show, agent: agent, loop_sheet: %{} = sheet}} = socket
+      ),
+      do: {:noreply, save_loop(socket, agent, sheet.params, allow_secret: true)}
+
+  def handle_event("save_loop_anyway", _params, socket), do: {:noreply, socket}
 
   def handle_event(
         "toggle_routine",
@@ -2829,12 +2810,40 @@ defmodule OnticWeb.AgentLive do
     )
   end
 
-  defp build_loop_sheet(params, error) do
+  defp build_loop_sheet(params, error, secret? \\ false) do
     %{
       params: params,
       form: to_form(params, as: :loop),
-      error: error
+      error: error,
+      secret?: secret?
     }
+  end
+
+  defp save_loop(socket, agent, params, opts) do
+    attrs = %{
+      "name" => params["name"],
+      "prompt" => params["prompt"],
+      "agent_id" => agent.id,
+      "cron" => loop_cron(params),
+      "delivery" => params["delivery"] || "own_thread"
+    }
+
+    case Schedules.create(attrs, DateTime.utc_now(), opts) do
+      {:ok, schedule} ->
+        socket
+        |> assign(loop_sheet: nil, routines: agent_routines(agent))
+        |> put_flash(:info, "Added routine #{schedule.name}.")
+
+      {:error, {:secret, _field, text}} ->
+        assign(socket, :loop_sheet, build_loop_sheet(params, text, true))
+
+      {:error, {:refused, message}} ->
+        assign(socket, :loop_sheet, build_loop_sheet(params, message))
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        message = Enum.map_join(changeset.errors, " ", fn {_field, {msg, _opts}} -> msg end)
+        assign(socket, :loop_sheet, build_loop_sheet(params, message))
+    end
   end
 
   defp loop_params_from_preset(preset) do

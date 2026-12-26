@@ -21,7 +21,14 @@ defmodule OnticWeb.CommandSheet do
     only: [command_log: 1, exit_words: 2, limit_words: 1]
 
   import OnticWeb.Components.ScheduleComponents,
-    only: [agent_pick: 1, delivery_pick: 1, sheet_head: 1, what_runs: 1, when_field: 1]
+    only: [
+      agent_pick: 1,
+      delivery_pick: 1,
+      secret_note: 1,
+      sheet_head: 1,
+      what_runs: 1,
+      when_field: 1
+    ]
 
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
@@ -46,6 +53,9 @@ defmodule OnticWeb.CommandSheet do
     instruction: "#command_instruction",
     folder: "#command_folder",
     environment: "#command_environment",
+    time_limit_minutes: "#command_time_limit_minutes",
+    retries: "#command_retries",
+    retry_minutes: "#command_retry_minutes",
     domain: "#command-domain button"
   ]
 
@@ -333,7 +343,7 @@ defmodule OnticWeb.CommandSheet do
 
     now = DateTime.utc_now()
     socket = assign(socket, params: params, action: action, unused: unused)
-    changeset = change(socket.assigns, routine, now)
+    changeset = change(socket.assigns, routine)
 
     assign(socket,
       form: to_form(%{changeset | action: action}, as: "command"),
@@ -351,13 +361,8 @@ defmodule OnticWeb.CommandSheet do
   defp outdated(%{run: run} = test), do: if(Run.state(run) != :ok, do: test)
   defp outdated(_refused), do: nil
 
-  defp change(assigns, routine, now),
-    do:
-      CommandRoutines.change(
-        routine || %Routine{},
-        Map.merge(attrs(assigns), assigns.unused),
-        now
-      )
+  defp change(assigns, routine),
+    do: CommandRoutines.change(routine || %Routine{}, Map.merge(attrs(assigns), assigns.unused))
 
   # What the context takes. A routine an agent hears counts as that agent does.
   defp attrs(%{params: params} = assigns) do
@@ -371,7 +376,7 @@ defmodule OnticWeb.CommandSheet do
   defp domain?(%{both_domains?: both?, params: params}), do: both? and params["agent_id"] == ""
 
   defp draft(assigns),
-    do: assigns |> change(assigns.routine, DateTime.utc_now()) |> Ecto.Changeset.apply_changes()
+    do: assigns |> change(assigns.routine) |> Ecto.Changeset.apply_changes()
 
   defp dirty?(%{params: params, saved_script: saved}),
     do: String.replace(params["script"], "\r\n", "\n") != saved
@@ -563,7 +568,7 @@ defmodule OnticWeb.CommandSheet do
                 <code class="font-mono">#!/usr/bin/env bash</code>
                 if you need a newer one.
               </p>
-              <.secret_note field={:script} secret={@secret} target={@myself} />
+              <.secret_note id="command" field={:script} found={@secret} target={@myself} />
             </div>
 
             <div class="grid">
@@ -573,7 +578,7 @@ defmodule OnticWeb.CommandSheet do
                 label="Name"
                 autocomplete="off"
               />
-              <.secret_note field={:name} secret={@secret} target={@myself} />
+              <.secret_note id="command" field={:name} found={@secret} target={@myself} />
             </div>
 
             <.when_field
@@ -610,7 +615,7 @@ defmodule OnticWeb.CommandSheet do
                 rows="2"
                 phx-debounce="200"
               />
-              <.secret_note field={:instruction} secret={@secret} target={@myself} />
+              <.secret_note id="command" field={:instruction} found={@secret} target={@myself} />
             </div>
 
             <.delivery_pick
@@ -714,29 +719,6 @@ defmodule OnticWeb.CommandSheet do
   defp delivery_words(_own, _agent),
     do: "Every message lands in one thread named after this routine."
 
-  attr :field, :atom, required: true
-  attr :secret, :any, required: true, doc: "the field a save found a secret in and what it says"
-  attr :target, :any, required: true
-
-  defp secret_note(assigns) do
-    ~H"""
-    <div :if={match?({field, _text} when field == @field, @secret)} class="mt-2 grid gap-2">
-      <.refusal id="command-secret">{elem(@secret, 1)}</.refusal>
-      <.button
-        id="command-save-anyway"
-        type="button"
-        size="sm"
-        class="justify-self-start"
-        phx-click="save_anyway"
-        phx-target={@target}
-        phx-disable-with="Saving"
-      >
-        Save anyway
-      </.button>
-    </div>
-    """
-  end
-
   attr :target, :any, required: true
 
   defp leave_note(assigns) do
@@ -783,9 +765,6 @@ defmodule OnticWeb.CommandSheet do
 
   ## More
 
-  @limits [10, 30, 60, 120, 240, 480, 1440]
-  @waits [1, 5, 15, 30, 60]
-
   attr :form, Phoenix.HTML.Form, required: true
   attr :params, :map, required: true
   attr :folder_missing, :boolean, required: true
@@ -825,7 +804,7 @@ defmodule OnticWeb.CommandSheet do
         <p class="text-meta text-graphite">
           One NAME=value per line. $HOME and $PATH work, everything else is taken as written. Keep passwords out.
         </p>
-        <.secret_note field={:environment} secret={@secret} target={@target} />
+        <.secret_note id="command" field={:environment} found={@secret} target={@target} />
         <.fold id="command-starts-with" label="What it starts with">
           <dl class="grid gap-1 rounded-md bg-well px-3 py-2 font-mono text-code text-ink">
             <div :for={{name, value} <- @starts_with} class="min-w-0">
@@ -835,42 +814,34 @@ defmodule OnticWeb.CommandSheet do
           </dl>
         </.fold>
       </div>
+      <div class="grid">
+        <.input
+          field={@form[:time_limit_minutes]}
+          value={@params["time_limit_minutes"]}
+          label="Stop it after, in minutes"
+          inputmode="numeric"
+          autocomplete="off"
+        />
+        <p class="text-meta text-graphite">
+          {limit_help(@params["time_limit_minutes"])}Counts only while this Mac is awake.
+        </p>
+      </div>
       <div class="grid items-start gap-x-3 gap-y-4 desk:grid-cols-2">
-        <div class="grid gap-2">
-          <.picker
-            id="command-limit"
-            name="command[time_limit_minutes]"
-            label="Stop it after"
-            value={@params["time_limit_minutes"]}
-            options={limits(@params["time_limit_minutes"])}
-            class={nil}
-          />
-          <p class="text-meta text-graphite">Counts only while this Mac is awake.</p>
-        </div>
-        <div class="grid gap-2">
-          <.picker
-            id="command-retries"
-            name="command[retries]"
-            label="If it fails"
-            value={@params["retries"]}
-            options={[
-              {"Leave it", "0"},
-              {"Try once more", "1"},
-              {"Try 2 more times", "2"},
-              {"Try 3 more times", "3"}
-            ]}
-            class={nil}
-          />
-          <.picker
-            :if={@params["retries"] != "0"}
-            id="command-wait"
-            name="command[retry_minutes]"
-            label="After"
-            value={@params["retry_minutes"]}
-            options={waits(@params["retry_minutes"])}
-            class={nil}
-          />
-        </div>
+        <.input
+          field={@form[:retries]}
+          value={@params["retries"]}
+          label="More tries if it fails"
+          inputmode="numeric"
+          autocomplete="off"
+        />
+        <.input
+          :if={@params["retries"] != "0"}
+          field={@form[:retry_minutes]}
+          value={@params["retry_minutes"]}
+          label="Minutes between tries"
+          inputmode="numeric"
+          autocomplete="off"
+        />
       </div>
       <div :if={@domain} class="grid gap-1.5">
         <span class="text-meta font-semibold text-ink-2">Counts as</span>
@@ -891,23 +862,29 @@ defmodule OnticWeb.CommandSheet do
   defp value_lines("PATH", value), do: String.split(value, ":", trim: true)
   defp value_lines(_name, value), do: [value]
 
-  # A routine an agent proposed can hold a number that is not on the list.
-  defp limits(current), do: for(m <- with_current(@limits, current), do: {limit_words(m), "#{m}"})
-  defp waits(current), do: for(m <- with_current(@waits, current), do: {"#{m} min", "#{m}"})
+  # 1440 is hard to read as a day. Under an hour the number says it already.
+  defp limit_help(text) do
+    case whole(text) do
+      minutes when is_integer(minutes) and minutes >= 60 -> "That is #{limit_words(minutes)}. "
+      _short -> nil
+    end
+  end
 
-  defp with_current(minutes, current),
-    do: [String.to_integer(current) | minutes] |> Enum.uniq() |> Enum.sort()
+  # What they typed, while it is a number.
+  defp whole(text) do
+    case Integer.parse(text) do
+      {n, ""} when n >= 0 -> n
+      _other -> nil
+    end
+  end
 
   # Closed, More says what it holds, and it opens by itself when that is not usual.
   defp more_words(%{params: params} = assigns) do
     [
       if(params["folder"] in ["", "~"], do: "Home folder", else: params["folder"]),
       count(environment_names(params), "variable"),
-      limit_words(String.to_integer(params["time_limit_minutes"])) <> " limit",
-      if(params["retries"] == "0",
-        do: "no retries",
-        else: count(params["retries"], "retry", "retries")
-      ),
+      if(limit = whole(params["time_limit_minutes"]), do: limit_words(limit) <> " limit"),
+      count(whole(params["retries"]), "retry", "retries") || "no retries",
       domain?(assigns) && "counts as " <> params["domain"]
     ]
     |> Enum.filter(& &1)
@@ -923,8 +900,8 @@ defmodule OnticWeb.CommandSheet do
     do: params["environment"] |> Environment.names() |> String.split("\n", trim: true) |> length()
 
   defp count(n, one, many \\ nil)
-  defp count(0, _one, _many), do: nil
-  defp count(n, one, _many) when n in [1, "1"], do: "1 " <> one
+  defp count(n, _one, _many) when n in [0, nil], do: nil
+  defp count(1, one, _many), do: "1 " <> one
   defp count(n, one, many), do: "#{n} #{many || one <> "s"}"
 
   ## How a command reports back

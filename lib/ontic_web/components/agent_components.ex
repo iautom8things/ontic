@@ -92,7 +92,7 @@ defmodule OnticWeb.AgentComponents do
     {"Coordination",
      [
        {"cross_domain", "Cross domains without asking"},
-       {"routines_auto", "Activate proposed routines automatically"},
+       {"routines_auto", "Start routines and commands without asking"},
        {"outside_agents", "Run outside agent CLIs in guarded mode"}
      ]}
   ]
@@ -783,6 +783,17 @@ defmodule OnticWeb.AgentComponents do
         <.refusal :if={@sheet.error} id="standing-loop-error" class="mb-3">
           {@sheet.error}
         </.refusal>
+        <.button
+          :if={@sheet.secret?}
+          id="standing-loop-save-anyway"
+          type="button"
+          size="sm"
+          class="mb-3"
+          phx-click="save_loop_anyway"
+          phx-disable-with="Saving"
+        >
+          Save anyway
+        </.button>
 
         <.form
           for={@sheet.form}

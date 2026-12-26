@@ -28,6 +28,9 @@ defmodule Ontic.CommandRoutines do
 
   @topic "command_routines"
 
+  # What an integer column holds. The owner's numbers have no other upper bound.
+  @largest 2_147_483_647
+
   @fields [
     :name,
     :script,
@@ -170,8 +173,8 @@ defmodule Ontic.CommandRoutines do
   A changeset over `routine` with `attrs`, checked as a save checks it but for
   secrets and the domain rule. The form reads its errors.
   """
-  @spec change(Routine.t(), map(), DateTime.t()) :: Ecto.Changeset.t()
-  def change(%Routine{} = routine, attrs, now \\ DateTime.utc_now()) do
+  @spec change(Routine.t(), map()) :: Ecto.Changeset.t()
+  def change(%Routine{} = routine, attrs) do
     routine
     |> Changeset.cast(attrs, @fields, message: fn field, _meta -> cast_error(field) end)
     |> clean(:name, &one_line/1)
@@ -194,22 +197,18 @@ defmodule Ontic.CommandRoutines do
       "The environment is over 16 KB."
     )
     |> check(:folder, &(&1 =~ ~r"\A(/|~(/|\z))"), "Start the folder with / or ~.")
-    |> check(
-      :time_limit_minutes,
-      &(&1 in Limits.time_limit_range()),
-      cast_error(:time_limit_minutes)
-    )
-    |> check(:retries, &(&1 in Limits.retries_range()), cast_error(:retries))
-    |> check(:retry_minutes, &(&1 in Limits.retry_minutes_range()), cast_error(:retry_minutes))
+    |> check(:time_limit_minutes, &(&1 in 1..@largest), cast_error(:time_limit_minutes))
+    |> check(:retries, &(&1 in 0..@largest), cast_error(:retries))
+    |> check(:retry_minutes, &(&1 in 1..@largest), cast_error(:retry_minutes))
     |> check(:agent_id, &Schedules.agent/1, cast_error(:agent_id))
     |> Changeset.validate_change(:environment, &read_environment/2)
-    |> Changeset.validate_change(:cron, &read_cron(&1, &2, now))
+    |> Changeset.validate_change(:cron, &read_cron(&1, &2))
     |> savable()
   end
 
-  defp cast_error(:time_limit_minutes), do: "Pick a limit from 1 minute to 24 hours."
-  defp cast_error(:retries), do: "It can try again up to 3 times."
-  defp cast_error(:retry_minutes), do: "Wait 1 to 60 minutes before the next try."
+  defp cast_error(:time_limit_minutes), do: "Give it whole minutes, 1 or more."
+  defp cast_error(:retries), do: "Give it a whole number, 0 or more."
+  defp cast_error(:retry_minutes), do: "Wait whole minutes, 1 or more."
   defp cast_error(:agent_id), do: "Pick one of your chat agents."
   defp cast_error(_field), do: nil
 
@@ -233,8 +232,8 @@ defmodule Ontic.CommandRoutines do
     end
   end
 
-  defp read_cron(field, cron, now) do
-    case Cadence.check(cron, now) do
+  defp read_cron(field, cron) do
+    case Cadence.check(cron) do
       :ok -> []
       {:error, message} -> [{field, message}]
     end
@@ -272,7 +271,7 @@ defmodule Ontic.CommandRoutines do
 
   defp save(routine, attrs, opts) do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-    changeset = change(routine, attrs, now)
+    changeset = change(routine, attrs)
 
     with {:ok, wanted} <- Changeset.apply_action(changeset, :save),
          :ok <- if(opts[:allow_secret], do: :ok, else: screen(changeset.changes)),

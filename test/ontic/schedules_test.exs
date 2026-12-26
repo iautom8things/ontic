@@ -112,29 +112,32 @@ defmodule Ontic.SchedulesTest do
 
     assert at == schedule.next_run_at
 
+    assert {:ok, _every_minute} =
+             Schedules.update(schedule, %{"cron" => "* * * * *"}, now)
+
     assert {:error, %Ecto.Changeset{} = cs} =
-             Schedules.create(attrs(s.pm, %{"cron" => "* * * * *"}))
+             Schedules.create(attrs(s.pm, %{"cron" => "0 0 30 2 *"}))
 
-    assert {"A routine runs at most once every 5 minutes. Pick a slower schedule.", _} =
-             cs.errors[:cron]
-
-    assert {:error, cs} = Schedules.create(attrs(s.pm, %{"cron" => "0 0 30 2 *"}))
     assert {"That schedule never comes" <> _, _} = cs.errors[:cron]
 
     ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
-    assert {:error, cs} = Schedules.create(attrs(s.pm, %{"prompt" => "Use ghp_abc to read it"}))
-    assert {"This prompt looks like it holds a secret. Leave it out.", _} = cs.errors[:prompt]
+    flagged = attrs(s.pm, %{"prompt" => "Use ghp_abc to read it"})
+    assert {:error, {:secret, :prompt, "This prompt looks like" <> _}} = Schedules.create(flagged)
+    assert {:ok, kept} = Schedules.create(flagged, now, allow_secret: true)
+
+    # A text that did not change is not asked about again.
+    assert {:ok, _renamed} = Schedules.update(kept, %{"name" => "Fetch"}, now)
 
     ToolsHelpers.unfinished_secrets()
-    assert {:error, cs} = Schedules.create(attrs(s.pm))
-    assert {"Ontic could not check the name for secrets. Try again.", _} = cs.errors[:name]
+    assert {:error, {:secret, :name, text}} = Schedules.create(attrs(s.pm))
+    assert text == "Ontic could not check this name for secrets."
 
     ToolsHelpers.use_secrets(impl: Ontic.Secrets.Clean)
     {project, lead} = own_project!(s)
     move_to_personal!(project)
     assert {:error, {:refused, text}} = Schedules.create(attrs(lead))
     assert text == "Sched PM can't run this routine. " <> Domains.rule()
-    assert Repo.aggregate(Schedule, :count) == 1
+    assert Repo.aggregate(Schedule, :count) == 2
   end
 
   @tag spec: "ontic.schedules.req.tick"

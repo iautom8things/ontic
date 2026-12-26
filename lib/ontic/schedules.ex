@@ -5,10 +5,11 @@ defmodule Ontic.Schedules do
   the agent's main chat.
 
     * `create/2` and `update/3` check the name, prompt, the agent, the cadence
-      (`Ontic.Schedules.Cadence.check/3`: an hour apart at least) and the
+      (`Ontic.Schedules.Cadence.check/1`) and the
       delivery, screen the name and prompt through `Ontic.Secrets`
-      (refusing on a finding or on no verdict), and refuse what the domain
-      rule forbids (`Ontic.Domains.refusal/2`) as `{:error, {:refused,
+      (`{:error, {:secret, field, text}}` on a finding or on no verdict,
+      unless `allow_secret: true`), and refuse what the domain rule
+      forbids (`Ontic.Domains.refusal/2`) as `{:error, {:refused,
       text}}`. Version 1 has no agent tool: only the owner writes routines.
     * One `Ontic.Jobs.ScheduleTick` waits per enabled routine, for its
       `next_run_at`. A save, pause, resume, delete or restore cancels the
@@ -31,6 +32,11 @@ defmodule Ontic.Schedules do
   alias Ontic.Jobs.ScheduleTick
   alias Ontic.Projects.Project
   alias Ontic.Schedules.{Cadence, Run, Schedule}
+
+  @type save_error ::
+          Ecto.Changeset.t()
+          | {:refused, String.t()}
+          | {:secret, field :: :name | :prompt, String.t()}
 
   @topic "schedules"
   @keep_runs 20
@@ -126,8 +132,8 @@ defmodule Ontic.Schedules do
   prompt, agent_id, cron, delivery), checked as a save checks it except
   for secrets and the domain rule. The form reads its errors.
   """
-  @spec change(Schedule.t(), map(), DateTime.t()) :: Ecto.Changeset.t()
-  def change(%Schedule{} = schedule, attrs, now \\ DateTime.utc_now()) do
+  @spec change(Schedule.t(), map()) :: Ecto.Changeset.t()
+  def change(%Schedule{} = schedule, attrs) do
     schedule
     |> Ecto.Changeset.cast(attrs, [:name, :prompt, :agent_id, :cron, :delivery])
     |> Ecto.Changeset.update_change(:name, &String.trim/1)
@@ -138,7 +144,7 @@ defmodule Ontic.Schedules do
     |> Ecto.Changeset.validate_required([:agent_id], message: "Pick an agent.")
     |> Ecto.Changeset.validate_required([:cron], message: "Pick when the routine runs.")
     |> Ecto.Changeset.validate_change(:cron, fn :cron, cron ->
-      case Cadence.check(cron, now) do
+      case Cadence.check(cron) do
         :ok -> []
         {:error, message} -> [cron: message]
       end
@@ -151,22 +157,29 @@ defmodule Ontic.Schedules do
     end)
   end
 
-  @doc "Makes a routine from `attrs` and waits for its first run."
-  @spec create(map(), DateTime.t()) ::
-          {:ok, Schedule.t()} | {:error, Ecto.Changeset.t() | {:refused, String.t()}}
-  def create(attrs, now \\ DateTime.utc_now()), do: save(%Schedule{}, attrs, now)
+  @doc """
+  Makes a routine from `attrs` and waits for its first run. A name or prompt that
+  looks like it holds a secret, or that could not be checked, answers
+  `{:secret, field, text}`. The option `allow_secret: true` skips that check.
+  """
+  @spec create(map(), DateTime.t(), keyword()) :: {:ok, Schedule.t()} | {:error, save_error()}
+  def create(attrs, now \\ DateTime.utc_now(), opts \\ []),
+    do: save(%Schedule{}, attrs, now, opts)
 
-  @doc "Saves `attrs` over `schedule` and moves its waiting run to the new cadence."
-  @spec update(Schedule.t(), map(), DateTime.t()) ::
-          {:ok, Schedule.t()} | {:error, Ecto.Changeset.t() | {:refused, String.t()}}
-  def update(%Schedule{} = schedule, attrs, now \\ DateTime.utc_now()),
-    do: save(schedule, attrs, now)
+  @doc """
+  Saves `attrs` over `schedule` and moves its waiting run to the new cadence, with
+  `create/3`'s option.
+  """
+  @spec update(Schedule.t(), map(), DateTime.t(), keyword()) ::
+          {:ok, Schedule.t()} | {:error, save_error()}
+  def update(%Schedule{} = schedule, attrs, now \\ DateTime.utc_now(), opts \\ []),
+    do: save(schedule, attrs, now, opts)
 
-  defp save(schedule, attrs, now) do
-    changeset = change(schedule, attrs, now)
+  defp save(schedule, attrs, now, opts) do
+    changeset = change(schedule, attrs)
 
     with {:ok, _valid} <- Ecto.Changeset.apply_action(changeset, :save),
-         :ok <- screen(changeset),
+         :ok <- if(opts[:allow_secret], do: :ok, else: screen(changeset.changes)),
          {:ok, place} <- place(Ecto.Changeset.get_field(changeset, :agent_id)) do
       changeset =
         changeset
@@ -381,29 +394,28 @@ defmodule Ontic.Schedules do
   defp domain(nil, profile),
     do: if(Instances.work_default?(), do: :work, else: Domains.domain_of(profile))
 
-  # The name and prompt, before anything is written.
-  defp screen(changeset) do
-    [name: "name", prompt: "prompt"]
-    |> Enum.reduce_while(:ok, fn {field, word}, :ok ->
-      case Secrets.screen(Ecto.Changeset.get_field(changeset, field)) do
+  # A new name or prompt, before anything is written.
+  defp screen(changes) do
+    [:name, :prompt]
+    |> Enum.filter(&is_map_key(changes, &1))
+    |> Enum.reduce_while(:ok, fn field, :ok ->
+      case Secrets.screen(changes[field]) do
         :clean ->
           {:cont, :ok}
 
         {:found, _findings} ->
-          {:halt,
-           refuse(changeset, field, "This #{word} looks like it holds a secret. Leave it out.")}
+          text =
+            "This #{field} looks like it holds a secret. Ontic keeps it as written, backups included."
+
+          {:halt, {:error, {:secret, field, text}}}
 
         {:error, reason} ->
-          Logger.warning("schedule #{word} not screened: #{inspect(reason)}")
-
-          {:halt,
-           refuse(changeset, field, "Ontic could not check the #{word} for secrets. Try again.")}
+          Logger.warning("schedule #{field} not screened: #{inspect(reason)}")
+          text = "Ontic could not check this #{field} for secrets."
+          {:halt, {:error, {:secret, field, text}}}
       end
     end)
   end
-
-  defp refuse(changeset, field, message),
-    do: {:error, %{Ecto.Changeset.add_error(changeset, field, message) | action: :save}}
 
   ## Maintenance
 
