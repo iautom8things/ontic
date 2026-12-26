@@ -268,7 +268,7 @@ defmodule OnticWeb.Components.CommandComponents do
   def command_log(assigns) do
     assigns =
       assign(assigns,
-        lines: keyed_lines(assigns.tail.text),
+        lines: lines(assigns.id, assigns.tail.text),
         silent: silent(assigns.run, assigns.tail, assigns.now || DateTime.utc_now()),
         path: Path.join(Exec.dir(assigns.run.id, assigns.run.attempt), "output.log")
       )
@@ -282,7 +282,7 @@ defmodule OnticWeb.Components.CommandComponents do
       aria-labelledby={@id <> "-title"}
       class={["grid min-w-0 grid-cols-1 gap-1.5", @class]}
     >
-      <header class="flex min-w-0 flex-wrap items-center gap-x-1">
+      <header class="-mr-2.5 flex min-w-0 flex-wrap items-center gap-x-1">
         <h3 id={@id <> "-title"} class="mr-auto text-meta font-semibold text-graphite">Log</h3>
         <.button
           :if={@lines != []}
@@ -316,7 +316,7 @@ defmodule OnticWeb.Components.CommandComponents do
           aria-live="off"
           aria-label="Log"
           tabindex="0"
-          class="max-h-96 min-w-0 overflow-y-auto rounded-lg border border-line bg-well px-3 py-2 desk:max-h-112"
+          class="max-h-96 min-w-0 overflow-y-auto rounded-lg border border-line bg-well px-3 py-2"
         >
           <.button
             :if={@earlier && @tail.more?}
@@ -337,9 +337,9 @@ defmodule OnticWeb.Components.CommandComponents do
             class="font-mono text-caption text-ink desk:text-meta"
             phx-no-format
           ><span
-              :for={{key, line} <- @lines}
-              :key={key}
-              id={@id <> "-" <> key}
+              :for={{line_id, line} <- @lines}
+              :key={line_id}
+              id={line_id}
               data-line
               class="block wrap-anywhere whitespace-pre-wrap"
             >{line}</span></div>
@@ -408,12 +408,12 @@ defmodule OnticWeb.Components.CommandComponents do
     """
   end
 
-  # Each line under a key made of its text and how often that text stood above it.
-  # So when lines leave at the top and arrive at the end, all the others keep
-  # their keys, and nothing but the new ones is sent.
-  defp keyed_lines(""), do: []
+  # Each line under an id made of its text and how often that text stood above it. So
+  # when lines leave at the top and arrive at the end, all the others keep their ids,
+  # and nothing but the new ones is sent.
+  defp lines(_id, ""), do: []
 
-  defp keyed_lines(text) do
+  defp lines(id, text) do
     {lines, _seen} =
       text
       |> String.trim_trailing("\n")
@@ -421,7 +421,7 @@ defmodule OnticWeb.Components.CommandComponents do
       |> Enum.map_reduce(%{}, fn line, seen ->
         hash = :erlang.phash2(line)
         nth = Map.get(seen, hash, 0)
-        {{"#{hash}-#{nth}", cut(line) <> "\n"}, Map.put(seen, hash, nth + 1)}
+        {{"#{id}-#{hash}-#{nth}", cut(line) <> "\n"}, Map.put(seen, hash, nth + 1)}
       end)
 
     lines
@@ -482,7 +482,7 @@ defmodule OnticWeb.Components.CommandComponents do
 
     ~H"""
     <div :if={@marks != []} id={@id} class={@class}>
-      <ol aria-label="Last runs" class={["flex h-6 items-end", @open && "max-desk:hidden"]}>
+      <ol aria-label="Last runs" class={["flex h-7 items-end", @open && "max-desk:hidden"]}>
         <li :for={mark <- @marks} class="flex">
           <.link
             {if(@patch, do: [patch: mark.path], else: [navigate: mark.path])}
@@ -491,7 +491,7 @@ defmodule OnticWeb.Components.CommandComponents do
             title={mark.title}
             aria-label={mark.title}
             aria-current={@current == mark.id && "true"}
-            class="flex h-6 w-2.5 items-end justify-center rounded-xs border-b-2 border-transparent pb-0.5 hover:bg-hover current:border-ink"
+            class="relative flex h-7 w-2.5 items-end justify-center pb-1.5 hover:bg-hover current:after:absolute current:after:inset-x-0.5 current:after:bottom-0 current:after:h-0.5 current:after:bg-ink"
           >
             <.run_mark state={mark.state} />
           </.link>
@@ -507,13 +507,13 @@ defmodule OnticWeb.Components.CommandComponents do
         data-control
         class="flex min-h-(--o-hit) w-full min-w-0 cursor-pointer items-center gap-2 rounded-md border border-edge bg-raised px-3 text-meta font-semibold text-ink desk:hidden"
       >
+        <span class="shrink-0">{@count} {if @count == 1, do: "run", else: "runs"}</span>
         <span
           aria-hidden="true"
           class="flex h-5 min-w-0 flex-1 items-end justify-end gap-0.5 overflow-hidden"
         >
           <.run_mark :for={mark <- @marks} state={mark.state} />
         </span>
-        <span class="shrink-0">{@count} {if @count == 1, do: "run", else: "runs"}</span>
         <.icon name="hero-chevron-up-down-mini" class="size-4 shrink-0 text-icon" />
       </button>
     </div>
@@ -537,6 +537,7 @@ defmodule OnticWeb.Components.CommandComponents do
   defp mark_shape(:interrupted), do: "h-2.5 border-y-[3px] border-mark"
   defp mark_shape(:missed), do: "h-0.5 bg-mark"
   defp mark_shape(:ended), do: "h-2.5 rounded-2xs bg-mark"
+  defp mark_shape(:waiting), do: "h-1.5 rounded-round border-[1.5px] border-mark"
   defp mark_shape(_open), do: "h-1.5 rounded-round bg-live o-live-dot"
 
   @doc "How a run went, as a mark's title and its name for a screen reader."
