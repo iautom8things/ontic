@@ -9283,6 +9283,10 @@ defmodule OnticWeb.ThreadComponents do
             this.syncStashNote()
           },
           load() {
+            // Stop waits 0.6 s when it takes the place of Send, so a double tap
+            // on Send stops nothing. In a thread just opened, a tap means Stop.
+            if (!this.inFlight) this.showingStop = undefined
+            this.stopAfter = 0
             this.inFlight = null
             this.thread = this.el.dataset.thread
             this.edit = null
