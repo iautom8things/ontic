@@ -4,12 +4,12 @@ defmodule Ontic.Runtime.ChildEnv do
 
   Shared across worktree commands, harness session launches, protocol canaries,
   and model probes so no subprocess inherits BEAM/release boot variables
-  (`ROOTDIR`, `BINDIR`, `EMU`, `PROGNAME`, `RELEASE_*`, `ERL_*`, `MIX_*`,
-  `ELIXIR_*`, `HEART_*`) or the running release's `bin` / `erts-*/bin` PATH
+  (`ROOTDIR`, `BINDIR`, `EMU`, `PROGNAME`, `PHX_SERVER`, `RELEASE_*`, `ERL_*`,
+  `MIX_*`, `ELIXIR_*`, `HEART_*`) or the running release's `bin` / `erts-*/bin` PATH
   entries.
   """
 
-  @release_exact ~w(ROOTDIR BINDIR EMU PROGNAME)
+  @release_exact ~w(ROOTDIR BINDIR EMU PROGNAME PHX_SERVER)
   @release_prefixes ~w(RELEASE_ ERL_ MIX_ ELIXIR_ HEART_)
 
   # Canonical OTP/Elixir/Mix/Heart release variables always explicitly unset
@@ -18,7 +18,7 @@ defmodule Ontic.Runtime.ChildEnv do
   # `MIX_*`, `ELIXIR_*`, or `HEART_*` variable set in the running BEAM is also
   # cleared.
   @known_release_vars ~w(
-    ROOTDIR BINDIR EMU PROGNAME
+    ROOTDIR BINDIR EMU PROGNAME PHX_SERVER
     RELEASE_ROOT RELEASE_NAME RELEASE_VSN RELEASE_NODE RELEASE_COOKIE
     RELEASE_DISTRIBUTION RELEASE_TMP RELEASE_SYS_CONFIG
     RELEASE_BOOT_SCRIPT RELEASE_BOOT_SCRIPT_CLEAN RELEASE_PROG RELEASE_MODE
