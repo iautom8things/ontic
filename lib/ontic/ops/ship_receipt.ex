@@ -651,7 +651,7 @@ defmodule Ontic.Ops.ShipReceipt do
           "Deployment #{short_id} failed verification.",
           "Ontic restored #{restored}#{pid_part}.",
           "Reason: #{reason}",
-          "Database migrations from the candidate remain applied.",
+          migrations_note(),
           "This deployment did not promote origin/live.",
           "",
           "Inspect the failed deployment before attempting another.",
@@ -843,7 +843,7 @@ defmodule Ontic.Ops.ShipReceipt do
         "rolled_back" ->
           restored = attempt.rolled_back_to || prev
 
-          "Deploy #{short_id} (requested #{req}) failed verification and rolled back to #{restored}. Migrations remain applied; inspect before retrying."
+          "Deploy #{short_id} (requested #{req}) failed verification and rolled back to #{restored}. #{migrations_note()} Inspect before retrying."
 
         _other ->
           "Deploy #{short_id} (requested #{req}, previously #{prev}) ended as #{attempt.outcome || "unresolved"}: #{attempt.message || "inspect host state before retrying"}."
@@ -851,6 +851,14 @@ defmodule Ontic.Ops.ShipReceipt do
 
     lines = [base | receipt_notes(attempt)]
     if log, do: lines ++ ["Deploy job log: #{log}"], else: lines
+  end
+
+  # A SQLite ship puts its snapshot back unless the new release had answered.
+  if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
+    defp migrations_note,
+      do: "The job log says whether the database went back to its snapshot."
+  else
+    defp migrations_note, do: "Database migrations from the candidate remain applied."
   end
 
   ## GenServer implementation
