@@ -11,7 +11,7 @@ defmodule Ontic.Backfill.StartTest do
   import Ontic.BackfillHelper
   import Ontic.ToolsHelpers, only: [clean_secrets: 1, put_env: 2]
 
-  alias Ontic.{Backfill, Pending, Repo, Sources}
+  alias Ontic.{Agents, Backfill, Pending, Repo, Sources}
   alias Ontic.Backfill.{Chunk, Headroom, Run, Work}
   alias Ontic.Jobs.Backfill.Start
   alias Ontic.Pending.Item
@@ -41,7 +41,7 @@ defmodule Ontic.Backfill.StartTest do
     assert {:error, {:missing, [{:questions, 9}]}} = Backfill.start(triage)
 
     assert Backfill.message({:questions, 9}) ==
-             "Save your 10 questions first. 9 of 10 are written."
+             "Best with your 10 questions saved. 9 of 10 are written."
 
     %{triage: other} = fresh_project!(handover_from: "triage-chief", keep_paths: true)
     archive!(other, [record(1, "turn 1 about the poller")])
@@ -53,9 +53,31 @@ defmodule Ontic.Backfill.StartTest do
       ])
 
     assert {:error, {:missing, [:sources]}} = Backfill.start(other)
-    assert Backfill.message(:sources) == "Approve the source list first."
+    assert Backfill.message(:sources) == "Best with an approved source list."
     refute Repo.exists?(Run)
     assert jobs() == []
+
+    # Those steps are advice for the owner's own tap on Start.
+    assert {:ok, %Run{status: :starting} = run} = Backfill.start(other, now: true)
+    assert [_job] = start_jobs(run)
+  end
+
+  @tag spec: "ontic.backfill.start_requires_questions_and_sources"
+  test "the owner's Start makes the extractor where no seed set did", %{triage: triage} do
+    profile = Ontic.Compat.HostDefaults.profile()
+    extractor = Agents.get("backfill-extractor")
+    assert {:ok, %{id: id}} = Agents.Seeds.ensure_extractor(:owner, triage, profile)
+    assert id == extractor.id
+
+    slug = "extractor-#{System.unique_integer([:positive])}"
+
+    {:ok, _} =
+      Ontic.Ledger.transact(:owner, "Moved the extractor away", fn _change ->
+        extractor |> Ecto.Changeset.change(slug: slug) |> Repo.update()
+      end)
+
+    assert {:ok, made} = Agents.Seeds.ensure_extractor(:owner, triage, profile)
+    assert %{harness: :claude, builtin_tools: false} = Agents.current_version(made)
   end
 
   @tag spec: "ontic.backfill.start_requires_questions_and_sources"

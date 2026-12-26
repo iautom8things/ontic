@@ -197,7 +197,7 @@ defmodule Ontic.Ontology.StarterSeedsTest do
       })
 
     assert :extractor in Backfill.missing(bf_project)
-    assert Backfill.message(:extractor) =~ "backfill-extractor"
+    assert Backfill.message(:extractor) =~ "reads with Claude"
     assert Backfill.extractor_runtime(bf_project) == nil
     assert Backfill.profile_label(bf_project) == "No extractor"
     assert {:error, :no_extractor} = Extractor.start(nil, %Chunk{project_id: bf_project.id})

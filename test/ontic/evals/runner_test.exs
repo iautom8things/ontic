@@ -126,20 +126,24 @@ defmodule Ontic.Evals.RunnerTest do
     @tag spec: "ontic.evals.run_refused_until_ready"
     @tag spec: "ontic.evals.chief_rerun"
     @tag spec: "ontic.handover.acceptance_waits"
-    @tag spec: "ontic.evals.scn.seven_questions_refused"
+    @tag spec: "ontic.evals.scn.seven_questions_advice"
     @tag spec: "ontic.evals.scn.codex_before_claude_graded"
-    test "refuses runs with fewer than 10 questions, unreviewed backfill, or unaccepted sources on non-Claude harnesses",
+    test "refuses a run with no question, and only advises on few questions, an unreviewed backfill or unaccepted sources",
          %{seeded: s} do
-      Ontic.BackfillHelper.questions!(s.triage, 7)
       assert {:error, {:refused, "Save your questions first"}} = Evals.run(s.triage, :claude)
+      assert count(Run) == 0
+      assert eval_sessions() == []
+
+      Ontic.BackfillHelper.questions!(s.triage, 7)
+      assert Evals.ready(s.triage, :claude) == {:advice, "Best with all 10 questions saved"}
 
       Ontic.BackfillHelper.questions!(s.triage, 10)
-      refused = {:error, {:refused, "Runs after the backfill and your review"}}
-      assert Evals.run(s.triage, :claude) == refused
+      advice = {:advice, "Best after the backfill and your review"}
+      assert Evals.ready(s.triage, :claude) == advice
 
       run = Ontic.BackfillHelper.run!(s.triage)
       {:ok, item} = Ontic.Backfill.Digest.consolidate(run)
-      assert Evals.run(s.triage, :claude) == refused
+      assert Evals.ready(s.triage, :claude) == advice
       {:ok, _} = Pending.settle(:owner, item.id)
 
       {_fact, sources} = fact!(s.triage, "poller every 30 seconds")
@@ -147,12 +151,11 @@ defmodule Ontic.Evals.RunnerTest do
       accept!(question(s.triage, 6), [])
 
       for harness <- [:codex, :antigravity, :grok] do
-        assert {:error, {:refused, "Mark a Claude answer Right for every question first." <> _}} =
-                 Evals.run(s.triage, harness)
+        assert {:advice, "Mark a Claude answer Right for every question first." <> _} =
+                 Evals.ready(s.triage, harness)
       end
 
-      assert count(Run) == 0
-      assert eval_sessions() == []
+      assert {:ok, %Run{status: :running}} = Evals.run(s.triage, :codex)
     end
   end
 

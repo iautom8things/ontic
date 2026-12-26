@@ -111,7 +111,7 @@ defmodule OnticWeb.ProjectLive.Acceptance do
       questions: questions,
       facts: Thread.project_facts(Enum.uniq(refs), project),
       sources: sources(Enum.flat_map(all, & &1.missing_source_ids), project),
-      readiness: readiness(project, ready?, acceptance_questions, rehearsal_questions),
+      readiness: readiness(project, acceptance_questions, rehearsal_questions),
       verdict: if(ready?, do: Evals.verdict(project)),
       slide?: ready? and Evals.slide?(project),
       acceptance_total: length(acceptance_questions),
@@ -126,10 +126,10 @@ defmodule OnticWeb.ProjectLive.Acceptance do
   defp reconciled(runs),
     do: Map.new(runs, fn {harness, run} -> {harness, Evals.reconcile!(run)} end)
 
-  defp readiness(project, ready?, acceptance, rehearsal) do
+  defp readiness(project, acceptance, rehearsal) do
     sets =
       [
-        ready? && {:acceptance, acceptance},
+        acceptance != [] && {:acceptance, acceptance},
         rehearsal != [] && {:rehearsal, rehearsal}
       ]
       |> Enum.filter(& &1)
@@ -388,15 +388,18 @@ defmodule OnticWeb.ProjectLive.Acceptance do
         </:lamp>
         <div id="acceptance" class="scroll-mt-24">
           <%= cond do %>
-            <% not @saved? -> %>
+            <% @acceptance_total == 0 -> %>
               <p id="acceptance-waits" class="text-body-sm text-graphite">
                 Save your questions first.
               </p>
-            <% not @reviewed? -> %>
-              <p id="acceptance-waits" class="text-body-sm text-graphite">
-                Runs once the backfill finishes and you review its digest.
-              </p>
             <% true -> %>
+              <p :if={not @ready?} id="acceptance-waits" class="mb-2 text-body-sm text-graphite">
+                {if(@saved?,
+                  do:
+                    "Best once the backfill finishes and you review its digest. You can run it now too.",
+                  else: "Best with all your questions saved. You can run the ones you have now too."
+                )}
+              </p>
               <p class="mb-3 max-w-prose text-body-sm text-ink-2">
                 <%= if @lead_name do %>
                   Each run asks {@lead_name} your questions in a new read-only session, so your chat with {@lead_name} stays as it is.
@@ -476,8 +479,8 @@ defmodule OnticWeb.ProjectLive.Acceptance do
     end
   end
 
-  defp step(%{saved?: false}), do: %{state: :waiting, lamp: {:quiet, "Not yet"}}
-  defp step(%{reviewed?: false}), do: %{state: :waiting, lamp: {:quiet, "Not yet"}}
+  defp step(%{ready?: false, acceptance: runs}) when runs == %{},
+    do: %{state: :waiting, lamp: {:quiet, "Not yet"}}
 
   defp step(assigns) do
     runs = Map.values(assigns.acceptance)
@@ -621,7 +624,7 @@ defmodule OnticWeb.ProjectLive.Acceptance do
             phx-value-harness={@harness}
             phx-value-set={@set}
             phx-target={@myself}
-            disabled={@readiness != :ok}
+            disabled={match?({:refused, _}, @readiness)}
           >
             <.icon name="hero-play-mini" class="size-4" /> {run_word(@set)} on {@name}
           </.button>
@@ -633,7 +636,7 @@ defmodule OnticWeb.ProjectLive.Acceptance do
             phx-value-harness={@harness}
             phx-value-set={@set}
             phx-target={@myself}
-            disabled={@readiness != :ok}
+            disabled={match?({:refused, _}, @readiness)}
           >
             <.icon name="hero-arrow-path-mini" class="size-4" /> Retry
           </.button>
@@ -651,7 +654,7 @@ defmodule OnticWeb.ProjectLive.Acceptance do
             phx-value-harness={@harness}
             phx-value-set={@set}
             phx-target={@myself}
-            disabled={@readiness != :ok}
+            disabled={match?({:refused, _}, @readiness)}
           >
             Run again
           </.button>
@@ -716,11 +719,11 @@ defmodule OnticWeb.ProjectLive.Acceptance do
   defp run_word(:rehearsal), do: "Rehearse"
 
   defp not_run_line(:ok, total), do: "Ready to ask #{total} #{plural(total, "question")}."
-  defp not_run_line({:refused, why}, _total), do: sentence(why)
+  defp not_run_line({_advice_or_refused, why}, _total), do: sentence(why)
   defp not_run_line(_readiness, _total), do: ""
 
-  # Why Retry or Run again is off, after the run's own line.
-  defp blocked_line({:refused, why}), do: " " <> sentence(why)
+  # What to do before Retry or Run again, or why they are off.
+  defp blocked_line({_advice_or_refused, why}), do: " " <> sentence(why)
   defp blocked_line(_readiness), do: ""
 
   # What a failed run's Diagnose sends.

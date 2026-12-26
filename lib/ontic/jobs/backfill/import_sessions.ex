@@ -31,9 +31,10 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
   session mid-turn and one with nothing new are reported, never imported.
 
   Each session carries its harness (`"harness"` in the job's args, Claude
-  for a job queued before BF3 named none). It stops while a backfill pass
-  runs (`Ontic.Backfill.active_run?/1`), which closes the archive; a done
-  run takes more, for its next pass. The job empties its staging dir before it starts, so a retry
+  for a job queued before BF3 named none). Imports of one project run one
+  after another, and one waits while a backfill pass reads the archive
+  (`Ontic.Backfill.active_run?/1`): what it brings is for the next pass. A
+  pass that starts during an import leaves the rest to a new job. The job empties its staging dir before it starts, so a retry
   after a crash mid-pull starts clean; each pulled file goes once its
   session is done, and the dir goes when the job ends. It tells the page each
   step on the project's topic as `{:backfill_tab, {:import, project_id,
@@ -41,8 +42,7 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
   """
   use Oban.Worker,
     queue: :backfill,
-    max_attempts: 3,
-    unique: [keys: [:project_id], states: :incomplete, period: :infinity]
+    max_attempts: 3
 
   import Ecto.Query, only: [from: 2]
 
@@ -52,18 +52,17 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
   alias Ontic.Projects.Project
 
   @live_s 600
+  @wait_s 5
 
   @doc """
   Enqueues the import of `sessions` (`%{host:, harness:, profile:,
-  session_id:}`) for `project`: `{:ok, job}`, `{:error, :busy}` while one
-  runs, or `{:error, :run_exists}` while a backfill pass runs.
+  session_id:}`) for `project`. It waits behind an import or a backfill pass
+  that runs.
   """
-  @spec enqueue(Project.t(), [map()]) :: {:ok, Oban.Job.t()} | {:error, :busy | :run_exists}
+  @spec enqueue(Project.t(), [map()]) :: {:ok, Oban.Job.t()} | {:error, Ecto.Changeset.t()}
   def enqueue(%Project{} = project, sessions) do
-    if Backfill.active_run?(project) do
-      {:error, :run_exists}
-    else
-      args = %{
+    Oban.insert(
+      new(%{
         "project_id" => project.id,
         "sessions" =>
           for(
@@ -75,14 +74,8 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
               "session_id" => s.session_id
             }
           )
-      }
-
-      case Oban.insert(new(args)) do
-        {:ok, %Oban.Job{conflict?: true}} -> {:error, :busy}
-        {:ok, job} -> {:ok, job}
-        {:error, _changeset} -> {:error, :busy}
-      end
-    end
+      })
+    )
   end
 
   @doc "Whether an import for `project` is waiting or running."
@@ -101,23 +94,35 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"project_id" => id, "sessions" => sessions}} = job) do
     project = Repo.get!(Project, id)
+
+    if Backfill.active_run?(project) or behind_another?(job),
+      do: {:snooze, @wait_s},
+      else: import_all(project, Enum.flat_map(sessions, &session/1), job)
+  end
+
+  # An import of the same project that started before this one. A job that
+  # snoozed may start after a younger one, so the id only breaks a tie.
+  defp behind_another?(%Oban.Job{id: id, attempted_at: at}) when is_nil(id) or is_nil(at),
+    do: false
+
+  defp behind_another?(%Oban.Job{id: job_id, attempted_at: at, args: %{"project_id" => id}}) do
+    Repo.exists?(
+      from j in Oban.Job,
+        where: j.worker == ^Oban.Worker.to_string(__MODULE__) and j.state == "executing",
+        where: j.attempted_at < ^at or (j.attempted_at == ^at and j.id < ^job_id),
+        where: fragment("?->>'project_id' = ?", j.args, ^id)
+    )
+  end
+
+  defp import_all(project, sessions, job) do
     staging = Path.join([Paths.state_dir(), "backfill-staging", "#{project.slug}-#{job.id}"])
     _ = Archive.sweep_orphans(slug: Project.folder(project))
     _ = File.rm_rf(staging)
 
     try do
       sessions
-      |> Enum.flat_map(&session/1)
       |> Enum.sort_by(&{&1.host != Instances.name(), &1.host})
-      |> Enum.reduce_while(%{imported: [], skipped: [], failed: []}, fn s, report ->
-        report = Map.put(report, :current, s.session_id)
-        notify(project, report)
-
-        case one(project, s, staging) do
-          :run_exists -> {:halt, add(report, :skipped, s, "A backfill pass is running.")}
-          {kind, why} -> {:cont, add(report, kind, s, why)}
-        end
-      end)
+      |> each(project, staging, %{imported: [], skipped: [], failed: []})
       |> Map.put(:current, nil)
       |> Map.put(:done, true)
       |> then(&notify(project, &1))
@@ -125,6 +130,21 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
       :ok
     after
       File.rm_rf(staging)
+    end
+  end
+
+  defp each([], _project, _staging, report), do: report
+
+  defp each([s | rest] = sessions, project, staging, report) do
+    report = notify(project, Map.put(report, :current, s.session_id))
+
+    case one(project, s, staging) do
+      :run_exists ->
+        {:ok, _job} = enqueue(project, sessions)
+        report
+
+      {kind, why} ->
+        each(rest, project, staging, add(report, kind, s, why))
     end
   end
 

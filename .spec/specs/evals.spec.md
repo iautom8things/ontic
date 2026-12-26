@@ -72,7 +72,7 @@ decisions:
   statement: "A project slug, including a 16-byte slug, and the project’s hyphenated UUID reach the same readiness check. `Ontic.Evals.run/2`, given a project and a harness, starts exactly one session through `Runtime.start_session/2` with kind eval and key `{:session, id}`, running the project PM's current definition on that harness read-only: the eval tool set, run free whatever permission the definition names, with no mcpd mount, and no artifact links at its turns' ends. It writes an `eval_runs` row in the running state with the harness, model, profile and session id. It sends the run's questions one per turn in order of `n`, each only after the previous turn ended. Each question's prompt also asks the PM to look up, in that turn, every fact it cites, since only refs served in that turn count and neither the session's context block nor an earlier turn serves any. After the last answer it marks the run done and the eval session ends as finished. The PM's live chat session, if one exists, keeps its id and receives no message from the run. While a run for the same project, harness and question set is running, a second call returns that run and starts no session."
 - id: ontic.evals.run_refused_until_ready
   priority: must
-  statement: "An acceptance run is refused, with no session started and no `eval_runs` row written, while the project has fewer than 10 saved questions, and that harness's row reads 'Save your questions first'. It is also refused while the project's backfill is not done or its digest is not settled, with 'Runs after the backfill and your review', so no caller starts a run the Acceptance row does not show. On Codex, Antigravity or Grok it is also refused while any question in the set has no accepted source, and the row reads 'Mark a Claude answer Right for every question first. <harness> grades against the sources those answers cite'."
+  statement: "An acceptance run is refused, with no session started and no `eval_runs` row written, only while the project has no question at all, and that harness's row reads 'Save your questions first'. Everything else is advice in the row beside an open Run (`Ontic.Evals.ready/3` answers `{:advice, why}`): 'Best with all 10 questions saved' on fewer, 'Best after the backfill and your review' while the backfill is not done or its digest is not settled, and on Codex, Antigravity or Grok, while any question in the set has no accepted source, 'Mark a Claude answer Right for every question first. <harness> grades against the sources those answers cite'."
 - id: ontic.evals.citations_served_only
   priority: must
   statement: "The grader receives every marker before receipt filtering, including unknown and unserved refs. Each answer writes one `eval_answers` row with its run, question, eval session and turn, and sorts the refs its `[[f-...]]` markers name into three lists: cited refs (refs served to that session in that turn, with those facts' source ids), unserved refs (refs of existing facts not served to that session in that turn) and unknown refs (refs that match no fact). Only cited refs count as citations. The row holds no answer text; the page reads it from harness storage by session and turn."
@@ -140,7 +140,7 @@ decisions:
   then:
     - "it returns r-7"
     - "no new session and no new eval_runs row exist"
-- id: ontic.evals.scn.seven_questions_refused
+- id: ontic.evals.scn.seven_questions_advice
   covers:
     - ontic.evals.run_refused_until_ready
   given:
@@ -148,9 +148,8 @@ decisions:
   when:
     - "the owner taps #run-claude"
   then:
-    - "Evals.run/2 returns a refusal"
-    - "no eval_runs row and no session is written"
-    - "the Claude row reads 'Save your questions first'"
+    - "the run starts and asks the 7 questions"
+    - "before the tap the Claude row reads 'Best with all 10 questions saved'"
 - id: ontic.evals.scn.codex_before_claude_graded
   covers:
     - ontic.evals.run_refused_until_ready
@@ -159,8 +158,8 @@ decisions:
   when:
     - "Evals.run(triage, :codex) is called"
   then:
-    - "it returns a refusal and starts no session"
-    - "the Codex row reads 'Mark a Claude answer Right for every question first. Codex grades against the sources those answers cite'"
+    - "the run starts, and question 6 grades as failed with no accepted source"
+    - "before that the Codex row reads 'Mark a Claude answer Right for every question first. Codex grades against the sources those answers cite'"
 - id: ontic.evals.scn.markers_sorted
   covers:
     - ontic.evals.citations_served_only
@@ -518,8 +517,8 @@ decisions:
   when:
     - "the owner taps 'Re-run acceptance on Codex'"
   then:
-    - "no session starts and no eval_runs row is written"
-    - "the Handover tab opens at #acceptance, which holds 'Runs once the backfill finishes and you review its digest.'"
+    - "the run starts"
+    - "the Handover tab opens at #acceptance, which holds 'Best once the backfill finishes and you review its digest.'"
 - id: ontic.evals.scn.rerun_refused_like_row
   covers:
     - ontic.evals.chief_rerun
@@ -528,7 +527,7 @@ decisions:
   when:
     - "the owner taps 'Re-run acceptance on Grok'"
   then:
-    - "no session starts, and #run-grok reads 'Mark a Claude answer Right for every question first. Grok grades against the sources those answers cite'"
+    - "the run starts, and before it #run-grok reads 'Mark a Claude answer Right for every question first. Grok grades against the sources those answers cite'"
 - id: ontic.evals.scn.verdict_passes_with_grok_slide
   covers:
     - ontic.evals.grading_verdict

@@ -10,8 +10,9 @@ defmodule Ontic.Backfill do
   the run. A project with no handover (a repo backfill) needs no
   questions: it starts on the owner's Start backfill once it holds imported
   Claude sessions or an approved source list
-  (ontic.repo_backfill.start_without_questions). Until then it refuses and names each missing step, and once a
-  run exists it starts no second one. It returns at once: it inserts the
+  (ontic.repo_backfill.start_without_questions). Until then it refuses and names each missing step. Those steps
+  are advice: the owner's own tap on Start passes `now: true` and starts
+  the run without them. Once a run exists it starts no second one. It returns at once: it inserts the
   run as starting and enqueues one `Ontic.Jobs.Backfill.Start` job in the
   same change (ontic.backfill.start_runs_as_job). That job (`begin/1`),
   off the page and across restarts:
@@ -130,12 +131,13 @@ defmodule Ontic.Backfill do
   ## Starting
 
   @doc """
-  What still keeps the run from starting. On a handover project:
+  What to do before the run, which keeps it from starting on its own and
+  reads as advice beside Start. On a handover project:
   `{:questions, saved}` while fewer than 10 questions are saved and
   `:sources` while no source list is approved. On any other project:
   `:inputs` while it holds neither an imported archive nor an approved
   source list. `:extractor` is included when the `backfill-extractor`
-  agent is not configured. Empty when it can start.
+  agent is not configured. Empty when nothing is left to do.
   """
   @spec missing(Project.t()) ::
           [{:questions, non_neg_integer()} | :sources | :inputs | :extractor]
@@ -164,15 +166,15 @@ defmodule Ontic.Backfill do
   @spec message({:questions, non_neg_integer()} | :sources | :inputs | :extractor) :: String.t()
   def message({:questions, saved}),
     do:
-      "Save your #{Handover.count()} questions first. #{saved} of #{Handover.count()} are written."
+      "Best with your #{Handover.count()} questions saved. #{saved} of #{Handover.count()} are written."
 
-  def message(:sources), do: "Approve the source list first."
+  def message(:sources), do: "Best with an approved source list."
 
   def message(:inputs),
-    do: "Import sessions or add a source first, so the backfill has something to read."
+    do: "Import sessions or add a source, so the backfill has something to read."
 
   def message(:extractor),
-    do: "Backfill requires a configured backfill-extractor agent."
+    do: "The backfill reads with Claude. Start sets that up on a Claude profile of this project."
 
   @doc """
   Starts the project's one backfill run and returns at once: `{:ok, run}`
@@ -182,19 +184,57 @@ defmodule Ontic.Backfill do
   the read limit (`status/1`'s `stalled_at`, as when the node stopped
   mid-read): then it enqueues the start job again from a fresh
   started_at and the approved source list. Refuses with `{:error, {:missing, steps}}` (see
-  `missing/1`) and writes nothing until both steps are done.
+  `missing/1`) and writes nothing until each step is done. With `now: true`, the
+  owner's own tap, no step holds it: it makes the extractor where there is
+  none, and refuses with `{:error, :no_claude}` only when the project has no
+  Claude profile to read with.
   """
-  @spec start(Project.t()) :: {:ok, Run.t()} | {:error, term()}
-  def start(%Project{} = project) do
-    case {missing(project), run_for(project)} do
-      {[], %Run{} = run} ->
-        if restartable?(run, project), do: restart(run, project), else: {:ok, run}
+  @spec start(Project.t(), keyword()) :: {:ok, Run.t()} | {:error, term()}
+  def start(%Project{} = project, opts \\ []) do
+    if opts[:now] do
+      with :ok <- ensure_extractor(project), do: start_run(project)
+    else
+      case missing(project) do
+        [] -> start_run(project)
+        missing -> {:error, {:missing, missing}}
+      end
+    end
+  end
 
-      {[], nil} ->
-        create(project)
+  defp start_run(project) do
+    case run_for(project) do
+      nil -> create(project)
+      run -> if restartable?(run, project), do: restart(run, project), else: {:ok, run}
+    end
+  end
 
-      {missing, _run} ->
-        {:error, {:missing, missing}}
+  defp ensure_extractor(project) do
+    with nil <- Agents.get(@extractor),
+         profile when is_binary(profile) <- claude_profile(project) || {:error, :no_claude},
+         {:ok, _agent} <- Agents.Seeds.ensure_extractor(:owner, project, profile) do
+      :ok
+    else
+      %Agents.Agent{} -> :ok
+      error -> error
+    end
+  end
+
+  # The project's default when that is Claude, else the first Claude profile
+  # that may run the project and is on this machine.
+  defp claude_profile(project) do
+    case Domains.default_runtime(project) do
+      {:ok, %{harness: :claude, profile: profile}} ->
+        profile
+
+      _other_or_none ->
+        Domains.snapshot(project).profiles
+        |> Map.keys()
+        |> Enum.sort()
+        |> Enum.find_value(fn {harness, profile} = pair ->
+          if harness == :claude and Domains.allowed?(project, pair) and
+               Ontic.Runtime.Profiles.installed?(harness, profile),
+             do: profile
+        end)
     end
   end
 
@@ -207,9 +247,8 @@ defmodule Ontic.Backfill do
 
   @doc """
   Whether a backfill pass is running for a project (or a run itself): its
-  run is starting, running, waiting or merging. Only then are its archive
-  and source list closed; a done run, or one whose start failed, takes
-  more.
+  run is starting, running, waiting or merging. A session imported or a
+  source approved then waits for the next pass.
   """
   @spec active_run?(Project.t() | Run.t() | String.t() | nil) :: boolean()
   def active_run?(nil), do: false
@@ -297,17 +336,14 @@ defmodule Ontic.Backfill do
   end
 
   @doc """
-  Backfill new inputs: starts a new pass on a done run of a project with
-  no handover, to read the sessions and approved sources its run has not
+  Backfill new inputs: starts a new pass on a done run, to read the sessions and approved sources its run has not
   read. It moves the run back to starting with the approved list, keeps
   its digest item and its first consolidation time, and enqueues one
   `Ontic.Jobs.Backfill.Start` job in the same change. With
   `refresh_sources: true` it also inserts one pending chunk for each
   approved source the run already read, numbered after that source's last
   chunk with the same target, in the same change, so the start job, a
-  restart or a stalled read keeps them. Refuses a handover project
-  (`:handover_project`), a project with an import still running
-  (`:import_active`), one with no run or an unfinished one (`:not_done`,
+  restart or a stalled read keeps them. Refuses a project with no run or an unfinished one (`:not_done`,
   `:running`), and one with nothing new and nothing to refresh
   (`:nothing_new`), writing nothing.
   """
@@ -315,23 +351,14 @@ defmodule Ontic.Backfill do
   def continue(%Project{} = project, opts \\ []) do
     refresh? = Keyword.get(opts, :refresh_sources, false)
 
-    cond do
-      Handover.handover?(project) ->
-        {:error, :handover_project}
-
-      Ontic.Jobs.Backfill.ImportSessions.active?(project) ->
-        {:error, :import_active}
-
-      true ->
-        {:system, :backfill}
-        |> Ledger.transact("Started a new backfill pass for #{project.name}", fn _change ->
-          lock!(start_key(project.id))
-          next_pass(project, run_for(project), refresh?)
-        end)
-        |> case do
-          {:ok, {_change, run}} -> {:ok, run}
-          error -> error
-        end
+    {:system, :backfill}
+    |> Ledger.transact("Started a new backfill pass for #{project.name}", fn _change ->
+      lock!(start_key(project.id))
+      next_pass(project, run_for(project), refresh?)
+    end)
+    |> case do
+      {:ok, {_change, run}} -> {:ok, run}
+      error -> error
     end
   end
 
@@ -416,9 +443,6 @@ defmodule Ontic.Backfill do
 
   @doc "How a refused `continue/2` reads on the Backfill row."
   @spec continue_message(atom()) :: String.t()
-  def continue_message(:import_active),
-    do: "An import is still running. Start the new pass once it finishes."
-
   def continue_message(:nothing_new), do: "There is nothing new to read."
   def continue_message(:running), do: "A backfill pass is already running."
   def continue_message(_why), do: "The new pass did not start. Try again."
@@ -512,7 +536,11 @@ defmodule Ontic.Backfill do
           if Repo.exists?(from c in Chunk, where: c.run_id == ^run.id) do
             chunk!(run, project, archive_chunks, [])
           else
-            reason = "Nothing to read: the imported sessions hold no records."
+            reason =
+              if elem(archive_chunks, 0),
+                do: "Nothing to read: the imported sessions hold no records.",
+                else: "Nothing to read yet. Import sessions or add a source, then try again."
+
             start_failed(run_id, reason)
             {:cancel, reason}
           end

@@ -165,9 +165,6 @@ defmodule Ontic.Tools.Sources do
                "Proposed #{length(list.sources)} sources. #{Ontic.Identity.display_name()} approves them on the Handover tab."
            }}
 
-        {:error, :approved} ->
-          {:error, "#{project.name}'s source list is already approved."}
-
         {:error, :no_sources} ->
           {:error, "Name at least one source."}
 

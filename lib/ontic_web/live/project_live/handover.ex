@@ -341,21 +341,36 @@ defmodule OnticWeb.ProjectLive.Handover do
   returns at once: the start job reads the archive off the page, and the
   Backfill row shows the run's state from the database. Backfill.start/1
   refuses while a step is missing and starts no second run, so whichever
-  of the two comes second starts the one run.
+  of the two comes second starts the one run. Start backfill and Retry pass
+  `now: true`, which no missing step holds.
   """
-  @spec start_backfill(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
-  def start_backfill(%{assigns: %{project: project}} = socket) do
-    case Backfill.start(project) do
+  @spec start_backfill(Phoenix.LiveView.Socket.t(), keyword()) :: Phoenix.LiveView.Socket.t()
+  def start_backfill(%{assigns: %{project: project}} = socket, opts \\ []) do
+    case Backfill.start(project, opts) do
+      {:ok, %{status: :done}} ->
+        # A list approved after a pass is read by the next one.
+        _run_or_nothing_new = Backfill.continue(project)
+        socket
+
       {:ok, _run} ->
         socket
 
       {:error, {:missing, _steps}} ->
         socket
 
+      {:error, :no_claude} ->
+        put_flash(socket, :error, no_claude())
+
       {:error, reason} ->
         put_flash(socket, :error, failed("The backfill did not start", reason))
     end
   end
+
+  @doc "Why Start could not start: the one thing Ontic cannot do without."
+  @spec no_claude() :: String.t()
+  def no_claude,
+    do:
+      "The backfill reads with Claude, and this project has no Claude profile. Add one under Profiles and models."
 
   ## Events
 
@@ -363,7 +378,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   @spec handle_event(String.t(), map(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
   def handle_event("hs-approve", %{"list" => list_id}, socket) do
-    already? = Sources.approved_list(socket.assigns.project) != nil
+    already? = match?(%{id: ^list_id}, Sources.approved_list(socket.assigns.project))
 
     case Sources.approve_list(:owner, list_id) do
       {:ok, _list} when already? ->
@@ -393,7 +408,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   end
 
   def handle_event("hs-start", _params, socket),
-    do: {:noreply, socket |> start_backfill() |> reload()}
+    do: {:noreply, socket |> start_backfill(now: true) |> reload()}
 
   # A retry replaces the digest when the run finishes again, so the thumbs
   # up's Undo goes with it.
@@ -1373,8 +1388,8 @@ defmodule OnticWeb.ProjectLive.Handover do
         <% @status == nil -> %>
           <p class="mb-1.5 text-body-sm text-graphite">
             {if(:extractor in @run.missing,
-              do: "Backfill cannot start until all of these are done.",
-              else: "Starts on its own once both of these are done."
+              do: "The facts are better with these done first. You can start now too.",
+              else: "Starts on its own once both of these are done. You can start now too."
             )}
           </p>
           <ul id="backfill-missing" class="flex flex-col gap-1">
@@ -1392,6 +1407,15 @@ defmodule OnticWeb.ProjectLive.Handover do
               <span>{line.text}</span>
             </li>
           </ul>
+          <.button
+            id="start-backfill"
+            intent={:secondary}
+            size="sm"
+            phx-click="hs-start"
+            class="mt-3"
+          >
+            <.icon name="hero-play-mini" class="size-4" /> Start backfill
+          </.button>
         <% @status == :waiting -> %>
           <p id="backfill-waiting" class="mb-3 text-body-sm text-ink-2">
             The {Ontic.Identity.backfill_profile()} profile has hit its usage limit. The backfill resumes on its own {Stamp.at(
