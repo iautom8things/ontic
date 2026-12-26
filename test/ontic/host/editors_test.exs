@@ -22,7 +22,7 @@ defmodule Ontic.Host.EditorsTest do
     assert ids == ["zed", "code", "ghostty", "finder"]
   end
 
-  test "validate_path allows existing local paths and rejects relative, missing, or credential folders" do
+  test "validate_path allows existing local paths and rejects relative or missing ones" do
     tmp = Ontic.TestTmp.dir!("editors-path")
     file = Path.join(tmp, "demo.ex")
     File.write!(file, "defmodule Demo, do: :ok\n")
@@ -37,12 +37,12 @@ defmodule Ontic.Host.EditorsTest do
 
     ssh_dir = Path.join(tmp, ".ssh")
     File.mkdir_p!(ssh_dir)
-    assert {:error, :forbidden_path} = Editors.validate_path(ssh_dir)
+    assert {:ok, ^ssh_dir} = Editors.validate_path(ssh_dir)
 
     aws_file = Path.join([tmp, ".aws", "credentials"])
     File.mkdir_p!(Path.dirname(aws_file))
     File.write!(aws_file, "secret")
-    assert {:error, :forbidden_path} = Editors.validate_path(aws_file)
+    assert {:ok, ^aws_file} = Editors.validate_path(aws_file)
   end
 
   test "command_for builds safe argv with optional line number for CLI editors and macOS apps" do

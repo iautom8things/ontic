@@ -29,7 +29,7 @@ defmodule OnticWeb.DomainsLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.domains_page"
-  test "spaces can be created with tint reservation, move projects on delete, and restore on Undo",
+  test "spaces can be created with a tint, move projects on delete, and restore on Undo",
        ctx do
     garden = project!("Garden", :personal)
     {:ok, view, _html} = live(ctx.conn, ~p"/domains")
@@ -52,8 +52,7 @@ defmodule OnticWeb.DomainsLiveTest do
     render(view)
     assert has_element?(view, "#rail-head #domain-switch-space-home-lab", "HL")
     view |> element("#wall-work-new-space") |> render_click()
-    assert has_element?(view, "#space-sheet-tint-space-3[disabled]")
-    assert has_element?(view, "#space-sheet-tint-space-3-reason", "Home lab")
+    refute has_element?(view, "#space-sheet-tint-space-3[disabled]")
 
     view |> element("#wall-project-#{garden.slug}-home-lab") |> render_click()
     assert has_element?(view, "#space-home-lab", "1 project")

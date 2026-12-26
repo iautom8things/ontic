@@ -44,7 +44,7 @@ defmodule Ontic.Helpers do
   (`answer_id/1`), so the record shows after a restart which helpers
   still owe theirs (`owed?/1`).
 
-  `council/2` asks 2 to 20 helpers one brief at once (`helpers.council`).
+  `council/2` asks two or more helpers one brief at once (`helpers.council`).
   It checks every member before it writes anything, screens the topic and
   each role with secret-scan, and launches the members side by side under
   the parent's lock, each in its own workdir, with its seat on its row
@@ -69,9 +69,7 @@ defmodule Ontic.Helpers do
   alias Ontic.Threads.Lifecycle
   alias Ontic.Tools.Tokens
 
-  @council_max 20
   @council_min 2
-  @default_max_helpers 200
   @template "helper"
   @id_in ~r/"session_id"\s*:\s*"([0-9a-f]{8}-[0-9a-f-]{27})"|\/(?:chat|sessions)\/([0-9a-f]{8}-[0-9a-f-]{27})/
   @efforts %{
@@ -84,11 +82,13 @@ defmodule Ontic.Helpers do
     "persistent" => :persistent
   }
 
-  @doc "How many helpers one session may have live at once."
+  @doc "How many live helpers one session may have before Ontic logs a note."
   @spec cap() :: pos_integer()
   def cap, do: Ontic.Settings.limit(:helper_cap)
 
-  def council_max, do: @council_max
+  @doc "The most members one council takes, a workspace limit."
+  @spec council_max() :: pos_integer()
+  def council_max, do: Ontic.Settings.limit(:council_max)
 
   @doc "The slug of the seeded helper template."
   @spec template_slug() :: String.t()
@@ -283,10 +283,9 @@ defmodule Ontic.Helpers do
     end
   end
 
-  @doc "Hard ceiling on concurrent helpers per session (configurable via `:max_helpers`)."
+  @doc "The most live helpers one session may have, a workspace limit."
   @spec max_helpers() :: pos_integer()
-  def max_helpers,
-    do: Keyword.get(Ontic.Env.get(__MODULE__, []), :max_helpers, @default_max_helpers)
+  def max_helpers, do: Ontic.Settings.limit(:helper_max)
 
   defp room(parent, tool, wanted, _args) do
     running = length(answering(parent.id))
@@ -742,7 +741,7 @@ defmodule Ontic.Helpers do
   @doc """
   Asks a council for `parent`, the calling session, from the tool's
   arguments: `:topic` (one line), `:brief` (the
-  one brief every member answers) and `:members`, 2 to 20 maps of
+  one brief every member answers) and `:members`, two or more maps of
   `"harness"` and optionally `"model"`, `"effort"`, `"profile"` and
   `"role"`. Every member is checked as `ask/2` checks a helper, and the
   topic and each role are screened by secret-scan, before anything is
@@ -773,11 +772,13 @@ defmodule Ontic.Helpers do
     end
   end
 
-  defp members(members) when is_list(members) and length(members) in @council_min..@council_max,
-    do: {:ok, members}
+  defp members(members) do
+    most = council_max()
 
-  defp members(_members),
-    do: {:error, "members must name #{@council_min} to #{@council_max} agents."}
+    if is_list(members) and length(members) in @council_min..most,
+      do: {:ok, members},
+      else: {:error, "members must name #{@council_min} to #{most} agents."}
+  end
 
   defp council_runs(parent, project, members, brief) do
     members

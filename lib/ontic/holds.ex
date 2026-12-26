@@ -257,10 +257,7 @@ defmodule Ontic.Holds do
   def open_limit(session, tool, limit, digest) do
     row = %{agent_id: session.agent_id, session_id: session.id, project_id: session.project_id}
 
-    offers =
-      if Ontic.Settings.overridden?(limit["setting"]),
-        do: ~w(deny allow_once allow_session),
-        else: ~w(deny allow_once allow_session raise_limit)
+    offers = ~w(deny allow_once allow_session raise_limit)
 
     target =
       "#{limit["running"]} running. This request brings the total to #{limit["needed"]} #{limit["label"]}. The limit is #{limit["limit"]}."
@@ -821,8 +818,7 @@ defmodule Ontic.Holds do
   The owner approves a hold. Options: `:via` (`:ontic`, `:mcpd_inbox` or `:slack`)
   and, for an ask or a cross-domain message, `scope: :once` (Allow once,
   the default) or `scope: :session` (Allow for this session, only where an
-  ask offers it). A workspace limit offers `scope: :permanent` unless a runtime
-  override pins it. A later override returns `{:error, :runtime_override}`.
+  ask offers it). A workspace limit also offers `scope: :permanent`.
   An ordinary ask
   whose request no longer waits answers `{:error, :decided}`, and one whose
   live session did not answer in time `{:error, :not_live}`, writing nothing.
@@ -842,7 +838,6 @@ defmodule Ontic.Holds do
              | :not_found
              | :decided
              | :not_offered
-             | :runtime_override
              | :not_live
              | :draining}
   def approve(actor, hold, opts \\ []), do: decide(actor, hold, :approved, nil, opts)

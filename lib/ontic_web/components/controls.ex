@@ -471,8 +471,8 @@ defmodule OnticWeb.Components.Controls do
   defp theme_lit("dark"), do: "theme-dark:bg-ink theme-dark:text-canvas theme-dark:shadow-xs"
 
   @doc """
-  One choice among up to seven tiles, where `<.segmented>`'s five do not
-  reach (ontic.web.shell.req.domain_switch): a radiogroup of square tiles,
+  One choice among square tiles, where `<.segmented>`'s five do not
+  reach (ontic.web.shell.req.domain_switch): a radiogroup of tiles,
   32 px on the desk (`size="desk"`, which grows to the 44 px hit size
   under the desk breakpoint) and 44 px always (`size="phone"`), each a hero `icon` or a 1 or 2 character `mark` in its
   `tint` class. A tile whose `group` differs from the one before it sits
@@ -484,7 +484,9 @@ defmodule OnticWeb.Components.Controls do
   is an ink fill with the glyph in canvas. A tile with `diamond` wears an
   8 px turn-ink diamond inside its top right corner, ringed in shelf, and its
   `aria_label` says the count; no number is drawn. On the desk the caption
-  shares the tiles' row and truncates, so the group never changes height. The group carries
+  shares the tiles' row and truncates, so the group never changes height.
+  Tiles past the row's end scroll sideways on the desk, with the lit one kept in
+  view, and wrap on the phone. The group carries
   one tab stop on the lit tile, and the arrows, Home and End move between
   tiles (the `.TileSwitch` hook); Enter or Space picks, and the page's
   focus ring (app.css's `:focus-visible`) rings the focused tile. A tap sends
@@ -514,11 +516,9 @@ defmodule OnticWeb.Components.Controls do
   attr :rest, :global
 
   def tile_switch(assigns) do
-    shown = Enum.take(assigns.options, 7)
-
     options =
-      [nil | shown]
-      |> Enum.zip(shown)
+      [nil | assigns.options]
+      |> Enum.zip(assigns.options)
       |> Enum.map(fn {prev, opt} ->
         Map.merge(opt, %{
           lit?: opt.value == assigns.value,
@@ -548,8 +548,11 @@ defmodule OnticWeb.Components.Controls do
         data-optimistic-group="tiles"
         phx-hook=".TileSwitch"
         class={[
-          "flex shrink-0",
-          if(@size == "phone", do: "max-w-full flex-wrap gap-1.5", else: "gap-1")
+          "flex max-w-full shrink-0",
+          if(@size == "phone",
+            do: "flex-wrap gap-1.5",
+            else: "-m-1 gap-1 overflow-x-auto overscroll-x-contain p-1 scrollbar-hidden"
+          )
         ]}
       >
         <button
@@ -627,9 +630,23 @@ defmodule OnticWeb.Components.Controls do
       </p>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".TileSwitch">
         // One tab stop for the group, on the lit tile; the arrows, Home and
-        // End move between tiles, and Enter or Space picks the focused one.
+        // End move between tiles, and Enter or Space picks the focused one. The
+        // lit tile scrolls into the strip's view, and the page never moves.
         export default {
+          reveal() {
+            const lit = this.el.querySelector("[aria-checked=true]")
+            const key = lit?.dataset.value
+            if (!lit || key === this.lit) return
+            this.lit = key
+            const strip = this.el.getBoundingClientRect()
+            const tile = lit.getBoundingClientRect()
+            const gap = tile.width / 2
+            if (tile.left < strip.left) this.el.scrollLeft -= strip.left - tile.left + gap
+            if (tile.right > strip.right) this.el.scrollLeft += tile.right - strip.right + gap
+          },
+          updated() { this.reveal() },
           mounted() {
+            this.reveal()
             this.el.addEventListener("keydown", event => {
               const tiles = [...this.el.querySelectorAll("[role=radio]:not(:disabled)")]
               const at = tiles.indexOf(document.activeElement)

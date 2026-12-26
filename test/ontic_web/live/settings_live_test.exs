@@ -14,12 +14,12 @@ defmodule OnticWeb.SettingsLiveTest do
   setup :register_and_log_in_owner
 
   @tag spec: ["ontic.web.shell.req.settings_page", "ontic.platform.versioned_settings"]
-  test "nine limits save together and a stale form cannot undo a raise", %{conn: conn} do
+  test "the limits save together and a stale form cannot undo a raise", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/settings")
     {:ok, stale, _} = live(conn, ~p"/settings")
 
     for {group, keys} <- [
-          {"concurrency", ~w(helper_cap thread_open_cap worker_cap)},
+          {"concurrency", ~w(helper_cap helper_max council_max thread_open_cap worker_cap)},
           {"automation", ~w(watch_per_target_cap watch_daily_cap house_daily_cap)},
           {"storage", ~w(session_idle_minutes session_hang_minutes outbox_max_queued)}
         ],
@@ -37,7 +37,7 @@ defmodule OnticWeb.SettingsLiveTest do
       words =
         cond do
           range.first == 0 -> "0 is no limit. Most today: 0"
-          range.last in [2_147_483_647, div(4_294_967_295, 60_000)] -> "1 or more"
+          range.last in [2_147_483_647, div(4_294_967_295, 60_000)] -> "#{range.first} or more"
           true -> "Up to #{range.last}"
         end
 
@@ -50,7 +50,7 @@ defmodule OnticWeb.SettingsLiveTest do
              )
     end
 
-    for bad <- ["0", "-1", "1.5", "201"] do
+    for bad <- ["0", "-1", "1.5"] do
       view |> form("#limits", limits: %{helper_cap: bad, worker_cap: "7"}) |> render_submit()
       assert has_element?(view, "#limits [role=alert]")
       assert Ontic.Helpers.cap() == 20

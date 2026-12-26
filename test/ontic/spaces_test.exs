@@ -47,13 +47,29 @@ defmodule Ontic.SpacesTest do
     assert Spaces.monogram("Northwind") == "N"
     assert {:ok, client} = Spaces.create(:work, "Client A", tint: "space-3", mark: "C")
     assert Enum.map(Spaces.list(), & &1.slug) == ["client-a", "home-lab"]
-    assert Spaces.free_tints() == ~w(space-2 space-4)
-
-    assert {:error, %Ecto.Changeset{}} = Spaces.create(:work, "Other", tint: "space-3")
+    assert Spaces.next_tint() == "space-2"
     assert {:error, %Ecto.Changeset{}} = Spaces.create(:work, "All")
 
     assert {:ok, %{moved: []}} = Spaces.delete(client.id)
     assert Enum.map(Spaces.list(), & &1.slug) == ["home-lab"]
+  end
+
+  @tag spec: "ontic.domains.req.spaces"
+  test "a fifth space shares a tint, and a deleted one comes back under a free slug" do
+    spaces =
+      for name <- ~w(One Two Three Four Five) do
+        {:ok, space} = Spaces.create(:work, name)
+        space
+      end
+
+    assert Enum.map(spaces, & &1.tint) == ~w(space-1 space-2 space-3 space-4 space-1)
+    assert length(DomainFocus.tiles()) == 8
+
+    one = hd(spaces)
+    assert {:ok, _} = Spaces.delete(one.id)
+    assert {:ok, %{slug: "one"}} = Spaces.create(:work, "One")
+    assert {:ok, %{slug: "one-2", label: "One"}} = Spaces.restore(one.id, [])
+    assert length(Spaces.list()) == 6
   end
 
   @tag spec: "ontic.domains.req.spaces"

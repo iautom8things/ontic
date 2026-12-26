@@ -5,8 +5,8 @@ defmodule Ontic.Host.Editors do
 
   Commands are invoked directly with explicit argv lists through
   `Ontic.Ops.Cmd.run_leaf/3` (never through a shell). Paths are resolved and
-  validated to exist on disk outside sensitive credential directories before
-  any host command runs.
+  validated to exist on disk before any host command runs. Any folder opens,
+  whatever its name: the file shows in the owner's own app, never in a chat.
 
   Tests can override host detection, preference storage, and command execution
   per-owner through `Ontic.TestEnv.put(Ontic.Host.Editors, ...)`.
@@ -36,13 +36,6 @@ defmodule Ontic.Host.Editors do
   ]
 
   @catalog_ids Enum.map(@catalog, & &1.id)
-  @forbidden_segments [
-    "/.config/ontic/",
-    "/.config/mcpd/",
-    "/.ssh/",
-    "/.aws/",
-    "/.gnupg/"
-  ]
   @open_timeout to_timeout(second: 5)
 
   @doc "The full ordered catalog of supported local macOS editors and terminals."
@@ -179,9 +172,6 @@ defmodule Ontic.Host.Editors do
           expanded == :relative ->
             {:error, :invalid_path}
 
-          forbidden_path?(expanded) ->
-            {:error, :forbidden_path}
-
           not File.exists?(expanded) ->
             {:error, :not_found}
 
@@ -302,14 +292,6 @@ defmodule Ontic.Host.Editors do
           {:error, reason} -> {:error, reason}
         end
     end
-  end
-
-  defp forbidden_path?(expanded) do
-    Path.basename(expanded) == "auth.json" or
-      Enum.any?(@forbidden_segments, fn seg ->
-        String.contains?(expanded, seg) or
-          String.ends_with?(expanded, String.trim_trailing(seg, "/"))
-      end)
   end
 
   defp preference_path(cfg) do

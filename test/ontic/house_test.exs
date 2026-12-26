@@ -245,6 +245,20 @@ defmodule Ontic.HouseTest do
       assert {:ok, back} = Threads.restore_title(named, thread.title, "manual")
       assert {back.title, back.title_source} == {"Mine", :manual}
     end
+
+    @tag spec: ["ontic.house.req.suggest_name", "ontic.house.req.daily_cap"]
+    test "names a thread after the daily cap, and never counts toward it" do
+      Ontic.TestEnv.put(Ontic.House, daily_cap: 1, runner: runner(%{title: "Lisbon in March"}))
+      thread = thread!()
+      session!(thread, ["Plan the Lisbon trip in March with the kids"])
+
+      assert {:ok, _} = House.name_thread(thread, force: true)
+      assert House.runs_today() == 0
+
+      Repo.insert!(%Run{task: "name_thread", harness: :claude, model: "haiku", profile: "p"})
+      assert {:ok, %{title: "Lisbon in March"}} = House.name_thread(thread, force: true)
+      assert House.runs_today() == 1
+    end
   end
 
   @tag spec: "ontic.house.req.wall_clear"

@@ -16,24 +16,31 @@ defmodule Ontic.Settings do
     end
   end
 
+  @doc "A workspace limit: the value saved on the page, else `default_limit/1`."
   def limit(key) when is_atom(key) do
-    override(key) || Map.fetch!(Resolve.committed(), Atom.to_string(key)).value
+    case Map.fetch!(Resolve.committed(), Atom.to_string(key)) do
+      %{source: "default"} -> default_limit(key)
+      %{value: value} -> value
+    end
   end
 
-  def overridden?(name) when is_binary(name) do
-    key = Schema.canonical(name)
-    Map.has_key?(Schema.limits(), key) and overridden?(String.to_existing_atom(key))
+  @doc "A limit nobody saved on the page: the config file's value, else the built-in one."
+  def default_limit(key) when is_atom(key) do
+    name = Atom.to_string(key)
+    value = Ontic.Env.get(key, nil)
+
+    if Schema.limit?(name, value),
+      do: value,
+      else: configured(key) || Schema.defaults()[name]
   end
 
-  def overridden?(key) when is_atom(key), do: override(key) != nil
-
-  defp override(key) do
-    value = Ontic.Env.get(key, nil) || legacy_override(key)
-    if Schema.limit?(Atom.to_string(key), value), do: value
-  end
-
-  defp legacy_override(:helper_cap), do: Ontic.Env.get(:helper_limit, nil)
-  defp legacy_override(_), do: nil
+  # Where a config file set these before they were settings. Taken as written:
+  # a worker cap of 0 there keeps every worker in the queue.
+  defp configured(:helper_cap), do: Ontic.Env.get(:helper_limit, nil)
+  defp configured(:helper_max), do: Ontic.Env.get(Ontic.Helpers, [])[:max_helpers]
+  defp configured(:worker_cap), do: Ontic.Env.get(Ontic.Workers, [])[:cap]
+  defp configured(:house_daily_cap), do: Ontic.Env.get(Ontic.House, [])[:daily_cap]
+  defp configured(_), do: nil
 
   def put(actor, scope, key, value, expected_version) do
     key = Schema.canonical(key)
@@ -72,15 +79,14 @@ defmodule Ontic.Settings do
       not Schema.limit?(key, needed) ->
         {:error, :invalid_settings}
 
-      overridden?(key) ->
-        {:error, :runtime_override}
-
       true ->
         Repo.advisory_lock!("settings:workspace")
         head = current(:workspace)
         values = if head, do: head.values, else: %{}
 
-        if Map.get(values, key, Schema.defaults()[key]) >= needed do
+        saved = Map.get_lazy(values, key, fn -> default_limit(String.to_existing_atom(key)) end)
+
+        if saved >= needed do
           :ok
         else
           build = fn _ -> {:ok, Map.put(values, key, needed)} end

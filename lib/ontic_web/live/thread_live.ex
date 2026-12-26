@@ -1548,7 +1548,6 @@ defmodule OnticWeb.ThreadLive do
   defp maybe_load_inspector_tab_async(socket, _tab), do: assign(socket, inspector_loading: nil)
 
   defp editor_error_words(:not_found), do: "That path is not on this machine."
-  defp editor_error_words(:forbidden_path), do: "Ontic cannot open credential folders."
   defp editor_error_words(:invalid_path), do: "That path cannot be opened."
   defp editor_error_words(:no_editor), do: "No editor or terminal was found on this machine."
 
@@ -6715,14 +6714,6 @@ defmodule OnticWeb.ThreadLive do
 
       {:error, :not_live} ->
         {:noreply, put_flash(socket, :error, "The session did not answer in time. Try again.")}
-
-      {:error, :runtime_override} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "A runtime override fixes this limit. Allow once or for this session."
-         )}
 
       {:error, :unanswered} ->
         {:noreply, put_flash(socket, :error, "Answer each question to send.")}

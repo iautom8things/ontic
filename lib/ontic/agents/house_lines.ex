@@ -48,7 +48,7 @@ defmodule Ontic.Agents.HouseLines do
     do:
       "When #{Ontic.Identity.display_name()} asks you to spin up, launch or start an agent, or for a check, review or second opinion from another model, call `helpers_ask`."
 
-  @council "When they want several views at once, a panel, a vote or a debate, call `helpers_council` with 2 to 20 members: their answers come back to you as one message."
+  @council "When they want several views at once, a panel, a vote or a debate, call `helpers_council` with 2 or more members: their answers come back to you as one message."
   @workers "Code work on a bw ticket goes to `workers_start`. So does a one-off job or work on a repo with no bw board: pass the brief as `prompt` with its `repo` or `project`."
   @messages "To tell another agent something or ask it, call `messages_send` with its name, session id or ticket. Answer an agent that messaged you with `messages_reply`."
   @none "If you need another agent and have no tool for it, say so."
@@ -107,7 +107,7 @@ defmodule Ontic.Agents.HouseLines do
     do:
       "When #{Ontic.Identity.reference()} asks you to spin up, launch or start an agent, or for a check, review or second opinion from another model, call `helpers_ask`."
 
-  @starter_council "When they want several views at once, a panel, a vote or a debate, call `helpers_council` with 2 to 20 members: their answers come back to you as one message."
+  @starter_council "When they want several views at once, a panel, a vote or a debate, call `helpers_council` with 2 or more members: their answers come back to you as one message."
   defp starter_show_file_copy,
     do:
       "Prefer `thread_show_file` to show #{Ontic.Identity.reference()} long files or large excerpts; short inline quotes are fine."

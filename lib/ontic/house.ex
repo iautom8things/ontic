@@ -22,7 +22,8 @@ defmodule Ontic.House do
       (`substantive?/2`, ontic.house.req.substantive): after greetings and
       filler, at least 4 words and 20 characters, or an attached file.
     * Runs are capped per day (ontic.house.req.daily_cap): `Ontic.Jobs.House`
-      snoozes until midnight once today's runs reach the cap.
+      snoozes until midnight once today's runs reach the cap. Suggest a name
+      is the owner's own tap: the cap neither stops nor counts it.
   """
   import Ecto.Query, only: [from: 2]
   import Ontic.Repo.Dialect, only: [greatest: 2]
@@ -39,6 +40,8 @@ defmodule Ontic.House do
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
+  # The owner's own tap (Suggest a name), which the daily cap never counts.
+  @suggest "suggest_name"
   @default_model "haiku"
   @name_tries 3
   @describe_after 2
@@ -258,14 +261,15 @@ defmodule Ontic.House do
   @interrupted_error "The run did not finish."
   @reconciled_error "Interrupted before finishing."
 
-  @doc "Today's runs, from local midnight (excluding interrupted placeholder rows reconciled after a restart)."
+  @doc "Today's automatic runs, from local midnight (excluding interrupted placeholder rows reconciled after a restart)."
   @spec runs_today(DateTime.t()) :: non_neg_integer()
   def runs_today(now \\ DateTime.utc_now()) do
     midnight = midnight(now, 0)
 
     Repo.one(
       from r in Run,
-        where: r.inserted_at >= ^midnight and coalesce(r.error, "") != ^@reconciled_error,
+        where: r.inserted_at >= ^midnight and r.task != ^@suggest,
+        where: coalesce(r.error, "") != ^@reconciled_error,
         select: count()
     )
   end
@@ -338,12 +342,9 @@ defmodule Ontic.House do
   @spec last_run() :: Run.t() | nil
   def last_run, do: Repo.one(from r in Run, order_by: [desc: r.inserted_at], limit: 1)
 
-  @doc "How many runs a day Ontic makes at most: `config :ontic, Ontic.House, daily_cap: n`, default 100 (10 on starter installs)."
+  @doc "How many runs a day Ontic makes on its own at most, a workspace limit."
   @spec cap() :: pos_integer()
-  def cap do
-    Ontic.Env.get(__MODULE__, [])[:daily_cap] ||
-      Ontic.Settings.limit(:house_daily_cap)
-  end
+  def cap, do: Ontic.Settings.limit(:house_daily_cap)
 
   @doc "Seconds from `now` to the next local midnight, at least one."
   @spec until_midnight(DateTime.t()) :: pos_integer()
@@ -538,9 +539,8 @@ defmodule Ontic.House do
         {:error, "Ontic's model runs on a work profile, so it does not read personal threads."}
 
       true ->
-        case run_on_thread(thread, :name) do
+        case run_on_thread(thread, :name, @suggest) do
           :skip -> {:error, "This thread has no messages to name it by yet."}
-          {:error, :daily_cap} -> {:error, "Ontic reached today's model limit."}
           result -> result
         end
     end
@@ -558,9 +558,9 @@ defmodule Ontic.House do
       else: :skip
   end
 
-  defp run_on_thread(thread, what) do
+  defp run_on_thread(thread, what, task \\ nil) do
     pick = pick()
-    task = if what == :name, do: "name_thread", else: "describe_thread"
+    task = task || if(what == :name, do: "name_thread", else: "describe_thread")
 
     with :ok <- guard(pick, Threads.domain(thread)),
          {:ok, input} <- thread_input(thread, what) do
@@ -719,7 +719,7 @@ defmodule Ontic.House do
   defp counted(pick, task, subject_id, fun) do
     case Repo.transaction(fn ->
            Repo.advisory_lock!("house:daily_cap")
-           if runs_today() >= cap(), do: Repo.rollback(:daily_cap)
+           if task != @suggest and runs_today() >= cap(), do: Repo.rollback(:daily_cap)
 
            Repo.insert!(%Run{
              task: task,
