@@ -7,6 +7,7 @@ defmodule OnticWeb.CadenceFormTest do
 
   alias Ontic.Stamp
   alias OnticWeb.CadenceForm
+  alias OnticWeb.Components.ScheduleComponents
 
   @now ~U[2026-12-26 09:00:00.000000Z]
 
@@ -55,6 +56,7 @@ defmodule OnticWeb.CadenceFormTest do
   test "a cadence reads on the reader's clock, and none reads Only when started" do
     assert CadenceForm.phrase("47 16 * * *") == "Daily at 16:47"
     assert CadenceForm.phrase(nil) == "Only when started"
+    assert ScheduleComponents.schedule_phrase(nil) == "Only when started"
 
     Stamp.configure(%{"clock" => "12"})
     assert CadenceForm.phrase("47 16 * * *") =~ "4:47"

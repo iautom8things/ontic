@@ -25,6 +25,7 @@ surface:
   - lib/ontic/command_routines/exec.ex
   - lib/ontic/command_routines/log.ex
   - lib/ontic/command_routines/runs.ex
+  - lib/ontic/command_routines/slots.ex
   - lib/ontic/command_routines/next.ex
   - lib/ontic/command_routines/keeper.ex
   - lib/ontic/command_routines/reconcile.ex
@@ -60,7 +61,7 @@ decisions:
   statement: "A stop and the time limit end the whole process tree of a command: TERM first, up to 30 seconds to clean up, then KILL, also for a child in a session of its own. The run then reads stopped or timed_out whatever the exit code was, and holds no exit code. An empty list of processes kills nothing. The runner keeps the time limit itself, in time the Mac is awake, so it holds while Ontic is down."
 - id: ontic.command_routines.req.ends
   priority: must
-  statement: "Every run ends, and in words. `Ontic.CommandRoutines.Next.next/2` maps the run's row and one look at its files and process to one action, so a lost runner, a restart of the machine, lost files, a start that never worked and a run that comes over two hours too late each end the run with a reason. No run starts twice. A run whose text can't be saved ends without it. `Run.state/1` reads the state from the columns, and an outcome it doesn't know reads as ended."
+  statement: "Every run ends, and in words. `Ontic.CommandRoutines.Next.next/2` maps the run's row and one look at its files and process to one action, so a lost runner, a restart of the machine, lost files, a start that never worked and a run that comes over two hours too late each end the run with a reason. No run starts twice. A run whose text can't be saved ends with a sentence that names its file in place of it. `Run.state/1` reads the state from the columns, and an outcome it doesn't know reads as ended."
 - id: ontic.command_routines.req.log
   priority: must
   statement: "Output without end never blocks a command: the runner cuts its log above 10 MB and keeps the first 1 MB and the last 1 MB before each cut, and `Ontic.CommandRoutines.Log.tail/2` says that the middle was left out. `Log.clean/1` makes any bytes valid UTF-8 without NUL, colour codes, control characters or the parts of a line that a carriage return drew over."
@@ -105,7 +106,7 @@ decisions:
   statement: "Schedules shows command routines among the others with their state in words, and `/schedules/commands/:id` shows a routine, its runs and the live log of the picked one. The form edits a command, checks it as a save does and tests the unsaved draft on the same path a scheduled run takes. A routine without a cron reads \"Only when started\" and has no switch. The strip shows the last runs, oldest first, each with a colour, a shape and a title that says how it ended, and links to it."
 - id: ontic.command_routines.req.home
   priority: must
-  statement: "Home shows one row for a routine that fails, with an id of its own per streak, and one for a result that waits for the owner or did not reach its agent. Each can be put away. A failure put away comes back when it still goes on after 6 days."
+  statement: "Home shows one row for a routine that fails, with an id of its own per streak, and one for a result that waits for the owner or did not reach its agent. Each can be put away, a result with the older ones of its routine that it stood for. A failure put away comes back when it still goes on after 6 days."
 - id: ontic.command_routines.req.prune
   priority: must
   statement: "A routine keeps its newest 50 runs, its newest 20 that failed, timed out or said something, and its last good run. An open run is never pruned. The test of a draft never saved goes after a day. A run's folder goes with its row, and one without a row goes after the nightly backup unless a runner still lives in it."
