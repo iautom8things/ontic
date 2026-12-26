@@ -712,7 +712,8 @@ decisions:
     Ontic.Instances shall read the other machines the owner runs Ontic on
     from peers.json in the config directory (Ontic.Paths.config_dir/0), a
     JSON array kept at mode 600 that holds no secret, each entry with
-    name, ssh_target, remote_port (default 4849), ssh_key_path,
+    name, ssh_target (none needed when enabled is false), remote_port
+    (default 4849), ssh_key_path,
     allowed_domains (work, personal or both), enabled (default true) and
     may_call_here (default true). False means that this machine calls the
     peer and the peer never calls this machine: it still shows the peer's
@@ -736,6 +737,34 @@ decisions:
     node names it, never writes the self row, and makes the fleet store
     hold exactly the listed peers. The instances table keeps its columns;
     there is no migration.
+  priority: must
+  stability: evolving
+- id: ontic.platform.host_files
+  statement: >-
+    Ontic.HostFiles shall write each config file a settings page changes:
+    whole or not at all, with mode 600, through a link to the file behind it,
+    and with the version before it kept beside it as <name>.bak. A JSON file
+    keeps the keys the page does not know, and one that is not valid stays as
+    it is and says so. No error and no log line holds what a file holds.
+  priority: must
+  stability: evolving
+- id: ontic.platform.peer_links
+  statement: >-
+    The signed-in owner shall link, change and unlink a machine on
+    /instances, with no terminal but for one command. Link a machine, and
+    Change this link in a machine's drawer, open a sheet
+    (OnticWeb.InstancesLive.LinkSheet) with its name, the shared key, whether
+    it may connect here, whether this machine connects to it, its SSH address,
+    key file and port, and what it may see. Ontic.Fleet.Links writes
+    peers.json and the operator key, derives the two agent keys from the
+    shared key so one key typed on both machines makes all three match, makes
+    the link's own SSH key when its file is missing, and reconnects at once.
+    A machine this one does not connect to needs no SSH address. Make a key
+    makes one in the browser. A saved key never shows again. After a new link
+    the sheet shows the one command that lets the SSH key open the peer's
+    agent port and nothing else. Unlink removes the entry and the three keys,
+    so that machine can no longer call here, and offers Undo. No agent and no
+    other machine can use the sheet.
   priority: must
   stability: evolving
 - id: ontic.platform.fleet_store
@@ -1578,6 +1607,8 @@ decisions:
     - ontic.platform.instances_local
     - ontic.platform.instance_config
     - ontic.platform.host_file
+    - ontic.platform.host_files
+    - ontic.platform.peer_links
     - ontic.platform.peer_registry
     - ontic.platform.fleet_store
     - ontic.platform.fleet_transport

@@ -1,0 +1,325 @@
+defmodule OnticWeb.InstancesLive.LinkSheet do
+  @moduledoc """
+  The sheet that links a machine or changes a link (ontic.platform.peer_links).
+  `name` is the machine it changes, nil for a new one. It tells the page
+  `{:machine_link, :closed | {:saved, name} | {:removed, name}}`.
+
+  The shared key is typed here, sent once with Save and never drawn again. Make
+  a key makes one in the browser, so it can be copied to the other machine
+  before it is saved.
+  """
+  use OnticWeb, :live_component
+
+  alias Ontic.Fleet.{Links, Store}
+
+  require Logger
+
+  @text ~w(name ssh_target remote_port ssh_key_path)
+  @flags ~w(enabled may_call_here)
+
+  @impl Phoenix.LiveComponent
+  def update(assigns, socket) do
+    {:ok,
+     socket
+     |> assign(assigns)
+     |> assign_new(:form, fn -> Links.form(assigns.name) end)
+     |> assign_new(:errors, fn -> %{} end)
+     |> assign(:command, assigns.name && allow_command(assigns.name))}
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_event("change", %{"link" => params} = event, socket) do
+    touched = event |> Map.get("_target", []) |> Enum.at(1)
+    errors = Map.reject(socket.assigns.errors, fn {field, _} -> field(field) == touched end)
+    {:noreply, socket |> assign(errors: errors) |> update(:form, &merge(&1, params))}
+  end
+
+  def handle_event("save", %{"link" => params}, socket) do
+    form = merge(socket.assigns.form, params)
+
+    link = %{
+      name: form["name"],
+      enabled: form["enabled"] == "true",
+      may_call_here: form["may_call_here"] == "true",
+      ssh_target: form["ssh_target"],
+      remote_port: form["remote_port"],
+      ssh_key_path: form["ssh_key_path"],
+      domains: form["domains"],
+      key: text(params["key_token"])
+    }
+
+    case guarded(fn -> Links.save(socket.assigns.name, link) end) do
+      :ok ->
+        send(self(), {:machine_link, {:saved, String.trim(link.name)}})
+        {:noreply, assign(socket, form: form, errors: %{})}
+
+      {:error, errors} ->
+        {:noreply, assign(socket, form: form, errors: errors)}
+    end
+  end
+
+  def handle_event("remove", _params, %{assigns: %{name: name}} = socket) when is_binary(name) do
+    case Links.remove(name) do
+      :ok ->
+        send(self(), {:machine_link, {:removed, name}})
+        {:noreply, socket}
+
+      {:error, text} ->
+        {:noreply, assign(socket, errors: %{base: text})}
+    end
+  end
+
+  def handle_event("close", _params, socket) do
+    send(self(), {:machine_link, :closed})
+    {:noreply, socket}
+  end
+
+  # A crash would write the event, and so the key, into the log.
+  defp guarded(save) do
+    save.()
+  catch
+    kind, reason ->
+      Logger.error("Saving a machine link failed: #{Exception.format_banner(kind, reason)}")
+      {:error, %{base: "Ontic could not save the link. Try again."}}
+  end
+
+  # A field the form hides sends nothing and keeps what it had.
+  defp merge(form, params) do
+    typed = for key <- @text ++ @flags, is_binary(params[key]), into: %{}, do: {key, params[key]}
+    domains = for d <- List.wrap(params["domains"]), d in ["work", "personal"], do: d
+
+    form
+    |> Map.merge(typed)
+    |> Map.put("domains", domains)
+  end
+
+  defp field(:key), do: "key_token"
+  defp field(field), do: Atom.to_string(field)
+
+  defp text(value) when is_binary(value), do: value
+  defp text(_value), do: ""
+
+  defp allow_command(name) do
+    case Store.get(name) do
+      %{enabled: true} = peer -> Links.allow_command(peer)
+      _off_or_gone -> nil
+    end
+  end
+
+  @impl Phoenix.LiveComponent
+  def render(assigns) do
+    assigns =
+      assign(assigns,
+        enabled?: assigns.form["enabled"] == "true",
+        other: if(assigns.form["name"] == "", do: "the other machine", else: assigns.form["name"])
+      )
+
+    ~H"""
+    <div>
+      <.sheet
+        id="link-sheet"
+        desk={:drawer}
+        detents={[:large]}
+        close={JS.push("close", target: @myself)}
+        key={@name || "new"}
+        pad={false}
+        role="dialog"
+        aria-labelledby="link-sheet-title"
+      >
+        <.form
+          for={%{}}
+          as={:link}
+          id="link-form"
+          phx-change="change"
+          phx-submit="save"
+          phx-target={@myself}
+          autocomplete="off"
+          class="grid min-h-0 flex-1 grid-cols-1 content-start gap-4 overflow-y-auto overscroll-contain px-4 pt-2 pb-safe-sheet desk:pt-3.5 desk:pb-4"
+        >
+          <header class="flex items-center justify-between gap-2">
+            <h2 id="link-sheet-title" class="text-title font-semibold text-ink">
+              {if @name, do: "Link to #{@name}", else: "Link a machine"}
+            </h2>
+            <.icon_button
+              id="link-close"
+              icon="hero-x-mark-mini"
+              label="Close"
+              size="sm"
+              phx-click={JS.push("close", target: @myself)}
+            />
+          </header>
+          <p id="link-other-side" class="text-body-sm text-ink-2">
+            Do this in both Ontics. In the other one, name this machine
+            <strong class="font-semibold text-ink">{@local_name}</strong>
+            and use the same key.
+          </p>
+          <div :if={@errors[:base]} id="link-error" role="alert">
+            <.field_error>{@errors[:base]}</.field_error>
+          </div>
+
+          <section
+            :if={@command}
+            id="link-allow"
+            class="grid grid-cols-1 gap-2 rounded-lg border border-line bg-well p-3"
+          >
+            <h3 class="text-body-sm font-semibold text-ink">Let this machine in on {@name}</h3>
+            <p class="text-meta text-graphite">
+              Run this once in a terminal here, unless they connect already. The key can open Ontic's port and nothing else.
+            </p>
+            <code id="link-allow-command" class="font-mono text-meta wrap-anywhere text-ink">
+              {@command}
+            </code>
+            <.button
+              id="link-allow-copy"
+              type="button"
+              intent={:secondary}
+              size="sm"
+              data-copy={@command}
+              class="justify-self-start"
+            >
+              <.icon name="hero-document-duplicate-micro" class="size-3.5" />
+              <span data-copy-label>Copy</span>
+            </.button>
+          </section>
+
+          <.input
+            id="link-name"
+            name="link[name]"
+            value={@form["name"]}
+            label="Its name in its own Ontic"
+            placeholder="annex"
+            autocapitalize="none"
+            spellcheck="false"
+            errors={List.wrap(@errors[:name])}
+          />
+
+          <div class="grid grid-cols-1 gap-1">
+            <div id={"link-key-field-" <> (@name || "new")} phx-update="ignore" phx-hook=".LinkKey">
+              <.input
+                id="link-key"
+                type="password"
+                name="link[key_token]"
+                value=""
+                label={if @name, do: "New shared key", else: "Shared key"}
+                placeholder={if @name, do: "Saved. Type to replace it."}
+                autocomplete="new-password"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+              <.button id="link-key-make" type="button" intent={:secondary} size="sm" data-make>
+                Make a key
+              </.button>
+              <p data-made hidden class="mt-1.5 text-meta text-graphite">
+                Copy it to the other machine now. Ontic never shows it again after you save.
+              </p>
+            </div>
+            <.field_error :if={@errors[:key]}>{@errors[:key]}</.field_error>
+          </div>
+          <script :type={Phoenix.LiveView.ColocatedHook} name=".LinkKey">
+            export default {
+              mounted() {
+                const field = this.el.querySelector("input")
+                this.el.querySelector("[data-make]").addEventListener("click", () => {
+                  const bytes = crypto.getRandomValues(new Uint8Array(32))
+                  field.value = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("")
+                  field.type = "text"
+                  this.el.querySelector("[data-made]").hidden = false
+                  field.dispatchEvent(new Event("input", {bubbles: true}))
+                  field.focus()
+                  field.select()
+                })
+              }
+            }
+          </script>
+
+          <div class="grid grid-cols-1">
+            <.input
+              id="link-may-call-here"
+              type="checkbox"
+              name="link[may_call_here]"
+              value={@form["may_call_here"]}
+              label={"Let #{@other} connect to this machine"}
+            />
+            <.input
+              id="link-enabled"
+              type="checkbox"
+              name="link[enabled]"
+              value={@form["enabled"]}
+              label={"Connect this machine to #{@other}"}
+            />
+          </div>
+
+          <div :if={@enabled?} id="link-ssh" class="grid grid-cols-1 gap-1">
+            <.input
+              id="link-ssh-target"
+              name="link[ssh_target]"
+              value={@form["ssh_target"]}
+              label="SSH address"
+              placeholder="me@annex"
+              autocapitalize="none"
+              spellcheck="false"
+              errors={List.wrap(@errors[:ssh_target])}
+            />
+            <.input
+              id="link-ssh-key"
+              name="link[ssh_key_path]"
+              value={@form["ssh_key_path"]}
+              label="SSH key file"
+              placeholder="Leave empty and Ontic makes one"
+              autocapitalize="none"
+              spellcheck="false"
+              errors={List.wrap(@errors[:ssh_key_path])}
+            />
+            <.input
+              id="link-port"
+              name="link[remote_port]"
+              value={@form["remote_port"]}
+              label="Ontic's agent port there"
+              inputmode="numeric"
+              errors={List.wrap(@errors[:remote_port])}
+            />
+          </div>
+
+          <div class="grid grid-cols-1">
+            <.radio_list id="link-domains" legend={"What #{@other} may see here"}>
+              <.radio_card
+                :for={{value, label} <- [{"work", "Work"}, {"personal", "Personal"}]}
+                id={"link-domain-" <> value}
+                name="link[domains][]"
+                value={value}
+                label={label}
+                checked={value in @form["domains"]}
+                multiple
+                in_list
+              />
+            </.radio_list>
+            <.field_error :if={@errors[:domains]}>{@errors[:domains]}</.field_error>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <.button
+              :if={@name}
+              id="link-remove"
+              type="button"
+              intent={:tertiary}
+              phx-click="remove"
+              phx-target={@myself}
+            >
+              Unlink
+            </.button>
+            <.button
+              id="link-save"
+              type="submit"
+              intent={:primary}
+              class="ml-auto"
+              phx-disable-with="Saving"
+            >
+              {if @name, do: "Save", else: "Link"}
+            </.button>
+          </div>
+        </.form>
+      </.sheet>
+    </div>
+    """
+  end
+end

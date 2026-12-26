@@ -4,7 +4,7 @@ defmodule OnticWeb.InstancesComponents do
   Profiles, Skills and MCP, each drawn from an `Ontic.HostCatalog`
   snapshot, the mcpd poller's status, the canary cache, agent-usage's
   limits and the peers' snapshots. Nothing here reads or writes a host
-  file; a fix shows as a command to copy.
+  file; the settings sheets under OnticWeb.InstancesLive do.
   """
   use OnticWeb, :html
 
@@ -47,6 +47,7 @@ defmodule OnticWeb.InstancesComponents do
   attr :outbox, :list, default: []
   attr :remote_watches, :list, default: []
   attr :item, :string, default: nil
+  attr :linking?, :boolean, default: false, doc: "the link sheet is open in the drawer's place"
   attr :problem, :string, default: nil, doc: "the failing peer whose popover is open"
   attr :now, :any, default: nil
 
@@ -190,15 +191,25 @@ defmodule OnticWeb.InstancesComponents do
       </div>
     </section>
     <section
-      :if={@peers != []}
       id="peer-instances"
       aria-labelledby="peer-instances-title"
       class="mt-6 grid grid-cols-1 gap-2"
     >
-      <h2 id="peer-instances-title" class="px-1 text-meta font-semibold text-graphite">
-        Other machines
-      </h2>
-      <ul class="divide-y divide-line rounded-xl border border-line bg-raised">
+      <div class="flex items-center justify-between gap-2 px-1">
+        <h2 id="peer-instances-title" class="text-meta font-semibold text-graphite">
+          Other machines
+        </h2>
+        <.button id="link-machine" intent={:secondary} size="sm" phx-click="link-machine">
+          <.icon name="hero-plus-mini" class="size-4" /> Link a machine
+        </.button>
+      </div>
+      <p :if={@peers == []} id="peer-instances-empty" class="px-1 text-body-sm text-graphite">
+        Link another machine that runs Ontic to see its threads and workers here.
+      </p>
+      <ul
+        :if={@peers != []}
+        class="divide-y divide-line rounded-xl border border-line bg-raised"
+      >
         <li :for={peer <- @peers} class="flex min-w-0 items-center">
           <.link
             patch={tab_path("machines", peer.name)}
@@ -278,7 +289,7 @@ defmodule OnticWeb.InstancesComponents do
       now={@now}
     />
     <.peer_problem :if={@problem_peer} peer={@problem_peer} />
-    <.peer_sheet :if={@open} peer={@open} local_build={@local_build} now={@now} />
+    <.peer_sheet :if={@open && !@linking?} peer={@open} local_build={@local_build} now={@now} />
     """
   end
 
@@ -837,6 +848,16 @@ defmodule OnticWeb.InstancesComponents do
           </p>
           <code class="font-mono text-body-sm break-all text-ink">{@target}</code>
         </section>
+        <.button
+          id="peer-sheet-link"
+          intent={:secondary}
+          size="sm"
+          phx-click="link-machine"
+          phx-value-name={@peer.name}
+          class="justify-self-start self-start"
+        >
+          Change this link
+        </.button>
       </div>
     </.sheet>
     """
