@@ -115,6 +115,10 @@ defmodule Ontic.Fleet.Remote do
   def down?(%{status: :online}), do: false
   def down?(_peer), do: true
 
+  @doc "When a peer out of reach last sent anything, or nil while it answers."
+  @spec heard_at(map()) :: DateTime.t() | nil
+  def heard_at(peer), do: if(down?(peer), do: peer[:last_seen_at])
+
   @doc """
   The domain a peer's things read under a domain focus: its one allowed
   domain, else none, so they show under every focus.
@@ -509,6 +513,7 @@ defmodule Ontic.Fleet.Remote do
         project_slug: present(agent["project_slug"]),
         waiting: n,
         down: down?(peer),
+        heard_at: heard_at(peer),
         domain: domain(peer, agent),
         path: thread_path(peer.name, slug)
       }

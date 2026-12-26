@@ -34,12 +34,12 @@ defmodule OnticWeb.MachineStrip do
           stuck: non_neg_integer()
         }
 
-  @type t :: %{online: [machine()], offline: [String.t()]}
+  @type t :: %{online: [machine()], offline: [{String.t(), DateTime.t() | nil}]}
 
   @doc """
   This machine, then each peer that is online, with the counts of `rows` (this
   machine's, after the domain focus) and `agents` (`Ontic.Fleet.Remote.agents/1`,
-  after the focus too), and the names of the peers out of reach. `peers` are
+  after the focus too), and the peers out of reach with when each was last heard. `peers` are
   `OnticWeb.Rail.peer_state/2`'s and `load` is `Ontic.Ops.HostLoad.current/0`'s.
   A worker stuck for longer than the inbox keeps is not counted, as it is not
   listed there.
@@ -57,7 +57,7 @@ defmodule OnticWeb.MachineStrip do
       online: [
         local | for(p <- online, do: machine(p.name, false, p[:host_load], by_name[p.name] || []))
       ],
-      offline: Enum.map(away, & &1.name)
+      offline: Enum.map(away, &{&1.name, &1[:heard_at]})
     }
   end
 
@@ -145,7 +145,7 @@ defmodule OnticWeb.MachineStrip do
         intent={:tertiary}
         size="xs"
         class="w-full min-w-0 justify-start gap-2 px-2! text-caption! font-regular!"
-        title={Enum.join(@machines.offline, ", ")}
+        title={Enum.map_join(@machines.offline, ", ", &away([&1]))}
       >
         <.icon name="hero-signal-slash-micro" class="size-3.5 shrink-0 text-icon" />
         <span class="min-w-0 truncate text-graphite">{away(@machines.offline)}</span>
@@ -154,7 +154,8 @@ defmodule OnticWeb.MachineStrip do
     """
   end
 
-  defp away([name]), do: "#{name} is offline"
+  defp away([{name, nil}]), do: "#{name} is offline"
+  defp away([{name, at}]), do: "#{name} last heard #{Ontic.Stamp.stamp(at)}"
   defp away(names), do: "#{length(names)} offline"
 
   attr :machine, :map, required: true

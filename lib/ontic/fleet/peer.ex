@@ -49,6 +49,8 @@ defmodule Ontic.Fleet.Peer do
   @topic "fleet"
   @backoff [2_000, 5_000, 15_000, 30_000, 60_000]
   @grace_ms to_timeout(second: 30)
+  # Two heartbeats of 15 s that did not come, and 5 s for a slow line.
+  @silent_ms to_timeout(second: 35)
   @seen_every_ms to_timeout(minute: 5)
   @snapshot_max 256 * 1024
   @stderr_max 4_096
@@ -193,6 +195,7 @@ defmodule Ontic.Fleet.Peer do
       stderr: "",
       failure: nil,
       seen_at: nil,
+      heard_at: nil,
       drain: nil,
       drain_more: [],
       drain_timer: nil
@@ -240,7 +243,7 @@ defmodule Ontic.Fleet.Peer do
 
   def handle_info({:fleet_stream, gen, data}, %{gen: gen} = state) do
     {events, rest} = parse_events(state.buffer <> data)
-    state = %{state | buffer: rest}
+    state = %{state | buffer: rest, heard_at: DateTime.utc_now()}
 
     state =
       if Enum.any?(events, &(&1 in ["ready", "outbox"])), do: drain(state, :pull), else: state
@@ -289,6 +292,10 @@ defmodule Ontic.Fleet.Peer do
     case why do
       {:status, status} when status in [401, 403] ->
         {:noreply, failed(state, :auth_error, refused_line(state.name))}
+
+      # The silence was its grace already.
+      :silent ->
+        {:noreply, failed(state, :offline, "#{state.name} stopped answering.")}
 
       _ended ->
         {:noreply, dropped(state)}
@@ -427,9 +434,12 @@ defmodule Ontic.Fleet.Peer do
       {:cont, acc}
     end
 
-    case Req.get(req, url: "/peer/v1/events", into: into) do
+    silent_ms = cfg(:silent_ms, @silent_ms)
+
+    case Req.get(req, url: "/peer/v1/events", into: into, receive_timeout: silent_ms) do
       {:ok, %Req.Response{status: 200}} -> exit(:ended)
       {:ok, %Req.Response{status: status}} -> exit({:status, status})
+      {:error, %{reason: :timeout}} -> exit(:silent)
       {:error, exception} -> exit({:error, Exception.message(exception)})
     end
   end
@@ -500,6 +510,7 @@ defmodule Ontic.Fleet.Peer do
       |> cancel(:timer)
 
     now = DateTime.utc_now()
+    state = %{state | heard_at: now}
 
     Store.update(state.name, fn peer ->
       Map.merge(peer, %{
@@ -621,6 +632,7 @@ defmodule Ontic.Fleet.Peer do
       Map.merge(peer, %{
         status: status,
         error: why,
+        last_seen_at: state.heard_at || peer[:last_seen_at],
         failed_at: if(status == :online, do: nil, else: peer[:failed_at] || now)
       })
     end)

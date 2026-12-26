@@ -92,7 +92,7 @@ defmodule OnticWeb.Rail do
   drawing a group sends nothing over the network: the row sits in the
   group with its machine's `<.instance_tag>`, opens that machine's live
   thread, and takes the section its presence reads. While its machine is
-  out of reach it shows a calm Offline lamp in Recent. A machine that is
+  out of reach it shows a calm Last heard lamp in Recent. A machine that is
   online but left the thread out of its snapshot draws no row for it, so
   a cut snapshot never reads as an outage. A grouped peer thread leaves
   the machine's own rows, so its id shows once.
@@ -773,7 +773,7 @@ defmodule OnticWeb.Rail do
     end
   end
 
-  @doc "What the rail and /threads keep of a peer: its name, switch, status, domains, parity, live counts and CPU load (nil while out of reach)."
+  @doc "What the rail and /threads keep of a peer: its name, switch, status, when one out of reach was last heard, domains, parity, live counts and CPU load (nil while out of reach)."
   @spec peer_state(map(), map() | nil) :: map()
   def peer_state(peer, local_build \\ nil) do
     local_build = local_build || Remote.local_build()
@@ -792,6 +792,7 @@ defmodule OnticWeb.Rail do
     peer
     |> Map.take([:name, :enabled, :status, :allowed_domains])
     |> Map.merge(%{
+      heard_at: Remote.heard_at(peer),
       parity: Remote.parity(peer, local_build),
       build_sha: peer_build && peer_build.sha,
       workers: workers,
@@ -2121,7 +2122,11 @@ defmodule OnticWeb.Rail do
     )
   end
 
-  # A worker between turns has reported to whoever started it.
+  # A worker between turns has reported to whoever started it. One that ran when
+  # its machine went out of reach has not.
+  defp idle_worker?({:row, %{was: was}}, _open) when was in [:working, :waiting, :stuck],
+    do: false
+
   defp idle_worker?({:row, %{ref: ref, presence: presence} = row}, open),
     do:
       is_binary(ref) and presence in [:idle, :off] and (row[:count] || 0) == 0 and
@@ -2610,7 +2615,7 @@ defmodule OnticWeb.Rail do
   (ontic.web.shell.req.remote_group_members), from what the rail already
   read: `remote` is `Ontic.ThreadGroups.index/0`'s, `agents` the peers'
   agents (`Ontic.Fleet.Remote.agents/1`) and `peers` their states
-  (`peer_state/1`). A member on a machine out of reach draws Offline, off,
+  (`peer_state/1`). A member on a machine out of reach draws Last heard, off,
   from its last snapshot, or with what its key says when that snapshot
   lacks it. A member an online machine left out, and one on a machine no
   longer configured, draws nothing. Each row carries its `group_id`, and
@@ -2641,6 +2646,7 @@ defmodule OnticWeb.Rail do
         mark: :unknown,
         harness: nil,
         domain: Remote.domain(peer),
+        heard_at: peer[:heard_at],
         path:
           if(slug, do: Remote.thread_path(peer.name, slug), else: Remote.thread_path(peer.name)),
         group_id: member.group_id
@@ -2658,6 +2664,7 @@ defmodule OnticWeb.Rail do
       harness: agent.harness,
       domain: agent.domain,
       path: agent.path,
+      heard_at: agent[:heard_at],
       group_id: member.group_id
     }
 
@@ -2723,7 +2730,8 @@ defmodule OnticWeb.Rail do
   #peer-thread-<instance>--<slug>, with that machine's tag, opening the live
   thread there. What was archived, settled or snoozed there is not in the
   snapshot, and a worker that ended is no open thread. A machine out of reach
-  has none: its last snapshot says what ran then, not what runs now. Under a
+  keeps its rows, off and with when it was last heard: its last snapshot says
+  what ran then, not what runs now. Under a
   domain focus a thread of the other domain shows only while it is `open`.
   `list/2` puts them in place.
   """
@@ -2732,10 +2740,11 @@ defmodule OnticWeb.Rail do
     grouped = MapSet.new(members, & &1.key)
 
     for agent <- agents,
-        agent[:down] != true and agent[:open] == true,
+        agent[:open] == true,
         not MapSet.member?(grouped, agent.key),
         Remote.in_focus?(agent.domain, focus) or open == "peer:" <> agent.key,
-        do: peer_row(agent)
+        row = peer_row(agent),
+        do: if(agent[:down] == true, do: offline(Map.put(row, :was, row.presence)), else: row)
   end
 
   defp peer_row(agent) do
@@ -2760,6 +2769,7 @@ defmodule OnticWeb.Rail do
       pinned?: agent[:pinned] == true,
       last_active_at: agent[:last_active_at],
       created_at: agent[:created_at],
+      heard_at: agent[:heard_at],
       stuck_session: agent[:session_id]
     }
   end
