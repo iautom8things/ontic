@@ -473,7 +473,7 @@ defmodule OnticWeb.ThreadComponents do
           sheet="thread-more"
         />
         <.permission_toggle
-          :if={@thread && @thread.version && @thread.kind in [:chat, :helper]}
+          :if={@thread && @thread.version}
           id="permission-switch"
           class="pl-10 pr-4"
           thread={@thread}
@@ -2289,7 +2289,7 @@ defmodule OnticWeb.ThreadComponents do
           </dd>
         </dl>
         <.permission_toggle
-          :if={@thread.kind in [:chat, :helper]}
+          :if={@thread.version}
           id="permission-switch-phone"
           thread={@thread}
           mode={@mode}

@@ -16,6 +16,10 @@ defmodule Ontic.Workers.Worker do
   in a file (`Ontic.Paths.worker_brief/1`), never in a column. An agent's
   start screens the title through `Ontic.Secrets`, so it is agent-writable.
 
+  Its `permission` is the owner's pick on its Run free switch
+  (`Ontic.Workers.set_permission/3`), which each of its sessions starts
+  with; nil takes the Worker template's.
+
   Its `target` says where its code runs (ontic.workers.devbox_target):
   `local`, a git worktree on this Mac, or `devbox`, a lane on the shared
   devbox named `lane/1` of its ref. A devbox worker's `worktree` is an
@@ -55,6 +59,7 @@ defmodule Ontic.Workers.Worker do
       :harness,
       :model,
       :profile,
+      :permission,
       :status,
       :worktree,
       :stage,
@@ -88,6 +93,7 @@ defmodule Ontic.Workers.Worker do
     field :harness, Ecto.Enum, values: [:claude, :codex, :antigravity, :grok]
     field :model, :string
     field :profile, :string
+    field :permission, Ecto.Enum, values: [:run_free, :ask]
     field :status, Ecto.Enum, values: [:queued, :starting, :started, :dequeued, :failed]
     field :queued_at, :utc_datetime_usec
     field :started_by_agent_id, Ecto.UUID

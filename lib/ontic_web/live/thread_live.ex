@@ -6175,6 +6175,27 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  # A worker's switch moves that worker alone and is kept for its next
+  # sessions. The Worker template stays as it is.
+  def handle_event(
+        :apply_permission,
+        %{"permission" => value},
+        %{assigns: %{thread: %{kind: :worker} = thread}} = socket
+      ) do
+    permission = if value == "run_free", do: :run_free, else: :ask
+
+    case Ontic.Workers.set_permission(@actor, thread.ref, permission) do
+      {:ok, mode} ->
+        broadcast(socket, :switched)
+        socket = if socket.assigns.session_id, do: assign(socket, mode: mode), else: socket
+        {:noreply, reload_thread(socket)}
+
+      {:error, _reason} ->
+        {:noreply,
+         put_flash(socket, :error, "Ontic could not change the permission. Pick again.")}
+    end
+  end
+
   def handle_event(:apply_permission, _params, socket), do: {:noreply, socket}
 
   def handle_event(decision, %{"hold" => id}, socket)

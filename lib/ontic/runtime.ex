@@ -1326,6 +1326,8 @@ defmodule Ontic.Runtime do
 
         native_policy? = Ontic.Runtime.Profiles.native_policy?(harness)
 
+        worker_pick = worker_permission(kind, opts[:ticket_ref] || (resume && resume.ticket_ref))
+
         permission =
           cond do
             Ontic.Runtime.Profiles.clean_env?(harness) and kind == :chat and
@@ -1336,16 +1338,19 @@ defmodule Ontic.Runtime do
               permission(resume, version)
 
             native_policy? and not is_nil(resume) ->
-              pick(thread, :permission) || Agents.current_version(Agents.get(agent.id)).permission
+              pick(thread, :permission) || worker_pick ||
+                Agents.current_version(Agents.get(agent.id)).permission
 
             true ->
               opts[:permission] || diagnose_permission(agent, kind) || pick(thread, :permission) ||
-                permission(resume, version)
+                worker_pick || permission(resume, version)
           end
 
-        # A thread's row keeps the mode it runs in, so a helper it asks for
-        # follows the thread's pick, never its PM's definition.
-        opts = if thread, do: Keyword.put(opts, :permission, permission), else: opts
+        # The row of a thread, or of a worker the owner picked for, keeps the
+        # mode it runs in, so a helper it asks for follows the pick, never the
+        # definition.
+        opts =
+          if thread || worker_pick, do: Keyword.put(opts, :permission, permission), else: opts
 
         version =
           narrow(kind, %{
@@ -1478,6 +1483,13 @@ defmodule Ontic.Runtime do
     do: :run_free
 
   defp diagnose_permission(_agent, _kind), do: nil
+
+  # The owner's pick on the worker's Run free switch, or nil.
+  defp worker_permission(:worker, ref) when is_binary(ref) do
+    Repo.one(from w in Ontic.Workers.Worker, where: w.ticket_ref == ^ref, select: w.permission)
+  end
+
+  defp worker_permission(_kind, _ref), do: nil
 
   # A helper resumed runs in the mode its row holds: the parent's it
   # started in, or the owner's last pick on its switch.

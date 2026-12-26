@@ -194,18 +194,20 @@ defmodule OnticWeb.ThreadLive.Thread do
       version = agent && Agents.current_version(agent)
       worker = Repo.get_by(Worker, ticket_ref: ref)
 
-      # A worker runs where its own session runs; the template only says
-      # how it asks.
-      runs =
-        session
-        |> Marks.runs()
-        |> Map.put(:permission, version && version.permission)
+      # A worker runs where its own session runs. The owner's pick says how
+      # it asks, then its session's mode, then the template.
+      permission =
+        (worker && worker.permission) ||
+          (session.mode && Ontic.Helpers.follow(session.mode)) ||
+          (version && version.permission)
+
+      runs = session |> Marks.runs() |> Map.put(:permission, permission)
 
       %__MODULE__{
         slug: ref,
         kind: :worker,
         agent: agent,
-        version: version,
+        version: version && %{version | permission: permission},
         project: session.project_id && Repo.get(Project, session.project_id),
         mark: Icon.mark_for(worker || session),
         ref: ref,

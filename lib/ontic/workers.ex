@@ -2476,6 +2476,33 @@ defmodule Ontic.Workers do
   end
 
   @doc """
+  The owner's pick on `ticket_ref`'s Run free switch. The worker keeps it for
+  every later session, and its newest session takes it as a helper's does
+  (`Ontic.Helpers.set_permission/2`). Answers the mode that session runs in.
+  """
+  @spec set_permission(Ledger.actor(), String.t(), :run_free | :ask) ::
+          {:ok, atom()} | {:error, term()}
+  def set_permission(actor, ticket_ref, permission) when permission in [:run_free, :ask] do
+    if worker = get(ticket_ref) do
+      write!(actor, "#{ticket_ref}'s permission changed", worker, fn _worker ->
+        %{permission: permission}
+      end)
+    end
+
+    newest =
+      from s in Session,
+        where: s.kind == :worker and s.ticket_ref == ^ticket_ref,
+        order_by: [desc: s.inserted_at],
+        limit: 1,
+        select: s.id
+
+    case Repo.one(newest) do
+      nil -> {:error, :not_found}
+      id -> Ontic.Helpers.set_permission(id, permission)
+    end
+  end
+
+  @doc """
   Marks `ticket_ref`'s worker stopped once its session ended, cleanly or
   not, and ends its watches, so it leaves the rail and Activity while
   /workers keeps its row. Unlike `stop/3` it never ends a live session or
