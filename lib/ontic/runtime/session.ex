@@ -109,6 +109,7 @@ defmodule Ontic.Runtime.Session do
     stderr: "",
     recent_events: [],
     timers: %{},
+    withdrawing: %{},
     exited?: false,
     finished?: false,
     ontic_seen?: false,
@@ -268,6 +269,7 @@ defmodule Ontic.Runtime.Session do
   # handshake holds the first prompt for that report/handshake within a bound.
   defp core_opts(opts, module) do
     opts
+    |> Keyword.put_new(:steers, Ontic.Harness.steers(module))
     |> maybe_put_wait(module, :mcp_wait_ms)
     |> maybe_put_wait(module, :handshake_wait_ms)
   end
@@ -328,20 +330,21 @@ defmodule Ontic.Runtime.Session do
 
   # Dispatch runs in this same process. Once it takes the message off the
   # queue, even a click that arrives before the harness write is too late.
-  def handle_call({:cancel_queued, mid}, _from, s) do
-    with {%{id: id} = message, core} <- Core.withdraw(s.core, mid),
-         true <- Inbox.cancel_owner(s.session.id, id) do
-      next = %{s | core: core}
-
-      next =
-        if core.turn == nil and core.queue == [] and not Map.has_key?(core.timers, :idle),
-          do: input(next, {:command, :ensure_idle, DateTime.utc_now()}),
-          else: next
-
-      reply(next, {:ok, Inbox.Row.owner_text(message)})
+  # The harness holds this one but the agent has not read it: the answer waits
+  # for the harness to give it back.
+  def handle_call({:cancel_queued, mid}, from, %{core: %{steering: steering}} = s)
+      when is_map_key(steering, mid) do
+    with {:write, data, hstate} <- s.module.command({:unsteer, mid}, s.hstate),
+         :ok <- write_stdin(s, IO.iodata_to_binary(data)) do
+      {:noreply, %{s | hstate: hstate, withdrawing: Map.put(s.withdrawing, mid, from)}}
     else
       _ -> reply(s, :gone)
     end
+  end
+
+  def handle_call({:cancel_queued, mid}, _from, s) do
+    {result, s} = withdraw(s, mid)
+    reply(s, result)
   end
 
   def handle_call({:message, msg}, _from, s) do
@@ -395,10 +398,6 @@ defmodule Ontic.Runtime.Session do
   def handle_call({:command, {action, _} = command}, _from, s)
       when action in [:permission, :permission_mode],
       do: dispatch_command(s, command)
-
-  def handle_call({:steer, mid, seq}, _from, s) do
-    with_open_chat(s, fn -> steer(s, mid, seq) end, &reply(&1, {:error, :not_live}))
-  end
 
   def handle_call({:command, {:approval, _, _, _} = command}, _from, s),
     do: dispatch_command(s, command)
@@ -821,39 +820,44 @@ defmodule Ontic.Runtime.Session do
     end
   end
 
-  defp steer(s, mid, seq) do
-    with true <- Ontic.Harness.can_steer?(s.session.harness),
-         {msg, core} <- Core.begin_steer(s.core, mid, seq),
-         prompt = Map.merge(msg, %{context: nil, turn_seq: seq}),
-         {:write, data, hstate} <- s.module.command({:steer, prompt}, s.hstate) do
-      next = %{s | core: core, hstate: hstate}
-
-      case write_stdin(s, IO.iodata_to_binary(data)) do
-        :ok ->
-          next = input(next, {:command, :arm_steer_wait, DateTime.utc_now()})
-          reply(next, :ok)
-
-        _ ->
-          reply(steer_result(%{next | hstate: s.hstate}, mid, false), {:error, :not_sent})
-      end
-    else
-      _ -> reply(s, {:error, :unavailable})
-    end
-  end
-
   defp steer_result(s, mid, accepted) when is_map_key(s.core.steering, mid) do
-    if accepted do
-      row = Inbox.take_sent!(Map.fetch!(s.core.steering, mid))
-      broadcast(s, {:steered, mid})
-      Inbox.broadcast_delivery(row)
-    else
-      broadcast(s, {:steer_refused, mid})
-    end
+    {from, withdrawing} = Map.pop(s.withdrawing, mid)
+    s = %{s | withdrawing: withdrawing}
 
-    input(s, {:steer_result, mid, accepted, DateTime.utc_now()})
+    cond do
+      accepted ->
+        row = Inbox.take_sent!(Map.fetch!(s.core.steering, mid))
+        Inbox.broadcast_delivery(row)
+        if from, do: GenServer.reply(from, :gone)
+        input(s, {:steer_result, mid, true, DateTime.utc_now()})
+
+      from ->
+        {result, s} = withdraw(%{s | core: Core.unsteer(s.core, mid)}, mid)
+        GenServer.reply(from, result)
+        s
+
+      true ->
+        input(s, {:steer_result, mid, false, DateTime.utc_now()})
+    end
   end
 
   defp steer_result(s, _, _), do: s
+
+  defp withdraw(s, mid) do
+    with {%{id: id} = message, core} <- Core.withdraw(s.core, mid),
+         true <- Inbox.cancel_owner(s.session.id, id) do
+      next = %{s | core: core}
+
+      next =
+        if core.turn == nil and core.queue == [] and not Map.has_key?(core.timers, :idle),
+          do: input(next, {:command, :ensure_idle, DateTime.utc_now()}),
+          else: next
+
+      {{:ok, Inbox.Row.owner_text(message)}, next}
+    else
+      _ -> {:gone, s}
+    end
+  end
 
   defp line(s, line) do
     {events, replies, hstate} = s.module.handle_line(line, s.hstate)
@@ -869,6 +873,9 @@ defmodule Ontic.Runtime.Session do
       Enum.reduce_while(events, s, fn
         {:steer_result, %{message_id: mid, accepted: accepted}}, s ->
           {:cont, steer_result(s, mid, accepted)}
+
+        {:next_step, %{open: open?}}, s ->
+          {:cont, input(s, {:next_step, open?, DateTime.utc_now()})}
 
         event, s ->
           if s.finished? do
@@ -1422,6 +1429,22 @@ defmodule Ontic.Runtime.Session do
 
       {core, effects} ->
         run_effects(effects, %{s | core: core})
+    end
+  end
+
+  # Delivered only once the harness says the agent read it (`steer_result/3`).
+  defp effect({:steer, msg, seq}, s) do
+    prompt =
+      s.session
+      |> Inbox.addressed(msg)
+      |> Map.take([:message_id, :text, :attachments])
+      |> Map.merge(%{context: nil, turn_seq: seq})
+
+    with {:write, data, hstate} <- s.module.command({:steer, prompt}, s.hstate),
+         :ok <- write_stdin(s, IO.iodata_to_binary(data)) do
+      %{s | hstate: hstate}
+    else
+      _ -> %{s | core: Core.unsteer(s.core, msg.message_id)}
     end
   end
 

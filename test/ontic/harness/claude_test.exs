@@ -563,18 +563,100 @@ defmodule Ontic.Harness.ClaudeTest do
     assert Repo.aggregate(Ontic.Holds.Hold, :count) == 0
   end
 
+  ## A message during a turn
+
+  # The lines Claude 2.1.358 wrote for each case.
+  @tag spec: "ontic.harness.claude.req.next_step"
+  test "a message handed over mid-turn is read when Claude echoes it" do
+    assert Claude.steers() == :step
+    {sent, state} = steer(state(), "m-2", "Also check Jira")
+    assert %{"type" => "user", "uuid" => uuid, "message" => %{"content" => text}} = sent
+    assert text =~ "Also check Jira"
+    assert state.prompted == 0
+
+    echo = Jason.encode!(%{type: "user", isReplay: true, uuid: uuid, message: %{role: "user"}})
+
+    assert {[{:steer_result, %{message_id: "m-2", accepted: true}}], [], %{steers: steers}} =
+             Claude.handle_line(echo, state)
+
+    assert steers == %{}
+  end
+
+  @tag spec: "ontic.harness.claude.req.next_step"
+  test "a reply that ends for a tool opens the next step, and the next reply closes it" do
+    line = fn event ->
+      Jason.encode!(%{type: "stream_event", parent_tool_use_id: nil, event: event})
+    end
+
+    stop = fn reason ->
+      line.(%{type: "message_delta", delta: %{stop_reason: reason}, usage: %{}})
+    end
+
+    {events, [], _state} =
+      feed(
+        [
+          stop.("tool_use"),
+          line.(%{type: "message_start", message: %{id: "msg_2"}}),
+          stop.("end_turn")
+        ],
+        state()
+      )
+
+    assert events == [next_step: %{open: true}, next_step: %{open: false}]
+  end
+
+  @tag spec: "ontic.harness.claude.req.next_step"
+  test "Stop, the turn's end and Cancel take back what Claude has not read" do
+    {%{"uuid" => uuid}, state} = steer(state(), "m-2", "Also check Jira")
+
+    {:write, stop, _} = Claude.command(:cancel, state)
+    {_events, done, _} = feed([Jason.encode!(%{type: "result", subtype: "success"})], state)
+    {:write, cancel, waiting} = Claude.command({:unsteer, "m-2"}, state)
+
+    assert [
+             %{"request" => %{"subtype" => "cancel_async_message"}},
+             %{"request" => %{"subtype" => "interrupt"}}
+           ] =
+             lines(stop)
+
+    assert [%{"request" => %{"message_uuid" => ^uuid}}] = done
+    assert [%{"request_id" => request, "request" => %{"message_uuid" => ^uuid}}] = lines(cancel)
+
+    answer = fn cancelled ->
+      Jason.encode!(%{
+        type: "control_response",
+        response: %{subtype: "success", request_id: request, response: %{cancelled: cancelled}}
+      })
+    end
+
+    assert {[{:steer_result, %{message_id: "m-2", accepted: false}}], [], _} =
+             Claude.handle_line(answer.(true), waiting)
+
+    # Claude took it already, so its echo is what counts.
+    assert {[], [], %{steers: %{^uuid => "m-2"}}} = Claude.handle_line(answer.(false), waiting)
+  end
+
+  defp steer(state, mid, text) do
+    {:write, line, state} =
+      Claude.command({:steer, %{message_id: mid, text: text, context: nil, turn_seq: 1}}, state)
+
+    [sent] = lines(line)
+    {sent, state}
+  end
+
+  defp lines(data),
+    do:
+      data
+      |> IO.iodata_to_binary()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+
   ## Stop
 
   @tag spec: "ontic.harness.claude.req.interrupt"
   @tag spec: "ontic.harness.claude.scn.stop_then_redirect"
   test "Stop interrupts the running turn, which ends cancelled, and the next prompt goes to the same process",
        %{seeded: s} do
-    for harness <- [:claude, :antigravity, :grok] do
-      refute Ontic.Harness.can_steer?(harness)
-    end
-
-    assert {:error, :unsupported} = Claude.command({:steer, %{}}, state())
-
     log = fake_claude!(script!(init_exchange() ++ records("interrupt_running_bash.jsonl")))
     id = start!(asking(s.pm))
     say!(id, "m-1", "Run sleep 20, then reply DONE.")

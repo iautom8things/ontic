@@ -43,6 +43,8 @@ defmodule Ontic.Runtime.Session.CoreTest do
     end)
   end
 
+  defp steered(effects), do: for({:steer, msg, _turn} <- effects, do: msg.message_id)
+
   defp arms(effects, name), do: for({:arm, ^name, ms, _} <- effects, do: ms)
   defp statuses(effects), do: for({:record, {:status, status, _}} <- effects, do: status)
   defp records(effects), do: for({:record, _} = r <- effects, do: r)
@@ -1128,13 +1130,14 @@ defmodule Ontic.Runtime.Session.CoreTest do
       end
     end
 
-    test "#7.8 unanswered steer expires via :steer_wait and unblocks queued turns and restart" do
-      {s, _} =
-        run(running(limits: %{steer_wait_ms: 500}), [
+    test "#7.8 an unanswered hand-over expires via :steer_wait and unblocks queued turns" do
+      {s, effects} =
+        Core.handle(
+          running(steers: :turn, limits: %{steer_wait_ms: 500}),
           {:message, msg("m-steer", "redirect"), at(1)}
-        ])
+        )
 
-      {_, s} = Core.begin_steer(s, "m-steer", 1)
+      assert steered(effects) == ["m-steer"]
       {s, end_effects} = Core.handle(s, {:event, {:turn_done, %{stop: :end_turn}}, at(2)})
       assert s.turn == nil
       assert arms(end_effects, :steer_wait) == [500]
@@ -1144,8 +1147,84 @@ defmodule Ontic.Runtime.Session.CoreTest do
         Core.handle(s, {:timer, :steer_wait, token_of(s, :steer_wait), at(3)})
 
       assert s.steering == %{}
-      assert {:broadcast, {:steer_refused, "m-steer"}} in timeout_effects
       assert prompts(timeout_effects) == ["m-steer"]
+    end
+
+    @tag spec: "ontic.runtime.session.req.next_step"
+    test "a running turn takes people's and agents' messages once, in order, and never prompts them again" do
+      {s, effects} =
+        run(running(steers: :turn), [
+          {:message, msg("a"), at(1)},
+          {:message, msg("sys", "note", :system), at(1)},
+          {:message, msg("b", "hi", :peer), at(1)},
+          {:event, {:notice, %{text: "still working"}}, at(2)}
+        ])
+
+      assert steered(effects) == ["a", "b"]
+      assert Enum.map(s.queue, & &1.message_id) == ["a", "sys", "b"]
+
+      {_s, effects} =
+        run(s, [
+          {:steer_result, "a", true, at(3)},
+          {:steer_result, "b", true, at(3)},
+          {:event, {:turn_done, %{stop: :end_turn}}, at(4)}
+        ])
+
+      assert steered(effects) == []
+      assert prompts(effects) == ["sys"]
+    end
+
+    @tag spec: "ontic.runtime.session.req.next_step"
+    test "a harness that takes a message only before a step waits for one, and none takes it never" do
+      for {steers, taken} <- [step: ["a"], turn: ["a"], nil: []] do
+        {s, first} = Core.handle(running(steers: steers), {:message, msg("a"), at(1)})
+        if steers != :turn, do: assert(steered(first) == [])
+        {_s, second} = Core.handle(s, {:next_step, true, at(2)})
+        assert steered(first ++ second) == taken
+      end
+    end
+
+    @tag spec: "ontic.runtime.session.req.next_step"
+    test "nothing is handed over once the last step is written, and the message starts the next turn" do
+      {_s, effects} =
+        run(running(steers: :step), [
+          {:next_step, true, at(1)},
+          {:next_step, false, at(2)},
+          {:message, msg("a"), at(3)},
+          {:event, {:turn_done, %{stop: :end_turn}}, at(4)}
+        ])
+
+      assert steered(effects) == []
+      assert prompts(effects) == ["a"]
+    end
+
+    @tag spec: "ontic.runtime.session.req.next_step"
+    test "a command holds the messages behind it, and a refused one starts the next turn" do
+      {s, effects} =
+        run(running(steers: :turn), [
+          {:message, msg("a"), at(1)},
+          {:message, msg("c", "/compact"), at(1)},
+          {:message, msg("b"), at(1)}
+        ])
+
+      assert steered(effects) == ["a"]
+      {s, effects} = Core.handle(s, {:steer_result, "a", false, at(2)})
+      assert steered(effects) == []
+      {_s, effects} = Core.handle(s, {:event, {:turn_done, %{stop: :end_turn}}, at(3)})
+      assert prompts(effects) == ["a"]
+    end
+
+    @tag spec: "ontic.runtime.session.req.next_step"
+    test "nothing more is handed over once the turn is stopped or makes way for a switch" do
+      for command <- [:stop, :switch_after_turn] do
+        {_s, effects} =
+          run(running(steers: :turn), [
+            {:command, command, at(1)},
+            {:message, msg("a"), at(2)}
+          ])
+
+        assert steered(effects) == []
+      end
     end
 
     test "#7.9 handshake_wait_ms gates prompts until :session_started and ends :hung on timeout" do

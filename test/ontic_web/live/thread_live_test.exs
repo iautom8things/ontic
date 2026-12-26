@@ -1406,7 +1406,7 @@ defmodule OnticWeb.ThreadLiveTest do
     say(desk, "And the bw board", "m-bw")
 
     for view <- [desk, phone], mid <- ["m-jira", "m-bw"] do
-      wait_for(view, "#entry-you-#{mid} [data-queued]", "Sends after this turn")
+      wait_for(view, "#entry-you-#{mid} [data-queued]", "Read after this turn")
       assert has_element?(view, "#send-now-#{mid}")
     end
 
@@ -1418,6 +1418,39 @@ defmodule OnticWeb.ThreadLiveTest do
     for view <- [desk, phone], mid <- ["m-jira", "m-bw"] do
       wait(fn -> not has_element?(view, "#entry-you-#{mid} [data-queued]") end)
     end
+  end
+
+  @tag spec: "ontic.web.threads.req.queued_mid_turn"
+  @tag spec: "ontic.web.threads.scenario.message_read_mid_turn"
+  test "a message the running turn takes says when it was read, on every page and to the agent that sent it",
+       %{conn: conn, s: s, log: log} do
+    FakeHarness.put_env(FakeHarness, steers: :turn)
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "m-3", "!approval Bash")
+    await_event(id, {:approval_requested, _})
+    desk = page(conn, ~p"/chat/triage-pm")
+    phone = page(conn, ~p"/chat/triage-pm")
+
+    say(desk, "!hold_steer", "m-held")
+    wait_for(phone, "#entry-you-m-held [data-queued]", "Read at the agent's next step")
+    say(desk, "/compact", "m-command")
+    wait_for(phone, "#entry-you-m-command [data-queued]", "Read after this turn")
+
+    desk |> element("#cancel-queued-m-held") |> render_click()
+    wait(fn -> not has_element?(phone, "#entry-you-m-held") end)
+    desk |> element("#cancel-queued-m-command") |> render_click()
+
+    say(desk, "Also check Jira", "m-jira")
+
+    for view <- [desk, phone] do
+      wait_for(view, "#entry-you-m-jira [data-read]", "Read ")
+      refute has_element?(view, "#entry-you-m-jira [data-queued]")
+    end
+
+    # The turn went on and the message never became a prompt of its own.
+    assert Enum.map(prompts(log), & &1["id"]) == ["m-3"]
+    assert %{status: :waiting, turn: 1} = Runtime.info(id)
   end
 
   @tag spec: "ontic.web.threads.req.queued_mid_turn"

@@ -71,7 +71,14 @@ defmodule Ontic.Harness do
               | {:error, :gone | :unsupported | {:bad_pointer, String.t()} | term()}
   @callback mcp_wait_ms() :: pos_integer()
   @callback handshake_wait_ms() :: pos_integer()
-  @optional_callbacks subagent_history: 3, mcp_wait_ms: 0, handshake_wait_ms: 0
+  @doc """
+  When a running turn takes a message (ontic.runtime.session.req.next_step):
+  `:turn` at any moment, `:step` while the module's last `:next_step` event
+  says the agent will take another step. A module without it takes a message
+  only between turns.
+  """
+  @callback steers() :: :turn | :step | nil
+  @optional_callbacks subagent_history: 3, mcp_wait_ms: 0, handshake_wait_ms: 0, steers: 0
 
   @defaults %{
     claude: Ontic.Harness.Claude,
@@ -80,10 +87,12 @@ defmodule Ontic.Harness do
     grok: Ontic.Harness.Grok
   }
 
-  @doc "Whether the protocol can address an active turn without interrupting it."
-  def can_steer?(:codex), do: true
-  # Claude stream-json replays a second user line after result, in a new turn.
-  def can_steer?(_harness), do: false
+  @doc "When `harness` takes a message during a turn: `:turn`, `:step` or nil for never."
+  @spec steers(harness() | module()) :: :turn | :step | nil
+  def steers(harness) do
+    module = if is_map_key(@defaults, harness), do: module(harness), else: harness
+    if Code.ensure_loaded?(module) and function_exported?(module, :steers, 0), do: module.steers()
+  end
 
   @doc "The module that runs `harness`."
   @spec module(harness()) :: module()

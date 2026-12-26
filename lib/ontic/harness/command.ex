@@ -63,6 +63,7 @@ defmodule Ontic.Harness.Command do
 
   @type t ::
           {:steer, prompt()}
+          | {:unsteer, String.t()}
           | {:prompt, prompt()}
           | {:approval, request_id :: term(), :allow | :deny, note :: String.t() | nil}
           | :cancel

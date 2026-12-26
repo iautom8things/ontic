@@ -202,6 +202,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "domain" => runs[:domain] && to_string(runs[:domain]),
       "permission" => permission,
       "cwd" => Thread.cwd(thread, session),
+      "next_step" => session != nil and Ontic.Harness.steers(session.harness) != nil,
       "switch" => switch_json(thread),
       "switching" => switching(thread, session)
     }
@@ -246,6 +247,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> Map.merge(%{
         "text" => entry.text,
         "queued" => Map.get(entry, :queued, false),
+        "read_at" => entry[:read_at],
         "kept" => entry[:kept],
         "message_id" => entry[:message_id]
       })
@@ -679,6 +681,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       },
       permission: atom(json["permission"], [:ask, :run_free]),
       cwd: cwd(json["cwd"]),
+      next_step: json["next_step"] == true,
       switch: choices(json["switch"]),
       switching: json["switching"],
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
@@ -741,6 +744,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       text: json["text"] || "",
       at: time(json["at"]),
       queued: json["queued"] == true,
+      read_at: time(json["read_at"]),
       kept: json["kept"],
       message_id: json["message_id"] || json["id"]
     }
@@ -1236,7 +1240,12 @@ defmodule OnticWeb.ThreadLive.Remote do
                   class="min-w-0"
                 >
                   <.run_line :if={entry.type == :remote_run} entry={entry} thread={@remote.thread} />
-                  <.entry :if={entry.type != :remote_run} entry={entry} thread={@remote.thread} />
+                  <.entry
+                    :if={entry.type != :remote_run}
+                    entry={entry}
+                    thread={@remote.thread}
+                    next_step={@remote.thread[:next_step] == true}
+                  />
                 </div>
               </div>
               <div id="thread-pending" phx-update="ignore"></div>

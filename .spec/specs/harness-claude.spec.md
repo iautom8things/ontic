@@ -64,7 +64,10 @@ decisions:
   statement: "A `can_use_tool` request for a tool of Ontic's own MCP server (`mcp__ontic__*`) is answered allow at once in every mode. It raises no `approval_requested` event and opens no approval object."
 - id: ontic.harness.claude.req.interrupt
   priority: must
-  statement: "Claude stream-json lacks a same-turn guarantee. A second user line can start a new turn after result, so the adapter declines Steer without writing. The `:cancel` command writes one `control_request` of subtype `interrupt`. The turn then ends with `turn_done` and stop `:cancelled`, never `turn_failed`. The Claude process and its session id stay, so the next prompt goes to the same process with no new launch."
+  statement: "The `:cancel` command writes one `control_request` of subtype `interrupt`. The turn then ends with `turn_done` and stop `:cancelled`, never `turn_failed`. The Claude process and its session id stay, so the next prompt goes to the same process with no new launch."
+- id: ontic.harness.claude.req.next_step
+  priority: must
+  statement: "A message the session hands over during a turn is a second user line with a uuid of its own. Claude reads it before its next step and echoes that uuid with `isReplay: true`, and only the echo counts as read. A step follows while the last reply ended with `stop_reason` `tool_use`, until the next `message_start`: the adapter reports both as `:next_step`, because in Code Mode the stream does not show the running script. Claude would start a turn of its own for a line it still holds at the turn's end, so on `result` and on `:cancel` the adapter writes `cancel_async_message` for every line not read yet, and a `cancelled: true` answer gives the message back unread. In storage it is a `queued_command` attachment, which reads as the owner's or the agent's message inside the running turn and never counts as a prompt."
 - id: ontic.harness.claude.req.mcp_set_exact
   priority: must
   statement: "A Claude session launched by an Ontic release on a profile whose account has claude.ai connectors reports in `system/init` exactly Ontic's server and the definition's mcpd mounts, and no claude.ai connector. When `--strict-mcp-config` alone does not drop the connectors, the launch also carries the setting S0b named that does."
@@ -574,6 +577,7 @@ decisions:
     - ontic.harness.claude.req.gate_callback
     - ontic.harness.claude.req.ontic_tools_run_free
     - ontic.harness.claude.req.interrupt
+    - ontic.harness.claude.req.next_step
     - ontic.harness.claude.req.mcp_set_exact
     - ontic.harness.claude.req.foreign_server_ends_session
     - ontic.harness.claude.req.limit_ends_turn

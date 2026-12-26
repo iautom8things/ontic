@@ -106,7 +106,7 @@ defmodule Ontic.Tools.Workers do
       ),
       tool(
         "workers.message",
-        "Send a running worker a message. It is delivered at once between turns, or queued until the running turn ends.",
+        "Send a running worker a message. It is delivered at once between turns, or queued: Claude and Codex read it at their next step, others when the running turn ends.",
         %{
           "ticket_ref" => str("The worker's bw ticket id or adhoc- ref."),
           "text" => str("What to tell the worker."),

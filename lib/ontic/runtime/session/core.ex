@@ -190,6 +190,7 @@ defmodule Ontic.Runtime.Session.Core do
             approvals: %{},
             queue: [],
             paused?: false,
+            steers: nil,
             steering: %{},
             seen: MapSet.new(),
             seen_order: :queue.new(),
@@ -249,7 +250,6 @@ defmodule Ontic.Runtime.Session.Core do
           | :switch_harness
           | :switch_after_turn
           | :keep_harness
-          | :arm_steer_wait
           | :ensure_idle
           | {:end, atom()}
   @type input ::
@@ -259,6 +259,7 @@ defmodule Ontic.Runtime.Session.Core do
           | {:message, message(), DateTime.t()}
           | {:event, Event.t(), DateTime.t()}
           | {:steer_result, String.t(), boolean(), DateTime.t()}
+          | {:next_step, boolean(), DateTime.t()}
           | {:command, command(), DateTime.t()}
           | {:exit, %{status: integer(), reason: Event.failure()}, DateTime.t()}
           | {:timer, timer(), pos_integer(), DateTime.t()}
@@ -278,6 +279,7 @@ defmodule Ontic.Runtime.Session.Core do
           {:arm, timer(), non_neg_integer(), pos_integer()}
           | {:disarm, timer()}
           | {:harness, Ontic.Harness.Command.t()}
+          | {:steer, message(), pos_integer()}
           | {:authorize_patch, message(), String.t(), DateTime.t()}
           | {:authorize_inbox, message(), DateTime.t()}
           | {:deliver, String.t()}
@@ -354,7 +356,8 @@ defmodule Ontic.Runtime.Session.Core do
   (message ids already taken), `:limits`, `:mode` (the definition's
   permission, or the mode a session resumed in place had dropped to) and
   `:mcp_wait_ms` (how long the first prompt waits for the harness's MCP
-  report).
+  report) and `:steers` (when the harness takes a message during a turn,
+  `Ontic.Harness.steers/1`).
   """
   @spec new(keyword()) :: t()
   def new(opts \\ []) do
@@ -379,6 +382,7 @@ defmodule Ontic.Runtime.Session.Core do
       mode: if(opts[:native?], do: opts[:native_mode] || :ask, else: Keyword.get(opts, :mode)),
       mcp_wait_ms: Keyword.get(opts, :mcp_wait_ms),
       handshake_wait_ms: Keyword.get(opts, :handshake_wait_ms),
+      steers: Keyword.get(opts, :steers),
       queue: queue,
       seen: Enum.into(recent_ids, queued_ids),
       seen_order: :queue.from_list(recent_ids),
@@ -436,6 +440,10 @@ defmodule Ontic.Runtime.Session.Core do
     |> done()
   end
 
+  # Whether the running turn will take another step, so `steer/1` may hand over.
+  def handle(%{turn: nil} = s, {:next_step, _open?, _now}), do: {s, []}
+  def handle(s, {:next_step, open?, _now}), do: done({put_turn(s, :step?, open?), []})
+
   def handle(s, {:steer_result, mid, accepted, now}) do
     s = %{s | steering: Map.delete(s.steering, mid)}
 
@@ -444,7 +452,7 @@ defmodule Ontic.Runtime.Session.Core do
         queue = Enum.reject(s.queue, &(&1.message_id == mid))
         remember_finished(%{s | queue: queue}, mid)
       else
-        s
+        wait_for_turn(s, mid)
       end
 
     {s, []}
@@ -935,12 +943,6 @@ defmodule Ontic.Runtime.Session.Core do
   # A helper's work item: tracked like a subagent's, never stamped.
   defp on_command(acc, {:work, event}, now), do: on_event(acc, event, now)
 
-  defp on_command({s, _} = acc, :arm_steer_wait, _now) do
-    if map_size(s.steering) > 0 and not Map.has_key?(s.timers, :steer_wait),
-      do: arm(acc, :steer_wait, s.limits.steer_wait_ms),
-      else: acc
-  end
-
   defp on_command(acc, :ensure_idle, _now), do: ensure_idle(acc)
 
   defp on_command({s, effects}, :restart, now),
@@ -1007,13 +1009,8 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp fire(acc, :mcp_wait, _now), do: acc
 
-  defp fire({%{steering: pending} = s, effects}, :steer_wait, now) when map_size(pending) > 0 do
-    refusals = for mid <- Map.keys(pending), do: {:broadcast, {:steer_refused, mid}}
-
-    {%{s | steering: %{}}, refusals ++ effects}
-    |> next_turn(now)
-    |> ensure_idle()
-  end
+  defp fire({%{steering: pending} = s, effects}, :steer_wait, now) when map_size(pending) > 0,
+    do: {%{s | steering: %{}}, effects} |> next_turn(now) |> ensure_idle()
 
   defp fire(acc, :steer_wait, _now), do: acc
 
@@ -1114,6 +1111,7 @@ defmodule Ontic.Runtime.Session.Core do
       Map.merge(attribution, %{
         thought_budget: @thought_budget,
         tools: %{},
+        step?: false,
         usage: %{},
         cancel: nil,
         message_id: msg && msg.message_id
@@ -1303,16 +1301,47 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp orphaned_subagent?(_item, _turn_seq, _aborted?, _calls), do: false
 
-  @doc "Keep each message in place until Codex confirms delivery."
-  def begin_steer(%{turn: %{seq: seq, cancel: nil}} = s, mid, seq)
-      when not is_map_key(s.steering, mid) do
-    case Enum.find(s.queue, &(&1.message_id == mid and &1.by == :owner)) do
-      nil -> nil
-      msg -> {msg, %{s | steering: Map.put(s.steering, mid, msg.id)}}
-    end
+  # The running turn takes the messages people and agents sent it, in their
+  # order (ontic.runtime.session.req.next_step). Each stays in the queue until
+  # the harness says the agent read it. One that needs a turn of its own, such
+  # as a command, holds the ones behind it.
+  defp steer(
+         {%{
+            steers: how,
+            turn: %{cancel: nil, step?: step?} = turn,
+            paused?: false,
+            end_after_turn: nil,
+            queue: [_ | _]
+          } = s, effects}
+       )
+       when how == :turn or (how == :step and step?) do
+    next =
+      s.queue
+      |> Enum.reject(&(&1.by == :system))
+      |> Enum.take_while(&steerable?(s, &1))
+      |> Enum.reject(&is_map_key(s.steering, &1.message_id))
+
+    {%{s | steering: Enum.into(next, s.steering, &{&1.message_id, &1.id})},
+     Enum.reduce(next, effects, &[{:steer, &1, turn.seq} | &2])}
   end
 
-  def begin_steer(_, _, _), do: nil
+  defp steer(acc), do: acc
+
+  defp steerable?(s, msg) do
+    msg.message_id not in Map.get(s.turn, :unread, []) and
+      Ontic.Commands.route(msg.text, nil) == :prompt and
+      not (msg.by == :peer and s.approvals != %{})
+  end
+
+  @doc "The harness could not take the message yet, so a later event tries again."
+  @spec unsteer(t(), String.t()) :: t()
+  def unsteer(s, mid), do: %{s | steering: Map.delete(s.steering, mid)}
+
+  # The turn did not read it, so it starts the next one.
+  defp wait_for_turn(%{turn: %{} = turn} = s, mid),
+    do: %{s | turn: Map.update(turn, :unread, [mid], &[mid | &1])}
+
+  defp wait_for_turn(s, _mid), do: s
 
   # Keep queued ids until they run. The inbox's unique index also rejects
   # duplicates after a finished id drops out of this in-memory window.
@@ -1669,5 +1698,8 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp forget({s, effects}, id), do: {%{s | pace: Pace.forget(s.pace, id)}, effects}
 
-  defp done({s, effects}), do: {s, Enum.reverse(effects)}
+  defp done(acc) do
+    {s, effects} = steer(acc)
+    {s, Enum.reverse(effects)}
+  end
 end

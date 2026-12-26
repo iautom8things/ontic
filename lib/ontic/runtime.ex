@@ -575,10 +575,6 @@ defmodule Ontic.Runtime do
   @spec send_now(String.t(), String.t()) :: :ok | {:error, :not_live}
   def send_now(session_id, message_id), do: call(session_id, {:command, {:send_now, message_id}})
 
-  @doc "Send a queued owner message into the active turn without stopping it."
-  def steer(session_id, message_id, turn_seq),
-    do: call(session_id, {:steer, message_id, turn_seq})
-
   @doc "Queues a message from Ontic for a live session's next turn."
   @spec send_system(String.t(), String.t(), String.t()) :: :ok | {:error, :not_live}
   def send_system(session_id, text, via),

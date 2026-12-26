@@ -19,7 +19,8 @@ defmodule Ontic.Harness.History.Claude do
   sends one, so the turns line up with the session's turn numbers. Claude's
   own user records are not prompts: the text-block notice an interrupt
   leaves ("[Request interrupted by user for tool use]") and a compaction
-  summary. Tool results join their calls, and meta and sidechain records
+  summary. A message Claude read during a turn (its `queued_command` record)
+  comes back as a user message with `mid_turn: true`, and starts no turn. Tool results join their calls, and meta and sidechain records
   are left out. Each call carries `started_at` and `ended_at`, the times of
   its tool_use and tool_result records, and `stopped` when its result is
   the marker an interrupt leaves. An Agent or Task call whose result record
@@ -400,7 +401,7 @@ defmodule Ontic.Harness.History.Claude do
 
   defp prompt?(%{"type" => "user", "uuid" => id, "message" => %{"content" => content}} = r) do
     is_binary(id) and (user_text(content) != "" or Attachments.image_sources(content) != []) and
-      not Enum.any?(~w(isSidechain isMeta isCompactSummary), &(r[&1] == true))
+      not Enum.any?(~w(isSidechain isMeta isCompactSummary midTurn), &(r[&1] == true))
   end
 
   defp prompt?(_record), do: false
@@ -473,14 +474,50 @@ defmodule Ontic.Harness.History.Claude do
 
   @doc false
   def decode(line) do
-    if Backward.matches?(line, ["\"user\"", "\"assistant\"", "\"compact_boundary\""]) do
+    if Backward.matches?(line, [
+         "\"user\"",
+         "\"assistant\"",
+         "\"compact_boundary\"",
+         "\"queued_command\""
+       ]) do
       case Jason.decode(line) do
-        {:ok, %{"type" => type} = record} when type in ["user", "assistant"] -> record
-        {:ok, %{"type" => "system", "subtype" => "compact_boundary"} = record} -> record
-        _ -> nil
+        {:ok, %{"type" => type} = record} when type in ["user", "assistant"] ->
+          record
+
+        {:ok, %{"type" => "system", "subtype" => "compact_boundary"} = record} ->
+          record
+
+        {:ok, %{"type" => "attachment", "attachment" => attachment} = record} ->
+          read_mid_turn(attachment, record)
+
+        _ ->
+          nil
       end
     end
   end
+
+  # A message Claude read during a turn, as the user record of a prompt.
+  defp read_mid_turn(
+         %{
+           "type" => "queued_command",
+           "commandMode" => "prompt",
+           "prompt" => prompt,
+           "source_uuid" => id
+         },
+         record
+       )
+       when is_binary(id) do
+    record
+    |> Map.take(["timestamp", "isSidechain"])
+    |> Map.merge(%{
+      "type" => "user",
+      "uuid" => id,
+      "midTurn" => true,
+      "message" => %{"content" => prompt}
+    })
+  end
+
+  defp read_mid_turn(_attachment, _record), do: nil
 
   # A wake record: the whole prompt is one <task-notification>.
   defp wake?(%{"type" => "user", "message" => %{"content" => content}} = record)
@@ -598,19 +635,17 @@ defmodule Ontic.Harness.History.Claude do
     if text == "" and images == [] do
       acc
     else
-      update(
-        acc,
-        id,
-        %{
-          message_id: id,
-          role: :user,
-          text: text,
-          tools: [],
-          at: record["timestamp"],
-          image_sources: images
-        },
-        & &1
-      )
+      message = %{
+        message_id: id,
+        role: :user,
+        text: text,
+        tools: [],
+        at: record["timestamp"],
+        image_sources: images
+      }
+
+      message = if record["midTurn"], do: Map.put(message, :mid_turn, true), else: message
+      update(acc, id, message, & &1)
     end
   end
 

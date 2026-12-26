@@ -254,6 +254,7 @@ defmodule Ontic.Harness.Claude do
       pending: %{},
       cancelling: false,
       prompted: 0,
+      steers: %{},
       in_turn?: false,
       replayed?: false,
       wake_pending?: false,
@@ -357,6 +358,13 @@ defmodule Ontic.Harness.Claude do
   defp handle("assistant", %{"message" => message} = msg, state),
     do: assistant(message, msg, state)
 
+  # Claude echoes a message it was handed mid-turn once it reads it.
+  defp handle("user", %{"isReplay" => true, "uuid" => uuid}, %{steers: steers} = state)
+       when is_map_key(steers, uuid) do
+    {mid, steers} = Map.pop!(steers, uuid)
+    {[{:steer_result, %{message_id: mid, accepted: true}}], [], %{state | steers: steers}}
+  end
+
   defp handle("user", %{"isReplay" => true}, state),
     do: {[], [], %{state | replayed?: true, wake_pending?: false}}
 
@@ -384,7 +392,14 @@ defmodule Ontic.Harness.Claude do
     end
   end
 
-  defp handle("result", msg, state), do: result(msg, state)
+  # A message the turn ended without reading comes back to Ontic's queue. One
+  # Claude already took starts a turn of its own, and its echo says so.
+  defp handle("result", msg, state) do
+    {events, replies, state} = result(msg, state)
+    {back, state} = unsteer_all(state)
+    {events, replies ++ back, state}
+  end
+
   defp handle(_type, _msg, state), do: {[], [], state}
 
   defp compact_trigger("manual"), do: :manual
@@ -554,6 +569,16 @@ defmodule Ontic.Harness.Claude do
     error = response["error"] || "Claude did not report its MCP servers."
     state = if purpose == :mcp_status, do: %{state | checked?: true}, else: state
     {[{:mcp_status, %{servers: servers(state), error: error}}], [], state}
+  end
+
+  defp control_response({:unsteer, uuid}, %{"response" => %{"cancelled" => true}}, state) do
+    case Map.pop(state.steers, uuid) do
+      {nil, _steers} ->
+        {[], [], state}
+
+      {mid, steers} ->
+        {[{:steer_result, %{message_id: mid, accepted: false}}], [], %{state | steers: steers}}
+    end
   end
 
   defp control_response(_purpose, _response, state), do: {[], [], state}
@@ -737,7 +762,16 @@ defmodule Ontic.Harness.Claude do
   ## Partial messages
 
   defp stream_event(%{"type" => "message_start", "message" => %{"id" => id}}, _api, state),
-    do: {[], [], open(state, id)}
+    do: {[{:next_step, %{open: false}}], [], open(state, id)}
+
+  # A reply that ends for a tool is followed by another step. In Code Mode this
+  # is the only sign of one: the stream hides the script that runs the tools.
+  defp stream_event(
+         %{"type" => "message_delta", "delta" => %{"stop_reason" => "tool_use"}},
+         _api,
+         state
+       ),
+       do: {[{:next_step, %{open: true}}], [], state}
 
   defp stream_event(%{"type" => "content_block_start"} = event, api, state) do
     case event["content_block"] do
@@ -1386,8 +1420,28 @@ defmodule Ontic.Harness.Claude do
 
   ## Commands
 
+  # Claude reads a second user line before its next step. Handed over while it
+  # writes its last reply, the line could start a turn of its own instead.
   @impl Ontic.Harness
-  def command({:steer, _}, _state), do: {:error, :unsupported}
+  def steers, do: :step
+
+  @impl Ontic.Harness
+  def command({:steer, prompt}, state) do
+    uuid = Ecto.UUID.generate()
+    line = prompt |> prompt_message(state) |> Map.put("uuid", uuid) |> line()
+    {:write, line, %{state | steers: Map.put(state.steers, uuid, prompt.message_id)}}
+  end
+
+  def command({:unsteer, mid}, state) do
+    case Enum.find(state.steers, &(elem(&1, 1) == mid)) do
+      {uuid, ^mid} ->
+        {line, state} = unsteer(uuid, state)
+        {:write, line, state}
+
+      nil ->
+        {:error, :not_pending}
+    end
+  end
 
   def command({:prompt, prompt}, state) do
     {line, state} = write_prompt(prompt, state)
@@ -1416,8 +1470,9 @@ defmodule Ontic.Harness.Claude do
       |> Enum.map(fn {_id, call} -> response(call, {:deny, "Turn cancelled."}) end)
 
     {interrupt, state} = request(%{"subtype" => "interrupt"}, nil, %{state | pending: kept})
-    data = if denies == [], do: interrupt, else: [denies, interrupt]
-    {:write, data, %{state | cancelling: true}}
+    # Claude answers what still waits right after an interrupt, so take it back first.
+    {back, state} = unsteer_all(state)
+    {:write, back ++ denies ++ [interrupt], %{state | cancelling: true}}
   end
 
   def command({:permission_mode, mode}, state) when mode in [:ask, :gate_answered] do
@@ -1458,15 +1513,27 @@ defmodule Ontic.Harness.Claude do
   defp answer(_call, _decision, note),
     do: {:deny, note || "#{Ontic.Identity.display_name()} denied it."}
 
-  defp write_prompt(prompt, state) do
-    message = %{
+  defp write_prompt(prompt, state),
+    do: {prompt |> prompt_message(state) |> line(), %{state | prompted: state.prompted + 1}}
+
+  defp prompt_message(prompt, state) do
+    %{
       "type" => "user",
       "message" => %{"role" => "user", "content" => prompt_content(prompt)},
       "parent_tool_use_id" => nil,
       "session_id" => state.claude_id || ""
     }
+  end
 
-    {line(message), %{state | prompted: state.prompted + 1}}
+  defp unsteer_all(state),
+    do: state.steers |> Map.keys() |> Enum.map_reduce(state, &unsteer/2)
+
+  defp unsteer(uuid, state) do
+    request(
+      %{"subtype" => "cancel_async_message", "message_uuid" => uuid},
+      {:unsteer, uuid},
+      state
+    )
   end
 
   defp prompt_content(prompt) do

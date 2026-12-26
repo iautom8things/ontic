@@ -164,8 +164,8 @@ defmodule Ontic.Harness.CodexTest do
   defp line(msg), do: Jason.encode!(msg)
 
   @tag spec: "ontic.harness.codex.one_turn_at_a_time"
-  test "steer targets the active turn and correlates its reply without interrupting" do
-    assert Ontic.Harness.can_steer?(:codex)
+  test "steer targets the active turn and counts as read once Codex records it" do
+    assert Codex.steers() == :turn
     state = ready()
     prompt = %{message_id: "m-1", text: "start", context: nil, turn_seq: 1}
     assert {:error, :no_turn} = Codex.command({:steer, prompt}, state)
@@ -188,16 +188,29 @@ defmodule Ontic.Harness.CodexTest do
              "clientUserMessageId" => "m-2"
            }
 
-    for {response, accepted} <- [
-          {%{result: %{turnId: "active"}}, true},
-          {%{error: %{code: -1}}, false},
-          {%{result: %{turnId: "stale"}}, false}
-        ] do
-      assert {[{:steer_result, %{message_id: "m-2", accepted: ^accepted}}], [], next} =
+    for response <- [%{error: %{code: -1}}, %{result: %{turnId: "stale"}}] do
+      assert {[{:steer_result, %{message_id: "m-2", accepted: false}}], [], next} =
                Codex.handle_line(line(Map.put(response, :id, id)), pending)
 
       assert next.turn == state.turn
     end
+
+    # Taking it is not reading it: that is the item Codex records (0.179.0).
+    {[], [], taken} =
+      Codex.handle_line(line(%{id: id, result: %{turnId: "active"}}), pending)
+
+    item = %{type: "userMessage", id: "u-2", clientId: "m-2", content: []}
+
+    read =
+      line(%{
+        method: "item/started",
+        params: %{threadId: state.thread, turnId: "active", item: item}
+      })
+
+    assert {[{:steer_result, %{message_id: "m-2", accepted: true}}], [], next} =
+             Codex.handle_line(read, taken)
+
+    assert {[], [], ^next} = Codex.handle_line(read, next)
 
     {:write, _, cancelling} = Codex.command(:cancel, state)
     assert {:error, :no_turn} = Codex.command({:steer, prompt}, cancelling)
@@ -227,7 +240,7 @@ defmodule Ontic.Harness.CodexTest do
              {:turn_done, %{stop: :end_turn}}
            ]
 
-    assert {[], [], ^after_turn} =
+    assert {[], [], _} =
              Codex.handle_line(
                line(%{"id" => s1_id, "result" => %{"turnId" => "active"}}),
                after_turn
@@ -745,12 +758,22 @@ defmodule Ontic.Harness.CodexTest do
 
   @tag spec: "ontic.harness.codex.one_turn_at_a_time"
   @tag spec: "ontic.harness.codex.scenario.mid_turn_message_waits"
-  test "a message sent mid-turn reaches Codex only after the turn's completion, as the next turn/start" do
+  test "a message the running turn refuses is the next turn/start, after the turn's completion" do
     wait = Path.join(Ontic.TestTmp.dir!("codex-wait"), "go")
 
+    refusal = [
+      %{"dir" => "out", "msg" => %{"id" => 90, "method" => "turn/steer"}},
+      %{
+        "dir" => "in",
+        "msg" => %{"id" => 90, "error" => %{"code" => -32_600, "message" => "not steerable"}}
+      }
+    ]
+
     script =
-      for record <- records("mid_turn.jsonl"),
-          do: if(record["dir"] == "wait", do: %{record | "file" => wait}, else: record)
+      Enum.flat_map(records("mid_turn.jsonl"), fn
+        %{"dir" => "wait"} = record -> refusal ++ [%{record | "file" => wait}]
+        record -> [record]
+      end)
 
     fake = fake_codex!(script!(script))
     id = start!(agent!())

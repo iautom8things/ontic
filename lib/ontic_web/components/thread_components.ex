@@ -2663,8 +2663,11 @@ defmodule OnticWeb.ThreadComponents do
   and `drawer` is the run whose drawer is open. `tickets` maps each ticket
   id the page knows to its board and title, or nil (`ticket_ref/1`).
   """
-  attr :steer_turn, :integer, default: nil
-  attr :steer_session, :string, default: nil
+
+  attr :next_step, :boolean,
+    default: false,
+    doc: "whether the running turn takes a waiting message at its next step"
+
   attr :diff_available, :boolean, default: false
   attr :entry, :map, required: true
   attr :thread, :map, default: nil
@@ -2872,22 +2875,9 @@ defmodule OnticWeb.ThreadComponents do
         <span :if={@entry[:from]} data-from>From {@entry.from}</span>
         <span :if={@entry.queued} class="inline-flex items-center gap-1 font-semibold text-ink-2">
           <.icon name="hero-clock-micro" class="size-3.5" />
-          {@entry[:kept] || "Sends after this turn"}
+          {@entry[:kept] || reads(@entry, @next_step)}
         </span>
         <span :if={@entry.queued} class="inline-flex flex-wrap items-center justify-end gap-2">
-          <.button
-            :if={@steer_turn && !@entry[:kept]}
-            type="button"
-            id={"steer-" <> @entry.message_id}
-            intent={:tertiary}
-            size="xs"
-            phx-click="steer"
-            phx-value-turn={@steer_turn}
-            phx-value-session={@steer_session}
-            phx-value-message_id={@entry.message_id}
-          >
-            Steer
-          </.button>
           <.button
             :if={!@entry[:kept]}
             type="button"
@@ -2910,8 +2900,10 @@ defmodule OnticWeb.ThreadComponents do
             Cancel
           </.button>
         </span>
-        <span :if={@entry[:steered]} data-steered>Steered</span>
         <span :if={!@entry.queued && @entry.at}>{Stamp.clock(@entry.at)}</span>
+        <span :if={!@entry.queued && @entry[:read_at]} data-read>
+          Read {Stamp.clock(@entry.read_at)}
+        </span>
       </p>
     </div>
     """
@@ -6017,6 +6009,9 @@ defmodule OnticWeb.ThreadComponents do
             </span>
             {@call.target}
           </span>
+          <span :if={is_map_key(@call, :read_at)} data-read class="shrink-0 text-caption tabular-nums">
+            {if @call.read_at, do: "Read #{Stamp.clock(@call.read_at)}", else: "Not read yet"}
+          </span>
         <% end %>
       </.live_component>
       <.diagnose
@@ -8687,8 +8682,8 @@ defmodule OnticWeb.ThreadComponents do
           class="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-caption text-graphite offline:hidden phone-keys:hidden"
         >
           <span>
-            {if Ontic.Harness.can_steer?(@harness),
-              do: "Enter queues, ⌘Enter steers now, ⌥↑ edits queued.",
+            {if @harness && Ontic.Harness.steers(@harness),
+              do: "Enter sends it for the agent's next step, ⌥↑ edits it before then.",
               else: "Enter queues for when this turn finishes, ⌥↑ edits queued."}
           </span>
           <.button
@@ -8890,15 +8885,15 @@ defmodule OnticWeb.ThreadComponents do
                 }
               }
               if (e.key !== "Enter" || e.altKey) return
-              // Cmd+Shift+Enter while running steers the oldest queued message now.
+              // Cmd+Shift+Enter while running stops the turn and sends the oldest queued message.
               if (running && mod && e.shiftKey) {
                 e.preventDefault()
-                this.pushEvent("steer_oldest_queued", {})
+                this.pushEvent("send_oldest_queued", {})
                 return
               }
               if (!mod && (e.shiftKey || phoneKeys())) return
               e.preventDefault()
-              this.send({steer: running && mod && !e.shiftKey})
+              this.send()
             })
             this.el.addEventListener("submit", e => { e.preventDefault(); this.send() })
             this.handleEvent("composer:sent", ({message_id}) => this.accept(message_id))
@@ -9197,8 +9192,8 @@ defmodule OnticWeb.ThreadComponents do
             const end = lead ? text.length : this.input.value.length
             this.input.setSelectionRange(end, end)
           },
-          payload(text, message_id, opts = {}) {
-            return opts.steer ? {text, message_id, steer: true} : {text, message_id}
+          payload(text, message_id) {
+            return {text, message_id}
           },
           key() { return "ontic:draft:" + this.thread },
           historyKey() { return "ontic:history:" + this.thread },
@@ -9487,7 +9482,7 @@ defmodule OnticWeb.ThreadComponents do
             }
             return previews
           },
-          send(opts = {}) {
+          send() {
             const {attached, sendable} = this.syncButtons()
             const slot = document.getElementById("thread-pending")
             const command = /^\/(btw|decide)(?:\s|$)/.test(this.input.value.trim())
@@ -9496,7 +9491,7 @@ defmodule OnticWeb.ThreadComponents do
             this.save(true)
             const {text, id: message_id} = this.draft
             const trimmed = text.trim()
-            const payload = this.payload(text, message_id, opts)
+            const payload = this.payload(text, message_id)
             const isBtw = /^\/btw(?:\s|$)/.test(trimmed)
             const isDecide = /^\/decide(?:\s|$)/.test(trimmed)
             const localCommand = isBtw || isDecide
@@ -9536,9 +9531,7 @@ defmodule OnticWeb.ThreadComponents do
                     ? "Saving decision…"
                     : coldStart
                       ? "Starting session…"
-                      : opts.steer
-                        ? "Steering…"
-                        : ""
+                      : ""
                 if (label) {
                   note.textContent = label
                   note.hidden = false
@@ -9726,6 +9719,13 @@ defmodule OnticWeb.ThreadComponents do
       <.icon name="hero-chat-bubble-bottom-center-text-mini" class="size-4" /> Quote
     </.button>
     """
+  end
+
+  # When a waiting message is read. A command needs a turn of its own.
+  defp reads(entry, next_step?) do
+    if next_step? and Ontic.Commands.route(entry.text, nil) == :prompt,
+      do: "Read at the agent's next step",
+      else: "Read after this turn"
   end
 
   defp image_size(bytes) when bytes < 1_000, do: "#{bytes} B"

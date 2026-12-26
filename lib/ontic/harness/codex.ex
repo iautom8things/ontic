@@ -299,6 +299,7 @@ defmodule Ontic.Harness.Codex do
       store: nil,
       next: 1,
       requests: %{},
+      steers: MapSet.new(),
       queue: [],
       turn: nil,
       pending: %{},
@@ -576,9 +577,12 @@ defmodule Ontic.Harness.Codex do
     end
   end
 
-  defp answered({:steer, mid, turn}, result, state) do
-    {[{:steer_result, %{message_id: mid, accepted: match?(%{"turnId" => ^turn}, result)}}], [],
-     state}
+  # Codex takes the message now and records it when the agent reads it.
+  defp answered({:steer, _mid, turn}, %{"turnId" => turn}, state), do: {[], [], state}
+
+  defp answered({:steer, mid, _turn}, _result, state) do
+    {events, state} = steered(mid, false, state)
+    {events, [], state}
   end
 
   defp answered(:turn_start, %{"turn" => %{"id" => id}}, %{turn: %{} = turn} = state) do
@@ -642,12 +646,14 @@ defmodule Ontic.Harness.Codex do
      %{state | phase: :failed, queue: []}}
   end
 
-  defp failed_request({:steer, mid, _turn}, _error, state),
-    do: {[{:steer_result, %{message_id: mid, accepted: false}}], [], state}
+  defp failed_request({:steer, mid, _turn}, _error, state) do
+    {events, state} = steered(mid, false, state)
+    {events, [], state}
+  end
 
   defp failed_request(:turn_start, error, state) do
-    {steers, requests} = fail_pending_steers(state.requests)
-    base = %{state | turn: nil, requests: requests}
+    {steers, state} = unread_steers(state)
+    base = %{state | turn: nil}
 
     case failure_kind(error) do
       :quota ->
@@ -1204,6 +1210,11 @@ defmodule Ontic.Harness.Codex do
 
   defp item_started(%{"type" => "subAgentActivity"} = item, state), do: activity(item, state)
 
+  defp item_started(%{"type" => "userMessage", "clientId" => mid}, state) do
+    {events, state} = steered(mid, true, state)
+    {events, [], state}
+  end
+
   defp item_started(%{"id" => id, "type" => "reasoning"}, state) do
     state = %{state | thinking: Map.put(state.thinking, id, :started)}
     {[{:thinking, %{message_id: id, on: true}}], [], state}
@@ -1492,14 +1503,13 @@ defmodule Ontic.Harness.Codex do
   defp turn_completed(turn, state) do
     open = MapSet.to_list(state.streamed)
     done = for id <- open, do: {:message_done, %{message_id: id, role: :assistant}}
-    {steers, requests} = fail_pending_steers(state.requests)
+    {steers, state} = unread_steers(state)
     ending = ending(turn, state)
     completed_turns = remember_completed_turn(state.completed_turns, turn["id"])
 
     state = %{
       state
       | turn: nil,
-        requests: requests,
         pending: subagent_requests(state.pending),
         items: %{},
         streamed: MapSet.new(),
@@ -1513,18 +1523,17 @@ defmodule Ontic.Harness.Codex do
     {done ++ steers ++ ending ++ flushed_events, replies, state}
   end
 
-  defp fail_pending_steers(requests) do
-    {steers, kept} =
-      Map.split_with(requests, fn {_id, purpose} -> match?({:steer, _, _}, purpose) end)
+  # What the turn ended without reading goes back to Ontic's queue.
+  defp unread_steers(state) do
+    Enum.flat_map_reduce(Enum.sort(state.steers), state, &steered(&1, false, &2))
+  end
 
-    events =
-      steers
-      |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.map(fn {_id, {:steer, mid, _turn}} ->
-        {:steer_result, %{message_id: mid, accepted: false}}
-      end)
-
-    {events, kept}
+  defp steered(mid, accepted?, state) do
+    if mid in state.steers,
+      do:
+        {[{:steer_result, %{message_id: mid, accepted: accepted?}}],
+         %{state | steers: MapSet.delete(state.steers, mid)}},
+      else: {[], state}
   end
 
   defp pending_turn_start?(requests) do
@@ -1978,6 +1987,9 @@ defmodule Ontic.Harness.Codex do
   ## Commands
 
   @impl Ontic.Harness
+  def steers, do: :turn
+
+  @impl Ontic.Harness
   def command(
         {:steer, %{turn_seq: seq} = prompt},
         %{turn: %{id: id, seq: seq, cancel: nil}, thread: thread} = state
@@ -1985,10 +1997,13 @@ defmodule Ontic.Harness.Codex do
       when is_integer(seq) and is_binary(id) and is_binary(thread) do
     params = steer_params(prompt, state)
     {line, state} = request("turn/steer", params, {:steer, prompt.message_id, id}, state)
-    {:write, line, state}
+    {:write, line, %{state | steers: MapSet.put(state.steers, prompt.message_id)}}
   end
 
   def command({:steer, _}, _state), do: {:error, :no_turn}
+
+  # Codex reads it at once, so there is nothing left to take back.
+  def command({:unsteer, _}, _state), do: {:error, :unsupported}
 
   def command({:prompt, prompt}, state) do
     {_events, replies, state} = flush(%{state | queue: state.queue ++ [prompt]})
