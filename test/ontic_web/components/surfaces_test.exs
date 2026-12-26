@@ -61,6 +61,18 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert "max-desk:size-(--o-hit)" in classes(undo, "#t-dismiss")
     assert "bg-safe-ink" in classes(undo, "#t")
 
+    next =
+      doc(~H"""
+      <Surfaces.toast id="n" dismiss="dismiss">
+        Saved.
+        <:action id="n-run" click="run">Run now</:action>
+      </Surfaces.toast>
+      """)
+
+    assert has?(next, "#n-run[phx-click=run]")
+    assert classes(next, "#n-run") == classes(undo, "#t-undo")
+    refute has?(next, "#n-undo")
+
     plain =
       doc(~H"""
       <Surfaces.toast id="e" kind={:error} dismiss="dismiss">No.</Surfaces.toast>
