@@ -2239,7 +2239,7 @@ defmodule OnticWeb.ThreadLive.Home do
           class="min-w-0 flex-1"
           failure={
             %{
-              what: "Reading this machine's host.json",
+              what: "Reading this machine's own settings",
               error: @host_problem,
               modules: ["Ontic.Compat.HostFile"]
             }
