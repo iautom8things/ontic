@@ -398,11 +398,7 @@ defmodule OnticWeb.Live.Shell do
       end
     end
 
-    socket = put_private(socket, :shell_usage, profiles)
-
-    if socket.view == ThreadLive and is_map(socket.assigns[:remote]),
-      do: assign(socket, :visible_profiles, visible),
-      else: socket
+    put_private(socket, :shell_usage, profiles)
   end
 
   # The strip's first counts, read once via `ShellCache` so the rail and the

@@ -918,8 +918,7 @@ defmodule OnticWeb.ThreadLive do
     socket
   end
 
-  @doc false
-  def maybe_refresh_quota(socket) do
+  defp maybe_refresh_quota(socket) do
     socket = assign(socket, :usage_now, DateTime.utc_now())
 
     if quota_stale?(socket.private, socket.assigns.usage_now) do

@@ -63,7 +63,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Runtime.Inbox
   alias OnticWeb.ThreadComponents
   alias OnticWeb.ThreadLive
-  alias OnticWeb.ThreadLive.{Entries, Kept, Thread}
+  alias OnticWeb.ThreadLive.{Entries, Kept, RemoteUsage, Thread}
 
   @limit 50
   @limit_max 200
@@ -346,6 +346,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       live: nil,
       info: false,
       usage: false,
+      limits: nil,
+      profiles: [],
       selected_profile: nil,
       usage_reveal: 0,
       turn_at: nil,
@@ -355,7 +357,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket =
       socket
       |> assign(remote: remote, path: Fleet.thread_path(instance, slug))
-      |> OnticWeb.Live.Shell.refocus_usage()
+      |> put_limits()
       |> refresh_worker()
       |> stream(:entries, [], reset: true)
 
@@ -392,6 +394,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     stop_stream(remote)
     Kept.unsubscribe({remote.instance, remote.slug})
     if remote.retry, do: Process.cancel_timer(remote.retry)
+    link_strip(socket, nil)
     assign(socket, remote: nil)
   end
 
@@ -432,6 +435,21 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     put(socket, worker: worker)
+  end
+
+  # The ring, the panel and the toolbar's strip draw the login the thread
+  # runs on there, or none: this machine's numbers are another account's.
+  defp put_limits(%{assigns: %{remote: remote}} = socket) do
+    profiles = RemoteUsage.profiles(remote.limits, remote.thread.runs, remote.instance)
+    link_strip(socket, OnticWeb.Inspector.ring_profiles(profiles))
+    put(socket, profiles: profiles)
+  end
+
+  defp link_strip(socket, profiles) do
+    if connected?(socket) do
+      for id <- ["toolbar-rings", "more-rings"],
+          do: Phoenix.LiveView.send_update(OnticWeb.UsageStrip, id: id, linked: profiles)
+    end
   end
 
   defp put(socket, fields),
@@ -516,6 +534,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       attempt: 0,
       error: nil
     )
+    |> put_limits()
     |> refresh_worker()
     |> status(page)
     |> stream(:entries, entries, reset: true)
@@ -534,8 +553,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
 
-  defp on_event({"thread", data}, socket),
-    do: socket |> put(thread: thread(data, socket.assigns.remote.thread)) |> refresh_worker()
+  defp on_event({"thread", data}, socket) do
+    socket
+    |> put(thread: thread(data, socket.assigns.remote.thread))
+    |> put_limits()
+    |> refresh_worker()
+  end
+
+  defp on_event({"usage", limits}, socket), do: socket |> put(limits: limits) |> put_limits()
 
   defp on_event(_event, socket), do: socket
 
@@ -738,7 +763,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         info: false
       )
 
-    {:noreply, ThreadLive.maybe_refresh_quota(socket)}
+    {:noreply, assign(socket, :usage_now, DateTime.utc_now())}
   end
 
   def handle_event("close_inspector", _, socket), do: {:noreply, put(socket, usage: false)}
@@ -975,7 +1000,9 @@ defmodule OnticWeb.ThreadLive.Remote do
           aria-label="Inspector"
         >
           <div class="flex shrink-0 items-center justify-between px-3">
-            <h2 id="inspector-title" class="text-body font-semibold">Usage on this machine</h2>
+            <h2 id="inspector-title" class="text-body font-semibold">
+              Usage on {@remote.instance}
+            </h2>
             <.icon_button
               id="inspector-close"
               label="Close"
@@ -985,14 +1012,14 @@ defmodule OnticWeb.ThreadLive.Remote do
           </div>
           <OnticWeb.Inspector.usage
             now={@usage_now}
-            profiles={@visible_profiles}
+            profiles={@remote.profiles}
             selected={@remote.selected_profile}
             reveal={@remote.usage_reveal}
           />
         </.sheet>
         <.remote_info
           :if={@remote.info}
-          profiles={@visible_profiles}
+          profiles={@remote.profiles}
           remote={@remote}
           presence={@presence}
           permission?={@permission?}
