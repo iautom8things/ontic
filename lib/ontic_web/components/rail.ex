@@ -1352,7 +1352,11 @@ defmodule OnticWeb.Rail do
                 label.textContent = "Draft"
                 const title = row.id.startsWith("peer-thread-") && row.querySelector("[data-name]")
                 if (title) title.append(label)
-                else row.insertBefore(label, row.querySelector(":scope > [data-harness-slot]"))
+                else {
+                  // Before the count, whose button lies right over it.
+                  const count = row.querySelector(":scope > [id$='-count']")
+                  row.insertBefore(label, count || row.querySelector(":scope > [data-harness-slot]"))
+                }
               }
             }
           },

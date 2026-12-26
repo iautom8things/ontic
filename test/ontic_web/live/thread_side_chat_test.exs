@@ -154,7 +154,13 @@ defmodule OnticWeb.ThreadSideChatTest do
     thread: thread
   } do
     view = page(conn, "/chat/" <> thread.id)
-    assert has_element?(view, "#thread-snooze-button[aria-label='Snooze or settle this thread']")
+
+    assert has_element?(
+             view,
+             "#thread-snooze-button[aria-label='Snooze or settle this thread']",
+             "Snooze or settle"
+           )
+
     refute has_element?(view, "#thread-tucked")
 
     # Settling the open thread lands on Home with Undo (req.settle_inbox_zero).
