@@ -1110,7 +1110,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
               class="text-meta"
             />
             <.refusal :if={@sheet.refusal} id="schedule-refusal">
-              {@sheet.refusal} Pick another agent, or move this one to a personal profile.
+              {@sheet.refusal}
             </.refusal>
           </div>
 

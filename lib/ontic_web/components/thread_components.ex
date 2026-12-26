@@ -876,7 +876,7 @@ defmodule OnticWeb.ThreadComponents do
   The harness picker (ontic.web.threads.req.harness_select,
   ontic.web.threads.req.harness_marks): a button that shows the pair, the
   harness's mark and name in its color with the profile as a muted tag, and
-  opens a menu of the pairs `Domains.allowed?/2` permits drawn the same
+  opens a menu of every signed-in pair drawn the same
   way, the current one checked. A pick sends `pick_harness` with
   "harness:profile". The button shows the pick waiting on the mid-turn
   confirm, else the saved pair, so a Cancel moves it back.
@@ -997,13 +997,13 @@ defmodule OnticWeb.ThreadComponents do
       that the thread may run on (`pairs`), with the model a move takes.
 
   Every pick sends `pick_model` with "harness:profile:model". The note
-  names the profiles the domain rule refuses (`refused`), with the rule,
+  names the profiles that can't run now (`refused`), with the way out,
   and says a switch ends the session when one is `live`.
   """
   attr :id, :string, default: "composer-model-picker"
   attr :thread, :map, required: true
   attr :pairs, :list, required: true
-  attr :refused, :list, default: [], doc: "{harness, profile, reason} the rule refuses"
+  attr :refused, :list, default: [], doc: "{harness, profile, reason} of each that cannot run now"
   attr :profile_domains, :map, default: %{}
   attr :harnesses, :list, required: true, doc: "the harnesses this host runs"
   attr :picked, :map, default: nil, doc: "the pick waiting on the mid-turn confirm"
@@ -1039,7 +1039,7 @@ defmodule OnticWeb.ThreadComponents do
         older: older,
         profiles: if(not active? or worth_listing?(profiles), do: profiles, else: []),
         others: other_harnesses(runs, assigns.pairs, assigns.harnesses),
-        note: model_note(refused, assigns.live, agent_name(assigns.thread))
+        note: model_note(refused, assigns.live)
       )
 
     ~H"""
@@ -1273,7 +1273,7 @@ defmodule OnticWeb.ThreadComponents do
         older_id: "composer-older-#{harness}-#{Base.encode16(profile || "", case: :lower)}",
         profiles:
           if(harness != :antigravity and worth_listing?(profiles), do: profiles, else: []),
-        note: model_note(refused, assigns.live, agent_name(assigns.thread))
+        note: model_note(refused, assigns.live)
       )
 
     ~H"""
@@ -1561,33 +1561,19 @@ defmodule OnticWeb.ThreadComponents do
   defp tier_name(tiers, id),
     do: Enum.find_value(tiers, "Default", &(&1.id == id && &1.name))
 
-  # The note under the model menu: who the rule refuses and why, then that
-  # a switch ends the live session. The rule for an agent with no project
-  # names the agent on screen, not how Ontic files it.
-  defp model_note(refused, live, agent) do
-    no_project = Ontic.Domains.no_project_rule()
-
+  # The note under the model menu: which profiles can't run now and why, then
+  # that a switch ends the live session.
+  defp model_note(refused, live) do
     refusals =
       refused
       |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
       |> Enum.map(fn
-        {^no_project, names} when is_binary(agent) ->
-          "#{agent} reads both domains, so work profiles (#{Enum.join(names, ", ")}) can't run this thread."
-
-        {why, [name]} ->
-          if String.starts_with?(why, name <> " "),
-            do: why <> " Choose Personal or Work for it in Settings, Profiles and models.",
-            else: "#{name} can't run this thread. #{why}"
-
-        {why, names} ->
-          "#{and_list(names)} can't run this thread. #{why}"
+        {why, [name]} -> "#{name} can't run this thread. #{why}"
+        {why, names} -> "#{and_list(names)} can't run this thread. #{why}"
       end)
 
     refusals ++ if(live, do: ["Switching ends this session."], else: [])
   end
-
-  defp agent_name(%{agent: %{name: name}}) when is_binary(name), do: name
-  defp agent_name(_thread), do: nil
 
   defp and_list(names) do
     {init, [last]} = Enum.split(names, -1)
@@ -7905,7 +7891,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :refusal, :string,
     default: nil,
     doc:
-      "a switch the domain rule refused, as `<.refusal>` inside the card above the switches; never a toast"
+      "a switch that was refused, as `<.refusal>` inside the card above the switches; never a toast"
 
   attr :waiting, :integer,
     default: 0,

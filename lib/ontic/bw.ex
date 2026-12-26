@@ -112,8 +112,8 @@ defmodule Ontic.Bw do
   @doc "The profile scope for a ledger actor when the caller has no tool context."
   def scope({:agent, _agent, session_id, _turn}) do
     case Repo.get(Session, session_id) do
-      %Session{harness: harness, profile: profile} ->
-        {:agent, Domains.domain_of({harness, profile})}
+      %Session{} = session ->
+        {:agent, Domains.reads(session)}
 
       nil ->
         {:agent, :work}

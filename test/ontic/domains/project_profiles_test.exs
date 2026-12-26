@@ -2,42 +2,17 @@ defmodule Ontic.Domains.ProjectProfilesTest do
   use Ontic.RuntimeCase, async: true
 
   @moduletag :domains
-  alias Ontic.{Agents, Domains, Ontology, Projects, ToolsHelpers}
+  alias Ontic.{Agents, Ontology, Projects, ToolsHelpers}
   alias Ontic.Tools.{Context, Conversations, Status}
 
-  @tag spec: "ontic.domains.req.allowed"
-  test "only an owner can grant and revoke access, even through stale project structs" do
-    %{project: project, agent: agent} = env_pm!()
-    profile = {:codex, "work"}
-    actor = {:agent, agent.id, Ecto.UUID.generate(), 1}
-    refute project.allow_work_profiles
-    refute Domains.allowed?(project, profile)
-    assert {:error, _} = Projects.update(actor, project, %{"allow_work_profiles" => true})
-    assert {:error, _} = Projects.update({:system, :house}, project, %{allow_work_profiles: true})
-    assert {:ok, shared} = Projects.update(:owner, project, %{allow_work_profiles: true})
-    assert shared.domain == :personal
-    assert Domains.allowed?(project, profile)
-    assert Domains.snapshot_allowed?(Domains.snapshot(project), profile)
-    assert {:error, _} = Projects.update(actor, shared, %{allow_work_profiles: false})
-    assert {:ok, _} = Projects.update(:owner, shared, %{allow_work_profiles: false})
-    refute Domains.allowed?(shared, profile)
-    assert Domains.snapshot_refusal(Domains.snapshot(shared), profile) == Domains.rule()
-    {:ok, work} = Projects.create(:owner, %{name: "Office", domain: :work})
-
-    assert {:ok, %{allow_work_profiles: false}} =
-             Projects.update(:owner, work, %{allow_work_profiles: true})
-  end
-
   @tag spec: "ontic.domains.req.scoped_reads"
-  test "two shared projects never share a work session's personal reads" do
+  test "a session on a work login reads its own personal project and no other" do
     %{project: own, agent: agent} = env_pm!()
-    {:ok, own} = Projects.update(:owner, own, %{allow_work_profiles: true})
 
     {:ok, other} =
       Projects.create(:owner, %{
         name: "Private books",
-        domain: :personal,
-        allow_work_profiles: true
+        domain: :personal
       })
 
     {:ok, %{agent: other_lead}} =
@@ -134,33 +109,5 @@ defmodule Ontic.Domains.ProjectProfilesTest do
              Conversations.call("conversations.read", %{"session" => private.id}, ctx)
 
     assert reason =~ "personal domain"
-    {:ok, _} = Projects.update(:owner, own, %{allow_work_profiles: false})
-    assert Context.read_scope(Context.for_session(caller)) == {:agent, :work}
-  end
-
-  defp shared_session do
-    %{project: project, agent: agent} = env_pm!()
-    {:ok, shared} = Projects.update(:owner, project, %{allow_work_profiles: true})
-    caller = ToolsHelpers.session!(agent, profile: "work", domain: :work)
-    {shared, Context.for_session(caller)}
-  end
-
-  @tag spec: "ontic.domains.req.scoped_reads"
-  test "revocation stops archive, source and account reads even with a cached context" do
-    {shared, ctx} = shared_session()
-    assert {:ok, %{accounts: []}} = Ontic.Tools.Ontology.call("ontology.accounts", %{}, ctx)
-    {:ok, _} = Projects.update(:owner, shared, %{allow_work_profiles: false})
-
-    for caller <- [ctx, Context.for_session(ctx.session)],
-        {mod, tool, attrs} <- [
-          {Ontic.Tools.Archive, "archive.search", %{"q" => "private"}},
-          {Ontic.Tools.Archive, "archive.read_chunk", %{"chunk" => 1}},
-          {Ontic.Tools.Sources, "sources.search", %{"q" => "private"}},
-          {Ontic.Tools.Sources, "sources.refresh", %{}},
-          {Ontic.Tools.Sources, "sources.propose_list", %{"sources" => []}},
-          {Ontic.Tools.Ontology, "ontology.accounts", %{}}
-        ] do
-      assert {:error, "This session cannot access that project."} = mod.call(tool, attrs, caller)
-    end
   end
 end

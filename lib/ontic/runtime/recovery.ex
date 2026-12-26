@@ -22,7 +22,7 @@ defmodule Ontic.Runtime.Recovery do
       id gets the continue line ("Ontic restarted during your last turn.
       Continue where you left off.") in its inbox and goes to the launcher,
       which relaunches it through
-      `Ontic.Runtime.start_session/2`, so the domain rule is checked again;
+      `Ontic.Runtime.start_session/2`, so a profile that is off is refused;
       a refusal ends it as host_restarted;
     * a chat or worker session stopped mid-turn on a harness that cannot
       resume, and every extractor, eval and `/btw` side chat session, ends

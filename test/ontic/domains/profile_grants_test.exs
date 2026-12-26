@@ -3,13 +3,10 @@ defmodule Ontic.Domains.ProfileGrantsTest do
 
   @moduletag :domains
 
-  import Ontic.Repo.Dialect, only: [stored_id: 1]
-
-  alias Ontic.{Agents, CompatibilityFixtures, Domains, Ledger, Projects, Threads, ToolsHelpers}
-  alias Ontic.Tools.Visible
+  alias Ontic.{Agents, CompatibilityFixtures, Domains, Projects, Threads, ToolsHelpers}
 
   @tag spec: "ontic.domains.req.grant_parity"
-  test "homebox and annex match for every profile and launch target" do
+  test "every marked profile holds the grants of its mark" do
     for {fixture, expected} <- [
           {CompatibilityFixtures.home_fixture(), CompatibilityFixtures.expected_home_snapshot()},
           {CompatibilityFixtures.work_only_fixture(),
@@ -18,31 +15,17 @@ defmodule Ontic.Domains.ProfileGrantsTest do
       CompatibilityFixtures.apply_env!(fixture)
       assert Ontic.Instances.work_default?() == expected.domains.work_default?
 
-      for {h, name, domain} <- expected.domains.table ++ [{:claude, "default", nil}] do
-        grants = grants(h, name)
-
-        assert grants ==
-                 (case domain do
-                    nil -> []
-                    :work -> ["work"]
-                    :personal -> ["personal", "work"]
-                  end)
-
-        personal? = "personal" in grants
-        work? = "work" in grants or grants == []
-        no_project? = if expected.domains.work_default?, do: work?, else: personal?
-
-        for {target, allowed} <-
-              [work: work?, personal: personal?, plain: grants != [] or no_project?] ++
-                [{nil, no_project?}] do
-          assert Domains.allowed?(target, {h, name}) == allowed
-        end
+      for {h, name, domain} <- expected.domains.table do
+        assert grants(h, name) == if(domain == :work, do: ["work"], else: ["personal", "work"])
       end
+
+      assert grants(:claude, "default") == []
     end
   end
 
   @tag spec: "ontic.domains.req.grant_parity"
-  test "remapping a live profile cuts off personal reads and changes its standalone chat immediately" do
+  @tag spec: "ontic.domains.req.scoped_reads"
+  test "marking a profile work narrows a plain chat at once and leaves the chief of staff alone" do
     profile = {:claude, "parity"}
     assert {:ok, _} = Domains.set_profile_domain(:owner, profile, :personal)
     {:ok, private} = Projects.create(:owner, %{name: "Private", domain: :personal})
@@ -81,97 +64,17 @@ defmodule Ontic.Domains.ProfileGrantsTest do
                  select: {type(grant_change.old, :map), type(g.active, :boolean)}
              )
 
-    refute Domains.allowed?(private, profile)
     assert Threads.domain(chat) == :work
-    refute Projects.get(private.id, as: ToolsHelpers.ctx(session).scope)
+    plain = ToolsHelpers.session!(Agents.get("plain"), harness: :claude, profile: "parity")
+    refute Projects.get(private.id, as: ToolsHelpers.ctx(plain).scope)
 
     assert {:error, :not_found} =
-             Ontic.Ontology.get(private.node_id, as: ToolsHelpers.ctx(session).scope)
+             Ontic.Ontology.get(private.node_id, as: ToolsHelpers.ctx(plain).scope)
+
+    assert Projects.get(private.id, as: ToolsHelpers.ctx(session).scope)
 
     assert {:ok, _} = Domains.set_profile_domain(:owner, profile, :personal)
     assert grants(:claude, "parity") == ["personal", "work"]
-  end
-
-  @tag spec: "ontic.domains.req.grant_parity"
-  test "an extra grant does not widen access" do
-    profile = {:claude, "limited"}
-    {:ok, mapping} = Domains.set_profile_domain(:owner, profile, :personal)
-    work = Projects.get_by_slug("triage")
-    {:ok, private} = Projects.create(:owner, %{name: "Private appointment", domain: :personal})
-
-    {:ok, %{fact: link}} =
-      Ontic.Ontology.assert(:owner, %{
-        subject_id: work.node_id,
-        object_id: private.node_id,
-        predicate: "relates_to"
-      })
-
-    {:ok, %{agent: agent}} =
-      Agents.create(:owner, %{
-        name: "Private agent",
-        slug: "private-agent",
-        kind: :chat,
-        project_id: private.id,
-        harness: :claude,
-        profile: "limited",
-        model: "opus",
-        permission: :ask
-      })
-
-    {:ok, _} =
-      Ontic.Schedules.create(%{
-        "name" => "Daily",
-        "prompt" => "Check",
-        "agent_id" => agent.id,
-        "cron" => "0 9 * * *",
-        "delivery" => "main_chat"
-      })
-
-    {:ok, _} = Threads.create_standalone(%{harness: :claude, profile: "personal"}, by: :owner)
-    session = ToolsHelpers.session!(agent)
-    assert Map.has_key?(Visible.facts(ToolsHelpers.ctx(session), [link.id]), link.id)
-
-    {:ok, _} = Domains.set_profile_domain(:owner, profile, :work)
-    ctx = ToolsHelpers.ctx(session)
-    assert Visible.facts(ctx, [link.id]) == %{}
-    assert Visible.nodes(ctx, [private.node_id]) == %{}
-    assert {:error, {:refused, _}} = Ontic.Schedules.place(agent.id)
-
-    {:ok, _} =
-      Ledger.transact(:owner, "Simulate a mismatched grant", fn _ ->
-        {:ok,
-         Repo.query!(
-           "UPDATE profile_grants SET active = true WHERE profile_domain_id = $1 AND NOT active",
-           [stored_id(mapping.id)]
-         )}
-      end)
-
-    assert grants(:claude, "limited") == ["personal", "work"]
-    refute Domains.allowed?(:personal, profile)
-    refute Domains.allowed?(nil, profile)
-    ctx = ToolsHelpers.ctx(session)
-    assert Visible.facts(ctx, [link.id]) == %{}
-    assert Visible.nodes(ctx, [private.node_id]) == %{}
-    assert {:error, {:refused, _}} = Ontic.Schedules.place(agent.id)
-  end
-
-  @tag spec: "ontic.domains.req.grant_parity"
-  test "a missing grant does not narrow access" do
-    profile = {:claude, "limited"}
-    {:ok, mapping} = Domains.set_profile_domain(:owner, profile, :personal)
-
-    {:ok, _} =
-      Ledger.transact(:owner, "Simulate missing grants", fn _ ->
-        {:ok,
-         Repo.query!(
-           "UPDATE profile_grants SET active = false WHERE profile_domain_id = $1",
-           [stored_id(mapping.id)]
-         )}
-      end)
-
-    assert grants(:claude, "limited") == []
-    assert Domains.domain_of(profile) == :personal
-    for target <- [:work, :personal, :plain, nil], do: assert(Domains.allowed?(target, profile))
   end
 
   defp grants(harness, name) do

@@ -59,7 +59,7 @@ defmodule Ontic.Projects.BoardLinksTest do
   @tag spec: "ontic.web.project.req.board_links"
   test "a work project cannot link a personal board, and a personal project can link a work one",
        t do
-    rule = Domains.rule()
+    rule = "A work project cannot link a personal board."
 
     assert {:error, {:refused, ^rule}} =
              BoardLinks.link(t.project, t.personal.path, by: :owner)

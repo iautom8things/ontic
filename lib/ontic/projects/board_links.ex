@@ -9,12 +9,12 @@ defmodule Ontic.Projects.BoardLinks do
   slug. Only listed boards count, each once, tagged `explicit?` when a link
   row holds it. Worker routing still reads `Ontic.Workers.Tickets.board_project/1`.
 
-  A work project never links a personal board, by the domain rule
-  (`Ontic.Domains.rule/0`); a personal project may link a work board.
+  A work project never links a personal board, since its agents could not read
+  it on a work login; a personal project may link a work board.
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Domains, Ledger, Repo, Repos}
+  alias Ontic.{Ledger, Repo, Repos}
   alias Ontic.Bw.{Boards, Store}
   alias Ontic.Projects.{BoardLink, Project}
   alias Ontic.Workers.Tickets
@@ -228,7 +228,9 @@ defmodule Ontic.Projects.BoardLinks do
     end
   end
 
-  defp refusal(%Project{domain: :work}, %{domain: :personal}), do: Domains.rule()
+  defp refusal(%Project{domain: :work}, %{domain: :personal}),
+    do: "A work project cannot link a personal board."
+
   defp refusal(_project, _board), do: nil
 
   defp allowed(project, board) do

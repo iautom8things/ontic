@@ -206,7 +206,7 @@ defmodule Ontic.Holds.Notify do
   end
 
   defp permanent_error?(reason)
-       when reason in [:gone, :no_thread, :archived, :domain_revoked, :not_found],
+       when reason in [:gone, :no_thread, :archived, :not_found],
        do: true
 
   defp permanent_error?(_reason), do: false

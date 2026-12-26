@@ -1,45 +1,47 @@
 defmodule Ontic.Domains do
   @moduledoc """
-  Work profiles need owner permission to run a personal project.
+  Which of the owner's logins serves which work, by default.
 
-  The owner's accounts fall into two domains. A personal profile may serve a
-  work project; a work profile may also read the one personal project its owner
-  explicitly shared with it. An agent with no project, such as the
-  chief of staff, reads both domains, so it runs only on personal profiles.
-  On a host that serves work only (`Ontic.Instances.work_default?/0`) there
-  is no personal data to read, so no project counts as work there
-  (ontic.domains.req.work_host_no_project).
+  The owner's accounts and projects fall into two domains, work and personal.
+  The marks pick a default and stop nobody: the owner runs any agent, thread,
+  worker or project on any login of the machine.
 
     * `domain_of/1` answers from `profile_domains`, seeded from the owner's
-      table of 2026-12-04. An unmapped profile counts as work, so it can
-      still serve triage and never a personal project by accident.
-    * `allowed?/2` decides for a project (or none) and a profile, from the
-      domains as stored when it runs. `Ontic.Runtime.start_session/2` asks
-      it before every launch; the Runs on grid and the Retry list ask it
-      too, and saves refuse what it forbids (`refusal/2`).
-    * A profile-domain change by an agent widens or moves the rule, so it
-      leaves the stored value alone and waits as a `field_change` hold with a
-      pending item (`set_profile_domain/3`). The owner's change applies at once.
+      table of 2026-12-04. An unmarked profile counts as work where a session
+      needs a domain to read in.
+    * `default_runtime/1` picks where something new starts: a login of the
+      project's domain when this machine has one, else an unmarked one, else
+      the one that is there.
+    * `agent_refusal/3` is the one rule left, and it is for agents. One that
+      starts something on its own may not send a personal project to a work
+      login the owner did not pick for it. A machine with no other login has
+      nothing to keep apart.
+    * `reads/1` is the domain a session reads in. A work login reads work and
+      the personal project it was started for.
+    * `refusal/1` answers for a profile the owner turned off, which nothing
+      runs on until they turn it on again.
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Ledger, Pending, Repo}
+  alias Ontic.{HostCatalog, Instances, Ledger, Pending, Repo}
+  alias Ontic.Agents.{Agent, Version}
   alias Ontic.Domains.ProfileDomain
+  alias Ontic.Harness.Models
   alias Ontic.Holds.Hold
   alias Ontic.Projects.Project
+  alias Ontic.Runtime.Profiles
+  alias Ontic.Sessions.Session
 
   @type domain :: :work | :personal
   @type profile :: {harness :: atom() | String.t(), name :: String.t()}
 
   @type snapshot :: %{
-          allow_work_profiles: boolean(),
           project_domain: domain() | nil,
           profiles: %{profile() => domain()},
           settings: %{profile() => map()}
         }
 
-  @rule "Work profiles never run personal projects."
-  @chief "An agent with no project reads both domains, so it runs only on personal profiles."
+  @rule "A session on a work login reads work and its own project, no other personal one."
   @harnesses %{
     "claude" => :claude,
     "codex" => :codex,
@@ -47,13 +49,9 @@ defmodule Ontic.Domains do
     "grok" => :grok
   }
 
-  @doc "The rule as the owner reads it: \"#{@rule}\""
+  @doc "What a session on a work login hears about another personal project: \"#{@rule}\""
   @spec rule() :: String.t()
   def rule, do: @rule
-
-  @doc "The refusal of a work profile for an agent with no project: \"#{@chief}\""
-  @spec no_project_rule() :: String.t()
-  def no_project_rule, do: @chief
 
   @doc "The seeded profile table for this host's seed set: `{harness, profile, domain}`."
   @spec table() :: [{atom(), String.t(), domain()}]
@@ -94,16 +92,14 @@ defmodule Ontic.Domains do
 
   @doc "Reads the current domains for one grid or form evaluation."
   @spec snapshot(Project.t() | domain() | nil) :: snapshot()
-  def snapshot(project), do: build_snapshot(policy(project))
+  def snapshot(project), do: build_snapshot(domain(project))
 
-  @doc "Uses the project already loaded for display. Use snapshot/1 to refresh grants."
+  @doc "Uses the project already loaded for display. Use snapshot/1 to read it again."
   @spec snapshot_loaded(Project.t() | nil) :: snapshot()
   def snapshot_loaded(nil), do: snapshot(nil)
+  def snapshot_loaded(%Project{domain: domain}), do: build_snapshot(domain)
 
-  def snapshot_loaded(%Project{} = project),
-    do: build_snapshot(project_policy(project.domain, project.allow_work_profiles))
-
-  defp build_snapshot({domain, allowed}) do
+  defp build_snapshot(domain) do
     rows =
       Repo.all(
         from p in ProfileDomain, select: {p.harness, p.profile, p.domain, p.disabled, p.note}
@@ -116,12 +112,7 @@ defmodule Ontic.Domains do
         {{h, p}, %{disabled: disabled, note: note}}
       end)
 
-    %{
-      project_domain: domain,
-      allow_work_profiles: allowed,
-      profiles: profiles,
-      settings: settings
-    }
+    %{project_domain: domain, profiles: profiles, settings: settings}
   end
 
   def disabled?(snapshot, {h, name}) do
@@ -142,37 +133,117 @@ defmodule Ontic.Domains do
     end
   end
 
-  @doc """
-  Whether an enabled `profile` may run an agent of `project`: always for a work
-  project or a personal project shared by its owner. Other personal projects require a personal profile.
-  `project` is a project (its domain read as stored now), a domain, or nil.
+  @doc "Whether the owner left `profile` on (`refusal/1`)."
+  @spec enabled?(profile()) :: boolean()
+  def enabled?(profile), do: not mapping(profile).disabled
 
-  `:plain` stands for a project-less thread on the plain chat agent
-  (ontic.domains.req.plain_thread_any_profile), which may run on any enabled mapped
-  profile: it has no read tools or mcpd mounts, `Ontic.Context.build/2`
-  scopes its context to the session's own domain, and a handoff never
-  crosses domains, so nothing it reads leaves the profile's domain.
-  Attaching it to a project applies that project's rule. It also runs
-  wherever an agent with no project may, so a profileless work host's
-  `"default"` profile, which has no domain row, still runs it.
+  @doc "Why nothing runs on `profile`: the owner turned it off. Nil when they did not."
+  @spec refusal(profile()) :: String.t() | nil
+  def refusal(profile) do
+    unless enabled?(profile),
+      do: "#{label_profile(profile)} is disabled. Enable it in Settings → Profiles and models."
+  end
+
+  @doc """
+  Whether `profile` is a default for `project` (a project, a domain or nil):
+  any login for work, and one not marked Work for personal. An agent with no
+  project counts as personal, except on a host that serves work only.
   """
-  @spec allowed?(Project.t() | domain() | :plain | nil, profile()) :: boolean()
-  def allowed?(project, profile), do: is_nil(refusal(project, profile))
+  @spec default?(Project.t() | domain() | nil, profile()) :: boolean()
+  def default?(project, profile),
+    do: domain(project) == :work or mapping(profile).domain != :work
+
+  @doc """
+  Why an agent may not pick `profile` for `project` on its own, or nil when it
+  may. The one login it may not pick is a work login for a personal project,
+  while the machine has another. `own` is the login the calling session runs
+  on, and what the project's agents run on counts as the owner's pick too.
+  The owner's own picks never come here.
+  """
+  @spec agent_refusal(Project.t() | domain() | nil, profile(), profile() | nil) ::
+          String.t() | nil
+  def agent_refusal(project, profile, own \\ nil) do
+    cond do
+      reason = refusal(profile) -> reason
+      profile == own or default?(project, profile) or picked?(project, profile) -> nil
+      not Enum.any?(logins(), &default?(project, &1)) -> nil
+      true -> agent_rule(project, profile)
+    end
+  end
+
+  defp agent_rule(project, profile) do
+    what = if match?(%Project{}, project), do: project.name, else: "This"
+
+    "#{what} is personal and #{label_profile(profile)} is a work login. " <>
+      "Only #{Ontic.Identity.display_name()} can pick a work login for it."
+  end
+
+  # What an agent of the project runs on, its lead included.
+  defp picked?(%Project{id: id, lead_agent_id: lead}, {harness, name}) when is_binary(id) do
+    lead = lead || Ecto.UUID.generate()
+
+    Repo.exists?(
+      from a in Agent,
+        join: v in Version,
+        on: v.agent_id == a.id and v.n == a.version,
+        where: a.project_id == ^id or a.id == ^lead,
+        where: v.harness == ^harness and v.profile == ^name
+    )
+  end
+
+  defp picked?(_project, _profile), do: false
+
+  @doc """
+  The profiles of `harness` this machine can launch: the owner's table in its
+  order, then the marked ones, then any other.
+  """
+  @spec names(atom()) :: [String.t()]
+  def names(harness) do
+    table = for {^harness, name, _domain} <- table(), do: name
+    mapped = for {^harness, name} <- mapped(), do: name
+
+    (table ++ mapped ++ Profiles.list(harness))
+    |> Enum.uniq()
+    |> Enum.filter(&Profiles.installed?(harness, &1))
+  end
+
+  # The logins something can start on now.
+  defp logins do
+    for h <- Instances.enabled_harnesses(),
+        login <- Enum.map(names(h), &{h, &1}),
+        ready?(login),
+        do: login
+  end
+
+  defp ready?({harness, name} = profile) do
+    enabled?(profile) and
+      not HostCatalog.signed_out?(HostCatalog.snapshot(), harness, name)
+  end
+
+  @doc """
+  The login `harness` starts on for `project` when nobody named one: the first
+  marked with the project's domain, else an unmarked one, else the one that is
+  there. Nil when this machine has none.
+  """
+  @spec default_profile(atom(), Project.t() | domain() | nil) :: String.t() | nil
+  def default_profile(harness, project) do
+    snapshot = snapshot(project)
+
+    logins()
+    |> Enum.filter(&(elem(&1, 0) == harness))
+    |> Enum.min_by(&rank(snapshot, &1), fn -> {harness, nil} end)
+    |> elem(1)
+  end
 
   @doc """
   The runtime a new agent of `project` (a project, a domain, or nil for no
-  project) starts on.
-
-  On Home and Work-only installs this checks `config :ontic, Ontic.Domains,
-  defaults: %{work: {harness, model, profile}, personal: ...}` (default Claude
-  Opus on each domain's configured profile), then the first
-  profile of `table/0` that passes `allowed?/2` and `Profiles.installed?/2`,
-  the project's own domain first.
-
-  On starter installs (`Ontic.Instances.starter?/0`) it never proposes
-  hardcoded private profiles; it checks explicit `:defaults` config first,
-  then stored `profile_domains` rows the owner mapped. A host where none
-  passes answers `{:error, {:no_allowed_profile, domain}}`.
+  project) starts on: a signed-in login of this machine, one marked with the
+  project's domain before an unmarked one before any other. A
+  configured one comes first unless it is marked with the other domain:
+  `config :ontic, Ontic.Domains, defaults: %{work: {harness, model, profile},
+  personal: ...}` (Claude Opus on each domain's configured profile on hosts that
+  are no starter). Then the order of the enabled harnesses counts. A
+  machine with no login answers `{:error, {:no_allowed_profile, domain}}`.
   """
   @spec default_runtime(Project.t() | domain() | nil) ::
           {:ok, %{harness: atom(), model: String.t(), profile: String.t()}}
@@ -181,113 +252,101 @@ defmodule Ontic.Domains do
 
   def default_runtime_from_snapshot(snapshot) do
     domain = snapshot.project_domain || :personal
+    configured = defaults()[domain]
+    first = configured && {elem(configured, 0), elem(configured, 2)}
+    logins = if first && launches?(first), do: Enum.uniq([first | logins()]), else: logins()
+
+    # The configured one stands first, so it wins when it ties. Without a mark
+    # it counts as marked.
+    order = fn login ->
+      case rank(snapshot, login) do
+        1 when login == first -> 0
+        rank -> rank
+      end
+    end
+
+    case Enum.sort_by(logins, order) do
+      [] ->
+        {:error, {:no_allowed_profile, domain}}
+
+      [^first | _] ->
+        {harness, model, profile} = configured
+        {:ok, %{harness: harness, model: model, profile: profile}}
+
+      [{harness, profile} | _] ->
+        {:ok, %{harness: harness, model: Models.default_model(harness), profile: profile}}
+    end
+  end
+
+  # A configured default may be a profile nobody marked yet.
+  defp launches?({harness, name} = profile) do
+    Instances.harness_enabled?(harness) and Profiles.installed?(harness, name) and
+      ready?(profile)
+  end
+
+  defp defaults do
     configured = Ontic.Env.get(__MODULE__, [])[:defaults] || %{}
 
-    candidates =
-      if Ontic.Instances.starter?() do
-        harness_rank =
-          Ontic.Instances.enabled_harnesses()
-          |> Enum.with_index()
-          |> Map.new()
+    if Instances.starter?() do
+      configured
+    else
+      Map.merge(
+        %{
+          work: {:claude, "opus", Ontic.Compat.HostDefaults.profile()},
+          personal: {:claude, "opus", "personal"}
+        },
+        configured
+      )
+    end
+  end
 
-        stored =
-          Enum.map(snapshot.profiles, fn {{h, p}, d} -> {h, p, d} end)
-          |> Enum.sort_by(fn {harness, profile, profile_domain} ->
-            {profile_domain != domain, Map.get(harness_rank, harness, 999), profile}
-          end)
+  defp rank(snapshot, login) do
+    wanted = snapshot.project_domain || :personal
 
-        table =
-          for {harness, profile, _profile_domain} <- stored,
-              do: {harness, Ontic.Harness.Models.default_model(harness), profile}
+    case mapped_domain(snapshot, login) do
+      ^wanted -> 0
+      nil -> 1
+      _other -> 2
+    end
+  end
 
-        [Map.get(configured, domain) | table]
-      else
-        defaults =
-          Map.merge(
-            %{
-              work: {:claude, "opus", Ontic.Compat.HostDefaults.profile()},
-              personal: {:claude, "opus", "personal"}
-            },
-            configured
-          )
+  @doc """
+  The domain `session` reads in, from its profile's mark now: `:personal` reads
+  both domains, `:work` reads work and `shared_project_id/2`. An agent with no
+  project, such as the chief of staff, reads both on any login the owner put
+  it on, and so does a helper it asks on that same login. A plain thread reads
+  what its login's domain does. Takes a session or a map with its fields.
+  """
+  @spec reads(map()) :: domain()
+  def reads(%{harness: harness, profile: profile} = session) do
+    with :work <- domain_of({harness, profile}),
+         false <- Instances.work_default?(),
+         true <- both?(session) do
+      :personal
+    else
+      :personal -> :personal
+      _ -> :work
+    end
+  end
 
-        table =
-          for {harness, profile, profile_domain} <- table(),
-              do: {harness, Ontic.Harness.Models.default_model(harness), profile, profile_domain}
-
-        [defaults[domain]] ++
-          for(
-            {h, m, p, _d} <- Enum.sort_by(table, &(elem(&1, 3) != domain)),
-            do: {h, m, p}
-          )
-      end
-
-    candidates
-    |> Enum.find(fn
-      {harness, _model, profile} ->
-        (not Ontic.Instances.starter?() or Ontic.Instances.harness_enabled?(harness)) and
-          snapshot_allowed?(snapshot, {harness, profile}) and
-          Ontic.Runtime.Profiles.installed?(harness, profile)
+  defp both?(%{kind: :helper, parent_session_id: id} = helper) when is_binary(id) do
+    case Repo.get(Session, id) do
+      %Session{} = parent ->
+        {parent.harness, parent.profile} == {helper.harness, helper.profile} and both?(parent)
 
       nil ->
         false
-    end)
-    |> case do
-      {harness, model, profile} -> {:ok, %{harness: harness, model: model, profile: profile}}
-      nil -> {:error, {:no_allowed_profile, domain}}
     end
   end
 
-  @doc "Whether the snapshot allows this profile."
-  @spec snapshot_allowed?(snapshot(), profile()) :: boolean()
-  def snapshot_allowed?(snapshot, profile),
-    do: is_nil(snapshot_refusal(snapshot, profile))
-
-  @doc """
-  Why `profile` may not run an agent of `project`, or nil when it may:
-
-    * "<profile> has no domain yet, so it counts as work." for an unmapped
-      profile;
-    * "#{@chief}" for an agent with no project;
-    * "#{@rule}" for a personal project.
-  """
-  @spec refusal(Project.t() | domain() | :plain | nil, profile()) :: String.t() | nil
-  def refusal(project, profile) do
-    %{domain: domain, disabled: disabled} = mapping(profile)
-
-    cond do
-      disabled ->
-        disabled_reason(profile)
-
-      project == :plain and domain != nil ->
-        nil
-
-      true ->
-        {target, shared} = policy(if(project == :plain, do: nil, else: project))
-        unless shared, do: refusal_reason(target, profile, domain)
-    end
+  defp both?(%{project_id: nil, agent_id: id}) when is_binary(id) do
+    Repo.exists?(
+      from a in Agent,
+        where: a.id == ^id and a.kind == :chat and is_nil(a.project_id) and a.slug != "plain"
+    )
   end
 
-  defp disabled_reason(profile),
-    do: "#{label_profile(profile)} is disabled. Enable it in Settings → Profiles and models."
-
-  @doc "The refusal using the mapping and project already loaded for this view."
-  @spec snapshot_refusal(snapshot(), profile()) :: String.t() | nil
-  def snapshot_refusal(snapshot, profile) do
-    cond do
-      disabled?(snapshot, profile) -> disabled_reason(profile)
-      snapshot.allow_work_profiles -> nil
-      true -> refusal_reason(snapshot.project_domain, profile, mapped_domain(snapshot, profile))
-    end
-  end
-
-  defp refusal_reason(:work, _profile, _profile_domain), do: nil
-  defp refusal_reason(_project, _profile, :personal), do: nil
-  defp refusal_reason(_project, profile, nil), do: unmapped_reason(profile)
-  defp refusal_reason(nil, _profile, :work), do: @chief
-  defp refusal_reason(:personal, _profile, :work), do: @rule
-
-  defp unmapped_reason({_harness, name}), do: "#{name} has no domain yet, so it counts as work."
+  defp both?(_session), do: false
 
   @doc """
   Sets a profile's domain. Applies directly for owner, system, and agent
@@ -311,8 +370,8 @@ defmodule Ontic.Domains do
               label = "#{label(harness)} #{name}"
 
               actor
-              |> Ledger.transact("Mapped #{label} to #{domain}", fn change ->
-                with {:ok, mapping} <- save_mapping(current, harness, name, domain, change.id) do
+              |> Ledger.transact("Mapped #{label} to #{domain}", fn _change ->
+                with {:ok, mapping} <- save_mapping(current, harness, name, domain) do
                   if agent?(actor) do
                     Pending.open!(actor, %{
                       kind: :report,
@@ -375,20 +434,16 @@ defmodule Ontic.Domains do
     do: Repo.advisory_shared_lock!("profile_domain:#{harness}:#{name}")
 
   # Held changes already locked the mapping before checking the requesting session.
-  def apply_mapping!(harness, name, domain, change_id) do
+  def apply_mapping!(harness, name, domain) do
     current = row({harness, name})
-    {:ok, mapping} = save_mapping(current, harness, name, domain, change_id)
+    {:ok, mapping} = save_mapping(current, harness, name, domain)
     mapping
   end
 
-  defp save_mapping(current, harness, name, domain, change_id) do
-    with {:ok, mapping} <-
-           (current || %ProfileDomain{harness: harness, profile: name})
-           |> Ecto.Changeset.change(domain: domain)
-           |> Repo.insert_or_update() do
-      Ontic.Ontology.Impact.remapped(harness, name, current && current.domain, domain, change_id)
-      {:ok, mapping}
-    end
+  defp save_mapping(current, harness, name, domain) do
+    (current || %ProfileDomain{harness: harness, profile: name})
+    |> Ecto.Changeset.change(domain: domain)
+    |> Repo.insert_or_update()
   end
 
   @doc """
@@ -568,37 +623,18 @@ defmodule Ontic.Domains do
     do:
       "Held as #{ref}: the change to #{target} waits for #{Ontic.Identity.display_name()}'s approval and nothing changed yet."
 
-  defp policy(%Project{id: id} = project) when is_binary(id) do
-    case Repo.one(
-           from p in Project, where: p.id == ^id, select: {p.domain, p.allow_work_profiles}
-         ) do
-      {domain, allowed} ->
-        project_policy(domain, allowed)
-
-      nil ->
-        {project.domain, false}
-    end
-  end
-
-  defp policy(project), do: {domain(project), false}
-
-  defp project_policy(:personal, true), do: {:personal, not Ontic.Instances.work_default?()}
-  defp project_policy(domain, _), do: {domain, false}
-
-  @doc "Whether a loaded personal project admits work profiles on this instance."
-  def shared_personal?(%Project{} = project),
-    do: project_policy(project.domain, project.allow_work_profiles) == {:personal, true}
-
+  @doc "The personal project `id` a session on a work login reads because it was started for it."
   def shared_project_id(:work, id) when is_binary(id) do
-    if policy(%Project{id: id}) == {:personal, true}, do: id
+    Repo.one(from p in Project, where: p.id == ^id and p.domain == :personal, select: p.id)
   end
 
   def shared_project_id(_, _), do: nil
 
-  defp domain(%Project{id: id} = project) when is_binary(id), do: elem(policy(project), 0)
+  defp domain(%Project{id: id, domain: domain}) when is_binary(id),
+    do: Repo.one(from p in Project, where: p.id == ^id, select: p.domain) || domain
 
   defp domain(%Project{domain: domain}), do: domain
-  defp domain(nil), do: if(Ontic.Instances.work_default?(), do: :work)
+  defp domain(nil), do: if(Instances.work_default?(), do: :work)
   defp domain(domain) when domain in [:work, :personal], do: domain
 
   defp row({harness, name}) do

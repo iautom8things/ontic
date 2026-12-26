@@ -542,9 +542,6 @@ defmodule OnticWeb.ProjectComponents do
               @project.repo_key -> ", no lead agent yet."
               true -> " with no lead agent. Pick one in Edit."
             end}
-            <span :if={@project.domain == :personal and @project.allow_work_profiles}>
-              Work profiles allowed.
-            </span>
             <span :if={@project.handover_from}>Takes over from {@project.handover_from}.</span>
           </p>
         </div>
@@ -754,8 +751,8 @@ defmodule OnticWeb.ProjectComponents do
   end
 
   @doc """
-  The New thread popover: the harness and profile pairs the project's
-  domain allows, each drawn as the thread's picker draws it. A pick opens
+  The New thread popover: every signed-in harness and profile pair of this
+  machine, the project's own first, each drawn as the thread's picker draws it. A pick opens
   the new thread, which starts its session with the first message.
   """
   attr :project, :map, default: nil
@@ -763,24 +760,10 @@ defmodule OnticWeb.ProjectComponents do
   attr :picker, :map, required: true, doc: "%{pairs:, domains:} from ThreadLive.Thread.picker/1"
 
   def new_thread_sheet(assigns) do
-    shared_personal? =
-      match?(%{domain: :personal, allow_work_profiles: true}, assigns.project)
-
-    {primary_pairs, shared_work_pairs} =
-      if shared_personal? do
-        Enum.split_with(assigns.picker.pairs, fn p ->
-          Map.get(assigns.picker.domains, {p.harness, p.profile}, :work) == :personal
-        end)
-      else
-        {assigns.picker.pairs, []}
-      end
-
-    assigns =
-      assign(assigns,
-        shared_personal?: shared_personal?,
-        primary_pairs: primary_pairs,
-        shared_work_pairs: shared_work_pairs
-      )
+    domain = assigns.project && assigns.project.domain
+    domains = assigns.picker.domains
+    pairs = Enum.sort_by(assigns.picker.pairs, &(domains[{&1.harness, &1.profile}] != domain))
+    assigns = assign(assigns, :pairs, pairs)
 
     ~H"""
     <.sheet
@@ -798,12 +781,12 @@ defmodule OnticWeb.ProjectComponents do
         Pick where it runs. It starts when you send your first message.
       </p>
       <div
-        :if={@primary_pairs != [] or @shared_work_pairs != []}
+        :if={@pairs != []}
         id="new-thread-pairs"
         class="grid grid-cols-1 gap-0.5"
       >
         <.button
-          :for={p <- @primary_pairs}
+          :for={p <- @pairs}
           id={"new-thread-#{p.harness}-#{p.profile}"}
           type="button"
           intent={:tertiary}
@@ -818,31 +801,6 @@ defmodule OnticWeb.ProjectComponents do
             account={p.account}
           />
         </.button>
-        <div
-          :if={@shared_work_pairs != []}
-          id="new-thread-shared-work"
-          class="mt-1.5 grid grid-cols-1 gap-0.5 border-t border-line pt-2"
-        >
-          <p class="px-2 pb-0.5 text-caption font-semibold text-graphite">
-            Work profiles allowed on this personal project
-          </p>
-          <.button
-            :for={p <- @shared_work_pairs}
-            id={"new-thread-#{p.harness}-#{p.profile}"}
-            type="button"
-            intent={:tertiary}
-            phx-click="new_thread"
-            phx-value-pair={"#{p.harness}:#{p.profile}"}
-            class="w-full justify-start py-1.5 whitespace-normal"
-          >
-            <OnticWeb.ThreadComponents.pair
-              harness={p.harness}
-              profile={p.profile}
-              domain={Map.get(@picker.domains, {p.harness, p.profile}, :work)}
-              account={p.account}
-            />
-          </.button>
-        </div>
       </div>
       <p :if={@picker.pairs == []} id="new-thread-none" class="text-meta text-graphite">
         No harness can run this project yet.

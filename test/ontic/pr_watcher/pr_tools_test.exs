@@ -85,9 +85,9 @@ defmodule Ontic.PrToolsTest do
              Tools.call(ctx(session), "pr.watch", %{"number" => 1, "wake_on" => ["merged"]})
   end
 
-  @tag spec: "ontic.domains.req.grant_parity"
+  @tag spec: "ontic.domains.req.owner_any_login"
   @tag spec: "ontic.tools.pr"
-  test "a worker loses access to its personal PR watch on the next tool call after revocation" do
+  test "a worker keeps its own PR watch after its profile is marked work" do
     profile = {:claude, "pr-revoked"}
     assert {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :personal)
 
@@ -104,17 +104,9 @@ defmodule Ontic.PrToolsTest do
     [original] = Repo.all(Watch)
 
     assert {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :work)
-    assert {:ok, %{prs: []}} = Tools.call(ctx(session), "pr.status", args)
-
-    assert {:error, "This profile no longer has access to this session's PR watches."} =
-             Tools.call(ctx(session), "pr.watch", Map.put(args, "wake_on", ["checks_failed"]))
-
-    assert Repo.reload!(original) == original
-
-    assert {:error, "This session watches no PR #2141. pr.status lists yours."} =
-             Tools.call(ctx(session), "pr.unwatch", args)
-
-    assert Repo.reload!(original) == original
+    assert {:ok, %{prs: [%{mine: true}]}} = Tools.call(ctx(session), "pr.status", args)
+    assert {:ok, _} = Tools.call(ctx(session), "pr.unwatch", args)
+    refute Repo.reload!(original).status == :active
   end
 
   @tag spec: "ontic.tools.pr"
@@ -130,26 +122,22 @@ defmodule Ontic.PrToolsTest do
                "number" => 5
              })
 
-    # A personal session on a work repo.
-    work = worker_on!("bw-7q2", "northwind/work")
-
-    assert {:error,
-            "northwind/work is a work repo and this session runs in your personal domain" <>
-              _} =
-             Tools.call(ctx(work), "pr.watch", %{"number" => 5})
-
     # The PM's project has no repo of its own.
     pm = session!(s.pm)
 
     assert {:error, "This session has no GitHub repo of its own" <> _} =
              Tools.call(ctx(pm), "pr.watch", %{"number" => 5})
 
+    # A session's own repo is always its to watch, whichever login it runs on.
+    work = worker_on!("bw-7q2", "northwind/work")
+    assert {:ok, _} = Tools.call(ctx(work), "pr.watch", %{"number" => 5})
+
     Ontic.TestEnv.put(:github_accounts, %{})
 
     assert {:error, "No GitHub account is set for personal repos" <> _} =
              Tools.call(ctx(session), "pr.watch", %{"number" => 5})
 
-    assert Repo.all(Watch) == []
+    assert [%{pr_number: 5, target_ref: "bw-7q2"}] = Repo.all(Watch)
   end
 
   @tag spec: "ontic.tools.pr"

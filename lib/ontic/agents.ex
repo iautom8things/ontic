@@ -14,8 +14,9 @@ defmodule Ontic.Agents do
       call writes nothing and answers `{:error, {:stale, current}}`. A restore
       whose pending item has already settled answers `{:error, :settled}`.
     * Restore of vK writes vN+1 equal to vK and passes the same checks.
-    * A save that pairs a personal project, or no project, with a work
-      profile is refused with the domain rule's reason and writes nothing.
+    * The owner saves any profile. An agent's save that would move a personal
+      project, or no project, to a work profile the owner did not pick is
+      refused with the reason and writes nothing (`Ontic.Domains.agent_refusal/3`).
     * An agent's save applies at once and opens one `agent_changed` item
       naming the agent and the fields, which offers Restore to the version
       before it. The owner's saves open nothing.
@@ -120,7 +121,7 @@ defmodule Ontic.Agents do
   end
 
   defp insert(change, actor, agent_cs, version_cs, texts) do
-    with :ok <- check_profile(agent_cs, version_cs, nil),
+    with :ok <- check_profile(actor, agent_cs, version_cs, nil),
          {:ok, agent} <-
            agent_cs |> Ecto.Changeset.change(take(texts, Agent)) |> Repo.insert() do
       version = insert_version!(%{change | texts: texts}, agent, version_cs)
@@ -276,7 +277,7 @@ defmodule Ontic.Agents do
             reason,
             fn change ->
               with :ok <- Pending.lock_open(opts[:item]),
-                   :ok <- check_profile(agent_cs, version_cs, current),
+                   :ok <- check_profile(actor, agent_cs, version_cs, current),
                    locked =
                      Repo.one!(from a in Agent, where: a.id == ^agent.id, lock: "FOR UPDATE"),
                    :ok <- check_version(locked, expected_version, opts[:item]) do
@@ -805,21 +806,14 @@ defmodule Ontic.Agents do
     end
   end
 
-  defp check_profile(agent_cs, version_cs, current) do
+  defp check_profile(actor, agent_cs, version_cs, current) do
     version = Ecto.Changeset.apply_changes(version_cs)
-    %{harness: harness, profile: profile} = version
+    domain = lock_profile(version.harness, version.profile)
 
-    domain = lock_profile(harness, profile)
-
-    with :ok <- domain_rule(Ecto.Changeset.apply_changes(agent_cs), version, current) do
-      # On the same profile an old grant may be removed even if another
-      # stale grant remains. A profile switch must validate the entire set.
-      previous =
-        case current do
-          %{harness: ^harness, profile: ^profile} -> current.tools || []
-          _ -> []
-        end
-
+    with :ok <- check_login(actor, agent_cs, version, current) do
+      # A login that lacks a read the agent held never blocks a move to it:
+      # Ontic.Mcp.Mounts offers a session only what its domain has.
+      previous = (current && current.tools) || []
       grants = for "local." <> _ = grant <- (version.tools || []) -- previous, do: grant
       check_reads(domain, grants)
     end
@@ -853,27 +847,23 @@ defmodule Ontic.Agents do
     end
   end
 
-  # A worker template never runs as itself: each worker it starts takes its
-  # ticket's or brief's domain and passes the rule at launch, so its own
-  # profile answers to no project (ontic.domains.req.work_host_no_project).
-  defp domain_rule(%Agent{kind: :worker_template}, %{harness: h, profile: p}, %{
-         harness: h,
-         profile: p
-       }),
-       do: :ok
+  # The owner picks any login. An agent that picks one, by a change of login or
+  # of project, answers to Ontic.Domains.agent_refusal/3.
+  defp check_login(actor, agent_cs, version, current) do
+    pair = {version.harness, version.profile}
+    moved? = is_nil(current) or {current.harness, current.profile} != pair
+    agent = Ecto.Changeset.apply_changes(agent_cs)
 
-  defp domain_rule(%Agent{kind: :worker_template}, version, _current),
-    do: check_domain(:work, version)
+    reason =
+      if agent?(actor) and agent.kind != :worker_template and
+           (moved? or Map.has_key?(agent_cs.changes, :project_id)) do
+        project = agent.project_id && Repo.get(Project, agent.project_id)
+        Domains.agent_refusal(project, pair)
+      else
+        moved? && Domains.refusal(pair)
+      end
 
-  defp domain_rule(agent, version, _current) do
-    check_domain(agent.project_id && Repo.get(Project, agent.project_id), version)
-  end
-
-  defp check_domain(project, version) do
-    case Domains.refusal(project, {version.harness, version.profile}) do
-      nil -> :ok
-      reason -> {:error, {:domain_rule, reason}}
-    end
+    if reason, do: {:error, {:domain_rule, reason}}, else: :ok
   end
 
   defp changed_fields(agent_cs, version_cs, current) do

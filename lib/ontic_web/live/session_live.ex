@@ -1472,7 +1472,7 @@ defmodule OnticWeb.SessionLive do
   end
 
   # A send that started nothing: the words under the composer, the text
-  # kept, and Diagnose for anything but the domain rule.
+  # kept, and Diagnose for anything but a refusal in words.
   defp refused(socket, {:refused, text}),
     do: assign(socket, composer_error: text, composer_failure: nil)
 

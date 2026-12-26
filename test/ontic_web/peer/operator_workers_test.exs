@@ -248,7 +248,7 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
   end
 
   @tag spec: ["ontic.workers.remote_operator", "ontic.domains.req.remote_operator_launch"]
-  test "on a work-only machine a personal profile is refused by start_session/2 and nothing starts",
+  test "on a work-only machine the owner starts a worker on a personal login too",
        %{log: log} do
     Ontic.TestEnv.put(Instances.Config,
       id: Ecto.UUID.generate(),
@@ -256,11 +256,10 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
       seed_set: :work
     )
 
-    assert %{"error" => "This host runs work only" <> _} =
+    assert %{"profile" => "personal"} =
              post("operator-key", "start", %{"ticket_ref" => "bw-5t1", "profile" => "personal"})
-             |> json_response(422)
+             |> json_response(200)
 
-    assert FakeHarness.starts(log) == []
-    refute Repo.exists?(from s in Session, where: s.ticket_ref == "bw-5t1")
+    assert eventually(fn -> FakeHarness.starts(log) != [] end)
   end
 end

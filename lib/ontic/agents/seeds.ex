@@ -704,14 +704,13 @@ defmodule Ontic.Agents.Seeds do
       case Repo.transaction(fn ->
              Repo.advisory_lock!("ontic_seeds")
 
-             case Domains.ensure_profile_domain(
-                    actor,
-                    {validated.harness, validated.profile},
-                    validated.domain
-                  ) do
-               {:ok, _} -> :ok
-               {:error, reason} -> Repo.rollback(reason)
-             end
+             pair = {validated.harness, validated.profile}
+
+             # The owner's own mark stays, whatever these agents need.
+             with false <- Domains.mapped?(pair),
+                  {:error, reason} <-
+                    Domains.ensure_profile_domain(actor, pair, validated.domain),
+                  do: Repo.rollback(reason)
 
              defs = starter_definitions(Map.to_list(validated))
 
@@ -886,8 +885,7 @@ defmodule Ontic.Agents.Seeds do
   def run!(_project_id, :starter) do
     with nil <- Agents.get(Lead.template_slug()),
          %Agent{kind: :chat, project_id: nil} = chief <- Agents.get("chief-of-staff"),
-         version = Agents.current_version(chief),
-         true <- Domains.allowed?(nil, {version.harness, version.profile}) do
+         version = Agents.current_version(chief) do
       attrs =
         starter_definitions(
           harness: version.harness,
@@ -963,12 +961,9 @@ defmodule Ontic.Agents.Seeds do
 
   defp seeded_grant_target?(
          "project-manager",
-         %Agent{kind: :worker_template, project_id: nil} = agent
-       ) do
-    version = Agents.current_version(agent)
-    profile = {version.harness, version.profile}
-    Domains.domain_of(profile) == :personal or Ontic.Instances.work_default?()
-  end
+         %Agent{kind: :worker_template, project_id: nil}
+       ),
+       do: true
 
   defp seeded_grant_target?("project-manager", _agent), do: false
   defp seeded_grant_target?(_slug, %Agent{}), do: true

@@ -24,7 +24,6 @@ defmodule Ontic.ExternalSessions.Attach do
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
 
-  @work_host_refusal "This host runs work only, so it attaches nothing on a personal project or profile."
   @title_max 100
 
   @doc """
@@ -156,16 +155,12 @@ defmodule Ontic.ExternalSessions.Attach do
     harness = entry.harness
     session_profile = opts[:profile] || entry.profile || default_profile(harness, project)
     session_domain = resolve_domain(harness, session_profile, entry[:domain], project)
-    target = domain_target(project, opts[:agent])
 
-    cond do
-      work_host_refuses?(project, {harness, session_profile}, session_domain) ->
-        {:error, {:refused, @work_host_refusal}}
+    case mode == :native && Domains.refusal({harness, session_profile}) do
+      reason when is_binary(reason) ->
+        {:error, {:refused, reason}}
 
-      mode == :native and not Domains.allowed?(target, {harness, session_profile}) ->
-        {:error, {:refused, Domains.refusal(target, {harness, session_profile})}}
-
-      true ->
+      _runs ->
         model = resolve_model(harness, session_profile, opts[:model])
         title = resolve_title(entry, opts[:title])
         by = Keyword.get(opts, :by, :owner)
@@ -293,43 +288,14 @@ defmodule Ontic.ExternalSessions.Attach do
     end
   end
 
-  defp default_profile(harness, %Project{domain: domain}) do
-    snapshot = Domains.snapshot(nil)
-
-    Enum.find(Ontic.Runtime.Profiles.list(harness), fn name ->
-      Domains.mapped_domain(snapshot, {harness, name}) == domain
-    end) || List.first(Ontic.Runtime.Profiles.list(harness)) || "default"
-  end
-
-  defp default_profile(harness, nil) do
-    List.first(Ontic.Runtime.Profiles.list(harness)) || "default"
-  end
+  defp default_profile(harness, project),
+    do: Domains.default_profile(harness, project) || "default"
 
   defp resolve_domain(harness, profile, entry_domain, project) do
     Domains.domain_of({harness, profile}) ||
       entry_domain ||
       (project && project.domain) ||
       if(Instances.local_domains() == [:work], do: :work, else: :personal)
-  end
-
-  defp domain_target(%Project{} = project, _agent), do: project
-
-  defp domain_target(nil, agent_opt) do
-    agent =
-      case agent_opt do
-        %Agents.Agent{} = a -> a
-        ref when is_binary(ref) -> Agents.get(ref)
-        _ -> Threads.default_agent()
-      end
-
-    if agent && agent.slug == Threads.plain_slug(), do: :plain, else: nil
-  end
-
-  defp work_host_refuses?(project, profile, session_domain) do
-    Instances.local_domains() == [:work] and
-      (session_domain == :personal or
-         (project != nil and project.domain == :personal) or
-         Domains.domain_of(profile) == :personal)
   end
 
   defp maybe_put(map, _key, nil), do: map

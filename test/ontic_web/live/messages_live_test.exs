@@ -348,8 +348,7 @@ defmodule OnticWeb.MessagesLiveTest do
     conn: conn,
     seeded: s
   } do
-    %{project: home, agent: agent} = Ontic.RuntimeCase.env_pm!()
-    {:ok, project} = Ontic.Projects.update(:owner, home, %{allow_work_profiles: true})
+    %{project: project, agent: agent} = Ontic.RuntimeCase.env_pm!()
     sender = start!(agent)
     await_event(sender, {:session_started, _})
     ctx = Session |> Repo.get!(sender) |> Context.for_session()
@@ -498,13 +497,6 @@ defmodule OnticWeb.MessagesLiveTest do
     assert has_element?(view, "#sent-live-private a", "Open thread")
     refute has_element?(view, "#sent-live-private button")
     refute has_element?(view, "#sent-live-private", "Private destination")
-    {:ok, _} = Ontic.Projects.update(:owner, project, %{allow_work_profiles: false})
-    send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["projects"]}})
-    assert eventually(fn -> not has_element?(view, "#sent-live-short button") end)
-    refute has_element?(view, "#sent-live-short", "Audit retries")
-    refute has_element?(view, "#sent-live-short", "Read <only>")
-    refute has_element?(view, "#sent-long button")
-    refute has_element?(view, "#sent-short", "Read <only>")
   end
 
   test "an ended personal sender can read across personal projects until focus changes", %{
@@ -631,27 +623,5 @@ defmodule OnticWeb.MessagesLiveTest do
 
     assert [%{visible: true}] = Ontic.Messages.sent([source.id], ["msg-across"], [], :personal)
     assert [%{visible: false}] = Ontic.Messages.sent([source.id], ["msg-across"], [], :work)
-  end
-
-  test "two work sessions lose access when the shared personal project revokes work profiles", %{
-    seeded: s
-  } do
-    %{project: home} = Ontic.RuntimeCase.env_pm!()
-    {:ok, shared} = Ontic.Projects.update(:owner, home, %{allow_work_profiles: true})
-    source = ToolsHelpers.session!(s.pm, project_id: shared.id, domain: :work)
-    target = ToolsHelpers.session!(s.pm, project_id: shared.id, domain: :work)
-
-    Repo.insert!(%Ontic.Runtime.Inbox.Row{
-      sender_session_id: source.id,
-      session_id: target.id,
-      by: :peer,
-      via: "messages.send",
-      message_id: "msg-share",
-      text: ""
-    })
-
-    assert [%{visible: true}] = Ontic.Messages.sent([source.id], ["msg-share"], [], :personal)
-    {:ok, _} = Ontic.Projects.update(:owner, shared, %{allow_work_profiles: false})
-    assert [%{visible: false}] = Ontic.Messages.sent([source.id], ["msg-share"], [], :all)
   end
 end

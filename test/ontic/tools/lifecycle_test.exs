@@ -498,55 +498,23 @@ defmodule Ontic.Tools.LifecycleTest do
 
   @tag spec: "ontic.tools.thread_lifecycle"
   @tag spec: "ontic.helpers.settle"
-  test "Work profiles and revoked Personal callers cannot manage Personal threads or end helpers",
+  test "a session settles its own thread on any login and ends its own helpers",
        %{seeded: s} do
     {:ok, thread} = Threads.create_standalone(%{title: "Private", profile: "personal"})
 
     work_ctx =
       ctx(session!(Agents.get("plain"), %{thread_id: thread.id, profile: "work", domain: :work}))
 
-    assert {:error, "No thread in your project has that id."} =
-             Tools.call(work_ctx, "thread.settle", %{"thread" => "me"})
-
-    refute Threads.get(thread.id).settled_at
+    assert {:ok, %{settled: true}} = Tools.call(work_ctx, "thread.settle", %{"thread" => "me"})
+    assert Threads.get(thread.id).settled_at
 
     parent = caller(s)
     personal_helper = helper!(parent.session, %{profile: "personal", domain: :personal})
 
-    assert {:error, "No helper of this session has that id."} =
+    assert {:ok, %{status: "ended"}} =
              Tools.call(parent, "helpers.settle", %{"session_id" => personal_helper.id})
 
-    refute Session.ended?(Repo.reload!(personal_helper))
-
-    # Revoking a Personal profile to Work immediately blocks stale Personal callers
-    profile = "revoked-#{System.unique_integer([:positive])}"
-    assert {:ok, _} = Domains.set_profile_domain(:owner, {:claude, profile}, :personal)
-
-    {:ok, rev_thread} =
-      Threads.create_standalone(%{harness: :claude, profile: profile, title: "Secret"})
-
-    rev_session =
-      session!(Agents.get("plain"), %{
-        thread_id: rev_thread.id,
-        harness: :claude,
-        profile: profile,
-        domain: :personal
-      })
-
-    rev_ctx = ctx(rev_session)
-    rev_parent = session!(s.pm, %{harness: :claude, profile: profile, domain: :personal})
-    rev_parent_ctx = ctx(rev_parent)
-    work_helper = helper!(rev_parent)
-
-    assert {:ok, _} = Domains.set_profile_domain(:owner, {:claude, profile}, :work)
-
-    assert {:error, "No thread in your project has that id."} =
-             Tools.call(rev_ctx, "thread.settle", %{"thread" => "me"})
-
-    assert {:error, _} =
-             Tools.call(rev_parent_ctx, "helpers.settle", %{"session_id" => work_helper.id})
-
-    refute Session.ended?(Repo.reload!(work_helper))
+    assert Session.ended?(Repo.reload!(personal_helper))
   end
 
   @tag spec: "ontic.tools.thread_lifecycle"
@@ -575,7 +543,7 @@ defmodule Ontic.Tools.LifecycleTest do
   end
 
   @tag spec: "ontic.tools.thread_lifecycle"
-  test "a work session cannot archive its agent's personal worker, nor a revoked Personal caller any worker",
+  test "a work session cannot archive its agent's personal worker",
        %{seeded: s} do
     missing = {:error, "No thread in your project has that id."}
     work = caller(s)
@@ -591,15 +559,7 @@ defmodule Ontic.Tools.LifecycleTest do
     assert Tools.call(work, "thread.archive", %{"thread" => personal}) == missing
     refute Ontic.Workers.get(personal).stopped_at
 
-    profile = "revoked-#{System.unique_integer([:positive])}"
-    assert {:ok, _} = Domains.set_profile_domain(:owner, {:claude, profile}, :personal)
-    attrs = %{harness: :claude, profile: profile, domain: :personal}
-    revoked = ctx(session!(s.pm, attrs))
     ref = crashed_worker!(s)
-    assert {:ok, _} = Domains.set_profile_domain(:owner, {:claude, profile}, :work)
-
-    assert Tools.call(revoked, "thread.archive", %{"thread" => ref}) == missing
-    refute Ontic.Workers.get(ref).stopped_at
     assert {:ok, %{archived: true}} = Tools.call(work, "thread.archive", %{"thread" => ref})
   end
 

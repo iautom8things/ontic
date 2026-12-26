@@ -30,7 +30,7 @@ Stage C1 names this record as its ADR.
 
 ## Decision
 
-- `Ontic.Runtime.start_session/2` is the only launch path. It checks `Domains.allowed?/2`, issues the session's MCP bearer, builds the launch and starts the process. Its callers are a chat's first message, workers, evals, backfill extractors, quota Retry and Recovery. A property test enumerates them.
+- `Ontic.Runtime.start_session/2` is the only launch path. It checks that the profile is on, issues the session's MCP bearer, builds the launch and starts the process. Its callers are a chat's first message, workers, evals, backfill extractors, quota Retry and Recovery. A property test enumerates them.
 - `Ontic.Runtime.Session.Core` is a pure reducer, `(state, input) -> {state, [effect]}`, over events, commands, exits and timer messages. It owns status transitions, end reasons, seq stamps, ring trimming and approval bookkeeping. Timers are effects, and `now` is passed in. Idle is 30 minutes, re-armed after each turn. Hang is 20 minutes, or 60 during a tool call, and it pauses while the session waits on the owner.
 - `Ontic.Runtime.Session` is the GenServer around the core. It runs the harness under erlexec with `:kill_group` and splits stream output on newlines with a 32 MB line cap. A longer line ends the session as `:error`.
 - An idle firing checks the reducer for holds before reading the database or scanning processes. The session runs the remaining check in an unlinked task. It acts on the result only if the idle token still matches and the session is idle with no turn or queued message. Consecutive busy results recheck after five, ten, then fifteen minutes until a normal idle timer starts again.
@@ -43,7 +43,7 @@ Stage C1 names this record as its ADR.
 
 ## Consequences
 
-- No caller, Recovery included, can launch around the domain rule.
+- No caller, Recovery included, can launch on a profile the owner turned off.
 - The session logic is tested as tables and properties: every path ends in exactly one end reason, seq strictly increases, and the hang timer stays paused while the session waits.
 - gates-host runs the GenServer, erlexec stdin, large lines and `:kill_group` against the fake harness with no model call. A SIGKILLed node leaves no harness process group and no child tagged with its `ONTIC_SESSION`.
 - Two extractors and an eval beside a live chat get distinct keys, and an interrupted extractor has one retry path.

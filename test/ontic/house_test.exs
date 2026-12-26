@@ -261,21 +261,6 @@ defmodule Ontic.HouseTest do
     end
   end
 
-  @tag spec: "ontic.house.req.wall_clear"
-  test "a switch from a personal profile to a work one clears only what Ontic wrote" do
-    thread =
-      thread!(%{
-        title: "Ontic's title",
-        title_source: :ontic,
-        description: "Mine.",
-        description_source: :manual
-      })
-
-    assert {:ok, moved} = Threads.update(thread, %{profile: "work"}, by: :owner)
-    assert {moved.title, moved.title_source} == {nil, nil}
-    assert {moved.description, moved.description_source} == {"Mine.", :manual}
-  end
-
   defp runs(subject_id),
     do: Repo.all(from r in Run, where: r.subject_id == ^subject_id)
 

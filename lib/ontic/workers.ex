@@ -30,7 +30,7 @@ defmodule Ontic.Workers do
       repo's checkout, never an arbitrary path, so a repo with no bw board
       can have one. Its ref, `adhoc-<slug>-<4hex>`, is picked under the
       workers lock and never reuses an ended worker's. Both the caller's
-      domain and the domain rule are asked before anything is written. The
+      domain and login are checked before anything is written. The
       brief, screened through `Ontic.Secrets`, waits in a 0600 file
       (`Ontic.Paths.worker_brief/1`) while the worker is queued, starting
       or failed, so Start now and Retry find it, and goes once the kickoff
@@ -223,7 +223,7 @@ defmodule Ontic.Workers do
         {:agent, :work}
 
       session ->
-        domain = Domains.domain_of({session.harness, session.profile})
+        domain = Domains.reads(session)
 
         case Domains.shared_project_id(domain, session.project_id) do
           nil -> {:agent, domain}
@@ -248,7 +248,7 @@ defmodule Ontic.Workers do
          {:ok, run} <- run_on(opts),
          {:ok, target} <- target(opts[:target]),
          run = for_domain(run, ticket_domain(ticket)),
-         :ok <- domain(ticket.project || ticket_domain(ticket), run),
+         :ok <- domain(caller, ticket.project || ticket_domain(ticket), run),
          :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), ticket.project),
          :ok <- devbox(target, ticket_domain(ticket), ref) do
       key = Bw.TicketKey.claim!(identity, ref, not is_nil(opts[:board]))
@@ -426,20 +426,18 @@ defmodule Ontic.Workers do
     end
   end
 
-  # A work ticket's worker the call names no profile for runs on this
-  # host's work profile (`Domains.default_runtime(:work)`), so it answers
-  # work PMs inside its own domain (ontic.workers.work_profile_default).
-  # The template's profile stays when it is already work, when the call
-  # names another harness than that default's, and when no work profile is
-  # installed here. The worker's row keeps the pick, so a queued start and
-  # Retry run on it too.
-  defp for_domain(%{requested: %{profile: nil}} = run, :work) do
+  # A worker the call names no profile for runs on a login of its ticket's
+  # domain (ontic.workers.work_profile_default), so it answers its PM inside
+  # that domain. The template's profile stays when it already fits, and when
+  # this machine has none that fits better. The worker's row keeps the pick,
+  # so a queued start and Retry run on it too.
+  defp for_domain(%{requested: %{profile: nil}} = run, domain)
+       when domain in [:work, :personal] do
     pair = {run.harness, run.profile}
 
-    with false <- Domains.domain_of(pair) == :work and Domains.allowed?(:work, pair),
-         {:ok, default} <- Domains.default_runtime(:work),
-         :work <- Domains.domain_of({default.harness, default.profile}),
-         true <- run.requested.harness in [nil, default.harness] do
+    with false <- serves?(domain, pair) and Domains.enabled?(pair),
+         {:ok, default} <- default(run, domain),
+         true <- serves?(domain, {default.harness, default.profile}) do
       model =
         cond do
           run.requested.model -> run.requested.model
@@ -460,6 +458,16 @@ defmodule Ontic.Workers do
   end
 
   defp for_domain(run, _domain), do: run
+
+  defp serves?(:work, profile), do: Domains.domain_of(profile) == :work
+  defp serves?(:personal, profile), do: Domains.default?(:personal, profile)
+
+  defp default(%{requested: %{harness: nil}}, domain), do: Domains.default_runtime(domain)
+
+  defp default(%{harness: harness, model: model}, domain) do
+    if profile = Domains.default_profile(harness, domain),
+      do: {:ok, %{harness: harness, model: model, profile: profile}}
+  end
 
   defp model_for(harness, %{harness: harness, model: model}), do: model
   defp model_for(harness, version), do: OnticWeb.AgentLive.Grid.model_for(harness, version.model)
@@ -534,11 +542,11 @@ defmodule Ontic.Workers do
 
   defp blank(_value), do: nil
 
-  # ontic.workers.domain_rule_before_side_effects: the rule's answer before
-  # any worktree, queue row or launch, for a project or, on a repo no
-  # project owns, its domain. start_session/2 asks it again.
-  defp domain(project, run) do
-    case Domains.refusal(project, {run.harness, run.profile}) do
+  # ontic.workers.domain_rule_before_side_effects: the answer before any
+  # worktree, queue row or launch. The owner starts a worker on any login; an
+  # agent answers to Domains.agent_refusal/3 for its pick.
+  defp domain(caller, project, run) do
+    case login_refusal(caller, project, {run.harness, run.profile}) do
       nil when is_struct(project, Project) ->
         case Ontic.Ontology.Impact.authorize(project.id, run) do
           :ok -> :ok
@@ -552,6 +560,16 @@ defmodule Ontic.Workers do
         {:error, reason}
     end
   end
+
+  defp login_refusal(%{actor: {:agent, _, _, _}, session_id: id}, project, profile) do
+    session = id && Repo.get(Session, id)
+    Domains.agent_refusal(project, profile, session && {session.harness, session.profile})
+  end
+
+  defp login_refusal(%{actor: {:remote_agent, _, _, _, _}}, project, profile),
+    do: Domains.agent_refusal(project, profile)
+
+  defp login_refusal(_caller, _project, profile), do: Domains.refusal(profile)
 
   defp queued(worker) do
     promote_async()
@@ -1247,7 +1265,7 @@ defmodule Ontic.Workers do
       else
         result =
           with :ok <- Commitment.check(worker),
-               :ok <- domain(project || worker.domain, pick),
+               :ok <- domain(owner(), project || worker.domain, pick),
                :ok <- TruthRevision.authorize(worker.policy_peer, project),
                do: checked_workspace(worker)
 
@@ -1362,7 +1380,7 @@ defmodule Ontic.Workers do
   `:target` (`:local` or `:devbox`, as `start/3` takes it). With
   neither a repo nor a project, the caller's project's repo serves. A brief that
   names no repo Ontic lists answers an
-  error, as does one the caller's domain or the domain rule refuses,
+  error, as does one outside the caller's domain or on a login it may not pick,
   before anything is written. Answers as `start/3` does, with the new ref
   as its ticket.
   """
@@ -1374,7 +1392,7 @@ defmodule Ontic.Workers do
          {:ok, on} <- target(opts[:target]),
          {:ok, target} <- brief_target(caller, opts),
          run = for_domain(run, brief_domain(target.project, target.domain)),
-         :ok <- domain(target.project || target.domain, run),
+         :ok <- domain(caller, target.project || target.domain, run),
          :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), target.project),
          :ok <- devbox(on, brief_domain(target.project, target.domain), nil),
          {:ok, prompt, note} <- screen_brief(prompt),
@@ -1514,7 +1532,7 @@ defmodule Ontic.Workers do
         with {:ok, run} <- run_on(opts),
              {:ok, on} <- target(opts[:target] || worker.target),
              run = for_domain(run, brief_domain(project, worker.domain)),
-             :ok <- domain(project || worker.domain, run),
+             :ok <- domain(caller, project || worker.domain, run),
              :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), project),
              :ok <- devbox(on, brief_domain(project, worker.domain), ticket_ref) do
           claim(
@@ -1574,7 +1592,7 @@ defmodule Ontic.Workers do
       domain = (project && project.domain) || (entry && entry.domain)
 
       if (scope == {:agent, :work} and domain != :work) or visible_target(scope, project) != :ok do
-        {:error, "Work profiles never run personal projects."}
+        {:error, Domains.rule()}
       else
         {:ok, %{project: project, board: nil, repo: path, domain: domain, mode: :prompt}}
       end
@@ -2404,7 +2422,7 @@ defmodule Ontic.Workers do
   defp run_notify_task(ref, event, oban_fallback?) do
     fun = fn ->
       case notify_starter(ref, event) do
-        {:error, reason} when reason not in [:gone, :archived, :domain_revoked, :not_found] ->
+        {:error, reason} when reason not in [:gone, :archived, :not_found] ->
           if oban_fallback? do
             _ = Ontic.Jobs.WorkerNotify.enqueue(ref, event)
           else
@@ -2782,7 +2800,7 @@ defmodule Ontic.Workers do
         left_join: p in Project,
         on: p.id == w.project_id,
         where:
-          p.domain == :work or (p.id in ^shared and p.allow_work_profiles) or
+          p.domain == :work or p.id in ^shared or
             (is_nil(w.project_id) and w.domain == :work)
       )
 
@@ -3366,8 +3384,8 @@ defmodule Ontic.Workers do
     if visible_worker(caller, worker), do: {:ok, existing(worker)}, else: {:error, hidden(worker)}
   end
 
-  # The one exception is the personal project the work session runs in
-  # while it allows work profiles: all its workers show, as workers.status
+  # The one exception is the personal project the work session runs in: all
+  # its workers show, as workers.status
   # lists them, its briefs included (ontic.domains.req.scoped_reads). A
   # board still answers to its own rule.
   defp visible_worker(caller, worker) do

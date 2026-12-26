@@ -1627,15 +1627,13 @@ defmodule OnticWeb.ProjectLive do
   end
 
   defp put_form(socket, changeset) do
-    refusal = Form.refusal(changeset)
     workdir_refusal = Form.workdir_refusal(changeset)
 
     assign(socket,
       form: to_form(changeset, as: :project),
-      refusal: refusal,
       workdir_refusal: workdir_refusal,
       new_pm: Form.create_pm?(changeset),
-      ready: Form.ready?(socket.assigns.project, changeset, refusal || workdir_refusal)
+      ready: Form.ready?(socket.assigns.project, changeset, workdir_refusal)
     )
   end
 
@@ -3944,32 +3942,6 @@ defmodule OnticWeb.ProjectLive do
               options={[{"Work", "work"}, {"Personal", "personal"}]}
             />
           </div>
-          <div :if={@project && @form[:domain].value == "personal"} class="flex items-center gap-3">
-            <input
-              type="hidden"
-              id="project-work-profiles-value"
-              name={@form[:allow_work_profiles].name}
-              value={to_string(@form[:allow_work_profiles].value)}
-            />
-            <.switch
-              id="project-work-profiles"
-              label="Allow work profiles"
-              on={@form[:allow_work_profiles].value in [true, "true"]}
-              phx-click={
-                JS.set_attribute(
-                  {"value", to_string(@form[:allow_work_profiles].value not in [true, "true"])},
-                  to: "#project-work-profiles-value"
-                )
-                |> JS.dispatch("input", to: "#project-work-profiles-value")
-              }
-            />
-            <div>
-              <span class="text-body">Allow work profiles</span>
-              <p class="text-meta text-graphite">
-                Work profiles can read this project and its board. Other personal projects stay private.
-              </p>
-            </div>
-          </div>
           <.picker
             field={@form[:lead_agent_id]}
             id="project-lead"
@@ -3979,9 +3951,8 @@ defmodule OnticWeb.ProjectLive do
             options={lead_options(@project, @agents)}
           />
           <p :if={@new_pm} id="project-new-pm-note" class="-mt-1 mb-2 text-meta text-graphite">
-            Creates {new_pm_name(@form[:name].value)} with the project, on a profile its domain allows.
+            Creates {new_pm_name(@form[:name].value)} with the project.
           </p>
-          <.refusal :if={@refusal} id="domain-refusal" class="-mt-1 mb-2">{@refusal}</.refusal>
           <.picker
             field={@form[:parent_id]}
             id="project-parent"
@@ -4614,8 +4585,8 @@ defmodule OnticWeb.ProjectLive do
       class="mb-4 flex flex-col gap-2 desk:flex-row desk:items-center"
     >
       <.refusal id="align-refusal" class="flex-1">
-        This repo's board is personal, but {@project.name} and {@lead.name} are work.
-        Work profiles never run personal projects.
+        This repo's board is personal, but {@project.name} is a work project, so {@lead.name} can't read
+        its tickets on a work profile.
       </.refusal>
       <.button id="align-personal" phx-click="align-personal" class="shrink-0">
         Move project and PM to personal

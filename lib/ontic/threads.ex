@@ -48,11 +48,13 @@ defmodule Ontic.Threads do
   `:model`, `:effort` and `:permission`; each one left out takes the PM's
   current definition's, and a model left out on another harness takes that
   harness's default. Starter Codex threads always start in Ask.
-  The picks must pass `Ontic.Harness.Models.check/4`
-  and the domain rule (`Ontic.Domains.allowed?/2`), or nothing is written.
+  The picks must pass `Ontic.Harness.Models.check/4`, and nothing is written
+  on a profile the owner turned off (`Ontic.Domains.refusal/1`).
 
   Option `:by`: `:owner` skips secret screening; anyone else's title is
-  screened for secrets and stored with any secret redacted.
+  screened for secrets and stored with any secret redacted. `:agent` may not
+  send a personal project to a work login the owner did not pick for it
+  (`Ontic.Domains.agent_refusal/3`).
   """
   @spec create(Project.t() | String.t(), map(), keyword()) ::
           {:ok, Thread.t()} | {:error, term()}
@@ -218,8 +220,7 @@ defmodule Ontic.Threads do
   a chat with no project, on `attrs[:agent]` (an agent, its slug or its id)
   or else `default_agent/0`. It starts no session: the first message
   starts one. The picks default to the agent's current definition's and
-  are checked as `create/3` checks them, with no project, so the domain
-  rule reads the host (`Ontic.Domains.allowed?/2` with nil).
+  are checked as `create/3` checks them.
   """
   @spec create_standalone(map(), keyword()) :: {:ok, Thread.t()} | {:error, term()}
   def create_standalone(attrs \\ %{}, opts \\ []) do
@@ -254,13 +255,18 @@ defmodule Ontic.Threads do
   def standalone_domain do
     case default_agent() do
       nil ->
-        if starter_profile(), do: :personal
+        if pair = starter_profile(),
+          do: if(Domains.mapped?(pair), do: Domains.domain_of(pair), else: starter_domain())
 
       agent ->
         version = Agents.current_version(agent)
         Domains.domain_of({version.harness, version.profile})
     end
   end
+
+  # What the first agents' login is marked when it has no mark yet.
+  defp starter_domain,
+    do: if(Ontic.Instances.work_default?(), do: :work, else: :personal)
 
   defp start_first_thread(opts) do
     case starter_profile() do
@@ -283,12 +289,15 @@ defmodule Ontic.Threads do
     end
   end
 
+  # The login the first agents start on: one that is ready and signed in, marked
+  # with this machine's own domain before an unmarked one before any other.
   defp starter_profile do
-    if Ontic.Instances.starter?() and Ontic.Instances.local_domains() == [:personal] do
+    if Ontic.Instances.starter?() do
       Ontic.HostCatalog.ensure_fresh()
       catalog = Ontic.HostCatalog.snapshot()
       report = catalog.readiness || Map.get(catalog, :registry_readiness)
       domains = Domains.snapshot(nil)
+      ranks = %{starter_domain() => 0, nil => 1}
 
       for harness <- Ontic.Instances.enabled_harnesses(),
           %{ready: true, modes: modes} <- [get_in(report, [:harnesses, harness])],
@@ -297,12 +306,10 @@ defmodule Ontic.Threads do
           pair = {harness, name},
           not Domains.disabled?(domains, pair),
           not Ontic.HostCatalog.signed_out?(catalog, harness, name),
-          domain <- [Domains.mapped_domain(domains, pair)],
-          domain == :personal or (is_nil(domain) and name in ["default", "personal"]),
           Ontic.Runtime.Profiles.installed?(harness, name) do
-        {domain, pair}
+        {Map.get(ranks, Domains.mapped_domain(domains, pair), 2), pair}
       end
-      |> Enum.min_by(fn {domain, _} -> domain != :personal end, fn -> {nil, nil} end)
+      |> Enum.min_by(&elem(&1, 0), fn -> {nil, nil} end)
       |> elem(1)
     end
   end
@@ -341,7 +348,7 @@ defmodule Ontic.Threads do
   @doc """
   Moves a thread with no project into `project` (ontic.runtime.session.req.move_into_project):
   `pair` (`{harness, profile}` or nil) is saved first when given, the
-  project's domain rule decides, the thread is filed under the project
+  thread is filed under the project
   and handed to its PM, and a project with a repo binds it to a new Ontic
   worktree on `thread/<short id>`. The live session ends, so the next
   message starts there. Option `:item` settles the proposal it answers.
@@ -416,19 +423,6 @@ defmodule Ontic.Threads do
   def domain(%Thread{project_id: nil}, _project, profile_domain), do: profile_domain || :work
   def domain(_thread, project, _profile_domain), do: project && project.domain
 
-  @doc """
-  What the domain rule reads for `thread` with `project`: `:plain` for a
-  thread with no project on the plain chat agent, which may run on any
-  mapped profile (`Ontic.Domains.allowed?/2`), else the project (nil for
-  none).
-  """
-  @spec domain_target(Thread.t() | map(), Project.t() | nil) :: Project.t() | :plain | nil
-  def domain_target(%{agent_id: agent_id}, nil) when is_binary(agent_id) do
-    if plain_agent?(agent_id), do: :plain
-  end
-
-  def domain_target(_thread, project), do: project
-
   @doc "Whether `agent_id` is the plain chat agent's."
   @spec plain_agent?(String.t() | nil) :: boolean()
   def plain_agent?(agent_id) when is_binary(agent_id),
@@ -441,20 +435,13 @@ defmodule Ontic.Threads do
   of any). It keeps its picks, history and worktree. An agent of no project
   stays with the thread, and the live session keeps running as it started. A
   project's PM hands it to the new project's PM, or to `default_agent/0` when
-  there is none, and the live session ends after its turn. The thread's
-  profile must pass the domain rule for the new project, or nothing changes
-  (`{:error, {:refused, text}}`).
+  there is none, and the live session ends after its turn.
   """
   @spec attach_project(Thread.t(), Project.t() | String.t() | nil, keyword()) ::
           {:ok, Thread.t()} | {:error, term()}
   def attach_project(%Thread{} = thread, project, _opts \\ []) do
     with {:ok, project} <- target(project),
          %Agent{id: agent_id} <- agent_in(Agents.get(thread.agent_id), project),
-         nil <-
-           Domains.refusal(
-             domain_target(%{agent_id: agent_id}, project),
-             {thread.harness, thread.profile}
-           ),
          {:ok, moved} <-
            thread
            |> Ecto.Changeset.change(
@@ -467,7 +454,6 @@ defmodule Ontic.Threads do
       {:ok, moved}
     else
       {:error, _} = error -> error
-      text when is_binary(text) -> {:error, {:refused, text}}
       :no_agent -> {:error, :no_agent}
     end
   end
@@ -535,10 +521,7 @@ defmodule Ontic.Threads do
 
   A title or description records who wrote it, from option `:by`
   (ontic.house.req.sources): `:owner`, `:first_message`, `:house` for
-  Ontic's own model, anyone else as an agent. A profile change that moves
-  a thread with no project from a personal profile to a work one clears
-  the title and description Ontic's model wrote, since they summarize
-  personal text (ontic.house.req.wall_clear); theirs and an agent's stay.
+  Ontic's own model, anyone else as an agent.
   """
   @spec update(Thread.t(), map(), keyword()) :: {:ok, Thread.t()} | {:error, term()}
   def update(%Thread{} = thread, attrs, opts \\ []) do
@@ -1116,15 +1099,13 @@ defmodule Ontic.Threads do
   defp string(nil), do: nil
   defp string(value), do: to_string(value)
 
-  # `project` is nil for a standalone thread, so the domain rule reads the host.
+  # `project` is nil for a standalone thread.
   defp save(thread, project, picks, opts) do
     profile = {picks.harness, picks.profile}
 
     with {:harness, harness} when harness != nil <- {:harness, picks.harness},
          {:ok, model, effort} <- check_picks(thread, harness, picks),
-         true <-
-           (metadata_only?(thread, picks) or allowed?(thread, project, profile)) ||
-             {:refused, profile},
+         nil <- if(!metadata_only?(thread, picks), do: login_refusal(project, profile, opts[:by])),
          {:ok, title} <- screen_title(picks.title, thread.title, opts[:by]),
          {:ok, description} <- screen_title(picks.description, thread.description, opts[:by]) do
       picks = %{picks | model: model, effort: effort, title: title, description: description}
@@ -1132,14 +1113,13 @@ defmodule Ontic.Threads do
       thread
       |> Thread.changeset(%{picks | service_tier: tier(picks, model)})
       |> sources(opts[:by])
-      |> clear_across_wall(thread)
       |> persist(opts[:by])
     else
       {:harness, nil} ->
         {:error, "Pick Claude, Codex, Antigravity or Grok."}
 
-      {:refused, profile} ->
-        {:error, {:refused, Domains.refusal(target(thread, project), profile)}}
+      why when is_binary(why) ->
+        {:error, {:refused, why}}
 
       {:error, _} = error ->
         error
@@ -1197,36 +1177,6 @@ defmodule Ontic.Threads do
   defp source(:house), do: :ontic
   defp source(_by), do: :agent
 
-  # A thread with no project that moves from a personal profile to a work
-  # one leaves behind what Ontic's model wrote from its personal text
-  # (ontic.house.req.wall_clear).
-  defp clear_across_wall(%{data: %Thread{id: id, project_id: nil}} = changeset, thread)
-       when is_binary(id) do
-    from = Domains.domain_of({thread.harness, thread.profile})
-
-    to =
-      Domains.domain_of(
-        {Ecto.Changeset.get_field(changeset, :harness),
-         Ecto.Changeset.get_field(changeset, :profile)}
-      )
-
-    if from == :personal and to == :work do
-      changeset
-      |> clear_ontic(:title, :title_source)
-      |> clear_ontic(:description, :description_source)
-    else
-      changeset
-    end
-  end
-
-  defp clear_across_wall(changeset, _thread), do: changeset
-
-  defp clear_ontic(changeset, field, source_field) do
-    if Ecto.Changeset.get_field(changeset, source_field) == :ontic,
-      do: Ecto.Changeset.change(changeset, [{field, nil}, {source_field, nil}]),
-      else: changeset
-  end
-
   # A save that keeps the thread's own model and effort never fails on
   # them, so a rename still saves while the catalog that listed the model
   # is not captured yet or the model has retired.
@@ -1241,10 +1191,10 @@ defmodule Ontic.Threads do
     end
   end
 
-  defp allowed?(thread, project, profile),
-    do: Domains.allowed?(target(thread, project), profile)
-
-  defp target(thread, project), do: domain_target(thread, project)
+  # The owner picks any login. A thread an agent opens answers to
+  # Ontic.Domains.agent_refusal/3 when it leaves its PM's login.
+  defp login_refusal(project, profile, :agent), do: Domains.agent_refusal(project, profile)
+  defp login_refusal(_project, profile, _by), do: Domains.refusal(profile)
 
   # An unchanged title was screened when it was written.
   defp screen_title(nil, _previous, _by), do: {:ok, nil}

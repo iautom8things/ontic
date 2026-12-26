@@ -6,8 +6,8 @@ defmodule Ontic.Context.Handoff do
   losing the conversation.
 
   `carry/3` reads the ended session through the reader `conversations.read`
-  uses (`Ontic.Tools.Conversations.read_session/3`), so the domain check,
-  the transcript pointer and the byte budget are that tool's. It builds the
+  uses (`Ontic.Tools.Conversations.read_session/3`), so the
+  transcript pointer and the byte budget are that tool's. It builds the
   lines at launch for the context block alone: they go into the harness's
   own transcript with the first prompt and are never written to Postgres
   or sent as a system message (ontic.decision.pointers_not_copies).
@@ -53,18 +53,17 @@ defmodule Ontic.Context.Handoff do
   @context ~r/<ontic-context>.*?(<\/ontic-context>\n*|\z)/s
 
   @doc """
-  The handoff lines for a fresh session on `domain` after `previous`, or
-  nil when `previous` ran on another domain, its transcript cannot be read,
-  the scan gave no verdict or the read ran past its time budget.
+  The handoff lines for a fresh session on `domain` after `previous`, or nil
+  when its transcript cannot be read, the scan gave no verdict or the read ran
+  past its time budget. The conversation follows its thread to whichever login
+  the owner moves it to. The note names conversations_read only when the new
+  session may read `previous` with it.
   """
   @spec carry(Session.t(), :work | :personal, boolean()) :: [String.t()] | nil
-  def carry(previous, domain, read? \\ true),
-    do: carry(previous, domain, read?, previous.project_id)
-
-  def carry(%Session{domain: domain} = previous, domain, read?, project_id) do
-    shared = Ontic.Domains.shared_project_id(domain, project_id)
+  def carry(%Session{} = previous, domain, read? \\ true) do
+    read? = read? and (domain == :personal or previous.domain == :work)
     budget = config(:budget_ms, @budget_ms)
-    task = Task.async(fn -> safely(fn -> build(previous, domain, budget, read?, shared) end) end)
+    task = Task.async(fn -> safely(fn -> build(previous, budget, read?) end) end)
 
     case Task.yield(task, budget) || Task.shutdown(task, :brutal_kill) do
       {:ok, {:ok, lines}} ->
@@ -75,14 +74,12 @@ defmodule Ontic.Context.Handoff do
           "Handoff transcript screening returned no verdict for session #{previous.id}; falling back to screened checkpoint"
         )
 
-        checkpoint_fallback(previous, domain, shared, max(budget, 500))
+        checkpoint_fallback(previous, max(budget, 500))
 
       _late_or_unavailable ->
-        checkpoint_fallback(previous, domain, shared, max(budget, 500))
+        checkpoint_fallback(previous, max(budget, 500))
     end
   end
-
-  def carry(%Session{}, _domain, _read?, _project_id), do: nil
 
   defp safely(fun) do
     fun.()
@@ -92,13 +89,10 @@ defmodule Ontic.Context.Handoff do
     :exit, _reason -> :unavailable
   end
 
-  defp build(previous, domain, budget, read?, shared) do
-    work_only? = domain == :work
-
-    with true <- is_nil(shared) or shared == previous.project_id,
-         {:ok, read} <- Conversations.read_session(previous.id, work_only?, shared) do
+  defp build(previous, budget, read?) do
+    with {:ok, read} <- Conversations.read_session(previous.id, false) do
       tokens = config(:tokens, @tokens)
-      goal = goal(previous, read, work_only?, shared, div(tokens, @goal_share))
+      goal = goal(previous, read, div(tokens, @goal_share))
       turns = Enum.flat_map(read.messages, &turn/1)
       {kept, dropped?} = newest(turns, tokens - Ontic.Context.tokens(goal || ""))
       # A short conversation carries its first prompt among its turns.
@@ -120,39 +114,28 @@ defmodule Ontic.Context.Handoff do
     end
   end
 
-  defp checkpoint_fallback(previous, domain, shared, budget) do
-    if is_nil(shared) or shared == previous.project_id do
-      checkpoint =
-        Checkpoint.latest_for_session(previous.id, domain: domain) ||
-          matching_thread_checkpoint(previous, domain)
+  defp checkpoint_fallback(previous, budget) do
+    checkpoint =
+      Checkpoint.latest_for_session(previous.id) || matching_thread_checkpoint(previous)
 
-      case checkpoint do
-        %Checkpoint{} = cp ->
-          lines =
-            section("### Session checkpoint", cp.summary && [cp.summary]) ++
-              section("### Open loops", Enum.map(cp.open_loops || [], &("- " <> &1))) ++
-              section("### Watch findings", Enum.map(cp.watch_findings || [], &("- " <> &1))) ++
-              section("### Left open", left_open(previous))
-
-          if lines == [] do
-            nil
-          else
-            case screened(lines, budget) do
-              {:ok, safe} -> safe
-              :unscreened -> nil
-            end
-          end
-
-        nil ->
-          nil
-      end
+    with %Checkpoint{} = cp <- checkpoint,
+         lines =
+           section("### Session checkpoint", cp.summary && [cp.summary]) ++
+             section("### Open loops", Enum.map(cp.open_loops || [], &("- " <> &1))) ++
+             section("### Watch findings", Enum.map(cp.watch_findings || [], &("- " <> &1))) ++
+             section("### Left open", left_open(previous)),
+         [_ | _] <- lines,
+         {:ok, safe} <- screened(lines, budget) do
+      safe
+    else
+      _nothing -> nil
     end
   end
 
-  defp matching_thread_checkpoint(%Session{} = previous, domain) do
+  defp matching_thread_checkpoint(%Session{} = previous) do
     target = if previous.thread_id, do: previous.thread_id, else: {:chat, previous.agent_id}
 
-    case Checkpoint.latest_for_thread(target, domain: domain) do
+    case Checkpoint.latest_for_thread(target) do
       %Checkpoint{} = cp ->
         same_project? = cp.project_id == previous.project_id
 
@@ -235,23 +218,22 @@ defmodule Ontic.Context.Handoff do
     String.slice(text, 0, max(tokens * 4 - 4, 0)) <> " [cut]"
   end
 
-  # The first prompt of the thread's first session, when it ran on the same
-  # domain: from the read when it reaches the start of that conversation,
-  # else from the head of its Claude or Codex file.
-  defp goal(previous, read, work_only?, shared, tokens) do
+  # The first prompt of the thread's first session: from the read when it
+  # reaches the start of that conversation, else from the head of its Claude or
+  # Codex file.
+  defp goal(previous, read, tokens) do
     first = first_session(previous)
 
     text =
       cond do
-        first == nil or first.domain != previous.domain or
-            (shared != nil and first.project_id != shared) ->
+        first == nil ->
           nil
 
         first.id == previous.id and complete?(read) ->
           first_prompt(read.messages)
 
         true ->
-          case Conversations.read_session(first.id, work_only?, shared) do
+          case Conversations.read_session(first.id, false) do
             {:ok, read} -> if complete?(read), do: first_prompt(read.messages), else: head(first)
             _error -> nil
           end

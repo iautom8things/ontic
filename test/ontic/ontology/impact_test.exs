@@ -93,37 +93,6 @@ defmodule Ontic.Ontology.ImpactTest do
   end
 
   @tag spec: "ontic.ontology.req.runtime_impact"
-  test "revoking sharing stops only the Work worker and refuses a stale project", %{
-    seeded: s,
-    tmp_dir: dir
-  } do
-    {:ok, project} =
-      Ontic.Projects.create(:owner, %{name: Ecto.UUID.generate(), domain: :personal})
-
-    {:ok, shared} = Ontic.Projects.update(:owner, project, %{allow_work_profiles: true})
-    s = %{s | triage: shared}
-    id = worker(s, dir, "work")
-    other_dir = Path.join(dir, "personal")
-    File.mkdir_p!(other_dir)
-    other = worker(s, other_dir, "personal")
-    {:ok, _} = Ontic.Projects.update(:owner, shared, %{allow_work_profiles: false})
-    assert [_] = Inbox.waiting(id)
-    assert [] == Inbox.waiting(other)
-    assert RuntimeBinding.get!(:worker, id).blocked
-    refute RuntimeBinding.get!(:worker, other).blocked
-
-    assert {:error, {:refused, _}} =
-             Runtime.start_session(s.worker,
-               kind: :worker,
-               ticket_ref: Ecto.UUID.generate(),
-               worktree: dir,
-               project: shared,
-               harness: :claude,
-               profile: "work"
-             )
-  end
-
-  @tag spec: "ontic.ontology.req.runtime_impact"
   test "an agent path rule needs owner confirmation", %{seeded: s, tmp_dir: dir} do
     session = Repo.get!(Session, worker(s, dir, "work"))
 
@@ -170,16 +139,15 @@ defmodule Ontic.Ontology.ImpactTest do
   @tag fake_opts: [extra_profiles: ["impact-remap"]]
   @tag spec: "ontic.domains.req.profile_domains"
   @tag spec: "ontic.ontology.req.runtime_impact"
-  test "remapping an account corrects a worker that loses access", %{seeded: s, tmp_dir: dir} do
+  test "remapping an account leaves the worker running on it alone", %{seeded: s, tmp_dir: dir} do
     name = "impact-remap"
     {:ok, project} = Ontic.Projects.create(:owner, %{name: name, domain: :personal})
     {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, name}, :personal)
     id = worker(%{s | triage: project}, dir, name)
     {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, name}, :work)
-    assert [row] = Inbox.waiting(id)
-    assert row.text =~ "account mapping"
-    assert RuntimeBinding.get!(:worker, id).blocked
-    assert {:error, {:refused, _}} = Impact.session(id)
+    assert Inbox.waiting(id) == []
+    refute RuntimeBinding.get!(:worker, id).blocked
+    assert :ok = Impact.session(id)
   end
 
   @tag spec: "ontic.runtime.session.req.inbox_survives_restart"

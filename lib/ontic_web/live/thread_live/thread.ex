@@ -31,6 +31,8 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
 
+  require Logger
+
   alias Ontic.{Agents, Context, Domains, Harness, Holds, Repo, Runtime, Usage}
   alias Ontic.Agents.{Agent, Icon, Presence, Version}
   alias Ontic.Harness.ACP.AgyStore
@@ -505,9 +507,8 @@ defmodule OnticWeb.ThreadLive.Thread do
     do: from(s in Session, where: s.kind == :worker and s.ticket_ref == ^ref)
 
   @doc """
-  The harness and profile pairs the thread's select offers: every pair the
-  Runs on grid knows that `Domains.allowed?/2` permits for the agent's
-  project, with the current pair first in its harness's place.
+  The harness and profile pairs the thread's select offers: every signed-in
+  one of this machine, with the current pair first in its harness's place.
   """
   @spec pairs(t()) :: [%{harness: atom(), profile: String.t(), label: String.t()}]
   def pairs(thread), do: elem(picker(thread), 0)
@@ -520,11 +521,9 @@ defmodule OnticWeb.ThreadLive.Thread do
   def picker(_thread), do: {[], %{}}
 
   @doc """
-  The pairs the thread may run on, the pairs the domain rule refuses with
-  the reason in words (`{harness, profile, reason}`), and the profile
-  domains read for them. A plain thread (`plain?/1`) may run on every
-  mapped profile (ontic.domains.req.plain_thread_any_profile). A pair names
-  the account its CLI is signed in with, and one with no login is refused.
+  The pairs the thread may run on, those with no login here with the way out
+  in words (`{harness, profile, reason}`), and the profile domains read for
+  them. A pair names the account its CLI is signed in with.
   """
   @spec choices(t()) :: {[map()], [{atom(), String.t(), String.t()}], map()}
   def choices(%__MODULE__{kind: :chat} = thread) do
@@ -534,7 +533,6 @@ defmodule OnticWeb.ThreadLive.Thread do
     host = Ontic.HostCatalog.snapshot()
     here = for {harness, names} <- host.profiles, name <- names, do: {harness, name}
     known = used ++ Map.keys(snapshot.profiles) ++ here
-    plain? = plain?(thread)
 
     {pairs, refused} =
       for %{key: harness} <- Grid.harnesses(),
@@ -543,28 +541,19 @@ defmodule OnticWeb.ThreadLive.Thread do
           Ontic.HostCatalog.installed?(host, harness, profile) != false,
           reduce: {[], []} do
         {pairs, refused} ->
-          reason =
-            cond do
-              Ontic.HostCatalog.signed_out?(host, harness, profile) -> Grid.signed_out(harness)
-              plain? -> Domains.refusal(:plain, {harness, profile})
-              true -> Domains.snapshot_refusal(snapshot, {harness, profile})
-            end
+          if Ontic.HostCatalog.signed_out?(host, harness, profile) do
+            {pairs, [{harness, profile, Grid.signed_out(harness)} | refused]}
+          else
+            account = Ontic.HostCatalog.account(host, harness, profile)
 
-          case reason do
-            nil ->
-              account = Ontic.HostCatalog.account(host, harness, profile)
+            pair = %{
+              harness: harness,
+              profile: profile,
+              label: pair_label(harness, profile),
+              account: account && account.name
+            }
 
-              pair = %{
-                harness: harness,
-                profile: profile,
-                label: pair_label(harness, profile),
-                account: account && account.name
-              }
-
-              {[pair | pairs], refused}
-
-            reason ->
-              {pairs, [{harness, profile, reason} | refused]}
+            {[pair | pairs], refused}
           end
       end
 
@@ -600,8 +589,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   Home alike (ontic.web.threads.req.retry_allowed_profiles). It saves the
   pair as the thread's pick the way a composer switch does: a project
   thread's picks through `Ontic.Threads.update/3`, a chat agent's as a new
-  version through `Agents.update/4`, which refuse a pair the domain rule
-  forbids. The model is the one the harness select maps the saved model
+  version through `Agents.update/4`. The model is the one the harness select maps the saved model
   to, and the effort carries over when that model's catalog takes it. A
   harness that cannot use the thread's permission on this machine is
   refused before anything saves, as the composer's switch refuses it. A
@@ -725,15 +713,14 @@ defmodule OnticWeb.ThreadLive.Thread do
   end
 
   @doc """
-  The "Run it again on" list for a session that ended early: up to three
-  pairs `Domains.allowed?/2` permits for the project, leaving out the pair
-  that ended, most headroom first (`Ontic.Usage.headroom/2`), each with its
-  domain and headroom; and every pair the rule refuses, with its reason.
-  `limit: :all` keeps every allowed pair, as home's quota object lists
-  them (ontic.domains.req.retry_list).
+  The "Run it again on" list for a session that ended early: every signed-in
+  pair but the one that ended, the project's defaults first and then the most
+  headroom (`Ontic.Usage.headroom/2`), each with its domain and headroom; and
+  every pair that cannot run now, with its reason
+  (ontic.domains.req.retry_list).
   """
-  @spec retry(t(), Session.t(), keyword()) :: %{allowed: [map()], refused: [map()]}
-  def retry(%__MODULE__{} = t, %Session{} = ended, opts \\ []) do
+  @spec retry(t(), Session.t()) :: %{allowed: [map()], refused: [map()]}
+  def retry(%__MODULE__{} = t, %Session{} = ended) do
     rows = Grid.rows(t.project, in_use())
 
     candidates =
@@ -754,13 +741,10 @@ defmodule OnticWeb.ThreadLive.Thread do
     allowed =
       allowed
       |> Enum.map(&Map.put(&1, :headroom, get_in(headroom, [&1.harness, &1.profile])))
-      |> Enum.sort_by(&(&1.headroom || -1), :desc)
-      |> then(fn allowed ->
-        case Keyword.get(opts, :limit, 3) do
-          :all -> allowed
-          n -> Enum.take(allowed, n)
-        end
-      end)
+      |> Enum.sort_by(
+        &{Ontic.Domains.default?(t.project, {&1.harness, &1.profile}), &1.headroom || -1},
+        :desc
+      )
 
     %{allowed: allowed, refused: refused}
   end
@@ -778,7 +762,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   The session that takes the owner's next message: the live one, or the one a
   message starts. An archived thread comes back first, and a helper or a
   worker that ended is picked up again where its harness can.
-  `wake_error/2` has the words for a reason.
+  `start_refusal/3` has the words for a reason.
   """
   @spec wake(t()) :: {:ok, String.t()} | {:error, term()}
   def wake(%__MODULE__{} = thread) do
@@ -831,25 +815,6 @@ defmodule OnticWeb.ThreadLive.Thread do
       nil -> {:error, :not_running}
       id -> {:ok, id}
     end
-  end
-
-  @doc "Why `wake/1` started nothing, in words."
-  @spec wake_error(t(), term()) :: String.t()
-  def wake_error(_thread, {:refused, words}) when is_binary(words), do: words
-  def wake_error(%{kind: :helper}, :gone), do: "This helper's session is gone."
-
-  def wake_error(%{kind: :helper}, :not_resumable),
-    do: "This helper's harness cannot pick it up again. Ask a new helper instead."
-
-  def wake_error(%{kind: :worker}, :not_resumable),
-    do: "This worker's harness cannot pick it up again. Retry it on another profile instead."
-
-  def wake_error(%{kind: :worker}, :not_running),
-    do: "This worker isn't running, so it can't take a message."
-
-  def wake_error(thread, reason) do
-    Logger.warning("thread start refused: #{reason_word(reason)}")
-    "Ontic could not start a session on #{harness(thread)}."
   end
 
   @doc "Whether the next session can resume `session`'s harness session by id."
@@ -1187,6 +1152,79 @@ defmodule OnticWeb.ThreadLive.Thread do
   def reason_word({%{__exception__: true} = e, _stack}), do: inspect(e.__struct__)
   def reason_word(%{__exception__: true} = e), do: inspect(e.__struct__)
   def reason_word(_reason), do: "unexpected"
+
+  @doc """
+  Why a session of `thread` did not start and what to do about it, for its own
+  page and for a linked machine's page. The linked page names this machine with
+  `on`, since "this machine" would read there as the wrong one.
+  """
+  @spec start_refusal(t(), term(), String.t() | nil) :: String.t()
+  def start_refusal(thread, reason, on \\ nil)
+
+  def start_refusal(_thread, {:refused, text}, nil), do: text
+  def start_refusal(_thread, {:refused, text}, on), do: "On #{on}: #{text}"
+
+  def start_refusal(_thread, :live, _on),
+    do: "This agent has a live session already. Send again."
+
+  def start_refusal(_thread, :permission_unsupported, on),
+    do: "This harness cannot use the thread’s permission on #{on || "this machine"}."
+
+  def start_refusal(_thread, :deploy_verifying, _on),
+    do: "Ontic is verifying a deploy right now. Send again in a moment."
+
+  def start_refusal(_thread, :quiet, _on),
+    do: "Ontic is running for reading only, so no agent starts. Restart it normally first."
+
+  def start_refusal(thread, {:unknown_profile, harness, name}, on) do
+    harness = Marks.harness_text(harness)
+
+    way_out =
+      if pairs(thread) == [],
+        do: "Sign in to #{harness} there first.",
+        else: "Pick another one in the model menu."
+
+    "#{on || "This machine"} has no #{harness} profile named #{name}. #{way_out}"
+  end
+
+  def start_refusal(%{kind: :helper}, :gone, _on), do: "This helper's session is gone."
+
+  def start_refusal(%{kind: :worker}, :not_running, _on),
+    do: "This worker isn't running, so it can't take a message."
+
+  def start_refusal(%{kind: :worker}, :not_resumable, _on),
+    do: "This worker's harness cannot pick it up again. Retry it on another profile instead."
+
+  def start_refusal(thread, :not_resumable, _on) do
+    words = "#{harness(thread)} can't resume this helper."
+    if thread.parent, do: words <> " Ask #{thread.parent.name} instead.", else: words
+  end
+
+  def start_refusal(thread, reason, on) do
+    Logger.warning("session start refused: #{reason_word(reason)}")
+
+    signed_out(thread, on) || missing(reason, thread, on) ||
+      "Ontic could not start a session on #{harness(thread)}#{on && " on #{on}"}."
+  end
+
+  # The CLI itself is not on the machine, or not one Ontic can run.
+  defp missing({tag, harness}, _thread, on) when tag in [:native_unavailable, :no_executable],
+    do: missing(harness, on)
+
+  defp missing(:enoent, %__MODULE__{version: %{harness: harness}}, on), do: missing(harness, on)
+  defp missing(_reason, _thread, _on), do: nil
+
+  defp missing(harness, on) do
+    name = Marks.harness_text(harness)
+
+    "#{name} does not run on #{on || "this machine"}. Install it there and sign in, then send again."
+  end
+
+  defp signed_out(%__MODULE__{version: %{harness: harness, profile: profile}}, on) do
+    if Ontic.HostCatalog.signed_out?(Ontic.HostCatalog.snapshot(), harness, profile),
+      do:
+        "#{profile} is not signed in. Sign in to #{Marks.harness_text(harness)} on #{on || "this machine"}, then send again."
+  end
 
   @doc "A session record by id, or nil."
   @spec session(String.t() | nil) :: Session.t() | nil

@@ -157,5 +157,5 @@ defmodule Ontic.Context.TruthSet do
     %{sent: sent, retained: retained, snapshot: {scope, Map.new(pins, &{&1.ref, &1.digest})}}
   end
 
-  defp domain(session), do: Domains.domain_of({session.harness, session.profile})
+  defp domain(session), do: Domains.reads(session)
 end

@@ -216,8 +216,8 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
     assert %ThreadRecord{archived_at: nil} = Threads.get(thread.id)
   end
 
-  @tag spec: "ontic.domains.req.allowed"
-  test "Personal project New thread picker hides work profiles by default and groups them below personal profiles when shared",
+  @tag spec: "ontic.domains.req.owner_any_login"
+  test "a personal project's New thread offers every login, its own first",
        %{conn: conn} do
     u = System.unique_integer([:positive])
 
@@ -244,28 +244,14 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
 
     {:ok, view, _html} = live(conn, "/projects/" <> project.slug)
     render_async(view)
-    refute has_element?(view, "#project-about", "Work profiles allowed.")
-
     view |> element("#new-thread") |> render_click()
-    assert has_element?(view, "#new-thread-sheet #new-thread-claude-personal")
-    refute has_element?(view, "#new-thread-sheet #new-thread-claude-work")
-    refute has_element?(view, "#new-thread-sheet #new-thread-codex-work")
-    refute has_element?(view, "#new-thread-shared-work")
 
-    # When the owner explicitly allows work profiles on the personal project,
-    # both the header and sheet explain it and personal profiles come first.
-    {:ok, _} = Ontic.Projects.update(:owner, project, %{allow_work_profiles: true})
-    {:ok, view, _html} = live(conn, "/projects/" <> project.slug)
-    render_async(view)
-    assert has_element?(view, "#project-about", "Work profiles allowed.")
+    for pair <- ~w(claude-personal claude-work codex-work),
+        do: assert(has_element?(view, "#new-thread-sheet #new-thread-#{pair}"))
 
-    view |> element("#new-thread") |> render_click()
     html = render(view)
-    assert has_element?(view, "#new-thread-shared-work", "Work profiles allowed")
-    assert has_element?(view, "#new-thread-shared-work #new-thread-claude-work")
-
-    {personal_at, _} = :binary.match(html, "new-thread-claude-personal")
-    {work_at, _} = :binary.match(html, "new-thread-claude-work")
-    assert personal_at < work_at
+    {personal, _} = :binary.match(html, "new-thread-claude-personal")
+    {work, _} = :binary.match(html, "new-thread-claude-work")
+    assert personal < work
   end
 end

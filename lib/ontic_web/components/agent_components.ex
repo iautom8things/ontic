@@ -7,7 +7,7 @@ defmodule OnticWeb.AgentComponents do
 
   Components render what they are given and send events; the LiveView
   decides whether an event saves a version (an agent page) or edits the
-  new agent's draft (/agents/new). Restore and Mark personal draw on the
+  new agent's draft (/agents/new). Restore draws on the
   seed-only --o-safe-* tokens.
   """
   use OnticWeb, :html
@@ -1274,13 +1274,12 @@ defmodule OnticWeb.AgentComponents do
 
   @doc """
   The Runs on grid: the four harnesses, the model select and one radio per
-  profile of the harness on show (`browse`). A harness with no allowed
-  profile is disabled and reads "No personal profile", or "Not installed on
-  this machine" when none of its profiles is here. A refused profile stays
-  listed, dashed and disabled, with its reason under it; an unmapped one
-  also offers Mark personal. A profile this machine lacks reads "Not
-  installed on this machine" in place of its domain. Sends browse, pick_model, pick_profile and
-  mark_personal.
+  profile of the harness on show (`browse`). A harness that can start nowhere
+  is disabled and reads "Not signed in", or "Not installed on this machine"
+  when none of its profiles is here. A profile with no login stays listed,
+  dashed and disabled, with the way out under it, and one this machine lacks
+  reads "Not installed on this machine" in place of its domain. Sends browse,
+  pick_model and pick_profile.
   """
   attr :rows, :list, required: true, doc: "OnticWeb.AgentLive.Grid.rows/2"
   attr :browse, :atom, required: true
@@ -1333,10 +1332,8 @@ defmodule OnticWeb.AgentComponents do
           <%= cond do %>
             <% not h.installed? -> %>
               {Grid.absent()}
-            <% h.profiles != [] and Enum.all?(h.profiles, & &1.signed_out?) -> %>
-              {Grid.signed_out()}
             <% not h.allowed? -> %>
-              No personal profile
+              {Grid.signed_out()}
             <% h.key == @harness -> %>
               {@current_label}
             <% true -> %>
@@ -1414,17 +1411,6 @@ defmodule OnticWeb.AgentComponents do
             <.icon name="hero-shield-exclamation-mini" class="mt-0.5 size-4 shrink-0 text-stuck-ink" />
             <span>{p.reason}</span>
           </p>
-          <.button
-            :if={p.mark_personal?}
-            id={"mark-personal-#{@browse}-#{p.name}"}
-            intent={:recovery}
-            size="xs"
-            phx-click="mark_personal"
-            phx-value-harness={@browse}
-            phx-value-profile={p.name}
-          >
-            Mark personal
-          </.button>
         </div>
       </div>
     </div>

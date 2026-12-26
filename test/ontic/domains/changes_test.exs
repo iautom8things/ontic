@@ -1,8 +1,7 @@
 defmodule Ontic.Domains.ChangesTest do
-  # Changes that touch the domain rule. An agent's move of a project to work,
-  # or of any profile's domain, waits as a field_change hold; its other
-  # changes apply and report with Restore; the owner's apply at once; no save
-  # pairs a personal project, or no project, with a work profile.
+  # Changes that touch the marks. An agent's changes apply and report with
+  # Restore, and the owner's apply at once. The owner puts any agent on any
+  # login; an agent keeps a personal project off a work one.
   use Ontic.DataCase, async: true
 
   @moduletag :domains
@@ -95,9 +94,9 @@ defmodule Ontic.Domains.ChangesTest do
              Projects.create(:owner, %{name: "Vendor audit dom", domain: :work})
   end
 
-  describe "saves_keep_rule" do
-    @tag spec: "ontic.domains.req.saves_keep_rule"
-    test "an agent save pairing a personal project with a work profile is refused" do
+  describe "which login an agent runs on" do
+    @tag spec: "ontic.domains.req.owner_any_login"
+    test "the owner puts any agent on any login" do
       u = System.unique_integer([:positive])
 
       {:ok, env} =
@@ -111,31 +110,41 @@ defmodule Ontic.Domains.ChangesTest do
           project_id: env.id,
           harness: :claude,
           model: "opus",
-          profile: "personal",
+          profile: "work",
           permission: :ask
         })
 
-      {:ok, %{agent: env_pm}} = Agents.update(:owner, env_pm, %{model: "sonnet"}, 1)
+      assert {:ok, _} = Agents.update(:owner, env_pm, %{profile: "k3"}, 1)
+      assert {:ok, _} = Agents.update(:owner, Agents.get("chief-of-staff"), %{profile: "work"}, 1)
+    end
 
-      assert {:error, {:domain_rule, "Work profiles never run personal projects."}} =
-               Agents.update(:owner, env_pm, %{profile: "k3"}, 2)
+    @tag spec: "ontic.domains.req.agent_default"
+    test "an agent may not put a personal project on a work login by itself", %{chief: chief} do
+      u = System.unique_integer([:positive])
+      {:ok, env} = Projects.create(:owner, %{name: "Agent env #{u}", domain: :personal})
 
-      assert %{version: 2} = Agents.get("env-pm-#{u}")
-      assert Agents.current_version(env_pm).profile == "personal"
+      attrs = %{
+        slug: "env-pm-#{u}",
+        name: "Env PM",
+        kind: :chat,
+        project_id: env.id,
+        harness: :claude,
+        model: "opus",
+        permission: :ask
+      }
 
-      assert {:error, {:domain_rule, "An agent with no project reads both domains" <> _}} =
-               Agents.update(:owner, Agents.get("chief-of-staff"), %{profile: "k3"}, 1)
+      assert {:error, {:domain_rule, reason}} =
+               Agents.create(chief, Map.put(attrs, :profile, "work"))
 
-      assert {:error, {:domain_rule, _}} =
-               Agents.create(:owner, %{
-                 slug: "no-project",
-                 name: "No project",
-                 kind: :chat,
-                 harness: :codex,
-                 model: "gpt",
-                 profile: "work",
-                 permission: :ask
-               })
+      assert reason =~ "is a work login. Only Owner can pick a work login for it."
+      refute Agents.get("env-pm-#{u}")
+      assert {:ok, _} = Agents.create(chief, Map.put(attrs, :profile, "personal"))
+
+      # Once the owner put an agent of the project there, others may follow.
+      {:ok, _} = Agents.update(:owner, "env-pm-#{u}", %{profile: "work"}, 1)
+
+      assert {:ok, _} =
+               Agents.create(chief, Map.merge(attrs, %{slug: "env-two-#{u}", profile: "work"}))
     end
   end
 end

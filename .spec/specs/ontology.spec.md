@@ -72,8 +72,7 @@ decisions:
     A side chat with no rules needs no revision row. A side chat is admitted like
     any other session, and Ontic rechecks each one before starting the harness.
     It checks live approvals before sending an answer and again when recording it.
-    Agreement, profile mapping, project domain and sharing changes compare old
-    and new access. Only newly prohibited live workers get a durable explanation
+    Agreement changes and a disabled profile compare old and new access. Only newly prohibited live workers get a durable explanation
     at a turn boundary. Restoring access before delivery cancels the explanation.
     Command wakes use the stored message ID for both enqueue and claim.
     Owner-only project autonomy updates (`Projects.update_autonomy/2,3`) commit
@@ -504,8 +503,8 @@ decisions:
     A work session may read nodes and facts of its own owner-approved personal project when every personal endpoint belongs to that project. Otherwise a work read never returns a node,
     fact, source or neighbor in the personal domain: no personal node, no fact
     whose subject, object or project is personal, and no source of a personal
-    project. A session on a personal profile, such as the chief of staff's,
-    reads both domains. A read that names no session view answers as a
+    project, its own personal project aside. A session on a personal profile and
+    the chief of staff on any profile read both domains. A read that names no session view answers as a
     work-domain session. Fact searches match regardless of letter case and apply
     the same domain restrictions to every match. explain shows an open conflict only when the reader
     can see the other fact too.

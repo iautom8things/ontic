@@ -3551,8 +3551,8 @@ defmodule OnticWeb.ThreadLive do
     end)
   end
 
-  # What the card shows: the ask while it is open, the profiles the
-  # project's rule allows when the thread's own may not run it, then
+  # What the card shows: the ask while it is open, other profiles when the
+  # thread's own is off, then
   # setting up, the setup's failure, or the receipt.
   defp proposal_view(socket, id) do
     item = Ontic.Pending.get(id)
@@ -3573,7 +3573,7 @@ defmodule OnticWeb.ThreadLive do
         settled_at: item.settled_at,
         notice: nil,
         error: record.worktree_error,
-        refusal: item.status == :open && Ontic.Domains.refusal(project, pair),
+        refusal: item.status == :open && Ontic.Domains.refusal(pair),
         current: %{
           harness: record.harness,
           profile: record.profile,
@@ -3581,20 +3581,17 @@ defmodule OnticWeb.ThreadLive do
         },
         choices:
           for(
-            %{harness: h, profile: p} <- socket.assigns.pairs,
-            Ontic.Domains.allowed?(project, {h, p}),
+            %{harness: h, profile: p} <- Enum.take(socket.assigns.pairs, 3),
             do: %{harness: h, profile: p, domain: Ontic.Domains.domain_of({h, p})}
           )
-          |> Enum.take(3)
       }
     else
       %{status: :gone}
     end
   end
 
-  # A move the card could not make says why inside the card. Only the
-  # domain rule's refusal offers other profiles (proposal_view/2), so this
-  # text keeps the card's own Move.
+  # A move the card could not make says why inside the card. Only a disabled
+  # profile offers other ones (proposal_view/2), so this text keeps the card's own Move.
   defp move_error(socket, id, text) do
     case proposals(socket) do
       %{^id => entry} ->
@@ -4709,7 +4706,7 @@ defmodule OnticWeb.ThreadLive do
   end
 
   # A session that would not start: the refusal in the composer, and for
-  # anything but the domain rule or a live race, its Diagnose.
+  # anything but a refusal in words or a live race, its Diagnose.
   defp refuse(socket, reason),
     do:
       assign(socket,
@@ -4755,41 +4752,7 @@ defmodule OnticWeb.ThreadLive do
     }
   end
 
-  # A domain refusal names the rule; the way out is the harness picker.
-  defp refusal(_socket, {:refused, text}),
-    do: text <> " Pick a personal profile in the harness picker."
-
-  defp refusal(_socket, :live), do: "This agent has a live session already. Send again."
-
-  defp refusal(_socket, :permission_unsupported),
-    do: "This harness cannot use the thread’s permission on this machine."
-
-  defp refusal(_socket, :quiet),
-    do: "Ontic is running for reading only, so no agent starts. Restart it normally first."
-
-  defp refusal(socket, {:unknown_profile, harness, name}) do
-    way_out =
-      if socket.assigns[:pairs] in [nil, []],
-        do: "In Settings, Profiles and models, choose Personal or Work for one it has.",
-        else: "Pick another one in the model menu."
-
-    "This machine has no #{harness_text(harness)} profile named #{name}. #{way_out}"
-  end
-
-  defp refusal(%{assigns: %{thread: %{kind: :worker} = thread}}, reason)
-       when reason in [:not_running, :not_resumable],
-       do: Thread.wake_error(thread, reason)
-
-  defp refusal(%{assigns: %{thread: thread}}, :not_resumable) do
-    words = "#{Thread.harness(thread)} can't resume this helper."
-    if thread.parent, do: words <> " Ask #{thread.parent.name} instead.", else: words
-  end
-
-  defp refusal(socket, reason) do
-    Logger.warning("session start refused: #{OnticWeb.ThreadLive.Thread.reason_word(reason)}")
-
-    "Ontic could not start a session on #{Thread.harness(socket.assigns.thread)}."
-  end
+  defp refusal(%{assigns: %{thread: thread}}, reason), do: Thread.start_refusal(thread, reason)
 
   ## Events from the page
 

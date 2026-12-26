@@ -307,10 +307,9 @@ url = git@github.com:team/fork.git
     assert has_element?(view, "#worker-setup-machine-annex[aria-checked=true]")
     assert has_element?(view, "#worker-setup-found", "Fix the tunnel on support-triage.")
 
-    # annex's harnesses and profiles, under its work-only rule.
+    # annex's harnesses and profiles, every one of them.
     assert has_element?(view, "#worker-setup-codex-work[data-allowed=true]")
-    assert has_element?(view, "#worker-setup-claude-personal[data-allowed=false]")
-    assert has_element?(view, "#worker-setup-claude", "annex runs work only.")
+    assert has_element?(view, "#worker-setup-claude-personal[data-allowed=true]")
     refute has_element?(view, "#worker-setup-grok")
 
     view

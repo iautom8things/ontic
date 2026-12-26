@@ -832,7 +832,8 @@ defmodule Ontic.Helpers.CouncilTest do
     {:ok, _} = Agents.update(:owner, env_pm, %{tools: ["helpers.*"]}, env_pm.version)
     personal = start!(Agents.get(env_pm.id))
 
-    assert {:error, "Member 2: Work profiles never run personal projects."} =
+    assert {:error,
+            "Member 2: Agent environment is personal and Claude work is a work login." <> _} =
              council(personal, %{
                "topic" => "t",
                "brief" => "Check.",

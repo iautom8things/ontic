@@ -34,7 +34,7 @@ defmodule OnticWeb.Peer.OperatorController do
   `POST /peer/v1/operator/workers/{start,stop,start_now,retry}` run
   the owner's worker actions here (ontic.workers.remote_operator) through
   `Ontic.Workers` with the same actor, so a start goes through
-  `Ontic.Runtime.start_session/2` and this machine's domain rule, cap and
+  `Ontic.Runtime.start_session/2` and this machine's logins, cap and
   one-worker rule. A start takes `ticket_ref`, or a brief (`mode` prompt,
   `prompt`, `repo`, `project`, `title`, `name`), with `harness`, `model`,
   `profile`, `target` and `anyway` (past the cross-host
@@ -189,7 +189,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # A Retry that names no pair runs on the pair this machine's own Retry
   # offers first for the worker's last session (`Thread.retry/2`): never
-  # the pair that ended, most headroom first. The answer names it as `pair`.
+  # the pair that ended, the project's defaults first. The answer names it as `pair`.
   defp retry_elsewhere(caller, ref, stuck) do
     with %Worker{} = worker <- Workers.get(ref),
          %Session{} = ended <- last_session(ref) do
@@ -206,7 +206,7 @@ defmodule OnticWeb.Peer.OperatorController do
                do: {:ok, Map.put(answer, :pair, pair.label)}
 
         %{allowed: []} ->
-          {:error, "The domain rule allows no other profile for #{ref}."}
+          {:error, "No other profile is signed in here for #{ref}."}
       end
     else
       _none -> Workers.retry(caller, ref, stuck: stuck)
@@ -384,7 +384,7 @@ defmodule OnticWeb.Peer.OperatorController do
     domain = Ontic.Threads.standalone_domain()
 
     choices =
-      if domain in domains do
+      if domain in conn.assigns.peer_domains do
         [%{project: nil, name: "Standalone", domain: domain} | projects]
       else
         projects
@@ -418,6 +418,9 @@ defmodule OnticWeb.Peer.OperatorController do
         reply(conn, 403, %{
           error: "This thread is outside the allowed domains. Check the machine and focus."
         })
+
+      {:error, {:refused, words}} ->
+        reply(conn, 422, %{error: words})
 
       {:error, _} ->
         reply(conn, 422, %{error: "Check the chat agent and its profile on this machine."})
@@ -655,7 +658,10 @@ defmodule OnticWeb.Peer.OperatorController do
           {:error, reason} ->
             if Runtime.updating?(reason),
               do: keep(conn, thread, mid, text),
-              else: reply(conn, 422, %{error: Thread.wake_error(thread, reason)})
+              else:
+                reply(conn, 422, %{
+                  error: Thread.start_refusal(thread, reason, Ontic.Instances.name())
+                })
         end
     end
   end

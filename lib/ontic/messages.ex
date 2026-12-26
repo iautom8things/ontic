@@ -333,15 +333,15 @@ defmodule Ontic.Messages do
   # A moved thread changes the message boundary, but cannot give a work
   # profile access to a project the session did not launch in.
   defp member?(%Session{} = session, id) do
-    Domains.domain_of({session.harness, session.profile}) == :personal or session.project_id == id
+    Domains.reads(session) == :personal or session.project_id == id
   end
 
   defp member?({:start, _, _}, _), do: true
 
-  @doc "The domain a session runs in: the one stored at launch, else its profile's."
+  @doc "The domain a session runs in: the one stored at launch, else the one it reads in."
   @spec session_domain(Session.t()) :: :work | :personal
   def session_domain(%Session{domain: domain}) when domain in [:work, :personal], do: domain
-  def session_domain(%Session{harness: h, profile: p}), do: Domains.domain_of({h, p})
+  def session_domain(%Session{} = session), do: Domains.reads(session)
 
   # A work profile can carry a personal project's data. A session keeps
   # that boundary even when its thread has since moved.
@@ -373,14 +373,24 @@ defmodule Ontic.Messages do
 
   defp target_domain({:start, agent, nil}) do
     version = Agents.current_version(agent)
-    Domains.domain_of({version.harness, version.profile})
+    start_domain(agent.id, agent.project_id, version)
   end
 
   defp target_domain({:start, agent, thread_id}) do
     case Threads.get(thread_id) do
-      %Thread{harness: harness, profile: profile} -> Domains.domain_of({harness, profile})
+      %Thread{} = thread -> start_domain(thread.agent_id, thread.project_id, thread)
       nil -> target_domain({:start, agent, nil})
     end
+  end
+
+  defp start_domain(agent_id, project_id, %{harness: harness, profile: profile}) do
+    Domains.reads(%{
+      kind: :chat,
+      agent_id: agent_id,
+      project_id: project_id,
+      harness: harness,
+      profile: profile
+    })
   end
 
   defp target_id(%Session{id: id}), do: id
@@ -1190,7 +1200,7 @@ defmodule Ontic.Messages do
 
         %{board: nil} = worker ->
           if not worker_visible?(worker, scope),
-            do: {:error, "Work profiles never run personal projects."},
+            do: {:error, Ontic.Domains.rule()},
             else: :unknown
 
         _missing ->
@@ -1522,11 +1532,8 @@ defmodule Ontic.Messages do
     work? = domain == :work or profile == :work
 
     allowed =
-      cond do
-        not work? or is_nil(personal) -> true
-        session.project_id != personal.id or home.id != personal.id -> false
-        true -> Domains.shared_personal?(personal)
-      end
+      not work? or is_nil(personal) or
+        (session.project_id == personal.id and home.id == personal.id)
 
     %{domain: domain, personal: personal, home: home, allowed: allowed, work?: work?}
   end
@@ -1537,7 +1544,7 @@ defmodule Ontic.Messages do
   end
 
   # Personal profiles may correspond across projects. A work profile on
-  # personal data needs a current grant for the same project on both ends.
+  # personal data needs the same project on both ends.
   defp same_message_scope?(%{work?: false}, %{work?: false}), do: true
   defp same_message_scope?(%{personal: nil} = a, %{personal: nil} = b), do: a.domain == b.domain
   defp same_message_scope?(a, b), do: a.personal == b.personal

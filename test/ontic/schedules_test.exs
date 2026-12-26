@@ -94,7 +94,7 @@ defmodule Ontic.SchedulesTest do
   end
 
   @tag spec: "ontic.schedules.req.save"
-  test "a routine saves with its first tick, its text screened and the domain rule asked",
+  test "a routine saves with its first tick, its text screened, on a login the owner turned on",
        %{seeded: s} do
     now = DateTime.utc_now()
     assert {:ok, schedule} = Schedules.create(attrs(s.pm), now)
@@ -135,9 +135,14 @@ defmodule Ontic.SchedulesTest do
     ToolsHelpers.use_secrets(impl: Ontic.Secrets.Clean)
     {project, lead} = own_project!(s)
     move_to_personal!(project)
+    assert {:ok, %{domain: :personal}} = Schedules.create(attrs(lead))
+
+    pick = Ontic.Agents.current_version(lead)
+    {:ok, _} = Domains.set_profile_disabled(:owner, {pick.harness, pick.profile}, true)
     assert {:error, {:refused, text}} = Schedules.create(attrs(lead))
-    assert text == "Sched PM can't run this routine. " <> Domains.rule()
-    assert Repo.aggregate(Schedule, :count) == 2
+    assert text =~ "Sched PM can't run this routine."
+    assert text =~ "is disabled"
+    assert Repo.aggregate(Schedule, :count) == 3
   end
 
   @tag spec: "ontic.schedules.req.tick"

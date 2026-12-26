@@ -296,9 +296,7 @@ defmodule Ontic.CompatibilityFixtures do
           personal_project_personal_profile: true,
           personal_project_codex_team: true,
           no_project_work_profile: false,
-          no_project_personal_profile: true,
-          plain_work_profile: true,
-          plain_unmapped_profile: false
+          no_project_personal_profile: true
         },
         work_default?: false
       },
@@ -393,9 +391,7 @@ defmodule Ontic.CompatibilityFixtures do
           personal_project_personal_profile: true,
           personal_project_codex_team: true,
           no_project_work_profile: true,
-          no_project_personal_profile: true,
-          plain_work_profile: true,
-          plain_unmapped_profile: true
+          no_project_personal_profile: true
         },
         work_default?: true
       },
@@ -1155,15 +1151,13 @@ defmodule Ontic.CompatibilityFixtures do
       codex_team_domain: Domains.domain_of({:codex, "team"}),
       unmapped_profile_domain: Domains.domain_of({:claude, "unmapped-profile"}),
       matrix: %{
-        work_project_work_profile: Domains.allowed?(:work, {:claude, "work"}),
-        work_project_personal_profile: Domains.allowed?(:work, {:claude, "personal"}),
-        personal_project_work_profile: Domains.allowed?(:personal, {:claude, "work"}),
-        personal_project_personal_profile: Domains.allowed?(:personal, {:claude, "personal"}),
-        personal_project_codex_team: Domains.allowed?(:personal, {:codex, "team"}),
-        no_project_work_profile: Domains.allowed?(nil, {:claude, "work"}),
-        no_project_personal_profile: Domains.allowed?(nil, {:claude, "personal"}),
-        plain_work_profile: Domains.allowed?(:plain, {:claude, "work"}),
-        plain_unmapped_profile: Domains.allowed?(:plain, {:claude, "default"})
+        work_project_work_profile: Domains.default?(:work, {:claude, "work"}),
+        work_project_personal_profile: Domains.default?(:work, {:claude, "personal"}),
+        personal_project_work_profile: Domains.default?(:personal, {:claude, "work"}),
+        personal_project_personal_profile: Domains.default?(:personal, {:claude, "personal"}),
+        personal_project_codex_team: Domains.default?(:personal, {:codex, "team"}),
+        no_project_work_profile: Domains.default?(nil, {:claude, "work"}),
+        no_project_personal_profile: Domains.default?(nil, {:claude, "personal"})
       },
       work_default?: Instances.work_default?()
     }

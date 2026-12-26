@@ -63,16 +63,21 @@ defmodule Ontic.UsageTest do
       |> Enum.to_list()
 
     assert Enum.all?(results, fn
-             {:ok, %{allowed: [%{harness: :claude, profile: "personal", headroom: 90}]}} -> true
-             _ -> false
+             {:ok, %{allowed: allowed}} ->
+               %{headroom: 90} = Enum.find(allowed, &(&1.profile == "personal"))
+
+             _ ->
+               false
            end)
 
-    assert File.read!(calls) == "run\n"
+    # One measurement for each harness, however many retries ask.
+    asked = length(Ontic.Instances.enabled_harnesses())
+    assert File.read!(calls) == String.duplicate("run\n", asked)
 
     assert Usage.headroom(:claude, bin: other) == {:ok, %{"personal" => 30}}
     assert Usage.headroom(:claude, env: [{"PATH", dir}]) == {:ok, %{"personal" => 90}}
     assert Usage.headroom(:claude) == {:ok, %{"personal" => 90}}
-    assert File.read!(calls) == "run\nrun\n"
+    assert File.read!(calls) == String.duplicate("run\n", asked + 1)
     assert File.read!(other_calls) == "run\n"
   end
 
