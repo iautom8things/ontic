@@ -37,6 +37,9 @@ defmodule OnticWeb.ObjectComponents do
   alias OnticWeb.{FactComponents, Glyphs, ProjectComponents, ThreadComponents, TicketComponents}
   alias OnticWeb.UpdateComponents
 
+  # An impact longer than three lines on the phone folds where the choices are pinned.
+  @impact_chars 180
+
   @doc "An object entry by its type: :ask, :hold or :ended."
   attr :entry, :map, required: true
   attr :thread, :map, default: nil
@@ -109,6 +112,7 @@ defmodule OnticWeb.ObjectComponents do
   def object(%{entry: %{type: :hold, hold: %Hold{kind: :decision_ask}}} = assigns) do
     ~H"""
     <.decision_ask_object
+      pinned={@entry[:pinned] || false}
       hold={@entry.hold}
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
@@ -1500,13 +1504,15 @@ defmodule OnticWeb.ObjectComponents do
   Inline thread object for a durable `:decision_ask` hold (`decisions.ask`):
   renders the topic, question, impact, recommendation, option summaries,
   choice buttons (`answer_decision_ask`), and `Dismiss` (`deny_hold`), or
-  its settled receipt once decided.
+  its settled receipt once decided. With `pinned` its choices are drawn by
+  `pinned_choices/1` outside the card, and a long impact folds on the phone.
   """
   attr :hold, Hold, required: true
   attr :who, :string, required: true
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil
   attr :prefix, :string, default: ""
+  attr :pinned, :boolean, default: false, doc: "its choices stand outside the card"
   attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
   attr :remote, :string, default: nil, doc: "the row id of a peer's hold, whose answer goes there"
   attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
@@ -1519,10 +1525,7 @@ defmodule OnticWeb.ObjectComponents do
     %{hold: hold} = assigns
     payload = hold.payload || %{}
 
-    options =
-      OnticWeb.Components.ThreadTrustComponents.normalize_decision_options(
-        payload["options"] || payload[:options] || []
-      )
+    impact = non_empty_text(payload["impact"] || payload[:impact])
 
     topic =
       non_empty_text(payload["topic"] || payload[:topic]) ||
@@ -1536,9 +1539,10 @@ defmodule OnticWeb.ObjectComponents do
         id: assigns.prefix <> "decision-ask-" <> hold.ref,
         topic: topic,
         question: non_empty_text(payload["question"] || payload[:question]),
-        impact: non_empty_text(payload["impact"] || payload[:impact]),
+        impact: impact,
+        folds?: assigns.pinned and String.length(impact || "") > @impact_chars,
         recommendation: non_empty_text(payload["recommendation"] || payload[:recommendation]),
-        options: options
+        options: decision_options(hold)
       )
 
     ~H"""
@@ -1568,9 +1572,31 @@ defmodule OnticWeb.ObjectComponents do
         <p :if={@question} id={@id <> "-question"} class="text-body-sm text-ink wrap-anywhere">
           {@question}
         </p>
-        <p :if={@impact} id={@id <> "-impact"} class="text-meta text-ink-2 wrap-anywhere">
-          {@impact}
-        </p>
+        <div :if={@impact}>
+          <p
+            id={@id <> "-impact"}
+            class={["text-meta text-ink-2 wrap-anywhere", @folds? && "max-desk:line-clamp-3"]}
+          >
+            {@impact}
+          </p>
+          <.button
+            :if={@folds?}
+            id={@id <> "-impact-more"}
+            type="button"
+            intent={:tertiary}
+            size="xs"
+            aria-expanded="false"
+            aria-controls={@id <> "-impact"}
+            phx-click={
+              JS.toggle_class("max-desk:line-clamp-3", to: "##{@id}-impact")
+              |> JS.toggle_attribute({"aria-expanded", "true", "false"})
+              |> JS.toggle(to: "##{@id}-impact-more [data-word]", display: "inline")
+            }
+            class="-ml-2 desk:hidden"
+          >
+            <span data-word>More</span><span data-word class="hidden">Less</span>
+          </.button>
+        </div>
         <p
           :if={@recommendation}
           id={@id <> "-recommendation"}
@@ -1587,42 +1613,145 @@ defmodule OnticWeb.ObjectComponents do
             <strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}
           </li>
         </ul>
-        <.remote_note id={@id <> "-note"} note={@note} />
-        <div
-          id={@id <> "-controls"}
-          class="grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:items-center desk:justify-end"
-        >
-          <.button
-            id={@id <> "-dismiss"}
-            type="button"
-            intent={:tertiary}
-            phx-target={@events_to}
-            {click(@remote, "dismiss", %{"phx-click" => "deny_hold", "phx-value-id" => @hold.id})}
-            disabled={@down}
-            class="max-desk:w-full desk:mr-auto"
-          >
-            Dismiss
-          </.button>
-          <.button
-            :for={{opt, idx} <- Enum.with_index(@options)}
-            id={"#{@id}-opt-#{idx}"}
-            type="button"
-            intent={if idx == 0, do: :secondary, else: :tertiary}
-            phx-click={if(@remote, do: "att_decide", else: "answer_decision_ask")}
-            phx-target={@events_to}
-            phx-value-id={@hold.id}
-            phx-value-row={@remote}
-            phx-value-choice={opt.label}
-            disabled={@down}
-            class="max-desk:w-full"
-          >
-            {opt.label}
-          </.button>
-        </div>
+        <.decision_choices
+          :if={!@pinned}
+          id={@id}
+          hold={@hold}
+          options={@options}
+          down={@down}
+          remote={@remote}
+          note={@note}
+          events_to={@events_to}
+        />
       </div>
       <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
     </section>
     """
+  end
+
+  @doc """
+  The choices of the pending decision `object/1` (`entry`) or
+  `remote_object/1` (`row`) draws with `pinned`, for a sheet that keeps them
+  in sight under the card. Dismiss stands apart, in the `:inner_block` row.
+  """
+  attr :entry, :map, default: nil
+  attr :row, Row, default: nil
+  attr :decision, :any, default: nil
+  attr :down, :boolean, default: false
+  attr :within, :string, default: ""
+  attr :events_to, :any, default: nil
+  slot :inner_block, doc: "what stands beside Dismiss"
+
+  def pinned_choices(assigns) do
+    assigns =
+      if assigns.row,
+        do: assign(remote_assigns(assigns), hold: assigns.row.data.hold, remote: assigns.row.id),
+        else:
+          assign(assigns,
+            hold: assigns.entry.hold,
+            prefix: assigns.entry[:prefix] || "",
+            off?: false,
+            remote: nil,
+            note: nil
+          )
+
+    ~H"""
+    <.decision_choices
+      id={@prefix <> "decision-ask-" <> @hold.ref}
+      hold={@hold}
+      options={decision_options(@hold)}
+      down={@off?}
+      remote={@remote}
+      note={@note}
+      events_to={@events_to}
+      pinned
+    >
+      {render_slot(@inner_block)}
+    </.decision_choices>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :hold, Hold, required: true
+  attr :options, :list, required: true
+  attr :down, :boolean, required: true
+  attr :remote, :string, required: true
+  attr :note, :string, required: true
+  attr :events_to, :any, required: true
+  attr :pinned, :boolean, default: false
+  slot :inner_block
+
+  defp decision_choices(assigns) do
+    ~H"""
+    <.remote_note id={@id <> "-note"} note={@note} />
+    <div
+      id={@id <> "-controls"}
+      class={
+        if @pinned,
+          do: "flex flex-wrap gap-2",
+          else: "grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:items-center desk:justify-end"
+      }
+    >
+      <.dismiss_decision :if={!@pinned} {dismiss(assigns)} class="max-desk:w-full desk:mr-auto" />
+      <.button
+        :for={{opt, idx} <- Enum.with_index(@options)}
+        id={"#{@id}-opt-#{idx}"}
+        type="button"
+        intent={if idx == 0, do: :secondary, else: :tertiary}
+        phx-click={if(@remote, do: "att_decide", else: "answer_decision_ask")}
+        phx-target={@events_to}
+        phx-value-id={@hold.id}
+        phx-value-row={@remote}
+        phx-value-choice={opt.label}
+        disabled={@down}
+        class={if @pinned, do: "max-w-full grow whitespace-normal", else: "max-desk:w-full"}
+      >
+        {opt.label}
+      </.button>
+    </div>
+    <div
+      :if={@pinned}
+      class="flex flex-wrap items-center justify-between gap-x-1 in-data-keyboard-open:hidden"
+    >
+      <.dismiss_decision {dismiss(assigns)} size="sm" class="-ml-2" />
+      {render_slot(@inner_block)}
+    </div>
+    """
+  end
+
+  defp dismiss(assigns), do: Map.take(assigns, [:id, :hold, :down, :remote, :events_to])
+
+  attr :id, :string, required: true
+  attr :hold, Hold, required: true
+  attr :down, :boolean, required: true
+  attr :remote, :string, required: true
+  attr :events_to, :any, required: true
+  attr :size, :string, default: "md"
+  attr :class, :string, required: true
+
+  defp dismiss_decision(assigns) do
+    ~H"""
+    <.button
+      id={@id <> "-dismiss"}
+      type="button"
+      size={@size}
+      intent={:tertiary}
+      phx-target={@events_to}
+      {click(@remote, "dismiss", %{"phx-click" => "deny_hold", "phx-value-id" => @hold.id})}
+      disabled={@down}
+      class={@class}
+    >
+      Dismiss
+    </.button>
+    """
+  end
+
+  defp decision_options(%Hold{payload: payload}) do
+    payload = payload || %{}
+
+    OnticWeb.Components.ThreadTrustComponents.normalize_decision_options(
+      payload["options"] || payload[:options] || []
+    )
   end
 
   @doc """
@@ -4406,6 +4535,8 @@ defmodule OnticWeb.ObjectComponents do
     default: "",
     doc: "what its ids start with where the page may draw it too"
 
+  attr :pinned, :boolean, default: false, doc: "a decision's choices stand outside the card"
+
   def remote_object(%{row: %Row{kind: :ask, data: %{hold: %Hold{}}}} = assigns) do
     assigns = remote_assigns(assigns)
 
@@ -4496,6 +4627,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <.decision_ask_object
+      pinned={@pinned}
       hold={@row.data.hold}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
