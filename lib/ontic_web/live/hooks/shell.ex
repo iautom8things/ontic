@@ -1769,6 +1769,55 @@ defmodule OnticWeb.Live.Shell do
     end)
   end
 
+  @doc """
+  `sections` ({key, rows}) with the threads of the owner's other machines in
+  them (ontic.web.shell.req.federated_views). A thread or chat of a project
+  whose lead has a row here goes under that row, by the rule a project thread
+  here follows (`nest/1`), what is not off first, then newest active first. Every other one stands in the
+  section its presence gives it, in that section's order.
+  """
+  @spec with_peers([{String.t(), [row()]}], [map()]) :: [{String.t(), [row()]}]
+  def with_peers(sections, []), do: sections
+
+  def with_peers(sections, peers) do
+    leads =
+      for {_key, rows} <- sections,
+          %{project_slug: slug} = row when is_binary(slug) <- rows,
+          is_nil(row[:instance]),
+          into: %{},
+          do: {slug, row}
+
+    {under, own} =
+      Enum.split_with(peers, fn row ->
+        pm = is_nil(row.ref) && leads[row[:project_slug]]
+        # Under no focus this machine's rows carry no domain to compare.
+        pm && not stands_alone?(%{row | domain: pm.domain && row.domain}, pm)
+      end)
+
+    under =
+      under
+      |> Enum.sort_by(&active_at/1, {:desc, DateTime})
+      |> Enum.sort_by(&(&1.presence == :off))
+      |> Enum.group_by(&leads[&1.project_slug].slug)
+
+    own = Enum.group_by(own, &group(&1.presence))
+
+    for {key, rows} <- sections do
+      rows =
+        Enum.map(rows, fn row ->
+          case under[row.slug] do
+            nil -> row
+            # The row they stand under names the project.
+            threads -> Map.update(row, :threads, nested(threads), &(&1 ++ nested(threads)))
+          end
+        end)
+
+      {key, if(own[key], do: order(key, rows ++ own[key]), else: rows)}
+    end
+  end
+
+  defp nested(threads), do: Enum.map(threads, &%{&1 | project: nil})
+
   defp stands_alone?(row, pm) when row.domain != pm.domain, do: true
   defp stands_alone?(%{pinned?: true}, _pm), do: true
   defp stands_alone?(%{presence: presence}, %{presence: :off}), do: presence != :off
@@ -1802,6 +1851,7 @@ defmodule OnticWeb.Live.Shell do
     }
     |> put_thread(thread)
     |> put_project(thread)
+    |> put_project_slug(thread)
     |> put_tokens(thread[:tokens])
     |> put_guard(thread)
     |> put_delegated(thread, workers_by_project)
@@ -1874,6 +1924,14 @@ defmodule OnticWeb.Live.Shell do
     do: Map.put(row, :project, name)
 
   defp put_project(row, _thread), do: row
+
+  # Only a project lead's own chat carries its project's slug, which another
+  # machine's threads of that project find it by (`with_peers/2`).
+  defp put_project_slug(row, thread) do
+    if is_binary(thread[:project_slug]) and is_nil(thread[:thread_id]),
+      do: Map.put(row, :project_slug, thread.project_slug),
+      else: row
+  end
 
   # Only a row whose session reached 100,000 tokens carries its count
   # (`Ontic.Agents.Presence.threads/1`), so the rest grow by nothing.

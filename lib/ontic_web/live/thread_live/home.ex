@@ -3265,22 +3265,14 @@ defmodule OnticWeb.ThreadLive.Home do
             </span>
           </span>
           <.button
-            :if={!agent[:instance]}
             navigate={agent.path}
             intent={:tertiary}
             size="sm"
-            aria-label={"Open #{agent.name}'s thread"}
+            aria-label={
+              "Open #{agent.name}'s thread" <> if(agent[:instance], do: " on #{agent.instance}", else: "")
+            }
           >
             Open thread
-          </.button>
-          <.button
-            :if={agent[:instance]}
-            navigate={agent.path}
-            intent={:tertiary}
-            size="sm"
-            aria-label={"Open #{agent.instance}"}
-          >
-            Open {agent.instance}
           </.button>
         </li>
       </ul>

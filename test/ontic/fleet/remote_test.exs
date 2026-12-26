@@ -83,6 +83,32 @@ defmodule Ontic.Fleet.RemoteTest do
   end
 
   @tag spec: "ontic.web.shell.req.federated_views"
+  test "threads that share a name wait by their own session, and an older snapshot's idle one is open" do
+    agent = &Map.merge(%{"slug" => &1, "name" => "Chat", "session_id" => "s-" <> &1}, &2)
+
+    put_snapshot!("annex", %{
+      snapshot: %{
+        "waiting" => [%{"id" => "h1", "who" => "Chat", "session_id" => "s-a"}],
+        "agents" => [
+          agent.("a", %{"presence" => "idle"}),
+          agent.("b", %{"presence" => "idle"}),
+          agent.("c", %{"presence" => "off"}),
+          agent.("d", %{"presence" => "off", "open" => true}),
+          agent.("chief-of-staff", %{"presence" => "idle", "open" => false})
+        ]
+      }
+    })
+
+    assert [
+             {"a", :waiting, 1, true},
+             {"b", :idle, 0, true},
+             {"c", :off, 0, false},
+             {"d", :off, 0, true},
+             {"chief-of-staff", :idle, 0, false}
+           ] = for(a <- Remote.agents(), do: {a.slug, a.presence, a.waiting, a.open})
+  end
+
+  @tag spec: "ontic.web.shell.req.federated_views"
   test "a peer's agents, workers, projects and search hits read from its snapshot" do
     put_snapshot!("annex", %{allowed_domains: [:work]})
 

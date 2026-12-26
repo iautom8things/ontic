@@ -197,7 +197,7 @@ defmodule Ontic.Attention do
       rows: rows,
       agents:
         if(Keyword.get(opts, :agents, true),
-          do: agents |> Presence.threads() |> presence_rows(),
+          do: agents |> Presence.threads() |> presence_rows(opts),
           else: []
         ),
       sources: sources,
@@ -553,7 +553,7 @@ defmodule Ontic.Attention do
 
   @doc """
   The agents the owner's other machines run, as Your agents rows: each
-  carries its `instance`, opens that machine on /instances and keeps its
+  carries its `instance`, opens its live thread there and keeps its
   domain for the focus (`Ontic.Fleet.Remote.live_agents/1`).
   """
   @spec remote_agents() :: [map()]
@@ -569,7 +569,7 @@ defmodule Ontic.Attention do
         status: nil,
         session_id: nil,
         harness: agent.harness,
-        path: Remote.thread_path(agent.instance),
+        path: agent.path,
         last_active_at: agent.last_active_at,
         repo_project?: false,
         rail_pinned?: false,
@@ -1672,11 +1672,19 @@ defmodule Ontic.Attention do
   with the fields `Ontic.Agents.Presence.fold/2` reads, so Home folds
   older project managers away as Quiet does. A project thread shows only
   while it is not off, and opens at /chat/<thread id>.
+
+  With `open_threads: true`, what a snapshot asks for, the off threads that
+  hold a message come too, and each row carries what another machine needs to
+  list it as this one does (`open_fields/1`).
   """
-  def presence_rows(threads) do
+  def presence_rows(threads, opts \\ []) do
+    open? = opts[:open_threads] == true
+
     {chief, others} =
       threads
-      |> Enum.reject(&(&1[:thread_id] && &1.presence == :off))
+      |> Enum.reject(fn t ->
+        t[:thread_id] != nil and t.presence == :off and (not open? or t[:blank?] == true)
+      end)
       |> Enum.map(fn t ->
         %{
           slug: t.slug,
@@ -1699,10 +1707,25 @@ defmodule Ontic.Attention do
           helpers_count: length(Map.get(t, :helpers, []))
         }
         |> Map.merge(Map.take(t, [:standalone_profile]))
+        |> Map.merge(if(open?, do: open_fields(t), else: %{}))
       end)
       |> Enum.split_with(&(&1.slug == "chief-of-staff"))
 
     chief ++ others
+  end
+
+  # An off chat nobody wrote in is no open thread, and the chief's is Home.
+  defp open_fields(t) do
+    %{
+      thread_id: t[:thread_id],
+      open?:
+        t.slug != "chief-of-staff" and
+          (t.presence != :off or t[:thread_id] != nil or t[:finished_at] != nil),
+      project: t[:project],
+      project_slug: t[:project_slug],
+      pinned?: t[:pinned?] == true,
+      created_at: t[:created_at]
+    }
   end
 
   ## Refresh

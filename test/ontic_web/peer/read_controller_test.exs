@@ -94,6 +94,37 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert finished_kept == Enum.to_list(1..length(finished_kept))
   end
 
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "the snapshot lists each open thread with its project, and none that was put away" do
+    project = Ontic.ToolsHelpers.seed!().triage
+
+    create! = fn title ->
+      {:ok, t} = Ontic.Threads.create(project, %{title: title})
+      t
+    end
+
+    off = create!.("Ended an hour ago")
+    archived = create!.("Archived")
+    {:ok, _} = Ontic.Threads.archive(archived)
+    settled = create!.("Settled")
+    {:ok, _} = Ontic.Threads.settle(settled)
+    {:ok, blank} = Ontic.Threads.create(project, %{})
+
+    agents = ReadController.build_snapshot()["agents"]
+    row = Enum.find(agents, &(&1["slug"] == off.id))
+
+    assert %{"open" => true, "name" => "Ended an hour ago", "presence" => :off} = row
+    assert row["key"] == "thread:" <> off.id
+    assert row["project_slug"] == project.slug
+    assert row["project_name"] == project.name
+
+    gone = [archived.id, settled.id, blank.id]
+    refute Enum.any?(agents, &(&1["slug"] in gone))
+
+    # A chat nobody wrote in is no open thread, and the chief's is Home.
+    refute Enum.any?(agents, &(&1["presence"] == :off and &1["open"] and &1["slug"] != off.id))
+  end
+
   defp allow!(domains) do
     path = Ontic.Instances.peers_path()
 

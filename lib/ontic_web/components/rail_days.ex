@@ -21,8 +21,7 @@ defmodule OnticWeb.RailDays do
   @type day :: %{
           key: String.t(),
           label: String.t(),
-          entries: [OnticWeb.Rail.entry()],
-          peers: [map()]
+          entries: [OnticWeb.Rail.entry()]
         }
 
   @doc "How many quiet threads show before Show more."
@@ -42,7 +41,6 @@ defmodule OnticWeb.RailDays do
     * `at` - a row's time, its `last_active_at` by default
     * `older` - slugs that go behind Show more however few rows there are
       (the older project managers of `Ontic.Agents.Presence.fold/2`)
-    * `peers` - other machines' live agents, which join Today
     * `now` - what today is read against
     * `recent?` - one Recent heading over them all, for the inbox, whose rows
       are all of the last two days
@@ -52,7 +50,6 @@ defmodule OnticWeb.RailDays do
     open = opts[:open]
     at = Keyword.get(opts, :at, & &1[:last_active_at])
     older = Keyword.get(opts, :older, MapSet.new())
-    peers = Keyword.get(opts, :peers, [])
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
     max_visible = Keyword.get(opts, :max_visible, @max_visible)
@@ -71,20 +68,12 @@ defmodule OnticWeb.RailDays do
     days =
       for {day, label} <- @labels,
           rows = for({^day, entry} <- kept, do: entry),
-          theirs = if(day == :today, do: peers, else: []),
-          rows != [] or theirs != [],
-          do: %{key: Atom.to_string(day), label: label, entries: rows, peers: theirs}
+          rows != [],
+          do: %{key: Atom.to_string(day), label: label, entries: rows}
 
     days =
       if opts[:recent?] == true and days != [] do
-        [
-          %{
-            key: "recent",
-            label: "Recent",
-            entries: Enum.flat_map(days, & &1.entries),
-            peers: Enum.flat_map(days, & &1.peers)
-          }
-        ]
+        [%{key: "recent", label: "Recent", entries: Enum.flat_map(days, & &1.entries)}]
       else
         days
       end

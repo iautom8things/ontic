@@ -246,8 +246,8 @@ defmodule OnticWeb.ShellComponents do
   `[data-stamp]`) and the project it belongs to (`[data-project]`). Idle
   and Off are for screen readers only, since the time says as much.
 
-  In the desk rail a quiet row (`compact_row?/2`: Idle or Off, on this
-  machine, with no count) is drawn closer, `[data-compact]`: a 20 px mark
+  In the desk rail a quiet row (`compact_row?/2`: Idle or Off, with no
+  count, its machine in reach) is drawn closer, `[data-compact]`: a 20 px mark
   in the same slot width, so the text edge holds, and its name in regular
   ink-2 (medium ink while current), quieter than the rows that need a
   look. The pinned chief (`pinned`) keeps the full row whatever its state
@@ -317,24 +317,35 @@ defmodule OnticWeb.ShellComponents do
           badge={false}
         />
       </span>
-      <span class="flex min-w-0 flex-1 items-baseline gap-x-1.5 overflow-hidden" data-name>
-        <span class={[
-          "min-w-0 truncate text-body-sm leading-meta",
-          if(@active, do: "font-medium", else: "font-regular")
-        ]}>
-          {@row.label}
+      <span class="flex min-w-0 flex-1 flex-col">
+        <span class="flex min-w-0 items-baseline gap-x-1.5 overflow-hidden" data-name>
+          <span class={[
+            "min-w-0 truncate text-body-sm leading-meta",
+            if(@active, do: "font-medium", else: "font-regular")
+          ]}>
+            {@row.label}
+          </span>
+          <span
+            :if={@ref}
+            class="min-w-0 shrink truncate font-mono text-caption text-graphite @max-sm:hidden"
+          >
+            {@ref}
+          </span>
         </span>
-        <span
-          :if={@ref}
-          class="min-w-0 shrink truncate font-mono text-caption text-graphite @max-sm:hidden"
-        >
-          {@ref}
-        </span>
+        <%!-- Another machine's row says which on a line of its own, so the name
+             keeps its width. --%>
+        <.machine_line :if={@instance} row={@row} instance={@instance} />
       </span>
       <.token_size :if={@tokens} tokens={@tokens} />
       <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} />
       <.pin_mark :if={@pin?} />
-      <.row_meta row={@row} quiet?={true} brief class="shrink-0 text-caption leading-caption" />
+      <.row_meta
+        :if={!@instance}
+        row={@row}
+        quiet?={true}
+        brief
+        class="shrink-0 text-caption leading-caption"
+      />
       <.worker_mark row={@row} />
       <.harness_slot harness={@row[:harness]} runs={harness_tip(@row)} />
     </.nav_row>
@@ -521,6 +532,24 @@ defmodule OnticWeb.ShellComponents do
         match?(%DateTime{}, row[:finished_at])
 
   attr :row, :map, required: true
+  attr :instance, :string, required: true
+
+  @doc "The line under a quiet row of another machine: its tag, then `row_meta/1`."
+  def machine_line(assigns) do
+    ~H"""
+    <span class="flex min-w-0 items-baseline gap-1.5">
+      <.instance_tag name={@instance} variant={:text} class="shrink-0" />
+      <.row_meta
+        row={@row}
+        quiet?={@row[:presence] in [:idle, :off]}
+        bare={@row[:presence] == :working}
+        class="text-caption leading-caption"
+      />
+    </span>
+    """
+  end
+
+  attr :row, :map, required: true
   attr :quiet?, :boolean, required: true, doc: "the word is for screen readers only"
 
   attr :bare, :boolean,
@@ -665,13 +694,13 @@ defmodule OnticWeb.ShellComponents do
 
   @doc """
   Whether a thread row draws compact: in the desk rail (`size` 32), Idle or
-  Off, on this machine, with nothing waiting. Every other row keeps its
+  Off, its machine in reach, with nothing waiting. Every other row keeps its
   full height, and /threads keeps it for touch.
   """
   @spec compact_row?(map(), 32 | 40) :: boolean()
   def compact_row?(row, 32),
     do:
-      row[:presence] in [:idle, :off] and is_nil(row[:instance]) and
+      row[:presence] in [:idle, :off] and row[:offline] != true and
         (row[:count] || 0) == 0 and row[:unread?] != true
 
   def compact_row?(_row, _size), do: false

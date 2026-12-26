@@ -11,7 +11,8 @@ defmodule OnticWeb.Peer.ReadController do
       counts what was cut. Each agent and worker carries a stable `key`
       (`chat:<agent id>`, `thread:<thread id>` or `worker:<ticket ref>`)
       and each row its `domain` (`work`, `personal` or null when it has
-      none). `?domains=work` or `?domains=personal` leaves out the other
+      none), and each agent whether it is `open`, so the reading machine
+      lists its idle threads as its own. `?domains=work` or `?domains=personal` leaves out the other
       domain's rows, so a machine under that focus holds none of them
       (ontic.domains.req.peer_domains). Its capabilities name the shared
       skills and the mcpd mounts, leaving out the mounts that serve only
@@ -50,6 +51,7 @@ defmodule OnticWeb.Peer.ReadController do
   @coalesce_ms 200
   @heartbeat_ms to_timeout(second: 15)
   @load_ms to_timeout(second: 30)
+  @off_threads 200
   @turns_page 50
   @turns_max 200
   @finished ~w(merged stopped ended ended_early failed)
@@ -111,7 +113,7 @@ defmodule OnticWeb.Peer.ReadController do
   @spec build_snapshot(DateTime.t(), DomainFocus.focus(), DomainFocus.focus() | :none) ::
           map()
   def build_snapshot(now \\ DateTime.utc_now(), focus \\ :all, key_focus \\ :all) do
-    attention = Attention.state(now: now, fleet: false)
+    attention = Attention.state(now: now, fleet: false, open_threads: true)
     rows = for row <- attention.rows, local?(row), do: row
     views = Workers.list(nil, now)
 
@@ -123,7 +125,6 @@ defmodule OnticWeb.Peer.ReadController do
 
     workers = workers_json(views)
     by_ref = Map.new(workers, &{&1["ref"], &1["domain"]})
-    threads = project_threads(attention.agents)
 
     keep = fn json -> DomainFocus.matches?(domain_atom(json["domain"]), focus) end
     pr_filter = effective_domain_filter(focus, key_focus)
@@ -149,7 +150,8 @@ defmodule OnticWeb.Peer.ReadController do
         rows |> Enum.map(&row_json(&1, DomainFocus.domain_of(&1, lookup))) |> Enum.filter(keep),
       "agents" =>
         attention.agents
-        |> Enum.map(&agent_json(&1, lookup, by_ref, threads))
+        |> off_last()
+        |> Enum.map(&agent_json(&1, lookup, by_ref))
         |> Enum.filter(keep),
       "workers" => workers |> Enum.filter(keep) |> newest_first(),
       "flows" => flows,
@@ -227,15 +229,15 @@ defmodule OnticWeb.Peer.ReadController do
   defp domain_atom("personal"), do: :personal
   defp domain_atom(_none), do: nil
 
-  # The ids of the project threads among the agents' rows, whose slug is
-  # the thread's id, in one query.
-  defp project_threads(agents) do
-    ids = for %{slug: slug} <- agents, match?({:ok, _}, Ontic.UUID.cast_text(slug)), do: slug
+  # What runs or waits first, then the off threads by when each was last
+  # active, the newest 200, so a full snapshot cuts the oldest.
+  defp off_last(agents) do
+    {off, live} = Enum.split_with(agents, &(&1.thread_id != nil and &1.presence == :off))
 
-    if ids == [],
-      do: MapSet.new(),
-      else:
-        MapSet.new(Repo.all(from t in Ontic.Threads.Thread, where: t.id in ^ids, select: t.id))
+    live ++
+      (off
+       |> Enum.sort_by(&(&1.last_active_at || &1.created_at), {:desc, DateTime})
+       |> Enum.take(@off_threads))
   end
 
   # Each waiting item carries what its object shows and the digest of it,
@@ -268,10 +270,12 @@ defmodule OnticWeb.Peer.ReadController do
 
   # An agent's stable key and its domain: a worker's agent takes its
   # worker's, the others their lookup's.
-  defp agent_json(agent, lookup, workers, threads) do
+  # `open` says the other machine lists it too: an open thread, a chat that was
+  # used or a worker. The threads put away here are not among the rows.
+  defp agent_json(agent, lookup, workers) do
     {key, domain} =
       cond do
-        MapSet.member?(threads, agent.slug) ->
+        agent.thread_id != nil ->
           {"thread:" <> agent.slug, DomainFocus.domain_of(agent, lookup)}
 
         Map.has_key?(workers, agent.slug) ->
@@ -290,7 +294,12 @@ defmodule OnticWeb.Peer.ReadController do
       "harness" => agent.harness,
       "last_active_at" => agent.last_active_at,
       "session_id" => agent.session_id,
-      "mark" => pick_json(agent.mark)
+      "mark" => pick_json(agent.mark),
+      "open" => agent.open?,
+      "pinned" => agent.pinned?,
+      "created_at" => agent.created_at,
+      "project_slug" => agent.project_slug,
+      "project_name" => agent.project
     }
   end
 

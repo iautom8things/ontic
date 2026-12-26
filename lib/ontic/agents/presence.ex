@@ -236,7 +236,8 @@ defmodule Ontic.Agents.Presence do
   `OnticWeb.Live.Shell.order/2` puts first in its section. `created_at` is when the
   thread, the agent or the worker was made, an order no turn moves.
   `project` names the project the thread belongs to (a lead's own, a
-  project thread's, a worker's), nil with none, read in the same queries.
+  project thread's, a worker's), nil with none, read in the same queries, and
+  `project_slug` is its slug on a chat agent's or a thread's row.
   `blank?` says a thread they opened has had no message yet: no title, no
   session, no pin and no worktree, so the lists leave it out
   (ontic.web.threads.req.blank_thread). `repo_project?` (the agent leads a
@@ -375,7 +376,10 @@ defmodule Ontic.Agents.Presence do
   defp chat_row(agent, chats, leads, counts) do
     newest = chats[agent.id]
     session = if shown?(newest), do: newest
-    {repo?, pinned?, project} = Map.get(leads, agent.id, {false, false, nil})
+
+    {repo?, pinned?, project, project_slug} =
+      Map.get(leads, agent.id, {false, false, nil, nil})
+
     key = {:chat, agent.id}
 
     :chat
@@ -384,6 +388,7 @@ defmodule Ontic.Agents.Presence do
       children: Map.get(counts.children, key, 0),
       created_at: agent.inserted_at,
       project: project,
+      project_slug: project_slug,
       repo_project?: repo?,
       rail_pinned?: pinned?
     })
@@ -396,11 +401,11 @@ defmodule Ontic.Agents.Presence do
   # A settled thread, or one snoozed until a time still ahead, leaves the
   # lists while nothing needs the owner there: a read-time rule on the threads
   # this read already holds, so it costs no query.
-  defp shown_row(agent, {%Thread{} = thread, project}, in_threads, counts, now) do
+  defp shown_row(agent, {%Thread{} = thread, project, slug}, in_threads, counts, now) do
     row =
       agent
       |> thread_row(thread, in_threads[thread.id], counts)
-      |> Map.put(:project, project)
+      |> Map.merge(%{project: project, project_slug: slug})
 
     cond do
       Ontic.Threads.tucked?(thread, unseen(row.presence, thread, row.session), now) -> nil
@@ -746,6 +751,7 @@ defmodule Ontic.Agents.Presence do
           repo?: boolean(over(count(p.repo_key), :lead) > 0),
           pinned?: boolean(over(filter(count(p.id), p.rail_pinned), :lead) > 0),
           name: p.name,
+          slug: p.slug,
           place: over(row_number(), :oldest)
         }
 
@@ -780,7 +786,7 @@ defmodule Ontic.Agents.Presence do
         left_join: asc in subquery(agent_schedules),
         on: asc.agent_id == pl.lead_agent_id,
         select:
-          {pl.lead_agent_id, {pl.repo?, pl.pinned?, pl.name},
+          {pl.lead_agent_id, {pl.repo?, pl.pinned?, pl.name, pl.slug},
            coalesce(aw.cnt, 0) + coalesce(apw.cnt, 0) + coalesce(asc.cnt, 0)}
 
     # Pre-aggregate thread move asks and per-thread guards in one pass each so
@@ -826,7 +832,7 @@ defmodule Ontic.Agents.Presence do
         where: t.agent_id in ^ids and is_nil(t.archived_at),
         order_by: [asc: t.inserted_at, asc_nulls_last: t.title],
         select:
-          {t, p.name, coalesce(tm.cnt, 0),
+          {t, {p.name, p.slug}, coalesce(tm.cnt, 0),
            coalesce(tw.cnt, 0) + coalesce(tpw.cnt, 0) + coalesce(tsc.cnt, 0)}
 
     case run_guarded(fn -> {Repo.all(projects), Repo.all(threads)} end) do
@@ -842,8 +848,8 @@ defmodule Ontic.Agents.Presence do
         lead_meta = Map.new(rows, fn {agent_id, meta, _g} -> {agent_id, meta} end)
 
         threads =
-          Enum.group_by(open, fn {t, _, _, _} -> t.agent_id end, fn {t, name, _, _} ->
-            {t, name}
+          Enum.group_by(open, fn {t, _, _, _} -> t.agent_id end, fn {t, {name, slug}, _, _} ->
+            {t, name, slug}
           end)
 
         {lead_meta, threads, asks, Map.merge(agent_guards, thread_guards)}

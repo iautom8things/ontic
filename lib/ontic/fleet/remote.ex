@@ -403,29 +403,33 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
-  presence, harness, mark, session_id, last_active_at, waiting, down,
-  domain}`, where `peer_key` is the stable key the machine gave it
-  (`chat:<agent id>`, `thread:<thread id>` or `worker:<ticket ref>`), which
-  a thread group holds it by.
+  presence, harness, mark, session_id, last_active_at, created_at, waiting,
+  down, open, pinned, project, project_slug, domain}`, where `peer_key` is
+  the stable key the machine gave it (`chat:<agent id>`, `thread:<thread id>`
+  or `worker:<ticket ref>`), which a thread group holds it by. `open` says it belongs in the lists: a machine
+  too old to say so sends no off thread, so there an agent that is not off is
+  open.
 
   Each reads the way that machine's own rail reads it, from the same
   snapshot: an agent that runs one of the snapshot's workers shows the
   ticket's title as its `label` with the ref after it, and every page
   gives it one presence. An agent with items waiting on the owner waits
-  (`waiting` counts them), since a pending hold wins over its session's
+  (`waiting` counts them, by the session each came from, else by the name when
+  one agent alone has it), since a pending hold wins over its session's
   state; else a worker's agent takes its worker's state, so the rail and
   /workers agree; else the presence the machine sent.
   """
   @spec agents([map()]) :: [item()]
   def agents(peers \\ Store.list()) do
     for {peer, snapshot} <- with_snapshot(peers),
-        waiting = waiting_by_who(snapshot),
+        waiting = waiting_by_agent(snapshot),
         workers = workers_by_ref(snapshot),
         %{"slug" => slug} = agent <- List.wrap(snapshot["agents"]),
         is_binary(slug) do
       name = agent["name"] || slug
       worker = workers[slug]
-      n = Map.get(waiting, name, 0)
+      n = Map.get(waiting, slug, 0)
+      presence = presence(n, worker, agent["presence"])
 
       %{
         key: key(peer.name, slug),
@@ -435,11 +439,16 @@ defmodule Ontic.Fleet.Remote do
         name: name,
         label: (worker && worker["title"]) || name,
         ref: worker && slug,
-        presence: presence(n, worker, agent["presence"]),
+        presence: presence,
         harness: atom(agent["harness"], @harnesses),
-        mark: mark(agent["mark"]),
+        mark: mark(agent["mark"]) || harness_mark(agent),
         session_id: agent["session_id"],
         last_active_at: time(agent["last_active_at"]),
+        created_at: time(agent["created_at"]),
+        open: open?(agent, slug, presence, worker),
+        pinned: agent["pinned"] == true,
+        project: present(agent["project_name"]),
+        project_slug: present(agent["project_slug"]),
         waiting: n,
         down: down?(peer),
         domain: domain(peer, agent),
@@ -448,11 +457,33 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
-  defp waiting_by_who(snapshot) do
-    for %{"who" => who} <- List.wrap(snapshot["waiting"]),
-        is_binary(who),
+  # The other machine's chief of staff is its Home, so it shows here only while
+  # it works or needs them.
+  defp open?(_agent, _slug, presence, _worker) when presence in [:working, :waiting, :stuck],
+    do: true
+
+  defp open?(_agent, "chief-of-staff", _presence, _worker), do: false
+  defp open?(_agent, _slug, :off, %{} = _ended_worker), do: false
+  defp open?(%{"open" => open}, _slug, _presence, _worker), do: open == true
+  defp open?(_older, _slug, presence, _worker), do: presence != :off
+
+  # Several threads can carry one name, so an item goes to the agent whose
+  # session it came from, and by name only to an agent alone with that name.
+  defp waiting_by_agent(snapshot) do
+    agents = for %{"slug" => slug} = a <- List.wrap(snapshot["agents"]), is_binary(slug), do: a
+
+    by_session =
+      for %{"session_id" => id} = a when is_binary(id) <- agents, into: %{}, do: {id, a["slug"]}
+
+    by_name =
+      for {name, [slug]} <- Enum.group_by(agents, &(&1["name"] || &1["slug"]), & &1["slug"]),
+          into: %{},
+          do: {name, slug}
+
+    for item <- List.wrap(snapshot["waiting"]),
+        slug = by_session[item["session_id"]] || by_name[item["who"]],
         reduce: %{},
-        do: (acc -> Map.update(acc, who, 1, &(&1 + 1)))
+        do: (acc -> Map.update(acc, slug, 1, &(&1 + 1)))
   end
 
   defp workers_by_ref(snapshot),
@@ -528,12 +559,7 @@ defmodule Ontic.Fleet.Remote do
 
   # The refs of the workers whose agent has items waiting on the owner.
   defp waiting_refs(snapshot) do
-    waiting = waiting_by_who(snapshot)
-
-    for %{"slug" => slug} = agent <- List.wrap(snapshot["agents"]),
-        Map.get(waiting, agent["name"] || slug, 0) > 0,
-        into: MapSet.new(),
-        do: slug
+    snapshot |> waiting_by_agent() |> Map.keys() |> MapSet.new()
   end
 
   # A live worker whose agent waits on the owner reads waiting, as the rail
@@ -1558,6 +1584,12 @@ defmodule Ontic.Fleet.Remote do
        do: Icon.mark_for(%{shape: shape, hue: hue})
 
   defp mark(_none), do: nil
+
+  # A thread with no pick is the plain agent's, which wears its harness's mark.
+  defp harness_mark(%{"key" => "thread:" <> _, "harness" => harness}) when is_binary(harness),
+    do: :harness
+
+  defp harness_mark(_agent), do: nil
 
   defp time(text) when is_binary(text) do
     case DateTime.from_iso8601(text) do
