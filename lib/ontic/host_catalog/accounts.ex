@@ -91,17 +91,38 @@ defmodule Ontic.HostCatalog.Accounts do
     end)
   end
 
-  defp unchanged?({harness, name}, %{at: at}, now) do
+  @doc """
+  Whether the login file of `pair` changed after `account` was read, so the
+  answer may be the account before it. Reads the file's time, never the file.
+  """
+  @spec changed?({atom(), String.t()}, account(), DateTime.t()) :: boolean()
+  def changed?(pair, %{at: at}, now \\ DateTime.utc_now()) do
+    case login_time(pair) do
+      # A time ahead of the clock would ask again forever.
+      {:ok, time} -> time >= DateTime.to_unix(at) and time <= DateTime.to_unix(now)
+      _none -> false
+    end
+  end
+
+  defp unchanged?({harness, _name} = pair, account, now) do
+    case login_time(pair) do
+      {:ok, _time} -> not changed?(pair, account, now)
+      :none -> harness != :claude or DateTime.diff(now, account.at) < @no_file_s
+      :unwatched -> true
+    end
+  end
+
+  defp login_time({harness, name}) do
     with %{^harness => file} <- @login_files,
          {:ok, profile} <- Profiles.fetch(harness, name) do
       home = profile.home || Path.join(Ontic.Paths.home(), @homes[harness])
 
       case File.stat(Path.join(home, file), [:raw, time: :posix]) do
-        {:ok, %{mtime: mtime}} -> mtime < DateTime.to_unix(at)
-        {:error, _none} -> harness != :claude or DateTime.diff(now, at) < @no_file_s
+        {:ok, %{mtime: time}} -> {:ok, time}
+        {:error, _none} -> :none
       end
     else
-      _no_file_to_watch -> true
+      _no_file_to_watch -> :unwatched
     end
   end
 

@@ -1124,7 +1124,9 @@ decisions:
     Ontic.Logins matches this machine's logins with those the linked
     machines' snapshots name, by the account's key alone, and gives each the
     newest reading of its account from any machine. A login with no key keeps
-    its own numbers. A login this machine could not measure shows a linked
+    its own numbers. From the moment a login file is newer than the CLI's last
+    answer the login has no account and no numbers, and a scan starts at once
+    whatever its age. A login this machine could not measure shows a linked
     machine's reading. Numbers read before a profile changed its account are
     dropped and measured again. The snapshot's logins carry the harness,
     profile, domain, account name, key and last known numbers, only of logins

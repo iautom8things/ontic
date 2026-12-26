@@ -128,6 +128,15 @@ defmodule Ontic.HostCatalog do
   end
 
   @doc """
+  Asks for a scan at once, whatever the age of the last one: a login file changed
+  since. The accounts that did not change keep their answers.
+  """
+  @spec login_changed(GenServer.server()) :: :ok
+  def login_changed(server \\ __MODULE__) do
+    if isolated?(server), do: :ok, else: GenServer.cast(server, :login_changed)
+  end
+
+  @doc """
   Check now: starts a scan unless one is running (`:running`) or one started
   within the last 5 s (`:cooldown`).
   """
@@ -377,8 +386,10 @@ defmodule Ontic.HostCatalog do
 
     # In tests the app's own catalog never scans: a scan would read the test
     # machine's profiles into the row every sync test shares. A test that
-    # scans starts its own catalog on its own table.
-    defp isolated?(server), do: server == __MODULE__
+    # scans starts its own catalog on its own table. A throwaway Ontic runs this
+    # build with its background work on, and scans.
+    defp isolated?(server),
+      do: server == __MODULE__ and Application.get_env(:ontic, :start_background) != true
   else
     defp key(_table), do: :snapshot
     defp isolated?(_server), do: false
@@ -423,6 +434,12 @@ defmodule Ontic.HostCatalog do
   @impl GenServer
   def handle_cast(:ensure_fresh, state) do
     if state.task == nil and stale?(state) and not cooling?(state),
+      do: {:noreply, start_scan(state)},
+      else: {:noreply, state}
+  end
+
+  def handle_cast(:login_changed, state) do
+    if state.task == nil and not cooling?(state),
       do: {:noreply, start_scan(state)},
       else: {:noreply, state}
   end

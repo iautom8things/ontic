@@ -149,7 +149,9 @@ defmodule OnticWeb.RemoteUsageTest do
     if domain, do: assert(RemoteUsage.json(thread.("default"), [domain]))
     refute RemoteUsage.json(thread.("default"), [:work, :personal] -- [domain || :personal])
     refute RemoteUsage.json(thread.("default"), [])
-    refute RemoteUsage.json(thread.("broken"), [:work, :personal])
+    broken = RemoteUsage.json(thread.("broken"), [:work, :personal])
+    refute Map.has_key?(broken, "windows")
+    refute Jason.encode!(broken) =~ "token"
     refute RemoteUsage.json(thread.("missing"), [:work, :personal])
   end
 end

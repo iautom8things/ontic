@@ -494,6 +494,7 @@ defmodule OnticWeb.Peer.OperatorController do
         {:ok, conn} ->
           beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
           Process.send_after(self(), :thread_usage, @usage_ms)
+          Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.HostCatalog.topic())
           status = page["status"] && String.to_existing_atom(page["status"])
 
           queued =
@@ -536,6 +537,10 @@ defmodule OnticWeb.Peer.OperatorController do
 
       {:DOWN, ^usage, :process, _pid, _reason} when is_reference(usage) ->
         follow(conn, %{s | usage: nil})
+
+      # A scan may have found another account signed in.
+      {:host_catalog, :updated} ->
+        follow(conn, %{s | usage: usage || read_usage(conn, s.thread)})
 
       :thread_usage ->
         Process.send_after(self(), :thread_usage, @usage_ms)

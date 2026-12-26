@@ -162,14 +162,22 @@ defmodule Ontic.HostCatalog.AccountsTest do
     registry!(dir, %{"in" => %{"config_dir" => home}})
     login = Path.join(home, ".credentials.json")
     now = DateTime.utc_now()
-    before = %{{:claude, "in"} => %{signed_in?: true, name: "a", key: "a", at: now, since: nil}}
+    old = %{signed_in?: true, name: "a", key: "a", at: DateTime.add(now, -30), since: nil}
+    before = %{{:claude, "in"} => old}
     ask = fn _pair -> {:ok, true, "b", "b"} end
 
     File.write!(login, "")
     File.touch!(login, DateTime.to_unix(now) - 60)
     assert %{{:claude, "in"} => %{key: "a"}} = Accounts.read(%{claude: ["in"]}, before, ask)
 
-    File.touch!(login, DateTime.to_unix(now) + 60)
+    refute Accounts.changed?({:claude, "in"}, old)
+
+    # A time ahead of the clock is no reason to ask at every look.
+    File.touch!(login, DateTime.to_unix(now) + 600)
+    refute Accounts.changed?({:claude, "in"}, old)
+
+    File.touch!(login, DateTime.to_unix(now) - 10)
+    assert Accounts.changed?({:claude, "in"}, old)
     accounts = Accounts.read(%{claude: ["in"]}, before, ask)
     assert %{{:claude, "in"} => %{key: "b", at: at}} = accounts
 

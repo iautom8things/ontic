@@ -124,6 +124,28 @@ defmodule Ontic.LoginsTest do
     assert used(shown()["mine"]) == 23
   end
 
+  @tag spec: @spec_id
+  test "between a new sign-in and the CLI's answer a profile has no account and no numbers" do
+    root = Ontic.TestTmp.dir!("logins")
+    home = Path.join(root, "mine")
+    File.mkdir_p!(home)
+    File.mkdir_p!(Path.join(root, "claude-profiles"))
+    config = Jason.encode!(%{profiles: %{"mine" => %{"config_dir" => home}}})
+    File.write!(Path.join(root, "claude-profiles/config.json"), config)
+    Ontic.TestEnv.put(Ontic.Runtime.Profiles, root: root)
+    measured!([row("mine", 91, "2026-12-26T10:00:00Z")])
+    accounts!(%{"mine" => {"work", nil}})
+    [measured] = Ontic.Usage.windows(only: [:claude])
+
+    assert %{key: "work", usage: %{}} =
+             [measured] |> Logins.here() |> Enum.find(&(&1.profile == "mine"))
+
+    File.write!(Path.join(home, ".credentials.json"), "")
+
+    assert %{key: nil, account: nil, usage: nil} =
+             [measured] |> Logins.here() |> Enum.find(&(&1.profile == "mine"))
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread_usage"
   test "a linked thread shows its account's newest numbers, whichever machine read them" do
     alias OnticWeb.ThreadLive.RemoteUsage

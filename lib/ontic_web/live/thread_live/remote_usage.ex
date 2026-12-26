@@ -13,28 +13,27 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
   account's numbers.
   """
 
-  alias Ontic.{Logins, Usage}
+  alias Ontic.{Domains, Logins}
   alias OnticWeb.ThreadLive.Thread
 
   @harnesses [:claude, :codex, :antigravity, :grok]
   @domains [:work, :personal]
 
   @doc """
-  The numbers of `thread`'s login for a machine whose key serves
-  `domains`, or nil when that machine may not see the login or nothing
-  was measured. It may run the usage command, so call it off the stream.
+  The login `thread` runs on, with its numbers when there are any, for a
+  machine whose key serves `domains`, or nil when that machine may not see
+  it. It may run the usage command, so call it off the stream.
   """
   @spec json(Thread.t(), [:work | :personal]) :: map() | nil
   def json(%Thread{runs: %{harness: harness, profile: name}}, domains)
       when harness in @harnesses and is_binary(name) do
-    with [%{profiles: _}] = measured <- Usage.windows(only: [harness]),
-         %{usage: %{}} = login <-
-           Enum.find(Logins.here(measured), &(&1.harness == harness and &1.profile == name)),
-         true <- visible?(login.domain, domains) do
-      Logins.login_json(login)
-    else
-      _hidden_or_unread -> nil
-    end
+    login =
+      [only: [harness]]
+      |> Logins.measure()
+      |> Logins.here(Domains.snapshot(nil))
+      |> Enum.find(&(&1.harness == harness and &1.profile == name))
+
+    if login && visible?(login.domain, domains), do: Logins.login_json(login)
   end
 
   def json(_thread, _domains), do: nil

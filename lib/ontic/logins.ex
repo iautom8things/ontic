@@ -11,6 +11,7 @@ defmodule Ontic.Logins do
 
   alias Ontic.{Domains, HostCatalog, Instances, Usage}
   alias Ontic.Fleet.Store
+  alias Ontic.HostCatalog.Accounts
 
   @harnesses [:claude, :codex, :antigravity, :grok]
   @states [:ok, :inactive, :blocked, :error]
@@ -41,7 +42,7 @@ defmodule Ontic.Logins do
   """
   @spec windows(keyword()) :: [map()]
   def windows(opts \\ []) do
-    measured = opts |> Usage.windows() |> measure_again(opts)
+    measured = measure(opts)
     here = here(measured)
     all = here ++ linked()
 
@@ -60,8 +61,17 @@ defmodule Ontic.Logins do
     end
   end
 
-  # Numbers read before a profile changed its account are the old account's,
-  # and agent-usage may hold them for 15 minutes.
+  @doc """
+  `Ontic.Usage.windows/1` once every login's account is known. Numbers read before
+  a profile changed its account are the old account's, and agent-usage may hold
+  them for 15 minutes, so those are measured again. Only for a task.
+  """
+  @spec measure(keyword()) :: [map()]
+  def measure(opts \\ []) do
+    await_accounts()
+    opts |> Usage.windows() |> measure_again(opts)
+  end
+
   defp measure_again(measured, opts) do
     old =
       for %{harness: harness, profiles: profiles} <- measured,
@@ -77,9 +87,39 @@ defmodule Ontic.Logins do
   end
 
   defp before_account?(%{harness: harness, profile: name, fetched_at: read_at}) do
-    case HostCatalog.account(HostCatalog.snapshot(), harness, name) do
+    case account(HostCatalog.snapshot(), {harness, name}) do
+      %{changed?: true} -> true
       %{since: %DateTime{} = since} -> read_at == nil or DateTime.before?(read_at, since)
       _never_changed -> false
+    end
+  end
+
+  # Between a new sign-in and the CLI's answer nobody knows whose numbers a
+  # profile has, so it has no account and no numbers.
+  defp account(host, {harness, name} = pair) do
+    case HostCatalog.account(host, harness, name) do
+      nil ->
+        %{}
+
+      account ->
+        if Accounts.changed?(pair, account) do
+          HostCatalog.login_changed()
+          %{changed?: true}
+        else
+          account
+        end
+    end
+  end
+
+  # Waits until each changed login's CLI has said who signed in.
+  defp await_accounts(ms \\ 10_000) do
+    host = HostCatalog.snapshot()
+
+    if ms > 0 and Enum.any?(Map.keys(host.accounts), &(account(host, &1)[:changed?] == true)) do
+      Process.sleep(200)
+      await_accounts(ms - 200)
+    else
+      :ok
     end
   end
 
@@ -164,7 +204,7 @@ defmodule Ontic.Logins do
     listed = for {harness, names} <- host.profiles, name <- names, do: {harness, name}
 
     for {harness, name} = pair <- Enum.uniq(listed ++ Map.keys(read)) do
-      account = HostCatalog.account(host, harness, name) || %{}
+      account = account(host, pair)
 
       %{
         machine: machine,
