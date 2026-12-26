@@ -273,19 +273,18 @@ defmodule OnticWeb.ShellComponentsTest do
   end
 
   @tag spec: ["ontic.web.shell.req.live_fields", "ontic.web.shell.req.rail"]
-  test "a live row says its model, Run free, why it is stuck, what it asks and its PR" do
+  test "a live row says Run free, why it is stuck, what it asks and its PR" do
     assigns = %{
-      working: live_row(:working, model: "Astra", run_free?: true, say_working?: true),
-      stuck: live_row(:stuck, why: "quota ran out", model: "Opus"),
+      working: live_row(:working, run_free?: true, say_working?: true),
+      stuck: live_row(:stuck, why: "quota ran out"),
       waiting:
         live_row(:waiting,
           count: 1,
-          model: "Neon",
           run_free?: true,
           project: "Cedar",
           ask: %{kind: "Tool hold", text: "git push origin main"}
         ),
-      worker: live_row(:working, ref: "app-o92", pr: 361, model: "Opus", say_working?: true),
+      worker: live_row(:working, ref: "app-o92", pr: 361, say_working?: true),
       held: live_row(:waiting, count: 1, pr: 358, ask: %{kind: "Asks", text: "to use Edit"})
     }
 
@@ -307,29 +306,61 @@ defmodule OnticWeb.ShellComponentsTest do
 
     text = fn selector -> html |> LazyHTML.query(selector) |> LazyHTML.text() |> String.trim() end
 
-    assert text.("#working [data-model]") == "Astra"
     assert has?(html, "#working [data-run-free]", "Run free")
 
     assert text.("#stuck [data-word]") == "Stuck"
     assert text.("#stuck [data-why]") == ", quota ran out"
 
-    # What it asks takes the word's and the time's place, and the rest
-    # waits for a wider rail.
-    assert text.("#waiting [data-ask]") == "Tool hold git push origin main"
+    # The kind of ask takes the word's and the time's place. The rest is for
+    # hover and screen readers.
+    assert text.("#waiting [data-ask] [aria-hidden]") == "Tool hold"
+    assert text.("#waiting [data-ask] .sr-only") == "Tool hold git push origin main"
+    assert has?(html, "#waiting [data-ask][title='Tool hold git push origin main']")
+    assert text.("#held [data-ask] [aria-hidden]") == "Question"
     assert "sr-only" in classes(html, "#waiting [data-word]")
     refute has?(html, "#waiting [data-stamp]")
     assert "@max-sm:hidden" in classes(html, "#waiting [data-run-free]")
-    refute has?(html, "#waiting [data-model]")
     refute has?(html, "#waiting [data-project]")
-    refute "@max-sm:hidden" in classes(html, "#working [data-run-free]")
 
-    # A PR takes the line first: beside it the model waits for a wider
-    # rail, and on a row that asks, so does the PR.
     assert text.("#worker [data-pr]") == "PR #361"
-    assert "@max-sm:hidden" in part.("worker", "data-model")
     refute "@max-sm:hidden" in part.("worker", "data-pr")
-    refute "@max-sm:hidden" in part.("working", "data-model")
-    assert "@max-sm:hidden" in part.("held", "data-pr")
+    assert text.("#held [data-pr]") == "PR #358"
+  end
+
+  @tag spec: ["ontic.web.shell.req.harness_column", "ontic.web.shell.req.worker_count"]
+  test "a row keeps its model and effort on the harness mark and counts its workers with an icon" do
+    assigns = %{
+      full:
+        live_row(:working, harness: :claude, runs: "Claude Opus 5.5 · High", delegated_count: 1),
+      compact: live_row(:idle, harness: :codex, delegated_count: 2, helper_count: 1),
+      plain: live_row(:idle, harness: nil),
+      worker: live_row(:working, ref: "app-8v3-526639e3-19aa-4bcd-8eef-0123456789ab")
+    }
+
+    html =
+      doc(~H"""
+      <ShellComponents.thread_row id="full" row={@full} link={[navigate: "/chat/a"]} size={32} />
+      <ShellComponents.thread_row id="compact" row={@compact} link={[navigate: "/chat/b"]} size={32} />
+      <ShellComponents.thread_row id="worker" row={@worker} link={[navigate: "/chat/d"]} size={32} />
+      <ShellComponents.thread_row id="plain" row={@plain} link={[navigate: "/chat/c"]} size={32} />
+      """)
+
+    slot = "[data-harness-slot][role=img]"
+    assert has?(html, ~s(#full #{slot}[data-tip="Claude Opus 5.5 · High"]))
+    assert has?(html, ~s(#full #{slot}[aria-label="Claude Opus 5.5 · High"]))
+    refute html |> LazyHTML.query("#full") |> LazyHTML.text() =~ "Opus"
+
+    # With no model known the mark still names its harness.
+    assert has?(html, ~s(#compact #{slot}[data-tip="Codex"]))
+    refute has?(html, "#plain [data-tip]")
+
+    assert has?(html, ~s(#full > [data-delegated][aria-label="1 active worker"]), "1")
+    assert has?(html, ~s(#compact > [data-delegated][data-tip="2 active workers, 1 helper"]), "3")
+    refute has?(html, "[data-meta] [data-delegated]")
+
+    # A ref drops the UUID it ends in, which the title keeps for hover.
+    assert html |> LazyHTML.query("#worker") |> LazyHTML.text() =~ ~r/app-8v3\s/
+    assert has?(html, "#worker [data-name] [title^='app-8v3-526639e3']")
   end
 
   @tag spec: "ontic.web.shell.req.page_frame"

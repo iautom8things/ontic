@@ -7,7 +7,8 @@ defmodule OnticWeb.Rail do
   (`OnticWeb.MachineStrip`) stay above the list.
 
   Each thread row is #thread-row-<slug> (ontic.web.threads.req.thread_lists).
-  A thread's live helpers follow its row, indented, each #thread-row-<helper
+  Under All a thread's live helpers follow its row, and in the Inbox they
+  count on it (`roll_up/3`): indented, each #thread-row-<helper
   id> with the parent's mark at 24 px and its own presence ring, so a
   helper the owner's agent asked for shows where they look, and leaves with
   its session (ontic.web.shell.req.helper_rows). Each helper row draws its
@@ -22,8 +23,9 @@ defmodule OnticWeb.Rail do
   serves every thread from one socket; on any other page they navigate.
 
   The sections come in attention order (ontic.web.shell.req.attention_flow):
-  Needs you, unread replies last, then Running in a native `<details>` the
-  browser keeps, then Recent. Chats and workers share them. The Inbox
+  Needs you, unread replies last, then Running in a native `<details>` that
+  starts folded and the browser keeps, then Recent. Chats and workers share
+  them. The Inbox
   leaves out what `Ontic.Agents.Presence.recency/2` calls old
   (ontic.web.shell.req.inbox), and `put_away/1` keeps that and the settled
   and snoozed threads behind counted folds (ontic.web.shell.req.put_away). The open thread's row
@@ -263,9 +265,6 @@ defmodule OnticWeb.Rail do
   end
 
   @impl Phoenix.LiveComponent
-  def update(%{activity: {id, word}}, socket),
-    do: {:ok, update(socket, :threads, &Shell.update_activity(&1, id, word))}
-
   def update(%{focus: focus}, socket),
     do: {:ok, socket |> assign(:focus, focus) |> put_peer_activity() |> seed_usage_rings()}
 
@@ -925,6 +924,7 @@ defmodule OnticWeb.Rail do
     assigns =
       assign(assigns,
         list: list,
+        home: home(assigns, open),
         machines: machines,
         picked: picked,
         here: here_tag(machines),
@@ -1133,13 +1133,13 @@ defmodule OnticWeb.Rail do
           <.thread_row
             id="nav-home"
             pinned
-            row={home_row(Nav.place(:home).label, @chief, @waiting, Shell.chief_tokens(@threads))}
+            row={@home}
             link={thread_row_link(@nav_active, Nav.place(:home).path)}
             active={@nav_active == :home}
             size={32}
           />
           <.helper_rows
-            helpers={Map.get(@threads, "home", [])}
+            helpers={@home.helpers}
             link={&thread_row_link(@nav_active, &1)}
             open={open_thread(@nav_active)}
           />
@@ -1156,10 +1156,14 @@ defmodule OnticWeb.Rail do
             />
           </section>
 
-          <%!-- Running folds. The browser keeps the fold: LiveView leaves its
-               open attribute alone. --%>
+          <%!-- What works stays out of the way: Running starts folded. --%>
           <section :if={@list.working} id="rail-working" aria-label={@list.working.label}>
-            <.fold_section id="rail-working" label={@list.working.label} count={@list.working.count}>
+            <.fold_section
+              id="rail-working"
+              label={@list.working.label}
+              count={@list.working.count}
+              remember="ontic:running"
+            >
               <.section_rows
                 entries={@list.working.entries}
                 peers={@list.working.peers}
@@ -1414,19 +1418,31 @@ defmodule OnticWeb.Rail do
   attr :id, :string, required: true
   attr :label, :string, required: true
   attr :count, :integer, default: nil
+
+  attr :remember, :string,
+    default: nil,
+    doc: "starts folded, and this browser keeps that it was opened under this key"
+
   slot :inner_block, required: true
 
-  # A section whose heading folds it: its name keeps every heading's left
-  # edge, and the count stays in sight while it is folded.
-  defp fold_section(assigns) do
+  @doc """
+  A section whose heading folds it: its name keeps every heading's left edge,
+  and the count stays in sight while it is folded. The browser keeps the fold:
+  LiveView leaves its open attribute alone. One that starts folded still shows
+  the open thread's row (`.o-fold-current` in app.css). The rail and /threads
+  draw Running with it.
+  """
+  def fold_section(assigns) do
     ~H"""
     <details
       id={@id <> "-fold"}
-      open
+      open={is_nil(@remember)}
       phx-mounted={JS.ignore_attributes(["open"])}
-      class="group/section"
+      phx-hook={@remember && "OnticWeb.Rail.Fold"}
+      data-remember={@remember}
+      class={["group/section", @remember && "o-fold-current"]}
     >
-      <summary class="mt-3.5 mb-1 flex min-h-6 cursor-pointer list-none items-center gap-1.5 rounded-md pr-1 pl-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
+      <summary class="mt-3.5 mb-1 flex min-h-6 max-desk:min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 rounded-md pr-1 pl-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
         <span class="min-w-0 truncate text-meta leading-meta font-semibold text-graphite">
           {@label}
         </span>
@@ -1438,6 +1454,20 @@ defmodule OnticWeb.Rail do
       </summary>
       {render_slot(@inner_block)}
     </details>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Fold">
+      export default {
+        mounted() {
+          const key = this.el.dataset.remember
+          try { this.el.open = localStorage.getItem(key) === "open" } catch (_) {}
+          this.el.addEventListener("toggle", () => {
+            try {
+              if (this.el.open) localStorage.setItem(key, "open")
+              else localStorage.removeItem(key)
+            } catch (_) {}
+          })
+        },
+      }
+    </script>
     """
   end
 
@@ -1584,14 +1614,14 @@ defmodule OnticWeb.Rail do
 
   @doc """
   A fold of workers on one compact line (ontic.web.shell.req.thread_groups):
-  a chevron in the mark slot, `label` where a row's name starts, and how
-  many of them work. A waiting or stuck worker never
+  a chevron in the mark slot, a person and their `count` where a row's name
+  starts, and how many of them work, the words on hover. A waiting or stuck worker never
   folds, so the line carries no orange or red. It starts
   folded and opens on click to show its rows. The browser keeps the fold:
   LiveView leaves its open attribute alone.
   """
   attr :id, :string, required: true
-  attr :label, :string, required: true
+  attr :count, :integer, required: true
   attr :working, :integer, default: 0
   attr :size, :integer, default: 32, doc: "its rows' mark size, so the label starts on their edge"
   slot :inner_block, required: true
@@ -1617,16 +1647,23 @@ defmodule OnticWeb.Rail do
             class="size-3.5 -rotate-90 transition-transform duration-(--o-dur-quick) group-open/fold:rotate-0"
           />
         </span>
-        <span class="min-w-0 flex-1 truncate text-body-sm leading-meta text-ink-2" data-fold-label>
-          {@label}
+        <span class="flex min-w-0 flex-1" data-fold-label>
+          <span
+            class="flex items-center gap-1 text-body-sm leading-meta text-ink-2 tabular-nums"
+            title={"#{@count} workers"}
+          >
+            <.icon name="hero-users-micro" class="size-3.5 text-icon" />
+            <span>{@count}<span class="sr-only"> workers</span></span>
+          </span>
         </span>
         <span
           :if={@working > 0}
           id={@id <> "-working"}
           class="flex shrink-0 items-center gap-1.5 tabular-nums"
+          title={"#{@working} working"}
         >
           <i aria-hidden="true" class="size-1.75 rounded-round bg-live"></i>
-          <span>{@working}<span class="@max-sm:sr-only"> working</span></span>
+          <span>{@working}<span class="sr-only"> working</span></span>
         </span>
       </summary>
       {render_slot(@inner_block)}
@@ -1949,14 +1986,58 @@ defmodule OnticWeb.Rail do
         recent?: inbox? and not fixed?
       )
 
+    rolled = &roll_up_entries(&1, opts[:view], open)
+    running = if inbox?, do: :running, else: :all
+
     %{
       key: key,
-      needs: section("needs-you", shown, peers, fixed?),
-      days: days,
+      needs: "needs-you" |> section(shown, peers, fixed?) |> rolled.(),
+      days: Enum.map(days, rolled),
       more: more,
-      working: section("working", shown, peers, fixed?),
-      aside: %{entries: aside, peers: stale}
+      working: "working" |> section(shown, peers, fixed?) |> roll_up_entries(running, open),
+      aside: rolled.(%{entries: aside, peers: stale})
     }
+  end
+
+  defp roll_up_entries(nil, _view, _open), do: nil
+
+  defp roll_up_entries(%{entries: entries} = section, view, open) do
+    entries =
+      Enum.map(entries, fn
+        {:row, row} ->
+          {:row, roll_up(row, view, open)}
+
+        {:group, group} ->
+          {:group, %{group | members: Enum.map(group.members, &roll_up(&1, view, open))}}
+      end)
+
+    %{section | entries: entries}
+  end
+
+  @doc """
+  A row whose live helpers count on it (`helper_count`) instead of drawing
+  under it, so the inbox never moves as they come and go
+  (ontic.web.shell.req.helper_rows). The open helper keeps its row. Running
+  starts folded, so there (`:running`) every helper counts and keeps its row for
+  whoever opens it. Under `:all` they only draw.
+  """
+  @spec roll_up(map(), :inbox | :running | :all, String.t() | nil) :: map()
+  def roll_up(row, :all, _open), do: row
+
+  def roll_up(row, view, open) do
+    helpers = row[:helpers] || []
+    {shown, rolled} = Enum.split_with(helpers, &(&1.slug == open))
+    shown = if view == :running, do: helpers, else: shown
+
+    row =
+      if rolled == [],
+        do: row,
+        else: Map.merge(row, %{helpers: shown, helper_count: length(rolled)})
+
+    case row do
+      %{threads: threads} -> %{row | threads: Enum.map(threads, &roll_up(&1, view, open))}
+      _alone -> row
+    end
   end
 
   # Under a machine picked in the strip, only its rows and the open thread's.
@@ -2495,7 +2576,7 @@ defmodule OnticWeb.Rail do
         <div :if={@folded != []} class="o-group-member before:h-5!">
           <.worker_fold
             id={@id <> "-workers"}
-            label={"#{length(@folded)} workers"}
+            count={length(@folded)}
             working={@working}
             size={@size}
           >
@@ -2737,9 +2818,10 @@ defmodule OnticWeb.Rail do
 
   @doc """
   A live helper under its parent's row, #thread-row-<helper id>: the
-  parent's mark with the helper's ring, its title, what it runs, and its presence word
-  for screen readers, since the ring and the group say it at a glance. The
-  rail and /threads draw it.
+  parent's mark with the helper's ring, its title, or what it runs when it has
+  none, and its presence word for screen readers, since the ring and the group
+  say it at a glance. Its harness mark says what it runs on hover. The rail and
+  /threads draw it.
   """
   attr :row, :map, required: true
   attr :link, :list, required: true
@@ -2761,15 +2843,10 @@ defmodule OnticWeb.Rail do
       class="pl-8 max-desk:min-h-(--o-hit)"
     >
       <.agent_mark mark={@row.mark} size={24} presence={@ring} />
-      <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span class="truncate" data-name>{@row[:title] || @row.label}</span>
-        <span :if={@row[:title]} class="truncate text-meta text-graphite" data-meta>
-          {@row.label}
-        </span>
-      </span>
+      <span class="min-w-0 flex-1 truncate" data-name>{@row[:title] || @row.label}</span>
       <span class="sr-only" data-word>{Ontic.Agents.Presence.word(@row.presence)}</span>
       <.badge :if={@count > 0} id={"thread-row-" <> @row.slug <> "-count"}>{@count}</.badge>
-      <.harness_slot harness={@row[:harness]} />
+      <.harness_slot harness={@row[:harness]} runs={ShellComponents.harness_tip(@row)} />
     </.nav_row>
     """
   end
@@ -2838,7 +2915,7 @@ defmodule OnticWeb.Rail do
             <span class="truncate" data-name>{row.label}</span>
             <ShellComponents.row_meta
               row={Map.put_new_lazy(row, :sub, fn -> Presence.word(row.presence) end)}
-              clock_id={"thread-row-" <> row.slug <> "-elapsed"}
+              bare={row.presence == :working}
               quiet?={row.presence in [:idle, :off]}
               class="text-caption leading-caption"
             />
@@ -2848,7 +2925,8 @@ defmodule OnticWeb.Rail do
           <.badge :if={(row[:count] || 0) > 0} id={"thread-row-" <> row.slug <> "-count"}>
             {row.count}
           </.badge>
-          <.harness_slot harness={row[:harness]} />
+          <ShellComponents.worker_mark row={row} />
+          <.harness_slot harness={row[:harness]} runs={ShellComponents.harness_tip(row)} />
         </.nav_row>
         <RailTriage.actions
           row={row}
@@ -2963,7 +3041,15 @@ defmodule OnticWeb.Rail do
         {@waiting}
       </.badge>
       <span class="flex shrink-0 items-center gap-0.5" data-harnesses>
-        <.harness_mark :for={member <- @council.members} harness={member.harness} />
+        <span
+          :for={member <- @council.members}
+          class="relative flex"
+          data-tip={ShellComponents.harness_tip(member)}
+          role="img"
+          aria-label={ShellComponents.harness_tip(member)}
+        >
+          <.harness_mark harness={member.harness} />
+        </span>
       </span>
       <span class="sr-only" data-word>
         {length(@council.members)} agents, {Ontic.Agents.Presence.word(@council.presence)}
@@ -3018,6 +3104,13 @@ defmodule OnticWeb.Rail do
       count: waiting,
       tokens: tokens
     }
+  end
+
+  defp home(assigns, open) do
+    Nav.place(:home).label
+    |> home_row(assigns.chief, assigns.waiting, Shell.chief_tokens(assigns.threads))
+    |> Map.put(:helpers, Map.get(assigns.threads, "home", []))
+    |> roll_up(assigns.view, open)
   end
 
   defp home_subtitle(nil), do: nil

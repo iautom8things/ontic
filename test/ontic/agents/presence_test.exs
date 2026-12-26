@@ -223,7 +223,7 @@ defmodule Ontic.Agents.PresenceTest do
   end
 
   @tag spec: "ontic.web.shell.req.live_fields"
-  test "a live row carries its model, Run free, why it is stuck, what it asks and its PR, and a quiet row none" do
+  test "a live row carries Run free, why it is stuck, what it asks and its PR, a quiet row none, and each what it runs" do
     s = ToolsHelpers.seed!()
 
     asking =
@@ -231,6 +231,7 @@ defmodule Ontic.Agents.PresenceTest do
         kind: :worker,
         ticket_ref: "bw-ask",
         model: "gpt-6.3-astra",
+        effort: :high,
         mode: :run_free
       })
 
@@ -256,7 +257,12 @@ defmodule Ontic.Agents.PresenceTest do
       end_reason: :quota
     })
 
-    ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-idle", status: :idle})
+    ToolsHelpers.session!(s.worker, %{
+      kind: :worker,
+      ticket_ref: "bw-idle",
+      model: "gemini-4-neon",
+      status: :idle
+    })
 
     rows =
       for {_key, rows} <- OnticWeb.Live.Shell.threads(),
@@ -265,16 +271,17 @@ defmodule Ontic.Agents.PresenceTest do
           do: {row.slug, row}
 
     assert %{
-             model: "Astra",
+             runs: "GPT-6.3 Astra · High",
              run_free?: true,
              pr: 361,
              ask: %{kind: "Tool hold", text: "mix test"}
            } = rows["bw-ask"]
 
-    assert %{model: "Opus", why: "quota ran out"} = rows["bw-gone"]
+    assert %{runs: "Claude Opus 5.5", why: "quota ran out"} = rows["bw-gone"]
     refute Map.has_key?(rows["bw-gone"], :ask)
 
-    for key <- ~w(model run_free? why ask pr)a, do: refute(Map.has_key?(rows["bw-idle"], key))
+    assert rows["bw-idle"].runs == "Gemini 4 Neon"
+    for key <- ~w(run_free? why ask pr)a, do: refute(Map.has_key?(rows["bw-idle"], key))
   end
 
   defp worker_row!(ref, attrs) do

@@ -2820,7 +2820,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 .o-chart-table :is(th, td):last-child { text-align: end; }
 
 /* A thread row's one-click actions (OnticWeb.RailTriage.actions/1), beside its
-   link. On the desk they take the place of the row's time and marks while the
+   link. On the desk they take the place of the row's quiet marks while the
    pointer is on the row, the keyboard is in it or its Snooze menu is open. The
    link makes room for them, so nothing floats over the name. Holding Cmd shows
    the jump hints instead. */
@@ -2835,9 +2835,15 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 }
 
 @media (width >= 47.5625rem) {
+  /* Left of the harness column, and of the worker count when a row has one. */
   .o-row-actions {
+    inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-1));
     opacity: 0;
     pointer-events: none;
+  }
+
+  .o-triage-row:has(> a > [data-delegated]) > .o-row-actions {
+    inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-1_5) + var(--o-sp-7) + var(--o-sp-1));
   }
 
   html:not([data-cmd-held="true"]) .o-triage-row:is(:hover, :has(:focus-visible), :has(> .o-row-actions [aria-expanded="true"])) {
@@ -2847,12 +2853,50 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
     }
 
     &:has(> .o-row-actions) > a {
-      padding-inline-end: calc(var(--o-sp-8) + var(--o-sp-1));
       &:not([aria-current="page"]) { background-color: var(--o-hover); }
-      & > :not([data-mark], [data-mark-slot], [data-row-main], [data-name]) { display: none; }
+      & > :not([data-mark], [data-mark-slot], [data-row-main], [data-name], [data-delegated], [data-harness-slot]) { display: none; }
+      &:not(:has(> [data-delegated])) > [data-harness-slot],
+      & > [data-delegated] { margin-inline-start: var(--o-sp-6); }
     }
 
-    &:has(> .o-row-actions[data-count="2"]) > a { padding-inline-end: calc(var(--o-sp-8) * 2 + var(--o-sp-1)); }
+    &:has(> .o-row-actions[data-count="2"]) > a {
+      &:not(:has(> [data-delegated])) > [data-harness-slot],
+      & > [data-delegated] { margin-inline-start: calc(var(--o-sp-8) + var(--o-sp-5)); }
+    }
+  }
+}
+
+/* A fold that starts closed (Rail.fold_section/1) still shows the open
+   thread's row, as a folded thread group does. */
+.o-fold-current:not([open]) {
+  &::details-content { content-visibility: visible; }
+  & .o-triage-row:not(:has(> [aria-current="page"])),
+  & a[data-thread-row]:not([aria-current="page"]) { display: none; }
+}
+
+/* What an icon says on hover (data-tip), at its left so neither the list's edge
+   nor a neighboring row clips it. A mark with a tip sits still while its row's
+   actions show, so the pointer that came for the tip never lands on a button. */
+@media (hover: hover) {
+  html:not([data-cmd-held="true"]) [data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute;
+    inset-inline-end: calc(100% + var(--o-sp-1));
+    top: 50%;
+    transform: translateY(-50%);
+    padding: var(--o-sp-1) var(--o-sp-2);
+    border: 1px solid var(--o-line);
+    border-radius: var(--o-radius-sm);
+    background: var(--o-raised);
+    box-shadow: var(--o-shadow-pop);
+    color: var(--o-ink);
+    font-family: var(--o-font-sans);
+    font-size: var(--o-fs-caption);
+    line-height: var(--o-lh-caption);
+    font-weight: var(--o-weight-medium);
+    white-space: nowrap;
+    pointer-events: none;
+    @apply layer-sticky;
   }
 }
 

@@ -142,7 +142,6 @@ defmodule OnticWeb.ShellCacheTest do
     assert ShellCache.fetch(:k, fn -> :v2 end, table: table, now_ms: 101) == :v1
 
     # Ephemeral heartbeats must NOT invalidate the cache.
-    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:rail_activity, "sess-1", "Reading file"})
     Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:workers, :activity, "bw-123"})
     state = :sys.get_state(pid)
     assert state.invalidations == 0

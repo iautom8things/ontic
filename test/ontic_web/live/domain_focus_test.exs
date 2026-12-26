@@ -228,43 +228,32 @@ defmodule OnticWeb.DomainFocusTest do
   end
 
   @tag spec: ["ontic.web.shell.req.domain_focus", "ontic.web.shell.req.live_fields"]
-  test "Personal hides a standalone Work thread and its live filename", ctx do
+  test "Personal hides a standalone Work thread that runs", ctx do
     {:ok, thread} =
       Threads.create_standalone(%{harness: :claude, profile: "work"}, by: :owner)
 
-    session =
-      ToolsHelpers.session!(Agents.get(thread.agent_id), %{
-        thread_id: thread.id,
-        harness: thread.harness,
-        profile: thread.profile,
-        domain: :work
-      })
+    ToolsHelpers.session!(Agents.get(thread.agent_id), %{
+      thread_id: thread.id,
+      harness: thread.harness,
+      profile: thread.profile,
+      domain: :work
+    })
 
     {:ok, list, _} = live(ctx.conn, ~p"/threads")
     render_async(list)
     {:ok, rail, _} = live(ctx.conn, ~p"/")
     home_link = "#your-agents a[href='/chat/#{thread.id}']"
     row = "#thread-row-" <> thread.id
-    activity = {:rail_activity, session.id, "Reading payroll.csv"}
 
     pick(list, :work, [rail])
     assert has_element?(rail, home_link)
 
-    for view <- [list, rail] do
-      send(view.pid, activity)
-      render(view)
-      assert has_element?(view, row <> " [data-current-activity]", "payroll.csv")
-    end
+    for view <- [list, rail], do: assert(has_element?(view, row <> "[data-presence=working]"))
 
     pick(list, :personal, [rail])
     refute has_element?(rail, home_link)
 
-    for view <- [list, rail] do
-      send(view.pid, activity)
-      render(view)
-      refute has_element?(view, row)
-      refute has_element?(view, "[data-current-activity]", "payroll.csv")
-    end
+    for view <- [list, rail], do: refute(has_element?(view, row))
   end
 
   defp item!(summary, %{project: project, pm: pm}, session_id \\ nil) do

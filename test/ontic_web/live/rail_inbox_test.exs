@@ -133,6 +133,26 @@ defmodule OnticWeb.RailInboxTest do
       assert Enum.sort(slugs(recent)) == Enum.sort(["b", {:pair, ["d", "a"]}])
     end
 
+    @tag spec: ["ontic.web.shell.req.helper_rows", "ontic.web.shell.req.worker_count"]
+    test "helpers count on their thread's row, and draw under Running, under All or when open" do
+      helpers = [%{slug: "h1"}, %{slug: "h2"}]
+      nested = row("t", :working, helpers: helpers)
+      pm = row("pm", :working, helpers: helpers, threads: [nested])
+
+      drawn = fn view, open ->
+        pm = Rail.roll_up(pm, view, open)
+        for r <- [pm | pm.threads], do: {Enum.map(r.helpers, & &1.slug), r[:helper_count]}
+      end
+
+      assert drawn.(:inbox, nil) == [{[], 2}, {[], 2}]
+      assert drawn.(:inbox, "h2") == [{["h2"], 1}, {["h2"], 1}]
+      assert drawn.(:all, nil) == [{["h1", "h2"], nil}, {["h1", "h2"], nil}]
+
+      # Running starts folded, so its rows count and wait there.
+      %{working: %{entries: [{:row, row}]}} = list(%{"working" => [pm]})
+      assert {length(row.helpers), row.helper_count} == {2, 2}
+    end
+
     @tag spec: "ontic.web.shell.req.machine_strip"
     test "a picked machine keeps its own rows and the open thread's" do
       sections = %{"quiet" => [row("here", :off), row("open", :off)]}

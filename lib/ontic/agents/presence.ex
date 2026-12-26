@@ -55,7 +55,6 @@ defmodule Ontic.Agents.Presence do
           optional(:blank?) => boolean(),
           optional(:project) => String.t() | nil,
           optional(:standalone_profile) => Ontic.Domains.profile(),
-          optional(:turn_start) => DateTime.t() | nil,
           optional(:pr) => pos_integer(),
           optional(:checks) => :pending | :success | :failure,
           optional(:delegated_workers) => [map()],
@@ -475,11 +474,10 @@ defmodule Ontic.Agents.Presence do
     do: %{last_active_at: owner.inserted_at, finished_at: nil, unread?: false}
 
   defp active(%Session{} = session, _owner, activity) do
-    {last, finished, started} = Map.get(activity, session.id, {nil, nil, nil})
+    {last, finished} = Map.get(activity, session.id, {nil, nil})
 
     %{
       last_active_at: last || session.inserted_at,
-      turn_start: started,
       finished_at: finished,
       unread?: session.unread_mark_at != nil or unread?(finished, session.last_visit_at)
     }
@@ -490,7 +488,7 @@ defmodule Ontic.Agents.Presence do
   defp unread?(finished, visit), do: DateTime.compare(finished, visit) == :gt
 
   # Per session: its newest turn's end or, for a turn still running, its
-  # start, its newest turn's end and the open turn's start. One statement for every session.
+  # start, and its newest turn's end. One statement for every session.
   defp activity([]), do: %{}
 
   defp activity(ids) do
@@ -501,8 +499,7 @@ defmodule Ontic.Agents.Presence do
         select:
           {t.session_id,
            {type(max(coalesce(t.ended_at, t.started_at)), :utc_datetime_usec),
-            type(max(t.ended_at), :utc_datetime_usec),
-            type(filter(max(t.started_at), is_nil(t.ended_at)), :utc_datetime_usec)}}
+            type(max(t.ended_at), :utc_datetime_usec)}}
     )
     |> Map.new()
   end
@@ -645,6 +642,8 @@ defmodule Ontic.Agents.Presence do
 
   It reads a row of `threads/1` or of `OnticWeb.Live.Shell.threads/0`. A
   row with project threads under it is as recent as the most recent of them.
+  `rail_pinned?` keeps nothing here: every project starts pinned to the rail,
+  so it says where the project is listed and not that its PM is worth a look.
   Options: `:now`, `:hours` and `:open`, the open thread's slug.
   """
   @spec recency(map(), keyword()) :: :inbox | :older | :stale_stuck
@@ -676,8 +675,8 @@ defmodule Ontic.Agents.Presence do
   end
 
   defp kept?(row, open) do
-    row.slug in ["chief-of-staff", open] or row[:pinned?] == true or row[:rail_pinned?] == true or
-      row[:unread?] == true or (row[:helpers] || []) != [] or (row[:delegated_count] || 0) > 0
+    row.slug in ["chief-of-staff", open] or row[:pinned?] == true or row[:unread?] == true or
+      (row[:helpers] || []) != [] or (row[:delegated_count] || 0) > 0
   end
 
   defp before?(%DateTime{} = at, cutoff), do: DateTime.compare(at, cutoff) == :lt
@@ -1106,6 +1105,7 @@ defmodule Ontic.Agents.Presence do
           title: helper.title,
           label: Ontic.Helpers.label(helper),
           harness: helper.harness,
+          runs: Ontic.Harness.Models.with_effort(helper.model, helper.effort),
           presence: of(helper),
           answering: Ontic.Helpers.answering?(helper.id),
           started_at: helper.started_at,

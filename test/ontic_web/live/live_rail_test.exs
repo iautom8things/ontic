@@ -98,42 +98,23 @@ defmodule OnticWeb.LiveRailTest do
   # The read the page has armed: its token and its timer.
   defp armed(view), do: :sys.get_state(view.pid).socket.private[:ontic_threads]
 
-  @tag spec: "ontic.web.shell.req.live_fields"
-  test "activity reaches both lists without SQL and the clock leaves with the turn", %{conn: conn} do
+  @tag spec: ["ontic.web.shell.req.live_fields", "ontic.web.shell.req.attention_flow"]
+  test "a working row holds still under a folded Running in both lists", %{conn: conn} do
     s = ToolsHelpers.seed!()
-    session = ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-clock"})
-    start = Repo.get_by!(Ontic.Sessions.Turn, session_id: session.id).started_at
-    row = "#thread-row-bw-clock"
+    ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-calm"})
+    row = "#thread-row-bw-calm"
 
-    for route <- [~p"/threads", ~p"/projects"] do
+    for {route, prefix} <- [{~p"/threads", "threads"}, {~p"/projects", "rail"}] do
       {:ok, view, _} = live(conn, route)
       render_async(view)
 
-      assert has_element?(
-               view,
-               row <> " [data-elapsed] time[data-since='#{DateTime.to_iso8601(start)}']"
-             )
-
-      assert has_element?(view, row <> " [data-current-activity]", "Thinking")
-
-      assert queries(view, fn -> send(view.pid, {:rail_activity, session.id, "Reading"}) end) ==
-               %{}
-
-      assert has_element?(view, row <> " [data-current-activity]", "Reading")
-      assert armed(view) == nil
+      fold = "##{prefix}-working details[data-remember='ontic:running']"
+      assert has_element?(view, fold <> " summary", "Running")
+      assert has_element?(view, fold <> " " <> row <> " [data-word].sr-only", "Working")
+      refute has_element?(view, fold <> "[open]")
+      refute has_element?(view, row <> " time")
+      refute has_element?(view, row <> " [data-stamp]")
     end
-
-    {:ok, view, _} = live(conn, ~p"/threads")
-    render_async(view)
-    Repo.update_all(from(x in Session, where: x.id == ^session.id), set: [status: :idle])
-    Presence.announce(session)
-    {token, _} = armed(view)
-    send(view.pid, {:shell_threads, token})
-    _ = render(view)
-    view |> element("#threads-older-toggle") |> render_click()
-    assert has_element?(view, row <> "[data-presence=idle]")
-    refute has_element?(view, row <> " [data-elapsed]")
-    refute has_element?(view, row <> " [data-current-activity]")
   end
 
   describe "a thread's row follows its session" do

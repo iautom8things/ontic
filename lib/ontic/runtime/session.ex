@@ -225,9 +225,6 @@ defmodule Ontic.Runtime.Session do
     register_test_owner(args[:test_callers], args.session.id)
     register_mcpd_session(args)
 
-    if args.session.kind in [:chat, :worker],
-      do: Registry.register(@registry, {:activity, args.session.id}, [])
-
     launch = args.launch
     module = Ontic.Harness.module(launch.harness)
 
@@ -293,44 +290,6 @@ defmodule Ontic.Runtime.Session do
     if function_exported?(module, key, 0),
       do: Keyword.put_new(opts, key, apply(module, key, [])),
       else: opts
-  end
-
-  @doc "The oldest visible tool still running, without its arguments or output."
-  @spec activity(String.t()) :: String.t()
-  def activity(id) do
-    case Registry.lookup(@registry, {:activity, id}) do
-      [{_, calls}] -> activity_word(calls)
-      [] -> activity_word([])
-    end
-  end
-
-  defp activity_word([{_, word} | _]), do: word
-  defp activity_word([]), do: Ontic.Activity.live_text([]).text
-
-  defp track_activity(
-         id,
-         {:event, %{event: {:tool_started, %{call_id: key, call: %{plumbing?: false} = call}}}}
-       ) do
-    word = if call[:file], do: call.running <> " " <> call.file, else: call.running
-    update_activity(id, &(&1 ++ [{key, word}]))
-  end
-
-  defp track_activity(id, {:event, %{event: {:tool_updated, %{call_id: key, status: status}}}})
-       when status in [:completed, :failed], do: update_activity(id, &List.keydelete(&1, key, 0))
-
-  defp track_activity(id, {:event, %{event: {event, _}}})
-       when event in [:turn_started, :turn_done, :turn_failed],
-       do: update_activity(id, fn _ -> [] end)
-
-  defp track_activity(_, _), do: :ok
-
-  defp update_activity(id, update) do
-    {current, previous} = Registry.update_value(@registry, {:activity, id}, update)
-    word = activity_word(current)
-
-    if word != activity_word(previous) do
-      Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:rail_activity, id, word})
-    end
   end
 
   defp register_mcpd_session(%{key: {:worker, _}, session: session, launch: launch}) do
@@ -1493,13 +1452,11 @@ defmodule Ontic.Runtime.Session do
   end
 
   defp effect({:broadcast, {:event, stamped} = payload}, s) do
-    if s.session.kind in [:chat, :worker], do: track_activity(s.session.id, payload)
     Phoenix.PubSub.broadcast(Ontic.PubSub, topic(s.session.id), {:session, s.session.id, payload})
     %{s | recent_events: record_recent_event(s.recent_events, stamped)}
   end
 
   defp effect({:broadcast, payload}, s) do
-    if s.session.kind in [:chat, :worker], do: track_activity(s.session.id, payload)
     Phoenix.PubSub.broadcast(Ontic.PubSub, topic(s.session.id), {:session, s.session.id, payload})
     s
   end

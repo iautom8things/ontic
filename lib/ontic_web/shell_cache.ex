@@ -287,9 +287,8 @@ defmodule OnticWeb.ShellCache do
      }}
   end
 
-  # High-frequency ephemeral activity updates do not mutate DB shell snapshots.
+  # A worker's activity beat does not change a DB shell snapshot.
   @impl GenServer
-  def handle_info({:rail_activity, _id, _word}, state), do: {:noreply, state}
   def handle_info({:workers, :activity, _ref}, state), do: {:noreply, state}
 
   def handle_info(:flush_invalidation, state) do

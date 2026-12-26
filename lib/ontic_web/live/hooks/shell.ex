@@ -661,16 +661,6 @@ defmodule OnticWeb.Live.Shell do
     end
   end
 
-  defp handle_info({:rail_activity, id, word}, socket) do
-    if Map.has_key?(socket.assigns, :threads) do
-      socket = Phoenix.Component.update(socket, :threads, &update_activity(&1, id, word))
-      if socket.view == ThreadsLive, do: {:cont, socket}, else: {:halt, socket}
-    else
-      Phoenix.LiveView.send_update(OnticWeb.Rail, id: "rail", activity: {id, word})
-      {:halt, socket}
-    end
-  end
-
   defp handle_info({:rail_checks, {:worker, ref}}, socket) do
     rows = socket.private[:ontic_live_workers] || live_workers(socket.assigns.threads)
 
@@ -1424,19 +1414,6 @@ defmodule OnticWeb.Live.Shell do
         do: {ref, domain}
   end
 
-  @doc "Update just the running session, including a chat nested under its PM."
-  @spec update_activity(map(), String.t(), String.t()) :: map()
-  def update_activity(groups, id, word) do
-    Map.new(groups, fn {group, rows} -> {group, activity_rows(rows, id, word)} end)
-  end
-
-  defp activity_rows(rows, id, word) do
-    Enum.map(rows, fn row ->
-      row = if row[:activity_id] == id, do: %{row | activity: word}, else: row
-      if row[:threads], do: %{row | threads: activity_rows(row.threads, id, word)}, else: row
-    end)
-  end
-
   defp hold_thread_activity(%{assigns: %{thread_activity: held}} = socket, rows),
     do: assign(socket, :thread_activity, OnticWeb.Rail.hold_activity(rows, held))
 
@@ -1645,13 +1622,11 @@ defmodule OnticWeb.Live.Shell do
           optional(:pm) => String.t() | nil,
           optional(:thread_id) => String.t() | nil,
           optional(:threads) => [map()],
-          optional(:model) => String.t(),
+          optional(:runs) => String.t(),
           optional(:run_free?) => true,
           optional(:why) => String.t(),
           optional(:ask) => %{kind: String.t(), text: String.t()},
-          optional(:activity_id) => String.t(),
-          optional(:activity) => String.t(),
-          optional(:turn_start) => DateTime.t(),
+          optional(:helper_count) => pos_integer(),
           optional(:checks) => :pending | :success | :failure,
           optional(:pr) => pos_integer(),
           slug: String.t(),
@@ -1803,8 +1778,19 @@ defmodule OnticWeb.Live.Shell do
     |> put_tokens(thread[:tokens])
     |> put_guard(thread)
     |> put_delegated(thread, workers_by_project)
+    |> put_runs(thread[:session])
     |> put_live(thread)
   end
+
+  # What the harness mark says on hover: the session's model and effort.
+  defp put_runs(row, %{model: model, effort: effort}) do
+    case Ontic.Harness.Models.with_effort(model, effort) do
+      nil -> row
+      runs -> Map.put(row, :runs, runs)
+    end
+  end
+
+  defp put_runs(row, _no_session), do: row
 
   defp put_guard(row, thread) do
     count = Map.get(thread, :guard_count) || 0
@@ -1835,15 +1821,13 @@ defmodule OnticWeb.Live.Shell do
   defp put_delegated(row, _thread, _workers_by_project), do: row
 
   # What a live row says beyond its presence, each only when set, so a
-  # quiet row grows by nothing: its session's model and Run free, why a
+  # quiet row grows by nothing: its session's Run free, why a
   # stuck one ended, what a waiting one asks and a worker's PR checks.
-  # Take activity from the running session before the rail anchors the row's time.
   defp put_live(row, %{presence: presence} = thread)
        when presence in [:working, :waiting, :stuck] do
     session = thread[:session]
 
     [
-      model: session && session.model && Ontic.Harness.Models.short(session.model),
       run_free?: session && session.mode == :run_free,
       why: presence == :stuck && session && Presence.why(session.end_reason),
       ended_at: presence == :stuck && session && session.ended_at,
@@ -1854,23 +1838,9 @@ defmodule OnticWeb.Live.Shell do
     ]
     |> Enum.filter(fn {_key, value} -> value not in [nil, false] end)
     |> Enum.into(row)
-    |> put_activity(thread)
   end
 
   defp put_live(row, _thread), do: row
-
-  defp put_activity(%{presence: :working} = row, %{
-         session: %{status: :running, id: id},
-         turn_start: %DateTime{} = start
-       }) do
-    Map.merge(row, %{
-      activity_id: id,
-      activity: Ontic.Runtime.Session.activity(id),
-      turn_start: start
-    })
-  end
-
-  defp put_activity(row, _thread), do: row
 
   # The project a row belongs to, left out when its own name already says it.
   defp put_project(row, %{project: name}) when is_binary(name) and name != row.label,
@@ -1906,6 +1876,7 @@ defmodule OnticWeb.Live.Shell do
         mark: thread.mark,
         presence: helper.presence,
         harness: helper.harness,
+        runs: helper[:runs],
         count: helper[:waiting] || 0,
         council: helper[:council]
       }
