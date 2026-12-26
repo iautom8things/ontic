@@ -157,7 +157,7 @@ defmodule Ontic.Projects.BoardLinks do
 
   defp explicit_paths(_project), do: []
 
-  defp detected_paths(%Project{slug: slug} = project) do
+  defp detected_paths(%Project{} = project) do
     workdir = if absolute?(project.workdir), do: [Path.expand(project.workdir)], else: []
 
     repo =
@@ -166,8 +166,11 @@ defmodule Ontic.Projects.BoardLinks do
         nil -> []
       end
 
+    # The config file may still name the slug the project had first.
+    names = [project.slug, Project.folder(project)]
+
     configured =
-      for {path, opts} <- Tickets.board_options(), opts[:project] == slug, do: Path.expand(path)
+      for {path, opts} <- Tickets.board_options(), opts[:project] in names, do: Path.expand(path)
 
     workdir ++ repo ++ configured
   end

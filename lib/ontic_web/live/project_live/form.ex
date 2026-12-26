@@ -5,9 +5,7 @@ defmodule OnticWeb.ProjectLive.Form do
   One schemaless changeset over Name, Short name, Description, Kind,
   Domain, Lead agent, Inside, Working folder and Takes over from. A
   description saved here is the owner's, so Ontic's own model never rewrites
-  it (ontic.house.req.sources). On edit, Short name and Takes
-  over from are read only: the form keeps the project's values whatever the
-  params say. Its submit is ready once there is something to save, and
+  it (ontic.house.req.sources). Its submit is ready once there is something to save, and
   never while the domain rule refuses the pair of the Personal domain and a
   lead on a work profile, or the Work domain and a working folder that
   holds a personal repo.
@@ -38,7 +36,6 @@ defmodule OnticWeb.ProjectLive.Form do
   }
   @fields Map.keys(@types)
   @new_pm "__new_pm__"
-  @read_only_on_edit [:slug, :handover_from]
 
   @doc "The form's values for a project, or the empty create form."
   @spec values(Project.t() | nil) :: map()
@@ -89,9 +86,6 @@ defmodule OnticWeb.ProjectLive.Form do
   @spec changeset(Project.t() | nil, map(), keyword()) :: Ecto.Changeset.t()
   def changeset(project, params, opts \\ []) do
     initial = values(project)
-
-    params =
-      if project, do: Map.drop(params, Enum.map(@read_only_on_edit, &to_string/1)), else: params
 
     params = if project, do: params, else: Map.delete(params, "allow_work_profiles")
     params = new_pm(params, project)
@@ -201,6 +195,8 @@ defmodule OnticWeb.ProjectLive.Form do
 
     for field <- [
           :name,
+          :slug,
+          :handover_from,
           :description,
           :kind,
           :domain,
@@ -236,8 +232,9 @@ defmodule OnticWeb.ProjectLive.Form do
 
   defp attr(field, value) when field in [:kind, :domain], do: String.to_existing_atom(value)
 
-  defp attr(field, "") when field in [:lead_agent_id, :parent_id, :workdir, :description],
-    do: nil
+  defp attr(field, "")
+       when field in [:lead_agent_id, :parent_id, :workdir, :description, :handover_from],
+       do: nil
 
   defp attr(_field, value), do: value
 end

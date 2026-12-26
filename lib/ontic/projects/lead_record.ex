@@ -374,7 +374,10 @@ defmodule Ontic.Projects.LeadRecord do
 
   defp handover_file(project, record),
     do:
-      Path.join(Paths.shared_dir(project.slug), "handover-#{String.slice(record.move, 0, 8)}.md")
+      Path.join(
+        Paths.shared_dir(Project.folder(project)),
+        "handover-#{String.slice(record.move, 0, 8)}.md"
+      )
 
   ## Small things
 

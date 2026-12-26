@@ -19,7 +19,7 @@ defmodule OnticWeb.ProjectLive do
   ?source= list a filter instead, and the unreviewed filter offers Confirm
   these N. ?fact= opens the fact panel, inline on the desktop and as a sheet
   on the phone, with Confirm, Correct and Override, each with an Undo toast.
-  Upload takes transcripts. The page subscribes to its project's topic, so
+  Upload takes any file. The page subscribes to its project's topic, so
   a fact change committed anywhere re-renders it (ontic.web.project.req.live_updates).
 
   Every write goes through Ontic.Projects, Ontic.Ontology, Ontic.Handover,
@@ -185,7 +185,6 @@ defmodule OnticWeb.ProjectLive do
            |> assign(
              project: project,
              lead: lead_agent,
-             refused: [],
              loading?: true,
              stats: %{},
              board: nil,
@@ -219,11 +218,9 @@ defmodule OnticWeb.ProjectLive do
            |> put_private(:project_pin_refs, nil)
            |> detach_hook(:shell, :handle_params)
            |> assign(current_path: ~p"/projects/#{project.slug}")
-           # The mime library knows no type for .vtt, so the type check is
-           # Ontic.Uploads.accepted?/1 in validate-upload, before any byte moves.
            |> allow_upload(
              :transcript,
-             [accept: :any, max_entries: 10, auto_upload: true, progress: &handle_progress/3] ++
+             [accept: :any, max_entries: 1_000, auto_upload: true, progress: &handle_progress/3] ++
                OnticWeb.UploadWriter.opts()
            )}
         else
@@ -232,7 +229,6 @@ defmodule OnticWeb.ProjectLive do
            |> assign(
              project: project,
              lead: lead(project),
-             refused: [],
              loading?: true,
              stats: %{}
            )
@@ -265,7 +261,7 @@ defmodule OnticWeb.ProjectLive do
            |> assign(current_path: ~p"/projects/#{project.slug}")
            |> allow_upload(
              :transcript,
-             [accept: :any, max_entries: 10, auto_upload: true, progress: &handle_progress/3] ++
+             [accept: :any, max_entries: 1_000, auto_upload: true, progress: &handle_progress/3] ++
                OnticWeb.UploadWriter.opts()
            )}
         end
@@ -2448,23 +2444,7 @@ defmodule OnticWeb.ProjectLive do
     save_project_autonomy(socket, project, next)
   end
 
-  def handle_event("validate-upload", _params, socket) do
-    refused =
-      for entry <- socket.assigns.uploads.transcript.entries,
-          not Uploads.accepted?(entry.client_name),
-          do: entry
-
-    socket =
-      Enum.reduce(refused, socket, fn entry, socket ->
-        socket
-        |> cancel_upload(:transcript, entry.ref)
-        |> update(:refused, &(&1 ++ [entry.client_name]))
-      end)
-
-    {:noreply, socket}
-  end
-
-  def handle_event("clear-refused", _params, socket), do: {:noreply, assign(socket, refused: [])}
+  def handle_event("validate-upload", _params, socket), do: {:noreply, socket}
 
   def handle_event("cancel-upload", %{"ref" => ref}, socket),
     do: {:noreply, cancel_upload(socket, :transcript, ref)}
@@ -3321,17 +3301,7 @@ defmodule OnticWeb.ProjectLive do
   defp repo_message(_error), do: message(:failed)
 
   defp handle_progress(:transcript, entry, socket) do
-    cond do
-      entry.done? and not Uploads.accepted?(entry.client_name) ->
-        consume_uploaded_entry(socket, entry, fn _meta -> {:ok, :refused} end)
-        {:noreply, update(socket, :refused, &(&1 ++ [entry.client_name]))}
-
-      entry.done? ->
-        store(socket, entry)
-
-      true ->
-        {:noreply, socket}
-    end
+    if entry.done?, do: store(socket, entry), else: {:noreply, socket}
   end
 
   defp store(socket, entry) do
@@ -3344,7 +3314,7 @@ defmodule OnticWeb.ProjectLive do
 
     case result do
       {:ok, %{upload: upload}} ->
-        {:noreply, socket |> put_flash(:info, "Uploaded #{upload.name}.") |> load_show()}
+        {:noreply, socket |> put_flash(:info, uploaded(upload)) |> load_show()}
 
       {:error, :enospc} ->
         {:noreply,
@@ -3358,6 +3328,13 @@ defmodule OnticWeb.ProjectLive do
         {:noreply,
          put_flash(socket, :error, "Could not save #{entry.client_name}. Upload it again.")}
     end
+  end
+
+  defp uploaded(upload) do
+    if Ontic.Sources.readable?(upload.path),
+      do: "Uploaded #{upload.name}.",
+      else:
+        "Uploaded #{upload.name}. Ontic can't read this kind of file, so it finds no facts in it."
   end
 
   ## Writes
@@ -3381,11 +3358,11 @@ defmodule OnticWeb.ProjectLive do
   end
 
   defp save(socket, project, changeset) do
-    case Projects.update(:owner, project, Form.changes(project, changeset)) do
-      {:ok, project} ->
-        {:noreply,
-         socket |> put_flash(:info, "Saved.") |> push_navigate(to: "/projects/" <> project.slug)}
-
+    with {:ok, project} <- Projects.update(:owner, project, Form.changes(project, changeset)),
+         {:ok, _items} <- Handover.open_items(:owner, project) do
+      {:noreply,
+       socket |> put_flash(:info, "Saved.") |> push_navigate(to: "/projects/" <> project.slug)}
+    else
       {:error, %Ecto.Changeset{} = error} ->
         {:noreply, refuse_form(socket, changeset, error)}
 
@@ -3550,9 +3527,6 @@ defmodule OnticWeb.ProjectLive do
   defp message(:changed_since),
     do:
       "Undo did nothing because the fact changed again after that. Its History shows the newer change."
-
-  defp message(:open_conflict),
-    do: "This fact is in conflict. Keep one, keep both or combine them first."
 
   defp message(:resolved), do: "That conflict is already resolved. Nothing changed."
   defp message(:blank), do: "Write the combined value first, or Cancel."
@@ -3916,10 +3890,10 @@ defmodule OnticWeb.ProjectLive do
             id="project-slug"
             label="Short name"
             autocomplete="off"
-            readonly={not is_nil(@project)}
           />
-          <p :if={is_nil(@project)} class="-mt-1 mb-2 text-meta text-graphite">
-            The project's address is /projects/{@form[:slug].value || "short-name"}. You can't change it later.
+          <p class="-mt-1 mb-2 text-meta text-graphite">
+            The project's address is /projects/{@form[:slug].value || "short-name"}.{if @project,
+              do: " A new one breaks old links. Files stay where they are."}
           </p>
           <.input
             field={@form[:description]}
@@ -4004,15 +3978,10 @@ defmodule OnticWeb.ProjectLive do
             id="project-handover"
             label="Takes over from"
             placeholder="An old fleet agent, such as triage-chief"
-            readonly={not is_nil(@project)}
             autocomplete="off"
           />
           <p class="-mt-1 mb-2 text-meta text-graphite">
-            {if(@project,
-              do: "Set when the project was created. It adds the Handover tab.",
-              else:
-                "Adds a Handover tab for moving this agent's work into Ontic. You can't change it later."
-            )}
+            Adds a Handover tab for moving this agent's work into Ontic.
           </p>
           <p :if={@form_error} id="form-error" role="alert" class="text-body-sm text-stuck-ink">
             {@form_error}
@@ -4144,7 +4113,7 @@ defmodule OnticWeb.ProjectLive do
           error={@lead_error}
           moving={@lead_moving?}
         />
-        <.upload_list upload={@uploads.transcript} refused={@refused} />
+        <.upload_list upload={@uploads.transcript} />
         <.project_threads
           :if={@lead && @tab == "overview" && not @loading?}
           lead={@lead}

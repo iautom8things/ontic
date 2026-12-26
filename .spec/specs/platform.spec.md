@@ -255,8 +255,8 @@ decisions:
     current link under ~/.local/lib/ontic, the archive, uploads, project
     workdirs and backups under ~/.local/state/ontic, keys and passwords under
     ~/.config/ontic, and logs under ~/Library/Logs/ontic. Each root tied to a
-    project (archive, uploads, workdir) includes the project's slug as a path
-    segment, so two projects never share a directory.
+    project (archive, uploads, workdir) includes the project's folder name as a path
+    segment (its first slug, or a numbered one when that is taken), so two projects never share a directory.
   priority: must
   stability: evolving
 - id: ontic.platform.test_roots_in_tmp

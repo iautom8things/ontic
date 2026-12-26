@@ -884,10 +884,10 @@ defmodule OnticWeb.FactComponents do
 
   @doc "Whether Override applies: a standing fact an agent changed after the owner confirmed it."
   @spec override?(map()) :: boolean()
-  def override?(%{fact: fact, conflict: conflict}),
+  def override?(%{fact: fact}),
     do:
       fact.agent_changed and fact.review == :unreviewed and is_nil(fact.retired_at) and
-        fact.status != :replaced and is_nil(conflict)
+        fact.status != :replaced
 
   @doc """
   The toast a fact action raises, with Undo on the safe tokens. A page

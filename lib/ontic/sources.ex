@@ -653,8 +653,12 @@ defmodule Ontic.Sources do
   # Uploads and artifact paths, the vault's among them, so through
   # Ontic.Ops.Disk: a read macOS holds or refuses answers with why, not a
   # hang or a missing file.
+  @doc "Whether `read/3` gives an agent the file's text: a PDF, an image and a .docx have none it reads."
+  @spec readable?(Path.t()) :: boolean()
+  def readable?(path), do: match?({:ok, _text}, read_file(path))
+
   defp read_file(path) do
-    if Path.extname(path) == ".docx",
+    if String.downcase(Path.extname(path)) == ".docx",
       do: {:error, "sources.read cannot read .docx files yet."},
       else: read_regular(path)
   end
@@ -676,10 +680,21 @@ defmodule Ontic.Sources do
   end
 
   # A longer file gives its start, whole characters only, and that there is more.
-  defp read_result({:ok, text}, _path, size) when size > byte_size(text),
-    do: {:ok, {whole_characters(text), true}}
+  defp read_result({:ok, bytes}, path, size) do
+    more? = size > byte_size(bytes)
+    text = if more?, do: whole_characters(bytes), else: bytes
 
-  defp read_result({:ok, text}, _path, _size), do: {:ok, text}
+    cond do
+      not String.valid?(text) or String.contains?(text, <<0>>) ->
+        {:error, "#{Path.basename(path)} is not a text file, so Ontic cannot read it."}
+
+      more? ->
+        {:ok, {text, true}}
+
+      true ->
+        {:ok, text}
+    end
+  end
 
   defp read_result({:error, why}, path, _size),
     do: {:error, "Could not read #{path}: #{Disk.format_error(why)}."}

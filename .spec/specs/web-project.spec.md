@@ -78,7 +78,7 @@ decisions:
   statement: "/projects lists every project as a row #project-row-<slug> that links to /projects/<slug>, in two groups. Projects holds the pinned projects and every project that tracks no repo. Repos holds the unpinned repo projects, then the local repos Ontic.Repos.Catalog found that no project tracks (#repo-row-<key>), most recently active first, at most 15 until 'Show all N repos'. A row with no lead agent reads its domain and kind, or its domain and 'repo', then 'no lead agent yet' ('Work unit, no lead agent yet.'). The lead agents of the listed projects load in one query. A filter strip narrows both groups by text over name, short name, repo key and folder (a size sm field, 16 px on the phone) and by domain (a segmented All, Work, Personal), with 'Clear filters' while either is set. An untracked repo's row patches to /projects?repo=<key>, which opens a read-only sheet with its folder, repo key, domain tag, bw board status and the facts already held about its repo node, and writes no row. The sheet offers two bordered buttons: 'Chat with <Name> PM' tracks the repo (Ontic.Repos.ensure_project/3), makes its PM (Ontic.Projects.Lead.ensure/3) and opens /chat/<pm-slug> with no session started; 'Track as project' tracks it and opens /projects/<slug>. On the desktop each repo row also offers a bordered Chat; on the phone a row stays one tap target. The connected list asks the catalog to refresh when it is older than 30 seconds, follows 'repos:catalog' and offers Refresh. A folder the catalog could not finish reading shows a failure (OnticWeb.ProjectComponents.repo_scan_failure/1) with Retry and Diagnose, and the repos it did read stay listed. /projects always renders #new-project, linking to /projects/new. With no projects and no local repos it reads 'No projects yet.'; when the list query fails it shows one line and a Retry control and no project rows."
 - id: ontic.web.project.req.project_form
   priority: must
-  statement: "/projects/new and /projects/:slug/edit render one form with Name, Short name, Kind (Unit, Initiative, Program), Domain (Work, Personal), Lead agent, Part of, Working folder and Takes over from. Its submit (Create project or Save changes) stays disabled until the form has something to save: a name and a short name on create, a changed field on edit. A save writes through Ontic.Projects as the owner and lands on /projects/<slug>. A short name another project holds is refused on the form and writes nothing. On personal project edits the owner can switch Allow work profiles on or off and save the choice in the ledger. On edit, Short name and Takes over from are read only, and no save changes a project's short name."
+  statement: "/projects/new and /projects/:slug/edit render one form with Name, Short name, Kind (Unit, Initiative, Program), Domain (Work, Personal), Lead agent, Part of, Working folder and Takes over from. Its submit (Create project or Save changes) stays disabled until the form has something to save: a name and a short name on create, a changed field on edit. A save writes through Ontic.Projects as the owner and lands on /projects/<slug>. A short name another project holds is refused on the form and writes nothing. On personal project edits the owner can switch Allow work profiles on or off and save the choice in the ledger. On edit, a new short name moves no file: `projects.folder` keeps the name of the project's folders below the state, archive and uploads roots (`Ontic.Projects.Project.folder/1`), and a later project that takes the old short name gets a folder name of its own. Takes over from can be set, changed or cleared at any time."
 - id: ontic.web.project.req.form_domain_refusal
   priority: must
   statement: "Unless the owner allows work profiles on this project, when the project form pairs the Personal domain with a lead agent that runs on a work-domain profile, it shows 'Work profiles never run personal projects.' followed by the lead's name, harness and profile and what to change, and the submit stays disabled. A submit forced past the disabled control writes nothing, and the project keeps its domain and its lead."
@@ -132,7 +132,7 @@ decisions:
   statement: "A citation chip for a [[f-...]] marker reads its source's label, such as 'bw-7q2 comments', and opens the fact panel. Inside the pilot PM conversation the chip patches the scoped reader in place. It renders dashed while the fact is unreviewed and solid once it is confirmed or corrected. For a corrected fact it reads 'Changed to <current value>'; for a retracted fact it reads 'Retracted: <label>' struck; for a replaced fact it renders struck; for a fact with a gone source it carries the source-gone mark. For a ref that no fact holds it reads 'Unknown fact' with the ref muted after it, as a quiet graphite chip behind a slashed glyph, never in the stuck tint, and opens no panel. A chip is 24 px tall and sits in its line of text with its label truncating inside the column; a caller may give it its own label and kind glyph (\"Zuri Marlow: Owns REM-4127\" under a run that wrote the fact). On the phone a ring under each chip that takes no layout space makes its hit area at least 44 px tall."
 - id: ontic.web.project.req.uploads
   priority: must
-  statement: "Upload on the project page accepts .vtt, .txt and .docx files of any size. Each accepted file is stored by Ontic.Uploads.store/4 under the project's uploads directory from Ontic.Paths, gets one uploads row holding its sha256 and byte size, and gets exactly one source of kind upload that points at the stored file. A file of another type is refused inline with its reason and leaves no file, row or source. An upload that fails partway, as on a full disk, leaves none either and says why. While files upload, each shows its own progress."
+  statement: "Upload on the project page accepts any file of any size. Each file is stored by Ontic.Uploads.store/4 under the project's uploads directory from Ontic.Paths, gets one uploads row holding its sha256 and byte size, and gets exactly one source of kind upload that points at the stored file. The toast says when Ontic cannot read the file (`Ontic.Sources.readable?/1`: not UTF-8 text, or a .docx), so it finds no facts in it. An upload that fails partway, as on a full disk, leaves no file, row or source and says why. While files upload, each shows its own progress."
 - id: ontic.web.project.req.upload_retention
   priority: must
   statement: "After a successful nightly backup, Ontic removes regular files under project upload directories whose modification time is more than seven days old and whose filename UUID has no uploads row or whose name has no upload UUID. A row protects the file even if the filesystem normalizes its Unicode name. The sweep skips symlinks and leaves the separate attachments store untouched."
@@ -279,9 +279,9 @@ decisions:
   given:
     - "/projects/triage/edit for Support triage with handover_from triage-chief"
   when:
-    - "the form renders, the owner changes Name to 'Support triage desk', and a forged submit also sends short name triage-desk"
+    - "the form renders, and the owner changes Short name to triage-desk and saves"
   then:
-    - "Short name and Takes over from render read only, with 'Set when the project was created. It adds the Handover tab.' beside Takes over from; Save changes was disabled until the name changed; after the save the project is named Support triage desk and its slug is still triage"
+    - "Save changes was disabled until the short name changed; after the save the page is /projects/triage-desk, and the shared folder, the uploads and the archive are the ones the project had before"
 - id: ontic.web.project.scn.domain_refusal_on_edit
   covers:
     - ontic.web.project.req.form_domain_refusal
@@ -502,7 +502,7 @@ decisions:
   then:
     - "each file shows its own progress, then lands under the uploads directory for triage as <uuid>-teams-2026-11-18.vtt and <uuid>-notes.docx"
     - "each has one uploads row whose sha256 and size match the stored bytes, and exactly one source of kind upload pointing at it"
-- id: ontic.web.project.scn.upload_refuses
+- id: ontic.web.project.scn.upload_unreadable
   covers:
     - ontic.web.project.req.uploads
   given:
@@ -510,7 +510,7 @@ decisions:
   when:
     - "the owner picks deck.pdf (1 MB) and allhands.vtt (21 MB)"
   then:
-    - "both are refused inline, deck.pdf for its type and allhands.vtt for its size, and the uploads directory, the uploads table and the sources table gain nothing"
+    - "both are stored, and the toast for deck.pdf says that Ontic cannot read this kind of file"
 - id: ontic.web.project.scn.upload_retention
   covers:
     - ontic.web.project.req.upload_retention

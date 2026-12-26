@@ -716,7 +716,15 @@ defmodule OnticWeb.ThreadLive do
         socket.assigns.live_action != :home and not rejoining?
 
     socket = socket |> cancel_history_task() |> leave()
-    thread = if connected?(socket) or socket.assigns.live_action != :home, do: Thread.load(slug)
+    home? = socket.assigns.live_action == :home
+    thread = if connected?(socket) or not home?, do: Thread.load(slug)
+
+    # Home with its chief of staff archived is the list of what waits alone.
+    {thread, archived_chief} =
+      case thread do
+        %Thread{agent: %{archived_at: %DateTime{}} = chief} when home? -> {nil, chief}
+        _open -> {thread, nil}
+      end
 
     socket =
       socket
@@ -735,6 +743,7 @@ defmodule OnticWeb.ThreadLive do
       |> assign(
         slug: slug,
         thread: thread,
+        archived_chief: archived_chief,
         context_autonomy:
           if(thread, do: Autonomy.effective(thread.project, thread.version), else: %{}),
         diff_available: OnticWeb.DiffDrawer.available?(thread),
@@ -5875,6 +5884,16 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("archive_thread", _params, socket), do: {:noreply, socket}
 
+  def handle_event("restore_chief", _params, %{assigns: %{archived_chief: %{} = chief}} = socket) do
+    case Ontic.Agents.unarchive(@actor, chief) do
+      {:ok, _chief} ->
+        {:noreply, push_navigate(socket, to: ~p"/")}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "That didn't restore. Try again.")}
+    end
+  end
+
   def handle_event("unarchive_thread", %{"id" => id}, socket) do
     case Threads.get(id) do
       %ThreadRecord{} = record ->
@@ -10749,6 +10768,18 @@ defmodule OnticWeb.ThreadLive do
                 agents_limit={@home_agents_limit}
                 waiting={@waiting}
               />
+              <.empty_state
+                :if={@live_action == :home && assigns[:archived_chief]}
+                id="home-archived"
+                icon="hero-archive-box"
+              >
+                {@archived_chief.name} is archived. What waits on you still shows here.
+                <:action>
+                  <.button id="restore-chief" type="button" phx-click="restore_chief">
+                    Restore {@archived_chief.name}
+                  </.button>
+                </:action>
+              </.empty_state>
               <ThreadTrustComponents.thread_health_banners
                 :if={@thread}
                 mcp={@mcp}

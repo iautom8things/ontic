@@ -36,9 +36,6 @@ defmodule Ontic.Agents do
   @type result :: %{agent: Agent.t(), version: Version.t(), item: Pending.Item.t() | nil}
 
   @protected_slugs ~w(
-    chief-of-staff
-    diagnose
-    plain
     worker
     worker-template
     helper
@@ -486,20 +483,18 @@ defmodule Ontic.Agents do
 
   ## Settle and Snooze on a canonical chat (ontic.runtime.session.req.chat_settle_snooze)
 
-  # The chief's chat is Home, and plain has no chat of its own.
-  @never_tucked ~w(chief-of-staff plain)
-
-  @doc "Whether the agent has a canonical chat that can leave the lists."
+  @doc "Whether the agent has a canonical chat that can leave the lists. Plain has none, only threads."
   @spec tuckable?(Agent.t()) :: boolean()
-  def tuckable?(%Agent{kind: :chat, archived_at: nil, slug: slug}), do: slug not in @never_tucked
+  def tuckable?(%Agent{kind: :chat, archived_at: nil, slug: slug}), do: slug != "plain"
   def tuckable?(_agent), do: false
 
   @doc """
   Settles the agent's canonical chat, as `Ontic.Threads.settle/1` does a
   thread: its row leaves the lists until a message, a finished turn or a hold
   brings it back (`stir/1`). It ends no session and cancels no watch. A chat
-  already settled keeps its first time and writes nothing. The chief of staff
-  answers `{:error, :not_tuckable}`, here and in the three calls below.
+  already settled keeps its first time and writes nothing. An agent with no
+  such chat (`tuckable?/1`) answers `{:error, :not_tuckable}`, here and in
+  the three calls below.
   """
   @spec settle(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
   def settle(%Agent{} = agent, actor \\ :owner) do

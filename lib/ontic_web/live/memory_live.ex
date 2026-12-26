@@ -1659,9 +1659,6 @@ defmodule OnticWeb.MemoryLive do
   defp refused(socket, {:error, :changed_since}),
     do: put_flash(socket, :error, "Undo did nothing because the item changed after that.")
 
-  defp refused(socket, {:error, :open_conflict}),
-    do: put_flash(socket, :error, "Resolve the open conflict on this fact first.")
-
   defp refused(socket, {:error, :nothing_to_override}),
     do: put_flash(socket, :error, "There is no earlier value to put back.")
 

@@ -324,18 +324,27 @@ defmodule Ontic.Threads do
   chat agent (ontic.runtime.session.req.plain_thread), which belongs to no
   project and offers to move the thread into one; else the chief of staff
   where the home seed set made one, else the oldest chat agent with no
-  project, else Diagnose, which every seed set makes. Nil with no chat
-  agent at all.
+  project, else Diagnose, which every seed set makes. An archived agent is
+  passed over, unless all of them are: then the plain one answers, so New
+  thread always works. Nil with no chat agent at all.
   """
   @spec default_agent() :: Agent.t() | nil
   def default_agent do
-    Agents.get(@plain) || Agents.get("chief-of-staff") ||
+    active(@plain) || active("chief-of-staff") ||
       Repo.one(
         from a in Agent,
-          where: a.kind == :chat and is_nil(a.project_id) and a.slug not in ["diagnose", @plain],
+          where: a.kind == :chat and is_nil(a.project_id) and is_nil(a.archived_at),
+          where: a.slug not in ["diagnose", @plain],
           order_by: [asc: a.inserted_at],
           limit: 1
-      ) || Agents.get("diagnose")
+      ) || active("diagnose") || Agents.get(@plain)
+  end
+
+  defp active(slug) do
+    case Agents.get(slug) do
+      %Agent{archived_at: nil} = agent -> agent
+      _archived_or_nil -> nil
+    end
   end
 
   @doc """

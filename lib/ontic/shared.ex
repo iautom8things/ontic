@@ -19,7 +19,7 @@ defmodule Ontic.Shared do
           {:ok, map()} | {:error, String.t()}
   def write(project, name, text, ctx) do
     with {:ok, name} <- relative_name(name) do
-      root = Paths.shared_dir(project.slug)
+      root = Paths.shared_dir(Project.folder(project))
       path = Path.join(root, name)
 
       # One write at a time in the project, so the last file written and the
@@ -91,7 +91,7 @@ defmodule Ontic.Shared do
   @doc "List the regular files in the folder, with a writer only for matching contents."
   @spec list(Project.t()) :: {:ok, map()} | {:error, String.t()}
   def list(project) do
-    root = Paths.shared_dir(project.slug)
+    root = Paths.shared_dir(Project.folder(project))
 
     with {:ok, real} <- Files.realpath(root),
          {:ok, entries} <- Disk.ls(real) do

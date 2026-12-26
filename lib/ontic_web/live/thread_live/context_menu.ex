@@ -239,7 +239,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
 
     chief =
       case Agents.get("chief-of-staff") do
-        nil ->
+        gone when gone == nil or gone.archived_at != nil ->
           []
 
         agent ->

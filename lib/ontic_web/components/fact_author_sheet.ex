@@ -281,7 +281,6 @@ defmodule OnticWeb.Components.FactAuthorSheet do
   defp maybe_confirm(fact, _outcome) do
     case Ontology.confirm(:owner, fact.id) do
       {:ok, confirmed} -> {:ok, confirmed}
-      {:error, :open_conflict} -> {:ok, fact}
       error -> error
     end
   end

@@ -317,8 +317,9 @@ decisions:
     values current again: Ontic.Ontology.override/2 restores every fact the
     open agent_changed items on the changed fact name as previous_fact_id,
     whichever item the owner taps, never another fact the agent's change happens
-    to have replaced, and settles those items. While a conflict on the changed
-    fact is open it returns {:error, :open_conflict} and writes nothing. Once
+    to have replaced, and settles those items. An open conflict on the
+    changed fact resolves in the same change, and the fact it disagreed with
+    reads replaced by the owner's value. Once
     the owner has confirmed or corrected the agent's fact, or no agent_changed
     item on it is open, Override returns {:error, :nothing_to_override} and
     writes nothing.

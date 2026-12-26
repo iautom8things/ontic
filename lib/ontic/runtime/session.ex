@@ -1616,7 +1616,9 @@ defmodule Ontic.Runtime.Session do
     |> then(fn opts ->
       project = side_project || gate_project(session.project_id)
 
-      if project, do: [{:shared, Ontic.Paths.shared_dir(project.slug)} | opts], else: opts
+      if project,
+        do: [{:shared, Ontic.Paths.shared_dir(Ontic.Projects.Project.folder(project))} | opts],
+        else: opts
     end)
     |> Gate.context()
     |> Map.merge(%{

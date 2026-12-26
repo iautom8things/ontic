@@ -480,7 +480,7 @@ defmodule OnticWeb.ProjectComponents do
         <.menu id="project-more" label="Project actions">
           <:trigger icon="hero-ellipsis-horizontal" label="More actions" />
           <:item id="menu-upload" icon="hero-arrow-up-tray-mini" for={@upload_ref} class="desk:hidden">
-            Upload transcript
+            Upload files
           </:item>
           <:item id="menu-refresh" icon="hero-arrow-path-mini" on_pick="refresh" class="desk:hidden">
             Refresh
@@ -556,7 +556,7 @@ defmodule OnticWeb.ProjectComponents do
             class="max-desk:order-last max-desk:shrink-0"
           />
           <.button as="label" for={@upload_ref} id="head-upload" class="max-desk:hidden">
-            <.icon name="hero-arrow-up-tray-mini" class="size-4" /> Upload transcript
+            <.icon name="hero-arrow-up-tray-mini" class="size-4" /> Upload files
           </.button>
           <.button id="head-refresh" phx-click="refresh" class="max-desk:hidden">
             <.icon name="hero-arrow-path-mini" class="size-4" /> Refresh
@@ -974,37 +974,17 @@ defmodule OnticWeb.ProjectComponents do
   defp source_kind(kind), do: Ontic.Ontology.Source.label(kind)
 
   @doc """
-  Files being uploaded, each with its own progress, and refused files with
-  their reason.
+  Files being uploaded, each with its own progress, or why it failed.
   """
   attr :upload, :map, required: true
-  attr :refused, :list, default: [], doc: "names refused for their type"
 
   def upload_list(assigns) do
     ~H"""
     <div
-      :if={@upload.entries != [] or upload_errors(@upload) != [] or @refused != []}
+      :if={@upload.entries != [] or upload_errors(@upload) != []}
       id="uploads"
       class="mb-5 flex flex-col gap-2 rounded-xl border border-line bg-raised p-3 shadow-hairline"
     >
-      <div :for={name <- @refused} class="flex items-center gap-3" data-refused={name}>
-        <.icon name="hero-no-symbol-mini" class="size-4 shrink-0 text-stuck-ink" />
-        <span class="min-w-0 flex-1">
-          <span class="block truncate text-body-sm text-ink">{name}</span>
-          <span class="block text-meta text-stuck-ink">{upload_error(:not_accepted)}</span>
-        </span>
-      </div>
-      <.button
-        :if={@refused != []}
-        type="button"
-        id="clear-refused"
-        intent={:tertiary}
-        size="xs"
-        phx-click="clear-refused"
-        class="self-start"
-      >
-        Clear
-      </.button>
       <p :for={err <- upload_errors(@upload)} class="text-meta text-stuck-ink">{upload_error(err)}</p>
       <div :for={entry <- @upload.entries} id={"upload-" <> entry.ref} class="flex items-center gap-3">
         <.icon
@@ -1047,11 +1027,9 @@ defmodule OnticWeb.ProjectComponents do
   end
 
   @doc "Why an upload was refused."
-  def upload_error(:not_accepted), do: "Not uploaded. Ontic takes .vtt, .txt and .docx files."
-
   def upload_error({:writer_failure, :enospc}),
     do: "Not uploaded. The disk is full. Free some space, then try again."
 
-  def upload_error(:too_many_files), do: "Upload up to 10 files at a time."
+  def upload_error(:too_many_files), do: "Upload up to 1,000 files at a time."
   def upload_error(_other), do: "Not uploaded. Try again."
 end

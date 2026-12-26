@@ -88,7 +88,28 @@ defmodule Ontic.Projects do
     |> work_profiles(actor, attrs)
     |> autonomy_change(actor, attrs)
     |> described_by(actor)
+    |> free_folder()
   end
+
+  # A new project under a slug another one had before never shares its folders.
+  defp free_folder(changeset) do
+    slug = Ecto.Changeset.get_field(changeset, :slug)
+
+    if changeset.valid? and folder_taken?(slug) do
+      folder =
+        2
+        |> Stream.iterate(&(&1 + 1))
+        |> Stream.map(&"#{slug}-#{&1}")
+        |> Enum.find(&(not folder_taken?(&1)))
+
+      Ecto.Changeset.put_change(changeset, :folder, folder)
+    else
+      changeset
+    end
+  end
+
+  defp folder_taken?(name),
+    do: Repo.exists?(from p in Project, where: coalesce(p.folder, p.slug) == ^name)
 
   # When an agent creates a project without naming a domain, default to the
   # calling session's domain (or work on a work-only host, else personal).
@@ -287,6 +308,7 @@ defmodule Ontic.Projects do
       |> Project.changeset(attrs)
       |> lock_repo_workdir(actor, project)
       |> lock_shared_slug(actor, project)
+      |> keep_folder(project)
       |> described_by(actor)
 
     to = Ecto.Changeset.get_change(changeset, :domain)
@@ -380,6 +402,14 @@ defmodule Ontic.Projects do
   end
 
   defp lock_shared_slug(changeset, _, _), do: changeset
+
+  # A new slug moves no file: the project keeps its folders under their name,
+  # so stored paths and sessions that ran there still find them.
+  defp keep_folder(changeset, project) do
+    if Ecto.Changeset.changed?(changeset, :slug),
+      do: Ecto.Changeset.put_change(changeset, :folder, Project.folder(project)),
+      else: changeset
+  end
 
   # A repo project's working folder is its git checkout, so only the owner
   # moves it (ontic.domains.req.other_fields_act).

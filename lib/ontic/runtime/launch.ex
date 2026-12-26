@@ -314,14 +314,14 @@ defmodule Ontic.Runtime.Launch do
   def cwd(%{kind: :helper} = session, project) do
     case Map.get(session, :cwd) do
       "/" <> _ = cwd -> {:ok, cwd}
-      _ -> {:ok, Ontic.Paths.helper_workdir((project && project.slug) || "chief", session.id)}
+      _ -> {:ok, Ontic.Paths.helper_workdir(folder(project), session.id)}
     end
   end
 
   # A /btw side chat never runs in its thread's cwd, so ending it never
   # reaps the thread's processes.
   def cwd(%{kind: :side_chat} = session, project),
-    do: {:ok, Ontic.Paths.helper_workdir((project && project.slug) || "chief", session.id)}
+    do: {:ok, Ontic.Paths.helper_workdir(folder(project), session.id)}
 
   # Extractors and evals get their own sibling workdir instead of sharing the
   # project's PM workdir, so ending one never reaps the PM's processes.
@@ -331,7 +331,7 @@ defmodule Ontic.Runtime.Launch do
         {:ok, cwd}
 
       _ ->
-        slug = (project && project.slug) || "chief"
+        slug = folder(project)
 
         case Ecto.UUID.cast(session.id) do
           {:ok, _uuid} ->
@@ -347,12 +347,15 @@ defmodule Ontic.Runtime.Launch do
   def cwd(%{kind: :chat, thread_id: "" <> thread_id} = session, project) do
     case Map.get(session, :cwd) do
       "/" <> _ = cwd -> {:ok, cwd}
-      _ -> {:ok, Ontic.Paths.thread_workdir((project && project.slug) || "chief", thread_id)}
+      _ -> {:ok, Ontic.Paths.thread_workdir(folder(project), thread_id)}
     end
   end
 
   def cwd(_session, nil), do: {:ok, Path.join(Ontic.Paths.state_dir(), "chief")}
-  def cwd(_session, project), do: {:ok, Ontic.Paths.workdir(project.slug)}
+  def cwd(_session, project), do: {:ok, Ontic.Paths.workdir(folder(project))}
+
+  defp folder(nil), do: "chief"
+  defp folder(project), do: Ontic.Projects.Project.folder(project)
 
   def check_native(version) do
     if Profiles.native_policy?(version.harness) and
