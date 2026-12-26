@@ -951,6 +951,18 @@ defmodule OnticWeb.Peer.OperatorController do
 
   ## Approvals
 
+  # The build in the id is the one they read, and the updater compares its files
+  # with those of the build that waits now. So no digest can be out of date.
+  defp decide(_peer, "update_approval", "update-" <> commit, %{"decision" => "approve"}) do
+    with {:approve, _commit} = action <- Updater.action(%{"ask" => "approve", "commit" => commit}),
+         {:ok, _status} <- Machine.run(action) do
+      {200, %{outcome: "decided"}}
+    else
+      nil -> outcome({:error, :gone})
+      {:error, reason} -> outcome({:error, {:refused, UpdateComponents.problem(reason)}})
+    end
+  end
+
   defp decide(peer, kind, id, params) do
     actor = {:owner, "peer:" <> peer}
     decision = params["decision"]
@@ -1209,12 +1221,6 @@ defmodule OnticWeb.Peer.OperatorController do
   defp run(%Row{kind: kind} = row, "mark_handled", actor, _peer, _params)
        when kind in [:bw, :slack, :quota, :update_failed],
        do: Attention.ack(row, actor: actor)
-
-  defp run(%Row{kind: :update_approval, data: %{update: update}}, "approve", _actor, _peer, _) do
-    with {:error, reason} when reason != :changed <-
-           Machine.run({:approve, update.waiting.commit}),
-         do: {:error, {:refused, UpdateComponents.problem(reason)}}
-  end
 
   defp run(%Row{data: %{item: item}}, "settle", actor, _peer, _params),
     do: Attention.settle(item.id, actor: actor)

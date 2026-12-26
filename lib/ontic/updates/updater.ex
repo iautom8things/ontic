@@ -20,6 +20,23 @@ defmodule Ontic.Updates.Updater do
           files: [String.t()],
           compare: String.t() | nil
         }
+  @typedoc """
+  The owner's last approval here, kept by `Ontic.Updates.Machine` and no part of
+  what the updater says: the build they read, the build that ran then, whether the
+  updater began, whether they ended the wait, and whether it asked `again` because
+  the release files changed once more.
+  """
+  @type asked :: %{
+          commit: String.t(),
+          version: String.t() | nil,
+          files: [String.t()],
+          from: String.t(),
+          at: DateTime.t(),
+          begun: boolean(),
+          hurry: boolean(),
+          again: boolean()
+        }
+  @type stage :: :ask | :approved | :quiet | :installing | :runs | :stopped
   @type status :: %{
           runs: build(),
           back: build() | nil,
@@ -27,7 +44,9 @@ defmodule Ontic.Updates.Updater do
           paused_until: DateTime.t() | nil,
           work: :checking | :waiting | :installing | nil,
           waiting: waiting() | nil,
-          last: %{ok: boolean(), at: DateTime.t(), text: String.t() | nil} | nil
+          last: %{ok: boolean(), at: DateTime.t(), text: String.t() | nil} | nil,
+          asked: asked() | nil,
+          agents: non_neg_integer() | nil
         }
   @type action ::
           :now
@@ -41,6 +60,10 @@ defmodule Ontic.Updates.Updater do
 
   @whys [:approval, :quiet, :ready, :building, :tests_failed, :skipped, :hold, :other]
   @commit ~r/\A[0-9a-f]{40}\z/
+  # How long, in seconds, a page says what became of an approval.
+  @started 60
+  @shown 300
+  @kept 86_400
 
   @doc "What the updater says, or an error on a machine that has none."
   @spec status() :: {:ok, status()} | {:error, term()}
@@ -142,7 +165,9 @@ defmodule Ontic.Updates.Updater do
            paused_until: time(json["paused_until"]),
            work: one_of(json["work"], [:checking, :waiting, :installing]),
            waiting: waiting(json["waiting"]),
-           last: last(json["last"])
+           last: last(json["last"]),
+           asked: asked(json["asked"]),
+           agents: if(is_integer(json["agents"]) and json["agents"] >= 0, do: json["agents"])
          }}
     end
   end
@@ -153,6 +178,109 @@ defmodule Ontic.Updates.Updater do
   @spec name(build()) :: String.t()
   def name(%{version: nil, commit: commit}), do: String.slice(commit, 0, 7)
   def name(%{version: version}), do: version
+
+  @doc """
+  Where an update stands, for the page that shows it: `:ask` waits for the owner,
+  then `:approved`, `:quiet` (it waits for the agents to pause), `:installing` and
+  `:runs`. `:stopped` was approved and did not go in. Nil when there is nothing to say.
+  """
+  @spec stage(status()) :: stage() | nil
+  def stage(%{asked: %{again: false} = asked} = status) do
+    cond do
+      status.runs.commit != asked.from -> :runs
+      status.work == :installing or (asked.hurry and status.work != nil) -> :installing
+      match?(%{why: :quiet}, status.waiting) -> :quiet
+      status.work != nil or match?(%{why: :approval}, status.waiting) -> :approved
+      status.waiting != nil -> :stopped
+      true -> nil
+    end
+  end
+
+  def stage(%{work: :installing}), do: :installing
+  def stage(%{waiting: %{why: :approval}}), do: :ask
+  def stage(%{waiting: %{why: :quiet}}), do: :quiet
+  def stage(_status), do: nil
+
+  @doc "The version that goes in next or just did, or nil when nobody said."
+  @spec next(status()) :: String.t() | nil
+  def next(%{waiting: %{version: version}}) when version != nil, do: version
+
+  # What waits for quiet has its version only at the start of the updater's words.
+  def next(%{waiting: %{text: text}} = status) when text != nil do
+    case Regex.run(~r/\A\d+\.\d+\.\d+/, text) do
+      [version] -> version
+      nil -> approved_version(status)
+    end
+  end
+
+  def next(status),
+    do: if(stage(status) == :runs, do: status.runs.version, else: approved_version(status))
+
+  defp approved_version(%{asked: %{version: version}}), do: version
+  defp approved_version(_status), do: nil
+
+  @doc "The owner's approval of `commit`, while the updater says `before`."
+  @spec approval(String.t(), status()) :: asked()
+  def approval(commit, %{waiting: waiting, runs: runs}) do
+    %{
+      commit: commit,
+      version: if(waiting.commit == commit, do: waiting.version),
+      files: waiting.files,
+      from: runs.commit,
+      at: DateTime.utc_now(:second),
+      begun: false,
+      hurry: false,
+      again: false
+    }
+  end
+
+  @doc "What became of the approval `asked`, from what the updater says now. Nil ends it."
+  @spec follow(asked() | nil, status(), DateTime.t()) :: asked() | nil
+  def follow(nil, _status, _now), do: nil
+
+  def follow(asked, %{waiting: waiting, work: work, last: last} = status, now) do
+    age = DateTime.diff(now, asked.at)
+
+    cond do
+      match?(%{ok: false}, last) and DateTime.compare(last.at, asked.at) != :lt -> nil
+      status.runs.commit != asked.from -> if ran_long?(asked, status, now), do: nil, else: asked
+      age > @kept -> nil
+      match?(%{why: :approval}, waiting) and asked.again -> asked
+      asked.again -> nil
+      work != nil -> %{asked | begun: true}
+      match?(%{why: :approval}, waiting) and asked.begun -> %{asked | again: true}
+      waiting == nil and asked.begun -> nil
+      (waiting == nil or match?(%{why: :approval}, waiting)) and age > @started -> nil
+      true -> asked
+    end
+  end
+
+  defp ran_long?(asked, %{waiting: waiting} = status, now) do
+    since = Enum.max([asked.at | if(status.last, do: [status.last.at], else: [])], DateTime)
+    match?(%{why: :approval}, waiting) or DateTime.diff(now, since) > @shown
+  end
+
+  @doc "Reads the owner's last approval, from its file or from another machine."
+  @spec asked(term()) :: asked() | nil
+  def asked(%{"commit" => commit, "from" => from} = json)
+      when is_binary(commit) and is_binary(from) do
+    if at = time(json["at"]) do
+      %{
+        commit: commit,
+        version: text(json["version"]),
+        files: files(json["files"]),
+        from: from,
+        at: at,
+        begun: json["begun"] == true,
+        hurry: json["hurry"] == true,
+        again: json["again"] == true
+      }
+    end
+  end
+
+  def asked(_none), do: nil
+
+  defp files(files), do: files |> List.wrap() |> Enum.filter(&is_binary/1) |> Enum.take(100)
 
   defp build(%{"commit" => commit} = build) when is_binary(commit) and commit != "",
     do: %{version: text(build["version"]), commit: commit}
@@ -177,7 +305,7 @@ defmodule Ontic.Updates.Updater do
       text: text(json["text"]),
       version: text(json["version"]),
       commit: if(is_binary(json["commit"]) and json["commit"] =~ @commit, do: json["commit"]),
-      files: json["files"] |> List.wrap() |> Enum.filter(&is_binary/1) |> Enum.take(100),
+      files: files(json["files"]),
       compare: github(json["compare"])
     }
 

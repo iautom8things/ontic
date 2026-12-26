@@ -1257,9 +1257,10 @@ defmodule OnticWeb.Live.Shell do
 
     waiting =
       for row <- local ++ Enum.filter(remote, &Remote.in_focus?(&1.data.domain, focus)),
+          Attention.waits?(row),
           not MapSet.member?(hidden, row.id) do
         %{
-          id: "row:" <> row.id,
+          id: "row:" <> Map.get(row.data, :alert, row.id),
           kind: "waiting",
           title: row.title,
           body: Presence.word(:waiting),
@@ -1348,7 +1349,8 @@ defmodule OnticWeb.Live.Shell do
   def waiting_by(%Attention{count: 0}), do: %{}
 
   def waiting_by(%Attention{rows: rows, count: count}) do
-    {remote, local} = Enum.split_with(rows, &(&1.source == :peer))
+    {remote, local} =
+      rows |> Enum.filter(&Attention.waits?/1) |> Enum.split_with(&(&1.source == :peer))
 
     case shown_by(local) do
       {:ok, shown} -> counts(shown, local, remote, count)

@@ -78,7 +78,7 @@ defmodule Ontic.Ops.QuietTest do
       })
 
     :ok = Ontic.Runtime.Inbox.delivered!(answer.id)
-    assert Quiet.report() == %{quiet: true, waiting_on: [], acceptance_running: false}
+    assert Quiet.report() == %{quiet: true, waiting_on: [], agents: 0, acceptance_running: false}
 
     Ontic.Repo.update!(Ecto.Changeset.change(answered_helper, status: :running))
     assert %{quiet: false, waiting_on: ["1 helper running"]} = Quiet.report()
@@ -95,6 +95,7 @@ defmodule Ontic.Ops.QuietTest do
     assert Quiet.report() == %{
              quiet: false,
              waiting_on: ["2 sessions still busy", "2 helpers running"],
+             agents: 4,
              acceptance_running: true
            }
   end
@@ -130,6 +131,7 @@ defmodule Ontic.Ops.QuietTest do
                "draining" => true,
                "quiet" => false,
                "waiting_on" => ["1 helper running"],
+               "agents" => 1,
                "acceptance_running" => false
              }
 
@@ -137,6 +139,7 @@ defmodule Ontic.Ops.QuietTest do
              %{
                "quiet" => false,
                "waiting_on" => ["1 helper running"],
+               "agents" => 1,
                "acceptance_running" => false
              }
   end

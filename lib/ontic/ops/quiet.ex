@@ -91,11 +91,13 @@ defmodule Ontic.Ops.Quiet do
   @type report :: %{
           quiet: boolean(),
           waiting_on: [String.t()],
+          agents: non_neg_integer(),
           acceptance_running: boolean()
         }
 
   @doc """
   Report counts only. The ship copies these words into the caller's receipt.
+  `agents` counts the sessions, helpers and starting workers among them.
   """
   @spec report(keyword()) :: report()
   def report(opts \\ []) do
@@ -132,8 +134,10 @@ defmodule Ontic.Ops.Quiet do
     worker_tasks_count = worker_tasks_count(Keyword.get(opts, :worker_tasks, Ontic.Workers.Tasks))
     executing_jobs_count = executing_critical_jobs_count()
 
+    busy_sessions = busy_sessions + if(admitting, do: 1, else: 0)
+
     waiting_on =
-      sessions(busy_sessions + if(admitting, do: 1, else: 0)) ++
+      sessions(busy_sessions) ++
         helpers(busy_helpers) ++
         starting_workers(starting_workers_count) ++
         background_tasks(worker_tasks_count) ++
@@ -144,6 +148,7 @@ defmodule Ontic.Ops.Quiet do
     %{
       quiet: waiting_on == [] and not acceptance,
       waiting_on: waiting_on,
+      agents: busy_sessions + busy_helpers + starting_workers_count,
       acceptance_running: acceptance
     }
   end

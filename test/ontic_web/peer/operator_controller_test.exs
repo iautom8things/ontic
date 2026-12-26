@@ -330,12 +330,6 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
       assert {422, _} = ask_updater("/updates", %{ask: "approve", commit: "--now"})
       assert {422, _} = ask_updater("/updates", %{ask: "pause", hours: "--now"})
 
-      assert {409, %{"error" => text}} =
-               ask_updater("/updates", %{ask: "approve", commit: String.duplicate("d", 40)})
-
-      assert text =~ "Another build waits now."
-      assert UpdaterStub.asked(dir) == []
-
       assert {200, %{"runs" => %{"version" => "0.2.50"}}} =
                ask_updater("/updates", %{ask: "pause"})
 
@@ -363,7 +357,9 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
       UpdaterStub.says!(dir, "approve", %{work: "waiting"})
       assert {200, %{"outcome" => "decided"}} = decide.(approval, "approve")
       assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()]
-      assert {410, _} = decide.(approval, "approve")
+      # A second tap, or one on a card from before a newer build, is no mistake.
+      assert {200, %{"outcome" => "decided"}} = decide.(approval, "approve")
+      assert length(UpdaterStub.asked(dir)) == 1
 
       assert Enum.filter(
                Remote.rows([updating_peer()]),

@@ -96,9 +96,11 @@ defmodule OnticWeb.MachineUpdatesTest do
     # Another build took its place after the page drew this one.
     newer = put_in(UpdaterStub.approval().waiting.commit, String.duplicate("d", 40))
     UpdaterStub.says!(dir, "status", newer)
+    UpdaterStub.says!(dir, "approve", Map.put(newer, :work, "waiting"))
     press(view, "approve")
-    assert render(view) =~ "Another build waits now."
-    assert UpdaterStub.asked(dir) == []
+    assert has_element?(view, "#machine-update-lamp", "Approved")
+    refute has_element?(view, "#machine-update-approve")
+    assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()]
   end
 
   test "Settings shows the same row in place of the git checkout's", %{conn: conn} do
@@ -126,13 +128,40 @@ defmodule OnticWeb.MachineUpdatesTest do
     {:ok, view, _html} = live(conn, ~p"/")
     render_async(view)
 
-    approval = "update-" <> UpdaterStub.commit()
+    approval = Ontic.Attention.Row.dom_id(["update", Ontic.Instances.name()])
+    steps = "#object-#{approval}-steps"
     open(view, approval)
     assert has_element?(view, "#object-#{approval}-files", "bin/ontic-fetch")
-    UpdaterStub.says!(dir, "approve", UpdaterStub.failure())
-    view |> element("#object-#{approval}-approve") |> render_click()
-    refute has_element?(view, "#waiting-row-" <> approval)
-    assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()]
+    refute has_element?(view, steps)
+
+    # A refused tap says why, and the same button works.
+    UpdaterStub.refuses!(dir, "That already runs.")
+    approve = element(view, "#object-#{approval}-approve")
+    render_click(approve)
+    render_async(view)
+    assert has_element?(view, steps, "An update is already under way.")
+    File.rm!(Path.join(dir, "refuses"))
+
+    UpdaterStub.says!(dir, "approve", Map.merge(UpdaterStub.failure(), UpdaterStub.quiet()))
+    render_click(approve)
+    render_async(view)
+    refute has_element?(view, "#object-#{approval}-approve")
+    assert has_element?(view, steps, "Waiting for")
+    UpdaterStub.says!(dir, "restart", %{work: "installing"})
+    view |> element(steps <> " button", "Restart now") |> render_click()
+    render_async(view)
+    assert has_element?(view, steps, "Installing")
+    commit = UpdaterStub.commit()
+    assert UpdaterStub.asked(dir) == ["approve " <> commit, "approve " <> commit, "restart"]
+    UpdaterStub.says!(dir, "status", UpdaterStub.failure())
+    send(Ontic.Env.get(:updates_machine), :ask)
+
+    assert eventually(fn ->
+             has_element?(
+               view,
+               "#waiting-row-update-failed-#{DateTime.to_unix(~U[2026-12-20 09:14:00Z])}"
+             )
+           end)
 
     at = DateTime.to_unix(~U[2026-12-20 09:14:00Z])
     failed = "update-failed-#{at}"
@@ -141,6 +170,58 @@ defmodule OnticWeb.MachineUpdatesTest do
     assert has_element?(view, "#object-#{failed}-runs", "Ontic 0.2.50 runs now.")
     view |> element("#object-#{failed}-dismiss") |> render_click()
     refute has_element?(view, "#waiting-row-" <> failed)
+  end
+
+  @tag spec: ["ontic.attention.machine_updates", "ontic.web.shell.req.linked_updates"]
+  test "one tap on Home approves for every machine it can reach, and names the others", %{
+    conn: conn
+  } do
+    Ontic.FleetStub.use_stub!()
+    test = self()
+    dir = UpdaterStub.install!(UpdaterStub.approval())
+    assert eventually(fn -> Machine.status() != nil end)
+
+    there = fn status ->
+      Map.merge(%{runs: %{version: "0.2.40", commit: "b"}, automatic: "on"}, status)
+    end
+
+    older = put_in(UpdaterStub.approval().waiting.commit, String.duplicate("d", 40))
+    older = put_in(older.waiting.version, "0.2.49")
+    # An older Ontic there says nothing of the approval.
+    answer = there.(UpdaterStub.quiet())
+
+    Ontic.FleetStub.online!("annex", %{"updates" => there.(older)}, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:annex, Jason.decode!(body)})
+      Req.Test.json(conn, answer)
+    end)
+
+    Ontic.FleetStub.peer!("shed", %{
+      snapshot: %{
+        "updates" => there.(UpdaterStub.approval()) |> Jason.encode!() |> Jason.decode!()
+      }
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    render_async(view)
+    id = "object-" <> Ontic.Attention.Row.dom_id(["update", Ontic.Instances.name()])
+    assert has_element?(view, "##{id}-steps-annex", "Waits for your approval")
+    assert has_element?(view, "##{id}-steps-shed", "Offline, not approved")
+
+    refute has_element?(view, "[data-kind=update_approval][id^=object-peer-]")
+
+    UpdaterStub.says!(dir, "approve", UpdaterStub.quiet())
+    view |> element("##{id}-approve") |> render_click()
+    render_async(view)
+    # The newest build they were shown goes to both, and each updater compares its files.
+    commit = UpdaterStub.commit()
+    assert_receive {:annex, %{"ask" => "approve", "commit" => ^commit}}
+    assert UpdaterStub.asked(dir) == ["approve " <> commit]
+    assert has_element?(view, "##{id}-steps", "Waiting for")
+    # The older Ontic keeps no approval, so this one does.
+    assert has_element?(view, "##{id}-steps-annex", "Waiting for its agents to pause")
+    assert has_element?(view, "##{id}-steps-shed", "Offline, not approved")
+    assert has_element?(view, "##{id}-approve[disabled]")
   end
 
   @tag spec: "ontic.web.shell.req.linked_updates"
