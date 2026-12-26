@@ -111,6 +111,38 @@ defmodule Ontic.Search do
     end
   end
 
+  @doc "Whether something last used at `at` is a day old or more."
+  @spec old?(DateTime.t() | nil) :: boolean()
+  def old?(at), do: is_nil(at) or DateTime.diff(DateTime.utc_now(), at, :hour) >= 24
+
+  @doc "The ids of the `workers` that ended a day ago or more. One with a session still open has not ended."
+  @spec old_workers([Worker.t()]) :: MapSet.t(Ecto.UUID.t())
+  def old_workers([]), do: MapSet.new()
+
+  def old_workers(workers) do
+    refs = Enum.map(workers, & &1.ticket_ref)
+
+    sessions =
+      from(s in Session,
+        where: s.kind == :worker and s.ticket_ref in ^refs,
+        group_by: [s.ticket_ref, s.status],
+        select: {s.ticket_ref, s.status, max(s.ended_at)}
+      )
+      |> Repo.all()
+      |> Enum.group_by(&elem(&1, 0))
+
+    for w <- workers,
+        w.status not in [:queued, :starting],
+        own = Map.get(sessions, w.ticket_ref, []),
+        Enum.all?(own, fn {_ref, status, _at} -> status == :ended end),
+        ends =
+          [w.stopped_at, w.merged_at, w.started_at || w.inserted_at] ++
+            Enum.map(own, &elem(&1, 2)),
+        ends |> Enum.reject(&is_nil/1) |> Enum.max(DateTime) |> old?(),
+        into: MapSet.new(),
+        do: w.id
+  end
+
   defp group(:threads, text, limit) do
     agents = chat_agents(text, limit)
     project_threads = project_threads(text, limit)
