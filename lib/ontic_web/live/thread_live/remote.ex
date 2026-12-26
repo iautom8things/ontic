@@ -1360,7 +1360,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       <%!-- On the phone a helper's model joins the status line, so the
       header keeps two lines in its 52 px row. Only then does the status line
       give up half its width. --%>
-      <div class="min-w-0 flex-1 max-desk:flex max-desk:flex-wrap max-desk:items-center max-desk:gap-x-1.5">
+      <div class="@container min-w-0 flex-1 max-desk:flex max-desk:flex-wrap max-desk:items-center max-desk:gap-x-1.5">
         <h1
           id="thread-title-line"
           class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold max-desk:basis-full"
@@ -1417,7 +1417,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             model={unless @helper_label, do: @remote.thread.runs[:model]}
             profile={@remote.thread.runs[:profile]}
             domain={@remote.thread.runs[:domain]}
-            class="max-desk:hidden"
+            class="flex-nowrap! whitespace-nowrap @max-md:hidden max-desk:hidden"
           />
         </div>
       </div>

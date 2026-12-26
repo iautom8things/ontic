@@ -1,4 +1,4 @@
-// The night checks: 29 things a user does all day, clicked and typed in two linked installs.
+// The night checks: 30 things a user does all day, clicked and typed in two linked installs.
 // scripts/night_checks.sh runs them. NIGHT_ONLY=palette,phone runs the checks whose names start so.
 //
 // A check with `known` fails today, and says why. It does not fail the night. Once it passes,
@@ -352,6 +352,22 @@ const checks = [
       await row.scrollIntoViewIfNeeded()
       await row.hover()
       must(await row.locator("[data-name]").first().isVisible(), "Row " + i + " lost its name")
+    }
+  }},
+  {name: "half a screen keeps the thread wide and its header flat", async run({page, open, go}) {
+    await go("/")
+    await page.evaluate(() => localStorage.setItem("ontic:rail-width", "480"))
+    const high = () => page.locator("#thread-header").evaluate(el => el.offsetHeight)
+    for (const title of ["Store money as cents", "Restore test of the backup"]) {
+      await page.setViewportSize({width: 1440, height: 900})
+      await open(title, {bare: true})
+      await page.locator("#thread-state").waitFor()
+      const flat = await high()
+      await page.setViewportSize({width: 780, height: 900})
+      await wait(300)
+      const wide = await page.locator("#main").evaluate(el => el.offsetWidth)
+      must(wide > 390, "The thread has " + wide + " of 780 px")
+      must(await high() <= flat, "The header of " + title + " grew from " + flat + " to " + await high() + " px")
     }
   }},
   {name: "every row of More has a name", async run({page, open}) {

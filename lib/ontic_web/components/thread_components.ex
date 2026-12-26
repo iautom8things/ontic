@@ -151,7 +151,7 @@ defmodule OnticWeb.ThreadComponents do
         label={@thread.name}
       />
       <.agent_mark :if={!@thread && @fallback} mark={@fallback.mark} size={32} />
-      <div class="min-w-0 flex-1">
+      <div class="@container min-w-0 flex-1">
         <h1
           id="thread-title-line"
           class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold"
@@ -183,7 +183,8 @@ defmodule OnticWeb.ThreadComponents do
             {@thread.ref}
           </span>
         </h1>
-        <%!-- The line stays one line and gives way at its end. --%>
+        <%!-- The line stays one line and gives way at its end. Beside a rail
+             in half a screen the project and the autonomy pill leave it. --%>
         <div class="flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite max-desk:overflow-hidden max-desk:text-caption">
           <span
             :if={@state?}
@@ -216,7 +217,7 @@ defmodule OnticWeb.ThreadComponents do
           <span
             :if={@thread && @thread.record && @thread.project}
             aria-hidden="true"
-            class="max-desk:hidden"
+            class="@max-md:hidden max-desk:hidden"
           >
             ·
           </span>
@@ -224,7 +225,7 @@ defmodule OnticWeb.ThreadComponents do
             :if={@thread && @thread.record && @thread.project}
             id="thread-project"
             navigate={"/projects/" <> @thread.project.slug}
-            class="flex min-w-0 items-center gap-1 text-graphite hover:text-ink hover:underline max-desk:hidden"
+            class="flex min-w-0 items-center gap-1 text-graphite hover:text-ink hover:underline @max-md:hidden max-desk:hidden"
           >
             <Glyphs.kind_glyph kind={:project} class="size-3.5 shrink-0" />
             <span class="truncate">{@thread.project.name}</span>
@@ -273,7 +274,7 @@ defmodule OnticWeb.ThreadComponents do
           <span
             :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
             aria-hidden="true"
-            class="max-desk:hidden"
+            class="@max-md:hidden max-desk:hidden"
           >
             ·
           </span>
@@ -285,7 +286,7 @@ defmodule OnticWeb.ThreadComponents do
             aria-label={"Autonomy: #{@autonomy_pill.label}. Open Context inspector"}
             phx-click="inspect_tab"
             phx-value-tab="context"
-            class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full bg-well px-2 py-0.5 text-caption font-medium text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink max-desk:hidden"
+            class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full bg-well px-2 py-0.5 text-caption font-medium text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink @max-md:hidden max-desk:hidden"
           >
             <.icon
               name={

@@ -2139,8 +2139,8 @@ defmodule OnticWeb.Components.Surfaces do
   the box back its own size. The .Resize hook keeps the size in localStorage
   under `key` and applies it when the handle mounts.
 
-  The box grows as the handle moves right and never passes half the
-  window. With `var` the
+  The box grows as the handle moves right, and its right edge never passes
+  45 percent of the window, so what stands beside it keeps the larger part. With `var` the
   size goes to that custom property on the document root instead of the
   box's own style, so everything that reads the token follows it.
   """
@@ -2207,7 +2207,8 @@ defmodule OnticWeb.Components.Surfaces do
             // A size of nothing would read as a reset, so the least is 1.
             this.save(e.key === "Enter" ? null : Math.max(to, 1))
           })
-          this.resized = () => this.apply(this.kept)
+          // From the saved size, so a window that was narrow for a while gives it back.
+          this.resized = () => this.apply(this.saved() ?? this.kept)
           window.addEventListener("resize", this.resized)
         },
         updated() { this.apply(this.kept) },
@@ -2216,7 +2217,8 @@ defmodule OnticWeb.Components.Surfaces do
         size() { return this.box().offsetWidth },
         most() {
           const {min, max} = this.el.dataset
-          return Math.max(Number(min), Math.min(Number(max) || Infinity, window.innerWidth / 2))
+          const start = this.box().getBoundingClientRect().left
+          return Math.max(Number(min), Math.min(Number(max) || Infinity, window.innerWidth * 0.45 - start))
         },
         saved() {
           try {
