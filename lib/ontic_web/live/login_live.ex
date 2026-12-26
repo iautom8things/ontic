@@ -38,6 +38,7 @@ defmodule OnticWeb.LoginLive do
      |> assign(:return_to, session["user_return_to"])
      |> assign(:error, Phoenix.Flash.get(socket.assigns.flash, :error))
      |> assign(:signing_in, false)
+     |> assign(:preview?, Ontic.Env.get(:preview, false))
      |> assign(:form, to_form(%{"email" => email}, as: "user"))}
   end
 
@@ -66,7 +67,7 @@ defmodule OnticWeb.LoginLive do
         </header>
 
         <p
-          :if={@owner_email == nil}
+          :if={@owner_email == nil and not @preview?}
           id="login-no-owner"
           class="rounded-xl border border-line px-5 py-4 text-body-sm text-ink-2"
         >
@@ -160,6 +161,16 @@ defmodule OnticWeb.LoginLive do
             </.button>
           </.form>
         </div>
+        <%!-- bin/preview only: its data is empty and nobody else reaches it. --%>
+        <.button
+          :if={@preview?}
+          id="login-preview"
+          href="/dev/sign-in"
+          size="lg"
+          class="mt-3 w-full"
+        >
+          Sign in to this preview
+        </.button>
       </div>
     </main>
     """

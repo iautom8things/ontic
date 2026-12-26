@@ -308,6 +308,8 @@ defmodule Ontic.Worktrees do
   defp take_away(path, force?) do
     with {:ok, common} <- linked(path),
          :ok <- idle(path) do
+      # Its app would hold files in the folder that moves away.
+      Ontic.Previews.stop(path)
       repo = Path.dirname(common)
 
       result =

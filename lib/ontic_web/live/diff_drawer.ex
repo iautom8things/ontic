@@ -33,6 +33,12 @@ defmodule OnticWeb.DiffDrawer do
   @spec available?(map() | nil, map() | nil) :: boolean()
   def available?(thread, session \\ nil), do: root(thread, session) != nil
 
+  @doc "The worktree a thread is bound to or a worker made, while it is there, or nil."
+  @spec worktree(map() | nil) :: Path.t() | nil
+  def worktree(%{record: %{worktree: "" <> path, worktree_state: :ready}}), do: path
+  def worktree(%{kind: :worker, ref: "" <> ref}), do: worker_root(ref)
+  def worktree(_thread), do: nil
+
   @doc false
   @spec git_root(Path.t() | nil) :: Path.t() | nil
   def git_root("/" <> _ = path) do
@@ -70,9 +76,8 @@ defmodule OnticWeb.DiffDrawer do
   end
 
   defp root(nil, _session), do: nil
-  defp root(%{record: %{worktree: "" <> path, worktree_state: :ready}}, _session), do: path
-  defp root(%{record: %{worktree: "" <> _}}, _session), do: nil
-  defp root(%{kind: :worker, ref: "" <> ref}, _session), do: worker_root(ref)
+  defp root(%{record: %{worktree: "" <> _}} = thread, _session), do: worktree(thread)
+  defp root(%{kind: :worker, ref: "" <> _} = thread, _session), do: worktree(thread)
 
   defp root(thread, session) when is_map(thread) do
     candidates =

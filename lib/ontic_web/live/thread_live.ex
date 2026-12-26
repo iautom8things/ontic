@@ -167,6 +167,7 @@ defmodule OnticWeb.ThreadLive do
     {:ok,
      socket
      |> Home.attach()
+     |> OnticWeb.Live.Preview.attach()
      |> attach_hook(:usage_clock, :after_render, &usage_clock/1)
      |> allow_upload(:images,
        accept: :any,
@@ -701,6 +702,7 @@ defmodule OnticWeb.ThreadLive do
     |> leave()
     |> reset()
     |> assign(slug: nil, thread: nil, diff_available: false, info_open: false, item: nil)
+    |> OnticWeb.Live.Preview.load()
     |> stream(:entries, [], reset: true)
   end
 
@@ -743,6 +745,7 @@ defmodule OnticWeb.ThreadLive do
         profile_domains: %{},
         image_error: nil
       )
+      |> OnticWeb.Live.Preview.load()
       |> assign(starting: Map.has_key?(socket.assigns.pending, slug))
       |> assign(rejoining?: rejoining?)
       |> stream(:entries, [], reset: not rejoining?)
@@ -7061,6 +7064,7 @@ defmodule OnticWeb.ThreadLive do
       thread: thread,
       diff_available: OnticWeb.DiffDrawer.available?(thread, socket.assigns[:session])
     )
+    |> OnticWeb.Live.Preview.load()
     |> assign_picker(thread)
     |> assign_presence()
     |> refresh_proposals()
@@ -10503,6 +10507,7 @@ defmodule OnticWeb.ThreadLive do
           thread={@thread}
           profiles={@visible_profiles}
           diff_available={@diff_available}
+          preview={@branch_preview}
           mode={@mode}
           info_open={@info_open}
           find_open={@find != nil}
@@ -10604,6 +10609,7 @@ defmodule OnticWeb.ThreadLive do
             }
             inspector_tab={@inspector}
             diff_available={@diff_available}
+            preview={@branch_preview}
             thread={@thread}
             guard={@guard}
             autonomy_pill={
