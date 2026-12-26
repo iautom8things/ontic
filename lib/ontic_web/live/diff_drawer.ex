@@ -789,6 +789,7 @@ defmodule OnticWeb.DiffDrawer do
           </.button>
         </div>
       </div>
+      <.total :if={@listing && @listing.ok?} {assigns} />
       <p :if={@scope == :branch} id="diff-base" class="text-caption text-graphite">
         Against {@base} as last fetched.
       </p>
@@ -964,6 +965,37 @@ defmodule OnticWeb.DiffDrawer do
       }
     </script>
     <.pick_bar :if={@pick && @chip} chip={@chip} thread={@thread} myself={@myself} />
+    """
+  end
+
+  # The sum of the rows below it. A held file counts as a file, with no lines.
+  defp total(%{listing: %{result: listing}} = assigns) do
+    files = visible_files(listing.files, assigns.scope, assigns.turn_files, assigns.root)
+    count = length(files)
+
+    words =
+      if listing.more > 0 and assigns.scope != :turn,
+        do: "First #{count} of #{count + listing.more} files",
+        else: "#{count} #{if count == 1, do: "file", else: "files"}"
+
+    assigns =
+      assign(assigns,
+        count: count,
+        words: words,
+        added: Enum.sum_by(files, &(&1.added || 0)),
+        deleted: Enum.sum_by(files, &(&1.deleted || 0))
+      )
+
+    ~H"""
+    <p
+      :if={@count > 0}
+      id="diff-total"
+      class="flex flex-wrap items-center gap-x-2 text-meta font-semibold text-ink"
+    >
+      {@words}
+      <span class="font-mono font-normal text-diff-add-ink">+{@added}</span>
+      <span class="font-mono font-normal text-diff-del-ink">-{@deleted}</span>
+    </p>
     """
   end
 
