@@ -1,0 +1,30 @@
+// Holding Cmd numbers the rail's visible rows, and each digit opens the row that wears it,
+// with Running folded over the open thread and with it open (ontic.web.shell.req.chords_and_shortcuts).
+async page => {
+  const check = (ok, why) => { if (!ok) throw Error(why) }
+  await page.setViewportSize({width: 1440, height: 900})
+  const open = async () => {
+    await page.goto(new URL("/chat/bw-1a1", page.url()).href)
+    await page.waitForSelector(".phx-connected #rail-working-fold")
+    await page.evaluate(() => document.activeElement?.blur())
+  }
+  const hold = async () => {
+    await page.keyboard.down("ControlOrMeta")
+    const rows = await page.evaluate(() =>
+      [...document.querySelectorAll("#rail-scroll a[data-thread-row]")].filter(row => row.offsetParent).slice(0, 9)
+        .map(row => ({href: row.getAttribute("href"), hint: row.querySelector("[data-harness-slot]")?.dataset.cmdJump})))
+    rows.forEach((row, i) => check(!row.hint || row.hint.endsWith(String(i + 1)), "Row " + (i + 1) + " reads " + row.hint))
+    return rows
+  }
+  for (const running of ["folded", "open"]) {
+    await open()
+    if (running === "open") await page.locator("#rail-working-fold > summary").click()
+    const rows = await hold()
+    const current = rows.findIndex(row => row.href === "/chat/bw-1a1")
+    check(current > 0 && rows[current].hint, "The open thread has no hint with Running " + running)
+    const next = rows[current + 1]
+    await page.keyboard.press(String(current + 2))
+    await page.keyboard.up("ControlOrMeta")
+    await page.waitForURL(url => url.pathname === next.href, {timeout: 9000})
+  }
+}

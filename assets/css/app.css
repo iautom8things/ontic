@@ -760,43 +760,11 @@ button[role="switch"][data-optimistic-checked="false"] [data-switch-knob] > .her
   position: relative;
 }
 
-.o-jump-hint {
-  position: absolute;
-  inset-inline-end: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-grid;
-  place-items: center;
-  min-width: var(--o-sp-5);
-  height: var(--o-sp-4);
-  padding-inline: var(--o-sp-1);
-  border-radius: var(--o-radius-xs);
-  background: var(--o-ink);
-  color: var(--o-canvas);
-  font-family: var(--o-font-mono);
-  font-size: var(--o-fs-caption);
-  line-height: var(--o-lh-flat);
-  font-weight: var(--o-weight-semibold);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition: opacity var(--o-dur-press) var(--o-ease-out);
-}
-
-html[data-cmd-held="true"] [data-thread-row] .o-jump-slot:has(.o-jump-hint) > :not(.o-jump-hint),
-html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]:not(:has(.o-jump-hint)) > * {
+html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump] > * {
   visibility: hidden;
 }
 
-html[data-cmd-held="true"] [data-thread-row] .o-jump-slot .o-jump-hint,
-html[data-cmd-held="true"] .o-jump-hint {
-  opacity: 1;
-  visibility: visible;
-}
-
-html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]:not(:has(.o-jump-hint))::after {
+html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after {
   content: attr(data-cmd-jump);
   position: absolute;
   inset-inline-end: 0;

@@ -234,7 +234,7 @@ defmodule OnticWeb.ShellComponents do
   drops the orange ring; a stuck row shows the red ring alone. A working
   row sits under the Running heading, so its word is for screen readers
   only and its second line holds still: the machine's tag and a worker's
-  ref, with no time and nothing about the step it is on. Hovering the title
+  ref, PR and checks, with no time and nothing about the step it is on. Hovering the title
   says the ref or the project
   (ontic.web.shell.req.presence_words). A working row with no Running
   heading over it (`say_working?`, Keep threads in place) shows its word
@@ -398,7 +398,7 @@ defmodule OnticWeb.ShellComponents do
             row={@row}
             quiet?={@working? or @quiet?}
             bare={@working?}
-            class="text-meta"
+            class={["text-meta", @working? && "shrink-0"]}
           />
         </span>
         <.row_meta
@@ -435,7 +435,6 @@ defmodule OnticWeb.ShellComponents do
   """
   attr :harness, :atom, default: nil
   attr :runs, :string, default: nil, doc: "harness_tip/1, its words on hover"
-  attr :jump_hint, :string, default: nil
 
   def harness_slot(assigns) do
     ~H"""
@@ -447,7 +446,6 @@ defmodule OnticWeb.ShellComponents do
       aria-label={@runs}
     >
       <.harness_mark :if={@harness} harness={@harness} />
-      <span :if={@jump_hint} class="o-jump-hint" aria-hidden="true">{@jump_hint}</span>
     </span>
     """
   end
@@ -524,7 +522,11 @@ defmodule OnticWeb.ShellComponents do
 
   attr :row, :map, required: true
   attr :quiet?, :boolean, required: true, doc: "the word is for screen readers only"
-  attr :bare, :boolean, default: false, doc: "the word alone, for a row that runs"
+
+  attr :bare, :boolean,
+    default: false,
+    doc: "the word, and a worker's PR and checks, for a row that runs"
+
   attr :brief, :boolean, default: false, doc: "the time alone, at the end of a one-line row"
   attr :class, :any, default: nil
 
@@ -559,7 +561,7 @@ defmodule OnticWeb.ShellComponents do
           ),
         why: if(!replied?, do: row[:why]),
         project: if(!assigns.bare and is_nil(ask), do: row[:project]),
-        pr: if(full?, do: row[:pr]),
+        pr: if(!assigns.brief, do: row[:pr]),
         tight: if(assigns.brief || row[:why], do: "@max-sm:hidden max-desk:hidden")
       )
 
@@ -1518,7 +1520,7 @@ defmodule OnticWeb.ShellComponents do
             const rows = this.visibleRailRows().slice(0, 9)
             rows.forEach((row, index) => {
               const slot = row.querySelector(".o-jump-slot")
-              if (slot && !slot.querySelector(".o-jump-hint")) {
+              if (slot) {
                 slot.dataset.cmdJump = prefix + (index + 1)
                 this.cmdJumpSlots.push(slot)
               }

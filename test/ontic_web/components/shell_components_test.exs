@@ -334,7 +334,12 @@ defmodule OnticWeb.ShellComponentsTest do
         live_row(:working, harness: :claude, runs: "Claude Opus 5.5 · High", delegated_count: 1),
       compact: live_row(:idle, harness: :codex, delegated_count: 2, helper_count: 1),
       plain: live_row(:idle, harness: nil),
-      worker: live_row(:working, ref: "app-8v3-526639e3-19aa-4bcd-8eef-0123456789ab")
+      worker:
+        live_row(:working,
+          ref: "app-8v3-526639e3-19aa-4bcd-8eef-0123456789ab",
+          pr: 361,
+          checks: :success
+        )
     }
 
     html =
@@ -357,6 +362,11 @@ defmodule OnticWeb.ShellComponentsTest do
     assert has?(html, ~s(#full > [data-delegated][aria-label="1 active worker"]), "1")
     assert has?(html, ~s(#compact > [data-delegated][data-tip="2 active workers, 1 helper"]), "3")
     refute has?(html, "[data-meta] [data-delegated]")
+
+    # A running worker keeps its PR and checks, and still shows no time.
+    assert has?(html, "#worker [data-pr]", "PR #361")
+    assert has?(html, "#worker [data-checks=success]")
+    refute has?(html, "#worker [data-stamp]")
 
     # A ref drops the UUID it ends in, which the title keeps for hover.
     assert html |> LazyHTML.query("#worker") |> LazyHTML.text() =~ ~r/app-8v3\s/
@@ -435,12 +445,10 @@ defmodule OnticWeb.ShellComponentsTest do
       doc(~H"""
       <ShellComponents.thread_row id="q" row={@quiet} link={[navigate: "/chat/q"]} size={32} />
       <ShellComponents.thread_row id="a" row={@active} link={[navigate: "/chat/a"]} size={32} />
-      <ShellComponents.harness_slot harness={:claude} jump_hint="⌘1" />
       """)
 
     assert has?(html, "a#q[data-thread-row][data-compact] .o-jump-slot[data-harness-slot]")
     assert has?(html, "a#a[data-thread-row] .o-jump-slot[data-harness-slot]")
-    assert has?(html, ".o-jump-slot .o-jump-hint", "⌘1")
 
     reorder =
       OnticWeb.HookSource.read!("lib/ontic_web/components/shell_components.ex", ".Reorder")
@@ -455,6 +463,11 @@ defmodule OnticWeb.ShellComponentsTest do
     assert keys =~ ~s|window.dispatchEvent(new CustomEvent("ontic:toggle-inspector"))|
     assert keys =~ ~s|new CustomEvent("ontic:composer-action"|
     assert keys =~ ~s|new CustomEvent("ontic:open-import-cli", {cancelable: true})|
+    # Holding Cmd numbers the rows the digits open, and nothing else counts them.
+    assert keys =~ "const rows = this.visibleRailRows().slice(0, 9)"
+    assert keys =~ "const row = this.visibleRailRows()[Number(key) - 1]"
+    drafts = OnticWeb.HookSource.read!("lib/ontic_web/components/rail.ex", ".Drafts")
+    refute drafts =~ "jump"
     assert keys =~ "nextWaiting()"
     assert keys =~ "#palette-local-threads [data-palette-row]"
   end

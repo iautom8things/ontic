@@ -1321,8 +1321,6 @@ defmodule OnticWeb.Rail do
             this.pushEventTo(this.el, "prefetch_thread", {slug})
           },
           updated() {
-            const isMainRail = this.el.id === "rail-scroll"
-            let jumpIndex = 0
             for (const row of this.el.querySelectorAll("a[id^=thread-row-], a[id^=peer-thread-], #nav-home, #threads-home")) {
               if (!row.hasAttribute("data-thread-row")) row.setAttribute("data-thread-row", "")
               let slug = "chief-of-staff"
@@ -1347,29 +1345,6 @@ defmodule OnticWeb.Rail do
                 const title = row.id.startsWith("peer-thread-") && row.querySelector("[data-name]")
                 if (title) title.append(label)
                 else row.insertBefore(label, row.querySelector(":scope > [data-harness-slot]"))
-              }
-              if (isMainRail) {
-                const slot = row.querySelector(":scope > [data-harness-slot]")
-                if (slot) {
-                  slot.classList.add("o-jump-slot")
-                  const visible = !row.closest("details:not([open])")
-                  const existing = slot.querySelector(":scope > .o-jump-hint")
-                  if (visible && jumpIndex < 9) {
-                    jumpIndex += 1
-                    const label = "⌘" + jumpIndex
-                    if (existing) {
-                      if (existing.textContent !== label) existing.textContent = label
-                    } else {
-                      const hint = document.createElement("span")
-                      hint.className = "o-jump-hint"
-                      hint.setAttribute("aria-hidden", "true")
-                      hint.textContent = label
-                      slot.append(hint)
-                    }
-                  } else if (existing) {
-                    existing.remove()
-                  }
-                }
               }
             }
           },
