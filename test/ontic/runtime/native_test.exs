@@ -10,7 +10,7 @@ defmodule Ontic.Runtime.NativeTest do
   end
 
   @tag spec: "ontic.runtime.session.req.launch_executable"
-  test "no implicit account, unverified harness, external mount or Run free" do
+  test "no implicit account, unverified harness or external mount" do
     assert {:error, {:unknown_profile, :codex, "team"}} = Profiles.fetch(:codex, "team")
 
     for harness <- [:codex, :claude, :grok, :antigravity] do
@@ -20,9 +20,6 @@ defmodule Ontic.Runtime.NativeTest do
 
     v = %{harness: :codex, profile: "default", permission: :ask, mcpd_mounts: ["slack"]}
     assert {:error, :unsupported_native_policy} = Launch.build(v, %{}, nil)
-
-    assert {:error, :unsupported_native_policy} =
-             Launch.build(%{v | permission: :run_free, mcpd_mounts: []}, %{}, nil)
 
     refute Ontic.Mcpd.Poller in Ontic.Application.children(true)
     assert {:ok, []} = Ontic.Attention.Slack.read()
@@ -98,7 +95,7 @@ defmodule Ontic.Runtime.NativeTest do
 
     run_free_policy = %{
       "cwd" => cwd,
-      "approvalPolicy" => "never",
+      "approvalPolicy" => "untrusted",
       "sandbox" => %{"type" => "dangerFullAccess"}
     }
 

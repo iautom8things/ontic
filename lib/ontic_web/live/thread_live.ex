@@ -6094,15 +6094,8 @@ defmodule OnticWeb.ThreadLive do
   # it moves the picker back to the saved pair.
   def handle_event("cancel_switch", _params, socket), do: {:noreply, assign(socket, confirm: nil)}
 
-  def handle_event("pick_permission", params, socket) do
-    harness = get_in(socket.assigns[:thread].version.harness)
-
-    if Runtime.Session.fixed_permission(socket.assigns.session_id, harness) do
-      {:noreply, socket}
-    else
-      handle_event(:apply_permission, params, socket)
-    end
-  end
+  def handle_event("pick_permission", params, socket),
+    do: handle_event(:apply_permission, params, socket)
 
   # A project thread's pick moves the thread alone and leaves its PM's
   # definition as it is.
@@ -6141,7 +6134,7 @@ defmodule OnticWeb.ThreadLive do
        put_flash(
          socket,
          :info,
-         "Diagnose always starts with Run free. You can turn it off once it is running."
+         "Diagnose is not running. Send it a message first, then change this."
        )}
     end
   end
@@ -6842,14 +6835,7 @@ defmodule OnticWeb.ThreadLive do
   # A refusal shows inside the composer's card, never as a toast
   # (ontic.web.threads.req.composer_refusal).
   defp switch(socket, picked) do
-    thread = socket.assigns.thread
-
-    permission =
-      Threads.permission_for_harness(
-        Map.get(thread, :record),
-        picked.harness,
-        thread.version.permission
-      )
+    permission = socket.assigns.thread.version.permission
 
     if not Runtime.Profiles.supports?(picked.harness, permission) do
       assign(socket,
@@ -6974,9 +6960,6 @@ defmodule OnticWeb.ThreadLive do
          {:ok, mode} <- Ontic.Runtime.Session.set_permission(id, permission) do
       assign(socket, mode: mode)
     else
-      {:error, :unsupported_native_policy} ->
-        put_flash(socket, :error, "This session keeps its fixed permission.")
-
       _no_session ->
         text =
           if permission == :run_free,

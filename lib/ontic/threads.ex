@@ -69,7 +69,7 @@ defmodule Ontic.Threads do
         profile: version.profile,
         model: version.model,
         effort: version.effort,
-        permission: version.permission
+        permission: default_permission(harness, version.permission)
       }
 
       base = struct(%Thread{project_id: project.id, agent_id: agent.id}, opts[:bind] || %{})
@@ -235,7 +235,7 @@ defmodule Ontic.Threads do
           profile: version.profile,
           model: version.model,
           effort: Map.get(version, :effort),
-          permission: version.permission
+          permission: default_permission(harness, version.permission)
         }
 
         save(%Thread{agent_id: agent.id}, nil, picks(defaults, attrs, harness), opts)
@@ -1059,13 +1059,10 @@ defmodule Ontic.Threads do
   defp harness(harness) when is_binary(harness),
     do: Enum.find(~w(claude codex antigravity grok)a, &(Atom.to_string(&1) == harness))
 
-  @doc "A new thread or a switch to starter Codex uses Ask without changing the agent."
-  def permission_for_harness(%Thread{harness: previous}, :codex, permission)
-      when previous != :codex do
-    if Runtime.Profiles.native_policy?(:codex), do: :ask, else: permission
+  # Without a pick, a new thread on starter Codex starts in Ask.
+  defp default_permission(harness, saved) do
+    if harness == :codex and Runtime.Profiles.native_policy?(:codex), do: :ask, else: saved
   end
-
-  def permission_for_harness(_thread, _harness, permission), do: permission
 
   # The picks to save: each one given wins, an effort given as nil too; a
   # harness change resets the model to that harness's default and keeps
@@ -1112,16 +1109,7 @@ defmodule Ontic.Threads do
              {:refused, profile},
          {:ok, title} <- screen_title(picks.title, thread.title, opts[:by]),
          {:ok, description} <- screen_title(picks.description, thread.description, opts[:by]) do
-      permission = permission_for_harness(thread, harness, picks.permission)
-
-      picks = %{
-        picks
-        | model: model,
-          effort: effort,
-          title: title,
-          description: description,
-          permission: permission
-      }
+      picks = %{picks | model: model, effort: effort, title: title, description: description}
 
       thread
       |> Thread.changeset(%{picks | service_tier: tier(picks, model)})

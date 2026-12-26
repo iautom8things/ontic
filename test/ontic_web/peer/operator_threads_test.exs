@@ -194,33 +194,29 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
          "ontic.web.threads.req.remote_thread_api",
          "ontic.web.threads.req.permission_toggle"
        ]
-  test "peers see the idle registry Codex lock and cannot save Run free" do
+  test "peers see and save the permission of an idle registry Codex thread" do
     %{agent: agent} = env_pm!()
 
     {:ok, _} =
       Agents.update(
         :owner,
         agent,
-        %{harness: :codex, model: "gpt-6.3-astra", permission: :run_free},
+        %{harness: :codex, model: "gpt-6.3-astra", permission: :ask},
         agent.version
       )
 
-    before = Agents.current_version(Agents.get("env-pm"))
     Ontic.TestEnv.put(Ontic.Instances.Config, seed_set: :starter)
     Ontic.TestEnv.put(Runtime.Profiles, root: Ontic.TestTmp.dir!("peer-registry"))
     page = call("operator-key", :get, "/peer/v1/operator/threads/env-pm") |> json_response(200)
-    assert before.permission == :run_free
     assert page["thread"]["permission"] == "ask"
-    assert page["thread"]["permission_locked"]
-    assert page["thread"]["permission_lock_reason"] =~ "Ask"
 
-    assert %{"error" => _} =
+    assert %{"permission" => "run_free"} =
              call("operator-key", :post, "/peer/v1/operator/threads/env-pm/permission", %{
                "permission" => "run_free"
              })
-             |> json_response(422)
+             |> json_response(200)
 
-    assert Agents.current_version(Agents.get("env-pm")) == before
+    assert %{permission: :run_free} = Agents.current_version(Agents.get("env-pm"))
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread_api"

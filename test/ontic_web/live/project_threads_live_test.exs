@@ -57,7 +57,7 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
          "ontic.runtime.session.req.project_threads",
          "ontic.web.threads.req.permission_toggle"
        ]
-  test "starter registry threads save Ask on Codex creation and switch under a Run free Claude PM",
+  test "a new starter Codex thread starts in Ask, and a switch to Codex keeps Run free",
        %{conn: conn} do
     %{agent: pm, project: project} = Ontic.RuntimeCase.env_pm!()
     {:ok, project} = Ontic.Projects.update(:owner, project, %{lead_agent_id: pm.id})
@@ -83,8 +83,8 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
     assert %{permission: :run_free} = claude = thread!(project, %{})
     view = page(conn, "/chat/" <> claude.id)
     render_click(view, "pick_harness", %{"pair" => "codex:personal"})
-    assert %ThreadRecord{harness: :codex, permission: :ask} = Threads.get(claude.id)
-    assert has_element?(view, "#permission-switch[disabled][aria-checked=false]")
+    assert %ThreadRecord{harness: :codex, permission: :run_free} = Threads.get(claude.id)
+    assert has_element?(view, "#permission-switch[aria-checked=true]:not([disabled])")
     assert Agents.current_version(Agents.get(pm.id)).id == before.id
   end
 

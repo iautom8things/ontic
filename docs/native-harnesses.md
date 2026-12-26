@@ -10,7 +10,7 @@ A picker reads the cached catalog. It never contacts the provider.
 
 | CLI | Ask | Run free | Account check |
 | --- | --- | --- | --- |
-| Codex | Trusted hook and workspace sandbox required | Refused | App-server account read |
+| Codex | Trusted hook and workspace sandbox | Trusted hook, no sandbox | App-server account read |
 | Claude Code | Refused | Explicit opt-in | Claude auth status |
 | Antigravity | Refused | Explicit opt-in | Signed-in quota response |
 | Grok | Refused | Explicit opt-in | ACP authentication with the cached token |
@@ -34,7 +34,7 @@ Native Claude waits for a connected Ontic server and rejects other servers.
 Grok checks the profile server list before sending a prompt. Antigravity disables
 default customizations and refuses a populated or unreadable local MCP configuration.
 These checks also apply after an upgrade. A saved Run free grant cannot override a
-later revocation. Diagnose requires Ask, even on a Run free definition.
+later revocation. Diagnose starts in Ask, even on a Run free definition.
 
 ## Model-free checks on macOS 27.3
 

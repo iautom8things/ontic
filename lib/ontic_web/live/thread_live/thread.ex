@@ -664,7 +664,7 @@ defmodule OnticWeb.ThreadLive.Thread do
     agent = Agents.get(agent.id)
     saved = Agents.current_version(agent)
 
-    with :ok <- permitted(nil, harness, saved.permission) do
+    with :ok <- permitted(harness, saved.permission) do
       case Agents.update(:owner, agent, retry_pick(saved, harness, profile), agent.version) do
         {:ok, _result} -> :ok
         {:error, :no_change} -> :ok
@@ -677,7 +677,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   # A project thread's own update drops a tier the new model does not offer.
   defp save_retry_pick(_agent, thread_id, harness, profile) do
     with %Ontic.Threads.Thread{} = record <- Ontic.Threads.get(thread_id) || {:error, :no_thread},
-         :ok <- permitted(record, harness, record.permission),
+         :ok <- permitted(harness, record.permission),
          {:ok, _record} <-
            Ontic.Threads.update(record, retry_pick(record, harness, profile), by: :owner) do
       :ok
@@ -696,9 +696,7 @@ defmodule OnticWeb.ThreadLive.Thread do
     %{harness: harness, profile: profile, model: model, effort: effort}
   end
 
-  defp permitted(record, harness, permission) do
-    permission = Ontic.Threads.permission_for_harness(record, harness, permission)
-
+  defp permitted(harness, permission) do
     if Runtime.Profiles.supports?(harness, permission),
       do: :ok,
       else: {:error, :permission_unsupported}

@@ -20,7 +20,7 @@ defmodule Ontic.Runtime.NativeMatrixTest do
   end
 
   @tag spec: "ontic.runtime.session.req.launch_executable"
-  test "each verified binary launches only in its proved mode and is rechecked without probing",
+  test "each verified binary launches in the modes it has and is rechecked without probing",
        %{dir: dir} do
     for {h, mode} <- [codex: :ask, claude: :run_free, antigravity: :run_free, grok: :run_free] do
       path = Path.join(dir, Atom.to_string(h))
@@ -62,7 +62,9 @@ defmodule Ontic.Runtime.NativeMatrixTest do
       refute Enum.any?(launch.argv, &String.contains?(&1, session.token))
       assert {:error, {:unknown_profile, ^h, "team"}} = Profiles.fetch(h, "team")
 
-      for m <- [:gate_answered, :ask, :run_free] -- [mode] do
+      for m <-
+            [:gate_answered, :ask, :run_free] --
+              if(h == :codex, do: [:ask, :run_free], else: [mode]) do
         assert {:error, :unsupported_native_policy} =
                  Launch.build(%{version | permission: m}, session, nil)
       end

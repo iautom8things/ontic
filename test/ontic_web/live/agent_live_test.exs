@@ -524,7 +524,7 @@ defmodule OnticWeb.AgentLiveTest do
     end
 
     @tag spec: "ontic.agents.permission_picker"
-    test "a native harness change saves its required permission in the same version", %{
+    test "a native harness change saves the permission it needs in the same version", %{
       conn: conn
     } do
       Ontic.TestEnv.put(Ontic.Instances.Config,
@@ -568,7 +568,9 @@ defmodule OnticWeb.AgentLiveTest do
 
       view |> element("#harness-codex") |> render_click()
       view |> element("#pick-codex-default") |> render_click()
-      assert %Version{n: 3, harness: :codex, permission: :ask} = codex = current(agent.slug)
+      assert %Version{n: 3, harness: :codex, permission: :run_free} = current(agent.slug)
+      view |> element("#permission-ask") |> render_click()
+      assert %Version{n: 4, harness: :codex, permission: :ask} = codex = current(agent.slug)
 
       view |> element("#restore-2") |> render_click()
       assert has_element?(view, "#history #native-switch-confirm")
@@ -580,8 +582,8 @@ defmodule OnticWeb.AgentLiveTest do
 
       view |> element("#restore-2") |> render_click()
       view |> element("#native-switch-confirm-save") |> render_click()
-      assert has_element?(view, "#toast-info", "Restored v2 as v4.")
-      assert %Version{n: 4} = restored = current(agent.slug)
+      assert has_element?(view, "#toast-info", "Restored v2 as v5.")
+      assert %Version{n: 5} = restored = current(agent.slug)
       assert Version.definition(restored) == Version.definition(claude)
       assert Repo.get!(Change, restored.change_id).restores_ref == "agent_versions:#{agent.id}:2"
     end

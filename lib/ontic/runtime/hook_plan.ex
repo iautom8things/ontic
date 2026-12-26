@@ -23,35 +23,19 @@ defmodule Ontic.Runtime.HookPlan do
   # Strip only Ontic/mcpd secret env vars so dev tools keep their environment.
   @excluded_env ~w(ONTIC_MCP_TOKEN ONTIC_GATE_TOKEN ONTIC_MCPD_TOKEN ONTIC_MCPD_SESSION_TOKEN MCPD_*)
 
-  def argv(permission \\ :ask)
+  # Run free asks too, and the gate answers, so Ask me picked mid-session
+  # reaches the owner.
+  def argv(permission \\ :ask) do
+    {sandbox, approvals} =
+      if permission == :run_free,
+        do: {"danger-full-access", "untrusted"},
+        else: {"workspace-write", "on-request"}
 
-  def argv(:run_free) do
     [
       "-c",
-      ~s(sandbox_mode="danger-full-access"),
+      ~s(sandbox_mode="#{sandbox}"),
       "-c",
-      ~s(approval_policy="never"),
-      "-c",
-      ~s(hooks.PreToolUse=[{hooks=[{type="command",command=#{Jason.encode!(@command)}}]}]),
-      "-c",
-      "hooks.state={#{@ours}}",
-      "-c",
-      ~s(shell_environment_policy.inherit="all"),
-      "-c",
-      ~s(shell_environment_policy.exclude=#{Jason.encode!(@excluded_env)}),
-      "-c",
-      "features.apps=false",
-      "-c",
-      "check_for_update_on_startup=false"
-    ]
-  end
-
-  def argv(_permission) do
-    [
-      "-c",
-      ~s(sandbox_mode="workspace-write"),
-      "-c",
-      ~s(approval_policy="on-request"),
+      ~s(approval_policy="#{approvals}"),
       "-c",
       ~s(hooks.PreToolUse=[{hooks=[{type="command",command=#{Jason.encode!(@command)}}]}]),
       "-c",

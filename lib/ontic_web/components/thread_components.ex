@@ -468,7 +468,6 @@ defmodule OnticWeb.ThreadComponents do
           :if={@thread && @thread.version && @thread.kind in [:chat, :helper]}
           id="permission-switch"
           class="pl-10 pr-4"
-          locked={Ontic.Runtime.Profiles.native_policy?(@thread.version.harness)}
           thread={@thread}
           mode={@mode}
         />
@@ -1745,8 +1744,6 @@ defmodule OnticWeb.ThreadComponents do
   attr :thread, :map, required: true
   attr :mode, :atom, default: nil
   attr :help, :boolean, default: false
-  attr :locked, :boolean, default: false
-  attr :lock_reason, :string, default: nil
   attr :class, :any, default: nil
 
   def permission_toggle(assigns) do
@@ -1762,16 +1759,12 @@ defmodule OnticWeb.ThreadComponents do
         <label
           for={@id}
           class={[
-            "text-meta font-semibold",
-            !@locked && "cursor-pointer",
+            "cursor-pointer text-meta font-semibold",
             if(@help, do: "text-ink", else: "text-ink-2")
           ]}
         >
           Run free
         </label>
-        <p :if={@locked} id={@id <> "-reason"} class="text-caption text-graphite">
-          {@lock_reason || permission_lock_reason(@on)}
-        </p>
         <p :if={@help} id={@id <> "-help"} class="text-caption text-graphite">
           {if @on,
             do: "Tools run without asking you. Slack and Jira posts still come to you as drafts.",
@@ -1783,8 +1776,6 @@ defmodule OnticWeb.ThreadComponents do
         id={@id}
         on={@on}
         label="Run free"
-        disabled={@locked}
-        aria-describedby={@locked && @id <> "-reason"}
         phx-click="pick_permission"
         phx-value-permission={if @on, do: "ask", else: "run_free"}
       />
@@ -1792,23 +1783,13 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  def permission_lock_reason(true), do: "This harness requires Run free."
-  def permission_lock_reason(false), do: "This harness requires Ask me."
-
   @doc """
   Whether a thread runs free: its live session's mode (gate-answered counts,
   since Ontic answers each request), else its definition's permission.
   """
   @spec run_free?(map(), atom() | nil) :: boolean()
   def run_free?(%{version: version}, mode),
-    do: (mode || displayed_permission(version)) in [:run_free, :gate_answered]
-
-  @doc "A starter Codex lock reflects Ask even when a saved version predates that policy."
-  def displayed_permission(%{harness: :codex, permission: saved}) do
-    if Ontic.Runtime.Profiles.native_policy?(:codex), do: :ask, else: saved
-  end
-
-  def displayed_permission(%{permission: saved}), do: saved
+    do: (mode || version.permission) in [:run_free, :gate_answered]
 
   @doc """
   A harness and profile pair as the picker draws it: the mark and name in
@@ -2156,7 +2137,6 @@ defmodule OnticWeb.ThreadComponents do
         <.permission_toggle
           :if={@thread.kind in [:chat, :helper]}
           id="permission-switch-phone"
-          locked={Ontic.Runtime.Profiles.native_policy?(@thread.version.harness)}
           thread={@thread}
           mode={@mode}
           help
