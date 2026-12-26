@@ -1,7 +1,7 @@
 defmodule OnticWeb.UsageLive do
   @moduledoc """
   /usage (ontic.web.shell.req.usage_page): every harness profile's quota
-  windows from `Ontic.Usage.windows/1`, and what Ontic's sessions on this
+  windows from `Ontic.Logins.windows/1`, and what Ontic's sessions on this
   Mac spent over 24 hours, 7 days or 30 days from `Ontic.Usage.Summary`,
   under the domain focus, with the recent quota pauses.
 
@@ -20,7 +20,7 @@ defmodule OnticWeb.UsageLive do
 
   import OnticWeb.ShellComponents, only: [lamp: 1, page_head: 1, settings_page: 1]
 
-  alias Ontic.{Diagnose, Stamp, Usage}
+  alias Ontic.{Diagnose, Logins, Stamp, Usage}
   alias Ontic.Usage.{Pace, Summary}
   alias OnticWeb.{Glyphs, InstancesComponents}
   alias Phoenix.LiveView.AsyncResult
@@ -149,7 +149,7 @@ defmodule OnticWeb.UsageLive do
   def handle_info(_message, socket), do: {:noreply, socket}
 
   defp load_windows(socket, opts),
-    do: OnticWeb.Live.Shell.assign_windows(socket, :windows, fn -> Usage.windows(opts) end)
+    do: OnticWeb.Live.Shell.assign_windows(socket, :windows, fn -> Logins.windows(opts) end)
 
   defp load_summary(socket) do
     %{range: range, domain_focus: focus} = socket.assigns

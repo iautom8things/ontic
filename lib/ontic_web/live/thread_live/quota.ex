@@ -29,7 +29,7 @@ defmodule OnticWeb.ThreadLive.Quota do
   """
   @spec read(atom(), String.t(), keyword()) :: t()
   def read(harness, profile, opts \\ []) do
-    Usage.windows(Keyword.put(opts, :only, [harness]))
+    Ontic.Logins.windows(Keyword.put(opts, :only, [harness]))
     |> Enum.flat_map(& &1.profiles)
     |> for_pair(harness, profile)
   end

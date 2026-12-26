@@ -110,6 +110,7 @@ surface:
   - lib/ontic/host_catalog.ex
   - lib/ontic/host_catalog/skills.ex
   - lib/ontic/host_catalog/mcp.ex
+  - lib/ontic/logins.ex
   - bin/ontic-test-partitioned
   - test/test_helper.exs
   - Makefile
@@ -126,6 +127,7 @@ decisions:
   - ontic.decision.spec_gate
   - ontic.decision.raw_transcripts
   - ontic.decision.host_config_read_only
+  - ontic.decision.account_is_the_login
 ```
 
 ## Requirements
@@ -1104,13 +1106,32 @@ decisions:
   statement: >-
     A catalog scan asks each profile's own CLI who is signed in (claude auth
     status --json, Codex's account/read, agy usage --json) and never reads a
-    login file or sends a prompt. A signed-in answer holds for 30 minutes,
-    Check now asks all again, and a profile without a login is asked at every
-    scan. The pickers, the Runs on grid and Settings name the account beside
+    login file or sends a prompt. A signed-in answer holds for 30 minutes, or
+    until the login file's time changes, and for 5 minutes for a Claude login
+    with no such file. Check now asks all again, and a profile without a login
+    is asked at every scan. The answer carries a key, a digest of the harness,
+    the email and the organization's id, and none when the CLI does not report
+    all of them, and says since when a profile has another account than before. The pickers, the Runs on grid and Settings name the account beside
     the profile. A profile whose CLI says it has no login reads "Not signed
     in" and cannot be picked. A CLI that fails, answers late or gets its login
     from the profile's own variables leaves the profile unknown and pickable,
     and no launch is refused over it. The account never shows in /healthz.
+- id: ontic.platform.account_usage
+  priority: must
+  stability: evolving
+  statement: >-
+    Usage belongs to the account (ontic.decision.account_is_the_login).
+    Ontic.Logins matches this machine's logins with those the linked
+    machines' snapshots name, by the account's key alone, and gives each the
+    newest reading of its account from any machine. A login with no key keeps
+    its own numbers. A login this machine could not measure shows a linked
+    machine's reading. Numbers read before a profile changed its account are
+    dropped and measured again. The snapshot's logins carry the harness,
+    profile, domain, account name, key and last known numbers, only of logins
+    in a domain the reading machine's key serves, one with no domain only to a
+    machine that serves both, and never a token or the words of a failed read.
+    Building a snapshot measures nothing and asks for a catalog scan when the
+    last one is over 5 minutes old.
 - id: ontic.platform.repo_board_project
   priority: must
   stability: evolving
@@ -1604,6 +1625,7 @@ decisions:
     - ontic.platform.repo_catalog
     - ontic.platform.host_catalog
     - ontic.platform.profile_accounts
+    - ontic.platform.account_usage
     - ontic.platform.repo_board_project
     - ontic.platform.bounded_commands
     - ontic.platform.paths_single_source

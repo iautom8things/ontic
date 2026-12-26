@@ -543,7 +543,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           socket
       end
 
-    {:noreply, refresh_worker(socket)}
+    {:noreply, socket |> refresh_worker() |> put_limits()}
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
@@ -1074,7 +1074,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         >
           <div class="flex shrink-0 items-center justify-between px-3">
             <h2 id="inspector-title" class="text-body font-semibold">
-              Usage on {@remote.instance}
+              Usage
             </h2>
             <.icon_button
               id="inspector-close"

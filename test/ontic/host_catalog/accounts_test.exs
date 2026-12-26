@@ -43,7 +43,7 @@ defmodule Ontic.HostCatalog.AccountsTest do
     cli!(dir, "claude", """
     [ "$*" = "auth status --json" ] || exit 9
     case "$CLAUDE_CONFIG_DIR" in
-      */in) echo '{"loggedIn": true, "email": "sam@example.test", "orgName": "Acme"}' ;;
+      */in) echo '{"loggedIn": true, "email": "sam@example.test", "orgId": "org-1", "orgName": "Acme"}' ;;
       */odd) echo 'not json' ;;
       *) echo '{"loggedIn": false}'; exit 1 ;;
     esac
@@ -67,7 +67,11 @@ defmodule Ontic.HostCatalog.AccountsTest do
 
     accounts = Accounts.read(%{claude: ~w(in out odd unmade keyed)}, %{})
 
-    assert %{signed_in?: true, name: "sam@example.test, Acme"} = accounts[{:claude, "in"}]
+    assert %{signed_in?: true, name: "sam@example.test, Acme", key: key} =
+             accounts[{:claude, "in"}]
+
+    assert is_binary(key)
+    refute key =~ "sam"
     assert %{signed_in?: false, name: nil} = accounts[{:claude, "out"}]
     assert %{signed_in?: false, name: nil} = accounts[{:claude, "unmade"}]
     assert map_size(accounts) == 3
@@ -85,13 +89,17 @@ defmodule Ontic.HostCatalog.AccountsTest do
       [ "$1" = app-server ] || exit 9
       read -r _; echo '{"id":1,"result":{}}'
       read -r _; read -r _
-      echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"sam@example.test"},"requiresOpenaiAuth":true}}'
+      echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"sam@example.test","workspaceName":"Acme"},"workspaceRouting":{"chatgptAccountId":"ws-1"},"requiresOpenaiAuth":true}}'
       read -r _
       """)
 
     assert {:ok, result} = Ontic.Harness.Models.Refresh.account(codex, [])
-    assert Accounts.codex(result) == {:ok, true, "sam@example.test"}
-    assert Accounts.codex(%{"account" => nil, "requiresOpenaiAuth" => true}) == {:ok, false, nil}
+    assert {:ok, true, "sam@example.test, Acme", key} = Accounts.codex(result)
+    assert is_binary(key)
+
+    assert Accounts.codex(%{"account" => nil, "requiresOpenaiAuth" => true}) ==
+             {:ok, false, nil, nil}
+
     assert Accounts.codex(%{"account" => nil, "requiresOpenaiAuth" => false}) == :unknown
   end
 
@@ -110,7 +118,7 @@ defmodule Ontic.HostCatalog.AccountsTest do
 
     ask = fn {_harness, name} ->
       send(test, {:asked, name})
-      {:ok, true, "again"}
+      {:ok, true, "again", "key"}
     end
 
     accounts = Accounts.read(%{claude: ~w(fresh old out)}, known, ask)
@@ -120,6 +128,55 @@ defmodule Ontic.HostCatalog.AccountsTest do
 
     assert Map.new(accounts, fn {{_h, name}, account} -> {name, account.name} end) ==
              %{"fresh" => "fresh", "old" => "again", "out" => "again"}
+  end
+
+  @tag spec: "ontic.platform.profile_accounts"
+  test "the harness, the email and the organization make the account, and without all of them it has no key" do
+    claude = &Map.merge(%{"loggedIn" => true, "email" => "sam@example.test", "orgId" => "a"}, &1)
+    key = fn {:ok, true, _name, key} -> key end
+    base = key.(Accounts.claude(claude.(%{})))
+
+    assert key.(Accounts.claude(claude.(%{"email" => "Sam@example.test", "orgName" => "New"}))) ==
+             base
+
+    assert key.(Accounts.claude(claude.(%{"orgId" => "b"}))) != base
+    assert key.(Accounts.claude(claude.(%{"email" => "kim@example.test"}))) != base
+    assert key.(Accounts.claude(claude.(%{"orgId" => nil, "orgName" => "Acme"}))) == nil
+
+    codex = %{
+      "account" => %{"type" => "chatgpt", "email" => "sam@example.test"},
+      "workspaceRouting" => %{"chatgptAccountId" => "a"}
+    }
+
+    assert key.(Accounts.codex(codex)) not in [nil, base]
+    assert key.(Accounts.codex(Map.delete(codex, "workspaceRouting"))) == nil
+    assert {:ok, true, nil, nil} = Accounts.codex(%{"account" => %{"type" => "apiKey"}})
+  end
+
+  @tag spec: "ontic.platform.profile_accounts"
+  test "a login file that changed is asked again, and a changed account says since when", %{
+    dir: dir
+  } do
+    home = Path.join(dir, "in")
+    File.mkdir_p!(home)
+    registry!(dir, %{"in" => %{"config_dir" => home}})
+    login = Path.join(home, ".credentials.json")
+    now = DateTime.utc_now()
+    before = %{{:claude, "in"} => %{signed_in?: true, name: "a", key: "a", at: now, since: nil}}
+    ask = fn _pair -> {:ok, true, "b", "b"} end
+
+    File.write!(login, "")
+    File.touch!(login, DateTime.to_unix(now) - 60)
+    assert %{{:claude, "in"} => %{key: "a"}} = Accounts.read(%{claude: ["in"]}, before, ask)
+
+    File.touch!(login, DateTime.to_unix(now) + 60)
+    accounts = Accounts.read(%{claude: ["in"]}, before, ask)
+    assert %{{:claude, "in"} => %{key: "b", at: at}} = accounts
+
+    changed = Accounts.since(accounts, before)
+    assert changed[{:claude, "in"}].since == at
+    assert Accounts.since(accounts, changed)[{:claude, "in"}].since == at
+    assert Accounts.since(accounts, %{})[{:claude, "in"}].since == nil
   end
 
   test "a scan of more profiles than run at once gets more time" do

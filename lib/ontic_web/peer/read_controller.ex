@@ -129,6 +129,9 @@ defmodule OnticWeb.Peer.ReadController do
     keep = fn json -> DomainFocus.matches?(domain_atom(json["domain"]), focus) end
     pr_filter = effective_domain_filter(focus, key_focus)
     pr_keep = fn json -> matches_domain_filter?(domain_atom(json["domain"]), pr_filter) end
+    # No page may be open here, so the reading machine keeps the catalog, and
+    # with it the account of each login, from going stale.
+    HostCatalog.ensure_fresh()
     host = HostCatalog.snapshot()
     domains = Ontic.Domains.snapshot(nil)
 
@@ -157,6 +160,7 @@ defmodule OnticWeb.Peer.ReadController do
       "flows" => flows,
       "pr_watches" => pr_watches,
       "outbox_summary" => outbox_summary,
+      "logins" => Ontic.Logins.to_json(domains, &login_visible?(&1, focus, key_focus)),
       "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0},
       "follower" => follower(),
       "updates" => Ontic.Updates.Machine.status(),
@@ -177,6 +181,11 @@ defmodule OnticWeb.Peer.ReadController do
       }
     }
   end
+
+  # Stricter than a row: a login with no domain goes only to a machine that
+  # serves both, and a machine Ontic cannot place learns of none.
+  defp login_visible?(domain, focus, key_focus),
+    do: focus in [:all, domain] and key_focus in [:all, domain]
 
   defp scanned?(host, error_key), do: host.checked_at != nil and Map.get(host, error_key) == nil
 

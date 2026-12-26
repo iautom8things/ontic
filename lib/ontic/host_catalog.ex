@@ -462,6 +462,7 @@ defmodule Ontic.HostCatalog do
       @empty
       |> Map.merge(fields)
       |> Map.merge(%{checked_at: DateTime.utc_now(), scanning?: false, stalled: nil})
+      |> Map.update!(:accounts, &Accounts.since(&1, current(state).accounts))
 
     publish(state, snapshot)
 

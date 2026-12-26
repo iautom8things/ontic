@@ -118,7 +118,7 @@ defmodule OnticWeb.RemoteUsageTest do
              |> Enum.to_list()
 
     view |> element("[id^=toolbar-ring-]") |> render_click()
-    assert has_element?(view, "#inspector-title", "Usage on annex")
+    assert has_element?(view, "#inspector-title", "Usage")
     assert has_element?(view, "#thread-inspector", "owner@example.com")
     assert has_element?(view, "#thread-inspector", "7d 12%")
     refute has_element?(view, "#thread-inspector", "91%")
@@ -144,7 +144,7 @@ defmodule OnticWeb.RemoteUsageTest do
     assert %{"profile" => "default", "windows" => [%{used: 40, window: "7d"}]} = json
 
     assert Map.keys(json) |> Enum.sort() ==
-             ~w(account domain extra harness profile windows)
+             ~w(account domain extra fetched_at harness key profile windows)
 
     if domain, do: assert(RemoteUsage.json(thread.("default"), [domain]))
     refute RemoteUsage.json(thread.("default"), [:work, :personal] -- [domain || :personal])

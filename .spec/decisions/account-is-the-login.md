@@ -1,0 +1,27 @@
+---
+id: ontic.decision.account_is_the_login
+status: accepted
+date: 2026-12-26
+affects:
+  - ontic.platform
+  - ontic.web.threads
+  - ontic.web.shell
+---
+
+# The account is the login, on every machine
+
+## Context
+
+A profile's name only says where an account is signed in on one machine. "default" on one and a named profile on another can be the same account, and the same name can be two accounts. Usage matched by name showed one account's numbers for another's.
+
+## Decision
+
+- An account is the harness, the email and the organization, as the harness itself reports them. One email can sit in two organizations, so the email alone is not enough.
+- Machines compare a digest of the three. A login that does not report all of them matches nothing. Ontic never guesses from a profile's name or folder.
+- Usage belongs to the account. Every login of it shows the newest reading any linked machine has.
+- A new sign-in under a profile is a new account. Numbers read before it stay with the old one.
+- There is no page to map profiles by hand. The match follows from the sign-ins.
+
+## Consequences
+
+A machine tells a linked one which account a login is only when that machine may see the login. Antigravity and Grok report no account, so their logins keep their own numbers.
