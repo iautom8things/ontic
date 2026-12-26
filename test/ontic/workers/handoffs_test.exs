@@ -66,9 +66,10 @@ defmodule Ontic.Workers.HandoffsTest do
 
     assert {:ok, held} = command(ctx, "hold bw-9x1 0")
     ticket = %{ref: held.ticket, project: ctx.project, board: linked}
-    assert {:error, _} = Commitment.authorize(Workers.owner(), ticket, nil)
+    other = %{ctx.caller | agent_id: Ecto.UUID.generate()}
+    assert {:error, _} = Commitment.authorize(other, ticket, nil)
     different = Ontic.TestTmp.board!(Path.join(Ontic.TestTmp.dir!("distinct"), "board"))
-    assert {:ok, nil} = Commitment.authorize(Workers.owner(), %{ticket | board: different}, nil)
+    assert {:ok, nil} = Commitment.authorize(other, %{ticket | board: different}, nil)
 
     insert_worker!(%{
       ticket_ref: held.ticket,
@@ -302,7 +303,6 @@ defmodule Ontic.Workers.HandoffsTest do
     assert {:ok, _} = command(ctx, "hold bw-9x2 1")
     other = %{ctx.caller | agent_id: Ecto.UUID.generate()}
     assert {:error, _} = Workers.start(other, "bw-9x2")
-    assert {:error, _} = Workers.start(Workers.owner(), "bw-9x2")
     assert {:error, _} = Runtime.resume_for_message(Repo.get!(Ontic.Sessions.Session, id))
 
     assert {:error, _} =
@@ -316,6 +316,43 @@ defmodule Ontic.Workers.HandoffsTest do
     TestEnv.put(:pm_workspace_project_id, nil)
     assert {:error, _} = Runtime.resume_for_message(Repo.get!(Ontic.Sessions.Session, id))
     refute Workers.live_session("bw-9x2")
+  end
+
+  @tag spec: "ontic.workers.req.pm_handoffs"
+  test "the owner's own Start begins a held ticket, and only a later hold stops it", ctx do
+    assert {:ok, _} = command(ctx, "hold bw-9x2 0")
+    other = %{ctx.caller | agent_id: Ecto.UUID.generate()}
+    assert {:error, _} = Workers.start(ctx.caller, "bw-9x2")
+    assert {:error, _} = Workers.start(other, "bw-9x2")
+
+    assert {:ok, %{session_id: id}} = Workers.start(Workers.owner(), "bw-9x2")
+
+    assert %{instruction: "accept", approved: true, quote: "Start", revision: 2} =
+             row = Commitment.current(ctx.project.id, "bw-9x2")
+
+    # The lead is not asked to start what already runs.
+    assert row.dispatched_at
+
+    follow_idle!(id)
+    {pid, ref} = monitor!(id)
+    assert :ok = Runtime.end_session(id)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5000
+    ended = Repo.get!(Ontic.Sessions.Session, id)
+
+    assert {:ok, _} = command(ctx, "hold bw-9x2 2")
+    assert {:error, _} = Runtime.resume_for_message(ended)
+    assert {:error, _} = Workers.start(other, "bw-9x2")
+  end
+
+  @tag spec: "ontic.workers.req.pm_handoffs"
+  test "Start now anyway goes past an approval that went stale in the queue", ctx do
+    assert {:ok, _} = command(ctx, "accept bw-9x1 0 Review")
+    cap!(0)
+    assert {:ok, %{status: "queued"}} = Workers.start(ctx.caller, "bw-9x1", pm_revision: "1")
+    assert {:ok, _} = command(ctx, "hold bw-9x1 1")
+    assert {:ok, %{session_id: id}} = Workers.start_now(:owner, "bw-9x1")
+    assert is_binary(id)
+    assert %{revision: 3, quote: "Start"} = Commitment.current(ctx.project.id, "bw-9x1")
   end
 
   @tag spec: "ontic.workers.req.pm_handoffs"

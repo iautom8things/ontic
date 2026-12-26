@@ -81,7 +81,7 @@ defmodule Ontic.Workers do
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Tools.{Render, Tokens}
-  alias Ontic.Workers.{Server, Tickets, Worker}
+  alias Ontic.Workers.{Commitment, Server, Tickets, Worker}
 
   require Logger
 
@@ -244,7 +244,7 @@ defmodule Ontic.Workers do
 
   defp start_new(caller, %{ref: ref} = ticket, identity, opts) do
     with {:ok, instruction} <-
-           Ontic.Workers.Commitment.authorize(caller, ticket, opts[:pm_revision]),
+           Commitment.authorize(caller, ticket, opts[:pm_revision]),
          {:ok, run} <- run_on(opts),
          {:ok, target} <- target(opts[:target]),
          run = for_domain(run, ticket_domain(ticket)),
@@ -277,12 +277,19 @@ defmodule Ontic.Workers do
               {:error, {:existing, worker}}
 
             queue_required?() ->
-              enqueue!(ticket, run, caller)
+              {:queued, worker} = enqueue!(ticket, run, caller)
+              approve_start!(caller.actor, worker)
+              {:queued, worker}
 
             true ->
-              {:go, upsert!(ticket, run, caller, %{status: :starting})}
+              worker = upsert!(ticket, run, caller, %{status: :starting})
+              approve_start!(caller.actor, worker)
+              {:go, worker}
           end
         end)
+
+      if Commitment.owner?(caller.actor),
+        do: Commitment.broadcast(ticket.project && ticket.project.id)
 
       case reserved do
         {:error, {:existing, worker}} ->
@@ -299,6 +306,9 @@ defmodule Ontic.Workers do
       end
     end
   end
+
+  defp approve_start!(actor, worker),
+    do: if(Commitment.owner?(actor), do: Commitment.approve_start!(worker))
 
   defp sync_start_wait_ms do
     Keyword.get(config(), :sync_start_wait_ms, @default_sync_start_wait_ms)
@@ -1067,13 +1077,18 @@ defmodule Ontic.Workers do
       locked(actor, "Started #{ticket_ref} now, above the cap", fn ->
         case get(ticket_ref) do
           %Worker{status: status} = worker when status in [:queued, :failed] ->
-            set!(worker, %{
-              status: :starting,
-              queued_at: nil,
-              error: nil,
-              session_id: nil,
-              policy_peer: queue_peer(worker) || TruthRevision.peer(actor)
-            })
+            worker =
+              set!(worker, %{
+                status: :starting,
+                queued_at: nil,
+                error: nil,
+                session_id: nil,
+                pm_instruction_id: usable_instruction(actor, worker),
+                policy_peer: queue_peer(worker) || TruthRevision.peer(actor)
+              })
+
+            approve_start!(actor, worker)
+            worker
 
           _other ->
             {:error, "#{ticket_ref} is not waiting to start."}
@@ -1087,6 +1102,14 @@ defmodule Ontic.Workers do
       {:error, _message} = error ->
         error
     end
+  end
+
+  # An approval that no longer lets its worker begin gives way to the owner's tap.
+  defp usable_instruction(actor, %Worker{pm_instruction_id: id} = worker) do
+    if Commitment.owner?(actor) and not Ontic.Ops.Quiet.draining?() and
+         Commitment.check(worker) != :ok,
+       do: nil,
+       else: id
   end
 
   @doc """
@@ -1198,7 +1221,7 @@ defmodule Ontic.Workers do
         where: w.status == :queued,
         order_by: [asc_nulls_last: w.queued_at, asc: w.inserted_at]
     )
-    |> Enum.find(&(Ontic.Workers.Commitment.check(&1) != :defer))
+    |> Enum.find(&(Commitment.check(&1) != :defer))
   end
 
   defp defer(worker) do
@@ -1227,7 +1250,7 @@ defmodule Ontic.Workers do
         {:error, "#{worker.ticket_ref} was stopped before its session started."}
       else
         result =
-          with :ok <- Ontic.Workers.Commitment.check(worker),
+          with :ok <- Commitment.check(worker),
                :ok <- domain(project || worker.domain, pick),
                :ok <- TruthRevision.authorize(worker.policy_peer, project),
                do: checked_workspace(worker)
@@ -2493,7 +2516,7 @@ defmodule Ontic.Workers do
         with {:ok, %Worker{status: status} = worker} <- reach(caller, ref, opts) do
           if status in [:queued, :starting] do
             stopped = stopped(caller)
-            Ontic.Workers.Commitment.cancel!(worker, stopped.stopped_at)
+            Commitment.cancel!(worker, stopped.stopped_at)
             {status, set!(worker, Map.merge(stopped, %{status: :dequeued, queued_at: nil}))}
           else
             {:error, :moved}
