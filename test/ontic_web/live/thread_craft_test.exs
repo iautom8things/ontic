@@ -172,7 +172,7 @@ defmodule OnticWeb.ThreadCraftTest do
 
     # The strips step aside on any touch keyboard, landscape included.
     assert css =~
-             ~r/^:root\[data-keyboard-open\] :is\(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above\),$/m
+             ~r/^:root\[data-keyboard-open\] :is\(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above, #command-test\),$/m
   end
 
   @tag spec: ["ontic.web.threads.req.switch_dividers", "ontic.web.threads.req.copy_reply"]

@@ -234,7 +234,7 @@ defmodule OnticWeb.Components.CommandComponents do
 
   # The shell only opens a "~" that stands outside the quotes.
   defp quoted("~"), do: "~"
-  defp quoted("~/" <> rest), do: "~/" <> quoted(rest)
+  defp quoted("~" <> "/" <> rest), do: "~" <> "/" <> quoted(rest)
 
   defp quoted(path) do
     if path =~ ~r/\A[\w@%+=:,.\/-]+\z/,

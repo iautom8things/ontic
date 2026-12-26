@@ -74,7 +74,7 @@ defmodule OnticWeb.CommandSheet do
 
   @doc """
   A name from the first words of a script: its first line that does something, up to
-  the first option. `"cd ~/app && mix test --stale"` gives "Mix test".
+  the first option. `"cd app && mix test --stale"` gives "Mix test".
   """
   @spec name_from(String.t()) :: String.t()
   def name_from(script) do

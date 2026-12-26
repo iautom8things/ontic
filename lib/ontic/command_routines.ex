@@ -65,7 +65,7 @@ defmodule Ontic.CommandRoutines do
   @doc "The routines not deleted, oldest first."
   @spec list() :: [Routine.t()]
   def list,
-    do: Repo.all(from r in Routine, where: is_nil(r.deleted_at), order_by: [r.inserted_at, r.id])
+    do: Repo.all(from r in Routine, where: is_nil(r.deleted_at), order_by: r.inserted_at)
 
   @doc "Routine `id`, deleted or not, or nil."
   @spec get(String.t()) :: Routine.t() | nil
@@ -88,7 +88,7 @@ defmodule Ontic.CommandRoutines do
     Repo.all(
       from r in Run,
         where: r.routine_id == ^id,
-        order_by: [desc: r.inserted_at, desc: r.id],
+        order_by: [desc: r.inserted_at],
         limit: ^limit
     )
   end
@@ -142,7 +142,7 @@ defmodule Ontic.CommandRoutines do
           where:
             r.routine_id == ^id and r.outcome == "ok" and r.trigger != "test" and
               not is_nil(r.started_at),
-          order_by: [desc: r.inserted_at, desc: r.id],
+          order_by: [desc: r.inserted_at],
           limit: 10,
           select: {r.started_at, r.finished_at}
       )

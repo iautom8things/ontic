@@ -333,7 +333,7 @@ defmodule Ontic.CommandRoutines.Runs do
       Repo.all(
         from r in Run,
           where: r.routine_id == ^routine_id and not is_nil(r.finished_at),
-          order_by: [desc: r.inserted_at, desc: r.id],
+          order_by: [desc: r.inserted_at],
           select: %{id: r.id, outcome: r.outcome, said?: boolean(not is_nil(r.result))}
       )
 

@@ -123,7 +123,7 @@ defmodule Ontic.CommandRoutines.Reconcile do
     Repo.one(
       from j in Oban.Job,
         where: j.worker == ^inspect(CommandTell) and fragment("?->>'run_id'", j.args) == ^run.id,
-        order_by: [desc: j.id],
+        order_by: [desc: j.inserted_at],
         limit: 1,
         select: fragment("?->>'message_id'", j.args)
     ) || Run.message_id(run)
