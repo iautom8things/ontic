@@ -45,6 +45,8 @@ defmodule Ontic.Backfill.Digest do
   alias Ontic.Ontology.{Conflict, Fact, Node}
   alias Ontic.Projects.Project
 
+  @build_timeout to_timeout(minute: 10)
+
   @doc """
   The run's counts: live candidates and facts per chunk source, the facts
   in all, and the secrets left out or redacted. Facts count only the
@@ -255,10 +257,19 @@ defmodule Ontic.Backfill.Digest do
   merge still to run enqueues Consolidate again. A run whose next pass is
   starting writes nothing and answers `{:ok, :open}` too: that pass ends in
   Consolidate.
+
+  The digest is read before the change opens, since its searches for near
+  duplicates outlast a transaction's time limit on a big run. It is read
+  again inside the change only when the run was written in between.
   """
   @spec consolidate(Run.t()) :: {:ok, Pending.Item.t() | :already | :open | :quiet}
   def consolidate(%Run{} = run) do
     project = Repo.get!(Project, run.project_id)
+    read = Repo.get!(Run, run.id)
+
+    digest =
+      if outcome(read) == :write,
+        do: Repo.checkout(fn -> build(read) end, timeout: @build_timeout)
 
     {:ok, {_change, result}} =
       Ledger.transact(
@@ -269,12 +280,16 @@ defmodule Ontic.Backfill.Digest do
 
           run = Repo.get!(Run, run.id)
 
-          cond do
-            run.status == :starting -> {:ok, :open}
-            run.finished_at -> {:ok, :already}
-            open_chunks?(run) or Merge.pending?(run) -> {:ok, :open}
-            quiet_pass?(run) -> {:ok, quiet!(run)}
-            true -> {:ok, write!(change, project, run)}
+          case outcome(run) do
+            :quiet ->
+              {:ok, quiet!(run)}
+
+            :write ->
+              current? = digest != nil and run.updated_at == read.updated_at
+              {:ok, write!(change, project, run, if(current?, do: digest, else: build(run)))}
+
+            unwritten ->
+              {:ok, unwritten}
           end
         end
       )
@@ -282,8 +297,17 @@ defmodule Ontic.Backfill.Digest do
     {:ok, result}
   end
 
-  defp write!(change, project, run) do
-    digest = build(run)
+  defp outcome(run) do
+    cond do
+      run.status == :starting -> :open
+      run.finished_at -> :already
+      open_chunks?(run) or Merge.pending?(run) -> :open
+      quiet_pass?(run) -> :quiet
+      true -> :write
+    end
+  end
+
+  defp write!(change, project, run, digest) do
     now = DateTime.utc_now()
 
     if previous = run.digest_item_id && Pending.get(run.digest_item_id),
