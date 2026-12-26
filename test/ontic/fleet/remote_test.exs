@@ -18,6 +18,23 @@ defmodule Ontic.Fleet.RemoteTest do
   end
 
   @tag spec: "ontic.attention.federated_home"
+  @tag spec: "ontic.web.shell.req.lead_mark"
+  test "a peer's lead says who leads, and an older Ontic says nothing" do
+    agents =
+      for {slug, fields} <- [
+            {"here", %{"leads" => true, "led_on" => nil}},
+            {"there", %{"leads" => false, "led_on" => "homebox"}},
+            {"older", %{}}
+          ],
+          do: Map.merge(%{"slug" => slug, "name" => slug, "presence" => "idle"}, fields)
+
+    snapshot = Map.put(FleetStub.snapshot(), "agents", agents)
+    put_snapshot!("annex", %{snapshot: snapshot})
+
+    assert %{"here" => :here, "there" => "homebox", "older" => nil} =
+             Map.new(Remote.agents(), &{&1.slug, &1.leader})
+  end
+
   test "a peer's waiting items join Home's rows from its snapshot, and its own snapshot leaves them out" do
     put_snapshot!("annex")
 

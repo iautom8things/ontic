@@ -23,6 +23,7 @@ defmodule Ontic.Projects.LeadRecord do
   require Logger
 
   alias Ontic.{Instances, Paths, Repo, Secrets}
+  alias Ontic.Agents.Presence
   alias Ontic.Bw.GitEnv
   alias Ontic.Instances.Config
   alias Ontic.Ops.Cmd
@@ -58,6 +59,19 @@ defmodule Ontic.Projects.LeadRecord do
       not usable?(key) -> :off
       record = records()[key] -> {if(mine?(record), do: :here, else: :elsewhere), record}
       true -> :none
+    end
+  end
+
+  @doc """
+  Which machine leads the project with `repo_key`, as its lead's row says it: `:here`,
+  another machine's name, or nil when no record says.
+  """
+  @spec leader(String.t() | nil) :: :here | String.t() | nil
+  def leader(repo_key) do
+    case place(%Project{repo_key: repo_key}) do
+      {:here, _record} -> :here
+      {:elsewhere, record} -> record.machine
+      _none -> nil
     end
   end
 
@@ -225,6 +239,8 @@ defmodule Ontic.Projects.LeadRecord do
     if records != old do
       :persistent_term.put({__MODULE__, dir()}, records)
       Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), :lead_records)
+      # The leads' rows say who leads, here and on every linked machine.
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:thread_changed, :lead_records})
     end
 
     :ok

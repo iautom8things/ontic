@@ -509,6 +509,7 @@ defmodule Ontic.Fleet.Remote do
         created_at: time(agent["created_at"]),
         since: if(presence == :working, do: time(agent["since"])),
         said: present(agent["said"]),
+        leader: if(agent["leads"] == true, do: :here, else: present(agent["led_on"])),
         open: open?(agent, slug, presence, worker),
         pinned: agent["pinned"] == true,
         project: present(agent["project_name"]),

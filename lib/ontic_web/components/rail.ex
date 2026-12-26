@@ -2551,7 +2551,7 @@ defmodule OnticWeb.Rail do
           :for={row <- @rows}
           class={[
             "o-group-member",
-            (is_nil(row[:instance]) and is_nil(row[:said]) and
+            (is_nil(row[:instance]) and is_nil(row[:said]) and is_nil(row[:leader]) and
                ShellComponents.compact_row?(row, @size)) &&
               "before:h-5!"
           ]}
@@ -2680,6 +2680,7 @@ defmodule OnticWeb.Rail do
           sub: Presence.word(agent.presence),
           since: agent[:since],
           said: agent[:said],
+          leader: agent[:leader],
           count: agent.waiting
         })
   end
@@ -2776,6 +2777,7 @@ defmodule OnticWeb.Rail do
       heard_at: agent[:heard_at],
       since: agent[:since],
       said: agent[:said],
+      leader: agent[:leader],
       stuck_session: agent[:session_id]
     }
   end
@@ -2926,6 +2928,7 @@ defmodule OnticWeb.Rail do
             quiet?={@row.presence in [:idle, :off]}
             class="text-caption leading-caption"
           />
+          <ShellComponents.leader_line row={@row} />
           <ShellComponents.said_line row={@row} />
         </span>
         <.token_size :if={@row[:tokens] && (@row[:count] || 0) == 0} tokens={@row.tokens} />

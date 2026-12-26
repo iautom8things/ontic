@@ -241,7 +241,8 @@ defmodule Ontic.Agents.Presence do
   thread, the agent or the worker was made, an order no turn moves.
   `project` names the project the thread belongs to (a lead's own, a
   project thread's, a worker's), nil with none, read in the same queries, and
-  `project_slug` is its slug on a chat agent's or a thread's row.
+  `project_slug` is its slug on a chat agent's or a thread's row. `leader` on
+  a lead's row is the machine that leads its project (`LeadRecord.leader/1`).
   `blank?` says a thread they opened has had no message yet: no title, no
   session, no pin and no worktree, so the lists leave it out
   (ontic.web.threads.req.blank_thread). `repo_project?` (the agent leads a
@@ -381,8 +382,8 @@ defmodule Ontic.Agents.Presence do
     newest = chats[agent.id]
     session = if shown?(newest), do: newest
 
-    {repo?, pinned?, project, project_slug} =
-      Map.get(leads, agent.id, {false, false, nil, nil})
+    {repo?, pinned?, project, project_slug, repo_key} =
+      Map.get(leads, agent.id, {false, false, nil, nil, nil})
 
     key = {:chat, agent.id}
 
@@ -393,6 +394,7 @@ defmodule Ontic.Agents.Presence do
       created_at: agent.inserted_at,
       project: project,
       project_slug: project_slug,
+      leader: Ontic.Projects.LeadRecord.leader(repo_key),
       repo_project?: repo?,
       rail_pinned?: pinned?
     })
@@ -766,6 +768,7 @@ defmodule Ontic.Agents.Presence do
           pinned?: boolean(over(filter(count(p.id), p.rail_pinned), :lead) > 0),
           name: p.name,
           slug: p.slug,
+          repo_key: p.repo_key,
           place: over(row_number(), :oldest)
         }
 
@@ -800,7 +803,7 @@ defmodule Ontic.Agents.Presence do
         left_join: asc in subquery(agent_schedules),
         on: asc.agent_id == pl.lead_agent_id,
         select:
-          {pl.lead_agent_id, {pl.repo?, pl.pinned?, pl.name, pl.slug},
+          {pl.lead_agent_id, {pl.repo?, pl.pinned?, pl.name, pl.slug, pl.repo_key},
            coalesce(aw.cnt, 0) + coalesce(apw.cnt, 0) + coalesce(asc.cnt, 0)}
 
     # Pre-aggregate thread move asks and per-thread guards in one pass each so

@@ -372,6 +372,19 @@ const checks = [
     await until(async () => await threads.filter({hasText: "Question"}).count() === 0, "Threads of the other machine show", 3000)
     must(await threads.filter({hasText: "Payments lead"}).count(), "Its idle thread is missing")
   }},
+  {name: "two leads of one project say which one leads", async run({ask, other, page, go, threads}) {
+    await other({lead: "payments-api", take: true})
+    await go("/")
+    await page.locator("#rail-filter").getByText("All", {exact: true}).click()
+    await ask({lead: "payments-api", take: false})
+    const leads = threads.filter({has: page.locator("[data-leader]")})
+    await until(async () => await leads.count() === 2, "Not both leads say who leads")
+    const words = await leads.locator("[data-leader]").allInnerTexts()
+    must(words.sort().join() === "Leads this project,Led on buildbox", "They say " + words)
+    must((await leads.filter({hasText: "Leads this project"}).innerText()).includes("buildbox"), "The wrong one leads")
+    await leads.first().scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, "two-leads.png")})
+  }},
   {name: "a sidebar row keeps its name under the pointer", async run({page, go}) {
     await go("/")
     const names = page.locator("#rail .o-triage-row:visible")
