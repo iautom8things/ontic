@@ -56,6 +56,28 @@ async page => {
         if (query === "Triage PM") check(got.top === "Triage PM", "The exact name is not first but " + got.top)
         await shot(query.replace(/\W/g, "-"))
       }
+      // A sign-off shows for its own words only, and choosing it decides nothing.
+      const review = () => el("#palette-review").isVisible()
+      check(!await review(), "A sign-off is listed for another search")
+      for (const query of ["zebra crossing", ""]) {
+        await type(query)
+        check(!await review(), "A sign-off is listed for '" + query + "'")
+      }
+      const approve = await type("approve")
+      check(await review() && approve.label === undefined, "Approve does not find the sign-off, or marks it")
+      check(!await el("#palette-no-results").isVisible(), "No matches stands under a match")
+      await shot("approve")
+      await tab.keyboard.press("ArrowDown")
+      await tab.keyboard.press("Enter")
+      await tab.waitForURL(url => url.pathname === "/" && (url.search.includes("item=") || url.hash.startsWith("#object-")))
+      await tab.waitForTimeout(500)
+      await shot("review")
+      check(!await el("#toast-info", {hasText: "Approved"}).count(), "The search approved a call")
+      await tab.goto(origin + "/chat/triage-pm")
+      await el(".phx-connected #composer-input").waitFor()
+      await el("#loading-history").waitFor({state: "detached"})
+      await open()
+
       check((await type("annotate")).label === "Annotate page", "Annotate page is not marked")
       await tab.keyboard.press("Enter")
       await el("#annotator[data-state=open]").waitFor()
