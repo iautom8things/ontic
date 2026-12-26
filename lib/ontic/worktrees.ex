@@ -695,15 +695,7 @@ defmodule Ontic.Worktrees do
   defp executable(name, path),
     do: :os.find_executable(String.to_charlist(name), String.to_charlist(path))
 
-  @keep ~w(SHELL SSH_AUTH_SOCK ONTIC_LANE ONTIC_LANE_HOME ONTIC_LANE_ROOT
-           GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
-           GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_SSH_COMMAND
-           DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG
-           AWS_PROFILE AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE
-           ASDF_DATA_DIR ASDF_DIR MISE_DATA_DIR MISE_CONFIG_DIR
-           OP_ACCOUNT
-           XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
-           SSL_CERT_FILE NODE_EXTRA_CA_CERTS NO_PROXY)
+  @lane ~w(ONTIC_LANE ONTIC_LANE_HOME ONTIC_LANE_ROOT)
 
   defp command_env do
     env = env()
@@ -721,7 +713,8 @@ defmodule Ontic.Worktrees do
       |> Map.reject(fn {key, _} -> Ontic.Runtime.ChildEnv.release_env_var?(key) end)
       |> Map.merge(%{"PATH" => path, "HOME" => home})
 
-    {path, Ontic.Runtime.ChildEnv.cleared(Map.to_list(entries), @keep)}
+    keep = Ontic.Runtime.ChildEnv.owner_tools() ++ @lane
+    {path, Ontic.Runtime.ChildEnv.cleared(Map.to_list(entries), keep)}
   end
 
   defp env, do: Map.new(Keyword.get(Ontic.Env.get(__MODULE__, []), :env, []))
