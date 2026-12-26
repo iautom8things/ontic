@@ -75,14 +75,17 @@ defmodule Ontic.Domains.ProjectProfilesTest do
     ctx = Context.for_session(caller)
 
     assert {:error, denial} =
-             Conversations.call("conversations.read", %{"session" => personal.id}, ctx)
+             Conversations.call("conversations.read", %{"session" => private.id}, ctx)
 
     assert denial =~ "personal domain"
 
-    assert {:error, missing} =
-             Conversations.call("conversations.read", %{"session" => caller.id}, ctx)
+    # Its own project's sessions pass the scope on any login. These have no transcript.
+    for own_session <- [caller, personal] do
+      assert {:error, missing} =
+               Conversations.call("conversations.read", %{"session" => own_session.id}, ctx)
 
-    assert missing =~ "no transcript pointer"
+      assert missing =~ "no transcript pointer"
+    end
 
     assert {:ok, %{threads: threads}} = Status.call("status.threads", %{"status" => "all"}, ctx)
     assert Enum.any?(threads, &(&1[:thread_id] == visible.id))
