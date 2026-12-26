@@ -243,18 +243,24 @@ defmodule Ontic.House do
     end
   end
 
-  defp said_enough?(text) when is_binary(text) do
-    words =
-      text
-      |> String.downcase()
-      |> String.split(~r/[^\p{L}\p{N}'_\-\/\.]+/u, trim: true)
-      |> Enum.map(&String.trim(&1, "'.-"))
-      |> Enum.reject(&(&1 == "" or &1 in @filler))
+  @doc "Whether `text` is nothing but greetings and filler words."
+  @spec greeting?(String.t()) :: boolean()
+  def greeting?(text), do: words(text) == []
 
+  defp said_enough?(text) when is_binary(text) do
+    words = words(text)
     length(words) >= 4 and String.length(Enum.join(words, " ")) >= 20
   end
 
   defp said_enough?(_text), do: false
+
+  defp words(text) do
+    text
+    |> String.downcase()
+    |> String.split(~r/[^\p{L}\p{N}'_\-\/\.]+/u, trim: true)
+    |> Enum.map(&String.trim(&1, "'.-"))
+    |> Enum.reject(&(&1 == "" or &1 in @filler))
+  end
 
   ## Runs and the cap
 

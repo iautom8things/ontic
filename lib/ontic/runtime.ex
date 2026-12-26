@@ -563,7 +563,11 @@ defmodule Ontic.Runtime do
     result = call(session_id, {:message, msg})
 
     # Ontic's own model may name or describe the thread (ontic.house.req.jobs).
-    if result == :ok, do: Ontic.House.message_sent(session_id, text, attachments)
+    if result == :ok do
+      Ontic.Threads.name_from_session(session_id, text)
+      Ontic.House.message_sent(session_id, text, attachments)
+    end
+
     result
   end
 

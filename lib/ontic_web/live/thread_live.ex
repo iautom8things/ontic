@@ -7505,8 +7505,8 @@ defmodule OnticWeb.ThreadLive do
   defp renav(%{assigns: %{slug: slug, waiting: waiting}} = socket),
     do: assign(socket, Shell.nav(__MODULE__, :show, %{"slug" => slug}, waiting))
 
-  # An untitled standalone thread takes its name from the owner's first
-  # message (ontic.web.threads.req.new_thread); any other keeps its own.
+  # An untitled thread takes its name from the owner's first message
+  # (ontic.house.req.first_name); any other keeps its own.
   defp name_thread(
          %{assigns: %{thread: %{record: %ThreadRecord{} = record}}} = socket,
          text,

@@ -79,10 +79,48 @@ defmodule Ontic.HouseTest do
       refute House.substantive?("fix the bug now")
 
       thread = thread!()
-      assert {:ok, %{title: nil}} = Threads.name_from_message(thread, "hi")
+      assert {:ok, %{title: "hi"} = greeted} = Threads.name_from_message(thread, "hi")
 
       assert {:ok, %{title: "Plan the Lisbon trip in March", title_source: :first_message}} =
-               Threads.name_from_message(thread, "Plan the Lisbon trip in March")
+               Threads.name_from_message(greeted, "Plan the Lisbon trip in March")
+    end
+  end
+
+  describe "the first message's name" do
+    @tag spec: "ontic.house.req.first_name"
+    test "a project's thread takes it as the message is sent, and the lists hear of it" do
+      project = Ontic.ToolsHelpers.seed!().triage
+      {:ok, thread} = Threads.create(project, %{}, by: :owner)
+      session = session!(thread, [])
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Agents.Presence.topic())
+      id = thread.id
+
+      :ok = Threads.name_from_session(session.id, "Fix the tide table\nIt is an hour off.")
+      assert_receive {:thread_changed, {:thread, ^id}}
+      assert %{title: "Fix the tide table", title_source: :first_message} = Repo.reload!(thread)
+
+      :ok = Threads.name_from_session(session.id, "Now look at the harbor lights as well")
+      assert Repo.reload!(thread).title == "Fix the tide table"
+    end
+
+    @tag spec: "ontic.house.req.first_name"
+    test "an older thread takes it at boot, from the start of a long transcript" do
+      opener =
+        "<ontic-context>\n\n# harbor\nKind: unit.\n</ontic-context>\n\nMove the harbor lights.\nThen report."
+
+      filler = String.duplicate("word ", 8_000)
+      thread = thread!()
+      session!(thread, [opener] ++ List.duplicate(filler, 9))
+      mine = thread!(%{title: "Mine", title_source: :manual})
+      blank = thread!()
+
+      :ok = Threads.Names.run()
+
+      assert %{title: "Move the harbor lights.", title_source: :first_message} =
+               Repo.reload!(thread)
+
+      assert Repo.reload!(mine).title == "Mine"
+      assert Repo.reload!(blank).title == nil
     end
   end
 
