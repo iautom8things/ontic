@@ -359,8 +359,8 @@ defmodule Ontic.Host.CommandRunnerHostTest do
     assert test == given
     assert Map.keys(test) == Map.keys(scheduled)
     # This BEAM's own variables stay here.
-    assert System.get_env("ONTIC_TEST_LOCK") == "held"
-    refute Map.has_key?(test, "ONTIC_TEST_LOCK")
+    assert System.get_env("BINDIR")
+    refute Map.has_key?(test, "BINDIR")
 
     refute Enum.any?(Map.keys(test), fn name ->
              name in ~w(PHX_SERVER PGPORT ONTIC_SESSION) or String.starts_with?(name, "RELEASE_")

@@ -3,7 +3,7 @@
 # environment lands in the real home (ontic.platform.make_redirects_home).
 #
 #   make gates            full lints + partitioned precommit suite
-#   make test-partitioned partitioned precommit suite (PARTITIONS=2 MAX_CASES=5)
+#   make test-partitioned partitioned precommit suite, sized to the cores (PARTITIONS, MAX_CASES)
 #   make test-only        targeted subsystem tests: make test-only TAG=runtime
 #   make gates-host       the built-in scanner over test/fixtures, then the :host and
 #                         :concurrency tests (configured host only)
@@ -41,11 +41,12 @@ HOST_SELECT := --only host --only concurrency
 E2E_SELECT := --only e2e:true
 E2E_AGY_SELECT := --only e2e:agy
 
-# asdf and Mix find their installs through HOME; pin the real ones before a
-# recipe moves HOME. tmp_home copies in the .tool-versions asdf falls back to
+# asdf, mise and Mix find their installs through HOME; pin the real ones before
+# a recipe moves HOME. tmp_home copies in the .tool-versions asdf falls back to
 # in a directory that pins no version, such as a test's tmp checkout. MIX_HOME
 # is worked out once per make run, and not at all when the environment sets it.
 export ASDF_DATA_DIR ?= $(HOME)/.asdf
+export MISE_DATA_DIR ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/mise
 ifndef MIX_HOME
 export MIX_HOME := $(shell elixir -e 'IO.write(Mix.Utils.mix_home())')
 endif
@@ -105,7 +106,7 @@ gates: ## Runs lints, spec validation, and the partitioned precommit test suite.
 	MIX_ENV=test mix spec.validate; \
 	SKIP_COMPILE=1 bin/ontic-test-partitioned $(TEST_ARGS)
 
-test-partitioned: ## Runs the precommit test suite across PARTITIONS parallel BEAMs (default 2).
+test-partitioned: ## Runs the precommit test suite across parallel BEAMs, sized to the cores.
 	@$(tmp_home); bin/ontic-test-partitioned $(TEST_ARGS)
 
 test-only: ## Runs one subsystem tag (e.g. make test-only TAG=runtime). Fails on zero tests.

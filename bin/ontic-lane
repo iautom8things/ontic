@@ -264,6 +264,9 @@ def lane(args):
             print(json.dumps(data))
             return
         (root / "tmp").mkdir(exist_ok=True)
+        # mise keeps its installs in the data folder this moves.
+        data_home = os.getenv("XDG_DATA_HOME") or HOME / ".local/share"
+        os.environ.setdefault("MISE_DATA_DIR", f"{data_home}/mise")
         for key in ("STATE", "CONFIG", "CACHE", "DATA"):
             os.environ[f"XDG_{key}_HOME"] = str(root / key.lower())
         os.environ.update(MIX_ENV="dev", TMPDIR=str(root / "tmp"),

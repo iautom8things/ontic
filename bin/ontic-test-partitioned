@@ -6,6 +6,8 @@
 #
 # PARTITIONS (2) times MAX_CASES (5) tests run at once, one per core on the
 # 10-core Mac that runs the gates. At 4 x 8 the load alone timed tests out.
+# From 16 cores up it is 8 x 2, also one per core. Two suites at once then slow
+# each other by a sixth, and at 8 x 3 they timed tests out.
 #
 set -euo pipefail
 
@@ -22,7 +24,13 @@ if [ "${ONTIC_LANE+x}" = x ]; then
   fi
 fi
 
-PARTITIONS="${PARTITIONS:-2}"
+default_partitions=2
+default_cases=5
+if [ "$(getconf _NPROCESSORS_ONLN)" -ge 16 ]; then
+  default_partitions=8
+  default_cases=2
+fi
+PARTITIONS="${PARTITIONS:-$default_partitions}"
 if ! [[ "$PARTITIONS" =~ ^[1-9][0-9]*$ ]]; then
   echo "ontic-test-partitioned: PARTITIONS must be a positive integer, got '$PARTITIONS'" >&2
   exit 2
@@ -68,7 +76,10 @@ if [ "${ONTIC_DB:-postgres}" != sqlite ]; then
 fi
 
 # 3. Run all partitions in parallel without recompiling or re-running ecto setup.
-MAX_CASES="${MAX_CASES:-5}"
+MAX_CASES="${MAX_CASES:-$default_cases}"
+# A pool per core would take 8 x 32 connections, and a second suite on this
+# machine would find the server full.
+export ONTIC_TEST_POOL_SIZE="${ONTIC_TEST_POOL_SIZE:-$((MAX_CASES * 2 + 4))}"
 runner=(mix test.run)
 if [[ -n "$drop_opts" ]]; then
   # The project's test alias reruns Ecto and compiles even with --no-compile.

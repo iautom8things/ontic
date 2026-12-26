@@ -73,7 +73,7 @@ defmodule Ontic.Lint.TiersTest do
 
   describe "gate load" do
     @tag spec: "ontic.platform.test_hygiene_lint"
-    test "the partitioned suite runs two partitions of five tests unless told otherwise" do
+    test "the partitioned suite fits its load to the cores unless told otherwise" do
       dir = Ontic.TestTmp.dir!("gate-load")
       calls = Path.join(dir, "mix.calls")
       mix = Path.join(dir, "mix")
@@ -85,6 +85,11 @@ defmodule Ontic.Lint.TiersTest do
       """)
 
       File.chmod!(mix, 0o755)
+
+      cores = fn count ->
+        File.write!(Path.join(dir, "getconf"), "#!/bin/sh\necho #{count}\n")
+        File.chmod!(Path.join(dir, "getconf"), 0o755)
+      end
 
       unset =
         for var <- ~w(PARTITIONS MAX_CASES TEST_ARGS ONTIC_LANE ONTIC_GATE_NOTES MAKEFLAGS),
@@ -105,8 +110,13 @@ defmodule Ontic.Lint.TiersTest do
         calls |> File.read!() |> String.split("\n", trim: true) |> Enum.sort()
       end
 
+      cores.(10)
       args = "test.run --partitions 2 --no-compile --no-deps-check --max-cases 5"
       assert suite.([], %{}) == ["1: #{args}", "2: #{args}"]
+
+      cores.(16)
+      args = "test.run --partitions 8 --no-compile --no-deps-check --max-cases 2"
+      assert suite.([], %{}) == for(part <- 1..8, do: "#{part}: #{args}")
 
       args = "test.run --partitions 1 --no-compile --no-deps-check --max-cases 3"
       assert suite.(["PARTITIONS=1", "MAX_CASES=3"], %{}) == ["1: #{args}"]
