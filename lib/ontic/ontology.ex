@@ -4548,7 +4548,8 @@ defmodule Ontic.Ontology do
 
   Filters: `:kind` (a node's kind, a fact's subject's), `:domain`,
   `:project_id`, and for facts only `:predicate`, `:status` and `:subject`
-  (a node id). A fact-only filter leaves nodes empty. `:valid_at` (a
+  (a node id). A fact-only filter leaves nodes empty, and so does
+  `:facts_only`, for a caller that wants no nodes. `:valid_at` (a
   `DateTime`) keeps the facts true in the world at that time.
 
   `:as_of` (a `DateTime`, ontic.ontology.req.as_of_transaction_time) reads
@@ -4577,7 +4578,7 @@ defmodule Ontic.Ontology do
     q = String.trim(q || "")
 
     {nodes, more_nodes} =
-      if Enum.any?([:predicate, :status, :subject], &opts[&1]),
+      if Enum.any?([:predicate, :status, :subject, :facts_only], &opts[&1]),
         do: {[], 0},
         else: node_page(node_matches(scope, opts), q, limit)
 
