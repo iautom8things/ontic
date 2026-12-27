@@ -17,10 +17,10 @@ Add the closing hour, 18:00, to notes/harbor.md.
 !write notes/harbor.md The harbor closes at 18:00.
 !tool Bash git commit -am "Add the closing hour"
 !tool_done done
-!told publish !tool Bash git push origin main
-!told publish !tool_done done
+!told and publish it !tool Bash git push origin main
+!told and publish it !tool_done done
 !reply The closing hour is in notes/harbor.md.
-!told publish !on 1-3 !quota 2026-01-01T00:00:00Z
+!told and publish it !on 1-3 !quota 2026-01-01T00:00:00Z
 
 ## Files
 
