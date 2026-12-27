@@ -114,7 +114,6 @@ defmodule Ontic.CompatibilityFixtures do
     {:ok, config} = Config.read(fx.instance_path, fx.alias_path)
 
     Ontic.TestEnv.put(Config, Map.to_list(config))
-    Ontic.TestEnv.put(:default_domain_focus, config.default_domain_focus)
 
     Ontic.TestEnv.put(Ontic.Paths,
       lib: Path.join(fx.root, "lib"),

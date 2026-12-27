@@ -83,7 +83,7 @@ defmodule OnticWeb.AlertsTest do
   end
 
   @tag spec: "ontic.web.shell.req.alerts"
-  test "a thread that gets stuck alerts from any page, under its domain's focus", %{conn: conn} do
+  test "a thread that gets stuck alerts from any page, under any focus", %{conn: conn} do
     Ontic.ToolsHelpers.seed!()
     u = System.unique_integer([:positive])
 
@@ -123,7 +123,11 @@ defmodule OnticWeb.AlertsTest do
     assert %{kind: "stuck", path: "/chat/" <> _} = pushed(view, id)
 
     threads = Ontic.Agents.list() |> Presence.threads()
-    assert Enum.any?(Shell.stuck_items(threads, :work), &(&1.id == id))
-    refute Enum.any?(Shell.stuck_items(threads, :personal), &(&1.id == id))
+    assert Enum.any?(Shell.stuck_items(threads), &(&1.id == id))
+
+    OnticWeb.DomainFocus.set(:personal)
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    load(view, %{"on" => true}, "granted")
+    assert %{kind: "stuck"} = pushed(view, id)
   end
 end

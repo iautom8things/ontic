@@ -137,6 +137,7 @@ defmodule OnticWeb.ProjectLive do
          repos: [],
          repo_total: 0,
          filtered?: false,
+         hidden: 0,
          empty?: false
        )}
     end
@@ -479,6 +480,7 @@ defmodule OnticWeb.ProjectLive do
       repos: if(socket.assigns.all_repos?, do: repos, else: Enum.take(repos, @repo_cap)),
       repo_total: length(repos),
       filtered?: needle != "" or domain != nil,
+      hidden: length(tracked) + length(repo_projects) + length(untracked),
       empty?: projects == [] and archived_projects == [] and catalog == []
     )
   end
@@ -3786,13 +3788,15 @@ defmodule OnticWeb.ProjectLive do
 
         <.empty_state
           :if={
-            @filtered? and @shown_projects == [] and @repo_total == 0 and
+            @filtered? and @hidden > 0 and @shown_projects == [] and @repo_total == 0 and
               (not @show_archived? or @shown_archived == [])
           }
           id="projects-no-match"
           icon="hero-funnel"
         >
-          Nothing matches these filters.
+          Nothing matches these filters. {if @hidden == 1,
+            do: "1 project or repo is hidden.",
+            else: "#{@hidden} projects and repos are hidden."}
         </.empty_state>
 
         <section :if={@shown_projects != []} aria-labelledby="projects-h" class="mb-6">

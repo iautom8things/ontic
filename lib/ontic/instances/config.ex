@@ -13,8 +13,8 @@ defmodule Ontic.Instances.Config do
       row UUID), `domains` (`work`, `personal` or both), `seed_set` (`home`,
       `work` or `starter`), `enabled_harnesses`, `tailnet_opt_in`, `pg_port`
       (5432), `browser_port` (4848), `agent_port` (4849) and
-      `default_domain_focus` (`all`, `work` or `personal`; `work` on a
-      work-only host, `personal` on a personal-only starter host, else `all`).
+      `default_domain_focus` (`all`, `work` or `personal`), which only older
+      releases read: every page starts at All.
 
   In `:prod`, config/runtime.exs reads both with `read!/1` and refuses to
   boot when the instance file is missing or wrong; bin/ontic-ship writes it

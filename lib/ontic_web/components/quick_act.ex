@@ -29,7 +29,7 @@ defmodule OnticWeb.QuickAct do
   alias Ontic.Fleet.Remote
   alias Ontic.Holds.Hold
   alias OnticWeb.Components.ThreadTrustComponents
-  alias OnticWeb.{DomainFocus, ObjectComponents}
+  alias OnticWeb.ObjectComponents
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.{Home, Thread}
 
@@ -94,7 +94,6 @@ defmodule OnticWeb.QuickAct do
   question that waits now on this device.
   """
   attr :attention, :map, required: true
-  attr :focus, :any, default: :all
   attr :path, :string, default: nil, doc: "the open thread's path, whose own questions it shows"
   attr :shown, :list, default: [], doc: "the ids of the items the page already draws"
 
@@ -172,21 +171,18 @@ defmodule OnticWeb.QuickAct do
     """
   end
 
-  # The questions of other threads the domain focus shows, newest first. One on
+  # The questions of other threads, newest first, under every domain focus. One on
   # a machine out of reach cannot be answered, so it stays out.
-  defp questions(%{attention: %{rows: rows}, focus: focus, path: path, shown: shown}) do
+  defp questions(%{attention: %{rows: rows}, path: path, shown: shown}) do
     asked = Enum.filter(rows, &(&1.kind in [:question, :decision_ask]))
     {peer, local} = Enum.split_with(asked, &(&1.source == :peer))
-    hidden = DomainFocus.hidden_rows(local, focus)
 
     peer =
-      for %Row{data: %{down: false, domain: domain} = data} = row <- peer,
-          Remote.in_focus?(domain, focus),
+      for %Row{data: %{down: false} = data} = row <- peer,
           do: question(row, row.id, data.thread)
 
     local =
       for %Row{data: data} = row <- local,
-          row.id not in hidden,
           path not in [data.path, data.asked_in[:path]],
           do: question(row, data.hold.id, data.asked_in)
 
@@ -532,25 +528,18 @@ defmodule OnticWeb.QuickAct do
   # their own page can settle.
   defp load(["home"]) do
     state = Attention.state()
-    focus = DomainFocus.get()
     {peer, local} = Enum.split_with(state.rows, &(&1.source == :peer))
-    hidden = DomainFocus.hidden_rows(local, focus)
-
-    refs =
-      for %Row{id: id, data: %{hold: %Hold{ref: ref}}} <- local,
-          id not in hidden,
-          into: MapSet.new(),
-          do: ref
+    refs = for %Row{data: %{hold: %Hold{ref: ref}}} <- local, into: MapSet.new(), do: ref
 
     holds = for {_key, hold} = held <- Presence.pending_holds(:all), hold.ref in refs, do: held
 
     peer =
       for %Row{kind: kind, data: data} = row <- peer,
-          kind in @peer_kinds and Remote.in_focus?(data.domain, focus),
+          kind in @peer_kinds,
           do: peer_item(row, data.thread[:path] || Remote.thread_path(data.instance))
 
     items = hold_items(holds) ++ peer
-    {items, max(Shell.waiting(state, focus) - length(items), 0)}
+    {items, max(state.count - length(items), 0)}
   end
 
   # One question, from the line above the message field: its answer closes the dialog.

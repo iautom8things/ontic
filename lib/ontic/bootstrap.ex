@@ -950,13 +950,6 @@ defmodule Ontic.Bootstrap do
   end
 
   defp write_instance_file!(instance_path, id, validated) do
-    default_focus =
-      case validated.domains do
-        [:work] -> "work"
-        [:personal] -> "personal"
-        _ -> "all"
-      end
-
     payload =
       %{
         "id" => id,
@@ -967,7 +960,7 @@ defmodule Ontic.Bootstrap do
         "pg_port" => validated.pg_port,
         "browser_port" => validated.browser_port,
         "agent_port" => validated.agent_port,
-        "default_domain_focus" => default_focus
+        "default_domain_focus" => "all"
       }
 
     {:ok, _} = Config.parse(payload, "bootstrap")

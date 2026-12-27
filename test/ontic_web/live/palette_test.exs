@@ -178,7 +178,7 @@ defmodule OnticWeb.PaletteTest do
   end
 
   @tag spec: "ontic.web.shell.req.palette"
-  test "the requests of a linked machine are listed with it, and a focus hides the other domain's",
+  test "the requests of a linked machine are listed with it, under any focus",
        %{conn: conn} do
     ToolsHelpers.seed!()
     Ontic.FleetStub.use_stub!()
@@ -194,7 +194,7 @@ defmodule OnticWeb.PaletteTest do
 
     OnticWeb.DomainFocus.set(:personal)
     {:ok, view, _html} = live(conn, ~p"/instances")
-    refute has_element?(view, "[data-request*='annex']")
+    assert has_element?(view, "[data-request*='annex']")
   end
 
   @tag spec: [

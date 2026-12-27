@@ -192,8 +192,9 @@ defmodule Ontic.Attention.CommandRowsTest do
     failing!(domain: :personal, name: "Backup")
 
     shown = fn focus ->
-      hidden = DomainFocus.hidden_rows(rows(), focus)
-      for row <- rows(), row.id not in hidden, into: MapSet.new(), do: row.title
+      lookup = DomainFocus.lookup(focus: focus)
+      in_focus? = &DomainFocus.matches?(DomainFocus.domain_of(&1, lookup), focus)
+      for row <- rows(), in_focus?.(row), into: MapSet.new(), do: row.title
     end
 
     assert shown.(:work) == MapSet.new(["Inside", "Outside"])

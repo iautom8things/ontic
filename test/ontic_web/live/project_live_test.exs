@@ -570,7 +570,7 @@ defmodule OnticWeb.ProjectLiveTest do
       assert has_element?(view, "#clear-filters")
 
       view |> element("#projects-filter") |> render_change(%{"q" => "no such repo"})
-      assert has_element?(view, "#projects-no-match")
+      assert has_element?(view, "#projects-no-match", "projects and repos are hidden.")
 
       view |> element("#clear-filters") |> render_click()
       assert has_element?(view, "#projects-domain-all[aria-checked=true]")

@@ -153,7 +153,6 @@ defmodule Ontic.Ops.BootSecretsTest do
     home_ontic = read_prod(home, bin)[:ontic]
 
     assert home_ontic[Ontic.Instances.Config][:seed_set] == :home
-    assert home_ontic[:default_domain_focus] == :all
     assert length(home_ontic[Ontic.Ops.Health][:shims]) == 3
     assert {Path.join(home, "dev/home/ontic"), :personal} in home_ontic[Ontic.Bw][:boards]
     assert home_ontic[Ontic.Runtime.Launch][:grok] == Path.join(home, ".local/bin/grok")
@@ -174,7 +173,6 @@ defmodule Ontic.Ops.BootSecretsTest do
 
     assert work_ontic[Ontic.Instances.Config][:name] == "annex"
     assert work_ontic[Ontic.Instances.Config][:domains] == [:work]
-    assert work_ontic[:default_domain_focus] == :work
 
     assert work_ontic[Ontic.Ops.Health][:shims] == [
              Path.join(home, ".local/bin/claude")

@@ -276,7 +276,7 @@ defmodule OnticWeb.ThreadsLive do
   defp put_machines(%{assigns: assigns} = socket) do
     {threads, _hidden} = focus(assigns.threads, assigns.domain_focus)
     rows = for {key, _label} <- Shell.groups(), row <- Map.get(threads, key, []), do: row
-    agents = Enum.filter(assigns.peer_agents, &Remote.in_focus?(&1.domain, assigns.domain_focus))
+    agents = Enum.filter(assigns.peer_agents, &Remote.shown?(&1, assigns.domain_focus))
     machines = MachineStrip.machines(rows, agents, assigns.peers, assigns.load)
 
     assign(socket, machines: machines, picked: MachineStrip.picked(assigns.machine, machines))
@@ -337,7 +337,7 @@ defmodule OnticWeb.ThreadsLive do
   defp peer_members(assigns) do
     assigns.thread_groups.remote
     |> Rail.peer_members(assigns.peer_agents, assigns.peers)
-    |> Enum.split_with(&Remote.in_focus?(&1.domain, assigns.domain_focus))
+    |> Enum.split_with(&Remote.shown?(&1, assigns.domain_focus))
   end
 
   # The groups' rows under the focus, and how many it hides. Home's

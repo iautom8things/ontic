@@ -185,7 +185,7 @@ defmodule OnticWeb.Live.Shell do
       |> put_private(:ontic_mcpd_sig, attention_mcpd_sig(state))
       |> then(
         &assign(&1,
-          waiting: mounted_waiting(&1, state),
+          waiting: state.count,
           attention: state,
           chief_pick: chief_pick,
           chords: chords
@@ -414,13 +414,6 @@ defmodule OnticWeb.Live.Shell do
     by = if connected?(socket), do: cached_waiting_by, else: %{}
     Process.put(@waiting_by, by)
     put_private(socket, :ontic_waiting_by, by)
-  end
-
-  # The focus's count from the strip's, which hold every focus but a space
-  # deleted since; only a dead render with something waiting reads apart.
-  defp mounted_waiting(socket, state) do
-    focus = socket.assigns.domain_focus
-    Map.get_lazy(socket.private.ontic_waiting_by, focus, fn -> waiting(state, focus) end)
   end
 
   @doc """
@@ -1235,7 +1228,7 @@ defmodule OnticWeb.Live.Shell do
 
   @doc """
   Puts a new attention state on the page: `@attention`, `@waiting` and the
-  title's count, both under the domain focus (`waiting/2`).
+  title's count. Both count everything that waits, whatever the domain focus.
   """
   @spec put_attention(Phoenix.LiveView.Socket.t(), Attention.t()) :: Phoenix.LiveView.Socket.t()
   def put_attention(socket, %Attention{} = state) do
@@ -1243,8 +1236,7 @@ defmodule OnticWeb.Live.Shell do
   end
 
   defp put_attention(socket, %Attention{} = state, by) do
-    focus = Map.get(socket.assigns, :domain_focus, :all)
-    count = Map.get_lazy(by, focus, fn -> waiting(state, focus) end)
+    count = state.count
     socket = if connected?(socket), do: put_waiting_by(socket, by), else: socket
     if connected?(socket), do: OnticWeb.QuickAct.refresh()
 
@@ -1257,19 +1249,16 @@ defmodule OnticWeb.Live.Shell do
 
   @doc """
   What the .Alerts hook compares against what it has seen
-  (ontic.web.shell.req.alerts): each Waiting on you row the domain focus
-  shows, as an id, a kind, a title, the presence word and the path a tap
-  opens, then the stuck threads (`stuck_items/2`).
+  (ontic.web.shell.req.alerts): each Waiting on you row, as an id, a kind, a
+  title, the presence word and the path a tap opens, then the stuck threads
+  (`stuck_items/1`). The domain focus hides none of them.
   """
-  @spec alert_items(Attention.t(), [map()], DomainFocus.focus()) :: [map()]
-  def alert_items(%Attention{rows: rows}, stuck, focus) do
+  @spec alert_items(Attention.t(), [map()]) :: [map()]
+  def alert_items(%Attention{rows: rows}, stuck) do
     {remote, local} = Enum.split_with(rows, &(&1.source == :peer))
-    hidden = DomainFocus.hidden_rows(local, focus)
 
     waiting =
-      for row <- local ++ Enum.filter(remote, &Remote.in_focus?(&1.data.domain, focus)),
-          Attention.waits?(row),
-          not MapSet.member?(hidden, row.id) do
+      for row <- local ++ remote, Attention.waits?(row) do
         %{
           id: "row:" <> Map.get(row.data, :alert, row.id),
           kind: "waiting",
@@ -1283,18 +1272,13 @@ defmodule OnticWeb.Live.Shell do
   end
 
   @doc """
-  The stuck threads the domain focus shows, from a read of every thread
+  The stuck threads, from a read of every thread
   (`Ontic.Agents.Presence.threads/1`), as alert items. A stuck thread's
-  id names its session, so a thread stuck again later alerts again. Only
-  a narrowed focus with a stuck thread reads domains.
+  id names its session, so a thread stuck again later alerts again.
   """
-  @spec stuck_items([map()], DomainFocus.focus()) :: [map()]
-  def stuck_items(threads, focus) do
-    stuck = Enum.filter(threads, &(&1.presence == :stuck))
-    lookup = if stuck != [] and focus != :all, do: DomainFocus.lookup(focus: focus)
-
-    for thread <- stuck,
-        lookup == nil or DomainFocus.matches?(DomainFocus.domain_of(thread, lookup), focus) do
+  @spec stuck_items([map()]) :: [map()]
+  def stuck_items(threads) do
+    for %{presence: :stuck} = thread <- threads do
       %{
         id: "stuck:#{thread.slug}:#{thread.session && thread.session.id}",
         kind: "stuck",
@@ -1308,7 +1292,7 @@ defmodule OnticWeb.Live.Shell do
   # Every page reads the thread rows for its rail, so each read keeps the
   # stuck ones for alerts while they are on.
   defp put_stuck(%{private: %{alerts_on: true}} = socket, threads),
-    do: put_private(socket, :alerts_stuck, stuck_items(threads, socket.assigns.domain_focus))
+    do: put_private(socket, :alerts_stuck, stuck_items(threads))
 
   defp put_stuck(socket, _threads), do: socket
 
@@ -1319,8 +1303,7 @@ defmodule OnticWeb.Live.Shell do
 
   # Only while alerts are on for this page's device, and only what changed.
   defp push_alerts(%{private: %{alerts_on: true}} = socket, state, force?) do
-    focus = Map.get(socket.assigns, :domain_focus, :all)
-    items = alert_items(state, socket.private[:alerts_stuck] || [], focus)
+    items = alert_items(state, socket.private[:alerts_stuck] || [])
 
     if force? or items != socket.private[:alerts_sent] do
       socket
@@ -1332,21 +1315,6 @@ defmodule OnticWeb.Live.Shell do
   end
 
   defp push_alerts(socket, _state, _force?), do: socket
-
-  @doc """
-  The waiting count the rail, the dock, the Threads tab and the title
-  show: the Waiting on you rows the domain focus shows. Under All it is
-  the whole count and reads nothing.
-  """
-  @spec waiting(Attention.t(), DomainFocus.focus()) :: non_neg_integer()
-  def waiting(%Attention{count: count}, :all), do: count
-  def waiting(%Attention{count: 0}, _focus), do: 0
-
-  def waiting(%Attention{rows: rows, count: count}, focus) do
-    {remote, local} = Enum.split_with(rows, &(&1.source == :peer))
-    hidden = Enum.count(remote, &(not Remote.in_focus?(&1.data.domain, focus)))
-    max(count - MapSet.size(DomainFocus.hidden_rows(local, focus)) - hidden, 0)
-  end
 
   @doc """
   How many things wait on the owner under each focus of the strip
@@ -1848,9 +1816,13 @@ defmodule OnticWeb.Live.Shell do
   defp rank("working"), do: 1
   defp rank("quiet"), do: 2
 
+  # A thread that needs the owner carries no domain, so no focus hides it.
   defp row(thread, lookup, workers_by_project) do
     %{
-      domain: lookup && DomainFocus.domain_of(thread, lookup),
+      domain:
+        if(lookup && group(thread.presence) != "needs-you",
+          do: DomainFocus.domain_of(thread, lookup)
+        ),
       slug: thread.slug,
       label: thread.name,
       ref: thread.ref,

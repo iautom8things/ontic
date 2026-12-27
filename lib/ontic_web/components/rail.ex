@@ -903,7 +903,7 @@ defmodule OnticWeb.Rail do
     machines =
       MachineStrip.machines(
         Enum.flat_map(sections, &elem(&1, 1)),
-        Enum.filter(assigns.peer_agents, &Remote.in_focus?(&1.domain, assigns.focus)),
+        Enum.filter(assigns.peer_agents, &Remote.shown?(&1, assigns.focus)),
         assigns.peers,
         assigns.load
       )
@@ -2705,7 +2705,7 @@ defmodule OnticWeb.Rail do
   defp key_parts(_chat), do: {nil, "Chat"}
 
   defp shown_member?(row, focus, open),
-    do: Remote.in_focus?(row.domain, focus) or row.slug == open
+    do: Remote.shown?(row, focus) or row.slug == open
 
   @doc """
   Sections with the groups' members on other machines added, each to the
@@ -2738,7 +2738,8 @@ defmodule OnticWeb.Rail do
   snapshot, and a worker that ended is no open thread. A machine out of reach
   keeps its rows, off and with when it was last heard: its last snapshot says
   what ran then, not what runs now. Under a
-  domain focus a thread of the other domain shows only while it is `open`.
+  domain focus a thread of the other domain shows only while it needs the
+  owner or is `open`.
   `list/2` puts them in place.
   """
   @spec peer_rows([map()], [map()], DomainFocus.focus(), String.t() | nil) :: [map()]
@@ -2748,7 +2749,7 @@ defmodule OnticWeb.Rail do
     for agent <- agents,
         agent[:open] == true,
         not MapSet.member?(grouped, agent.key),
-        Remote.in_focus?(agent.domain, focus) or open == "peer:" <> agent.key,
+        Remote.shown?(agent, focus) or open == "peer:" <> agent.key,
         row = peer_row(agent),
         do: if(agent[:down] == true, do: offline(Map.put(row, :was, row.presence)), else: row)
   end

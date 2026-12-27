@@ -7,10 +7,10 @@ defmodule OnticWeb.DomainFocus do
   direct link under Work, and switching back is one tap.
 
   The focus lives in an ETS table `Ontic.Application` makes at boot, one
-  entry per async test owner in `:test`, and starts at
-  `config :ontic, :default_domain_focus` (`:all` unless a host sets
-  `:work`). `set/1` broadcasts `{:domain_focus_changed, focus}` on
-  `topic/0`, and the Shell hook moves every open page and tab with it.
+  entry per async test owner in `:test`, and starts at All, so nothing
+  hides until the owner picks. What waits on the owner shows and counts
+  under every focus. `set/1` broadcasts `{:domain_focus_changed, focus}`
+  on `topic/0`, and the Shell hook moves every open page and tab with it.
 
   An item's domain comes from `lookup/1` and `domain_of/2`: an agent's
   project, else none for Ontic's own agents with no project (the chief of
@@ -87,20 +87,20 @@ defmodule OnticWeb.DomainFocus do
   end
 
   @doc """
-  The focus now, else the configured default. A focus on a space deleted
+  The focus now, All until the owner picks one. A focus on a space deleted
   since reads as All, so nothing hides behind a space that is gone.
   """
   @spec get() :: focus()
   def get do
     case :ets.whereis(@table) do
       :undefined ->
-        default()
+        :all
 
       table ->
         case :ets.lookup(table, key()) do
           [{_key, {:space, slug} = focus}] -> if Spaces.by_slug(slug), do: focus, else: :all
           [{_key, focus}] -> focus
-          [] -> default()
+          [] -> :all
         end
     end
   end
@@ -231,9 +231,9 @@ defmodule OnticWeb.DomainFocus do
   `:everywhere` the rows every focus shows, from
   `OnticWeb.Live.Shell.waiting_by/1`): All, Work and its spaces, then
   Personal and its spaces, each with its mark, tint and how many things
-  wait on the owner there. A tile wears the diamond only when something waits
-  there that another focus would hide, so the chief's own rows, which show
-  everywhere, light no tile.
+  wait on the owner there. A tile wears the diamond only when something of its
+  own domain waits, so the chief's own rows, which have none, light no tile.
+  No focus hides what waits.
   """
   @spec tiles(map()) :: [map()]
   def tiles(waiting \\ %{}) do
@@ -275,15 +275,6 @@ defmodule OnticWeb.DomainFocus do
 
   defp aria_label(label, 0), do: label
   defp aria_label(label, n), do: "#{label}, #{n} waiting on you"
-
-  @doc "The focus a host starts at."
-  @spec default() :: focus()
-  def default do
-    case Ontic.Env.get(:default_domain_focus, :all) do
-      focus when focus in @focuses -> focus
-      _other -> :all
-    end
-  end
 
   defp key, do: {:focus, Ontic.Env.async_owner()}
 
@@ -908,20 +899,6 @@ defmodule OnticWeb.DomainFocus do
   def split(items, focus, domain_fun, keep) do
     {shown, hidden} = Enum.split_with(items, &(keep.(&1) or matches?(domain_fun.(&1), focus)))
     {shown, length(hidden)}
-  end
-
-  @doc """
-  The ids of the Waiting on you rows (`Ontic.Attention.Row`) `focus`
-  hides, from one `lookup/1`. Empty under All, which reads nothing.
-  """
-  @spec hidden_rows([Row.t()], focus()) :: MapSet.t(term())
-  def hidden_rows(_rows, :all), do: MapSet.new()
-  def hidden_rows([], _focus), do: MapSet.new()
-
-  def hidden_rows(rows, focus) do
-    lookup = waiting_lookup(rows) |> relocate(focus)
-
-    for row <- rows, not matches?(domain_of(row, lookup), focus), into: MapSet.new(), do: row.id
   end
 
   @doc "The session ids Waiting on you rows point at, for `lookup/1`."
