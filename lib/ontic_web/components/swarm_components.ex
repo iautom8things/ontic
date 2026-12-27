@@ -8,14 +8,18 @@ defmodule OnticWeb.SwarmComponents do
   """
   use OnticWeb, :html
 
+  import OnticWeb.ShellComponents, only: [badge: 1, harness_slot: 1]
+
   alias Ontic.Agents.Presence
-  alias OnticWeb.ShellComponents
+  alias Ontic.Stamp
+  alias OnticWeb.{DiffComponents, Markdown, ShellComponents, ThreadComponents}
 
   @shown 5
   @order [:waiting, :stuck, :working, :idle, :off]
 
   attr :swarm, :map, required: true
   attr :all?, :boolean, default: false, doc: "whether the members past the fifth show"
+  attr :href, :string, required: true, doc: "opens its board"
 
   @doc "The card: who works on it and how, the first five by urgency, and the newest post."
   def card(assigns) do
@@ -35,7 +39,15 @@ defmodule OnticWeb.SwarmComponents do
     ~H"""
     <section id={@dom} data-entry="swarm" class="o-council">
       <header>
-        <h3 class="line-clamp-2">Swarm on {@swarm.goal}</h3>
+        <h3 class="line-clamp-2">
+          <.link
+            id={@dom <> "-open"}
+            patch={@href}
+            class="underline underline-offset-2 max-desk:flex max-desk:min-h-(--o-hit) max-desk:items-center"
+          >
+            Swarm on {@swarm.goal}
+          </.link>
+        </h3>
         <ShellComponents.lamp kind={@kind} variant={:text}>{@word}</ShellComponents.lamp>
       </header>
       <ul phx-no-format><li :for={m <- @shown} id={@dom <> "-" <> m.handle}><.link navigate={m.path || "/workers"} class="o-council-row"><.harness_mark harness={m.harness} /><span><b>@{m.handle}</b><i>{m.title}</i></span><.member_state member={m} /><span class="hero-chevron-right-micro"></span></.link></li></ul>
@@ -62,7 +74,7 @@ defmodule OnticWeb.SwarmComponents do
     """
   end
 
-  attr :swarms, :list, required: true
+  attr :swarms, :list, required: true, doc: "each with `href`, which opens its board"
 
   @doc "The Swarm section of Activity, above the workers: the goal and how many do what."
   def activity(assigns) do
@@ -79,8 +91,390 @@ defmodule OnticWeb.SwarmComponents do
             <span class="truncate font-semibold text-ink">{upcase_first(swarm.goal)}</span>
             <span class="truncate text-caption text-graphite">{counts(swarm.members)}</span>
           </span>
+          <.button size="xs" intent={:secondary} patch={swarm.href}>Open board</.button>
         </li>
       </ul>
+    </section>
+    """
+  end
+
+  attr :swarm, :map, required: true
+  attr :board, :map, required: true, doc: "from `OnticWeb.ThreadLive.Swarm.open/3`"
+  attr :close, :string, required: true
+
+  @doc """
+  The opened board: every post, who is in the swarm, and what they changed and made. The
+  field writes a post as the owner. `@` in it offers the members, and the ones they pick go to
+  the server beside the text.
+  """
+  def board(assigns) do
+    {kind, _word} = rollup(assigns.swarm)
+    assigns = assign(assigns, kind: kind, over?: assigns.swarm.status != :running)
+
+    ~H"""
+    <.sheet
+      id="swarm-room"
+      close={JS.patch(@close)}
+      desk={:drawer}
+      detents={[:large]}
+      key={@swarm.id}
+      pad={false}
+      role="dialog"
+      aria-labelledby="swarm-title"
+      class="desk:w-full!"
+    >
+      <header class="flex shrink-0 items-center gap-3 border-b border-line px-4 pb-3 desk:pt-4">
+        <div class="min-w-0 flex-1">
+          <h2 id="swarm-title" class="line-clamp-2 text-lead font-semibold wrap-anywhere text-ink">
+            Swarm on {@swarm.goal}
+          </h2>
+          <ShellComponents.lamp kind={@kind} variant={:text}>
+            {if @over?, do: ended(@swarm.status), else: counts(@swarm.members)}
+          </ShellComponents.lamp>
+        </div>
+        <.icon_button
+          id="swarm-close"
+          icon="hero-x-mark"
+          label="Close board"
+          phx-click={JS.patch(@close)}
+        />
+      </header>
+      <div class="flex min-h-0 flex-1 flex-col">
+        <.segmented
+          id="swarm-tabs"
+          label="Swarm"
+          value={@board.tab}
+          name="tab"
+          on_pick="swarm_tab"
+          class="m-2 shrink-0"
+          options={[
+            %{value: "board", label: "Board"},
+            %{value: "members", label: "Members"},
+            %{value: "artifacts", label: "Artifacts"}
+          ]}
+        />
+        <div
+          id={"swarm-body-" <> @board.tab}
+          phx-hook=".SwarmFollow"
+          data-follow={@board.tab == "board"}
+          class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-3 pb-3"
+        >
+          <div class="mx-auto grid w-full max-w-(--o-layout-column) min-w-0 grid-cols-1 content-start gap-5">
+            <.posts :if={@board.tab == "board"} board={@board} members={@swarm.members} />
+            <.members :if={@board.tab == "members"} members={@swarm.members} />
+            <.artifacts :if={@board.tab == "artifacts"} found={@board.found} />
+          </div>
+        </div>
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".SwarmFollow">
+          // The board opens at its newest post and stays there while they read the end.
+          // Earlier posts come in above without moving the one they read.
+          export default {
+            mounted() { if (this.el.dataset.follow !== undefined) this.el.scrollTop = this.el.scrollHeight },
+            beforeUpdate() {
+              const el = this.el
+              this.fromEnd = el.scrollHeight - el.scrollTop
+              this.first = el.querySelector("[data-post]")?.id
+              this.atEnd = this.fromEnd - el.clientHeight <= 1
+            },
+            updated() {
+              if (this.el.dataset.follow === undefined) return
+              const first = this.el.querySelector("[data-post]")?.id
+              if (first !== this.first) this.el.scrollTop = this.el.scrollHeight - this.fromEnd
+              else if (this.atEnd) this.el.scrollTop = this.el.scrollHeight
+            }
+          }
+        </script>
+      </div>
+      <.write
+        :if={@board.tab == "board" and not @over?}
+        members={@swarm.members}
+        say={@board.say}
+      />
+    </.sheet>
+    """
+  end
+
+  defp ended(status), do: status |> Atom.to_string() |> String.capitalize()
+
+  attr :members, :list, required: true
+  attr :say, :string, default: nil
+
+  # Only a name picked from the list, or typed out in the field, wakes. Pasted text wakes nobody.
+  defp write(assigns) do
+    options =
+      for m <- assigns.members,
+          do: %{value: m.handle, label: "@" <> m.handle, description: m.title, anywhere: true}
+
+    handles = Enum.map_join(assigns.members, ",", & &1.handle)
+
+    assigns =
+      assign(assigns, options: options, handles: handles, key: :erlang.phash2(handles))
+
+    ~H"""
+    <ThreadComponents.composer
+      size={:compact}
+      slug="swarm"
+      field_name="post"
+      submit="swarm_post"
+      accepted="swarm:posted"
+      placeholder="Write on the board"
+    >
+      <.refusal :if={@say} id="swarm-say" class="mb-2">{@say}</.refusal>
+      <.combobox
+        id={"swarm-names-#{@key}"}
+        label="Members"
+        for="#swarm-input"
+        prefix="@"
+        anywhere
+        options={@options}
+        empty="No member has that name."
+        up
+        class="absolute inset-x-4 top-0"
+      />
+      <div
+        id={"swarm-to-#{@key}"}
+        phx-hook=".SwarmNames"
+        phx-update="ignore"
+        data-handles={@handles}
+        hidden
+      >
+        <input type="hidden" name="to" value="" />
+      </div>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".SwarmNames">
+        export default {
+          mounted() {
+            const form = this.el.closest("form")
+            const field = form.querySelector("textarea")
+            const to = this.el.querySelector("input")
+            const known = new Set(this.el.dataset.handles.split(",").filter(Boolean))
+            const named = /(?:^|\s)@([a-z0-9][a-z0-9_-]*)/g
+            let picked = new Set()
+            let typed = false
+            const write = () => {
+              const there = new Set([...field.value.matchAll(named)].map(m => m[1]))
+              picked = new Set([...picked].filter(name => there.has(name)))
+              to.value = [...picked].join(",")
+            }
+            // The name that ends at the caret, once a character closed it or they send.
+            const close = done => {
+              const before = field.value.slice(0, field.selectionStart ?? field.value.length)
+              const m = before.match(done ? /(?:^|\s)@([a-z0-9][a-z0-9_-]*)$/ : /(?:^|\s)@([a-z0-9][a-z0-9_-]*)[\s,.:;!?)]$/)
+              if (m && known.has(m[1])) picked.add(m[1])
+            }
+            this.on = [
+              [form, "combobox:pick", e => { if (known.has(e.detail.value)) { picked.add(e.detail.value); write() } }],
+              [field, "input", e => { typed = !!e.inputType?.startsWith("insertText"); if (typed) close(false); write() }],
+              [form, "submit", () => { if (typed) close(true); write() }, true],
+            ]
+            for (const [el, name, run, capture] of this.on) el.addEventListener(name, run, capture)
+            this.handleEvent("swarm:posted", () => { picked = new Set(); typed = false; write() })
+          },
+          destroyed() { for (const [el, name, run, capture] of this.on) el.removeEventListener(name, run, capture) }
+        }
+      </script>
+    </ThreadComponents.composer>
+    """
+  end
+
+  attr :board, :map, required: true
+  attr :members, :list, required: true
+
+  defp posts(assigns) do
+    assigns = assign(assigns, harness: Map.new(assigns.members, &{&1.handle, &1.harness}))
+
+    ~H"""
+    <.button
+      :if={@board.earlier?}
+      id="swarm-earlier"
+      type="button"
+      intent={:tertiary}
+      size="sm"
+      phx-click="swarm_earlier"
+      class="justify-self-center"
+    >
+      Earlier posts
+    </.button>
+    <p :if={@board.posts == []} id="swarm-empty" class="text-meta text-graphite">
+      Nothing is on the board yet.
+    </p>
+    <%= for post <- @board.posts do %>
+      <div :if={post.from == :ontic} id={"swarm-post-#{post.n}"} data-post>
+        <ThreadComponents.entry entry={%{id: "swarm-line-#{post.n}", type: :system, text: post.text}} />
+      </div>
+      <article
+        :if={post.from != :ontic}
+        id={"swarm-post-#{post.n}"}
+        data-post
+        class="grid min-w-0 gap-2"
+      >
+        <p class="flex min-w-0 items-center gap-2 text-meta text-graphite">
+          <span class="inline-flex min-w-0 items-center gap-1.5">
+            <.harness_mark :if={@harness[post.from]} harness={@harness[post.from]} />
+            <span class="min-w-0 wrap-anywhere">
+              <span class="font-semibold text-ink">{author(post.from)}</span>
+              <span :if={post.to != []} data-to>
+                to
+                <span class="font-semibold text-ink">{Enum.map_join(post.to, ", ", &author/1)}</span>
+              </span>
+            </span>
+          </span>
+          <time class="ml-auto shrink-0 tabular-nums">{Stamp.stamp(post.at)}</time>
+        </p>
+        <%= for {part, i} <- Enum.with_index(post.parts) do %>
+          <div :if={is_binary(part)} class="md-prose min-w-0 text-body-sm wrap-anywhere">
+            {raw(Markdown.to_html(part))}
+          </div>
+          <.change :if={is_map(part)} change={part} id={"swarm-diff-#{post.n}-#{i}"} />
+        <% end %>
+      </article>
+    <% end %>
+    """
+  end
+
+  attr :change, :map, required: true
+  attr :id, :string, required: true
+
+  defp change(assigns) do
+    ~H"""
+    <div class="min-w-0 overflow-hidden rounded-lg border border-line bg-raised">
+      <div class="px-4 py-2"><DiffComponents.file_parts file={@change.file} /></div>
+      <DiffComponents.lines
+        reading
+        id={@id}
+        path={@change.file.path}
+        lines={@change.lines}
+        target="#swarm-room"
+      />
+    </div>
+    """
+  end
+
+  attr :members, :list, required: true
+
+  defp members(assigns) do
+    assigns =
+      assign(assigns,
+        groups:
+          for(
+            state <- @order,
+            found = Enum.filter(assigns.members, &(&1.presence == state)),
+            found != [],
+            do: {Presence.word(state), found}
+          )
+      )
+
+    ~H"""
+    <section :for={{title, members} <- @groups} class="grid min-w-0 grid-cols-1">
+      <h3 class="flex items-center gap-2 px-1 pb-1 text-meta font-semibold text-graphite">
+        {title}
+        <.badge tone={:quiet}>{length(members)}</.badge>
+      </h3>
+      <div class="grid min-w-0 grid-cols-1 divide-y divide-line">
+        <div
+          :for={m <- members}
+          id={"swarm-member-" <> m.handle}
+          class="flex min-w-0 items-center gap-1 max-desk:gap-2"
+        >
+          <.link
+            navigate={m.path || "/workers"}
+            class="flex min-h-(--o-hit) min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-2 text-left text-meta hover:bg-hover"
+          >
+            <.agent_mark mark={m.mark} size={24} />
+            <span class="grid min-w-0 flex-1 grid-cols-1">
+              <span class="truncate font-medium text-ink">@{m.handle} {m.title}</span>
+              <span class="truncate text-caption text-graphite">
+                <span class={m.presence == :waiting && "text-turn-ink"}>
+                  {Presence.word(m.presence)}
+                </span>
+                <span :if={m.role == :reviewer}> · Reads only</span>
+              </span>
+            </span>
+            <.harness_slot harness={m.harness} />
+          </.link>
+          <.icon_button
+            :if={m.ref}
+            id={"swarm-peek-" <> m.handle}
+            icon="hero-eye-micro"
+            label={"Peek at " <> m.title}
+            title="Peek"
+            size="sm"
+            phx-click="peek_worker"
+            phx-value-ticket={m.ref}
+          />
+          <.icon_button
+            :if={m.path}
+            id={"swarm-go-" <> m.handle}
+            icon="hero-arrow-right-micro"
+            label={"Open the thread of " <> m.title}
+            title="Open thread"
+            size="sm"
+            navigate={m.path}
+          />
+        </div>
+      </div>
+    </section>
+    """
+  end
+
+  attr :found, :any, required: true, doc: "nil while the worktrees are read"
+
+  defp artifacts(%{found: nil} = assigns) do
+    ~H"""
+    <div id="swarm-artifacts-loading" class="flex items-center gap-2 text-body-sm text-graphite">
+      <.spinner size="sm" /> Loading
+    </div>
+    """
+  end
+
+  defp artifacts(%{found: %{failure: _failure}} = assigns) do
+    ~H"""
+    <.failure id="swarm-artifacts-failure" failure={@found.failure}>
+      Ontic could not read what the members changed. Open the board again to retry.
+    </.failure>
+    """
+  end
+
+  defp artifacts(assigns) do
+    ~H"""
+    <p
+      :if={@found.changes == [] and @found.images == []}
+      id="swarm-artifacts-none"
+      class="text-meta text-graphite"
+    >
+      No member changed a file or made a picture yet.
+    </p>
+    <section
+      :for={change <- @found.changes}
+      id={"swarm-changes-" <> change.handle}
+      class="grid min-w-0 grid-cols-1"
+    >
+      <h3 class="flex min-w-0 items-center gap-2 px-1 pb-1 text-meta font-semibold text-graphite">
+        @{change.handle}
+        <span class="min-w-0 truncate font-mono font-normal">{change.branch}</span>
+        <.badge tone={:quiet}>{length(change.files)}</.badge>
+      </h3>
+      <div class="grid min-w-0 grid-cols-1 divide-y divide-line rounded-lg border border-line bg-raised">
+        <div :for={file <- change.files} class="px-4 py-2">
+          <DiffComponents.file_parts file={file} />
+        </div>
+      </div>
+    </section>
+    <section
+      :for={{handle, images} <- @found.images}
+      id={"swarm-images-" <> handle}
+      class="grid min-w-0 grid-cols-1 gap-2"
+    >
+      <h3 class="px-1 text-meta font-semibold text-graphite">@{handle}</h3>
+      <div class="flex min-w-0 flex-wrap gap-2">
+        <a :for={image <- images} href={image.href} target="_blank" rel="noopener" class="max-w-full">
+          <img
+            src={image.href}
+            alt={image.name}
+            loading="lazy"
+            class="max-h-60 max-w-full rounded-md border border-line object-contain"
+          />
+        </a>
+      </div>
     </section>
     """
   end
@@ -115,7 +509,7 @@ defmodule OnticWeb.SwarmComponents do
   end
 
   defp rollup(%{status: status}) when status in [:finished, :stopped],
-    do: {"quiet", status |> Atom.to_string() |> String.capitalize()}
+    do: {"quiet", ended(status)}
 
   defp rollup(%{members: members}) do
     here = Enum.map(members, & &1.presence)

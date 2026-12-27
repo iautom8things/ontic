@@ -73,7 +73,8 @@ defmodule OnticWeb.DiffComponents do
 
   attr :file, :map, required: true
 
-  defp file_parts(assigns) do
+  @doc "A changed file's path, its state and its counts, on a place where it opens nothing."
+  def file_parts(assigns) do
     ~H"""
     <span class="grid min-w-0 flex-1 gap-0.5">
       <span class="min-w-0 font-mono text-meta wrap-anywhere text-ink">

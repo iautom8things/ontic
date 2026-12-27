@@ -241,6 +241,7 @@ defmodule OnticWeb.ThreadLive do
     |> reset_entries()
     |> forget(worker_card: nil, worker_refresh: nil)
     |> forget(council: nil, council_answers: %{}, decision_receipt: nil, memory_receipt: nil)
+    |> forget(swarm_board: nil)
     |> assign(
       msg_ctx: nil,
       loading_history: nil,
@@ -406,6 +407,8 @@ defmodule OnticWeb.ThreadLive do
         "snap",
         "council",
         "member",
+        "swarm",
+        "part",
         "find",
         "diff",
         "artifacts",
@@ -428,6 +431,7 @@ defmodule OnticWeb.ThreadLive do
      |> open_file(params)
      |> open_call(params["call"])
      |> open_council(params["council"], params["member"])
+     |> open_swarm(params["swarm"], params["part"])
      |> open_subagent(params["subagent"])
      |> open_compact(params["compact"])
      |> diagnose(params["diagnose"])
@@ -3520,8 +3524,53 @@ defmodule OnticWeb.ThreadLive do
   defp keep_swarm_entry(socket, entry),
     do: put_private(socket, :swarm_entries, Map.put(swarm_entries(socket), entry.swarm_id, entry))
 
+  @doc false
+  def swarm_path(path, query, id, part \\ nil) do
+    query = Map.put(query, "swarm", id)
+    call_path(path, if(part, do: Map.put(query, "part", part), else: query), nil)
+  end
+
+  # ?swarm=<id> opens the board of a swarm that this thread coordinates, and &part= one of its
+  # other two pages.
+  defp open_swarm(socket, id, part) when is_binary(id) do
+    socket =
+      if is_map_key(ThreadSwarm.known(socket), id),
+        do: socket,
+        else: ThreadSwarm.keep(socket, ThreadSwarm.of_thread(socket.assigns[:thread]))
+
+    if is_map_key(ThreadSwarm.known(socket), id) do
+      board = ThreadSwarm.open(id, part, socket.assigns[:swarm_board])
+      socket |> assign(swarm_board: board) |> find_artifacts()
+    else
+      close_swarm(socket)
+    end
+  end
+
+  defp open_swarm(socket, _id, _part), do: close_swarm(socket)
+
+  defp close_swarm(socket),
+    do: if(socket.assigns[:swarm_board], do: assign(socket, swarm_board: nil), else: socket)
+
+  defp find_artifacts(%{assigns: %{swarm_board: %{tab: "artifacts", id: id}}} = socket) do
+    view = ThreadSwarm.known(socket)[id]
+
+    if connected?(socket),
+      do: start_async(socket, {:swarm_found, id}, fn -> ThreadSwarm.found(view) end),
+      else: socket
+  end
+
+  defp find_artifacts(socket), do: socket
+
   # A post, a member or a worker's state changed: the ones this page draws read again.
   defp refresh_swarms(socket) do
+    socket = redraw_swarms(socket)
+
+    if board = socket.assigns[:swarm_board],
+      do: assign(socket, swarm_board: ThreadSwarm.newer(board)),
+      else: socket
+  end
+
+  defp redraw_swarms(socket) do
     for {id, before} <- ThreadSwarm.known(socket), reduce: socket do
       socket ->
         view = ThreadSwarm.view(id)
@@ -4834,6 +4883,19 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  def handle_async({:swarm_found, id}, result, socket) do
+    case {socket.assigns[:swarm_board], result} do
+      {%{id: ^id} = board, {:ok, found}} ->
+        {:noreply, assign(socket, swarm_board: %{board | found: found})}
+
+      {%{id: ^id} = board, {:exit, reason}} ->
+        {:noreply, assign(socket, swarm_board: %{board | found: ThreadSwarm.unread(id, reason)})}
+
+      _closed ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_async({:council_answer, %{id: id} = member}, result, socket) do
     loading? = Map.get(answers(socket), id) == :loading
 
@@ -6136,6 +6198,35 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("council_retry", _params, socket), do: {:noreply, socket}
 
+  def handle_event("swarm_tab", %{"tab" => tab}, %{assigns: %{swarm_board: %{id: id}}} = socket) do
+    %{path: path, call_query: query} = socket.assigns
+    part = if tab != "board", do: tab
+    {:noreply, push_patch(socket, to: swarm_path(path, query, id, part), replace: true)}
+  end
+
+  def handle_event("swarm_earlier", _params, %{assigns: %{swarm_board: %{} = board}} = socket),
+    do: {:noreply, assign(socket, swarm_board: ThreadSwarm.earlier(board))}
+
+  def handle_event(
+        "swarm_post",
+        %{"post" => text, "to" => to},
+        %{assigns: %{swarm_board: %{} = board}} = socket
+      ) do
+    case {String.trim(text), String.split(to, ",", trim: true)} do
+      {"", _handles} ->
+        {:noreply, socket}
+
+      {text, handles} ->
+        case ThreadSwarm.write(board, text, handles) do
+          {:ok, board} ->
+            {:noreply, socket |> assign(swarm_board: board) |> push_event("swarm:posted", %{})}
+
+          {:error, board} ->
+            {:noreply, assign(socket, swarm_board: board)}
+        end
+    end
+  end
+
   def handle_event("swarm_more", %{"id" => id}, socket) do
     case swarm_entries(socket) do
       %{^id => entry} ->
@@ -6146,6 +6237,10 @@ defmodule OnticWeb.ThreadLive do
         {:noreply, socket}
     end
   end
+
+  def handle_event("swarm_" <> _gone, _params, %{assigns: assigns} = socket)
+      when not is_map_key(assigns, :swarm_board) or is_nil(assigns.swarm_board),
+      do: {:noreply, socket}
 
   def handle_event("back_ticket", _, %{assigns: %{ticket: %{history: history}}} = socket),
     do: {:noreply, previous_ticket(socket, history)}
@@ -10540,6 +10635,7 @@ defmodule OnticWeb.ThreadLive do
       |> Map.put_new(:progress, nil)
       |> Map.put_new(:councils, %{})
       |> Map.put_new(:swarms, %{})
+      |> Map.put_new(:swarm_board, nil)
       |> assign_new(:watches, fn -> [] end)
       |> assign_new(:guard, fn -> nil end)
       |> assign_new(:delegated_workers, fn -> [] end)
@@ -10701,7 +10797,10 @@ defmodule OnticWeb.ThreadLive do
             selected_worker={@selected_worker}
             workers={@delegated_workers}
             helpers={@helpers}
-            swarms={Map.values(@swarms)}
+            swarms={
+              for {id, swarm} <- @swarms,
+                  do: Map.put(swarm, :href, swarm_path(@path, @call_query, id))
+            }
             councils={
               for {cid, c} <- @councils,
                   do: %{
@@ -11024,7 +11123,12 @@ defmodule OnticWeb.ThreadLive do
                         href={&council_path(@path, @call_query, entry.council_id, &1)}
                       />
                     <% entry.type == :swarm -> %>
-                      <SwarmComponents.card :if={entry.swarm} swarm={entry.swarm} all?={entry.all?} />
+                      <SwarmComponents.card
+                        :if={entry.swarm}
+                        swarm={entry.swarm}
+                        all?={entry.all?}
+                        href={swarm_path(@path, @call_query, entry.swarm_id)}
+                      />
                     <% entry.type == :proposal -> %>
                       <ObjectComponents.move_card entry={entry} />
                     <% entry.type == :worker_start -> %>
@@ -11375,6 +11479,12 @@ defmodule OnticWeb.ThreadLive do
             facts={@facts}
             tickets={@tickets}
             links={Entities.focused(@links, @domain_focus)}
+            close={call_path(@path, @call_query, nil)}
+          />
+          <SwarmComponents.board
+            :if={@swarm_board && @swarms[@swarm_board.id]}
+            swarm={@swarms[@swarm_board.id]}
+            board={@swarm_board}
             close={call_path(@path, @call_query, nil)}
           />
           <TicketComponents.ticket_drawer :if={@ticket} drawer={@ticket} focus={@domain_focus} />

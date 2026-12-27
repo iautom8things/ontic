@@ -8512,6 +8512,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :submit, :string, default: nil, doc: "the compact composer's submit event"
   attr :accepted, :string, default: nil, doc: "the compact composer's event to clear its field"
   attr :field_name, :string, default: "text"
+  slot :inner_block, doc: "what else the compact composer's form holds, over the field"
 
   def composer(%{size: :compact} = assigns) do
     ~H"""
@@ -8522,8 +8523,9 @@ defmodule OnticWeb.ThreadComponents do
       phx-hook=".CompactComposer"
       data-accepted={@accepted}
       data-placeholder={@placeholder}
-      class="shrink-0 border-t border-line px-4 pt-3 pb-safe-sheet"
+      class="relative shrink-0 border-t border-line px-4 pt-3 pb-safe-sheet"
     >
+      {render_slot(@inner_block)}
       <.composer_card id={@slug <> "-card"}>
         <.composer_field id={@slug} name={@field_name} placeholder={@placeholder} />
         <.composer_send id={@slug <> "-send"} disabled={@off != nil} />

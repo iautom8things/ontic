@@ -9,7 +9,10 @@ defmodule OnticWeb.ThreadLive.Swarm do
   import Phoenix.Component, only: [assign: 2]
   import Phoenix.LiveView, only: [connected?: 1, put_private: 3]
 
-  alias Ontic.Swarms
+  alias Ontic.{Artifacts, Swarms, Workers}
+  alias Ontic.Agents.Icon
+  alias Ontic.Workers.Worker
+  alias Ontic.Worktrees.Diff
   alias OnticWeb.ThreadGuard
 
   @type member :: %{
@@ -17,6 +20,9 @@ defmodule OnticWeb.ThreadLive.Swarm do
           title: String.t(),
           path: String.t() | nil,
           harness: atom() | nil,
+          role: :author | :reviewer,
+          ref: String.t() | nil,
+          mark: term(),
           presence: Ontic.Agents.Presence.t()
         }
 
@@ -65,9 +71,137 @@ defmodule OnticWeb.ThreadLive.Swarm do
       title: member.title || member.ref || "Starting",
       path: member.ref && "/chat/" <> member.ref,
       harness: (session && session.harness) || member.harness,
+      role: member.role,
+      ref: member.ref,
+      mark: Icon.mark_for((view && view.worker) || %Worker{}),
       presence: if(view, do: ThreadGuard.view_presence(view), else: :idle)
     }
   end
+
+  ## The board
+
+  @tabs ~w(board members artifacts)
+  @page 50
+
+  @typedoc "The opened board: `found` is nil until the worktrees were read, `say` what a post got back."
+  @type board :: %{
+          id: String.t(),
+          tab: String.t(),
+          posts: [map()],
+          earlier?: boolean(),
+          found: map() | nil,
+          say: String.t() | nil
+        }
+
+  @doc "The board of the swarm `id` on `tab`, with what `before` had when it is the same one."
+  @spec open(String.t(), String.t() | nil, board() | nil) :: board()
+  def open(id, tab, before) do
+    tab = if tab in @tabs, do: tab, else: "board"
+
+    case before do
+      %{id: ^id} -> %{before | tab: tab}
+      _other -> %{id: id, tab: tab, found: nil, say: nil} |> Map.merge(page(id, limit: @page))
+    end
+  end
+
+  @doc "Adds the posts that came since."
+  @spec newer(board()) :: board()
+  def newer(board) do
+    last = List.last(board.posts)
+    new = Swarms.posts(board.id, after: if(last, do: last.n, else: 0), limit: @page)
+    %{board | posts: board.posts ++ Enum.map(new, &parts/1)}
+  end
+
+  @doc "Adds the page of posts before the first one."
+  @spec earlier(board()) :: board()
+  def earlier(%{posts: [first | _]} = board) do
+    page = page(board.id, before: first.n, limit: @page)
+    %{board | posts: page.posts ++ board.posts, earlier?: page.earlier?}
+  end
+
+  def earlier(board), do: board
+
+  defp page(id, opts) do
+    posts = Swarms.posts(id, opts)
+    %{posts: Enum.map(posts, &parts/1), earlier?: match?([%{n: n} | _] when n > 1, posts)}
+  end
+
+  @doc "Writes a post as the owner. `handles` come from what they picked in the field."
+  @spec write(board(), String.t(), [String.t()]) :: {:ok, board()} | {:error, board()}
+  def write(board, text, handles) do
+    case Swarms.post(Workers.owner(), board.id, text, handles) do
+      {:ok, answer} -> {:ok, newer(%{board | say: answer.note})}
+      {:error, why} -> {:error, %{board | say: why}}
+    end
+  end
+
+  @doc "What the members changed in their worktrees and the pictures they made. It reads files."
+  @spec found(t()) :: %{changes: [map()], images: [{String.t(), [map()]}]}
+  def found(view) do
+    images =
+      for %{ref: ref} = member when ref != nil <- view.members,
+          rows =
+            for(
+              %{content_type: "image", key: "n-" <> id} = row <-
+                Artifacts.list({:thread, {:worker, ref}}),
+              do: %{href: "/files/artifacts/" <> id, name: row.name}
+            ),
+          rows != [],
+          do: {member.handle, rows}
+
+    %{changes: Swarms.changes(view.id), images: images}
+  end
+
+  @doc "What `found/1` gives when it stopped: the failure that Diagnose takes."
+  @spec unread(String.t(), term()) :: %{failure: map()}
+  def unread(id, reason) do
+    %{
+      failure: %{
+        what: "Reading what the members of a swarm changed",
+        error: Exception.format_exit(reason),
+        at: DateTime.utc_now(),
+        records: [{"swarm", id}],
+        modules: ["OnticWeb.ThreadLive.Swarm", "Ontic.Swarms"]
+      }
+    }
+  end
+
+  # A diff in the text shows as a changed file, with its lines.
+  defp parts(post) do
+    parts =
+      ~r/^```(?:diff|patch)[ \t]*\n.*?^```[ \t]*$/ms
+      |> Regex.split(post.text, include_captures: true)
+      |> Enum.map(&part/1)
+      |> Enum.reject(&(is_binary(&1) and String.trim(&1) == ""))
+
+    Map.put(post, :parts, parts)
+  end
+
+  defp part("```" <> _ = fence) do
+    text = fence |> String.split("\n") |> Enum.slice(1..-2//1) |> Enum.join("\n")
+
+    with [path] <- Regex.run(~r/^\+\+\+ (?:b\/)?(\S+)/m, text, capture: :all_but_first),
+         [_ | _] = lines <- Diff.parse(text) do
+      count = fn kind -> Enum.count(lines, &(&1.kind == kind)) end
+      added = count.(:add)
+
+      %{
+        file: %{
+          path: path,
+          old: nil,
+          status: :modified,
+          added: added,
+          deleted: count.(:del),
+          hold: nil
+        },
+        lines: lines
+      }
+    else
+      _no_diff -> fence
+    end
+  end
+
+  defp part(text), do: text
 
   ## The page
 

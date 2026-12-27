@@ -2568,7 +2568,7 @@ defmodule OnticWeb.Components.Surfaces do
           if (this.composing) return null
           const caret = this.input.selectionStart ?? this.input.value.length
           const before = this.input.value.slice(0, caret)
-          const m = before.match(/(^|\s)([\/$])([\p{L}_][\p{L}\p{N}_:-]*)?$/u)
+          const m = before.match(/(^|\s)([\/$@])([\p{L}_][\p{L}\p{N}_:-]*)?$/u)
           if (!m || !this.sigils().includes(m[2]) || this.inCode(before)) return null
           const start = m.index + m[1].length
           const lead = before.slice(0, start).trim() === ""
