@@ -809,6 +809,85 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, "#evidence-drawer")
   end
 
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "what annex's program runs by itself shows, opens, and keeps the thread working", %{
+    conn: conn
+  } do
+    test = self()
+    agent = %{"work_id" => "a-1", "name" => "Count files", "status" => "running"}
+
+    job = %{
+      "work_id" => "b-1",
+      "kind" => "command",
+      "name" => "Start the server",
+      "command" => "make serve",
+      "status" => "running"
+    }
+
+    turn = %{
+      "id" => "run-a-0",
+      "done" => true,
+      "calls" => [],
+      "subagents" => [agent],
+      "jobs" => [job],
+      "sources" => []
+    }
+
+    live = %{"text" => nil, "waiting" => false, "work" => [agent], "works" => true}
+    page = page() |> put_in(["thread", "takes"], ["files", "activity", "work"])
+    page = Map.put(page, "live", live)
+
+    snapshot = Map.put(FleetStub.snapshot(), "waiting", [])
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      case conn.request_path do
+        "/peer/v1/operator/threads/triage-pm/activity" ->
+          Req.Test.json(conn, %{"turn" => turn})
+
+        "/peer/v1/operator/threads/triage-pm/work/" <> id ->
+          send(test, {:work, id, conn.query_string})
+
+          if id == "b-1",
+            do: Req.Test.json(conn, %{"state" => "ok", "output" => "listening on 4000"}),
+            else:
+              Req.Test.json(conn, %{
+                "state" => "ok",
+                "messages" => [%{"role" => "assistant", "text" => "Twelve files.", "tools" => []}]
+              })
+
+        "/peer/v1/operator/threads/triage-pm/stream" ->
+          {owner, ref} = conn.private.req_private.ontic_thread
+          send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+          send(test, {:stream, owner, ref})
+
+          receive do
+            :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+          end
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
+    assert_receive {:stream, owner, ref}
+    assert has_element?(view, "#thread-header", "Working")
+
+    view |> element("#subagent-strip a", "Count files") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#subagent-messages", "Twelve files.")
+    assert_receive {:work, "a-1", "kind=agent"}
+
+    view |> element("#subagent-back") |> render_click()
+    view |> element("#evidence-job-b-1-open") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#subagent-drawer-title", "Start the server")
+    assert has_element?(view, "#evidence-drawer", "listening on 4000")
+    assert_receive {:work, "b-1", "kind=job"}
+
+    done = %{"status" => "idle", "live" => %{live | "work" => [], "works" => false}}
+    send(owner, {:remote_thread, ref, {:data, sse("status", done)}})
+    assert has_element?(view, "#thread-header", "Idle")
+    refute has_element?(view, "#subagent-strip")
+  end
+
   @tag spec: "ontic.web.threads.req.remote_files"
   test "a file of annex's thread comes through this machine, a picture inline and others as a download",
        %{conn: conn} do

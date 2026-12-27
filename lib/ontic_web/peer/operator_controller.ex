@@ -566,7 +566,13 @@ defmodule OnticWeb.Peer.OperatorController do
 
       {:session, ^id, {:event, stamped}} when is_binary(id) ->
         {state, changed} = RemoteThread.step(s.state, stamped)
-        emit_entries(conn, %{s | state: state}, changed)
+        beside? = changed == [] and state.work != s.state.work
+        s = %{s | state: state}
+
+        # The program's own work goes on beside the entries, also after the turn.
+        if beside?,
+          do: emit(conn, s, "status", status_json(s, nil)),
+          else: emit_entries(conn, s, changed)
 
       {:session, ^id, {:status, status}} when is_binary(id) ->
         {state, changed} =
@@ -865,6 +871,11 @@ defmodule OnticWeb.Peer.OperatorController do
   def thread_activity(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- allowed_thread(conn, slug),
          do: json(conn, %{"turn" => RemoteActivity.turn(thread, text(params["run"]))})
+  end
+
+  def thread_work(conn, %{"slug" => slug, "id" => id} = params) do
+    with %Thread{} = thread <- allowed_thread(conn, slug),
+         do: json(conn, RemoteActivity.work(thread, id, text(params["kind"])))
   end
 
   def thread_call(conn, %{"slug" => slug, "id" => id}) do

@@ -442,6 +442,10 @@ defmodule OnticWeb.ThreadLive.Entries do
   @spec live_jobs(t()) :: [subagent()]
   def live_jobs(%__MODULE__{} = state), do: state |> live_items() |> Enum.reject(&agents?/1)
 
+  @doc "Whether the program goes on by itself: an agent, a command, a monitor or a loop. A timer only waits."
+  @spec works?(t()) :: boolean()
+  def works?(%__MODULE__{} = state), do: Enum.any?(live_items(state), &(&1.kind != :timer))
+
   defp live_items(%{work: work, work_order: order}), do: Enum.map(order, &work[&1])
 
   @doc """
@@ -935,7 +939,7 @@ defmodule OnticWeb.ThreadLive.Entries do
     output = Map.get(tool, :output)
 
     with true <- is_binary(output),
-         [id] <- Regex.run(~r/^Task ID: (\S+)/m, output, capture: :all_but_first) do
+         [id] <- Regex.run(~r/\bTask ID: (\S+)/, output, capture: :all_but_first) do
       name = Regex.run(~r/^Summary: (.+)/m, output, capture: :all_but_first)
 
       %{

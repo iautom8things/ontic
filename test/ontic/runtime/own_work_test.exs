@@ -10,7 +10,7 @@ defmodule Ontic.Runtime.OwnWorkTest do
   alias Ontic.Runtime.Launch
   alias Ontic.Runtime.Session.Core
   alias OnticWeb.OwnWorkComponents
-  alias OnticWeb.ThreadLive.Entries
+  alias OnticWeb.ThreadLive.{Entries, RemoteActivity}
 
   @moduletag :runtime
 
@@ -196,6 +196,68 @@ defmodule Ontic.Runtime.OwnWorkTest do
              find(done, "ac1e7e46c052be5d3")
 
     assert show(workflow) =~ "?ac1e7e46c052be5d3"
+  end
+
+  @tag spec: "ontic.web.threads.req.own_work"
+  test "a page that opens after a workflow ended still lists it in its turn" do
+    done = replay("workflow")
+
+    call =
+      for %{"msg" => %{"type" => "assistant", "message" => %{"content" => blocks}}} <-
+            recording("claude", "workflow"),
+          %{"type" => "tool_use", "name" => "Workflow"} = block <- blocks,
+          do: block
+
+    [%{"id" => call_id, "input" => input}] = Enum.uniq_by(call, & &1["id"])
+
+    [output] =
+      for %{"msg" => %{"type" => "user", "message" => %{"content" => [_ | _] = blocks}}} <-
+            recording("claude", "workflow"),
+          %{"tool_use_id" => ^call_id, "content" => content} <- blocks,
+          do: if(is_binary(content), do: content, else: hd(content)["text"])
+
+    tool = %{call_id: call_id, name: "Workflow", input: input, output: output}
+
+    stored = [
+      %{message_id: "u", role: :user, text: "go", tools: [], at: nil},
+      %{message_id: "a", role: :assistant, text: "Started.", tools: [tool], at: nil}
+    ]
+
+    snapshot = Entries.work_snapshot(%{finished_work: Core.finished_subagents(done.core)})
+    {entries, _page} = Entries.reattach(stored, [], nil, [], 0, snapshot)
+    assert [%{subagents: [item]}] = for(%{type: :run} = run <- entries, do: run)
+    assert %{kind: :workflow, status: :completed, duration_ms: ms} = item
+    assert is_integer(ms)
+    assert Enum.map(item.workflow.agents, & &1.answer) == ["a", "b", "ab"]
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "a turn read from a linked machine shows the same work" do
+    over = fn run -> run |> RemoteActivity.run_json() |> Jason.encode!() |> Jason.decode!() end
+
+    done = replay("workflow")
+    [run | _] = Enum.filter(Map.values(done.runs), &(&1.subagents != []))
+    [here] = run.subagents
+    assert [there] = RemoteActivity.run(over.(run)).subagents
+    assert show(there) == show(here)
+    assert OwnWorkComponents.facts(there) == OwnWorkComponents.facts(here)
+
+    for {name, until} <- [{"background", 10}, {"timer", 100}, {"loop", 118}] do
+      acc = replay(name, until)
+      [run | _] = Map.values(acc.runs)
+      run = Entries.with_live(run, acc.page, true)
+      assert [%{status: :running} = here] = run.jobs
+      assert [there] = RemoteActivity.run(over.(run)).jobs
+      assert {there.kind, there.next_at, there.rounds} == {here.kind, here.next_at, here.rounds}
+      assert show(there, "tick 1") == show(here, "tick 1")
+    end
+
+    # Its strip holds agents and workflows, and it works while anything goes on.
+    assert %{"works" => true, "work" => []} = RemoteActivity.beside(replay("background", 10).page)
+    assert %{"works" => false} = RemoteActivity.beside(replay("timer", 100).page)
+
+    assert %{"work" => [%{work_id: "wwf0d3fpe"}]} =
+             RemoteActivity.beside(replay("workflow", 12.8).page)
   end
 
   @tag spec: "ontic.harness.claude.req.workflow_agents"

@@ -10225,8 +10225,7 @@ defmodule OnticWeb.ThreadLive do
     # count from there.
     busy? =
       assigns.helpers != [] or council_running?(assigns) or
-        Entries.live_work(assigns.state) != [] or
-        Enum.any?(Entries.live_jobs(assigns.state), &(&1.kind != :timer))
+        Entries.works?(assigns.state)
 
     # A merged or dismissed worker reads off, as it left the rail.
     worker = assigns[:worker_card] && assigns.worker_card.worker

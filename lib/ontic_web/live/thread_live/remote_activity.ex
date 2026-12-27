@@ -4,9 +4,10 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   (ontic.web.threads.req.remote_activity), both ends of it.
 
   The machine that runs the thread answers one turn at a time (`turn/2`): the
-  words of its calls as `Ontic.Activity` wrote them, its subagents and its
-  sources, never a call's input or output. A call's own record comes when the
-  owner opens it (`call/2`). The machine the owner looks from turns both back
+  words of its calls as `Ontic.Activity` wrote them, what its program runs by
+  itself and its sources, never a call's input or output. A call's own record
+  comes when the owner opens it (`call/2`), and so does an agent's transcript
+  or what a background command printed (`work/3`). The machine the owner looks from turns both back
   into what `OnticWeb.ThreadComponents.evidence_drawer/1` draws for a thread of
   its own.
   """
@@ -23,10 +24,14 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
             script_id service file)a
   @numbers ~w(files adds dels)a
   @flags ~w(shell? script? write? mono? created? plumbing?)a
-  @statuses ~w(running completed failed denied stopped waiting held)a
+  @statuses ~w(queued running completed failed denied stopped waiting held)a
 
-  @work_texts ~w(work_id name agent_type call_id summary)a
-  @work_numbers ~w(tool_uses tokens duration_ms)a
+  @work_texts ~w(work_id name agent_type call_id summary command every last_action model effort)a
+  @work_numbers ~w(tool_uses tokens duration_ms rounds)a
+  @work_times ~w(started_at ended_at next_at last_at)a
+  @kinds ~w(subagent workflow command monitor timer loop)a
+  @agent_texts ~w(id name phase model last_action prompt answer)a
+  @agent_numbers ~w(index tokens tool_uses duration_ms)a
 
   ## The machine that runs the thread
 
@@ -39,7 +44,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   defp find(_thread, _id, _run_id, _window, 0), do: nil
 
   defp find(thread, id, run_id, window, left) do
-    {runs, cursor} = Remote.runs(thread, id, window)
+    {runs, cursor, state} = Remote.runs(thread, id, window)
+    newest = window == nil && List.last(runs)
 
     run =
       if run_id,
@@ -47,10 +53,57 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
         else: runs |> Enum.reverse() |> Enum.find(&Entries.tally/1)
 
     cond do
-      run -> run_json(run)
+      run -> run |> Entries.with_live(state, run == newest) |> run_json()
       cursor -> find(thread, id, run_id, cursor, left - 1)
       true -> nil
     end
+  end
+
+  @doc """
+  What `id`, a piece of the program's own work in `thread`, holds, as JSON:
+  the end of what a `"job"` printed, or an agent's transcript.
+  """
+  @spec work(Thread.t(), String.t(), String.t() | nil) :: map()
+  def work(%Thread{} = thread, id, kind) do
+    session = Remote.session(thread, Runtime.lookup(thread.key))
+
+    read =
+      if kind == "job",
+        do: Thread.job_output(session, id),
+        else: Thread.subagent_transcript(session, id)
+
+    case read do
+      {:ok, {output, cut?}} ->
+        %{"state" => "ok", "output" => output, "truncated" => cut?}
+
+      {:ok, %{workflow: %{} = workflow}} ->
+        %{"state" => "ok", "workflow" => workflow_json(workflow)}
+
+      {:ok, %{messages: messages} = transcript} ->
+        %{
+          "state" => "ok",
+          "messages" => Enum.map(messages, &message_json/1),
+          "truncated" => transcript[:truncated?] == true
+        }
+
+      {:error, reason} when reason in [:gone, :unsupported] ->
+        %{"state" => "gone"}
+
+      {:error, _reason} ->
+        %{"state" => "error"}
+    end
+  end
+
+  defp message_json(message) do
+    tools = for tool <- message.tools, do: Map.take(tool, [:name, :input, :output, :error])
+    %{"role" => message.role, "text" => message.text, "tools" => tools}
+  end
+
+  @doc "What goes on beside the turn, as JSON: the rows of the strip, and whether anything works."
+  @spec beside(Entries.t()) :: map()
+  def beside(state) do
+    rows = for item <- Entries.live_work(state), do: item |> Map.delete(:workflow) |> work_json()
+    %{"work" => rows, "works" => Entries.works?(state)}
   end
 
   @doc "The call `call_id` of `thread` with what it was asked and what came back, as JSON."
@@ -91,6 +144,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       "done" => run[:done?] != false,
       "calls" => run |> Entries.visible_calls() |> Enum.map(&call_json/1),
       "subagents" => for(item <- run[:subagents] || [], do: work_json(item)),
+      "jobs" => for(item <- run[:jobs] || [], do: work_json(item)),
       "sources" => for(item <- run[:evidence] || [], do: Map.take(item, [:ref, :what]))
     }
   end
@@ -104,8 +158,24 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
 
-  defp work_json(item),
-    do: Map.take(item, @work_texts ++ @work_numbers ++ [:status, :started_at, :ended_at])
+  defp work_json(item) do
+    item
+    |> Map.take(@work_texts ++ @work_numbers ++ @work_times ++ [:kind, :status])
+    |> Map.put(:workflow, item[:workflow] && workflow_json(item.workflow))
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp workflow_json(workflow) do
+    agents =
+      for agent <- workflow.agents,
+          do: Map.take(agent, @agent_texts ++ @agent_numbers ++ [:status, :started_at])
+
+    %{
+      "phases" => workflow.phases,
+      "agents" => agents,
+      "untold" => workflow[:untold?] == true
+    }
+  end
 
   ## The machine the owner looks from
 
@@ -119,7 +189,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       since: time(json["since"]),
       done?: json["done"] != false,
       calls: for(%{"call_id" => _} = call <- list(json["calls"]), do: call_words(call)),
-      subagents: for(%{"work_id" => _} = item <- list(json["subagents"]), do: work(item)),
+      subagents: rows(json["subagents"]),
+      jobs: rows(json["jobs"]),
       evidence:
         for(
           %{"ref" => ref} = item when is_binary(ref) <- list(json["sources"]),
@@ -127,6 +198,63 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
         )
     }
   end
+
+  @doc "What the other machine says goes on by itself, as the thread's strip draws it."
+  @spec rows(term()) :: [map()]
+  def rows(json),
+    do: for(%{"work_id" => id} = item when is_binary(id) <- list(json), do: work(item))
+
+  @doc "What `work/3` answered there, into the drawer that shows it."
+  @spec opened(map(), term()) :: map()
+  def opened(drawer, %{"state" => "ok", "output" => output} = json) when is_binary(output),
+    do: %{drawer | state: :ok, output: output, truncated?: json["truncated"] == true}
+
+  def opened(drawer, %{"state" => "ok", "workflow" => %{} = workflow}),
+    do: %{drawer | state: :ok, workflow: workflow(workflow)}
+
+  def opened(drawer, %{"state" => "ok"} = json) do
+    messages = for %{} = message <- list(json["messages"]), do: message(message)
+    state = if messages == [], do: :empty, else: :ok
+    %{drawer | state: state, messages: messages, truncated?: json["truncated"] == true}
+  end
+
+  def opened(drawer, %{"state" => "gone"}), do: %{drawer | state: :unavailable, messages: []}
+
+  def opened(drawer, _error),
+    do: %{drawer | state: :error, error: "That machine could not read it. Try again."}
+
+  defp message(json) do
+    tools =
+      for %{"name" => name} = tool when is_binary(name) <- list(json["tools"]) do
+        %{
+          name: name,
+          input: if(is_map(tool["input"]), do: tool["input"], else: %{}),
+          output: text(tool["output"]),
+          error: tool["error"] == true
+        }
+      end
+
+    role = if json["role"] == "user", do: :user, else: :assistant
+    %{role: role, text: text(json["text"]) || "", tools: tools}
+  end
+
+  defp workflow(%{} = json) do
+    agents =
+      for %{"index" => index} = agent when is_integer(index) <- list(json["agents"]) do
+        agent
+        |> fields(@agent_texts, &text/1)
+        |> Map.merge(fields(agent, @agent_numbers, &number/1))
+        |> Map.merge(%{status: status(agent["status"]), started_at: time(agent["started_at"])})
+      end
+
+    %{
+      phases: for(phase <- list(json["phases"]), is_binary(phase), do: phase),
+      agents: agents,
+      untold?: json["untold"] == true
+    }
+  end
+
+  defp workflow(_none), do: nil
 
   @doc "A call's record the other machine sent, as the call detail reads it."
   @spec raw(map()) :: map()
@@ -169,10 +297,11 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     empty
     |> Map.merge(fields(json, @work_texts, &text/1))
     |> Map.merge(fields(json, @work_numbers, &number/1))
+    |> Map.merge(Map.new(@work_times, &{&1, time(json[Atom.to_string(&1)])}))
     |> Map.merge(%{
+      kind: Enum.find(@kinds, :subagent, &(Atom.to_string(&1) == json["kind"])),
       status: status(json["status"]),
-      started_at: time(json["started_at"]),
-      ended_at: time(json["ended_at"])
+      workflow: workflow(json["workflow"])
     })
   end
 
