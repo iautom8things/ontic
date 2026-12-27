@@ -74,6 +74,7 @@ defmodule Ontic.Attention do
   @refresh_registry Ontic.Runtime.Registry
   @no_answer "It did not answer within 45 seconds."
   @actor :owner
+  @notes ~w(quota undelivered)
 
   defstruct rows: [], agents: [], sources: %{}, count: 0, at: nil
 
@@ -962,8 +963,8 @@ defmodule Ontic.Attention do
 
     fields =
       case kind do
-        # The backfill's quota notice has nothing to approve, so it reads as a note.
-        :report when :erlang.map_get("about", item.refs) == "quota" ->
+        # A quota notice or an undelivered answer has nothing to approve, so it reads as a note.
+        :report when :erlang.map_get("about", item.refs) in @notes ->
           %{group: :decide, kind: :note}
 
         :report ->
@@ -2170,7 +2171,7 @@ defmodule Ontic.Attention do
          data: %{item: %Item{kind: item_kind} = item}
        })
        when kind in [:report, :digest] and item_kind in [:report, :digest] do
-    not quota_note_item?(item)
+    not note_item?(item)
   end
 
   defp safe_thumbs_up_row?(_row), do: false
@@ -2196,13 +2197,13 @@ defmodule Ontic.Attention do
 
   defp safe_ack_row?(_row), do: false
 
-  defp safe_ack_item?(%Item{kind: :report} = item), do: quota_note_item?(item)
+  defp safe_ack_item?(%Item{kind: :report} = item), do: note_item?(item)
   defp safe_ack_item?(%Item{kind: kind}), do: kind in @batch_ack_item_kinds
 
-  defp quota_note_item?(%Item{kind: :report, refs: refs}),
-    do: Map.get(refs || %{}, "about") == "quota"
+  defp note_item?(%Item{kind: :report, refs: refs}),
+    do: Map.get(refs || %{}, "about") in @notes
 
-  defp quota_note_item?(_item), do: false
+  defp note_item?(_item), do: false
 
   defp safe_stale_row?(
          %Row{source: :ontic, at: %DateTime{} = at, data: %{item: %Item{kind: kind}}},
@@ -2239,7 +2240,7 @@ defmodule Ontic.Attention do
   def batch_thumbs_up(rows_or_ids, opts) when is_list(rows_or_ids) do
     with {:ok, ids} <- extract_thumbs_up_ids(rows_or_ids) do
       before_settle = fn change, open_items ->
-        if Enum.any?(open_items, &quota_note_item?/1) do
+        if Enum.any?(open_items, &note_item?/1) do
           {:error, :unsafe_item}
         else
           fact_ids_by_item =

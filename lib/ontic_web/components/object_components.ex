@@ -3251,6 +3251,14 @@ defmodule OnticWeb.ObjectComponents do
         Open thread
       </:actions>
       <:actions
+        :if={@item.refs["about"] == "undelivered" and is_binary(@item.refs["session_id"])}
+        id={@id <> "-open"}
+        intent={:tertiary}
+        navigate={~p"/sessions/#{@item.refs["session_id"]}"}
+      >
+        Open thread
+      </:actions>
+      <:actions
         :if={@item.kind != :thread_move}
         id={@id <> "-settle"}
         type="button"

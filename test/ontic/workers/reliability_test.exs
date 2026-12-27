@@ -9,7 +9,7 @@ defmodule Ontic.Workers.ReliabilityTest do
 
   import Ontic.WorkersHelpers
 
-  alias Ontic.{Repo, Runtime, Threads, ToolsHelpers, Workers}
+  alias Ontic.{Pending, Projects, Repo, Runtime, Threads, ToolsHelpers, Workers}
   alias Ontic.Jobs.WorkerNotify
   alias Ontic.Runtime.{Inbox, Records}
   alias Ontic.Sessions.Session
@@ -52,6 +52,46 @@ defmodule Ontic.Workers.ReliabilityTest do
     [job | _] = all_enqueued(worker: WorkerNotify)
     assert :ok = perform_job(WorkerNotify, job.args)
     assert [%{sender_session_id: ^id, via: "workers.notify"}] = notices(pm.id)
+  end
+
+  test "a worker's notice whose starter is archived, with no lead, waits on the owner once", %{
+    t: t,
+    s: s
+  } do
+    {:ok, project} =
+      Projects.create(:owner, %{
+        name: "No lead #{System.unique_integer([:positive])}",
+        domain: :work
+      })
+
+    {:ok, thread} = Threads.create(s.triage, %{title: "Archived starter"}, by: :owner)
+    starter = ToolsHelpers.session!(s.pm, %{thread_id: thread.id, status: :ended})
+    {:ok, _} = Threads.archive(thread)
+    worker_row = worker_session!("bw-r1", %{status: :ended, end_reason: :finished})
+
+    insert_worker!(%{
+      ticket_ref: "bw-r1",
+      board: t.boards["triage"],
+      repo: t.boards["triage"],
+      project_id: project.id,
+      status: :started,
+      session_id: worker_row.id,
+      session_ids: [worker_row.id],
+      notify_starter: true,
+      started_by_session_id: starter.id,
+      started_by_agent_id: s.pm.id
+    })
+
+    {:ok, job} = WorkerNotify.enqueue("bw-r1", {:ended, worker_row.id, :finished})
+    Oban.drain_queue(queue: :delivery)
+    assert %{state: "completed"} = Repo.reload!(job)
+    assert :ok = perform_job(WorkerNotify, job.args)
+
+    assert [item] = Pending.open_for(:report, "session_id", worker_row.id)
+    assert item.summary =~ "could not be told"
+
+    assert %{kind: :note} =
+             Enum.find(Ontic.Attention.state(fleet: false).rows, &(&1.data[:item] == item))
   end
 
   test "F8b: archived starter thread routes workers.notify to active project lead PM", %{
