@@ -8,10 +8,12 @@ defmodule Ontic.Bw.Linked do
   `OnticWeb.Peer.TicketsController` and `Ontic.Fleet.Line` answer with it, so it names
   nothing that holds a key.
   """
-  alias Ontic.Bw
-  alias Ontic.Bw.{Listing, Normalize, Store, Workbench}
+  alias Ontic.{Bw, Instances}
+  alias Ontic.Bw.{Changes, Listing, Normalize, Store, Workbench}
   alias Ontic.Projects.Repository
   alias Ontic.Repos.GitMeta
+
+  require Logger
 
   @kinds ~w(tickets ticket ticket_history)
   @page 50
@@ -72,6 +74,7 @@ defmodule Ontic.Bw.Linked do
            "ticket" => Map.drop(ticket, ["search_text"]),
            "blockers" => Workbench.unresolved_blockers(board.path, ticket),
            "titles" => titles(board, ticket),
+           "labels" => board.labels,
            "url" => heard(url)
          }}
       end
@@ -84,6 +87,51 @@ defmodule Ontic.Bw.Linked do
         {:ok, history} -> {:ok, %{"history" => history}}
         {:error, _why} -> {:error, "The ticket's history could not be read."}
       end
+    end
+  end
+
+  @doc """
+  Makes a change of the owner that a linked machine sent: `act` as
+  `Ontic.Bw.Changes.kind/1` names it, on `board` and, but for a new ticket, `id`, with the
+  `params` of its form. Answers the ticket's `id`, and after a close or a reopen what Undo
+  needs. An error is one sentence, and what bw printed stays in the log here.
+  """
+  @spec change(domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  def change(domain, %{"act" => act, "board" => slug, "params" => %{} = params} = request) do
+    with kind when kind != nil <- Changes.kind(act),
+         %{path: path} <- Enum.find(boards(domain), &(&1.slug == slug)),
+         true <- kind == :create or is_binary(request["id"]) do
+      changed(kind, request["id"], Changes.run(kind, path, request["id"], params))
+    else
+      _unknown -> {:error, "That board or that change is not known on #{Instances.name()}."}
+    end
+  end
+
+  def change(_domain, _request), do: {:error, "Name a board and a change."}
+
+  defp changed(:create, _id, {:ok, %{"id" => id}}), do: {:ok, %{"id" => id}}
+
+  defp changed(:create, _id, {:error, {:partial_create, %{"id" => id}, why}}) do
+    Logger.warning("Adding labels to a new ticket failed: #{inspect(why)}")
+    {:ok, %{"id" => id, "labels_failed" => true}}
+  end
+
+  defp changed(_kind, id, {:ok, %{checkpoint: checkpoint, unblocked: unblocked}}),
+    do: {:ok, %{"id" => id, "checkpoint" => checkpoint, "unblocked" => unblocked}}
+
+  defp changed(:undo, id, {:error, :changed_since}),
+    do: {:ok, %{"id" => id, "changed_since" => true}}
+
+  defp changed(_kind, id, {:ok, _ticket}), do: {:ok, %{"id" => id}}
+
+  defp changed(kind, _id, {:error, why}) do
+    case Changes.refusal(kind, why) do
+      nil ->
+        Logger.warning("A linked machine's ticket #{kind} failed: #{inspect(why)}")
+        {:error, "#{Instances.name()} could not make that change. Its log says why."}
+
+      refusal ->
+        {:error, refusal}
     end
   end
 

@@ -166,14 +166,15 @@ defmodule OnticWeb.AgentRouter do
     post "/ack", OutboxController, :ack, log: false
   end
 
-  # The boards here, for the owner's /tickets on that machine. What they search for stays
-  # out of the request log.
+  # The boards here, for the owner's /tickets on that machine. What they search for and
+  # write stays out of the request log.
   scope "/peer/v1/operator/tickets", OnticWeb.Peer do
     pipe_through :peer_operator
 
     get "/", TicketsController, :index, log: false
     get "/one", TicketsController, :show, log: false
     get "/history", TicketsController, :history, log: false
+    post "/change", TicketsController, :change, log: false
   end
 
   # What that machine answers to a question it read on its event stream

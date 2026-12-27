@@ -33,6 +33,28 @@ defmodule OnticWeb.Peer.TicketsControllerTest do
     def url(_path, id), do: {:ok, "https://github.com/example/tickets/" <> id}
   end
 
+  defmodule Writes do
+    # A bw that tells the test what it was asked to change.
+    @behaviour Ontic.Bw
+
+    @ticket %{"id" => "dk-1", "title" => "Sharpen", "status" => "open", "assignee" => "Zuri"}
+
+    @impl Ontic.Bw
+    def run(["-C", _path, "show" | _]), do: {:ok, Jason.encode!(@ticket)}
+    def run(["-C", _path, "undefer" | _]), do: {:error, "fatal: /srv/boards/desk is locked"}
+
+    def run(["-C", _path | args]) do
+      send(Ontic.Env.fetch!(Ontic.Bw)[:test_owner], {:bw, args})
+
+      if hd(args) == "close",
+        do: {:ok, Jason.encode!(%{"closed" => [@ticket], "unblocked" => [%{"id" => "dk-2"}]})},
+        else: {:ok, Jason.encode!(@ticket)}
+    end
+
+    @impl Ontic.Bw
+    def url(_path, _id), do: :bare
+  end
+
   setup do
     FleetStub.use_stub!()
 
@@ -134,6 +156,58 @@ defmodule OnticWeb.Peer.TicketsControllerTest do
 
     link!(["work", "personal"])
     assert %{"rows" => [%{"id" => "tk-cook"}]} = read("", %{"domain" => "personal"})
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_ticket_writes"
+  test "a change runs once as the owner, and only on a board of a domain that the link serves" do
+    path = "linked-writes" |> Ontic.TestTmp.dir!() |> Path.join("desk") |> Ontic.TestTmp.board!()
+    put_env(Ontic.Bw, impl: Writes, boards: [{path, :work}], test_owner: self())
+    Store.put_for_test(%{path: path, slug: "desk", name: "desk", domain: :work}, [])
+    send = &change(Map.merge(%{"domain" => "work", "board" => "desk", "id" => "dk-1"}, &1), &2)
+
+    label = %{"act" => "label", "params" => %{"add" => ["billing"]}}
+    assert %{"id" => "dk-1"} = send.(label, 200)
+    assert_received {:bw, ["label", "dk-1", "+billing", "--json"]}
+
+    edit = %{"act" => "edit", "params" => %{"title" => "New", "path" => "/etc"}}
+    assert %{"id" => "dk-1"} = send.(edit, 200)
+    assert_received {:bw, ["update", "dk-1", "--json", "--title", "New"]}
+
+    # A close says what Undo needs, and Undo gives the assignee back.
+    close = %{"act" => "close", "params" => %{"reason" => "Done"}}
+    assert %{"checkpoint" => checkpoint, "unblocked" => 1} = send.(close, 200)
+    assert %{"id" => "dk-1"} = send.(%{"act" => "undo", "params" => checkpoint}, 200)
+    assert_received {:bw, ["update", "dk-1", "--json", "--assignee", "Zuri"]}
+    stale = %{checkpoint | "version" => "older"}
+    assert %{"changed_since" => true} = send.(%{"act" => "undo", "params" => stale}, 200)
+
+    assert %{"error" => "Write a comment first."} =
+             send.(%{"act" => "comment", "params" => %{"text" => " "}}, 422)
+
+    # What bw printed stays here.
+    assert %{"error" => why} = send.(%{"act" => "undefer", "params" => %{}}, 422)
+    refute why =~ "/srv"
+
+    for {fields, key, status} <- [
+          {%{"domain" => "personal"}, "operator", 422},
+          {%{"board" => "home"}, "operator", 422},
+          {%{"act" => "sync"}, "operator", 422},
+          {%{"id" => nil}, "operator", 422},
+          {%{}, "agent_work", 403}
+        ],
+        do: assert(send.(label |> Map.merge(fields) |> Map.put("key", key), status))
+
+    refute_received {:bw, ["label" | _]}
+  end
+
+  defp change(params, status) do
+    {key, params} = Map.pop(params, "key", "operator")
+
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer #{key}")
+    |> dispatch(OnticWeb.AgentEndpoint, :post, "/peer/v1/operator/tickets/change", params)
+    |> json_response(status)
   end
 
   @tag spec: "ontic.web.shell.req.linked_tickets"
