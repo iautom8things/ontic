@@ -5,8 +5,8 @@ defmodule Ontic.Agents.Agent do
   in `Ontic.Agents.Version`.
 
   `settled_at` and `snoozed_until` put a chat agent's canonical chat away, as
-  a thread's do (`Ontic.Agents.settle/2`, `Ontic.Agents.snooze/3`). Neither is
-  cast.
+  a thread's do (`Ontic.Agents.settle/2`, `Ontic.Agents.snooze/3`), and
+  `pinned_at` keeps it on top (`Ontic.Agents.pin/2`). None of them is cast.
   """
   use Ontic, :schema
 
@@ -16,7 +16,15 @@ defmodule Ontic.Agents.Agent do
 
   use Ontic.Ledger.Schema,
     agent_writable: [:slug, :name],
-    system_only: [:kind, :icon_shape, :icon_hue, :archived_at, :settled_at, :snoozed_until],
+    system_only: [
+      :kind,
+      :icon_shape,
+      :icon_hue,
+      :archived_at,
+      :settled_at,
+      :snoozed_until,
+      :pinned_at
+    ],
     topics: ["agents"]
 
   @type t :: %__MODULE__{}
@@ -32,6 +40,7 @@ defmodule Ontic.Agents.Agent do
     field :archived_at, :utc_datetime_usec
     field :settled_at, :utc_datetime_usec
     field :snoozed_until, :utc_datetime_usec
+    field :pinned_at, :utc_datetime_usec
     timestamps()
   end
 

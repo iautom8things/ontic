@@ -1672,8 +1672,8 @@ defmodule OnticWeb.Live.Shell do
   `place` says where it stands in the tree `OnticWeb.Rail.list/2` draws, and
   owner_last_wrote_at, done and theirs? come from `Ontic.Threads.Tree`.
   last_active_at, created_at, unread?, finished_at, repo_project? and
-  rail_pinned? come from `Ontic.Agents.Presence.threads/1`, and a project
-  or standalone thread's row carries pinned? (the owner pinned it); `Ontic.Agents.Presence.fold/2`
+  rail_pinned? come from `Ontic.Agents.Presence.threads/1`, and a thread's row,
+  or an agent's own chat's, carries pinned? once the owner pinned it; `Ontic.Agents.Presence.fold/2`
   reads them to fold older project managers out of Quiet, `order/2` to
   put each group in attention order, and the rail's Keep threads in place
   sorts by created_at. A row whose session has used 100,000 tokens or
@@ -1910,11 +1910,13 @@ defmodule OnticWeb.Live.Shell do
   defp put_tokens(row, nil), do: row
   defp put_tokens(row, tokens), do: Map.put(row, :tokens, tokens)
 
-  # Only a project thread's row carries its id and its PM, so the rows the
-  # rail keeps for agents and workers grow by nothing.
+  # Only a project thread's row carries its id and its PM, and an agent's own
+  # chat says only that it is pinned, so the rows the rail keeps for agents
+  # and workers grow by nothing.
   defp put_thread(row, %{thread_id: id, agent: agent} = thread) when is_binary(id),
     do: Map.merge(row, %{thread_id: id, pm: agent.slug, pinned?: thread[:pinned?] == true})
 
+  defp put_thread(row, %{pinned?: true}), do: Map.put(row, :pinned?, true)
   defp put_thread(row, _thread), do: row
 
   defp helper_rows(thread) do

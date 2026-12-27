@@ -242,6 +242,28 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     @tag spec: "ontic.web.shell.req.rail_tree"
+    test "a pinned lead stands on top once, with its tree, however long it is idle" do
+      old = ago(400)
+      place = %{key: "chat:1", lead?: true}
+
+      attrs = [last_active_at: old, created_at: old, place: place, repo_project?: true]
+      pm = row("pm", :off, [pinned?: true] ++ attrs)
+      mine = for n <- 1..30, do: row("mine#{n}", :idle, place: %{key: "thread:mine#{n}"})
+      rows = %{"quiet" => mine ++ [child("opened", "chat:1"), pm]}
+
+      for opts <- [[], [view: :all], [mode: "fixed"]] do
+        list = list(rows, opts)
+        entries = Enum.flat_map(list.days, & &1.entries)
+        assert [{:row, %{slug: "pm"} = first} | rest] = entries
+        assert Enum.map(first.branch.shown, & &1.slug) == ["opened"]
+        refute Enum.any?(rest, &(elem(&1, 1).slug in ["pm", "opened"]))
+        assert list.aside == []
+      end
+
+      assert [%{key: "pinned"} | _] = list(rows, view: :all).days
+    end
+
+    @tag spec: "ontic.web.shell.req.rail_tree"
     test "a thread opened from a project manager's own chat stands under that chat" do
       pm = "pm" |> row(:idle) |> Map.put(:place, %{key: "chat:1", lead?: true})
       mine = for n <- 1..18, do: row("mine#{n}", :off, place: %{key: "thread:mine#{n}"})

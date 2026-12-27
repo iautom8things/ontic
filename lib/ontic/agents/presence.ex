@@ -236,7 +236,7 @@ defmodule Ontic.Agents.Presence do
   never visited), so a turn they watched end reads as seen. A worker is
   never unread: its thread stamps no visit. A chat thread the owner marked
   unread (`Ontic.Sessions.mark_unread/3`) reads unread until their next
-  visit. A project or standalone thread's row carries `pinned?`, which
+  visit. A thread's row and a chat agent's carry `pinned?`, which
   `OnticWeb.Live.Shell.order/2` puts first in its section. `created_at` is when the
   thread, the agent or the worker was made, an order no turn moves.
   `project` names the project the thread belongs to (a lead's own, a
@@ -382,7 +382,7 @@ defmodule Ontic.Agents.Presence do
     newest = chats[agent.id]
     session = if shown?(newest), do: newest
 
-    {repo?, pinned?, project, project_slug, {repository, lead?}} =
+    {repo?, rail_pinned?, project, project_slug, {repository, lead?}} =
       Map.get(leads, agent.id, {false, false, nil, nil, {nil, false}})
 
     key = {:chat, agent.id}
@@ -397,7 +397,8 @@ defmodule Ontic.Agents.Presence do
       repository: repository,
       lead?: lead?,
       repo_project?: repo?,
-      rail_pinned?: pinned?
+      rail_pinned?: rail_pinned?,
+      pinned?: agent.pinned_at != nil
     })
     |> Map.merge(active(newest, agent, counts.activity))
     |> with_helpers(Map.get(counts.helpers, key, []))
@@ -699,8 +700,8 @@ defmodule Ontic.Agents.Presence do
   Splits thread rows (or any rows with a slug, a presence and the fields
   `threads/1` adds) into the ones a list shows and the older project
   managers it folds away. Every row shows, in its order, but the off
-  project managers of repo projects that are not pinned to the rail and
-  have no live helper, past the #{@recent_pms} most recently active. The
+  project managers of repo projects that are not pinned, by themselves or
+  to the rail, and have no live helper, past the #{@recent_pms} most recently active. The
   folded ones come newest first, by slug on a tie, so a list that reveals
   them adds them below what it already shows. `keep`, the slug of the
   open thread, shows wherever it falls, so the current row always lights.
@@ -729,6 +730,7 @@ defmodule Ontic.Agents.Presence do
   # A live helper or active delegated worker keeps its thread's row in view.
   defp foldable?(row) do
     row[:presence] == :off and row[:repo_project?] == true and row[:rail_pinned?] != true and
+      row[:pinned?] != true and
       Enum.empty?(row[:helpers] || []) and Enum.empty?(row[:delegated_workers] || []) and
       not active?(row)
   end

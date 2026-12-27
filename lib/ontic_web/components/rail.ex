@@ -3722,11 +3722,8 @@ defmodule OnticWeb.Rail do
     end
   end
 
-  defp ctx_pick("pin", _params, %{record: record}, socket),
-    do: tap_ok(socket, Ontic.Threads.pin(record))
-
-  defp ctx_pick("unpin", _params, %{record: record}, socket),
-    do: tap_ok(socket, Ontic.Threads.unpin(record))
+  defp ctx_pick("pin", _params, %{tuck: %{} = tuck}, socket), do: tap_ok(socket, pin(tuck))
+  defp ctx_pick("unpin", _params, %{tuck: %{} = tuck}, socket), do: tap_ok(socket, unpin(tuck))
 
   defp ctx_pick("unread", _params, %{agent: agent} = ctx, socket) do
     Ontic.Sessions.mark_unread(agent, ctx.thread_id)
@@ -3828,6 +3825,13 @@ defmodule OnticWeb.Rail do
   defp ctx_pick(_action, _params, _ctx, socket), do: socket
 
   defp tap_ok(socket, {:ok, _record}), do: socket
+
+  # A thread, or an agent whose own chat it is.
+  defp pin(%Ontic.Threads.Thread{} = thread), do: Ontic.Threads.pin(thread)
+  defp pin(%Ontic.Agents.Agent{} = agent), do: Ontic.Agents.pin(agent)
+
+  defp unpin(%Ontic.Threads.Thread{} = thread), do: Ontic.Threads.unpin(thread)
+  defp unpin(%Ontic.Agents.Agent{} = agent), do: Ontic.Agents.unpin(agent)
 
   defp announce(%{kind: :thread, record: record}),
     do:
@@ -4062,18 +4066,18 @@ defmodule OnticWeb.Rail do
         Hand off to a fresh session
       </:item>
       <:item
-        :if={@record}
-        id={if(@record.pinned_at, do: "rail-ctx-unpin", else: "rail-ctx-pin")}
+        :if={@tuck}
+        id={if(@tuck.pinned_at, do: "rail-ctx-unpin", else: "rail-ctx-pin")}
         separated
-        icon={if(@record.pinned_at, do: "hero-bookmark-slash-mini", else: "hero-bookmark-mini")}
-        on_pick={pick(if(@record.pinned_at, do: "unpin", else: "pin"), @target)}
+        icon={if(@tuck.pinned_at, do: "hero-bookmark-slash-mini", else: "hero-bookmark-mini")}
+        on_pick={pick(if(@tuck.pinned_at, do: "unpin", else: "pin"), @target)}
       >
-        {if(@record.pinned_at, do: "Unpin", else: "Pin to top")}
+        {if(@tuck.pinned_at, do: "Unpin", else: "Pin to top")}
       </:item>
       <:item
         :if={@ctx[:unread?] && @chat?}
         id="rail-ctx-read"
-        separated={!@record}
+        separated={!@tuck}
         icon="hero-envelope-open-mini"
         on_pick={pick("read", @target)}
       >
@@ -4082,7 +4086,7 @@ defmodule OnticWeb.Rail do
       <:item
         :if={@chat? && !@ctx.open? && !@ctx.unread? && @ctx.finished_at}
         id="rail-ctx-unread"
-        separated={!@record}
+        separated={!@tuck}
         icon="hero-envelope-mini"
         on_pick={pick("unread", @target)}
       >
@@ -4091,7 +4095,6 @@ defmodule OnticWeb.Rail do
       <:item
         :if={@tuck && !@settled?}
         id="rail-ctx-settle"
-        separated={!@record}
         icon="hero-check-circle-mini"
         on_pick={pick("settle", @target)}
       >
