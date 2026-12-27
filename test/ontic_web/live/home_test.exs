@@ -593,6 +593,58 @@ defmodule OnticWeb.HomeTest do
     assert has_element?(view, "#home-lamp", "All clear")
   end
 
+  @tag spec: "ontic.attention.no_agent"
+  @tag spec: "ontic.web.threads.req.home_placeholder"
+  test "All clear waits for an agent that can run and for every source", %{conn: conn} do
+    mcpd!(fn -> [] end)
+    on_exit(&Ontic.HostCatalog.reset!/0)
+    login = %{signed_in?: true, name: nil, at: DateTime.utc_now()}
+
+    Ontic.HostCatalog.put_for_test(%{
+      profiles: %{claude: ["work"]},
+      accounts: %{{:claude, "work"} => %{login | signed_in?: false}}
+    })
+
+    view = home(conn)
+    assert has_element?(view, "#home-lamp", "No agent can run here yet")
+
+    assert has_element?(
+             view,
+             "#home-line",
+             "Sign in to Claude Code in a terminal on this machine."
+           )
+
+    assert has_element?(view, "#home-check-agents", "Check again")
+
+    Ontic.HostCatalog.put_for_test(%{
+      profiles: %{claude: ["work"]},
+      accounts: %{{:claude, "work"} => login}
+    })
+
+    assert has_element?(view, "#home-lamp", "All clear")
+    refute has_element?(view, "#home-check-agents")
+
+    failing = %{items: [], checked_at: nil, status: {:failing, "no such table"}}
+    state = :sys.get_state(view.pid).socket.assigns
+    state = put_in(state.attention.sources[:records], failing)
+
+    html =
+      render_component(&Home.home/1,
+        attention: state.attention,
+        lead: state.home_lead,
+        open: MapSet.new(),
+        now: state.home_now,
+        chief: state.chief,
+        retries: %{},
+        waiting_limit: 25,
+        agents_limit: 25
+      )
+
+    refute html =~ "All clear"
+    assert html =~ "What waits in the database may be missing."
+    assert html =~ "Database not answering"
+  end
+
   @tag spec: "ontic.platform.host_file"
   test "Home says when this machine's host.json is broken", %{conn: conn} do
     refute has_element?(home(conn), "#home-host-file")

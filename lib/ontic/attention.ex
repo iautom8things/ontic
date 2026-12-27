@@ -87,6 +87,9 @@ defmodule Ontic.Attention do
           at: DateTime.t() | nil
         }
 
+  # No proposal, failed promise, paused watch or failed routine to load.
+  @no_exceptions {false, false, false, false, false, false, false}
+
   @draft_labels %{
     "slack_reply" => "Slack reply",
     "slack_message" => "Slack message",
@@ -139,6 +142,16 @@ defmodule Ontic.Attention do
         fn -> sparse_exception_flags(now) end
       ])
 
+    # A read that failed is a source that did not answer, never an empty one.
+    {flags, failed} =
+      case flags do
+        {:failing, _message} = status ->
+          {@no_exceptions, %{records: %{items: [], checked_at: nil, status: status}}}
+
+        flags ->
+          {flags, %{}}
+      end
+
     {quota_sessions, stuck_chat_sessions} =
       Enum.split_with(ended_sessions, &(&1.end_reason in [:quota, :login_expired]))
 
@@ -160,7 +173,8 @@ defmodule Ontic.Attention do
 
     who = &(workers[&2] || who(&1, names, picks))
 
-    sources = %{mcpd: mcpd_source(), bw: Store.get(:bw), slack: Store.get(:slack)}
+    sources =
+      Map.merge(failed, %{mcpd: mcpd_source(), bw: Store.get(:bw), slack: Store.get(:slack)})
 
     hold_built = hold_rows(holds, cards, who)
     decision_asks = Enum.filter(hold_built, &(&1.kind == :decision_ask))
@@ -534,7 +548,7 @@ defmodule Ontic.Attention do
   """
   @spec failing(t()) :: [{atom(), String.t()}]
   def failing(%__MODULE__{sources: sources}) do
-    for key <- [:mcpd, :bw, :slack],
+    for key <- [:mcpd, :bw, :slack, :records],
         %{status: {status, message}} when status in [:failing, :partial] <-
           [Map.get(sources, key)],
         do: {key, message}
@@ -1491,13 +1505,13 @@ defmodule Ontic.Attention do
            boolean(exists(failing_commands) or exists(command_results))}
     )
   rescue
-    _error in [query_error(), DBConnection.ConnectionError] ->
-      {false, false, false, false, false, false, false}
+    error in [query_error(), DBConnection.ConnectionError] ->
+      {:failing, Exception.message(error)}
   end
 
   @no_commands %{failing: [], failed: %{}, said: []}
 
-  defp load_sparse_exceptions({false, false, false, false, false, false, false}, _projects, _now),
+  defp load_sparse_exceptions(@no_exceptions, _projects, _now),
     do: {[], [], [], [], [], @no_commands, []}
 
   defp load_sparse_exceptions({p?, fc?, bp?, pw?, fr?, ep?, cr?}, preloaded_projects, now) do

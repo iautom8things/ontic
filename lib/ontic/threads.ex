@@ -61,26 +61,36 @@ defmodule Ontic.Threads do
   @spec create(Project.t() | String.t(), map(), keyword()) ::
           {:ok, Thread.t()} | {:error, term()}
   def create(project, attrs, opts \\ []) do
-    with %Project{} = project <- project(project),
-         %{} = agent <- project.lead_agent_id && Agents.get(project.lead_agent_id) do
-      version = Agents.current_version(agent)
-      attrs = normalize(attrs)
-      harness = harness(attrs[:harness]) || version.harness
-      attrs = on_account(attrs, harness, project, opts[:account])
+    with %Project{} = project <- project(project) do
+      lead = project.lead_agent_id && Agents.get(project.lead_agent_id)
 
-      defaults = %{
-        harness: version.harness,
-        profile: version.profile,
-        model: version.model,
-        effort: version.effort,
-        permission: default_permission(harness, version.permission)
-      }
-
-      base = struct(%Thread{project_id: project.id, agent_id: agent.id}, opts[:bind] || %{})
-      save(base, project, picks(defaults, attrs, harness), opts)
+      cond do
+        lead -> create_with(lead, project, attrs, opts)
+        opts[:by] != :owner -> {:error, :no_pm}
+        agent = default_agent() -> create_with(agent, project, attrs, opts)
+        true -> with_first_agent(&create_with(&1, project, attrs, opts))
+      end
     else
-      nil -> {:error, :no_pm}
+      nil -> {:error, :no_project}
     end
+  end
+
+  defp create_with(agent, project, attrs, opts) do
+    version = Agents.current_version(agent)
+    attrs = normalize(attrs)
+    harness = harness(attrs[:harness]) || version.harness
+    attrs = on_account(attrs, harness, project, opts[:account])
+
+    defaults = %{
+      harness: version.harness,
+      profile: version.profile,
+      model: version.model,
+      effort: version.effort,
+      permission: default_permission(harness, version.permission)
+    }
+
+    base = struct(%Thread{project_id: project.id, agent_id: agent.id}, opts[:bind] || %{})
+    save(base, project, picks(defaults, attrs, harness), opts)
   end
 
   @doc """
@@ -248,7 +258,7 @@ defmodule Ontic.Threads do
 
       nil ->
         if is_nil(agent) and opts[:by] == :owner and map_size(attrs) == 0 do
-          start_first_thread(opts)
+          with_first_agent(&create_standalone(%{agent: &1}, opts))
         else
           {:error, :no_agent}
         end
@@ -272,7 +282,14 @@ defmodule Ontic.Threads do
   defp starter_domain,
     do: if(Ontic.Instances.work_default?(), do: :work, else: :personal)
 
-  defp start_first_thread(opts) do
+  @doc """
+  Runs `open` with the plain chat agent on a machine that has no chat agent
+  yet. The first agents are made on a login that is ready, in one transaction
+  with what `open` writes. `{:error, :no_agent}` with no such login.
+  """
+  @spec with_first_agent((Agent.t() -> {:ok, term()} | {:error, term()})) ::
+          {:ok, term()} | {:error, term()}
+  def with_first_agent(open) do
     case starter_profile() do
       nil ->
         {:error, :no_agent}
@@ -284,9 +301,9 @@ defmodule Ontic.Threads do
           with nil <- default_agent(),
                {:ok, _} <-
                  Agents.Seeds.activate_starter(:owner, harness: harness, profile: profile) do
-            create_standalone(%{agent: @plain}, opts)
+            open.(Agents.get(@plain))
           else
-            %Agent{} = agent -> create_standalone(%{agent: agent}, opts)
+            %Agent{} = agent -> open.(agent)
             {:error, _} = error -> error
           end
         end)

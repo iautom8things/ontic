@@ -2265,14 +2265,14 @@ defmodule OnticWeb.ProjectLive do
 
       {:noreply, push_navigate(socket, to: "/chat/" <> thread.id)}
     else
-      {:error, {:refused, text}} ->
-        {:noreply, socket |> assign(new_thread: nil) |> put_flash(:error, text)}
-
-      _error ->
+      {:error, reason} ->
         {:noreply,
          socket
          |> assign(new_thread: nil)
-         |> put_flash(:error, "Ontic could not open a new thread. Try again.")}
+         |> put_flash(:error, OnticWeb.Live.Shell.thread_error(reason))}
+
+      _bad_pair ->
+        {:noreply, assign(socket, new_thread: nil)}
     end
   end
 

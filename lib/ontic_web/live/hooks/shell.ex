@@ -81,6 +81,8 @@ defmodule OnticWeb.Live.Shell do
       static_changed?: 1
     ]
 
+  require Logger
+
   alias Ontic.{Agents, Attention}
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.{Peer, Remote}
@@ -1002,12 +1004,47 @@ defmodule OnticWeb.Live.Shell do
            else: push_navigate(socket, to: path)
          )}
 
-      {:error, {:refused, text}} ->
-        {:halt, put_flash(socket, :error, text)}
-
-      {:error, _reason} ->
-        {:halt, put_flash(socket, :error, "Ontic could not open a new thread. Try again.")}
+      {:error, reason} ->
+        {:halt, put_flash(socket, :error, thread_error(reason))}
     end
+  end
+
+  @doc "Why `Ontic.Threads` opened no thread, in words, with the way to fix it when there is one."
+  @spec thread_error(term()) :: String.t()
+  def thread_error({:refused, text}) when is_binary(text), do: text
+  def thread_error(text) when is_binary(text), do: text
+
+  def thread_error(reason) when reason in [:no_project, :no_pm],
+    do: "That project is gone. Reload the page."
+
+  # A person can have signed in since the last scan, so the next try sees it.
+  def thread_error(:no_agent) do
+    host = Ontic.HostCatalog.snapshot()
+    Ontic.HostCatalog.refresh()
+
+    cond do
+      why = Ontic.HostCatalog.no_agent(host) ->
+        "#{why.lamp}. #{why.line}"
+
+      is_nil(host.checked_at) ->
+        "Ontic is still checking which agents can run here. Try again in a moment."
+
+      Ontic.Threads.default_agent() ->
+        "That agent is gone. Reload the page."
+
+      true ->
+        "Ontic found no login a new thread can use. Turn one on under Profiles and models in Settings."
+    end
+  end
+
+  def thread_error(%Ecto.Changeset{} = changeset) do
+    {field, {text, _opts}} = hd(changeset.errors)
+    "Ontic could not save the new thread: #{field} #{text}."
+  end
+
+  def thread_error(reason) do
+    Logger.warning("Ontic could not open a thread: #{inspect(reason)}")
+    "Ontic could not open a new thread. Ontic's log on this machine has the reason."
   end
 
   defp undo("shell_unarchive", thread), do: Ontic.Threads.unarchive(thread)

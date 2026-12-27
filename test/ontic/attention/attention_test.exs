@@ -360,6 +360,12 @@ defmodule Ontic.AttentionTest do
       assert Attention.failing(state) == []
     end
 
+    @tag spec: "ontic.attention.no_agent"
+    test "a failed read of Ontic's own records is a failing source" do
+      state = %Attention{sources: %{records: %{status: {:failing, "no such table"}}}}
+      assert Attention.failing(state) == [records: "no such table"]
+    end
+
     @tag spec: "ontic.attention.checked_age"
     @tag spec: "ontic.attention.scn.four_minutes"
     @tag spec: "ontic.attention.scn.failing_source_ages"

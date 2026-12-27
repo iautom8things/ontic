@@ -236,10 +236,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
     )
   end
 
-  defp words(text) when is_binary(text), do: text
-  defp words({:refused, text}) when is_binary(text), do: text
-  defp words(:no_pm), do: "This project has no PM to open a thread with."
-  defp words(_reason), do: "Ontic could not open the thread. Try again."
+  defp words(reason), do: OnticWeb.Live.Shell.thread_error(reason)
 
   ## Rendering
 

@@ -60,7 +60,7 @@ defmodule OnticWeb.ThreadLive.Home do
   import OnticWeb.ObjectComponents, only: [home_object: 1, ref_after: 1, row_who: 1]
   import OnticWeb.ShellComponents, only: [focus_note: 1, lamp: 1]
 
-  alias Ontic.{Agents, Attention, CommandRoutines, Holds, Projects, PrWatcher}
+  alias Ontic.{Agents, Attention, CommandRoutines, Holds, HostCatalog, Projects, PrWatcher}
   alias Ontic.{Runtime, Stamp, Watches}
   alias Ontic.Fleet.{Peer, Remote, Store}
   alias Ontic.Agents.Presence
@@ -161,6 +161,9 @@ defmodule OnticWeb.ThreadLive.Home do
     if connected?(socket) do
       subscribe_live_ops()
 
+      # A person can have installed an agent since the last scan.
+      if HostCatalog.no_agent(), do: HostCatalog.refresh(), else: HostCatalog.ensure_fresh()
+
       socket
       |> load(async_feed?: true)
       |> tick(make_ref())
@@ -175,7 +178,8 @@ defmodule OnticWeb.ThreadLive.Home do
           Ontic.Env.test_topic("flows"),
           "workers",
           PrWatcher.topic(),
-          Watches.topic()
+          Watches.topic(),
+          HostCatalog.topic()
         ] do
       unless topic in Registry.keys(Ontic.PubSub, self()) do
         Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
@@ -308,6 +312,9 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp handle_info({:shell_attention, _token}, %{assigns: %{home_on: true}} = socket),
     do: {:halt, coalesce_refresh(socket, :full)}
+
+  defp handle_info({:host_catalog, :updated}, %{assigns: %{home_on: true}} = socket),
+    do: {:halt, load(socket)}
 
   defp handle_info(:fleet_refreshed, %{assigns: %{home_on: true}} = socket),
     do: {:halt, coalesce_refresh(socket, :full)}
@@ -782,11 +789,49 @@ defmodule OnticWeb.ThreadLive.Home do
 
     Map.merge(lead, %{
       peers_down: down,
+      host: HostCatalog.snapshot(),
       peer_sheet: if(Enum.any?(down, &(&1.name == open)), do: open),
       decisions: Map.take((previous && previous[:decisions]) || %{}, Enum.map(rows, & &1.id)),
       remote_agents: Attention.remote_agents()
     })
   end
+
+  # What Home says with nothing in the index: All clear only when an agent can
+  # run here and every source answered (ontic.attention.no_agent).
+  defp clear(state, %{host: host} = lead) do
+    silent =
+      for(
+        {source, _message} <- Attention.failing(state),
+        do: silent_name(source, Attention.partial?(state, source))
+      ) ++ Enum.map(lead.peers_down, & &1.name)
+
+    cond do
+      why = HostCatalog.no_agent(host) ->
+        Map.merge(why, %{kind: "stuck", check: true})
+
+      silent != [] ->
+        %{
+          kind: "stuck",
+          lamp: "Ontic cannot see everything",
+          line:
+            "What waits in #{Enum.join(silent, " and ")} may be missing. Tap it below to retry."
+        }
+
+      Ontic.Instances.starter?() and is_nil(host.checked_at) ->
+        %{
+          kind: "quiet",
+          lamp: "Checking this machine",
+          line: "Ontic is looking for agents that can run here."
+        }
+
+      true ->
+        Map.put(ThreadLive.all_clear(), :kind, "done")
+    end
+  end
+
+  defp silent_name(:records, _partial), do: "the database"
+  defp silent_name(source, true), do: "a #{source_name(source)} board"
+  defp silent_name(source, false), do: source_name(source)
 
   # What the focus hides on Home, kept on the lead: the slugs of Your agents
   # of the other domain that need nothing from the owner. Nil under All,
@@ -1275,6 +1320,11 @@ defmodule OnticWeb.ThreadLive.Home do
       end
 
     {:halt, assign(socket, :home_ctx, ctx)}
+  end
+
+  defp handle_event("home_check_agents", _params, socket) do
+    HostCatalog.refresh()
+    {:halt, socket}
   end
 
   defp handle_event("home_ctx_close", _params, socket),
@@ -2398,6 +2448,7 @@ defmodule OnticWeb.ThreadLive.Home do
           |> visible_rows(assigns.waiting_limit, group_by, row_projects)
           |> grouped_rows(group_by, row_projects),
         failing: Attention.failing(state),
+        clear: clear(state, assigns.lead),
         host_problem: Ontic.Compat.HostFile.problem()
       )
 
@@ -2473,8 +2524,20 @@ defmodule OnticWeb.ThreadLive.Home do
         class="flex flex-col items-center gap-3 px-6 pt-10 pb-4 text-center"
       >
         <.agent_mark mark={@chief} size={56} />
-        <.lamp kind="done" id="home-lamp">{ThreadLive.all_clear().lamp}</.lamp>
-        <p id="home-line" class="text-lead font-medium text-ink-2">{ThreadLive.all_clear().line}</p>
+        <.lamp kind={@clear.kind} id="home-lamp">{@clear.lamp}</.lamp>
+        <p id="home-line" class="text-lead font-medium text-ink-2">{@clear.line}</p>
+        <.button
+          :if={@clear[:check]}
+          id="home-check-agents"
+          type="button"
+          size="sm"
+          intent={:secondary}
+          phx-click="home_check_agents"
+          disabled={@lead.host.scanning?}
+        >
+          <.icon name="hero-arrow-path-mini" class="size-4" />
+          {if(@lead.host.scanning?, do: "Checking", else: "Check again")}
+        </.button>
         <.home_guard_line :if={@lead[:guard] && @lead.guard.total > 0} guard={@lead.guard} now={@now} />
       </section>
 
@@ -3206,7 +3269,7 @@ defmodule OnticWeb.ThreadLive.Home do
         >
           {@message}
         </p>
-        <p id="source-sheet-answered" class="text-meta text-graphite">
+        <p :if={@source != :records} id="source-sheet-answered" class="text-meta text-graphite">
           <%= if @answered do %>
             Last answered {Stamp.at(@answered, @now)}, <span id="source-sheet-age">{Attention.age(@answered, @now)}</span>.
           <% else %>
@@ -3246,6 +3309,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp source_module(:slack), do: "Ontic.Attention.Slack"
   defp source_module(:bw), do: "Ontic.Attention.Bw"
+  defp source_module(:records), do: "Ontic.Repo"
   defp source_module(_mcpd), do: "Ontic.Mcpd.Poller"
 
   # The error in words: what broke and what to do, with mcpd's or bw's own
@@ -3284,6 +3348,9 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp words(%{source: :mcpd}), do: "Ontic cannot read mcpd's approval cards."
+
+  defp words(%{source: :records}),
+    do: "Ontic could not read its own watches, routines and proposals, so none of them show here."
 
   attr :row, Row, required: true
   attr :down, :boolean, default: false
@@ -3746,6 +3813,7 @@ defmodule OnticWeb.ThreadLive.Home do
   defp source_key("bw"), do: :bw
   defp source_key("slack"), do: :slack
   defp source_key("mcpd"), do: :mcpd
+  defp source_key("records"), do: :records
   defp source_key(_source), do: nil
 
   # A bw check where some boards answered names the board, not all of bw.
@@ -3758,4 +3826,5 @@ defmodule OnticWeb.ThreadLive.Home do
   defp source_name(:mcpd), do: "mcpd"
   defp source_name(:bw), do: "bw"
   defp source_name(:slack), do: "Slack"
+  defp source_name(:records), do: "Database"
 end
