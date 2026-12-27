@@ -220,7 +220,20 @@ defmodule Ontic.Projects.Setup do
 
   defp permit(_agent, _unknown, _actor), do: :ok
 
-  defp board(_project, %{repo: nil}, _actor), do: nil
+  # With no repository to carry a board, the listed one whose folder has the
+  # project's short name is its board. With two of them the owner has to say which.
+  defp board(project, %{repo: nil}, actor) do
+    named = &(&1.domain == project.domain and Path.basename(&1.path) == project.slug)
+
+    with [] <- BoardLinks.for_project(project),
+         [%{path: path}] <- Enum.filter(Boards.entries(), named),
+         :ok <- Boards.check_board(path),
+         {:ok, _} <- BoardLinks.link(project, path, by: actor) do
+      "Its ticket board #{project.slug} on #{Instances.name()} is linked."
+    else
+      _none_or_has_one -> nil
+    end
+  end
 
   defp board(project, %{repo: repo, domain: domain}, actor) do
     entry = Catalog.by_key(repo)
