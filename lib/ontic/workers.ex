@@ -63,7 +63,6 @@ defmodule Ontic.Workers do
 
   alias Ontic.Worktrees
   alias Ontic.Agents.{Agent, Icon, Presence}
-  alias Ontic.Holds
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.TruthRevision
   alias Ontic.Pending
@@ -157,16 +156,19 @@ defmodule Ontic.Workers do
     # A preview constrains lookup without turning a bare ticket into an explicit board claim.
     board = opts[:board] || opts[:preview_board]
 
-    scope = worker_scope(caller)
+    resolve = fn scope ->
+      with {:ok, ticket} <-
+             Tickets.resolve(caller.actor, ticket_ref, caller.project,
+               board: board,
+               scope: scope
+             ),
+           :ok <- visible_target(scope, ticket.project),
+           do: {:ok, ticket}
+    end
 
     with :ok <- not_quiet(),
          :ok <- valid_ref(ticket_ref),
-         {:ok, ticket} <-
-           Tickets.resolve(caller.actor, ticket_ref, caller.project,
-             board: board,
-             scope: scope
-           ),
-         :ok <- visible_target(scope, ticket.project),
+         {:ok, ticket} <- resolve.(start_scope(caller)),
          {:ok, identity, board_key} <- Bw.Identity.for_start(ticket.board, opts[:board_key]) do
       worker = Bw.TicketKey.worker(ticket.board, ticket_ref, identity)
 
@@ -225,6 +227,34 @@ defmodule Ontic.Workers do
   end
 
   defp worker_scope(caller), do: Bw.scope(caller.actor)
+
+  # A personal board's tickets stay out of sight of a work session until the owner
+  # agreed that its thread crosses.
+  defp start_scope(caller) do
+    scope = worker_scope(caller)
+    session = work_scope?(scope) && caller[:session_id] && Repo.get(Session, caller.session_id)
+
+    if session && Domains.Crossing.allowed?(session, :personal),
+      do: {:agent, :personal},
+      else: scope
+  end
+
+  # What `find` answers in the caller's scope. When only the other domain has it,
+  # a thread whose owner agreed to cross gets it and any other a caution.
+  defp in_reach(caller, what, find) do
+    scope = worker_scope(caller)
+    session = work_scope?(scope) && caller[:session_id] && Repo.get(Session, caller.session_id)
+
+    with {:error, _} = missing <- find.(scope) do
+      wide = session && find.({:agent, :personal})
+
+      if match?({:ok, _}, wide) do
+        with :ok <- Domains.Crossing.check(session, :personal, what), do: wide
+      else
+        missing
+      end
+    end
+  end
 
   defp visible_target({:agent, :work, id}, %Project{id: id}), do: :ok
 
@@ -517,8 +547,7 @@ defmodule Ontic.Workers do
   end
 
   defp login_refusal(%{actor: {:agent, _, _, _}, session_id: id}, project, profile) do
-    session = id && Repo.get(Session, id)
-    Domains.agent_refusal(project, profile, session && {session.harness, session.profile})
+    Domains.Crossing.login(id && Repo.get(Session, id), project, profile)
   end
 
   defp login_refusal(%{actor: {:remote_agent, _, _, _, _}}, project, profile),
@@ -1332,7 +1361,7 @@ defmodule Ontic.Workers do
          :ok <- domain(caller, target.project || target.domain, run),
          :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), target.project),
          {:ok, prompt, note} <- screen_brief(prompt),
-         :ok <- authorize_brief(caller, target, prompt, run, opts) do
+         :ok <- authorize_brief(caller, target) do
       title = blank(opts[:title])
       words = blank(opts[:name]) || title || Path.basename(target.repo)
 
@@ -1350,7 +1379,7 @@ defmodule Ontic.Workers do
     end
   end
 
-  defp authorize_brief(%{actor: {:agent, _, sid, _}}, target, prompt, _run, _opts) do
+  defp authorize_brief(%{actor: {:agent, _, sid, _}}, target) do
     session = Repo.get!(Session, sid)
     source = Ontic.Messages.personal_project(session)
     destination = target.project && target.project.id
@@ -1363,57 +1392,14 @@ defmodule Ontic.Workers do
       sender_domain == target.domain ->
         :ok
 
-      cross_domain_autonomy?(session) ->
-        :ok
-
-      Ontic.Runtime.Gate.Rows.cross_domain_allowed?(sid, target.domain) ->
-        :ok
-
       true ->
-        hold_brief(session, target, prompt, sender_domain)
+        name = if target.project, do: target.project.name, else: Path.basename(target.repo)
+        what = "#{name} is #{target.domain}"
+        Domains.Crossing.check(session, target.domain, what, sender_domain)
     end
   end
 
-  defp authorize_brief(_, _, _, _, _), do: :ok
-
-  defp cross_domain_autonomy?(%Session{} = session) do
-    project = session.project_id && Repo.get(Project, session.project_id)
-
-    version =
-      session.agent_version_id && Repo.get(Ontic.Agents.Version, session.agent_version_id)
-
-    Ontic.Autonomy.effective(project, version)["cross_domain"] == true
-  end
-
-  defp hold_brief(session, target, prompt, sender_domain) do
-    name = if target.project, do: target.project.name, else: target.repo
-    to = "local:workers.start:#{(target.project && target.project.id) || target.repo}"
-
-    info = %{
-      to: to,
-      sender: Agents.get(session.agent_id).name,
-      sender_domain: sender_domain,
-      target: "a local worker in #{name}",
-      target_domain: target.domain,
-      crosses_project: false,
-      target_session_id: nil,
-      target_agent_id: nil
-    }
-
-    case Holds.open_cross_domain(session, info, prompt, "workers.start") do
-      {:ok, hold} ->
-        {:ok,
-         %{
-           hold: hold.ref,
-           delivery: "waiting for #{Ontic.Identity.display_name()}",
-           message:
-             "This brief crosses domains (#{sender_domain} to #{target.domain}). Once approved, start the worker again."
-         }}
-
-      {:error, _} ->
-        {:error, "Ontic could not request approval for this brief. Try again."}
-    end
-  end
+  defp authorize_brief(_caller, _target), do: :ok
 
   @doc """
   Starts `ticket_ref`'s worker again the way it first ran: a ticket's
@@ -1512,7 +1498,11 @@ defmodule Ontic.Workers do
   """
   @spec brief_target(caller(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def brief_target(caller, opts) do
-    scope = worker_scope(caller)
+    named = blank(opts[:project]) || blank(opts[:repo]) || "This"
+    in_reach(caller, "#{named} is personal", &brief_target(caller, opts, &1))
+  end
+
+  defp brief_target(caller, opts, scope) do
     {slug, repo} = {blank(opts[:project]), blank(opts[:repo])}
     fallback = if slug == nil and repo == nil, do: caller.project
 
@@ -2719,21 +2709,18 @@ defmodule Ontic.Workers do
   next turn at once, or queued until the running turn ends. Wakes a
   Recovery-idle worker session automatically instead of rejecting it as
   not running. A queued or ended worker answers "<ticket_ref> is not running."
-  An agent's message to a worker in the other domain waits for the owner as
-  a cross-domain hold first (`Ontic.Messages.notice/5`) and answers
-  "waiting for the owner".
+  An agent's message reaches a worker in either domain at once.
   """
   @spec message(caller(), String.t(), String.t()) :: {:ok, map()} | {:error, String.t()}
   def message(caller, ticket_ref, text) do
     with {:ok, text} <- text(text),
          %Session{} = session <- live_session(ticket_ref),
-         :ok <- cross_domain(caller, session, ticket_ref, text),
+         :ok <- key_reaches(caller, session, ticket_ref),
          {:ok, id} <- ensure_live_worker_session(session),
          %{turn: turn} <- Runtime.info(id),
          :ok <- deliver(caller, id, text) do
       {:ok, %{ticket: ticket_ref, delivery: if(turn, do: "queued", else: "delivered")}}
     else
-      {:held, answer} -> {:ok, Map.put(answer, :ticket, ticket_ref)}
       {:error, :not_live} -> {:error, "#{ticket_ref} is not running."}
       {:error, message} when is_binary(message) -> {:error, message}
       {:error, reason} -> {:error, "#{ticket_ref} could not wake: #{inspect(reason)}."}
@@ -2778,28 +2765,20 @@ defmodule Ontic.Workers do
   defp deliver(caller, id, text),
     do: Runtime.send_peer(id, text, %{session_id: caller.session_id, via: @via})
 
-  # The owner's own message never waits on them. An agent on another machine
-  # passed its own notice there, and its peer key's domain is the worker's
+  # An agent on another machine reaches the workers of its peer key's domain
   # (OnticWeb.Peer.AgentController).
-  defp cross_domain(%{actor: {:remote_agent, _, _, _, domain}}, session, ref, _text) do
+  defp key_reaches(%{actor: {:remote_agent, _, _, _, domain}}, session, ref) do
     personal? = Ontic.Messages.personal_sender?(session) or match?(%{domain: :personal}, get(ref))
 
     cond do
       personal? and domain == :personal -> :ok
-      personal? -> {:error, "The personal worker needs approval for this message."}
+      personal? -> {:error, "The worker is in the personal domain."}
       domain == :work -> :ok
       true -> {:error, "The worker is in the work domain."}
     end
   end
 
-  defp cross_domain(%{session_id: nil}, _session, _ref, _text), do: :ok
-
-  defp cross_domain(%{session_id: id}, session, ref, text) do
-    case Repo.get(Session, id) do
-      %Session{} = sender -> Ontic.Messages.notice(sender, session, ref, text, "workers.message")
-      nil -> :ok
-    end
-  end
+  defp key_reaches(_caller, _session, _ref), do: :ok
 
   defp text(text) when is_binary(text) do
     if String.trim(text) == "", do: {:error, "text is required."}, else: {:ok, text}

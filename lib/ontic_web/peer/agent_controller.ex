@@ -95,13 +95,15 @@ defmodule OnticWeb.Peer.AgentController do
     with {:ok, ref} <- visible(conn, params) do
       caller = Workers.remote_caller(actor(conn))
 
-      case {domain(conn), worker_domain(ref), Ontic.UUID.cast_text(params["project_approval"])} do
-        {:work, :work, _} ->
-          reply(conn, Workers.message(caller, ref, params["text"]))
+      case {domain(conn), worker_domain(ref), params["text"]} do
+        {same, same, text} when is_binary(text) ->
+          caller =
+            case Ontic.UUID.cast_text(params["project_approval"]) do
+              {:ok, id} -> Map.put(caller, :project_approval, id)
+              _ -> caller
+            end
 
-        {:personal, :personal, {:ok, approval}} ->
-          caller = Map.put(caller, :project_approval, approval)
-          reply(conn, Workers.message(caller, ref, params["text"]))
+          reply(conn, Workers.message(caller, ref, text))
 
         {_, target, _} ->
           conn

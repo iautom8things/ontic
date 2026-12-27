@@ -671,7 +671,7 @@ defmodule Ontic.Fleet.Outbox do
       fn ->
         from(o in due_query(instance, DateTime.utc_now()), where: o.sender_domain != ^domain)
         |> Repo.all()
-        |> Enum.each(&Messages.remote_cross_domain(&1, domain, nil, allowed, :operator_only))
+        |> Enum.each(&Messages.remote_cross_domain(&1, domain, nil, allowed))
       end,
       [node()]
     )
@@ -730,16 +730,9 @@ defmodule Ontic.Fleet.Outbox do
 
   defp apply_receipt(row, %{"status" => "cross_domain", "domain" => d} = r)
        when d in ["work", "personal"] do
-    {mode, allowed} = pull_policy(row.target_instance)
+    {_mode, allowed} = pull_policy(row.target_instance)
 
-    _ =
-      Messages.remote_cross_domain(
-        row,
-        String.to_existing_atom(d),
-        r["target_name"],
-        allowed,
-        mode
-      )
+    _ = Messages.remote_cross_domain(row, String.to_existing_atom(d), r["target_name"], allowed)
 
     :ok
   end

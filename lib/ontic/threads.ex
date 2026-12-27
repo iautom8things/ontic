@@ -1261,7 +1261,7 @@ defmodule Ontic.Threads do
 
     with {:harness, harness} when harness != nil <- {:harness, picks.harness},
          {:ok, model, effort} <- check_picks(thread, harness, picks),
-         nil <- if(!metadata_only?(thread, picks), do: login_refusal(project, profile, opts[:by])),
+         nil <- if(!metadata_only?(thread, picks), do: login_refusal(project, profile, opts)),
          {:ok, title} <- screen_title(picks.title, thread.title, opts[:by]),
          {:ok, description} <- screen_title(picks.description, thread.description, opts[:by]) do
       picks = %{picks | model: model, effort: effort, title: title, description: description}
@@ -1353,10 +1353,13 @@ defmodule Ontic.Threads do
     end
   end
 
-  # The owner picks any login. A thread an agent opens answers to
-  # Ontic.Domains.agent_refusal/3 when it leaves its PM's login.
-  defp login_refusal(project, profile, :agent), do: Domains.agent_refusal(project, profile)
-  defp login_refusal(_project, profile, _by), do: Domains.refusal(profile)
+  # The owner picks any login. An agent that opens a thread is cautioned when a
+  # personal project would run on a work login (Ontic.Domains.Crossing).
+  defp login_refusal(project, profile, opts) do
+    if opts[:by] == :agent,
+      do: Domains.Crossing.login(opts[:session], project, profile),
+      else: Domains.refusal(profile)
+  end
 
   # An unchanged title was screened when it was written.
   defp screen_title(nil, _previous, _by), do: {:ok, nil}

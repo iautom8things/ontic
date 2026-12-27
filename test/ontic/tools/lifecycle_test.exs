@@ -373,8 +373,7 @@ defmodule Ontic.Tools.LifecycleTest do
     {:ok, token} = Tokens.issue(id)
     hold = ask_hold!(helper, 502)
 
-    assert {:ok, %{hold: msg_ref}} =
-             Ontic.Messages.send(ctx(helper), s.chief.name, "Check", "messages.send")
+    %{ref: msg_ref} = Ontic.ToolsHelpers.held_message!(helper, s.chief.name, "Check")
 
     assert :ok = Helpers.watch(helper)
     assert Helpers.answering?(id)

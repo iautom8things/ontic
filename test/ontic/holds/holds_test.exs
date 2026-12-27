@@ -53,15 +53,10 @@ defmodule Ontic.Holds.HoldsTest do
       )
 
     await_event(worker, {:session_started, _})
-    caller = Ontic.Tools.Context.for_session(Repo.get!(Session, sender))
-
-    assert {:ok, %{hold: first}} = Ontic.Messages.send(caller, worker, "Review", "messages.send")
-
-    assert {:ok, %{hold: second}} =
-             Ontic.Messages.send(caller, s.pm.name, "Wait", "messages.send")
-
-    assert Holds.get(first).payload["target_session_id"] == worker
-    assert is_nil(Holds.get(second).payload["target_session_id"])
+    from = Repo.get!(Session, sender)
+    target = Repo.get!(Session, worker)
+    %{ref: first} = Ontic.ToolsHelpers.held_message!(from, worker, "Review", target: target)
+    %{ref: second} = Ontic.ToolsHelpers.held_message!(from, s.pm.name, "Wait")
 
     for {session, ref} <- [{worker, first}, {sender, second}] do
       hold = Holds.get(ref)
@@ -101,12 +96,10 @@ defmodule Ontic.Holds.HoldsTest do
 
     [hold, sibling] =
       for text <- ["Review", "Wait"] do
-        digest = Holds.crossing_digest(target.to, :personal, :work, text)
-
         {:ok, hold} =
           Holds.open_cross_domain(
             session,
-            Map.put(target, :digest, digest),
+            Map.put(target, :digest, "d-" <> text),
             text,
             "thread.open"
           )
@@ -124,7 +117,7 @@ defmodule Ontic.Holds.HoldsTest do
     assert eventually(fn -> prompts(log, session.id) != [] end)
     assert [notice] = prompts(log, session.id)
     assert notice =~ "Approved thread.open (#{hold.ref})"
-    assert {:ok, _} = Holds.use_crossing(session.id, hold.tool, hold.digest, "Review")
+    assert Ontic.Domains.Crossing.allowed?(session, :personal)
 
     assert Repo.all(from r in Inbox.Row, where: r.via == "hold decision", select: r.session_id) ==
              [session.id]

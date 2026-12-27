@@ -37,9 +37,9 @@ defmodule Ontic.Tools.Thread do
 
   import Ontic.Tools.Schema
 
-  alias Ontic.{Attachments, Autonomy, Files, Holds, Messages, Parts, Paths, ThreadGroups}
+  alias Ontic.{Attachments, Files, Messages, Parts, Paths, ThreadGroups}
+  alias Ontic.Domains.Crossing
   alias Ontic.Fleet.AgentRpc
-  alias Ontic.Runtime.Gate.Rows
   alias Ontic.ThreadGroups.Open
   alias Ontic.Tools.{Context, Schema}
   alias Ontic.Parts.Chart
@@ -177,7 +177,8 @@ defmodule Ontic.Tools.Thread do
               "Another of #{Ontic.Identity.display_name()}'s machines to open it on, by its peers.json name. Default: this one."
             ),
           "group" => str("A group's id or name to put it in, or the name for a new group.")
-        },
+        }
+        |> Map.merge(Crossing.argument()),
         ["title", "brief", "project"]
       ),
       tool(
@@ -831,20 +832,10 @@ defmodule Ontic.Tools.Thread do
 
     result =
       Open.open(from, args, fn project ->
-        source = Messages.personal_project(ctx.session)
-
-        cond do
-          # A session's own project is open to it on any login.
-          project.id == source ->
-            :ok
-
-          from.domain == :work and project.domain == :personal and
-              not cross_domain_autonomous?(ctx.session) ->
-            {:cross_domain, :personal}
-
-          true ->
-            crossing(ctx, project.domain, args, Ontic.Instances.name(), source, project.id)
-        end
+        # A session's own project is open to it on any login.
+        if project.id == Messages.personal_project(ctx.session),
+          do: :ok,
+          else: crossing(ctx, project.domain, args, nil)
       end)
 
     opened(result, nil, args, ctx)
@@ -852,7 +843,7 @@ defmodule Ontic.Tools.Thread do
 
   defp open_there(instance, args, ctx) do
     with {:ok, peer} <- AgentRpc.peer(instance),
-         {:ok, key} <- first_key(domain(ctx), peer) do
+         {:ok, key} <- first_key(args, ctx, peer) do
       if key == :personal and Messages.personal_sender?(ctx.session) and
            :work in peer.allowed_domains do
         # Choose the right approval before sending the title or brief.
@@ -869,19 +860,13 @@ defmodule Ontic.Tools.Thread do
     end
   end
 
-  # A work session never borrows a personal key; a personal one may use a
-  # work-only machine's key after the notice.
-  defp first_key(domain, peer) do
-    cond do
-      domain in peer.allowed_domains ->
-        {:ok, domain}
-
-      domain == :work ->
-        {:error,
-         "#{peer.name} runs only personal projects, which a work thread cannot open threads in."}
-
-      true ->
-        {:ok, hd(peer.allowed_domains)}
+  # The key of the other domain is for a thread whose owner agreed to cross.
+  defp first_key(args, ctx, peer) do
+    if domain(ctx) in peer.allowed_domains do
+      {:ok, domain(ctx)}
+    else
+      key = hd(peer.allowed_domains)
+      with :ok <- crossing(ctx, key, args, peer.name), do: {:ok, key}
     end
   end
 
@@ -895,15 +880,17 @@ defmodule Ontic.Tools.Thread do
     params = Context.with_account(params, ctx, peer)
 
     result =
-      with :ok <- crossing(ctx, key, args, peer.name, Messages.personal_project(ctx.session), nil) do
+      with :ok <- crossing(ctx, key, args, peer.name) do
         AgentRpc.request(peer, key, :post, "/threads", params, sender(ctx))
       end
 
     case result do
       {:cross_domain, other} ->
-        if again? and domain(ctx) == :personal and other in peer.allowed_domains,
+        if again? and other in peer.allowed_domains,
           do: open_with(peer, other, args, ctx, false),
-          else: {:error, refusal(args, peer.name)}
+          else:
+            {:error,
+             "#{args["project"]} on #{peer.name} is a #{other} project, which this machine does not share with it."}
 
       other ->
         opened(other, peer.name, args, ctx)
@@ -917,21 +904,7 @@ defmodule Ontic.Tools.Thread do
     Base.url_encode64(hash, padding: false)
   end
 
-  defp refusal(args, nil),
-    do: "#{args["project"]} is a personal project, which a work thread cannot open threads in."
-
-  defp refusal(args, machine),
-    do:
-      "#{args["project"]} on #{machine} is a personal project, which a work thread cannot open threads in."
-
-  defp opened({:held, answer}, _instance, _args, _ctx), do: {:ok, answer}
-
-  defp opened({:cross_domain, _other}, instance, args, _ctx),
-    do: {:error, refusal(args, instance)}
-
   defp opened({:error, _} = error, _instance, _args, _ctx), do: error
-
-  defp opened({:ok, %{hold: _}} = waiting, nil, _, _), do: waiting
 
   defp opened({:ok, thread}, instance, args, ctx) do
     thread = Map.new(thread, fn {k, v} -> {to_string(k), v} end)
@@ -978,76 +951,9 @@ defmodule Ontic.Tools.Thread do
      }}
   end
 
-  defp crossing(ctx, domain, args, machine, source, project_id) do
-    session = ctx.session
-    to = "#{machine}:thread.open:#{args["project"]}"
-    text = args["brief"] || ""
-    digest = Holds.crossing_digest(to, domain, source, {project_id, Map.delete(args, "approval")})
-
-    cond do
-      domain == domain(ctx) or Rows.cross_domain_allowed?(session.id, domain) or
-          cross_domain_autonomous?(session) ->
-        :ok
-
-      not Holds.crossing_approved?(session.id, "thread.open", digest, text) ->
-        hold(
-          ctx,
-          domain,
-          to,
-          text,
-          "a #{domain} thread in #{args["project"]} on #{machine}",
-          false,
-          digest
-        )
-
-      machine == Ontic.Instances.name() ->
-        fn -> spend_crossing(session.id, digest, text) end
-
-      true ->
-        spend_crossing(session.id, digest, text)
-    end
-  end
-
-  defp cross_domain_autonomous?(session) do
-    autonomy = Rows.autonomy(session.id) || Autonomy.for_session(session)
-    autonomy["cross_domain"] == true
-  end
-
-  defp spend_crossing(id, digest, text) do
-    case Holds.use_crossing(id, "thread.open", digest, text) do
-      {:ok, _} -> :ok
-      :none -> {:error, "That approval has already been used."}
-    end
-  end
-
-  defp hold(ctx, domain, to, text, target, boundary?, digest) do
-    info = %{
-      to: to,
-      sender: ctx.agent.name,
-      sender_domain: domain(ctx),
-      target: target,
-      target_domain: domain,
-      crosses_project: boundary?,
-      digest: digest,
-      target_session_id: nil,
-      target_agent_id: nil
-    }
-
-    case Holds.open_cross_domain(ctx.session, info, text, "thread.open") do
-      {:ok, hold} ->
-        {:held,
-         %{
-           delivery: "waiting for #{Ontic.Identity.display_name()}",
-           hold: hold.ref,
-           message:
-             "thread.open to #{target} crosses into the #{domain} domain, so it waits for #{Ontic.Identity.display_name()}'s sign-off. " <>
-               "Ontic tells you when they answer. If they allow it, call thread.open again with the same arguments."
-         }}
-
-      {:error, _reason} ->
-        {:error,
-         "Ontic could not hold that cross-domain call for #{Ontic.Identity.display_name()}. Try again."}
-    end
+  defp crossing(ctx, domain, args, machine) do
+    where = if machine, do: " on #{machine}", else: ""
+    Crossing.check(ctx.session, domain, "#{args["project"]}#{where} is a #{domain} project")
   end
 
   defp domain(ctx), do: if(Context.work?(ctx), do: :work, else: :personal)

@@ -833,7 +833,7 @@ defmodule Ontic.Helpers.CouncilTest do
     personal = start!(Agents.get(env_pm.id))
 
     assert {:error,
-            "Member 2: Agent environment is personal and Claude work is a work login." <> _} =
+            "Member 2: Agent environment is personal and Claude work is a work login" <> _} =
              council(personal, %{
                "topic" => "t",
                "brief" => "Check.",

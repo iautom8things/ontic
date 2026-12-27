@@ -254,7 +254,7 @@ defmodule Ontic.Helpers do
   end
 
   defp refusal(parent, project, profile),
-    do: Domains.agent_refusal(project, profile, {parent.harness, parent.profile})
+    do: Domains.Crossing.login(parent, project, profile)
 
   # A profile the harness can launch: one in its registry, or for
   # Antigravity, which has one home and no registry, one the owner mapped.
