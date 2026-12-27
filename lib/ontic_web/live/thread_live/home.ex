@@ -62,7 +62,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   alias Ontic.{Agents, Attention, CommandRoutines, Holds, HostCatalog, Projects, PrWatcher}
   alias Ontic.Holds.Hold
-  alias Ontic.{Runtime, Stamp, Watches}
+  alias Ontic.{Runtime, Sources, Stamp, Watches}
   alias Ontic.Fleet.{Peer, Remote, Store}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.{Row, Shared, Updates}
@@ -949,8 +949,13 @@ defmodule OnticWeb.ThreadLive.Home do
     {linked, cards} = Enum.split_with(rows, &(&1.kind in @handover_link_kinds))
     expanded = Enum.filter(cards, &open?(&1, open))
 
-    socket =
-      assign(socket, home_details: Map.merge(handover_paths(linked), details(expanded, combine)))
+    # A linked machine's conflict brings its own sides, so only its editor is kept.
+    drafts = for {"peer-" <> _ = id, text} <- combine, into: %{}, do: {id, %{combine: text}}
+
+    details =
+      linked |> handover_paths() |> Map.merge(drafts) |> Map.merge(details(expanded, combine))
+
+    socket = assign(socket, home_details: details)
 
     start_quota_retries(socket, rows)
   end
@@ -1202,13 +1207,21 @@ defmodule OnticWeb.ThreadLive.Home do
     projects = rows |> Enum.map(& &1.data.item.project_id) |> Enum.reject(&is_nil/1)
     slugs = fetch_by(projects, Project, :id, :slug)
 
+    lists =
+      Sources.lists_for_items(
+        for %Row{data: %{item: %{id: id, refs: %{"step" => "sources"}}}} <- rows, do: id
+      )
+
     Map.new(rows, fn row ->
       item = row.data.item
       slug = slugs[item.project_id]
 
       {row.id,
        Map.merge(
-         %{path: if(slug, do: ObjectComponents.handover_href(item, slug))},
+         %{
+           path: if(slug, do: ObjectComponents.handover_href(item, slug)),
+           sources: lists[item.id] && lists[item.id].sources
+         },
          routine(row, slug)
        )}
     end)
@@ -1733,7 +1746,38 @@ defmodule OnticWeb.ThreadLive.Home do
   defp act("att_thumbs", %Row{source: :peer} = row, _params, socket),
     do: remote(socket, row, "thumbs_up")
 
+  defp act("att_keep", %Row{source: :peer} = row, %{"keep" => keep}, socket),
+    do: remote(socket, row, "keep", choice: keep)
+
+  defp act("att_combine", %Row{source: :peer, id: id, data: data}, _params, socket) do
+    case data.meta do
+      %{conflict: %{draft: draft}} when is_binary(draft) -> put_combine(socket, id, draft)
+      _none -> socket
+    end
+  end
+
+  defp act("att_combine_edit", %Row{source: :peer, id: id}, %{"text" => text}, socket),
+    do: put_combine(socket, id, text)
+
+  defp act("att_combine_cancel", %Row{source: :peer, id: id}, _params, socket),
+    do: put_combine(socket, id, nil)
+
+  defp act("att_combine_save", %Row{source: :peer, id: id} = row, %{"text" => text}, socket),
+    do: socket |> put_combine(id, text) |> remote(row, "combine", note: text)
+
   defp act(_event, %Row{source: :peer}, _params, socket), do: socket
+
+  defp act("att_approve", %Row{kind: :handover, data: %{item: item}}, _params, socket) do
+    case Attention.approve_sources(item.id) do
+      {:ok, list} ->
+        n = length(list.sources)
+        words = if n == 1, do: "Approved 1 source.", else: "Approved #{n} sources."
+        socket |> settled() |> put_flash(:info, words)
+
+      {:error, reason} ->
+        put_flash(socket, :error, message(reason))
+    end
+  end
 
   defp act("att_approve", %Row{kind: :card, data: %{card: card}} = row, _params, socket) do
     case Attention.approve_card(card, actor(socket), socket.assigns.home_names[row.id]) do
@@ -1866,8 +1910,8 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp act("att_settle", %Row{data: %{item: %{kind: :grade_run} = item}}, _params, socket) do
-    case Attention.settle(item.id) do
+  defp act("att_settle", %Row{kind: :handover, data: %{item: item}}, _params, socket) do
+    case Attention.skip(item.id) do
       {:ok, skipped} ->
         socket
         |> settled()
@@ -2229,7 +2273,7 @@ defmodule OnticWeb.ThreadLive.Home do
         "#{instance} is updating to a newer release. Try again in a minute."
 
       :no_mcpd ->
-        "mcpd on #{instance} is not connected. Decide this on #{instance}."
+        "mcpd on #{instance} is not connected. This waits until it is back."
 
       :short_name ->
         "Type the target's short name first."
@@ -2237,7 +2281,7 @@ defmodule OnticWeb.ThreadLive.Home do
       # A machine on an older Ontic refuses a decision it does not know.
       {:refused, @older_refusal} ->
         if Remote.home_decision?(decision),
-          do: "#{instance} can't clear this from here yet. Open it on #{instance}.",
+          do: "#{instance} can't clear this from here yet. Update Ontic there.",
           else: @older_refusal
 
       {:refused, text} ->
@@ -2257,6 +2301,10 @@ defmodule OnticWeb.ThreadLive.Home do
   def remote_text("decide", instance), do: "Decision recorded on #{instance}."
   def remote_text("answer", instance), do: "Answers sent to #{instance}."
   def remote_text("dismiss", instance), do: "Dismissed on #{instance}."
+
+  def remote_text(resolve, instance) when resolve in ~w(keep combine),
+    do: "Conflict resolved on #{instance}."
+
   def remote_text(_approve, instance), do: "Approved on #{instance}."
 
   # Keeps the machine's rows on screen with their buttons off.
@@ -2395,6 +2443,7 @@ defmodule OnticWeb.ThreadLive.Home do
   def message(:decided), do: "Already decided elsewhere. Nothing changed."
   def message(:settled), do: "Already settled. Nothing changed."
   def message(:changed_since), do: "It changed after you acted, so Undo did nothing."
+  def message(:replaced), do: "It changed since you saw it. Approve the newer list instead."
   def message(:stale_evidence), do: "The source changed or is unavailable. Nothing was added."
   def message(:already_recorded), do: "This note already exists. You can skip this proposal."
   def message(:nothing_to_undo), do: "Nothing to undo."
@@ -3100,7 +3149,8 @@ defmodule OnticWeb.ThreadLive.Home do
   defp row_detail(row, details, _retries), do: Map.get(details, row.id, %{})
 
   # A row's title. A handover step or grade run opens its project's
-  # Handover tab at the item; every other row opens its object here, scrolled
+  # Handover tab at the item, but one that proposes sources opens here, where
+  # they are approved; every other row opens its object here, scrolled
   # into view with a brief highlight. A folded row with an action shows a
   # down chevron after its title, the one its open object turns up.
   attr :row, Row, required: true
@@ -3207,7 +3257,9 @@ defmodule OnticWeb.ThreadLive.Home do
   defp row_ref(%Row{kind: :bw, data: %{ticket: %{id: ref}}}), do: ref
   defp row_ref(_row), do: nil
 
-  defp row_path(%Row{kind: :handover, id: id}, details), do: details[id][:path]
+  defp row_path(%Row{kind: :handover, id: id}, details),
+    do: if(details[id][:sources] == nil, do: details[id][:path])
+
   defp row_path(_row, _details), do: nil
 
   # A machine out of reach: a calm toggle beside the source lamps, its dot a

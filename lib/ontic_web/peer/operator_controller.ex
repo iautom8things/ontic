@@ -89,7 +89,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Attachments, Attention, Holds, Pending, Repo, Workers}
+  alias Ontic.{Attachments, Attention, Holds, Pending, Repo, Sources, Workers}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.Hold
@@ -1281,8 +1281,11 @@ defmodule OnticWeb.Peer.OperatorController do
     case Ecto.UUID.cast(id) do
       {:ok, uuid} ->
         case Pending.get(uuid) do
-          %{status: :settled} -> {:already, :settled}
-          _other -> {:error, :gone}
+          %{status: :settled} = item ->
+            if replaced?(item), do: {:error, :changed}, else: {:already, :settled}
+
+          _other ->
+            {:error, :gone}
         end
 
       :error ->
@@ -1303,6 +1306,12 @@ defmodule OnticWeb.Peer.OperatorController do
     do: acked(Repo.get_by(Ontic.Attention.QuotaAck, key: Ontic.Attention.QuotaAck.turn_key(id)))
 
   defp settled(_id), do: {:error, :gone}
+
+  # A newer list of sources took the place of the one they saw.
+  defp replaced?(%{kind: :handover_step, id: id}),
+    do: match?(%{^id => %{status: :replaced}}, Sources.lists_for_items([id]))
+
+  defp replaced?(_item), do: false
 
   defp acked(nil), do: {:error, :gone}
   defp acked(_ack), do: {:already, :settled}
@@ -1344,7 +1353,10 @@ defmodule OnticWeb.Peer.OperatorController do
   `ref`, `board`, `link`, `project_slug` and `marker`, a Slack conversation's
   `link`, `kind` and `marker`, a question's or a quota-ended turn's `chat_slug`, and a
   note's, conflict's, change's or handover's `project_slug` and `path`,
-  with `restore` on a change Restore undoes and `skip` on a run to grade. Nil for a row whose object
+  with `restore` on a change Restore undoes, `skip` on a handover row, the
+  `sources` a handover step asks to approve, a `conflict`'s two sides, an
+  agent change's `changes`, and the `chat_slug` of the agent a change or a
+  note is about. Nil for a row whose object
   needs nothing more than its title. Plain JSON, so its digest
   (`Ontic.Fleet.Remote.digest/1`) reads the same on both machines.
   """
@@ -1423,7 +1435,11 @@ defmodule OnticWeb.Peer.OperatorController do
       "project_slug" => project && project.slug,
       "path" => if(is_binary(item.refs["path"]), do: item.refs["path"]),
       "restore" => kind == :agent_changed and not is_binary(item.refs["fact_id"]),
-      "skip" => item.kind == :grade_run
+      "skip" => kind == :handover,
+      "sources" => sources_json(item),
+      "conflict" => conflict_json(item),
+      "changes" => changes_json(item),
+      "chat_slug" => if(kind in [:agent_changed, :note], do: item_chat(item))
     })
   end
 
@@ -1437,6 +1453,53 @@ defmodule OnticWeb.Peer.OperatorController do
   def detail(%Row{data: %{hold: %Hold{} = hold}}), do: %{"hold" => hold_json(hold)}
 
   def detail(_row), do: nil
+
+  defp sources_json(%{kind: :handover_step, id: id, refs: %{"step" => "sources"}}) do
+    with %{^id => list} <- Sources.lists_for_items([id]),
+         do: Enum.map(list.sources, &Map.take(&1, ~w(kind name reason))),
+         else: (_none -> nil)
+  end
+
+  defp sources_json(_item), do: nil
+
+  defp conflict_json(%{kind: :conflict, refs: %{"conflict_id" => id}}) do
+    if conflict = Attention.conflict(id) do
+      %{
+        "label" => conflict.label,
+        "draft" => conflict.draft,
+        "sides" =>
+          for side <- conflict.sides do
+            %{
+              "key" => side.key,
+              "value" => Attention.value(side.fact),
+              "source" => side.source,
+              "at" => DateTime.to_iso8601(side.at),
+              "added" => DateTime.to_iso8601(side.fact.inserted_at),
+              "review" => FactComponents.review_label(side.fact, nil)
+            }
+          end
+      }
+    end
+  end
+
+  defp conflict_json(_item), do: nil
+
+  defp changes_json(item) do
+    case Pending.changes(item) do
+      [] -> nil
+      changes -> for c <- changes, do: %{"label" => c.label, "from" => c.from, "to" => c.to}
+    end
+  end
+
+  # The chat of the agent an item is about, or the thread it names.
+  defp item_chat(%{refs: %{"thread_id" => id}}) when is_binary(id), do: id
+
+  defp item_chat(%{refs: refs, agent_id: agent_id}) do
+    case Agents.get(refs["agent_id"] || agent_id) do
+      %{archived_at: nil, slug: slug} -> slug
+      _gone -> nil
+    end
+  end
 
   defp compact(map), do: Map.reject(map, fn {_key, value} -> value in [nil, false] end)
 
@@ -1548,9 +1611,30 @@ defmodule OnticWeb.Peer.OperatorController do
        when kind in [:bw, :slack, :quota, :update_failed],
        do: Attention.ack(row, actor: actor)
 
-  defp run(%Row{kind: :handover, data: %{item: %{kind: kind}}}, "settle", _actor, _peer, _params)
-       when kind != :grade_run,
-       do: {:error, :wrong_decision}
+  defp run(%Row{kind: :handover, data: %{item: item}}, "approve", actor, _peer, _params) do
+    if item.kind == :handover_step and item.refs["step"] == "sources",
+      do: Attention.approve_sources(item.id, actor: actor),
+      else: {:error, :wrong_decision}
+  end
+
+  defp run(%Row{kind: :conflict, data: %{item: item}}, "keep", actor, _peer, params) do
+    case params["choice"] do
+      keep when keep in ~w(a b both) ->
+        Attention.resolve_conflict(item.id, String.to_existing_atom(keep), actor: actor)
+
+      _other ->
+        {:error, :wrong_decision}
+    end
+  end
+
+  defp run(%Row{kind: :conflict, data: %{item: item}}, "combine", actor, _peer, params) do
+    if is_binary(params["note"]),
+      do: Attention.combine_conflict(item.id, params["note"], actor: actor),
+      else: {:error, :wrong_decision}
+  end
+
+  defp run(%Row{kind: :handover, data: %{item: item}}, "settle", actor, _peer, _params),
+    do: Attention.skip(item.id, actor: actor)
 
   defp run(%Row{data: %{item: item}}, "settle", actor, _peer, _params),
     do: Attention.settle(item.id, actor: actor)
@@ -1575,6 +1659,9 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp outcome({:error, :changed}),
     do: {409, %{error: "It changed since you saw it. Look at it again before you decide."}}
+
+  defp outcome({:error, :blank}),
+    do: {422, %{error: "Write the combined value first, or Cancel."}}
 
   defp outcome({:error, :wrong_kind}),
     do: {422, %{error: "That item changed kind. Open it again."}}

@@ -707,8 +707,9 @@ defmodule OnticWeb.HandoverTest do
       {:ok, home, _html} = live(conn, "/")
       render_async(home)
 
-      # The digest's row carries Thumbs up, so its object opens in its row.
-      home |> element("#waiting-row-item-#{digest.id}-open") |> render_click()
+      # The digest and the proposed sources are decided here, so each opens in its row.
+      for item <- [digest, sources],
+          do: home |> element("#waiting-row-item-#{item.id}-open") |> render_click()
 
       for {item, row} <- [
             {questions, "#hs-questions"},
@@ -721,7 +722,7 @@ defmodule OnticWeb.HandoverTest do
         assert href == "/projects/triage?tab=handover&item=#{item.id}"
 
         opener =
-          if item.id == digest.id,
+          if item.id in [digest.id, sources.id],
             do: "#object-item-#{item.id}-open",
             else: "#waiting-row-item-#{item.id}-open"
 
@@ -751,6 +752,113 @@ defmodule OnticWeb.HandoverTest do
 
       home |> element("#{row}-open") |> render_click()
       assert has_element?(home, link)
+    end
+  end
+
+  describe "Skip on Home" do
+    @describetag spec: "ontic.handover.step_skip"
+
+    defp home(conn) do
+      {:ok, view, _html} = live(conn, "/")
+      render_async(view)
+      view
+    end
+
+    defp open_steps(project), do: for(i <- Handover.items(project), do: i.refs["step"])
+
+    test "puts each step away for good, and Undo brings it back", ctx do
+      %{conn: conn, triage: triage, pm: pm} = ctx
+      sources = Pending.get(propose!(triage, pm).item_id)
+      [questions] = Handover.items(triage, :questions)
+      [archive] = Handover.items(triage, :archive)
+
+      for item <- [questions, archive, sources] do
+        view = home(conn)
+        row = "#waiting-row-item-#{item.id}"
+        view |> element(row <> "-skip", "Skip") |> render_click()
+        refute has_element?(view, row)
+        assert has_element?(view, "#att-toast-text", "Skipped.")
+
+        view |> element("#att-toast-undo") |> render_click()
+        assert has_element?(view, row)
+        assert Pending.get(item.id).status == :open
+
+        view |> element(row <> "-skip") |> render_click()
+        assert Pending.get(item.id).status == :settled
+      end
+
+      # The seeds run at every start, the project page as its tab opens.
+      Ontology.Seeds.run!()
+      assert {:ok, []} = Handover.open_items(:owner, triage)
+      tab(conn)
+      assert open_steps(triage) == []
+    end
+
+    test "leaves the steps to be done on the Handover tab", ctx do
+      %{conn: conn, triage: triage, pm: pm} = ctx
+      list = propose!(triage, pm)
+      for item <- Handover.items(triage), do: {:ok, _} = Ontic.Attention.skip(item.id)
+      assert open_steps(triage) == []
+
+      view = tab(conn)
+      assert has_element?(view, "#approve-sources")
+
+      ten = Map.new(1..10, &{"#{&1}", "Question #{&1} about the poller?"})
+      view |> form("#questions-form", questions: ten) |> render_submit()
+      render_async(view, 5_000)
+      assert map_size(Handover.questions(triage)) == 10
+
+      File.write!(
+        Path.join(Paths.downloads_dir(), "triage-chief-a.jsonl"),
+        Jason.encode!(record(1, "turn 1 about the poller")) <> "\n"
+      )
+
+      view |> element("#downloads-refresh") |> render_click()
+      render_async(view)
+
+      view
+      |> form("#import-form", import: %{files: ["triage-chief-a.jsonl"]})
+      |> render_change()
+
+      view |> form("#import-form") |> render_submit()
+      render_async(view, 5_000)
+      assert Ontic.Archive.for_project(triage)
+
+      view |> element("#approve-sources") |> render_click()
+      render_async(view, 5_000)
+      assert Sources.approved_list(triage).id == list.id
+      assert Pending.get(list.item_id).receipt == Handover.skipped()
+      assert open_steps(triage) == []
+    end
+
+    @tag spec: "ontic.handover.sources_on_home"
+    test "stands beside Approve, which shows the sources and approves them", ctx do
+      %{conn: conn, triage: triage, pm: pm} = ctx
+      questions!(triage)
+      list = propose!(triage, pm)
+      view = home(conn)
+      row = "#waiting-row-item-#{list.item_id}"
+      card = "#object-item-#{list.item_id}"
+
+      view |> element(row <> "-open") |> render_click()
+      assert has_element?(view, card, "#support-triage")
+      assert has_element?(view, card, "Every ask Zuri filed")
+      assert has_element?(view, card <> "-settle", "Skip")
+
+      view |> element(card <> "-approve", "Approve") |> render_click()
+      refute has_element?(view, row)
+      assert Sources.approved_list(triage).id == list.id
+      assert count(Run) == 1
+    end
+
+    test "on the sources step neither approves nor denies the list", ctx do
+      %{triage: triage, pm: pm} = ctx
+      list = propose!(triage, pm)
+      assert {:ok, _} = Ontic.Attention.skip(list.item_id)
+      assert Repo.reload!(list).status == :proposed
+
+      newer = propose!(triage, pm)
+      assert Pending.get(newer.item_id).status == :open
     end
   end
 

@@ -40,6 +40,7 @@ defmodule Ontic.Attention do
 
   alias Ontic.{
     Agents,
+    Backfill,
     Holds,
     Instances,
     Ledger,
@@ -67,6 +68,8 @@ defmodule Ontic.Attention do
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Watches.Watch
   alias Ontic.Workers.{Commitment, Proposal, Worker}
+
+  require Logger
 
   @topic "attention"
   @source_timeout to_timeout(second: 45)
@@ -991,7 +994,7 @@ defmodule Ontic.Attention do
           %{group: :decide, kind: :agent_changed}
 
         :handover_step ->
-          %{group: handover_group(item), kind: :handover}
+          %{group: handover_group(item), kind: :handover, action: :skip}
 
         :grade_run ->
           %{group: :grade, kind: :handover, action: :skip}
@@ -3008,6 +3011,39 @@ defmodule Ontic.Attention do
   """
   @spec settle(String.t(), keyword()) :: {:ok, Item.t()} | {:error, term()}
   def settle(item_id, opts \\ []), do: Pending.settle(actor(opts), item_id, "Read on home.")
+
+  @doc """
+  Skip on a handover step or a run to grade: puts its item away and does
+  nothing else, so a source list it asks about is neither approved nor denied.
+  Its project's Handover tab still takes the step. Takes `actor:`, the owner
+  by default.
+  """
+  @spec skip(String.t(), keyword()) :: {:ok, Item.t()} | {:error, term()}
+  def skip(item_id, opts \\ []),
+    do: Pending.settle(actor(opts), item_id, Ontic.Handover.skipped())
+
+  @doc """
+  Approve on the handover step that proposes sources: approves the list its
+  item names (`Ontic.Sources.approve_list/2`), which settles the item, and
+  starts the backfill once no step holds it, as the Handover tab does.
+  """
+  @spec approve_sources(String.t(), keyword()) ::
+          {:ok, Ontic.Sources.List.t()} | {:error, term()}
+  def approve_sources(item_id, opts \\ []) do
+    with {:ok, list} <- Ontic.Sources.approve_list(actor(opts), item_id) do
+      project = Repo.get!(Projects.Project, list.project_id)
+
+      case Backfill.start(project) do
+        # A list approved after a pass is read by the next one.
+        {:ok, %{status: :done}} -> Backfill.continue(project)
+        {:ok, _run} -> :ok
+        {:error, {:missing, _steps}} -> :ok
+        {:error, why} -> Logger.warning("the backfill did not start: #{inspect(why)}")
+      end
+
+      {:ok, list}
+    end
+  end
 
   ## Sign-off objects
 
