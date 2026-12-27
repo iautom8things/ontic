@@ -27,6 +27,7 @@ defmodule Ontic.Fleet.Links do
           may_write_here: boolean(),
           may_ask_here: boolean(),
           may_start_here: boolean(),
+          spillover_here: boolean(),
           ssh_target: String.t(),
           remote_port: String.t(),
           ssh_key_path: String.t(),
@@ -173,7 +174,8 @@ defmodule Ontic.Fleet.Links do
       "may_call_here" => link.may_call_here,
       "may_write_here" => link.may_write_here,
       "may_ask_here" => link.may_ask_here,
-      "may_start_here" => link.may_start_here
+      "may_start_here" => link.may_start_here,
+      "spillover_here" => link.spillover_here
     })
   end
 
@@ -246,6 +248,7 @@ defmodule Ontic.Fleet.Links do
       "enabled" => "true",
       "may_call_here" => "true",
       "agents" => ~w(write ask start),
+      "spillover_here" => "false",
       "ssh_target" => "",
       "remote_port" => "#{@port}",
       "ssh_key_path" => "",
@@ -272,6 +275,7 @@ defmodule Ontic.Fleet.Links do
               peer[flag] != false,
               do: act
             ),
+          "spillover_here" => to_string(peer[:spillover_here] == true),
           "ssh_target" => peer.ssh_target || "",
           "remote_port" => to_string(peer.remote_port),
           "ssh_key_path" => peer.ssh_key_path || "",

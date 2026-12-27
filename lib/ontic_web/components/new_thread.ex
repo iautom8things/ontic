@@ -3,6 +3,7 @@ defmodule OnticWeb.NewThread do
   use OnticWeb, :live_component
 
   import OnticWeb.Live.Shell, only: [new_thread_event: 0]
+  import OnticWeb.MachineLoad, only: [machine_load: 1]
 
   alias Ontic.{Domains, Projects}
   alias Ontic.Fleet.Remote
@@ -206,6 +207,7 @@ defmodule OnticWeb.NewThread do
           <:item id="new-where-machine-here" checked>
             <.instance_tag name={@machine} class="shrink-0" />
             <span class="whitespace-nowrap">This machine</span>
+            <.machine_load name={@machine} />
           </:item>
           <:item
             :for={name <- @places.machines}
@@ -213,7 +215,9 @@ defmodule OnticWeb.NewThread do
             on_pick={JS.push(new_thread_event(), value: %{machine: name})}
           >
             <.instance_tag name={name} />
+            <.machine_load name={name} />
           </:item>
+          <:note>The figure is a machine's load against its cores.</:note>
         </.menu>
         <.instance_tag :if={@places && @places.machines == []} name={@machine} />
         <button
@@ -343,7 +347,7 @@ defmodule OnticWeb.NewThread do
               <.instance_tag
                 name={Ontic.Instances.name()}
                 class="min-w-0 shrink! text-start whitespace-normal wrap-anywhere"
-              /> This machine
+              /> This machine <.machine_load name={Ontic.Instances.name()} />
             </.button>
             <.button
               :for={name <- @machines}
@@ -359,6 +363,7 @@ defmodule OnticWeb.NewThread do
                 name={name}
                 class="min-w-0 shrink! text-start whitespace-normal wrap-anywhere"
               />
+              <.machine_load name={name} />
             </.button>
             <div class="border-t border-line pt-2">
               <.button

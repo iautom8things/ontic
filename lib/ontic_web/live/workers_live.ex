@@ -63,9 +63,10 @@ defmodule OnticWeb.WorkersLive do
   import OnticWeb.WorkerCards, only: [prepare_cards: 2, clock_targets: 1]
   alias Ontic.Fleet.Remote
   alias Ontic.Repos.Catalog
-  alias Ontic.Workers.Tickets
+  alias Ontic.Workers.{Machines, Tickets}
 
   alias OnticWeb.{
+    MachineLoad,
     AgentLive.Grid,
     DomainFocus,
     FlowView,
@@ -75,6 +76,7 @@ defmodule OnticWeb.WorkersLive do
   }
 
   alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.WorkersLive.Auto
 
   @finished_limit 20
   @finished_states [:merged, :stopped, :ended]
@@ -169,15 +171,24 @@ defmodule OnticWeb.WorkersLive do
   # The setup's Machine choice: this machine, then up to four peers, each
   # off while it is out of reach.
   defp machine_options(local, peers) do
-    [%{value: local, label: local}] ++
+    auto = MachineLoad.auto()
+
+    [%{value: auto, label: auto}, %{value: local, label: with_load(local)}] ++
       for peer <- Enum.take(peers, 4) do
         %{
           value: peer.name,
-          label: peer.name,
+          label: with_load(peer.name),
           disabled: Remote.down?(peer),
           reason: "#{peer.name} is out of reach."
         }
       end
+  end
+
+  defp with_load(name) do
+    case MachineLoad.text(name) do
+      nil -> name
+      load -> "#{name} #{load}"
+    end
   end
 
   defp up_machines(socket),
@@ -864,9 +875,12 @@ defmodule OnticWeb.WorkersLive do
     setup = socket.assigns.setup
 
     if setup && name in up_machines(socket) do
+      auto? = name == MachineLoad.auto()
+
       setup = %{
         setup
-        | machine: name,
+        | auto?: auto?,
+          machine: if(auto?, do: setup.local, else: name),
           account: account(setup),
           found: nil,
           suggest: nil,
@@ -1027,6 +1041,22 @@ defmodule OnticWeb.WorkersLive do
       nil ->
         {:noreply, put_flash(socket, :error, "Pick where it runs.")}
 
+      {harness, profile} = login when setup.auto? ->
+        caller = Workers.owner(socket.assigns.project)
+        opts = [repo: repo, title: title, harness: harness, profile: profile]
+        params = %{"mode" => "prompt", "prompt" => brief, "repo" => repo, "title" => title}
+
+        plan = %{
+          facts: %{domain: brief_domain(caller, repo)},
+          body: &on_machine(setup, &1, login, params),
+          here: fn -> Workers.start_brief(caller, brief, opts) end,
+          asked: {brief, repo, title, login},
+          sent: setup.sent
+        }
+
+        {:noreply,
+         start_async(socket, {:start, {:brief, setup.draft_key}}, fn -> Auto.start(plan) end)}
+
       {harness, profile} when setup.machine != setup.local ->
         body = %{
           "mode" => "prompt",
@@ -1133,8 +1163,25 @@ defmodule OnticWeb.WorkersLive do
             anyway: anyway?
           ]
 
-          {:noreply,
-           start_async(socket, {:start, key}, fn -> Workers.start(caller, ref, opts) end)}
+          start = fn -> Workers.start(caller, ref, opts) end
+
+          # Its worker elsewhere is on purpose, so another one is not spread too.
+          start =
+            if setup.auto? and not anyway? do
+              fn ->
+                Auto.start(%{
+                  facts: Machines.ticket(caller, ref, board && board.path),
+                  body: &ticket_on_machine(setup, &1, {harness, profile}, ref, board),
+                  here: start,
+                  asked: {ref, board, harness, profile},
+                  sent: setup.sent
+                })
+              end
+            else
+              start
+            end
+
+          {:noreply, start_async(socket, {:start, key}, start)}
         end
     end
   end
@@ -1220,6 +1267,14 @@ defmodule OnticWeb.WorkersLive do
      |> close_setup(key)
      |> assign(retries: Map.delete(socket.assigns.retries, ref))
      |> load()}
+  end
+
+  # The sheet stays open and knows where the start went (ontic.workers.setup_auto).
+  def handle_async({:start, _key}, {:ok, {:unanswered, sent, message}}, socket) do
+    socket =
+      if socket.assigns.setup, do: update(socket, :setup, &%{&1 | sent: sent}), else: socket
+
+    {:noreply, socket |> put_flash(:error, message) |> load()}
   end
 
   def handle_async({:start, _ref}, {:ok, {:error, message}}, socket),
@@ -1430,6 +1485,41 @@ defmodule OnticWeb.WorkersLive do
 
   defdelegate peer_error(reason, name), to: WorkerCards
 
+  ## Auto
+
+  # The request for `machine`, or nil when it lacks the login the owner picked: the
+  # same account there, or for one with no known account the same name.
+  defp on_machine(setup, machine, {harness, profile}, params) do
+    key = account(%{setup | pick: "#{harness}:#{profile}", account: nil})
+    row = %{setup | machine: machine} |> remote_rows() |> Grid.find(harness)
+
+    login =
+      Enum.find((row && row.profiles) || [], fn p ->
+        p.allowed? and if(key, do: p.key == key, else: profile in p.names)
+      end)
+
+    login && Map.merge(params, %{"harness" => to_string(harness), "profile" => login.name})
+  end
+
+  # The ticket has to stand on the same board there.
+  defp ticket_on_machine(setup, machine, login, ref, %{key: key}) when is_binary(key) do
+    with %{board: path, board_key: ^key} <- find_on_peer(machine, ref, key) do
+      params = %{"ticket_ref" => ref, "board" => path, "board_key" => key}
+      on_machine(setup, machine, login, params)
+    else
+      _not_there -> nil
+    end
+  end
+
+  defp ticket_on_machine(_setup, _machine, _login, _ref, _board), do: nil
+
+  defp brief_domain(caller, repo) do
+    case Workers.brief_target(caller, repo: repo) do
+      {:ok, target} -> target.domain
+      {:error, _message} -> nil
+    end
+  end
+
   ## Setup
 
   defp start_board(
@@ -1497,6 +1587,8 @@ defmodule OnticWeb.WorkersLive do
       brief: "",
       local: socket.assigns.local,
       machine: socket.assigns.local,
+      auto?: false,
+      sent: nil,
       suggest: nil,
       duplicate: nil,
       account: nil
@@ -1914,6 +2006,7 @@ defmodule OnticWeb.WorkersLive do
             pick={@setup.pick}
             repos={@setup.repos}
             machine={@setup.machine}
+            auto={@setup.auto?}
             machines={if(@peers != [], do: @machines, else: [])}
             suggest={@setup.suggest}
             duplicate={@setup.duplicate}

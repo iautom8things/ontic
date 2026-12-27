@@ -88,7 +88,7 @@ defmodule Ontic.Fleet.SchedulerTest do
     assert Scheduler.stays(%{}) == nil
     assert Scheduler.stays(%{named?: false, branch_here?: false}) == nil
 
-    for key <- ~w(named? sent_here? approved? branch_here? crosses?)a do
+    for key <- ~w(named? sent_here? approved? branch_here? base_unknown? crosses?)a do
       assert Scheduler.stays(%{key => true}) =~ ~r/^(This|It|Its) .+\.$/
     end
   end

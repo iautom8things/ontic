@@ -39,7 +39,10 @@ defmodule OnticWeb.Peer.OperatorController do
   one-worker rule. A start takes `ticket_ref`, or a brief (`mode` prompt,
   `prompt`, `repo`, `project`, `title`, `name`), with `harness`, `model`,
   `profile`, `target` and `anyway` (past the cross-host
-  duplicate check). A Retry that names no pair runs on the pair this
+  duplicate check). With `place` (auto or spread) nobody named this machine, and
+  the answer has an `admission` as an agent's start has
+  (ontic.workers.admission); `start_id` is the asking machine's own id for the
+  start (ontic.workers.start_once). A Retry that names no pair runs on the pair this
   machine's own Retry offers first (`OnticWeb.ThreadLive.Thread.retry/2`),
   never the one that ended, and its answer names it as `pair`. Each
   answers `Ontic.Workers`'s answer, or 422 with its words.
@@ -98,7 +101,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.PrWatcher
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Sessions.Session
-  alias Ontic.Workers.{Tickets, Worker}
+  alias Ontic.Workers.{Admission, Tickets, Worker}
   alias Ontic.Agents
   alias Ontic.Agents.Presence
   alias Ontic.Runtime
@@ -155,11 +158,19 @@ defmodule OnticWeb.Peer.OperatorController do
   @brief ~w(repo project title name)
 
   def start_worker(conn, params) do
+    place = text(params["place"])
+
+    if place in [nil | Admission.places()],
+      do: start_worker(conn, params, place),
+      else: worker_reply(conn, {:error, "This Ontic does not know the place #{place}."})
+  end
+
+  defp start_worker(conn, params, place) do
     caller = operator(conn)
 
     run =
       for(key <- @run, do: {String.to_existing_atom(key), text(params[key])}) ++
-        [anyway: params["anyway"] in [true, "true"]]
+        [anyway: params["anyway"] in [true, "true"], place: place, start_id: start_id(params)]
 
     case {params["mode"], text(params["ticket_ref"]), text(params["prompt"])} do
       {mode, ref, nil} when mode in [nil, "ticket"] and is_binary(ref) ->
@@ -176,6 +187,13 @@ defmodule OnticWeb.Peer.OperatorController do
 
       _other ->
         worker_reply(conn, {:error, "Name a bw ticket or write a brief."})
+    end
+  end
+
+  defp start_id(params) do
+    case Ontic.UUID.cast_text(params["start_id"]) do
+      {:ok, id} -> id
+      _none -> nil
     end
   end
 

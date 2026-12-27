@@ -150,11 +150,8 @@ defmodule Ontic.Fleet.RemoteNotify do
   """
   @spec open(String.t(), map(), Session.t(), keyword()) :: {:new | :again, t()} | nil
   def open(peer, params, %Session{} = session, opts) do
-    hash = :crypto.hash(:sha256, :erlang.term_to_binary(Enum.sort(params)))
-    request = Base.encode16(hash, case: :lower)
+    request = request(params)
     ref = params["ticket_ref"] || "adhoc-" <> binary_part(request, 0, 8)
-
-    since = DateTime.add(DateTime.utc_now(), -@repeat_for, :second)
 
     # Who starts it there again no longer wants the stop that waits.
     Repo.update_all(
@@ -165,21 +162,7 @@ defmodule Ontic.Fleet.RemoteNotify do
       set: [stop_asked_at: nil]
     )
 
-    before =
-      Repo.all(
-        from w in __MODULE__,
-          where: w.peer == ^peer and w.request == ^request,
-          where: w.starter_session_id == ^session.id,
-          # A later round is no repeat, so it does not make the row serve again.
-          where:
-            ^dynamic(
-              [w],
-              (^open() and is_nil(w.notified_at)) or w.answered_at > ^since or
-                w.notified_at > ^since
-            ),
-          order_by: [desc: w.inserted_at]
-      )
-      |> Enum.find(&(not in_flight?(&1) and (opts[:new] || waits?(&1))))
+    before = Enum.find(earlier(peer, request, session), &(opts[:new] || waits?(&1)))
 
     opened =
       cond do
@@ -197,6 +180,38 @@ defmodule Ontic.Fleet.RemoteNotify do
 
     with {_, watch} <- opened, do: Registry.register(Ontic.Runtime.Registry, key(watch), :start)
     opened
+  end
+
+  @doc """
+  Whether `open/4` would let an earlier row serve again for the start `params` on
+  `peer`, so a repeat has to go there and nowhere else. A read: no row changes.
+  """
+  @spec sent?(String.t(), map(), Session.t()) :: boolean()
+  def sent?(peer, params, %Session{} = session),
+    do: earlier(peer, request(params), session) != []
+
+  defp request(params) do
+    hash = :crypto.hash(:sha256, :erlang.term_to_binary(Enum.sort(params)))
+    Base.encode16(hash, case: :lower)
+  end
+
+  defp earlier(peer, request, session) do
+    since = DateTime.add(DateTime.utc_now(), -@repeat_for, :second)
+
+    Repo.all(
+      from w in __MODULE__,
+        where: w.peer == ^peer and w.request == ^request,
+        where: w.starter_session_id == ^session.id,
+        # A later round is no repeat, so it does not make the row serve again.
+        where:
+          ^dynamic(
+            [w],
+            (^open() and is_nil(w.notified_at)) or w.answered_at > ^since or
+              w.notified_at > ^since
+          ),
+        order_by: [desc: w.inserted_at]
+    )
+    |> Enum.reject(&in_flight?/1)
   end
 
   defp waits?(watch), do: watch.answered_at == nil and watch.status != :notified

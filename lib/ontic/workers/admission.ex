@@ -39,8 +39,8 @@ defmodule Ontic.Workers.Admission do
 
   @doc """
   Whether a linked machine's agent may start work here this way: when asked by
-  name, or by itself, which the owner turns on for each machine. Nobody else is
-  asked this.
+  name, or by itself, which the owner turns on for each machine. The owner on a
+  linked machine starts work here by name always, and by itself as its agents do.
   """
   @spec allowed(Ontic.Ledger.actor(), String.t() | nil) :: :ok | {:error, String.t()}
   def allowed({:remote_agent, peer, _agent, _session, _domain}, place) do
@@ -55,6 +55,9 @@ defmodule Ontic.Workers.Admission do
         :ok
     end
   end
+
+  def allowed({:owner, "peer:" <> peer}, place) when place in @by_itself,
+    do: allowed({:remote_agent, peer, nil, nil, nil}, place)
 
   def allowed(_actor, _place), do: :ok
 

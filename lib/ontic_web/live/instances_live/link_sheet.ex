@@ -15,7 +15,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   require Logger
 
   @text ~w(name ssh_target remote_port ssh_key_path)
-  @flags ~w(enabled may_call_here)
+  @flags ~w(enabled may_call_here spillover_here)
   @acts ~w(write ask start)
 
   @impl Phoenix.LiveComponent
@@ -49,6 +49,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
       may_write_here: "write" in form["agents"],
       may_ask_here: "ask" in form["agents"],
       may_start_here: "start" in form["agents"],
+      spillover_here: form["spillover_here"] == "true",
       ssh_target: form["ssh_target"],
       remote_port: form["remote_port"],
       ssh_key_path: form["ssh_key_path"],
@@ -316,6 +317,18 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               in_list
             />
           </.radio_list>
+          <div :if={"start" in @form["agents"]} id="link-spillover" class="grid grid-cols-1">
+            <.input
+              id="link-spillover-here"
+              type="checkbox"
+              name="link[spillover_here]"
+              value={@form["spillover_here"]}
+              label={"Take work from #{@other} by itself"}
+            />
+            <p class="text-meta text-pretty text-graphite">
+              Off, a worker comes here only when someone names this machine. On, {@other} also sends one when it is full or when Auto is picked there, and this machine says no when it is busy.
+            </p>
+          </div>
 
           <div class="grid grid-cols-1">
             <.radio_list id="link-domains" legend={"What #{@other} may see here"}>
