@@ -32,9 +32,8 @@ defmodule OnticWeb.FleetViewsTest do
   end
 
   # A local pending tool hold from the Triage PM.
-  defp local_hold!(s) do
+  defp local_hold!(s, n \\ System.unique_integer([:positive]) + 800_000) do
     session = ToolsHelpers.session!(s.pm)
-    n = System.unique_integer([:positive]) + 800_000
 
     {:ok, {_change, hold}} =
       Ledger.transact({:system, :test}, "A held call", fn _change ->
@@ -103,6 +102,22 @@ defmodule OnticWeb.FleetViewsTest do
     assert has_element?(view, "#peer-sheet[data-peer=annex] #peer-sheet-retry", "Retry annex")
     assert has_element?(view, "#peer-sheet #peer-sheet-diagnose")
     assert duplicate_ids(view) == []
+  end
+
+  @tag spec: "ontic.web.shell.req.alerts"
+  test "an alert opens its own request when another machine has one with the same number",
+       %{conn: conn, s: s} do
+    assert %{ref: "h-8"} = local_hold!(s, 8)
+    cached!(:online)
+    {:ok, view, _html} = live(conn, "/instances")
+
+    view
+    |> element("#alerts")
+    |> render_hook("alerts_load", %{"settings" => %{"on" => true}, "permission" => "granted"})
+
+    assert_push_event(view, "alerts_attention", %{items: items})
+    paths = for %{path: path} <- items, path =~ "h-8", do: path
+    assert Enum.sort(paths) == ["/#object-peer-annex--hold-h-8", "/?item=h-8"]
   end
 
   @tag spec: "ontic.attention.remote_home_actions"
