@@ -7,6 +7,9 @@ defmodule Ontic.Workers.NotifyTest do
   @moduletag :workers
 
   import Ontic.WorkersHelpers
+  import OnticWeb.ConnCase, only: [build_conn: 0]
+  import Phoenix.ConnTest, only: [dispatch: 5, json_response: 2]
+  import Plug.Conn, only: [put_req_header: 3]
 
   alias Ontic.{Repo, Runtime, Tools, ToolsHelpers, Workers}
   alias Ontic.Runtime.Inbox
@@ -94,6 +97,9 @@ defmodule Ontic.Workers.NotifyTest do
   @tag spec: "ontic.workers.notify_starter"
   test "a worker that waits for the agent it asked is not idle yet", %{bearer: bearer, pm: pm} do
     put_env(Ontic.Helpers.Open, tell_after: to_timeout(minute: 30))
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.write_key!("annex", "operator-key")
+    Ontic.FleetStub.write_key!("annex", "work-key", :agent_work)
     id = launched!(bearer, "bw-3m8", %{"notify" => true})
     assert eventually(fn -> length(notices(pm)) == 1 end)
 
@@ -109,6 +115,10 @@ defmodule Ontic.Workers.NotifyTest do
     assert Workers.notify_starter("bw-3m8", {:idle, id, 2}) == :skipped
     assert length(notices(pm)) == 1
 
+    # A linked machine takes idle as the end, so it reads that this one still runs.
+    assert [%{state: "idle"}] = Workers.status("bw-3m8")
+    assert remote_states("bw-3m8") == {"running", "running"}
+
     # Past the set time the starter reads what the worker waits for.
     put_env(Ontic.Helpers.Open, tell_after: 0)
     :ok = Workers.notify_waiting()
@@ -119,6 +129,26 @@ defmodule Ontic.Workers.NotifyTest do
     :ok = Runtime.answer_waiting(asked, "req-1", :allow)
     assert eventually(fn -> length(notices(pm)) == 3 end)
     assert List.last(notices(pm)).text =~ "finished its turn and is idle."
+    assert eventually(fn -> remote_states("bw-3m8") == {"idle", "idle"} end)
+  end
+
+  # What a linked machine reads of a worker: in the snapshot and when it asks.
+  defp remote_states(ref) do
+    read = fn key, path ->
+      build_conn()
+      |> put_req_header("x-ontic-peer", "annex")
+      |> put_req_header("authorization", "Bearer #{key}")
+      |> dispatch(OnticWeb.AgentEndpoint, :get, path, %{})
+      |> json_response(200)
+      |> Map.fetch!("workers")
+    end
+
+    listed = read.("operator-key", "/peer/v1/snapshot")
+
+    [asked] =
+      read.("work-key", "/peer/v1/agent/workers/status?ticket_ref=#{ref}")
+
+    {Enum.find(listed, &(&1["ref"] == ref))["state"], asked["state"]}
   end
 
   @tag spec: "ontic.workers.notify_starter"

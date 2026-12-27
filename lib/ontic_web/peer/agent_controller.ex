@@ -49,6 +49,7 @@ defmodule OnticWeb.Peer.AgentController do
   """
   use OnticWeb, :controller
 
+  alias Ontic.Fleet.Outbox
   alias Ontic.ThreadGroups.Open
   alias Ontic.Tools.Conversations
   alias Ontic.Workers
@@ -82,8 +83,14 @@ defmodule OnticWeb.Peer.AgentController do
         work_only: domain(conn) == :work
       )
 
-    json(conn, %{workers: workers})
+    json(conn, %{workers: Enum.map(workers, &busy/1)})
   end
+
+  # A caller reads idle as the end, so a worker that waits for what it started runs.
+  defp busy(%{state: "idle", ticket: ref} = worker),
+    do: if(Workers.still_working?(ref), do: %{worker | state: "running"}, else: worker)
+
+  defp busy(worker), do: worker
 
   def stop(conn, params) do
     with {:ok, ref} <- visible(conn, params) do
@@ -144,11 +151,12 @@ defmodule OnticWeb.Peer.AgentController do
       via: params["via"],
       sender_session_id: params["sender_session_id"],
       sender_name: params["sender_name"],
-      personal_sender_name: params["personal_sender_name"],
-      project_approved: params["project_approved"]
+      personal_sender_name: params["personal_sender_name"]
     }
 
-    case Ontic.Messages.receive_remote(message) do
+    refusal = if message.domain == :personal, do: Outbox.refuses_personal(message.instance)
+
+    case if(refusal, do: {:error, refusal}, else: Ontic.Messages.receive_remote(message)) do
       {:ok, answer} ->
         json(conn, answer)
 

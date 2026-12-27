@@ -455,7 +455,7 @@ defmodule OnticWeb.Peer.ReadController do
       "ticket_id" => worker.ticket_id || view.id,
       "board_key" => keys[worker.ticket_key_id],
       "title" => worker.title,
-      "state" => to_string(view.state),
+      "state" => worker_state(view),
       "stage" => worker.stage && to_string(worker.stage),
       "last_action" => last_action(view.last),
       "project" => view.project && view.project.slug,
@@ -465,6 +465,12 @@ defmodule OnticWeb.Peer.ReadController do
       "at" => worker.stopped_at || worker.merged_at || worker.started_at || worker.inserted_at
     }
   end
+
+  # The reader takes idle as the end, so a worker that waits for what it started runs.
+  defp worker_state(%{state: :idle, worker: worker}),
+    do: if(Workers.still_working?(worker), do: "running", else: "idle")
+
+  defp worker_state(view), do: to_string(view.state)
 
   defp last_action({verb, object, _at}), do: String.trim("#{verb} #{object}")
   defp last_action(_none), do: nil

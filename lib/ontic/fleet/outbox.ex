@@ -216,9 +216,9 @@ defmodule Ontic.Fleet.Outbox do
 
   @doc """
   Marks a queued row delivered to `session_id`, named `target_name` there,
-  and clears its body. A row no longer queued stays as it was.
+  and clears its body. A row no longer queued stays as it was, and answers false.
   """
-  @spec delivered!(t(), String.t() | nil, String.t() | nil) :: :ok
+  @spec delivered!(t(), String.t() | nil, String.t() | nil) :: boolean()
   def delivered!(%__MODULE__{id: id}, session_id, target_name) do
     now = DateTime.utc_now()
 
@@ -227,7 +227,10 @@ defmodule Ontic.Fleet.Outbox do
         if(uuid(session_id), do: [target_session_id: uuid(session_id)], else: []) ++
         if(is_binary(target_name), do: [target_name: String.slice(target_name, 0, 200)], else: [])
 
-    queued_update(id, set)
+    {count, _} =
+      Repo.update_all(from(o in __MODULE__, where: o.id == ^id and o.status == :queued), set: set)
+
+    count == 1
   end
 
   @doc """
@@ -421,7 +424,7 @@ defmodule Ontic.Fleet.Outbox do
     Inbox.shown_name(agent && agent.name)
   end
 
-  # Only a personal channel can carry the owner's per-message approval.
+  # Only a receiver on an older release still asks for the owner's approval.
   defp approved?(row) do
     Repo.exists?(
       from h in Ontic.Holds.Hold,
@@ -462,18 +465,21 @@ defmodule Ontic.Fleet.Outbox do
   @doc """
   Pushes the rows due for the peer `name` with the agent key of each
   row's domain (`AgentRpc.deliver_message/4`). Only that peer's
-  `Ontic.Fleet.Peer` calls it. Answers when the next row is due, or nil.
+  `Ontic.Fleet.Peer` calls it. Answers when the next row is due, or nil. Nil
+  also when this machine cannot push to `name`, which then pulls its rows.
   """
   @spec push(String.t()) :: DateTime.t() | nil
   def push(name) do
     expire_and_notify!()
 
     case AgentRpc.peer(name) do
-      {:ok, peer} -> Enum.each(due(name), &push_one(peer, &1))
-      {:error, _why} -> :ok
-    end
+      {:ok, peer} ->
+        Enum.each(due(name), &push_one(peer, &1))
+        next_attempt_at(name)
 
-    next_attempt_at(name)
+      {:error, _why} ->
+        nil
+    end
   end
 
   # A peer that serves only the other domain holds every recipient there,
@@ -588,6 +594,24 @@ defmodule Ontic.Fleet.Outbox do
   defp decode(body) when is_binary(body), do: Jason.decode(body)
   defp decode(body) when is_map(body), do: {:ok, body}
 
+  @doc """
+  Why a personal message that the machine `name` pushes here is refused, or nil:
+  peers.json lists that machine without personal. One that is not listed passes.
+  """
+  @spec refuses_personal(String.t()) :: String.t() | nil
+  def refuses_personal(name) do
+    with {:ok, %{peers: peers}} <- Ontic.Instances.read_peers(),
+         %{allowed_domains: allowed} <- Enum.find(peers, &(&1.name == name)),
+         false <- :personal in allowed do
+      takes_none(name, :personal)
+    else
+      _ -> nil
+    end
+  end
+
+  defp takes_none(name, domain),
+    do: "This machine takes no #{domain || "unnamed"} messages from #{name}."
+
   # What the peer's message did here, as the receipt it reads back.
   defp receive_one(name, allowed, %{"message_id" => id} = message) when is_binary(id) do
     domain =
@@ -608,11 +632,10 @@ defmodule Ontic.Fleet.Outbox do
           via: message["via"],
           sender_session_id: message["sender_session_id"],
           sender_name: message["sender_name"],
-          personal_sender_name: message["personal_sender_name"],
-          project_approved: message["project_approved"]
+          personal_sender_name: message["personal_sender_name"]
         })
       else
-        {:error, "This machine takes no #{domain || "unnamed"} messages from #{name}."}
+        {:error, takes_none(name, domain)}
       end
 
     case result do

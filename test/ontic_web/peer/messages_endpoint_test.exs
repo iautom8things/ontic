@@ -235,6 +235,47 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
              |> json_response(422)
   end
 
+  @tag spec: "ontic.domains.req.remote_message_notice"
+  test "a machine listed here without personal delivers nothing under its personal key", %{s: s} do
+    %{agent: agent} = Ontic.RuntimeCase.env_pm!()
+    env = ToolsHelpers.session!(agent, status: :running)
+    pm = ToolsHelpers.session!(s.pm, status: :running)
+    path = Ontic.Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+
+    list = fn domains ->
+      entry = %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => domains}
+      File.write!(path, Jason.encode!([entry]))
+      File.chmod!(path, 0o600)
+    end
+
+    deliver = fn key, to, status ->
+      call(:post, "/peer/v1/agent/messages/deliver", key, message(%{"to" => to}))
+      |> json_response(status)
+    end
+
+    list.(["work"])
+
+    assert %{"error" => "This machine takes no personal messages from annex."} =
+             deliver.("personal-key", env.id, 422)
+
+    list.(["personal"])
+    deliver.("work-key", pm.id, 200)
+
+    for domains <- [["work"], ["work", "personal"]] do
+      list.(domains)
+
+      assert %{
+               "error" => "a personal project is in the personal domain.",
+               "target_name" => "a personal project"
+             } = deliver.("work-key", env.id, 409)
+    end
+
+    assert inbox(env.id) == []
+    deliver.("personal-key", env.id, 200)
+    assert [%Inbox.Row{by: :peer}] = inbox(env.id)
+  end
+
   @tag spec: "ontic.tools.remote_messages"
   test "deliver takes only agent keys, and the outbox only the operator key" do
     assert call(:post, "/peer/v1/agent/messages/deliver", "operator-key", message(%{}))

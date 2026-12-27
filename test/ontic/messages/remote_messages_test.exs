@@ -1,3 +1,5 @@
+Code.require_file("../workers/helpers.exs", __DIR__)
+
 defmodule Ontic.Messages.RemoteMessagesTest do
   # Messages between agents on two of the owner's machines: this one is
   # "homebox", the other "annex". The Triage PM runs work and the chief of
@@ -608,8 +610,9 @@ defmodule Ontic.Messages.RemoteMessagesTest do
   end
 
   @tag spec: "ontic.domains.req.remote_message_notice"
-  test "a work key cannot reach a shared project, and a message goes again under the personal one",
-       %{seeded: s} do
+  test "a personal key's message reaches a personal project, and a work key's never does", %{
+    seeded: s
+  } do
     %{agent: agent} = env_pm!()
     receiver = start!(agent, profile: "work")
     await_event(receiver, {:session_started, _})
@@ -619,24 +622,151 @@ defmodule Ontic.Messages.RemoteMessagesTest do
                Messages.receive_remote(remote(%{to: to, project_approved: true}))
     end
 
-    assert {:cross_domain, :personal, _} =
-             Messages.receive_remote(remote(%{to: receiver, domain: :personal}))
-
     refute Repo.get_by(Inbox.Row, session_id: receiver, by: :peer)
 
     assert {:ok, %{session_id: ^receiver}} =
-             Messages.receive_remote(
-               remote(%{to: receiver, domain: :personal, project_approved: true})
-             )
+             Messages.receive_remote(remote(%{to: receiver, domain: :personal}))
 
+    # Holding only the work key, this machine never sends it another way.
+    peers!(["work"])
     sender = caller(s.pm)
+    refuse_as_personal!()
     assert {:ok, _} = Messages.send(sender, "annex/shared", "Check", "messages.send")
-    [row] = outbox(sender.session.id)
+    Outbox.push("annex")
+    assert_received {:deliver, %{key: ["Bearer work-key"]}}
+    refute_received {:deliver, _}
 
-    assert :again =
-             Messages.remote_cross_domain(row, :personal, "a personal project", [:work, :personal])
+    assert [%Outbox{status: :failed, body: nil, last_error: why}] = outbox(sender.session.id)
 
-    assert %{sender_domain: :personal, status: :queued} = Repo.reload!(row)
-    assert :failed = Messages.remote_cross_domain(row, :personal, nil, [:work])
+    assert why ==
+             "a personal project on annex is in the personal domain, which this machine does not share with annex."
+  end
+
+  # An annex on an older release: it refuses a personal project under either key.
+  defp refuse_as_personal! do
+    serve(fn conn, _request ->
+      conn
+      |> Plug.Conn.put_status(409)
+      |> Req.Test.json(%{"domain" => "personal", "target_name" => "a personal project"})
+    end)
+  end
+
+  @tag spec: "ontic.domains.req.remote_message_notice"
+  test "a work session's message goes again under the personal key and leaves one ledger line", %{
+    seeded: s
+  } do
+    sender = caller(s.pm)
+
+    serve(fn conn, request ->
+      if request.key == ["Bearer work-key"],
+        do:
+          conn
+          |> Plug.Conn.put_status(409)
+          |> Req.Test.json(%{"domain" => "personal", "target_name" => "a personal project"}),
+        else:
+          Req.Test.json(conn, %{
+            "session_id" => Ecto.UUID.generate(),
+            "target_name" => "Private notes"
+          })
+    end)
+
+    {:ok, _} = Messages.send(sender, "annex/shared", "Check", "messages.send")
+    Outbox.push("annex")
+    assert_received {:deliver, %{key: ["Bearer work-key"]}}
+    assert_received {:deliver, %{key: ["Bearer personal-key"]}}
+    assert [%Outbox{status: :delivered} = row] = outbox(sender.session.id)
+    refute inspect(row) =~ "Private notes"
+    :ok = Messages.remote_delivered(row, row.target_session_id, "Private notes")
+
+    assert ["Cross-domain messages.send (work -> personal) to shared on annex"] =
+             crossings(sender.session.id)
+
+    # One that stays in its domain leaves none.
+    home = caller(s.chief)
+    {:ok, _} = Messages.send(home, "annex/shared", "Check", "messages.send")
+    Outbox.push("annex")
+    assert [%Outbox{status: :delivered, target_name: "Private notes"}] = outbox(home.session.id)
+    assert crossings(home.session.id) == []
+  end
+
+  defp crossings(id) do
+    Repo.all(
+      from c in Ontic.Ledger.Change,
+        where: c.session_id == ^id and like(c.reason, "Cross-domain%"),
+        select: c.reason
+    )
+  end
+
+  @tag spec: "ontic.domains.req.remote_message_notice"
+  test "an older machine that refuses the personal key too is asked once and the sender told once",
+       %{seeded: s, log: log} do
+    id = start_chat(s.chief)
+    sender = Session |> Repo.get!(id) |> Context.for_session()
+    refuse_as_personal!()
+
+    {:ok, _} = Messages.send(sender, "annex/shared", "Check", "messages.send")
+    assert Outbox.push("annex") == nil
+    assert Outbox.push("annex") == nil
+    assert_received {:deliver, %{key: ["Bearer personal-key"]}}
+    refute_received {:deliver, _}
+    assert [%Outbox{status: :failed, body: nil}] = outbox(id)
+
+    # The same answer to a message that the other machine pulled.
+    {:ok, %{message_id: pulled}} =
+      Messages.send(sender, "annex/shared", "Again", "messages.send")
+
+    receipt = %{"message_id" => pulled, "status" => "cross_domain", "domain" => "personal"}
+    :ok = Outbox.ack!("annex", [receipt])
+    :ok = Outbox.ack!("annex", [receipt])
+    assert Outbox.pending_for("annex") == []
+
+    told = fn ->
+      Enum.count(prompts(log, id), &(&1["text"] =~ "annex refused it as a personal message too"))
+    end
+
+    assert eventually(fn -> told.() == 2 end)
+  end
+
+  @tag spec: "ontic.domains.req.remote_message_notice"
+  test "an ended personal worker is missing to a work key and wakes for a personal one", %{
+    seeded: s
+  } do
+    %{project: project} = env_pm!()
+
+    for {ref, fields} <- [
+          {"in-project", %{project_id: project.id}},
+          {"in-repo", %{domain: :personal}}
+        ] do
+      session =
+        ToolsHelpers.session!(s.pm,
+          kind: :worker,
+          ticket_ref: ref,
+          project_id: fields[:project_id],
+          status: :ended,
+          end_reason: :finished,
+          domain: :work
+        )
+
+      Ontic.WorkersHelpers.insert_worker!(
+        Map.merge(
+          %{
+            ticket_ref: ref,
+            session_id: session.id,
+            status: :started,
+            mode: :prompt,
+            repo: "home/repo"
+          },
+          fields
+        )
+      )
+
+      said = "#{ref} has no worker."
+      assert {:error, ^said} = Messages.receive_remote(remote(%{to: ref}))
+      assert Repo.all(from r in Inbox.Row, where: r.session_id == ^session.id) == []
+
+      # The personal key gets past the domain check. This worker has nothing to resume.
+      assert {:error, why} = Messages.receive_remote(remote(%{to: ref, domain: :personal}))
+      assert why =~ "#{ref}'s worker could not resume"
+    end
   end
 end

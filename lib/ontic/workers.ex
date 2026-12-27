@@ -1993,6 +1993,17 @@ defmodule Ontic.Workers do
 
   defp send_notice(worker, event), do: deliver_notice(worker, event)
 
+  @doc """
+  Whether an idle worker has more to do: something it started is still open
+  (`Ontic.Helpers.Open`), or a message waits for it.
+  """
+  @spec still_working?(Worker.t() | String.t()) :: boolean()
+  def still_working?(%Worker{session_id: id} = worker) when is_binary(id),
+    do: Inbox.waiting(id) != [] or still_open(worker, id) != []
+
+  def still_working?(ref) when is_binary(ref), do: ref |> get() |> still_working?()
+  def still_working?(_worker), do: false
+
   defp still_open(worker, id), do: Ontic.Helpers.Open.list(Enum.uniq([id | worker.session_ids]))
 
   # Drop stale idle notices when the worker has already stopped, been replaced,
