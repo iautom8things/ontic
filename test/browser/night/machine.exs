@@ -6,7 +6,8 @@
 # disk, read by the real reader. Live threads run test/browser/night/agent. It prints READY,
 # then takes one JSON command per line: {"hold": TITLE, "command": TEXT},
 # {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them),
-# {"withdraw": TITLE, "hold": REF} or {"holds": true}, and answers each with a JSON line.
+# {"withdraw": TITLE, "hold": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
+# {"say": TITLE, "text": TEXT}, and answers each with a JSON line.
 [dir, name, port, agent_port, other, other_port] = System.argv()
 [port, agent_port, other_port] = Enum.map([port, agent_port, other_port], &String.to_integer/1)
 root = Path.join(dir, name)
@@ -118,7 +119,12 @@ merge.(OnticWeb.Endpoint,
 merge.(OnticWeb.AgentEndpoint, http: [ip: {127, 0, 0, 1}, port: agent_port], server: true)
 
 File.mkdir_p!(Path.join(dirs.config, "peers"))
-File.write!(Path.join([dirs.config, "peers", other <> ".key"]), "night-check-pair")
+
+# Both installs hold the same keys: one for the owner's pages and one for agents in each domain.
+for scope <- ["", ".agent_work", ".agent_personal"] do
+  path = Path.join([dirs.config, "peers", other <> scope <> ".key"])
+  File.write!(path, "night-check-pair" <> scope)
+end
 
 File.write!(
   Path.join(dirs.config, "peers.json"),
@@ -308,6 +314,13 @@ defmodule Ontic.Night.Seed do
     thread
   end
 
+  # Runs an agent on the fake harness that can answer another agent.
+  def answers!(slug) do
+    agent = Agents.get(slug)
+    attrs = %{harness: :codex, model: Ontic.Harness.Models.default_model(:codex)}
+    {:ok, _} = Agents.update(:owner, agent, attrs, agent.version)
+  end
+
   def crash!(thread) do
     ended = [status: :ended, end_reason: :crashed, ended_at: DateTime.utc_now()]
     Repo.update_all(from(s in Session, where: s.thread_id == ^thread.id), set: ended)
@@ -342,6 +355,21 @@ defmodule Ontic.Night.Seed do
 
   def run(%{"holds" => true}),
     do: %{holds: Map.new(Repo.all(from h in Holds.Hold, select: {h.ref, h.status}))}
+
+  # Where a message to the lead of a project goes, as another machine names it. A
+  # thread it names leads the project from then on.
+  def run(%{"lead" => slug} = ask) do
+    if title = ask["thread"],
+      do: :ok = Projects.Lead.lead_with(Repo.get_by!(Threads.Thread, title: title))
+
+    %{target: {kind, id}} = Projects.Lead.chat(Projects.get_by_slug(slug, as: :owner))
+    %{kind: kind, to: id}
+  end
+
+  def run(%{"say" => title, "text" => text}) do
+    :ok = Runtime.send_message(asker(title).session_id, Ecto.UUID.generate(), text)
+    %{}
+  end
 
   def run(%{"sessions" => true}), do: %{sessions: Repo.aggregate(Session, :count)}
 
@@ -428,6 +456,7 @@ if name == "laptop" do
 
   {:ok, _} = Ontic.Runtime.start_session(Ontic.Agents.get(garden.lead_agent_id), kind: :chat)
 else
+  for slug <- ["payments-api-pm", "triage-pm", "chief-of-staff"], do: Seed.answers!(slug)
   Seed.live!(garden, "Garden lead", "Plan the beds for spring.")
 
   fact = Seed.fact!(payments, "Import plan", "daily before the bank opens")

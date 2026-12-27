@@ -611,7 +611,8 @@ defmodule Ontic.Messages.RemoteMessagesTest do
 
   @tag spec: "ontic.domains.req.remote_message_notice"
   test "a personal key's message reaches a personal project, and a work key's never does", %{
-    seeded: s
+    seeded: s,
+    log: log
   } do
     %{agent: agent} = env_pm!()
     receiver = start!(agent, profile: "work")
@@ -627,9 +628,11 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     assert {:ok, %{session_id: ^receiver}} =
              Messages.receive_remote(remote(%{to: receiver, domain: :personal}))
 
-    # Holding only the work key, this machine never sends it another way.
+    # Holding only the work key, this machine never sends it another way, and says so
+    # with the name the sender typed.
     peers!(["work"])
-    sender = caller(s.pm)
+    id = start_chat(s.pm)
+    sender = Session |> Repo.get!(id) |> Context.for_session()
     refuse_as_personal!()
     assert {:ok, _} = Messages.send(sender, "annex/shared", "Check", "messages.send")
     Outbox.push("annex")
@@ -639,7 +642,10 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     assert [%Outbox{status: :failed, body: nil, last_error: why}] = outbox(sender.session.id)
 
     assert why ==
-             "a personal project on annex is in the personal domain, which this machine does not share with annex."
+             "shared on annex is in the personal domain, which this machine does not share with annex."
+
+    assert eventually(fn -> Enum.any?(prompts(log, id), &(&1["text"] =~ why)) end)
+    refute Enum.any?(prompts(log, id), &(&1["text"] =~ "a personal project"))
   end
 
   # An annex on an older release: it refuses a personal project under either key.

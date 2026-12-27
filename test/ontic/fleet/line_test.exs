@@ -188,7 +188,7 @@ defmodule Ontic.Fleet.LineTest do
     ctx = s.pm |> ToolsHelpers.session!(domain: :work) |> Context.for_session()
     entry!(%{"enabled" => false})
     assert {:error, why} = Messages.send(ctx, "annex/env-pm", "Hello", "messages.send")
-    assert why =~ "annex is disabled"
+    assert why =~ "connection to annex is switched off"
     assert {:error, _} = AgentRpc.peer("annex")
 
     connects!()

@@ -434,7 +434,7 @@ defmodule Ontic.Messages do
         {:error, "Ontic could not read a valid peers.json. Check the file and try again."}
 
       {:disabled, []} ->
-        {:error, "#{attrs.target_instance} is disabled or has an invalid entry in peers.json."}
+        {:error, closed(attrs.target_instance)}
 
       {mode, [domain]}
       when mode in [:configured, :operator_only] and domain != attrs.sender_domain ->
@@ -442,6 +442,29 @@ defmodule Ontic.Messages do
 
       _ ->
         Outbox.enqueue(attrs)
+    end
+  end
+
+  # Why no message goes to `instance`, and what the sender can ask for.
+  defp closed(instance) do
+    owner = Ontic.Identity.display_name()
+
+    # A second entry with the name is refused too, and the first one counts.
+    why =
+      with {:ok, %{peers: peers, refused: refused}} <- Ontic.Instances.read_peers(),
+           false <- Enum.any?(peers, &(&1.name == instance)),
+           {_name, why} <- List.keyfind(refused, instance, 0) do
+        why
+      else
+        _switched_off -> nil
+      end
+
+    case why do
+      why when is_binary(why) ->
+        "The entry for #{instance} in this machine's peers.json #{why}, so the message was not sent. Ask #{owner} to correct the entry, then send it again."
+
+      nil ->
+        "This machine's connection to #{instance} is switched off, so the message was not sent. Ask #{owner} to switch it on under Machines, then send it again."
     end
   end
 
@@ -717,18 +740,20 @@ defmodule Ontic.Messages do
   @doc """
   The other machine says an outbox row's recipient sits in `domain`, not
   the row's. When that machine takes no `domain` messages from here
-  (`allowed`), it fails. When the row already came under `domain`, sending it again
+  (`allowed`), it fails and wakes the sender with the name the sender typed,
+  never the one the other machine gave. When the row already came under `domain`, sending it again
   changes nothing: it fails once and wakes the sender. An older release answers so
   for a personal project. Else the row goes again under `domain` now (`:again`).
   """
   @spec remote_cross_domain(Outbox.t(), :work | :personal, String.t() | nil, [atom()]) ::
           :again | :failed
-  def remote_cross_domain(row, domain, target_name, allowed) do
+  def remote_cross_domain(row, domain, _target_name, allowed) do
     cond do
       domain not in allowed ->
         Outbox.failed!(
           row,
-          "#{target_name || row.target_ref} on #{row.target_instance} is in the #{domain} domain, which this machine does not share with #{row.target_instance}."
+          "#{remote_label(row)} is in the #{domain} domain, which this machine does not share with #{row.target_instance}.",
+          notify: true
         )
 
         :failed

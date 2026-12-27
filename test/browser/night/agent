@@ -2,14 +2,19 @@
 """The fake harness, with an answer that streams like an agent's. No model call.
 
 A message with "until I say stop" keeps its turn running. Every other one gets
-a short answer. Directives ("!approval Bash") work as in the fake harness.
+a short answer. Directives ("!approval Bash") work as in the fake harness, and
+"!ontic NAME JSON" calls one of Ontic's own tools. A message with "Reply with: TEXT"
+gets TEXT back through messages_reply, as an agent answers another one.
 """
 import importlib.machinery
 import importlib.util
+import json
 import os
+import re
 import sys
 import threading
 import time
+import urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SOURCE = os.path.join(HERE, "../../support/fake_harness/fake_harness")
@@ -32,8 +37,24 @@ def out(event):
 fake_harness.out = out
 
 
+def ontic(name, arguments):
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}
+    key = os.environ["ONTIC_MCP_TOKEN"]
+    request = urllib.request.Request(
+        os.environ["ONTIC_MCP_URL"], json.dumps(call).encode(),
+        {"Authorization": "Bearer " + key,
+         "content-type": "application/json", "accept": "application/json, text/event-stream"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.dumps(json.load(response))
+
+
 class Agent(fake_harness.Fake):
     stop = threading.Event()
+
+    def d_ontic(self, arg):
+        name, _, arguments = arg.partition(" ")
+        self.d_reply(ontic(name, json.loads(arguments)))
 
     def handle(self, cmd):
         text = cmd.get("text", "")
@@ -47,9 +68,12 @@ class Agent(fake_harness.Fake):
         self.running = True
         self.stop = threading.Event()
         out({"event": "turn_started", "turn": self.turn})
-        threading.Thread(target=self.answer, args=(self.stop,), daemon=True).start()
+        threading.Thread(target=self.answer, args=(self.stop, text), daemon=True).start()
 
-    def answer(self, stop):
+    def answer(self, stop, text):
+        asked = re.search(r"Reply with: (.+)", text)
+        if asked:
+            ontic("messages_reply", {"text": asked.group(1)})
         self.message += 1
         message = "night-%s-%d" % (self.run_id, self.message)
         for word in ANSWER.split(" "):
