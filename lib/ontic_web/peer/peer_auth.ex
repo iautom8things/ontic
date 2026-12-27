@@ -13,8 +13,9 @@ defmodule OnticWeb.Peer.PeerAuth do
   not). A missing or wrong name or key, the ops key and the browser
   cookie get 401; a key whose scope the route does not take gets 403.
   A machine this one calls but that never calls back
-  (`Ontic.Instances.may_call_here?/1`) gets the wrong key's 401 for every
-  scope, even with the right key. The personal agent key of a machine that is listed
+  (`Ontic.Instances.may_call_here?/1`) gets the wrong key's 401 for the operator
+  scope, even with the right key, and one whose agents may do nothing here gets it for
+  theirs. What they may do is `OnticWeb.Peer.AgentMay`'s. The personal agent key of a machine that is listed
   without personal gets 422 in words. Every key file is read on each request, so a
   rotated key works at once.
 
@@ -108,9 +109,11 @@ defmodule OnticWeb.Peer.PeerAuth do
           do: scope
 
     may_call? = Ontic.Instances.may_call_here?(name)
+    may_act? = Ontic.Instances.agents_may_act_here?(name)
 
     case matches do
-      [scope | _] when may_call? -> {:ok, scope}
+      [:operator | _] when may_call? -> {:ok, :operator}
+      [scope | _] when scope in [:agent_work, :agent_personal] and may_act? -> {:ok, scope}
       _none_or_refused -> {:error, "wrong peer key"}
     end
   end

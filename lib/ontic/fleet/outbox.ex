@@ -514,10 +514,12 @@ defmodule Ontic.Fleet.Outbox do
     end
   end
 
-  # The words that wake the sender. A peer that may not call here writes none
+  # The words that wake the sender. A peer that may not write here writes none
   # of them, and the Machines page keeps its reason for the owner.
-  defp refusal(%{may_call_here: false, name: name}), do: "#{name} refused it."
-  defp refusal(_peer), do: true
+  defp refusal(%{name: name}), do: refusal(name)
+
+  defp refusal(name),
+    do: Ontic.Instances.may_write_here?(name) or "#{name} refused it."
 
   defp cross_domain(peer, row, domain, target_name, again?) do
     if Messages.remote_cross_domain(row, domain, target_name, peer.allowed_domains) == :again and
@@ -544,12 +546,12 @@ defmodule Ontic.Fleet.Outbox do
   Pulls what the peer `name` holds for this machine through `req`, the
   peer process's own channel with its operator key, delivers each here
   (`Ontic.Messages.receive_remote/1`) and acknowledges the results. Pulls
-  again while a full batch came back. Asks nothing of a peer that may not
-  call this machine (`Ontic.Instances.may_call_here?/1`).
+  again while a full batch came back. Asks nothing of a peer whose agents may
+  not write here (`Ontic.Instances.may_write_here?/1`).
   """
   @spec pull(String.t(), Req.Request.t()) :: :ok | {:error, String.t()}
   def pull(name, req) do
-    if Ontic.Instances.may_call_here?(name), do: pull_all(name, req), else: :ok
+    if Ontic.Instances.may_write_here?(name), do: pull_all(name, req), else: :ok
   end
 
   defp pull_all(name, req) do
@@ -772,7 +774,7 @@ defmodule Ontic.Fleet.Outbox do
   end
 
   defp apply_receipt(row, %{"status" => "failed", "error" => why}) when is_binary(why),
-    do: failed!(row, String.slice(why, 0, 500), notify: true)
+    do: failed!(row, String.slice(why, 0, 500), notify: refusal(row.target_instance))
 
   defp apply_receipt(row, %{"error" => why}) when is_binary(why),
     do: retry!(row, String.slice(why, 0, 500))

@@ -508,7 +508,7 @@ defmodule Ontic.Messages do
              message_id,
              domain,
              caller,
-             &same_domain(domain, &1)
+             &may_reach(from.instance, domain, &1)
            ) do
       check_remote_loop(answer.to, from)
 
@@ -599,6 +599,20 @@ defmodule Ontic.Messages do
     agent_id = if thread, do: thread.agent_id, else: row.agent_id
     {:start, Agents.get(agent_id), row.thread_id}
   end
+
+  defp may_reach(instance, domain, target) do
+    with :ok <- same_domain(domain, target), do: may_wake(instance, target)
+  end
+
+  # A message that wakes an ended worker sets it to work again, so it needs what a start
+  # needs, unless that machine started it itself. A chat may be woken.
+  defp may_wake(instance, %Session{kind: :worker, status: :ended, ticket_ref: ref}) do
+    if Ontic.Instances.may_start_here?(instance) or Workers.started_from?(ref, instance),
+      do: :ok,
+      else: {:error, Ontic.Instances.refusal(instance, :wake)}
+  end
+
+  defp may_wake(_instance, _target), do: :ok
 
   defp same_domain(domain, target) do
     if personal_project(target) != nil or personal_worker?(target) do

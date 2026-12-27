@@ -29,6 +29,7 @@ defmodule OnticWeb.AgentRouter do
 
   pipeline :peer_agent do
     plug OnticWeb.Peer.PeerAuth, allow: [:agent_work, :agent_personal]
+    plug OnticWeb.Peer.AgentMay
   end
 
   pipeline :mcp do

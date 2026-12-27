@@ -60,6 +60,9 @@ defmodule OnticWeb.InstancesLinkTest do
                "ssh_target" => "me@annex",
                "enabled" => true,
                "may_call_here" => true,
+               "may_write_here" => true,
+               "may_ask_here" => true,
+               "may_start_here" => true,
                "allowed_domains" => ["work", "personal"]
              }
            ] = entries()
@@ -102,12 +105,17 @@ defmodule OnticWeb.InstancesLinkTest do
 
     view
     |> form("#link-form", link: %{name: renamed, may_call_here: "false"})
-    |> render_submit()
+    |> render_change(%{"_target" => ["link", "may_call_here"]})
 
+    view |> form("#link-form") |> render_submit()
     refute has_element?(view, "#link-sheet")
 
-    assert [%{"name" => ^renamed, "note" => "attic", "may_call_here" => false}, _sparebox] =
+    assert [%{"name" => ^renamed, "note" => "attic", "may_call_here" => false} = entry, _sparebox] =
              entries()
+
+    # Turning the machine away turned its agents away too.
+    assert %{"may_write_here" => false, "may_ask_here" => false, "may_start_here" => false} =
+             entry
 
     assert File.read!(Peer.key_path(renamed)) == "old-key"
     refute File.exists?(Peer.key_path(name))
@@ -127,6 +135,75 @@ defmodule OnticWeb.InstancesLinkTest do
     assert has_element?(view, "#peer-instance-#{renamed}")
   end
 
+  @tag spec: "ontic.platform.peer_links"
+  test "what its agents may do is picked one by one, and follows the whole link when that turns",
+       %{conn: conn, name: name} do
+    File.mkdir_p!(Path.dirname(Peer.key_path(name)))
+    File.write!(Peer.key_path(name), "old-key")
+    entry = %{name: name, enabled: false, may_call_here: false, allowed_domains: ["work"]}
+    File.write!(Instances.peers_path(), Jason.encode!([Map.put(entry, :spillover_here, true)]))
+    {:ok, _fleet} = Instances.load_peers()
+
+    view = open(conn, ~p"/instances?item=#{name}")
+    assert has_element?(view, "#peer-sheet-one-way")
+    refute has_element?(view, "#peer-sheet-agents")
+    view |> element("#peer-sheet-link") |> render_click()
+
+    for act <- ~w(write ask start),
+        do: refute(has_element?(view, "#link-agents-#{act} [checked]"))
+
+    turn = fn on ->
+      view
+      |> form("#link-form", link: %{may_call_here: on})
+      |> render_change(%{"_target" => ["link", "may_call_here"]})
+    end
+
+    turn.("true")
+
+    for act <- ~w(write ask start),
+        do: assert(has_element?(view, "#link-agents-#{act} [checked]"))
+
+    turn.("false")
+
+    for act <- ~w(write ask start),
+        do: refute(has_element?(view, "#link-agents-#{act} [checked]"))
+
+    # Save is tapped before the page has taken the ticks away.
+    turn.("true")
+    turn.("false")
+
+    render_submit(element(view, "#link-form"), %{
+      "link" => %{"agents" => ["write", "ask", "start"]}
+    })
+
+    assert [%{"may_write_here" => false, "may_ask_here" => false, "may_start_here" => false}] =
+             entries()
+
+    view |> element("#peer-instance-#{name}") |> render_click()
+    view |> element("#peer-sheet-link") |> render_click()
+    view |> form("#link-form", link: %{agents: ["write", "ask"]}) |> render_change()
+    view |> form("#link-form") |> render_submit()
+
+    assert [
+             %{
+               "may_call_here" => false,
+               "may_write_here" => true,
+               "may_ask_here" => true,
+               "may_start_here" => false,
+               "spillover_here" => true
+             }
+           ] = entries()
+
+    assert Instances.may_write_here?(name) and Instances.may_ask_here?(name)
+    refute Instances.may_start_here?(name) or Instances.may_call_here?(name)
+
+    view |> element("#peer-instance-#{name}") |> render_click()
+    refute has_element?(view, "#peer-sheet-one-way")
+
+    assert view |> element("#peer-sheet-agents p") |> render() =~
+             "They may write to agents and read threads. They may not start work."
+  end
+
   @tag spec: "ontic.platform.host_files"
   test "a list Ontic can't read stays as it is", %{name: name} do
     File.mkdir_p!(Path.dirname(Instances.peers_path()))
@@ -136,6 +213,9 @@ defmodule OnticWeb.InstancesLinkTest do
       name: name,
       enabled: false,
       may_call_here: true,
+      may_write_here: true,
+      may_ask_here: true,
+      may_start_here: true,
       ssh_target: "",
       remote_port: "4849",
       ssh_key_path: "",

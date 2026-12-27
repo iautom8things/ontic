@@ -237,6 +237,111 @@ defmodule Ontic.Workers.RemoteCallersTest do
     assert why =~ "does not let annex see anything personal."
   end
 
+  defp link!(flags) do
+    entry = %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => ["work"]}
+    File.write!(Ontic.Instances.peers_path(), Jason.encode!([Map.merge(entry, flags)]))
+    File.chmod!(Ontic.Instances.peers_path(), 0o600)
+  end
+
+  @tag spec: "ontic.access.req.peer_agent_acts"
+  test "writing, asking and starting are allowed one by one" do
+    acts = %{
+      "may_ask_here" => [
+        {:get, "/workers/status"},
+        {:get, "/workers/read"},
+        {:get, "/threads"},
+        {:get, "/sessions/#{Ecto.UUID.generate()}"}
+      ],
+      "may_write_here" => [{:post, "/messages/deliver"}, {:post, "/workers/message"}],
+      "may_start_here" => [
+        {:post, "/workers/start"},
+        {:post, "/workers/stop"},
+        {:post, "/threads"},
+        {:post, "/no-such-route"}
+      ]
+    }
+
+    calls = for {flag, routes} <- acts, route <- routes, do: {flag, route}
+    refused = " in #{Ontic.Instances.name()}'s link to annex."
+
+    blocked? = fn {method, path} ->
+      conn = call("work-key", method, "/peer/v1/agent" <> path)
+      conn.status == 422 and Jason.decode!(conn.resp_body)["error"] =~ refused
+    end
+
+    for {flag, _routes} <- acts do
+      # Alone, on a link that lets the machine in for nothing else.
+      link!(%{"may_call_here" => false, flag => true})
+
+      for {needs, route} <- calls,
+          elem(route, 1) != "/no-such-route",
+          do: assert({needs, route, blocked?.(route)} == {needs, route, needs != flag})
+
+      assert call("operator-key", :get, "/peer/v1/snapshot").status == 401
+
+      # And off, on a link that lets it in for everything.
+      link!(%{flag => false})
+
+      for {needs, route} <- calls,
+          elem(route, 1) != "/no-such-route",
+          do: assert({needs, route, blocked?.(route)} == {needs, route, needs == flag})
+
+      assert call("operator-key", :get, "/peer/v1/snapshot").status == 200
+    end
+
+    # A file from before the three, and an older entry that turns the machine away.
+    link!(%{})
+    refute Enum.any?(calls, &blocked?.(elem(&1, 1)))
+    link!(%{"may_call_here" => false})
+
+    for {_flag, {method, path}} <- calls,
+        path != "/no-such-route",
+        do: assert(call("work-key", method, "/peer/v1/agent" <> path).status == 401)
+  end
+
+  @tag spec: "ontic.access.req.peer_agent_acts"
+  test "a machine still looks after the worker it started once starts are off", %{t: t} do
+    repo!(t, "api", :work)
+    id = Ecto.UUID.generate()
+
+    %{"ticket" => ref} =
+      start(%{"prompt" => "Review it.", "repo" => "octocat/api", "start_id" => id})
+
+    assert eventually(fn -> worker!(ref).status == :started end)
+    link!(%{"may_call_here" => false, "may_write_here" => true})
+
+    assert %{"error" => why} = start(%{"prompt" => "More.", "repo" => "octocat/api"}, 422)
+    assert why =~ "does not let annex start work there. The owner can allow it"
+    assert %{"start" => "current"} = became(id)
+    status = call("work-key", :get, "/peer/v1/agent/workers/status", %{"ticket_ref" => ref})
+    assert %{"workers" => [_]} = json_response(status, 200)
+    assert call("work-key", :get, "/peer/v1/agent/workers/status").status == 422
+
+    # One the owner started here is not its own.
+    started_by = fn who ->
+      Ontic.Ledger.transact({:system, :test}, "Who started it", fn _change ->
+        {:ok, ref |> worker!() |> Ecto.Changeset.change(started_by_remote: who) |> Repo.update!()}
+      end)
+    end
+
+    {:ok, _} = started_by.(nil)
+
+    params = %{"ticket_ref" => ref}
+    refused = call("work-key", :post, "/peer/v1/agent/workers/stop", params)
+    assert json_response(refused, 422)["error"] =~ "stop a worker it did not start there."
+
+    remote = %{"peer" => "annex", "agent" => "a", "session_id" => @session, "domain" => "work"}
+
+    # Another machine has started the ticket again, so the old id tells nothing of that run.
+    {:ok, _} = started_by.(%{"peer" => "sparebox"})
+    assert %{"error" => _} = became(id, "work-key", 422)
+    assert %{"start" => "unknown"} = became(Ecto.UUID.generate())
+
+    {:ok, _} = started_by.(remote)
+
+    stop(ref)
+  end
+
   @tag spec: "ontic.workers.start_once"
   test "the same start twice is one worker, also when both come at once or it was stopped", %{
     t: t

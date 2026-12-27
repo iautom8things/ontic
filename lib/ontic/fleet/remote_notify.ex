@@ -1093,7 +1093,7 @@ defmodule Ontic.Fleet.RemoteNotify do
   end
 
   # The last action is the peer's own text and this notice wakes an agent, so
-  # a peer that may not call here gets none of its words in.
+  # a peer that may not write here gets none of its words in.
   defp notice_text(watch, "unlinked", _worker) do
     stop = if watch.stop_asked_at, do: " Your stop never reached it.", else: ""
 
@@ -1128,7 +1128,7 @@ defmodule Ontic.Fleet.RemoteNotify do
   defp notice_text(watch, state, worker) do
     detail =
       with %{"last_action" => action} when is_binary(action) and action != "" <- worker,
-           true <- Ontic.Instances.may_call_here?(watch.peer) do
+           true <- Ontic.Instances.may_write_here?(watch.peer) do
         " Last action: #{action}."
       else
         _ -> ""

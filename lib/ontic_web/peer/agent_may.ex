@@ -1,0 +1,59 @@
+defmodule OnticWeb.Peer.AgentMay do
+  @moduledoc """
+  What the agents of a linked machine may do here (ontic.access.req.peer_agent_acts):
+  write to agents, ask, and start, each by its own answer in that machine's entry
+  (`Ontic.Instances`). It stands behind `OnticWeb.Peer.PeerAuth` on every
+  `/peer/v1/agent` route, so a route that is added later is held too: a GET asks, the
+  two routes that carry a message write, and any other call starts.
+
+  A machine may always look after a worker it started itself: ask what became of it,
+  read it and stop it. Else work would run on that nobody there can end.
+
+  A refusal answers 422 with the sentence `Ontic.Instances.refusal/2` gives.
+  """
+  @behaviour Plug
+
+  import Plug.Conn
+
+  alias Ontic.{Instances, Workers}
+
+  @impl Plug
+  def init(opts), do: opts
+
+  @impl Plug
+  def call(%{assigns: %{peer_name: peer}} = conn, _opts) do
+    act = act(conn.method, Enum.drop(conn.path_info, 3))
+
+    if may?(peer, act) or own?(conn, peer),
+      do: conn,
+      else:
+        conn
+        |> put_status(:unprocessable_entity)
+        |> Phoenix.Controller.json(%{error: Instances.refusal(peer, act)})
+        |> halt()
+  end
+
+  defp act("GET", _path), do: :ask
+  defp act(_post, ["workers", "message"]), do: :write
+  defp act(_post, ["messages", "deliver"]), do: :write
+  defp act(_post, ["workers", "stop"]), do: :stop
+  defp act(_post, _path), do: :start
+
+  defp may?(peer, :ask), do: Instances.may_ask_here?(peer)
+  defp may?(peer, :write), do: Instances.may_write_here?(peer)
+  # Who may start work here may also stop what others started, as before.
+  defp may?(peer, act) when act in [:start, :stop], do: Instances.may_start_here?(peer)
+
+  defp own?(conn, peer) do
+    case {Enum.drop(conn.path_info, 3), conn.params} do
+      {["workers", "status"], %{"start_id" => "" <> id}} ->
+        Workers.own_start?(id, peer)
+
+      {["workers", act], %{"ticket_ref" => "" <> ref}} when act in ~w(status read stop) ->
+        Workers.started_from?(ref, peer)
+
+      _other ->
+        false
+    end
+  end
+end

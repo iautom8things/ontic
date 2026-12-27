@@ -16,6 +16,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
 
   @text ~w(name ssh_target remote_port ssh_key_path)
   @flags ~w(enabled may_call_here)
+  @acts ~w(write ask start)
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
@@ -31,16 +32,23 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   def handle_event("change", %{"link" => params} = event, socket) do
     touched = event |> Map.get("_target", []) |> Enum.at(1)
     errors = Map.reject(socket.assigns.errors, fn {field, _} -> field(field) == touched end)
-    {:noreply, socket |> assign(errors: errors) |> update(:form, &merge(&1, params))}
+    form = socket.assigns.form |> merge(params) |> follow(touched)
+    {:noreply, assign(socket, errors: errors, form: form)}
   end
 
   def handle_event("save", %{"link" => params}, socket) do
+    # The last change came before this and holds what the agents may do. Save can be
+    # tapped while the boxes still show what turning the machine away took from them.
     form = merge(socket.assigns.form, params)
+    form = %{form | "agents" => socket.assigns.form["agents"]}
 
     link = %{
       name: form["name"],
       enabled: form["enabled"] == "true",
       may_call_here: form["may_call_here"] == "true",
+      may_write_here: "write" in form["agents"],
+      may_ask_here: "ask" in form["agents"],
+      may_start_here: "start" in form["agents"],
       ssh_target: form["ssh_target"],
       remote_port: form["remote_port"],
       ssh_key_path: form["ssh_key_path"],
@@ -83,14 +91,24 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
       {:error, %{base: "Ontic could not save the link. Try again."}}
   end
 
+  # Turning the whole machine away or letting it in answers for its agents too, so
+  # nothing stays allowed unseen. Each one can be picked again after that.
+  defp follow(%{"may_call_here" => "true"} = form, "may_call_here"),
+    do: Map.put(form, "agents", @acts)
+
+  defp follow(form, "may_call_here"), do: Map.put(form, "agents", [])
+  defp follow(form, _touched), do: form
+
   # A field the form hides sends nothing and keeps what it had.
   defp merge(form, params) do
     typed = for key <- @text ++ @flags, is_binary(params[key]), into: %{}, do: {key, params[key]}
     domains = for d <- List.wrap(params["domains"]), d in ["work", "personal"], do: d
 
+    agents = for act <- List.wrap(params["agents"]), act in @acts, do: act
+
     form
     |> Map.merge(typed)
-    |> Map.put("domains", domains)
+    |> Map.merge(%{"domains" => domains, "agents" => agents})
   end
 
   defp field(:key), do: "key_token"
@@ -279,6 +297,25 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               errors={List.wrap(@errors[:remote_port])}
             />
           </div>
+
+          <.radio_list id="link-agents" legend={"What agents on #{@other} may do here"}>
+            <.radio_card
+              :for={
+                {value, label} <- [
+                  {"write", "Write to agents"},
+                  {"ask", "Read threads"},
+                  {"start", "Start workers and threads"}
+                ]
+              }
+              id={"link-agents-" <> value}
+              name="link[agents][]"
+              value={value}
+              label={label}
+              checked={value in @form["agents"]}
+              multiple
+              in_list
+            />
+          </.radio_list>
 
           <div class="grid grid-cols-1">
             <.radio_list id="link-domains" legend={"What #{@other} may see here"}>

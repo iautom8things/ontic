@@ -89,6 +89,8 @@ defmodule Ontic.Instances.PeersTest do
                status: :offline,
                enabled: false,
                may_call_here: false,
+               may_write_here: false,
+               may_ask_here: false,
                may_start_here: false
              }
            ] = Store.list()

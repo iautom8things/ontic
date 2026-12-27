@@ -754,13 +754,15 @@ decisions:
     may_call_here (default true). False means that this machine calls the
     peer and the peer never calls this machine: it still shows the peer's
     threads, waiting items and workers and sends it messages and actions,
-    but refuses its calls (ontic.access.req.peer_bearer), pulls none of its
-    messages (ontic.tools.remote_messages), asks it for no signed facts
-    (ontic.ontology.req.signed_truth) and no sessions
-    (ontic.repo_backfill.peer_pull), and puts none of its words into a
-    notice that wakes an agent (ontic.tools.remote_workers). An entry may
-    also hold may_start_here (missing, it is what may_call_here is) and spillover_here (default
-    false), which decide whether that machine's agents may start work here
+    but refuses its owner's calls (ontic.access.req.peer_bearer), asks it for
+    no signed facts (ontic.ontology.req.signed_truth) and no sessions
+    (ontic.repo_backfill.peer_pull). may_write_here, may_ask_here and
+    may_start_here say what that machine's agents may do here
+    (ontic.access.req.peer_agent_acts), each as may_call_here when missing.
+    With writing off this machine pulls none of its messages
+    (ontic.tools.remote_messages) and puts none of its words into a notice
+    that wakes an agent (ontic.tools.remote_workers). spillover_here (default
+    false) says whether its work may come here by itself
     (ontic.workers.admission).
     Ontic.Instances.may_call_here?/1 reads the file on each use, and
     answers false while the file cannot be read or for a refused entry.
@@ -819,7 +821,10 @@ decisions:
     /instances, with no terminal but for one command. Link a machine, and
     Change this link in a machine's drawer, open a sheet
     (OnticWeb.InstancesLive.LinkSheet) with its name, the shared key, whether
-    it may connect here, whether this machine connects to it, its SSH address,
+    it may connect here, what its agents may do here (write, read threads, start
+    workers and threads, each picked by itself, and all three turned with
+    whether it may connect, so nothing stays allowed unseen), whether this
+    machine connects to it, its SSH address,
     key file and port, and what it may see. Ontic.Fleet.Links writes
     peers.json and the operator key, derives the two agent keys from the
     shared key so one key typed on both machines makes all three match, makes
