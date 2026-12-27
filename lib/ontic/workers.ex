@@ -36,14 +36,6 @@ defmodule Ontic.Workers do
       or failed, so Start now and Retry find it, and goes once the kickoff
       reaches the session's inbox or the worker leaves the queue. `retry/3`
       starts any worker again the way it first ran.
-    * A start may ask for the devbox target (ontic.workers.devbox_target):
-      the worker's code then lives in a lane on the shared devbox, named
-      `Worker.lane/1` of its ref, and its harness runs here in an empty
-      scratch folder (`Ontic.Paths.worker_scratch/1`) that nothing removes.
-      Only a Mac with the devbox offers it (config's `:devbox`), only for
-      a repo in config's `:devbox_domain` (work by default), and only for a
-      lane of 63 bytes at most; each is checked before anything is written.
-      Its kickoff names the lane, the repo and the devbox commands.
     * `status/2` reads the records and the session's in-memory state and
       writes nothing. `apply_moves/4` writes the track
       (`Ontic.Workers.Track`) from the worker's own events, forward only.
@@ -141,8 +133,7 @@ defmodule Ontic.Workers do
 
   @doc """
   Starts a worker on `ticket_ref` (ontic.workers.start_runs_worker).
-  Options: `:harness`, `:model`, `:profile` and `:target` (`:local`, the
-  default, or `:devbox`).
+  Options: `:harness`, `:model` and `:profile`.
   `notify: true` sends the calling session a notice when the worker goes idle
   after a turn, ends or fails to start from the queue
   (`notify_starter/2`). Answers
@@ -247,11 +238,9 @@ defmodule Ontic.Workers do
     with {:ok, instruction} <-
            Commitment.authorize(caller, ticket, opts[:pm_revision]),
          {:ok, run} <- run_on(opts),
-         {:ok, target} <- target(opts[:target]),
          run = place(run, ticket_domain(ticket), opts[:account]),
          :ok <- domain(caller, ticket.project || ticket_domain(ticket), run),
-         :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), ticket.project),
-         :ok <- devbox(target, ticket_domain(ticket), ref) do
+         :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), ticket.project) do
       key = Bw.TicketKey.claim!(identity, ref, not is_nil(opts[:board]))
       ref = key.worker_ref
 
@@ -263,7 +252,6 @@ defmodule Ontic.Workers do
           pm_instruction_id: instruction,
           ticket_key_id: key.id,
           ticket_id: key.ticket_id,
-          target: target,
           notify: opts[:notify] == true,
           domain: if(ticket.project, do: Map.get(ticket, :domain), else: ticket_domain(ticket))
         })
@@ -400,7 +388,7 @@ defmodule Ontic.Workers do
   end
 
   @doc """
-  The domain a found ticket's worker runs in, as the devbox target asks:
+  The domain a found ticket's worker runs in:
   personal when its project is, else its board's.
   """
   @spec ticket_domain(%{project: Project.t() | nil, board: String.t()}) :: :work | :personal
@@ -500,54 +488,6 @@ defmodule Ontic.Workers do
 
   defp harness(_h), do: {:error, "harness must be one of claude, codex, antigravity or grok."}
 
-  @doc "Whether this Mac offers devbox workers: config's `:devbox`, false by default."
-  @spec devbox?() :: boolean()
-  def devbox?, do: Keyword.get(config(), :devbox, false) == true
-
-  @doc "The domain whose repos may run on the devbox: config's `:devbox_domain`, work by default."
-  @spec devbox_domain() :: :work | :personal
-  def devbox_domain, do: Keyword.get(config(), :devbox_domain, :work)
-
-  defp target(nil), do: {:ok, :local}
-  defp target(target) when target in [:local, :devbox], do: {:ok, target}
-  defp target("local"), do: {:ok, :local}
-  defp target("devbox"), do: {:ok, :devbox}
-  defp target(_target), do: {:error, "target must be local or devbox."}
-
-  # ontic.workers.devbox_target: checked before any folder, row or launch. A
-  # brief's ref is picked later, and an adhoc- ref fits a lane.
-  defp devbox(:local, _domain, _ref), do: :ok
-
-  defp devbox(:devbox, domain, ref) do
-    cond do
-      not devbox?() ->
-        {:error, "This Mac has no devbox set up. Start the worker here instead."}
-
-      domain != devbox_domain() ->
-        {:error, "Devbox runs #{devbox_domain()} repos only."}
-
-      is_binary(ref) and byte_size(Worker.lane(ref)) > 63 ->
-        {:error, "A devbox lane takes 63 characters at most, and #{ref} is longer."}
-
-      true ->
-        :ok
-    end
-  end
-
-  # A devbox worker's empty scratch folder, made once and kept.
-  defp scratch(ref) do
-    path = Paths.worker_scratch(ref)
-
-    case File.mkdir_p(path) do
-      :ok ->
-        {:ok, path, %{}}
-
-      {:error, reason} ->
-        Logger.warning("worker scratch folder not made: #{inspect(reason)}")
-        {:error, "Ontic could not make the worker's folder, so nothing started. Try again.", %{}}
-    end
-  end
-
   defp blank(value) when is_binary(value) do
     case String.trim(value) do
       "" -> nil
@@ -621,7 +561,6 @@ defmodule Ontic.Workers do
         profile: run.requested.profile,
         mode: Map.get(ticket, :mode, :ticket),
         domain: Map.get(ticket, :domain),
-        target: Map.get(ticket, :target, :local),
         notify_starter: Map.get(ticket, :notify, false) and caller.session_id != nil,
         queued_at: nil,
         started_by_agent_id: caller.agent_id,
@@ -846,14 +785,12 @@ defmodule Ontic.Workers do
                profile: session.profile,
                project: project && project.slug,
                worktree: worker.worktree,
-               target: Atom.to_string(worker.target),
-               lane: worker.target == :devbox && Worker.lane(worker.ticket_ref),
                session_id: id,
                stage: worker.stage,
                message:
                  String.trim_trailing(
                    "Started a worker on #{worker.ticket_ref}: #{Harness.label(session.harness)}, " <>
-                     "#{session.model} on #{Ontic.Logins.label({session.harness, session.profile})}, #{launched_in(worker)}. " <>
+                     "#{session.model} on #{Ontic.Logins.label({session.harness, session.profile})}, in #{worker.worktree}. " <>
                      setup_problem(worker)
                  )
              }
@@ -894,11 +831,6 @@ defmodule Ontic.Workers do
         end
     end
   end
-
-  defp launched_in(%Worker{target: :devbox} = worker),
-    do: "in the devbox lane #{Worker.lane(worker.ticket_ref)}"
-
-  defp launched_in(worker), do: "in #{worker.worktree}"
 
   defp launch_error({:refused, message}, _harness, _profile, _worker), do: message
 
@@ -1060,18 +992,6 @@ defmodule Ontic.Workers do
   end
 
   # copy: agent
-  defp where(%Worker{target: :devbox, ticket_ref: ref} = worker) do
-    lane = Worker.lane(ref)
-    repo = Path.basename(worker.repo)
-
-    "Your code lives on the devbox, in the lane #{lane} of #{repo}, never on this Mac. " <>
-      "Your folder #{worker.worktree} is empty scratch space. " <>
-      "Unless devbox status lists the lane already, make it with devbox new #{repo} #{ref}. " <>
-      "Then read, edit, test and publish only through devbox run, edit, write, apply, serve " <>
-      "and ship #{lane}, as the devbox skill says. " <>
-      "Once its PR merges, remove the lane with devbox rm #{lane}. "
-  end
-
   defp where(worker),
     do: "Your worktree is #{worker.worktree}, #{checked_out(worker)}. " <> setup_problem(worker)
 
@@ -1278,8 +1198,8 @@ defmodule Ontic.Workers do
      }}
   end
 
-  # A worker taken from the queue or reserved directly: its worktree (a devbox
-  # worker's scratch folder), then its session. A setup that fails leaves it
+  # A worker taken from the queue or reserved directly: its worktree,
+  # then its session. A setup that fails leaves it
   # failed with the setup's error and bounded setup_log.
   defp start_taken(worker, direct? \\ false, kickoff_ctx \\ %{}) do
     with_starter_registration(worker.ticket_ref, fn ->
@@ -1368,8 +1288,6 @@ defmodule Ontic.Workers do
     end
   end
 
-  defp workspace(%Worker{target: :devbox, ticket_ref: ref}), do: scratch(ref)
-
   # The worktree this worker had comes back as it was, since its agent can have
   # switched branches there. Only then does its branch name one.
   defp workspace(worker) do
@@ -1397,8 +1315,7 @@ defmodule Ontic.Workers do
   too, the repo must be the project's own), `:title` (by default the
   opening words of the brief), `:name` (the words its ref takes, by
   default the title's given or the repo's),
-  `:harness`, `:model`, `:profile` and
-  `:target` (`:local` or `:devbox`, as `start/3` takes it). With
+  `:harness`, `:model` and `:profile`. With
   neither a repo nor a project, the caller's project's repo serves. A brief that
   names no repo Ontic lists answers an
   error, as does one outside the caller's domain or on a login it may not pick,
@@ -1410,12 +1327,10 @@ defmodule Ontic.Workers do
     with :ok <- not_quiet(),
          {:ok, prompt} <- brief_text(prompt),
          {:ok, run} <- run_on(opts),
-         {:ok, on} <- target(opts[:target]),
          {:ok, target} <- brief_target(caller, opts),
          run = place(run, brief_domain(target.project, target.domain), opts[:account]),
          :ok <- domain(caller, target.project || target.domain, run),
          :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), target.project),
-         :ok <- devbox(on, brief_domain(target.project, target.domain), nil),
          {:ok, prompt, note} <- screen_brief(prompt),
          :ok <- authorize_brief(caller, target, prompt, run, opts) do
       title = blank(opts[:title])
@@ -1428,7 +1343,6 @@ defmodule Ontic.Workers do
         title: title || brief_title(prompt),
         auto_title: is_nil(title),
         prompt: prompt,
-        target: on,
         notify: opts[:notify] == true
       })
       |> then(&claim(caller, &1, run))
@@ -1505,8 +1419,7 @@ defmodule Ontic.Workers do
   Starts `ticket_ref`'s worker again the way it first ran: a ticket's
   through `start/3`, a brief's on its repo, project and brief file
   (ontic.workers.prompt_workers), with the call's harness, model or profile
-  in place of its own. A devbox worker stays on the devbox unless the call
-  names a target. /workers' Retry on a turn that ended early calls it.
+  in place of its own. /workers' Retry on a turn that ended early calls it.
 
   `:stuck`, which every Retry button passes, is the id of the session the
   button was drawn for, or `true` when the page does not know it. The worker
@@ -1551,11 +1464,9 @@ defmodule Ontic.Workers do
         project = worker.project_id && Repo.get(Project, worker.project_id)
 
         with {:ok, run} <- run_on(opts),
-             {:ok, on} <- target(opts[:target] || worker.target),
              run = for_domain(run, brief_domain(project, worker.domain)),
              :ok <- domain(caller, project || worker.domain, run),
-             :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), project),
-             :ok <- devbox(on, brief_domain(project, worker.domain), ticket_ref) do
+             :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), project) do
           claim(
             caller,
             %{
@@ -1566,7 +1477,6 @@ defmodule Ontic.Workers do
               repo: worker.repo,
               domain: worker.domain,
               mode: :prompt,
-              target: on,
               prompt: nil,
               notify: opts[:notify] == true,
               stuck: opts[:stuck]
@@ -1575,8 +1485,8 @@ defmodule Ontic.Workers do
           )
         end
 
-      %Worker{target: target} = worker ->
-        opts = Keyword.merge(opts, target: opts[:target] || target, board: worker.board)
+      %Worker{} = worker ->
+        opts = Keyword.put(opts, :board, worker.board)
 
         if Bw.TicketKey.current?(worker) do
           start(caller, worker.ticket_id || worker.ticket_ref, opts)
@@ -1828,7 +1738,7 @@ defmodule Ontic.Workers do
   defp start_taken_bounded(worker, caller, kickoff_ctx \\ %{}) do
     wait_ms = sync_start_wait_ms()
 
-    if wait_ms == :infinity or worker.target == :devbox or
+    if wait_ms == :infinity or
          Worktrees.registered(worker.repo, worker.ticket_ref) != nil do
       start_taken(worker, true, kickoff_ctx)
     else
@@ -2758,9 +2668,6 @@ defmodule Ontic.Workers do
     do: DateTime.before?(at, session.inserted_at)
 
   defp stopped_before?(_worker, _session), do: false
-
-  defp what_stays(%Worker{target: :devbox, ticket_ref: ref}),
-    do: "Its devbox lane #{Worker.lane(ref)} stays as it was."
 
   defp what_stays(worker),
     do: "Its worktree #{worker.worktree} and branch #{worker.ticket_ref} stay as they were."
@@ -3786,8 +3693,6 @@ defmodule Ontic.Workers do
       setup_log: w.setup_log && status_tail(w.setup_log, 1024),
       stderr_tail: s && s.stderr_tail,
       brief: w.mode == :prompt && "ad-hoc, no bw ticket",
-      target: w.target == :devbox && "devbox",
-      lane: w.target == :devbox && Worker.lane(w.ticket_ref),
       cleanup: cleanup(w),
       stopped_at: w.stopped_at,
       stopped_by: view.stopper,
@@ -3807,10 +3712,6 @@ defmodule Ontic.Workers do
     do: drop_utf8_cont(rest)
 
   defp drop_utf8_cont(bin), do: bin
-
-  # A devbox worker's own cleanup is its lane's; it has no local branch.
-  defp cleanup(%Worker{target: :devbox} = w),
-    do: Map.reject(%{lane_removed_at: w.worktree_removed_at}, fn {_k, v} -> is_nil(v) end)
 
   defp cleanup(w) do
     %{worktree_removed_at: w.worktree_removed_at, branch_deleted_at: w.branch_deleted_at}

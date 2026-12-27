@@ -97,11 +97,9 @@ defmodule OnticWeb.DiffDrawerTest do
 
     local = worker!(%{worktree: ctx.feat})
     removed = worker!(%{worktree: ctx.feat, worktree_removed_at: DateTime.utc_now()})
-    devbox = worker!(%{worktree: ctx.feat, target: :devbox})
 
     assert DiffDrawer.available?(%{kind: :worker, ref: local.ticket_ref})
     refute DiffDrawer.available?(%{kind: :worker, ref: removed.ticket_ref})
-    refute DiffDrawer.available?(%{kind: :worker, ref: devbox.ticket_ref})
 
     {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
     assert has_element?(view, "#thread-more #diff-drawer-toggle[aria-expanded=false]")

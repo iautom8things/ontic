@@ -20,11 +20,6 @@ defmodule Ontic.Workers.Worker do
   (`Ontic.Workers.set_permission/3`), which each of its sessions starts
   with; nil takes the Worker template's.
 
-  Its `target` says where its code runs (ontic.workers.devbox_target):
-  `local`, a git worktree on this Mac, or `devbox`, a lane on the shared
-  devbox named `lane/1` of its ref. A devbox worker's `worktree` is an
-  empty scratch folder (`Ontic.Paths.worker_scratch/1`) its harness runs in.
-
   `started_by_remote` and `stopped_by_remote` say which agent on another
   of the owner's machines started or stopped it through its peer key
   (ontic.workers.remote_callers): `peer`, `agent`, `session_id` and
@@ -69,7 +64,6 @@ defmodule Ontic.Workers.Worker do
       :icon_hue,
       :mode,
       :domain,
-      :target,
       :notify_starter,
       :started_by_remote,
       :stopped_by_remote
@@ -115,7 +109,6 @@ defmodule Ontic.Workers.Worker do
     field :icon_hue, :string
     field :mode, Ecto.Enum, values: [:ticket, :prompt], default: :ticket
     field :domain, Ecto.Enum, values: [:work, :personal]
-    field :target, Ecto.Enum, values: [:local, :devbox], default: :local
     field :notify_starter, :boolean, default: false
     field :started_by_remote, :map
     field :stopped_by_remote, :map
@@ -130,13 +123,6 @@ defmodule Ontic.Workers.Worker do
   @spec after?(atom(), atom() | nil) :: boolean()
   def after?(_a, nil), do: true
   def after?(a, b), do: index(a) > index(b)
-
-  @doc """
-  The devbox lane of a worker's ref, its branch with each `/` made `-`,
-  as the devbox command names it.
-  """
-  @spec lane(String.t()) :: String.t()
-  def lane(ref) when is_binary(ref), do: String.replace(ref, "/", "-")
 
   defp index(stage), do: Enum.find_index(@stages, &(&1 == stage))
 end

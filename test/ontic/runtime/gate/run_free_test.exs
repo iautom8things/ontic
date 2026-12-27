@@ -53,7 +53,7 @@ defmodule Ontic.Runtime.Gate.RunFreeTest do
        {:hold, :external_message}},
       {bash(~s[python3 -c "import os; os.remove('/Users/example/Documents/q3.json')"]),
        {:hold, :unreadable}},
-      {bash("devbox up"), {:hold, :spending}},
+      {bash("mybox destroy"), {:hold, :remote_delete}},
       {mcp_call("exoterm-artifacts", "artifact_delete", %{"id" => "a-7"}),
        {:hold, :remote_delete}},
       {mcp_call("mcpwtr-cedar", "eval"), {:hold, :remote_delete}}

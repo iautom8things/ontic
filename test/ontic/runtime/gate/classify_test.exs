@@ -374,72 +374,40 @@ defmodule Ontic.Runtime.Gate.ClassifyTest do
     end
   end
 
-  describe "devbox" do
-    @tag spec: "ontic.runtime.floor.devbox_gate"
-    test "box-wide commands follow the floor and workers cannot stop the box" do
-      context = worker(kind: :worker, devbox?: true)
-
-      for command <- [
-            "devbox",
-            "devbox help",
-            "devbox -h",
-            "devbox --help",
-            "devbox status",
-            "devbox logs bw-9k1"
-          ] do
-        assert bash(command, context) == :allow, command
-      end
-
+  describe "a command with no rule of its own" do
+    @tag spec: "ontic.runtime.floor.irreversible_held"
+    test "asks when its subcommand deletes or costs something, in Ask me only" do
       for {command, class} <- [
-            {"devbox destroy --yes", :remote_delete},
-            {"devbox seed ontic", :remote_delete},
-            {"devbox up", :spending},
-            {"devbox extend 99999", :spending},
-            {"devbox unknown", :remote_delete}
+            {"mybox destroy", :remote_delete},
+            {"mybox destroy --yes", :remote_delete},
+            {"mybox --yes destroy", :remote_delete},
+            {"mybox --region eu destroy", :remote_delete},
+            {"mybox -v --region eu delete web-1", :remote_delete},
+            {"sudo /opt/bin/mybox terminate web-1", :remote_delete},
+            {"echo web-1 | xargs mybox destroy", :remote_delete},
+            {"bash -c 'mybox destroy'", :remote_delete},
+            {"echo 'mybox destroy' | bash", :unreadable},
+            {"mybox create server --size large", :spending}
           ] do
-        assert bash(command, context) == {:hold, class}, command
+        assert bash(command, worker(mode: :ask)) == {:hold, class}, command
+        assert bash(command, worker(mode: :run_free)) == :allow, command
       end
-
-      for command <- ["devbox watch", "devbox shell bw-9k1", "devbox down"] do
-        assert {:deny, _reason} = bash(command, context), command
-      end
-
-      assert bash("devbox down", pm()) == :allow
     end
 
-    @tag spec: "ontic.runtime.floor.devbox_gate"
-    test "lane commands require a devbox session on its own static lane" do
-      context = worker(kind: :worker, ticket: "fix/bw-9k1", devbox?: true)
-
-      for {operation, args} <- [
-            {"new", "ontic --from origin/main fix/bw-9k1 --into main"},
-            {"rm", "fix-bw-9k1"},
-            {"run", "fix-bw-9k1 -- mix test"},
-            {"edit", "fix-bw-9k1 lib/ontic.ex"},
-            {"write", "fix-bw-9k1 lib/ontic.ex"},
-            {"apply", "fix-bw-9k1"},
-            {"serve", "fix-bw-9k1 web -- mix phx.server"},
-            {"serve", "--stop fix-bw-9k1 web"},
-            {"ship", "fix-bw-9k1 --no-pr"}
-          ] do
-        command = "devbox #{operation} #{args}"
-        assert bash(command, context) == :allow, command
-        assert bash(command, %{context | ticket: "another"}) == {:hold, :remote_delete}, command
-      end
-
-      assert bash("devbox rm bw-9k1", worker(kind: :worker)) == {:hold, :remote_delete}
-
+    @tag spec: "ontic.runtime.floor.irreversible_held"
+    test "runs when the word is only text, a path or a later argument" do
       for command <- [
-            "devbox rm \"$LANE\"",
-            "devbox new ontic fix/bw-9k1 --unknown value",
-            "devbox new ontic --into main",
-            "devbox new ontic fix/bw-9k1 --from",
-            "devbox new ontic fix/bw-9k1 extra",
-            "DEVBOX_NAME=other devbox rm fix-bw-9k1",
-            "env DEVBOX_CONFIG=other devbox rm fix-bw-9k1",
-            "DEVBOX_CONFIG_DIR=other sh -c 'devbox rm fix-bw-9k1'"
+            "mybox",
+            "mybox status",
+            "mybox create note",
+            "mybox logs destroy",
+            "grep -rn destroy lib",
+            "rg delete lib/ontic.ex",
+            "echo destroy",
+            "ls delete",
+            "mix test --only delete"
           ] do
-        assert bash(command, context) == {:hold, :remote_delete}, command
+        assert bash(command, worker(mode: :ask)) == :allow, command
       end
     end
   end

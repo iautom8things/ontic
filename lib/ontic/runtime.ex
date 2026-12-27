@@ -1996,8 +1996,8 @@ defmodule Ontic.Runtime do
 
   defp there?(path, {:worker, ref}, _plan) do
     case ref && Ontic.Workers.get(ref) do
-      %{target: :local, repo: "/" <> _ = repo} -> back?(path, repo, ref)
-      _devbox_or_none -> true
+      %{repo: "/" <> _ = repo} -> back?(path, repo, ref)
+      _none -> true
     end
   end
 

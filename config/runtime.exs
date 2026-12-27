@@ -439,7 +439,6 @@ if config_env() == :prod do
       end)
 
     config :ontic, Ontic.Bw, boards: if(:personal in instance.domains, do: boards, else: [])
-    config :ontic, Ontic.Workers, devbox: false, devbox_domain: :work
   else
     # :auto probes look_cache through Ontic.Look.Cache.loaded?/0 and
     # secret_scan through secret-scan, now that A2 defines both, and reads
@@ -473,13 +472,6 @@ if config_env() == :prod do
     # Ontic's bw board. bin/ontic-ship compiles in a git archive extract under
     # ~/.cache, which has neither (ontic.web.shell.req.diagnose_thread).
     config :ontic, Ontic.Diagnose, repo: Path.join(home, Ontic.Compat.HostDefaults.diagnose())
-
-    # /workers offers the devbox target once this host has the
-    # devbox command, read once at boot (ontic.workers.devbox_target). Only
-    # work repos run there.
-    config :ontic, Ontic.Workers,
-      devbox: File.exists?(Path.join(home, ".local/bin/devbox")),
-      devbox_domain: :work
   end
 
   # Grok has no agent shim yet, so sessions run the installed binary by its

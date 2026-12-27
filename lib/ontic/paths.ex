@@ -221,22 +221,6 @@ defmodule Ontic.Paths do
     end
   end
 
-  @doc """
-  A devbox worker's scratch folder, `workers/<ref>` under the state root
-  (ontic.workers.devbox_target). Its harness runs there while the code
-  lives in the worker's devbox lane, and it stays when the session ends, so
-  a resume finds it. `ref` is a worker ref as `worker_brief/1` takes it;
-  `briefs` is taken by the brief files.
-  """
-  @spec worker_scratch(String.t()) :: Path.t()
-  def worker_scratch(ref) do
-    if is_binary(ref) and ref != "briefs" and Regex.match?(@worker_ref, ref) do
-      Path.join([state_dir(), "workers", ref])
-    else
-      raise ArgumentError, "not a worker ref: #{inspect(ref)}"
-    end
-  end
-
   @doc "Documents shared by the agents of a project."
   @spec shared_dir(String.t()) :: Path.t()
   def shared_dir(slug), do: Path.join(workdir(slug), "shared")
