@@ -275,6 +275,14 @@ defmodule OnticWeb.InstancesComponents do
                 </span>
               </span>
               <.follower_lamp peer={peer} id={"peer-instance-" <> peer.name <> "-follower"} />
+              <.lamp
+                :if={keyless?(peer)}
+                kind="turn"
+                variant={:text}
+                id={"peer-instance-" <> peer.name <> "-keyless"}
+              >
+                {keyless_line(peer)}
+              </.lamp>
             </span>
             <.peer_lamp peer={peer} id={"peer-instance-" <> peer.name <> "-lamp"} />
             <.icon
@@ -838,6 +846,15 @@ defmodule OnticWeb.InstancesComponents do
           <span id="peer-sheet-state" class="text-body-sm text-ink-2">{state_line(@peer)}</span>
         </div>
         <.follower_lamp peer={@peer} id="peer-sheet-follower" />
+        <section :if={keyless?(@peer)} id="peer-sheet-keyless" class="grid grid-cols-1 gap-1.5">
+          <h3>
+            <.lamp kind="turn" variant={:text}>{keyless_line(@peer)}</.lamp>
+          </h3>
+          <p class="text-body-sm text-ink-2">
+            This machine has no agent key for {@peer.name}. Ontic makes it from the shared key.
+            Press Change this link and save a new shared key, then save the same key on {@peer.name}.
+          </p>
+        </section>
         <section
           :if={@peer[:status] == :online and is_map(@peer[:snapshot])}
           class="grid grid-cols-1 gap-1.5"
@@ -906,6 +923,27 @@ defmodule OnticWeb.InstancesComponents do
       </div>
     </.sheet>
     """
+  end
+
+  defp keyless?(peer), do: peer[:keyless] not in [nil, []]
+
+  # A machine that only connects to this one takes what agents here send without the key.
+  defp keyless_line(%{keyless: missing} = peer) do
+    who =
+      case peer.allowed_domains -- missing do
+        [] ->
+          "Agents"
+
+        _others ->
+          missing
+          |> Enum.map_join(" and ", &to_string/1)
+          |> String.capitalize()
+          |> Kernel.<>(" agents")
+      end
+
+    if Ontic.Instances.connects?(peer),
+      do: "#{who} there can't use this link yet",
+      else: "#{who} can't use this link yet"
   end
 
   # peers.json says this machine calls the peer and the peer never calls back.

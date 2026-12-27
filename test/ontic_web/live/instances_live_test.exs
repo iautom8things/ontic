@@ -392,6 +392,47 @@ defmodule OnticWeb.InstancesLiveTest do
       assert has_element?(view, "#peer-instance-#{name}-one-way", "Can't call this machine")
       assert has_element?(view, "#peer-sheet-one-way", "#{name} can't call this machine")
     end
+
+    @tag spec: "ontic.web.shell.req.instances_page"
+    test "a link without an agent key says who can't use it, until the key is there", %{
+      conn: conn,
+      name: name
+    } do
+      lamp = "#peer-instance-#{name}-keyless"
+      Ontic.FleetStub.write_key!(name, "operator-key")
+      live_peer!(name, %{status: :online}, %{allowed_domains: ["work", "personal"]})
+      {:ok, view, _html} = live(conn, ~p"/instances?item=#{name}")
+      render_async(view)
+
+      assert has_element?(view, lamp, "Agents can't use this link yet")
+      assert has_element?(view, "#peer-sheet-keyless", "no agent key for #{name}")
+      assert has_element?(view, "#peer-sheet-link", "Change this link")
+
+      Ontic.FleetStub.write_key!(name, "work-key", :agent_work)
+      render_click(view, "check-now")
+      assert has_element?(view, lamp, "Personal agents can't use this link yet")
+
+      Ontic.FleetStub.write_key!(name, "personal-key", :agent_personal)
+      render_click(view, "check-now")
+      refute has_element?(view, lamp)
+      refute has_element?(view, "#peer-sheet-keyless")
+    end
+
+    @tag spec: "ontic.web.shell.req.instances_page"
+    test "a machine that connects here is short of its own agents' key, and one switched off of none",
+         %{conn: conn, name: name} do
+      lamp = "#peer-instance-#{name}-keyless"
+      live_peer!(name, %{}, %{enabled: false, they_connect: true})
+      {:ok, view, _html} = live(conn, ~p"/instances")
+      render_async(view)
+      assert has_element?(view, lamp, "Agents there can't use this link yet")
+
+      live_peer!(name, %{}, %{enabled: false})
+      {:ok, view, _html} = live(conn, ~p"/instances")
+      render_async(view)
+      assert has_element?(view, "#peer-instance-#{name}", "Switched off")
+      refute has_element?(view, lamp)
+    end
   end
 
   @tag spec: "ontic.web.shell.req.instances_profiles"

@@ -71,6 +71,17 @@ defmodule Ontic.Fleet.AgentRpc do
     do: Path.join([Ontic.Paths.config_dir(), "peers", "#{peer}.#{@scopes[domain]}.key"])
 
   @doc """
+  The domains `peer` shares with this machine that have no agent key here, so no agent
+  gets through in them. None for a machine that is switched off.
+  """
+  @spec missing_keys(map()) :: [domain()]
+  def missing_keys(peer) do
+    if peer.enabled or Ontic.Instances.connects?(peer),
+      do: Enum.filter(peer.allowed_domains, &match?({:error, _why}, read_key(peer.name, &1))),
+      else: []
+  end
+
+  @doc """
   Sends one request to `peer` with the `domain` agent key: `method` `:get`
   or `:post`, `path` under `/peer/v1/agent`, and `params` as the query of a
   GET or the JSON body of a POST. `from` holds the calling agent's ref and
@@ -375,8 +386,16 @@ defmodule Ontic.Fleet.AgentRpc do
          key when key != "" <- String.trim(text) do
       {:ok, key}
     else
-      _missing -> {:error, "This machine has no #{domain} agent key for #{name} yet."}
+      _missing -> {:error, no_key(name, domain)}
     end
+  end
+
+  # An agent key comes from the shared key the owner saves on both machines, so one
+  # machine alone cannot make it (ontic.platform.peer_links).
+  defp no_key(name, domain) do
+    "This machine has no #{domain} agent key for #{name} yet. Nothing was sent. " <>
+      "Ask #{Ontic.Identity.display_name()} to open #{name} in Settings, Instances, press Change this link " <>
+      "and save a new shared key, then save the same key on #{name} in its link to #{Ontic.Instances.name()}."
   end
 
   defp open(transport, peer) do

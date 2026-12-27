@@ -45,7 +45,7 @@ defmodule OnticWeb.InstancesLive do
     Workers
   }
 
-  alias Ontic.Fleet.{Links, Manager, Outbox, Peer, Remote, RemoteNotify, Store}
+  alias Ontic.Fleet.{AgentRpc, Links, Manager, Outbox, Peer, Remote, RemoteNotify, Store}
   alias Ontic.Flows.Run
   alias Ontic.Mcp.Servers
   alias Ontic.Mcpd.Poller
@@ -173,7 +173,7 @@ defmodule OnticWeb.InstancesLive do
       remote_watches: remote_watches,
       local_workers: local_workers,
       local_flows: local_flows,
-      peers: Store.list(),
+      peers: peers(),
       host: HostCatalog.snapshot(),
       mcpd: Poller.status()
     }
@@ -210,7 +210,7 @@ defmodule OnticWeb.InstancesLive do
     %{
       domains: domains,
       pins: agent_pins,
-      peers: Store.list(),
+      peers: peers(),
       host: HostCatalog.snapshot()
     }
   end
@@ -225,12 +225,16 @@ defmodule OnticWeb.InstancesLive do
     %{
       domains: domains,
       pins: agent_pins,
-      peers: Store.list(),
+      peers: peers(),
       host: HostCatalog.snapshot(),
       mcpd: Poller.status(),
       canaries: Map.new(Canary.harnesses(), &{&1, Canary.latest(&1)})
     }
   end
+
+  # Each machine with the domains its link has no agent key for. The components read no file.
+  defp peers,
+    do: Enum.map(Store.list(), &Map.put(&1, :keyless, AgentRpc.missing_keys(&1)))
 
   @impl Phoenix.LiveView
   def handle_async(:load_tab, {:ok, {tab, data}}, socket) do
@@ -273,7 +277,7 @@ defmodule OnticWeb.InstancesLive do
     {:noreply,
      socket
      |> read_host()
-     |> assign(peers: Store.list())
+     |> assign(peers: peers())
      |> reload_fleet_queues()}
   end
 
@@ -344,7 +348,7 @@ defmodule OnticWeb.InstancesLive do
 
     {:noreply,
      socket
-     |> assign(problem: nil, peers: Store.list())
+     |> assign(problem: nil, peers: peers())
      |> put_flash(:info, "Trying #{name} again.")}
   end
 
@@ -374,7 +378,7 @@ defmodule OnticWeb.InstancesLive do
 
   def handle_event("undo-unlink", %{"name" => name}, socket) do
     case Links.restore(name) do
-      :ok -> {:noreply, socket |> clear_flash() |> assign(peers: Store.list())}
+      :ok -> {:noreply, socket |> clear_flash() |> assign(peers: peers())}
       {:error, text} -> {:noreply, put_flash(socket, :error, text)}
     end
   end
@@ -692,7 +696,7 @@ defmodule OnticWeb.InstancesLive do
 
     {:noreply,
      socket
-     |> assign(link: if(step?, do: %{name: name}), peers: Store.list())
+     |> assign(link: if(step?, do: %{name: name}), peers: peers())
      |> put_flash(:info, "The link to #{name} is saved.")
      |> push_patch(to: tab_path("machines"))}
   end
@@ -700,7 +704,7 @@ defmodule OnticWeb.InstancesLive do
   def handle_info({:machine_link, {:removed, name}}, socket) do
     {:noreply,
      socket
-     |> assign(link: nil, peers: Store.list())
+     |> assign(link: nil, peers: peers())
      |> put_flash(:info, %{
        text: "Unlinked #{name}.",
        undo: "undo-unlink",
@@ -710,7 +714,7 @@ defmodule OnticWeb.InstancesLive do
   end
 
   def handle_info({:fleet_changed, _name, _kind}, socket) do
-    socket = assign(socket, :peers, Store.list())
+    socket = assign(socket, :peers, peers())
 
     {:noreply,
      if(socket.assigns.tab == "machines", do: reload_fleet_queues(socket), else: socket)}
