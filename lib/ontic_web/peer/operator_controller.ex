@@ -49,6 +49,12 @@ defmodule OnticWeb.Peer.OperatorController do
   `commit` the build an `approve` is about, and `hours` how long a `pause`
   lasts, 0 until `resume`.
 
+  `GET /peer/v1/operator/projects` says whether a project of the asking machine
+  (`repo` or none, `slug`, `name`, `domain`) is here, can be set up here or
+  cannot, and `POST` sets it up with its lead and the board its repository has
+  (`Ontic.Projects.Setup`, ontic.agents.project_setup). Both read and make only
+  what sits in a domain the calling machine's key serves.
+
   GET /peer/v1/operator/threads lists the default chat and projects
   available to this peer. POST takes an optional project slug and returns
   the new thread's slug and path. Both accept a comma-separated domains
@@ -88,7 +94,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Mcpd.Poller
-  alias Ontic.Projects.{Lead, Project}
+  alias Ontic.Projects.{Lead, Project, Setup}
   alias Ontic.PrWatcher
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Sessions.Session
@@ -392,6 +398,38 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   ## Threads
+
+  def project_offer(conn, params) do
+    case Setup.offer(params, conn.assigns.peer_domains) do
+      {:there, project} -> json(conn, %{state: :there, project: project_json(conn, project)})
+      :can -> json(conn, %{state: :can})
+      {:cannot, why} -> json(conn, %{state: :cannot, why: why})
+    end
+  end
+
+  def project_set_up(conn, params) do
+    case Setup.run(params, conn.assigns.peer_domains, operator(conn).actor) do
+      {:ok, project, note} -> json(conn, %{project: project_json(conn, project), note: note})
+      {:refused, why} -> reply(conn, 422, %{error: why})
+    end
+  end
+
+  defp project_json(conn, project) do
+    lead = Lead.chat(project)
+    lead = if lead && lead_shown?(conn, lead.target), do: lead
+
+    %{
+      slug: project.slug,
+      name: project.name,
+      lead: lead && Map.take(lead, [:slug, :name])
+    }
+  end
+
+  # The owner can let an agent of the other domain lead, and its name stays there.
+  defp lead_shown?(_conn, {:thread, _id}), do: true
+
+  defp lead_shown?(conn, {:agent, _id} = agent),
+    do: Ontic.ThreadGroups.domain(agent) in conn.assigns.peer_domains
 
   def thread_choices(conn, params) do
     domains = thread_domains(conn, params)

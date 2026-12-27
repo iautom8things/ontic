@@ -1351,6 +1351,126 @@ defmodule Ontic.Fleet.Remote do
   @spec get_project(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_project(instance, slug), do: get(instance, "/peer/v1/projects/" <> URI.encode(slug))
 
+  # It may read the disk there, make a lead and wait for a lock.
+  @set_up_ms to_timeout(second: 30)
+  @projects "/peer/v1/operator/projects"
+
+  @typedoc "A project on a linked machine, with paths of the pages here that open it and its lead."
+  @type there :: %{
+          slug: String.t(),
+          name: String.t(),
+          path: String.t(),
+          lead: %{slug: String.t(), name: String.t(), path: String.t()} | nil
+        }
+
+  @doc """
+  Asks `instance` whether it has `project` or can set it up
+  (ontic.agents.project_setup). `{:cannot, why}` holds one sentence to show. An
+  older Ontic answers `{:error, :updating}`.
+  """
+  @spec project_offer(String.t(), Project.t()) ::
+          {:ok, {:there, there()} | :can | {:cannot, String.t()}}
+          | {:error, :offline | :timeout | :updating | {:refused, String.t()}}
+  def project_offer(instance, %Project{} = project) do
+    with {:ok, wanted} <- wanted(instance, project),
+         {:ok, req} <- Peer.rpc(instance),
+         {:ok, body} <-
+           answer(
+             Req.get(req,
+               url: @projects,
+               params: Map.reject(wanted, fn {_key, value} -> is_nil(value) end),
+               redirect: false,
+               receive_timeout: @decide_ms
+             )
+           ) do
+      case body do
+        %{"state" => "there", "project" => there} ->
+          with %{} = there <- there(instance, there), do: {:ok, {:there, there}}
+
+        %{"state" => "can"} ->
+          {:ok, :can}
+
+        %{"state" => "cannot", "why" => why} when is_binary(why) ->
+          {:ok, {:cannot, why}}
+
+        _other ->
+          invalid_thread_reply()
+      end
+    else
+      {:cannot, _why} = cannot -> {:ok, cannot}
+      {:error, _why} = error -> error
+    end
+  end
+
+  @doc """
+  Sets `project` up on `instance` with a lead and the board its repository has,
+  and answers it with a sentence when the lead or the board did not work. It is
+  sent once and never retried. After `:timeout` it may still have worked, so ask
+  `project_offer/2`. The new lead gets the permission of the lead here.
+  """
+  @spec set_up_project(String.t(), Project.t()) ::
+          {:ok, there(), String.t() | nil}
+          | {:error, :offline | :timeout | :updating | {:refused, String.t()}}
+  def set_up_project(instance, %Project{} = project) do
+    with {:ok, wanted} <- wanted(instance, project),
+         {:ok, req} <- Peer.rpc(instance),
+         {:ok, %{"project" => there} = body} <-
+           answer(
+             Req.post(req,
+               url: @projects,
+               json: Map.put(wanted, :permission, lead_permission(project)),
+               redirect: false,
+               receive_timeout: @set_up_ms
+             )
+           ),
+         %{} = there <- there(instance, there) do
+      {:ok, there, present(body["note"])}
+    else
+      {:cannot, why} -> {:error, {:refused, why}}
+      {:error, _why} = error -> error
+      _unreadable -> invalid_thread_reply()
+    end
+  end
+
+  # A project of a domain the link does not serve is never named there.
+  defp wanted(instance, project) do
+    case Store.get(instance) do
+      %{enabled: true, status: :online, allowed_domains: domains} ->
+        if project.domain in domains,
+          do: wanted(project),
+          else: {:cannot, "#{instance} is not linked for #{project.domain} projects."}
+
+      _none_or_off ->
+        {:error, :offline}
+    end
+  end
+
+  defp wanted(project) do
+    wanted = Map.take(project, [:slug, :name, :domain])
+
+    case Repository.of(project) do
+      {:ok, key} -> {:ok, Map.put(wanted, :repo, key)}
+      :none -> {:ok, Map.put(wanted, :repo, nil)}
+      :unknown -> {:cannot, "Ontic cannot tell which repository #{project.name} is here."}
+    end
+  end
+
+  defp lead_permission(project) do
+    with %{} = lead <- Ontic.Projects.Lead.lead(project),
+         do: Ontic.Agents.current_version(lead).permission
+  end
+
+  defp there(instance, %{"slug" => "" <> slug, "name" => "" <> name} = project) do
+    lead =
+      with %{"slug" => "" <> slug, "name" => "" <> name} <- project["lead"],
+           do: %{slug: slug, name: name, path: thread_path(instance, slug)},
+           else: (_none -> nil)
+
+    %{slug: slug, name: name, path: project_path(instance, slug), lead: lead}
+  end
+
+  defp there(_instance, _project), do: invalid_thread_reply()
+
   @doc "Reads a page of a peer's session: `GET /peer/v1/sessions/:id`, turns after `after`."
   @spec get_session(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_session(instance, id, opts \\ []) do
