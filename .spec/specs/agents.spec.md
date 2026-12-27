@@ -25,6 +25,7 @@ surface:
   - lib/ontic/agents.ex
   - lib/ontic/projects/lead.ex
   - lib/ontic/projects/lead_record.ex
+  - lib/ontic/projects/repository.ex
   - lib/ontic/agents/writing_rule.ex
   - lib/ontic_web/live/agent_live.ex
   - lib/ontic_web/components/agent_components.ex
@@ -100,6 +101,9 @@ decisions:
 - id: ontic.agents.lead_record
   priority: must
   statement: "When host.json names a git repository as `lead_records`, `Ontic.Projects.LeadRecord` keeps there which machine leads a project, on the branch `lead/<repo key>`. A move is one push of a child of the commit that was read, so git takes only one of two moves made at the same moment, and a record that changed since the owner saw it moves nothing. Without the repository nothing moves and the last record that was read counts. Every five minutes, and never on a stage or a lane, a machine reads the records. One that finds another machine's name asks its lead once to stop planning and to write a handover file, sends that file unless it looks like it holds a secret, and pauses the lead's routines and chat watches from before the move. The new lead is told at once, whether or not the old machine is online, and gets the handover once when it arrives. Run now, new threads and workers started by hand still work on every machine. A host without the setting, and a project with no shared repository, have no record."
+- id: ontic.agents.project_repository
+  priority: must
+  statement: "`Ontic.Projects.Repository` says which repository a project is, for its match on linked machines, the snapshot and its lead record, with nothing for the owner to set. A tracked project has it as repo_key. A project with only a folder takes the remote that folder's checkout names (origin, else the first), read from the Git files at most every 30 seconds and never written to repo_key, which is unique. One open project per machine stands for a repository: the tracked one, else the oldest whose folder is a checkout of it, and any other matches nothing. When neither side has a shared repository, the same slug in the same domain matches, and the snapshot says no_repo for that. Such a project has no lead record."
 - id: ontic.agents.seed_chief_of_staff
   priority: must
   statement: "Seeds create `chief-of-staff`: kind chat, no project, Claude on a personal profile, permission run_free, holding the status, projects and agents tool families, `shared.*`, `look.set_tokens` and the read-only `ontology.search` and `ontology.explain`. It is the only seeded agent that holds `look.set_tokens`. A chief still at the seeded v1 from before the ontology reads gains them as v2 at the next seed run. A seed run never rewrites an agent that exists, so the seeded permission reaches fresh installs only and an install's chief and Triage PM keep theirs."
@@ -395,6 +399,7 @@ decisions:
     - ontic.agents.writing_rule
     - ontic.agents.project_lead
     - ontic.agents.lead_record
+    - ontic.agents.project_repository
     - ontic.agents.starter_activation
     - ontic.agents.blueprint_autonomy_loops
     - ontic.agents.archive_lifecycle

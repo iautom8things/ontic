@@ -36,6 +36,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Peer, Store}
   alias Ontic.Holds.Hold
+  alias Ontic.Projects.{Project, Repository}
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Updates.Updater
 
@@ -466,7 +467,7 @@ defmodule Ontic.Fleet.Remote do
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
   presence, harness, mark, session_id, last_active_at, created_at, since, said, waiting,
-  down, open, pinned, project, project_slug, repo_key, domain}`, where `peer_key` is
+  down, open, pinned, project, project_slug, repo_key, no_repo?, domain}`, where `peer_key` is
   the stable key the machine gave it (`chat:<agent id>`, `thread:<thread id>`
   or `worker:<ticket ref>`), which a thread group holds it by. `open` says it belongs in the lists: a machine
   too old to say so sends no off thread, so there an agent that is not off is
@@ -515,6 +516,7 @@ defmodule Ontic.Fleet.Remote do
         project: present(agent["project_name"]),
         project_slug: present(agent["project_slug"]),
         repo_key: present(agent["repo"]),
+        no_repo?: agent["no_repo"] == true,
         waiting: n,
         down: down?(peer),
         heard_at: heard_at(peer),
@@ -525,16 +527,21 @@ defmodule Ontic.Fleet.Remote do
   end
 
   @doc """
-  What the linked machines have of the project with `repo_key`: its `leads` and its open
-  `threads`, as `agents/1` gives them. Machines may name one project differently, so the
-  repository alone matches. An older Ontic sends none, and so has none here.
+  What the linked machines have of `project`: its `leads` and its open `threads`, as
+  `agents/1` gives them. Machines may name one project differently, so the repository
+  (`Ontic.Projects.Repository`) decides. Only when both sides have none does the slug, in the
+  same domain. An older Ontic sends neither, and so has none here.
   """
-  @spec of_project(String.t() | nil, [map()]) :: %{leads: [item()], threads: [item()]}
-  def of_project(repo_key, peers \\ Store.list())
-  def of_project(nil, _peers), do: %{leads: [], threads: []}
+  @spec of_project(Project.t(), [map()]) :: %{leads: [item()], threads: [item()]}
+  def of_project(%Project{slug: slug, domain: domain} = project, peers \\ Store.list()) do
+    same? =
+      case Repository.of(project) do
+        {:ok, key} -> &(&1.repo_key == key)
+        :none -> &(&1.no_repo? and &1.project_slug == slug and &1.domain == domain)
+        :unknown -> fn _agent -> false end
+      end
 
-  def of_project(repo_key, peers) do
-    rows = for agent <- agents(peers), agent.repo_key == repo_key, do: agent
+    rows = Enum.filter(agents(peers), same?)
 
     %{
       leads: Enum.filter(rows, &match?("chat:" <> _, &1.peer_key)),
