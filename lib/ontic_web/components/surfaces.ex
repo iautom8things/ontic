@@ -636,6 +636,13 @@ defmodule OnticWeb.Components.Surfaces do
       // Close all does, never step back twice.
       const released = new Set()
       let settling = false
+      // What a closing sheet asks of the server runs once history stands still
+      // (after_close/3): a patch pushed during the step back would be undone by it.
+      const after = []
+      window.addEventListener("ontic:after-close", e => after.push(e))
+      const ask = () => {
+        for (const {target, detail} of settling ? [] : after.splice(0)) palette?.js().push(target, detail.event, {value: detail.value})
+      }
       const settle = () => {
         if (settling || moving || !released.has(history.state?.onticSheet)) return
         settling = true
@@ -647,11 +654,13 @@ defmodule OnticWeb.Components.Surfaces do
           if (entries.includes(t)) entries.splice(entries.indexOf(t), 1)
         }
         setTimeout(settle)
+        setTimeout(ask)
       }
       window.addEventListener("popstate", () => {
         if (settling) {
           settling = false
           settle()
+          ask()
           if (!settling) late.splice(0).filter(entry => entries.includes(entry)).forEach(push)
           return
         }
@@ -1494,6 +1503,15 @@ defmodule OnticWeb.Components.Surfaces do
   @spec close_sheet(JS.t(), String.t()) :: JS.t()
   def close_sheet(js \\ %JS{}, id),
     do: JS.set_attribute(js, {"data-state", "closed"}, to: "#" <> id)
+
+  @doc """
+  Pushes an event whose answer may patch the page, after a `close_sheet/2`. A
+  phone sheet steps back over its history entry as it closes, and would undo a
+  patch that came first.
+  """
+  @spec after_close(JS.t(), String.t(), map()) :: JS.t()
+  def after_close(js, event, value),
+    do: JS.dispatch(js, "ontic:after-close", detail: %{event: event, value: value})
 
   defp close_js(event) when is_binary(event), do: JS.push(event)
   defp close_js(%JS{} = js), do: js
@@ -2947,6 +2965,8 @@ defmodule OnticWeb.Components.Surfaces do
   `key` changes; `on` names a pushed event whose `id` names the element
   to reveal and whose optional `ring` names a selector inside it to focus
   and ring instead, such as their prompt's bubble in a full-width thread row.
+  Its optional `row` names the element whose section to reveal when no
+  element has that id.
   """
   attr :id, :string, required: true
 
@@ -2975,7 +2995,7 @@ defmodule OnticWeb.Components.Surfaces do
       export default {
         mounted() {
           this.key = this.el.dataset.key
-          if (this.el.dataset.on) this.handleEvent(this.el.dataset.on, ({id, ring}) => this.later(id, ring))
+          if (this.el.dataset.on) this.handleEvent(this.el.dataset.on, ({id, ring, row}) => this.later(id, ring, row))
           if (this.el.dataset.reveal) this.later(this.el.dataset.reveal)
         },
         updated() {
@@ -2990,8 +3010,9 @@ defmodule OnticWeb.Components.Surfaces do
         // Two frames, so layout and the browser's scroll anchoring settle
         // before the target is measured; an anchoring step would cancel a
         // smooth scroll already under way.
-        later(id, ring) {
-          requestAnimationFrame(() => requestAnimationFrame(() => { if (!this.gone) this.reveal(document.getElementById(id), ring) }))
+        later(id, ring, row) {
+          const find = () => document.getElementById(id) || document.getElementById(row)?.querySelector("section")
+          requestAnimationFrame(() => requestAnimationFrame(() => { if (!this.gone) this.reveal(find(), ring) }))
         },
         scroller(target) {
           for (let p = target.parentElement; p && p !== document.body; p = p.parentElement) if (scrolls(p)) return p
