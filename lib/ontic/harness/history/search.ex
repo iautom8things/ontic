@@ -45,6 +45,7 @@ defmodule Ontic.Harness.History.Search do
 
   @max 200
   @budget_ms 1_500
+  @store_ms 10_000
   @snippet_before 48
   @snippet_after 96
   @window_pages 200
@@ -94,13 +95,18 @@ defmodule Ontic.Harness.History.Search do
   When a `window` function is passed alongside `session: %Session{}`, the fast
   prefilter path is used automatically when the transcript is on disk.
 
-  Options: `:session`, `:session_id`, `:max`, `:budget_ms`, `:deliveries`, and
-  `:words`, to match as search does (`Ontic.Search.Words`) and not the text as typed.
+  Options: `:session`, `:session_id`, `:max`, `:budget_ms` (`:infinity` reads to
+  the end), `:deliveries`, `:words`, to match as search does (`Ontic.Search.Words`)
+  and not the text as typed, and `:positions`, false for a caller that needs no
+  `cursor` or `prompt_index`, which spares a second read of the file.
+
+  A transcript that cannot be read answers `failed?: true`.
   """
   @spec run(window() | Session.t() | map(), String.t(), keyword()) :: %{
-          matches: [match()],
-          more?: boolean(),
-          resolve: resolver() | nil
+          required(:matches) => [match()],
+          required(:more?) => boolean(),
+          required(:resolve) => resolver() | nil,
+          optional(:failed?) => boolean()
         }
   def run(source, query, opts \\ [])
 
@@ -161,7 +167,7 @@ defmodule Ontic.Harness.History.Search do
   defp run_window(window, needle, opts) do
     find = finder(needle, opts)
     max = Keyword.get(opts, :max, @max)
-    deadline = now() + Keyword.get(opts, :budget_ms, @budget_ms)
+    deadline = deadline(opts)
 
     walk(
       window,
@@ -253,7 +259,7 @@ defmodule Ontic.Harness.History.Search do
     find = finder(needle, opts)
     raw_match? = raw_matcher(needle, opts)
     max = Keyword.get(opts, :max, @max)
-    deadline = now() + Keyword.get(opts, :budget_ms, @budget_ms)
+    deadline = deadline(opts)
 
     ctx = %{
       find: find,
@@ -270,8 +276,10 @@ defmodule Ontic.Harness.History.Search do
 
       {:ok, raw_hits, more?, resolve} ->
         offsets =
-          case OffsetIndex.prompts(harness, path) do
-            {:ok, _size, tuple} -> tuple
+          with true <- Keyword.get(opts, :positions, true),
+               {:ok, _size, tuple} <- OffsetIndex.prompts(harness, path) do
+            tuple
+          else
             _ -> {}
           end
 
@@ -301,7 +309,7 @@ defmodule Ontic.Harness.History.Search do
         %{matches: matches, more?: more?, resolve: resolve}
 
       {:error, _} ->
-        %{matches: [], more?: false, resolve: nil}
+        failed()
     end
   end
 
@@ -350,10 +358,10 @@ defmodule Ontic.Harness.History.Search do
 
         case :file.pread(file, start, len) do
           {:ok, chunk} when byte_size(chunk) == len ->
-            chunk_for_test =
-              if carry == [], do: chunk, else: IO.iodata_to_binary([chunk | carry])
+            # A line longer than a chunk is tested once, when its start is read.
+            whole_line? = start == 0 or :binary.match(chunk, "\n") != :nomatch
 
-            if raw_match?.(chunk_for_test) do
+            if whole_line? and raw_match?.(IO.iodata_to_binary([chunk | carry])) do
               [first | rest] = :binary.split(chunk, "\n", [:global])
 
               case Enum.reverse(rest) do
@@ -462,7 +470,17 @@ defmodule Ontic.Harness.History.Search do
     end
   end
 
-  defp claude_prose_from_line(line, _offset) do
+  # A tool's output often holds the words too, and it is most of a transcript. A
+  # quote inside a text is escaped, so this key stands only in a real result, and
+  # one without a text block has no prose.
+  defp claude_prose_from_line(line, offset) do
+    if :binary.match(line, ~s("tool_use_id":)) != :nomatch and
+         :binary.match(line, ~s("text")) == :nomatch,
+       do: nil,
+       else: claude_prose(line, offset)
+  end
+
+  defp claude_prose(line, _offset) do
     case Claude.decode(line) do
       %{"isSidechain" => true} ->
         nil
@@ -682,7 +700,7 @@ defmodule Ontic.Harness.History.Search do
   defp fast_grok_search(path, session_id, needle, opts) do
     find = finder(needle, opts)
     max = Keyword.get(opts, :max, @max)
-    deadline = now() + Keyword.get(opts, :budget_ms, @budget_ms)
+    deadline = deadline(opts)
 
     ctx = %{
       find: find,
@@ -702,7 +720,7 @@ defmodule Ontic.Harness.History.Search do
         :file.close(file)
       end
     else
-      _ -> %{matches: [], more?: false, resolve: nil}
+      _ -> failed()
     end
   end
 
@@ -775,8 +793,9 @@ defmodule Ontic.Harness.History.Search do
   defp fast_agy_sqlite_search(pointer, needle, opts) do
     find = finder(needle, opts)
     max = Keyword.get(opts, :max, @max)
-    budget = Keyword.get(opts, :budget_ms, @budget_ms)
-    deadline = now() + budget
+    deadline = deadline(opts)
+    # An atom sorts after every number, so :infinity takes the longest wait.
+    timeout = opts |> Keyword.get(:budget_ms, @budget_ms) |> max(500) |> min(@store_ms)
 
     ctx = %{
       find: find,
@@ -787,7 +806,7 @@ defmodule Ontic.Harness.History.Search do
       resolve: nil
     }
 
-    case AgyStore.search_prose(pointer, max(budget, 500)) do
+    case AgyStore.search_prose(pointer, timeout) do
       {:ok, prose_desc} ->
         prompt_steps =
           for %{role: :user, step_idx: idx} <- prose_desc do
@@ -840,7 +859,7 @@ defmodule Ontic.Harness.History.Search do
         %{matches: Enum.reverse(hits), more?: more?, resolve: ctx.resolve}
 
       {:error, _} ->
-        %{matches: [], more?: false, resolve: nil}
+        failed()
     end
   end
 
@@ -914,26 +933,23 @@ defmodule Ontic.Harness.History.Search do
     escaped = needle |> Jason.encode!() |> String.slice(1..-2//1)
     forms = Enum.uniq([needle, escaped])
 
-    if Regex.match?(~r/\A[[:ascii:]]*\z/, needle) do
-      pattern =
-        forms
-        |> Enum.map_join("|", &(&1 |> String.downcase(:ascii) |> Regex.escape()))
-        |> Regex.compile!("i")
+    pattern = forms |> Enum.map_join("|", &any_case/1) |> Regex.compile!("i")
+    &Regex.match?(pattern, &1)
+  end
 
-      &Regex.match?(pattern, &1)
-    else
-      lowered = Enum.map(forms, &String.downcase/1)
-
-      fn bin ->
-        if String.valid?(bin) do
-          down = String.downcase(bin)
-          Enum.any?(lowered, &String.contains?(down, &1))
-        else
-          true
-        end
-      end
+  # The pattern reads bytes, since a chunk may start inside a letter, so it folds the
+  # case of ASCII alone. Every other letter is spelled out in both.
+  defp any_case(text) do
+    for letter <- String.codepoints(text), into: "" do
+      if byte_size(letter) == 1,
+        do: Regex.escape(letter),
+        else: "(?:" <> Enum.map_join(cases(letter), "|", &Regex.escape/1) <> ")"
     end
   end
+
+  defp cases(letter) when letter in ~w(σ ς Σ), do: ~w(σ ς Σ)
+  defp cases(letter) when letter in ~w(ß ẞ), do: ~w(ß ẞ)
+  defp cases(letter), do: Enum.uniq([letter, String.downcase(letter), String.upcase(letter)])
 
   # A page's matches, newest first, and the prompts counted back so far. A
   # reply belongs to the prompt above it, which the walk back meets next.
@@ -1463,6 +1479,16 @@ defmodule Ontic.Harness.History.Search do
     oldest
     |> Map.put(:messages, Enum.flat_map(pages, & &1.messages))
     |> Map.put(:prompts, pages |> Enum.map(&Map.get(&1, :prompts, 0)) |> Enum.sum())
+  end
+
+  defp failed, do: %{matches: [], more?: false, failed?: true, resolve: nil}
+
+  # An atom sorts after every number, so no clock reaches :infinity.
+  defp deadline(opts) do
+    case Keyword.get(opts, :budget_ms, @budget_ms) do
+      :infinity -> :infinity
+      ms -> now() + ms
+    end
   end
 
   defp now, do: System.monotonic_time(:millisecond)

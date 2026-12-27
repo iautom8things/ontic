@@ -127,7 +127,7 @@ defmodule OnticWeb.PaletteStreamingTest do
     assert has_element?(view, row, "annex")
     refute has_element?(view, "#palette-options", "Pouch rota")
     assert has_element?(view, "#palette-searched", "Also on annex.")
-    assert has_element?(view, "#palette-searched", "2 conversations on annex were not finished.")
+    assert has_element?(view, "#palette-searched", "2 conversations on annex are not read yet.")
     assert has_element?(view, "#palette-searched", "barn is out of reach")
   end
 
@@ -170,19 +170,19 @@ defmodule OnticWeb.PaletteStreamingTest do
       _session, _cursor -> %{messages: [], cursor: nil}
     end
 
-    assert [] = Transcripts.search("po", nil, window: window)
+    assert [] = Transcripts.scan("po", nil, window: window).hits
 
     # More newer sessions than the group once read, none of which said it.
     for _ <- 1..25, do: session!(s.pm, %{pointer: pointer, started_at: DateTime.utc_now()})
 
-    hits = Transcripts.search("poller", session.domain, window: window)
+    hits = Transcripts.scan("poller", session.domain, window: window).hits
     assert [%{session: %{id: id}, path: path, snippet: snippet}] = hits
     assert id == session.id
     assert snippet =~ "poller"
     assert path =~ "?find=poller"
 
     other = if session.domain == :work, do: :personal, else: :work
-    assert Transcripts.search("poller", other, window: window) == []
+    assert Transcripts.scan("poller", other, window: window).hits == []
 
     # A transcript slower than the deadline is dropped, never waited on.
     slow = fn _session, _cursor ->
@@ -192,7 +192,7 @@ defmodule OnticWeb.PaletteStreamingTest do
     end
 
     {micros, hits} =
-      :timer.tc(fn -> Transcripts.search("poller", nil, window: slow, deadline_ms: 50) end)
+      :timer.tc(fn -> Transcripts.scan("poller", nil, window: slow, deadline_ms: 50).hits end)
 
     assert hits == []
     assert micros < 190_000
@@ -204,13 +204,171 @@ defmodule OnticWeb.PaletteStreamingTest do
     end
 
     ExUnit.CaptureLog.capture_log(fn ->
-      assert %{hits: [], left: 1} = Transcripts.scan("poller", session.domain, window: broken)
+      assert %{hits: [], left: 0, failed: 1, next: nil} =
+               Transcripts.scan("poller", session.domain, window: broken)
     end)
 
     # What it did not finish is counted, so the palette can say so.
-    assert %{hits: [], left: 26} =
+    assert %{hits: [], left: 26, next: 0} =
              Transcripts.scan("poller", session.domain, window: slow, deadline_ms: 50)
 
+    # The next search goes on where this one stopped, past what was read.
+    assert %{hits: [%{session: %{id: ^id}}], left: 0, next: nil} =
+             Transcripts.scan("poller", session.domain, window: window, from: 20)
+
+    assert %{hits: [], left: 0} =
+             Transcripts.scan("poller", session.domain, window: window, from: 26)
+
     assert Repo.get!(Ontic.Sessions.Session, session.id)
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_transcripts"
+  test "a hit is told while a long conversation is still read, and the reading ends with its caller" do
+    s = seed!()
+    test = self()
+    now = DateTime.utc_now()
+    long = session!(s.pm, %{pointer: %{}, started_at: now})
+    short = session!(s.pm, %{pointer: %{}, started_at: DateTime.add(now, -11, :day)})
+
+    message = %{role: :assistant, message_id: "m-1", text: "The gannet flies at noon.", at: nil}
+
+    window = fn
+      %{id: id}, nil when id == long.id ->
+        send(test, {:reading, self()})
+
+        receive do
+          :never -> %{messages: [], cursor: nil}
+        end
+
+      %{id: id}, nil when id == short.id ->
+        %{messages: [message], cursor: nil}
+
+      _session, _cursor ->
+        %{messages: [], cursor: nil}
+    end
+
+    # As the page runs it: a task that the next letter cancels.
+    task =
+      Task.async(fn ->
+        Transcripts.scan("gannet", nil, window: window, progress: &send(test, {:so_far, &1}))
+      end)
+
+    assert_receive {:so_far, %{hits: [%{snippet: "The gannet" <> _}], left: left}}, 2_000
+    assert left >= 1
+
+    assert_receive {:reading, reader}
+    ref = Process.monitor(reader)
+    Task.shutdown(task, :brutal_kill)
+    assert_receive {:DOWN, ^ref, :process, _pid, _reason}, 1_000
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_linked_messages"
+  test "the next search of a page ends the one a linked machine still reads for it" do
+    s = seed!()
+    test = self()
+    session!(s.pm, %{pointer: %{}})
+
+    stuck = fn _session, _cursor ->
+      send(test, {:reading, self()})
+
+      receive do
+        :never -> %{messages: [], cursor: nil}
+      end
+    end
+
+    quick = fn _session, _cursor -> %{messages: [], cursor: nil} end
+    page = {"annex", "phx-#{System.unique_integer()}"}
+    other = {"annex", "phx-#{System.unique_integer()}"}
+
+    old = Task.async(fn -> Transcripts.scan("gannet", nil, window: stuck, reader: page) end)
+    assert_receive {:reading, reader}, 1_000
+    ref = Process.monitor(reader)
+
+    # Another page's search leaves it alone.
+    assert %{left: 0} = Transcripts.scan("gannet", nil, window: quick, reader: other)
+    refute_received {:DOWN, ^ref, :process, _pid, _reason}
+
+    assert %{left: 0} = Transcripts.scan("gannets", nil, window: quick, reader: page)
+    assert_receive {:DOWN, ^ref, :process, _pid, _reason}, 1_000
+    assert %{hits: [], left: 1, next: nil} = Task.await(old)
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_linked_messages"
+  test "a linked machine is asked until it read everything", %{conn: conn} do
+    seed!()
+    Ontic.FleetStub.use_stub!()
+    test = self()
+
+    Ontic.FleetStub.online!("annex", Ontic.FleetStub.snapshot(), fn
+      %{request_path: "/peer/v1/messages"} = conn ->
+        assert %{"reader" => "phx-" <> _} = params = URI.decode_query(conn.query_string)
+        from = params["from"]
+        send(test, {:asked, from})
+
+        hit = %{
+          "place" => "chat",
+          "id" => "triage-pm",
+          "name" => "Keeper rota",
+          "snippet" => "The wombat keeper is on duty.",
+          "whole" => true,
+          "at" => "2026-12-09T09:00:00Z"
+        }
+
+        Req.Test.json(
+          conn,
+          if(from == "40",
+            do: %{"hits" => [hit], "left" => 0, "failed" => 1, "next" => nil},
+            else: %{"hits" => [], "left" => 12, "failed" => 0, "next" => 40}
+          )
+        )
+
+      conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    view |> element("#palette-form") |> render_change(%{"q" => "wombat"})
+    render_async(view, 5_000)
+
+    assert_received {:asked, nil}
+    assert_received {:asked, "40"}
+    refute_received {:asked, _}
+    assert has_element?(view, "#palette-messages-on-other-machines-0", "Keeper rota")
+    refute has_element?(view, "#palette-searched", "not read yet")
+
+    assert has_element?(
+             view,
+             "#palette-searched",
+             "One conversation on annex could not be read."
+           )
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_linked_messages"
+  test "a search that ran out of time never says that nothing matches", %{conn: conn} do
+    seed!()
+    Ontic.FleetStub.use_stub!()
+
+    # An older release stops after its time and offers no way to read on.
+    Ontic.FleetStub.online!("annex", Ontic.FleetStub.snapshot(), fn
+      %{request_path: "/peer/v1/messages"} = conn ->
+        Req.Test.json(conn, %{"hits" => [], "left" => 328})
+
+      conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    view |> element("#palette-form") |> render_change(%{"q" => "zzqxv"})
+    render_async(view, 5_000)
+
+    refute has_element?(view, "#palette-options", "No matches")
+    assert has_element?(view, "#palette-no-results", "Nothing found so far.")
+    refute has_element?(view, "#palette-no-results", "No matches")
+
+    assert has_element?(
+             view,
+             "#palette-searched",
+             "328 conversations on annex are not read yet."
+           )
   end
 end

@@ -33,7 +33,9 @@ defmodule OnticWeb.Peer.ReadController do
       listed boards that opens nothing).
     * `GET /peer/v1/messages?q=` - what was said here in the last 30 days
       (`Ontic.Search.Transcripts`), of the domains the reading machine's
-      key serves only, for the palette there.
+      key serves only, for the palette there. It reads for 2.5 seconds. `left` says
+      how many conversations are not read yet, and `next` is the `from=` that
+      reads on. A call with the `reader=` of one that still reads ends that one.
   """
   use OnticWeb, :controller
 
@@ -58,6 +60,9 @@ defmodule OnticWeb.Peer.ReadController do
   @off_threads 200
   @turns_page 50
   @turns_max 200
+  # A conversation may take this long again after it, and the reader waits 6 s.
+  @messages_ms 2_500
+  @nothing_said %{hits: [], left: 0, failed: 0, next: nil}
   @finished ~w(merged stopped ended ended_early failed)
   @ended_pr_window_seconds 7 * 86_400
   @safe_merge_states ~w(clean dirty blocked behind unstable has_hooks unknown draft)
@@ -982,17 +987,39 @@ defmodule OnticWeb.Peer.ReadController do
   def messages(conn, params) do
     key_focus = key_focus(conn.assigns[:peer_domains])
     query = if is_binary(params["q"]), do: params["q"], else: ""
+    opts = [deadline_ms: @messages_ms, from: passed_over(params), reader: reader(conn, params)]
 
     found =
       case {key_focus, effective_domain_filter(focus(params["domains"]), key_focus)} do
-        {:none, _} -> %{hits: [], left: 0}
-        {_, :none} -> %{hits: [], left: 0}
-        {_, :all} -> Transcripts.scan(query, nil)
-        {_, domain} -> Transcripts.scan(query, domain)
+        {:none, _} -> @nothing_said
+        {_, :none} -> @nothing_said
+        {_, :all} -> Transcripts.scan(query, nil, opts)
+        {_, domain} -> Transcripts.scan(query, domain, opts)
       end
 
-    json(conn, %{"hits" => Enum.map(found.hits, &hit_json/1), "left" => found.left})
+    json(conn, %{
+      "hits" => Enum.map(found.hits, &hit_json/1),
+      "left" => found.left,
+      "failed" => found.failed,
+      "next" => found.next
+    })
   end
+
+  # One page over there reads once at a time here. An older release names no page.
+  defp reader(conn, %{"reader" => "" <> page}) when byte_size(page) in 1..100,
+    do: {get_req_header(conn, "x-ontic-peer"), page}
+
+  defp reader(_conn, _params), do: nil
+
+  # The conversations an earlier answer already read.
+  defp passed_over(%{"from" => text}) when is_binary(text) do
+    case Integer.parse(text) do
+      {n, ""} when n > 0 -> n
+      _other -> 0
+    end
+  end
+
+  defp passed_over(_params), do: 0
 
   defp hit_json(hit) do
     {name, agent} = Transcripts.names(hit)

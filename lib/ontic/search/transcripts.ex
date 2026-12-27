@@ -2,18 +2,20 @@ defmodule Ontic.Search.Transcripts do
   @moduledoc """
   The palette's Transcripts group (ontic.web.shell.req.palette_transcripts):
   what the owner and their agents said in recent threads, found without
-  copying a word of it into Postgres.
+  copying a word of it into the database.
 
-  A query of 3 characters or more takes the chat and worker sessions of the
-  last 30 days, of the focused domain in SQL, at most 500, newest first, then
-  reads each one's transcript through `Ontic.Harness.History.Search`, the
-  reader Find in this thread uses, 6 at a time. One 4 second deadline covers
-  the whole search and each session has a soft budget (400 ms by default),
-  so a single huge transcript never starves the rest. A thread shows once, at
-  its newest match, since that is where its row lands, and those that hold the
-  words whole come first (`Ontic.Search.Words`). `scan/3` also counts
-  the conversations it did not finish, so the palette can say so. Matching reads prose only and hides secret paths, as Find in
-  this thread does.
+  A query of 3 characters or more takes every chat and worker session of the
+  last 30 days, of the focused domain in SQL, newest first, then reads each one's
+  transcript to its end through `Ontic.Harness.History.Search`, the reader Find in
+  this thread uses, 6 at a time. A long history that is not in the page cache takes
+  as long as the disk needs, so `:progress` hears of the hits while the rest is
+  read. The reading processes run at low priority and end with the caller. A thread
+  shows once, at its newest match, since that is where its row lands, and those that
+  hold the words whole come first (`Ontic.Search.Words`). Matching reads prose only
+  and hides secret paths, as Find in this thread does.
+
+  A search for another machine has to answer in time, so it takes `:deadline_ms` and
+  says in `next` where the following one goes on.
 
   Each hit is `%{session:, agent:, worker:, thread:, snippet:, whole:, at:, place:, path:}`,
   the shape `OnticWeb.DomainFocus.domain_of/2` reads. `place` is `{:chat, slug}`
@@ -34,10 +36,9 @@ defmodule Ontic.Search.Transcripts do
   alias Ontic.Workers.Worker
 
   @min_chars 3
-  @sessions 500
   @days 30
-  @deadline_ms 4_000
-  @per_session_budget_ms 400
+  @at_once 6
+  @progress_ms 500
 
   @doc "How many days back the group searches."
   @spec days() :: pos_integer()
@@ -47,53 +48,126 @@ defmodule Ontic.Search.Transcripts do
   @spec min_chars() :: pos_integer()
   def min_chars, do: @min_chars
 
+  @typedoc """
+  What a search found and how far it came: `left` conversations are not read to the
+  end yet, `failed` cannot be read, and `next` is the `:from` of the search that
+  reads on, nil when none is left.
+  """
+  @type found :: %{
+          hits: [map()],
+          left: non_neg_integer(),
+          failed: non_neg_integer(),
+          next: non_neg_integer() | nil
+        }
+
   @doc """
   Transcript hits for `query` under `domain` (`:work`, `:personal` or nil
-  for every domain), whole words first, then newest session first. Options: `:window`, a function
-  of a session and a cursor that returns that session's page (default
-  uses `Search`'s fast raw-line prefilter with `Thread.window/3` fallback),
-  `:deadline_ms` (total budget, default 4,000), and `:per_session_budget_ms`
-  (soft budget per session, default 400).
-  """
-  @spec search(String.t(), :work | :personal | nil, keyword()) :: [map()]
-  def search(query, domain, opts \\ []), do: scan(query, domain, opts).hits
+  for every domain), whole words first, then newest session first. Options:
 
-  @doc "`search/3`'s hits, and in `left` how many conversations it did not read to the end."
-  @spec scan(String.t(), :work | :personal | nil, keyword()) ::
-          %{hits: [map()], left: non_neg_integer()}
+    * `:progress`, called with what was found so far, at the first hit and then
+      every half second
+    * `:deadline_ms`, after which it stops reading, `:infinity` by default
+    * `:from`, how many of the newest conversations to pass over
+    * `:reader`, who reads: a new search of the same reader ends the one before,
+      which then answers that it read nothing
+    * `:window`, a function of a session and a cursor that returns that session's
+      page, instead of the transcript on disk
+  """
+  @spec scan(String.t(), :work | :personal | nil, keyword()) :: found()
   def scan(query, domain, opts \\ []) do
+    case Keyword.pop(opts, :reader) do
+      {nil, opts} -> read_all(query, domain, opts)
+      {reader, opts} -> alone(reader, fn -> read_all(query, domain, opts) end)
+    end
+  end
+
+  # An abandoned request is not told that its page went on, so the next one ends it.
+  defp alone(reader, search) do
+    task =
+      Task.Supervisor.async_nolink(Ontic.Search.Tasks, fn ->
+        take_over(reader)
+        search.()
+      end)
+
+    case Task.yield(task, :infinity) do
+      {:ok, found} -> found
+      {:exit, _ended} -> %{hits: [], left: 1, failed: 0, next: nil}
+    end
+  end
+
+  defp take_over(reader) do
+    with {:error, {:already_registered, pid}} <-
+           Registry.register(Ontic.Search.Readers, reader, nil) do
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+
+      receive do
+        {:DOWN, ^ref, :process, _pid, _reason} -> take_over(reader)
+      end
+    end
+  end
+
+  defp read_all(query, domain, opts) do
     query = String.trim(query)
 
     if String.length(query) < @min_chars do
-      %{hits: [], left: 0}
+      %{hits: [], left: 0, failed: 0, next: nil}
     else
-      custom_window = Keyword.get(opts, :window)
-      window = custom_window || (&OnticWeb.ThreadLive.Thread.window(&1, &2, nil))
-      use_fast? = is_nil(custom_window)
-      deadline = now() + Keyword.get(opts, :deadline_ms, @deadline_ms)
-      per_session_budget = Keyword.get(opts, :per_session_budget_ms, @per_session_budget_ms)
+      from = Keyword.get(opts, :from, 0)
+      wait = Keyword.get(opts, :deadline_ms, :infinity)
+      deadline = if wait == :infinity, do: :infinity, else: now() + wait
+      rows = domain |> candidates() |> Enum.drop(from) |> Enum.with_index(from)
+      progress = Keyword.get(opts, :progress, fn _found -> :ok end)
 
-      {rows, more} = domain |> candidates() |> Enum.split(@sessions)
+      # Unordered, so a long conversation holds back no hit of a short one.
+      rows
+      |> Task.async_stream(&read_safe(&1, opts[:window], query, deadline),
+        max_concurrency: @at_once,
+        ordered: false,
+        timeout: wait,
+        on_timeout: :kill_task
+      )
+      |> Enum.reduce({%{}, {:never, now()}}, fn
+        {:ok, {at, read}}, {reads, told} ->
+          reads = Map.put(reads, at, read)
+          {reads, tell(reads, rows, read, told, progress)}
 
-      read =
-        rows
-        |> Task.async_stream(
-          &read_safe(&1, window, use_fast?, query, deadline, per_session_budget),
-          max_concurrency: 6,
-          ordered: true,
-          timeout: max(deadline - now(), 1),
-          on_timeout: :kill_task
-        )
-        |> Enum.map(fn
-          {:ok, read} -> read
-          {:exit, _timeout} -> :left
-        end)
-
-      hits = for {hits, _done?} <- read, hit <- hits, do: hit
-      left = Enum.count(read, &(&1 == :left or match?({[], false}, &1)))
-      hits = hits |> Enum.uniq_by(& &1.path) |> Enum.sort_by(&(not &1.whole))
-      %{hits: hits, left: left + length(more)}
+        {:exit, _timeout}, acc ->
+          acc
+      end)
+      |> elem(0)
+      |> found(rows)
     end
+  end
+
+  # At the first hit, then on a beat, so the page never redraws for each one.
+  defp tell(reads, rows, read, {before, at} = told, progress) do
+    first? = before == :never and match?({:done, [_ | _]}, read)
+
+    if first? or now() - at >= @progress_ms do
+      found = found(reads, rows)
+      progress.(found)
+      {if(found.hits == [], do: before, else: :told), now()}
+    else
+      told
+    end
+  end
+
+  defp found(reads, rows) do
+    states = for {_row, at} <- rows, do: {at, Map.get(reads, at, :left)}
+    left = for {at, :left} <- states, do: at
+    next = List.first(left)
+
+    hits =
+      for({_at, {:done, hits}} <- states, hit <- hits, do: hit)
+      |> Enum.uniq_by(& &1.path)
+      |> Enum.sort_by(&(not &1.whole))
+
+    # What stands after `next` is read again from there, and counted then.
+    failed =
+      Enum.count(states, fn {at, read} -> read == :failed and (next == nil or at < next) end)
+
+    %{hits: hits, left: length(left), failed: failed, next: next}
   end
 
   defp candidates(domain) do
@@ -109,60 +183,61 @@ defmodule Ontic.Search.Transcripts do
         on: t.id == s.thread_id,
         where: s.kind in [:chat, :worker] and not is_nil(s.pointer),
         where: coalesce(s.started_at, s.inserted_at) >= ^since,
-        order_by: [desc_nulls_last: s.started_at, desc: s.inserted_at],
-        limit: @sessions + 1,
+        order_by: [desc_nulls_last: s.started_at, desc: s.inserted_at, asc: s.harness_session_id],
         select: %{session: s, agent: a, worker: w, thread: t}
 
     query = if domain, do: where(query, [s], s.domain == ^domain), else: query
     Repo.all(query)
   end
 
-  # A transcript that cannot be read counts as not finished. The task is linked
-  # to the page that searches, so raising here would take the page down.
-  defp read_safe(row, window, use_fast?, query, deadline, budget) do
-    read(row, window, use_fast?, query, deadline, budget)
+  # The task is linked to the page that searches, so raising here would take the
+  # page down.
+  defp read_safe({row, at}, window, query, deadline) do
+    Process.flag(:priority, :low)
+    {at, read(row, window, query, deadline)}
   rescue
     error ->
       Logger.warning("Session #{row.session.id} not searched: #{inspect(error.__struct__)}")
-      :left
+      {at, :failed}
   end
 
-  defp read(%{session: session} = row, window, use_fast?, query, deadline, per_session_budget) do
-    remaining = deadline - now()
+  defp read(%{session: session} = row, window, query, deadline) do
+    remaining = if deadline == :infinity, do: :infinity, else: deadline - now()
 
     if remaining <= 0 do
       :left
     else
-      budget = min(remaining, per_session_budget)
+      source = window || (&OnticWeb.ThreadLive.Thread.window(&1, &2, nil))
 
-      search_opts =
-        [
-          session_id: session.id,
-          deliveries: fn ->
-            OnticWeb.ThreadLive.search_deliveries(
-              OnticWeb.ThreadLive.Thread.resume_chain(session)
-            )
-          end,
-          words: true,
-          max: 1,
-          budget_ms: budget
-        ] ++ if(use_fast?, do: [session: session], else: [])
+      opts = [
+        session_id: session.id,
+        deliveries: fn ->
+          OnticWeb.ThreadLive.search_deliveries(OnticWeb.ThreadLive.Thread.resume_chain(session))
+        end,
+        words: true,
+        max: 1,
+        positions: false,
+        budget_ms: remaining
+      ]
 
-      result = Search.run(&window.(session, &1), query, search_opts)
+      opts = if window, do: opts, else: [{:session, session} | opts]
 
-      hits =
-        for match <- result.matches do
-          Map.merge(row, %{
-            snippet: match.snippet,
-            whole: Words.match(match.message.text, query) == :whole,
-            at: parse_at(Map.get(match.message, :at)),
-            place: place(row),
-            path: path(place(row)) <> "?" <> URI.encode_query(find: query)
-          })
-        end
-
-      {hits, not result.more?}
+      case Search.run(&source.(session, &1), query, opts) do
+        %{failed?: true} -> :failed
+        %{matches: [], more?: true} -> :left
+        %{matches: matches} -> {:done, Enum.map(matches, &hit(&1, row, query))}
+      end
     end
+  end
+
+  defp hit(match, row, query) do
+    Map.merge(row, %{
+      snippet: match.snippet,
+      whole: Words.match(match.message.text, query) == :whole,
+      at: parse_at(Map.get(match.message, :at)),
+      place: place(row),
+      path: path(place(row)) <> "?" <> URI.encode_query(find: query)
+    })
   end
 
   @doc "What a hit's thread is called, as the rail names it, and its agent's name."

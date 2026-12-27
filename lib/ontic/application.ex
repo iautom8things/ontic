@@ -147,6 +147,8 @@ defmodule Ontic.Application do
       {Task.Supervisor, name: Ontic.HostCatalog.Tasks, max_children: 1},
       {Ontic.HostCatalog, warm: background?},
       Ontic.Bw.Store,
+      {Registry, keys: :unique, name: Ontic.Search.Readers},
+      {Task.Supervisor, name: Ontic.Search.Tasks},
       {Registry, keys: :unique, name: Ontic.Bw.BoardRegistry},
       {DynamicSupervisor, name: Ontic.Bw.BoardSupervisor, strategy: :one_for_one},
       {Task.Supervisor, name: Ontic.Bw.BoardTasks},
