@@ -144,7 +144,8 @@ defmodule OnticWeb.ProjectLive do
   defp mount_action(:remote, %{"instance" => instance, "slug" => slug}, socket) do
     {:ok,
      socket
-     |> assign(instance: instance, slug: slug, remote: :loading)
+     |> assign(instance: instance, slug: slug, starting?: false)
+     |> put_remote(:loading)
      |> read_remote()}
   end
 
@@ -386,6 +387,28 @@ defmodule OnticWeb.ProjectLive do
     if connected?(socket),
       do: start_async(socket, :remote_project, fn -> Remote.get_project(instance, slug) end),
       else: socket
+  end
+
+  # What a click can do there comes from the fleet's own rows, which hold only the domains
+  # the two machines share.
+  defp put_remote(%{assigns: %{instance: instance, slug: slug}} = socket, remote) do
+    domain = with {:ok, project} <- remote, do: remote_domain(project["domain"])
+
+    assign(socket,
+      remote: remote,
+      remote_lead: match?({:ok, _}, remote) && remote_lead(instance, slug),
+      new_thread_domain:
+        if(domain in [:work, :personal] and instance in Remote.thread_machines(domain),
+          do: domain
+        )
+    )
+  end
+
+  defp remote_lead(instance, slug) do
+    Enum.find(
+      Remote.agents(),
+      &(&1.instance == instance and &1.lead? and &1.project_slug == slug and !&1.down)
+    )
   end
 
   defp load_index(socket) do
@@ -1677,7 +1700,24 @@ defmodule OnticWeb.ProjectLive do
   def handle_event("retry", _params, socket), do: {:noreply, load_index(socket)}
 
   def handle_event("remote-retry", _params, %{assigns: %{live_action: :remote}} = socket),
-    do: {:noreply, socket |> assign(remote: :loading) |> read_remote()}
+    do: {:noreply, socket |> put_remote(:loading) |> read_remote()}
+
+  def handle_event(
+        "remote-new-thread",
+        _params,
+        %{assigns: %{live_action: :remote, starting?: false, new_thread_domain: domain}} = socket
+      )
+      when domain != nil do
+    %{instance: instance, slug: slug} = socket.assigns
+    choice = %{project: slug, domain: domain}
+
+    {:noreply,
+     socket
+     |> assign(starting?: true)
+     |> start_async(:remote_new_thread, fn -> Remote.create_thread(instance, :all, choice) end)}
+  end
+
+  def handle_event("remote-new-thread", _params, socket), do: {:noreply, socket}
 
   ## The list's filters and repos
 
@@ -2828,13 +2868,25 @@ defmodule OnticWeb.ProjectLive do
     do: {:noreply, socket}
 
   def handle_async(:remote_project, {:ok, {:ok, %{} = project}}, socket),
-    do: {:noreply, assign(socket, remote: {:ok, project})}
+    do: {:noreply, put_remote(socket, {:ok, project})}
 
   def handle_async(:remote_project, {:ok, {:error, reason}}, socket),
-    do: {:noreply, assign(socket, remote: {:error, reason})}
+    do: {:noreply, put_remote(socket, {:error, reason})}
 
   def handle_async(:remote_project, {:exit, reason}, socket),
-    do: {:noreply, assign(socket, remote: {:error, reason})}
+    do: {:noreply, put_remote(socket, {:error, reason})}
+
+  def handle_async(:remote_new_thread, {:ok, {:ok, path}}, socket),
+    do: {:noreply, push_navigate(socket, to: path)}
+
+  def handle_async(:remote_new_thread, result, socket) do
+    reason = with {:ok, {:error, reason}} <- result, do: reason
+
+    {:noreply,
+     socket
+     |> assign(starting?: false)
+     |> put_flash(:error, not_started(reason, socket.assigns.instance))}
+  end
 
   def handle_async(:import, {:ok, {:ok, archive}}, socket) do
     n = length(archive.files)
@@ -3005,6 +3057,9 @@ defmodule OnticWeb.ProjectLive do
 
   def handle_info(:fleet_refreshed, %{assigns: %{project: %Project{} = project}} = socket),
     do: {:noreply, put_peers(socket, project)}
+
+  def handle_info(:fleet_refreshed, %{assigns: %{live_action: :remote}} = socket),
+    do: {:noreply, put_remote(socket, socket.assigns.remote)}
 
   def handle_info({:pr_watch, target}, %{assigns: %{live_action: :show, tab: "work"}} = socket) do
     if project_pr_relevant?(socket.assigns, target),
@@ -3857,7 +3912,25 @@ defmodule OnticWeb.ProjectLive do
       <.page>
         <.page_head crumbs={@crumbs} title={remote_name(@remote, @slug)}>
           <:actions>
-            <.instance_tag id="remote-project-instance" name={@instance} />
+            <span class="flex items-center max-desk:w-full">
+              <.instance_tag id="remote-project-instance" name={@instance} />
+            </span>
+            <.button
+              :if={@new_thread_domain}
+              id="remote-new-thread"
+              phx-click="remote-new-thread"
+              disabled={@starting?}
+            >
+              <.icon name="hero-plus-mini" class="size-4" /> New thread
+            </.button>
+            <.button
+              :if={@remote_lead}
+              intent={:primary}
+              id="remote-open-lead"
+              navigate={@remote_lead.path}
+            >
+              <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" /> Open lead
+            </.button>
           </:actions>
         </.page_head>
         <p :if={@remote == :loading} id="remote-project-loading" class="text-body-sm text-graphite">
@@ -4976,6 +5049,14 @@ defmodule OnticWeb.ProjectLive do
     </section>
     """
   end
+
+  defp not_started({:refused, text}, _instance), do: text
+
+  defp not_started(:updating, instance),
+    do: "Update Ontic on #{instance} to start threads there."
+
+  defp not_started(:timeout, instance), do: "#{instance} did not answer in time."
+  defp not_started(_reason, instance), do: "#{instance} is offline. Check its connection."
 
   defp remote_domain("work"), do: :work
   defp remote_domain("personal"), do: :personal
