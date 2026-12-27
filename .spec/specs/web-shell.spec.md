@@ -60,6 +60,7 @@ surface:
   - "lib/ontic_web/live/hooks/shell.ex"
   - "lib/ontic_web/components/rail.ex"
   - "lib/ontic_web/components/rail_days.ex"
+  - "lib/ontic_web/components/rail_tree.ex"
   - "lib/ontic_web/components/rail_triage.ex"
   - "lib/ontic_web/components/quick_act.ex"
   - "lib/ontic_web/components/machine_strip.ex"
@@ -427,6 +428,9 @@ decisions:
 - id: ontic.web.shell.req.rail_days
   priority: must
   statement: "The rail and /threads draw one list (`OnticWeb.Rail.list/2`), whose quiet threads under All, or every thread while Keep threads in place is on, stand under Pinned, Today, Yesterday and Earlier (#rail-<day>, #threads-<day>) by when each was last active on this machine's clock (`Ontic.Stamp.day/2`), a day with none drawing no heading. In the inbox the quiet threads stand under one heading, Recent (#rail-recent, #threads-recent), pinned ones first. A project manager is as recent as the project threads drawn under it and a thread group as its newest member. `OnticWeb.RailDays.split/2` shows the first eight and holds the rest behind one quiet line, 'Show 6 more' (#rail-more, #threads-more), which lists them under their days and turns to Show fewer; the older project managers of `Ontic.Agents.Presence.fold/2` wait there however few rows there are, and a single row left over just shows. A row that waits, is stuck or works, one with a reply they have not read or a helper at work, a pinned one and the open thread's own row always show. Another machine's live agents join Today while threads keep their place. A group made up of peers joins Today if at least one member is live when the group first appears on the page. It keeps its first day while its members start and finish work, and its working peers show Working. Show more stays available when older rows are folded and no day is visible."
+- id: ontic.web.shell.req.rail_tree
+  priority: must
+  statement: "`OnticWeb.RailTree.build/2` turns the rows of one view, those of every machine after the domain focus and the machine filter, into a tree in which each row stands exactly once. A row stands under the nearest row above it that the view has, through settled, snoozed, archived and filtered ones and to the other machine when one moved there, else, when an agent started it, under its project's lead, else under one row for that project, else on its own. A lead is always on top. Rows of two domains never nest. Rows in a ring open at the oldest. A row the caller lifts, since it needs the owner or is pinned, stands on top with what is under it and names the row above it. Each row counts the threads, workers and helpers that work or wait at any depth below it, a lifted one too. A row that says nothing of where it stands, as from an older Ontic, stands on its own."
 - id: ontic.web.shell.req.inbox_recency
   priority: must
   statement: "`Ontic.Agents.Presence.recency/2` says where a thread row belongs in an inbox of the last 48 hours (`inbox_window_hours/0`), against a `now` the caller can give. A quiet row (Idle or Off) last active before the window is `:older`, unless it is pinned, is open, unread or held, has live helpers or delegated workers, is the chief of staff, or has a project thread under it that is not `:older` itself. Leading a project pinned to the rail keeps no row: every project starts pinned, so that would keep every project manager for good. A stuck worker with no pending hold whose session ended before the window is `:stale_stuck`. Every other row is `:inbox`: a pending hold, a running turn, a stuck chat and a worker stuck within the window always stay. A row exactly 48 hours old is still in the window. `OnticWeb.RailDays.by_recency/2` splits the rail's entries by it, in their order; a thread group is in the inbox when any member is. A stuck row from `OnticWeb.Live.Shell.threads/0` carries its session's `ended_at`."
@@ -1153,6 +1157,7 @@ decisions:
     - ontic.web.shell.req.machine_strip
     - ontic.web.shell.req.ring_machine
     - ontic.web.shell.req.machine_tag
+    - ontic.web.shell.req.rail_tree
     - ontic.web.shell.req.row_triage
     - ontic.web.shell.req.quick_act
     - ontic.web.shell.req.question_line
