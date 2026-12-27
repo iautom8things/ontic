@@ -95,6 +95,10 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/pr_watches/stop", OperatorController, :pr_watch_stop
     post "/operator/pr_watches/watch", OperatorController, :pr_watch_start, log: false
 
+    # A project of that machine, asked for and set up here (ontic.agents.project_setup).
+    get "/operator/projects", OperatorController, :project_offer, log: false
+    post "/operator/projects", OperatorController, :project_set_up, log: false
+
     # The updates of this machine from another one (ontic.web.shell.req.linked_updates).
     post "/operator/updates", OperatorController, :update
 

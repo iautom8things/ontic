@@ -1,0 +1,246 @@
+defmodule Ontic.Projects.Setup do
+  @moduledoc """
+  Sets up here a project that another of the owner's machines has
+  (ontic.agents.project_setup): the project, its lead and the ticket board its
+  repository already carries.
+
+  `Ontic.Projects.Repository` decides which project here is the same one. With no
+  repository on either side, the short name in the same domain does. The asking
+  machine's domains are checked before anything is read out or made, and a refusal
+  names nothing of a domain that machine is not linked for.
+  """
+  alias Ontic.{Agents, Bw, Instances, Projects, Repo, Repos}
+  alias Ontic.Bw.{Boards, Provision}
+  alias Ontic.Projects.{BoardLinks, Lead, Project, Repository}
+  alias Ontic.Repos.{Catalog, Domain, GitMeta}
+
+  @typedoc "The project as the asking machine has it, as JSON gives it."
+  @type request :: %{optional(String.t()) => term()}
+
+  # How old the scan of the repo folders may be before an offer starts another.
+  @fresh_ms to_timeout(minute: 1)
+
+  @doc "Whether the project is here, can be set up here, or cannot, with the sentence that says why."
+  @spec offer(request(), [atom()]) :: {:there, Project.t()} | :can | {:cannot, String.t()}
+  def offer(request, domains) do
+    with {:ok, wanted} <- read(request), do: find(wanted, domains)
+  end
+
+  @doc """
+  Makes what is missing and answers the project, with a sentence when its lead or
+  its board did not work. A second call finds the same project and the same lead.
+  """
+  @spec run(request(), [atom()], Ontic.Ledger.actor()) ::
+          {:ok, Project.t(), String.t() | nil} | {:refused, String.t()}
+  def run(request, domains, actor) do
+    with {:ok, wanted} <- read(request),
+         {:ok, project} <- found_or_made(wanted, domains, actor) do
+      finish(project, wanted, actor)
+    else
+      {:cannot, why} -> {:refused, why}
+    end
+  end
+
+  defp found_or_made(wanted, domains, actor) do
+    with :can <- find(wanted, domains),
+         {:error, _reason} <- create(actor, wanted),
+         # Another call may have made it in between.
+         :can <- find(wanted, domains) do
+      {:cannot, "#{wanted.name} could not be made on #{Instances.name()}."}
+    else
+      {:there, project} -> {:ok, project}
+      made_or_refused -> made_or_refused
+    end
+  end
+
+  defp read(%{"slug" => slug, "name" => name, "domain" => domain} = request)
+       when is_binary(slug) and is_binary(name) and domain in ["work", "personal"] do
+    repo = request["repo"]
+    name = name |> String.trim() |> String.slice(0, 80)
+
+    if slug =~ ~r/\A[a-z0-9][a-z0-9-]{0,79}\z/ and name != "" and
+         (is_nil(repo) or Repository.shared?(repo)),
+       do:
+         {:ok,
+          %{
+            repo: repo,
+            slug: slug,
+            name: name,
+            domain: String.to_existing_atom(domain),
+            permission: request["permission"]
+          }},
+       else: unreadable()
+  end
+
+  defp read(_request), do: unreadable()
+
+  defp unreadable, do: {:cannot, "#{Instances.name()} could not read which project this is."}
+
+  defp find(%{domain: domain} = wanted, domains) do
+    if domain in domains,
+      do: match(wanted, domains),
+      else: {:cannot, "#{Instances.name()} is not linked for #{domain} projects."}
+  end
+
+  defp match(%{repo: nil} = wanted, domains) do
+    project = Repo.get_by(Project, slug: wanted.slug)
+
+    cond do
+      project == nil ->
+        :can
+
+      project.domain == wanted.domain and Repository.of(project) == :none ->
+        there(project)
+
+      # Of another domain or repository. It says no more than that.
+      project.domain in domains ->
+        {:cannot, "#{Instances.name()} has another project with the short name #{wanted.slug}."}
+
+      true ->
+        {:cannot, "The short name #{wanted.slug} is not free on #{Instances.name()}."}
+    end
+  end
+
+  defp match(%{repo: repo, domain: domain} = wanted, domains) do
+    :ok = Catalog.ensure_fresh(@fresh_ms)
+
+    case stands_for(repo) || checkout(repo) do
+      %Project{domain: ^domain} = project ->
+        there(project)
+
+      %{domain: ^domain} ->
+        :can
+
+      %{domain: other} ->
+        if other in domains, do: other_domain(repo), else: no_checkout(wanted)
+
+      nil ->
+        no_checkout(wanted)
+    end
+  end
+
+  # The catalog's checkout of `repo`. Two checkouts of one repository can sit in
+  # different domains, and the catalog then calls the first one personal, so the
+  # rules are asked about its own path. Where the two differ, neither domain gets it.
+  defp checkout(repo) do
+    with %{} = entry <- Catalog.by_key(repo) do
+      if classified(entry.path, entry[:remote_owner]) == entry.domain,
+        do: entry,
+        else: %{entry | domain: :unsettled}
+    end
+  end
+
+  defp classified(path, remote_owner) do
+    {domain, _source} = Domain.classify(path, remote_owner, Boards.entries())
+    domain
+  end
+
+  # The open project that is the repository, else the archived one that tracks it.
+  defp stands_for(repo) do
+    open = Projects.list(as: :owner)
+    keys = Repository.all(open)
+    Enum.find(open, &(keys[&1.id] == {:ok, repo})) || Repo.get_by(Project, repo_key: repo)
+  end
+
+  defp there(%Project{archived_at: nil} = project), do: {:there, project}
+
+  defp there(project),
+    do:
+      {:cannot, "#{project.name} is archived on #{Instances.name()}. Bring it back there first."}
+
+  defp other_domain(repo),
+    do:
+      {:cannot,
+       "#{repo} belongs to the other domain on #{Instances.name()}. Change that there first."}
+
+  defp no_checkout(%{repo: repo, domain: domain}) do
+    if Catalog.status().refreshing?,
+      do:
+        {:cannot, "#{Instances.name()} is still looking through its folders. Try again shortly."},
+      else: {:cannot, "#{Instances.name()} has no checkout of #{repo} for #{domain} projects."}
+  end
+
+  # With no repository it gets no folder, or the two would stop matching.
+  defp create(actor, %{repo: nil} = wanted),
+    do: Projects.create(actor, Map.take(wanted, [:slug, :name, :domain]))
+
+  # The very checkout that was looked at, so a new scan cannot change its domain.
+  defp create(actor, %{repo: repo, domain: domain} = wanted) do
+    with %{domain: ^domain} = entry <- checkout(repo),
+         opts = [entry: entry, as: Map.take(wanted, [:slug, :name])],
+         {:ok, %Project{domain: ^domain, archived_at: nil} = project} <-
+           Repos.ensure_project(actor, repo, opts) do
+      {:ok, project}
+    else
+      _changed_or_refused -> {:error, :not_made}
+    end
+  end
+
+  defp finish(project, wanted, actor) do
+    notes = [lead(project, wanted, actor), board(project, wanted, actor)]
+    # The asking machine reads this one again when it hears of a change here.
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Agents.Presence.topic(), {:thread_changed, :lead})
+
+    note =
+      case Enum.reject(notes, &is_nil/1) do
+        [] -> nil
+        said -> Enum.join(said, " ")
+      end
+
+    {:ok, Projects.get(project.id, as: :owner), note}
+  end
+
+  defp lead(project, wanted, actor) do
+    new? = Lead.lead(project) == nil
+
+    case Lead.ensure(actor, project) do
+      {:ok, agent} ->
+        if new?, do: permit(agent, wanted.permission, actor)
+        nil
+
+      {:error, {:no_allowed_profile, domain}} ->
+        "It has no lead yet, because #{Instances.name()} has no login for #{domain} projects."
+
+      {:error, _reason} ->
+        "Its lead could not be made on #{Instances.name()}."
+    end
+  end
+
+  # A new lead may do what the project's lead on the asking machine may. Only its
+  # first version takes this, so a later pick of the owner stays.
+  defp permit(agent, permission, actor) when permission in ["run_free", "ask"] do
+    _unchanged_or_saved =
+      Agents.update(
+        actor,
+        agent,
+        %{permission: String.to_existing_atom(permission)},
+        1
+      )
+  end
+
+  defp permit(_agent, _unknown, _actor), do: :ok
+
+  defp board(_project, %{repo: nil}, _actor), do: nil
+
+  defp board(project, %{repo: repo, domain: domain}, actor) do
+    entry = Catalog.by_key(repo)
+    path = project.workdir || (entry && entry.path)
+
+    # The project's folder can hold another repository by now, or one of the other domain.
+    with [] <- BoardLinks.for_project(project),
+         path when is_binary(path) <- path || {:error, :no_board},
+         {:ok, %{repo_key: ^repo, remote_owner: owner}} <- GitMeta.read(path),
+         ^domain <- classified(path, owner),
+         {:ok, board} <- Provision.attach(path),
+         {:ok, _} <- Bw.add_board_path(actor, board, project.domain, watch_on_home: false),
+         {:ok, _} <- BoardLinks.link(project, board, by: actor) do
+      Catalog.refresh()
+      Bw.Store.warm()
+      nil
+    else
+      [_ | _] -> nil
+      {:error, :no_board} -> "Its repository has no ticket board on #{Instances.name()}."
+      _refused -> "Its ticket board could not be added on #{Instances.name()}."
+    end
+  end
+end

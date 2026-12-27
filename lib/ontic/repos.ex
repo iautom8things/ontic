@@ -42,6 +42,8 @@ defmodule Ontic.Repos do
 
   The repo comes from the catalog, or from option `:entry`, a catalog entry
   whose work domain must hold up under `Ontic.Repos.Domain.classify/3`.
+  Option `:as` (`%{name: name, slug: slug}`) is what a new project is called
+  when both are free, before the names above.
   """
   @spec ensure_project(Ledger.actor(), String.t(), keyword()) ::
           {:ok, Project.t()} | {:error, term()}
@@ -59,7 +61,7 @@ defmodule Ontic.Repos do
           actor
           |> Ledger.transact("Tracked the repo #{entry.repo_key} as a project", fn change ->
             lock!(entry.repo_key)
-            ensure(change, actor, entry)
+            ensure(change, actor, entry, opts[:as])
           end)
           |> case do
             {:ok, {_change, project}} -> {:ok, project}
@@ -96,13 +98,13 @@ defmodule Ontic.Repos do
   end
 
   # Rolling back leaves no empty change when another call made it first.
-  defp ensure(change, actor, entry) do
+  defp ensure(change, actor, entry, as) do
     case Repo.get_by(Project, repo_key: entry.repo_key) do
       %Project{} = project ->
         {:error, {:exists, project}}
 
       nil ->
-        with {:ok, project} <- project(change, actor, entry),
+        with {:ok, project} <- project(change, actor, entry, as),
              {:ok, node} <- repo_node(project, entry) do
           project |> Ecto.Changeset.change(repo_node_id: node.id) |> Repo.update()
         end
@@ -111,7 +113,7 @@ defmodule Ontic.Repos do
 
   # The project that already works in the checkout, adopted in its own
   # domain, or a new one.
-  defp project(change, actor, entry) do
+  defp project(change, actor, entry, as) do
     existing =
       Repo.one(
         from p in Project,
@@ -131,32 +133,31 @@ defmodule Ontic.Repos do
         {:error, {:domain_mismatch, project}}
 
       nil ->
-        name = free_name(entry)
-
-        Projects.insert_in_tx(change, actor, %{
-          name: name,
-          slug: Project.slugify(name),
-          kind: :unit,
-          domain: entry.domain,
-          workdir: entry.path,
-          repo_key: entry.repo_key,
-          rail_pinned: false
-        })
+        with {name, slug} <- free_name(entry, as) || {:error, :no_free_name} do
+          Projects.insert_in_tx(change, actor, %{
+            name: name,
+            slug: slug,
+            kind: :unit,
+            domain: entry.domain,
+            workdir: entry.path,
+            repo_key: entry.repo_key,
+            rail_pinned: false
+          })
+        end
     end
   end
 
-  # The checkout's folder name, then the repo key, then the repo key
+  # The name asked for, then the checkout's folder name, then the repo key, then the repo key
   # numbered: the first no project's slug holds and whose project node, if
   # one stands, is unowned and in the repo's domain.
-  defp free_name(entry) do
-    [entry.basename, entry.repo_key | Enum.map(2..20, &"#{entry.repo_key}-#{&1}")]
-    |> Enum.uniq()
-    |> Enum.find(&free_name?(&1, entry.domain))
+  defp free_name(entry, as) do
+    own = [entry.basename, entry.repo_key | Enum.map(2..20, &"#{entry.repo_key}-#{&1}")]
+    own = for name <- Enum.uniq(own), do: {name, Project.slugify(name)}
+
+    Enum.find(if(as, do: [{as.name, as.slug} | own], else: own), &free_name?(&1, entry.domain))
   end
 
-  defp free_name?(name, domain) do
-    slug = Project.slugify(name)
-
+  defp free_name?({name, slug}, domain) do
     not Repo.exists?(from p in Project, where: p.slug == ^slug) and
       case Ontology.node_named("project", name, domain: domain, aliases: false) do
         nil -> true
