@@ -88,10 +88,14 @@ defmodule OnticWeb.Studio.Source do
       title: experiment.title,
       subject: if(agent, do: "#{agent}, #{layer}", else: String.capitalize(layer)),
       sides: [%{key: "today", label: "Today"}, %{key: "new", label: "New text"}],
-      verdict: if(verdict, do: verdict.verdict, else: :not_known_yet),
+      verdict: verdict(experiment, verdict),
       at: experiment.started_at || experiment.inserted_at
     }
   end
+
+  defp verdict(_experiment, %Verdict{verdict: verdict}), do: verdict
+  defp verdict(%{status: :planned}, nil), do: nil
+  defp verdict(_experiment, nil), do: :not_known_yet
 
   defp agents(experiments) do
     ids = for %{agent_id: id} when id != nil <- experiments, do: id
@@ -204,7 +208,10 @@ defmodule OnticWeb.Studio.Source do
         proof: :sent,
         tokens: {tokens_of(b), tokens_of(n)},
         differs: b.digests != n.digests,
-        lines: if(name == experiment.layer and b.digests != n.digests, do: changed(today, new))
+        lines:
+          if(name == experiment.layer and b.digests != n.digests,
+            do: changed(experiment.id, today, new)
+          )
       }
     end
   end
@@ -221,13 +228,18 @@ defmodule OnticWeb.Studio.Source do
   # About 4 bytes a token. Each program counts its own way.
   defp tokens_of(%{bytes: bytes}), do: div(bytes + 3, 4)
 
-  defp changed(today, new) do
-    with {:ok, before} <- File.read(today.text_path), {:ok, now} <- File.read(new.text_path) do
+  defp changed(id, today, new) do
+    with {:ok, before} <- File.read(kept(id, today.text_path)),
+         {:ok, now} <- File.read(kept(id, new.text_path)) do
       OnticWeb.Studio.diff(before, now)
     else
       _ -> nil
     end
   end
+
+  # Paths are kept relative to the experiment's folder.
+  defp kept(_id, nil), do: nil
+  defp kept(id, path), do: Path.expand(path, Path.join([Ontic.Paths.state_dir(), "evals", id]))
 
   @doc "One ended run with its steps and files, or nil."
   @spec run(String.t(), String.t(), String.t(), pos_integer()) :: map() | nil
@@ -239,9 +251,11 @@ defmodule OnticWeb.Studio.Source do
       |> Enum.max_by(& &1.attempt, fn -> nil end)
 
     if trial && trial.status == :ended && trial.ending != :not_its_fault do
+      folder = kept(experiment_id, trial.evidence_path)
+
       Map.merge(mark(trial), %{
-        steps: steps(trial.evidence_path),
-        files: files(trial.evidence_path),
+        steps: steps(folder),
+        files: files(folder),
         seconds: div(trial.duration_ms || 0, 1000),
         tokens: tokens(trial),
         machine: trial.machine
@@ -295,10 +309,13 @@ defmodule OnticWeb.Studio.Source do
 
   defp paths(text) do
     case Regex.run(~r/\Adiff --git a\/(.+) b\/(.+)$/m, text, capture: :all_but_first) do
-      [old, path] -> {old, path}
+      [old, path] -> {in_room(old), in_room(path)}
       nil -> {nil, "A file"}
     end
   end
+
+  # The diff compares the room before a run with the files after it.
+  defp in_room(path), do: String.replace(path, ~r/\A(before|files)\//, "")
 
   defp status(text, old, path) do
     cond do
@@ -317,6 +334,18 @@ defmodule OnticWeb.Studio.Source do
       {:error, _reason} -> ""
     end
   end
+
+  @doc "What a change to an agent's text starts from, or nil. Nothing starts here yet."
+  @spec start_from(String.t()) :: map() | nil
+  def start_from(_agent), do: nil
+
+  @doc "Writes the plan and answers its id."
+  @spec plan(String.t(), map()) :: {:ok, String.t()} | {:error, String.t()}
+  def plan(_agent, _change), do: {:error, "Nothing can start yet."}
+
+  @doc "Starts a planned experiment."
+  @spec start(String.t()) :: :ok | {:error, String.t()}
+  def start(_id), do: {:error, "Nothing can start yet."}
 
   @doc "The same tasks over releases or versions. None until a set of tasks runs again after a release."
   @spec trends() :: [map()]

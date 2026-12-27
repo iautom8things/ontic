@@ -73,4 +73,21 @@ defmodule OnticWeb.StudioLiveTest do
     assert {:error, {:live_redirect, %{to: "/evals/greeting"}}} =
              live(conn, ~p"/evals/greeting/first/99")
   end
+
+  @tag spec: "ontic.evals.studio"
+  test "a change is written, planned and started, and each step says what it takes", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/evals/new?agent=helper")
+    refute has_element?(view, "#studio-next")
+
+    view |> form("#studio-plan", text: "Ask before you push.") |> render_change()
+    assert has_element?(view, "#studio-changes", "Ask before you push.")
+
+    assert {:error, {:live_redirect, %{to: to}}} = view |> form("#studio-plan") |> render_submit()
+    {:ok, view, _html} = live(conn, to)
+    assert has_element?(view, "#studio-takes", "up to 80 runs")
+    assert has_element?(view, "#studio-start-go", "Start up to 120 runs")
+
+    view |> element("#studio-start-go") |> render_click()
+    refute has_element?(view, "#studio-start")
+  end
 end

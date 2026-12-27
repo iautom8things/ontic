@@ -22,10 +22,10 @@ defmodule OnticWeb.Studio.SourceTest do
     """)
 
     File.write!(Path.join(folder, "changes.diff"), """
-    diff --git a/notes.md b/notes.md
+    diff --git a/files/notes.md b/files/notes.md
     new file mode 100644
     --- /dev/null
-    +++ b/notes.md
+    +++ b/files/notes.md
     @@ -0,0 +1 @@
     +One line
     """)
@@ -139,6 +139,7 @@ defmodule OnticWeb.Studio.SourceTest do
 
     view |> element("#pair-view-files") |> render_click()
     assert has_element?(view, "#files-new [data-status=added]")
+    refute has_element?(view, "#files-new", "files/notes.md")
   end
 
   @tag spec: "ontic.evals.studio"
