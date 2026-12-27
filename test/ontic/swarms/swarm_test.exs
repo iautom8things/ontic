@@ -270,6 +270,10 @@ defmodule Ontic.Swarms.SwarmTest do
     assert waiting_jobs() == []
     assert [item] = Repo.all(from i in Item, where: like(i.summary, "%6 rounds%"))
     assert item.summary =~ "Ship the importer"
+
+    # It has nothing to approve, so Home shows it as a note.
+    rows = Ontic.Attention.state(fleet: false).rows
+    assert %{kind: :note} = Enum.find(rows, &(&1.data[:item] == item))
   end
 
   @tag spec: "ontic.swarms.wake_job"
