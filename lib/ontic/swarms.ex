@@ -67,7 +67,7 @@ defmodule Ontic.Swarms do
   def handles(refs) do
     from(m in Member,
       where: m.target_type == :worker and m.target_id in ^refs and m.role != :coordinator,
-      order_by: [asc: m.inserted_at, asc: m.id],
+      order_by: [asc: m.inserted_at],
       select: {m.target_id, m.handle}
     )
     |> Repo.all()
@@ -84,8 +84,7 @@ defmodule Ontic.Swarms do
         where: m.target_type == ^type and m.target_id == ^id,
         order_by: [
           asc: fragment("CASE WHEN ? THEN 0 ELSE 1 END", s.status == :running),
-          desc: s.inserted_at,
-          desc: s.id
+          desc: s.inserted_at
         ],
         limit: 1
     )
@@ -104,7 +103,7 @@ defmodule Ontic.Swarms do
           left_join: w in Worker,
           on: m.target_type == :worker and w.ticket_ref == m.target_id,
           where: m.swarm_id == ^id,
-          order_by: [asc: m.inserted_at, asc: m.id],
+          order_by: [asc: m.inserted_at],
           select: {m, w.title, w.harness}
       )
 
@@ -167,7 +166,7 @@ defmodule Ontic.Swarms do
       join: m in Member,
       on: m.id == t.member_id,
       where: t.post_id in ^post_ids and t.named,
-      order_by: [asc: m.inserted_at, asc: m.id],
+      order_by: [asc: m.inserted_at],
       select: {t.post_id, m.handle}
     )
     |> Repo.all()
