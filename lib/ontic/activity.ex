@@ -2257,20 +2257,47 @@ defmodule Ontic.Activity do
     end
   end
 
+  @doc """
+  The files the completed edit calls among `calls` touched, each once however
+  many calls edit it, with the lines those calls carry, or nil when none did.
+  Every count of a turn's edited files comes from here.
+  """
+  @spec edited([map()]) ::
+          %{
+            adds: non_neg_integer(),
+            dels: non_neg_integer(),
+            files: [String.t()],
+            count: pos_integer()
+          }
+          | nil
+  def edited(calls) do
+    edits = for %{family: :edit, status: :completed} = call <- calls, do: call
+
+    files =
+      edits
+      |> Enum.flat_map(&(&1[:paths] || [&1[:target] || &1[:file]]))
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.uniq()
+
+    adds = edits |> Enum.map(&(&1[:adds] || 0)) |> Enum.sum()
+    dels = edits |> Enum.map(&(&1[:dels] || 0)) |> Enum.sum()
+
+    if files != [] or adds > 0 or dels > 0,
+      do: %{adds: adds, dels: dels, files: files, count: max(length(files), 1)}
+  end
+
   defp clause(first, [_one]), do: first.clause
 
-  # A patch of several files counts each of them; a call on one file counts
-  # its file once however often the run edits it.
-  defp clause(%{family: :edit}, members) do
-    {patches, single} = Enum.split_with(members, &is_integer(&1[:files]))
-    names = single |> Enum.map(&(&1[:file] || &1[:target])) |> Enum.uniq()
-    n = length(names) + (patches |> Enum.map(& &1.files) |> Enum.sum())
-    adds = members |> Enum.map(&(&1[:adds] || 0)) |> Enum.sum()
-    dels = members |> Enum.map(&(&1[:dels] || 0)) |> Enum.sum()
+  defp clause(%{family: :edit} = first, members) do
+    case edited(members) do
+      nil ->
+        first.clause
 
-    case {n, names} do
-      {1, [name]} -> "edited #{name || "a file"} #{stat(adds, dels)}"
-      _ -> "edited #{n} files #{stat(adds, dels)}"
+      %{count: 1} = one ->
+        "edited #{file(List.first(one.files)) || "a file"} #{stat(one.adds, one.dels)}"
+
+      many ->
+        "edited #{many.count} files #{stat(many.adds, many.dels)}"
     end
   end
 

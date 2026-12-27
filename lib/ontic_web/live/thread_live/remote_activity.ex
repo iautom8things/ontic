@@ -82,7 +82,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     }
   end
 
-  defp run_json(run) do
+  @doc false
+  def run_json(run) do
     %{
       "id" => run.id,
       "at" => run.at,
@@ -96,7 +97,9 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
 
   defp call_json(call) do
     call
-    |> Map.take(@texts ++ @numbers ++ @flags ++ [:family, :status, :started_at, :ended_at])
+    |> Map.take(
+      @texts ++ @numbers ++ @flags ++ [:family, :status, :started_at, :ended_at, :paths]
+    )
     |> Map.put(:key, :erlang.phash2(call.key))
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
@@ -144,6 +147,12 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     |> Map.merge(fields(json, @texts, &text/1))
     |> Map.merge(fields(json, @numbers, &number/1))
     |> Map.merge(Map.new(@flags, &{&1, json[Atom.to_string(&1)] == true}))
+    |> Map.merge(
+      case for(path <- list(json["paths"]), is_binary(path), do: path) do
+        [] -> %{}
+        paths -> %{paths: paths}
+      end
+    )
     |> Map.merge(%{
       key: json["key"],
       family: family(json["family"]),

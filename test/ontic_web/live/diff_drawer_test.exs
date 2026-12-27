@@ -16,7 +16,7 @@ defmodule OnticWeb.DiffDrawerTest do
   alias Ontic.Worktrees.Diff
   alias OnticWeb.{DiffComponents, DiffDrawer}
   alias OnticWeb.ThreadComponents
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{RemoteActivity, Thread}
 
   @a_ex """
   diff --git a/lib/a.ex b/lib/a.ex
@@ -351,5 +351,39 @@ defmodule OnticWeb.DiffDrawerTest do
       })
 
     assert stats == %{adds: 8, dels: 3, files: ["lib/a.ex", "lib/b.ex"], count: 2}
+  end
+
+  @tag spec: "ontic.web.threads.req.turn_outcome"
+  test "a turn's files have one count: under the reply, in its Work and on a linked machine" do
+    edit = fn id, path, status ->
+      "Edit"
+      |> Ontic.Activity.call(%{"file_path" => path, "old_string" => "a", "new_string" => "b"})
+      |> Map.merge(%{call_id: id, status: status})
+    end
+
+    patch =
+      "apply_patch"
+      |> Ontic.Activity.call(%{
+        "changes" =>
+          for(p <- ~w(/r/web/index.ex /r/lib/new.ex), do: %{"path" => p, "diff" => "+a"})
+      })
+      |> Map.merge(%{call_id: "p", status: :completed})
+
+    # Two files share a name, one is edited twice, and two calls changed nothing.
+    calls = [
+      edit.("1", "/r/lib/index.ex", :completed),
+      edit.("2", "/r/web/index.ex", :completed),
+      edit.("3", "/r/web/index.ex", :completed),
+      edit.("4", "/r/lib/failed.ex", :failed),
+      edit.("5", "/r/lib/denied.ex", :denied),
+      patch
+    ]
+
+    assert ThreadComponents.outcome_words(%{calls: calls}) == "Edited 3 files"
+    assert "Edited 3 files " <> _ = Ontic.Activity.run_text(calls)
+
+    run = %{id: "r1", type: :run, at: nil, calls: calls}
+    sent = run |> RemoteActivity.run_json() |> Jason.encode!() |> Jason.decode!()
+    assert "Edited 3 files " <> _ = Ontic.Activity.run_text(RemoteActivity.run(sent).calls)
   end
 end
