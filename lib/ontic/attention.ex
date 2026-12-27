@@ -57,7 +57,7 @@ defmodule Ontic.Attention do
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Flows.Run, as: FlowRun
   alias Ontic.Agents.{Icon, Presence}
-  alias Ontic.Attention.{Ack, Bw, Commands, QuotaAck, Row, Slack, Store, Updates}
+  alias Ontic.Attention.{Ack, Bw, Commands, QuotaAck, Row, Shared, Slack, Store, Updates}
   alias Ontic.Holds.{Draft, Hold, Sender}
   alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Ontology
@@ -205,7 +205,10 @@ defmodule Ontic.Attention do
         slack_rows(sources.slack.items, acks),
         quota_rows(quota_sessions, who, names, handled),
         stuck_sessions,
-        if(Keyword.get(opts, :fleet, true), do: fleet_rows(update), else: Updates.rows(update))
+        if(Keyword.get(opts, :fleet, true),
+          do: fleet_rows(update, sources, acks),
+          else: Updates.rows(update)
+        )
       ])
       |> sort()
 
@@ -242,16 +245,17 @@ defmodule Ontic.Attention do
   def waits?(%Row{data: %{waits?: waits?}}), do: waits?
   def waits?(%Row{}), do: true
 
-  # An approval draws once, with every machine that waits for it.
-  defp fleet_rows(update) do
+  # An approval draws once, with every machine that waits for it, and a Slack
+  # conversation or a shared ticket once, whichever machines see it.
+  defp fleet_rows(update, sources, acks) do
     peers = FleetStore.list()
     told = for peer <- peers, Remote.updates(peer), do: peer.name
 
     Updates.rows(update, peers) ++
-      Enum.reject(
-        Remote.rows(peers),
-        &(&1.kind == :update_approval and &1.data.instance in told)
-      )
+      (peers
+       |> Remote.rows()
+       |> Enum.reject(&(&1.kind == :update_approval and &1.data.instance in told))
+       |> Shared.once(sources.bw.items, sources.slack.items, acks))
   end
 
   @doc "How many rows of the Waiting on you index wait on the owner now."
