@@ -26,6 +26,52 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   alias OnticWeb.{FlowView, PrWatchView, ThreadComponents, ThreadGuard, WorkerComponents}
   alias OnticWeb.Components.{FlowComponents, PrComponents, ScheduleComponents, WatchPrSheet}
 
+  @doc """
+  The line over the message field after Stop, while agents the stopped one started
+  still run: which ones, and whether to stop them too. Nothing stops until they press it.
+  """
+  attr :members, :list, required: true, doc: "`Ontic.Family.below/2`"
+
+  def stop_offer(assigns) do
+    ~H"""
+    <div
+      id="composer-stop-offer"
+      role="status"
+      class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-meta text-ink-2"
+    >
+      <span class="min-w-0 flex-1 basis-60 wrap-anywhere">{still_running(@members)}</span>
+      <span class="flex shrink-0 items-center gap-2">
+        <.button id="stop-started" type="button" size="sm" phx-click="stop_started">
+          {if match?([_], @members), do: "Stop it too", else: "Stop them too"}
+        </.button>
+        <.button
+          id="keep-started"
+          type="button"
+          size="sm"
+          intent={:tertiary}
+          phx-click="keep_started"
+        >
+          Keep running
+        </.button>
+      </span>
+    </div>
+    """
+  end
+
+  defp still_running([one]), do: "An agent it started still runs: #{one.name}."
+
+  defp still_running(members) do
+    {shown, more} = Enum.split(members, 3)
+    names = Enum.map_join(shown, ", ", & &1.name)
+    more = if more != [], do: " and #{length(more)} more"
+    "#{agents(length(members))} it started still run: #{names}#{more}."
+  end
+
+  @doc "How many agents, in words: 1 agent, 3 agents."
+  @spec agents(non_neg_integer()) :: String.t()
+  def agents(1), do: "1 agent"
+  def agents(n), do: "#{n} agents"
+
   @doc "Only delegated requests for an answer take space above the composer."
   attr :workers, :list, default: []
   attr :hold_workers, :map, default: %{}
@@ -1252,6 +1298,16 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
             Running helpers
             <.badge tone={:quiet}>{length(@helpers)}</.badge>
+            <.button
+              :if={match?([_, _ | _], @helpers)}
+              id="insp-helpers-stop"
+              size="xs"
+              intent={:tertiary}
+              phx-click="stop_helpers"
+              class="ml-auto"
+            >
+              Stop all
+            </.button>
           </h3>
           <ul class="grid min-w-0 grid-cols-1 gap-2">
             <li

@@ -2467,6 +2467,9 @@ defmodule Ontic.Workers do
   it refuses, or one the caller may not see, answers
   `{:error, :not_permitted}` and changes nothing.
 
+  `:quiet` keeps the stop from the starter, whose own turn was stopped too
+  (`Ontic.Family.stop/2`).
+
   Each path reads the worker again under the workers lock and starts over
   when it moved on, so a stop always ends the session or queue entry the
   worker has now.
@@ -2555,12 +2558,14 @@ defmodule Ontic.Workers do
 
   # Taken under the lock, so a session that started before it never reads as
   # one that ran after the stop (`resumed/1`).
-  defp stopped(caller) do
-    %{
+  defp stopped(caller, opts) do
+    quiet = if opts[:quiet], do: %{notify_starter: false}, else: %{}
+
+    Map.merge(quiet, %{
       stopped_at: DateTime.utc_now(),
       stopped_by_agent_id: caller.agent_id,
       stopped_by_remote: remote(caller.actor)
-    }
+    })
   end
 
   defp stop_pending(caller, ref, opts) do
@@ -2568,7 +2573,7 @@ defmodule Ontic.Workers do
       locked(caller.actor, "Took #{ref} out of the queue", fn ->
         with {:ok, %Worker{status: status} = worker} <- reach(caller, ref, opts) do
           if status in [:queued, :starting] do
-            stopped = stopped(caller)
+            stopped = stopped(caller, opts)
             Commitment.cancel!(worker, stopped.stopped_at)
             {status, set!(worker, Map.merge(stopped, %{status: :dequeued, queued_at: nil}))}
           else
@@ -2603,7 +2608,7 @@ defmodule Ontic.Workers do
 
           if session == nil or status in [:queued, :starting],
             do: {:error, :moved},
-            else: {set!(worker, stopped(caller)), session}
+            else: {set!(worker, stopped(caller, opts)), session}
         end
       end)
 
@@ -2623,7 +2628,7 @@ defmodule Ontic.Workers do
             status in [:queued, :starting] or live_session(ref) != nil -> {:error, :moved}
             worker.stopped_at != nil -> {:error, :stopped}
             status != :started -> {:error, "#{ref} is not running."}
-            true -> set!(worker, stopped(caller))
+            true -> set!(worker, stopped(caller, opts))
           end
         end
       end)

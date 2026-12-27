@@ -110,7 +110,7 @@ defmodule Ontic.Domains.Crossing do
   end
 
   defp heard_owner?(session, since) do
-    ids = sessions(top(session), session)
+    ids = [session.id | Ontic.Family.line(top(session))]
 
     Repo.exists?(
       from r in Row, where: r.session_id in ^ids and r.by == :owner and r.inserted_at > ^since
@@ -160,23 +160,4 @@ defmodule Ontic.Domains.Crossing do
   end
 
   defp top(session), do: session
-
-  defp sessions(top, session) do
-    same =
-      case top do
-        %Session{thread_id: id} when is_binary(id) ->
-          dynamic([s], s.thread_id == ^id)
-
-        %Session{kind: :worker, ticket_ref: ref} when is_binary(ref) ->
-          dynamic([s], s.ticket_ref == ^ref)
-
-        %Session{kind: :chat, agent_id: id} ->
-          dynamic([s], s.agent_id == ^id and s.kind == :chat and is_nil(s.thread_id))
-
-        %Session{id: id} ->
-          dynamic([s], s.id == ^id)
-      end
-
-    [session.id | Repo.all(from s in Session, where: ^same, select: s.id)]
-  end
 end

@@ -253,6 +253,10 @@ defmodule Ontic.Flows do
     )
   end
 
+  @doc "The reason on a flow run that the owner stopped."
+  @spec owner_reason() :: String.t()
+  def owner_reason, do: "Cancelled by owner"
+
   @doc """
   Cancels an active flow run, marking pending and running steps `:cancelled`
   under the run's advisory lock and best-effort stopping any live step sessions.

@@ -204,6 +204,7 @@ defmodule OnticWeb.ThreadLive do
        quota: nil,
        item: nil,
        info_open: false,
+       stop_offer: nil,
        switching: false,
        composer_picker: nil,
        composer_headroom: %{},
@@ -765,6 +766,7 @@ defmodule OnticWeb.ThreadLive do
           if(thread, do: Autonomy.effective(thread.project, thread.version), else: %{}),
         diff_available: OnticWeb.DiffDrawer.available?(thread),
         info_open: false,
+        stop_offer: nil,
         switching: false,
         composer_picker: nil,
         composer_headroom: %{},
@@ -1135,6 +1137,7 @@ defmodule OnticWeb.ThreadLive do
       catalog: nil,
       mcp: nil,
       mcp_refreshing: false,
+      stop_offer: nil,
       switching: false
     )
     |> assign_presence()
@@ -3732,6 +3735,26 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  # Stop ended one turn. What session `id` started and still runs is offered
+  # above the message box (ontic.web.threads.req.stop_what_it_started).
+  defp offer_stop(socket, id),
+    do:
+      start_async(socket, {:stop_offer, socket.assigns.slug}, fn ->
+        %{id: id, members: Ontic.Family.below(id)}
+      end)
+
+  defp offer_stop_below(socket, %{session_id: id}) when is_binary(id), do: offer_stop(socket, id)
+  defp offer_stop_below(socket, _worker), do: socket
+
+  defp refresh_offer(%{assigns: %{stop_offer: %{id: id}}} = socket), do: offer_stop(socket, id)
+  defp refresh_offer(socket), do: socket
+
+  defp stop_started(socket, id, opts) do
+    socket
+    |> cancel_async({:stop_offer, socket.assigns.slug})
+    |> start_async({:stop_started, socket.assigns.slug, id}, fn -> Ontic.Family.stop(id, opts) end)
+  end
+
   # The helpers the attached session asked for that still owe it their
   # answer, each with its thread: the work row reads "Waiting on <label>"
   # while any does.
@@ -3743,7 +3766,7 @@ defmodule OnticWeb.ThreadLive do
     helpers =
       Enum.reject(live_helpers(id), &(&1.id == ended or Map.has_key?(carded, &1.council_id)))
 
-    socket |> assign(helpers: helpers) |> refresh_threads()
+    socket |> assign(helpers: helpers) |> refresh_offer() |> refresh_threads()
   end
 
   defp put_helpers(socket, _ended), do: socket
@@ -4509,6 +4532,42 @@ defmodule OnticWeb.ThreadLive do
       {:noreply, socket}
     end
   end
+
+  def handle_async({:stop_offer, slug}, {:ok, offer}, %{assigns: %{slug: slug}} = socket),
+    do: {:noreply, assign(socket, stop_offer: if(offer.members != [], do: offer))}
+
+  # The page moved on, or the read failed. Stop itself already happened.
+  def handle_async({:stop_offer, _slug}, _result, socket), do: {:noreply, socket}
+
+  def handle_async(
+        {:stop_started, slug, id},
+        {:ok, {count, left}},
+        %{assigns: %{slug: slug}} = socket
+      ) do
+    socket =
+      cond do
+        left != [] ->
+          put_flash(
+            socket,
+            :error,
+            "#{ThreadTrustComponents.agents(length(left))} did not stop. Try again."
+          )
+
+        count == 0 ->
+          put_flash(socket, :info, "They had all finished.")
+
+        true ->
+          put_flash(socket, :info, "Stopped #{ThreadTrustComponents.agents(count)}.")
+      end
+
+    offer = if left != [], do: %{id: id, members: left}
+    {:noreply, socket |> assign(stop_offer: offer) |> put_helpers() |> reload_thread_flows()}
+  end
+
+  def handle_async({:stop_started, _slug, _id}, {:ok, _done}, socket), do: {:noreply, socket}
+
+  def handle_async({:stop_started, _slug, _id}, _failed, socket),
+    do: {:noreply, put_flash(socket, :error, "Could not stop all of them. Try again.")}
 
   def handle_async(:open_in_editor, {:ok, {:ok, _editor}}, socket), do: {:noreply, socket}
 
@@ -5323,8 +5382,30 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, tuck_away(socket, "snooze", params)}
 
   def handle_event("stop", _params, socket) do
-    if id = socket.assigns.session_id, do: Runtime.stop_turn(id)
-    {:noreply, socket}
+    if id = socket.assigns.session_id do
+      Runtime.stop_turn(id)
+      {:noreply, offer_stop(socket, id)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("stop_started", _params, socket) do
+    case socket.assigns.stop_offer do
+      %{id: id, members: [_ | _]} -> {:noreply, stop_started(socket, id, [])}
+      _none -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("keep_started", _params, socket),
+    do:
+      {:noreply,
+       socket |> cancel_async({:stop_offer, socket.assigns.slug}) |> assign(stop_offer: nil)}
+
+  def handle_event("stop_helpers", _params, socket) do
+    if id = socket.assigns.session_id,
+      do: {:noreply, stop_started(socket, id, only: :helper)},
+      else: {:noreply, socket}
   end
 
   def handle_event("cancel_queued", %{"message_id" => mid}, socket) when is_binary(mid) do
@@ -5604,11 +5685,12 @@ defmodule OnticWeb.ThreadLive do
      socket
      |> WorkerCards.act(String.trim_trailing(event, "_delegated_worker"), ref, nil)
      |> load_thread_trust()
-     |> refresh_worker_starts()}
+     |> refresh_worker_starts()
+     |> offer_stop_below(Ontic.Workers.get(ref))}
   end
 
   def handle_event("cancel_flow", %{"id" => run_id}, socket) do
-    case Ontic.Flows.cancel_run(run_id, "Cancelled by owner") do
+    case Ontic.Flows.cancel_run(run_id, Ontic.Flows.owner_reason()) do
       {:ok, _run} ->
         {:noreply, socket |> reload_thread_flows() |> put_flash(:info, "Flow cancelled.")}
 
@@ -5653,7 +5735,7 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("stop_helper", %{"id" => id}, socket) do
     _ = Runtime.end_session(id)
-    {:noreply, put_flash(socket, :info, "Stopped helper.")}
+    {:noreply, socket |> put_flash(:info, "Stopped helper.") |> offer_stop(id)}
   end
 
   def handle_event("keep_watch", %{"id" => id}, socket) do
@@ -7281,6 +7363,7 @@ defmodule OnticWeb.ThreadLive do
     images = draft_images(socket)
     refs = Enum.map(images, &Map.delete(&1, :bytes)) ++ file_refs(chips)
     text = Composer.compose(chips, typed)
+    socket = assign(socket, stop_offer: nil)
     socket = if chips == [], do: socket, else: track_chips(socket, mid, chips)
 
     cond do
@@ -11046,6 +11129,7 @@ defmodule OnticWeb.ThreadLive do
                     Stop now
                   </.button>
                 </p>
+                <ThreadTrustComponents.stop_offer :if={@stop_offer} members={@stop_offer.members} />
                 <ThreadTrustComponents.delegations_bar
                   workers={@delegated_workers}
                   hold_workers={(@thread_ledger && @thread_ledger[:hold_workers]) || %{}}

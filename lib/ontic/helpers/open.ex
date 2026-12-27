@@ -59,6 +59,8 @@ defmodule Ontic.Helpers.Open do
     from(s in Session,
       where: s.kind == :helper and s.parent_session_id in ^ids and is_nil(s.council_id),
       where: s.status != :ended or s.ended_at > ^ago(@on_its_way),
+      # One that the owner stopped sends no answer, or its note is in the inbox at once.
+      where: is_nil(s.end_reason) or s.end_reason != :ended_by_owner,
       order_by: [asc: s.inserted_at]
     )
     |> Repo.all()

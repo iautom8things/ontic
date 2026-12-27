@@ -225,7 +225,7 @@ defmodule Ontic.Workers.PromptTest do
   test "a shared personal brief to a Work repo is a caution, then goes for the whole thread",
        %{t: t} do
     cap!(0)
-    %{project: own, agent: agent} = env_pm!()
+    %{agent: agent} = env_pm!()
     session = Ontic.ToolsHelpers.session!(agent, profile: "work", domain: :work)
     ctx = Context.for_session(session)
     _repo = repo!(t, "api", :work)
