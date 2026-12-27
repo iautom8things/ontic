@@ -127,6 +127,9 @@ defmodule OnticWeb.Live.Shell do
   # The events a toast's Undo sends, which this hook handles on every page.
   @undos ~w(shell_unarchive shell_unsettle shell_wake)
 
+  # The acts Undo runs on another machine's thread (OnticWeb.ThreadLive.Act).
+  @linked_undos ~w(unsettle wake unarchive restore_name)
+
   # The undos of a settle and a snooze, which take an open thread off its page.
   @tucks ~w(shell_unsettle shell_wake)
 
@@ -545,6 +548,14 @@ defmodule OnticWeb.Live.Shell do
 
   # Ontic's own model answered Suggest a name (ontic.house.req.suggest_name):
   # the new title with Undo, which puts back the one before and who wrote it.
+  defp handle_info({:shell_linked_undone, params, answer}, socket) do
+    case {answer, params["to"]} do
+      {{:ok, _record}, "/instances/" <> _ = to} -> {:halt, push_navigate(socket, to: to)}
+      {{:ok, _record}, _here} -> {:halt, socket}
+      {error, _to} -> {:halt, put_flash(socket, :error, undo_problem(error, params["instance"]))}
+    end
+  end
+
   defp handle_info({:shell_named, before, result}, socket) do
     case result do
       {:ok, named} ->
@@ -922,6 +933,10 @@ defmodule OnticWeb.Live.Shell do
   # (ontic.house.req.suggest_name): Ontic's own model names the thread off
   # this page's process, even over a title the owner wrote, and the answer
   # comes back as `{:shell_named, before, result}`.
+  # The open thread is another machine's, which names it with its own model.
+  defp handle_event("shell_suggest_name", _params, %{assigns: %{remote: %{}}} = socket),
+    do: {:cont, socket}
+
   defp handle_event("shell_suggest_name", %{"id" => id}, socket) do
     case Ontic.Threads.get(id) do
       %Ontic.Threads.Thread{} = thread ->
@@ -972,6 +987,22 @@ defmodule OnticWeb.Live.Shell do
       %{"to" => "/chat/" <> _ = to} -> {:halt, push_navigate(socket, to: to)}
       _params -> {:halt, socket}
     end
+  end
+
+  # Undo of an act on another machine's thread, from any page. The page it returns to
+  # opens once that machine did it.
+  defp handle_event("shell_linked_undo", %{"instance" => instance, "act" => act} = params, socket)
+       when act in @linked_undos do
+    page = self()
+    body = Map.take(params, ["title", "source"])
+
+    {:ok, _task} =
+      Task.start(fn ->
+        answer = Remote.thread_act(instance, params["slug"], act, body)
+        send(page, {:shell_linked_undone, params, answer})
+      end)
+
+    {:halt, clear_flash(socket, :info)}
   end
 
   # A menu's Copy wrote the clipboard in the browser; this says so.
@@ -1086,6 +1117,21 @@ defmodule OnticWeb.Live.Shell do
   def undo_flash(text, undo, id, "/chat/" <> _ = to) when undo in @undos,
     do: %{text: text, undo: undo, undo_value: Map.put(undo_value(id), :to, to)}
 
+  @doc """
+  An info toast whose Undo runs `act` on thread `slug` of machine `instance`. `values` go
+  with it: `to`, the thread's path, brings the page back there.
+  """
+  @spec linked_undo_flash(String.t(), String.t(), {String.t(), String.t()}, map()) :: map()
+  def linked_undo_flash(text, act, {instance, slug}, values \\ %{}) when act in @linked_undos do
+    value = Map.merge(values, %{act: act, instance: instance, slug: slug})
+    %{text: text, undo: "shell_linked_undo", undo_value: value}
+  end
+
+  defp undo_problem({:error, {:refused, words}}, _instance), do: words
+
+  defp undo_problem(_error, instance),
+    do: "#{instance} did not answer. Try again once it is back."
+
   defp undo_value({:agent, id}), do: %{agent: id}
   defp undo_value(id), do: %{id: id}
 
@@ -1094,8 +1140,8 @@ defmodule OnticWeb.Live.Shell do
   page, naming the thread, since the page they land on is another:
   "Settled “Fix login”." or "Snoozed “Fix login” until Mon 09:00.".
   """
-  @spec tucked_text(Ontic.Threads.Thread.t()) :: String.t()
-  def tucked_text(%Ontic.Threads.Thread{} = thread) do
+  @spec tucked_text(Ontic.Threads.Thread.t() | map()) :: String.t()
+  def tucked_text(%{title: _, snoozed_until: _} = thread) do
     name =
       if thread.title in [nil, ""],
         do: "this thread",

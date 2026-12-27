@@ -120,6 +120,8 @@ defmodule OnticWeb.ThreadLive do
     Thread
   }
 
+  alias OnticWeb.ThreadLive.Act
+
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias Phoenix.LiveView.AsyncResult
 
@@ -5219,7 +5221,7 @@ defmodule OnticWeb.ThreadLive do
   # take the thread off their plate and land on Home, with Undo to come back
   # (ontic.web.threads.req.settle_inbox_zero).
   def handle_event("thread_settle", _params, socket),
-    do: {:noreply, tuck_away(socket, &Threads.settle/1)}
+    do: {:noreply, tuck_away(socket, "settle", %{})}
 
   # Make this the project's lead (ontic.agents.lead_chat), with the conversation it holds.
   def handle_event("thread_lead", _params, %{assigns: %{thread: thread}} = socket) do
@@ -5237,19 +5239,12 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_event("thread_unsettle", _params, socket),
-    do: {:noreply, tuck(socket, &Threads.unsettle/1)}
+    do: {:noreply, act(socket, "unsettle", %{})}
 
-  def handle_event("thread_wake", _params, socket), do: {:noreply, tuck(socket, &Threads.wake/1)}
+  def handle_event("thread_wake", _params, socket), do: {:noreply, act(socket, "wake", %{})}
 
-  def handle_event("thread_snooze", params, socket) do
-    case Threads.snooze_until(params["pick"] || params["until"] || "") do
-      {:ok, until} ->
-        {:noreply, tuck_away(socket, &Threads.snooze(&1, until))}
-
-      :error ->
-        {:noreply, put_flash(socket, :error, "Pick a day and time to snooze this thread.")}
-    end
-  end
+  def handle_event("thread_snooze", params, socket),
+    do: {:noreply, tuck_away(socket, "snooze", params)}
 
   def handle_event("stop", _params, socket) do
     if id = socket.assigns.session_id, do: Runtime.stop_turn(id)
@@ -5870,29 +5865,8 @@ defmodule OnticWeb.ThreadLive do
 
   # A project thread's title, edited in place in its header. A blank title
   # goes back to the PM's name.
-  def handle_event(
-        "rename_thread",
-        %{"title" => title} = params,
-        %{assigns: %{thread: %{record: %ThreadRecord{} = record}}} = socket
-      ) do
-    attrs = Map.take(params, ["description"]) |> Map.put("title", title)
-
-    case Threads.update(record, attrs, by: :owner) do
-      {:ok, _record} ->
-        Shell.moved(record)
-        {:noreply, reload_thread(socket)}
-
-      {:error, _reason} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "Ontic could not rename this thread. Keep the description to #{ThreadRecord.description_max()}."
-         )}
-    end
-  end
-
-  def handle_event("rename_thread", _params, socket), do: {:noreply, socket}
+  def handle_event("rename_thread", %{"title" => _} = params, socket),
+    do: {:noreply, act(socket, "rename", params)}
 
   # Archive ends the thread's live session and takes it off the rail; the
   # toast's Undo brings it back.
@@ -5901,8 +5875,7 @@ defmodule OnticWeb.ThreadLive do
         _params,
         %{assigns: %{thread: %{record: %ThreadRecord{} = record}}} = socket
       ) do
-    {:ok, _record} = Threads.archive(record)
-    Shell.moved(record)
+    {:ok, _record} = Act.run(record, "archive", %{})
 
     {:noreply,
      socket
@@ -5929,8 +5902,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("unarchive_thread", %{"id" => id}, socket) do
     case Threads.get(id) do
       %ThreadRecord{} = record ->
-        {:ok, _record} = Threads.unarchive(record)
-        Shell.moved(record)
+        {:ok, _record} = Act.run(record, "unarchive", %{})
 
         {:noreply,
          socket
@@ -6997,35 +6969,29 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  defp tuck(%{assigns: %{thread: %{record: %ThreadRecord{id: id}}}} = socket, change) do
-    case change.(Threads.get(id)) do
-      {:ok, _record} ->
-        reload_thread(socket)
-
-      {:error, :past} ->
-        put_flash(socket, :error, "Pick a time still ahead to snooze this thread.")
+  # An act on the open thread's record, which a linked machine runs the same way.
+  defp act(socket, name, params) do
+    case Act.run(socket.assigns.thread && socket.assigns.thread.record, name, params) do
+      {:ok, _record} -> reload_thread(socket)
+      {:error, why} -> put_flash(socket, :error, why)
     end
   end
-
-  defp tuck(socket, _change), do: socket
 
   # A settle or snooze of the open thread clears it from view: Home opens in
   # this socket, so the toast stays up, and its Undo restores the thread and
   # comes back to it. Only this page moves; another tab on the thread reads
   # the change on its topic and stays put.
-  defp tuck_away(%{assigns: %{thread: %{record: %ThreadRecord{id: id}}}} = socket, change) do
-    case change.(Threads.get(id)) do
+  defp tuck_away(socket, name, params) do
+    case Act.run(socket.assigns.thread && socket.assigns.thread.record, name, params) do
       {:ok, record} ->
         socket
         |> put_flash(:info, tucked_flash(record, ~p"/chat/#{socket.assigns.slug}"))
         |> push_patch(to: ~p"/")
 
-      {:error, :past} ->
-        put_flash(socket, :error, "Pick a time still ahead to snooze this thread.")
+      {:error, why} ->
+        put_flash(socket, :error, why)
     end
   end
-
-  defp tuck_away(socket, _change), do: socket
 
   defp tucked_flash(%ThreadRecord{} = record, to) do
     undo = if record.snoozed_until, do: "shell_wake", else: "shell_unsettle"

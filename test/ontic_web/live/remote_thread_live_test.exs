@@ -136,6 +136,116 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   defp emit(stream, event, data),
     do: send(stream.owner, {:remote_thread, stream.ref, {:data, sse(event, data)}})
 
+  @thread_id "0197a000-0000-7000-8000-000000000001"
+
+  # annex with one project thread. `answer` gets the act's name and body.
+  defp annex_thread!(answer) do
+    test = self()
+    record = %{"id" => @thread_id, "title" => "Fix the tunnel"}
+    fields = %{"slug" => @thread_id, "name" => "Fix the tunnel", "record" => record}
+    page = page(%{"thread" => Map.merge(page()["thread"], fields)})
+    base = "/peer/v1/operator/threads/" <> @thread_id
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      case {conn.method, String.replace_prefix(conn.request_path, base, "")} do
+        {"GET", "/stream"} ->
+          {owner, ref} = conn.private.req_private.ontic_thread
+          send(test, {:stream, self(), owner, ref, conn.query_string})
+          send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+
+          receive do
+            :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+          end
+
+        {"POST", "/act/" <> act} ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          send(test, {:act, act, Jason.decode!(body)})
+
+          case answer.(act) do
+            %{} = changed -> Req.Test.json(conn, %{"record" => Map.merge(record, changed)})
+            {status, body} -> Plug.Conn.send_resp(conn, status, body)
+          end
+      end
+    end)
+  end
+
+  @tag spec: "ontic.web.threads.req.thread_acts"
+  test "a thread on annex is renamed, settled and archived there, each with its Undo", %{
+    conn: conn
+  } do
+    now = DateTime.to_iso8601(DateTime.utc_now())
+
+    annex_thread!(fn
+      "rename" -> %{"title" => "Tunnel is back"}
+      "settle" -> %{"settled_at" => now}
+      "archive" -> %{"archived_at" => now}
+      _undo -> %{}
+    end)
+
+    path = "/instances/annex/chat/" <> @thread_id
+    {view, _stream} = open!(conn, path)
+    assert has_element?(view, "#thread-copy-link[data-copy='#{path}']")
+
+    view |> form("#thread-title-form", %{title: "Tunnel is back"}) |> render_submit()
+    render_async(view)
+    assert_received {:act, "rename", %{"title" => "Tunnel is back"}}
+    assert view |> element("#thread-title") |> render() =~ "Tunnel is back"
+
+    render_click(view, "archive_thread")
+    render_async(view)
+    assert has_element?(view, "#thread-archived")
+    assert has_element?(view, "#thread-archived-line")
+    render_click(view, "unarchive_thread")
+    render_async(view)
+    refute has_element?(view, "#thread-archived")
+
+    render_click(view, "thread_settle")
+    render_async(view)
+    assert_patch(view, "/")
+    assert render(view) =~ "Settled"
+
+    render_click(view, "shell_linked_undo", %{
+      instance: "annex",
+      slug: @thread_id,
+      act: "unsettle",
+      to: path
+    })
+
+    assert_receive {:act, "unsettle", _}
+    assert_redirect(view, path)
+  end
+
+  @tag spec: "ontic.web.threads.req.thread_acts"
+  test "a snooze goes to annex as a moment by this machine's clock", %{conn: conn} do
+    annex_thread!(fn "snooze" -> %{"snoozed_until" => "2099-01-01T09:00:00Z"} end)
+    {view, _stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+    render_click(view, "thread_snooze", %{pick: "hour"})
+    render_async(view)
+    assert_received {:act, "snooze", %{"at" => at}}
+    {:ok, at, 0} = DateTime.from_iso8601(at)
+    assert_in_delta DateTime.diff(at, DateTime.utc_now()), 3600, 30
+  end
+
+  @tag spec: "ontic.web.threads.req.thread_acts"
+  test "an older annex says so for one act, a refusal reads its words, and no tap is silent", %{
+    conn: conn
+  } do
+    annex_thread!(fn
+      "settle" -> {404, ""}
+      "archive" -> {422, Jason.encode!(%{error: "This thread is gone."})}
+    end)
+
+    {view, _stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+    render_click(view, "thread_settle")
+    render_async(view)
+    assert render(view) =~ "annex runs an older Ontic"
+    render_click(view, "archive_thread")
+    render_async(view)
+    assert render(view) =~ "This thread is gone."
+    ExUnit.CaptureLog.capture_log(fn -> render_click(view, "no_such_tap") end)
+    assert render(view) =~ "Open this thread on annex to do it."
+  end
+
   @tag spec: ["ontic.web.threads.req.worker_card", "ontic.workers.federated_list"]
   test "a peer worker thread takes its card and stop action from that machine", %{conn: conn} do
     annex!(

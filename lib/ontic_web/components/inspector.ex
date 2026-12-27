@@ -301,12 +301,15 @@ defmodule OnticWeb.Inspector do
     default: nil,
     doc: "the sheet the ring sits in, which closes before the Inspector opens"
 
+  attr :pre, :string, default: "", doc: "leads the ids when the page draws the ring twice"
+
   def smart_ring(assigns) do
     assigns = assign(assigns, :profiles, ring_profiles(assigns.profiles))
 
     ~H"""
     <.phone_ring
       :if={@profiles != []}
+      pre={@pre}
       profiles={@profiles}
       runs={@runs}
       label={@label}
@@ -338,9 +341,9 @@ defmodule OnticWeb.Inspector do
       )
 
     ~H"""
-    <div id="usage-rings" class="shrink-0 desk:hidden">
+    <div id={@pre <> "usage-rings"} class="shrink-0 desk:hidden">
       <.button
-        id={"usage-ring-" <> key(@shown)}
+        id={@pre <> "usage-ring-" <> key(@shown)}
         intent={:tertiary}
         class={
           if @label,
@@ -357,7 +360,7 @@ defmodule OnticWeb.Inspector do
         <span :if={@label}>{@label}</span>
         <span
           :if={@alert}
-          id="usage-alert"
+          id={@pre <> "usage-alert"}
           aria-hidden="true"
           class={[
             "absolute top-0 size-2 rounded-full bg-turn-ink",

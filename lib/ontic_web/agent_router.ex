@@ -119,6 +119,7 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/threads/:slug/switch", OperatorController, :thread_switch
     post "/operator/threads/:slug/lead", OperatorController, :thread_lead
     post "/operator/threads/:slug/end", OperatorController, :thread_end
+    post "/operator/threads/:slug/act/:act", OperatorController, :thread_act, log: false
   end
 
   # What an agent on another of the owner's machines may do with this one's
