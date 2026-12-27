@@ -386,6 +386,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_params(params, uri, socket) do
     place = if socket.assigns.live_action == :home, do: :home, else: params["slug"]
     same? = identity(socket) == {nil, place}
+    back? = socket.assigns.rejoining? and socket.assigns.showing == nil
     socket = if socket.assigns[:remote], do: cancel_images(socket), else: socket
     socket = Remote.close(socket)
     socket = if same?, do: socket, else: open(socket, place)
@@ -414,7 +415,10 @@ defmodule OnticWeb.ThreadLive do
     {:noreply,
      socket
      |> assign(call_query: query, path: path)
-     |> pin(if(connected?(socket) or socket.assigns.live_action != :home, do: params["item"]))
+     |> pin(
+       if(connected?(socket) or socket.assigns.live_action != :home, do: params["item"]),
+       back?
+     )
      |> remember_output()
      |> remember_evidence(params)
      |> open_evidence(params["evidence"])
@@ -4140,17 +4144,32 @@ defmodule OnticWeb.ThreadLive do
 
   ## Deep links
 
-  defp pin(%{assigns: %{pinned_id: id}} = socket, id), do: socket
-  defp pin(socket, nil), do: assign(socket, pinned_id: nil, item: nil)
+  # `back?` is a page that lost its connection and has it again.
+  defp pin(%{assigns: %{pinned_id: id}} = socket, id, _back?), do: socket
+  defp pin(socket, nil, _back?), do: assign(socket, pinned_id: nil, item: nil)
 
-  defp pin(socket, id) do
+  defp pin(socket, id, back?) do
     socket = assign(socket, pinned_id: id)
 
     case Thread.item(id) do
       nil -> assign(socket, item: :missing)
-      hold -> prepare_pin(socket, pinned(hold))
+      hold -> pin_hold(socket, hold, back?)
     end
   end
+
+  # Home already draws a waiting item as a row, so the link opens that row and
+  # pins nothing (ontic.web.threads.req.deep_links). A page that is back stays
+  # where the owner left it: it moves to no row, and an item answered from its
+  # row meanwhile puts no receipt over the page.
+  defp pin_hold(%{assigns: %{live_action: :home}} = socket, hold, back?) do
+    case Home.open_hold(socket, hold, reveal?: not back?) do
+      {:ok, socket} -> assign(socket, item: nil)
+      :error when back? and hold.status != :pending -> assign(socket, item: nil)
+      :error -> prepare_pin(socket, pinned(hold))
+    end
+  end
+
+  defp pin_hold(socket, hold, _back?), do: prepare_pin(socket, pinned(hold))
 
   # A worker's hold carries the Worker template's agent_id, so it names
   # and marks its worker through its session, as Home's rows do.

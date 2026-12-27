@@ -61,6 +61,7 @@ defmodule OnticWeb.ThreadLive.Home do
   import OnticWeb.ShellComponents, only: [focus_note: 1, lamp: 1]
 
   alias Ontic.{Agents, Attention, CommandRoutines, Holds, HostCatalog, Projects, PrWatcher}
+  alias Ontic.Holds.Hold
   alias Ontic.{Runtime, Stamp, Watches}
   alias Ontic.Fleet.{Peer, Remote, Store}
   alias Ontic.Agents.Presence
@@ -155,6 +156,43 @@ defmodule OnticWeb.ThreadLive.Home do
 
     {:cont, socket}
   end
+
+  @doc """
+  Opens the row of a hold that waits, in its own place, as a tap on it does, and
+  brings it into view unless `reveal?: false`. Returns `:error` when Home draws no
+  row for the hold now: the hold is settled, or its row is past the ones the index
+  shows.
+  """
+  @spec open_hold(Phoenix.LiveView.Socket.t(), Hold.t(), reveal?: boolean()) ::
+          {:ok, Phoenix.LiveView.Socket.t()} | :error
+  def open_hold(socket, hold, opts \\ [])
+
+  def open_hold(
+        %{assigns: %{home_on: true, attention: %Attention{rows: rows}, home_lead: %{} = lead}} =
+          socket,
+        %Hold{status: :pending, id: id},
+        opts
+      ) do
+    drawn =
+      visible_rows(
+        rows,
+        socket.assigns.home_waiting_limit,
+        lead[:group_by] || :action,
+        lead[:row_projects] || %{}
+      )
+
+    case Enum.find(drawn, &(&1.source != :peer and match?(%{hold: %{id: ^id}}, &1.data))) do
+      %Row{} = row ->
+        socket = open_row(socket, row)
+        socket = if Keyword.get(opts, :reveal?, true), do: reveal_row(socket, row), else: socket
+        {:ok, sync_waiting_stream(socket)}
+
+      nil ->
+        :error
+    end
+  end
+
+  def open_hold(_socket, _hold, _opts), do: :error
 
   defp enter(socket) do
     socket =
@@ -1433,17 +1471,8 @@ defmodule OnticWeb.ThreadLive.Home do
   # Reveal hook (Surfaces.reveal/1) measures it open, not folded.
   defp tap("att_open", %{"row" => id}, socket) do
     case Attention.row(socket.assigns.attention, id) do
-      %Row{} = row ->
-        socket =
-          if open?(row, socket.assigns.home_open),
-            do: socket,
-            else: toggle_detail(socket, id)
-
-        # A linked decision's card has an id of its own, so its row stands in.
-        push_event(socket, "att_reveal", %{id: "object-" <> id, row: "waiting-row-" <> id})
-
-      nil ->
-        socket
+      %Row{} = row -> socket |> open_row(row) |> reveal_row(row)
+      nil -> socket
     end
   end
 
@@ -2329,6 +2358,14 @@ defmodule OnticWeb.ThreadLive.Home do
       {id, if(text = combine[id], do: Map.put(detail, :combine, text), else: detail)}
     end)
   end
+
+  defp open_row(socket, row) do
+    if open?(row, socket.assigns.home_open), do: socket, else: toggle_detail(socket, row.id)
+  end
+
+  # A linked decision's card has an id of its own, so its row stands in.
+  defp reveal_row(socket, %Row{id: id}),
+    do: push_event(socket, "att_reveal", %{id: "object-" <> id, row: "waiting-row-" <> id})
 
   defp toggle_detail(socket, id) do
     case Attention.row(socket.assigns.attention, id) do

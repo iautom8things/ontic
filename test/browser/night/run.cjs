@@ -1011,6 +1011,39 @@ const checks = [
     const after = await card.evaluate(el => el.getBoundingClientRect().top)
     must(Math.abs(after - before) < 5, "The card moved " + Math.round(after - before) + " px")
   }},
+  {name: "phone opens an alert's request once, in its row", size: "phone", cuttable: true, async run({ask, page, go, line}) {
+    let hold
+    for (const n of [1, 2, 3, 4]) hold = (await ask({hold: "Checkout on narrow screens", command: "git push --force origin alert-" + n})).hold
+    await go("/?item=" + hold)
+    const card = page.locator("#object-hold-" + hold)
+    const top = () => card.evaluate(el => el.getBoundingClientRect().top)
+    const inSight = async () => { const y = await top(); return y >= 50 && y < 500 }
+    await card.waitFor()
+    await until(inSight, "The request is not in sight", 4000)
+    await wait(2000)
+    must(await inSight(), "The request did not stay in sight")
+    must(await page.getByText("origin alert-4").filter({visible: true}).count() === 1, "The request shows twice")
+    await page.screenshot({path: path.join(proof, "phone-alert-request.png")})
+    await page.evaluate(() => {
+      const main = document.querySelector("#main")
+      main.dispatchEvent(new WheelEvent("wheel", {deltaY: -1}))
+      main.scrollTop = 0
+    })
+    await wait(500)
+    const again = async () => {
+      line.cut()
+      await connected(page, false)
+      await line.plug()
+      await connected(page, true)
+      await wait(2500)
+      must(await page.locator("#pinned-item").count() === 0, "The request stands above Home when the connection is back")
+    }
+    await again()
+    must(await page.evaluate(() => document.querySelector("#main").scrollTop) < 5, "The page moved when the connection was back")
+    await card.getByRole("button", {name: "Deny"}).tap()
+    await until(async () => (await ask({holds: true})).holds[hold] !== "pending", "Deny did nothing", 4000)
+    await again()
+  }},
   {name: "phone approves nothing with no connection", size: "phone", cuttable: true, async run({ask, page, go, line}) {
     const {hold} = await ask({hold: "Checkout on narrow screens", command: "git push --force origin release"})
     await go("/")
