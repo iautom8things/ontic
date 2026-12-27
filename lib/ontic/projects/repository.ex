@@ -63,7 +63,7 @@ defmodule Ontic.Projects.Repository do
       Repo.all(
         from p in Project,
           where: is_nil(p.archived_at) and (p.repo_key in ^keys or not is_nil(p.workdir)),
-          order_by: [asc: p.inserted_at, asc: p.id]
+          order_by: [asc: p.inserted_at]
       )
 
     folders = for p <- open, {:folder, key} <- [read(p)], do: {key, p}
