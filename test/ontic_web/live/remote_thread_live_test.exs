@@ -216,6 +216,81 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.thread_acts"
+  test "Stop and send, the queue's keys and Retry go to annex, and End says it stops the watches",
+       %{
+         conn: conn
+       } do
+    annex_thread!(fn
+      "send_now" ->
+        {200, ~s({"outcome":"sent"})}
+
+      "take_back" ->
+        {200, ~s({"message_id":"m-9","text":"Edit me"})}
+
+      "retry_list" ->
+        {200, Jason.encode!(%{allowed: [retry_row("work"), retry_row("personal")], refused: []})}
+
+      "retry" ->
+        {200, ~s({"on":"Claude, personal"})}
+    end)
+
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+
+    queued = %{
+      "id" => "you-m-9",
+      "type" => "you",
+      "text" => "Then this",
+      "queued" => true,
+      "message_id" => "m-9"
+    }
+
+    emit(stream, "status", %{"status" => "running"})
+    emit(stream, "entries", %{"entries" => [queued]})
+    view |> element("#send-now-m-9") |> render_click()
+    assert_receive {:act, "send_now", %{"message_id" => "m-9"}}
+
+    render_hook(view, "pull_latest_queued", %{})
+    render_async(view)
+    assert_receive {:act, "take_back", _}
+    assert_push_event(view, "composer:restore", %{text: "Edit me"})
+    render_hook(view, "send_oldest_queued", %{})
+    assert_receive {:act, "send_now", body} when body == %{}
+
+    render_click(view, "info")
+    assert has_element?(view, "#session-info-danger", "stops its active watches")
+    assert has_element?(view, "#end-session", "End and stop watches")
+
+    emit(stream, "status", %{"status" => "ended"})
+    assert has_element?(view, "#thread-state[data-presence=off]")
+
+    emit(stream, "ended", %{
+      "id" => "ended-s-1",
+      "reason" => "quota",
+      "title" => "Claude hit its quota",
+      "next" => "Your next message starts a new session.",
+      "retryable" => true
+    })
+
+    assert_receive {:act, "retry_list", _}
+    render_async(view)
+    assert has_element?(view, "#thread-state[data-presence=stuck]")
+    view |> element("#ended-s-1-retry-form") |> render_change(%{pair: "claude:personal"})
+    view |> element("#ended-s-1-retry") |> render_click()
+    assert_receive {:act, "retry", %{"pair" => "claude:personal"}}
+    render_async(view)
+    assert render(view) =~ "Running the interrupted turn again on Claude, personal."
+  end
+
+  defp retry_row(profile),
+    do: %{
+      harness: "claude",
+      profile: profile,
+      label: "Claude, " <> profile,
+      domain: profile,
+      headroom: 40.0
+    }
+
+  @tag spec: "ontic.web.threads.req.thread_acts"
   test "a snooze goes to annex as a moment by this machine's clock", %{conn: conn} do
     annex_thread!(fn "snooze" -> %{"snoozed_until" => "2099-01-01T09:00:00Z"} end)
     {view, _stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)

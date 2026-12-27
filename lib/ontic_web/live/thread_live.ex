@@ -68,7 +68,6 @@ defmodule OnticWeb.ThreadLive do
     Diagnose,
     Harness,
     Holds,
-    HostCatalog,
     Messages,
     Ontology,
     Repo,
@@ -120,7 +119,7 @@ defmodule OnticWeb.ThreadLive do
     Thread
   }
 
-  alias OnticWeb.ThreadLive.Act
+  alias OnticWeb.ThreadLive.{Act, TurnEnd}
 
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias Phoenix.LiveView.AsyncResult
@@ -5175,21 +5174,8 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("open_in_editor", _params, socket), do: {:noreply, socket}
 
-  def handle_event("send_oldest_queued", _params, socket) do
-    id = socket.assigns.session_id
-    queued = Map.values(socket.assigns.queued || %{})
-
-    case Enum.min_by(queued, &(&1[:at] || DateTime.utc_now()), DateTime, fn -> nil end) do
-      %{message_id: mid} when is_binary(id) ->
-        broadcast(socket, :send_now)
-        Runtime.send_now(id, mid)
-
-      _ ->
-        :ok
-    end
-
-    {:noreply, socket}
-  end
+  def handle_event("send_oldest_queued", _params, socket),
+    do: {:noreply, send_now(socket, %{})}
 
   def handle_event("pull_latest_queued", _params, socket) do
     %{thread: thread, session_id: id, slug: slug} = socket.assigns
@@ -5267,12 +5253,7 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_event("send_now", %{"message_id" => mid}, socket) do
-    if id = socket.assigns.session_id do
-      broadcast(socket, :send_now)
-      Runtime.send_now(id, mid)
-    end
-
-    {:noreply, socket}
+    {:noreply, send_now(socket, %{"message_id" => mid})}
   end
 
   def handle_event("restart_session", %{"id" => id}, socket) do
@@ -5875,7 +5856,7 @@ defmodule OnticWeb.ThreadLive do
         _params,
         %{assigns: %{thread: %{record: %ThreadRecord{} = record}}} = socket
       ) do
-    {:ok, _record} = Act.run(record, "archive", %{})
+    {:ok, _record} = Act.run(%Thread{record: record}, "archive", %{})
 
     {:noreply,
      socket
@@ -5902,7 +5883,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("unarchive_thread", %{"id" => id}, socket) do
     case Threads.get(id) do
       %ThreadRecord{} = record ->
-        {:ok, _record} = Act.run(record, "unarchive", %{})
+        {:ok, _record} = Act.run(%Thread{record: record}, "unarchive", %{})
 
         {:noreply,
          socket
@@ -6969,9 +6950,16 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  defp send_now(socket, params) do
+    case Act.run(socket.assigns.thread, "send_now", params) do
+      {:ok, _sent} -> socket
+      {:error, why} -> put_flash(socket, :info, why)
+    end
+  end
+
   # An act on the open thread's record, which a linked machine runs the same way.
   defp act(socket, name, params) do
-    case Act.run(socket.assigns.thread && socket.assigns.thread.record, name, params) do
+    case Act.run(socket.assigns.thread, name, params) do
       {:ok, _record} -> reload_thread(socket)
       {:error, why} -> put_flash(socket, :error, why)
     end
@@ -6982,7 +6970,7 @@ defmodule OnticWeb.ThreadLive do
   # comes back to it. Only this page moves; another tab on the thread reads
   # the change on its topic and stays put.
   defp tuck_away(socket, name, params) do
-    case Act.run(socket.assigns.thread && socket.assigns.thread.record, name, params) do
+    case Act.run(socket.assigns.thread, name, params) do
       {:ok, record} ->
         socket
         |> put_flash(:info, tucked_flash(record, ~p"/chat/#{socket.assigns.slug}"))
@@ -8676,8 +8664,8 @@ defmodule OnticWeb.ThreadLive do
           socket,
           "end-" <> id,
           "You ended this session #{at}. " <>
-            next_words(
-              socket,
+            TurnEnd.next_words(
+              socket.assigns.thread,
               session,
               "Your next message starts a new one with a handoff from this one."
             ),
@@ -8711,7 +8699,7 @@ defmodule OnticWeb.ThreadLive do
           socket,
           "end-" <> id,
           "The session ended #{at} after sitting idle. " <>
-            next_words(socket, session, "Your next message resumes it."),
+            TurnEnd.next_words(socket.assigns.thread, session, "Your next message resumes it."),
           "hero-moon-micro"
         )
 
@@ -8723,7 +8711,12 @@ defmodule OnticWeb.ThreadLive do
           socket,
           "end-" <> id,
           ended_line(reason, at) <>
-            " " <> next_words(socket, session, "Your next message starts a new one."),
+            " " <>
+            TurnEnd.next_words(
+              socket.assigns.thread,
+              session,
+              "Your next message starts a new one."
+            ),
           "hero-exclamation-circle-micro"
         )
     end
@@ -8778,10 +8771,7 @@ defmodule OnticWeb.ThreadLive do
          %Session{id: id} = session
        )
        when id != ended_id do
-    where = Thread.pair_label(session.harness, session.profile)
-    next = "Started again on #{where} #{Stamp.at(DateTime.utc_now())}."
-    entry = %{ended | next: next, retryable?: false, retry: nil, pick: nil}
-    socket |> assign(ended: nil) |> put_entries([entry])
+    socket |> assign(ended: nil) |> put_entries([TurnEnd.settled(ended, session)])
   end
 
   defp settle_ended(socket, _session), do: socket
@@ -8795,19 +8785,6 @@ defmodule OnticWeb.ThreadLive do
 
   defp fresh_usage(socket), do: socket
 
-  # What the next message does after an end: a chat's words, or for a
-  # helper, resume it in its own thread while its harness can, else ask its
-  # parent.
-  defp next_words(%{assigns: %{thread: %{kind: :helper} = thread}}, session, _chat) do
-    cond do
-      session && Thread.resumable?(session) -> "Your next message resumes it."
-      thread.parent -> "Ask #{thread.parent.name} for anything more."
-      true -> "It can't take another message."
-    end
-  end
-
-  defp next_words(_socket, _session, chat), do: chat
-
   # Who went quiet when the hang timer stopped a turn: the thread's harness.
   defp hang_harness(socket) do
     case Thread.harness(socket.assigns.thread) do
@@ -8820,45 +8797,7 @@ defmodule OnticWeb.ThreadLive do
   # req.retry_allowed_profiles); the Retry list loads off the page's process.
   defp put_ended(socket, session) do
     %{thread: thread, failure: failure} = socket.assigns
-    harness = harness_text(session.harness)
-    reason = session.end_reason
-    at = Stamp.at(session.ended_at)
-
-    # The words of the end: a profile that never had a login did not lose it.
-    why =
-      if reason == :login_expired and
-           HostCatalog.signed_out?(HostCatalog.snapshot(), session.harness, session.profile),
-         do: :signed_out,
-         else: reason
-
-    next =
-      cond do
-        Thread.resumable?(session) ->
-          "Your next message resumes it on #{harness}, #{session.profile}."
-
-        thread && thread.kind == :helper ->
-          next_words(socket, session, nil)
-
-        true ->
-          "Your next message starts a new session and passes it what the turn was doing."
-      end
-
-    entry = %{
-      id: "ended-" <> session.id,
-      type: :ended,
-      session_id: session.id,
-      reason: reason,
-      at: session.ended_at,
-      title: ended_title(why, harness, at),
-      detail: ended_detail(why, session, failure),
-      next: next,
-      retryable?:
-        reason in [:crashed, :quota, :login_expired, :host_restarted] and thread != nil and
-          thread.kind == :chat,
-      retry: nil,
-      pick: nil,
-      diagnose: ended_failure(thread, session, failure)
-    }
+    entry = TurnEnd.entry(thread, session, failure)
 
     socket =
       socket
@@ -8870,69 +8809,6 @@ defmodule OnticWeb.ThreadLive do
       do: start_async(socket, {:retry, session.id}, fn -> Thread.retry(thread, session) end),
       else: socket
   end
-
-  # What the turn-end object's Diagnose sends.
-  defp ended_failure(thread, session, failure) do
-    harness = harness_text(session.harness)
-    at = Stamp.at(session.ended_at)
-    whose = if thread, do: thread.name <> "'s", else: "A"
-
-    %{
-      what: "#{whose} turn on #{harness} that ended early",
-      error:
-        [ended_title(session.end_reason, harness, at), failure && failure[:detail]]
-        |> Enum.reject(&is_nil/1)
-        |> Enum.join(". "),
-      at: session.ended_at,
-      records: [
-        {"session", session.id},
-        {"thread", thread && thread.slug},
-        {"harness session", session.harness_session_id},
-        {"end reason", to_string(session.end_reason)}
-      ],
-      modules: [
-        "Ontic.Runtime.Session",
-        inspect(Harness.module(session.harness)),
-        "Ontic.Runtime.Recovery"
-      ]
-    }
-  end
-
-  defp ended_title(:crashed, harness, at), do: "#{harness} exited mid-turn #{at}"
-
-  defp ended_title(:hung, harness, at),
-    do: "#{harness} stopped answering, so Ontic ended the session #{at}"
-
-  defp ended_title(:host_restarted, _harness, at), do: "Ontic restarted mid-turn #{at}"
-  defp ended_title(:quota, harness, at), do: "#{harness} hit its quota #{at}"
-  defp ended_title(:login_expired, harness, at), do: "#{harness}'s login expired #{at}"
-
-  defp ended_title(:signed_out, harness, _at), do: "#{harness} is not signed in on this machine"
-
-  defp ended_detail(:signed_out, session, _failure),
-    do:
-      "The #{session.profile} profile has no login here. Sign in to #{harness_text(session.harness)} on this machine, or run the turn on another profile below."
-
-  defp ended_detail(:quota, %{reset_at: %DateTime{} = reset}, _failure),
-    do: "The quota resets #{Stamp.at(reset)}."
-
-  defp ended_detail(:quota, _session, _failure), do: "Ontic can't tell when the quota resets."
-
-  defp ended_detail(:crashed, session, %{detail: "Exit " <> code}),
-    do:
-      "#{harness_text(session.harness)} exited with code #{code} on the #{session.profile} profile."
-
-  defp ended_detail(:login_expired, session, _failure),
-    do:
-      "Sign in to #{harness_text(session.harness)} again on this machine, or run the turn on another profile below."
-
-  defp ended_detail(:host_restarted, session, _failure) do
-    if why = Ontic.Runtime.Recovery.Report.why(session.id),
-      do: "The agent could not go on by itself. #{why}",
-      else: "The agent did not go on by itself."
-  end
-
-  defp ended_detail(_reason, _session, _failure), do: nil
 
   ## Holds
 

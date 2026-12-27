@@ -1724,30 +1724,22 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
-  # Archive waits for the session to end there, and a name comes from a model.
-  @slow_acts ~w(archive suggest_name)
+  # Archive waits for the session to end there, a name comes from a model, and Retry reads
+  # what each login has left and starts a session.
+  @slow_acts ~w(archive suggest_name retry retry_list)
 
   @doc """
-  Runs act `name` of `OnticWeb.ThreadLive.Act` on the peer's thread and answers its record.
-  A peer whose Ontic does not know the act answers `:updating`.
+  Runs act `name` of `OnticWeb.ThreadLive.Act` on the peer's thread and answers what it
+  said: the thread's `record`, or the act's own answer. A peer whose Ontic does not know the act answers `:updating`.
   """
   @spec thread_act(String.t(), String.t(), String.t(), map()) :: {:ok, map()} | {:error, term()}
   def thread_act(instance, slug, name, body \\ %{}) do
     timeout = if name in @slow_acts, do: to_timeout(second: 45), else: @decide_ms
 
-    with {:ok, req} <- Peer.rpc(instance),
-         {:ok, %{"record" => %{} = record}} <-
-           req
-           |> Req.post(
-             url: thread_url(slug) <> "/act/" <> name,
-             json: body,
-             receive_timeout: timeout
-           )
-           |> answer() do
-      {:ok, record}
-    else
-      {:ok, _other} -> {:error, {:refused, "It answered in a way Ontic could not read."}}
-      error -> error
+    with {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.post(url: thread_url(slug) <> "/act/" <> name, json: body, receive_timeout: timeout)
+      |> answer()
     end
   end
 
