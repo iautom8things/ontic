@@ -128,7 +128,7 @@ defmodule OnticWeb.Live.Shell do
   @undos ~w(shell_unarchive shell_unsettle shell_wake)
 
   # The acts Undo runs on another machine's thread (OnticWeb.ThreadLive.Act).
-  @linked_undos ~w(unsettle wake unarchive restore_name)
+  @linked_undos ~w(unsettle wake chat_unsettle chat_wake unarchive restore_name)
 
   # The undos of a settle and a snooze, which take an open thread off its page.
   @tucks ~w(shell_unsettle shell_wake)

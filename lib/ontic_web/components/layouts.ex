@@ -44,6 +44,10 @@ defmodule OnticWeb.Layouts do
   attr :chief_pick, :map, default: nil
   attr :chords, :list, default: nil
 
+  attr :thread, :map,
+    default: nil,
+    doc: "the open thread, whose actions the page's right-click menu has"
+
   attr :dock, :atom,
     default: :tabbar,
     values: [:tabbar, :composer, :save_bar],
@@ -97,7 +101,7 @@ defmodule OnticWeb.Layouts do
     />
     <.live_component module={OnticWeb.NewThread} id="shell-new-thread" />
     <.live_component module={OnticWeb.QuickAct} id="shell-quick-act" />
-    <.live_component module={OnticWeb.PageSnap} id="page-snap-host" />
+    <.live_component module={OnticWeb.PageSnap} id="page-snap-host" thread={@thread} />
     <.toasts flash={@flash} look_toast={@look.toast} dock={@dock}>
       {render_slot(@toast)}
     </.toasts>

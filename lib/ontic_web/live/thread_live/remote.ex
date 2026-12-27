@@ -59,6 +59,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       subagent_strip: 1,
       thread_more: 1,
       thread_sheets: 1,
+      tuck: 1,
       tuck_menu: 1,
       tuck_words: 1,
       tuck_kind: 1,
@@ -284,7 +285,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           },
       "fits" => OnticWeb.NewThread.fits?(thread),
       "place" => PlaceMenu.line_json(thread.record, session, thread.project),
-      "record" => Act.json(thread.record)
+      "record" => Act.json(thread.record),
+      "chat" => Act.chat_json(thread)
     }
   end
 
@@ -706,12 +708,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> page_fields(slug, nil)
 
   # What the shared header, More and sheets read of a thread of this machine.
-  defp page_fields(thread, slug, record) do
+  defp page_fields(thread, slug, record, chat \\ :unread) do
     Map.merge(thread, %{
       slug: slug,
       agent: nil,
       version: thread.permission && %{permission: thread.permission},
       record: record(record) || unread_record(thread, slug),
+      tuck: chat(chat, thread, slug),
       may_lead: thread[:may_lead] == true
     })
   end
@@ -729,6 +732,20 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
 
   defp record(_none), do: nil
+
+  # An agent's own chat, which settles and snoozes as on the left rail. Before that machine
+  # says so, and from one whose Ontic never does, the page still draws the actions.
+  defp chat(%{} = json, thread, _slug),
+    do: %{
+      title: thread.name,
+      settled_at: time(json["settled_at"]),
+      snoozed_until: time(json["snoozed_until"])
+    }
+
+  defp chat(:unread, %{kind: :chat} = thread, slug) when slug != "plain",
+    do: chat(%{}, thread, slug)
+
+  defp chat(_none, _thread, _slug), do: nil
 
   # A project's or standalone thread goes by its id. Before that machine names its
   # record, and from one whose Ontic never does, the page still draws the thread's actions.
@@ -1169,7 +1186,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       place: json["place"],
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
     }
-    |> page_fields(json["slug"] || was.slug, json["record"])
+    |> page_fields(json["slug"] || was.slug, json["record"], Map.get(json, "chat", :unread))
   end
 
   defp thread(_json, was), do: was
@@ -1785,7 +1802,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("thread_snooze", params, socket) do
     case Ontic.Threads.snooze_until(params["pick"] || params["until"] || "") do
       {:ok, until} ->
-        {:noreply, act(socket, "snooze", %{"at" => until})}
+        {:noreply, act(socket, act_name(socket, "snooze"), %{"at" => until})}
 
       :error ->
         {:noreply, put_flash(socket, :error, "Pick a day and time to snooze this thread.")}
@@ -1794,7 +1811,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event(event, params, socket) when is_map_key(@acts, event) do
     body = Map.take(params, ["title", "description"])
-    {:noreply, socket |> put(info: false) |> act(@acts[event], body)}
+    {:noreply, socket |> put(info: false) |> act(act_name(socket, @acts[event]), body)}
   end
 
   def handle_event("remote_" <> action, %{"instance" => name, "ticket" => ref}, socket)
@@ -1964,6 +1981,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       Fleet.thread_action(instance, slug, action, body)
     end)
   end
+
+  # An agent's own chat has names of its own over the link (OnticWeb.ThreadLive.Act.run/4).
+  defp act_name(%{assigns: %{remote: %{thread: %{record: nil}}}}, name)
+       when name in ~w(settle unsettle snooze wake),
+       do: "chat_" <> name
+
+  defp act_name(_socket, name), do: name
 
   # Runs one of the thread's acts on its machine (OnticWeb.ThreadLive.Act).
   # `tag` comes back with the answer, such as the message id a command came under.
@@ -2239,6 +2263,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, socket |> put(thread: thread) |> put_title() |> acted(name, was, {instance, slug})}
   end
 
+  def handle_async({:remote, :act, {_key, "chat_" <> name, _}}, {:ok, {:ok, answer}}, socket) do
+    %{thread: was, instance: instance, slug: slug} = socket.assigns.remote
+    thread = %{was | tuck: chat(answer["chat"], was, slug)}
+    {:noreply, socket |> put(thread: thread) |> acted(name, was, {instance, slug})}
+  end
+
   def handle_async({:remote, :act, _}, result, socket),
     do: {:noreply, put_flash(socket, :error, act_refused(result, socket.assigns.remote.instance))}
 
@@ -2262,8 +2292,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   # As on a thread of this machine: a settle or a snooze opens Home, and each of these
   # comes with Undo.
   defp acted(socket, name, _was, {instance, slug} = at) when name in ["settle", "snooze"] do
-    text = Shell.tucked_text(socket.assigns.remote.thread.record)
-    undo = if name == "settle", do: "unsettle", else: "wake"
+    text = Shell.tucked_text(tuck(socket.assigns.remote.thread))
+    undo = act_name(socket, if(name == "settle", do: "unsettle", else: "wake"))
     to = Fleet.thread_path(instance, slug)
 
     socket
@@ -2384,6 +2414,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       current_path={@current_path}
       threads={@threads}
       waiting={@waiting}
+      thread={@remote.thread}
       dock={:composer}
     >
       <:overlays>
@@ -2969,10 +3000,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       />
       <.find_phone />
       <.tuck_menu
-        :if={@remote.thread.record && !@remote.thread.record.archived_at}
+        :if={tuck(@remote.thread)}
         id="thread-snooze-phone"
-        record={@remote.thread.record}
-        phone
+        tuck={tuck(@remote.thread)}
         class="desk:hidden"
       />
       <div

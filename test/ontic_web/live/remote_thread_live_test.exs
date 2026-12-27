@@ -151,18 +151,21 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
   # annex with one project thread. `answer` gets the act's name and body.
   defp annex_thread!(answer) do
-    test = self()
     record = %{"id" => @thread_id, "title" => "Fix the tunnel"}
 
-    fields = %{
+    annex_thread!(answer, record, %{
       "slug" => @thread_id,
       "name" => "Fix the tunnel",
       "record" => record,
       "project" => %{"name" => "Triage", "slug" => "triage", "domain" => "work"}
-    }
+    })
+  end
 
-    page = page(%{"thread" => Map.merge(page()["thread"], fields)})
-    base = "/peer/v1/operator/threads/" <> @thread_id
+  defp annex_thread!(answer, record, fields) do
+    test = self()
+    thread = Map.merge(page()["thread"], fields)
+    page = page(%{"thread" => thread})
+    base = "/peer/v1/operator/threads/" <> thread["slug"]
 
     FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
       case {conn.method, String.replace_prefix(conn.request_path, base, "")} do
@@ -676,6 +679,61 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     {:ok, at, 0} = DateTime.from_iso8601(at)
     assert_in_delta DateTime.diff(at, DateTime.utc_now()), 3600, 30
   end
+
+  @tag spec: "ontic.web.threads.req.thread_section"
+  test "a right click and More put a thread on annex away, Archive included", %{conn: conn} do
+    now = DateTime.to_iso8601(DateTime.utc_now())
+    annex_thread!(fn "archive" -> %{"archived_at" => now} end)
+    {view, _stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+    right_click(view)
+    assert has_element?(view, "#thread-section #thread-snooze-archive", "Archive thread")
+    view |> element("#page-ctx-archive") |> render_click()
+    render_async(view)
+    assert_received {:act, "archive", _}
+    assert has_element?(view, "#thread-archived")
+  end
+
+  @tag spec: "ontic.web.threads.req.thread_section"
+  test "an agent's own chat on annex settles there, and has no Archive", %{conn: conn} do
+    now = DateTime.to_iso8601(DateTime.utc_now())
+    settled = Jason.encode!(%{chat: %{settled_at: now, snoozed_until: nil}})
+    chat = %{"chat" => %{"settled_at" => nil, "snoozed_until" => nil}}
+    annex_thread!(fn "chat_settle" -> {200, settled} end, %{}, chat)
+    {view, _stream} = open!(conn)
+    right_click(view)
+    refute has_element?(view, "#page-ctx-archive")
+    view |> element("#page-ctx-settle", "Settle thread") |> render_click()
+    render_async(view)
+    assert_received {:act, "chat_settle", _}
+    assert_patch(view, "/")
+    assert has_element?(view, "#toast-info", "Settled “Triage PM”.")
+    assert has_element?(view, "#toast-info-undo[phx-value-act=chat_unsettle]")
+  end
+
+  @tag spec: "ontic.web.threads.req.thread_section"
+  test "an older annex says so for an agent's own chat, and one that never settles offers none",
+       %{
+         conn: conn
+       } do
+    annex_thread!(fn "none" -> %{} end, %{}, %{})
+    {view, stream} = open!(conn)
+    right_click(view)
+    view |> element("#page-ctx-tomorrow") |> render_click()
+    render_async(view)
+    assert_received {:act, "chat_snooze", %{"at" => _}}
+    assert render(view) =~ "annex runs an older Ontic"
+
+    emit(stream, "thread", Map.put(page()["thread"], "chat", nil))
+    right_click(view)
+    refute has_element?(view, "#page-ctx-settle")
+    refute has_element?(view, "#thread-section")
+  end
+
+  defp right_click(view),
+    do:
+      view
+      |> element("#page-snap")
+      |> render_hook("menu", %{"x" => 700, "y" => 300, "href" => nil, "thread" => true})
 
   @tag spec: "ontic.web.threads.req.thread_acts"
   test "an older annex says so for one act, a refusal reads its words, and no tap is silent", %{

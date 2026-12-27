@@ -7137,6 +7137,10 @@ defmodule OnticWeb.ThreadLive do
   # the change on its topic and stays put.
   defp tuck_away(socket, name, params) do
     case Act.run(socket.assigns.thread, name, params) do
+      # Home is the chief of staff's own chat, so they are there already.
+      {:ok, chief} when socket.assigns.live_action == :home ->
+        socket |> put_flash(:info, tucked_flash(chief, nil)) |> reload_thread()
+
       {:ok, record} ->
         socket
         |> put_flash(:info, tucked_flash(record, ~p"/chat/#{socket.assigns.slug}"))
@@ -7151,6 +7155,30 @@ defmodule OnticWeb.ThreadLive do
     undo = if record.snoozed_until, do: "shell_wake", else: "shell_unsettle"
     Shell.undo_flash(Shell.tucked_text(record), undo, record.id, to)
   end
+
+  defp tucked_flash(%Agents.Agent{} = agent, to) do
+    undo = if agent.snoozed_until, do: "shell_wake", else: "shell_unsettle"
+    text = Shell.tucked_text(%{title: agent.name, snoozed_until: agent.snoozed_until})
+    Shell.undo_flash(text, undo, {:agent, agent.id}, to)
+  end
+
+  # An agent's own chat was settled, snoozed or woken anywhere: a message, the snooze's
+  # wake, the rail or another tab.
+  defp follow_chat(
+         %{assigns: %{thread: %Thread{kind: :chat, record: nil, agent: was} = thread}} = socket
+       ) do
+    case Agents.get(was.id) do
+      %{settled_at: settled, snoozed_until: snoozed}
+      when settled != was.settled_at or snoozed != was.snoozed_until ->
+        agent = %{was | settled_at: settled, snoozed_until: snoozed}
+        assign(socket, thread: %{thread | agent: agent})
+
+      _same ->
+        socket
+    end
+  end
+
+  defp follow_chat(socket), do: socket
 
   # Their own message brings a settled or snoozed thread back into the lists.
   defp untuck(%{assigns: %{thread: %{record: %ThreadRecord{} = record}}} = socket)
@@ -8015,7 +8043,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_info({:thread, _topic, _message}, socket), do: {:noreply, socket}
 
   def handle_info({:thread_changed, key}, %{assigns: %{thread: %Thread{key: key}}} = socket) do
-    {:noreply, maybe_attach_live(socket)}
+    {:noreply, socket |> follow_chat() |> maybe_attach_live()}
   end
 
   def handle_info({:thread_changed, _key}, socket), do: {:noreply, socket}
@@ -10515,6 +10543,7 @@ defmodule OnticWeb.ThreadLive do
       current_path={@current_path}
       threads={rail_threads(@threads, @thread, @presence)}
       waiting={@waiting}
+      thread={@thread}
       dock={if(@thread || @live_action == :home, do: :composer, else: :tabbar)}
     >
       <:toast>

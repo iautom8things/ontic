@@ -711,6 +711,17 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  # An agent's own chat, settled or snoozed on its agent.
+  defp follow_record(conn, %{thread: %{kind: :chat, agent: %{id: id} = was} = thread} = s) do
+    with %{} = agent <- Ontic.Agents.get(id),
+         true <- Act.chat_json(agent) != Act.chat_json(was) do
+      thread = %{thread | agent: agent}
+      emit_thread(conn, s, thread, RemoteThread.session(thread, s.id))
+    else
+      _same -> follow(conn, s)
+    end
+  end
+
   defp follow_record(conn, s), do: follow(conn, s)
 
   # What the session did before the stream joined it comes from its ring, and
@@ -1004,6 +1015,7 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
       case Act.run(thread, act, params, conn.assigns.peer_domains) do
         {:ok, %Ontic.Threads.Thread{} = record} -> json(conn, %{"record" => Act.json(record)})
+        {:ok, %Ontic.Agents.Agent{} = agent} -> json(conn, %{"chat" => Act.chat_json(agent)})
         {:ok, answer} -> json(conn, answer)
         {:error, words} -> reply(conn, 422, %{error: words})
         :unknown -> reply(conn, 404, %{})
