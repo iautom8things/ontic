@@ -5,6 +5,8 @@ defmodule Ontic.Mcp.ReadsTest do
   @moduletag :tmp_dir
   @moduletag spec: "ontic.outbox.local_mounts"
 
+  import Ontic.RuntimeCase, only: [eventually: 1]
+
   alias Ontic.Mcp.{Mounts, Transport}
   alias Ontic.TestEnv
 
@@ -79,13 +81,13 @@ defmodule Ontic.Mcp.ReadsTest do
   end
 
   test "a read waits longer than a listing, holds up nobody, and ends", %{tmp_dir: dir} do
-    slow = server(dir, "slow", "touch '#{dir}/asked'; read -r _ < '#{dir}/gate'\n" <> ok())
+    slow = server(dir, "slow", "echo $$ >> '#{dir}/asked'; read -r _ < '#{dir}/gate'\n" <> ok())
     {_, 0} = System.cmd("mkfifo", [Path.join(dir, "gate")])
     quick = server(dir, "quick", ok())
     mount(%{"slow" => slow, "quick" => quick})
 
     waiting = Task.async(fn -> read("slow") end)
-    assert Ontic.RuntimeCase.eventually(fn -> File.exists?(Path.join(dir, "asked")) end)
+    assert eventually(fn -> File.exists?(Path.join(dir, "asked")) end)
 
     # Another session's read and the page that lists tools go on meanwhile.
     assert {:ok, _} = read("quick")
@@ -98,6 +100,70 @@ defmodule Ontic.Mcp.ReadsTest do
     TestEnv.put(Transport, read_timeout: 100)
 
     assert {:error, "The server slow did not answer within 30 seconds." <> _} = read("slow")
+    for pid <- pids(dir, "asked"), do: assert(eventually(fn -> not alive?(pid) end))
+  end
+
+  # A server that ignores its closed input and TERM, and a child of it. It answers first
+  # or never.
+  defp stubborn(dir, name, answer) do
+    server(dir, name, """
+    trap '' TERM
+    sleep 300 &
+    echo "$$ $!" > '#{dir}/#{name}.new'; mv '#{dir}/#{name}.new' '#{dir}/#{name}.pids'
+    #{answer}
+    while :; do sleep 300; done
+    """)
+  end
+
+  defp pids(dir, file),
+    do: dir |> Path.join(file) |> File.read!() |> String.split() |> Enum.uniq()
+
+  defp alive?(pid),
+    do: match?({_, 0}, System.cmd("/bin/kill", ["-0", pid], stderr_to_stdout: true))
+
+  test "a server that does not leave is ended with its child, and nobody waits for it", %{
+    tmp_dir: dir
+  } do
+    mount(%{
+      "done" => stubborn(dir, "done", ok()),
+      "late" => stubborn(dir, "late", ""),
+      "left" => stubborn(dir, "left", "")
+    })
+
+    # The answer is here while the server still runs.
+    assert {:ok, _} = read("done")
+    assert Enum.map(pids(dir, "done.pids"), &alive?/1) == [true, true]
+
+    # The caller dies in the middle of its call.
+    {:ok, caller} = Task.start(fn -> read("left") end)
+    assert eventually(fn -> File.exists?(Path.join(dir, "left.pids")) end)
+    Process.exit(caller, :kill)
+
+    TestEnv.put(Transport, read_timeout: 1_000)
+    assert {:error, "The server late did not answer" <> _} = read("late")
+
+    for name <- ["done", "left", "late"],
+        pid <- pids(dir, name <> ".pids"),
+        do: assert(eventually(fn -> not alive?(pid) end), "#{name} left #{pid}")
+  end
+
+  test "a server that sends a draft may finish after its call is over", %{tmp_dir: dir} do
+    TestEnv.put(Transport, draft_grace: 2_000)
+    sends = stubborn(dir, "sends", ok())
+    lists = stubborn(dir, "lists", ok())
+    assert {:ok, _} = Transport.call(sends, "find", %{})
+    assert {:ok, []} = Transport.tools(lists)
+
+    # Long enough for a listing's server to be told to go. This one ends at once then.
+    quick = server(dir, "quick", "echo $$ > '#{dir}/quick.pids'\n" <> ok() <> "\nexec sleep 300")
+    assert {:ok, []} = Transport.tools(quick)
+    [pid] = pids(dir, "quick.pids")
+    assert eventually(fn -> not alive?(pid) end)
+    assert Enum.map(pids(dir, "sends.pids"), &alive?/1) == [true, true]
+
+    for name <- ["sends", "lists"],
+        pid <- pids(dir, name <> ".pids"),
+        do: assert(eventually(fn -> not alive?(pid) end), "#{name} left #{pid}")
   end
 
   test "a draft's delivery and a listing learn nothing of the server's words", %{tmp_dir: dir} do
