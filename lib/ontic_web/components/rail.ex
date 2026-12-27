@@ -2151,7 +2151,7 @@ defmodule OnticWeb.Rail do
       |> placed(peers, opts[:focus])
       |> Enum.split_with(&(opts[:machine] == nil or machine(&1) == opts[:machine]))
 
-    needs? = &needs?(&1, now, open)
+    needs? = &needs?(&1, now)
 
     {needs, rest} =
       rows |> tree(opts, needs?) |> Enum.map(&arrange(&1, now, open)) |> Enum.split_with(needs?)
@@ -2292,11 +2292,14 @@ defmodule OnticWeb.Rail do
 
   # A reply they have not read needs them once its thread is done working, unless only agents
   # write there or its thread ended and the inbox let it go. What stands below a row says
-  # nothing of its own reply.
-  defp needs?(row, now, open) do
+  # nothing of its own reply, and that they have it open asks nothing of them.
+  defp needs?(row, now) do
     row[:section] == "needs-you" or
       (unread?(row) and :working not in [row.presence, row[:was]] and
-         row |> Map.drop([:under, :active]) |> Presence.recency(now: now, open: open) == :inbox)
+         row
+         |> Map.drop([:under, :active])
+         |> Map.put(:unread?, true)
+         |> Presence.recency(now: now) == :inbox)
   end
 
   defp unread?(row) do
