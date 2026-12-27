@@ -357,6 +357,13 @@ defmodule OnticWeb.PerfBackendTest do
     assert tabs.facts == 3
     assert tabs.decisions == 1
     assert tabs.people == 2
+
+    # /memory counts by domain too, under a Work or Personal filter.
+    assert Ontology.memory_tab_counts(domain: :work, project_id: work_proj.id) == tabs
+    assert Ontology.people_counts(domain: :work, project_id: work_proj.id).total == 2
+
+    assert Ontology.memory_tab_counts(domain: :personal, project_id: work_proj.id) ==
+             %{facts: 0, decisions: 0, people: 0}
   end
 
   test "Ontology.Timeline.page/2 uses single CTE query, detects first decisions, and pages cleanly" do
