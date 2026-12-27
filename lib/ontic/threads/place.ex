@@ -30,7 +30,7 @@ defmodule Ontic.Threads.Place do
 
   # What a move changes, and what a failed one puts back.
   @back ~w(project_id agent_id carry_from_id folder worktree worktree_branch worktree_state
-           worktree_error worktree_repo)a
+           worktree_error worktree_repo away)a
 
   @type folder :: :keep | :own | :new | {:path, Path.t()}
 
@@ -210,6 +210,10 @@ defmodule Ontic.Threads.Place do
   live session works in, a new worktree of a project with no repo.
   """
   @spec go(Thread.t(), Project.t() | nil, folder()) :: {:ok, Thread.t()} | {:error, String.t()}
+  def go(%Thread{away: %{"state" => state} = away}, _project, _folder)
+      when state in ~w(waiting moving),
+      do: {:error, "This thread is moving to #{away["instance"]}."}
+
   def go(%Thread{} = thread, project, folder) do
     with {:ok, place} <- place(thread, project, folder),
          :ok <- free(thread, place),
@@ -225,7 +229,8 @@ defmodule Ontic.Threads.Place do
         worktree_branch: nil,
         worktree_state: nil,
         worktree_error: nil,
-        worktree_repo: nil
+        worktree_repo: nil,
+        away: nil
       ]
 
       with {:ok, moved} <- save(thread, changes, place) do
@@ -351,7 +356,9 @@ defmodule Ontic.Threads.Place do
   defp saved({:error, text} = error) when is_binary(text), do: error
   defp saved({:error, _}), do: {:error, "The move did not save. Try again."}
 
-  defp own_path(project, thread),
+  @doc "The folder Ontic makes for `thread` in `project`, or in none."
+  @spec own_path(Project.t() | nil, Thread.t()) :: Path.t()
+  def own_path(project, thread),
     do: Paths.thread_workdir(if(project, do: Project.folder(project), else: "chief"), thread.id)
 
   @doc """
@@ -370,6 +377,13 @@ defmodule Ontic.Threads.Place do
       _ -> nil
     end
   end
+
+  @doc "Whether `thread` leads its project."
+  @spec leads?(Thread.t()) :: boolean()
+  def leads?(%Thread{project_id: nil}), do: false
+
+  def leads?(%Thread{id: id, project_id: project_id}),
+    do: match?(%Project{lead_thread_id: ^id}, Projects.get(project_id, as: :owner))
 
   defp lead(thread, project) do
     if lead_there(thread, project) == :leads,

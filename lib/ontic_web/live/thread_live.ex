@@ -6099,6 +6099,13 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  def handle_event("place_stay", _params, socket) do
+    case Act.run(Thread.load(socket.assigns.slug), "place_stay", %{}) do
+      {:ok, _record} -> {:noreply, reload_thread(socket)}
+      {:error, words} -> {:noreply, put_flash(socket, :error, words)}
+    end
+  end
+
   def handle_event("open_composer_picker", %{"picker" => "place"}, socket),
     do: {:noreply, assign(socket, composer_picker: :place)}
 
@@ -8911,8 +8918,12 @@ defmodule OnticWeb.ThreadLive do
   end
 
   # The end can reach the page before the move itself does, so this reads the thread.
-  defp moved_from?(%{assigns: %{thread: %Thread{record: %{id: id}}, session: session}}),
-    do: Ontic.Threads.Place.moved?(Threads.get(id), session)
+  defp moved_from?(%{assigns: %{thread: %Thread{record: %{id: id}}, session: session}}) do
+    record = Threads.get(id)
+
+    Ontic.Threads.Place.moved?(record, session) or
+      match?(%{away: %{"state" => state}} when state in ~w(moving gone), record)
+  end
 
   defp moved_from?(_socket), do: false
 
@@ -10639,6 +10650,7 @@ defmodule OnticWeb.ThreadLive do
           slug={@thread.slug}
           instance={nil}
           machine={Ontic.Instances.name()}
+          away={@thread.record.away}
           running={@status in [:running, :waiting]}
         />
       </:overlays>
@@ -11034,6 +11046,8 @@ defmodule OnticWeb.ThreadLive do
                       @status in [:running, :waiting]
                     )
                   }
+                  running={@status in [:running, :waiting]}
+                  link={OnticWeb.PlaceMenu.gone_path(@thread.record)}
                 />
                 <p
                   :if={@switching && @session && Threads.switched?(@session, current_runs(@thread))}

@@ -249,7 +249,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   (`Ontic.Threads.moves/1`), with what of the conversation came along.
   """
   @spec move(map()) :: map()
-  def move(%{id: id, at: at, project: project, folder: folder, came: came}) do
+  def move(%{id: id, at: at, project: project, folder: folder, came: came} = move) do
     came =
       case came do
         :all -> "The whole conversation came along."
@@ -260,11 +260,16 @@ defmodule OnticWeb.ThreadLive.Entries do
     %{
       id: "sys-move-" <> id,
       type: :system,
-      text: "Moved to #{project || "no project"}, #{folder}. #{came}",
+      text: "#{moved(move[:from])} #{project || "no project"}, #{folder}. #{came}",
       icon: "hero-folder-micro",
       at: at
     }
   end
+
+  @doc "How a line about a move starts, with the machine the thread came from."
+  @spec moved(String.t() | nil) :: String.t()
+  def moved(nil), do: "Moved to"
+  def moved(from), do: "Moved here from #{from} to"
 
   @doc """
   Place restart and deploy lines without reordering the transcript. Carry

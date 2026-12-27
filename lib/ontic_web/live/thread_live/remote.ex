@@ -724,7 +724,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       description: json["description"],
       settled_at: time(json["settled_at"]),
       snoozed_until: time(json["snoozed_until"]),
-      archived_at: time(json["archived_at"])
+      archived_at: time(json["archived_at"]),
+      away: json["away"]
     }
 
   defp record(_none), do: nil
@@ -1670,6 +1671,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("close_inspector", _, socket), do: {:noreply, put(socket, usage: false)}
 
+  def handle_event("place_stay", _params, socket), do: {:noreply, act(socket, "place_stay")}
+
   def handle_event("open_composer_picker", %{"picker" => "place"}, socket),
     do: {:noreply, put(socket, place: true)}
 
@@ -2446,6 +2449,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           slug={@remote.slug}
           instance={@remote.instance}
           machine={@remote.instance}
+          away={@remote.thread.record && @remote.thread.record.away}
           running={@running}
         />
       </:overlays>
@@ -2644,7 +2648,11 @@ defmodule OnticWeb.ThreadLive.Remote do
                   machine={@remote.instance}
                   fits={@remote.thread.fits}
                 />
-                <PlaceMenu.status line={place_line(@remote, @running)} />
+                <PlaceMenu.status
+                  line={place_line(@remote, @running)}
+                  running={@running}
+                  link={PlaceMenu.gone_path(@remote.thread.record)}
+                />
                 <p
                   :if={@running && @remote.thread[:switching]}
                   id="composer-switching"
@@ -2685,6 +2693,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     do:
       "place" in (thread[:takes] || []) and thread.record != nil and thread[:new] != true and
         not remote.offline
+
+  defp place_line(%{thread: %{record: %{away: %{} = away}}}, running),
+    do: PlaceMenu.line(%{away: away}, nil, nil, running)
 
   defp place_line(%{thread: %{place: %{"kind" => kind, "words" => words}}} = remote, running) do
     case kind do

@@ -1,0 +1,435 @@
+defmodule Ontic.Threads.Away do
+  @moduledoc """
+  Moving a thread to another machine with its conversation
+  (ontic.runtime.session.req.thread_away), both ends of it.
+
+  A move has an id, which becomes the id of the thread on the other machine, so a step that
+  runs twice makes one thread. `Ontic.Jobs.ThreadAway` runs the steps on the machine the
+  owner looks from, which reaches both:
+
+    1. `leave/2` marks the thread. It goes on as before until its turn is over.
+    2. `pack/2` ends its session and answers what the other machine needs.
+    3. `arrive/5` makes the thread there, with the harness's own conversation file.
+    4. `gone/3` links the old thread to it, or `failed/3` says why it stays.
+
+  Nothing is deleted. The old thread keeps its history, its files and its watches, and a
+  message to it goes on there as before.
+
+  Claude and Codex each resumed a conversation from its file alone, under an id their store
+  had never seen. A Codex file can hold parts only its own account reads, and such a one
+  gives the handoff on another account. Antigravity and Grok take a summary.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Agents, Harness, Logins, Paths, Projects, Repo, Runtime, Threads, Watches}
+  alias Ontic.Backfill.Tail
+  alias Ontic.Context.{Checkpoint, Handoff}
+  alias Ontic.Harness.History
+  alias Ontic.Projects.{Lead, Project}
+  alias Ontic.Runtime.{Inbox, Profiles}
+  alias Ontic.Sessions.Session
+  alias Ontic.Threads.{Place, Thread}
+
+  @files ~w(claude codex)a
+  @harnesses ~w(claude codex antigravity grok)
+  @cancelled {:error, "This move was taken back."}
+
+  ## The machine the thread leaves
+
+  @doc """
+  Marks `thread` as moving to `to`: the move's id, the machine's name and the name of the
+  project there, or nil.
+  """
+  @spec leave(Thread.t(), %{move: String.t(), instance: String.t(), project: String.t() | nil}) ::
+          {:ok, Thread.t()} | {:error, String.t()}
+  def leave(%Thread{} = thread, %{move: move, instance: instance, project: project}) do
+    cond do
+      moving?(thread) ->
+        {:error, "This thread is moving to #{thread.away["instance"]} already."}
+
+      thread.worktree_state == :pending ->
+        {:error, "Its worktree is still being made. Try again when it is ready."}
+
+      true ->
+        put(thread, %{
+          "move" => move,
+          "state" => "waiting",
+          "instance" => instance,
+          "project" => project
+        })
+    end
+  end
+
+  @doc "Whether `thread` waits to leave or is on its way."
+  @spec moving?(Thread.t()) :: boolean()
+  def moving?(%Thread{away: %{"state" => state}}), do: state in ~w(waiting moving)
+  def moving?(_thread), do: false
+
+  @doc "Takes a move back that still waits, or puts away the line of one that failed."
+  @spec stay(Thread.t()) :: {:ok, Thread.t()} | {:error, String.t()}
+  def stay(%Thread{away: %{"state" => "moving", "instance" => instance}}),
+    do: {:error, "It is on its way to #{instance} already."}
+
+  def stay(%Thread{away: %{"state" => state}} = thread) when state in ~w(waiting failed),
+    do: put(thread, nil)
+
+  def stay(thread), do: {:ok, thread}
+
+  @doc """
+  What the other machine needs to go on with `thread`, as JSON, or `%{"busy" => true}` while
+  a turn runs or a message waits. The session ends here, and starts again with the next
+  message if the move fails.
+  """
+  @spec pack(Thread.t(), String.t()) :: {:ok, map()} | {:error, String.t()}
+  def pack(%Thread{away: %{"move" => move, "state" => state}} = thread, move)
+      when state in ~w(waiting moving) do
+    if busy?(thread) do
+      {:ok, %{"busy" => true}}
+    else
+      {:ok, thread} = put(thread, %{thread.away | "state" => "moving"})
+      if id = live(thread), do: Runtime.switch_after_turn(id)
+      {:ok, packed(thread, Place.last(thread))}
+    end
+  end
+
+  def pack(_thread, _move), do: @cancelled
+
+  defp live(thread), do: Runtime.lookup({:thread, thread.id})
+
+  defp busy?(thread) do
+    with id when is_binary(id) <- live(thread),
+         %{status: status} <- Runtime.info(id) do
+      status != :idle or Enum.any?(Inbox.waiting(id), &(&1.by == :owner))
+    else
+      _not_live -> false
+    end
+  end
+
+  defp packed(thread, session) do
+    file = conversation(session)
+
+    %{
+      "title" => thread.title,
+      "description" => thread.description,
+      "harness" => to_string(thread.harness),
+      "account" => Logins.key({thread.harness, thread.profile}),
+      "model" => thread.model,
+      "effort" => thread.effort && to_string(thread.effort),
+      "service_tier" => thread.service_tier,
+      "permission" => to_string(thread.permission),
+      "domain" => to_string(Threads.domain(thread)),
+      "leads" => leads(thread) != nil,
+      "session" =>
+        session &&
+          %{
+            "harness" => to_string(session.harness),
+            "account" => Logins.key({session.harness, session.profile}),
+            "model" => session.model,
+            "id" => session.harness_session_id,
+            "cwd" => session.cwd,
+            "started_at" => session.started_at,
+            "file" => with({:ok, path} <- file, do: Path.basename(path), else: (_ -> nil)),
+            "summary" => if(file == :none, do: summary(session))
+          }
+    }
+  end
+
+  @doc "The file `session`'s harness keeps its conversation in, or `:none`."
+  @spec conversation(Session.t() | nil) :: {:ok, Path.t()} | :none
+  def conversation(%Session{harness: harness, harness_session_id: id} = session)
+      when harness in @files and is_binary(id) do
+    case history(harness).locate(session) do
+      {:ok, path} -> {:ok, path}
+      _gone -> :none
+    end
+  end
+
+  def conversation(_session), do: :none
+
+  defp history(:claude), do: History.Claude
+  defp history(:codex), do: History.Codex
+
+  defp summary(session) do
+    case Handoff.carry(session, session.domain, false) do
+      [_ | _] = lines -> Enum.join(lines, "\n")
+      _none -> nil
+    end
+  end
+
+  @doc "Links `thread` to the one it went on as, which leads its project from there."
+  @spec gone(Thread.t(), String.t(), String.t()) :: {:ok, Thread.t()} | {:error, String.t()}
+  def gone(%Thread{away: %{"move" => move}} = thread, move, slug) do
+    if project = leads(thread), do: Projects.update(:owner, project, %{lead_thread_id: nil})
+    put(thread, Map.merge(thread.away, %{"state" => "gone", "slug" => slug}))
+  end
+
+  def gone(_thread, _move, _slug), do: @cancelled
+
+  @doc "Keeps `thread` where it is and says why it did not move."
+  @spec failed(Thread.t(), String.t(), String.t()) :: {:ok, Thread.t()} | {:error, String.t()}
+  def failed(%Thread{away: %{"move" => move}} = thread, move, words),
+    do: put(thread, Map.merge(thread.away, %{"state" => "failed", "words" => words}))
+
+  def failed(_thread, _move, _words), do: @cancelled
+
+  defp put(thread, away) do
+    with {:ok, thread} <- thread |> Ecto.Changeset.change(away: away) |> Repo.update() do
+      Threads.changed(thread.id)
+      {:ok, thread}
+    end
+  end
+
+  # The project the thread leads, or nil.
+  defp leads(%Thread{id: id, project_id: project_id}) when is_binary(project_id) do
+    case Projects.get(project_id, as: :owner) do
+      %Project{lead_thread_id: ^id} = project -> project
+      _other -> nil
+    end
+  end
+
+  defp leads(_thread), do: nil
+
+  @doc "What of `thread`'s conversation reaches another machine, in words."
+  @spec comes(Thread.t()) :: :all | :same_login | :summary | :none
+  def comes(%Thread{} = thread) do
+    case {Place.comes(thread), Place.last(thread)} do
+      {:none, _session} -> :none
+      {:all, %Session{harness: :claude}} -> :all
+      {:all, %Session{harness: :codex}} -> :same_login
+      _other -> :summary
+    end
+  end
+
+  @doc "How many of `thread`'s watches stay with it here."
+  @spec watches(Thread.t()) :: non_neg_integer()
+  def watches(%Thread{id: id}), do: length(Watches.list(target: {:thread, id}))
+
+  ## The machine it goes on on
+
+  @doc """
+  Makes the thread of move `move` here from what `pack/2` answered on `from`, in `project` or
+  in none. `file` holds the conversation, or is nil. A move that arrived already answers the
+  thread it made.
+  """
+  @spec arrive(String.t(), map(), Project.t() | nil, Path.t() | nil, String.t()) ::
+          {:ok, Thread.t()} | {:error, String.t()}
+  def arrive(move, pack, project, file, from) do
+    with {:ok, id} <- Ontic.UUID.cast_text(move),
+         nil <- Threads.get(id),
+         {:ok, thread} <- make(id, pack, project, file, from) do
+      Threads.changed(thread.id)
+      {:ok, thread}
+    else
+      %Thread{} = thread -> {:ok, thread}
+      :error -> {:error, "This move has no id."}
+      {:error, {:refused, words}} -> {:error, words}
+      {:error, words} when is_binary(words) -> {:error, words}
+      {:error, _reason} -> {:error, "#{Ontic.Instances.name()} could not make the thread."}
+    end
+  end
+
+  defp make(id, pack, project, file, from) do
+    Repo.transact(fn ->
+      with {:ok, thread} <- create(id, pack, project),
+           folder = Place.own_path(project, thread),
+           {:ok, carried} <- carry(thread, pack["session"], file, from) do
+        File.mkdir_p!(folder)
+        if pack["leads"] == true and project != nil, do: lead(thread, project)
+
+        thread
+        |> Ecto.Changeset.change(folder: folder, carry_from_id: carried)
+        |> Repo.update()
+      end
+    end)
+  end
+
+  # The model may be one this machine does not offer. Then the thread takes the default here.
+  defp create(id, pack, project) do
+    base = %{title: pack["title"], description: pack["description"], harness: harness(pack)}
+
+    picks =
+      for key <- ~w(model effort service_tier permission)a,
+          value = pack[to_string(key)],
+          into: %{},
+          do: {key, value}
+
+    opts = [by: :owner, account: pack["account"], bind: %{id: id}]
+
+    with {:error, _reason} <- create_in(project, Map.merge(base, picks), opts),
+         do: create_in(project, Map.merge(base, Map.take(picks, [:permission])), opts)
+  end
+
+  defp create_in(nil, attrs, opts), do: Threads.create_standalone(attrs, opts)
+  defp create_in(project, attrs, opts), do: Threads.create(project, attrs, opts)
+
+  defp harness(%{"harness" => name}) when name in @harnesses, do: String.to_existing_atom(name)
+  defp harness(_pack), do: nil
+
+  defp lead(thread, project) do
+    if Lead.chat(project) == nil,
+      do: Projects.update(:owner, project, %{lead_thread_id: thread.id})
+  end
+
+  # The ended session the conversation came from, so the next one here resumes it or takes
+  # its handoff as after a move on one machine (`Ontic.Threads.Place`).
+  defp carry(_thread, nil, _file, _from), do: {:ok, nil}
+
+  defp carry(thread, was, file, from) do
+    harness = harness(was) || thread.harness
+    now = DateTime.utc_now()
+    version = thread.agent_id |> Agents.get() |> Agents.current_version()
+
+    with {:ok, {native, pointer}} <- keep(harness, thread, was, file) do
+      session =
+        Repo.insert!(%Session{
+          id: Ecto.UUID.generate(version: 7),
+          agent_id: thread.agent_id,
+          agent_version_id: version.id,
+          kind: :chat,
+          harness: harness,
+          model: was["model"],
+          profile: thread.profile,
+          domain: Threads.domain(thread),
+          thread_id: thread.id,
+          cwd: was["cwd"],
+          harness_session_id: native,
+          pointer: Map.put(pointer, "from", from),
+          status: :ended,
+          end_reason: :harness_switched,
+          started_at: time(was["started_at"]) || now,
+          ended_at: now
+        })
+
+      if is_binary(was["summary"]),
+        do: {:ok, _} = Checkpoint.record(session, trigger: :ended, summary: was["summary"])
+
+      {:ok, session.id}
+    end
+  end
+
+  # Where the conversation's file goes, and the id the harness resumes it by. Without one
+  # Ontic reads the file for the handoff.
+  defp keep(_harness, _thread, _was, nil), do: {:ok, {nil, %{}}}
+
+  defp keep(harness, thread, %{"id" => id, "file" => name} = was, file)
+       when harness in @files and is_binary(id) and is_binary(name) do
+    with true <- plain?(harness, id, name) || {:error, "The conversation has no plain name."},
+         {:ok, %{home: "/" <> _ = home}} <- Profiles.fetch(harness, thread.profile) do
+      pointer = %{"harness" => to_string(harness), "id" => id, "home" => home}
+
+      with true <- resumes?(harness, thread, was, file),
+           {:ok, path} <- store(harness, pointer, was["cwd"], name, file) do
+        {:ok, {id, Map.put(pointer, "store", path)}}
+      else
+        _apart ->
+          {:ok, {nil, %{"harness" => to_string(harness), "external_path" => aside(thread, file)}}}
+      end
+    else
+      {:error, words} when is_binary(words) -> {:error, words}
+      _no_home -> {:ok, {nil, %{"external_path" => aside(thread, file)}}}
+    end
+  end
+
+  defp keep(_harness, _thread, _was, _file), do: {:ok, {nil, %{}}}
+
+  # The names come from another machine, and make paths here.
+  defp plain?(:claude, id, name),
+    do: id =~ ~r/\A[A-Za-z0-9][A-Za-z0-9-]*\z/ and name == id <> ".jsonl"
+
+  defp plain?(:codex, id, name),
+    do:
+      id =~ ~r/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/ and
+        name =~ ~r/\Arollout-[A-Za-z0-9_-]+\.jsonl\z/ and String.ends_with?(name, "-#{id}.jsonl")
+
+  # Codex seals its reasoning in some conversations, and only their own account reads those.
+  defp resumes?(harness, thread, was, file) do
+    harness == thread.harness and
+      (harness == :claude or same_account?(thread, was) or not sealed?(file))
+  end
+
+  defp same_account?(thread, %{"account" => account}) when is_binary(account),
+    do: account == Logins.key({thread.harness, thread.profile})
+
+  defp same_account?(_thread, _was), do: false
+
+  defp sealed?(file),
+    do: file |> File.stream!() |> Enum.any?(&String.contains?(&1, ~s("encrypted_content":")))
+
+  # A conversation that was here before comes back longer. One that went on here since is
+  # another one, and stays as it is.
+  defp store(harness, pointer, cwd, name, file) do
+    case history(harness).locate(pointer) do
+      {:ok, here} ->
+        cond do
+          starts_with?(here, file) -> {:ok, here}
+          starts_with?(file, here) -> put_file(file, here)
+          true -> :apart
+        end
+
+      _none ->
+        put_file(file, Path.join([pointer["home"] | folders(harness, cwd, name)] ++ [name]))
+    end
+  end
+
+  defp folders(:claude, cwd, _name), do: ["projects", History.Claude.project_dir(cwd || "/")]
+
+  defp folders(:codex, _cwd, "rollout-" <> rest) do
+    case Date.from_iso8601(String.slice(rest, 0, 10)) do
+      {:ok, _date} -> ["sessions" | rest |> String.slice(0, 10) |> String.split("-")]
+      _none -> ["sessions" | Date.utc_today() |> Date.to_iso8601() |> String.split("-")]
+    end
+  end
+
+  defp starts_with?(whole, part) do
+    size = File.stat!(part).size
+
+    File.stat!(whole).size >= size and Tail.check_prefix(whole, size, sha(part)) == :ok
+  end
+
+  defp sha(path) do
+    path
+    |> File.stream!(65_536)
+    |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
+  end
+
+  defp put_file(from, to) do
+    File.mkdir_p!(Path.dirname(to))
+    part = to <> ".arriving"
+    File.cp!(from, part)
+    File.chmod!(part, 0o600)
+    File.rename!(part, to)
+    {:ok, to}
+  end
+
+  defp aside(thread, file) do
+    {:ok, path} = put_file(file, Path.join([Paths.state_dir(), "arrived", thread.id <> ".jsonl"]))
+    path
+  end
+
+  defp time(text) when is_binary(text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, %{microsecond: {us, _}} = at, _offset} -> %{at | microsecond: {us, 6}}
+      _bad -> nil
+    end
+  end
+
+  defp time(_none), do: nil
+
+  @doc "The machine the conversation of `session` came from, or nil."
+  @spec from(Session.t() | nil) :: String.t() | nil
+  def from(%Session{pointer: %{"from" => from}}) when is_binary(from), do: from
+  def from(_session), do: nil
+
+  @doc "The machine the conversation of `thread` came from with its last move, or nil."
+  @spec carried_from(Thread.t()) :: String.t() | nil
+  def carried_from(%Thread{carry_from_id: id}) when is_binary(id),
+    do: from(Repo.one(from s in Session, where: s.id == ^id))
+
+  def carried_from(_thread), do: nil
+
+  @doc "Whether `harness` resumes a conversation from its file on another machine."
+  @spec file?(Harness.harness()) :: boolean()
+  def file?(harness), do: harness in @files
+end

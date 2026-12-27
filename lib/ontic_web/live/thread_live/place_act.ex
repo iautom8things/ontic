@@ -10,13 +10,17 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
     * `place_left` answers what the person reads before the move: how many files stay
       behind, and at most one line of caution.
     * `place_go` moves the thread (`Ontic.Threads.Place.go/3`).
+    * `place_leave` marks it as moving to another machine, and `place_stay` takes that back
+      (`Ontic.Threads.Away`). `place_pack`, `place_gone` and `place_failed` are the steps of
+      that move, which `Ontic.Jobs.ThreadAway` asks for.
 
   A linked machine sees and picks only projects of the domains it may see.
   """
   import OnticWeb.Components.Marks, only: [domain_word: 1, harness_text: 1]
 
   alias Ontic.{Domains, Projects}
-  alias Ontic.Threads.{Place, Thread}
+  alias Ontic.Jobs.ThreadAway
+  alias Ontic.Threads.{Away, Place, Thread}
   alias OnticWeb.Live.Shell
 
   @elsewhere "That project does not take this thread from here."
@@ -38,9 +42,33 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
        "path" => path,
        "name" => Place.name(path),
        "own" => path != nil and Place.own?(path),
-       "comes" => comes(record)
+       "comes" => comes(record),
+       "away" => away(record)
      }}
   end
+
+  # What a move to another machine leaves behind. The project there comes with its name and mark.
+  def run(record, "place_left", %{"machine" => machine} = params, _offered?)
+      when is_binary(machine) do
+    path = Place.path(record)
+
+    notes = [
+      left_words(Place.left_behind(path), path),
+      watches(Away.watches(record)),
+      away_caution(record, params["name"], domain(params["domain"]))
+    ]
+
+    {:ok, %{"notes" => Enum.filter(notes, &is_binary/1)}}
+  end
+
+  def run(record, "place_leave", %{"move" => move, "machine" => machine} = params, _offered?)
+      when is_binary(move) and is_binary(machine),
+      do: Away.leave(record, %{move: move, instance: machine, project: params["name"]})
+
+  def run(record, "place_stay", _params, _offered?), do: Away.stay(record)
+
+  def run(record, "place_" <> step, params, _offered?) when step in ~w(pack gone failed),
+    do: ThreadAway.step(record, step, params)
 
   def run(record, name, params, offered?) when name in ~w(place_folders place_left place_go) do
     with {:ok, project} <- project(record, params["project"], offered?),
@@ -101,6 +129,48 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
       :none -> "No conversation comes along."
     end
   end
+
+  defp away(record) do
+    case Away.comes(record) do
+      :all ->
+        "The whole conversation comes along."
+
+      :same_login ->
+        "The whole conversation comes along, or a summary if that machine uses another login."
+
+      :summary ->
+        "#{harness_text(record.harness)} takes a summary of the conversation along."
+
+      :none ->
+        "No conversation comes along."
+    end
+  end
+
+  defp watches(0), do: nil
+  defp watches(1), do: "Its watch stays here with the old thread."
+  defp watches(n), do: "Its #{n} watches stay here with the old thread."
+
+  defp away_caution(record, name, domain) do
+    login = Domains.domain_of({record.harness, record.profile})
+
+    cond do
+      Place.leads?(record) and is_binary(name) ->
+        "This thread leads #{led(record)}. After the move it leads #{name} there, unless that has a lead."
+
+      Place.leads?(record) ->
+        "This thread leads #{led(record)}. With no project there it leads none."
+
+      is_binary(name) and domain != nil and login != nil and domain != login ->
+        "#{name} is #{domain_word(domain)}, but this login is #{domain_word(login)}."
+
+      true ->
+        nil
+    end
+  end
+
+  defp domain("work"), do: :work
+  defp domain("personal"), do: :personal
+  defp domain(_none), do: nil
 
   defp left_words(0, _path), do: nil
 

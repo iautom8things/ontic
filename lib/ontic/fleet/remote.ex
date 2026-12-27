@@ -1565,15 +1565,20 @@ defmodule Ontic.Fleet.Remote do
   defp invalid_thread_reply,
     do: {:error, {:refused, "Ontic could not read the machine's reply. Check its version."}}
 
-  @doc "Read the peer's available standalone and project threads on demand."
-  def thread_choices(instance, focus) do
+  @doc """
+  Read the peer's available standalone and project threads on demand. With `leadless: true`
+  the projects without a lead agent come too.
+  """
+  def thread_choices(instance, focus, opts \\ []) do
     with {:ok, access} <- thread_access(instance, focus),
          {:ok, req} <- Peer.rpc(instance),
          {:ok, %{"choices" => choices}} when is_list(choices) <-
            answer(
              Req.get(req,
                url: @threads,
-               params: [domains: Enum.join(access.project, ",")],
+               params:
+                 [domains: Enum.join(access.project, ",")] ++
+                   if(opts[:leadless], do: [leadless: 1], else: []),
                redirect: false,
                receive_timeout: @decide_ms
              )
@@ -1762,6 +1767,74 @@ defmodule Ontic.Fleet.Remote do
       {:error, :offline} -> {:error, :offline}
       {:error, _exception} -> {:error, :offline}
     end
+  end
+
+  # A long conversation is tens of megabytes.
+  @conversation_ms to_timeout(minute: 5)
+
+  @doc """
+  Reads the conversation file of the peer's thread into `path` (`GET .../conversation`),
+  for a move to another machine. `:none` when its harness keeps none.
+  """
+  @spec get_conversation(String.t(), String.t(), Path.t()) :: :ok | :none | {:error, term()}
+  def get_conversation(instance, slug, path) do
+    with {:ok, req} <- Peer.stream(instance) do
+      case Req.get(req,
+             url: thread_url(slug) <> "/conversation",
+             into: File.stream!(path),
+             receive_timeout: @conversation_ms
+           ) do
+        {:ok, %Req.Response{status: 200} = response} -> whole(response, path)
+        {:ok, %Req.Response{status: 204}} -> :none
+        other -> answer(other)
+      end
+    end
+  end
+
+  # The stream ends the same way when the link breaks, so the size is checked.
+  defp whole(response, path) do
+    if Req.Response.get_header(response, "x-ontic-size") == [to_string(File.stat!(path).size)],
+      do: :ok,
+      else: {:error, :offline}
+  end
+
+  @doc """
+  Hands a thread over to the peer: its conversation `file` first (nil for none), as the body
+  of `POST /peer/v1/operator/moves/:id/conversation`, then what
+  `Ontic.Threads.Away.pack/2` answered with the `project` there, its slug or nil. Answers the
+  new thread's slug.
+  """
+  @spec hand_over(String.t(), String.t(), map(), String.t() | nil, Path.t() | nil, String.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def hand_over(instance, move, pack, project, file, from) do
+    url = "/peer/v1/operator/moves/" <> move
+    body = %{"pack" => pack, "project" => project, "from" => from, "file" => file != nil}
+
+    with :ok <- hand_file(instance, url, file),
+         {:ok, req} <- Peer.stream(instance),
+         {:ok, %{"slug" => slug}} <-
+           answer(Req.post(req, url: url, json: body, receive_timeout: to_timeout(minute: 1))) do
+      {:ok, slug}
+    else
+      {:error, _reason} = error -> error
+      _other -> invalid_thread_reply()
+    end
+  end
+
+  defp hand_file(_instance, _url, nil), do: :ok
+
+  defp hand_file(instance, url, file) do
+    with {:ok, req} <- Peer.stream(instance),
+         {:ok, _kept} <-
+           req
+           |> Req.post(
+             url: url <> "/conversation",
+             headers: [{"content-type", "application/octet-stream"}],
+             body: File.stream!(file, 65_536),
+             receive_timeout: @conversation_ms
+           )
+           |> answer(),
+         do: :ok
   end
 
   @doc """

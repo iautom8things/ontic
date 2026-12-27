@@ -399,7 +399,7 @@ defmodule OnticWeb.Peer.OperatorController do
     projects =
       for p <- Ontic.Projects.list(as: :owner),
           p.domain in domains,
-          p.lead_agent_id != nil,
+          p.lead_agent_id != nil or params["leadless"] == "1",
           do: %{project: p.slug, name: p.name, domain: p.domain}
 
     domain = Ontic.Threads.standalone_domain()
@@ -728,7 +728,18 @@ defmodule OnticWeb.Peer.OperatorController do
 
     with {:ok, conn, s} <- maybe_entries(conn, s, sent ++ changed),
          {:ok, conn} <- chunk(conn, sse("status", status_json(s, nil))),
+         {:ok, conn, s} <- arrived(conn, s),
          do: settle_ended(conn, s, Thread.session(new))
+  end
+
+  # The first session after a move runs in the new folder, which the header shows.
+  defp arrived(conn, %{place: nil} = s), do: {:ok, conn, s}
+
+  defp arrived(conn, s) do
+    json = RemoteThread.thread_json(s.thread, RemoteThread.session(s.thread, s.id))
+
+    with {:ok, conn} <- chunk(conn, sse("thread", json)),
+         do: {:ok, conn, %{s | place: json["place"]}}
   end
 
   # A turn that ended early leaves the object its own page draws, with Retry.
