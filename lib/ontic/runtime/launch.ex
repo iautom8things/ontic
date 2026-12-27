@@ -119,6 +119,7 @@ defmodule Ontic.Runtime.Launch do
     :mcpd,
     :codex_mcp_plan,
     :permission,
+    layers: [],
     native?: false,
     mcpd_mounts: [],
     skills: [],
@@ -141,6 +142,7 @@ defmodule Ontic.Runtime.Launch do
           profile: String.t(),
           profile_home: Path.t() | nil,
           instructions: String.t(),
+          layers: [Layers.layer()],
           resume_id: String.t() | nil,
           mcp_config: mcp_config() | nil,
           mcpd: map() | nil,
@@ -186,6 +188,7 @@ defmodule Ontic.Runtime.Launch do
 
       kind = Map.get(session, :kind, :chat)
       autonomy = Ontic.Autonomy.effective(project, version)
+      layers = layers(version, kind, project)
 
       permission =
         if Profiles.native_policy?(harness),
@@ -207,7 +210,8 @@ defmodule Ontic.Runtime.Launch do
          service_tier: Map.get(session, :service_tier),
          profile: version.profile,
          profile_home: profile.home,
-         instructions: version |> layers(kind, project) |> Enum.map_join(& &1.text),
+         instructions: Enum.map_join(layers, & &1.text),
+         layers: layers,
          resume_id: Map.get(session, :resume_id),
          mcp_config: mcp_config,
          mcpd: mcpd(session),

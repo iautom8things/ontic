@@ -53,6 +53,8 @@ surface:
   - lib/ontic/evals/citations.ex
   - lib/ontic/evals/grader.ex
   - lib/ontic/evals/layers.ex
+  - lib/ontic/evals/layers/sent.ex
+  - lib/ontic/evals/layers/text.ex
   - lib/ontic/evals/rehearsal_question.ex
   - lib/ontic/evals/run.ex
   - lib/ontic/evals/runner.ex
@@ -84,6 +86,9 @@ decisions:
 - id: ontic.evals.layers_compared
   priority: must
   statement: "`Ontic.Evals.Layers.side/2` gives the layers a session of a version would start with, before anything starts: the instructions, the Ontic tools a session of that kind is granted, and the context text it is given. The version need not be saved. `diff/2` says for each layer name whether it is the same, changed, added or removed, with both sizes. Tokens are an estimate of 4 bytes each. Neither writes anything nor starts a process."
+- id: ontic.evals.layers_saved
+  priority: must
+  statement: "Ontic keeps what it sent a session, one `sent_layers` row for each layer of a turn with its name, digest and size. The instructions are saved with the first prompt of a process, and not when Codex, Antigravity or Grok resume a conversation, since they take none then. The tools are saved when the program asks for their list, and the context with the prompt that carries it. A text is saved once by its digest in `layer_texts`. A context keeps its digest and size and never its words, because it quotes conversations that stay in the program's storage. A layer is read through its session and has its domain. A failed save is logged without the text and stops no prompt."
 - id: ontic.evals.citations_served_only
   priority: must
   statement: "The grader receives every marker before receipt filtering, including unknown and unserved refs. Each answer writes one `eval_answers` row with its run, question, eval session and turn, and sorts the refs its `[[f-...]]` markers name into three lists: cited refs (refs served to that session in that turn, with those facts' source ids), unserved refs (refs of existing facts not served to that session in that turn) and unknown refs (refs that match no fact). Only cited refs count as citations. The row holds no answer text; the page reads it from harness storage by session and turn."
@@ -603,6 +608,7 @@ decisions:
     - ontic.evals.run_refused_until_ready
     - ontic.evals.layers_kept_apart
     - ontic.evals.layers_compared
+    - ontic.evals.layers_saved
     - ontic.evals.citations_served_only
     - ontic.evals.grader_rule
     - ontic.evals.claude_graded_by_owner
