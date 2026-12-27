@@ -64,7 +64,7 @@ defmodule Ontic.Evals.Experiments do
   def list(opts \\ []) do
     query =
       from e in Experiment,
-        order_by: [desc: e.inserted_at, desc: e.id],
+        order_by: [desc: e.inserted_at],
         limit: ^Keyword.get(opts, :limit, 50),
         preload: [:task, :sides]
 
@@ -84,7 +84,7 @@ defmodule Ontic.Evals.Experiments do
     Repo.all(
       from t in Trial,
         where: t.experiment_id == ^experiment_id,
-        order_by: [asc: t.round, asc: t.pair, asc: t.attempt, asc: t.id],
+        order_by: [asc: t.round, asc: t.pair, asc: t.attempt, asc: t.inserted_at],
         preload: [:side, :checks]
     )
   end
@@ -95,7 +95,7 @@ defmodule Ontic.Evals.Experiments do
     Repo.all(
       from v in Verdict,
         where: v.experiment_id == ^experiment_id,
-        order_by: [desc: v.inserted_at, desc: v.id]
+        order_by: [desc: v.inserted_at]
     )
   end
 
