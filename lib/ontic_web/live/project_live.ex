@@ -99,6 +99,10 @@ defmodule OnticWeb.ProjectLive do
         peer_threads: [],
         set_up_places: %{},
         set_up_online: [],
+        set_up_key: nil,
+        set_up_draft: nil,
+        set_up_ticked: [],
+        set_up_waits: [],
         starting: MapSet.new(),
         lead_chat: nil
       )
@@ -1696,6 +1700,7 @@ defmodule OnticWeb.ProjectLive do
       new_pm: Form.create_pm?(changeset),
       ready: Form.ready?(socket.assigns.project, changeset, workdir_refusal)
     )
+    |> then(&if(is_nil(&1.assigns.project), do: SetUp.draft(&1, changeset), else: &1))
   end
 
   # A folded kind as words after its count: "14 people", "3 pull requests",
@@ -2070,6 +2075,11 @@ defmodule OnticWeb.ProjectLive do
   def handle_event("bf-" <> _rest = event, params, socket),
     do: BackfillTab.handle_event(event, params, socket)
 
+  # The project is made and a ticked machine still answers.
+  def handle_event(event, _params, %{assigns: %{set_up_waits: [_ | _]}} = socket)
+      when event in ["validate", "save"],
+      do: {:noreply, socket}
+
   def handle_event("validate", %{"project" => params} = event, socket) do
     touched =
       socket.assigns.slug_touched or
@@ -2080,11 +2090,15 @@ defmodule OnticWeb.ProjectLive do
       |> Form.changeset(params, follow: not touched)
       |> Map.put(:action, :validate)
 
-    {:noreply, socket |> assign(slug_touched: touched) |> put_form(changeset)}
+    {:noreply,
+     socket
+     |> assign(slug_touched: touched, set_up_ticked: SetUp.ticked(event))
+     |> put_form(changeset)}
   end
 
-  def handle_event("save", %{"project" => params}, socket) do
+  def handle_event("save", %{"project" => params} = event, socket) do
     project = socket.assigns.project
+    socket = assign(socket, set_up_ticked: SetUp.ticked(event))
     # A submitted short name stands as typed; a blank one follows the name.
     changeset = Form.changeset(project, params, follow: params["slug"] in [nil, ""])
 
@@ -2914,6 +2928,20 @@ defmodule OnticWeb.ProjectLive do
       when kind in [:project_offer, :set_up_project],
       do: {:noreply, SetUp.answered(socket, key, result)}
 
+  def handle_async({:draft_offer, instance}, result, socket),
+    do: {:noreply, SetUp.draft_answered(socket, instance, result)}
+
+  # The project here stands either way. Its page asks the machine again and has the button.
+  def handle_async({:set_up_new, instance, slug}, result, socket) do
+    {socket, say} = SetUp.new_answered(socket, instance, result)
+    said = Enum.reject([Phoenix.Flash.get(socket.assigns.flash, :error), say], &is_nil/1)
+    socket = if say, do: put_flash(socket, :error, Enum.join(said, " ")), else: socket
+
+    if socket.assigns.set_up_waits == [],
+      do: {:noreply, push_navigate(socket, to: "/projects/" <> slug)},
+      else: {:noreply, socket}
+  end
+
   def handle_async({:new_thread_there, _instance}, {:ok, {:ok, path}}, socket),
     do: {:noreply, push_navigate(socket, to: path)}
 
@@ -3098,6 +3126,9 @@ defmodule OnticWeb.ProjectLive do
         %{assigns: %{live_action: :show, project: project}} = socket
       ),
       do: {:noreply, put_peers(socket, project)}
+
+  def handle_info({:set_up_ask, key}, %{assigns: %{live_action: :new}} = socket),
+    do: {:noreply, SetUp.ask_draft(socket, key)}
 
   def handle_info(:fleet_refreshed, %{assigns: %{live_action: :remote}} = socket),
     do: {:noreply, put_remote(socket, socket.assigns.remote)}
@@ -3465,8 +3496,10 @@ defmodule OnticWeb.ProjectLive do
          {:ok, project} <- set_lead(project, lead),
          pm = new_pm(project, Form.create_pm?(changeset)),
          {:ok, _items} <- Handover.open_items(:owner, project) do
-      {:noreply,
-       socket |> new_pm_flash(project, pm) |> push_navigate(to: "/projects/" <> project.slug)}
+      case socket |> new_pm_flash(project, pm) |> SetUp.run_ticked(project) do
+        {true, socket} -> {:noreply, socket}
+        {false, socket} -> {:noreply, push_navigate(socket, to: "/projects/" <> project.slug)}
+      end
     else
       {:error, %Ecto.Changeset{} = error} -> {:noreply, refuse_form(socket, changeset, error)}
       {:error, reason} -> {:noreply, assign(socket, form_error: message(reason))}
@@ -4089,6 +4122,12 @@ defmodule OnticWeb.ProjectLive do
           <p class="-mt-1 mb-2 text-meta text-graphite">
             Adds a Handover tab for moving this agent's work into Ontic.
           </p>
+          <.new_project_places
+            :if={is_nil(@project)}
+            places={SetUp.rows(assigns)}
+            leads={SetUp.leads(assigns)}
+            ticked={@set_up_ticked}
+          />
           <p :if={@form_error} id="form-error" role="alert" class="text-body-sm text-stuck-ink">
             {@form_error}
           </p>
@@ -4100,8 +4139,17 @@ defmodule OnticWeb.ProjectLive do
             >
               Cancel
             </.button>
-            <.button intent={:primary} type="submit" id="project-submit" disabled={not @ready}>
-              {if(@project, do: "Save changes", else: "Create project")}
+            <.button
+              intent={:primary}
+              type="submit"
+              id="project-submit"
+              disabled={not @ready or @set_up_waits != []}
+            >
+              {cond do
+                @project -> "Save changes"
+                @set_up_waits != [] -> "Setting up on " <> Enum.join(@set_up_waits, " and ")
+                true -> "Create project"
+              end}
             </.button>
           </div>
         </.form>
