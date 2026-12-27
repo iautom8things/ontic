@@ -236,8 +236,33 @@ defmodule OnticWeb.ThreadLive.Entries do
     |> Enum.filter(&(top? or (first != nil and DateTime.compare(&1.at, first) == :gt)))
     |> Enum.reduce(entries, fn run, entries ->
       {before, rest} = Enum.split_while(entries, &(&1[:at] == nil or not after?(&1.at, run.at)))
-      before ++ [switch(run, run.id) | rest]
+      before ++ [divider(run) | rest]
     end)
+  end
+
+  defp divider(%{came: _} = move), do: move(move)
+  defp divider(run), do: switch(run, run.id)
+
+  @doc """
+  The line where the thread went on in another project or folder
+  (`Ontic.Threads.moves/1`), with what of the conversation came along.
+  """
+  @spec move(map()) :: map()
+  def move(%{id: id, at: at, project: project, folder: folder, came: came}) do
+    came =
+      case came do
+        :all -> "The whole conversation came along."
+        :summary -> "A summary of the conversation came along."
+        :none -> "The conversation did not come along."
+      end
+
+    %{
+      id: "sys-move-" <> id,
+      type: :system,
+      text: "Moved to #{project || "no project"}, #{folder}. #{came}",
+      icon: "hero-folder-micro",
+      at: at
+    }
   end
 
   @doc """

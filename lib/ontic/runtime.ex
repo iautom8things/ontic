@@ -24,7 +24,7 @@ defmodule Ontic.Runtime do
   alias Ontic.Runtime.Gate.Rows, as: GateRows
   alias Ontic.Runtime.Session, as: SessionProcess
   alias Ontic.Sessions.{Session, Turn}
-  alias Ontic.Threads.Thread
+  alias Ontic.Threads.{Place, Thread}
   alias Ontic.Tools.Tokens
 
   @registry Ontic.Runtime.Registry
@@ -1647,8 +1647,13 @@ defmodule Ontic.Runtime do
       # primer) and stamp `context_primed_at` once sent.
       takeover_source = external_takeover_source(plan)
 
+      moved = moved_thread(kind, plan, opts)
+
       {context, handoff} =
         cond do
+          plan.resume_id != nil and moved != nil ->
+            {moved_context(agent, project, version, plan, moved, now, opts), nil}
+
           plan.resume_id != nil and takeover_source != nil ->
             {takeover_context(agent, project, version, plan.domain, now, bound, opts), nil}
 
@@ -1675,6 +1680,7 @@ defmodule Ontic.Runtime do
          context: context,
          handoff: handoff,
          bound: bound,
+         folder: place_folder(kind, opts),
          takeover_source_id: takeover_source && takeover_source.id
        })}
     end
@@ -1692,7 +1698,47 @@ defmodule Ontic.Runtime do
 
   defp external_takeover_source(_plan), do: nil
 
+  # A thread the owner moved (`Ontic.Threads.Place`), when this session is the
+  # first one in the new place and resumes the old one's conversation.
+  defp moved_thread(:chat, %{row: nil, previous: %Session{} = previous}, opts) do
+    thread = opts[:thread_id] && Ontic.Threads.get(opts[:thread_id])
+    if Place.moved?(thread, previous), do: thread
+  end
+
+  defp moved_thread(_kind, _plan, _opts), do: nil
+
+  # The conversation is there already, so the block says only what the move changed. Codex and
+  # Antigravity take instructions on a new session alone, so a new agent's come here.
+  defp moved_context(agent, project, version, plan, thread, now, opts) do
+    old = plan.previous
+    path = Place.path(thread)
+
+    lines =
+      [
+        "## This thread moved",
+        "#{Ontic.Identity.display_name()} moved this thread. The conversation so far is complete and goes on here.",
+        path != old.cwd &&
+          "You now work in #{path}. Files you know from #{old.cwd} are still there and did not move.",
+        if(project,
+          do: "The thread is now in the project #{project.name}.",
+          else: "The thread is in no project."
+        ),
+        old.project_id not in [nil, project && project.id] &&
+          "Its earlier part comes from another project. Take care what you carry from it into this one.",
+        old.agent_id != agent.id && "You are now #{agent.name}.",
+        old.agent_id != agent.id && version.harness != :claude && version.instructions
+      ]
+      |> Enum.filter(&is_binary/1)
+
+    headed_context(agent, project, version, plan.domain, now, thread, lines, opts)
+  end
+
   defp takeover_context(agent, project, version, domain, now, bound, opts) do
+    lines = takeover_orientation_lines(agent, project, version, opts[:thread_id])
+    headed_context(agent, project, version, domain, now, bound, lines, opts)
+  end
+
+  defp headed_context(agent, project, version, domain, now, bound, header, opts) do
     {base_render, _handoff} =
       Context.prepare(
         agent,
@@ -1705,8 +1751,6 @@ defmodule Ontic.Runtime do
           tools: version.tools
         ] ++ worktree_context(bound)
       )
-
-    header = takeover_orientation_lines(agent, project, version, opts[:thread_id])
 
     fn current_domain, at ->
       {base_block, pins} = base_render.(current_domain, at)
@@ -1759,6 +1803,14 @@ defmodule Ontic.Runtime do
 
   defp worktree_context(_unbound), do: []
 
+  defp place_folder(:chat, opts) do
+    with id when is_binary(id) <- opts[:thread_id],
+         %Thread{folder: folder} <- Ontic.Threads.get(id),
+         do: folder
+  end
+
+  defp place_folder(_kind, _opts), do: nil
+
   # A chat in a thread bound to a worktree (ontic.worktrees.thread_binding).
   defp bound_thread(:chat, opts) do
     case opts[:thread_id] && Ontic.Threads.get(opts[:thread_id]) do
@@ -1774,7 +1826,13 @@ defmodule Ontic.Runtime do
     previous = if opts[:resume], do: opts[:resume], else: previous(agent, kind, opts)
     module = Harness.module(version.harness)
 
-    same_scope? = domain != :work or same_work_scope?(previous, opts[:project])
+    # The owner moved this thread and its conversation: its folder, project
+    # and agent are new, and the conversation goes on.
+    thread = if kind == :chat && opts[:thread_id], do: Ontic.Threads.get(opts[:thread_id])
+    moved? = Place.moved?(thread, previous)
+    carried? = moved? and Place.whole?(previous)
+
+    same_scope? = moved? or domain != :work or same_work_scope?(previous, opts[:project])
 
     # Claude's --resume is scoped to its cwd's store, so a thread that moved
     # into a worktree starts fresh there, with the handoff. A thread handed
@@ -1784,8 +1842,9 @@ defmodule Ontic.Runtime do
     same? =
       opts[:fresh] != true and same_scope? and previous != nil and
         previous.harness == version.harness and
-        previous.profile == version.profile and same_cwd?(previous, kind, opts) and
-        same_speaker?(previous, agent, kind) and
+        previous.profile == version.profile and
+        (carried? or
+           (same_cwd?(previous, thread) and same_speaker?(previous, agent, kind))) and
         previous.service_tier == opts[:service_tier]
 
     cond do
@@ -1793,7 +1852,7 @@ defmodule Ontic.Runtime do
           is_nil(previous.harness_session_id) ->
         %{row: previous, resume_id: nil, previous: nil, domain: domain}
 
-      previous && previous.status != :ended && same? && resumes?(previous, module) ->
+      previous && previous.status != :ended && same? && not moved? && resumes?(previous, module) ->
         %{row: previous, resume_id: previous.harness_session_id, previous: nil, domain: domain}
 
       # A helper's Resume reopens its own row, so its thread keeps its link.
@@ -1836,7 +1895,7 @@ defmodule Ontic.Runtime do
         {:error, :not_resumable}
 
       true ->
-        carried = if domain != :work or carries?(previous, opts[:project]), do: previous
+        carried = if moved? or domain != :work or carries?(previous, opts[:project]), do: previous
         %{row: nil, resume_id: nil, previous: carried, domain: domain}
     end
   end
@@ -1886,12 +1945,9 @@ defmodule Ontic.Runtime do
 
   defp resumed_cwd(_plan, _thread_id), do: nil
 
-  defp same_cwd?(previous, kind, opts) do
-    case bound_thread(kind, opts) do
-      %Thread{worktree: "/" <> _ = path} -> previous.cwd == path
-      _ -> true
-    end
-  end
+  defp same_cwd?(previous, %Thread{worktree: "/" <> _ = path}), do: previous.cwd == path
+  defp same_cwd?(previous, %Thread{folder: "/" <> _ = path}), do: previous.cwd == path
+  defp same_cwd?(_previous, _thread), do: true
 
   # A thread's chain follows the thread whoever spoke in it (previous/3),
   # but only the same agent resumes it.
@@ -1983,7 +2039,9 @@ defmodule Ontic.Runtime do
   defp start(agent, kind, version, project, plan, now, opts) do
     case in_worktree(kind, plan, opts) do
       nil ->
-        start_in(agent, kind, version, project, plan, now, opts)
+        if folder_gone?(plan[:folder]),
+          do: {:error, :folder_gone},
+          else: start_in(agent, kind, version, project, plan, now, opts)
 
       {:error, _} = error ->
         error
@@ -1998,6 +2056,10 @@ defmodule Ontic.Runtime do
         end)
     end
   end
+
+  # Ontic makes a thread's own folder again. One the owner picked is theirs.
+  defp folder_gone?("/" <> _ = path), do: not Place.own?(path) and not File.dir?(path)
+  defp folder_gone?(_none), do: false
 
   # A folder that was put away or deleted comes back first
   # (ontic.worktrees.bound_launch). A bound thread runs there only when that
@@ -2028,8 +2090,13 @@ defmodule Ontic.Runtime do
     end
   end
 
-  defp in_worktree(:chat, %{bound: %Thread{} = thread}, _opts) do
+  defp in_worktree(:chat, %{bound: %Thread{} = thread} = plan, _opts) do
     case thread do
+      # A moved thread goes on where it was until its new worktree is ready.
+      %Thread{worktree_state: :pending, carry_from_id: id}
+      when is_binary(id) and plan.row.id == id ->
+        nil
+
       %Thread{worktree_state: :pending} ->
         {:error, :worktree_pending}
 
@@ -2068,7 +2135,7 @@ defmodule Ontic.Runtime do
       kind: kind,
       worktree: worktree,
       cwd:
-        (plan.bound && plan.bound.worktree) || (plan.row && plan.row.cwd) ||
+        (plan.bound && plan.bound.worktree) || (plan.row && plan.row.cwd) || plan.folder ||
           resumed_cwd(plan, thread_id),
       thread_id: thread_id
     }

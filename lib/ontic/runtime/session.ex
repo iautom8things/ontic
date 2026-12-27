@@ -768,7 +768,12 @@ defmodule Ontic.Runtime.Session do
       }) do
     Task.Supervisor.start_child(Ontic.Ops.Health.Tasks, fn ->
       Ontic.Env.adopt_callers(callers)
-      Ontic.Runtime.start_session(session.agent_id, thread_id: session.thread_id)
+      # A move can hand the thread to another project's lead.
+      thread = session.thread_id && Ontic.Threads.get(session.thread_id)
+
+      Ontic.Runtime.start_session((thread && thread.agent_id) || session.agent_id,
+        thread_id: session.thread_id
+      )
     end)
 
     :ok

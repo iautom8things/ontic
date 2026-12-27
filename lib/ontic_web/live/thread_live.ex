@@ -1734,7 +1734,9 @@ defmodule OnticWeb.ThreadLive do
             nil
           )
 
-        if not centered_jump? and thread != nil and Thread.prefetch_enabled?() do
+        # A session that just started has no stored history to keep yet.
+        if not centered_jump? and thread != nil and Thread.prefetch_enabled?() and
+             (load.session == nil or load.session.pointer != nil) do
           Thread.put_prefetch(thread.slug, %{
             thread: thread,
             live_id: id,
@@ -1819,6 +1821,7 @@ defmodule OnticWeb.ThreadLive do
       newer_failure: nil
     )
     |> history_loaded(load)
+    |> put_move()
     |> load_continuity_stats()
     |> maybe_refresh_context_tab()
     |> assign_presence()
@@ -1944,7 +1947,7 @@ defmodule OnticWeb.ThreadLive do
 
           if has_newer?, do: waiting, else: waiting ++ Kept.entries(thread.slug)
         end,
-        fn -> if fresh?, do: Threads.switches(session, chain, top?), else: [] end,
+        fn -> if fresh?, do: Threads.dividers(session, chain, top?), else: [] end,
         fn -> if live?, do: live_helpers(id), else: [] end
       ])
 
@@ -4248,6 +4251,7 @@ defmodule OnticWeb.ThreadLive do
         {:noreply,
          socket
          |> history_loaded(load)
+         |> put_move()
          |> load_continuity_stats()
          |> maybe_refresh_context_tab()
          |> assign_presence()
@@ -6075,6 +6079,9 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  def handle_event("open_composer_picker", %{"picker" => "place"}, socket),
+    do: {:noreply, assign(socket, composer_picker: :place)}
+
   def handle_event("close_composer_picker", _params, socket),
     do: {:noreply, assign(socket, composer_picker: nil)}
 
@@ -6532,7 +6539,7 @@ defmodule OnticWeb.ThreadLive do
          Repo.read_many([
            fn -> prompt_senders(page.messages, chain) end,
            fn -> Thread.holds(chain, page.messages, [], pending: false) end,
-           fn -> Threads.switches(session, chain, top?) end
+           fn -> Threads.dividers(session, chain, top?) end
          ])
 
        {entries, state} = Entries.reattach(history, [], nil, holds, before)
@@ -6617,7 +6624,7 @@ defmodule OnticWeb.ThreadLive do
            Repo.read_many([
              fn -> prompt_senders(page.messages, chain) end,
              fn -> Thread.holds(chain, page.messages, [], pending: false) end,
-             fn -> Threads.switches(prev_session, chain, top?) end
+             fn -> Threads.dividers(prev_session, chain, top?) end
            ])
 
          {entries, state} = Entries.reattach(history, [], nil, holds, before)
@@ -6928,9 +6935,11 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  defp drop_pending_switch(socket, id) do
+  defp drop_pending_switch(socket, id),
+    do: socket |> assign(pending_switch: nil) |> drop_entry(id)
+
+  defp drop_entry(socket, id) do
     socket
-    |> assign(pending_switch: nil)
     |> update(:seen, &MapSet.delete(&1, id))
     |> update(:rejoin_entries, &Enum.reject(&1, fn entry -> entry.id == id end))
     |> stream_delete_by_dom_id(:entries, "entry-" <> id)
@@ -7867,8 +7876,11 @@ defmodule OnticWeb.ThreadLive do
   def handle_info({:side_chat, _id, _view} = message, socket),
     do: SideChatLive.handle_info(message, socket)
 
+  def handle_info(:place_done, socket),
+    do: {:noreply, socket |> assign(composer_picker: nil) |> reload_thread() |> put_move()}
+
   def handle_info({:thread_tucked, id}, %{assigns: %{thread: %{record: %{id: id}}}} = socket),
-    do: {:noreply, reload_thread(socket)}
+    do: {:noreply, socket |> reload_thread() |> put_move()}
 
   def handle_info({:thread_tucked, _id}, socket), do: {:noreply, socket}
 
@@ -8042,6 +8054,7 @@ defmodule OnticWeb.ThreadLive do
          socket
          |> put_private(:history_task, nil)
          |> history_loaded(load)
+         |> put_move()
          |> load_continuity_stats()
          |> maybe_refresh_context_tab()
          |> assign_presence()
@@ -8803,7 +8816,7 @@ defmodule OnticWeb.ThreadLive do
         restarted(socket, id)
 
       :harness_switched ->
-        socket = switch_line(socket, id, session.ended_at)
+        socket = socket |> switch_line(id, session.ended_at) |> put_move()
         now = current_runs(socket.assigns.thread)
 
         if Threads.switched?(session, now),
@@ -8860,10 +8873,41 @@ defmodule OnticWeb.ThreadLive do
     line(
       socket,
       "end-" <> id,
-      "This session ended #{Stamp.at(at)} when you switched.",
+      "This session ended #{Stamp.at(at)} when you #{if moved_from?(socket), do: "moved the thread", else: "switched"}.",
       "hero-arrows-right-left-micro"
     )
   end
+
+  # The end can reach the page before the move itself does, so this reads the thread.
+  defp moved_from?(%{assigns: %{thread: %Thread{record: %{id: id}}, session: session}}),
+    do: Ontic.Threads.Place.moved?(Threads.get(id), session)
+
+  defp moved_from?(_socket), do: false
+
+  # Where a moved thread goes on, under its ended session, until its next one
+  # starts there (ontic.web.threads.req.place_button). A move to yet another
+  # place rewrites the line, and a move back takes it away.
+  defp put_move(%{assigns: %{thread: %Thread{record: %{} = record} = thread}} = socket) do
+    session = socket.assigns.session
+    # Its own id: `sys-move-` and the session names the move that session began with.
+    id = session && "sys-move-from-" <> session.id
+
+    cond do
+      session == nil or session.status != :ended ->
+        socket
+
+      Ontic.Threads.Place.moved?(record, session) ->
+        put_entries(socket, [OnticWeb.PlaceMenu.pending_line(record, thread.project, id)])
+
+      MapSet.member?(socket.assigns.seen, id) ->
+        drop_entry(socket, id)
+
+      true ->
+        socket
+    end
+  end
+
+  defp put_move(socket), do: socket
 
   defp ended_line(:finished, at), do: "The session finished #{at}."
   defp ended_line(:error, at), do: "The session failed #{at}."
@@ -10520,6 +10564,14 @@ defmodule OnticWeb.ThreadLive do
           pairs={@pairs}
           profile_domains={@profile_domains}
         />
+        <.live_component
+          :if={@thread && @thread.record && @composer_picker == :place}
+          module={OnticWeb.PlaceMenu}
+          id="place-menu"
+          record={@thread.record}
+          machine={Ontic.Instances.name()}
+          running={@status in [:running, :waiting]}
+        />
       </:overlays>
       <div
         id="thread"
@@ -10903,8 +10955,15 @@ defmodule OnticWeb.ThreadLive do
                   places={@places}
                   fits={OnticWeb.NewThread.fits?(@thread)}
                 />
+                <OnticWeb.PlaceMenu.status
+                  :if={@thread.record}
+                  record={@thread.record}
+                  session={@session}
+                  project={@thread.project && @thread.project.name}
+                  running={@status in [:running, :waiting]}
+                />
                 <p
-                  :if={@switching && @session}
+                  :if={@switching && @session && Threads.switched?(@session, current_runs(@thread))}
                   id="composer-switching"
                   role="status"
                   class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-meta text-ink-2"
@@ -10932,6 +10991,12 @@ defmodule OnticWeb.ThreadLive do
                 />
                 <.effort_switch thread={@thread} />
                 <.fast_switch thread={@thread} />
+                <OnticWeb.PlaceMenu.place_button
+                  :if={@thread.record && !(@places && !@session && MapSet.size(@seen) == 0)}
+                  project={@thread.project && @thread.project.name}
+                  machine={Ontic.Instances.name()}
+                  open={@composer_picker == :place}
+                />
               </:controls>
             </.composer>
           </div>

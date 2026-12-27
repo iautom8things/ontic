@@ -16,6 +16,10 @@ defmodule Ontic.Threads.Thread do
   first message tells the agent.
   These are set by `Ontic.Threads.create_in_worktree/3` and the job, never cast.
 
+  `folder` is the plain folder a thread was moved to, never beside a
+  `worktree`, and `carry_from_id` the session whose conversation the move
+  takes along (`Ontic.Threads.Place`). Neither is cast.
+
   `settled_at` marks a thread the owner is done with for now, and
   `snoozed_until` one they put away until a time (`Ontic.Threads.settle/1`,
   `Ontic.Threads.snooze/2`). Neither ends a session or a watch, and neither
@@ -56,6 +60,8 @@ defmodule Ontic.Threads.Thread do
     field :worktree_state, Ecto.Enum, values: [:pending, :ready, :failed]
     field :worktree_error, :string
     field :worktree_repo, :string
+    field :folder, :string
+    field :carry_from_id, Ecto.UUID
     field :settled_at, :utc_datetime_usec
     field :snoozed_until, :utc_datetime_usec
     field :pinned_at, :utc_datetime_usec

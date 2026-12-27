@@ -2437,13 +2437,13 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
 
   /* The triggers draw tight, so the model's short name keeps what room the
      effort, the gauge and the buttons leave. */
-  #composer-switch > [data-kind=menu] > button,
+  #composer-switch > :is([data-kind=menu], #composer-place) > button,
   #composer-quota {
     gap: var(--o-sp-0_5);
     padding-inline: var(--o-sp-0_5);
   }
 
-  #composer-switch > [data-kind=menu] > button > [class*=hero-chevron] {
+  #composer-switch > :is([data-kind=menu], #composer-place) > button > [class*=hero-chevron] {
     width: calc(var(--o-spacing) * 3);
     height: calc(var(--o-spacing) * 3);
   }
