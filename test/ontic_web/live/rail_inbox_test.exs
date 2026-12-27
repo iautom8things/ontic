@@ -427,11 +427,53 @@ defmodule OnticWeb.RailInboxTest do
       sections = %{"quiet" => rows, "needs-you" => [row("asks", :waiting, [count: 1] ++ old)]}
 
       list = list(sections, open: "open")
-      assert Enum.sort(slugs(list.needs)) == ~w(asks fresh lives open pinned)
+      assert Enum.sort(slugs(list.needs)) == ~w(asks fresh lives pinned)
       assert [{:row, %{slug: "ended", unread?: true}}] = list.aside
+      # Opened, it stands in Recent.
+      assert Enum.flat_map(list.days, &slugs/1) == ["open"]
 
       # All keeps it among the quiet ones too.
       refute "ended" in slugs(list(sections, view: :all).needs)
+    end
+
+    @tag spec: ["ontic.web.shell.req.attention_flow", "ontic.web.shell.req.inbox_recency"]
+    test "an agent's own chat ages like a thread, here and on a linked machine, open or not" do
+      old = ago(24 * 11)
+
+      for kind <- ~w(chat thread) do
+        here = &row("here", &1, unread?: true, theirs?: true, last_active_at: old)
+
+        there = fn presence, attrs ->
+          agent = [peer_key: kind <> ":there", unread_reply?: true, last_active_at: old] ++ attrs
+          peer_rows([peer_agent("annex", "there", presence, agent)])
+        end
+
+        # Opening it draws it as the rail does then: no dot, and what it was before.
+        opened = &Map.merge(&1, %{unread?: false, was_unread?: true})
+
+        list = list(%{"quiet" => [here.(:off)]}, peers: there.(:off, []))
+        assert list.needs == nil
+        assert Enum.sort(slugs(list.aside)) == ~w(here peer:annex--there)
+
+        for {rows, peers, open} <- [
+              {[opened.(here.(:off))], [], "here"},
+              {[], Enum.map(there.(:off, []), opened), "peer:annex--there"}
+            ] do
+          list = list(%{"quiet" => rows}, peers: peers, open: open)
+          assert list.needs == nil
+          assert Enum.flat_map(list.days, &slugs/1) == [open]
+        end
+
+        # One that rests with its reply unread keeps its place while it is open.
+        idle = Enum.map(there.(:idle, []), opened)
+        assert slugs(list(%{}, peers: idle, open: "peer:annex--there").needs) == [hd(idle).slug]
+
+        # What waits on them or is stuck stays, however old.
+        for presence <- [:waiting, :stuck] do
+          list = list(%{"needs-you" => [here.(presence)]}, peers: there.(presence, []))
+          assert Enum.sort(slugs(list.needs)) == ~w(here peer:annex--there)
+        end
+      end
     end
 
     @tag spec: "ontic.web.shell.req.mark_replies"
