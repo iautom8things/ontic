@@ -230,7 +230,9 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
     assert [%Inbox.Row{sender_instance: "annex", by: :peer} = row] = inbox(pm.id)
     # A name that would read as the owner's reads as unknown.
     assert row.sender_name == "Unknown agent"
-    assert row.text =~ "[Ontic: Unknown agent on annex, session #{body["sender_session_id"]},"
+
+    assert row.text =~
+             "[Ontic: Unknown agent on annex, session annex/#{body["sender_session_id"]},"
 
     # The same message id again lands nowhere new.
     assert %{"session_id" => ^id} =

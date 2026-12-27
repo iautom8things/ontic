@@ -77,7 +77,7 @@ defmodule OnticWeb.Peer.AgentController do
   end
 
   defp start(conn, params, place) do
-    caller = Workers.remote_caller(actor(conn))
+    caller = conn |> actor() |> Workers.remote_caller() |> Map.put(:team, params["team"])
 
     run = for key <- @run, do: {String.to_existing_atom(key), text(params[key])}
     run = [start_id: start_id(params), place: place, work: text(params["work"])] ++ run

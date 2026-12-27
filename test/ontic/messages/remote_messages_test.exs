@@ -258,7 +258,7 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     [prompt] = prompts(log, receiver)
 
     assert prompt["text"] =~
-             "[Ontic: Env PM on annex, session #{message.sender_session_id}, sent this with messages.send. Not from Owner.]\n\nIs the poller green?"
+             "[Ontic: Env PM on annex, session annex/#{message.sender_session_id}, sent this with messages.send. Not from Owner.]\n\nIs the poller green?"
 
     assert [%Inbox.Row{sender_instance: "annex", sender_name: "Env PM", by: :peer} = row] =
              Repo.all(from r in Inbox.Row, where: r.session_id == ^receiver)

@@ -25,8 +25,14 @@ defmodule Ontic.Tools.Messages do
       ),
       tool(
         "messages.reply",
-        "Answer the agent whose message started this turn, on this machine or the one it wrote from.",
-        %{"text" => str("Your reply.")},
+        "Answer the agent whose message you read in this turn, on this machine or the one it wrote from. When several agents wrote, name one in to.",
+        %{
+          "text" => str("Your reply."),
+          "to" =>
+            str(
+              "Only when several agents wrote in this turn: the session id in the header of the message you answer, with its machine when it names one."
+            )
+        },
         ["text"]
       )
     ]
@@ -36,5 +42,6 @@ defmodule Ontic.Tools.Messages do
   def call("messages.send", args, caller),
     do: Messages.send(caller, args["to"], args["text"], "messages.send")
 
-  def call("messages.reply", args, caller), do: Messages.reply(caller, args["text"])
+  def call("messages.reply", args, caller),
+    do: Messages.reply(caller, args["text"], optional(args, "to"))
 end

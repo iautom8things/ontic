@@ -17,8 +17,8 @@ defmodule Ontic.Runtime.Inbox do
   A message from an agent on another of the owner's machines keeps that
   machine and the agent's name in `sender_instance` and `sender_name`,
   since its session has no row here, and its header reads
-  "[Ontic: <name> on <instance>, session <id>, sent this with <via>. Not
-  from the owner.]". The columns, not the header, say where a row came from:
+  "[Ontic: <name> on <instance>, session <instance>/<id>, sent this with
+  <via>. Not from the owner.]", so what follows "session" is a name to write to. The columns, not the header, say where a row came from:
   a worker's title may hold " on " too. One of the owner's routines
   (`via: "schedules"`) reads "[Ontic: the owner's routine \"<name>\", sent on
   schedule.]", or "run manually" for Run now. What a command routine has to say
@@ -41,7 +41,8 @@ defmodule Ontic.Runtime.Inbox do
 
   @council_header ~r/\ACouncil of (?<labels>[^\[\]\n]+), sent this with helpers\.council\. Not from [^\[\]\n]+\.\z/
   @watch_header ~r/\A(?<label>Watch(?: · [^\[\]\n]+)?), sent on watch\. Not from [^\[\]\n]+\.\z/
-  @peer_header ~r/\A(?<name>[^\[\]\n]+), session (?<session_id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}), sent this with (?<via>[^\]\n]+)\. Not from [^\[\]\n]+\.\z/
+  # A session on a linked machine has that machine in front, the name messages.send takes.
+  @peer_header ~r/\A(?<name>[^\[\]\n]+), session (?:[a-z0-9][a-z0-9-]*\/)?(?<session_id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}), sent this with (?<via>[^\]\n]+)\. Not from [^\[\]\n]+\.\z/
 
   @doc """
   Adds a message for `session_id`: `{:ok, row}`, or `:duplicate` when the
@@ -522,6 +523,7 @@ defmodule Ontic.Runtime.Inbox do
 
   defp peer_text(session_id, via, instance, name, body) do
     name = if instance, do: name <> " on " <> instance, else: name
+    session_id = if instance, do: instance <> "/" <> session_id, else: session_id
 
     "[Ontic: #{name}, session #{session_id}, sent this with #{via}. Not from #{Ontic.Identity.display_name()}.]\n\n" <>
       body

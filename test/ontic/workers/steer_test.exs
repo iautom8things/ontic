@@ -126,11 +126,12 @@ defmodule Ontic.Workers.SteerTest do
   @tag spec: "ontic.workers.message"
   @tag spec: "ontic.workers.scenario.pm_stops_running_worker"
   @tag spec: "ontic.workers.scenario.message_not_running"
-  test "the PM stops a worker mid-turn and messaging an ended or queued worker is refused", %{
-    t: t,
-    bearer: bearer,
-    seeded: s
-  } do
+  test "the PM stops a worker mid-turn, an ended one refuses a message and a queued one keeps it",
+       %{
+         t: t,
+         bearer: bearer,
+         seeded: s
+       } do
     id = started!(bearer, "bw-9k1")
 
     {:ok, %{"delivery" => "delivered"}} =
@@ -156,12 +157,9 @@ defmodule Ontic.Workers.SteerTest do
     assert %{"status" => "queued"} = start_worker!(bearer, "bw-5t1")
     rows = count(Inbox.Row)
 
-    for ticket <- ~w(bw-9k1 bw-5t1) do
-      assert {:tool_error, message} =
-               call!(bearer, "workers.message", %{"ticket_ref" => ticket, "text" => "Status?"})
-
-      assert message == "#{ticket} is not running."
-    end
+    status = &call!(bearer, "workers.message", %{"ticket_ref" => &1, "text" => "Status?"})
+    assert {:tool_error, "bw-9k1 is not running."} = status.("bw-9k1")
+    assert {:ok, %{"delivery" => "waits"}} = status.("bw-5t1")
 
     assert count(Inbox.Row) == rows
   end

@@ -75,7 +75,7 @@ defmodule Ontic.Workers do
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Tools.{Render, Tokens}
-  alias Ontic.Workers.{Admission, Commitment, Server, Tickets, Worker}
+  alias Ontic.Workers.{Admission, Commitment, Mail, Server, Team, Tickets, Worker}
 
   require Logger
 
@@ -719,7 +719,7 @@ defmodule Ontic.Workers do
         queued_at: nil,
         started_by_agent_id: caller.agent_id,
         started_by_session_id: caller.session_id,
-        started_by_remote: remote(caller.actor),
+        started_by_remote: Team.with_names(remote(caller.actor), caller[:team]),
         policy_peer: TruthRevision.peer(caller.actor),
         stopped_by_remote: nil,
         session_id: nil,
@@ -1154,7 +1154,7 @@ defmodule Ontic.Workers do
       end
 
     "Your bw ticket is #{ticket_id}#{title_part}, on the board #{worker.board}. " <>
-      where(worker) <> "Start on it now." <> excerpt
+      where(worker) <> Team.intro(worker) <> "Start on it now." <> excerpt
   end
 
   defp ticket_description(_worker, %{description: desc}) when is_binary(desc) and desc != "",
@@ -1171,7 +1171,7 @@ defmodule Ontic.Workers do
 
   # copy: agent
   defp kickoff_brief(worker, brief) do
-    head = "You have an ad-hoc brief, with no bw ticket. " <> where(worker)
+    head = "You have an ad-hoc brief, with no bw ticket. " <> where(worker) <> Team.intro(worker)
 
     case brief do
       {:ok, text} -> head <> "Start on it now. The brief:\n\n" <> text
@@ -1257,7 +1257,13 @@ defmodule Ontic.Workers do
   """
   @spec promote() :: :ok
   def promote do
-    if not_quiet() == :ok and not Ontic.Ops.Quiet.draining?(), do: promote_next(), else: :ok
+    if not_quiet() == :ok and not Ontic.Ops.Quiet.draining?() do
+      promote_next()
+      # The queue goes first, then the ended workers a message waits for.
+      Mail.hand_over_all()
+    else
+      :ok
+    end
   end
 
   defp promote_next do
@@ -1389,7 +1395,14 @@ defmodule Ontic.Workers do
   # A worker taken from the queue or reserved directly: its worktree,
   # then its session. A setup that fails leaves it
   # failed with the setup's error and bounded setup_log.
+  # Messages that came meanwhile follow the first one (ontic.workers.mail).
   defp start_taken(worker, direct? \\ false, kickoff_ctx \\ %{}) do
+    result = set_up(worker, direct?, kickoff_ctx)
+    Mail.hand_over(worker.ticket_ref)
+    result
+  end
+
+  defp set_up(worker, direct?, kickoff_ctx) do
     with_starter_registration(worker.ticket_ref, fn ->
       template = template()
       pick = worker_pick(worker, Agents.current_version(template))
@@ -2523,21 +2536,8 @@ defmodule Ontic.Workers do
 
   # copy: agent
   defp others(%Worker{ticket_ref: ref, started_by_session_id: starter}, target) do
-    starter_ids = logical_starter_session_ids(target, starter)
-
-    rows =
-      Repo.all(
-        from w in Worker,
-          where:
-            w.started_by_session_id in ^starter_ids and w.ticket_ref != ^ref and
-              w.status in [:queued, :starting, :started],
-          order_by: [asc: w.inserted_at]
-      )
-
-    active =
-      for w <- rows,
-          w.status != :started or Runtime.live?({:worker, w.ticket_ref}),
-          do: if(w.status == :queued, do: "#{w.ticket_ref} (queued)", else: w.ticket_ref)
+    mates = target |> logical_starter_session_ids(starter) |> Team.of(ref)
+    active = for mate <- mates, do: if(mate.queued?, do: "#{mate.name} (queued)", else: mate.name)
 
     case active do
       [] -> "No other worker you started is still running."
@@ -2686,6 +2686,9 @@ defmodule Ontic.Workers do
           live_session(ticket_ref) != nil -> stop_live(caller, ticket_ref, opts)
           true -> stop_ended(caller, ticket_ref, opts)
         end
+
+      # Whoever wrote to it before the stop hears that nobody read it.
+      if match?({:ok, _}, result), do: Mail.hand_over(ticket_ref)
 
       case result do
         {:error, :moved} -> stop(caller, ticket_ref, opts)
@@ -2921,6 +2924,7 @@ defmodule Ontic.Workers do
   @spec message(caller(), String.t(), String.t()) :: {:ok, map()} | {:error, String.t()}
   def message(caller, ticket_ref, text) do
     with {:ok, text} <- text(text),
+         false <- keep_message(caller, ticket_ref, text),
          %Session{} = session <- live_session(ticket_ref),
          :ok <- key_reaches(caller, session, ticket_ref),
          {:ok, id} <- ensure_live_worker_session(session),
@@ -2928,12 +2932,54 @@ defmodule Ontic.Workers do
          :ok <- deliver(caller, id, text) do
       {:ok, %{ticket: ticket_ref, delivery: if(turn, do: "queued", else: "delivered")}}
     else
-      {:error, :not_live} -> {:error, "#{ticket_ref} is not running."}
-      {:error, message} when is_binary(message) -> {:error, message}
-      {:error, reason} -> {:error, "#{ticket_ref} could not wake: #{inspect(reason)}."}
-      _not_running -> {:error, "#{ticket_ref} is not running."}
+      :kept ->
+        {:ok,
+         %{
+           ticket: ticket_ref,
+           delivery: "waits",
+           message:
+             "#{ticket_ref} is not ready yet and gets it after what waits for it, its brief first."
+         }}
+
+      {:error, :not_live} ->
+        {:error, "#{ticket_ref} is not running."}
+
+      {:error, message} when is_binary(message) ->
+        {:error, message}
+
+      {:error, reason} ->
+        {:error, "#{ticket_ref} could not wake: #{inspect(reason)}."}
+
+      _not_running ->
+        {:error, "#{ticket_ref} is not running."}
     end
   end
+
+  defp keep_message(caller, ref, text) do
+    from = message_from(caller)
+
+    if from.session_id != nil and (Mail.starting?(ref) or Mail.waiting?(ref)) do
+      :ok = Mail.keep(ref, text, from, message_id(caller))
+      :kept
+    else
+      false
+    end
+  end
+
+  # An agent on another machine writes under its session there, so the worker can
+  # answer it (ontic.tools.remote_messages).
+  defp message_from(%{actor: {:remote_agent, peer, agent, sid, _domain}}) do
+    id = with {:ok, id} <- Ecto.UUID.cast(sid), do: id, else: (_none -> nil)
+    %{session_id: id, via: @via, instance: peer, name: agent, work_sender_name: agent}
+  end
+
+  defp message_from(caller), do: %{session_id: caller.session_id, via: @via}
+
+  # A linked machine that sends a message again sends its id again.
+  defp message_id(%{actor: {:remote_agent, peer, _, _, _}, project_approval: id}),
+    do: "remote-worker:#{peer}:#{id}"
+
+  defp message_id(_caller), do: "msg-" <> Ecto.UUID.generate(version: 7)
 
   defp ensure_live_worker_session(%Session{id: id, status: status} = session) do
     cond do
@@ -2957,15 +3003,17 @@ defmodule Ontic.Workers do
     end
   end
 
-  # An agent on another machine has no session here for the inbox to name,
-  # so its header names the agent and its machine, both PeerAuth-checked labels.
   defp deliver(%{actor: {:remote_agent, peer, agent, _sid, _domain}} = caller, id, text) do
-    via =
-      "#{agent} on #{peer}, sent this with #{@via}. Not from #{Ontic.Identity.display_name()}."
+    case message_from(caller) do
+      # A caller that names no session still gets its message through.
+      %{session_id: nil} ->
+        via =
+          "#{agent} on #{peer}, sent this with #{@via}. Not from #{Ontic.Identity.display_name()}."
 
-    case caller[:project_approval] do
-      nil -> Runtime.send_system(id, text, via)
-      approval -> Runtime.send_system(id, text, via, "remote-worker:#{peer}:#{approval}")
+        Runtime.send_system(id, text, via, message_id(caller))
+
+      from ->
+        Runtime.send_peer(id, text, from, message_id: message_id(caller))
     end
   end
 

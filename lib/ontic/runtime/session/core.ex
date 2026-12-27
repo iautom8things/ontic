@@ -457,8 +457,8 @@ defmodule Ontic.Runtime.Session.Core do
 
     s =
       if accepted do
-        queue = Enum.reject(s.queue, &(&1.message_id == mid))
-        remember_finished(%{s | queue: queue}, mid)
+        {read, queue} = Enum.split_with(s.queue, &(&1.message_id == mid))
+        %{s | queue: queue} |> read_by_turn(read) |> remember_finished(mid)
       else
         wait_for_turn(s, mid)
       end
@@ -1170,7 +1170,8 @@ defmodule Ontic.Runtime.Session.Core do
         step?: false,
         usage: %{},
         cancel: nil,
-        message_id: msg && msg.message_id
+        message_id: msg && msg.message_id,
+        senders: sender(msg)
       })
 
     {%{s | turn: turn, turn_seq: seq, ring: []}, effects}
@@ -1181,6 +1182,20 @@ defmodule Ontic.Runtime.Session.Core do
     |> command_sent(seq, command_name)
     |> rearm_hang()
   end
+
+  # The agents whose messages this turn read, so a reply finds the one that asked.
+  defp sender(%{by: :peer, sender_session_id: id} = msg) when is_binary(id) do
+    [
+      %{
+        session_id: id,
+        instance: msg[:sender_instance],
+        name: msg[:sender_name],
+        via: msg[:via]
+      }
+    ]
+  end
+
+  defp sender(_msg), do: []
 
   # Record the label authorized at dispatch. A remote reply also needs the machine.
   defp peer_sender(attribution, %{sender_name: name} = msg) when is_binary(name),
@@ -1393,6 +1408,14 @@ defmodule Ontic.Runtime.Session.Core do
   @doc "The harness could not take the message yet, so a later event tries again."
   @spec unsteer(t(), String.t()) :: t()
   def unsteer(s, mid), do: %{s | steering: Map.delete(s.steering, mid)}
+
+  defp read_by_turn(%{turn: %{} = turn} = s, read),
+    do: %{
+      s
+      | turn: Map.update(turn, :senders, [], &(&1 ++ Enum.flat_map(read, fn m -> sender(m) end)))
+    }
+
+  defp read_by_turn(s, _read), do: s
 
   # The turn did not read it, so it starts the next one.
   defp wait_for_turn(%{turn: %{} = turn} = s, mid),
