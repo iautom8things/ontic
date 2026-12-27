@@ -415,8 +415,7 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp project_json(conn, project) do
-    lead = Lead.chat(project)
-    lead = if lead && lead_shown?(conn, lead.target), do: lead
+    lead = Lead.chat_for(project, conn.assigns.peer_domains)
 
     %{
       slug: project.slug,
@@ -424,12 +423,6 @@ defmodule OnticWeb.Peer.OperatorController do
       lead: lead && Map.take(lead, [:slug, :name])
     }
   end
-
-  # The owner can let an agent of the other domain lead, and its name stays there.
-  defp lead_shown?(_conn, {:thread, _id}), do: true
-
-  defp lead_shown?(conn, {:agent, _id} = agent),
-    do: Ontic.ThreadGroups.domain(agent) in conn.assigns.peer_domains
 
   def thread_choices(conn, params) do
     domains = thread_domains(conn, params)

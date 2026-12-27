@@ -19,6 +19,8 @@ defmodule OnticWeb.Peer.ReadController do
       the other domain when the reading machine's key serves one, and
       `home_actions` says it takes Mark handled, Settle and Restore on
       the rows Home settles (ontic.attention.remote_home_actions).
+      `leads` lists the open projects of the domains the key serves, each
+      with its repository and the conversation that leads it, and is never cut.
     * `GET /peer/v1/events` - server-sent events: `ready` when the stream
       opens, then `invalidate` at most every 200 ms after a local change
       on attention, threads, workers or the host catalog, and for this
@@ -47,7 +49,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad}
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Lead, Project, Repository}
   alias Ontic.Search.Transcripts
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.{Thread, Tree}
@@ -166,6 +168,7 @@ defmodule OnticWeb.Peer.ReadController do
       "waiting" =>
         rows |> Enum.map(&row_json(&1, DomainFocus.domain_of(&1, lookup))) |> Enum.filter(keep),
       "agents" => Enum.filter(agents, keep),
+      "leads" => key_focus |> leads_json() |> Enum.filter(keep),
       "workers" => workers |> Enum.filter(keep) |> newest_first(),
       "flows" => flows,
       "pr_watches" => pr_watches,
@@ -189,6 +192,7 @@ defmodule OnticWeb.Peer.ReadController do
         "thread_pictures" => true,
         "thread_tree" => true,
         "start_ids" => true,
+        "start_places" => true,
         "pr_watches" => true,
         "flows" => true
       }
@@ -199,6 +203,33 @@ defmodule OnticWeb.Peer.ReadController do
   # serves both, and a machine Ontic cannot place learns of none. The focus only
   # narrows what a page shows, and marks and numbers cross under any.
   defp login_visible?(domain, key_focus), do: key_focus in [:all, domain]
+
+  # Which projects are here and who leads each, also when that conversation is settled and
+  # so is no agent row. The reader's sidebar takes "projects" for its own list, hence the name.
+  defp leads_json(key_focus) do
+    projects =
+      for p <- Projects.list(as: :owner), login_visible?(p.domain, key_focus), do: p
+
+    repositories = Repository.all(projects)
+    domains = if key_focus == :all, do: [:work, :personal], else: [key_focus]
+
+    for project <- projects do
+      lead = Lead.chat_for(project, domains)
+
+      %{
+        "slug" => project.slug,
+        "name" => project.name,
+        "domain" => project.domain,
+        "lead" => lead && %{"slug" => lead.slug, "name" => lead.name}
+      }
+      |> Map.merge(repository_json(repositories[project.id]))
+    end
+  end
+
+  # Neither field when another project here stands for the same repository.
+  defp repository_json({:ok, key}), do: %{"repo" => key}
+  defp repository_json(:none), do: %{"no_repo" => true}
+  defp repository_json(:unknown), do: %{}
 
   defp scanned?(host, error_key), do: host.checked_at != nil and Map.get(host, error_key) == nil
 
@@ -1036,7 +1067,8 @@ defmodule OnticWeb.Peer.ReadController do
 
   def session(conn, %{"id" => id} = params) do
     with {:ok, id} <- Ecto.UUID.cast(id),
-         %Session{} = session <- Repo.get(Session, id) do
+         %Session{} = session <- Repo.get(Session, id),
+         true <- session.domain in conn.assigns.peer_domains do
       after_seq = int(params["after"], 0)
       limit = params["limit"] |> int(@turns_page) |> max(1) |> min(@turns_max)
 
@@ -1063,7 +1095,7 @@ defmodule OnticWeb.Peer.ReadController do
         "next" => if(more != [], do: List.last(page).seq)
       })
     else
-      _missing -> not_found(conn, "no session #{id}")
+      _missing_or_outside -> not_found(conn, "no session #{id}")
     end
   end
 
@@ -1122,7 +1154,9 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   def ticket(conn, %{"ref" => ref} = params) do
-    case Workers.Tickets.lookup_result(:owner, ref, nil, board_key: params["board_key"]) do
+    key_focus = key_focus(conn.assigns[:peer_domains])
+
+    case lookup_ticket(key_focus, ref, params["board_key"]) do
       {:ok, ticket} ->
         key = Ontic.Bw.Identity.peer_key(ticket.board)
 
@@ -1135,7 +1169,10 @@ defmodule OnticWeb.Peer.ReadController do
             "description" => ticket.description,
             "board" => ticket.board,
             "board_key" => key,
-            "project" => ticket.project && ticket.project.slug
+            "project" =>
+              if(ticket.project && login_visible?(ticket.project.domain, key_focus),
+                do: ticket.project.slug
+              )
           })
         end
 
@@ -1148,6 +1185,21 @@ defmodule OnticWeb.Peer.ReadController do
       :none ->
         not_found(conn, "no ticket #{ref} on this machine's boards")
     end
+  end
+
+  # Only the boards of the domains the key serves are asked. Another one could still show
+  # that it exists, as a second match or as a board that cannot be read.
+  defp lookup_ticket(:none, _ref, _board_key), do: :none
+
+  defp lookup_ticket(key_focus, ref, board_key) do
+    scope =
+      case key_focus do
+        :all -> :all
+        :work -> {:agent, :work}
+        :personal -> {:domain, :personal}
+      end
+
+    Workers.Tickets.lookup_result(:owner, ref, nil, board_key: board_key, scope: scope)
   end
 
   defp turn_json(turn) do

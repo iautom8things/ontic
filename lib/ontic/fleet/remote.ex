@@ -217,6 +217,16 @@ defmodule Ontic.Fleet.Remote do
   def start_ids?(%{snapshot: %{}}), do: false
   def start_ids?(_peer), do: nil
 
+  @doc """
+  Whether the peer answers a start that carries a `place` with whether it takes it. An older
+  release ignores the place and starts or queues the work. Nil while this machine has not
+  heard from it.
+  """
+  @spec start_places?(map() | nil) :: boolean() | nil
+  def start_places?(%{snapshot: %{"capabilities" => %{"start_places" => true}}}), do: true
+  def start_places?(%{snapshot: %{}}), do: false
+  def start_places?(_peer), do: nil
+
   defp home_actions?(%{snapshot: %{"capabilities" => %{"home_actions" => true}}}), do: true
   defp home_actions?(_peer), do: false
 
@@ -578,6 +588,9 @@ defmodule Ontic.Fleet.Remote do
   `agents/1` gives them. Machines may name one project differently, so the repository
   (`Ontic.Projects.Repository`) decides. Only when both sides have none does the slug, in the
   same domain. An older Ontic sends neither, and so has none here.
+
+  The leads come from the list a machine sends of its projects, which also has a lead that is
+  settled there. An Ontic without that list says it on the row of the agent only.
   """
   @spec of_project(Project.t(), [map()]) :: %{leads: [item()], threads: [item()]}
   def of_project(%Project{slug: slug, domain: domain} = project, peers \\ Store.list()) do
@@ -588,12 +601,40 @@ defmodule Ontic.Fleet.Remote do
         :unknown -> fn _agent -> false end
       end
 
-    rows = Enum.filter(agents(peers), same?)
+    rows = agents(peers)
 
     %{
-      leads: Enum.filter(rows, & &1.lead?),
-      threads: Enum.filter(rows, &(&1.open and match?("thread:" <> _, &1.peer_key)))
+      leads: peers |> with_snapshot() |> Enum.flat_map(&leads(&1, rows)) |> Enum.filter(same?),
+      threads:
+        Enum.filter(rows, &(same?.(&1) and &1.open and match?("thread:" <> _, &1.peer_key)))
     }
+  end
+
+  defp leads({peer, %{"leads" => projects}}, rows) when is_list(projects) do
+    for %{"lead" => %{"slug" => slug, "name" => name}} = project <- projects,
+        is_binary(slug) and is_binary(name) do
+      row = Enum.find(rows, &(&1.instance == peer.name and &1.slug == slug))
+
+      Map.merge(row || settled(peer, slug, name), %{
+        name: name,
+        lead?: true,
+        domain: domain(peer, project),
+        project: present(project["name"]),
+        project_slug: present(project["slug"]),
+        repo_key: present(project["repo"]),
+        no_repo?: project["no_repo"] == true
+      })
+    end
+  end
+
+  defp leads({peer, _older}, rows),
+    do: Enum.filter(rows, &(&1.instance == peer.name and &1.lead?))
+
+  # A lead with no row among the agents, with every field `agents/1` gives.
+  defp settled(peer, slug, name) do
+    agent = %{"slug" => slug, "name" => name, "presence" => "off", "open" => false}
+    [row] = agents([%{peer | snapshot: Map.merge(peer.snapshot, %{"agents" => [agent]})}])
+    row
   end
 
   # An older Ontic does not say it, and there only an agent's own chat leads.
