@@ -149,6 +149,9 @@ defmodule OnticWeb.AgentRouter do
     get "/threads", AgentController, :list_threads, log: false
     post "/threads", AgentController, :open_thread, log: false
     get "/sessions/:id", AgentController, :session, log: false
+
+    # What this machine remembers about a project (ontic.platform.peer_recall).
+    get "/recall", RecallController, :show, log: false
   end
 
   # Messages agents here sent to the machine that asks, which it takes

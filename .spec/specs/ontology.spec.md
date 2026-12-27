@@ -523,6 +523,28 @@ decisions:
     day, origin and ref. An answer from a card kept before answers held their
     question is found by it and read with it. Facts that were put away, replaced or taken back
     are left out.
+- id: ontic.ontology.req.linked_recall
+  priority: must
+  statement: >-
+    Ontic.Memory.Linked.answer/4 answers a linked machine's question about one
+    project. It finds the project here by the repository key it is given
+    (ontic.agents.project_repository), or by the slug when the project has no
+    repository. Only an open project of the asked domain counts, and only when the
+    link has that domain. Without a match it says so and searches nothing. It
+    answers at most three sentences, only when they fit, each with its ref out of
+    brackets and with the words Not confirmed when nobody confirmed it. It writes
+    nothing, ends after one second and then says that it did not answer.
+- id: ontic.ontology.req.recall_beside
+  priority: must
+  statement: >-
+    When recall is about one project, Ontic.Memory.Linked.beside/5 asks each linked
+    machine that has the project's domain, while this machine searches. It asks only
+    when the agent reads that domain, never for an eval, and sends the question with
+    the repository key, or the slug of a project without a repository. The search
+    here is never cut short, and nobody waits for a machine longer than a second from
+    the start. Each machine that has something gets a block of its own, at most three
+    sentences. One sentence names each machine that is offline, late, refused or too
+    old. Without a linked machine the answer is the one of this machine alone.
 - id: ontic.ontology.req.compare
   priority: must
   statement: >-
@@ -1523,6 +1545,8 @@ decisions:
     - ontic.ontology.req.retraction_memory
     - ontic.ontology.req.remember
     - ontic.ontology.req.recall
+    - ontic.ontology.req.linked_recall
+    - ontic.ontology.req.recall_beside
     - ontic.ontology.req.compare
     - ontic.ontology.req.put_away
     - ontic.ontology.req.put_away_stays_away

@@ -859,6 +859,13 @@ decisions:
     a process outside that test sees none of its peers or keys.
   priority: must
   stability: evolving
+- id: ontic.platform.peer_recall
+  statement: >-
+    GET /peer/v1/agent/recall takes question and repo, or slug, and answers with
+    ontic.ontology.req.linked_recall. It takes only the agent keys, and the
+    domain is the one of the key that matched.
+  priority: must
+  stability: evolving
 - id: ontic.platform.peer_thread_open
   statement: >-
     Reject a missing or malformed x-ontic-session UUID with 422 before opening a thread or replaying a response.
@@ -1712,6 +1719,7 @@ decisions:
 - kind: tagged_tests
   covers:
     - ontic.platform.public_distribution
+    - ontic.platform.peer_recall
     - ontic.platform.peer_thread_open
     - ontic.platform.linux_host
     - ontic.platform.trusted_proxy
