@@ -24,7 +24,7 @@ defmodule Ontic.Fleet.Outbox do
   use Ontic, :schema
 
   import Ecto.Query, only: [from: 2]
-  import Ontic.Repo.Dialect, only: [json_text: 2]
+  import Ontic.Repo.Dialect, only: [contains: 2, json_text: 2]
 
   require Logger
 
@@ -40,6 +40,9 @@ defmodule Ontic.Fleet.Outbox do
   @max_body 64 * 1024
   @batch 20
   @topic "peer_outbox"
+  # An agent wrote these and hears when one fails. Every other row is a wake of Ontic's own
+  # for a thread that moved (`Ontic.Threads.Onward`).
+  @agent_vias ~w(messages.send messages.reply)
   # The receipt of a machine that fetched a message and could not take it.
   @not_taken "It could not take the message."
 
@@ -106,19 +109,17 @@ defmodule Ontic.Fleet.Outbox do
             {:error,
              "#{limit} messages already wait for #{instance}. Send this once it takes them."}
           else
-            row =
-              Repo.insert!(
-                struct!(
-                  __MODULE__,
-                  Map.merge(attrs, %{
-                    status: :queued,
-                    next_attempt_at: if(parked?, do: nil, else: now),
-                    expires_at: DateTime.add(now, @ttl_hours, :hour)
-                  })
-                )
-              )
+            waits =
+              if parked?,
+                do: %{next_attempt_at: nil},
+                else: behind(attrs) || %{next_attempt_at: now}
 
-            {:ok, row}
+            row =
+              %{status: :queued, expires_at: DateTime.add(now, @ttl_hours, :hour)}
+              |> Map.merge(attrs)
+              |> Map.merge(waits)
+
+            {:ok, Repo.insert!(struct!(__MODULE__, row))}
           end
         end)
 
@@ -129,6 +130,48 @@ defmodule Ontic.Fleet.Outbox do
 
       result
     end
+  end
+
+  # A later message of one sender to one recipient waits for the earlier one that failed.
+  defp behind(attrs) do
+    now = DateTime.utc_now()
+
+    Repo.one(
+      from o in same_pair(attrs),
+        where: o.next_attempt_at > ^now and o.attempts > 0,
+        order_by: [desc: o.next_attempt_at],
+        limit: 1,
+        select: %{next_attempt_at: o.next_attempt_at, last_error: o.last_error}
+    )
+  end
+
+  @doc """
+  Takes back what still waits for `instance` with an id that begins with `prefix`: a later
+  run of the same watch takes its place.
+  """
+  @spec replace!(String.t(), String.t()) :: :ok
+  def replace!(instance, prefix) do
+    Repo.update_all(
+      from(o in __MODULE__,
+        where: o.target_instance == ^instance and o.status == :queued,
+        where: contains(o.message_id, ^prefix)
+      ),
+      set: [
+        status: :failed,
+        body: nil,
+        last_error: "A later run took its place.",
+        updated_at: DateTime.utc_now()
+      ]
+    )
+
+    :ok
+  end
+
+  defp same_pair(%{target_instance: instance, target_ref: ref, sender_session_id: sender}) do
+    from o in __MODULE__,
+      where:
+        o.status == :queued and o.target_instance == ^instance and o.target_ref == ^ref and
+          o.sender_session_id == ^sender and not is_nil(o.next_attempt_at)
   end
 
   defp queued_count(instance),
@@ -191,6 +234,8 @@ defmodule Ontic.Fleet.Outbox do
   """
   @spec expire!(DateTime.t(), keyword()) :: non_neg_integer()
   def expire!(now \\ DateTime.utc_now(), opts \\ []) do
+    keep_own_wakes(now)
+
     {count, expired_rows} =
       Repo.update_all(
         from(o in __MODULE__, where: o.status == :queued and o.expires_at <= ^now, select: o),
@@ -202,6 +247,22 @@ defmodule Ontic.Fleet.Outbox do
     end
 
     count
+  end
+
+  # A wake of Ontic's own waits until it is delivered or the link is gone.
+  defp keep_own_wakes(now) do
+    due =
+      from o in __MODULE__,
+        where: o.status == :queued and o.expires_at <= ^now and o.via not in @agent_vias
+
+    for instance <- Repo.all(from o in due, distinct: true, select: o.target_instance),
+        Messages.linked?(instance) do
+      Repo.update_all(from(o in due, where: o.target_instance == ^instance),
+        set: [expires_at: DateTime.add(now, @ttl_hours, :hour)]
+      )
+    end
+
+    :ok
   end
 
   @doc """
@@ -262,6 +323,14 @@ defmodule Ontic.Fleet.Outbox do
     end
   end
 
+  # Nobody asked for it, and the notice would follow the thread to the same machine.
+  defp notify_sender_failure(%__MODULE__{via: via} = row, kind, why)
+       when via not in @agent_vias do
+    Logger.warning(
+      "A #{via} wake for #{row.target_ref} on #{row.target_instance} #{kind}: #{inspect(why)}"
+    )
+  end
+
   defp notify_sender_failure(%__MODULE__{sender_session_id: sid} = row, kind, why)
        when is_binary(sid) do
     target = row.target_name || row.target_ref
@@ -291,7 +360,7 @@ defmodule Ontic.Fleet.Outbox do
           attempts: attempts,
           sender_domain: domain,
           next_attempt_at: due
-        },
+        } = row,
         why
       ) do
     now = DateTime.utc_now()
@@ -315,6 +384,13 @@ defmodule Ontic.Fleet.Outbox do
       )
 
     if count > 0 do
+      Repo.update_all(
+        from(o in same_pair(row),
+          where: o.inserted_at > ^row.inserted_at and o.next_attempt_at < ^next_at
+        ),
+        set: [next_attempt_at: next_at, last_error: why, updated_at: now]
+      )
+
       Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:outbox_retry, instance, next_at})
       _ = PeerOutboxDrain.schedule(instance, next_at)
     end
@@ -480,11 +556,22 @@ defmodule Ontic.Fleet.Outbox do
         nil
 
       {:ok, peer} ->
-        Enum.each(due(name), &push_one(peer, &1))
+        for row <- due(name), still_due?(row), do: push_one(peer, row)
         next_attempt_at(name)
 
       {:error, _why} ->
         nil
+    end
+  end
+
+  # The one before it to the same recipient may have failed just now.
+  defp still_due?(row) do
+    case Repo.reload(row) do
+      %{status: :queued, next_attempt_at: %DateTime{} = at} ->
+        DateTime.compare(at, DateTime.utc_now()) != :gt
+
+      _settled ->
+        false
     end
   end
 
@@ -568,12 +655,33 @@ defmodule Ontic.Fleet.Outbox do
           {:error, _why} -> []
         end
 
-      results = for message <- messages, result = receive_one(name, allowed, message), do: result
+      results = receive_all(name, allowed, messages)
 
       with :ok <- ack(req, results) do
         if length(messages) >= @batch, do: pull(name, req), else: :ok
       end
     end
+  end
+
+  # What follows a message that could not be taken now, from one sender to one recipient,
+  # waits for it: it gets no receipt, so that machine hands it out again.
+  defp receive_all(name, allowed, messages) do
+    {results, _waits} =
+      Enum.flat_map_reduce(messages, MapSet.new(), fn message, waits ->
+        pair = {message["sender_session_id"], message["to"]}
+
+        if MapSet.member?(waits, pair) do
+          {[], waits}
+        else
+          case receive_one(name, allowed, message) do
+            nil -> {[], waits}
+            %{"status" => "retry"} = result -> {[result], MapSet.put(waits, pair)}
+            result -> {[result], waits}
+          end
+        end
+      end)
+
+    results
   end
 
   defp pending(req) do
@@ -666,6 +774,9 @@ defmodule Ontic.Fleet.Outbox do
           "domain" => to_string(other),
           "target_name" => target_name
         }
+
+      {:error, :moving} ->
+        %{"message_id" => id, "status" => "retry", "error" => @not_taken}
 
       {:error, why} ->
         %{"message_id" => id, "status" => "failed", "error" => why}

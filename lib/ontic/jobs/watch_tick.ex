@@ -53,6 +53,7 @@ defmodule Ontic.Jobs.WatchTick do
   @drain_wait 30
   # A timer tries every 15 minutes until it is a day late.
   @timer_wait 900
+  @move_wait 60
   @timer_give_up 86_400
 
   @impl Oban.Worker
@@ -166,6 +167,17 @@ defmodule Ontic.Jobs.WatchTick do
     end
   end
 
+  defp wait_for_move(id, now) do
+    case Repo.one(from w in Watch, where: w.id == ^id, lock: "FOR UPDATE") do
+      %Watch{status: :active} = watch ->
+        if watch.reserved, do: Governance.clear_pending(watch)
+        watch |> Governance.release() |> put_off(DateTime.add(now, @move_wait, :second))
+
+      _over ->
+        :skipped
+    end
+  end
+
   defp put_off(watch, at) do
     watch = watch |> Ecto.Changeset.change(next_run_at: at) |> Repo.update!()
     schedule_or_log(watch, at)
@@ -190,6 +202,11 @@ defmodule Ontic.Jobs.WatchTick do
     case Deliver.watch(watch, message, "watch-#{watch.id}-#{run}", prepare) do
       {:error, :pending} ->
         :deferred
+
+      # Its thread is on the way to another machine. That is no failure of the watch.
+      {:error, :moving} ->
+        {:ok, result} = Repo.transaction(fn -> wait_for_move(watch.id, now) end)
+        result
 
       {:error, :stopped} ->
         record(watch.id, run, :stopped, now)

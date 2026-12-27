@@ -69,7 +69,7 @@ defmodule Ontic.Helpers do
   alias Ontic.Projects.Project
   alias Ontic.Runtime.{Inbox, Places, Profiles, Records}
   alias Ontic.Sessions.{Session, Turn}
-  alias Ontic.Threads.Lifecycle
+  alias Ontic.Threads.{Lifecycle, Onward}
   alias Ontic.Tools.Tokens
 
   @council_min 2
@@ -2048,7 +2048,7 @@ defmodule Ontic.Helpers do
     Repo.exists?(from r in Inbox.Row, where: r.session_id == ^id and r.message_id == ^message_id)
   end
 
-  defp relaunch(%Session{kind: :chat, thread_id: tid}, text, from) when is_binary(tid) do
+  defp relaunch(%Session{kind: :chat, thread_id: tid} = parent, text, from) when is_binary(tid) do
     case Ontic.Threads.get(tid) do
       nil ->
         {:error, :undeliverable}
@@ -2057,17 +2057,10 @@ defmodule Ontic.Helpers do
         {:error, :undeliverable}
 
       thread ->
-        launch_result =
-          case Runtime.lookup({:thread, tid}) do
-            live_id when is_binary(live_id) ->
-              {:ok, live_id}
-
-            nil ->
-              # Use the thread's current agent_id (pilot switches keep the thread).
-              Runtime.start_session(thread.agent_id, kind: :chat, thread_id: tid)
-          end
-
-        continued(launch_result, text, from)
+        case Onward.where({:thread, tid}) do
+          nil -> relaunch_thread(thread, text, from)
+          place -> passed_on(place, parent, text, from)
+        end
     end
   end
 
@@ -2120,6 +2113,30 @@ defmodule Ontic.Helpers do
        do: send_to_result(parent, text, from)
 
   defp relaunch(%Session{}, _text, _from), do: {:error, :undeliverable}
+
+  defp relaunch_thread(%{id: tid} = thread, text, from) do
+    launch_result =
+      case Runtime.lookup({:thread, tid}) do
+        live_id when is_binary(live_id) ->
+          {:ok, live_id}
+
+        nil ->
+          # Use the thread's current agent_id (pilot switches keep the thread).
+          Runtime.start_session(thread.agent_id, kind: :chat, thread_id: tid)
+      end
+
+    continued(launch_result, text, from)
+  end
+
+  defp passed_on(place, parent, text, from) do
+    # The helper stays here, so the answer names the conversation it came to.
+    from = Map.put(from, :session_id, parent.id)
+
+    case Onward.pass_on(place, {:thread, parent.thread_id}, text, from, from.message_id) do
+      :ok -> {:ok, parent.id}
+      {:error, reason} -> {:error, {:transient, reason}}
+    end
+  end
 
   defp continued({:ok, id}, text, from) do
     case Runtime.send_peer(id, text, from) do

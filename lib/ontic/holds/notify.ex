@@ -22,7 +22,7 @@ defmodule Ontic.Holds.Notify do
   alias Ontic.{Repo, Runtime, Threads, Watches}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
-  alias Ontic.Threads.Thread
+  alias Ontic.Threads.{Onward, Thread}
   alias Ontic.Watches.{Deliver, Watch}
 
   @doc """
@@ -70,6 +70,8 @@ defmodule Ontic.Holds.Notify do
     case attempt(session_id, text, via, message_id) do
       :ok -> :ok
       :permanent -> :ok
+      # Its thread is on the way to another machine.
+      {:retry, :moving} -> {:snooze, 60}
       {:retry, reason} -> {:error, reason}
     end
   end
@@ -87,54 +89,15 @@ defmodule Ontic.Holds.Notify do
         end
 
       {:error, reason} ->
-        if permanent_error?(reason), do: :permanent, else: {:retry, reason}
+        failed(reason)
     end
   end
 
-  defp deliver_not_live(%Session{kind: kind, status: status} = session, text, via, message_id)
-       when kind in [:chat, :worker] and status != :ended do
-    case live_target_id(session) do
-      id when is_binary(id) ->
-        send_or_retry(id, text, via, message_id)
-
-      nil ->
-        case Runtime.wake_for_message(session) do
-          {:ok, woken_id} ->
-            send_or_retry(woken_id, text, via, message_id)
-
-          :unchanged ->
-            if Runtime.whereis(session.id) != nil do
-              send_or_retry(session.id, text, via, message_id)
-            else
-              {:retry, :not_live}
-            end
-
-          {:error, :not_live} ->
-            case Repo.get(Session, session.id) do
-              %Session{status: :ended} = ended ->
-                relaunch_ended(ended, text, via, message_id)
-
-              nil ->
-                :permanent
-
-              _still_open ->
-                {:retry, :not_live}
-            end
-
-          {:error, reason} ->
-            if permanent_error?(reason), do: :permanent, else: {:retry, reason}
-        end
-    end
-  end
-
-  defp deliver_not_live(%Session{kind: kind, status: :ended} = session, text, via, message_id)
+  defp deliver_not_live(%Session{kind: kind} = session, text, via, message_id)
        when kind in [:chat, :worker] do
-    case live_target_id(session) do
-      id when is_binary(id) ->
-        send_or_retry(id, text, via, message_id)
-
-      nil ->
-        relaunch_ended(session, text, via, message_id)
+    case Watches.target(session) do
+      {:ok, target} -> to_target(target, session, text, via, message_id)
+      {:error, _none} -> :permanent
     end
   end
 
@@ -146,64 +109,80 @@ defmodule Ontic.Holds.Notify do
 
   defp deliver_not_live(_ended_other, _text, _via, _message_id), do: :permanent
 
-  defp live_target_id(session) do
-    case Watches.target(session) do
-      {:ok, target} -> Deliver.live(target)
-      {:error, _} -> nil
+  # The notice goes where any wake for its target goes, and wakes nothing that is over.
+  defp to_target(target, session, text, via, message_id) do
+    case Onward.where(target) do
+      nil ->
+        if match?(%Session{status: :ended}, Deliver.newest(target)) and over?(target) do
+          :permanent
+        else
+          case open(target) do
+            {:ok, id} -> send_or_retry(id, text, via, message_id)
+            {:error, :not_resumable} -> start_over(target, text, via, message_id)
+            {:error, reason} -> failed(reason)
+          end
+        end
+
+      place ->
+        case Onward.pass_on(place, target, text, %{via: via, session_id: session.id}, message_id) do
+          :ok -> :ok
+          {:error, reason} -> failed(reason)
+        end
     end
   end
 
-  defp relaunch_ended(%Session{kind: :chat, thread_id: thread_id}, text, via, message_id)
-       when is_binary(thread_id) do
-    case Threads.get(thread_id) do
-      %Thread{archived_at: nil, agent_id: agent_id} when is_binary(agent_id) ->
-        start_and_send(agent_id, [kind: :chat, thread_id: thread_id], text, via, message_id)
-
-      _missing_or_archived ->
-        :permanent
-    end
-  end
-
-  defp relaunch_ended(%Session{kind: :chat} = session, text, via, message_id) do
-    start_and_send(session.agent_id, [kind: :chat, thread_id: nil], text, via, message_id)
-  end
-
-  defp relaunch_ended(%Session{kind: :worker, ticket_ref: ref} = session, text, via, message_id) do
-    if Watches.gone(%Watch{target_type: :worker, target_id: ref}) != nil do
-      :permanent
+  # A session that lost its process is ended first, so the next one can start.
+  defp open(target) do
+    with {:error, :not_live} <- Deliver.open(target),
+         %Session{status: status} = dead when status != :ended <- Deliver.newest(target),
+         {:error, :not_live} <- Runtime.wake_for_message(dead) do
+      Deliver.open(target)
     else
-      opts = [
-        kind: :worker,
-        resume: session,
-        ticket_ref: ref,
-        worktree: session.worktree,
-        harness: session.harness,
-        profile: session.profile,
-        model: session.model,
-        effort: session.effort,
-        domain: session.domain
-      ]
-
-      start_and_send(session.agent_id, opts, text, via, message_id)
+      {:ok, id} -> {:ok, id}
+      {:error, reason} -> {:error, reason}
+      _unchanged -> {:error, :not_live}
     end
   end
 
-  defp start_and_send(agent_id, opts, text, via, message_id) do
-    case Runtime.start_session(agent_id, opts) do
-      {:ok, id} ->
-        send_or_retry(id, text, via, message_id)
+  # A worker whose conversation is lost still hears a decision, with the handoff.
+  defp start_over({:worker, ref} = target, text, via, message_id) do
+    session = Deliver.newest(target)
 
-      {:error, reason} ->
-        if permanent_error?(reason), do: :permanent, else: {:retry, reason}
+    opts = [
+      kind: :worker,
+      resume: session,
+      ticket_ref: ref,
+      worktree: session.worktree,
+      harness: session.harness,
+      profile: session.profile,
+      model: session.model,
+      effort: session.effort,
+      domain: session.domain
+    ]
+
+    case Runtime.start_session(session.agent_id, opts) do
+      {:ok, id} -> send_or_retry(id, text, via, message_id)
+      {:error, reason} -> failed(reason)
     end
   end
+
+  defp start_over(_target, _text, _via, _message_id), do: :permanent
+
+  defp over?({:thread, id}), do: not match?(%Thread{archived_at: nil}, Threads.get(id))
+
+  defp over?({:worker, ref}),
+    do: Watches.gone(%Watch{target_type: :worker, target_id: ref}) != nil
+
+  defp over?(_chat), do: false
 
   defp send_or_retry(id, text, via, message_id) do
     case Runtime.send_system(id, text, via, message_id) do
       :ok -> :ok
-      {:error, reason} -> if permanent_error?(reason), do: :permanent, else: {:retry, reason}
+      {:error, reason} -> failed(reason)
     end
   end
+
+  defp failed(reason), do: if(permanent_error?(reason), do: :permanent, else: {:retry, reason})
 
   defp permanent_error?(reason)
        when reason in [:gone, :no_thread, :archived, :not_found],

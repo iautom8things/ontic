@@ -13,7 +13,8 @@ defmodule Ontic.Watches.Deliver do
   error. The owner's routines reach a chat or thread the same way
   (`to_target/4`). Nothing here runs bw or any other command, and the session holds
   no harness schedule while it waits. A delivery into a settled thread
-  brings it back into the lists (`Ontic.Threads.message_in/1`).
+  brings it back into the lists (`Ontic.Threads.message_in/1`). One for a thread that
+  moved to another machine goes on there (`Ontic.Threads.Onward`).
   """
   import Ecto.Query, only: [from: 2]
 
@@ -24,7 +25,7 @@ defmodule Ontic.Watches.Deliver do
   alias Ontic.{Agents, Repo, Runtime, Watches}
   alias Ontic.Ontology.Impact
   alias Ontic.Sessions.Session
-  alias Ontic.Threads.Thread
+  alias Ontic.Threads.{Onward, Thread}
   alias Ontic.Watches.Watch
 
   # Matches Ontic.Runtime's @resume_after: ended sessions we may resume when
@@ -86,9 +87,15 @@ defmodule Ontic.Watches.Deliver do
   """
   @spec to_target(Watches.target(), String.t(), map(), String.t()) :: :ok | {:error, term()}
   def to_target(target, text, from, message_id, before_dispatch \\ nil) do
-    with {:ok, id} <- session(target),
-         :ok <- send_live(id, text, from, message_id, before_dispatch) do
-      restore(target)
+    case Onward.where(target) do
+      nil ->
+        with {:ok, id} <- session(target),
+             :ok <- send_live(id, text, from, message_id, before_dispatch) do
+          restore(target)
+        end
+
+      place ->
+        Onward.pass_on(place, target, text, from, message_id, before_dispatch)
     end
   end
 
@@ -124,6 +131,12 @@ defmodule Ontic.Watches.Deliver do
   end
 
   defp managed_delivery(_, _), do: :ok
+
+  @doc """
+  The id of `target`'s live session, else of its newest one, woken, resumed or replaced.
+  """
+  @spec open(Watches.target()) :: {:ok, String.t()} | {:error, term()}
+  def open(target), do: session(target)
 
   defp newest_open(nil, target), do: fresh(target)
 

@@ -52,7 +52,7 @@ defmodule Ontic.Messages do
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
-  alias Ontic.Threads.Thread
+  alias Ontic.Threads.{Onward, Thread}
   alias Ontic.Tools.Context
   alias Ontic.Workers.Mail
 
@@ -160,7 +160,8 @@ defmodule Ontic.Messages do
         :global.trans(
           {{__MODULE__, sender}, self()},
           fn ->
-            with {:ok, requested} <- resolve(to, Context.read_scope(caller)) do
+            with {:ok, requested} <- resolve(to, Context.read_scope(caller)),
+                 nil <- moved(requested, to) do
               from = %{session_id: sender, via: via}
 
               authorize = fn target ->
@@ -168,6 +169,10 @@ defmodule Ontic.Messages do
               end
 
               deliver(from, requested, text, new_message_id(), titles(caller), caller, authorize)
+            else
+              {:gone, machine, id} -> {:passed_on, go_on(caller, machine, id, text, via)}
+              {:moving, machine} -> {:error, moving(machine)}
+              {:error, _why} = error -> error
             end
           end,
           [node()],
@@ -175,6 +180,9 @@ defmodule Ontic.Messages do
         )
 
       case result do
+        {:passed_on, answer} ->
+          answer
+
         {:ok, answer} ->
           if id = answer.to.session do
             crossed(caller.session, Repo.get(Session, id), via)
@@ -188,6 +196,40 @@ defmodule Ontic.Messages do
       end
     else
       {:error, "text is required."}
+    end
+  end
+
+  # Where a thread went that moved to another machine (ontic.runtime.session.req.wake_follows).
+  # The owner can open the old copy again, and its own session id then still reaches it.
+  defp moved(%Session{status: status, id: id}, id) when status != :ended, do: nil
+  defp moved(%Session{kind: :chat, thread_id: id}, _to) when is_binary(id), do: place(id)
+  defp moved({:start, _agent, id}, _to) when is_binary(id), do: place(id)
+  defp moved(_here, _to), do: nil
+
+  defp place(id), do: Onward.where({:thread, id})
+
+  defp moving(machine), do: "That thread is moving to #{machine}. Send it again in a few minutes."
+
+  defp go_on(caller, machine, id, text, via) do
+    if machine?(machine),
+      do: send_remote(caller, machine, id, text, via),
+      else: {:error, "That thread moved to #{machine}, and this machine has no link to it."}
+  end
+
+  @doc "Queues a wake for a thread that moved to another machine (`Ontic.Threads.Onward`)."
+  @spec pass_on(map()) :: {:ok, Outbox.t()} | {:error, String.t()}
+  def pass_on(%{target_instance: machine, sender_domain: domain} = attrs) do
+    {_mode, allowed} = Outbox.pull_policy(machine)
+
+    cond do
+      not machine?(machine) ->
+        {:error, "This machine has no link to #{machine}."}
+
+      domain == :personal and :personal not in allowed ->
+        {:error, "#{machine} takes no personal messages."}
+
+      true ->
+        enqueue_remote(attrs)
     end
   end
 
@@ -433,6 +475,10 @@ defmodule Ontic.Messages do
 
   defp address(to), do: {:here, to}
 
+  @doc "Whether this machine knows the machine `name`, so that a message can go there."
+  @spec linked?(String.t()) :: boolean()
+  def linked?(name), do: machine?(name)
+
   defp machine?(name) do
     peer? =
       case Ontic.Instances.read_peers() do
@@ -531,9 +577,10 @@ defmodule Ontic.Messages do
   machine sends it again under that domain), or why it was refused.
   """
   @spec receive_remote(map()) ::
-          {:ok, %{session_id: String.t(), target_name: String.t(), delivery: String.t()}}
+          {:ok,
+           %{session_id: String.t() | nil, target_name: String.t() | nil, delivery: String.t()}}
           | {:cross_domain, :work | :personal, String.t()}
-          | {:error, String.t()}
+          | {:error, String.t() | :moving}
   def receive_remote(%{instance: instance, domain: domain} = message)
       when domain in [:work, :personal] do
     with {:ok, text} <- remote_text(message[:text]),
@@ -572,23 +619,51 @@ defmodule Ontic.Messages do
     actor = {:remote_agent, from.instance, "agent", from.session_id, domain}
     caller = %{actor: actor, scope: Bw.scope(actor), to: to}
 
-    with {:ok, requested} <- resolve(to),
-         {:ok, answer} <-
-           deliver(
-             from,
-             requested,
-             text,
-             message_id,
-             domain,
-             caller,
-             &may_reach(from.instance, domain, &1)
-           ) do
-      check_remote_loop(answer.to, from)
+    may_reach = &may_reach(from.instance, domain, &1)
 
-      {:ok,
-       %{session_id: answer.to.session, target_name: answer.to.agent, delivery: answer.delivery}}
+    with {:ok, requested} <- resolve(to) do
+      case moved(requested, to) do
+        nil ->
+          with {:ok, answer} <-
+                 deliver(from, requested, text, message_id, domain, caller, may_reach) do
+            check_remote_loop(answer.to, from)
+
+            {:ok,
+             %{
+               session_id: answer.to.session,
+               target_name: answer.to.agent,
+               delivery: answer.delivery
+             }}
+          end
+
+        place ->
+          with :ok <- may_reach.(requested),
+               do: follow(place, requested, from, text, message_id)
+      end
     end
   end
+
+  # The sender's machine tries again by itself.
+  defp follow({:moving, _machine}, _requested, _from, _text, _id), do: {:error, :moving}
+
+  # A wake of Ontic's own goes on under its id. An agent is told where to write.
+  defp follow(place, requested, _from, text, "msg-wake-" <> _ = id) do
+    thread =
+      case requested do
+        %Session{thread_id: id} -> id
+        {:start, _agent, id} -> id
+      end
+
+    with :ok <- Onward.pass_on(place, {:thread, thread}, text, %{via: "watches"}, id),
+         do: {:ok, %{session_id: nil, target_name: nil, delivery: "queued"}}
+  end
+
+  defp follow({:gone, machine, to}, _requested, from, _text, _id),
+    do: {:error, went(from.instance, machine, to)}
+
+  # The sender's machine may be the one it went to.
+  defp went(machine, machine, id), do: "That thread moved to your machine. Write to #{id}."
+  defp went(_from, machine, id), do: "That thread moved to #{machine}. Write to #{machine}/#{id}."
 
   # Resolve replacements without waking them. A moved thread keeps its key
   # even when a different agent takes it over.

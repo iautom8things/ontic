@@ -224,6 +224,10 @@ defmodule OnticWeb.Peer.AgentController do
           target_name: target_name
         })
 
+      # Not a refusal: the thread is on its way to another machine, so the sender tries again.
+      {:error, :moving} ->
+        conn |> put_status(503) |> json(%{error: "That thread is moving to another machine."})
+
       {:error, message} ->
         reply(conn, {:error, message})
     end

@@ -31,6 +31,7 @@ defmodule Ontic.Jobs.CommandTell do
   alias Ontic.Runtime.Inbox
   alias Ontic.Schedules.Target
   alias Ontic.Sessions.Session
+  alias Ontic.Threads.Onward
   alias Ontic.Watches.Deliver
 
   @via "command.routine"
@@ -142,7 +143,8 @@ defmodule Ontic.Jobs.CommandTell do
 
     case Repo.all(query) do
       [thread_id] -> {:ok, thread_id}
-      [] -> nil
+      # Its thread runs on another machine, and the message went on there.
+      [] -> if Onward.sent?(message_id), do: {:ok, nil}
     end
   end
 

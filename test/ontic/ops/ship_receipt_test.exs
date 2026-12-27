@@ -138,6 +138,42 @@ defmodule Ontic.Ops.ShipReceiptTest do
     Repo.reload!(row)
   end
 
+  @tag spec: "ontic.runtime.session.req.wake_follows"
+  test "a detached notification follows a thread that moved to another machine",
+       %{ship_dir: dir, seeded: s, log: log} do
+    {:ok, thread} = Ontic.Threads.create_standalone(%{agent: s.pm, title: "Ship"}, by: :owner)
+
+    old =
+      Ontic.ToolsHelpers.session!(s.pm, thread_id: thread.id, status: :ended, end_reason: :idle)
+
+    away = %{"state" => "moving", "instance" => "annex", "slug" => "there", "move" => "there"}
+    thread = thread |> Ecto.Changeset.change(away: away) |> Repo.update!()
+    File.mkdir_p!(Path.dirname(Ontic.Fleet.Peer.key_path("annex")))
+    File.write!(Ontic.Fleet.Peer.key_path("annex"), "key")
+
+    id = Ecto.UUID.generate()
+    marker = Path.join(dir, "notify-#{id}")
+    File.touch!(marker)
+
+    write_attempt!(dir, id, %{
+      "caller_session" => old.id,
+      "instance_id" => id,
+      "code" => 1,
+      "outcome" => "failed",
+      "message" => "1 failure"
+    })
+
+    ShipReceipt.deliver_notifications(ship_dir: dir, instance_id: id)
+    assert File.exists?(marker)
+    thread |> Ecto.Changeset.change(away: %{away | "state" => "gone"}) |> Repo.update!()
+    ShipReceipt.deliver_notifications(ship_dir: dir, instance_id: id)
+    refute File.exists?(marker)
+
+    assert [%{target_ref: "there", via: "deploy", body: body}] = Repo.all(Ontic.Fleet.Outbox)
+    assert body =~ "1 failure"
+    assert Ontic.FakeHarness.starts(log) == []
+  end
+
   @tag spec: "ontic.deploy.req.ship_receipt"
   test "detached notifications wake live callers once, deliver across pilot switches after drain, and drop archived threads",
        %{ship_dir: dir, state_dir: state_dir, seeded: s, log: log} do

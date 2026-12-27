@@ -12,23 +12,26 @@ defmodule Ontic.Threads.Away do
     3. `arrive/5` makes the thread there, with the harness's own conversation file.
     4. `gone/3` links the old thread to it, or `failed/3` says why it stays.
 
-  Nothing is deleted. The old thread keeps its history, its files and its watches, and a
-  message to it goes on there as before.
+  Nothing is deleted. The old thread keeps its history, its files and its watches. The owner
+  can go on in it. A message of an agent, a timer or a notice for it goes on to the new one
+  (`Ontic.Threads.Onward`). `settle/2` ends a move whose job was lost on the way.
 
   Claude and Codex each resumed a conversation from its file alone, under an id their store
   had never seen. A Codex file can hold parts only its own account reads, and such a one
   gives the handoff on another account. Antigravity and Grok take a summary.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Repo.Dialect, only: [json_text: 2]
 
   alias Ontic.{Agents, Harness, Logins, Paths, Projects, Repo, Runtime, Threads, Watches}
   alias Ontic.Backfill.Tail
   alias Ontic.Context.{Checkpoint, Handoff}
+  alias Ontic.Fleet.Remote
   alias Ontic.Harness.History
   alias Ontic.Projects.{Lead, Project}
   alias Ontic.Runtime.{Inbox, Profiles}
   alias Ontic.Sessions.Session
-  alias Ontic.Threads.{Place, Starter, Thread}
+  alias Ontic.Threads.{Lifecycle, Place, Starter, Thread}
 
   @files ~w(claude codex)a
   @harnesses ~w(claude codex antigravity grok)
@@ -207,6 +210,59 @@ defmodule Ontic.Threads.Away do
       do: put(thread, Map.merge(thread.away, %{"state" => "failed", "words" => words}))
 
   def failed(_thread, _move, _words), do: @cancelled
+
+  @doc """
+  Asks the other machine about each move that is on its way, so the two copies never both
+  run: one that arrived is linked, and one that did not and that no attempt carries any more
+  leaves the thread here. A machine that does not answer changes nothing. One the owner took
+  back is asked about for a day. Answers how many it settled.
+  """
+  @spec settle(DateTime.t(), (String.t(), String.t() -> {:ok, map()} | {:error, term()})) ::
+          non_neg_integer()
+  def settle(now \\ DateTime.utc_now(), ask \\ &arrived/2) do
+    from(t in Thread, where: json_text(t.away, "state") in ["moving", "back"])
+    |> Repo.all()
+    |> Enum.filter(&asks?(&1.away, now))
+    |> Enum.count(&settled?(&1, ask))
+  end
+
+  defp asks?(%{"state" => "moving"}, _now), do: true
+
+  defp asks?(%{"at" => at}, now) do
+    at = time(at)
+    at != nil and DateTime.diff(now, at) < @arriving_s
+  end
+
+  defp asks?(_away, _now), do: false
+
+  defp settled?(%Thread{away: %{"move" => move, "instance" => instance} = away} = thread, ask) do
+    case ask.(instance, move) do
+      {:ok, _there} ->
+        unchanged(thread, &gone(&1, move, move))
+
+      {:error, :not_found} ->
+        stuck?(away) and
+          unchanged(thread, &failed(&1, move, "The move to #{instance} stopped on its way."))
+
+      {:error, _no_answer} ->
+        false
+    end
+  end
+
+  # The move's own job can come back while the other machine is asked.
+  defp unchanged(%Thread{id: id, away: away}, change) do
+    result =
+      Repo.transact(fn ->
+        case Lifecycle.lock_target(from t in Thread, where: t.id == ^id) do
+          %Thread{away: ^away} = thread -> change.(thread)
+          _changed -> {:error, :changed}
+        end
+      end)
+
+    match?({:ok, _thread}, result)
+  end
+
+  defp arrived(instance, move), do: Remote.get_thread(instance, move, limit: 1)
 
   defp put(thread, away) do
     with {:ok, thread} <- thread |> Ecto.Changeset.change(away: away) |> Repo.update() do

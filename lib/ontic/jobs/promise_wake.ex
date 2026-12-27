@@ -146,6 +146,10 @@ defmodule Ontic.Jobs.PromiseWake do
           mark_reminded!(promise, now)
           :ok
 
+        # Its thread is on the way to another machine.
+        {:error, :moving} ->
+          {:snooze, 60}
+
         {:error, reason} when reason in @permanent_errors ->
           Logger.info("PromiseWake #{promise.id} permanently undeliverable: #{inspect(reason)}")
           mark_reminded!(promise, now)
