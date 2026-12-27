@@ -51,6 +51,30 @@ defmodule Ontic.Tools.ProjectsAgentsToolsTest do
     )
   end
 
+  @tag spec: "ontic.tools.agent_definition_read"
+  test "agents.get reads the whole definition for the agents that may change one, and no other",
+       ctx do
+    pm = ctx.target_pm
+
+    {:ok, _} =
+      Agents.update(:owner, pm, %{instructions: "Plan the work.", tools: ["status.*"]}, 1)
+
+    assert {:ok, %{"agent" => %{"version" => 2}, "definition" => definition} = answer} =
+             call_tool(ctx.chief_b, "agents.get", %{"agent" => pm.slug})
+
+    assert %{"instructions" => "Plan the work.", "tools" => ["status.*"]} = definition
+    assert "workers.start" in answer["switched_off"]
+    assert {:tool_error, _} = call_tool(ctx.chief_b, "agents.get", %{"agent" => "nobody"})
+
+    holders =
+      for definition <- Agents.Seeds.definitions(ctx.target_pm.project_id, :home),
+          held = Ontic.Tools.held(definition, definition.kind),
+          Ontic.Tools.grants?(held, "agents.get"),
+          do: definition.slug
+
+    assert holders == ["chief-of-staff"]
+  end
+
   @tag spec: "ontic.tools.owner_fields_held"
   @tag spec: "ontic.look.req.tool_grant"
   @tag spec: "ontic.domains.req.other_fields_act"

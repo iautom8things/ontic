@@ -192,6 +192,7 @@ defmodule Ontic.Projects.LeadTest do
     {:ok, thread} = Ontic.Threads.create(project, %{title: "Elm lead"})
     {:ok, other} = Ontic.Threads.create(project, %{title: "A job"})
     session = ToolsHelpers.session!(plain, %{thread_id: thread.id, project_id: project.id})
+    assert %{lead: nil, lead_agent: "plain"} = status(project)
     count = Repo.aggregate(Ontic.Sessions.Session, :count)
 
     # The plain agent has no chat of its own.
@@ -202,6 +203,10 @@ defmodule Ontic.Projects.LeadTest do
     assert id == thread.id
     assert Inbox.waiting(session.id) == []
     assert Repo.aggregate(Ontic.Sessions.Session, :count) == count
+
+    # What status.project names is what messages.send takes.
+    assert %{lead: to, lead_agent: "plain"} = status(project)
+    assert to == thread.id
 
     rows = Agents.Presence.threads([plain])
     assert %{lead?: true} = Enum.find(rows, &(&1.slug == thread.id))
@@ -215,12 +220,19 @@ defmodule Ontic.Projects.LeadTest do
     assert Projects.get(project.id, as: :owner).lead_thread_id == nil
   end
 
+  defp status(project) do
+    chief = Agents.get("chief-of-staff") |> ToolsHelpers.session!() |> ToolsHelpers.ctx()
+    {:ok, status} = Ontic.Tools.call(chief, "status.project", %{"project" => project.slug})
+    status
+  end
+
   @tag spec: "ontic.agents.lead_chat"
   test "a PM's own chat steps aside for a thread" do
     project = project!(:personal)
     {:ok, lead} = Lead.ensure(:owner, project)
     session = ToolsHelpers.session!(lead)
     project = Projects.get(project.id, as: :owner)
+    assert status(project).lead == lead.slug
     {:ok, thread} = Ontic.Threads.create(project, %{title: "Planning"})
     ToolsHelpers.session!(lead, %{thread_id: thread.id, project_id: project.id})
 

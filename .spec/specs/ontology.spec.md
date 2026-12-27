@@ -995,8 +995,10 @@ decisions:
     kinds and 14 approved link kinds, while writing zero private profile-domain
     rows, zero seeded agents, zero triage project and zero handover items.
     After activation, boot adds the missing Project manager template once
-    using the chief of staff’s runtime. Later boots write nothing and never alter
-    owner-edited agents or existing profile mappings; on home and work it
+    using the chief of staff’s runtime. A chief still on a seeded text takes
+    today's charter once (ontic.agents.seed_chief_of_staff). Later boots write
+    nothing and never alter an agent text the owner wrote or existing profile
+    mappings; on home and work it
     remains idempotent once current while preserving those seed sets' existing
     one-time upgrade contracts.
 - id: ontic.ontology.req.project_archive
