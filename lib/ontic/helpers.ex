@@ -324,6 +324,33 @@ defmodule Ontic.Helpers do
     end
   end
 
+  @doc """
+  Stops helper `id` with what it owes: it ends, or leaves the line, and its parent
+  gets no answer from it (`Ontic.Family.stop/2`).
+  """
+  @spec stop(String.t()) :: :ok
+  def stop(id) do
+    Runtime.with_launch_lock({:session, id}, fn ->
+      row = Repo.get!(Session, id)
+      _ = Watcher.stop(id)
+      mark_seat(id, :ended)
+
+      with {:error, :not_live} <- Runtime.end_session(id),
+           do: Runtime.reap_crashed_session(id, :ended_by_owner)
+
+      Places.give(id)
+
+      _ =
+        Runtime.work(
+          row.parent_session_id,
+          {:work_done, %{work_id: work_id(id), status: :cancelled}}
+        )
+
+      if row.council_id, do: council_changed([row], row.council_id)
+      :ok
+    end)
+  end
+
   defp owned?(parent, helper),
     do: helper.parent_session_id == parent.id and helper.project_id == parent.project_id
 

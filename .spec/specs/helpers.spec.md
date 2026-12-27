@@ -24,6 +24,7 @@ surface:
   - lib/ontic/harness/models/catalog.ex
   - lib/ontic/helpers.ex
   - lib/ontic/helpers/watcher.ex
+  - lib/ontic/family.ex
   - lib/ontic/tools/helpers.ex
   - lib/ontic/harness/models.ex
 decisions:
@@ -78,6 +79,9 @@ decisions:
 - id: ontic.helpers.final_answer
   priority: must
   statement: "An agent's answer is final when its turn ended with text, no message waits, no question of its own is open and every agent it started for this has answered (`Ontic.Helpers.Open`). A helper, a council seat and a flow step whose turn ends earlier keep that text and stay live. The answer of the last agent starts the turn that answers. If nothing starts one, the kept text is the answer once nothing is open twice in a row. The harness's own running subagents hold it too. A process left running does not, and the answer names it. After 30 minutes the parent reads once what is still open, and the answer still comes. A worker's idle notice follows the same rule. The answer of an agent whose asker ended goes to the next agent above it. All of it but the harness's own subagents is read from the record, so a restart keeps it: a helper that waited waits again without a new turn, and each answer arrives once. A helper that owes its answer takes these answers while an update waits for it. A helper's parent is the agent that asked it, never a session it resumed."
+- id: ontic.helpers.stop_what_it_started
+  priority: must
+  statement: "`Ontic.Family.below/2` names what a session's thread started that still runs, at any depth: helpers, also in line, flow runs in place of their step sessions, workers, and threads it opened that the owner did not write in. `Ontic.Family.stop/2` stops these and nothing else: what waits in line goes first so it never starts, a helper ends, a flow run is cancelled, a worker ends or leaves the queue with its worktree and branch kept, and an opened thread loses its turn and stays open. It looks again up to three times for an agent that started another meanwhile. Nothing it stops sends an answer or a notice, so no parent wakes. The parent's next prompt names once what it started itself and the owner stopped, except an opened thread. Agents on linked machines run on."
 - id: ontic.helpers.first_class
   priority: must
   statement: "On native resume Ontic validates the helper's saved mode against the current harness policy. The template's permission cannot replace the mode the helper inherited from its parent. Past its start a helper is a session like a chat's. After delivery the idle helper ends as finished. A queued message or a new turn keeps it live. If work, approvals, jobs, scheduled tasks, live children or background processes hold it open, the normal idle timer handles release. Their message from its thread or its session page reaches it as their own turn, waiting for the turn's end while one runs; only its first answer goes to the parent, and later turns stay in its own thread. Its Run free switch moves the helper alone (`Ontic.Helpers.set_permission/2`): its live session at once, else its record's mode, which its next start runs in, with Run free stored as gate-answered unless the helper ran free already, as a live session takes it, so a start that reopens it checks each call; the helper template's definition stays as it is. Resume on its page, or their message in its thread after it ended, reopens its own row in place through `start_session/2` with `:resume` (keyed `{:session, id}`), on its own version, model, effort, project and mode, resuming its harness session by id, so its thread at /chat/<id> keeps its link; a helper its harness can no longer resume starts nothing: `start_session/2` answers `{:error, :not_resumable}`, writes no row, ends a row still live in the record as idle, and its session page shows the line in place of the composer."
@@ -139,6 +143,7 @@ decisions:
     - ontic.helpers.no_answer
     - ontic.helpers.restart_ends_helper
     - ontic.helpers.final_answer
+    - ontic.helpers.stop_what_it_started
     - ontic.helpers.first_class
     - ontic.helpers.helper_holds_in_parent
     - ontic.helpers.own_workdir
