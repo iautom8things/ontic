@@ -12,7 +12,7 @@ defmodule OnticWeb.MessageContextMenuTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
 
-  alias Ontic.{FakeHarness, Runtime, Threads}
+  alias Ontic.{FakeHarness, FleetStub, Projects, Runtime, Threads}
   alias OnticWeb.ThreadLive.ContextMenu
 
   setup :register_and_log_in_owner
@@ -196,6 +196,119 @@ defmodule OnticWeb.MessageContextMenuTest do
   end
 
   @tag spec: "ontic.web.threads.req.message_menu"
+  test "Send to another agent opens a linked machine's lead with the quote", %{conn: conn, s: s} do
+    FleetStub.use_stub!()
+
+    snapshot = %{
+      "capabilities" => %{"thread_tree" => true},
+      "agents" => [
+        linked_agent("notes", "Release notes", %{"open" => true}),
+        linked_agent("garden-pm", "Garden PM", %{"lead" => true})
+      ]
+    }
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      %{private: %{req_private: %{ontic_thread: {owner, ref}}}} = conn
+
+      page = %{
+        "thread" => %{
+          "slug" => "garden-pm",
+          "kind" => "chat",
+          "name" => "Garden PM",
+          "takes" => ["files"]
+        }
+      }
+
+      data = "event: page\ndata: #{Jason.encode!(Map.put(page, "entries", []))}\n\n"
+      send(owner, {:remote_thread, ref, {:data, data}})
+
+      receive do
+        :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+      end
+    end)
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Shed", slug: "shed", domain: :work, repo_key: "acme/shed"})
+
+    {:ok, pm} = Projects.Lead.ensure(:owner, project)
+    {:ok, thread} = Threads.create(s.triage, %{title: "Paint the door"}, by: :owner)
+    own = %{lead: pm.slug, thread: thread.id}
+
+    {view, run} = replied(conn, s, "Ship the poller fix today.")
+    open_menu(view, %{"kind" => "run", "id" => run})
+    view |> element("#msg-ctx-forward") |> render_click()
+    lead = "#forward-target-peer-annex--garden-pm"
+    assert has_element?(view, lead <> " [data-instance=annex]")
+    # The lead stands before the thread the machine named first.
+    assert has_element?(view, lead <> " ~ #forward-target-peer-annex--notes")
+    # So does this machine's own.
+    assert has_element?(view, "#forward-target-#{own.lead} ~ #forward-target-#{own.thread}")
+
+    view |> form("#forward-message-form", %{q: "annex garden"}) |> render_change()
+    refute has_element?(view, "#forward-target-peer-annex--notes")
+    view |> element(lead) |> render_click()
+
+    view
+    |> form("#forward-message-form", %{q: "annex garden", note: "Plan this."})
+    |> render_submit()
+
+    assert_patch(view, "/instances/annex/chat/garden-pm")
+    assert_push_event(view, "composer:prefill", %{thread: thread, text: "Plan this."})
+    assert eventually(fn -> has_element?(view, "[data-thread='#{thread}']") end, 2_000)
+    assert has_element?(view, "#composer-chips [data-chip=quote]", "Triage PM")
+  end
+
+  @tag spec: "ontic.web.threads.req.message_menu"
+  test "a linked machine lists its leads and open threads, and one out of reach is off" do
+    peer = %{
+      name: "annex",
+      enabled: true,
+      status: :online,
+      allowed_domains: [:work],
+      last_seen_at: ~U[2026-12-09 09:00:00Z],
+      snapshot: %{
+        "capabilities" => %{"thread_tree" => true},
+        "agents" => [
+          linked_agent("garden-pm", "Garden PM", %{"lead" => true}),
+          linked_agent("notes", "Release notes", %{"open" => true}),
+          linked_agent("old", "Old notes", %{}),
+          linked_agent("diary", "Diary", %{"open" => true, "domain" => "personal"}),
+          linked_agent("bw-1", "bw-1", %{"open" => true, "key" => "worker:bw-1"})
+        ]
+      }
+    }
+
+    labels = fn targets -> Enum.map(targets, & &1.label) end
+    assert labels.(ContextMenu.linked_targets(nil, [peer])) == ["Garden PM", "Release notes"]
+    assert ContextMenu.linked_targets(nil, [%{peer | enabled: false}]) == []
+
+    # The thread the message is in is left out.
+    open = "/instances/annex/chat/notes?message=msg-1"
+    assert labels.(ContextMenu.linked_targets(open, [peer])) == ["Garden PM"]
+
+    older = %{peer | snapshot: Map.delete(peer.snapshot, "capabilities")}
+
+    assert [%{label: "annex", off: "Runs an older Ontic"}] =
+             ContextMenu.linked_targets(nil, [older])
+
+    down = ContextMenu.linked_targets(nil, [%{peer | status: :offline}])
+    assert ["annex"] = labels.(ContextMenu.shown(down, "garden"))
+
+    list =
+      render_component(&ContextMenu.target_list/1,
+        id: "targets",
+        row: "target-",
+        targets: down,
+        on_pick: "pick"
+      )
+
+    assert list =~ "Out of reach"
+
+    assert list |> LazyHTML.from_fragment() |> LazyHTML.query("button[disabled]") |> Enum.count() ==
+             1
+  end
+
+  @tag spec: "ontic.web.threads.req.message_menu"
   test "a pick that crosses from Personal to Work says so before they open it" do
     work = %{slug: "w", label: "Release notes", mark: :unknown, path: "/chat/w", domain: :work}
     home = %{slug: "p", label: "Reading list", mark: :unknown, path: "/chat/p", domain: :personal}
@@ -218,6 +331,22 @@ defmodule OnticWeb.MessageContextMenuTest do
       render_component(&ContextMenu.forward_sheet/1, forward: Map.put(forward, :picked, "p"))
 
     refute staying =~ "Crosses from Personal to Work"
+  end
+
+  defp linked_agent(slug, name, fields) do
+    Map.merge(
+      %{
+        "slug" => slug,
+        "name" => name,
+        "key" => "thread:" <> slug,
+        "presence" => "off",
+        "open" => false,
+        "lead" => false,
+        "harness" => "claude",
+        "domain" => "work"
+      },
+      fields
+    )
   end
 
   # Triage PM's thread after one turn that replied `text`, and its run id.
