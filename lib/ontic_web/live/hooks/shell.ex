@@ -1379,8 +1379,10 @@ defmodule OnticWeb.Live.Shell do
 
   defp put_stuck(socket, _threads), do: socket
 
-  defp alert_path(%{data: %{hold: %{ref: ref}}}) when is_binary(ref),
-    do: Nav.place(:home).path <> "?" <> URI.encode_query(item: ref)
+  # Each machine counts its own requests, so another machine's number names a different one here.
+  defp alert_path(%{source: source, data: %{hold: %{ref: ref}}})
+       when source != :peer and is_binary(ref),
+       do: Nav.place(:home).path <> "?" <> URI.encode_query(item: ref)
 
   defp alert_path(row), do: Nav.place(:home).path <> "#object-" <> row.id
 
