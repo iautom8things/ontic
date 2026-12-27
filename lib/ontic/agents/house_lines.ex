@@ -17,7 +17,9 @@ defmodule Ontic.Agents.HouseLines do
   grants a tool whose rows carry a `path` (`projects.list`, `status.threads`,
   `status.sessions`, `status.agents`, `status.project`) is told to write a
   project as its bold slug or link it, or anything else, with its path, so
-  the thread draws it as a link (ontic.web.threads.req.entity_links). One that
+  the thread draws it as a link (ontic.web.threads.req.entity_links). Every
+  session that may write is told to `recall` and `remember` (`memory?: false`
+  leaves the line out). One that
   grants `watches.create` is told to wait with a watch, never a shell loop,
   one that grants `pr.watch` to let Ontic watch its
   PR rather than poll GitHub, and one that grants `workers.start` to ask
@@ -80,6 +82,8 @@ defmodule Ontic.Agents.HouseLines do
   @decisions "To request an owner decision, call `decisions_ask` with clear options and your recommendation instead of burying questions in prose."
 
   @commitments "Record promised follow-ups with `commitments_track` and close them with `commitments_resolve` when finished."
+
+  @memory "Ontic keeps a memory of decisions, rules and traps. Call `recall` with a question before you decide something, assume it or ask for it. When a decision is taken, or you learn a lasting rule or a trap, call `remember` with one sentence that can be read alone, and why. Do not remember ticket states, pull requests, test runs or merges."
 
   @routines "For recurring sweeps longer than 7 days, call `routines_propose`. If a script can do the checking, call `routines_propose_command`: it uses no tokens until there is something to say."
 
@@ -192,6 +196,7 @@ defmodule Ontic.Agents.HouseLines do
         [
           Ontic.Tools.grants?(grants, "watches.create") && @watches,
           Ontic.Tools.grants?(grants, "pr.watch") && @pr,
+          Keyword.get(opts, :memory?, true) && @memory,
           Ontic.Tools.grants?(grants, "decisions.ask") && @decisions,
           Ontic.Tools.grants?(grants, "commitments.track") && @commitments,
           Ontic.Tools.grants?(grants, "routines.propose") && @routines,

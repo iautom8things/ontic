@@ -66,8 +66,10 @@ defmodule Ontic.Agents.HouseLinesTest do
     refute without_workers =~ "Prefer `workers_start` as the primary path"
 
     thread_shared = HouseLines.text(["thread.*", "shared.*"])
-    assert [handoff, prov] = thread_shared |> String.split("\n") |> Enum.take(-2)
+    assert [handoff, memory, prov] = thread_shared |> String.split("\n") |> Enum.take(-3)
     assert handoff =~ "`shared_write`"
+    assert memory =~ "`recall`" and memory =~ "`remember`"
+    refute HouseLines.text(["thread.*"], memory?: false) =~ "`remember`"
     assert prov == "- " <> HouseLines.provenance()
 
     with_caps =

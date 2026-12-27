@@ -20,7 +20,7 @@ defmodule Ontic.Evals.ToolSet do
     ontology.search ontology.facts ontology.get ontology.explain ontology.neighbors
     status.agents status.project status.sessions status.since status.waiting status.workers
     bw.list bw.show bw.history archive.search archive.read_chunk conversations.read sources.read
-    look.tokens watches.list pr.status
+    look.tokens watches.list pr.status recall
   )
 
   @doc "The read tools an eval session may be granted."

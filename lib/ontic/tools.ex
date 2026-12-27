@@ -7,7 +7,9 @@ defmodule Ontic.Tools do
   grants, so the list is a function of the definition alone: the same
   names, descriptions and input schemas on Claude, Codex, Antigravity and
   Grok. A grant names a tool (`ontology.search`) or a whole family
-  (`ontology.*`), and `look.tokens` is listed for every agent.
+  (`ontology.*`), and `look.tokens`,
+  `remember` and `recall` are listed for every agent. A session that may write
+  nothing has no `remember`.
 
   Agents see each tool by its wire name (`wire_name/1`): the dotted name
   with its dot made an underscore, `ontology_search`. Antigravity refuses
@@ -31,7 +33,7 @@ defmodule Ontic.Tools do
       changes this call wrote (`Ontic.Ledger.collect/1`), so parallel
       calls in one turn never mix their notices.
 
-  Families: ontology, status, projects and agents, look, bw, conversations,
+  Families: memory, ontology, status, projects and agents, look, bw, conversations,
   outbox, archive, candidates, sources, workers, watches, pr, helpers, flows,
   messages, logs, thread and media.
   """
@@ -56,6 +58,7 @@ defmodule Ontic.Tools do
               {:ok, map()} | {:error, String.t() | map()}
 
   @families [
+    Ontic.Tools.Memory,
     Ontic.Tools.Ontology,
     Ontic.Tools.Status,
     Ontic.Tools.Projects,
@@ -83,7 +86,10 @@ defmodule Ontic.Tools do
     Ontic.Tools.Flows
   ]
 
-  @always ["look.tokens"]
+  @always ["look.tokens", "remember", "recall"]
+
+  # Sessions that may write nothing, or only candidates.
+  @no_remember [:eval, :side_chat, :extractor]
 
   # A tool granted with another: media.generate_image shows its image the
   # way thread.show_image does, so whatever may show images may make them;
@@ -113,6 +119,7 @@ defmodule Ontic.Tools do
 
   # Each family named once, so a reader (and the spec gate) can follow the
   # registry to the code it runs.
+  defp specs(Ontic.Tools.Memory), do: Ontic.Tools.Memory.tools()
   defp specs(Ontic.Tools.Ontology), do: Ontic.Tools.Ontology.tools()
   defp specs(Ontic.Tools.Status), do: Ontic.Tools.Status.tools()
   defp specs(Ontic.Tools.Projects), do: Ontic.Tools.Projects.tools()
@@ -140,6 +147,7 @@ defmodule Ontic.Tools do
   defp specs(Ontic.Tools.Flows), do: Ontic.Tools.Flows.tools()
   defp specs(extra), do: extra.tools()
 
+  defp run(Ontic.Tools.Memory, name, args, ctx), do: Ontic.Tools.Memory.call(name, args, ctx)
   defp run(Ontic.Tools.Ontology, name, args, ctx), do: Ontic.Tools.Ontology.call(name, args, ctx)
   defp run(Ontic.Tools.Status, name, args, ctx), do: Ontic.Tools.Status.call(name, args, ctx)
   defp run(Ontic.Tools.Projects, name, args, ctx), do: Ontic.Tools.Projects.call(name, args, ctx)
@@ -222,7 +230,13 @@ defmodule Ontic.Tools do
 
   def list(%Version{} = version), do: version |> granted() |> wire()
 
-  defp context_granted(%Context{} = ctx), do: granted(ctx.version)
+  defp context_granted(%Context{} = ctx) do
+    ctx.version |> granted() |> Enum.reject(&barred?(&1.name, ctx.session.kind))
+  end
+
+  defp barred?("remember", kind), do: kind in @no_remember
+  defp barred?("recall", kind), do: kind == :extractor
+  defp barred?(_name, _kind), do: false
 
   defp pilot_lead?(ctx) do
     ctx.session.kind == :chat and Ontic.Threads.PMPilot.enabled?(ctx.session.project_id) and

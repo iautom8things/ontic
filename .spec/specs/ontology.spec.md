@@ -19,6 +19,7 @@ surface:
   - lib/ontic/scribe/proposal.ex
   - lib/ontic/jobs/scribe.ex
   - lib/ontic/ontology.ex
+  - lib/ontic/memory.ex
   - lib/ontic/ontology/node.ex
   - lib/ontic/ontology/fact_source.ex
   - lib/ontic/ontology/impact.ex
@@ -487,6 +488,32 @@ decisions:
     same object (by object_key) and answer {:error, :retracted}, unless a
     source they cite was observed after the retraction.
     Ontic.Ontology.retracted?/4 answers the same question.
+- id: ontic.ontology.req.remember
+  priority: must
+  statement: >-
+    Ontic.Ontology.remember/2 keeps one sentence in one change: a decision as the
+    agreement of a decision node named by its first 100 characters, or by all of
+    it when that name is taken, and a rule, a trap or a plain note as a note on
+    the project's node, or without a project on one shared note. A rule and a trap
+    carry it as the role qualifier and the reason as the note. The owner's
+    sentence is confirmed, and an equal one an agent wrote becomes confirmed. An
+    agent's decision is advisory, with the role delegated. A sentence may replace
+    standing facts of any kind, which read superseded by it. An agent never
+    replaces a fact the owner wrote, confirmed or corrected, nor one that waits
+    for the owner's answer. One Undo brings back what was replaced. The answer to
+    a decision card is kept with its question, unless the two are too long or
+    hold a secret, and then the answer is kept alone.
+- id: ontic.ontology.req.recall
+  priority: must
+  statement: >-
+    Ontic.Memory.recall/2 answers a question with standing sentences the reader
+    may see, best first: those of a project and those kept without one, or all of
+    them. A word counts by how rare it is, more in the sentence than in a source
+    or as a near spelling, and what the owner said or was kept on purpose comes
+    before the rest. Each line reads alone and names its kind, reason, author,
+    day, origin and ref. An answer from a card kept before answers held their
+    question is read with it. Facts that were put away, replaced or taken back
+    are left out.
 - id: ontic.ontology.req.put_away
   priority: must
   statement: >-
@@ -1474,6 +1501,8 @@ decisions:
     - ontic.ontology.req.merge_facts
     - ontic.ontology.req.retract
     - ontic.ontology.req.retraction_memory
+    - ontic.ontology.req.remember
+    - ontic.ontology.req.recall
     - ontic.ontology.req.put_away
     - ontic.ontology.req.put_away_stays_away
     - ontic.ontology.req.end_reason_recorded

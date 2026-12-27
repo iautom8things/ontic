@@ -628,6 +628,194 @@ defmodule Ontic.Ontology do
 
   def capture_agreement(_, _, _, _, _, _), do: {:error, :invalid_agreement}
 
+  @doc """
+  Writes one sentence a person or an agent wants kept (ontic.ontology.req.remember):
+  a `decision` as the agreement of its own decision node, a `rule`, a `trap` or
+  a plain `note` as a note on the project, or on the shared `Everywhere` note
+  without one. `attrs` takes `:text`, `:type`, `:why`, `:project`, `:domain`
+  (used without a project), `:sources` and `:replaces`, the standing facts the
+  sentence takes the place of.
+
+  The owner's sentence is confirmed. An equal standing one gains the source, and
+  the owner's word confirms it. An agent never ends what the owner wrote or
+  confirmed (`{:error, {:owners_words, fact}}`), nor a fact that waits for their
+  answer (`{:error, {:waits, fact}}`). All of it is one change, so one `undo/2`.
+  """
+  @spec remember(actor(), map()) :: {:ok, map()} | {:error, term()}
+  def remember(actor, %{text: text, type: type} = attrs) do
+    project = attrs[:project]
+    replaces = attrs[:replaces] || []
+    sources = (attrs[:sources] || []) ++ turn_source(actor, nil)
+
+    with {:ok, qualifiers} <- Qualifiers.cast(sentence_qualifiers(actor, type, attrs[:why])),
+         :ok <- screen_agreement([text, qualifiers["note"] || "none", Jason.encode!(sources)]),
+         :ok <- may_replace(actor, replaces) do
+      transact(actor, "Remembered: #{String.slice(text, 0, 120)}", fn change ->
+        lock_owner!(project && project.id)
+
+        with {:ok, node, predicate} <- sentence_slot(actor, type, text, project, attrs[:domain]),
+             lock_fact_slot!(node.id, predicate),
+             :ok <- not_retracted_by_owner(actor, node.id, predicate, text, sources),
+             :ok <- may_replace(actor, Enum.map(replaces, &Repo.get!(Fact, &1.id))) do
+          write = fn ->
+            write_sentence!(actor, change, node, predicate, replaces, %{
+              text: text,
+              qualifiers: qualifiers,
+              project_id: project && project.id,
+              sources: sources
+            })
+          end
+
+          if project &&
+               Enum.any?([predicate | Enum.map(replaces, & &1.predicate)], &(&1 == "agreement")),
+             do: Ontic.Ontology.Impact.changing(project.id, change.id, write),
+             else: write.()
+        end
+      end)
+    end
+  end
+
+  # Where a sentence without a project is kept.
+  @everywhere "Everywhere"
+
+  defp sentence_qualifiers(actor, "decision", why),
+    do: %{"role" => if(owner?(actor), do: "owner", else: "delegated"), "note" => why}
+
+  defp sentence_qualifiers(_actor, "note", why), do: %{"note" => why}
+  defp sentence_qualifiers(_actor, type, why), do: %{"role" => type, "note" => why}
+
+  # A decision is named by its sentence, cut short unless another decision
+  # already has the short name.
+  defp sentence_slot(actor, "decision", text, project, domain) do
+    named = fn name ->
+      insert_locked_node!(
+        %{
+          kind_key: "decision",
+          project_id: project && project.id,
+          name: name,
+          domain: (project && project.domain) || domain
+        },
+        project && project.id
+      )
+    end
+
+    key = object_key({:value, text})
+
+    free? = fn node ->
+      Enum.all?(standing_facts(node.id, "agreement"), &(&1.object_key == key))
+    end
+
+    short = named.(String.slice(text, 0, 100))
+    node = if free?.(short), do: short, else: named.(text)
+
+    cond do
+      node.project_id != (project && project.id) -> {:error, :decision_changed}
+      free?.(node) or owner?(actor) -> {:ok, node, "agreement"}
+      true -> {:error, {:decided, hd(standing_facts(node.id, "agreement"))}}
+    end
+  end
+
+  defp sentence_slot(_actor, _type, _text, %{node_id: id}, _domain) when is_binary(id),
+    do: {:ok, Repo.get!(Node, id), "note"}
+
+  defp sentence_slot(_actor, _type, _text, project, domain) do
+    node =
+      insert_locked_node!(%{
+        kind_key: "note",
+        project_id: project && project.id,
+        name: @everywhere,
+        domain: (project && project.domain) || domain
+      })
+
+    {:ok, node, "note"}
+  end
+
+  defp not_retracted_by_owner(actor, node_id, predicate, text, sources) do
+    if owner?(actor),
+      do: :ok,
+      else: not_retracted(node_id, predicate, object_key({:value, text}), sources)
+  end
+
+  defp write_sentence!(actor, change, node, predicate, replaces, sentence) do
+    at = now()
+    key = object_key({:value, sentence.text})
+    standing = standing_facts(node.id, predicate)
+    equal = Enum.find(standing, &(&1.object_key == key))
+
+    # Only the owner reaches a decision that already says something else.
+    ended = if predicate == "agreement", do: standing -- List.wrap(equal), else: []
+
+    ended =
+      (ended ++ Enum.map(replaces, &Repo.get!(Fact, &1.id)))
+      |> Enum.uniq_by(& &1.id)
+      |> Enum.reject(&(equal != nil and &1.id == equal.id))
+      |> Enum.map(&end_agreement(&1, at))
+
+    fact =
+      cond do
+        equal == nil ->
+          insert_fact!(%{
+            subject_id: node.id,
+            predicate: predicate,
+            object: {:value, sentence.text},
+            project_id: sentence.project_id,
+            qualifiers: sentence.qualifiers,
+            valid_from: at,
+            status: :current,
+            review: if(owner?(actor), do: :confirmed, else: :unreviewed)
+          })
+
+        owner?(actor) and not protected?(equal) ->
+          equal |> Ecto.Changeset.change(review: :confirmed) |> Repo.update!()
+
+        true ->
+          equal
+      end
+
+    Enum.each(ended, &link_successor(&1, fact))
+    cite!(fact, sentence.sources)
+
+    for old <- Enum.uniq_by(ended, &{&1.subject_id, &1.predicate}),
+        do: settle_conflicts!(actor, change, old.subject_id, old.predicate)
+
+    {:ok,
+     %{
+       fact: Repo.get!(Fact, fact.id),
+       replaced: ended,
+       outcome: if(equal, do: :merged, else: :created),
+       change_id:
+         if(equal != nil and equal.review == fact.review and ended == [],
+           do: nil,
+           else: change.id
+         )
+     }}
+  end
+
+  defp may_replace(actor, facts) do
+    Enum.find_value(facts, :ok, fn fact ->
+      cond do
+        not Fact.standing?(fact) -> {:error, :not_standing}
+        owner?(actor) -> nil
+        fact.status == :conflict or fact.agent_changed -> {:error, {:waits, fact}}
+        owners_words?(fact) -> {:error, {:owners_words, fact}}
+        true -> nil
+      end
+    end)
+  end
+
+  @doc "Whether the owner wrote or confirmed a fact, so no agent may end it by itself."
+  @spec owners_words?(Fact.t()) :: boolean()
+  def owners_words?(%Fact{} = fact) do
+    protected?(fact) or fact.qualifiers["role"] == "owner" or
+      Repo.exists?(
+        from r in "change_rows",
+          join: c in Ledger.Change,
+          on: c.id == r.change_id,
+          where: r.table_name == "facts" and r.op == "INSERT" and r.row_id == ^fact.id,
+          where: c.actor_kind in ^Ontic.Compat.LegacyOwner.spellings("owner")
+      )
+  end
+
   @doc false
   # Writes a confirmed decision node + agreement fact inside an existing owner
   # Ledger.transact change (used by `Ontic.Ontology.DecisionAsk` so answering a

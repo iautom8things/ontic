@@ -202,7 +202,14 @@ defmodule OnticWeb.Agent.McpTest do
     b = agent |> session!() |> bearer!()
 
     assert Enum.sort(tool_names(b)) ==
-             ["look.tokens", "ontology.get", "ontology.search", "status.waiting"]
+             [
+               "look.tokens",
+               "ontology.get",
+               "ontology.search",
+               "recall",
+               "remember",
+               "status.waiting"
+             ]
 
     log = Ontic.TestTmp.dir!("ungranted-bw") |> Path.join("bw.log")
     put_env(Ontic.Bw.CLI, env: [{"PATH", fake_bin()}, {"FAKE_BW_LOG", log}])

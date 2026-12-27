@@ -68,7 +68,8 @@ defmodule Ontic.Holds.DecisionAskAndRoutineTest do
     assert node.project_id == project.id
     assert fact.predicate == "agreement"
     assert fact.review == :confirmed
-    assert fact.value == "TTL 15m"
+    # The answer says nothing without its question.
+    assert fact.value =~ ~r/^Should Cedar use .*\? TTL 15m$/
     assert Pending.open_for(:hold, "hold_id", hold.id) == []
     assert {:error, :decided} = Holds.answer_decision(hold.id, "LRU 10k")
 
