@@ -35,6 +35,13 @@ defmodule Ontic.Agents.HouseLinesTest do
   end
 
   @tag spec: "ontic.tools.house_lines"
+  test "Ontic's timers and helpers come first, and a program's own stay allowed" do
+    text = HouseLines.text(["watches.*", "helpers.*"])
+    assert text =~ "prefer them to your program's own unless you have a good reason not to."
+    refute HouseLines.text(["watches.*"]) =~ "prefer them to your program's own"
+  end
+
+  @tag spec: "ontic.tools.house_lines"
   test "workers.start, capability lines, and live autonomy summary order before provenance without typing/make-gates bloat" do
     workers = HouseLines.text(["workers.start"])
 

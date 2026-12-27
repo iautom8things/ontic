@@ -27,10 +27,9 @@ defmodule Ontic.Runtime.Gate do
       artifacts and reaches no one else): allow, so they follow the agent's
       permission. A delete there is held as `:remote_delete`.
     * A harness schedule (Claude's `CronCreate` and `ScheduleWakeup`,
-      Antigravity's `schedule`, Grok's `scheduler_create`): deny, pointing
-      to `watches.create` (ontic.runtime.floor.schedulers_denied). A
-      harness schedule keeps an idle process alive and dies with it; a
-      watch wakes the session from Ontic.
+      Antigravity's `schedule`, Grok's `scheduler_create`): allow
+      (ontic.runtime.floor.own_schedules_run). The agent reads that it
+      ends with the session, and that `watches.create` does not.
     * File writes and edits (Write, Edit, MultiEdit, NotebookEdit) and reads:
       allow. The floor never gates them (the owner, 2026-12-04).
     * `:delete`: a local delete (`rm`, `rmdir`, `unlink`, `find -delete`,
@@ -97,7 +96,6 @@ defmodule Ontic.Runtime.Gate do
   @sql_delete ~r/\b(delete|truncate|drop)\b/i
   @outbox "Use outbox.draft so your draft survives and lists its cited facts."
   @schedulers ~w(CronCreate ScheduleWakeup schedule scheduler_create)
-  @use_watches "Ontic does not keep harness schedules. Call watches_create to be woken later, once or on an interval."
   @schedule_hint "This schedule ends with the session. watches_create wakes you later even after it ended, once or on an interval."
 
   @type class ::
@@ -174,9 +172,6 @@ defmodule Ontic.Runtime.Gate do
 
       run_free?(context) ->
         run_free_shell(call, context)
-
-      call.server == nil and call.tool in @schedulers ->
-        {:deny, @use_watches}
 
       call.server != nil ->
         mcp(call, context)

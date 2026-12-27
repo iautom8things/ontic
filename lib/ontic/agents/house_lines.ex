@@ -21,6 +21,7 @@ defmodule Ontic.Agents.HouseLines do
   session that may write is told to `recall` and `remember` (`memory?: false`
   leaves the line out). One that
   grants `watches.create` is told to wait with a watch, never a shell loop,
+  and with `helpers.ask` too to prefer both to its program's own,
   one that grants `pr.watch` to let Ontic watch its
   PR rather than poll GitHub, and one that grants `workers.start` to ask
   for worker updates with `notify: true` rather than poll, fall back to a
@@ -68,6 +69,8 @@ defmodule Ontic.Agents.HouseLines do
       "To show #{Ontic.Identity.display_name()} a chart, or an interactive HTML widget, layout or component preview, call `thread_show_part`; draw a PNG only when they ask for an image file. Set screenshot on a widget to see your own render and refine it, and draft to check it before they see it."
 
   @watches "To check back on something later, call `watches_create`: a timer runs once, an interval repeats, and each run wakes you even after your session went idle. Never wait in a shell loop."
+
+  @own_first "Ontic's own timers and helpers survive a restart and work with every program, so prefer them to your program's own unless you have a good reason not to."
 
   @pr "Ontic watches a PR you open with `gh pr create`, and `pr_watch` adds one, and wakes you when its checks fail, a reviewer requests changes or it conflicts with its base. Never poll a PR's checks or reviews with gh in a loop or a watch; `pr_status` reads what Ontic last saw."
 
@@ -195,6 +198,7 @@ defmodule Ontic.Agents.HouseLines do
       Enum.filter(
         [
           Ontic.Tools.grants?(grants, "watches.create") && @watches,
+          Ontic.Tools.grants?(grants, "watches.create") && helpers? && @own_first,
           Ontic.Tools.grants?(grants, "pr.watch") && @pr,
           Keyword.get(opts, :memory?, true) && @memory,
           Ontic.Tools.grants?(grants, "decisions.ask") && @decisions,
