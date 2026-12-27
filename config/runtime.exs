@@ -219,17 +219,6 @@ if config_env() == :prod do
       |> Map.reject(fn {_k, v} -> v in [nil, ""] end)
 
     config :ontic, :github_accounts, starter_github
-
-    roots =
-      case System.get_env("ONTIC_REPOS_ROOTS") do
-        nil -> []
-        paths -> String.split(paths, ":", trim: true)
-      end
-
-    config :ontic, Ontic.Repos,
-      roots: roots,
-      domain_rules: [],
-      work_owners: []
   else
     # The account the owner saved in Settings wins over these (Ontic.GithubAccounts).
     [work_github, personal_github] =
@@ -251,17 +240,19 @@ if config_env() == :prod do
       |> Map.reject(fn {_k, v} -> v in [nil, ""] end)
 
     config :ontic, :github_accounts, github_accounts
-
-    defaults = Ontic.Compat.HostDefaults.repos(home)
-
-    roots =
-      case System.get_env("ONTIC_REPOS_ROOTS") do
-        nil -> defaults[:roots]
-        paths -> String.split(paths, ":", trim: true)
-      end
-
-    config :ontic, Ontic.Repos, Keyword.replace!(defaults, :roots, roots)
   end
+
+  # Which folders hold repos, and which of them are work. Both are empty without
+  # a host.json, on every kind of install.
+  repos = Ontic.Compat.HostDefaults.repos(home)
+
+  repo_roots =
+    case System.get_env("ONTIC_REPOS_ROOTS") do
+      nil -> repos[:roots]
+      paths -> String.split(paths, ":", trim: true)
+    end
+
+  config :ontic, Ontic.Repos, Keyword.replace!(repos, :roots, repo_roots)
 
   # Secrets come from files in ~/.config/ontic (mode 600), never from an op
   # command, so a reboot needs no Touch ID (ontic.access.req.secrets_at_rest).

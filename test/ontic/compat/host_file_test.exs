@@ -64,7 +64,13 @@ defmodule Ontic.Compat.HostFileTest do
         vault_folder: "elm-notes",
         terminal_runners: ["hc", "elmrun"],
         prompt_examples: %{"project" => "a body of work, such as Elm."},
-        repos: %{roots: ["src"], domain_rules: [%{path: "src/elm", domain: "work"}]},
+        repos: %{
+          roots: ["src", "/data/src"],
+          domain_rules: [
+            %{path: "src/elm", domain: "work"},
+            %{path: "/data/src/elm", domain: "work"}
+          ]
+        },
         work_owners: ["elm-co"]
       })
     )
@@ -90,8 +96,8 @@ defmodule Ontic.Compat.HostFileTest do
            }
 
     assert HostDefaults.repos("/home/me") == [
-             roots: ["/home/me/src"],
-             domain_rules: [{"/home/me/src/elm", :work}],
+             roots: ["/home/me/src", "/data/src"],
+             domain_rules: [{"/home/me/src/elm", :work}, {"/data/src/elm", :work}],
              work_owners: ["elm-co"]
            ]
 

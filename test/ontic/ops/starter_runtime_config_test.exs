@@ -87,6 +87,45 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
              "host.json is not valid JSON. Ontic runs on the last copy"
   end
 
+  @tag spec: "ontic.platform.host_file"
+  test "a starter takes its repo folders and work rules from its host.json" do
+    home = Ontic.TestTmp.dir!("starter-host-file") |> write_starter_home!()
+
+    File.write!(
+      Path.join(home, ".config/ontic/host.json"),
+      Jason.encode!(%{
+        repos: %{
+          roots: ["src", "/data/src"],
+          domain_rules: [%{path: "/data/src/birch", domain: "work"}]
+        },
+        work_owners: ["northwind"]
+      })
+    )
+
+    Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
+    repos = read_prod_runtime(home)[Ontic.Repos]
+
+    assert repos == [
+             roots: [Path.join(home, "src"), "/data/src"],
+             domain_rules: [{"/data/src/birch", :work}],
+             work_owners: ["northwind"]
+           ]
+
+    Ontic.TestEnv.put(Ontic.Repos, repos)
+
+    for {path, owner, domain} <- [
+          {"/data/src/birch", nil, :work},
+          {"/data/src/birch/api", "northwind", :work},
+          {"/data/src/birch/toy", "robin", :personal},
+          {"/data/src/toy", "northwind", :personal}
+        ] do
+      assert {^domain, _why} = Ontic.Repos.Domain.classify(path, owner, [])
+    end
+
+    named = read_prod_runtime(home, repos_roots: "/tmp/projects")[Ontic.Repos]
+    assert named == Keyword.replace!(repos, :roots, ["/tmp/projects"])
+  end
+
   @tag spec: "ontic.platform.instance_config"
   @tag spec: "ontic.ontology.req.starter_vocabulary_phase"
   test "starter runtime keeps private config empty, gates launcher setup on local DB, and preserves home config" do
