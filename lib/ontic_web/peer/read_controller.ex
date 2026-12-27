@@ -1018,18 +1018,18 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   def project(conn, %{"slug" => slug}) do
-    case Projects.get_by_slug(slug, as: :owner) do
-      nil ->
-        not_found(conn, "no project #{slug}")
-
-      project ->
-        json(conn, %{
-          "slug" => project.slug,
-          "name" => project.name,
-          "kind" => project.kind,
-          "domain" => project.domain,
-          "workers" => project.id |> Workers.list() |> workers_json() |> newest_first()
-        })
+    with %{} = project <- Projects.get_by_slug(slug, as: :owner),
+         true <- project.domain in conn.assigns.peer_domains do
+      json(conn, %{
+        "slug" => project.slug,
+        "name" => project.name,
+        "kind" => project.kind,
+        "domain" => project.domain,
+        "workers" => project.id |> Workers.list() |> workers_json() |> newest_first()
+      })
+    else
+      # A project of a domain the key does not serve reads as one that is not here.
+      _missing_or_outside -> not_found(conn, "no project #{slug}")
     end
   end
 
