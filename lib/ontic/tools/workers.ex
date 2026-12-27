@@ -489,9 +489,11 @@ defmodule Ontic.Tools.Workers do
 
     result =
       with {:ok, params} <- crossing(ctx, peer, key_domain, params, tool) do
+        params = if tool == "workers.start", do: team(params, ctx, key_domain), else: params
+
         if tool in ["workers.start", "workers.stop"],
-          do: AgentRpc.ask(peer, key_domain, method, path, params, sender(ctx)),
-          else: AgentRpc.request(peer, key_domain, method, path, params, sender(ctx))
+          do: AgentRpc.ask(peer, key_domain, method, path, params, sender(ctx, key_domain)),
+          else: AgentRpc.request(peer, key_domain, method, path, params, sender(ctx, key_domain))
       end
 
     case result do
@@ -504,6 +506,14 @@ defmodule Ontic.Tools.Workers do
 
       result ->
         result
+    end
+  end
+
+  # That machine does not know the caller's workers here (ontic.workers.team).
+  defp team(params, ctx, domain) do
+    case Workers.Team.names_for(ctx.session, domain) do
+      [] -> params
+      names -> Map.put(params, "team", names)
     end
   end
 
@@ -526,6 +536,13 @@ defmodule Ontic.Tools.Workers do
   defp with_background(params, _peer, _domain), do: params
 
   defp domain(ctx), do: if(Context.work?(ctx), do: :work, else: :personal)
+
+  # What goes under a work key names no personal agent.
+  defp sender(ctx, key_domain) do
+    if key_domain == :work and domain(ctx) == :personal,
+      do: %{sender(ctx) | agent: "agent"},
+      else: sender(ctx)
+  end
 
   defp sender(ctx), do: %{agent: ctx.agent.slug || ctx.agent.id, session_id: ctx.session.id}
 

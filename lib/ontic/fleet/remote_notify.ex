@@ -32,7 +32,7 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   require Logger
 
-  alias Ontic.Fleet.AgentRpc
+  alias Ontic.Fleet.{AgentRpc, Outbox}
   alias Ontic.Holds.Notify
   alias Ontic.Repo
   alias Ontic.Sessions.Session
@@ -807,6 +807,14 @@ defmodule Ontic.Fleet.RemoteNotify do
         Repo.update_all(from(w in __MODULE__, where: w.id == ^watch.id),
           set: [stop_asked_at: DateTime.utc_now()]
         )
+
+        # What this chat wrote before would start the worker again after the stop.
+        from(o in Outbox,
+          where: o.target_instance == ^peer and o.target_ref == ^ref and o.status == :queued,
+          where: o.sender_session_id == ^session.id
+        )
+        |> Repo.all()
+        |> Enum.each(&Outbox.failed!(&1, "You stopped #{ref} before this went."))
 
         mark_active()
         true

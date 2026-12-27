@@ -54,6 +54,7 @@ defmodule Ontic.Messages do
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Tools.Context
+  alias Ontic.Workers.Mail
 
   @personal_project "a personal project"
   @loop_threshold 25
@@ -175,8 +176,11 @@ defmodule Ontic.Messages do
 
       case result do
         {:ok, answer} ->
-          crossed(caller.session, Repo.get(Session, answer.to.session), via)
-          check_loop(caller, answer.to)
+          if id = answer.to.session do
+            crossed(caller.session, Repo.get(Session, id), via)
+            check_loop(caller, answer.to)
+          end
+
           {:ok, answer}
 
         error ->
@@ -259,6 +263,9 @@ defmodule Ontic.Messages do
     personal_id(row.project_id) || thread_project(row.thread_id)
   end
 
+  def personal_project({at, worker}) when at in [:waits, :stopped],
+    do: personal_id(worker.project_id)
+
   def personal_project({:start, agent, nil}), do: personal_id(agent.project_id)
   def personal_project({:start, _, thread_id}), do: thread_project(thread_id)
 
@@ -279,6 +286,9 @@ defmodule Ontic.Messages do
   end
 
   defp target_domain(%Session{} = session), do: session_domain(session)
+
+  defp target_domain({at, worker}) when at in [:waits, :stopped],
+    do: worker_domain(worker) || :work
 
   defp target_domain({:start, agent, nil}) do
     version = Agents.current_version(agent)
@@ -306,6 +316,7 @@ defmodule Ontic.Messages do
   defp target_id({:start, _agent, _thread_id}), do: nil
 
   defp target_agent(%Session{agent_id: id}), do: id
+  defp target_agent({at, _worker}) when at in [:waits, :stopped], do: nil
   defp target_agent({:start, %Agent{id: id}, _thread_id}), do: id
 
   defp sender_name(%Session{kind: :worker, ticket_ref: ref}) when is_binary(ref),
@@ -316,6 +327,9 @@ defmodule Ontic.Messages do
 
   defp target_names(%Session{kind: :chat, thread_id: id, agent_id: agent_id}, domain),
     do: chat_names(id, agent_name(agent_id), domain)
+
+  defp target_names({at, %{ticket_ref: ref}}, _domain) when at in [:waits, :stopped],
+    do: %{owner: ref, sender: ref}
 
   defp target_names({:start, %Agent{name: name}, id}, domain), do: chat_names(id, name, domain)
 
@@ -344,20 +358,56 @@ defmodule Ontic.Messages do
     end
   end
 
-  @doc "Replies to the session that sent the message that started this turn."
-  def reply(caller, text) do
-    case Runtime.info(caller.session.id) do
-      %{current_turn: %{sender_session_id: id, sender_instance: instance}}
-      when is_binary(id) and is_binary(instance) ->
-        send_remote(caller, instance, id, text, "messages.reply")
+  # What an agent writes to another one. A notice of Ontic's has a session too, and
+  # nobody there asked anything.
+  @asks ["messages.send", "messages.reply", "workers.message", "thread.open"]
 
-      %{current_turn: %{sender_session_id: id}} when is_binary(id) ->
-        send(caller, id, text, "messages.reply")
+  @doc """
+  Answers the agent whose message this turn read: the one that started the turn or
+  one that wrote while it ran. When several did, `to` names one of them, by the name
+  its message carries.
+  """
+  @spec reply(Context.t(), String.t(), String.t() | nil) :: {:ok, map()} | {:error, String.t()}
+  def reply(caller, text, to \\ nil) do
+    senders =
+      case Runtime.info(caller.session.id) do
+        %{current_turn: %{} = turn} -> askers(turn, caller.session.id)
+        _no_turn -> []
+      end
 
-      _ ->
+    case {senders, to && Enum.find(senders, &(sender_address(&1) == to))} do
+      {[], _none} ->
         {:error, "This turn did not come from an agent. Use messages_send with a name."}
+
+      {[sender], nil} when to == nil ->
+        reply_to(caller, sender, text)
+
+      {_senders, %{} = sender} ->
+        reply_to(caller, sender, text)
+
+      {senders, nil} ->
+        names = Enum.map_join(senders, ", ", &"#{sender_address(&1)} (#{&1.name || "an agent"})")
+        {:error, "Name who your reply is for in `to`. This turn read messages from #{names}."}
     end
   end
+
+  defp askers(turn, own) do
+    read = Map.get(turn, :senders, [])
+
+    case Enum.filter(read, &(&1.via in @asks and &1.session_id != own)) do
+      [] -> Enum.take(read, 1)
+      asked -> Enum.uniq_by(asked, &{&1.instance, &1.session_id})
+    end
+  end
+
+  defp sender_address(%{instance: nil, session_id: id}), do: id
+  defp sender_address(%{instance: instance, session_id: id}), do: "#{instance}/#{id}"
+
+  defp reply_to(caller, %{instance: nil, session_id: id}, text),
+    do: send(caller, id, text, "messages.reply")
+
+  defp reply_to(caller, %{instance: instance, session_id: id}, text),
+    do: send_remote(caller, instance, id, text, "messages.reply")
 
   ## Other machines (ontic.tools.remote_messages)
 
@@ -649,6 +699,9 @@ defmodule Ontic.Messages do
   end
 
   # Its repo or project is personal, whatever login it ran on.
+  defp personal_worker?({at, worker}) when at in [:waits, :stopped],
+    do: worker_domain(worker) == :personal
+
   defp personal_worker?(%Session{kind: :worker, ticket_ref: ref}) when is_binary(ref) do
     worker = Workers.get(ref)
     worker != nil and worker_domain(worker) == :personal
@@ -677,7 +730,8 @@ defmodule Ontic.Messages do
         }
 
       nil ->
-        nil
+        if Mail.kept?(instance, message_id),
+          do: %{session_id: nil, target_name: nil, delivery: "duplicate"}
     end
   end
 
@@ -843,6 +897,8 @@ defmodule Ontic.Messages do
     case session_id(to) || thread_session(to) || worker_session(to) do
       %Session{} = row -> {:ok, row}
       {:start, _agent, _thread_id} = start -> {:ok, start}
+      {at, _worker} = target when at in [:waits, :stopped] -> {:ok, target}
+      {:error, _why} = error -> error
       nil -> agent_session(Agents.get(to) || by_name(to, titles))
     end
   end
@@ -874,8 +930,20 @@ defmodule Ontic.Messages do
           where: s.kind == :worker and s.ticket_ref == ^ref,
           order_by: [desc: s.inserted_at],
           limit: 1
-      )
+      ) || worker_without_session(Workers.get(ref))
   end
+
+  defp worker_without_session(nil), do: nil
+  defp worker_without_session(%{stopped_at: nil} = worker), do: if_starting(worker)
+  defp worker_without_session(worker), do: if_starting(worker) || {:stopped, worker}
+
+  defp if_starting(worker), do: if(Mail.starting?(worker.ticket_ref), do: {:waits, worker})
+
+  # The session of an earlier run is not the worker that is being set up.
+  defp waiting(%Session{kind: :worker, ticket_ref: ref} = row) when is_binary(ref),
+    do: (Mail.starting?(ref) && {:waits, Workers.get(ref)}) || row
+
+  defp waiting(target), do: target
 
   defp by_name(to, titles) do
     name = String.downcase(to)
@@ -946,7 +1014,16 @@ defmodule Ontic.Messages do
     end
   end
 
-  defp no_one(to),
+  defp no_one(to) do
+    with [machine, ref] when ref != "" <- String.split(to, "/", parts: 2),
+         true <- Regex.match?(@machine, machine) do
+      no_name(to) <> " This machine also has no link to a machine named #{machine}."
+    else
+      _name -> no_name(to)
+    end
+  end
+
+  defp no_name(to),
     do:
       "No visible agent, thread, or session goes by #{to}. Call status.threads to search visible threads, or ask #{Ontic.Identity.display_name()} for the thread id if it lives in the other domain."
 
@@ -994,11 +1071,41 @@ defmodule Ontic.Messages do
   defp receipt_name(session, _domain), do: agent_name(session.agent_id)
 
   defp deliver(from, requested, text, message_id, domain, caller, authorize) do
+    case waiting(requested) do
+      {:waits, worker} = target ->
+        with :ok <- authorize.(target) do
+          keep(worker, from, text, message_id, "not running yet and gets it after its brief")
+        end
+
+      # It never had a session. Who may not see it hears nothing of a stop.
+      {:stopped, %{ticket_ref: ref} = worker} = target ->
+        with :ok <- visible(ref, worker, caller), :ok <- authorize.(target), do: stopped(ref)
+
+      requested ->
+        deliver_now(from, requested, text, message_id, domain, caller, authorize)
+    end
+  end
+
+  defp keep(worker, from, text, message_id, why) do
+    ref = worker.ticket_ref
+    :ok = Mail.keep(ref, text, from, message_id)
+
+    {:ok,
+     %{
+       message_id: message_id,
+       to: %{agent: ref, session: nil},
+       delivery: "waits",
+       note: "#{ref} is #{why}."
+     }}
+  end
+
+  defp deliver_now(from, requested, text, message_id, domain, caller, authorize) do
     target = effective_target(requested)
 
     with :ok <- other_session(from.session_id, target_id(target)),
          :ok <- reachable(target, caller),
          :ok <- authorize.(target),
+         nil <- without_place(target, from, text, message_id),
          {:ok, row} <- open(target),
          {:ok, id, route} <- destination(row, authorize),
          :ok <- other_session(from.session_id, id),
@@ -1030,16 +1137,95 @@ defmodule Ontic.Messages do
     end
   end
 
+  # Waking an ended worker takes a place, as starting one does. A message never
+  # passes an earlier one that waits.
+  defp without_place(%Session{kind: :worker, ticket_ref: ref} = row, from, text, id)
+       when is_binary(ref) do
+    worker = Workers.get(ref)
+
+    cond do
+      worker == nil ->
+        nil
+
+      row.status == :ended and Mail.no_place?(ref) ->
+        keep(worker, from, text, id, "not running and gets it when a worker place is free")
+
+      Mail.waiting?(ref) ->
+        keep(
+          worker,
+          from,
+          text,
+          id,
+          "about to read an earlier message and gets this one after it"
+        )
+
+      true ->
+        nil
+    end
+  end
+
+  defp without_place(_target, _from, _text, _id), do: nil
+
+  defp stopped(ref) do
+    {:error,
+     "#{ref} was stopped, so your message does not start it again. Ask the agent that started it or the lead of its project."}
+  end
+
+  # A stop holds against other agents (ontic.workers.stop_holds). Who started the
+  # worker and the lead of its project may still wake it.
+  defp may_wake?(%{stopped_at: nil}, _caller), do: true
+
+  # Stopped before its session began. An earlier run's session is not this worker.
+  defp may_wake?(%{status: status}, _caller) when status != :started, do: false
+
+  defp may_wake?(worker, %{session: %Session{} = session}) do
+    starter = worker.started_by_session_id && Repo.get(Session, worker.started_by_session_id)
+    project = worker.project_id && Repo.get(Project, worker.project_id)
+
+    cond do
+      starter != nil and same_chat?(starter, session) -> true
+      session.kind != :chat or project == nil -> false
+      true -> project.lead_agent_id == session.agent_id
+    end
+  end
+
+  defp may_wake?(worker, %{actor: {:remote_agent, peer, _agent, id, _domain}}),
+    do: match?(%{"peer" => ^peer, "session_id" => ^id}, worker.started_by_remote)
+
+  defp same_chat?(%Session{id: id}, %Session{id: id}), do: true
+
+  # A worker that resumed has a new session.
+  defp same_chat?(%Session{kind: :worker, ticket_ref: ref}, %Session{
+         kind: :worker,
+         ticket_ref: ref
+       })
+       when is_binary(ref),
+       do: true
+
+  defp same_chat?(%Session{kind: :chat} = a, %Session{kind: :chat} = b),
+    do: chat_key(a) == chat_key(b)
+
+  defp same_chat?(_a, _b), do: false
+
   # An ended worker resumes for a message only where the caller may reach
   # it: a ticket's board in its scope, and for a worker with no board (an
   # ad-hoc brief) its project's or repo's domain, so a work session never
   # wakes a personal worker. Waking it
   # is a start, so it is cautioned as one.
   defp reachable(%Session{kind: :worker, status: :ended, ticket_ref: ref}, caller) do
+    worker = Workers.get(ref)
+
+    with :ok <- visible(ref, worker, caller),
+         do: if(worker == nil or may_wake?(worker, caller), do: :ok, else: stopped(ref))
+  end
+
+  defp reachable(_target, _caller), do: :ok
+
+  defp visible(ref, worker, caller) do
     scope = Context.read_scope(caller)
 
     ticket =
-      case Workers.get(ref) do
+      case worker do
         %{board: board} when is_binary(board) ->
           case Bw.allow_path(board, scope) do
             :ok -> {:ticket, Bw.show(caller.actor, board, ref, scope: scope, links: false)}
@@ -1066,8 +1252,6 @@ defmodule Ontic.Messages do
         :ok
     end
   end
-
-  defp reachable(_target, _caller), do: :ok
 
   # Waking an ended worker starts it, so it is cautioned as any start is. A
   # caller on another machine came with a work key, and to that key a personal

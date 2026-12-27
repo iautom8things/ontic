@@ -143,7 +143,7 @@ defmodule Ontic.Workers.RemoteCallersTest do
 
     assert eventually(fn ->
              List.last(FakeHarness.prompts(log))["text"] ==
-               "[Ontic: triage-pm on annex, sent this with workers.message. Not from Owner.]\n\nRebase on main first."
+               "[Ontic: triage-pm on annex, session annex/#{@session}, sent this with workers.message. Not from Owner.]\n\nRebase on main first."
            end)
 
     await_status(id, :idle)

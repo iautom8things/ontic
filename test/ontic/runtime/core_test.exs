@@ -1221,6 +1221,25 @@ defmodule Ontic.Runtime.Session.CoreTest do
       assert prompts(effects) == ["sys"]
     end
 
+    @tag spec: "ontic.tools.reply_to_asker"
+    test "a turn names the agents whose messages it read, and none it did not" do
+      from = &Map.merge(msg(&1, "hi", :peer), %{sender_session_id: &2, via: "messages.send"})
+      read = fn s -> Enum.map(s.turn.senders, & &1.session_id) end
+
+      {s, _effects} =
+        run(running(steers: :turn), [
+          {:message, from.("a", "one"), at(1)},
+          {:message, from.("b", "two"), at(1)}
+        ])
+
+      assert read.(s) == []
+
+      {s, _effects} =
+        run(s, [{:steer_result, "a", true, at(2)}, {:steer_result, "b", false, at(2)}])
+
+      assert read.(s) == ["one"]
+    end
+
     @tag spec: "ontic.runtime.session.req.next_step"
     test "a harness that takes a message only before a step waits for one, and none takes it never" do
       for {steers, taken} <- [step: ["a"], turn: ["a"], nil: []] do

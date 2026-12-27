@@ -78,7 +78,7 @@ defmodule OnticWeb.Peer.AgentThreadsTest do
                FakeHarness.prompts(log),
                &String.ends_with?(
                  &1["text"],
-                 "[Ontic: coordinator on annex, session #{@session}, sent this with thread.open. Not from Owner.]\n\nRead the retry module."
+                 "[Ontic: coordinator on annex, session annex/#{@session}, sent this with thread.open. Not from Owner.]\n\nRead the retry module."
                )
              )
            end)

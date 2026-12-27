@@ -50,6 +50,10 @@ defmodule Ontic.MessagesTest do
     assert {:ok, %{to: %{session: ^worker}}} = send_to(caller(pm), worker, "!hang")
     await_event(worker, {:turn_started, _})
     assert {:ok, %{to: %{session: ^pm}}} = Messages.reply(caller(worker), "Reply")
+    # Named in full it is the same one, and another name is none it read.
+    assert {:ok, %{to: %{session: ^pm}}} = Messages.reply(caller(worker), "Reply", pm)
+    assert {:error, why} = Messages.reply(caller(worker), "Reply", "annex/" <> pm)
+    assert why =~ "This turn read messages from #{pm} ("
     refute Repo.exists?(from h in Ontic.Holds.Hold, where: h.kind == :cross_domain)
 
     assert {:ok, %{to: %{agent: "Triage PM"}}} =
