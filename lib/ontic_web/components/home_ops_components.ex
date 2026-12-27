@@ -22,7 +22,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
 
   @doc """
   Home's Live Operations strip (`#home-live-ops`): Row 1 shows live counters
-  with quiet badges (or collapses to `"All quiet · N watches armed"` when
+  with quiet badges (or collapses to `"No agent runs · N watches armed"` when
   nothing is running), and Row 2 shows fleet host health pills.
   """
   attr :ops, :map, required: true
@@ -56,7 +56,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
             class="size-1.75 shrink-0 rounded-round ring-1 ring-graphite ring-inset"
           >
           </i>
-          <span class="shrink-0 whitespace-nowrap font-medium text-ink-2">All quiet</span>
+          <span class="shrink-0 whitespace-nowrap font-medium text-ink-2">No agent runs</span>
           <span aria-hidden="true" class="shrink-0">·</span>
           <.link
             id="live-ops-watches"

@@ -177,7 +177,7 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
       render_async(view)
 
       assert has_element?(view, "#home-live-ops[data-quiet=true]")
-      assert has_element?(view, "#live-ops-quiet", "All quiet")
+      assert has_element?(view, "#live-ops-quiet", "No agent runs")
       assert has_element?(view, "#live-ops-watches", "1 watch armed")
       assert has_element?(view, "#live-ops-next-wake")
       assert has_element?(view, "#live-ops-wake-countdown[data-until]")
