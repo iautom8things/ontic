@@ -349,7 +349,9 @@ decisions:
     about a minute before it is refused, on top of its own timeout. SQL sent
     with Repo.query shall be refused when it writes without `write: true`, and a
     transaction with `write: false` shall use a reader. Ecto's migrator shall
-    work on this pool, except for schema changes outside a transaction.
+    work on this pool, except for schema changes outside a transaction. The
+    readers shall map the first 256 MB of the file into memory, and the writer
+    shall not.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_locks

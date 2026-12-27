@@ -46,6 +46,20 @@ defmodule Ontic.Repo.PoolTest do
     assert {1, _} = Repo.update_all(from(t in "t", lock: "FOR UPDATE"), set: [v: 1])
   end
 
+  test "readers map the file into memory, and the writer does not" do
+    mapped = fn opts -> Repo.query!("PRAGMA mmap_size", [], opts).rows end
+    assert mapped.([]) == [[256 * 1024 * 1024]]
+    assert mapped.(write: true) == [[0]]
+
+    # A reader sees what was written after it mapped the file, and a file that shrank.
+    par(4, fn _ -> assert count() == 1 end)
+    for v <- 1..200, do: insert(v)
+    par(8, fn _ -> assert count() == 201 end)
+    Repo.query!("DELETE FROM t WHERE v > 0", [], write: true)
+    Repo.query!("VACUUM", [], write: true)
+    par(8, fn _ -> assert count() == 1 end)
+  end
+
   defp insert(v), do: Repo.insert_all("t", [%{v: v}])
   defp count, do: Repo.aggregate("t", :count)
 

@@ -34,6 +34,10 @@ defmodule Ontic.Repo.Pool do
   # So a REPLACE runs the ledger's DELETE triggers for the rows it removes.
   @writer_pragmas [recursive_triggers: 1]
 
+  # Readers see the first 256 MB of the file as memory. When the system no longer
+  # holds the file, it then reads ahead, where SQLite asks for one page at a time.
+  @reader_pragmas [query_only: 1, mmap_size: 256 * 1024 * 1024]
+
   # The queue refuses a caller that has waited for twice its target.
   @queue_target to_timeout(second: 30)
   @longest_wait 2 * @queue_target
@@ -80,7 +84,7 @@ defmodule Ontic.Repo.Pool do
       opts
       |> Keyword.delete(:journal_mode)
       |> Keyword.put(:default_transaction_mode, :deferred)
-      |> Keyword.update(:custom_pragmas, [query_only: 1], &(&1 ++ [query_only: 1]))
+      |> Keyword.update(:custom_pragmas, @reader_pragmas, &(&1 ++ @reader_pragmas))
 
     children =
       for {role, opts} <- [writer: writer, reader: reader] do
