@@ -410,6 +410,69 @@ defmodule Ontic.Agents.PresenceTest do
     end
   end
 
+  describe "how long a turn runs" do
+    @tag spec: "ontic.web.shell.req.live_fields"
+    test "a turn that goes on after restarts counts from its first start, also in a new session" do
+      ToolsHelpers.seed!()
+      [pm, other] = repo_pms!(2)
+      now = DateTime.utc_now()
+      at = &DateTime.add(now, &1, :minute)
+
+      turn = fn session, seq, from, fields ->
+        Repo.insert!(
+          struct!(
+            %Ontic.Sessions.Turn{
+              session_id: session.id,
+              seq: seq,
+              by: :owner,
+              started_at: at.(from)
+            },
+            fields
+          )
+        )
+      end
+
+      cut = &[ended_at: at.(&1), stop_reason: "host_restarted"]
+      old = ToolsHelpers.session!(pm, %{status: :running})
+      Repo.delete_all(from t in Ontic.Sessions.Turn, where: t.session_id == ^old.id)
+      turn.(old, 1, -90, ended_at: at.(-80), stop_reason: "end_turn")
+      turn.(old, 2, -40, cut.(-30))
+
+      # It goes on in its own session, is cut again, and then in a new one.
+      turn.(old, 3, -29, via: "recovery")
+      assert row!(pm.slug).since == at.(-40)
+
+      Repo.update_all(
+        from(t in Ontic.Sessions.Turn, where: t.session_id == ^old.id and t.seq == 3),
+        set: cut.(-20)
+      )
+
+      Repo.update_all(from(s in Session, where: s.id == ^old.id),
+        set: [status: :ended, end_reason: :host_restarted, ended_at: at.(-20)]
+      )
+
+      new = ToolsHelpers.session!(pm, %{status: :running})
+      Repo.delete_all(from t in Ontic.Sessions.Turn, where: t.session_id == ^new.id)
+      turn.(new, 1, -19, via: "recovery")
+      assert %{since: since, last_active_at: last} = row!(pm.slug)
+      assert since == at.(-40)
+      assert last == at.(-19)
+
+      # The next turn is a new one, and another agent's restart is its own.
+      Repo.update_all(from(t in Ontic.Sessions.Turn, where: t.session_id == ^new.id),
+        set: [ended_at: at.(-9), stop_reason: "end_turn"]
+      )
+
+      turn.(new, 2, -5, [])
+      assert row!(pm.slug).since == at.(-5)
+
+      else_where = ToolsHelpers.session!(other, %{status: :running})
+      Repo.delete_all(from t in Ontic.Sessions.Turn, where: t.session_id == ^else_where.id)
+      turn.(else_where, 1, -3, via: "recovery")
+      assert row!(other.slug).since == at.(-3)
+    end
+  end
+
   defp row!(slug), do: Enum.find(Presence.threads(Agents.list()), &(&1.slug == slug))
 
   defp end_turns!(session, at) do
