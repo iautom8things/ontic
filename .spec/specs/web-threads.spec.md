@@ -112,6 +112,9 @@ decisions:
 - id: ontic.web.threads.req.linked_commands
   priority: must
   statement: "The composer of a linked machine's thread has the slash menu and its phone button, with Ontic's own commands: /btw, /remember, and /decide in a project's thread. The commands of the agent's own session there are not listed, since the page does not read them, and a typed one goes to the agent as before. /btw asks the side chat on the thread's machine (act side_ask) and opens the same drawer: that machine's stream sends the side chat's view as a side event, and the page carries the running one. A page whose drawer is closed ignores the event, and Close ends the side chat there (side_close). /decide saves the decision in the project on that machine (act decide) and /remember keeps the sentence there (act remember), each with the same receipt, whose Undo (undo_saved) takes back only what was saved for that thread's project. See effects there says in one line that the effects show in the project on that machine. The composer clears once that machine took the command. While the machine is offline, runs an older Ontic or refuses, the words stay in the field and one line says why. Nothing about the command reaches the agent's thread."
+- id: ontic.web.threads.req.linked_find
+  priority: must
+  statement: "A linked machine's thread has Find in this thread (req.thread_find) in the same places: More, Cmd+F and Ctrl+F, and Session info on the phone. The act find runs the same search on the thread's machine and answers only the ids of the entries that hold the words, newest first, and whether there are more; the page reads the messages themselves as it always did. A match the page has drawn is shown at once. For an older one it reads pages of 200 entries, at most 60, until the entry is there. While that machine is offline or runs an older Ontic, one line says so."
 - id: ontic.web.threads.req.remote_activity
   priority: must
   statement: "Activity on another machine's thread opens the drawer a thread of this machine has (ThreadComponents.evidence_drawer/1, read through OnticWeb.ThreadLive.RemoteActivity). #inspector-toggle in the header opens the running turn, else the newest one that used a tool, at ?evidence=latest, and each finished turn's evidence line opens its own at ?evidence=<run>. A call opens its detail inside the drawer at ?call=. GET /peer/v1/operator/threads/:slug/activity (run, optional) answers one turn: its calls' words, its subagents and its sources, never what a call was asked or answered. GET .../calls/:id answers one call with both, its output cut at 256 KB. A running turn reads again at most once a second. The drawer has the tabs Activity and Usage; A machine outside the thread's domain gets 403 on both. Ledger, Context, a subagent's transcript and a source file's excerpt stay on the machine that runs the thread. The page's thread names what that machine takes and answers (takes), and a machine on an older Ontic shows no button."
@@ -1540,6 +1543,7 @@ decisions:
     - ontic.web.threads.req.remote_thread_api
     - ontic.web.threads.req.thread_acts
     - ontic.web.threads.req.linked_commands
+    - ontic.web.threads.req.linked_find
     - ontic.web.threads.req.remote_activity
     - ontic.web.threads.req.remote_files
     - ontic.web.threads.req.remote_thread_usage

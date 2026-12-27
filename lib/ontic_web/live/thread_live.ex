@@ -2044,7 +2044,9 @@ defmodule OnticWeb.ThreadLive do
 
   # `words?` while it shows what a search found, by the search's own rule. What
   # they type here is looked for as typed.
-  defp new_find,
+  @doc "Find in this thread as it opens: no words yet."
+  @spec new_find() :: map()
+  def new_find,
     do: %{query: "", words?: false, matches: [], index: nil, more?: false, searching: nil}
 
   # A query under two characters finds nothing; any other searches the
@@ -2062,7 +2064,9 @@ defmodule OnticWeb.ThreadLive do
 
       socket
       |> assign(find: %{find | matches: [], searching: ref})
-      |> start_async({:find, ref}, fn -> search(session, chain, query, find.words?) end)
+      |> start_async({:find, ref}, fn ->
+        find_matches(session, chain, query, find.words?)
+      end)
     end
   end
 
@@ -2070,8 +2074,15 @@ defmodule OnticWeb.ThreadLive do
   defp find_session(%{assigns: %{session: %Session{} = session}}), do: session
   defp find_session(_socket), do: nil
 
-  # A prompt's entry id comes from its inbox delivery, as the thread draws it.
-  defp search(session, chain, query, words?) do
+  @doc """
+  What Find looks up in `session` and the `chain` it resumed: each match with the id of the
+  entry it is drawn in. A prompt's comes from its inbox delivery, as the thread draws it.
+  """
+  @spec find_matches(Session.t(), [String.t()], String.t(), boolean()) :: %{
+          matches: [map()],
+          more?: boolean()
+        }
+  def find_matches(session, chain, query, words?) do
     result =
       Search.run(&Thread.window(session, &1, nil), query,
         session: session,
