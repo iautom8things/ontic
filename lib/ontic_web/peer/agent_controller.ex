@@ -23,6 +23,9 @@ defmodule OnticWeb.Peer.AgentController do
     * `GET /peer/v1/agent/workers/status` - every worker, or `ticket_ref`'s;
       a work key sees work workers only. With `start_id` it answers what became of
       that start: `start` is current, replaced or unknown.
+    * `GET /peer/v1/agent/workers/read` - the live output of `ticket_ref`'s
+      worker, at most `lines` of it, as `workers.read` answers it here. A work
+      key reads work workers only.
     * `POST /peer/v1/agent/workers/stop` - a worker the key can see.
     * `POST /peer/v1/agent/workers/message` - a running worker in the
       key's own domain. A personal worker needs an approval ID. Without
@@ -132,6 +135,17 @@ defmodule OnticWeb.Peer.AgentController do
     do: if(Workers.still_working?(ref), do: %{worker | state: "running"}, else: worker)
 
   defp busy(worker), do: worker
+
+  def read(conn, params) do
+    with {:ok, ref} <- visible(conn, params) do
+      opts = [
+        lines: Ontic.Tools.Schema.integer(params, "lines"),
+        work_only: domain(conn) == :work
+      ]
+
+      reply(conn, Workers.read(Workers.remote_caller(actor(conn)), ref, opts))
+    end
+  end
 
   def stop(conn, params) do
     with {:ok, ref} <- visible(conn, params) do

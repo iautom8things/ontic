@@ -581,6 +581,330 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert %{ticket_ref: "work-1", start_id: nil, status: :active} = Repo.one!(RemoteNotify)
   end
 
+  # A worker of `id`'s start as annex lists it.
+  defp row(id, state, fields \\ %{}),
+    do: Map.merge(%{"ref" => "work-7", "state" => state, "start_ids" => [id]}, fields)
+
+  defp seen(row) do
+    snapshot = %{"capabilities" => %{"start_ids" => true}, "workers" => [row]}
+    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+    RemoteNotify.on_snapshot("annex", snapshot)
+  end
+
+  defp started!(ctx) do
+    serve(fn conn, request ->
+      case request.path do
+        "/peer/v1/agent/workers/status" ->
+          Req.Test.json(conn, %{"workers" => [%{"ticket" => "work-7", "state" => "idle"}]})
+
+        _start_message_stop_or_read ->
+          Req.Test.json(conn, %{
+            "ticket" => "work-7",
+            "status" => "running",
+            "start_id" => request.body["start_id"]
+          })
+      end
+    end)
+
+    assert {:ok, %{"notify" => true, "handle" => "annex/work-7"}} =
+             Tool.call("workers.start", @ticket, ctx)
+
+    assert_received {:peer_request, %{body: %{"start_id" => id}}}
+    id
+  end
+
+  @tag spec: "ontic.workers.next_round"
+  test "each round of a worker on a linked machine is told once", %{seeded: s, log: log} do
+    annex!()
+    {ctx, said} = starter!(s, log)
+    id = started!(ctx)
+    session = Ecto.UUID.generate()
+    idle = &row(id, "idle", %{"session_id" => session, "turn" => &1})
+
+    seen(idle.(1))
+    seen(idle.(1))
+    assert eventually(fn -> length(said.()) == 1 end)
+    # It counts as nothing that runs, as before.
+    assert RemoteNotify.list_active() == []
+    first = Repo.one!(RemoteNotify)
+
+    # The snapshots showed the second round only when it was over.
+    seen(idle.(2))
+    seen(idle.(2))
+    assert eventually(fn -> length(said.()) == 2 end)
+
+    # The third was seen running. A late old snapshot tells nothing again.
+    seen(row(id, "running"))
+    assert [%{last_state: "running"}] = RemoteNotify.list_active()
+    seen(idle.(2))
+    assert RemoteNotify.list_active() == []
+    seen(row(id, "running"))
+    seen(idle.(3))
+    # Its idle session was closed, which is no news.
+    seen(row(id, "ended", %{"session_id" => session, "turn" => 3}))
+    assert eventually(fn -> length(said.()) == 3 end)
+    assert Repo.one!(RemoteNotify).notified_at == first.notified_at
+
+    # Somebody else stops it.
+    seen(row(id, "stopped", %{"session_id" => session, "turn" => 3}))
+    seen(row(id, "running"))
+    assert eventually(fn -> length(said.()) == 4 end)
+    assert List.last(said.()) =~ "Remote worker work-7 on annex is now stopped."
+    assert RemoteNotify.list_active() == []
+  end
+
+  @tag spec: "ontic.workers.next_round"
+  test "a message opens the next round, also on a machine that names no turn", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, said} = starter!(s, log)
+    id = started!(ctx)
+    seen(row(id, "idle"))
+    assert eventually(fn -> length(said.()) == 1 end)
+    seen(row(id, "idle"))
+
+    args = %{"ticket_ref" => "work-7", "text" => "Rebase first."}
+    assert {:ok, %{"instance" => "annex"}} = Tool.call("workers.message", args, ctx)
+    assert [%{last_state: "messaged"} = watch] = RemoteNotify.list_active()
+
+    # This one can be from before the message.
+    seen(row(id, "idle"))
+    assert [_] = RemoteNotify.list_active()
+
+    at = DateTime.add(DateTime.utc_now(), -40, :second)
+    Repo.update_all(RemoteNotify, set: [updated_at: at])
+    seen(row(id, "idle"))
+    assert eventually(fn -> length(said.()) == 2 end)
+
+    # Where the turn is named, the round that was told is never told again.
+    turn = %{"session_id" => Ecto.UUID.generate(), "turn" => 4}
+    seen(row(id, "idle", turn))
+    assert %{told: told} = Repo.reload!(watch)
+    assert told =~ ":4"
+    assert {:ok, _} = Tool.call("workers.message", args, ctx)
+    seen(row(id, "idle", turn))
+    assert [_] = RemoteNotify.list_active()
+    Repo.update_all(RemoteNotify, set: [updated_at: DateTime.add(at, -300, :second)])
+    seen(row(id, "idle", turn))
+    assert RemoteNotify.list_active() == []
+    assert length(said.()) == 2
+  end
+
+  @tag spec: "ontic.workers.kept_stop"
+  test "a stop waits for a machine that sleeps, and goes out by the start's id", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, said} = starter!(s, log)
+    stop = %{"ticket_ref" => "work-7"}
+
+    for {became, words} <- [
+          {"current", "annex is back and took your stop of work-7."},
+          {"replaced", "a later start runs it on annex now."},
+          {"unknown", "annex has no worker from your start."}
+        ] do
+      Repo.delete_all(RemoteNotify)
+      id = started!(ctx)
+      serve(fn conn, _request -> Req.Test.transport_error(conn, :timeout) end)
+
+      assert {:ok, %{"status" => "stop waits", "message" => why}} =
+               Tool.call("workers.stop", stop, ctx)
+
+      assert why =~ "annex does not answer, so work-7 may still run there."
+      test = self()
+
+      serve(fn conn, request ->
+        case request.path do
+          "/peer/v1/agent/workers/status" ->
+            assert request.query["start_id"] == id
+            ran("running", became, "work-7").(conn, id)
+
+          "/peer/v1/agent/workers/stop" ->
+            send(test, {:stopped, request.body["ticket_ref"]})
+            Req.Test.json(conn, %{"ticket" => "work-7", "status" => "ended"})
+        end
+      end)
+
+      before = length(said.())
+      # The end that this stop makes is no other news.
+      seen(row(id, "running"))
+      assert eventually(fn -> length(said.()) == before + 1 end)
+      assert List.last(said.()) =~ words
+
+      if became == "current",
+        do: assert_received({:stopped, "work-7"}),
+        else: refute_received({:stopped, _})
+
+      seen(row(id, "stopped"))
+      assert %{status: :cancelled, stop_asked_at: nil} = Repo.one!(RemoteNotify)
+      assert length(said.()) == before + 1
+    end
+  end
+
+  @tag spec: "ontic.workers.kept_stop"
+  test "a stop that nobody can keep says so, and a new start there takes the stop back", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, _said} = starter!(s, log)
+    serve(fn conn, _request -> Req.Test.transport_error(conn, :timeout) end)
+    other = %{"ticket_ref" => "work-8", "instance" => "annex"}
+    assert {:error, "Ontic could not reach annex" <> _} = Tool.call("workers.stop", other, ctx)
+
+    _id = started!(ctx)
+    serve(fn conn, _request -> Req.Test.transport_error(conn, :timeout) end)
+
+    assert {:ok, %{"status" => "stop waits"}} =
+             Tool.call("workers.stop", %{"ticket_ref" => "work-7"}, ctx)
+
+    assert %{stop_asked_at: %DateTime{}} = Repo.one!(RemoteNotify)
+    assert {:error, _} = Tool.call("workers.start", @ticket, ctx)
+    assert Enum.all?(Repo.all(RemoteNotify), &(&1.stop_asked_at == nil))
+  end
+
+  # annex answers a question about a start with `became`, after `meanwhile` ran here.
+  defp asks(became, meanwhile \\ fn -> :ok end) do
+    test = self()
+
+    serve(fn conn, request ->
+      case request.path do
+        "/peer/v1/agent/workers/status" ->
+          meanwhile.()
+          became.(conn, request.query["start_id"])
+
+        "/peer/v1/agent/workers/stop" ->
+          send(test, :stop_sent)
+          Req.Test.json(conn, %{"ticket" => "work-7", "status" => "ended"})
+      end
+    end)
+  end
+
+  @tag spec: "ontic.workers.kept_stop"
+  test "a stop is taken back by a later session of the chat, also when it is on its way", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, _said} = starter!(s, log)
+    started!(ctx)
+    later = ctx(s.pm)
+    watch = Repo.one!(RemoteNotify)
+    assert RemoteNotify.keep_stop("annex", "work-7", later.session)
+
+    serve(fn conn, _request -> Req.Test.transport_error(conn, :timeout) end)
+    assert {:error, _} = Tool.call("workers.start", @ticket, later)
+    assert Repo.reload!(watch).stop_asked_at == nil
+
+    assert RemoteNotify.keep_stop("annex", "work-7", ctx.session)
+    test = self()
+
+    asks(ran("running", "current", "work-7"), fn ->
+      Repo.update_all(RemoteNotify, set: [stop_asked_at: nil])
+      send(test, :asked)
+    end)
+
+    RemoteNotify.on_snapshot("annex", %{"workers" => []})
+    assert_receive :asked, 5_000
+    refute_receive :stop_sent, 200
+  end
+
+  @tag spec: "ontic.workers.kept_stop"
+  test "a round that ends while a stop is kept does not lose the stop", %{seeded: s, log: log} do
+    annex!()
+    {ctx, said} = starter!(s, log)
+    started!(ctx)
+
+    asks(ran("idle", "current", "work-7"), fn ->
+      RemoteNotify.keep_stop("annex", "work-7", ctx.session)
+    end)
+
+    sweep!()
+    assert %{status: :notified, stop_asked_at: %DateTime{}} = Repo.one!(RemoteNotify)
+    asks(ran("idle", "current", "work-7"))
+    sweep!()
+    assert_receive :stop_sent, 5_000
+    assert eventually(fn -> Enum.any?(said.(), &(&1 =~ "took your stop of work-7")) end)
+  end
+
+  @tag spec: "ontic.workers.kept_stop"
+  test "after a stop that was not needed the same words are a new start", %{seeded: s, log: log} do
+    annex!()
+    {ctx, said} = starter!(s, log)
+    serve_starts(&no_answer/2, &no_answer/2)
+    assert {:error, _} = Tool.call("workers.start", @ticket, ctx)
+    assert_received {:peer_request, %{body: %{"start_id" => _first}}}
+    assert RemoteNotify.keep_stop("annex", "work-7", ctx.session)
+    watch = Repo.one!(RemoteNotify)
+    aged!(watch)
+    asks(ran(nil, "unknown"))
+    sweep!()
+    assert eventually(fn -> length(said.()) == 1 end)
+    refute started!(ctx) == watch.start_id
+  end
+
+  @tag spec: "ontic.workers.next_round"
+  test "a start without notify is told once that it ran, never a round", %{seeded: s, log: log} do
+    annex!()
+    {ctx, said} = starter!(s, log)
+    serve_starts(&no_answer/2, &no_answer/2)
+
+    assert {:error, _} = Tool.call("workers.start", Map.put(@ticket, "notify", false), ctx)
+    id = Repo.one!(RemoteNotify).start_id
+    session = Ecto.UUID.generate()
+
+    for turn <- 1..3, do: seen(row(id, "idle", %{"session_id" => session, "turn" => turn}))
+    seen(row(id, "running"))
+    assert eventually(fn -> said.() != [] end)
+    assert [_once] = said.()
+    assert %{status: :cancelled} = Repo.one!(RemoteNotify)
+  end
+
+  @tag spec: "ontic.tools.remote_workers"
+  test "the worker tools find the machine, and a second copy is named", %{seeded: s, log: log} do
+    annex!()
+    {ctx, said} = starter!(s, log)
+    _id = started!(ctx)
+
+    for {tool, path} <- [{"workers.status", "status"}, {"workers.read", "read"}] do
+      assert {:ok, %{"instance" => "annex"}} = Tool.call(tool, %{"ticket_ref" => "work-7"}, ctx)
+      assert_received {:peer_request, %{path: "/peer/v1/agent/workers/" <> ^path}}
+      assert {:ok, _} = Tool.call(tool, %{"ticket_ref" => "annex/work-7"}, ctx)
+      assert_received {:peer_request, %{query: %{"ticket_ref" => "work-7"}}}
+    end
+
+    # Another chat did not start it, and all workers are the ones here.
+    assert {:ok, %{workers: []}} =
+             Tool.call("workers.status", %{"ticket_ref" => "work-7"}, ctx(s.chief))
+
+    assert {:ok, %{workers: _here}} = Tool.call("workers.status", %{}, ctx)
+    refute_received {:peer_request, _}
+
+    # A second machine is asked for the same ticket while the first has not ended it.
+    File.write!(
+      Instances.peers_path(),
+      Jason.encode!(
+        for name <- ~w(annex nas),
+            do: %{"name" => name, "ssh_target" => "me@#{name}", "allowed_domains" => ["work"]}
+      )
+    )
+
+    FleetStub.write_key!("nas", "work-key", :agent_work)
+
+    assert {:ok, %{"handle" => "nas/work-7", "message" => note}} =
+             Tool.call("workers.start", %{@ticket | "instance" => "nas"}, ctx)
+
+    assert note =~ "work-7 was also started on annex"
+
+    # Its own stop is no news to the one who asked for it.
+    assert {:ok, _} = Tool.call("workers.stop", %{"ticket_ref" => "annex/work-7"}, ctx)
+    assert [%{peer: "nas"}] = RemoteNotify.list_active()
+    assert said.() == []
+  end
+
   # A chat that follows work-9 on annex, and what it was told about it.
   defp follow!(s, log) do
     id = start!(s.pm)

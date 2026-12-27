@@ -324,6 +324,45 @@ defmodule Ontic.Workers.RemoteCallersTest do
   end
 
   @tag spec: "ontic.workers.remote_callers"
+  @tag spec: "ontic.workers.next_round"
+  test "a linked machine reads a worker under its key's domain, and hears which turn ended" do
+    read = fn key, ref ->
+      conn = call(key, :get, "/peer/v1/agent/workers/read", %{"ticket_ref" => ref})
+      {conn.status, Jason.decode!(conn.resp_body)}
+    end
+
+    id = Ecto.UUID.generate()
+    start(%{"ticket_ref" => "bw-9k1", "start_id" => id})
+    session = worker!("bw-9k1").session_id
+    assert {200, %{"ticket" => "bw-9k1", "tool_calls" => _}} = read.("work-key", "bw-9k1")
+
+    insert_worker!(%{
+      ticket_ref: "adhoc-home-0004",
+      mode: :prompt,
+      repo: "/tmp/home",
+      domain: :personal,
+      status: :failed
+    })
+
+    assert {422, %{"error" => "adhoc-home-0004 has no worker."}} =
+             read.("work-key", "adhoc-home-0004")
+
+    assert {200, %{"ticket" => "adhoc-home-0004"}} = read.("personal-key", "adhoc-home-0004")
+
+    assert eventually(fn ->
+             match?(%{"workers" => [%{"state" => "idle", "turn" => 1}]}, became(id))
+           end)
+
+    listed =
+      Enum.find(
+        OnticWeb.Peer.ReadController.build_snapshot()["workers"],
+        &(&1["ref"] == "bw-9k1")
+      )
+
+    assert %{"turn" => 1, "session_id" => ^session} = listed
+  end
+
+  @tag spec: "ontic.workers.remote_callers"
   test "the agent routes take only agent keys, and the read routes no agent key" do
     assert call("operator-key", :get, "/peer/v1/agent/workers/status").status == 403
     assert call("work-key", :get, "/peer/v1/snapshot").status == 403
