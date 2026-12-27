@@ -54,13 +54,14 @@ defmodule Ontic.Runtime.Session do
   use GenServer, restart: :temporary
 
   import Ecto.Query, only: [from: 2, recursive_ctes: 2, union: 2, with_cte: 3]
+  import Ontic.Runtime.Inbox.Row, only: [scheduled_wake?: 1]
   require Logger
 
   alias Ontic.{Holds, Repo, Threads, Turns}
   alias Ontic.Agents.Presence
   alias Ontic.Mcpd.{Client, Policy, Poller, SessionTasks}
   alias Ontic.Ontology.Impact
-  alias Ontic.Runtime.{Asks, Gate, Inbox, Reaper, Records}
+  alias Ontic.Runtime.{Asks, Gate, Inbox, Places, Reaper, Records}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Recovery.Background
   alias Ontic.Runtime.Session.Core
@@ -111,6 +112,7 @@ defmodule Ontic.Runtime.Session do
     recent_events: [],
     timers: %{},
     withdrawing: %{},
+    placed?: false,
     exited?: false,
     finished?: false,
     ontic_seen?: false,
@@ -1042,7 +1044,9 @@ defmodule Ontic.Runtime.Session do
           false
       end)
 
-    if owed?, do: apply_effects(s, core, effects), else: admit_turn(s, input, core, effects)
+    if owed?,
+      do: in_turn(s, input, core, effects),
+      else: admit_turn(s, input, core, effects)
   end
 
   defp admit_effects(s, input, core, effects), do: admit_turn(s, input, core, effects)
@@ -1055,20 +1059,64 @@ defmodule Ontic.Runtime.Session do
 
   defp admit_turn(s, input, core, effects) do
     if Enum.any?(effects, &dispatch?/1) do
-      Ontic.Ops.Quiet.admit(fn -> apply_effects(s, core, effects) end, fn ->
-        # Pausing prevents inbox dispatch but still lets a running turn finish.
-        {paused, effects} = Core.handle(%{s.core | paused?: true}, input)
-
-        if Enum.any?(effects, &dispatch?/1) do
-          defer(s, input)
-        else
-          s = schedule_resume_queue(s)
-          apply_effects(s, paused, effects)
-        end
-      end)
+      Ontic.Ops.Quiet.admit(
+        fn -> in_turn(s, input, core, effects) end,
+        fn -> hold_back(s, input) end
+      )
     else
       apply_effects(s, core, effects)
     end
+  end
+
+  defp hold_back(s, input) do
+    # Pausing prevents inbox dispatch but still lets a running turn finish.
+    {paused, effects} = Core.handle(%{s.core | paused?: true}, input)
+
+    if Enum.any?(effects, &dispatch?/1) do
+      defer(s, input)
+    else
+      s = schedule_resume_queue(s)
+      apply_effects(s, paused, effects)
+    end
+  end
+
+  # A started agent's next turn needs one of the machine's places
+  # (`Ontic.Runtime.Places`). Without one the message waits, and it asks again.
+  defp in_turn(s, input, core, effects) do
+    next = Enum.find_value(effects, &next_message/1)
+
+    if next == nil or s.placed? or not counted?(s, next) or owner_waits?(s, core, next) or
+         Places.ask(s.session.id, if(s.core.turn_seq == 0, do: :new, else: :woken)) == :go,
+       do: apply_effects(s, core, effects),
+       else: hold_back(s, input)
+  end
+
+  defp next_message({:authorize_inbox, msg, _now}), do: msg
+  defp next_message({:record, {:turn_started, turn}}), do: turn
+  defp next_message(_effect), do: nil
+
+  # Every turn of a helper or a worker, and a chat's when an agent's message began it.
+  defp counted?(%{session: %{kind: kind}}, _turn) when kind in [:helper, :worker], do: true
+
+  defp counted?(%{session: %{kind: :chat}}, %{by: :peer} = turn),
+    do: not scheduled_wake?(Map.get(turn, :via))
+
+  defp counted?(_s, _turn), do: false
+
+  defp owner_waits?(s, core, next),
+    do: next.by == :owner or Enum.any?(s.core.queue ++ core.queue, &(&1.by == :owner))
+
+  defp placed(%{placed?: was} = s) do
+    turn = s.core.turn
+    now = turn != nil and s.core.status != :waiting and counted?(s, turn)
+
+    cond do
+      now and not was -> Places.take(s.session.id)
+      was and not now -> Places.give(s.session.id)
+      true -> :ok
+    end
+
+    %{s | placed?: now}
   end
 
   defp defer(s, item) do
@@ -1100,7 +1148,7 @@ defmodule Ontic.Runtime.Session do
   # A single input can finish a turn and start the next queued one. Only
   # announce the final state, including when the last hold clears later.
   defp apply_effects(s, core, effects) do
-    next = run_effects(effects, %{s | core: core})
+    next = placed(run_effects(effects, %{s | core: core}))
     seq = idle_worker_turn(next.core)
     if seq && seq != idle_worker_turn(s.core), do: broadcast(next, {:worker_idle, seq})
     keep_background(s, next)

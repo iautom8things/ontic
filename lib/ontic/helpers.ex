@@ -64,7 +64,7 @@ defmodule Ontic.Helpers do
   alias Ontic.Harness.Models
   alias Ontic.Helpers.{Open, Watcher}
   alias Ontic.Projects.Project
-  alias Ontic.Runtime.{Inbox, Profiles, Records}
+  alias Ontic.Runtime.{Inbox, Places, Profiles, Records}
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Lifecycle
   alias Ontic.Tools.Tokens
@@ -705,8 +705,8 @@ defmodule Ontic.Helpers do
       permission: permission(parent)
     ]
 
-    case Runtime.start_session(template, opts) do
-      {:ok, id} ->
+    case open(template, opts) do
+      {:ok, id, place} ->
         label = label(run.model, run.effort)
         # The work item opens before the watcher starts, so a helper that
         # ends at once closes an item that is already there.
@@ -717,13 +717,13 @@ defmodule Ontic.Helpers do
             helper_id: id,
             parent_id: parent.id,
             label: label,
-            harness: run.harness
+            harness: run.harness,
+            awaiting_launch: place == :in_line
           })
 
-        case Runtime.send_peer(id, kickoff(run.brief, parent), %{
-               session_id: parent.id,
-               via: "helpers.ask"
-             }) do
+        from = %{session_id: parent.id, via: "helpers.ask"}
+
+        case give_brief(id, kickoff(run.brief, parent), from, place) do
           :ok ->
             if is_nil(run.title) do
               domain = if project, do: project.domain, else: parent.domain
@@ -740,7 +740,7 @@ defmodule Ontic.Helpers do
                profile: run.profile,
                thread: thread_url(id),
                message:
-                 "Asked #{label}. Its answer comes to you as a message when it finishes, so you can end your turn now."
+                 "Asked #{label}.#{waits(if place == :in_line, do: 1, else: 0)} Its answer comes to you as a message when it finishes, so you can end your turn now."
              }}
 
           {:error, reason} ->
@@ -759,6 +759,123 @@ defmodule Ontic.Helpers do
         {:error, "The helper did not start: #{inspect(reason)}."}
     end
   end
+
+  @doc """
+  Opens a helper's session, with its program when the machine has a place for
+  one more turn. Without one the session waits in line (`:in_line`), and its
+  program starts when its place comes (`Ontic.Runtime.Places`). Either way it
+  gets its brief through `give_brief/4`.
+  """
+  @spec open(term(), keyword()) :: {:ok, String.t(), :placed | :in_line} | {:error, term()}
+  def open(template, opts) do
+    case Places.book() do
+      {:ok, ref} ->
+        case Runtime.start_session(template, opts) do
+          {:ok, id} ->
+            Places.assign(ref, id)
+            {:ok, id, :placed}
+
+          error ->
+            Places.give(ref)
+            error
+        end
+
+      :full ->
+        with {:ok, id} <- Runtime.start_session(template, [in_line: true] ++ opts),
+             do: {:ok, id, :in_line}
+    end
+  end
+
+  @doc "Sends an opened helper its brief, or keeps it for the start and lines the helper up."
+  @spec give_brief(String.t(), String.t(), map(), :placed | :in_line) :: :ok | {:error, term()}
+  def give_brief(id, text, from, :placed), do: Runtime.send_peer(id, text, from)
+
+  def give_brief(id, text, from, :in_line) do
+    message_id = "peer-" <> Ecto.UUID.generate(version: 7)
+    {:ok, _} = Inbox.put(id, %{message_id: message_id, by: :peer, from: from, text: text})
+    Places.line_up(id)
+    :ok
+  end
+
+  @doc "Starts the program of a helper whose place in line came."
+  @spec start_waiting(String.t()) :: :ok
+  def start_waiting(id) do
+    row = Repo.get(Session, id)
+
+    cond do
+      row == nil or Session.ended?(row) ->
+        Places.give(id)
+
+      # An update waits. The helper lines up again, and after the restart too.
+      Ontic.Ops.Quiet.draining?() ->
+        Process.sleep(to_timeout(second: 1))
+        Places.give(id)
+        Places.line_up(id)
+        :ok
+
+      true ->
+        case Runtime.wake_for_message(row) do
+          {:error, reason} -> never_started(row, reason)
+          _started -> :ok
+        end
+    end
+  end
+
+  defp never_started(row, reason) do
+    Logger.warning("helper #{row.id} did not start from the line: #{inspect(reason)}")
+    Places.give(row.id)
+
+    if not Session.ended?(Repo.reload!(row)),
+      do: Records.end_row!(row, :error, DateTime.utc_now())
+
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Runtime.topic(row.id),
+      {:session, row.id, {:status, :ended}}
+    )
+
+    Ontic.Agents.Presence.announce(row)
+  end
+
+  @doc """
+  Puts a helper back in line that had not begun when Ontic stopped: `:ok`, or
+  `:none` for one that had.
+  """
+  @spec line_up_again(Session.t()) :: :ok | :none
+  def line_up_again(%Session{} = row) do
+    if Runtime.not_begun?(row) and Inbox.waiting(row.id) != [] do
+      if owed?(row), do: watch(row), else: Ontic.Flows.watch_step(row.id)
+      Places.line_up(row.id)
+      :ok
+    else
+      :none
+    end
+  end
+
+  @doc """
+  Whether helper `row` only waits, for a place in line or for an agent it
+  started. An update need not wait for it: after the restart it waits again.
+  """
+  @spec only_waits?(Session.t()) :: boolean()
+  def only_waits?(%Session{kind: :helper, status: :starting} = row), do: Runtime.not_begun?(row)
+
+  def only_waits?(%Session{kind: :helper, status: :idle, id: id}) do
+    Records.open_turn(id) == nil and Inbox.waiting(id) == [] and Open.recorded(id) != [] and
+      not match?(%{work: [_ | _]}, Runtime.info(id))
+  end
+
+  def only_waits?(_row), do: false
+
+  # What the agent that asked reads when some of its helpers wait in line.
+  defp waits(0), do: ""
+
+  defp waits(1),
+    do:
+      " All #{Places.limit()} places for agents on this machine are taken, so it waits in line and starts by itself."
+
+  defp waits(n),
+    do:
+      " All #{Places.limit()} places for agents on this machine are taken, so #{n} wait in line and start by themselves."
 
   defp kickoff(brief, parent), do: brief <> parent_line(parent)
 
@@ -937,6 +1054,7 @@ defmodule Ontic.Helpers do
             parent_id: parent.id,
             label: label(seat.run.model, seat.run.effort),
             harness: seat.run.harness,
+            awaiting_launch: seat[:place] == :in_line,
             council: %{id: council.id, position: seat.run.position}
           })
       end
@@ -964,9 +1082,9 @@ defmodule Ontic.Helpers do
       council: %{id: council.id, topic: council.topic, role: run.role, position: run.position}
     ]
 
-    case Runtime.start_session(template, opts) do
-      {:ok, id} ->
-        %{run: run, result: {:ok, id}, id: id}
+    case open(template, opts) do
+      {:ok, id, place} ->
+        %{run: run, result: {:ok, id}, id: id, place: place}
 
       {:error, {:refused, why}} ->
         %{run: run, result: {:error, String.trim_trailing(why, ".")}, id: nil}
@@ -1025,10 +1143,9 @@ defmodule Ontic.Helpers do
     seats =
       Enum.map(seats, fn
         %{id: id} = seat when is_binary(id) ->
-          case Runtime.send_peer(id, council_kickoff(seat.run, council, parent), %{
-                 session_id: parent.id,
-                 via: "helpers.council"
-               }) do
+          from = %{session_id: parent.id, via: "helpers.council"}
+
+          case give_brief(id, council_kickoff(seat.run, council, parent), from, seat.place) do
             :ok ->
               seat
 
@@ -1072,7 +1189,7 @@ defmodule Ontic.Helpers do
              }
            end,
          message:
-           "Asked a council of #{started} on #{council.topic}. One message with every answer comes to you when all of them finish, so you can end your turn now."
+           "Asked a council of #{started} on #{council.topic}.#{waits(Enum.count(seats, &(&1.id && &1.place == :in_line)))} One message with every answer comes to you when all of them finish, so you can end your turn now."
        }}
     end
   end

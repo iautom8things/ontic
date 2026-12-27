@@ -838,16 +838,15 @@ defmodule Ontic.Flows do
         permission: permission
       ]
 
-      case Runtime.start_session(template, launch_opts) do
-        {:ok, session_id} ->
+      case Helpers.open(template, launch_opts) do
+        {:ok, session_id, place} ->
           # Before the prompt goes out, so a restart knows whose session it is.
           attach_step_session(step.id, step.attempt, session_id, run.parent_thread_id)
           _ = start_step_watcher(step.id, step.attempt, session_id)
 
-          case Runtime.send_peer(session_id, prompt, %{
-                 session_id: run.parent_session_id,
-                 via: "flows.step"
-               }) do
+          from = %{session_id: run.parent_session_id, via: "flows.step"}
+
+          case Helpers.give_brief(session_id, prompt, from, place) do
             :ok ->
               {:ok, %{session_id: session_id, thread_id: run.parent_thread_id}}
 

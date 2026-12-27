@@ -307,6 +307,10 @@ defmodule Ontic.Runtime.Recovery do
         if Helpers.owed?(row), do: Helpers.watch(row)
         :live
 
+      # It had not begun, so it lines up again with its brief.
+      Helpers.line_up_again(row) == :ok ->
+        :idle
+
       not Helpers.owed?(row) ->
         Ontic.Flows.watch_step(row.id)
         recover_settled(row, launcher, now, idle_ms)

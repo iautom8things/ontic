@@ -171,6 +171,8 @@ defmodule Ontic.Application do
       # them (Ontic.Runtime.start_session/2 is the one launch path). Their
       # harnesses call /mcp and /gate on the agent endpoint, so sessions
       # start after it listens and stop before it closes.
+      # How many turns of started agents run at once (Ontic.Runtime.Places).
+      Ontic.Runtime.Places,
       {DynamicSupervisor, name: Ontic.Runtime.SessionSupervisor, strategy: :one_for_one},
       # One watcher per live helper session, waiting for its answer
       # (Ontic.Helpers.Watcher). They stop before the sessions they follow.

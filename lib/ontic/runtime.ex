@@ -121,7 +121,8 @@ defmodule Ontic.Runtime do
   then the thread, then the definition, and its row keeps the mode it runs
   in, and `:council` (`%{id:, topic:, role:, position:}`) for a helper that
   sits on a council (`Ontic.Helpers.council/2`): its row records the seat
-  with outcome running. An archived thread answers `{:error, :archived}`
+  with outcome running, and `:in_line` for a helper that waits for a place
+  (`Ontic.Runtime.Places`): its row is written and no program starts. An archived thread answers `{:error, :archived}`
   and one that is not the agent's `{:error, :no_thread}`, having written
   nothing.
   """
@@ -1794,6 +1795,10 @@ defmodule Ontic.Runtime do
       kind == :helper && previous && same? && resumes?(previous, module) ->
         %{row: previous, resume_id: previous.harness_session_id, previous: nil, domain: domain}
 
+      # A helper that waited in line has its row and its brief, and no program yet.
+      kind == :helper && previous && not_begun?(previous) && opts[:fresh] != true ->
+        %{row: previous, resume_id: nil, previous: nil, domain: domain}
+
       # A helper its harness can no longer resume starts nothing: a fresh
       # session would take its key with none of its conversation. A row
       # still live in the record ends as idle, as a chat's does.
@@ -1830,6 +1835,13 @@ defmodule Ontic.Runtime do
         %{row: nil, resume_id: nil, previous: carried, domain: domain}
     end
   end
+
+  @doc "Whether helper `row` waits in line for its first turn (`Ontic.Runtime.Places`)."
+  @spec not_begun?(Session.t()) :: boolean()
+  def not_begun?(%Session{kind: :helper, status: :starting, harness_session_id: nil, id: id}),
+    do: whereis(id) == nil and Records.last_turn(id) == nil
+
+  def not_begun?(_row), do: false
 
   # A resumed harness both reads and appends to the original transcript, so a
   # thread that left a personal project starts fresh. The marks do not count
@@ -2125,6 +2137,7 @@ defmodule Ontic.Runtime do
 
       Ontic.Env.register_bearer_callers(token, Ontic.Env.test_callers())
       key = opts[:key] || {:session, session.id}
+      in_line? = opts[:in_line] == true and plan.row == nil
 
       launching = %{
         id: session.id,
@@ -2139,7 +2152,8 @@ defmodule Ontic.Runtime do
         mcpd: mcpd_launch(version, session.id, cwd, project)
       }
 
-      with {:ok, launch} <- Launch.build(version, launching, project),
+      with false <- in_line?,
+           {:ok, launch} <- Launch.build(version, launching, project),
            launch = narrowed(launch, session, plan),
            :ok <- File.mkdir_p(launch.cwd),
            {:ok, launch} <- prepare_launch(launch),
@@ -2149,6 +2163,12 @@ defmodule Ontic.Runtime do
         follow_worker(session)
         {:ok, session.id}
       else
+        # Its program starts when it has a place (`Ontic.Runtime.Places`).
+        true ->
+          Tokens.revoke(session.id)
+          Ontic.Agents.Presence.announce(session)
+          {:ok, session.id}
+
         {:error, reason} ->
           Ontic.Ops.ShipReceipt.abort_deploy_inbox_carry(carried_staged_rows)
           Tokens.revoke(session.id)

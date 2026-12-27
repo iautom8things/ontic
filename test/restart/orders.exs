@@ -1,7 +1,8 @@
 defmodule Ontic.RestartOrders do
   # The two stages of test/restart/machine.exs in which one agent has asked for work of
   # every kind when Ontic is killed: a helper in its turn, a busy worker with another one
-  # queued behind it, a timer, and a flow whose first step has ended.
+  # queued behind it, a timer, a flow whose first step has ended, and one more helper that
+  # waits in line, since those three take every place.
   #
   # "orders" gives the orders and prints WORKING. "collect" boots as after an update, three
   # hours later for the timer, waits for the answers and some time more for a second copy,
@@ -29,6 +30,7 @@ defmodule Ontic.RestartOrders do
 
     Application.put_env(:ontic, Ontic.Worktrees, env: env)
     Application.put_env(:ontic, Ontic.Workers, cap: 1)
+    Application.put_env(:ontic, Ontic.Runtime.Places, limit: 3)
   end
 
   # Three hours pass while Ontic is down.
@@ -132,6 +134,9 @@ defmodule Ontic.RestartOrders do
       Repo.aggregate(open, :count) == 3 and Enum.sort(steps) == [:completed, :running]
     end)
 
+    {:ok, waiting} = Helpers.ask(parent, %{brief: "!reply Weeded.", harness: "claude"})
+    true = Runtime.not_begun?(Repo.get!(Session, waiting.session_id))
+
     IO.puts("WORKING")
     Process.sleep(:infinity)
   end
@@ -139,7 +144,7 @@ defmodule Ontic.RestartOrders do
   def run("collect", _dir) do
     until(fn -> Runtime.Recovery.ready?() end)
     # When one is lost, the status says which came.
-    wait(fn -> length(messages()) >= 5 end, 300)
+    wait(fn -> length(messages()) >= 6 end, 300)
 
     # A second copy would come from a sweep or a late job.
     for _ <- 1..2 do

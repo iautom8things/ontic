@@ -14,7 +14,9 @@ defmodule Ontic.Ops.Quiet do
     * a worker record in `status: :starting` (actively provisioning its
       worktree or launching).
     * a helper that owes its answer or is working on a follow-up. A pending
-      council seat counts even after its process exits.
+      council seat counts even after its process exits. One that only waits,
+      for its place in line or for an agent it started, does not count
+      (`Ontic.Helpers.only_waits?/1`). It waits again after the restart.
     * an in-flight `Ontic.Workers.Tasks` child (worker notifications or
       promotions).
     * an executing critical Oban job (`WatchTick`, `WorktreeCreate`,
@@ -122,7 +124,8 @@ defmodule Ontic.Ops.Quiet do
 
     busy_helpers =
       Enum.count(live, fn s ->
-        s.kind == :helper and (Presence.of(s) == :working or Helpers.owed?(s))
+        s.kind == :helper and (Presence.of(s) == :working or Helpers.owed?(s)) and
+          not Helpers.only_waits?(s)
       end)
 
     excluded_worker_sessions =
