@@ -10220,12 +10220,13 @@ defmodule OnticWeb.ThreadLive do
           nil
       end
 
-    # A thread whose helper, council member or subagent runs is working,
-    # as its rail row is. A council's card carries its members, so they
+    # A thread whose helper, council member, subagent, background command or
+    # loop runs is working, as its rail row is. A council's card carries its members, so they
     # count from there.
     busy? =
       assigns.helpers != [] or council_running?(assigns) or
-        Entries.live_work(assigns.state) != []
+        Entries.live_work(assigns.state) != [] or
+        Enum.any?(Entries.live_jobs(assigns.state), &(&1.kind != :timer))
 
     # A merged or dismissed worker reads off, as it left the rail.
     worker = assigns[:worker_card] && assigns.worker_card.worker

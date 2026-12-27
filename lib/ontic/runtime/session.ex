@@ -1160,6 +1160,7 @@ defmodule Ontic.Runtime.Session do
     seq = idle_worker_turn(next.core)
     if seq && seq != idle_worker_turn(s.core), do: broadcast(next, {:worker_idle, seq})
     keep_background(s, next)
+    show_own_work(next, Core.own_work?(s.core), Core.own_work?(next.core))
 
     if next.core.status == :idle and s.core.status != :idle and
          s.session.kind in [:chat, :worker] and is_nil(s.session.thread_id) do
@@ -1182,6 +1183,20 @@ defmodule Ontic.Runtime.Session do
   end
 
   defp keep_background(_old, _next), do: :ok
+
+  # What the program goes on with after its turn, for `Presence.of/2`. The
+  # entry leaves with this process.
+  defp show_own_work(_s, same, same), do: :ok
+
+  defp show_own_work(s, _was, works?) do
+    key = Presence.own_work_key(s.session.id)
+
+    if works?,
+      do: {:ok, _} = Registry.register(@registry, key, nil),
+      else: Registry.unregister(@registry, key)
+
+    if s.core.status == :idle, do: Presence.announce(s.session)
+  end
 
   defp idle_worker_turn(
          %{kind: :worker, status: :idle, turn: nil, queue: [], turn_seq: seq} = core

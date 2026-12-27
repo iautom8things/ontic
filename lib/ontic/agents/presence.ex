@@ -4,8 +4,10 @@ defmodule Ontic.Agents.Presence do
   that words agent state reads, and which the presence ring on a live row
   draws (ontic.web.shell.req.presence_ring, ontic.web.shell.req.presence_words).
 
-    * `:working`, "Working": a turn runs, or a worker's first turn is on its
-      way (a worker's session always starts with its brief).
+    * `:working`, "Working": a turn runs, a worker's first turn is on its
+      way (a worker's session always starts with its brief), or the program
+      goes on by itself after its turn: a background agent, command or
+      monitor, or a loop between two rounds. A timer only waits.
     * `:waiting`, "Waiting on you": an ask, a tool hold or a draft of the
       thread waits on the owner, from any of its sessions, or the live session
       waits. A pending hold wins over every other state: holds outlive
@@ -14,7 +16,7 @@ defmodule Ontic.Agents.Presence do
     * `:stuck`, "Stuck": the thread's newest session ended early (crashed,
       hung, cut mid-turn by a host restart, out of quota or logged out), so
       its thread shows a turn-end object, and nothing has started since.
-    * `:idle`, "Idle": a session is live with no turn, a chat session that
+    * `:idle`, "Idle": a session is live with no turn and nothing of its own running, a chat session that
       started with no prompt included.
     * `:off`, "Off": no live session.
 
@@ -178,15 +180,30 @@ defmodule Ontic.Agents.Presence do
   def of(session, waiting \\ 0)
   def of(_session, waiting) when waiting > 0, do: :waiting
   def of(nil, _waiting), do: :off
-  def of(%{status: :ended, end_reason: reason}, _waiting) when reason in @stuck_ends, do: :stuck
-  def of(%{status: :ended}, _waiting), do: :off
-  def of(%{status: :waiting}, _waiting), do: :waiting
-  def of(%{status: :running}, _waiting), do: :working
 
-  def of(%{status: :starting, kind: kind}, _waiting) when kind in [:worker, :helper],
-    do: :working
+  def of(session, _waiting) do
+    case by_turn(session) do
+      :idle -> if own_work?(Map.get(session, :id)), do: :working, else: :idle
+      presence -> presence
+    end
+  end
 
-  def of(%{status: _starting_or_idle}, _waiting), do: :idle
+  @doc "A session's presence from its turns alone, without what its program runs by itself."
+  @spec by_turn(map()) :: t()
+  def by_turn(%{status: :ended, end_reason: reason}) when reason in @stuck_ends, do: :stuck
+  def by_turn(%{status: :ended}), do: :off
+  def by_turn(%{status: :waiting}), do: :waiting
+  def by_turn(%{status: :running}), do: :working
+  def by_turn(%{status: :starting, kind: kind}) when kind in [:worker, :helper], do: :working
+  def by_turn(%{status: _starting_or_idle}), do: :idle
+
+  @doc "What a live session registers while its program works by itself."
+  @spec own_work_key(String.t()) :: {:own_work, String.t()}
+  def own_work_key(session_id), do: {:own_work, session_id}
+
+  @doc "Whether the program of live session `id` works by itself."
+  @spec own_work?(String.t() | nil) :: boolean()
+  def own_work?(id), do: Registry.lookup(Ontic.Runtime.Registry, own_work_key(id)) != []
 
   @doc """
   A worker's presence: `of/2`, but one whose session ended stuck reads Off
