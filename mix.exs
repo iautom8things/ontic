@@ -8,7 +8,7 @@ defmodule Ontic.MixProject do
       releases: [
         ontic: [
           cookie: "ontic_distribution_disabled",
-          steps: [:assemble, &stamp_otp/1, &Ontic.Bw.Distribution.package/1]
+          steps: [:assemble, &trim_os_mon/1, &stamp_otp/1, &Ontic.Bw.Distribution.package/1]
         ]
       ],
       version: System.get_env("ONTIC_VERSION", "0.2.0"),
@@ -47,13 +47,27 @@ defmodule Ontic.MixProject do
     release
   end
 
+  # Only macOS runs a helper of os_mon, and only cpu_sup.
+  defp trim_os_mon(release) do
+    keep = if :os.type() == {:unix, :darwin}, do: ["cpu_sup"], else: []
+
+    for file <- Path.wildcard(Path.join(release.path, "lib/os_mon-*/priv/bin/*")),
+        Path.basename(file) not in keep,
+        do: File.rm!(file)
+
+    release
+  end
+
   # Configuration for the OTP application.
   #
   # Type `mix help compile.app` for more information.
   def application do
     [
       mod: {Ontic.Application, []},
-      extra_applications: [:logger, :runtime_tools]
+      extra_applications: [:logger, :runtime_tools],
+      # Carried and never started, so its memsup and disksup poll nothing.
+      # Ontic.Ops.Capacity.CpuSup starts the one part it uses.
+      included_applications: [:os_mon]
     ]
   end
 
