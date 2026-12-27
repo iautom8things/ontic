@@ -115,20 +115,12 @@ defmodule Ontic.Memory do
   def recall(question, opts) do
     scope = Keyword.fetch!(opts, :as)
     asked = cards(scope)
+    everywhere? = Repo.exists?(from f in Fact, where: is_nil(f.project_id))
 
     words =
-      for word <- words(question, opts[:project]) do
-        {facts, count} = hits(word, asked, scope, opts[:project])
-
-        said =
-          for fact <- facts,
-              says?(said(fact, asked, opts[:project]), word),
-              into: MapSet.new(),
-              do: fact.id
-
-        weight = weight(word, facts, count, asked, opts[:project])
-        %{facts: facts, said: said, weight: weight, id?: id?(word)}
-      end
+      question
+      |> words(opts[:project])
+      |> side_by_side(&weigh(&1, asked, everywhere?, scope, opts[:project]))
 
     ranked =
       for(%{facts: facts} = word <- words, fact <- facts, do: {fact, points(word, fact)})
@@ -152,6 +144,31 @@ defmodule Ontic.Memory do
          |> Enum.take(min(opts[:limit] || @recall_limit, @nearest))
          |> Enum.map(&elem(&1, 1))
          |> lines(scope)}
+  end
+
+  # Each word is a search of its own, so a few run at a time. Inside a transaction
+  # another process would wait for the connection, or read outside of it.
+  defp side_by_side(words, fun) do
+    if Repo.in_transaction?() do
+      Enum.map(words, fun)
+    else
+      words
+      |> Task.async_stream(fun, max_concurrency: 4, timeout: :infinity)
+      |> Enum.map(fn {:ok, word} -> word end)
+    end
+  end
+
+  defp weigh(word, asked, everywhere?, scope, project) do
+    {facts, count} = hits(word, asked, everywhere?, scope, project)
+
+    said =
+      for fact <- facts,
+          says?(said(fact, asked, project), word),
+          into: MapSet.new(),
+          do: fact.id
+
+    weight = weight(word, facts, count, asked, project)
+    %{facts: facts, said: said, weight: weight, id?: id?(word)}
   end
 
   @doc "What to say about an answer of `recall/2` that does not fit, or nil."
@@ -220,14 +237,14 @@ defmodule Ontic.Memory do
         do: name |> String.downcase() |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true)
   end
 
-  defp hits(word, asked, scope, project) do
+  defp hits(word, asked, everywhere?, scope, project) do
     %{facts: facts, more: more} =
-      Ontology.search(word, [as: scope, limit: @hits] ++ filter(project))
+      Ontology.search(word, [as: scope, limit: @hits, facts_only: true] ++ filter(project))
 
     everywhere =
-      if project,
+      if project && everywhere?,
         do:
-          Ontology.search(word, as: scope, limit: @hits).facts
+          Ontology.search(word, as: scope, limit: @hits, facts_only: true).facts
           |> Enum.filter(&(&1.project_id == nil)),
         else: []
 

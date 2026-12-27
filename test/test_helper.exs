@@ -46,6 +46,17 @@ else
   Ecto.Adapters.SQL.Sandbox.unboxed_run(Ontic.Repo, fn ->
     Ontic.Ontology.Seeds.run!()
     Ontic.AccountsFixtures.seed_owner!()
+
+    # The note of each domain for what is remembered without a project. A test that
+    # inserts one holds its place in the unique index until it ends, and every other
+    # test that needs it waits.
+    for domain <- [:work, :personal] do
+      {:ok, _} =
+        Ontic.Ledger.transact({:system, :seed}, "Seeded the shared notes", fn _change ->
+          {:ok,
+           Ontic.Ontology.insert_node!(%{kind_key: "note", name: "Everywhere", domain: domain})}
+        end)
+    end
   end)
 end
 
