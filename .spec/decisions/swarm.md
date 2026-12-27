@@ -52,7 +52,7 @@ Workers can do such work, and they can write to each other. But they have no com
 
 ## Consequences
 
-The database holds text that agents wrote to each other, which it did not before. The length limit, the check for secrets and the one domain keep that small and in its place.
+The database keeps text that agents wrote to each other. Today a message stands there only until it is delivered. A post stays. The length limit, the check for secrets and the one domain keep that small and in its place.
 
 A mention that comes too deep is not lost. It is on the board, and the coordinator decides whether to go on. A post that names nobody may be read late or never.
 
