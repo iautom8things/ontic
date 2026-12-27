@@ -492,6 +492,21 @@ defmodule Ontic.Projects.Lead do
     end
   end
 
+  @doc """
+  `chat/1` as a machine that serves `domains` may know it. The owner can let an agent of
+  the other domain lead, and its name stays here.
+  """
+  @spec chat_for(Project.t(), [atom()]) :: chat() | nil
+  def chat_for(project, domains) do
+    case chat(project) do
+      %{target: {:agent, _id} = agent} = chat ->
+        if Ontic.ThreadGroups.domain(agent) in domains, do: chat
+
+      thread_or_none ->
+        thread_or_none
+    end
+  end
+
   defp thread(%Project{id: project_id, lead_thread_id: id}) when is_binary(id) do
     case Ontic.Threads.get(id) do
       %{project_id: ^project_id, archived_at: nil} = thread -> thread

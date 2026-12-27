@@ -111,6 +111,57 @@ defmodule Ontic.Projects.RepositoryTest do
     assert Remote.of_project(with_repo, [peer]) == %{leads: [], threads: []}
   end
 
+  @tag spec: ["ontic.agents.project_repository", "ontic.access.req.peer_read_api"]
+  test "a lead that is settled there still leads, and an older machine says it on its rows only",
+       %{u: u} do
+    here = project!(%{name: "Yew #{u}", repo_key: "owner/yew-#{u}"})
+    {:ok, thread} = Threads.create(here, %{title: "Yew lead"})
+    :ok = Lead.lead_with(thread)
+    Threads.settle(thread)
+
+    peer = fn key_focus ->
+      snapshot =
+        DateTime.utc_now()
+        |> ReadController.build_snapshot(:all, key_focus)
+        |> Jason.encode!()
+        |> Jason.decode!()
+
+      domains = if key_focus == :all, do: [:work, :personal], else: [key_focus]
+
+      %{
+        enabled: true,
+        name: "cedar",
+        status: :online,
+        allowed_domains: domains,
+        snapshot: snapshot
+      }
+    end
+
+    linked = peer.(:all)
+    refute Enum.any?(linked.snapshot["agents"], &(&1["slug"] == thread.id))
+    assert %{leads: [lead], threads: []} = Remote.of_project(here, [linked])
+
+    assert %{instance: "cedar", name: "Yew lead", lead?: true, presence: :off, open: false} = lead
+    assert {lead.slug, lead.project_slug, lead.domain} == {thread.id, here.slug, :personal}
+    assert lead.path == Remote.thread_path("cedar", thread.id)
+
+    # It has the fields of any other row.
+    [%{leads: [row]}] =
+      for listed <- [%{"slug" => "yew-pm", "name" => "Yew PM", "repo" => here.repo_key}],
+          do:
+            Remote.of_project(here, [
+              %{linked | snapshot: %{"agents" => [Map.put(listed, "lead", true)]}}
+            ])
+
+    assert Enum.sort(Map.keys(row)) == Enum.sort(Map.keys(lead))
+    assert row.slug == "yew-pm"
+
+    # Another project's lead and a machine that is linked for work only name none.
+    other = project!(%{name: "Box #{u}", repo_key: "owner/box-#{u}"})
+    assert Remote.of_project(other, [linked]) == %{leads: [], threads: []}
+    assert Remote.of_project(here, [peer.(:work)]) == %{leads: [], threads: []}
+  end
+
   @tag spec: "ontic.agents.project_repository"
   test "a folder of this machine is no repository that machines share" do
     refute Repository.shared?(nil)

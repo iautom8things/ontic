@@ -103,6 +103,10 @@ defmodule Ontic.Bw do
   defp board_state(%{configured?: true}), do: true
   defp board_state(entry), do: Refs.checkout_has_beadwork?(entry.path)
 
+  # What a linked machine of one domain may look through (`OnticWeb.Peer.ReadController`).
+  defp visible_entries({:domain, domain}),
+    do: Enum.filter(Boards.entries(), &(&1.domain == domain))
+
   defp visible_entries(scope) do
     entries = Boards.entries()
     private_roots = personal_roots(scope, entries)

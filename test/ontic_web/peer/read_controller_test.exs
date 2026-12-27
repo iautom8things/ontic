@@ -285,6 +285,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     root = Ontic.TestTmp.physical_dir!("peer-link")
     board = Ontic.TestTmp.board!(Path.join(root, "repo"))
     put_env(Ontic.Bw, boards: [board], impl: ShowOnly, test_owner: self())
+    allow!(["work", "personal"])
     key = Ontic.Bw.Identity.peer_key(board)
     url = "/peer/v1/tickets/bw-7?board_key=#{key}"
     assert %{"board" => ^board} = read(url) |> json_response(200)
@@ -312,6 +313,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     left = Ontic.TestTmp.board!(Path.join(root, "left"))
     right = Ontic.TestTmp.board!(Path.join(root, "right"))
     put_env(Ontic.Bw, boards: [left, right], impl: ShowOnly)
+    allow!(["work", "personal"])
 
     assert %{"error" => "Ambiguous ticket bw-7." <> _} =
              read("/peer/v1/tickets/bw-7") |> json_response(409)
@@ -352,6 +354,108 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     # A key that peers.json does not place serves no domain.
     File.rm!(Ontic.Instances.peers_path())
     assert read(path) |> json_response(404) == absent
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "a ticket reads only from the boards of a domain the key serves" do
+    root = Ontic.TestTmp.physical_dir!("peer-domains")
+    work = Ontic.TestTmp.board!(Path.join(root, "work"))
+    home = Ontic.TestTmp.board!(Path.join(root, "home"))
+    put_env(Ontic.Bw, boards: [{work, :work}, {home, :personal}], impl: ShowOnly)
+    key = &Ontic.Bw.Identity.peer_key/1
+
+    # The second board would make it ambiguous, and it is not named.
+    for {domain, board, other} <- [{"work", work, home}, {"personal", home, work}] do
+      allow!([domain])
+      assert %{"board" => ^board} = read("/peer/v1/tickets/bw-7") |> json_response(200)
+      url = "/peer/v1/tickets/bw-7?board_key=#{key.(other)}"
+      assert %{"error" => "no ticket bw-7" <> _} = read(url) |> json_response(404)
+    end
+
+    # A board of the other domain that cannot be read says nothing either.
+    allow!(["personal"])
+    File.rename!(Path.join(work, ".git"), Path.join(root, "actual"))
+    File.ln_s!(Path.join(root, "actual"), Path.join(work, ".git"))
+    assert read("/peer/v1/tickets/bw-404") |> json_response(404)
+    allow!(["work", "personal"])
+    assert read("/peer/v1/tickets/bw-404") |> json_response(503)
+    File.rm!(Path.join(work, ".git"))
+    File.rename!(Path.join(root, "actual"), Path.join(work, ".git"))
+
+    # A personal board can belong to a work project, whose name stays here.
+    {:ok, _} =
+      Ontic.Projects.create(:owner, %{
+        slug: "board-#{System.unique_integer([:positive])}",
+        name: "Board",
+        domain: :work,
+        workdir: home
+      })
+
+    assert %{"project" => "board-" <> _} =
+             read("/peer/v1/tickets/bw-7?board_key=#{key.(home)}") |> json_response(200)
+
+    allow!(["personal"])
+    assert %{"project" => nil} = read("/peer/v1/tickets/bw-7") |> json_response(200)
+
+    File.rm!(Ontic.Instances.peers_path())
+    assert read("/peer/v1/tickets/bw-7") |> json_response(404)
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "a session reads only for a key that serves its domain" do
+    s = Ontic.ToolsHelpers.seed!()
+    %{id: id} = Ontic.ToolsHelpers.session!(s.pm, %{domain: :work})
+    path = "/peer/v1/sessions/#{id}"
+    allow!(["work"])
+    assert %{"id" => ^id} = read(path) |> json_response(200)
+    allow!(["personal"])
+    assert read(path) |> json_response(404) == %{"error" => "no session #{id}"}
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "the snapshot lists the projects of the domains a key serves, each with its lead" do
+    u = System.unique_integer([:positive])
+
+    project = fn slug, domain, fields ->
+      attrs = Map.merge(%{slug: "#{slug}-#{u}", name: slug, domain: domain}, fields)
+      {:ok, project} = Ontic.Projects.create(:owner, attrs)
+      project
+    end
+
+    home = project.("home", :personal, %{})
+    {:ok, agent} = Ontic.Projects.Lead.ensure(:owner, home)
+    plan = project.("plan", :work, %{repo_key: "northwind/plan-#{u}"})
+    # The owner lets the personal agent lead a work project too.
+    {:ok, _} = Ontic.Projects.update(:owner, plan, %{lead_agent_id: agent.id})
+    {:ok, _} = Ontic.Projects.archive(:owner, project.("gone", :work, %{}))
+
+    sent = fn query ->
+      %{"leads" => leads, "capabilities" => caps} =
+        read("/peer/v1/snapshot" <> query) |> json_response(200)
+
+      assert caps["start_places"]
+      for %{"slug" => slug} = row <- leads, slug =~ "-#{u}", do: Map.delete(row, "slug")
+    end
+
+    lead = %{"slug" => agent.slug, "name" => agent.name}
+
+    plan = %{
+      "name" => "plan",
+      "domain" => "work",
+      "repo" => "northwind/plan-#{u}",
+      "lead" => lead
+    }
+
+    home = %{"name" => "home", "domain" => "personal", "no_repo" => true, "lead" => lead}
+
+    allow!(["work", "personal"])
+    assert sent.("") == [home, plan]
+    assert sent.("?domains=work") == [plan]
+    allow!(["work"])
+    assert sent.("") == [%{plan | "lead" => nil}]
+    assert sent.("?domains=personal") == []
+    File.rm!(Ontic.Instances.peers_path())
+    assert sent.("") == []
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
@@ -787,7 +891,11 @@ defmodule OnticWeb.Peer.ReadControllerCatalogTest do
     params = %{"ref" => "bw-7", "board_key" => key}
 
     assert %{"board" => ^board} =
-             ReadController.ticket(build_conn(), params) |> json_response(200)
+             ReadController.ticket(
+               assign(build_conn(), :peer_domains, [:work, :personal]),
+               params
+             )
+             |> json_response(200)
 
     File.rm!(Path.join(board, ".git/refs/heads/beadwork"))
     File.write!(Path.join(board, ".git/packed-refs"), "broken\n")
@@ -795,6 +903,12 @@ defmodule OnticWeb.Peer.ReadControllerCatalogTest do
     assert_receive {:repos_catalog_updated, 0}, 5_000
     refute Catalog.by_path(board)
     assert %{root_errors: %{^root => :malformed_packed_refs}} = Catalog.status()
-    assert %{"error" => _} = ReadController.ticket(build_conn(), params) |> json_response(503)
+
+    assert %{"error" => _} =
+             ReadController.ticket(
+               assign(build_conn(), :peer_domains, [:work, :personal]),
+               params
+             )
+             |> json_response(503)
   end
 end
