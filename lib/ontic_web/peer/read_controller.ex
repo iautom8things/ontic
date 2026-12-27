@@ -348,8 +348,6 @@ defmodule OnticWeb.Peer.ReadController do
       "open" => agent.open?,
       "pinned" => agent.pinned?,
       "created_at" => agent.created_at,
-      "since" => agent.since,
-      "said" => agent.said,
       "lead" => agent[:lead?] == true,
       "repo" =>
         if(served? and match?({:ok, _key}, agent.repository), do: elem(agent.repository, 1)),

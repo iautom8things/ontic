@@ -4431,7 +4431,6 @@ defmodule OnticWeb.ThreadComponents do
             case "age": return age
             case "checked": return "Checked " + age
             case "checked_phone": return "Checked " + age + "."
-            case "minutes": return minutes < 1 ? "under 1 min" : workerDuration(minutes)
             case "running": return "Running for " + workerDuration(minutes)
             case "waiting": return "Waiting on you for " + workerDuration(minutes)
             case "long": {
@@ -6355,11 +6354,6 @@ defmodule OnticWeb.ThreadComponents do
   attr :since, :any, default: nil
   attr :until, :any, default: nil
   attr :long, :boolean, default: false
-
-  attr :minutes, :boolean,
-    default: false,
-    doc: "whole minutes, as a row that must hold still says"
-
   attr :class, :any, default: nil
   attr :targets, :list, default: []
   attr :clock_event, :string, default: nil
@@ -6399,26 +6393,12 @@ defmodule OnticWeb.ThreadComponents do
       id={@id}
       phx-hook=".Clock"
       data-since={DateTime.to_iso8601(@since)}
-      data-format={
-        cond do
-          @long -> "long"
-          @minutes -> "minutes"
-          true -> nil
-        end
-      }
+      data-format={@long && "long"}
       phx-update="ignore"
       class={["tabular-nums offline:hidden", @class]}
       phx-no-format
-    >{if @long, do: long_words(@since), else: @minutes && minute_words(@since)}</time>
+    >{@long && long_words(@since)}</time>
     """
-  end
-
-  defp minute_words(since) do
-    case DateTime.diff(DateTime.utc_now(), since, :minute) do
-      minutes when minutes < 1 -> "under 1 min"
-      minutes when minutes < 60 -> "#{minutes} min"
-      minutes -> "#{div(minutes, 60)} h"
-    end
   end
 
   defp long_words(since) do

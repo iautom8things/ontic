@@ -16,9 +16,9 @@ async page => {
     rows.forEach((row, i) => check(!row.hint || row.hint.endsWith(String(i + 1)), "Row " + (i + 1) + " reads " + row.hint))
     return rows
   }
-  for (const running of ["open", "folded"]) {
+  for (const running of ["folded", "open"]) {
     await open()
-    if (running === "folded") await page.locator("#rail-working-fold > summary").click()
+    if (running === "open") await page.locator("#rail-working-fold > summary").click()
     const rows = await hold()
     const current = rows.findIndex(row => row.href === "/chat/bw-1a1")
     check(current > 0 && rows[current].hint, "The open thread has no hint with Running " + running)

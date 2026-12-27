@@ -42,7 +42,7 @@ defmodule Ontic.Agents.Presence do
   alias Ontic.Holds.Hold
   alias Ontic.Projects.{Project, Repository}
   alias Ontic.Repo
-  alias Ontic.Sessions.{LastSaid, Session, Turn}
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
@@ -78,8 +78,6 @@ defmodule Ontic.Agents.Presence do
           mark: Icon.mark(),
           last_active_at: DateTime.t(),
           finished_at: DateTime.t() | nil,
-          since: DateTime.t() | nil,
-          said: String.t() | nil,
           unread?: boolean(),
           created_at: DateTime.t(),
           repo_project?: boolean(),
@@ -226,10 +224,7 @@ defmodule Ontic.Agents.Presence do
   Each thread also carries `last_active_at`, when its newest session last
   did something: its newest turn's end, or the start of a turn still
   running, else that session's start, else the thread's or the agent's
-  own. `since` is when the turn that runs now started, before any restart
-  it went on after, and `said` the first
-  line of what its agent last said (`Ontic.Sessions.LastSaid`), or a project
-  thread's description before that. One query on turns, grouped by session, reads it for every newest
+  own. One query on turns, grouped by session, reads it for every newest
   session at once. `finished_at` is when that session's last turn ended
   (nil with none), and `unread?` says a chat thread holds a reply the owner
   has not seen: its last turn ended strictly after their last visit to that
@@ -287,7 +282,7 @@ defmodule Ontic.Agents.Presence do
     {{rows, local_delegated}, activity, remote_delegated} =
       Repo.read_many([
         fn -> worker_rows(workers, held) end,
-        fn -> activity(newest ++ workers) end,
+        fn -> activity(Enum.map(newest ++ workers, & &1.id)) end,
         &remote_delegated_workers/0
       ])
 
@@ -476,7 +471,6 @@ defmodule Ontic.Agents.Presence do
           is_nil(thread.worktree_state) and waiting == 0
     }
     |> Map.merge(active(newest, thread, counts.activity))
-    |> Map.update!(:said, &(&1 || thread.description))
     |> with_helpers(Map.get(counts.helpers, key, []))
     |> with_delegated(Map.get(counts.delegated, key, []))
     |> put_guard(Map.get(Map.get(counts, :guards, %{}), key, 0))
@@ -491,22 +485,14 @@ defmodule Ontic.Agents.Presence do
   # `owner` (the thread, the agent or the worker's session) stands in for
   # a thread with no session yet.
   defp active(nil, owner, _activity),
-    do: %{
-      last_active_at: owner.inserted_at,
-      finished_at: nil,
-      unread?: false,
-      since: nil,
-      said: nil
-    }
+    do: %{last_active_at: owner.inserted_at, finished_at: nil, unread?: false}
 
   defp active(%Session{} = session, _owner, activity) do
-    {last, finished, since} = Map.get(activity, session.id, {nil, nil, nil})
+    {last, finished} = Map.get(activity, session.id, {nil, nil})
 
     %{
       last_active_at: last || session.inserted_at,
       finished_at: finished,
-      since: since,
-      said: LastSaid.get(session),
       unread?: session.unread_mark_at != nil or unread?(finished, session.last_visit_at)
     }
   end
@@ -515,74 +501,22 @@ defmodule Ontic.Agents.Presence do
   defp unread?(_finished, nil), do: true
   defp unread?(finished, visit), do: DateTime.compare(finished, visit) == :gt
 
-  # A turn a restart cut goes on in a new turn with one of these origins.
-  @goes_on ~w(recovery deploy)
-
   # Per session: its newest turn's end or, for a turn still running, its
-  # start, its newest turn's end, and since when a running one runs. One
-  # statement for every session, and one more for each that goes on after a
-  # restart.
+  # start, and its newest turn's end. One statement for every session.
   defp activity([]), do: %{}
 
-  defp activity(sessions) do
-    by_id = Map.new(sessions, &{&1.id, &1})
-
-    rows =
-      Repo.all(
-        from t in Turn,
-          where: t.session_id in ^Map.keys(by_id),
-          group_by: t.session_id,
-          select:
-            {t.session_id, type(max(coalesce(t.ended_at, t.started_at)), :utc_datetime_usec),
-             type(max(t.ended_at), :utc_datetime_usec),
-             filter(count(t.id), is_nil(t.ended_at) and t.via in @goes_on)}
-      )
-
-    for {id, last, finished, goes_on} <- rows, into: %{} do
-      session = by_id[id]
-
-      # A running turn is the newest, so its start is the last activity.
-      since =
-        cond do
-          session.status != :running -> nil
-          goes_on > 0 -> began(session) || last
-          true -> last
-        end
-
-      {id, {last, finished, since}}
-    end
+  defp activity(ids) do
+    Repo.all(
+      from t in Turn,
+        where: t.session_id in ^ids,
+        group_by: t.session_id,
+        select:
+          {t.session_id,
+           {type(max(coalesce(t.ended_at, t.started_at)), :utc_datetime_usec),
+            type(max(t.ended_at), :utc_datetime_usec)}}
+    )
+    |> Map.new()
   end
-
-  # When the work of `session`'s running turn began: back over each restart, to
-  # the first turn one cut. A session that could not resume went on in a new one
-  # of the same thread, agent or ticket.
-  defp began(session) do
-    turns =
-      Repo.all(
-        from t in Turn,
-          join: s in Session,
-          on: s.id == t.session_id,
-          where: s.kind == ^session.kind and s.agent_id == ^session.agent_id,
-          where: ^same(:thread_id, session.thread_id),
-          where: ^same(:ticket_ref, session.ticket_ref),
-          order_by: [desc: t.started_at, desc: t.seq],
-          limit: 50,
-          select: map(t, [:started_at, :via, :stop_reason])
-      )
-
-    with [newest | older] <- turns do
-      Enum.reduce_while(older, newest, fn turn, next ->
-        if next.via in @goes_on and turn.stop_reason == "host_restarted",
-          do: {:cont, turn},
-          else: {:halt, next}
-      end).started_at
-    else
-      [] -> nil
-    end
-  end
-
-  defp same(field, nil), do: dynamic([_t, s], is_nil(field(s, ^field)))
-  defp same(field, value), do: dynamic([_t, s], field(s, ^field) == ^value)
 
   @doc """
   The rows `threads/1` tucks away at `now`: project and standalone threads

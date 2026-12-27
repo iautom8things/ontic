@@ -63,7 +63,7 @@ defmodule OnticWeb.RailFlowTest do
       groups = Enum.filter(sections(view), &(&1 in ~w(rail-needs-you rail-quiet rail-working)))
       assert Enum.take(groups, -2) == ~w(rail-working rail-quiet)
 
-      fold = "#rail-working details#rail-working-fold[open][phx-mounted*=ignore_attrs]"
+      fold = "#rail-working details#rail-working-fold:not([open])[phx-mounted*=ignore_attrs]"
       assert has_element?(view, fold <> " summary #rail-working-count", "1")
       assert has_element?(view, fold <> " #thread-row-" <> a.slug)
       assert has_element?(view, "#thread-row-#{a.slug} [data-word].sr-only", "Working")

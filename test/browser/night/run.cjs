@@ -443,9 +443,15 @@ const checks = [
     must(await composer.inputValue() === "Half a thought", "The text changed")
     await until(() => composer.evaluate(el => el === document.activeElement), "The field did not get the focus back", 2000)
   }},
-  {name: "running threads show without a tap", async run({go, threads}) {
+  {name: "running threads wait under a folded, counted Running", async run({page, go, threads}) {
     await go("/")
-    await until(() => threads.filter({hasText: "Load test"}).count(), "The running thread is not visible", 4000)
+    const row = threads.filter({hasText: "Load test"})
+    const count = page.locator("#rail-working-count")
+    await count.waitFor()
+    must(Number(await count.innerText()) > 0, "Running counts " + await count.innerText())
+    must(await row.count() === 0, "The running thread shows without a tap")
+    await page.locator("#rail-working-fold > summary").click()
+    await until(() => row.count(), "The running thread is not under Running", 4000)
   }},
   {name: "a project thread with an unread reply is listed", async run({page, go, threads, open}) {
     await go("/")
@@ -541,13 +547,13 @@ const checks = [
       must(await high() <= flat, "The header of " + title + " grew from " + flat + " to " + await high() + " px")
     }
   }},
-  {name: "a row says its whole name, how long it runs and what was said", async run({page, go, threads}) {
+  {name: "a row says its whole name, no run time and no last message", async run({page, go, threads}) {
     await go("/")
+    await page.locator("#rail-working-fold > summary").click()
     const row = threads.filter({hasText: "Load test"}).first()
-    await row.locator("[data-since-turn]", {hasText: "min"}).waitFor()
-    // The rows are read again for a new line within 15 seconds.
-    await row.locator("[data-said]", {hasText: "The load test runs."}).waitFor({timeout: 20000})
-    await threads.filter({hasText: "Restore test"}).locator("[data-said]", {hasText: "The lock wait"}).first().waitFor({timeout: 20000})
+    await row.waitFor()
+    must(await row.locator("time").count() === 0, "A running row has a clock")
+    must(!(await row.innerText()).includes("The load test runs."), "A row says the last message")
     // An orange count takes room from the name, so a long one may end in dots there.
     const free = threads.filter({hasNot: page.locator("[id$=-count]")})
     for (const name of await free.locator("[data-name]").all()) {

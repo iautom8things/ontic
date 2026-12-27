@@ -153,7 +153,7 @@ defmodule OnticWeb.RailInboxTest do
       assert drawn.(:inbox, "h2") == [{["h2"], 1}, {["h2"], 1}]
       assert drawn.(:all, nil) == [{["h1", "h2"], nil}, {["h1", "h2"], nil}]
 
-      # Under Running they count and draw.
+      # Running starts folded, so its rows count and wait there.
       %{working: %{entries: [{:row, row}]}} = list(%{"working" => [pm]})
       assert {length(row.helpers), row.helper_count} == {2, 2}
     end

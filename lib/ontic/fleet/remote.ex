@@ -474,7 +474,7 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
-  presence, harness, mark, session_id, last_active_at, created_at, since, said, waiting,
+  presence, harness, mark, session_id, last_active_at, created_at, waiting,
   down, open, pinned, project, project_slug, repo_key, no_repo?, lead?, domain}`, where `peer_key` is
   the stable key the machine gave it (`chat:<agent id>`, `thread:<thread id>`
   or `worker:<ticket ref>`), which a thread group holds it by. `open` says it belongs in the lists: a machine
@@ -516,8 +516,6 @@ defmodule Ontic.Fleet.Remote do
         session_id: agent["session_id"],
         last_active_at: time(agent["last_active_at"]),
         created_at: time(agent["created_at"]),
-        since: if(presence == :working, do: time(agent["since"])),
-        said: present(agent["said"]),
         open: open?(agent, slug, presence, worker),
         pinned: agent["pinned"] == true,
         project: present(agent["project_name"]),

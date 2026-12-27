@@ -65,7 +65,7 @@ defmodule Ontic.Runtime.Session do
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Recovery.Background
   alias Ontic.Runtime.Session.Core
-  alias Ontic.Sessions.{LastSaid, McpToken}
+  alias Ontic.Sessions.McpToken
   alias Ontic.Sessions.Session, as: SessionRow
   alias Ontic.Tools.Tokens
 
@@ -1533,9 +1533,6 @@ defmodule Ontic.Runtime.Session do
   end
 
   defp effect({:broadcast, {:event, stamped} = payload}, s) do
-    with %{event: {:message_done, %{message_id: id, role: :assistant}}} <- stamped,
-         do: LastSaid.heard(s.session, Core.said(s.core, id))
-
     Phoenix.PubSub.broadcast(Ontic.PubSub, topic(s.session.id), {:session, s.session.id, payload})
     %{s | recent_events: record_recent_event(s.recent_events, stamped)}
   end

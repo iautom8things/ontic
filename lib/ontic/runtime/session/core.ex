@@ -410,14 +410,6 @@ defmodule Ontic.Runtime.Session.Core do
   @spec ring(t()) :: [Event.stamped()]
   def ring(%__MODULE__{ring: ring}), do: Enum.reverse(ring)
 
-  @doc "The text of the running turn's message `id`."
-  @spec said(t(), String.t()) :: String.t()
-  def said(%__MODULE__{ring: ring}, id) do
-    for %{event: {:text_delta, %{message_id: ^id, text: text}}} <- ring, reduce: "" do
-      later -> text <> later
-    end
-  end
-
   @doc "Take a waiting owner message and retire its ID as for a finished turn."
   def withdraw(s, mid) when is_map_key(s.steering, mid), do: :gone
 
