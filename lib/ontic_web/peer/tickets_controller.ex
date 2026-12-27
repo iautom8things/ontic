@@ -1,0 +1,40 @@
+defmodule OnticWeb.Peer.TicketsController do
+  @moduledoc """
+  The boards here for the owner on a linked machine (ontic.web.shell.req.linked_tickets):
+
+    * `GET /peer/v1/operator/tickets` - a page of the tickets of one `domain`, with counts.
+    * `GET /peer/v1/operator/tickets/one` - one ticket with its body.
+    * `GET /peer/v1/operator/tickets/history` - its last changes.
+
+  Each takes the `domain` it reads, which the link must serve. `Ontic.Bw.Linked` names the
+  other parameters and answers.
+  """
+  use OnticWeb, :controller
+
+  alias Ontic.Bw.Linked
+  alias Ontic.Instances
+
+  def index(conn, params), do: read(conn, "tickets", params)
+  def show(conn, params), do: read(conn, "ticket", params)
+  def history(conn, params), do: read(conn, "ticket_history", params)
+
+  defp read(conn, kind, params) do
+    with {:ok, domain} <- domain(conn, params["domain"]),
+         {:ok, answer} <- Linked.answer(kind, domain, params) do
+      json(conn, answer)
+    else
+      {:error, why} -> conn |> put_status(422) |> json(%{error: why})
+    end
+  end
+
+  defp domain(conn, asked) do
+    case Enum.find(conn.assigns.peer_domains, &(Atom.to_string(&1) == asked)) do
+      nil ->
+        here = Instances.name()
+        {:error, "#{here} does not let #{conn.assigns.peer_name} see those tickets."}
+
+      domain ->
+        {:ok, domain}
+    end
+  end
+end

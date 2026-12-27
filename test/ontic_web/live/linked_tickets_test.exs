@@ -1,0 +1,192 @@
+defmodule OnticWeb.LinkedTicketsTest do
+  # /tickets with the boards of a linked machine. cedar is a stub that keeps 120 tickets.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Phoenix.LiveViewTest
+  import Ontic.ToolsHelpers, only: [put_env: 2]
+
+  alias Ontic.Bw.Store
+  alias Ontic.FleetStub
+
+  defmodule BareBw do
+    @behaviour Ontic.Bw
+    @impl Ontic.Bw
+    def run(_args), do: {:ok, "[]"}
+    @impl Ontic.Bw
+    def url(_path, _id), do: :bare
+  end
+
+  setup :register_and_log_in_owner
+
+  setup do
+    FleetStub.use_stub!()
+    put_env(Ontic.Bw, impl: BareBw)
+    path = Path.join(Ontic.TestTmp.dir!("linked-page"), "here")
+    board = %{path: path, slug: "here", name: "here", domain: :work}
+    Store.put_for_test(board, [row(500, %{"title" => "Paint the shed"})])
+    :ok
+  end
+
+  defp row(n, attrs) do
+    Map.merge(
+      %{
+        "id" => "tr-#{n}",
+        "title" => "Case #{n}",
+        "status" => "open",
+        "created" => "2026-12-01",
+        "updated_at" => "2026-12-07T10:00:00.#{String.pad_leading("#{n}", 3, "0")}Z",
+        "labels" => ["billing"]
+      },
+      attrs
+    )
+  end
+
+  @board %{"slug" => "triage", "name" => "triage", "domain" => "work", "state" => "ready"}
+
+  defp cedar(%{request_path: "/peer/v1/operator/tickets"} = conn) do
+    %{"domain" => "work", "offset" => from, "limit" => limit} = params = conn.query_params
+    all = for n <- 120..1//-1, do: row(n, %{"board" => "triage", "blockers" => []})
+    # The ticket that is on the board here too.
+    all = [row(500, %{"board" => "triage", "blockers" => []}) | all]
+    found = Enum.filter(all, &String.contains?(&1["title"], params["q"] || ""))
+
+    Req.Test.json(conn, %{
+      "boards" => [@board],
+      "rows" => Enum.slice(found, String.to_integer(from), String.to_integer(limit)),
+      "total" => length(found),
+      "closed" => 4,
+      "types" => ["bug"],
+      "labels" => ["billing"]
+    })
+  end
+
+  defp cedar(%{request_path: "/peer/v1/operator/tickets/one"} = conn) do
+    ticket =
+      if conn.query_params["id"] == "tr-7" do
+        row(7, %{
+          "description" => "The **whole** story.",
+          "comments" => [%{"author" => "Zuri", "text" => "Seen again."}],
+          "blocks" => ["tr-8"],
+          "body_loaded?" => true
+        })
+      end
+
+    Req.Test.json(conn, %{
+      "board" => @board,
+      "ticket" => ticket,
+      "blockers" => [],
+      "titles" => %{"tr-8" => "Case 8"},
+      "url" => "https://github.com/northwind/triage/tr-7"
+    })
+  end
+
+  defp cedar(%{request_path: "/peer/v1/operator/tickets/history"} = conn),
+    do: Req.Test.json(conn, %{"history" => [%{"intent" => "Opened it", "timestamp" => nil}]})
+
+  defp cedar(conn), do: Plug.Conn.send_resp(conn, 404, "")
+
+  defp online!(capabilities),
+    do:
+      FleetStub.online!(
+        "cedar",
+        %{"capabilities" => capabilities},
+        &cedar(Plug.Conn.fetch_query_params(&1))
+      )
+
+  defp count(view),
+    do:
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#ticket-rows > li")
+      |> Enum.count()
+
+  @tag spec: "ontic.web.shell.req.linked_tickets"
+  test "a linked board lists, filters and pages beside the ones here", %{conn: conn} do
+    online!(%{"tickets" => true})
+    {:ok, view, _html} = live(conn, "/tickets")
+    render_async(view)
+
+    assert has_element?(view, "#tickets-board-cedar--triage", "triage on cedar")
+    assert has_element?(view, "#ticket-row-here-tr-500", "Paint the shed")
+    refute has_element?(view, "#ticket-row-cedar--triage-tr-500")
+    assert has_element?(view, "#ticket-row-cedar--triage-tr-120", "triage on cedar")
+    assert count(view) == 50
+    assert render(view) =~ "4 closed tickets hidden"
+
+    view |> element("#show-more-tickets") |> render_click()
+    render_async(view)
+    assert count(view) == 100
+
+    view |> element("#tickets-board-cedar--triage") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#ticket-row-here-tr-500")
+    refute has_element?(view, "#sync-ticket-board")
+    assert has_element?(view, ~s|#new-ticket[href="/tickets/new"]|)
+
+    view |> form("#ticket-filters", %{"filters" => %{"q" => "Case 11"}}) |> render_change()
+    render_async(view)
+    assert count(view) == 11
+
+    view |> element("#tickets-board-here") |> render_click()
+    render_async(view)
+    assert count(view) == 0
+    assert has_element?(view, "#tickets-board-cedar--triage")
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_tickets"
+  test "a linked ticket reads with its body and history and offers no change", %{conn: conn} do
+    online!(%{"tickets" => true})
+
+    for path <- ["/tickets?ticket=cedar--triage:tr-7", "/tickets/cedar--triage/tr-7"] do
+      {:ok, view, _html} = live(conn, path)
+      render_async(view)
+      assert has_element?(view, "#ticket-description strong", "whole")
+      assert has_element?(view, "#ticket-comments", "Seen again.")
+
+      assert has_element?(
+               view,
+               ~s|#ticket-detail a[href="/tickets/cedar--triage/tr-8"]|,
+               "Case 8"
+             )
+
+      assert has_element?(view, "#ticket-open-github")
+
+      for id <- ~w(ticket-start-worker ticket-actions ticket-editor),
+          do: refute(has_element?(view, "#" <> id))
+
+      view |> element("#toggle-ticket-history") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#ticket-history", "Opened it")
+
+      # An event that no button sends changes nothing and breaks nothing.
+      render_click(view, "reopen-ticket", %{})
+      render_click(view, "retry-ticket", %{})
+      assert has_element?(view, "#ticket-detail")
+    end
+
+    {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-9")
+    render_async(view)
+    assert has_element?(view, "#ticket-unavailable")
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_tickets"
+  test "an older Ontic and a machine out of reach say so, and the tickets here stay", %{
+    conn: conn
+  } do
+    online!(%{})
+    FleetStub.peer!("birch")
+    {:ok, view, _html} = live(conn, "/tickets")
+    render_async(view)
+    assert has_element?(view, "#tickets-linked-cedar", "cedar runs an older Ontic")
+    assert has_element?(view, "#tickets-linked-birch", "birch is offline")
+    assert has_element?(view, "#ticket-row-here-tr-500")
+    refute has_element?(view, "#tickets-loading")
+
+    {:ok, view, _html} = live(conn, "/tickets/birch--triage/tr-1")
+    render_async(view)
+    assert has_element?(view, "#ticket-linked-unavailable", "birch is offline")
+  end
+end

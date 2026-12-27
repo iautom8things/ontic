@@ -7,12 +7,16 @@ defmodule OnticWeb.TicketsLive do
   require Logger
 
   alias Ontic.{Bw, Workers}
-  alias Ontic.Bw.{Normalize, Store, Workbench}
+  alias Ontic.Bw.{Listing, Normalize, Store}
+  alias Ontic.Fleet.Tickets
   alias OnticWeb.Live.Shell
   alias Phoenix.LiveView.AsyncResult
 
   @page_size 50
   @coalesce_ms 300
+  # A linked machine says nothing when a ticket changes there, so an open page asks again.
+  @ask_again_ms to_timeout(second: 30)
+  @linked_max 500
 
   @statuses [
     {"Active", ""},
@@ -25,7 +29,7 @@ defmodule OnticWeb.TicketsLive do
     {"Needs you", "needs-you"}
   ]
   @sorts [{"Last updated", ""}, {"Priority", "priority"}, {"Title", "title"}]
-  @fields ~w(status priority type label q sort)
+  @fields Listing.filters()
   @links [links: false]
   @ticket_fields ~w(title description priority type status assignee due defer parent)a
   @create_fields @ticket_fields -- [:status, :assignee]
@@ -40,6 +44,8 @@ defmodule OnticWeb.TicketsLive do
     if connected?(socket) do
       for topic <- ["bw", "bw:tickets", "workers", Workers.Server.topic()],
           do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
+
+      Process.send_after(self(), :ask_linked_again, @ask_again_ms)
     end
 
     {:ok,
@@ -68,6 +74,11 @@ defmodule OnticWeb.TicketsLive do
        history_open?: false,
        full_description?: false,
        comment_limit: 20,
+       linked: %{},
+       linked_boards: [],
+       linked_notes: [],
+       linked_loading?: false,
+       unavailable: nil,
        ctx: nil
      )
      |> stream_configure(:tickets, dom_id: &("ticket-card-" <> &1.key))
@@ -79,10 +90,8 @@ defmodule OnticWeb.TicketsLive do
     action = socket.assigns.live_action
     filters = recognized_params(params, ["board" | @fields])
 
-    limit =
-      if socket.assigns[:filters] == filters,
-        do: socket.assigns.limit,
-        else: @page_size
+    same? = socket.assigns[:filters] == filters
+    limit = if same?, do: socket.assigns.limit, else: @page_size
 
     selection =
       case {action, params} do
@@ -99,7 +108,7 @@ defmodule OnticWeb.TicketsLive do
 
     socket =
       if connected?(socket) do
-        reload(socket)
+        socket |> ask_linked(same?) |> reload()
       else
         assign(socket,
           boards: [],
@@ -132,7 +141,11 @@ defmodule OnticWeb.TicketsLive do
   end
 
   def handle_event("more-tickets", _params, socket) do
-    {:noreply, socket |> update(:limit, &(&1 + @page_size)) |> load_index(Store.boards())}
+    {:noreply,
+     socket
+     |> update(:limit, &(&1 + @page_size))
+     |> ask_linked_rest()
+     |> load_index(Store.boards())}
   end
 
   def handle_event("retry-boards", _params, socket) do
@@ -161,10 +174,12 @@ defmodule OnticWeb.TicketsLive do
       when not is_nil(detail),
       do: {:noreply, history_read(socket, detail)}
 
-  def handle_event("retry-ticket", _params, %{assigns: %{detail: detail}} = socket)
-      when not is_nil(detail) do
-    {:noreply, body_read(socket, detail.board.path, detail.ticket["id"])}
-  end
+  def handle_event(
+        "retry-ticket",
+        _params,
+        %{assigns: %{detail: %{board: %{path: path}, ticket: %{"id" => id}}}} = socket
+      ),
+      do: {:noreply, body_read(socket, path, id)}
 
   def handle_event("change-ticket-create", %{"ticket" => params}, socket) do
     {:noreply, update(socket, :create_fields, &Map.merge(&1, params))}
@@ -334,7 +349,7 @@ defmodule OnticWeb.TicketsLive do
   def handle_event("ctx_open", %{"row" => "ticket-card-" <> key = dom} = params, socket) do
     ctx =
       with {_index, card} <- socket.assigns.cards[key],
-           %{} = board <- board_for_slug(card.board.slug) do
+           %{} = board <- board_for_slug(card.board.slug) || linked(card.board) do
         ticket_ctx(board, card.ticket, dom, params)
       else
         _gone -> nil
@@ -362,6 +377,15 @@ defmodule OnticWeb.TicketsLive do
     if "bw_boards" in tables, do: coalesce(socket), else: {:noreply, socket}
   end
 
+  # The shell says so when a linked machine comes, goes or changes.
+  def handle_info(:fleet_refreshed, socket),
+    do: {:noreply, socket |> ask_linked(true) |> ask_missing_ticket() |> reload()}
+
+  def handle_info(:ask_linked_again, socket) do
+    Process.send_after(self(), :ask_linked_again, @ask_again_ms)
+    {:noreply, socket |> ask_linked_again() |> ask_linked_ticket()}
+  end
+
   def handle_info({:expire_ticket_toast, key}, socket),
     do: {:noreply, clear_toast(socket, key)}
 
@@ -377,6 +401,32 @@ defmodule OnticWeb.TicketsLive do
       {:exit, reason} -> finish_write(socket, write, {:error, reason})
     end
   end
+
+  def handle_async({:linked, key}, result, socket) do
+    case socket.assigns.linked do
+      %{^key => was} ->
+        {:noreply, socket |> linked_page(key, was, result) |> load_index(Store.boards())}
+
+      _unlinked ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async(
+        :linked_ticket,
+        {:ok, {source, answer}},
+        %{assigns: %{source: source}} = socket
+      ),
+      do: {:noreply, linked_ticket(socket, answer)}
+
+  def handle_async(
+        :linked_ticket,
+        {:exit, _reason},
+        %{assigns: %{source: {:linked, name, _, _}}} = socket
+      ),
+      do: {:noreply, linked_ticket(socket, {:error, Tickets.words(name, :unreadable)})}
+
+  def handle_async(:linked_ticket, _left, socket), do: {:noreply, socket}
 
   def handle_async(key, _result, %{assigns: assigns} = socket)
       when key in [:body, :github, :history] and is_nil(:erlang.map_get(key, assigns)),
@@ -461,9 +511,16 @@ defmodule OnticWeb.TicketsLive do
   defp labels(value),
     do: value |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
 
-  defp ticket_write(%{assigns: %{detail: detail, selection: selection}} = socket, kind, run)
-       when not is_nil(detail) do
-    %{board: %{path: path}, ticket: %{"id" => id}} = detail
+  defp ticket_write(
+         %{
+           assigns: %{
+             detail: %{board: %{path: path}, ticket: %{"id" => id}},
+             selection: selection
+           }
+         } = socket,
+         kind,
+         run
+       ) do
     {:noreply, write(socket, kind, selection, path, fn -> run.(path, id) end)}
   end
 
@@ -716,34 +773,26 @@ defmodule OnticWeb.TicketsLive do
   end
 
   defp load_index(socket, boards) do
-    %{filters: filters, selection: selection, limit: limit} = socket.assigns
+    %{filters: filters, selection: selection, limit: limit, linked: linked} = socket.assigns
     visible = Enum.filter(boards, &(filters["board"] in [nil, &1.slug]))
+    found = Listing.read(visible, filters)
+    there = Map.values(linked)
+    linked_boards = Enum.flat_map(there, & &1.boards)
+    loading? = Enum.any?(there, & &1.loading?)
+    warming? = awaiting_registry?(boards) || warming?(visible)
 
-    rows = for board <- visible, row <- Workbench.board_rows(board), do: row
+    # The same ticket can be on a board of two machines. The one here counts.
+    here = MapSet.new(found.rows, &same_ticket/1)
 
-    query = String.downcase(String.trim(filters["q"] || ""))
-
-    matches =
-      Enum.filter(rows, fn %{ticket: ticket} ->
-        equal_filter?(filters, "priority", priority(ticket)) &&
-          equal_filter?(filters, "type", ticket["type"]) &&
-          (is_nil(filters["label"]) || filters["label"] in ticket["labels"]) &&
-          (query == "" || String.contains?(ticket["search_text"], query) ||
-             Enum.any?(ticket["labels"], &String.contains?(String.downcase(&1), query)))
-      end)
-
-    closed = Enum.count(matches, fn %{ticket: ticket} -> ticket["status"] == "closed" end)
-
-    cards =
-      matches
-      |> Enum.filter(&status_match?(&1, filters["status"]))
-      |> Enum.sort_by(
-        fn %{board: board, ticket: ticket} -> sort_key(filters["sort"], board, ticket) end,
-        sort_direction(filters["sort"])
-      )
+    others =
+      there
+      |> Enum.flat_map(& &1.rows)
+      |> Enum.reject(&(same_ticket(&1) in here))
+      |> Enum.uniq_by(&same_ticket/1)
 
     shown =
-      cards
+      (found.rows ++ others)
+      |> Listing.sort(filters["sort"])
       |> Enum.take(limit)
       |> Enum.map(fn %{board: board, ticket: ticket, blockers: blockers} ->
         id = ticket["id"]
@@ -751,60 +800,251 @@ defmodule OnticWeb.TicketsLive do
         %{
           key: ticket_key(board.slug, id),
           ticket: Map.take(ticket, ~w(id title status type priority labels blocked_by)),
-          board: Map.take(board, [:slug, :name, :domain]),
+          board: Map.take(board, [:slug, :name, :domain, :machine]),
           blockers: blockers,
           current?: selection == {board.slug, id},
           patch: ticket_index_path(filters, {board.slug, id})
         }
       end)
 
+    closed = found.closed + sum(there, :closed)
+
     socket
     |> assign(
       boards: boards,
+      linked_boards: linked_boards,
+      linked_notes: linked_notes(linked, filters["board"]),
+      linked_loading?: loading?,
       failures: Enum.filter(visible, &(&1.state in [:missing, :error])),
-      warming?: awaiting_registry?(boards) || warming?(visible),
-      unknown_board?: visible == [] && boards != [] && filters["board"] != nil,
+      warming?: warming?,
+      unknown_board?: unknown_board?(filters["board"], boards, linked),
       form: to_form(Map.take(filters, @fields), as: :filters),
       status_options: @statuses,
       sort_options: @sorts,
-      type_options: options([filters["type"] | Enum.map(rows, & &1.ticket["type"])]),
-      label_options: options([filters["label"] | Enum.flat_map(visible, & &1.labels)]),
+      type_options: options([filters["type"]], found.types, there, :types),
+      label_options: options([filters["label"]], found.labels, there, :labels),
       closed_hidden: if(filters["status"] in ["all", "closed"], do: 0, else: closed),
-      empty?: shown == [],
-      more?: length(cards) > limit
+      empty?: shown == [] && !loading?,
+      more?: found.total + sum(there, :total) > limit
     )
     |> put_cards(shown)
   end
+
+  defp same_ticket(%{ticket: ticket}), do: {ticket["id"], ticket["created"]}
+  defp sum(there, field), do: there |> Enum.map(&Map.fetch!(&1, field)) |> Enum.sum()
+
+  defp unknown_board?(nil, _boards, _linked), do: false
+
+  defp unknown_board?(slug, boards, linked) do
+    case linked_board(slug, boards) do
+      nil ->
+        boards != [] && !Enum.any?(boards, &(&1.slug == slug))
+
+      {machine, _board} ->
+        there = for {{^machine, _domain}, page} <- linked, do: page
+
+        !Enum.any?(there, &(&1.loading? || &1.failed)) &&
+          !Enum.any?(there, fn page -> Enum.any?(page.boards, &(&1.slug == slug)) end)
+    end
+  end
+
+  ## Linked machines
+
+  # What each linked machine has shown of each domain so far, by {machine, domain}.
+  @nothing %{boards: [], rows: [], total: 0, closed: 0, types: [], labels: []}
+
+  # Asks each machine for its first page. With `same?` only those that could not be asked
+  # before, or were not there.
+  defp ask_linked(%{assigns: %{live_action: :index}} = socket, same?) do
+    was = socket.assigns.linked
+
+    asked =
+      for %{name: name, domains: domains} = machine <- Tickets.machines(),
+          domain <- domains,
+          into: %{},
+          do: {{name, domain}, ask_state(was[{name, domain}], machine, same?)}
+
+    for {key, %{ask?: true}} <- asked, reduce: assign(socket, linked: asked) do
+      socket -> ask_page(socket, key, 0, socket.assigns.limit)
+    end
+  end
+
+  defp ask_linked(socket, _same?), do: socket
+
+  defp ask_state(%{machine: %{way: way}} = was, %{way: way}, true), do: %{was | ask?: false}
+
+  defp ask_state(_was, %{way: way} = machine, _same?) when way in [:offline, :outdated] do
+    Map.merge(@nothing, %{
+      machine: machine,
+      ask?: false,
+      loading?: false,
+      failed: Tickets.words(machine.name, way)
+    })
+  end
+
+  defp ask_state(was, machine, _same?) do
+    boards = if was, do: was.boards, else: []
+
+    Map.merge(@nothing, %{
+      machine: machine,
+      ask?: true,
+      loading?: true,
+      failed: nil,
+      boards: boards
+    })
+  end
+
+  # The next page of each machine that has more than it has shown.
+  defp ask_linked_rest(socket) do
+    for {key, page} <- socket.assigns.linked, reduce: socket do
+      socket -> ask_rest(socket, key, page)
+    end
+  end
+
+  defp ask_rest(%{assigns: %{limit: limit}} = socket, key, page) do
+    have = length(page.rows)
+    if have < min(limit, page.total), do: ask_page(socket, key, have, limit - have), else: socket
+  end
+
+  defp ask_linked_again(%{assigns: %{live_action: :index}} = socket) do
+    for {key, %{machine: %{way: way}, rows: rows}} <- socket.assigns.linked,
+        way in [:direct, :line],
+        reduce: socket do
+      socket -> ask_page(socket, key, 0, max(length(rows), @page_size))
+    end
+  end
+
+  defp ask_linked_again(socket), do: socket
+
+  defp ask_page(socket, {name, domain} = key, offset, limit) do
+    %{filters: filters, boards: boards, linked: %{^key => %{machine: machine}}} =
+      Map.put_new(socket.assigns, :boards, Store.boards())
+
+    # With another machine's board picked only the names of the boards there are asked for.
+    {limit, params} =
+      case filters["board"] && linked_board(filters["board"], boards) do
+        nil when is_map_key(filters, "board") -> {0, %{}}
+        nil -> {limit, %{}}
+        {^name, board} -> {limit, %{"board" => board}}
+        _another -> {0, %{}}
+      end
+
+    params =
+      filters
+      |> Map.take(@fields)
+      |> Map.merge(params)
+      |> Map.merge(%{"offset" => offset, "limit" => min(limit, @linked_max)})
+
+    start_async(socket, {:linked, key}, fn ->
+      {offset, limit > 0, Tickets.list(machine, domain, params)}
+    end)
+  end
+
+  defp linked_page(socket, key, was, {:ok, {offset, wanted?, {:ok, page}}}) do
+    page = if wanted?, do: page, else: Map.merge(@nothing, %{boards: page.boards})
+    rows = if offset == 0, do: page.rows, else: was.rows ++ page.rows
+    page = Map.merge(was, %{page | rows: rows}) |> Map.merge(%{loading?: false, failed: nil})
+    socket = put_linked(socket, key, page)
+    if length(rows) > offset, do: ask_rest(socket, key, page), else: socket
+  end
+
+  defp linked_page(socket, key, was, {:ok, {_offset, _wanted?, {:error, why}}}),
+    do: put_linked(socket, key, failed(was, why))
+
+  defp linked_page(socket, {name, _domain} = key, was, {:exit, reason}) do
+    Logger.warning("Reading the tickets of #{name} failed: #{inspect(reason)}")
+    put_linked(socket, key, failed(was, Tickets.words(name, :unreadable)))
+  end
+
+  defp failed(was, why),
+    do: was |> Map.merge(@nothing) |> Map.merge(%{loading?: false, failed: why})
+
+  defp put_linked(socket, key, page), do: update(socket, :linked, &Map.put(&1, key, page))
+
+  # A machine with no answer, and a board it cannot read itself. A picked board of another
+  # machine leaves them out.
+  defp linked_notes(linked, board) do
+    linked =
+      if board,
+        do: Map.filter(linked, fn {{name, _}, _} -> picked?(board, name) end),
+        else: linked
+
+    silent = for {{name, _domain}, %{failed: why}} when is_binary(why) <- linked, do: {name, why}
+
+    unread =
+      for {_key, page} <- linked,
+          %{state: "failed"} = there <- page.boards,
+          board in [nil, there.slug],
+          do: {there.slug, "#{there.machine} could not read its board #{there.name}."}
+
+    Enum.uniq(silent ++ unread)
+  end
+
+  defp picked?(board, name), do: String.starts_with?(board, name <> "--")
+
+  # The machine and the board there that an address names. A board here goes first.
+  defp linked_board(slug, boards) do
+    if Enum.any?(boards, &(&1.slug == slug)), do: nil, else: Tickets.split(slug)
+  end
+
+  defp linked(%{machine: _name} = board), do: board
+  defp linked(_gone), do: nil
+
+  defp load_linked_detail(socket, {name, board}, id) do
+    source = {:linked, name, board, id}
+
+    if source == socket.assigns.source do
+      socket
+    else
+      socket
+      |> new_source(source, nil)
+      |> assign(detail_state: :loading, unavailable: nil)
+      |> ask_linked_ticket()
+    end
+  end
+
+  defp ask_linked_ticket(%{assigns: %{source: {:linked, name, board, id} = source}} = socket) do
+    case Enum.find(Tickets.machines(), &(&1.name == name)) do
+      nil ->
+        linked_ticket(socket, {:ok, nil})
+
+      machine ->
+        start_async(socket, :linked_ticket, fn -> {source, Tickets.get(machine, board, id)} end)
+    end
+  end
+
+  defp ask_linked_ticket(socket), do: socket
+
+  defp ask_missing_ticket(%{assigns: %{detail: nil}} = socket), do: ask_linked_ticket(socket)
+  defp ask_missing_ticket(socket), do: socket
+
+  defp linked_ticket(socket, {:ok, nil}), do: assign(socket, detail: nil, detail_state: :missing)
+
+  defp linked_ticket(socket, {:ok, found}) do
+    assign(socket,
+      detail: Map.delete(found, :url),
+      detail_state: :ready,
+      github: AsyncResult.ok(found.url)
+    )
+  end
+
+  # What is on the page stays when a later read gets no answer.
+  defp linked_ticket(%{assigns: %{detail: nil}} = socket, {:error, why}),
+    do: assign(socket, detail_state: :unavailable, unavailable: why)
+
+  defp linked_ticket(socket, {:error, _why}), do: socket
 
   defp awaiting_registry?(boards),
     do: boards == [] && (Ontic.Env.get(Bw, [])[:boards] || []) != []
 
   defp warming?(boards), do: Enum.any?(boards, &(&1.state in [:cold, :active_ready]))
 
-  defp equal_filter?(filters, key, value), do: filters[key] == nil || filters[key] == value
-  defp options(values), do: values |> Enum.reject(&is_nil/1) |> Enum.uniq() |> Enum.sort()
-
-  defp status_match?(_row, "all"), do: true
-  defp status_match?(row, "blocked"), do: Workbench.blocked?(row)
-  defp status_match?(%{ticket: ticket}, "needs-you"), do: Ontic.Attention.Bw.waiting?(ticket)
-
-  defp status_match?(%{ticket: ticket}, status)
-       when status in ~w(open in_progress deferred closed),
-       do: ticket["status"] == status
-
-  defp status_match?(%{ticket: ticket}, _status), do: ticket["status"] in ~w(open in_progress)
-
-  defp sort_direction("title"), do: :asc
-  defp sort_direction(_sort), do: :desc
-
-  defp sort_key("priority", board, ticket),
-    do: {-priority_number(ticket), ticket["updated_at"], board.slug, ticket["id"]}
-
-  defp sort_key("title", board, ticket),
-    do: {String.downcase(ticket_title(ticket)), board.slug, ticket["id"]}
-
-  defp sort_key(_sort, board, ticket),
-    do: {ticket["updated_at"] || ticket["created"] || "", board.slug, ticket["id"]}
+  defp options(picked, here, there, field) do
+    (picked ++ here ++ Enum.flat_map(there, &Map.fetch!(&1, field)))
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
 
   defp put_cards(socket, cards) do
     previous = socket.assigns.cards
@@ -832,32 +1072,15 @@ defmodule OnticWeb.TicketsLive do
 
   defp keep_card(card, previous), do: previous[card.key]
 
-  defp load_detail(socket, boards) do
-    {board, ticket, state} = selected(socket.assigns.selection, boards)
-    source = ticket && {board.path, ticket}
+  defp load_detail(%{assigns: %{selection: selection}} = socket, boards) do
+    linked = selection && linked_board(elem(selection, 0), boards)
 
     socket =
-      if source != socket.assigns.source do
-        socket
-        |> cancel_async(:body)
-        |> cancel_async(:github)
-        |> cancel_async(:history)
-        |> assign(
-          source: source,
-          detail: ticket && %{board: board, ticket: ticket},
-          body: nil,
-          github: nil,
-          history: nil,
-          history_open?: false,
-          full_description?: false,
-          comment_limit: 20
-        )
-        |> start_detail_reads()
-      else
-        update(socket, :detail, fn detail -> detail && %{detail | board: board} end)
-      end
+      if linked,
+        do: load_linked_detail(socket, linked, elem(selection, 1)),
+        else: load_local_detail(socket, boards)
 
-    socket = socket |> assign(detail_state: state) |> refresh_worker()
+    socket = refresh_worker(socket)
 
     case socket.assigns do
       %{live_action: :show, selection: {slug, id}, waiting: waiting} ->
@@ -866,6 +1089,39 @@ defmodule OnticWeb.TicketsLive do
       _ ->
         socket
     end
+  end
+
+  defp load_local_detail(socket, boards) do
+    {board, ticket, state} = selected(socket.assigns.selection, boards)
+    source = ticket && {board.path, ticket}
+
+    socket =
+      if source != socket.assigns.source do
+        socket
+        |> new_source(source, ticket && %{board: board, ticket: ticket})
+        |> start_detail_reads()
+      else
+        update(socket, :detail, fn detail -> detail && %{detail | board: board} end)
+      end
+
+    assign(socket, detail_state: state)
+  end
+
+  defp new_source(socket, source, detail) do
+    socket
+    |> cancel_async(:body)
+    |> cancel_async(:github)
+    |> cancel_async(:history)
+    |> assign(
+      source: source,
+      detail: detail,
+      body: nil,
+      github: nil,
+      history: nil,
+      history_open?: false,
+      full_description?: false,
+      comment_limit: 20
+    )
   end
 
   defp selected(nil, _boards), do: {nil, nil, :none}
@@ -910,16 +1166,22 @@ defmodule OnticWeb.TicketsLive do
   defp history_read(socket, %{board: %{path: path}, ticket: %{"id" => id}}),
     do: start_read(socket, :history, fn -> Bw.history(:owner, path, id, limit: 30) end)
 
+  defp history_read(%{assigns: %{source: {:linked, name, board, id}}} = socket, _detail) do
+    start_read(socket, :history, fn ->
+      with %{} = machine <- Enum.find(Tickets.machines(), &(&1.name == name)),
+           {:ok, history} when is_list(history) <- Tickets.history(machine, board, id),
+           do: {:ok, history},
+           else: (_none -> :error)
+    end)
+  end
+
   defp start_read(socket, key, read),
     do: socket |> assign(key, AsyncResult.loading()) |> start_async(key, read)
 
-  defp refresh_worker(%{assigns: %{detail: nil}} = socket), do: assign(socket, worker: nil)
+  defp refresh_worker(%{assigns: %{detail: %{board: %{path: path}, ticket: ticket}}} = socket),
+    do: assign(socket, worker: live_worker(ticket["id"], path))
 
-  defp refresh_worker(%{assigns: %{detail: detail}} = socket) do
-    ref = detail.ticket["id"]
-
-    assign(socket, worker: live_worker(ref, detail.board.path))
-  end
+  defp refresh_worker(socket), do: assign(socket, worker: nil)
 
   @impl Phoenix.LiveView
   def render(%{live_action: :index} = assigns) do
@@ -940,7 +1202,7 @@ defmodule OnticWeb.TicketsLive do
           <:actions>
             <.button
               id="new-ticket"
-              navigate={~p"/tickets/new?#{Map.take(@filters, ["board"])}"}
+              navigate={~p"/tickets/new?#{new_params(@filters, @boards)}"}
               intent={:primary}
             >
               New ticket
@@ -951,12 +1213,13 @@ defmodule OnticWeb.TicketsLive do
               id="new-ticket-bar"
               icon="hero-plus"
               label="New ticket"
-              navigate={~p"/tickets/new?#{Map.take(@filters, ["board"])}"}
+              navigate={~p"/tickets/new?#{new_params(@filters, @boards)}"}
             />
           </:bar>
         </.page_head>
-        <.board_bar boards={@boards} filters={@filters} />
+        <.board_bar boards={@boards ++ @linked_boards} filters={@filters} />
         <.board_actions
+          :if={!linked_board(@filters["board"], @boards)}
           boards={@boards}
           selected={@filters["board"]}
           write={@write}
@@ -970,17 +1233,18 @@ defmodule OnticWeb.TicketsLive do
           form={@form}
           filters={@filters}
           selection={@selection}
-          source={@boards != []}
+          source={@boards != [] || @linked_boards != []}
           statuses={@status_options}
           sorts={@sort_options}
           types={@type_options}
           labels={@label_options}
         />
         <.board_failure :for={board <- @failures} board={board} />
+        <.linked_note :for={{name, text} <- @linked_notes} name={name} text={text} />
         <div class="panel:flex panel:items-start panel:gap-6">
           <div class="min-w-0 flex-1" id="ticket-list">
             <p
-              :if={@warming?}
+              :if={@warming? || @linked_loading?}
               id="tickets-loading"
               role="status"
               class="flex items-center gap-2 py-3 text-graphite"
@@ -996,7 +1260,7 @@ defmodule OnticWeb.TicketsLive do
               id="tickets-empty"
               icon="hero-ticket"
             >
-              {if @boards == [],
+              {if @boards == [] && @linked_boards == [],
                 do: "No boards yet. A project's Board tab links one, and its tickets show here.",
                 else: "No tickets match. Choose another board or clear the filters."}
             </.empty_state>
@@ -1060,7 +1324,7 @@ defmodule OnticWeb.TicketsLive do
                   />
                 </div>
                 <div class="min-h-0 overflow-y-auto px-4 pt-4 pb-safe-sheet">
-                  <.detail_state state={@detail_state} panel />
+                  <.detail_state state={@detail_state} why={@unavailable} panel />
                   <.editable_detail :if={@detail} {assigns} panel />
                 </div>
               </div>
@@ -1158,10 +1422,34 @@ defmodule OnticWeb.TicketsLive do
           ref={@detail && @detail.ticket["id"]}
           object_title
         />
-        <.detail_state state={@detail_state} />
+        <.detail_state state={@detail_state} why={@unavailable} />
         <.editable_detail :if={@detail} {assigns} panel={false} />
       </.page>
     </Layouts.app>
+    """
+  end
+
+  # A new ticket goes on a board here, so a picked board of a linked machine stays out.
+  defp new_params(filters, boards) do
+    if linked_board(filters["board"], boards), do: %{}, else: Map.take(filters, ["board"])
+  end
+
+  # A ticket of a linked machine reads here and changes on its own machine.
+  defp editable_detail(%{detail: %{board: %{machine: _name}}} = assigns) do
+    ~H"""
+    <.ticket_detail
+      boards={@boards}
+      focus={@domain_focus}
+      detail={@detail}
+      body={@body}
+      github={@github}
+      worker={@worker}
+      history={@history}
+      history_open?={@history_open?}
+      full_description?={@full_description?}
+      comment_limit={@comment_limit}
+      panel={@panel}
+    />
     """
   end
 

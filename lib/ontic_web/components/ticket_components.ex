@@ -1156,7 +1156,8 @@ defmodule OnticWeb.TicketComponents do
       ref: ref,
       path: path,
       start:
-        if ticket["status"] != "closed" and live_worker(ref, board.path) == nil do
+        if !board[:machine] and ticket["status"] != "closed" and
+             live_worker(ref, board.path) == nil do
           "/workers?" <> URI.encode_query(start: "worker", ticket: ref, board: board.slug)
         end
     }
@@ -1284,7 +1285,25 @@ defmodule OnticWeb.TicketComponents do
     """
   end
 
+  attr :name, :string, required: true
+  attr :text, :string, required: true
+
+  @doc "Why a linked machine's tickets, or one board of it, do not show."
+  def linked_note(assigns) do
+    ~H"""
+    <p
+      id={"tickets-linked-" <> @name}
+      role="status"
+      class="mb-3 flex items-start gap-2 text-body-sm text-graphite"
+    >
+      <.icon name="hero-server-stack-mini" class="mt-0.5 size-4 shrink-0" />
+      <span class="min-w-0 wrap-anywhere">{@text}</span>
+    </p>
+    """
+  end
+
   attr :state, :atom, required: true
+  attr :why, :string, default: nil, doc: "why a linked machine's ticket is `:unavailable`"
   attr :panel, :boolean, default: false
 
   def detail_state(assigns) do
@@ -1296,6 +1315,7 @@ defmodule OnticWeb.TicketComponents do
       This ticket is unavailable.
       <.link :if={!@panel} navigate={~p"/tickets"} class="underline">Browse tickets</.link>
     </.refusal>
+    <.refusal :if={@state == :unavailable} id="ticket-linked-unavailable">{@why}</.refusal>
     <.failure :if={@state == :failed} id="ticket-read-failed" failure={failure_info("Ticket")}>
       Could not read this ticket.
       <:retry><.button size="sm" phx-click="retry-boards">Retry</.button></:retry>
@@ -1329,12 +1349,12 @@ defmodule OnticWeb.TicketComponents do
       assign(assigns,
         board: board,
         ticket: ticket,
-        blockers: unresolved_blockers(board.path, ticket),
+        blockers: assigns.detail[:blockers] || unresolved_blockers(board.path, ticket),
         description: description_preview(description, assigns.full_description?),
         truncated?: !assigns.full_description? && byte_size(description) > @description_cap,
         comments: Enum.take(comments, assigns.comment_limit),
         earlier?: length(comments) > assigns.comment_limit,
-        dependencies: dependencies(board.path, ticket)
+        dependencies: dependencies(assigns.detail, ticket)
       )
 
     ~H"""
@@ -1345,9 +1365,12 @@ defmodule OnticWeb.TicketComponents do
         blockers={@blockers}
         show_ref={@panel}
       />
-      <div class="flex flex-wrap items-center gap-2">
+      <div
+        :if={@panel || !@board[:machine] || github_url(@github)}
+        class="flex flex-wrap items-center gap-2"
+      >
         <.button
-          :if={!@worker}
+          :if={!@worker && !@board[:machine]}
           id="ticket-start-worker"
           navigate={~p"/workers?#{%{start: "worker", ticket: @ticket["id"], board: @board.slug}}"}
           size="sm"
@@ -1649,7 +1672,8 @@ defmodule OnticWeb.TicketComponents do
     """
   end
 
-  defp dependencies(path, ticket) do
+  # A linked machine sends the titles with its ticket.
+  defp dependencies(detail, ticket) do
     [
       {"Parent", List.wrap(ticket["parent"])},
       {"Subtasks", List.wrap(ticket["children"])},
@@ -1659,10 +1683,16 @@ defmodule OnticWeb.TicketComponents do
     |> Enum.map(fn {label, ids} ->
       {label,
        Enum.map(ids, fn id ->
-         {id, if(found = Store.get_summary(path, id), do: ticket_title(found))}
+         {id, dependency_title(detail, id)}
        end)}
     end)
   end
+
+  defp dependency_title(%{titles: titles}, id),
+    do: if(Map.has_key?(titles, id), do: ticket_title(%{"title" => titles[id]}))
+
+  defp dependency_title(%{board: %{path: path}}, id),
+    do: if(found = Store.get_summary(path, id), do: ticket_title(found))
 
   defp status("in_progress"), do: {"live", "In progress"}
   defp status("closed"), do: {"done", "Closed"}

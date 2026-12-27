@@ -946,7 +946,8 @@ decisions:
     here, over the event stream it holds open (Ontic.Fleet.Line). Its peer process
     names the kinds it answers in GET /peer/v1/events?asks=, and an agent's call to
     /threads or /sessions/:id (Ontic.Fleet.AgentRpc) then goes out as an ask event with
-    an id, a kind, a domain and the parameters. A start, a stop and a message have no
+    an id, a kind, a domain and the parameters. The owner's /tickets asks for tickets the
+    same way (ontic.web.shell.req.linked_tickets), and no agent's call does. A start, a stop and a message have no
     kind and are never asked. The peer process there reads in a process of its own, at
     most 8 at a time, and sends the answer to POST /peer/v1/answers/:id, which takes
     the operator key and hands it to the asking process only when the asked machine
