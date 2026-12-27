@@ -739,8 +739,9 @@ decisions:
     A key it does not know is left out. Home names the file and what is wrong
     until a start reads a good one. Every kind of install takes its repo
     folders, work rules, work owners and ticket boards from it, a starter too,
-    which adds the boards of the domains it serves to the personal ones in
-    ONTIC_BW_BOARDS. A path there
+    which adds those boards to the personal ones in ONTIC_BW_BOARDS. A board
+    keeps the domain written there, whatever domains the instance file names.
+    A path there
     starts at the home folder unless it is absolute, and ONTIC_REPOS_ROOTS still
     wins for the folders.
   priority: must

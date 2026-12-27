@@ -127,7 +127,7 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
   end
 
   @tag spec: "ontic.platform.host_file"
-  test "a starter takes the ticket boards of its host.json, in the domains it serves" do
+  test "an install takes every ticket board of its host.json in the domain written there" do
     home = Ontic.TestTmp.dir!("starter-boards") |> write_starter_home!()
     Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
 
@@ -140,19 +140,16 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
 
     boards = fn env -> Ontic.InstanceFixture.runtime(home, env)[:ontic][Ontic.Bw][:boards] end
     elm = {Path.join(home, "elm"), :personal}
-    assert boards.(%{}) == [elm]
+    oak = {"/data/boards/oak", :work}
 
-    Ontic.InstanceFixture.write!(home, %{
-      "id" => @starter_id,
-      "domains" => ["work", "personal"],
-      "seed_set" => "starter",
-      "enabled_harnesses" => ["claude"]
-    })
-
-    assert boards.(%{}) == [{"/data/boards/oak", :work}, elm]
+    # The instance file says personal only.
+    assert boards.(%{}) == [oak, elm]
 
     assert boards.(%{"ONTIC_BW_BOARDS" => "/src/one:#{home}/elm"}) ==
-             [{"/src/one", :personal}, elm, {"/data/boards/oak", :work}]
+             [{"/src/one", :personal}, elm, oak]
+
+    Ontic.InstanceFixture.write!(home, %{"domains" => ["personal"], "seed_set" => "home"})
+    assert boards.(%{}) == [oak, elm]
   end
 
   @tag spec: "ontic.platform.instance_config"

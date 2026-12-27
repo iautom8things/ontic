@@ -419,12 +419,10 @@ if config_env() == :prod do
        timezone: Ontic.Ops.LocalZone.name()}
     ]
 
-  # The boards of host.json whose domain this install serves. A path there starts
-  # at the home folder, unless it is absolute.
+  # Every board of host.json, in the domain the owner gave it there, whatever the
+  # instance file says. A path starts at the home folder, unless it is absolute.
   host_boards = fn boards ->
-    for {path, domain} <- boards,
-        domain in instance.domains,
-        do: {Path.expand(path, home), domain}
+    for {path, domain} <- boards, do: {Path.expand(path, home), domain}
   end
 
   if starter? do
@@ -460,8 +458,7 @@ if config_env() == :prod do
       mcpd_url: "http://127.0.0.1:7425/healthz"
 
     # The bw boards agents may use: Ontic's own and the two work boards linked
-    # to Jira, each where this host serves its domain. The owner adds others
-    # with one tap on home.
+    # to Jira. The owner adds others with one tap on home.
     config :ontic, Ontic.Bw, boards: host_boards.(Ontic.Instances.Config.host().boards())
 
     # Diagnose reads Ontic's main checkout: it has the git history, and it is
