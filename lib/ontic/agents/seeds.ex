@@ -1121,7 +1121,8 @@ defmodule Ontic.Agents.Seeds do
   # A chief nobody gave a text of its own takes today's charter once, and the
   # tools that start and steer workers go off with it. The text of every version
   # decides, never who wrote it: a pick of a model or a login is the owner's
-  # version too, and a Restore of an old text after this keeps that text.
+  # version too. A Restore of an older text keeps that text, also when a newer
+  # charter comes out.
   defp charter_chief!(seed_set) do
     if chief = seeded_chief([]) do
       {:ok, _} =
@@ -1136,10 +1137,13 @@ defmodule Ontic.Agents.Seeds do
 
   defp charter!(chief, seed_set) do
     off = Agents.tools_off(Agents.current_version(chief))
+    charters = ChiefCharter.tools_off()
+    # Switched off once already, so one that is on again is the owner's pick.
+    before? = Enum.any?(Agents.versions(chief), &(charters -- Agents.tools_off(&1) == []))
 
     attrs = %{
       instructions: ChiefCharter.text(seed_set),
-      tools_off: Enum.uniq(off ++ ChiefCharter.tools_off())
+      tools_off: if(before?, do: off, else: Enum.uniq(off ++ charters))
     }
 
     {:ok, _} = Agents.update(@actor, chief, attrs, chief.version)
@@ -1153,7 +1157,9 @@ defmodule Ontic.Agents.Seeds do
         else: Agents.get("chief-of-staff")
 
     with %Agent{kind: :chat, project_id: nil} <- chief,
-         true <- Enum.all?(Agents.versions(chief), &ChiefCharter.seeded?(&1.instructions)),
+         texts = chief |> Agents.versions() |> Enum.map(& &1.instructions) |> Enum.dedup(),
+         true <- texts == Enum.uniq(texts),
+         true <- Enum.all?(texts, &ChiefCharter.seeded?/1),
          do: chief,
          else: (_ -> nil)
   end

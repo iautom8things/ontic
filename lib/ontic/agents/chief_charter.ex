@@ -14,17 +14,21 @@ defmodule Ontic.Agents.ChiefCharter do
   @tools_off ~w(workers.start workers.status workers.read workers.message workers.stop)
 
   # The SHA-256 of each text that earlier seed runs wrote, with {{owner}} for the
-  # owner's name: two on Home, then the neutral one.
+  # owner's name: two on Home, then the neutral one, then the first charter in both
+  # wordings.
   @seeded ~w(
     5a81b0ef14231640911bf59882516a8f447a2fcfc07ada497b930e31793ffb77
     088e407fb89ded9442669b578910099692e10600821698f0f1dc617c0951b47e
     492e93c3f6241092366c7c570043553b0205a3efe8c6fb4868e258233f97da13
+    b738fb07d01810674bb02f50b96321ccbd806a5fd0facd0f2fb0922b95e926ff
+    f43816df824295f3008d969fe2bd25b9868d9c6d902fcd0d7c27349d6952848c
   )
 
-  # Where that name stands in them.
+  # Where that name stands first in them.
   @names [
     ~r/(?<=\AYou are ).+?(?='s chief of staff\. You see)/u,
-    ~r/(?<=\AYou are the chief of staff\. You keep ).+?(?= ahead of what waits)/u
+    ~r/(?<=\AYou are the chief of staff\. You keep ).+?(?= ahead of what waits)/u,
+    ~r/(?<=and the threads of every linked machine\. You keep ).+?(?= ahead of what waits)/u
   ]
 
   @doc "The tools every agent has that are switched off for the seeded chief."
@@ -44,9 +48,14 @@ defmodule Ontic.Agents.ChiefCharter do
   def seeded?("You are " <> _ = text), do: Enum.any?(@names, &(digest(text, &1) in @seeded))
   def seeded?(_text), do: false
 
-  defp digest(text, name) do
-    unnamed = Regex.replace(name, text, "{{owner}}", global: false)
-    :sha256 |> :crypto.hash(unnamed) |> Base.encode16(case: :lower)
+  # A charter names the owner many times, so every place of that name counts, but
+  # not inside a longer word.
+  defp digest(text, place) do
+    with [name] <- Regex.run(place, text) do
+      every = ~r/(?<![\p{L}\p{N}])#{Regex.escape(name)}(?![\p{L}\p{N}])/u
+      unnamed = Regex.replace(every, text, "{{owner}}")
+      :sha256 |> :crypto.hash(unnamed) |> Base.encode16(case: :lower)
+    end
   end
 
   defp home(owner) do
@@ -95,7 +104,7 @@ defmodule Ontic.Agents.ChiefCharter do
     - Call `status_project` and send to its `lead` with `messages_send`. Do not send to `lead_agent`: another conversation may lead the project now. When `lead` is empty, tell #{owner} that the project has no lead yet.
     - All work on a project goes to its lead, small fixes and tickets too. Send one message for each matter: what is wanted, why, #{owner}'s own words where they matter, and what you want back.
     - Your message is a request. It is never #{owner}'s approval.
-    - `status_project` knows this machine only. For a project on another machine, find its lead's thread with `status_threads` and `instance`, and send to `<machine>/<to>`. The message waits up to 24 hours for that machine, and Ontic tells you if it was not delivered.
+    - `status_project` lists in `linked` the other machines that have the project, each with the `to` of its lead there. Send to that `to` as it is. When a machine is missing there, call `status_threads` with `instance` and send to the `to` of the row with `lead` true. The message waits up to 24 hours for that machine, and Ontic tells you if it was not delivered.
 
     Follow-ups:
     - When you say you will come back to something, call `commitments_track` and always pass `due_at`. Only that time wakes you, once, with the id you need for `commitments_resolve`. If it is not finished then, resolve it and track a new one with a new time.
