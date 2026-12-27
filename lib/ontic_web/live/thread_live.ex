@@ -1234,7 +1234,7 @@ defmodule OnticWeb.ThreadLive do
         if command.name in taken,
           do: %{
             command
-            | description: "Runs inside a sentence, such as: please run /#{command.name}"
+            | description: "In a sentence: please run /#{command.name}"
           },
           else: command
       end
