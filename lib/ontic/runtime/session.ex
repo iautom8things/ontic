@@ -62,6 +62,7 @@ defmodule Ontic.Runtime.Session do
   alias Ontic.Ontology.Impact
   alias Ontic.Runtime.{Asks, Gate, Inbox, Reaper, Records}
   alias Ontic.Runtime.Gate.Rows
+  alias Ontic.Runtime.Recovery.Background
   alias Ontic.Runtime.Session.Core
   alias Ontic.Sessions.{LastSaid, McpToken}
   alias Ontic.Sessions.Session, as: SessionRow
@@ -1090,6 +1091,7 @@ defmodule Ontic.Runtime.Session do
     next = run_effects(effects, %{s | core: core})
     seq = idle_worker_turn(next.core)
     if seq && seq != idle_worker_turn(s.core), do: broadcast(next, {:worker_idle, seq})
+    keep_background(s, next)
 
     if next.core.status == :idle and s.core.status != :idle and
          s.session.kind in [:chat, :worker] and is_nil(s.session.thread_id) do
@@ -1103,6 +1105,15 @@ defmodule Ontic.Runtime.Session do
 
     next
   end
+
+  # An ended session has nothing left (`Records.end_row!/3` forgets it).
+  defp keep_background(%{session: %{kind: kind, id: id}, core: old}, %{core: core})
+       when kind in [:chat, :worker, :helper] do
+    names = Background.names(core)
+    if core.status != :ended and names != Background.names(old), do: Background.keep(id, names)
+  end
+
+  defp keep_background(_old, _next), do: :ok
 
   defp idle_worker_turn(
          %{kind: :worker, status: :idle, turn: nil, queue: [], turn_seq: seq} = core

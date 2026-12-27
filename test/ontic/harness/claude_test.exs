@@ -1238,7 +1238,12 @@ defmodule Ontic.Harness.ClaudeTest do
     refute Map.has_key?(done, :tokens) or Map.has_key?(done, :duration_ms)
 
     assert [
-             {:job_started, %{job_id: "b00ghe8d3", kind: "local_bash"}},
+             {:job_started,
+              %{
+                job_id: "b00ghe8d3",
+                kind: "local_bash",
+                name: "Sleep for 60 seconds in background"
+              }},
              {:job_done, %{job_id: "b00ghe8d3"}}
            ] == Enum.filter(events, fn {kind, _} -> kind in [:job_started, :job_done] end)
 

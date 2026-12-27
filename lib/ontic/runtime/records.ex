@@ -19,6 +19,7 @@ defmodule Ontic.Runtime.Records do
   alias Ontic.Repo.Dialect
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.{Asks, Launch}
+  alias Ontic.Runtime.Recovery.Background
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Tools.Tokens
 
@@ -241,6 +242,7 @@ defmodule Ontic.Runtime.Records do
     Asks.withdraw_messages(session.id)
     Presence.announce(session)
     Launch.delete_mcp_config(session)
+    Background.keep(session.id, [])
   end
 
   @doc "Stops the open turn of `session`, if any, with `stop_reason`."

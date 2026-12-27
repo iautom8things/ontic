@@ -693,7 +693,7 @@ defmodule Ontic.Harness.Claude do
     if msg["is_backgrounded"] == false do
       {[], [], state}
     else
-      {[{:job_started, %{job_id: id, kind: type}}], [],
+      {[{:job_started, present(%{job_id: id, kind: type, name: msg["description"]})}], [],
        %{state | jobs: MapSet.put(state.jobs, id)}}
     end
   end
