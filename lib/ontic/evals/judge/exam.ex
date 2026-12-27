@@ -52,7 +52,7 @@ defmodule Ontic.Evals.Judge.Exam do
     Repo.one(
       from e in __MODULE__,
         where: e.harness == ^harness and e.model == ^model and e.prompt == ^Prompt.id(),
-        order_by: [desc: e.inserted_at, desc: e.id],
+        order_by: [desc: e.inserted_at],
         limit: 1
     )
   end

@@ -14,7 +14,7 @@ defmodule Ontic.Repo.Sqlite.Migrations.CreateEvalJudgeExams do
       "missed" JSON_TEXT NOT NULL DEFAULT '[]',
       "inserted_at" TEXT NOT NULL,
       CONSTRAINT "eval_judge_exams_pkey" PRIMARY KEY (id),
-      CONSTRAINT "eval_judge_exams_harness" CHECK (harness IN ('claude', 'codex'))
+      CONSTRAINT "eval_judge_exams_harness" CHECK ((harness IN ('claude', 'codex')))
     )
     """)
 
