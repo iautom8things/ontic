@@ -163,7 +163,7 @@ defmodule Ontic.Tools.Thread do
       ),
       tool(
         "thread.open",
-        "Open a new thread on a project's PM, on this machine or another of #{Ontic.Identity.display_name()}'s, and send it a brief, so it starts working at once. It runs free when your own thread here does, and otherwise starts as its PM does. Pick its harness, model and profile to run it on another harness than yours. The thread shows under yours in #{Ontic.Identity.display_name()}'s rail, so they see the threads you opened together. Name group only to put it in a group as well, or to make one of that name. You get back the thread's key and session id: read it with conversations.read (with instance for another machine) and gather it with thread.group. A project is required; for a one-off check with no project, use helpers.ask.",
+        "Open a new thread on a project's PM, on this machine or another of #{Ontic.Identity.display_name()}'s, and send it a brief, so it starts working at once. It runs free when your own thread here does, and otherwise starts as its PM does. Pick its harness, model and profile to run it on another harness than yours. The thread shows under yours in #{Ontic.Identity.display_name()}'s rail, so they see the threads you opened together. Name group only to put it in a group as well, or to make one of that name. You get back the thread's to, key and session id: write to it with messages.send and to, read it with conversations.read (with instance for another machine) and gather it with thread.group. A project is required; for a one-off check with no project, use helpers.ask.",
         %{
           "title" =>
             str("The thread's title, as #{Ontic.Identity.display_name()} reads it in their rail."),
@@ -912,10 +912,14 @@ defmodule Ontic.Tools.Thread do
   defp opened({:ok, thread}, instance, args, ctx) do
     thread = Map.new(thread, fn {k, v} -> {to_string(k), v} end)
 
-    {target, key} =
+    {target, key, to} =
       case instance do
-        nil -> {{:thread, thread["thread_id"]}, thread["key"]}
-        name -> {{:peer, name, thread["key"]}, name <> ":" <> thread["key"]}
+        nil ->
+          {{:thread, thread["thread_id"]}, thread["key"], thread["thread_id"]}
+
+        name ->
+          {{:peer, name, thread["key"]}, name <> ":" <> thread["key"],
+           name <> "/" <> String.replace_prefix(thread["key"], "thread:", "")}
       end
 
     # The tree shows it under its opener, so only a named group is made.
@@ -940,6 +944,7 @@ defmodule Ontic.Tools.Thread do
        message: message,
        thread: %{
          key: key,
+         to: to,
          session: thread["session_id"],
          title: thread["title"],
          project: thread["project"],

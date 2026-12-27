@@ -88,7 +88,7 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.threads",
-        "Search the threads in #{Ontic.Identity.display_name()}'s sidebar: canonical agent chats, project and standalone threads, and workers that run, are stuck or wait on them. Each row has its title, its description when it has one, its handle (to, which messages.send takes), its agent, project, presence and last activity. Waiting, working and stuck threads come first, then the most recently active. A work session sees only work threads. Name instance to list the threads on another of #{Ontic.Identity.display_name()}'s machines.",
+        "Search the threads in #{Ontic.Identity.display_name()}'s sidebar: canonical agent chats, project and standalone threads, and workers that run, are stuck or wait on them. Each row has its title, its description when it has one, its handle (to, which messages.send takes), its agent, project, presence and last activity, and lead true when it leads its project. Waiting, working and stuck threads come first, then the most recently active. A work session sees only work threads. Name instance to list the threads on another of #{Ontic.Identity.display_name()}'s machines.",
         %{
           "q" =>
             str(
@@ -112,7 +112,7 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.project",
-        "One project at a glance: its domain, lead, lead agent, agents, open items, standing facts, live sessions and last change. lead is the conversation that leads it, as messages.send takes it, or null when it has none. It can be another one than its lead agent's own chat.",
+        "One project at a glance: its domain, lead, lead agent, agents, open items, standing facts, live sessions and last change. lead is the conversation that leads it, as messages.send takes it, or null when it has none. It can be another one than its lead agent's own chat. With linked machines, linked names those that have the project and told this one so: machine, project (its slug there), and the name and to of its lead there, or null when it has none.",
         %{"project" => str("The project's slug or id.")},
         ["project"]
       ),
@@ -294,7 +294,8 @@ defmodule Ontic.Tools.Status do
          standing_facts: facts,
          live_sessions: live,
          last_change_at: last_change
-       }}
+       }
+       |> Map.merge(linked(project, ctx))}
     end
   end
 
@@ -321,6 +322,16 @@ defmodule Ontic.Tools.Status do
       |> Enum.map(&instance_row(&1, work?))
 
     {:ok, %{self: local_name, instances: [self_entry | peers]}}
+  end
+
+  # Nothing with no linked machine this session may see.
+  defp linked(project, ctx) do
+    work? = Context.work?(ctx)
+    machines = for p <- Instances.peer_statuses(), peer_visible?(p, work?), do: p.name
+
+    if machines == [],
+      do: %{},
+      else: %{linked: Enum.filter(Projects.Lead.linked(project), &(&1.machine in machines))}
   end
 
   defp peer_visible?(%{enabled: false}, _work?), do: false
@@ -515,6 +526,7 @@ defmodule Ontic.Tools.Status do
       :agent,
       :agent_slug,
       :project,
+      :lead,
       :thread_id,
       :session_id,
       :status,
@@ -546,7 +558,13 @@ defmodule Ontic.Tools.Status do
           into: %{},
           do: {member.key, group.name}
 
-    base = %{held: held, activity: activity, groups: groups, now: now}
+    base = %{
+      held: held,
+      activity: activity,
+      groups: groups,
+      leads: Projects.Lead.targets(),
+      now: now
+    }
 
     Enum.map(chat_agents(now), &chat_row(&1, newest, base)) ++
       Enum.map(open_threads(now), &thread_row(&1, newest, base)) ++
@@ -566,6 +584,7 @@ defmodule Ontic.Tools.Status do
       agent_id: agent.id,
       project: project && project.slug,
       project_id: project && project.id,
+      lead: if({:agent, agent.id} in base.leads, do: true),
       session_id: session && session.id,
       status: presence,
       settled: Agents.tucked?(agent, presence, base.now),
@@ -590,6 +609,7 @@ defmodule Ontic.Tools.Status do
       agent_id: agent.id,
       project: project && project.slug,
       project_id: thread.project_id,
+      lead: if({:thread, thread.id} in base.leads, do: true),
       thread_id: thread.id,
       session_id: session && session.id,
       status: presence,

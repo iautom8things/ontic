@@ -27,9 +27,11 @@ defmodule Ontic.Projects.Lead do
   alias Ontic.{Agents, Bw, Domains, HostCatalog, Instances, Ledger, Projects, Repo}
   alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Bw.Boards
+  alias Ontic.Fleet.Remote
   alias Ontic.Instances.Config
   alias Ontic.Projects.Project
   alias Ontic.Repos.{Catalog, Domain}
+  alias Ontic.Threads.Thread
   alias Ontic.Watches.Deliver
 
   @template_slug "project-manager"
@@ -498,6 +500,57 @@ defmodule Ontic.Projects.Lead do
   end
 
   defp thread(_project), do: nil
+
+  @doc "The conversations that lead a project here, each as the `target` `chat/2` gives it."
+  @spec targets() :: MapSet.t({:agent | :thread, String.t()})
+  def targets do
+    Repo.all(
+      from p in Project,
+        left_join: t in Thread,
+        on: t.id == p.lead_thread_id and t.project_id == p.id and is_nil(t.archived_at),
+        left_join: a in Agent,
+        on: a.id == p.lead_agent_id and a.slug != ^Ontic.Threads.plain_slug(),
+        where: not is_nil(t.id) or not is_nil(a.id),
+        select: {t.id, a.id}
+    )
+    |> MapSet.new(fn
+      {nil, agent} -> {:agent, agent}
+      {thread, _agent} -> {:thread, thread}
+    end)
+  end
+
+  @doc """
+  Who leads `project` on each linked machine that has it, from what those machines last sent:
+  the machine, the project's slug there, and the lead's name and `to` in the form
+  `messages.send` takes, both nil without a lead. Only a project of the same domain counts.
+  It asks no machine, and a machine that sends nothing here is missing.
+  """
+  @spec linked(Project.t()) :: [
+          %{
+            machine: String.t(),
+            project: String.t(),
+            to: String.t() | nil,
+            name: String.t() | nil
+          }
+        ]
+  def linked(%Project{domain: domain} = project) do
+    %{leads: leads, threads: threads} = Remote.of_project(project)
+
+    (leads ++ threads)
+    |> Enum.filter(&(&1.domain == domain))
+    |> Enum.group_by(&{&1.instance, &1.project_slug})
+    |> Enum.sort()
+    |> Enum.map(fn {{machine, slug}, rows} ->
+      lead = Enum.find(rows, & &1.lead?)
+
+      %{
+        machine: machine,
+        project: slug,
+        to: lead && "#{machine}/#{lead.slug}",
+        name: lead && lead.name
+      }
+    end)
+  end
 
   @doc """
   Makes `thread`, with the conversation it holds, the lead of its project

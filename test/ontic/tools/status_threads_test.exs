@@ -76,8 +76,10 @@ defmodule Ontic.Tools.StatusThreadsTest do
 
     assert total == length(rows)
 
-    assert %{kind: :chat, title: "Triage PM", status: :working, project: "triage"} =
+    assert %{kind: :chat, title: "Triage PM", status: :working, project: "triage", lead: true} =
              row(rows, "triage-pm")
+
+    refute Map.has_key?(row(rows, fix.id), :lead)
 
     assert %{
              kind: :project_thread,

@@ -207,6 +207,8 @@ defmodule Ontic.Projects.LeadTest do
     # What status.project names is what messages.send takes.
     assert %{lead: to, lead_agent: "plain"} = status(project)
     assert to == thread.id
+    assert MapSet.member?(Lead.targets(), {:thread, thread.id})
+    refute MapSet.member?(Lead.targets(), {:agent, plain.id})
 
     rows = Agents.Presence.threads([plain])
     assert %{lead?: true} = Enum.find(rows, &(&1.slug == thread.id))
@@ -218,6 +220,65 @@ defmodule Ontic.Projects.LeadTest do
     {:ok, agent} = Lead.ensure(:owner, project!(:personal))
     {:ok, _} = Projects.update(:owner, project, %{lead_agent_id: agent.id})
     assert Projects.get(project.id, as: :owner).lead_thread_id == nil
+  end
+
+  @tag spec: "ontic.agents.lead_elsewhere"
+  test "status.project names the lead on each linked machine, and nothing without one" do
+    project = project!(:work)
+    refute Map.has_key?(status(project), :linked)
+
+    row = fn slug, attrs ->
+      Map.merge(
+        %{
+          "slug" => slug,
+          "name" => slug,
+          "key" => "thread:" <> slug,
+          "open" => true,
+          "no_repo" => true,
+          "project_slug" => project.slug,
+          "domain" => "work",
+          "lead" => false
+        },
+        attrs
+      )
+    end
+
+    peer!("annex", [
+      row.("t-1", %{"name" => "Planning", "lead" => true}),
+      row.("t-2", %{}),
+      # Another project with that slug in the other domain is not this one.
+      row.("t-3", %{"domain" => "personal", "lead" => true})
+    ])
+
+    peer!("cedar", [row.("t-4", %{})])
+    peer!("quiet", [])
+
+    assert status(project).linked == [
+             %{machine: "annex", project: project.slug, to: "annex/t-1", name: "Planning"},
+             %{machine: "cedar", project: project.slug, to: nil, name: nil}
+           ]
+
+    # A work session hears of no machine that shares only personal things.
+    Ontic.Fleet.Store.replace([])
+    peer!("home", [row.("t-5", %{"lead" => true})], [:personal])
+    work = Agents.get("triage-pm") |> ToolsHelpers.session!(%{domain: :work})
+    ctx = ToolsHelpers.ctx(work)
+    {:ok, seen} = Ontic.Tools.call(ctx, "status.project", %{"project" => project.slug})
+    refute Map.has_key?(seen, :linked)
+  end
+
+  defp peer!(name, rows, domains \\ [:work, :personal]) do
+    Ontic.Fleet.Store.put(%{
+      name: name,
+      ssh_target: nil,
+      remote_port: 4848,
+      ssh_key_path: nil,
+      allowed_domains: domains,
+      enabled: true,
+      status: :online,
+      last_seen_at: nil,
+      snapshot: %{"agents" => rows}
+    })
   end
 
   defp status(project) do
@@ -233,6 +294,7 @@ defmodule Ontic.Projects.LeadTest do
     session = ToolsHelpers.session!(lead)
     project = Projects.get(project.id, as: :owner)
     assert status(project).lead == lead.slug
+    assert MapSet.member?(Lead.targets(), {:agent, lead.id})
     {:ok, thread} = Ontic.Threads.create(project, %{title: "Planning"})
     ToolsHelpers.session!(lead, %{thread_id: thread.id, project_id: project.id})
 
