@@ -67,6 +67,34 @@ defmodule Ontic.Ops.CapacityTest do
     assert %{cpu_free: nil, free_cores: nil, cores: 2} = Capacity.tick(server)
   end
 
+  test "the reading before shares no time with the last one" do
+    {server, set} = machine(%{ticks: [{0, 1_000}]})
+    before = fn -> Capacity.cpu_before(:"capacity_#{inspect(self())}") end
+    Capacity.tick(server)
+
+    # Busy from the first second to 75, and idle from then on.
+    set.(%{now: @minute, ticks: [{6_000, 7_000}]})
+    assert %{cpu_free: +0.0} = Capacity.tick(server)
+    assert before.() == nil
+
+    set.(%{now: 75_000, ticks: [{7_500, 8_500}]})
+    assert %{cpu_free: +0.0} = Capacity.tick(server)
+    assert before.() == nil
+
+    set.(%{now: 2 * @minute, ticks: [{7_500, 13_000}]})
+    assert %{cpu_free: free} = Capacity.tick(server)
+    assert free > 0.5
+    assert before.() == 0.0
+
+    # After a sleep, and with no machine linked, there is none.
+    set.(%{now: 90 * @minute})
+    Capacity.tick(server)
+    assert before.() == nil
+    set.(%{linked?: false})
+    Capacity.tick(server)
+    assert before.() == nil
+  end
+
   test "a free slow core adds what it can do beside a fast one" do
     kinds = Readings.by_capacity([1_024, 1_024, 512, 512])
     assert %{cores: 4, fast_cores: 2, slow_cores: 2, shares: [1.0, 1.0, 0.5, 0.5]} = kinds

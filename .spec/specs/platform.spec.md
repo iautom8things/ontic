@@ -1090,6 +1090,8 @@ decisions:
     known by name. Every reading has a time limit or reads a file the kernel
     makes, and one that fails is unknown alone. Unknown is nil, never zero and
     never full. current/0 answers from ETS, so no start, page or snapshot waits.
+    cpu_before/0 answers the free share of all cores in the minute before the
+    last one, so the two share no time. It stays on this machine.
     A snapshot carries the known values under capacity.
     Ontic.Fleet.Remote.capacity/1 checks each one; an older peer reads as
     unknown, and so does a value that makes no sense or a speed from another
