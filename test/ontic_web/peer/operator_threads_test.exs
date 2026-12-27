@@ -549,11 +549,46 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     # No words, as a route an older Ontic lacks, so the other page says so.
     assert json_response(act.("fly", %{}), 404) == %{}
 
-    # An agent's own chat has no record to change.
-    assert call("operator-key", :post, "/peer/v1/operator/threads/triage-pm/act/settle").status ==
+    # An agent's own chat has no record to rename.
+    assert call("operator-key", :post, "/peer/v1/operator/threads/triage-pm/act/rename").status ==
              422
 
     assert call("work-key", :post, url <> "/act/settle").status == 403
+    Task.shutdown(stream, :brutal_kill)
+  end
+
+  @tag spec: "ontic.web.threads.req.thread_section"
+  test "a linked machine settles and snoozes an agent's own chat, and its stream says so", %{s: s} do
+    grant!([:personal, :work])
+    url = "/peer/v1/operator/threads/#{s.pm.slug}"
+    act = &call("operator-key", :post, "#{url}/act/#{&1}", &2)
+    chat = &(act.(&1, &2) |> json_response(200) |> Map.fetch!("chat"))
+
+    stream = open_stream(s.pm.slug)
+
+    assert %{"thread" => %{"chat" => %{"settled_at" => nil, "snoozed_until" => nil}}} =
+             await_sse("page", s.pm.slug)
+
+    assert %{"settled_at" => "" <> at} = chat.("chat_settle", %{})
+    await_sse("thread", at)
+    assert %{"settled_at" => nil} = chat.("chat_unsettle", %{})
+
+    until = DateTime.add(DateTime.utc_now(), 2, :hour)
+
+    assert %{"snoozed_until" => "" <> _} =
+             chat.("chat_snooze", %{"at" => DateTime.to_iso8601(until)})
+
+    assert %{"snoozed_until" => nil} = chat.("chat_wake", %{})
+
+    # It has no Archive, and a worker or a machine outside its domain settles nothing.
+    assert act.("archive", %{}).status == 422
+    assert act.("chat_archive", %{}).status == 404
+
+    assert call("work-key", :post, "/peer/v1/operator/threads/chief-of-staff/act/chat_settle").status in [
+             403,
+             404
+           ]
+
     Task.shutdown(stream, :brutal_kill)
   end
 

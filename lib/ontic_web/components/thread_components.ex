@@ -452,6 +452,7 @@ defmodule OnticWeb.ThreadComponents do
     <.sheet
       :if={@thread}
       id="thread-more"
+      class="max-desk:max-h-sheet max-desk:overflow-y-auto max-desk:overscroll-contain"
       search={false}
       width={:panel}
       trigger="#thread-more-toggle"
@@ -472,6 +473,7 @@ defmodule OnticWeb.ThreadComponents do
         >
           <.icon name="hero-magnifying-glass-mini" class="size-4" /> Search
         </.button>
+        <.thread_section thread={@thread} />
         <.button
           id="thread-more-annotate"
           intent={:tertiary}
@@ -660,11 +662,6 @@ defmodule OnticWeb.ThreadComponents do
         >
           <.icon name="hero-flag-mini" class="size-4" /> Make this the project's lead
         </.button>
-        <.tuck_menu
-          :if={@thread && @thread.record && !@thread.record.archived_at}
-          record={@thread.record}
-          row
-        />
         <.button
           :if={@thread && (@thread.version || @linked)}
           intent={:tertiary}
@@ -705,9 +702,53 @@ defmodule OnticWeb.ThreadComponents do
 
   attr :thread, :map, required: true
 
+  # Settle, Snooze and Archive near the top of More (ontic.web.threads.req.thread_section),
+  # the same actions a right click in the thread opens.
+  defp thread_section(assigns) do
+    {times, acts} =
+      assigns.thread |> tuck_items("thread-snooze", &from_more/2) |> Enum.split_with(& &1[:until])
+
+    assigns = assign(assigns, tuck: tuck(assigns.thread), times: times, acts: acts)
+
+    ~H"""
+    <div
+      :if={@tuck}
+      id="thread-section"
+      role="group"
+      aria-label="Thread"
+      class="grid gap-1 border-b border-line pb-1"
+    >
+      <.section_row :for={item <- @acts} :if={item[:group] != :danger} item={item} />
+      <.tuck_menu tuck={@tuck} times={@times} />
+      <.section_row :for={item <- @acts} :if={item[:group] == :danger} item={item} />
+    </div>
+    """
+  end
+
+  # On the phone More steps back over its history entry first, or it would undo the way Home.
+  defp from_more(event, value), do: "thread-more" |> close_sheet() |> after_close(event, value)
+
+  attr :item, :map, required: true
+
+  defp section_row(assigns) do
+    ~H"""
+    <.button
+      id={@item.id}
+      intent={:tertiary}
+      class="w-full justify-start! gap-2"
+      phx-click={@item.on_pick}
+    >
+      <.icon name={@item.icon} class="size-4" /> {@item.label}
+    </.button>
+    """
+  end
+
+  attr :thread, :map, required: true
+
   def thread_sheets(assigns) do
     ~H"""
-    <.snooze_sheet :if={@thread && @thread.record && !@thread.record.archived_at} id="thread-snooze" />
+    <%!-- Opened from More and from the page's right-click menu, both closed by then. --%>
+    <.snooze_sheet :if={tuck(@thread)} id="thread-snooze" anchor="#thread-more-toggle" />
     <%!-- Rename opens over the page, so the header never moves. Save sends
          the title and description; Suggest a name asks Ontic's own model;
          Cancel, Escape or a tap outside closes it. --%>
@@ -787,44 +828,143 @@ defmodule OnticWeb.ThreadComponents do
 
   def may_lead?(_thread), do: false
 
-  # Settle and Snooze (ontic.web.threads.req.settle_snooze), on a project or
-  # standalone thread only: one menu, in the header on the desk and in
-  # Session info on the phone, whose header has no room for it. A pick
+  @doc """
+  What Settle and Snooze act on: the open thread's record, or the agent of a chat that has
+  its own row on the left rail (`Ontic.Agents.tuckable?/1`). nil for a thread that never
+  leaves the lists. A linked machine's page brings its chat as `tuck`.
+  """
+  @spec tuck(map() | nil) :: map() | nil
+  def tuck(%{record: %{archived_at: nil} = record}), do: record
+  def tuck(%{record: %{}}), do: nil
+  def tuck(%{tuck: chat}), do: chat
+
+  def tuck(%{kind: :chat, agent: %Ontic.Agents.Agent{} = agent}),
+    do: if(Ontic.Agents.tuckable?(agent), do: agent)
+
+  def tuck(_thread), do: nil
+
+  @doc """
+  The actions that put the open thread away (ontic.web.threads.req.thread_section), only
+  those valid now, in the words and the order of its row's menu on the left rail: Settle or
+  Bring back, Wake, Snooze until and Archive. Their ids start with `id`, and `send` makes
+  the command that sends an event with its values.
+  """
+  @spec tuck_items(map() | nil, String.t(), (String.t(), map() -> JS.t())) :: [map()]
+  def tuck_items(thread, id, send \\ &push/2) do
+    case tuck(thread) do
+      nil ->
+        []
+
+      tuck ->
+        tuck_acts(tuck, id, send) ++ archive_item(thread, id, send)
+    end
+  end
+
+  defp tuck_acts(tuck, id, send),
+    do: [state_item(tuck, id, send)] ++ wake_item(tuck, id, send) ++ times(id, send)
+
+  defp push(event, value), do: JS.push(event, value: value)
+
+  defp state_item(tuck, id, send) do
+    if settled?(tuck),
+      do: %{
+        id: id <> "-unsettle",
+        icon: "hero-arrow-uturn-left-mini",
+        label: "Bring thread back",
+        on_pick: send.("thread_unsettle", %{})
+      },
+      else: %{
+        id: id <> "-settle",
+        icon: "hero-check-circle-mini",
+        label: "Settle thread",
+        on_pick: send.("thread_settle", %{})
+      }
+  end
+
+  defp wake_item(tuck, id, send) do
+    for true <- [snoozed?(tuck)],
+        do: %{
+          id: id <> "-wake",
+          icon: "hero-bell-alert-mini",
+          label: "Wake thread now",
+          on_pick: send.("thread_wake", %{})
+        }
+  end
+
+  defp times(id, send) do
+    [
+      %{
+        id: id <> "-hour",
+        icon: "hero-clock-mini",
+        label: "In 1 hour",
+        heading: "Snooze until",
+        on_pick: send.("thread_snooze", %{pick: "hour"})
+      },
+      %{
+        id: id <> "-tomorrow",
+        icon: "hero-sun-mini",
+        label: "Tomorrow at #{Stamp.wall("09:00")}",
+        on_pick: send.("thread_snooze", %{pick: "tomorrow"})
+      },
+      %{
+        id: id <> "-monday",
+        icon: "hero-calendar-mini",
+        label: "Next Monday at #{Stamp.wall("09:00")}",
+        on_pick: send.("thread_snooze", %{pick: "monday"})
+      },
+      %{
+        id: id <> "-custom",
+        icon: "hero-calendar-days-mini",
+        label: "Pick a time",
+        on_pick: "thread-more" |> close_sheet() |> open_sheet("thread-snooze-sheet")
+      }
+    ]
+    |> Enum.map(&Map.put(&1, :until, true))
+  end
+
+  # An agent's own chat has no Archive.
+  defp archive_item(%{record: %{}}, id, send),
+    do: [
+      %{
+        id: id <> "-archive",
+        icon: "hero-archive-box-mini",
+        label: "Archive thread",
+        group: :danger,
+        on_pick: send.("archive_thread", %{})
+      }
+    ]
+
+  defp archive_item(_chat, _id, _send), do: []
+
+  # Snooze (ontic.web.threads.req.settle_snooze) as one menu: a row of More, whose section
+  # holds Settle and Wake beside it, and without `times` all of them in Session info. A pick
   # sends its event; Pick a time opens the sheet with a date and time field.
   attr :id, :string, default: "thread-snooze"
-  attr :record, :map, required: true
-  attr :phone, :boolean, default: false, doc: "a labeled trigger that opens up, for Session info"
-  attr :row, :boolean, default: false, doc: "a labeled trigger that reads as a row of More"
+  attr :tuck, :map, required: true
+  attr :times, :list, default: nil, doc: "the row's times; none for Session info on the phone"
   attr :class, :any, default: nil
 
-  def tuck_menu(assigns) do
-    snoozed? = snoozed?(assigns.record)
-    settled? = settled?(assigns.record)
+  def tuck_menu(%{times: nil} = assigns) do
+    snoozed? = snoozed?(assigns.tuck)
+    settled? = settled?(assigns.tuck)
 
     assigns =
       assign(assigns,
-        snoozed?: snoozed?,
-        settled?: settled?,
-        sheet: assigns.id <> "-sheet",
         icon: tuck_icon(settled?, snoozed?),
         label: tuck_label(settled?, snoozed?),
-        words: tuck_words(%{record: assigns.record}) || "Snooze or settle"
+        words: state_words(assigns.tuck) || "Snooze or settle",
+        items:
+          for item <- tuck_acts(assigns.tuck, assigns.id, &push/2) do
+            if item.id == assigns.id <> "-custom",
+              do: %{item | on_pick: open_sheet(assigns.id <> "-sheet")},
+              else: item
+          end
       )
 
     ~H"""
     <div class={@class}>
-      <.menu id={@id} label="Snooze or settle this thread" up={@phone}>
-        <:trigger :if={!@phone and !@row} icon={@icon} label={@label} />
+      <.menu id={@id} label="Snooze or settle this thread" up>
         <:trigger
-          :if={@row}
-          label={@label}
-          class="flex min-h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md px-3.5 text-meta font-semibold text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink aria-expanded:bg-hover max-desk:min-h-(--o-hit)"
-        >
-          <.icon name={@icon} class="size-4 shrink-0" />
-          <span class="min-w-0 truncate">{@words}</span>
-        </:trigger>
-        <:trigger
-          :if={@phone}
           label={@label}
           class="flex h-(--o-hit) w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-raised px-3 text-body-sm font-semibold text-ink transition-colors duration-(--o-dur-fast) hover:bg-hover aria-expanded:bg-hover"
         >
@@ -832,52 +972,42 @@ defmodule OnticWeb.ThreadComponents do
           <span class="min-w-0 truncate">{@words}</span>
         </:trigger>
         <:item
-          :if={!@settled?}
-          id={@id <> "-settle"}
-          icon="hero-check-circle-mini"
-          on_pick={JS.push("thread_settle")}
+          :for={item <- @items}
+          id={item.id}
+          icon={item.icon}
+          heading={item[:heading]}
+          on_pick={item.on_pick}
         >
-          Settle thread
-        </:item>
-        <:item
-          :if={@settled?}
-          id={@id <> "-unsettle"}
-          icon="hero-arrow-uturn-left-mini"
-          on_pick={JS.push("thread_unsettle")}
-        >
-          Bring thread back
-        </:item>
-        <:item
-          :if={@snoozed?}
-          id={@id <> "-wake"}
-          icon="hero-bell-alert-mini"
-          on_pick={JS.push("thread_wake")}
-        >
-          Wake thread now
-        </:item>
-        <:item
-          id={@id <> "-hour"}
-          heading="Snooze until"
-          on_pick={JS.push("thread_snooze", value: %{pick: "hour"})}
-        >
-          In 1 hour
-        </:item>
-        <:item id={@id <> "-tomorrow"} on_pick={JS.push("thread_snooze", value: %{pick: "tomorrow"})}>
-          Tomorrow at {Stamp.wall("09:00")}
-        </:item>
-        <:item id={@id <> "-monday"} on_pick={JS.push("thread_snooze", value: %{pick: "monday"})}>
-          Next Monday at {Stamp.wall("09:00")}
-        </:item>
-        <:item id={@id <> "-custom"} on_pick={open_sheet(@sheet)}>
-          Pick a time
+          {item.label}
         </:item>
       </.menu>
-      <.snooze_sheet :if={@phone} id={@id} />
+      <.snooze_sheet id={@id} anchor={"#" <> @id <> "-button"} />
     </div>
     """
   end
 
+  def tuck_menu(assigns) do
+    assigns =
+      assign(assigns, :words, if(snoozed?(assigns.tuck), do: state_words(assigns.tuck)))
+
+    ~H"""
+    <.menu id={@id} label="Snooze until">
+      <:trigger
+        label={if(@words, do: @words <> ". Snooze until another time", else: "Snooze until")}
+        class="flex min-h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md px-3.5 text-meta font-semibold text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink aria-expanded:bg-hover max-desk:min-h-(--o-hit)"
+      >
+        <.icon name="hero-bell-snooze-mini" class="size-4 shrink-0" />
+        <span class="min-w-0 truncate">{@words || "Snooze until"}</span>
+      </:trigger>
+      <:item :for={item <- @times} id={item.id} icon={item.icon} on_pick={item.on_pick}>
+        {item.label}
+      </:item>
+    </.menu>
+    """
+  end
+
   attr :id, :string, required: true
+  attr :anchor, :string, required: true, doc: "the button it opens at"
 
   defp snooze_sheet(assigns) do
     assigns = assign(assigns, :sheet, assigns.id <> "-sheet")
@@ -885,9 +1015,9 @@ defmodule OnticWeb.ThreadComponents do
     ~H"""
     <.sheet
       id={@sheet}
-      anchor={"#" <> @id <> "-button"}
+      anchor={@anchor}
       follow
-      trigger={"#" <> @id <> "-button"}
+      trigger={@anchor}
       focus={"#" <> @id <> "-until"}
       role="dialog"
       aria-label="Snooze until a time"
@@ -935,19 +1065,19 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc "What the line under the title says about a settled or snoozed thread."
   @spec tuck_words(map()) :: String.t() | nil
-  def tuck_words(%{record: %{archived_at: nil} = record}) do
+  def tuck_words(thread), do: if(tuck = tuck(thread), do: state_words(tuck))
+
+  defp state_words(tuck) do
     cond do
-      snoozed?(record) -> "Snoozed until " <> Stamp.stamp(record.snoozed_until)
-      settled?(record) -> "Settled"
+      snoozed?(tuck) -> "Snoozed until " <> Stamp.stamp(tuck.snoozed_until)
+      settled?(tuck) -> "Settled"
       true -> nil
     end
   end
 
-  def tuck_words(_thread), do: nil
-
   @doc "A settled thread's lamp is done's check; a snoozed one's is quiet's ring."
   @spec tuck_kind(map()) :: String.t()
-  def tuck_kind(%{record: record}), do: if(snoozed?(record), do: "quiet", else: "done")
+  def tuck_kind(thread), do: if(snoozed?(tuck(thread)), do: "quiet", else: "done")
 
   # The trigger shows the state the thread is in, so the header reads it
   # without opening the menu.
@@ -2486,10 +2616,9 @@ defmodule OnticWeb.ThreadComponents do
           Open Artifacts
         </.button>
         <.tuck_menu
-          :if={@thread.record && !@thread.record.archived_at}
+          :if={tuck(@thread)}
           id="thread-snooze-phone"
-          record={@thread.record}
-          phone
+          tuck={tuck(@thread)}
           class="desk:hidden"
         />
         <%!-- The row wraps inside the popover's width, so the picker and

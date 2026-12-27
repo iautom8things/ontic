@@ -590,7 +590,8 @@ const checks = [
     await page.click("#thread-more-toggle")
     const button = page.locator("#thread-snooze-button")
     await button.waitFor()
-    must((await button.innerText()).trim(), "Snooze or settle has no words")
+    must((await button.innerText()).trim(), "Snooze has no words")
+    must((await page.locator("#thread-snooze-settle").innerText()).trim(), "Settle has no words")
   }},
   {name: "a copied reference opens anywhere", async run({page, open, inView}) {
     await open("Fix duplicate invoice emails")

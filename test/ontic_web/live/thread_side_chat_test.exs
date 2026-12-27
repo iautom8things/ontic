@@ -157,14 +157,15 @@ defmodule OnticWeb.ThreadSideChatTest do
 
     assert has_element?(
              view,
-             "#thread-snooze-button[aria-label='Snooze or settle this thread']",
-             "Snooze or settle"
+             "#thread-section #thread-snooze-button",
+             "Snooze until"
            )
 
     refute has_element?(view, "#thread-tucked")
 
     # Settling the open thread lands on Home with Undo (req.settle_inbox_zero).
-    view |> element("#thread-snooze-settle") |> render_click()
+    assert has_element?(view, "#thread-snooze-settle", "Settle thread")
+    render_click(view, "thread_settle")
     assert_patch(view, "/")
     assert has_element?(view, "#toast-info", "Settled “#{thread.title}”.")
     assert Repo.get!(Thread, thread.id).settled_at
@@ -172,11 +173,6 @@ defmodule OnticWeb.ThreadSideChatTest do
     view = page(conn, "/chat/" <> thread.id)
     assert has_element?(view, "#thread-tucked[data-lamp=done]", "Settled")
     assert has_element?(view, "#thread-snooze-unsettle", "Bring thread back")
-
-    assert has_element?(
-             view,
-             "#thread-snooze-button[aria-label='Settled. Bring this thread back or snooze it']"
-           )
 
     # The settled thread left its PM's row. A folded line draws no row,
     # the open thread's included; opened, it lists it as the current entry.
@@ -187,21 +183,22 @@ defmodule OnticWeb.ThreadSideChatTest do
     assert [_one] = view |> render() |> LazyHTML.from_document() |> current_rail_rows()
     view |> element("#rail-older-toggle") |> render_click()
 
-    view |> element("#thread-snooze-unsettle") |> render_click()
+    render_click(view, "thread_unsettle")
     refute has_element?(view, "#thread-tucked")
 
-    view |> element("#thread-snooze-hour") |> render_click()
+    render_click(view, "thread_snooze", %{pick: "hour"})
     assert_patch(view, "/")
     assert has_element?(view, "#toast-info", "Snoozed “#{thread.title}” until")
 
     view = page(conn, "/chat/" <> thread.id)
     assert has_element?(view, "#thread-tucked[data-lamp=quiet]", "Snoozed until")
     assert has_element?(view, "#thread-snooze-wake")
+    assert has_element?(view, "#thread-snooze-button", "Snoozed until")
     view |> element("#thread-info") |> render_click()
     assert has_element?(view, "#session-info #thread-snooze-phone-button", "Snoozed until")
     view |> element("#thread-info") |> render_click()
 
-    view |> element("#thread-snooze-wake") |> render_click()
+    render_click(view, "thread_wake")
     refute has_element?(view, "#thread-tucked")
 
     view |> form("#thread-snooze-form", %{until: "2020-01-01T09:00"}) |> render_submit()
@@ -210,9 +207,6 @@ defmodule OnticWeb.ThreadSideChatTest do
 
     view |> element("#thread-info") |> render_click()
     assert has_element?(view, "#session-info #thread-snooze-phone-button", "Snooze or settle")
-
-    canonical = page(conn, "/chat/triage-pm")
-    refute has_element?(canonical, "#thread-snooze")
   end
 
   defp current_rail_rows(doc),

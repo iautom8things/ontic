@@ -131,7 +131,7 @@ export const PageSnap = {
     e.preventDefault()
     const r = t.getBoundingClientRect()
     const x = pointer ? e.clientX : r.left + 16, y = pointer ? e.clientY : Math.min(r.bottom, innerHeight)
-    this.pushEventTo(this.el, "menu", {x: Math.round(x), y: Math.round(y), href: t.closest("a[href]")?.href || null})
+    this.pushEventTo(this.el, "menu", {x: Math.round(x), y: Math.round(y), href: t.closest("a[href]")?.href || null, thread: !t.closest("#rail")})
   },
   // The picker over the page. data-picking tells .Keys that Escape
   // is the picker's, so it neither closes a sheet nor stops a turn.

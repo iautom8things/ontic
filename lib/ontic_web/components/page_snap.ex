@@ -10,8 +10,8 @@ defmodule OnticWeb.PageSnap do
   It opens four ways, all the `ontic:snap` event `Surfaces.snap_page/2`
   dispatches: Annotate page at the end of every context menu, a right click
   anywhere else (#page-ctx-menu, which leads with Open in a new tab and Copy
-  link on a link), Cmd+Shift+S, and Cmd K, the phone's More sheet and
-  Ontic.app's View menu. With `part` it turns on the picker first
+  link on a link, and in an open thread has its Settle, Snooze and Archive),
+  Cmd+Shift+S, and Cmd K, the phone's More sheet and Ontic.app's View menu. With `part` it turns on the picker first
   (priv/parts/picker.js, ontic.web.shell.req.page_picker), and the part they
   tap comes back named in the annotator, boxed in the picture.
 
@@ -41,6 +41,7 @@ defmodule OnticWeb.PageSnap do
   alias Ontic.Fleet.{Remote, Store}
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.Live.Shell
+  alias OnticWeb.ThreadComponents
   alias OnticWeb.ThreadLive.ContextMenu
   alias Ontic.Composer.Chip
 
@@ -69,14 +70,15 @@ defmodule OnticWeb.PageSnap do
   def take(_token), do: :error
 
   @impl Phoenix.LiveComponent
-  def mount(socket), do: {:ok, assign(socket, menu: nil, snap: nil)}
+  def mount(socket), do: {:ok, assign(socket, menu: nil, snap: nil, thread: nil)}
 
   @impl Phoenix.LiveComponent
   def handle_event("menu", params, socket) do
     menu = %{
       x: int(params["x"]),
       y: int(params["y"]),
-      href: if(is_binary(params["href"]), do: params["href"])
+      href: if(is_binary(params["href"]), do: params["href"]),
+      thread?: params["thread"] == true
     }
 
     {:noreply, assign(socket, menu: menu)}
@@ -254,8 +256,17 @@ defmodule OnticWeb.PageSnap do
 
   defp words_only(_snap), do: nil
 
+  # In the open thread's window, what its row on the left rail can do to put it away
+  # (ontic.web.threads.req.thread_section).
+  defp thread_acts(%{menu: %{thread?: true}, thread: thread}),
+    do: ThreadComponents.tuck_items(thread, "page-ctx")
+
+  defp thread_acts(_assigns), do: []
+
   @impl Phoenix.LiveComponent
   def render(assigns) do
+    assigns = assign(assigns, :acts, thread_acts(assigns))
+
     ~H"""
     <div id="page-snap" phx-hook="PageSnap" phx-target={@myself} data-snap-ui>
       <%!-- The picker's ring and hint, which the hook shows while they pick:
@@ -332,6 +343,7 @@ defmodule OnticWeb.PageSnap do
         close={JS.push("menu_close", target: @myself)}
         annotate={false}
         layer={:top}
+        items={@acts}
       >
         <:item
           :if={@menu.href}
@@ -353,7 +365,7 @@ defmodule OnticWeb.PageSnap do
         <:item
           id="page-ctx-annotate"
           group={:page}
-          separated={@menu.href != nil}
+          separated={@menu.href != nil or @acts != []}
           icon="hero-camera-mini"
           on_pick={snap_page()}
         >

@@ -12,6 +12,7 @@ defmodule OnticWeb.ThreadLive.Act do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Agents, Domains, Ontology, Repo, Runtime, Threads}
+  alias Ontic.Agents.Agent
   alias Ontic.Ledger.Change
   alias Ontic.Runtime.Inbox
   alias Ontic.Threads.Thread, as: Record
@@ -22,11 +23,13 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.ThreadLive.{PlaceAct, Thread}
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
+  # What an agent's own chat can do too, as its row on the left rail.
+  @tucks ~w(settle unsettle snooze wake)
   @no_decision "Decision not saved. Use a new topic in a project or change it in Decisions."
   @not_queued "That message is no longer queued."
 
-  @typedoc "The thread's record for an act that changes it, else what the act answers."
-  @type answer :: {:ok, Record.t() | map()} | {:error, String.t()} | :unknown
+  @typedoc "The thread's record or agent for an act that changes it, else what the act answers."
+  @type answer :: {:ok, Record.t() | Agent.t() | map()} | {:error, String.t()} | :unknown
 
   @doc """
   Runs act `name` on `thread`. `domains` holds what the asking machine may see, and
@@ -229,6 +232,15 @@ defmodule OnticWeb.ThreadLive.Act do
     end
   end
 
+  def run(%Thread{kind: :chat, record: nil, agent: %Agent{} = agent}, name, params, _domains)
+      when name in @tucks,
+      do: agent |> act(name, params) |> told()
+
+  # The same from a linked machine. An older Ontic answers :unknown to these names, where
+  # it refuses the plain ones as if the chat could never do it.
+  def run(%Thread{record: nil} = thread, "chat_" <> name, params, domains) when name in @tucks,
+    do: run(thread, name, params, domains)
+
   def run(%Thread{record: nil}, name, _params, _domains) do
     if name in @record_acts, do: {:error, "This thread cannot do that."}, else: :unknown
   end
@@ -396,23 +408,30 @@ defmodule OnticWeb.ThreadLive.Act do
   defp act(record, "restore_name", params),
     do: Threads.restore_title(record, params["title"], params["source"])
 
+  defp act(%Agent{} = agent, "settle", _params), do: Agents.settle(agent)
+  defp act(%Agent{} = agent, "unsettle", _params), do: Agents.unsettle(agent)
+  defp act(%Agent{} = agent, "wake", _params), do: Agents.unsnooze(agent)
   defp act(record, "settle", _params), do: Threads.settle(record)
   defp act(record, "unsettle", _params), do: Threads.unsettle(record)
   defp act(record, "wake", _params), do: Threads.wake(record)
 
   defp act(record, "snooze", params) do
     with {:ok, until} <- until(params),
-         {:ok, record} <- Threads.snooze(record, until) do
+         {:ok, record} <- snooze(record, until) do
       {:ok, record}
     else
       :error -> {:error, "Pick a day and time to snooze this thread."}
       {:error, :past} -> {:error, "Pick a time still ahead to snooze this thread."}
+      {:error, _reason} = refused -> refused
     end
   end
 
   defp act(record, "archive", _params), do: Threads.archive(record)
   defp act(record, "unarchive", _params), do: Threads.unarchive(record)
   defp act(_record, _name, _params), do: :unknown
+
+  defp snooze(%Agent{} = agent, until), do: Agents.snooze(agent, until)
+  defp snooze(record, until), do: Threads.snooze(record, until)
 
   # Another machine names the moment, since "tomorrow at 9" is by the clock the owner reads.
   defp until(%{"at" => at}) when is_binary(at) do
@@ -424,14 +443,28 @@ defmodule OnticWeb.ThreadLive.Act do
 
   defp until(params), do: Threads.snooze_until(params["pick"] || params["until"] || "")
 
+  # `Ontic.Agents` tells every page itself.
+  defp told({:ok, %Agent{}} = done), do: done
+
   defp told({:ok, record} = done) do
     Shell.moved(record)
     done
   end
 
   defp told({:error, why} = refused) when is_binary(why), do: refused
+  defp told({:error, :not_tuckable}), do: {:error, "This chat always stays in the sidebar."}
   defp told({:error, _reason}), do: {:error, "Ontic could not save that. Try again."}
   defp told(:unknown), do: :unknown
+
+  @doc "What a linked machine's page draws of an agent's own chat that can settle, else nil."
+  @spec chat_json(Thread.t() | Agent.t()) :: map() | nil
+  def chat_json(%Agent{} = agent) do
+    if Agents.tuckable?(agent),
+      do: %{"settled_at" => agent.settled_at, "snoozed_until" => agent.snoozed_until}
+  end
+
+  def chat_json(%Thread{kind: :chat, record: nil, agent: %Agent{} = agent}), do: chat_json(agent)
+  def chat_json(_thread), do: nil
 
   @doc "What a linked machine's page draws of the record."
   @spec json(Record.t() | nil) :: map() | nil
