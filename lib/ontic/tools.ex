@@ -261,13 +261,19 @@ defmodule Ontic.Tools do
     |> Kernel.++(Ontic.Mcp.Mounts.list(ctx))
   end
 
-  def list(%Version{} = version), do: version |> held() |> named() |> wire()
+  def list(%Version{} = version), do: list(version, :chat)
 
-  defp context_granted(%Context{} = ctx) do
-    ctx.version
-    |> held(ctx.session.kind)
+  @doc "What `list/1` answers for a session of `kind` on `version`, before its thread is known."
+  @spec list(Version.t(), atom()) :: [map()]
+  def list(%Version{} = version, kind), do: version |> granted_to(kind) |> wire()
+
+  defp context_granted(%Context{} = ctx), do: granted_to(ctx.version, ctx.session.kind)
+
+  defp granted_to(version, kind) do
+    version
+    |> held(kind)
     |> named()
-    |> Enum.reject(&barred?(&1.name, ctx.session.kind))
+    |> Enum.reject(&barred?(&1.name, kind))
   end
 
   defp barred?("remember", kind), do: kind in @no_remember
