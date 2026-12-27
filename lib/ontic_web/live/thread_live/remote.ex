@@ -1484,9 +1484,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     key = if action == :cancel, do: {socket.assigns.remote.key, body["message_id"]}
 
     start_async(socket, {:remote, action, key}, fn ->
-      answer = Fleet.thread_action(instance, slug, action, body)
-      if action == :lead, do: Ontic.Projects.LeadRecord.sync()
-      answer
+      Fleet.thread_action(instance, slug, action, body)
     end)
   end
 
@@ -1653,7 +1651,6 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, :act, _}, result, socket),
     do: {:noreply, put_flash(socket, :error, act_refused(result, socket.assigns.remote.instance))}
 
-  # The record there changed, so this machine's own lead is told now and not at the next sync.
   def handle_async({:remote, :lead, _}, {:ok, {:ok, _answer}}, socket) do
     remote = socket.assigns.remote
     text = "This thread leads #{remote.thread.project.name} on #{remote.instance} now."

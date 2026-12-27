@@ -98,9 +98,6 @@ defmodule OnticWeb.AgentRouter do
     # The updates of this machine from another one (ontic.web.shell.req.linked_updates).
     post "/operator/updates", OperatorController, :update
 
-    # Makes this machine lead a project (ontic.agents.lead_move_there).
-    post "/operator/lead", OperatorController, :take_lead
-
     # The owner's live threads from another machine (ontic.web.threads.req.remote_thread):
     # a page, the live stream, and their sends, stops and permission picks.
     # Message text stays out of the request log.

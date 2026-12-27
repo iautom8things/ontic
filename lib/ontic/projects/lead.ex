@@ -25,11 +25,12 @@ defmodule Ontic.Projects.Lead do
   require Logger
 
   alias Ontic.{Agents, Bw, Domains, HostCatalog, Instances, Ledger, Projects, Repo}
-  alias Ontic.Agents.Agent
+  alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Bw.Boards
   alias Ontic.Instances.Config
   alias Ontic.Projects.Project
   alias Ontic.Repos.{Catalog, Domain}
+  alias Ontic.Watches.Deliver
 
   @template_slug "project-manager"
   @placeholders ~w(project owner review_label)
@@ -494,6 +495,37 @@ defmodule Ontic.Projects.Lead do
   end
 
   defp thread(_project), do: nil
+
+  @doc """
+  Makes `thread`, with the conversation it holds, the lead of its project
+  (ontic.agents.lead_chat). The conversation that led before is told to stop.
+  """
+  @spec lead_with(Ontic.Threads.Thread.t()) :: :ok | {:error, term()}
+  def lead_with(%{id: id, project_id: project_id}) when is_binary(project_id) do
+    project = Repo.get!(Project, project_id)
+    before = chat(project)
+
+    with {:ok, project} <- Projects.update(:owner, project, %{lead_thread_id: id}) do
+      if before && before.target != {:thread, id}, do: step_aside(before, project)
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:thread_changed, :lead})
+      :ok
+    end
+  end
+
+  defp step_aside(chat, project) do
+    if Deliver.newest(chat.target) do
+      text =
+        "#{project.name} is led in the thread \"#{chat(project).name}\" from now on, not in " <>
+          "this conversation. Stop planning: start no work on your own, and let running workers " <>
+          "finish. Cancel your watches and routines for it."
+
+      id = "lead-#{Ecto.UUID.generate()}-aside"
+
+      with {:error, reason} <- Deliver.to_target(chat.target, text, %{via: "lead.move"}, id),
+           do:
+             Logger.warning("#{chat.slug} was not told that it leads no more: #{inspect(reason)}")
+    end
+  end
 
   @doc "The live session of the lead's conversation, or one started for it."
   @spec session(chat()) :: {:ok, String.t()} | {:error, term()}

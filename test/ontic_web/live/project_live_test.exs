@@ -10,7 +10,6 @@ defmodule OnticWeb.ProjectLiveTest do
   alias Ontic.{Agents, Archive, Domains, Handover, Ontology, Paths, Pending, Projects, Repo}
   alias Ontic.Ledger.Change
   alias Ontic.Ontology.{Fact, Node, Source}
-  alias Ontic.Projects.LeadRecord
   alias Ontic.Sessions.Session
   alias OnticWeb.{FactComponents, Nav, ProjectComponents, ProjectLive}
   alias OnticWeb.ProjectLive.{Facts, Form}
@@ -32,95 +31,20 @@ defmodule OnticWeb.ProjectLiveTest do
     :ok
   end
 
-  @tag spec: ["ontic.web.project.req.lead_place", "ontic.web.shell.req.lead_mark"]
-  test "Move lead here makes this machine the lead, and another machine's move shows its name", %{
-    conn: conn
-  } do
-    hub = Path.join(Ontic.TestTmp.dir!("lead-hub"), "hub.git")
-    {_, 0} = System.cmd("git", ["init", "--quiet", "--bare", hub])
+  @tag spec: "ontic.web.project.req.lead_place"
+  test "the page offers the chat of the lead a linked machine has for the project", %{conn: conn} do
     u = System.unique_integer([:positive])
 
     {:ok, project} =
       Projects.create(:owner, %{name: "Led #{u}", domain: :work, repo_key: "owner/led-#{u}"})
 
-    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
-    refute has_element?(view, "#lead-place")
-
-    Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
-    Ontic.TestEnv.put(:host_file, %{lead_records: hub})
+    {:ok, _lead} = Projects.Lead.ensure(:owner, project)
     {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
     render_async(view)
-    assert has_element?(view, "#lead-place", "No machine is set as this project's lead yet.")
+    refute has_element?(view, "#lead-place")
 
-    view |> element("#move-lead") |> render_click()
-    render_async(view, 5_000)
-    assert has_element?(view, "#lead-place", ", this machine, since")
-    refute has_element?(view, "#move-lead")
-
-    leader = fn ->
-      id = Projects.get(project.id, as: :owner).lead_agent_id
-
-      Enum.find_value(
-        Agents.Presence.threads([Agents.get(id)]),
-        &(&1.key == {:chat, id} && &1.leader)
-      )
-    end
-
-    assert leader.() == :here
-    Phoenix.PubSub.subscribe(Ontic.PubSub, Agents.Presence.topic())
-
-    # Another machine moves it: a child commit with that machine's id.
-    {_, record} = LeadRecord.place(Projects.get(project.id, as: :owner))
-
-    lead =
-      Jason.encode!(%{
-        move: "m2",
-        id: "x",
-        machine: "cedar",
-        at: record.at,
-        url: "http://localhost:4858/chat/led-pm"
-      })
-
-    repo = Path.join(Paths.state_dir(), "lead-records.git")
-    file = Path.join(Paths.state_dir(), "lead.json")
-    File.write!(file, lead)
-
-    git = fn args ->
-      "git"
-      |> System.cmd([
-        "--git-dir",
-        repo,
-        "-c",
-        "user.name=T",
-        "-c",
-        "user.email=t@example.com" | args
-      ])
-      |> elem(0)
-      |> String.trim()
-    end
-
-    blob = git.(["hash-object", "-w", file])
-    index = [env: [{"GIT_INDEX_FILE", file <> ".index"}]]
-
-    {_, 0} =
-      System.cmd(
-        "git",
-        ["--git-dir", repo, "update-index", "--add", "--cacheinfo", "100644,#{blob},lead.json"],
-        index
-      )
-
-    {tree, 0} = System.cmd("git", ["--git-dir", repo, "write-tree"], index)
-    sha = git.(["commit-tree", String.trim(tree), "-p", record.sha, "-m", "move"])
-    git.(["push", "--quiet", hub, "#{sha}:refs/heads/lead/#{project.repo_key}"])
-
-    :ok = LeadRecord.refresh()
-    assert has_element?(view, "#lead-place", "Led on cedar.")
-    assert leader.() == "cedar"
-    assert_received {:thread_changed, :lead_records}
-    assert has_element?(view, "#lead-place", "does not know about it")
-    assert has_element?(view, "#chat-lead[href='http://localhost:4858/chat/led-pm']", "on cedar")
-
-    # Linked, that machine's lead opens here, whatever the project is called there.
+    # That machine's lead opens here, whatever the project is called there. An older Ontic
+    # still sends which machine leads.
     Ontic.FleetStub.use_stub!()
     agent = &Map.merge(%{"presence" => "idle", "open" => true, "repo" => project.repo_key}, &1)
 
@@ -137,17 +61,13 @@ defmodule OnticWeb.ProjectLiveTest do
     Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: snapshot})
     send(view.pid, :fleet_refreshed)
 
-    assert has_element?(
-             view,
-             "#chat-lead[href='/instances/cedar/chat/tree-pm']",
-             "Tree PM on cedar"
-           )
-
+    assert has_element?(view, "#lead-place", "cedar has a lead for this project too.")
+    assert has_element?(view, "#lead-place a[href='/instances/cedar/chat/tree-pm']", "cedar")
+    assert has_element?(view, "#chat-lead", "Led #{u} PM")
     assert has_element?(view, "#project-thread-cedar--t1", "Waiting on you")
     assert has_element?(view, "#project-thread-cedar--t1", "cedar")
     refute has_element?(view, "#project-threads", "Not ours")
     refute has_element?(view, "#project-threads", "Tree PM")
-    assert has_element?(view, "#move-lead", "Move lead here")
     assert has_element?(view, "#new-thread")
   end
 
@@ -175,60 +95,6 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(view, "#chat-lead[href='/chat/#{thread.id}']", "Chat with Hand lead")
     refute has_element?(view, "#lead-pick")
     refute has_element?(view, "#project-thread-#{thread.id}")
-  end
-
-  @tag spec: ["ontic.web.project.req.lead_place", "ontic.agents.lead_move_there"]
-  test "Move lead to a linked machine asks it once, and one that cannot take it says why", %{
-    conn: conn
-  } do
-    Ontic.FleetStub.use_stub!()
-    hub = Path.join(Ontic.TestTmp.dir!("lead-there"), "hub.git")
-    {_, 0} = System.cmd("git", ["init", "--quiet", "--bare", hub])
-    Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
-    Ontic.TestEnv.put(:host_file, %{lead_records: hub})
-    repo = "owner/there-#{System.unique_integer([:positive])}"
-    {:ok, project} = Projects.create(:owner, %{name: "There", domain: :work, repo_key: repo})
-    :ok = LeadRecord.move(project, nil, nil)
-    {:here, %{move: move}} = LeadRecord.place(project)
-
-    moves = &%{"capabilities" => %{"lead_moves" => &1}}
-    Ontic.FleetStub.peer!("asleep", %{snapshot: moves.(true)})
-    Ontic.FleetStub.peer!("older", %{status: :online, snapshot: %{"capabilities" => %{}}})
-    Ontic.FleetStub.peer!("unset", %{status: :online, snapshot: moves.(false)})
-    Ontic.FleetStub.peer!("private", %{status: :online, allowed_domains: [:personal]})
-
-    test = self()
-
-    Ontic.FleetStub.online!("cedar", moves.(true), fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      send(test, {:posted, conn.request_path, Jason.decode!(body)})
-
-      conn
-      |> Plug.Conn.put_status(409)
-      |> Req.Test.json(%{error: "It cannot reach the lead record."})
-    end)
-
-    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
-    render_async(view)
-    assert has_element?(view, "#lead-move-does", "the old one to stop planning")
-    assert has_element?(view, "#lead-target-asleep", "asleep is offline")
-    assert has_element?(view, "#lead-target-older", "older needs a newer Ontic")
-    assert has_element?(view, "#lead-target-unset", "unset has no lead records yet")
-    refute has_element?(view, "#lead-place", "private")
-    for name <- ~w(asleep older unset), do: refute(has_element?(view, "#move-lead-#{name}"))
-
-    view |> element("#move-lead-cedar", "Move lead to cedar") |> render_click()
-    assert_receive {:posted, "/peer/v1/operator/lead", %{"repo" => ^repo, "seen" => ^move}}, 5_000
-    render_async(view, 5_000)
-
-    assert has_element?(
-             view,
-             "#lead-place-error",
-             "The lead did not move to cedar. It cannot reach the lead record."
-           )
-
-    refute_received {:posted, _path, _body}
-    assert has_element?(view, "#move-lead-cedar:not([disabled])")
   end
 
   ## Fixtures

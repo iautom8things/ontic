@@ -90,10 +90,6 @@ put.(Ontic.FakeHarness, [])
 merge.(Ontic.Paths, Keyword.new(Map.take(dirs, ~w(state config lib logs downloads vault)a)))
 merge.(Ontic.Instances.Config, name: name)
 merge.(Ontic.Fleet, transport: Ontic.Night.Link)
-# One git repository says which of the two leads a project.
-hub = Path.join(dir, "leads.git")
-{_, 0} = System.cmd("git", ["init", "--quiet", "--bare", hub])
-put.(:night_lead_records, hub)
 put.(:req_options, [])
 put.(:start_background, true)
 put.(:home_answered_ms, 2_000)
@@ -200,17 +196,6 @@ defmodule Ontic.Night.Seed do
       else: {:ok, _} = Projects.update(:owner, project, %{lead_agent_id: Agents.get("plain").id})
 
     Projects.get_by_slug("garden", as: :owner)
-  end
-
-  # What Ontic queued for this machine's leads, and how many sessions there are.
-  def run_leads do
-    told =
-      for row <- Repo.all(from r in Runtime.Inbox.Row, order_by: r.inserted_at),
-          row.via == "lead.move",
-          session = Repo.get!(Session, row.session_id),
-          do: %{thread: session.thread_id, id: row.message_id}
-
-    %{told: told, sessions: Repo.aggregate(Session, :count)}
   end
 
   # A thread whose session ended: `turns` as {question, answer}, begun `days` ago.
@@ -353,19 +338,7 @@ defmodule Ontic.Night.Seed do
   def run(%{"holds" => true}),
     do: %{holds: Map.new(Repo.all(from h in Holds.Hold, select: {h.ref, h.status}))}
 
-  def run(%{"leads" => true}), do: run_leads()
-
-  # The project's lead chats here, and this machine takes the lead or reads who has it.
-  def run(%{"lead" => slug, "take" => take}) do
-    project = Projects.get_by_slug(slug, as: :owner)
-    {:ok, _id} = Runtime.start_session(Agents.get(project.lead_agent_id), [])
-
-    if take,
-      do: :ok = Projects.LeadRecord.move(project, nil, nil),
-      else: :ok = Projects.LeadRecord.refresh()
-
-    %{ok: true}
-  end
+  def run(%{"sessions" => true}), do: %{sessions: Repo.aggregate(Session, :count)}
 
   defp asker(title) do
     thread = Repo.get_by!(Threads.Thread, title: title)

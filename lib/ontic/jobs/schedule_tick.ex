@@ -40,7 +40,6 @@ defmodule Ontic.Jobs.ScheduleTick do
 
   alias Ontic.{Repo, Schedules, Watches}
   alias Ontic.Ops.Quiet
-  alias Ontic.Projects.LeadRecord
   alias Ontic.Schedules.{Reconcile, Run, Schedule, Target}
   alias Ontic.Watches.Deliver
 
@@ -177,19 +176,14 @@ defmodule Ontic.Jobs.ScheduleTick do
 
   # A scheduled slot more than two hours late (its tick waited in the
   # database while the Mac was off or asleep) is missed, as at boot; else
-  # a profile that is off and the machine that leads the project decide.
+  # a profile that is off decides.
   defp skip_reason(schedule, %{scheduled_for: %DateTime{} = at}, now) do
     if Reconcile.late?(at, now),
       do: Reconcile.missed(),
-      else: refusal(schedule) || led_elsewhere(schedule)
+      else: refusal(schedule)
   end
 
   defp skip_reason(schedule, _manual, _now), do: refusal(schedule)
-
-  defp led_elsewhere(schedule) do
-    if machine = LeadRecord.paused_by(schedule.project_id, schedule.inserted_at),
-      do: "Paused. The project is led on #{machine}."
-  end
 
   defp refusal(%Schedule{agent_id: agent_id}) do
     case Schedules.place(agent_id) do

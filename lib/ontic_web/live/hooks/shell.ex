@@ -1704,7 +1704,6 @@ defmodule OnticWeb.Live.Shell do
           optional(:why) => String.t(),
           optional(:since) => DateTime.t(),
           optional(:said) => String.t(),
-          optional(:leader) => :here | String.t(),
           optional(:ask) => %{kind: String.t(), text: String.t()},
           optional(:helper_count) => pos_integer(),
           optional(:checks) => :pending | :success | :failure,
@@ -1930,7 +1929,6 @@ defmodule OnticWeb.Live.Shell do
     |> put_delegated(thread, workers_by_project)
     |> put_runs(thread[:session])
     |> put_said(thread[:said])
-    |> put_leader(thread[:leader])
     |> put_live(thread)
   end
 
@@ -1943,9 +1941,6 @@ defmodule OnticWeb.Live.Shell do
   end
 
   defp put_runs(row, _no_session), do: row
-
-  defp put_leader(row, nil), do: row
-  defp put_leader(row, leader), do: Map.put(row, :leader, leader)
 
   defp put_said(row, nil), do: row
   defp put_said(row, said), do: Map.put(row, :said, said)
