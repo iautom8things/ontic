@@ -19,6 +19,7 @@ defmodule Ontic.Flows do
   alias Ontic.{Agents, Domains, Helpers, Pending, Repo, Runtime}
   alias Ontic.Flows.{Reducer, Run, Step}
   alias Ontic.Harness.Models
+  alias Ontic.Helpers.Open
   alias Ontic.Jobs.FlowAdvance
   alias Ontic.Projects.Project
   alias Ontic.Runtime.{Inbox, Records}
@@ -703,7 +704,8 @@ defmodule Ontic.Flows do
   defp harvest_without_cached_answer(%Session{status: :idle} = session) do
     with %{ended_at: %DateTime{}} <- Records.last_turn(session.id),
          nil <- Records.open_turn(session.id),
-         [] <- Inbox.waiting(session.id) do
+         [] <- Inbox.waiting(session.id),
+         [] <- Open.list(session.id) do
       case history_answer(session) do
         {:ok, text} ->
           {:ok, text}
@@ -922,6 +924,18 @@ defmodule Ontic.Flows do
 
     if step, do: start_step_watcher(step.id, step.attempt, session_id)
     :ok
+  end
+
+  @doc "The session that started the flow of step `step_id`, or nil."
+  @spec step_parent(String.t()) :: String.t() | nil
+  def step_parent(step_id) do
+    Repo.one(
+      from s in Step,
+        join: r in Run,
+        on: r.id == s.flow_run_id,
+        where: s.id == ^step_id,
+        select: r.parent_session_id
+    )
   end
 
   defp start_step_watcher(step_id, attempt, session_id) do
@@ -1382,6 +1396,7 @@ defmodule Ontic.Flows.StepWatcher do
   use GenServer, restart: :temporary
 
   alias Ontic.{Flows, Helpers, Repo, Runtime}
+  alias Ontic.Helpers.Open
   alias Ontic.Sessions.Session
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
@@ -1402,6 +1417,8 @@ defmodule Ontic.Flows.StepWatcher do
       attempt: attempt,
       session_id: session_id,
       monitor: monitor,
+      parent_id: Flows.step_parent(step_id),
+      held: nil,
       texts: %{},
       order: []
     }
@@ -1443,6 +1460,18 @@ defmodule Ontic.Flows.StepWatcher do
     end
   end
 
+  # What the step started has all answered (`Ontic.Helpers.Open`).
+  def handle_info(:look_again, %{held: held} = state) do
+    case Open.look(held, state.session_id) do
+      {:final, text} ->
+        deliver_turn_answer(state, text)
+
+      {:open, held, open} ->
+        :ok = Open.tell(state.session_id, state.parent_id, held, open)
+        {:noreply, %{state | held: held}}
+    end
+  end
+
   def handle_info(_msg, state), do: {:noreply, state}
 
   defp handle_event({:text_delta, %{message_id: mid, text: text}}, state) when is_binary(text) do
@@ -1469,14 +1498,18 @@ defmodule Ontic.Flows.StepWatcher do
         {:noreply, %{state | texts: %{}, order: []}}
 
       :completed ->
-        deliver_turn_answer(state)
+        turn_answer(state, seq, latest_answer(state))
+
+      :no_text ->
+        turn_answer(state, seq, nil)
 
       reason ->
         finish(state, {:error, "Step session ended without an answer (#{reason})"})
     end
   end
 
-  defp handle_event({:turn_done, _info}, state), do: deliver_turn_answer(state)
+  defp handle_event({:turn_done, _info}, state),
+    do: deliver_turn_answer(state, latest_answer(state))
 
   defp handle_event({:turn_failed, info}, state) do
     finish(state, {:error, "Step turn failed (#{inspect(Map.get(info, :reason))})"})
@@ -1484,12 +1517,19 @@ defmodule Ontic.Flows.StepWatcher do
 
   defp handle_event(_event, state), do: {:noreply, state}
 
-  defp deliver_turn_answer(state) do
-    case latest_answer(state) do
+  defp turn_answer(state, seq, text) do
+    if Open.list(state.session_id) == [],
+      do: deliver_turn_answer(state, text),
+      else: {:noreply, %{state | held: Open.hold(state.held, seq, text), texts: %{}, order: []}}
+  end
+
+  defp deliver_turn_answer(state, text) do
+    case text do
       nil ->
         finish(state, {:error, "Step session finished without an answer"})
 
       text ->
+        text = Open.with_left(text, state.session_id)
         _ = Helpers.save_council_answer(state.session_id, text)
         finish(state, {:ok, text})
     end

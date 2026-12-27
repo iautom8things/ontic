@@ -1723,6 +1723,7 @@ defmodule OnticWeb.ThreadLive.Thread do
         on:
           p.id == c.handoff_from_id or
             (p.id == c.parent_session_id and p.agent_id == c.agent_id and p.kind == c.kind and
+               c.kind != "helper" and
                fragment("? IS NOT DISTINCT FROM ?", p.ticket_ref, c.ticket_ref)),
         select: p
 
@@ -1936,7 +1937,8 @@ defmodule OnticWeb.ThreadLive.Thread do
         join: c in "usage_chain",
         on:
           p.id == c.handoff_from_id or
-            (p.id == c.parent_session_id and p.agent_id == c.agent_id and p.kind == c.kind),
+            (p.id == c.parent_session_id and p.agent_id == c.agent_id and p.kind == c.kind and
+               c.kind != "helper"),
         select: p
 
     usages =

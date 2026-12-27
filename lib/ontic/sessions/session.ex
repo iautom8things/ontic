@@ -111,9 +111,13 @@ defmodule Ontic.Sessions.Session do
   for the canonical chat), so a thread never continues a sibling's
   conversation. A worker also names
   the session that started it, such as its PM's, as its parent
-  (ontic.workers), and that is no resume.
+  (ontic.workers), and that is no resume. A helper always resumes in its own
+  row, so a helper's parent is the agent that asked it, also when that is a
+  helper too.
   """
   @spec resumed?(t(), t()) :: boolean()
+  def resumed?(%__MODULE__{}, %__MODULE__{kind: :helper}), do: false
+
   def resumed?(%__MODULE__{} = previous, %__MODULE__{} = next) do
     next.parent_session_id == previous.id and next.agent_id == previous.agent_id and
       next.kind == previous.kind and next.ticket_ref == previous.ticket_ref and

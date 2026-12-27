@@ -302,6 +302,11 @@ defmodule Ontic.Runtime.Recovery do
     Helpers.refuse_lone_side_chats(row.id)
 
     cond do
+      # The answer of an agent it started woke it before its own turn came.
+      Runtime.whereis(row.id) != nil ->
+        if Helpers.owed?(row), do: Helpers.watch(row)
+        :live
+
       not Helpers.owed?(row) ->
         Ontic.Flows.watch_step(row.id)
         recover_settled(row, launcher, now, idle_ms)
@@ -310,6 +315,10 @@ defmodule Ontic.Runtime.Recovery do
         if row.council_id,
           do: recover_settled(Repo.reload!(row), launcher, now, idle_ms),
           else: finish(row, :finished, now)
+
+      # It waits for an agent it started. That agent's answer starts it again.
+      resumable?(row) and Helpers.watch_waiting(row) == :ok ->
+        :idle
 
       true ->
         resume_owed(row, launcher, now)
