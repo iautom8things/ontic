@@ -303,7 +303,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               :for={
                 {value, label} <- [
                   {"write", "Write to agents"},
-                  {"ask", "Read threads"},
+                  {"ask", "Read threads and memory"},
                   {"start", "Start workers and threads"}
                 ]
               }

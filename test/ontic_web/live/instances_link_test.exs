@@ -201,7 +201,7 @@ defmodule OnticWeb.InstancesLinkTest do
     refute has_element?(view, "#peer-sheet-one-way")
 
     assert view |> element("#peer-sheet-agents p") |> render() =~
-             "They may write to agents and read threads. They may not start work."
+             "They may write to agents and read threads and memory. They may not start work."
   end
 
   @tag spec: "ontic.platform.host_files"
