@@ -528,6 +528,92 @@ defmodule Ontic.Jobs.WatchTickTest do
     assert at == watch.next_run_at
   end
 
+  # A timer whose time passed `seconds` ago, as after a long sleep of the machine.
+  defp late_timer!(session, seconds) do
+    timer = create!(session, %{"label" => "Backstop", "delay_seconds" => 60})
+    due = DateTime.add(DateTime.utc_now(), -seconds)
+
+    timer
+    |> Ecto.Changeset.change(expires_at: DateTime.add(due, 3600))
+    |> Repo.update!()
+    |> due!(due)
+  end
+
+  @tag spec: "ontic.runtime.session.req.watch_wake"
+  test "a timer that is hours late still runs once and says how late it is", %{seeded: s} do
+    pm = ToolsHelpers.session!(s.pm)
+    timer = late_timer!(pm, 3 * 3600 + 5 * 60)
+
+    # The boot and the sweep leave it alone, and the tick runs it.
+    Reconcile.boot(before: DateTime.utc_now())
+    Reconcile.sweep(DateTime.utc_now())
+    assert %{success: 1} = tick!()
+    Reconcile.sweep(DateTime.utc_now())
+    tick!()
+
+    assert [%{text: text}] = Inbox.waiting(pm.id)
+    assert text =~ "It is 3 hours late."
+    assert %{status: :done, runs_count: 1} = Repo.reload!(timer)
+  end
+
+  @tag spec: "ontic.runtime.session.req.watch_wake"
+  test "a timer on time says nothing about being late", %{seeded: s} do
+    pm = ToolsHelpers.session!(s.pm)
+    due!(create!(pm, %{"label" => "Soon", "delay_seconds" => 60}))
+    tick!()
+    assert [%{text: text}] = Inbox.waiting(pm.id)
+    refute text =~ "late"
+  end
+
+  @tag spec: "ontic.runtime.session.req.watch_wake"
+  test "a timer goes on trying after four failures, and the owner hears when nobody took it", %{
+    seeded: s
+  } do
+    pm = ToolsHelpers.session!(s.pm)
+    due = DateTime.utc_now()
+
+    timer =
+      watch_row!(pm, %{
+        kind: :timer,
+        max_runs: 1,
+        interval_seconds: nil,
+        target_type: :worker,
+        target_id: "bw-nobody",
+        expires_at: DateTime.add(due, 3600),
+        consecutive_errors: 3
+      })
+
+    assert WatchTick.run(timer.id, due) == :failed_delivery
+    assert %{status: :active, next_run_at: at} = Repo.reload!(timer)
+    assert_in_delta seconds_from_now(at), 900, 5
+
+    timer
+    |> Repo.reload!()
+    |> Ecto.Changeset.change(expires_at: DateTime.add(due, 3600 - 25 * 3600))
+    |> Repo.update!()
+
+    due!(timer)
+    assert WatchTick.run(timer.id, DateTime.utc_now()) == :failed_delivery
+    assert %{status: :failed} = Repo.reload!(timer)
+
+    assert [%{summary: summary}] =
+             Ontic.Pending.open_for(:report, "message_id", "watch-#{timer.id}")
+
+    assert summary =~ "Check"
+  end
+
+  @tag spec: "ontic.runtime.session.req.watch_wake"
+  test "a wake that falls into an update waits without counting as a failure", %{seeded: s} do
+    pm = ToolsHelpers.session!(s.pm)
+    timer = due!(create!(pm, %{"label" => "Backstop", "delay_seconds" => 60}))
+    state = Ontic.TestTmp.dir!("watch-drain")
+    put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, state))
+    File.touch!(Ontic.Ops.Quiet.drain_file())
+
+    assert WatchTick.run(timer.id, DateTime.utc_now()) == :deferred
+    assert %{status: :active, consecutive_errors: 0} = Repo.reload!(timer)
+  end
+
   @tag spec: "ontic.runtime.session.req.watch_wake"
   test "a retried run starts one turn, and its last run says so", %{seeded: s} do
     pm = ToolsHelpers.session!(s.pm)

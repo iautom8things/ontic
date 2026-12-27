@@ -44,12 +44,21 @@ defmodule Ontic.Watches do
   alias Ontic.Workers.Worker
 
   @integer_max 2_147_483_647
+  # A timer never expires. Its `expires_at` keeps when it was due, while a retry
+  # or a wait moves `next_run_at`.
   @timer_grace 3_600
   @lock "ontic_watches"
   @topic "watches"
   @key_max 120
 
   @type target :: {:agent | :thread | :worker, String.t()}
+
+  @doc "When a timer was due, or nil."
+  @spec due_at(Watch.t()) :: DateTime.t() | nil
+  def due_at(%Watch{kind: :timer, expires_at: %DateTime{} = at}),
+    do: DateTime.add(at, -@timer_grace)
+
+  def due_at(_watch), do: nil
 
   @doc "The pubsub topic watch changes go out on."
   @spec topic() :: String.t()

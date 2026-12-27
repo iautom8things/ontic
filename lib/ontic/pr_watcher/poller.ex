@@ -776,36 +776,32 @@ defmodule Ontic.PrWatcher.Poller do
 
   defp finalize_locked(
          current,
-         snap,
-         key,
+         _snap,
+         _key,
          details,
          d_hash,
          _wakes,
-         n,
+         _n,
          {:error, :transient, error_msg},
          now
        ) do
-    if snap.state in [:merged, :closed] do
-      updated = commit_state!(current, snap, key, details, d_hash, n, error_msg, now)
-      {:committed, updated, snap.state, false}
-    else
-      # Preserve last_event_key, events, and state enums so the next poll retries
-      # wake delivery, while still persisting fresh details and last_succeeded_at
-      # (never regressing details if a newer concurrent poll already updated them).
-      fresh_details = preserve_newer_details(current, details, d_hash, now)
+    # Preserve last_event_key, events, and state enums so the next poll retries
+    # wake delivery, while still persisting fresh details and last_succeeded_at
+    # (never regressing details if a newer concurrent poll already updated them).
+    # A merged or closed PR stays watched until its thread heard the news.
+    fresh_details = preserve_newer_details(current, details, d_hash, now)
 
-      updated =
-        current
-        |> Ecto.Changeset.change(
-          Map.merge(fresh_details, %{
-            error: error_msg,
-            pending_delivery: nil
-          })
-        )
-        |> Repo.update!()
+    updated =
+      current
+      |> Ecto.Changeset.change(
+        Map.merge(fresh_details, %{
+          error: error_msg,
+          pending_delivery: nil
+        })
+      )
+      |> Repo.update!()
 
-      {:transient_error, updated}
-    end
+    {:transient_error, updated}
   end
 
   defp finalize_locked(current, snap, key, details, d_hash, _wakes, n, other, now) do
@@ -1134,7 +1130,7 @@ defmodule Ontic.PrWatcher.Poller do
       {:error, {:timeout, recipient}} ->
         {:timeout, recipient}
 
-      {:error, reason} when reason in [:gone, :not_resumable] ->
+      {:error, reason} when reason in [:gone, :not_resumable, :archived] ->
         Logger.warning("pr watch #{watch.id} wake refused permanently: #{inspect(reason)}")
         {:error, :permanent, "Ontic could not wake this PR's session."}
 
