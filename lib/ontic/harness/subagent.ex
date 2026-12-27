@@ -65,6 +65,31 @@ defmodule Ontic.Harness.Subagent do
   def read(_session, _work_id, _opts), do: {:error, :gone}
 
   @doc """
+  The end of what background command or monitor `job_id` of `session` printed
+  so far, as `{:ok, {text, truncated?}}`. The errors are `read/3`'s.
+  """
+  @spec output(map() | nil, String.t(), keyword()) ::
+          {:ok, {String.t(), boolean()}} | {:error, term()}
+  def output(session, job_id, opts \\ [])
+
+  def output(%{harness: harness, pointer: pointer}, job_id, opts) when not is_nil(harness) do
+    module = Harness.module(harness)
+
+    cond do
+      not valid_id?(job_id) ->
+        {:error, {:bad_pointer, "the job id is not a plain id"}}
+
+      Code.ensure_loaded?(module) and function_exported?(module, :job_output, 3) ->
+        module.job_output(pointer, job_id, opts)
+
+      true ->
+        {:error, :unsupported}
+    end
+  end
+
+  def output(_session, _job_id, _opts), do: {:error, :gone}
+
+  @doc """
   `path` when it is a regular file inside one of `dirs`, by name and by
   real path: `{:ok, real_path}`, `{:error, :gone}` when it is missing or
   leads outside them, or the read error, such as `{:error, {:stalled, ms}}`.

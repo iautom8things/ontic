@@ -61,7 +61,10 @@ defmodule OnticWeb.ThreadLive.Entries do
   gives :denied, and an interrupted call or one with no result in a
   finished turn gives :stopped.
 
-  Subagents a harness runs (`work_started` to `work_done`) never add an
+  What a program runs by itself is one kind of item: a subagent or a
+  workflow (`work_started` to `work_done`), or a background command,
+  monitor, timer or loop (`job_started` to `job_done`), which a run lists
+  under `jobs` and `live_jobs/1` gives while it goes on. Both never add an
   entry while they run: `live_work/1` lists them for the strip the page
   draws outside the entries, and they stay there after their turn ends
   until each finishes. A turn's run carries its `subagents`. One that
@@ -84,7 +87,7 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   alias Ontic.{Activity, Attachments, Messages}
   alias Ontic.Agents.{HouseLines, Presence}
-  alias Ontic.Harness.Subagent
+  alias Ontic.Harness.{Subagent, Workflow}
   alias Ontic.Runtime.Inbox
   alias OnticWeb.Markdown
 
@@ -139,11 +142,13 @@ defmodule OnticWeb.ThreadLive.Entries do
           duration_ms: non_neg_integer() | nil,
           summary: String.t() | nil,
           started_at: DateTime.t() | nil,
-          ended_at: DateTime.t() | nil
+          ended_at: DateTime.t() | nil,
+          kind: :subagent | :workflow | :command | :monitor | :timer | :loop
         }
 
   # The calls that start a subagent, on every harness.
   @spawn_tools ~w(Agent Task invoke_subagent spawn_agent)
+  @updates ~w(model effort tokens tool_uses last_action every last_at rounds)a
   @summary_max 240
   @type entry :: map()
 
@@ -329,6 +334,12 @@ defmodule OnticWeb.ThreadLive.Entries do
         |> Enum.reverse()
         |> Enum.max_by(&(&1[:ended_at] || ~U[1970-01-01 00:00:00Z]), DateTime, fn -> nil end)
 
+      run =
+        Map.merge(run, %{
+          subagents: Enum.filter(state.turn_work, &agents?/1),
+          jobs: Enum.reject(state.turn_work, &agents?/1)
+        })
+
       %{run: run, done: length(finished), last: last}
     else
       _ -> nil
@@ -394,9 +405,67 @@ defmodule OnticWeb.ThreadLive.Entries do
     end)
   end
 
-  @doc "The subagents running now, in the order they started."
+  @doc "The subagents and workflows running now, in the order they started."
   @spec live_work(t()) :: [subagent()]
-  def live_work(%__MODULE__{work: work, work_order: order}), do: Enum.map(order, &work[&1])
+  def live_work(%__MODULE__{} = state), do: state |> live_items() |> Enum.filter(&agents?/1)
+
+  @doc """
+  What else the program runs by itself now: its background commands,
+  monitors, timers and loops, in the order they started.
+  """
+  @spec live_jobs(t()) :: [subagent()]
+  def live_jobs(%__MODULE__{} = state), do: state |> live_items() |> Enum.reject(&agents?/1)
+
+  defp live_items(%{work: work, work_order: order}), do: Enum.map(order, &work[&1])
+
+  @doc """
+  A run as its Activity shows it now: what still runs in its latest state,
+  and, in the `latest?` turn, the jobs earlier turns left running, so
+  nothing goes on unseen.
+  """
+  @spec with_live(map(), t(), boolean()) :: map()
+  def with_live(run, state, latest?) do
+    now = fn items -> Enum.map(items, &(state.work[&1.work_id] || &1)) end
+    own = now.(Map.get(run, :jobs, []))
+    listed = MapSet.new(own, & &1.work_id)
+
+    earlier =
+      if latest?, do: Enum.reject(live_jobs(state), &(&1.work_id in listed)), else: []
+
+    Map.merge(run, %{subagents: now.(Map.get(run, :subagents, [])), jobs: earlier ++ own})
+  end
+
+  @doc """
+  The item `id` names, still running or settled in one of `runs`, or an
+  agent of a workflow, which then carries that workflow's id as
+  `workflow_id`. nil when the page holds none.
+  """
+  @spec find_work(t(), map(), String.t()) :: map() | nil
+  def find_work(state, runs, id) do
+    items =
+      live_items(state) ++
+        Enum.flat_map(Map.values(runs), &(Map.get(&1, :subagents, []) ++ Map.get(&1, :jobs, [])))
+
+    Enum.find(items, &(&1.work_id == id)) ||
+      Enum.find_value(items, fn item ->
+        agent = item.workflow && Enum.find(item.workflow.agents, &(&1[:id] == id))
+        agent && Map.merge(agent, %{work_id: id, kind: :subagent, workflow_id: item.work_id})
+      end)
+  end
+
+  defp agents?(%{kind: kind}), do: kind in [:subagent, :workflow]
+
+  # Where a run lists an item.
+  defp list(item), do: if(agents?(item), do: :subagents, else: :jobs)
+
+  @doc "What a session (`Ontic.Runtime.info/1`) knows of its program's own work, for `reattach/6`."
+  @spec work_snapshot(map()) :: %{live: [map()], finished: [map()]}
+  def work_snapshot(info) do
+    %{
+      live: Map.get(info, :work, []) ++ Map.get(info, :jobs, []),
+      finished: Map.get(info, :finished_work, []) ++ Map.get(info, :finished_jobs, [])
+    }
+  end
 
   @doc """
   The subagents that finished after their turn ended, as `{run id,
@@ -408,16 +477,8 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   @doc "A run with one of its subagents in its latest state, added when new."
   @spec settle_run(map(), subagent()) :: map()
-  def settle_run(run, %{work_id: id} = item) do
-    subagents = Map.get(run, :subagents, [])
-
-    subagents =
-      if Enum.any?(subagents, &(&1.work_id == id)),
-        do: Enum.map(subagents, &if(&1.work_id == id, do: item, else: &1)),
-        else: subagents ++ [item]
-
-    Map.put(run, :subagents, subagents)
-  end
+  def settle_run(run, item),
+    do: Map.put(run, list(item), put_work(Map.get(run, list(item), []), item))
 
   @doc """
   The session ended or died: every subagent still running stops at `at`,
@@ -669,7 +730,7 @@ defmodule OnticWeb.ThreadLive.Entries do
         last: open.last,
         reply: open.reply,
         texts: open.texts,
-        turn_work: Map.get(open, :subagents, []),
+        turn_work: Map.get(open, :subagents, []) ++ Map.get(open, :jobs, []),
         images: Map.get(open, :images, %{})
     }
   end
@@ -680,14 +741,22 @@ defmodule OnticWeb.ThreadLive.Entries do
     live = Enum.map(Map.get(snapshot, :live, []), &work_item(&1, :running))
     finished = Enum.map(Map.get(snapshot, :finished, []), &work_item(&1, &1[:status]))
     known = Map.new(finished ++ live, &{&1.work_id, &1})
+    jobs = Enum.reject(Enum.reverse(finished) ++ live, &agents?/1)
 
     entries =
       Enum.map(entries, fn
-        %{type: :run, subagents: [_ | _]} = run -> %{run | subagents: known_work(run, known)}
-        entry -> entry
+        %{type: :run} = run ->
+          run |> Map.put(:subagents, known_work(run, known)) |> put_jobs(run.calls, jobs)
+
+        entry ->
+          entry
       end)
 
-    open = open && %{open | subagents: known_work(open, known)}
+    open =
+      open &&
+        %{open | subagents: known_work(open, known)}
+        |> put_jobs((open.run && open.run.calls) || [], jobs)
+
     runs = for %{type: :run} = run <- entries, do: run
     last = List.last(runs)
 
@@ -699,7 +768,7 @@ defmodule OnticWeb.ThreadLive.Entries do
         state = %{state | work_order: state.work_order ++ [item.work_id]}
 
         cond do
-          open && Enum.any?(open.subagents, &(&1.work_id == item.work_id)) ->
+          open && Enum.any?(open.subagents ++ open.jobs, &(&1.work_id == item.work_id)) ->
             state
 
           run = Enum.find(runs, &owns_work?(&1, item)) ->
@@ -716,8 +785,14 @@ defmodule OnticWeb.ThreadLive.Entries do
     {entries, state}
   end
 
+  # The jobs a run's own calls started.
+  defp put_jobs(run, calls, jobs) do
+    ids = MapSet.new(calls, & &1.call_id)
+    Map.put(run, :jobs, Enum.filter(jobs, &(&1.call_id != nil and &1.call_id in ids)))
+  end
+
   defp known_work(run, known) do
-    Enum.map(run.subagents, fn item ->
+    Enum.map(Map.get(run, :subagents, []), fn item ->
       case Map.fetch(known, item.work_id) do
         {:ok, now} -> Map.merge(item, present(now))
         :error -> item
@@ -732,8 +807,18 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   # A subagent in the page's shape from a session's work item or event.
   defp work_item(info, status) do
+    kind = info[:shows] || if(info[:workflow], do: :workflow, else: :subagent)
+    kind = if Map.has_key?(info, :job_id) and kind == :subagent, do: :command, else: kind
+
     %{
-      work_id: info.work_id,
+      work_id: info[:work_id] || info.job_id,
+      kind: kind,
+      workflow: info[:workflow],
+      command: info[:command],
+      every: info[:every],
+      next_at: info[:next_at],
+      last_at: info[:last_at],
+      rounds: info[:rounds],
       name: info[:name],
       agent_type: info[:agent_type],
       model: info[:model],
@@ -773,6 +858,8 @@ defmodule OnticWeb.ThreadLive.Entries do
       end
 
     %{
+      kind: :subagent,
+      workflow: nil,
       work_id: meta[:agent_id] || agent_id(output) || tool.call_id,
       call_id: tool.call_id,
       model: meta[:model] || text(input["model"]),
@@ -788,6 +875,29 @@ defmodule OnticWeb.ThreadLive.Entries do
       ended_at: call.ended_at
     }
     |> Map.merge(Subagent.identity(%{"name" => meta[:name]}, input, nil))
+  end
+
+  # A stored workflow, by the task id its launch gave. Its agents come from
+  # the session, or from what the program wrote down once it is opened.
+  defp stored_work(%{name: "Workflow"} = tool, call) do
+    output = Map.get(tool, :output)
+
+    with true <- is_binary(output),
+         [id] <- Regex.run(~r/^Task ID: (\S+)/m, output, capture: :all_but_first) do
+      name = Regex.run(~r/^Summary: (.+)/m, output, capture: :all_but_first)
+
+      %{
+        work_id: id,
+        name: name && hd(name),
+        workflow: %{phases: [], agents: []},
+        call_id: tool.call_id,
+        background?: true,
+        started_at: call.started_at
+      }
+      |> work_item(:completed)
+    else
+      _none -> nil
+    end
   end
 
   defp stored_work(_tool, _call), do: nil
@@ -891,6 +1001,7 @@ defmodule OnticWeb.ThreadLive.Entries do
       head_at: nil,
       shown: shown,
       subagents: [],
+      jobs: [],
       images: %{}
     }
 
@@ -1250,7 +1361,8 @@ defmodule OnticWeb.ThreadLive.Entries do
         evidence: evidence(turn.texts),
         reply: reply && Map.take(reply, [:id]),
         command: turn[:command],
-        subagents: Map.get(turn, :subagents, [])
+        subagents: Map.get(turn, :subagents, []),
+        jobs: Map.get(turn, :jobs, [])
       }
       |> Map.merge(Map.take(turn, [:session_id, :turn_seq]))
     end
@@ -1601,7 +1713,8 @@ defmodule OnticWeb.ThreadLive.Entries do
       last: state.last,
       turn: state.turn,
       command: state.command,
-      subagents: state.turn_work
+      subagents: Enum.filter(state.turn_work, &agents?/1),
+      jobs: Enum.reject(state.turn_work, &agents?/1)
     }
 
     run = ended(turn, at, [:running, :waiting])
@@ -1632,9 +1745,19 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   defp on(state, {:work_started, %{kind: :helper}}, _at), do: {state, []}
 
-  # A subagent shows in the strip, never in the entries, while it runs.
+  defp on(state, {:job_started, %{job_id: id} = info}, at),
+    do: on(state, {:work_started, Map.put(info, :work_id, id)}, at)
+
+  defp on(state, {:job_updated, %{job_id: id} = info}, at),
+    do: on(state, {:work_updated, Map.put(info, :work_id, id)}, at)
+
+  defp on(state, {:job_done, %{job_id: id} = info}, at),
+    do: on(state, {:work_done, Map.put(info, :work_id, id)}, at)
+
+  # A subagent shows in the strip, never in the entries, while it runs. The
+  # program's other work shows in its turn's Activity alone.
   defp on(state, {:work_started, %{work_id: id} = info}, at) do
-    item = work_item(Map.put(info, :started_at, at), :running)
+    item = work_item(Map.put_new(info, :started_at, at), :running)
     order = if Map.has_key?(state.work, id), do: state.work_order, else: state.work_order ++ [id]
     state = %{state | work: Map.put(state.work, id, item), work_order: order}
 
@@ -1656,8 +1779,11 @@ defmodule OnticWeb.ThreadLive.Entries do
   defp on(state, {:work_updated, %{work_id: id} = info}, _at) do
     case state.work do
       %{^id => item} ->
-        update = Map.take(info, [:model, :effort, :tokens, :tool_uses, :last_action])
-        item = Map.merge(item, present(update))
+        update = Map.take(info, @updates)
+        workflow = Workflow.merge(item.workflow, info[:workflow])
+        item = item |> Map.merge(present(update)) |> Map.put(:workflow, workflow)
+        # A loop between two rounds may not know its next one.
+        item = if Map.has_key?(info, :next_at), do: %{item | next_at: info.next_at}, else: item
 
         turn_work =
           if Enum.any?(state.turn_work, &(&1.work_id == id)),
@@ -1686,7 +1812,13 @@ defmodule OnticWeb.ThreadLive.Entries do
           info[:duration_ms] ||
             (item.started_at && DateTime.diff(at, item.started_at, :millisecond))
 
-        item = item |> Map.merge(done) |> Map.merge(%{ended_at: at, duration_ms: duration})
+        workflow = item.workflow |> Workflow.merge(info[:workflow]) |> Workflow.close()
+
+        item =
+          item
+          |> Map.merge(done)
+          |> Map.merge(%{ended_at: at, duration_ms: duration, workflow: workflow, next_at: nil})
+
         {run_id, runs} = Map.pop(state.work_runs, id)
 
         state = %{

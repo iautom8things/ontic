@@ -29,6 +29,8 @@ defmodule Ontic.Harness do
       truncated?:}}`, `{:error, :gone}` while nothing is saved yet, or
       `{:error, :unsupported}`. Callers go through `Ontic.Harness.Subagent.read/3`,
       which checks the id first.
+    * `job_output/3`, optional, reads the end of what a background command or
+      monitor printed so far, through `Ontic.Harness.Subagent.output/3`.
 
   `module/1` maps a harness to its module through
   `config :ontic, Ontic.Harness, modules: %{...}`.
@@ -69,6 +71,9 @@ defmodule Ontic.Harness do
   @callback subagent_history(pointer :: map() | nil, work_id :: String.t(), opts :: keyword()) ::
               {:ok, %{messages: [message()], truncated?: boolean()}}
               | {:error, :gone | :unsupported | {:bad_pointer, String.t()} | term()}
+  @callback job_output(pointer :: map() | nil, job_id :: String.t(), opts :: keyword()) ::
+              {:ok, {text :: String.t(), truncated? :: boolean()}}
+              | {:error, :gone | :unsupported | term()}
   @callback mcp_wait_ms() :: pos_integer()
   @callback handshake_wait_ms() :: pos_integer()
   @doc """
@@ -78,7 +83,11 @@ defmodule Ontic.Harness do
   only between turns.
   """
   @callback steers() :: :turn | :step | nil
-  @optional_callbacks subagent_history: 3, mcp_wait_ms: 0, handshake_wait_ms: 0, steers: 0
+  @optional_callbacks subagent_history: 3,
+                      job_output: 3,
+                      mcp_wait_ms: 0,
+                      handshake_wait_ms: 0,
+                      steers: 0
 
   @defaults %{
     claude: Ontic.Harness.Claude,

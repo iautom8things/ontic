@@ -1,0 +1,287 @@
+defmodule Ontic.Runtime.OwnWorkTest do
+  # What Claude runs by itself, from real recordings (one run each, a cheap
+  # model) through the harness module, the session core and the page's state:
+  # a workflow, a background command, a monitor, a timer and both loops.
+  use ExUnit.Case, async: true
+
+  import Phoenix.LiveViewTest, only: [render_component: 2]
+
+  alias Ontic.Harness.Claude
+  alias Ontic.Runtime.Launch
+  alias Ontic.Runtime.Session.Core
+  alias OnticWeb.OwnWorkComponents
+  alias OnticWeb.ThreadLive.Entries
+
+  @moduletag :runtime
+  @fixtures Path.expand("../../fixtures/claude", __DIR__)
+  @start ~U[2026-12-27 12:14:14Z]
+
+  setup do: Ontic.TestEnv.mark_async()
+
+  defp harness do
+    {_lines, state} =
+      Claude.handshake(%Launch{
+        session_id: "0193f1c2-7a4e-7b10-9c3d-5e6f7a8b9c0d",
+        harness: :claude,
+        executable: "/shims/claude",
+        argv: [],
+        env: [],
+        cwd: "/tmp/ontic-work",
+        profile: "work",
+        profile_home: "/tmp/claude-work",
+        permission: :run_free,
+        mcpd_mounts: []
+      })
+
+    state
+  end
+
+  # The recording up to `until` seconds: the core and the page's state, with
+  # each finished turn's run.
+  defp replay(name, until \\ 1_000) do
+    prompt = %{id: "row-1", message_id: "m-1", by: :owner, text: "go"}
+    {core, _} = Core.handle(Core.new(id: "s1"), {:started, @start})
+    {core, _} = Core.handle(core, {:message, prompt, @start})
+    acc = %{harness: harness(), core: core, page: Entries.open_turn(Entries.new()), runs: %{}}
+
+    @fixtures
+    |> Path.join("probe_own_#{name}.jsonl")
+    |> File.stream!()
+    |> Stream.map(&Jason.decode!/1)
+    |> Enum.take_while(&(&1["dt"] <= until))
+    |> Enum.reduce(acc, fn
+      %{"dir" => "in", "msg" => msg, "dt" => dt}, acc ->
+        {events, _replies, harness} = Claude.handle_line(Jason.encode!(msg), acc.harness)
+        now = DateTime.add(@start, round(dt * 1000), :millisecond)
+        Enum.reduce(events, %{acc | harness: harness}, &event(&1, now, &2))
+
+      %{"msg" => %{"type" => "user"}}, acc ->
+        prompt = %{message_id: "m-1", text: "go", context: nil}
+        {:write, _line, harness} = Claude.command({:prompt, prompt}, acc.harness)
+        %{acc | harness: harness}
+
+      _init, acc ->
+        acc
+    end)
+  end
+
+  defp event(event, now, acc) do
+    {core, effects} = Core.handle(acc.core, {:event, event, now})
+
+    Enum.reduce(effects, %{acc | core: core}, fn
+      {:broadcast, {:event, stamped}}, acc ->
+        {page, changed} = Entries.step(acc.page, stamped)
+        {settled, page} = Entries.take_settled(page)
+        runs = for %{type: :run} = run <- changed, into: acc.runs, do: {run.id, run}
+
+        runs =
+          Enum.reduce(settled, runs, fn {id, item}, runs ->
+            Map.update!(runs, id, &Entries.settle_run(&1, item))
+          end)
+
+        %{acc | page: page, runs: runs}
+
+      _effect, acc ->
+        acc
+    end)
+  end
+
+  defp find(acc, id), do: Entries.find_work(acc.page, acc.runs, id)
+
+  defp show(item, output \\ nil) do
+    drawer = %{output: output, workflow: nil, truncated?: false}
+    render_component(&OwnWorkComponents.body/1, item: item, drawer: drawer, href: &("?" <> &1))
+  end
+
+  @tag spec: "ontic.harness.claude.req.workflow_agents"
+  test "a workflow goes on after its turn, and shows its phases, its agents and their answers" do
+    running = replay("workflow", 12.8)
+    assert running.core.turn == nil
+
+    assert [%{kind: :workflow, status: :running, workflow: workflow}] =
+             Entries.live_work(running.page)
+
+    assert workflow.phases == ["Collect", "Judge"]
+
+    assert [%{name: "count-a", status: :completed, answer: "a"}, %{status: :running}] =
+             workflow.agents
+
+    html = show(find(running, "wwf0d3fpe"))
+    assert html =~ "Not started"
+    assert html =~ "count-b"
+
+    # A page that opens now reads the same from the session.
+    snapshot =
+      Entries.work_snapshot(%{
+        work: Core.live_subagents(running.core),
+        jobs: Core.live_jobs(running.core)
+      })
+
+    stored = [%{message_id: "u", role: :user, text: "go", tools: [], at: nil}]
+    {_entries, page} = Entries.reattach(stored, [], nil, [], 0, snapshot)
+    assert [%{workflow: ^workflow}] = Entries.live_work(page)
+
+    done = replay("workflow")
+    assert Entries.live_work(done.page) == []
+    workflow = find(done, "wwf0d3fpe")
+    assert workflow.status == :completed
+    assert Enum.map(workflow.workflow.agents, & &1.answer) == ["a", "b", "ab"]
+
+    # Each agent opens on its own and knows the way back.
+    assert %{name: "judge", phase: "Judge", workflow_id: "wwf0d3fpe"} =
+             find(done, "ac1e7e46c052be5d3")
+
+    assert show(workflow) =~ "?ac1e7e46c052be5d3"
+  end
+
+  @tag spec: "ontic.harness.claude.req.workflow_agents"
+  test "a workflow's progress carries only what is new" do
+    sizes =
+      for {:work_updated, %{workflow: workflow}} <- events("workflow"),
+          do: length(workflow.agents)
+
+    assert sizes != []
+    assert Enum.sum(sizes) < 12
+  end
+
+  defp events(name) do
+    records = @fixtures |> Path.join("probe_own_#{name}.jsonl") |> File.stream!()
+
+    {events, _harness} =
+      Enum.flat_map_reduce(records, harness(), fn line, harness ->
+        case Jason.decode!(line) do
+          %{"dir" => "in", "msg" => msg} ->
+            {events, _replies, harness} = Claude.handle_line(Jason.encode!(msg), harness)
+            {events, harness}
+
+          _out ->
+            {[], harness}
+        end
+      end)
+
+    events
+  end
+
+  @tag spec: "ontic.web.threads.req.own_work"
+  test "a background command runs on after its turn and says how it ended" do
+    running = replay("background", 10)
+    assert running.core.turn == nil
+
+    assert [%{kind: :command, status: :running, name: "Count to four"} = job] =
+             Entries.live_jobs(running.page)
+
+    # It lists in its turn, and in no strip.
+    assert Entries.live_work(running.page) == []
+    [run] = Map.values(running.runs)
+    assert [%{work_id: id}] = Entries.with_live(run, running.page, true).jobs
+    assert id == job.work_id
+
+    # So it does on a page that opens now, from storage and the session.
+    call = %{call_id: job.call_id, name: "Bash", input: %{"command" => "x"}, output: "started"}
+
+    stored = [
+      %{message_id: "u", role: :user, text: "go", tools: [], at: nil},
+      %{message_id: "a", role: :assistant, text: "Started.", tools: [call], at: nil}
+    ]
+
+    snapshot = Entries.work_snapshot(%{jobs: Core.live_jobs(running.core)})
+    {entries, page} = Entries.reattach(stored, [], nil, [], 0, snapshot)
+    assert [%{jobs: [%{status: :running}]}] = for(%{type: :run} = run <- entries, do: run)
+    assert [%{kind: :command}] = Entries.live_jobs(page)
+
+    assert show(job, "tick 1") =~ "tick 1"
+    assert show(job, "") =~ "Nothing printed yet."
+    assert show(job) =~ "does not show its output to Ontic"
+
+    done = replay("background")
+    assert Entries.live_jobs(done.page) == []
+    job = find(done, id)
+    assert job.status == :completed
+    assert job.duration_ms == 20_014
+    assert job.summary =~ "exit code 0"
+    assert [%{status: :completed}] = Core.finished_jobs(done.core)
+  end
+
+  @tag spec: "ontic.web.threads.req.own_work"
+  test "a monitor reads as one while it watches, in the latest turn too" do
+    running = replay("monitor", 20)
+
+    assert [%{kind: :monitor, name: "Watch the ticks", command: "for i in" <> _}] =
+             Entries.live_jobs(running.page)
+
+    later = %{id: "run-later", type: :run, calls: []}
+    assert [%{kind: :monitor}] = Entries.with_live(later, running.page, true).jobs
+    assert [] = Entries.with_live(later, running.page, false).jobs
+    assert Entries.live_jobs(replay("monitor").page) == []
+  end
+
+  @tag spec: "ontic.runtime.session.req.own_schedules"
+  test "a timer shows when it rings, holds the session, and is done once it rang" do
+    set = replay("timer", 100)
+    assert [%{kind: :timer, next_at: at} = timer] = Entries.live_jobs(set.page)
+    assert DateTime.compare(at, ~U[2026-12-27 12:16:00Z]) == :eq
+    assert timer.name == "Say: the timer rang"
+    assert Core.idle_hold?(%{set.core | crons: %{once: 0, recurring: 0}})
+    assert OwnWorkComponents.state(timer) == {"quiet", "Set"}
+    assert show(timer) =~ "What it asks the agent"
+
+    rang = replay("timer")
+    assert Entries.live_jobs(rang.page) == []
+    assert %{status: :completed} = find(rang, timer.work_id)
+  end
+
+  @tag spec: "ontic.runtime.session.req.own_schedules"
+  test "a loop stays on between its rounds and counts them" do
+    loop = replay("loop", 118)
+
+    assert [%{kind: :loop, every: "Every minute", rounds: 2} = item] =
+             Entries.live_jobs(loop.page)
+
+    assert DateTime.compare(item.next_at, item.last_at) == :gt
+    assert OwnWorkComponents.state(item) == {"live", "On"}
+    assert "2 rounds" in OwnWorkComponents.facts(item)
+  end
+
+  @tag spec: "ontic.runtime.session.req.own_schedules"
+  test "a loop the agent paces itself ends with the round that sets no next one" do
+    loop = replay("wakeup")
+    assert [%{kind: :loop, next_at: %DateTime{}} = item] = Entries.live_jobs(loop.page)
+
+    now = DateTime.add(item.next_at, 2)
+    acc = event({:turn_started, %{by: :agent}}, now, loop)
+    assert [%{rounds: 1, next_at: nil}] = Entries.live_jobs(acc.page)
+
+    acc = event({:turn_done, %{stop: :end_turn}}, DateTime.add(now, 3), acc)
+    assert Entries.live_jobs(acc.page) == []
+    assert [%{job_id: "wakeup", status: :completed}] = Core.finished_jobs(acc.core)
+  end
+
+  test "a command Claude moves to the background becomes work, and a watcher of its own does not" do
+    harness = harness()
+
+    started = %{
+      "type" => "system",
+      "subtype" => "task_started",
+      "task_id" => "b1",
+      "task_type" => "local_bash",
+      "description" => "Run the tests"
+    }
+
+    quiet = Map.put(started, "is_backgrounded", false)
+    assert {[], [], harness} = Claude.handle_line(Jason.encode!(quiet), harness)
+
+    moved = %{
+      "type" => "system",
+      "subtype" => "task_updated",
+      "task_id" => "b1",
+      "patch" => %{"is_backgrounded" => true}
+    }
+
+    assert {[{:job_started, %{job_id: "b1", name: "Run the tests", shows: :command}}], [],
+            harness} =
+             Claude.handle_line(Jason.encode!(moved), harness)
+
+    ambient = Map.merge(started, %{"task_id" => "b2", "ambient" => true})
+    assert {[], [], _harness} = Claude.handle_line(Jason.encode!(ambient), harness)
+  end
+end

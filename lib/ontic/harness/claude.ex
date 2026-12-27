@@ -127,6 +127,7 @@ defmodule Ontic.Harness.Claude do
   alias Ontic.Mcpd.Keys
   alias Ontic.Harness.Command
   alias Ontic.Harness.History.Claude, as: History
+  alias Ontic.Harness.Workflow
   alias Ontic.Runtime.Launch
 
   @pinned "2.1.337"
@@ -261,6 +262,9 @@ defmodule Ontic.Harness.Claude do
       work: MapSet.new(),
       subagents: %{},
       jobs: MapSet.new(),
+      workflows: %{},
+      starts: %{},
+      quiet_jobs: %{},
       streamed: MapSet.new(),
       open: [],
       done: MapSet.new(),
@@ -332,7 +336,11 @@ defmodule Ontic.Harness.Claude do
        when is_list(tasks) do
     listed = for %{"task_id" => id} <- tasks, into: MapSet.new(), do: id
     jobs = MapSet.intersection(state.jobs, listed)
-    done = for id <- MapSet.difference(state.jobs, jobs), do: {:job_done, %{job_id: id}}
+
+    done =
+      for id <- MapSet.difference(state.jobs, jobs),
+          do: {:job_done, %{job_id: id, status: :stopped}}
+
     {done, [], %{state | jobs: jobs}}
   end
 
@@ -368,8 +376,13 @@ defmodule Ontic.Harness.Claude do
   defp handle("user", %{"isReplay" => true}, state),
     do: {[], [], %{state | replayed?: true, wake_pending?: false}}
 
-  defp handle("user", %{"message" => %{"content" => content}}, state) when is_list(content),
-    do: {Enum.flat_map(content, &tool_result(&1, state)), [], state}
+  defp handle("user", %{"message" => %{"content" => content}} = msg, state)
+       when is_list(content) do
+    {scheduled, state} =
+      Enum.flat_map_reduce(content, state, &schedule(&1, msg["tool_use_result"], &2))
+
+    {Enum.flat_map(content, &tool_result(&1, state)) ++ scheduled, [], state}
+  end
 
   defp handle("control_request", %{"request_id" => id, "request" => request}, state),
     do: control_request(request["subtype"], id, request, state)
@@ -670,8 +683,11 @@ defmodule Ontic.Harness.Claude do
         name: msg["description"] || msg["workflow_name"],
         agent_type: msg["subagent_type"] || msg["workflow_name"],
         call_id: call,
-        background?: msg["is_backgrounded"] == true,
-        model: known && known.model
+        # A workflow always outlives the call that started it, and Claude does
+        # not say so.
+        background?: type == "local_workflow" or msg["is_backgrounded"] == true,
+        model: known && known.model,
+        workflow: if(type == "local_workflow", do: %{phases: [], agents: []})
       })
 
     subagents =
@@ -690,24 +706,44 @@ defmodule Ontic.Harness.Claude do
 
   defp task(%{"subtype" => "task_started", "task_id" => id, "task_type" => type} = msg, state)
        when is_binary(id) and is_binary(type) do
-    if msg["is_backgrounded"] == false do
-      {[], [], state}
-    else
-      {[{:job_started, present(%{job_id: id, kind: type, name: msg["description"]})}], [],
-       %{state | jobs: MapSet.put(state.jobs, id)}}
+    call = msg["tool_use_id"]
+
+    job =
+      %{job_id: id, kind: type, shows: :command, name: msg["description"], call_id: call}
+      |> Map.merge(state.starts[call] || %{})
+      |> present()
+
+    cond do
+      # A watcher Claude runs for itself is no work of the session's.
+      msg["ambient"] == true -> {[], [], state}
+      msg["is_backgrounded"] == false -> {[], [], put_in(state.quiet_jobs[id], job)}
+      true -> start_job(job, state)
     end
+  end
+
+  # A command that ran in the foreground goes on in the background once its
+  # time is up.
+  defp task(
+         %{"subtype" => "task_updated", "task_id" => id, "patch" => %{"is_backgrounded" => true}},
+         state
+       )
+       when is_map_key(state.quiet_jobs, id) do
+    {job, quiet} = Map.pop!(state.quiet_jobs, id)
+    start_job(job, %{state | quiet_jobs: quiet})
   end
 
   defp task(%{"subtype" => "task_progress", "task_id" => id} = msg, state) do
     if MapSet.member?(state.work, id) do
       usage = msg["usage"] || %{}
+      {workflow, state} = workflow(id, msg, state)
 
       info =
         present(%{
           work_id: id,
           tokens: usage["total_tokens"],
           tool_uses: usage["tool_uses"],
-          last_action: msg["last_tool_name"]
+          last_action: msg["last_tool_name"],
+          workflow: workflow
         })
 
       {[{:work_updated, info}], [], state}
@@ -718,14 +754,22 @@ defmodule Ontic.Harness.Claude do
 
   defp task(%{"subtype" => "task_notification", "task_id" => id} = msg, state) do
     wake? = state.wake_pending? or not state.in_turn?
+    state = %{state | quiet_jobs: Map.delete(state.quiet_jobs, id)}
 
     cond do
       MapSet.member?(state.work, id) ->
-        {[{:work_done, work_done(id, msg)}], [],
-         %{state | work: MapSet.delete(state.work, id), wake_pending?: wake?}}
+        {workflow, state} = workflow(id, msg, state)
+
+        {[{:work_done, id |> work_done(msg) |> put_workflow(workflow)}], [],
+         %{
+           state
+           | work: MapSet.delete(state.work, id),
+             workflows: Map.delete(state.workflows, id),
+             wake_pending?: wake?
+         }}
 
       MapSet.member?(state.jobs, id) ->
-        {[{:job_done, %{job_id: id}}], [],
+        {[{:job_done, job_done(id, msg)}], [],
          %{state | jobs: MapSet.delete(state.jobs, id), wake_pending?: wake?}}
 
       true ->
@@ -734,6 +778,129 @@ defmodule Ontic.Harness.Claude do
   end
 
   defp task(_msg, state), do: {[], [], state}
+
+  defp start_job(%{job_id: id} = job, state),
+    do: {[{:job_started, job}], [], %{state | jobs: MapSet.put(state.jobs, id)}}
+
+  defp job_done(id, msg) do
+    present(%{
+      job_id: id,
+      status: work_status(msg["status"]),
+      summary: if(is_binary(msg["summary"]), do: clip(msg["summary"])),
+      duration_ms: count(msg["duration_ms"])
+    })
+  end
+
+  # What this message adds to what is known of a workflow's agents.
+  defp workflow(id, msg, state) do
+    known = state.workflows[id]
+
+    case Workflow.changes(known, Workflow.report(msg)) do
+      nil -> {nil, state}
+      new -> {new, put_in(state.workflows[id], Workflow.merge(known, new))}
+    end
+  end
+
+  defp put_workflow(info, nil), do: info
+  defp put_workflow(info, workflow), do: Map.put(info, :workflow, workflow)
+
+  ## Timers and loops
+
+  # Claude reports a timer only as the answer to the call that set it.
+  @schedule_tools ~w(CronCreate CronDelete ScheduleWakeup)
+
+  defp remember_start(state, call, "Bash", %{"command" => command}),
+    do: put_in(state.starts[call], %{command: command})
+
+  defp remember_start(state, call, "Monitor", input),
+    do: put_in(state.starts[call], %{shows: :monitor, command: input["command"]})
+
+  defp remember_start(state, call, name, input) when name in @schedule_tools,
+    do: put_in(state.starts[call], {name, input})
+
+  defp remember_start(state, _call, _name, _input), do: state
+
+  defp schedule(%{"type" => type, "tool_use_id" => call} = block, result, state)
+       when type in @tool_result_types and is_map_key(state.starts, call) do
+    {start, starts} = Map.pop!(state.starts, call)
+    state = %{state | starts: starts}
+
+    case start do
+      {name, input} ->
+        result = if is_map(result), do: result, else: %{}
+        text = content_text(block["content"])
+        failed? = block["is_error"] == true
+        {if(failed?, do: [], else: schedule(name, input, call, result, text)), state}
+
+      _command ->
+        {[], state}
+    end
+  end
+
+  defp schedule(_block, _result, state), do: {[], state}
+
+  defp schedule("CronCreate", input, call, result, text) do
+    case result["id"] || first_match(~r/(?:task|job) ([0-9a-f]{6,})/, text) do
+      nil ->
+        []
+
+      id ->
+        loop? = input["recurring"] != false
+
+        job = %{
+          job_id: "cron-" <> id,
+          kind: "cron",
+          shows: if(loop?, do: :loop, else: :timer),
+          name: input["prompt"],
+          call_id: call,
+          cron: if(loop?, do: input["cron"]),
+          every: if(loop?, do: result["humanSchedule"] || first_match(~r/\(([^)]+)\)/, text)),
+          next_at: at(result["nextFireAt"])
+        }
+
+        [{:job_started, present(job)}]
+    end
+  end
+
+  defp schedule("CronDelete", %{"id" => id}, _call, _result, _text) when is_binary(id),
+    do: [{:job_done, %{job_id: "cron-" <> id, status: :stopped}}]
+
+  defp schedule("ScheduleWakeup", %{"stop" => true}, _call, _result, _text),
+    do: [{:job_done, %{job_id: "wakeup", status: :completed}}]
+
+  defp schedule("ScheduleWakeup", input, call, result, _text) do
+    job = %{
+      job_id: "wakeup",
+      kind: "wakeup",
+      shows: :loop,
+      name: input["prompt"] || input["reason"],
+      call_id: call,
+      next_at: at(result["scheduledFor"]) || in_seconds(input["delaySeconds"])
+    }
+
+    [{:job_started, present(job)}]
+  end
+
+  defp schedule(_name, _input, _call, _result, _text), do: []
+
+  defp first_match(regex, text) when is_binary(text) do
+    case Regex.run(regex, text, capture: :all_but_first) do
+      [found] -> found
+      nil -> nil
+    end
+  end
+
+  defp at(ms) when is_integer(ms) do
+    case DateTime.from_unix(ms, :millisecond) do
+      {:ok, at} -> at
+      _error -> nil
+    end
+  end
+
+  defp at(_ms), do: nil
+
+  defp in_seconds(n) when is_number(n), do: DateTime.add(DateTime.utc_now(), round(n))
+  defp in_seconds(_n), do: nil
 
   # What a finished subagent reports: its status, and its summary and usage
   # when it sent them.
@@ -887,6 +1054,8 @@ defmodule Ontic.Harness.Claude do
          host_hidden,
          state
        ) do
+    state = remember_start(state, call_id, name, block["input"] || %{})
+
     cond do
       name in @internal_tools or MapSet.member?(host_hidden, call_id) ->
         {[], %{state | hidden_tools: MapSet.put(state.hidden_tools, call_id)}}
@@ -1588,6 +1757,9 @@ defmodule Ontic.Harness.Claude do
 
   @impl Ontic.Harness
   def subagent_history(pointer, work_id, opts), do: History.subagent(pointer, work_id, opts)
+
+  @impl Ontic.Harness
+  def job_output(pointer, job_id, opts), do: History.job_output(pointer, job_id, opts)
 
   ## Summaries
 

@@ -46,6 +46,11 @@ defmodule Ontic.Harness.History.Claude do
   alias Ontic.Attachments
   alias Ontic.Harness.History.Backward
   alias Ontic.Harness.Subagent
+  alias Ontic.Harness.Workflow
+  alias Ontic.Ops.Disk
+
+  @workflow_max 8 * 1024 * 1024
+  @output_max 64 * 1024
 
   @type message :: Ontic.Harness.message()
 
@@ -184,8 +189,7 @@ defmodule Ontic.Harness.History.Claude do
              {:error, {:bad_pointer, "the subagent id is not a plain id"}},
          {:ok, session} <- locate(pointer),
          dir = Path.join(Path.rootname(session), "subagents"),
-         {:ok, path} <-
-           Subagent.contained_file(Path.join(dir, "agent-" <> work_id <> ".jsonl"), [dir], opts),
+         {:ok, path} <- subagent_file(dir, work_id, opts),
          {:ok, {bytes, cut?}} <- Subagent.read_tail(path, opts) do
       records = bytes |> String.split("\n") |> Enum.map(&main_record(decode(&1)))
 
@@ -198,6 +202,82 @@ defmodule Ontic.Harness.History.Claude do
         |> Subagent.finish(cut?, opts)
 
       {:ok, Map.put(transcript, :model, first_model(records))}
+    else
+      {:error, :gone} ->
+        with {:ok, session} <- locate(pointer), do: ended_workflow(session, work_id, opts)
+
+      error ->
+        error
+    end
+  end
+
+  # An agent of a workflow has its file in the run's own folder.
+  defp subagent_file(dir, work_id, opts) do
+    runs = Path.join(dir, "workflows")
+    file = "agent-" <> work_id <> ".jsonl"
+
+    with {:error, :gone} <- Subagent.contained_file(Path.join(dir, file), [dir], opts),
+         {:ok, names} <- Disk.ls(runs, opts) do
+      Enum.find_value(names, {:error, :gone}, fn name ->
+        case Subagent.contained_file(Path.join([runs, name, file]), [runs], opts) do
+          {:ok, path} -> {:ok, path}
+          _error -> nil
+        end
+      end)
+    else
+      {:ok, path} -> {:ok, path}
+      {:error, reason} when reason in [:enoent, :enotdir] -> {:error, :gone}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  # What Claude wrote down of a workflow once it ended, by its task id.
+  defp ended_workflow(session, task_id, opts) do
+    dir = Path.join(Path.rootname(session), "workflows")
+
+    with {:ok, names} <- Disk.ls(dir, opts) do
+      names
+      |> Enum.filter(&(Path.extname(&1) == ".json"))
+      |> Enum.find_value({:error, :gone}, fn name ->
+        with {:ok, path} <- Subagent.contained_file(Path.join(dir, name), [dir], opts),
+             {:ok, bytes} <- Disk.read_bounded(path, @workflow_max, opts),
+             {:ok, %{"taskId" => ^task_id} = run} <- Jason.decode(bytes) do
+          workflow =
+            run |> Map.put("workflow_progress", run["workflowProgress"]) |> Workflow.report()
+
+          {:ok, %{messages: [], truncated?: false, workflow: workflow}}
+        else
+          _other -> nil
+        end
+      end)
+    else
+      _error -> {:error, :gone}
+    end
+  end
+
+  @doc """
+  The end of what background command or monitor `job_id` of this session
+  printed so far (ontic.harness.claude.req.job_output): `{:ok, {text,
+  truncated?}}`, or `{:error, :gone}` when Claude keeps no such file. Claude
+  writes it under /tmp, in a folder named after the user, the project and the
+  session.
+  """
+  @spec job_output(map() | nil, String.t(), keyword()) ::
+          {:ok, {String.t(), boolean()}} | {:error, term()}
+  def job_output(pointer, job_id, opts \\ []) do
+    with {:ok, session} <- locate(pointer),
+         {:ok, %File.Stat{uid: uid}} <- Disk.stat(session, opts),
+         dir =
+           Path.join([
+             Keyword.get(opts, :tmp, "/tmp"),
+             "claude-#{uid}",
+             session |> Path.dirname() |> Path.basename(),
+             Path.basename(session, ".jsonl"),
+             "tasks"
+           ]),
+         {:ok, path} <- Subagent.contained_file(Path.join(dir, job_id <> ".output"), [dir], opts),
+         {:ok, {bytes, cut?}} <- Subagent.read_tail(path, [max_bytes: @output_max] ++ opts) do
+      {:ok, {String.replace_invalid(bytes), cut?}}
     end
   end
 

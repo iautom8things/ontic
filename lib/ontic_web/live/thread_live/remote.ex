@@ -187,7 +187,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     work =
       if live?,
-        do: %{live: Map.get(info, :work, []), finished: Map.get(info, :finished_work, [])},
+        do: Entries.work_snapshot(info),
         else: %{live: [], finished: []}
 
     {entries, state} =

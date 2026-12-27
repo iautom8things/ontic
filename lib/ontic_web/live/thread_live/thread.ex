@@ -1205,6 +1205,11 @@ defmodule OnticWeb.ThreadLive.Thread do
           {:ok, Ontic.Harness.Subagent.transcript()} | {:error, term()}
   def subagent_transcript(session, work_id), do: Ontic.Harness.Subagent.read(session, work_id)
 
+  @doc "The end of what one of the program's background commands printed so far, from its own file."
+  @spec job_output(Session.t() | nil, String.t()) ::
+          {:ok, {String.t(), boolean()}} | {:error, term()}
+  def job_output(session, job_id), do: Ontic.Harness.Subagent.output(session, job_id)
+
   @doc """
   The summary the harness wrote at compaction `id`
   (ontic.web.threads.req.compact_divider), read on demand from the

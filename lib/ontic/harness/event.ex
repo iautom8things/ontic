@@ -5,7 +5,9 @@ defmodule Ontic.Harness.Event do
   harness gives one, so a page that reattaches shows each message once.
 
   Events broadcast on `session:<id>` carry a per-session `seq` and an `at`
-  (`t:stamped/0`). Job events only update the idle holds.
+  (`t:stamped/0`). Background commands, monitors,
+  timers and loops of the program arrive as `job_started`, `job_updated` and
+  `job_done`; `shows` says which of them a job is.
 
   What a harness reports about itself rides two events the session
   publishes rather than stamps (ontic.runtime.session.req.live_catalogs):
@@ -115,7 +117,8 @@ defmodule Ontic.Harness.Event do
                optional(:call_id) => String.t(),
                optional(:background?) => boolean(),
                optional(:model) => String.t(),
-               optional(:effort) => String.t()
+               optional(:effort) => String.t(),
+               optional(:workflow) => Ontic.Harness.Workflow.t()
              }}
           | {:work_updated,
              %{
@@ -124,7 +127,8 @@ defmodule Ontic.Harness.Event do
                optional(:effort) => String.t(),
                optional(:tokens) => non_neg_integer(),
                optional(:tool_uses) => non_neg_integer(),
-               optional(:last_action) => String.t()
+               optional(:last_action) => String.t(),
+               optional(:workflow) => Ontic.Harness.Workflow.t()
              }}
           | {:work_done,
              %{
@@ -133,7 +137,8 @@ defmodule Ontic.Harness.Event do
                optional(:summary) => String.t(),
                optional(:tokens) => non_neg_integer(),
                optional(:tool_uses) => non_neg_integer(),
-               optional(:duration_ms) => non_neg_integer()
+               optional(:duration_ms) => non_neg_integer(),
+               optional(:workflow) => Ontic.Harness.Workflow.t()
              }}
           | {:compacted,
              %{
@@ -145,9 +150,22 @@ defmodule Ontic.Harness.Event do
              %{
                required(:job_id) => String.t(),
                required(:kind) => String.t(),
-               optional(:name) => String.t()
+               optional(:name) => String.t(),
+               optional(:shows) => :command | :monitor | :timer | :loop,
+               optional(:call_id) => String.t(),
+               optional(:command) => String.t(),
+               optional(:cron) => String.t(),
+               optional(:every) => String.t(),
+               optional(:next_at) => DateTime.t()
              }}
-          | {:job_done, %{job_id: String.t()}}
+          | {:job_updated, %{required(:job_id) => String.t(), optional(atom()) => term()}}
+          | {:job_done,
+             %{
+               required(:job_id) => String.t(),
+               optional(:status) => :completed | :failed | :stopped,
+               optional(:summary) => String.t(),
+               optional(:duration_ms) => non_neg_integer()
+             }}
 
   @type stamped :: %{
           required(:seq) => pos_integer(),

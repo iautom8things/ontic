@@ -130,7 +130,13 @@ decisions:
   statement: "`Harness.Claude.subagent_history/3` (`History.Claude.subagent/3`) reads a subagent's transcript from `<session>/subagents/agent-<work_id>.jsonl` beside the session file its pointer names, keeping that file's sidechain records; every read of the session itself still leaves sidechain records out. `Ontic.Harness.Subagent` refuses a work id outside `[A-Za-z0-9][A-Za-z0-9_-]{0,127}` before it builds a path, keeps the file inside its directory by name and by real path through `Ontic.Ops.Disk.realpath/2`, so a symlink out reads as gone, reads at most 2 MiB from the file's newest whole line, keeps the newest 150 messages with each call's input strings and output clipped to 2,000 bytes, and writes nothing, images included. A file Claude has not written yet is `{:error, :gone}`."
 - id: ontic.harness.claude.req.background_jobs
   priority: must
-  statement: "A task_started with a string task type other than local_agent or local_workflow gives job_started with its id and task type, unless is_backgrounded is false. This includes jobs started by subagents. A task_notification for a tracked job gives job_done and forgets the job. A background_tasks_changed snapshot gives job_done for each tracked job it omits and never starts a job."
+  statement: "A task_started with a string task type other than local_agent or local_workflow gives job_started with its id and task type, unless is_backgrounded is false. This includes jobs started by subagents. A task_notification for a tracked job gives job_done and forgets the job. A background_tasks_changed snapshot gives job_done for each tracked job it omits and never starts a job. `shows` says command or monitor, with the name, command and call that started it, and job_done carries how it ended. A foreground command that task_updated moves to the background starts its job then. A task Claude marks ambient is a watcher of its own and gives nothing."
+- id: ontic.harness.claude.req.workflow_agents
+  priority: must
+  statement: "A workflow's work events carry its phases and, per agent, its label, phase, state, model, last step, brief and answer, read from `workflow_progress` through `Ontic.Harness.Workflow`, only what is new each time. A workflow always counts as background work. An agent's transcript reads from the run's folder under subagents/workflows, and an ended workflow the session no longer knows reads from what Claude wrote down under workflows, matched by its task id."
+- id: ontic.harness.claude.req.job_output
+  priority: must
+  statement: "`job_output/3` reads at most the last 64 KB of a background command's or monitor's output from Claude's own file, /tmp/claude-<uid>/<project>/<session>/tasks/<task id>.output, kept inside that folder by name and by real path, and writes nothing."
 - id: ontic.harness.claude.req.effort_hidden_always_load
   priority: must
   statement: "A Claude launch passes `--effort <level>` when the session names a level, and `--settings` with `skillOverrides` set to off for every skill in `config :ontic, :hidden_skills` (pane-kit, relay, pathfinder). The session's MCP config gives the `ontic` server `\"alwaysLoad\": true`, so Ontic's tools are in the prompt from the first turn and a first Ontic call needs no ToolSearch. The recorded probe (test/fixtures/claude/probe_ow_base.jsonl and probe_ow_hide.jsonl, Claude Code 2.1.337 on haiku) proves both: with the same --settings the three skills leave `initialize`'s commands and `system/init`'s skills, and with alwaysLoad the turn calls the MCP tool with no ToolSearch first, one API call shorter and 490 prompt tokens lighter on the first call."
@@ -597,4 +603,6 @@ decisions:
     - ontic.harness.claude.req.ontology_search_e2e
     - ontic.harness.claude.req.work_after_result
     - ontic.harness.claude.req.subagent_transcript
+    - ontic.harness.claude.req.workflow_agents
+    - ontic.harness.claude.req.job_output
 ```
