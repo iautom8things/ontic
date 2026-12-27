@@ -953,6 +953,40 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, "#subagent-strip")
   end
 
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "a turn that annex has not saved says so, and only the newest one says no tool was used",
+       %{
+         conn: conn
+       } do
+    page = page() |> put_in(["thread", "takes"], ["files", "activity"])
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      case conn.request_path do
+        "/peer/v1/operator/threads/triage-pm/activity" ->
+          Req.Test.json(conn, %{"turn" => nil})
+
+        "/peer/v1/operator/threads/triage-pm/stream" ->
+          {owner, ref} = conn.private.req_private.ontic_thread
+          send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+
+          receive do
+            :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+          end
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
+
+    view |> element("#entry-run-a-0 a") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#remote-activity-state", "annex has no steps saved for this turn.")
+    refute has_element?(view, "#remote-activity-state", "No turn here has used a tool")
+
+    render_patch(view, "/instances/annex/chat/triage-pm?evidence=latest")
+    render_async(view)
+    assert has_element?(view, "#remote-activity-state", "No turn here has used a tool yet.")
+  end
+
   @tag spec: "ontic.web.threads.req.remote_files"
   test "a file of annex's thread comes through this machine, a picture inline and others as a download",
        %{conn: conn} do

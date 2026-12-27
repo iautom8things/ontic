@@ -3115,8 +3115,10 @@ defmodule OnticWeb.ThreadLive.Remote do
         <%= case @remote.activity.state do %>
           <% :loading -> %>
             <span class="flex items-center gap-2"><.spinner size="sm" /> Loading</span>
-          <% :none -> %>
+          <% :none when @remote.activity.asked == "latest" -> %>
             No turn here has used a tool yet.
+          <% :none -> %>
+            {@remote.instance} has no steps saved for this turn.
           <% :error -> %>
             {@remote.activity.error}
         <% end %>
