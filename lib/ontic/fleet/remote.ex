@@ -1236,7 +1236,8 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   What was said on `peer` in the last 30 days that holds `text`, under
-  `focus`, past the newest `from` conversations: `GET /peer/v1/messages`. Each hit carries the thread's `name`,
+  `focus`, past the newest `:from` conversations: `GET /peer/v1/messages`. `:reader` names
+  the page that asks, whose next search ends this one over there. Each hit carries the thread's `name`,
   its `agent`, `mark`, `snippet`, `at`, the machine as `instance` and the
   `path` that opens it here at the match, and `whole`, that it holds the words
   whole. `left` counts the conversations the peer has not read yet, `failed` those
@@ -1248,10 +1249,12 @@ defmodule Ontic.Fleet.Remote do
           map(),
           String.t(),
           OnticWeb.DomainFocus.focus(),
-          non_neg_integer()
+          keyword()
         ) :: {:ok, Ontic.Search.Transcripts.found()} | {:error, term()}
-  def search_messages(peer, text, focus, from \\ 0) do
-    params = [q: text, domains: Peer.snapshot_domains(focus), from: if(from > 0, do: from)]
+  def search_messages(peer, text, focus, opts \\ []) do
+    params =
+      [q: text, domains: Peer.snapshot_domains(focus)] ++ Keyword.take(opts, [:from, :reader])
+
     query = params |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> URI.encode_query()
 
     with false <- down?(peer) && {:error, :offline},

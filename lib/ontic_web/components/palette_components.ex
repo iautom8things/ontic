@@ -160,6 +160,7 @@ defmodule OnticWeb.PaletteComponents do
       {:halt,
        Enum.reduce(tasks, socket, fn task, socket ->
          page = self()
+         reader = socket.id
 
          # Messages take a while, so what they found so far shows before the end.
          tell = fn result, note ->
@@ -171,7 +172,7 @@ defmodule OnticWeb.PaletteComponents do
          end
 
          start_async(socket, {:palette_search, task}, fn ->
-           {query, run(task, search, query, focus, tell)}
+           {query, run(task, search, query, focus, {tell, reader})}
          end)
        end)}
     end
@@ -264,7 +265,7 @@ defmodule OnticWeb.PaletteComponents do
   defp linked(_focus), do: Enum.filter(Store.list(), & &1.enabled)
 
   # One task's groups as `{[{key, rows}], ticket errors}`, or :error.
-  defp run(:transcripts, _search, query, focus, tell) do
+  defp run(:transcripts, _search, query, focus, {tell, _reader}) do
     Process.sleep(@transcripts_pause_ms)
 
     groups = fn hits ->
@@ -291,25 +292,26 @@ defmodule OnticWeb.PaletteComponents do
 
   # Each machine searches its own messages, and one that cannot is named. It
   # waits twice as long for a pause, since every search is work over there.
-  defp run(:linked, _search, query, focus, tell) do
+  defp run(:linked, _search, query, focus, page) do
     Process.sleep(2 * @transcripts_pause_ms)
-    focus |> linked() |> Enum.map(&{&1, nil}) |> ask(query, focus, tell)
+    focus |> linked() |> Enum.map(&{&1, nil}) |> ask(query, focus, page)
   rescue
     error ->
       Logger.warning("Palette search of linked machines failed: #{inspect(error.__struct__)}")
       :error
   end
 
-  defp run(task, search, query, focus, _tell) do
+  defp run(task, search, query, focus, _page) do
     search_groups(@tasks[task], search, query, focus, @limit)
   end
 
   # A machine answers for as far as it came in one call, so those with more to read
   # are asked again until all of it was read.
-  defp ask(peers, query, focus, tell) do
+  defp ask(peers, query, focus, {tell, reader} = page) do
     peers =
       peers
-      |> Task.async_stream(fn {peer, sofar} -> {peer, read_on(peer, sofar, query, focus)} end,
+      |> Task.async_stream(
+        fn {peer, sofar} -> {peer, read_on(peer, sofar, query, focus, reader)} end,
         max_concurrency: 8,
         timeout: :infinity
       )
@@ -319,23 +321,24 @@ defmodule OnticWeb.PaletteComponents do
 
     if Enum.any?(peers, &match?({_peer, {:ok, %{next: next}}} when next != nil, &1)) do
       tell.({groups, errors}, note)
-      ask(peers, query, focus, tell)
+      ask(peers, query, focus, page)
     else
       result
     end
   end
 
-  defp read_on(peer, nil, query, focus), do: linked_messages(peer, query, focus, 0)
+  defp read_on(peer, nil, query, focus, reader),
+    do: linked_messages(peer, query, focus, reader: reader)
 
-  defp read_on(peer, {:ok, %{next: next} = sofar}, query, focus) when next != nil do
-    case linked_messages(peer, query, focus, next) do
+  defp read_on(peer, {:ok, %{next: next} = sofar}, query, focus, reader) when next != nil do
+    case linked_messages(peer, query, focus, from: next, reader: reader) do
       {:ok, found} -> {:ok, add(sofar, found)}
       # The link went away. What was found stays, and the rest counts as not read.
       {:error, _reason} -> {:ok, %{sofar | next: nil}}
     end
   end
 
-  defp read_on(_peer, answer, _query, _focus), do: answer
+  defp read_on(_peer, answer, _query, _focus, _reader), do: answer
 
   # A call that came no further helped the next one, which finds the file in memory.
   # After three of them the conversation is passed over.
@@ -365,8 +368,8 @@ defmodule OnticWeb.PaletteComponents do
   end
 
   # These tasks are linked to the page, so one that raises would take it down.
-  defp linked_messages(peer, query, focus, from) do
-    Fleet.search_messages(peer, query, focus, from)
+  defp linked_messages(peer, query, focus, opts) do
+    Fleet.search_messages(peer, query, focus, opts)
   rescue
     error ->
       Logger.warning("Message search on #{peer.name} failed: #{inspect(error.__struct__)}")

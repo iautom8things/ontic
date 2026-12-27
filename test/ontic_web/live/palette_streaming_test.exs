@@ -263,6 +263,37 @@ defmodule OnticWeb.PaletteStreamingTest do
   end
 
   @tag spec: "ontic.web.shell.req.palette_linked_messages"
+  test "the next search of a page ends the one a linked machine still reads for it" do
+    s = seed!()
+    test = self()
+    session!(s.pm, %{pointer: %{}})
+
+    stuck = fn _session, _cursor ->
+      send(test, {:reading, self()})
+
+      receive do
+        :never -> %{messages: [], cursor: nil}
+      end
+    end
+
+    quick = fn _session, _cursor -> %{messages: [], cursor: nil} end
+    page = {"annex", "phx-#{System.unique_integer()}"}
+    other = {"annex", "phx-#{System.unique_integer()}"}
+
+    old = Task.async(fn -> Transcripts.scan("gannet", nil, window: stuck, reader: page) end)
+    assert_receive {:reading, reader}, 1_000
+    ref = Process.monitor(reader)
+
+    # Another page's search leaves it alone.
+    assert %{left: 0} = Transcripts.scan("gannet", nil, window: quick, reader: other)
+    refute_received {:DOWN, ^ref, :process, _pid, _reason}
+
+    assert %{left: 0} = Transcripts.scan("gannets", nil, window: quick, reader: page)
+    assert_receive {:DOWN, ^ref, :process, _pid, _reason}, 1_000
+    assert %{hits: [], left: 1, next: nil} = Task.await(old)
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_linked_messages"
   test "a linked machine is asked until it read everything", %{conn: conn} do
     seed!()
     Ontic.FleetStub.use_stub!()
@@ -270,7 +301,8 @@ defmodule OnticWeb.PaletteStreamingTest do
 
     Ontic.FleetStub.online!("annex", Ontic.FleetStub.snapshot(), fn
       %{request_path: "/peer/v1/messages"} = conn ->
-        from = URI.decode_query(conn.query_string)["from"]
+        assert %{"reader" => "phx-" <> _} = params = URI.decode_query(conn.query_string)
+        from = params["from"]
         send(test, {:asked, from})
 
         hit = %{

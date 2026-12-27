@@ -68,11 +68,46 @@ defmodule Ontic.Search.Transcripts do
       every half second
     * `:deadline_ms`, after which it stops reading, `:infinity` by default
     * `:from`, how many of the newest conversations to pass over
+    * `:reader`, who reads: a new search of the same reader ends the one before,
+      which then answers that it read nothing
     * `:window`, a function of a session and a cursor that returns that session's
       page, instead of the transcript on disk
   """
   @spec scan(String.t(), :work | :personal | nil, keyword()) :: found()
   def scan(query, domain, opts \\ []) do
+    case Keyword.pop(opts, :reader) do
+      {nil, opts} -> read_all(query, domain, opts)
+      {reader, opts} -> alone(reader, fn -> read_all(query, domain, opts) end)
+    end
+  end
+
+  # An abandoned request is not told that its page went on, so the next one ends it.
+  defp alone(reader, search) do
+    task =
+      Task.Supervisor.async_nolink(Ontic.Search.Tasks, fn ->
+        take_over(reader)
+        search.()
+      end)
+
+    case Task.yield(task, :infinity) do
+      {:ok, found} -> found
+      {:exit, _ended} -> %{hits: [], left: 1, failed: 0, next: nil}
+    end
+  end
+
+  defp take_over(reader) do
+    with {:error, {:already_registered, pid}} <-
+           Registry.register(Ontic.Search.Readers, reader, nil) do
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+
+      receive do
+        {:DOWN, ^ref, :process, _pid, _reason} -> take_over(reader)
+      end
+    end
+  end
+
+  defp read_all(query, domain, opts) do
     query = String.trim(query)
 
     if String.length(query) < @min_chars do
@@ -148,7 +183,7 @@ defmodule Ontic.Search.Transcripts do
         on: t.id == s.thread_id,
         where: s.kind in [:chat, :worker] and not is_nil(s.pointer),
         where: coalesce(s.started_at, s.inserted_at) >= ^since,
-        order_by: [desc_nulls_last: s.started_at, desc: s.inserted_at, desc: s.id],
+        order_by: [desc_nulls_last: s.started_at, desc: s.inserted_at, asc: s.harness_session_id],
         select: %{session: s, agent: a, worker: w, thread: t}
 
     query = if domain, do: where(query, [s], s.domain == ^domain), else: query

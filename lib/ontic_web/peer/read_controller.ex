@@ -35,7 +35,7 @@ defmodule OnticWeb.Peer.ReadController do
       (`Ontic.Search.Transcripts`), of the domains the reading machine's
       key serves only, for the palette there. It reads for 2.5 seconds. `left` says
       how many conversations are not read yet, and `next` is the `from=` that
-      reads on.
+      reads on. A call with the `reader=` of one that still reads ends that one.
   """
   use OnticWeb, :controller
 
@@ -987,7 +987,7 @@ defmodule OnticWeb.Peer.ReadController do
   def messages(conn, params) do
     key_focus = key_focus(conn.assigns[:peer_domains])
     query = if is_binary(params["q"]), do: params["q"], else: ""
-    opts = [deadline_ms: @messages_ms, from: passed_over(params)]
+    opts = [deadline_ms: @messages_ms, from: passed_over(params), reader: reader(conn, params)]
 
     found =
       case {key_focus, effective_domain_filter(focus(params["domains"]), key_focus)} do
@@ -1004,6 +1004,12 @@ defmodule OnticWeb.Peer.ReadController do
       "next" => found.next
     })
   end
+
+  # One page over there reads once at a time here. An older release names no page.
+  defp reader(conn, %{"reader" => "" <> page}) when byte_size(page) in 1..100,
+    do: {get_req_header(conn, "x-ontic-peer"), page}
+
+  defp reader(_conn, _params), do: nil
 
   # The conversations an earlier answer already read.
   defp passed_over(%{"from" => text}) when is_binary(text) do
