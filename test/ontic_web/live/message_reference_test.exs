@@ -67,6 +67,20 @@ defmodule OnticWeb.MessageReferenceTest do
     assert_redirect(view, "/sessions/#{other.id}#t-2", 5_000)
   end
 
+  # A toast with a checkmark only says that something happened.
+  test "a turn that is not there and a message no longer queued show as refusals",
+       %{conn: conn, agent: agent} do
+    session = stored!(agent, 30)
+
+    {:ok, view, _html} = live(conn, "/chat/env-pm?turn=99&session=#{session.id}")
+    render_async(view)
+    assert has_element?(view, "#toast-error[role=alert]", "That turn is not in this thread's")
+
+    render_hook(view, "send_now", %{"message_id" => "gone"})
+    assert has_element?(view, "#toast-error[role=alert]", "no longer queued")
+    refute has_element?(view, "#toast-info")
+  end
+
   @tag spec: "ontic.web.threads.req.message_reference"
   test "references resolve the session across a harness switch and match delivered vs waiting prompts",
        %{agent: agent} do

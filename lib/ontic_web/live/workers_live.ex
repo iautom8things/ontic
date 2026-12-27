@@ -693,7 +693,7 @@ defmodule OnticWeb.WorkersLive do
 
       {:error, :decided} ->
         {:noreply,
-         socket |> load() |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+         socket |> load() |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
       {:error, :not_live} ->
         {:noreply,
@@ -711,7 +711,7 @@ defmodule OnticWeb.WorkersLive do
 
       {:error, :decided} ->
         {:noreply,
-         socket |> load() |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+         socket |> load() |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
       {:error, :not_live} ->
         {:noreply,
@@ -734,7 +734,7 @@ defmodule OnticWeb.WorkersLive do
 
       {:error, :decided} ->
         {:noreply,
-         socket |> load() |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+         socket |> load() |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
       {:error, :not_live} ->
         {:noreply,
@@ -780,7 +780,7 @@ defmodule OnticWeb.WorkersLive do
         {:noreply, socket |> load_flows() |> put_flash(:info, "Flow cancelled.")}
 
       {:error, {:already_finished, _status}} ->
-        {:noreply, socket |> load_flows() |> put_flash(:info, "That flow already finished.")}
+        {:noreply, socket |> load_flows() |> put_flash(:error, "That flow already finished.")}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not cancel that flow.")}
@@ -821,7 +821,7 @@ defmodule OnticWeb.WorkersLive do
          socket
          |> load()
          |> refresh_pr_detail()
-         |> put_flash(:info, "That pull request watch was already stopped.")}
+         |> put_flash(:error, "That pull request watch was already stopped.")}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Could not stop watching: #{inspect(reason)}")}

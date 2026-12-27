@@ -787,7 +787,7 @@ defmodule OnticWeb.UITrustTest do
 
     # Answering an already decided hold reports calmly instead of crashing.
     render_hook(view, "answer_decision_ask", %{"id" => hold.id, "choice" => "Ship now"})
-    assert has_element?(view, "#toast-info-text", "Already decided elsewhere")
+    assert has_element?(view, "#toast-error-text", "Already decided elsewhere")
   end
 
   @tag spec: "ontic.web.threads.req.inspector_context_and_continuity"

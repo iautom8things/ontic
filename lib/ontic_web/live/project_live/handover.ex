@@ -421,7 +421,7 @@ defmodule OnticWeb.ProjectLive.Handover do
         {:noreply, socket |> put_flash(:info, "Reading it again.") |> reload()}
 
       {:error, :not_failed} ->
-        {:noreply, socket |> put_flash(:info, "It is already running again.") |> reload()}
+        {:noreply, socket |> put_flash(:error, "It is already running again.") |> reload()}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, failed("Could not retry", reason))}
@@ -469,7 +469,7 @@ defmodule OnticWeb.ProjectLive.Handover do
          |> reload()}
 
       {:error, :settled} ->
-        {:noreply, socket |> put_flash(:info, "Already settled.") |> reload()}
+        {:noreply, socket |> put_flash(:error, "Already settled.") |> reload()}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, failed("Could not settle the digest", reason))}

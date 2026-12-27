@@ -438,7 +438,7 @@ defmodule OnticWeb.QuickAct do
         said(socket, :info, done)
 
       {:error, :decided} ->
-        said(socket, :info, "Already decided elsewhere. Nothing changed.")
+        said(socket, :error, "Already decided elsewhere. Nothing changed.")
 
       {:error, :draining} ->
         said(socket, :error, "Ontic is updating. Try again after the update.")

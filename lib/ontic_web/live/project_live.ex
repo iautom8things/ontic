@@ -2655,7 +2655,7 @@ defmodule OnticWeb.ProjectLive do
         {:noreply,
          socket
          |> load_tab_with_stats(:reload)
-         |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+         |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
       {:error, :not_live} ->
         {:noreply,
@@ -2678,7 +2678,7 @@ defmodule OnticWeb.ProjectLive do
         {:noreply,
          socket
          |> load_tab_with_stats(:reload)
-         |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+         |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
       {:error, :not_live} ->
         {:noreply,
@@ -2705,7 +2705,7 @@ defmodule OnticWeb.ProjectLive do
         {:noreply,
          socket
          |> load_tab_with_stats(:reload)
-         |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+         |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
       {:error, :not_live} ->
         {:noreply,
@@ -2784,7 +2784,7 @@ defmodule OnticWeb.ProjectLive do
         {:noreply,
          socket
          |> load_tab_with_stats(:reload)
-         |> put_flash(:info, "That pull request watch was already stopped.")}
+         |> put_flash(:error, "That pull request watch was already stopped.")}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Could not stop watching: #{inspect(reason)}")}
