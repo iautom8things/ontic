@@ -217,6 +217,37 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     {Ontic.Sessions.Session |> Repo.get!(id) |> ToolsHelpers.ctx(), said}
   end
 
+  @brief_in %{"instance" => "annex", "prompt" => "Fix the upload.", "repo" => "octocat/api"}
+
+  @tag spec: "ontic.tools.remote_workers"
+  @tag spec: "ontic.worktrees.start_branch"
+  test "a start names its branch to a machine that knows it, and none starts on an older one", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, _said} = starter!(s, log)
+
+    serve(fn conn, _ ->
+      Req.Test.json(conn, %{"ticket" => "adhoc-x-1", "status" => "starting"})
+    end)
+
+    start = &Tool.call("workers.start", Map.put(@brief_in, "from", &1), ctx)
+
+    assert {:error, "annex runs an older Ontic that cannot start a worker from a branch" <> _} =
+             start.("feat/y")
+
+    assert {:error, "A branch name starts with" <> _} = start.("--upload-pack=x")
+    refute_received {:peer_request, _}
+    assert RemoteNotify.list_active() == []
+
+    knows = %{"capabilities" => %{"start_ids" => true, "start_branch" => true}, "workers" => []}
+    FleetStub.peer!("annex", %{status: :online, snapshot: knows})
+    assert {:ok, %{"handle" => "annex/adhoc-x-1"}} = start.("feat/y")
+    assert_received {:peer_request, %{path: "/peer/v1/agent/workers/start", body: body}}
+    assert body["from"] == "feat/y"
+  end
+
   @brief %{"instance" => "annex", "prompt" => "Fix the upload.", "repo" => "octocat/api"}
   @ticket %{"instance" => "annex", "ticket_ref" => "work-7"}
 

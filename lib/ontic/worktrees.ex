@@ -20,7 +20,9 @@ defmodule Ontic.Worktrees do
 
   `ensure/3` reuses a worktree already registered for the branch, read from
   git's own files, so no command runs. A branch that exists with no worktree
-  is checked out as it is (ontic.worktrees.existing_branch). It refuses a
+  is checked out as it is (ontic.worktrees.existing_branch). One that is only
+  on origin is taken from there, and `:from` names the branch a new one
+  begins at (ontic.worktrees.start_branch). It refuses a
   branch name outside `valid_branch?/1` before any command. One setup per
   repo and branch runs at a time, so a second start waits for the first and
   reuses what it made.
@@ -97,8 +99,14 @@ defmodule Ontic.Worktrees do
         {{__MODULE__, Path.expand(repo), branch}, self()},
         fn ->
           case registered(repo, branch) do
-            nil -> normalize_create(impl().create(repo, branch, root, new: opts[:new] == true))
-            path -> {:ok, path, %{}}
+            nil ->
+              opts =
+                [new: opts[:new] == true] ++ if(opts[:from], do: [from: opts[:from]], else: [])
+
+              normalize_create(impl().create(repo, branch, root, opts))
+
+            path ->
+              {:ok, path, holds(repo, path, opts[:from])}
           end
         end,
         [node()],
@@ -106,6 +114,53 @@ defmodule Ontic.Worktrees do
       )
     else
       {:error, @bad_branch, %{}}
+    end
+  end
+
+  # Nothing resets a worktree or a branch that is there already. Its agent hears what it lacks.
+  defp holds(_repo, _path, nil), do: %{}
+
+  defp holds(repo, path, from) do
+    fetched = fetch(repo)
+    repo |> lacks(path, from) |> join(fetched)
+  end
+
+  defp lacks(repo, path, from) do
+    ref =
+      cond do
+        remote_branch?(repo, from) -> "refs/remotes/origin/" <> from
+        branch_exists?(repo, from) -> "refs/heads/" <> from
+        true -> nil
+      end
+
+    cond do
+      ref == nil ->
+        %{setup_log: "The branch #{from} is not on origin or here any more"}
+
+      ancestor?(path, ref) ->
+        %{}
+
+      true ->
+        %{
+          setup_log:
+            "This branch was there already and lacks commits of #{from}. Merge #{from} if you need them"
+        }
+    end
+  end
+
+  defp ancestor?(path, ref) do
+    args = ["merge-base", "--is-ancestor", ref, "HEAD"]
+    match?({:ok, _yes}, run("git merge-base", "git", args, path, @fetch_timeout))
+  end
+
+  defp join(meta, fetched) when fetched in [:ok, :skipped], do: meta
+
+  defp join(meta, {:error, said}), do: joined(meta, %{setup_log: said})
+
+  defp joined(meta, more) do
+    case Enum.reject([meta[:setup_log], more[:setup_log]], &is_nil/1) do
+      [] -> %{}
+      said -> %{setup_log: Enum.join(said, ". ")}
     end
   end
 
@@ -505,20 +560,32 @@ defmodule Ontic.Worktrees do
     repo = Path.expand(repo)
     # Git adds no worktree in a folder it still lists after someone deleted it.
     _ = run("git worktree prune", "git", ["worktree", "prune"], repo)
-
-    by_wt =
-      if wt?(),
-        do: repo |> wt_new(branch, opts) |> kept(repo, branch),
-        else: {:error, %{why: "There is no wt."}}
+    wt? = wt?()
+    fetched = if fetch_first?(repo, branch, opts[:from], wt?), do: fetch(repo), else: :skipped
 
     made =
-      case by_wt do
-        {:error, %{why: why}} when why != @stopped ->
-          repo |> git_add(branch, root) |> kept(repo, branch)
+      with {:ok, start} <- start(repo, branch, opts[:from], fetched) do
+        by_wt =
+          if wt?,
+            do: repo |> wt_new(branch, start, opts) |> kept(repo, branch),
+            else: {:error, %{why: "There is no wt."}}
 
-        made_or_stopped ->
-          made_or_stopped
+        case by_wt do
+          {:error, %{why: why}} when why != @stopped ->
+            if fetched == :skipped and fetch_first?(repo, branch, nil, false), do: fetch(repo)
+            repo |> git_add(branch, root, start) |> kept(repo, branch)
+
+          made_or_stopped ->
+            made_or_stopped
+        end
       end
+
+    # Only who asked for a branch by name needs to hear that it can be old.
+    made =
+      with {:ok, path, meta} <- made,
+           true <- opts[:from] != nil,
+           do: {:ok, path, meta |> joined(lacks(repo, path, opts[:from])) |> join(fetched)},
+           else: (_made -> made)
 
     with {:error, failure} <- made do
       said = said(failure)
@@ -526,6 +593,76 @@ defmodule Ontic.Worktrees do
       {:error, Enum.join(["Ontic could not make the worktree." | reason(failure)], " "), meta}
     end
   end
+
+  # A branch that another machine pushed is on origin only, so origin is asked before a new
+  # one is made. `wt` asks by itself and looks at its default branch alone, so with it this
+  # is for a branch that was named or for a linked machine.
+  defp fetch_first?(repo, branch, from, wt?) do
+    from != nil or (not branch_exists?(repo, branch) and (not wt? or linked?()))
+  end
+
+  defp linked?, do: match?({:ok, %{peers: [_ | _]}}, Ontic.Instances.read_peers())
+
+  defp origin?(repo) do
+    with {:ok, common} <- common_dir(repo),
+         {:ok, config} <- File.read(Path.join(common, "config")) do
+      config =~ ~s([remote "origin"])
+    else
+      _none -> false
+    end
+  end
+
+  # Whether the remote's default branch is known here.
+  defp remote?(repo) do
+    case common_dir(repo) do
+      {:ok, common} -> ref?(common, "refs/remotes/" <> Ontic.Worktrees.Diff.base(repo))
+      :error -> false
+    end
+  end
+
+  # A branch that was merged and deleted there goes, or its old commits would look current.
+  defp fetch(repo) do
+    args = ["fetch", "-q", "--prune", "origin"]
+
+    if origin?(repo) do
+      case run("git fetch", "git", args, repo, @fetch_timeout) do
+        {:ok, _output} -> :ok
+        {:error, _failure} -> {:error, "The last git fetch failed, so its branches can be old"}
+      end
+    else
+      :skipped
+    end
+  end
+
+  # Where a new branch begins: at its own on origin, at the branch that was named, or nil
+  # for the default. A branch that is here already goes on as it is.
+  defp start(repo, branch, from, fetched) do
+    cond do
+      branch_exists?(repo, branch) ->
+        {:ok, nil}
+
+      # Only right after a fetch. It may have been deleted there since.
+      fetched == :ok and remote_branch?(repo, branch) ->
+        {:ok, "origin/" <> branch}
+
+      from == nil ->
+        {:ok, nil}
+
+      remote_branch?(repo, from) ->
+        {:ok, "origin/" <> from}
+
+      branch_exists?(repo, from) ->
+        {:ok, from}
+
+      match?({:error, _}, fetched) ->
+        {:error, no_branch("There is no branch #{from} here, and the git fetch failed.")}
+
+      true ->
+        {:error, no_branch("There is no branch #{from} on origin or here. Push it first.")}
+    end
+  end
+
+  defp no_branch(why), do: failure("no start branch", why: why)
 
   # Whatever went wrong, a worktree git has is one a session can work in.
   defp kept({:error, %{log: log} = failure}, repo, branch) do
@@ -542,8 +679,8 @@ defmodule Ontic.Worktrees do
   defp said(failure),
     do: screened(Enum.join(Enum.take(failure.lines, -@log_tail_lines), "\n"))
 
-  defp wt_new(repo, branch, opts) do
-    case wt(["new", branch], repo) do
+  defp wt_new(repo, branch, start, opts) do
+    case wt(["new", branch] ++ if(start, do: ["--from", start], else: []), repo) do
       # Two branches can want one folder, as feat/x and feat-x do.
       {:ok, [%{"path" => path} = tree]} ->
         if opts[:new] && !(tree["created"] || tree["restored"]),
@@ -573,13 +710,13 @@ defmodule Ontic.Worktrees do
     end
   end
 
-  defp git_add(repo, branch, root) do
+  defp git_add(repo, branch, root, start) do
     path = Path.join(Path.expand(root), folder(repo, branch))
 
     args =
       cond do
         branch_exists?(repo, branch) or remote_branch?(repo, branch) -> [path, branch]
-        base = base(repo) -> ["--no-track", "-b", branch, path, base]
+        base = start || base(repo) -> ["--no-track", "-b", branch, path, base]
         true -> ["-b", branch, path]
       end
 
@@ -595,19 +732,8 @@ defmodule Ontic.Worktrees do
     end
   end
 
-  # The remote's default branch, fetched first when the remote answers, or
-  # nil without a remote.
-  defp base(repo) do
-    base = Ontic.Worktrees.Diff.base(repo)
-
-    with {:ok, common} <- common_dir(repo),
-         true <- ref?(common, "refs/remotes/" <> base) do
-      _ = run("git fetch", "git", ["fetch", "-q", "origin"], repo, @fetch_timeout)
-      base
-    else
-      _ -> nil
-    end
-  end
+  # The remote's default branch, or nil without a remote.
+  defp base(repo), do: if(remote?(repo), do: Ontic.Worktrees.Diff.base(repo))
 
   # What went wrong with a command: words for the log, the lines it printed
   # last, how long it ran when it timed out, and a sentence for the error

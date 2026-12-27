@@ -64,7 +64,7 @@ defmodule OnticWeb.Peer.AgentController do
   alias Ontic.Workers
   alias Ontic.Workers.Admission
 
-  @run ~w(harness model profile account target board)
+  @run ~w(harness model profile account target board from)
   @brief ~w(repo project title name)
   @label ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
 
@@ -191,7 +191,7 @@ defmodule OnticWeb.Peer.AgentController do
 
   # A worker counts as work when a work session's workers.status lists it.
   defp worker_domain(ref) do
-    if Workers.status(ref, DateTime.utc_now(), work_only: true) == [],
+    if Workers.status(ref, DateTime.utc_now(), work_only: true, git: false) == [],
       do: :personal,
       else: :work
   end

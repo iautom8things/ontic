@@ -13,4 +13,11 @@ defmodule Ontic.Worktrees.Status.Stub do
     |> Keyword.get(:answers, %{})
     |> Map.get(path, :unknown)
   end
+
+  @impl Ontic.Worktrees.Status
+  def work(path) do
+    Ontic.Env.get(Ontic.Worktrees.Status, [])
+    |> Keyword.get(:works, %{})
+    |> Map.get(path, :unknown)
+  end
 end

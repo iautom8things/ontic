@@ -1143,7 +1143,7 @@ defmodule Ontic.Fleet.RemoteNotify do
       end
 
     "Remote worker #{watch.ticket_ref} on #{watch.peer} is now #{state}.#{detail} " <>
-      check(watch)
+      check(watch) <> " It names its branch and commit, and whether they are pushed."
   end
 
   defp check(watch),

@@ -230,6 +230,15 @@ defmodule Ontic.Fleet.Remote do
   def start_places?(%{snapshot: %{}}), do: false
   def start_places?(_peer), do: nil
 
+  @doc """
+  Whether the peer can begin a worker at a named branch (`from`). An older release drops the
+  name and starts on the default branch. Nil while this machine has not heard from it.
+  """
+  @spec start_branch?(map() | nil) :: boolean() | nil
+  def start_branch?(%{snapshot: %{"capabilities" => %{"start_branch" => true}}}), do: true
+  def start_branch?(%{snapshot: %{}}), do: false
+  def start_branch?(_peer), do: nil
+
   defp home_actions?(%{snapshot: %{"capabilities" => %{"home_actions" => true}}}), do: true
   defp home_actions?(_peer), do: false
 

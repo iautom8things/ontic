@@ -65,6 +65,7 @@ defmodule Ontic.Workers.Worker do
       :stage,
       :error,
       :setup_log,
+      :from_branch,
       :icon_shape,
       :icon_hue,
       :mode,
@@ -112,6 +113,7 @@ defmodule Ontic.Workers.Worker do
     field :branch_deleted_at, :utc_datetime_usec
     field :error, :string
     field :setup_log, :string
+    field :from_branch, :string
     field :icon_shape, :string
     field :icon_hue, :string
     field :mode, Ecto.Enum, values: [:ticket, :prompt], default: :ticket

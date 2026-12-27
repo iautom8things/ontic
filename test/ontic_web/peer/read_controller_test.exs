@@ -434,6 +434,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
         read("/peer/v1/snapshot" <> query) |> json_response(200)
 
       assert caps["start_places"]
+      assert caps["start_branch"]
       for %{"slug" => slug} = row <- leads, slug =~ "-#{u}", do: Map.delete(row, "slug")
     end
 

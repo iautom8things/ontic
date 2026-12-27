@@ -39,6 +39,10 @@ defmodule Ontic.Tools.Workers do
           "repo" => str("For a prompt: a listed repo's key or checkout path."),
           "project" => str("For a prompt: a project's slug, whose repo the worker runs in."),
           "title" => str("For a prompt: what the worker's card and thread are called."),
+          "from" =>
+            str(
+              "A branch on origin for the worker's own new branch to begin at, such as one another worker pushed. Default: the repo's default branch. A worktree that is there already is not reset, and the worker hears what it lacks."
+            ),
           "name" =>
             str("For a prompt: a few words its adhoc- ref is made from. Default: the title."),
           "harness" => enum(~w(claude codex antigravity grok), "Default: the Worker template's."),
@@ -61,7 +65,7 @@ defmodule Ontic.Tools.Workers do
       ),
       tool(
         "workers.status",
-        "Each worker, or one: ticket, project, session_id, state (queued, starting, running, waiting on you, idle, failed to start, ended_early, crashed, or ended with end_reason), harness, model, profile, track stage (started, working, checks, pr_open, merged), last action, open holds with the minutes each has waited, PR number, setup_log tail, stderr_tail, and own cleanup. A read: it starts and changes nothing.",
+        "Each worker, or one: ticket, project, session_id, state (queued, starting, running, waiting on you, idle, failed to start, ended_early, crashed, or ended with end_reason), harness, model, profile, track stage (started, working, checks, pr_open, merged), last action, open holds with the minutes each has waited, PR number, setup_log tail, stderr_tail, and own cleanup. With ticket_ref also its branch and commit, whether origin has that commit (pushed) and the files that are not committed. A read: it starts and changes nothing.",
         %{
           "ticket_ref" => str("One worker's ticket or adhoc- ref. Default: newest workers."),
           "limit" => int("Number of workers to list. Default 50, at most 500."),
@@ -219,6 +223,7 @@ defmodule Ontic.Tools.Workers do
       harness: optional(args, "harness"),
       model: optional(args, "model"),
       profile: optional(args, "profile"),
+      from: optional(args, "from"),
       notify: notify(args["notify"])
     ]
 
@@ -279,6 +284,7 @@ defmodule Ontic.Tools.Workers do
   defp remote(tool, args, ctx, instance) do
     with {:ok, method, path, params, carried} <- remote_request(tool, args),
          {:ok, peer} <- AgentRpc.peer(instance),
+         :ok <- begins_there(params["from"], peer.name),
          {:ok, from} <- key_domain(ctx, peer) do
       params =
         if tool == "workers.start", do: Context.with_account(params, ctx, peer), else: params
@@ -288,6 +294,26 @@ defmodule Ontic.Tools.Workers do
       if tool == "workers.start",
         do: remote_start(ctx, peer, from, request, notify(args["notify"])),
         else: tool |> remote_call(ctx, peer, from, request) |> followed(tool, peer, params, ctx)
+    end
+  end
+
+  # An older Ontic would drop the branch and start the work on the default one.
+  defp begins_there(nil, _name), do: :ok
+
+  defp begins_there(branch, name) do
+    with :ok <- Workers.valid_from(branch) do
+      case Workers.starts_from?(name) do
+        true ->
+          :ok
+
+        false ->
+          {:error,
+           "#{name} runs an older Ontic that cannot start a worker from a branch, so nothing started. Update it there, or start the worker on another machine."}
+
+        nil ->
+          {:error,
+           "This machine has not heard from #{name} yet, so it cannot tell whether #{name} can start from a branch. Nothing started. Try again once it is online."}
+      end
     end
   end
 
@@ -440,7 +466,7 @@ defmodule Ontic.Tools.Workers do
 
   defp remote_request("workers.start", args) do
     params =
-      for key <- ~w(ticket_ref board prompt repo project title name harness model profile),
+      for key <- ~w(ticket_ref board prompt repo project title name harness model profile from),
           value = optional(args, key),
           into: %{},
           do: {key, value}

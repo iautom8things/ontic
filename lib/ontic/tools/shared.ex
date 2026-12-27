@@ -15,7 +15,7 @@ defmodule Ontic.Tools.Shared do
     [
       tool(
         "shared.write",
-        "Write a document for another agent. Pass its returned path and sha in your message.",
+        "Write a document for another agent on this machine. Pass its returned path and sha in your message. The folder is on this machine only: for an agent on another one, put the text in the message or push it on a branch.",
         Map.merge(@project, %{
           "name" => str("A path inside the shared folder, such as plans/rollout.md."),
           "text" => str("The full document.")

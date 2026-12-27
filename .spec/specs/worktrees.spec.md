@@ -53,13 +53,16 @@ decisions:
   statement: "`Ontic.Worktrees.Inventory.repo/1` takes a project's repo from its catalog entry, or else from its working folder when that is a git checkout, and only when the repo's domain under `Ontic.Repos.Domain` is the project's; otherwise the project has no repo and `for_project/1` answers `{:error, :no_repo}`. `for_project/1` lists only the project's own open threads and the workers of the project's domain (or of none), so a worker from the other domain never shows under a project's worktree."
 - id: ontic.worktrees.status
   priority: must
-  statement: "Only a single project's Worktrees tab reads worktree status, through the `Ontic.Worktrees.Status` behaviour: the real `read/1` runs `git status --porcelain=v1 --branch` with a 5 second limit and answers `:unknown` on a failure, `read_all/1` reads at most 8 side by side, and `OnticWeb.ProjectLive.Worktrees` loads both the worktree inventory (`:wt_inventory`) and status (`:wt_status`) in `start_async/3` so git never holds the page. Test config puts `Ontic.Worktrees.Status.Stub` in its place, which forks nothing and answers what a test set with `Ontic.TestEnv.put/2`. `parse/1` counts each changed path and reads ahead, behind and the upstream from the `##` line."
+  statement: "Only a single project's Worktrees tab reads the status of several worktrees, through the `Ontic.Worktrees.Status` behaviour: the real `read/1` runs `git status --porcelain=v1 --branch` with a 5 second limit and answers `:unknown` on a failure, `read_all/1` reads at most 8 side by side, and `OnticWeb.ProjectLive.Worktrees` loads both the worktree inventory (`:wt_inventory`) and status (`:wt_status`) in `start_async/3` so git never holds the page. Test config puts `Ontic.Worktrees.Status.Stub` in its place, which forks nothing and answers what a test set with `Ontic.TestEnv.put/2`. `parse/1` counts each changed path and reads ahead, behind and the upstream from the `##` line."
 - id: ontic.worktrees.branch_names
   priority: must
   statement: "`Ontic.Worktrees.ensure/3` refuses a branch name outside `valid_branch?/1` before any command runs: a letter or digit first, then letters, digits and `. _ / -`, at most 100 characters, with no `..`, `@{` or `//` and no `.lock`, `/` or `.` at the end. So no shell or git reads a name as more than a name. The git fallback's folder is the repo's folder name, a dash and the branch with each `/` as `-` (`folder/2`), so `feat/x` never nests a parent folder."
 - id: ontic.worktrees.existing_branch
   priority: must
   statement: "A branch that exists (a loose ref or a packed-refs line, read from disk) with no worktree is checked out as it is, by `wt new` or `git worktree add <path> <branch>` with no `-b`. A branch only `origin` has is checked out the same way, and git makes the local one. With `new: true`, `ensure/3` refuses a name whose folder another branch holds."
+- id: ontic.worktrees.start_branch
+  priority: must
+  statement: "Code that another machine pushed is found. Before a branch that is not here is made, origin is fetched and pruned for at most 10 seconds: always for the git fallback, and with `wt`, which looks at its default branch only, when a branch was named or a linked machine is in peers.json. A branch deleted there is gone here too. Without a linked machine and a name, `wt new` runs as before and nothing is added. A branch that origin has right after that fetch begins there (`wt new <branch> --from origin/<branch>`). `ensure_detailed/3` takes `:from`, the branch a new one begins at, on origin first and else here. A name that neither has makes nothing and says so. A worktree or a branch that is there already is never reset: when it lacks commits of the named branch, when that branch is gone, or when the fetch failed, `setup_log` says it, so the worker's first message does too."
 - id: ontic.worktrees.safe_remove
   priority: must
   statement: "`Ontic.Worktrees.remove/2` runs `wt rm <path>` in the repo's primary checkout, which keeps every file for 14 days. Without `wt` it runs `git worktree remove` and lets git refuse a tree with changes, answering git's last line in words. `force: true`, the owner's confirmed Remove and lose its changes, runs `git worktree remove --force`. It refuses the primary checkout and a worktree in which any session still live in the record runs (a thread's cwd or a worker's worktree), and never deletes the branch. `end_sessions: true`, the owner's End session and remove, first ends those sessions as ended_by_owner and waits up to 15 seconds for each. One that does not stop keeps its worktree. A worker whose worktree it removed gets `worktree_removed_at`."
@@ -135,6 +138,7 @@ decisions:
     - ontic.worktrees.status
     - ontic.worktrees.branch_names
     - ontic.worktrees.existing_branch
+    - ontic.worktrees.start_branch
     - ontic.worktrees.safe_remove
     - ontic.worktrees.thread_binding
     - ontic.worktrees.async_create
