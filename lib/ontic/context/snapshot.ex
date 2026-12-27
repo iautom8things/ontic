@@ -12,6 +12,7 @@ defmodule Ontic.Context.Snapshot do
   alias Ontic.{Agents, Domains, Helpers, Holds, People, Projects, Repo, Threads}
   alias Ontic.Context.{Checkpoint, Handoff, Since, TruthSet}
   alias Ontic.Holds.Hold
+  alias Ontic.Memory.StartList
   alias Ontic.Ontology.{Conflict, FactSource, Kind, Resolver, Source}
   alias Ontic.Pending.Item
   alias Ontic.Projects.Project
@@ -185,7 +186,90 @@ defmodule Ontic.Context.Snapshot do
   """
   @spec build_facts(Project.t() | nil, :work | :personal, DateTime.t(), map(), pos_integer()) ::
           map()
-  def build_facts(project, domain, now, prior \\ %{}, budget \\ @brief_tokens) do
+  def build_facts(project, domain, now, prior \\ %{}, budget \\ @brief_tokens, opts \\ []) do
+    in_order? = Keyword.get(opts, :start_list, StartList.on?() && :in_order) == :in_order
+
+    if in_order?,
+      do: in_order(project, domain, now, prior, min(budget, StartList.tokens())),
+      else: by_date(project, domain, now, prior, budget)
+  end
+
+  # The owner's words, then decisions, rules and traps, then notes
+  # (ontic.runtime.session.req.start_list).
+  defp in_order(project, domain, now, prior, budget) do
+    rows =
+      project
+      |> start_rows(domain, now)
+      |> Enum.reject(&(Resolver.activity?(&1.kind, &1.fact) or &1.status == :replaced))
+
+    names = if project, do: nil, else: project_names(rows)
+    {kept, total} = StartList.pick(rows, {:agent, domain}, tokens: budget, projects: names)
+
+    pins = for row <- kept, do: TruthSet.pin(row.fact, row.kind)
+    retained = for pin <- pins, prior[pin.ref] == pin.digest, into: MapSet.new(), do: pin.ref
+    shown = Enum.reject(kept, &MapSet.member?(retained, &1.ref))
+
+    %{
+      start_list: shown,
+      project_state: [],
+      people: [],
+      decisions: Enum.filter(shown, &(&1.kind == "decision")),
+      reference: Enum.reject(shown, &(&1.kind == "decision")),
+      all: shown,
+      total_count: total,
+      kept_count: length(kept),
+      pins: pins
+    }
+  end
+
+  # A project reads its own facts and the sentences kept for every project. A chat
+  # without one reads those sentences and what the owner said in any project.
+  defp start_rows(project, domain, now) do
+    base =
+      from(
+        [fact: f, subject: s, object: o] in Ontic.Tools.Visible.domain_facts(
+          visibility(domain, now, project)
+        ),
+        join: k in Kind,
+        on: k.key == s.kind_key and k.status == :approved,
+        where: is_nil(f.retired_at) and is_nil(s.retired_at) and is_nil(o.retired_at),
+        where: f.inserted_at <= ^now and f.status != :replaced
+      )
+
+    everywhere =
+      dynamic(
+        [fact: f],
+        is_nil(f.project_id) and
+          (f.predicate == "agreement" or
+             (f.predicate == "note" and
+                (f.review in [:confirmed, :corrected] or
+                   fragment("?->>'role'", f.qualifiers) in ["rule", "trap"])))
+      )
+
+    mine =
+      if project do
+        ids = Projects.node_ids(project)
+
+        dynamic(
+          [fact: f],
+          f.project_id == ^project.id or f.subject_id in ^ids or f.object_node_id in ^ids
+        )
+      else
+        dynamic(
+          [fact: f],
+          f.review in [:confirmed, :corrected] and f.predicate in ["agreement", "note"]
+        )
+      end
+
+    base |> where(^dynamic(^everywhere or ^mine)) |> line_rows()
+  end
+
+  defp project_names(rows) do
+    ids = for %{project_id: id} when is_binary(id) <- rows, uniq: true, do: id
+    Repo.all(from p in Project, where: p.id in ^ids, select: {p.id, p.name}) |> Map.new()
+  end
+
+  defp by_date(project, domain, now, prior, budget) do
     facts = fetch_facts(project, domain, now)
 
     project_node_id = project && project.node_id
@@ -242,6 +326,9 @@ defmodule Ontic.Context.Snapshot do
       pins: pins
     }
   end
+
+  @doc "The tokens a brief's facts may take."
+  def brief_tokens, do: @brief_tokens
 
   @doc "The token estimate of a line, at four bytes per token rounded up."
   @spec tokens(String.t()) :: non_neg_integer()
