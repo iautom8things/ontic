@@ -255,10 +255,9 @@ defmodule Ontic.Context.Snapshot do
     node_ids = Projects.node_ids(project)
 
     from(
-      [fact: f, subject: s, object: o] in Ontic.Tools.Visible.domain_facts(%{
-        visibility(domain, now)
-        | shared_project_id: Domains.shared_project_id(domain, project.id)
-      }),
+      [fact: f, subject: s, object: o] in Ontic.Tools.Visible.domain_facts(
+        visibility(domain, now, project)
+      ),
       join: k in Kind,
       on: k.key == s.kind_key and k.status == :approved,
       where:
@@ -1132,8 +1131,10 @@ defmodule Ontic.Context.Snapshot do
 
   ## Helpers
 
-  defp visibility(domain, now) do
+  @doc false
+  def visibility(domain, now, project \\ nil) do
     %Ontic.Tools.Context{
+      shared_project_id: project && Domains.shared_project_id(domain, project.id),
       session: nil,
       agent: nil,
       version: nil,

@@ -5,6 +5,7 @@ defmodule Ontic.Context.TruthSet do
   """
 
   alias Ontic.{Context, Domains, Repo}
+  alias Ontic.Context.Snapshot
   alias Ontic.Projects.Project
 
   def pin(fact, kind) do
@@ -116,9 +117,12 @@ defmodule Ontic.Context.TruthSet do
 
         project = Repo.get!(Project, session.project_id)
         {lines, pins} = Context.claims(project, domain, now, prior)
-        delivery = delivery(scope, pins, prior)
-        {_, versions} = delivery.snapshot
-        withdrawn = Map.keys(prior) -- Map.keys(versions)
+        out = Map.keys(prior) -- Enum.map(pins, & &1.ref)
+        {same, changed} = standing(out, project, domain, now, prior)
+        withdrawn = out -- Enum.map(same ++ changed, & &1.pin.ref)
+
+        delivery =
+          delivery(scope, pins ++ Enum.map(same ++ changed, & &1.pin), prior)
 
         changes =
           cond do
@@ -132,8 +136,15 @@ defmodule Ontic.Context.TruthSet do
               []
           end
 
-        additions = if delivery.sent == [], do: [], else: lines
-        block = if changes != [] or additions != [], do: Context.wrap([changes, additions])
+        additions = if Enum.all?(pins, &(prior[&1.ref] == &1.digest)), do: [], else: lines
+
+        corrections =
+          if changed != [], do: ["## Changed since you read them" | Enum.map(changed, & &1.text)]
+
+        block =
+          if changes != [] or additions != [] or changed != [],
+            do: Context.wrap([changes, corrections, additions])
+
         {%{prompt | context: block}, delivery}
 
       context == nil and is_binary(session.project_id) and session.harness == :codex and
@@ -150,6 +161,23 @@ defmodule Ontic.Context.TruthSet do
       true ->
         {prompt, nil}
     end
+  end
+
+  # Claims sent before that the brief left out this time. A claim that only
+  # lost its place to newer ones, or grew old, still stands: the same version
+  # needs no word, a changed one is sent again. Any other was withdrawn.
+  defp standing([], _project, _domain, _now, _prior), do: {[], []}
+
+  defp standing(refs, project, domain, now, prior) do
+    import Ecto.Query
+
+    from(
+      [fact: f] in Ontic.Tools.Visible.standing_facts(Snapshot.visibility(domain, now, project)),
+      where: f.ref in ^refs and f.status != :replaced
+    )
+    |> Snapshot.line_rows()
+    |> Enum.map(&%{pin: pin(&1.fact, &1.kind), text: Snapshot.format_fact_line(&1).text})
+    |> Enum.split_with(&(prior[&1.pin.ref] == &1.pin.digest))
   end
 
   defp delivery(scope, pins, prior) do
