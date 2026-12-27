@@ -69,15 +69,19 @@ function machine(dir, name, ports, other) {
   let ready
   const started = new Promise((resolve, reject) => {
     ready = resolve
-    child.once("exit", code => reject(Error(name + " ended with " + code + ", see " + name + ".log")))
+    child.once("exit", code => {
+      const gone = Error(name + " ended with " + code + ", see " + name + ".log")
+      reject(gone)
+      for (const answer of waiting.splice(0)) answer.reject(gone)
+    })
   })
   readline.createInterface({input: child.stdout}).on("line", line => {
     log.write(line + "\n")
     if (line === "READY") ready()
-    if (line.startsWith("ANSWER ")) waiting.shift()(JSON.parse(line.slice(7)))
+    if (line.startsWith("ANSWER ")) waiting.shift().resolve(JSON.parse(line.slice(7)))
   })
-  const ask = command => new Promise(resolve => {
-    waiting.push(resolve)
+  const ask = command => new Promise((resolve, reject) => {
+    waiting.push({resolve, reject})
     child.stdin.write(JSON.stringify(command) + "\n")
   })
   return {child, started, ask}
@@ -796,7 +800,10 @@ const checks = [
     await page.click("#nav-home")
     await page.locator("#home").waitFor()
     must(await page.locator("#nav-home [data-draft]").count() === 0, "Home's row says Draft")
-    await page.locator("#thread-row-chief-of-staff [data-draft]").waitFor()
+    // The list may hold more than it shows.
+    const row = page.locator("#thread-row-chief-of-staff")
+    if (!await row.count()) await page.locator("#rail-more").click()
+    await row.locator("[data-draft]").waitFor()
     // The browser would open a dropped file in the page's place.
     const kept = await page.evaluate(() => {
       const files = new DataTransfer()
@@ -1067,6 +1074,32 @@ const checks = [
     await line.plug()
     await wait(4000)
     must((await ask({holds: true})).holds[hold] === "pending", "The tap went through later, unseen")
+  }},
+  // Last, because the conversations it starts there join every sidebar.
+  {name: "messages reach every kind of lead on a linked machine and come back", async run({page, ask, other, open}) {
+    const title = "Checkout on narrow screens"
+    const to = {}
+    for (const [slug, kind, thread] of [["payments-api", "agent"], ["garden", "thread", "Garden lead"], ["triage", "agent"]]) {
+      const lead = await other({lead: slug, thread})
+      must(lead.kind === kind, "The lead of " + slug + " is not of the kind " + kind + " but " + lead.kind)
+      to[slug] = lead.to
+    }
+    to.chief = "chief-of-staff"
+    await open(title, {bare: true})
+    const heard = page.locator("[data-sender=peer]:has(summary [data-instance=buildbox])")
+    for (const [who, ref] of Object.entries(to)) {
+      const answer = "The " + who + " lead hears you."
+      const send = {to: "buildbox/" + ref, text: "Reply with: " + answer}
+      await ask({say: title, text: "!ontic messages_send " + JSON.stringify(send)})
+      await until(async () => (await heard.allTextContents()).some(text => text.includes(answer)),
+        "No answer from " + who, 30000)
+    }
+    must(await heard.count() === 4, "Four messages gave " + await heard.count() + " answers")
+    // One that reaches nobody comes back to its sender with the reason.
+    await ask({say: title, text: '!ontic messages_send {"to": "buildbox/nobody", "text": "Hello"}'})
+    const why = page.locator("#entries").getByText("No agent or session goes by nobody.")
+    await until(() => why.count(), "The sender does not hear that its message reached nobody", 30000)
+    await page.screenshot({path: path.join(proof, "messages-across.png")})
   }}
 ]
 

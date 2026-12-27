@@ -52,8 +52,11 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
     for {config, reason} <- [
           {"[", "valid peers.json"},
           {~s([{"name":"annex","ssh_target":"me@annex","allowed_domains":["work"],"enabled":false}]),
-           "disabled"},
-          {~s([{"name":"annex","ssh_target":""}]), "invalid entry"}
+           "connection to annex is switched off, so the message was not sent"},
+          {~s([{"name":"annex","ssh_target":"me@annex","allowed_domains":["work"],"enabled":false},{"name":"annex","ssh_target":"me@annex","allowed_domains":["work"]}]),
+           "connection to annex is switched off"},
+          {~s([{"name":"annex","ssh_target":"","allowed_domains":["work"]}]),
+           "The entry for annex in this machine's peers.json needs an ssh_target, so the message was not sent"}
         ] do
       File.write!(peers, config)
       File.chmod!(peers, 0o600)
