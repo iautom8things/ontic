@@ -7,33 +7,30 @@ defmodule OnticWeb.Rail do
   (`OnticWeb.MachineStrip`) stay above the list.
 
   Each thread row is #thread-row-<slug> (ontic.web.threads.req.thread_lists).
-  Under All a thread's live helpers follow its row, and in the Inbox they
-  count on it (`roll_up/3`): indented, each #thread-row-<helper
-  id> with the parent's mark at 24 px and its own presence ring, so a
-  helper the owner's agent asked for shows where they look, and leaves with
-  its session (ontic.web.shell.req.helper_rows). Each helper row draws its
+  Rows stand as trees (`OnticWeb.RailTree`, ontic.web.shell.req.rail_trees):
+  a thread under the one that opened it, on this machine or another. A tree
+  starts folded, with a chevron and a green count of what works below it
+  (`tree_buttons/1`), and `branch/1` draws what is unfolded, two indents at
+  most. A thread's live helpers stand there too, each #thread-row-<helper
+  id> with the parent's mark at 24 px and its own presence ring, and leave with
+  their session (ontic.web.shell.req.helper_rows). Each helper row draws its
   harness's mark, and the live members of one council fold into one
   council row (#thread-row-council-<id>) that names its topic and draws
-  each member's harness mark. A PM's project threads that are not off
-  follow its row the same way (`project_thread_rows/1`), each
-  #thread-row-<thread id> with the PM's mark at 24 px, its presence ring,
-  its harness's mark and its waiting count; an off one shows under All, and
-  in the inbox only while it is open, so its row still lights. With an unread
-  reply it stands as a row of its own.
+  each member's harness mark.
   Inside a thread, #nav-home and the thread rows patch, since ThreadLive
   serves every thread from one socket; on any other page they navigate.
 
   The sections come in attention order (ontic.web.shell.req.attention_flow):
-  Needs you, unread replies last, then Running in a native `<details>` that
-  starts folded and the browser keeps, then Recent. Chats and workers share
-  them. The Inbox
+  Needs you, which lifts what waits, is stuck or has an unread reply out of
+  any depth and names the row it came from, then Recent, by when the owner
+  last wrote. Chats and workers share them. The Inbox
   leaves out what `Ontic.Agents.Presence.recency/2` calls old
   (ontic.web.shell.req.inbox), and `put_away/1` keeps that and the settled
   and snoozed threads behind counted folds (ontic.web.shell.req.put_away). The open thread's row
   keeps the section and the place it had when the owner opened it
   (`put_anchor/1`) until they open another, and shows no unread dot. Keep
   threads in place (`mode` "fixed", off by default,
-  ontic.web.shell.req.keep_in_place) draws every row in one list instead,
+  ontic.web.shell.req.keep_in_place) draws the rest in one list instead,
   newest made first, and holds each under the day it had when they last
   moved. `OnticWeb.RailDays` puts the rows of All under their days and
   the tail behind Show more (ontic.web.shell.req.rail_days).
@@ -65,7 +62,8 @@ defmodule OnticWeb.Rail do
 
   Thread groups (ontic.web.shell.req.thread_groups) gather related rows
   under one heading, #thread-group-<id>, drawn by `group_tree/1` here and
-  on /threads. The rail reads the groups (`Ontic.ThreadGroups.index/0`)
+  on /threads. It holds rows on top alone, never one under another.
+  The rail reads the groups (`Ontic.ThreadGroups.index/0`)
   into its own assigns when it mounts and again with each refresh, never
   into the page's, and groups the rows after the focus and the fold, so a
   group whose rows the focus hides shows nothing. A group sits in the
@@ -77,8 +75,8 @@ defmodule OnticWeb.Rail do
   `Ontic.ThreadGroups`.
 
   The owner's other machines show here too (ontic.web.shell.req.federated_views),
-  from their last snapshots: each live agent there joins Needs you or
-  Running after this machine's rows, #peer-thread-<instance>--<slug>, with
+  from their last snapshots: each thread there joins the same trees and
+  sections, #peer-thread-<instance>--<slug>, with
   its stored mark and presence ring and the machine's `<.instance_tag>`,
   and each project their workers run in follows the pinned projects,
   #peer-project-<instance>--<slug>, opening its read-only page. The Shell
@@ -126,6 +124,7 @@ defmodule OnticWeb.Rail do
     RailDays,
     MachineStrip,
     QuickAct,
+    RailTree,
     RailTriage,
     ShellCache,
     ShellComponents
@@ -268,7 +267,7 @@ defmodule OnticWeb.Rail do
 
   @impl Phoenix.LiveComponent
   def update(%{focus: focus}, socket),
-    do: {:ok, socket |> assign(:focus, focus) |> put_peer_activity() |> seed_usage_rings()}
+    do: {:ok, socket |> assign(:focus, focus) |> seed_usage_rings()}
 
   def update(%{mode: mode}, socket), do: {:ok, assign(socket, :mode, RailModeCookie.mode(mode))}
 
@@ -284,8 +283,7 @@ defmodule OnticWeb.Rail do
 
     {:ok,
      socket
-     |> update(:machine, &MachineStrip.keep(&1, socket.assigns.peers))
-     |> put_peer_activity()}
+     |> update(:machine, &MachineStrip.keep(&1, socket.assigns.peers))}
   end
 
   def update(%{projects: children}, socket) do
@@ -308,12 +306,10 @@ defmodule OnticWeb.Rail do
      |> put_thread_groups()
      |> put_counts(true)
      |> refresh_tucked()
-     |> put_anchor()
-     |> put_held()}
+     |> put_anchor()}
   end
 
   def update(assigns, socket) do
-    moved? = Map.get(socket.assigns, :nav_active, :none) != assigns.nav_active
     preload = if connected?(socket), do: Shell.take_rail_preload(), else: %{}
 
     {:ok,
@@ -337,6 +333,8 @@ defmodule OnticWeb.Rail do
      |> assign_new(:spaces_at, fn -> nil end)
      |> assign_new(:settled, fn -> nil end)
      |> assign_new(:folds, &MapSet.new/0)
+     |> assign_new(:unfolded, &MapSet.new/0)
+     |> assign_new(:tree_epoch, &tree_epoch/0)
      |> assign_new(:view, fn -> :inbox end)
      |> assign_new(:machine, fn -> nil end)
      |> assign_new(:load, &HostLoad.current/0)
@@ -353,72 +351,11 @@ defmodule OnticWeb.Rail do
      |> assign_new(:places, fn -> places(connected?(socket), preload) end)
      |> put_counts(false, preload)
      |> put_anchor()
-     |> then(&if(moved?, do: assign(&1, held: %{}, peer_activity: %{}), else: &1))
-     |> put_held()
      |> then(fn s ->
        if Map.has_key?(s.assigns, :usage_seeded?),
          do: s,
          else: s |> assign(:usage_seeded?, true) |> seed_usage_rings()
      end)}
-  end
-
-  # When each row was last active as they arrived on this page, which files
-  # it under its day while Keep threads in place is on: a row an agent
-  # wakes moves to Today when they next open a thread, never under the
-  # pointer (ontic.web.shell.req.keep_in_place).
-  defp put_held(socket) do
-    socket
-    |> assign(:held, hold_activity(socket.assigns.threads, socket.assigns.held))
-    |> put_peer_activity()
-  end
-
-  @doc "Keeps the first activity time this page saw for each thread."
-  def hold_activity(threads, held) do
-    now =
-      for {key, _label} <- Shell.groups(),
-          row <- Map.get(threads, key, []),
-          r <- [row | row[:threads] || []],
-          into: %{},
-          do: {r.slug, r[:last_active_at]}
-
-    Map.merge(now, held)
-  end
-
-  defp put_peer_activity(%{assigns: %{rows?: true, thread_groups: index} = assigns} = socket) do
-    open = open_thread(assigns.nav_active)
-
-    members =
-      index.remote
-      |> peer_members(assigns.peer_agents, assigns.peers)
-      |> Enum.filter(&shown_member?(&1, assigns.focus, open))
-
-    activity = hold_peer_activity(members, assigns.peer_agents, assigns.peer_activity)
-    assign(socket, :peer_activity, activity)
-  end
-
-  defp put_peer_activity(socket), do: socket
-
-  @doc """
-  Keeps the first activity time this page saw for each of the other machines'
-  threads and for each group of them, nil for a group with nothing running.
-  """
-  def hold_peer_activity(members, agents, held) do
-    now = DateTime.utc_now()
-
-    seen =
-      for %{last_active_at: %DateTime{} = at} = a <- agents, into: %{}, do: {"peer:" <> a.key, at}
-
-    held = Map.merge(seen, held)
-
-    members
-    |> Enum.group_by(& &1.group_id)
-    |> Enum.reduce(held, fn {id, rows}, activity ->
-      Map.put_new_lazy(activity, id, fn -> peer_activity_at(rows, now) end)
-    end)
-  end
-
-  defp peer_activity_at(rows, now) do
-    if Enum.any?(rows, &(&1[:offline] != true and &1.presence not in [:off, :idle])), do: now
   end
 
   # The open thread's anchor: the section its row stood in when the owner
@@ -428,6 +365,7 @@ defmodule OnticWeb.Rail do
   # next read of the rows.
   defp put_anchor(socket) do
     %{anchor: anchor, seen: seen, threads: threads, nav_active: active} = socket.assigns
+    agents = socket.assigns[:peer_agents] || []
     open = open_thread(active)
 
     case anchor do
@@ -436,7 +374,7 @@ defmodule OnticWeb.Rail do
 
       _other ->
         seen = if anchor, do: MapSet.put(seen, anchor.slug), else: seen
-        assign(socket, anchor: anchor(threads, open), seen: seen)
+        assign(socket, anchor: anchor(threads, open) || peer_anchor(agents, open), seen: seen)
     end
   end
 
@@ -450,6 +388,15 @@ defmodule OnticWeb.Rail do
       end
     end)
   end
+
+  defp peer_anchor(agents, "peer:" <> key = open) do
+    with %{} = agent <- Enum.find(agents, &(&1.key == key)) do
+      row = peer_row(agent)
+      %{slug: open, section: peer_section(row), at: row.last_active_at, unread?: row.unread?}
+    end
+  end
+
+  defp peer_anchor(_agents, _open), do: nil
 
   @impl Phoenix.LiveComponent
   def handle_event("toggle_settings", _params, socket),
@@ -483,6 +430,12 @@ defmodule OnticWeb.Rail do
 
   def handle_event("toggle_fold", %{"fold" => fold}, socket),
     do: {:noreply, toggle_fold(socket, fold)}
+
+  def handle_event(event, params, socket) when event in ~w(toggle_tree open_trees),
+    do: {:noreply, tree_event(event, params, socket)}
+
+  def handle_event("dismiss_all", params, socket),
+    do: {:noreply, RailTriage.dismiss_all(params, socket)}
 
   def handle_event("set_view", %{"view" => view}, socket),
     do: {:noreply, assign(socket, :view, view(view))}
@@ -743,9 +696,8 @@ defmodule OnticWeb.Rail do
       for {key, rows} <- threads,
           key != "settled",
           row <- rows,
-          slug <- [row.slug | Enum.map(row[:threads] || [], & &1.slug)],
           into: MapSet.new(),
-          do: slug
+          do: row.slug
 
     open = kept_rows(threads)
     settled = Enum.reject(settled, &(&1.slug in listed))
@@ -920,12 +872,13 @@ defmodule OnticWeb.Rail do
         view: assigns.view,
         machine: picked,
         index: index,
-        members: members_shown,
-        peers: peers,
+        members: held_peers(members_shown, assigns, open),
+        peers: held_peers(peers, assigns, open),
+        known: if(assigns.rows?, do: known(assigns.threads, assigns.peer_agents), else: %{}),
+        focus: assigns.focus,
+        home: home_place(assigns.threads),
         open: open,
-        all?: assigns.more?,
-        at: row_time(assigns.mode, assigns.held),
-        peer_activity: assigns.peer_activity
+        all?: assigns.more?
       )
 
     places =
@@ -937,7 +890,7 @@ defmodule OnticWeb.Rail do
     assigns =
       assign(assigns,
         list: list,
-        home: home(assigns, open),
+        home: home(assigns, list.home),
         machines: machines,
         picked: picked,
         ring_machine: ring_machine,
@@ -1142,6 +1095,7 @@ defmodule OnticWeb.Rail do
            edge fades out instead of being cut mid-glyph. Each gradient runs
            from its edge: clear there, opaque past the fade. The paddings
            match them, so rows at rest sit clear of both fades. --%>
+      <.tree_folds id="rail-trees" unfolded={@unfolded} epoch={@tree_epoch} target={@myself} />
       <.row_menus id="rail-menus" rows={ctx_rows()}>
         <nav
           id="rail-scroll"
@@ -1158,42 +1112,31 @@ defmodule OnticWeb.Rail do
               active={@nav_active == :home}
               size={32}
             />
+            <.tree_buttons row={@home} dom="nav-home" unfolded={@unfolded} target={@myself} />
             <QuickAct.row_count row={@home} dom="nav-home" />
           </div>
-          <.helper_rows
+          <.branch
             :if={@home}
-            helpers={@home.helpers}
+            row={@home}
+            dom="nav-home"
             link={&thread_row_link(@nav_active, &1)}
             open={open_thread(@nav_active)}
+            target={@myself}
+            menu
+            unfolded={@unfolded}
           />
 
           <section :if={@list.needs} id="rail-needs-you" aria-label={@list.needs.label}>
             <h2 class={group_heading_class()}>{@list.needs.label}</h2>
+            <.needs_elsewhere machines={@list.needs.elsewhere} prefix="rail" target={@myself} />
             <.section_rows
               entries={@list.needs.entries}
               nav_active={@nav_active}
               target={@myself}
               rename={@rename}
               here={@here}
+              unfolded={@unfolded}
             />
-          </section>
-
-          <%!-- What works stays out of the way: Running starts folded. --%>
-          <section :if={@list.working} id="rail-working" aria-label={@list.working.label}>
-            <.fold_section
-              id="rail-working"
-              label={@list.working.label}
-              count={@list.working.count}
-              remember="ontic:running"
-            >
-              <.section_rows
-                entries={@list.working.entries}
-                nav_active={@nav_active}
-                target={@myself}
-                rename={@rename}
-                here={@here}
-              />
-            </.fold_section>
           </section>
 
           <div :if={@list.days != [] or @list.more > 0} id={"rail-" <> @list.key}>
@@ -1205,6 +1148,7 @@ defmodule OnticWeb.Rail do
                 target={@myself}
                 rename={@rename}
                 here={@here}
+                unfolded={@unfolded}
               />
             </section>
             <.show_more id="rail-more" more={@list.more} all?={@more?} target={@myself} />
@@ -1230,6 +1174,7 @@ defmodule OnticWeb.Rail do
             rename={@rename}
             size={32}
             menu
+            unfolded={@unfolded}
           />
 
           <section
@@ -1245,6 +1190,7 @@ defmodule OnticWeb.Rail do
               target={@myself}
               rename={@rename}
               here={@here}
+              unfolded={@unfolded}
             />
           </section>
 
@@ -1356,18 +1302,24 @@ defmodule OnticWeb.Rail do
             this.pushEventTo(this.el, "prefetch_thread", {slug})
           },
           updated() {
-            for (const row of this.el.querySelectorAll("a[id^=thread-row-], a[id^=peer-thread-], #nav-home, #threads-home")) {
-              if (!row.hasAttribute("data-thread-row")) row.setAttribute("data-thread-row", "")
+            for (const row of this.el.querySelectorAll("a[id^=thread-row-], a[id^=peer-thread-], #nav-home, #threads-home, a[data-project-row]")) {
+              const project = row.hasAttribute("data-project-row")
+              if (!project && !row.hasAttribute("data-thread-row")) row.setAttribute("data-thread-row", "")
               let slug = "chief-of-staff"
               if (row.id.startsWith("thread-row-")) slug = row.id.slice("thread-row-".length)
               if (row.id.startsWith("peer-thread-")) slug = "peer:" + row.id.slice("peer-thread-".length)
-              let draft = false
-              if (!row.hasAttribute("aria-current")) {
+              // A folded row speaks for the drafts below it, but not for the open thread's.
+              const fold = row.parentElement?.querySelector(":scope > .o-row-fold")
+              const open = this.el.querySelector("a[data-thread-row][aria-current]")?.id
+              const slugs = JSON.parse(fold?.dataset.below || "[]").filter(slug =>
+                open !== "thread-row-" + slug && open !== "peer-thread-" + slug.replace(/^peer:/, ""))
+              if (!project && !row.hasAttribute("aria-current")) slugs.push(slug)
+              const draft = slugs.some(slug => {
                 try {
                   const saved = JSON.parse(localStorage.getItem("ontic:draft:" + slug))
-                  draft = typeof saved?.text === "string" && saved.text.trim() !== ""
-                } catch (_) {}
-              }
+                  return typeof saved?.text === "string" && saved.text.trim() !== ""
+                } catch (_) { return false }
+              })
               const mark = row.querySelector("[data-draft]")
               if (!draft) {
                 mark?.remove()
@@ -1380,8 +1332,9 @@ defmodule OnticWeb.Rail do
                 const title = row.id.startsWith("peer-thread-") && row.querySelector("[data-name]")
                 if (title) title.append(label)
                 else {
-                  // Before the count, whose button lies right over it.
-                  const count = row.querySelector(":scope > [id$='-count']")
+                  // Before the counts, whose buttons lie right over them.
+                  const count = row.querySelector(":scope > [id$='-count']") ||
+                    row.querySelector(":scope > [data-delegated]")
                   row.insertBefore(label, count || row.querySelector(":scope > [data-harness-slot]"))
                 }
               }
@@ -1433,29 +1386,21 @@ defmodule OnticWeb.Rail do
   attr :label, :string, required: true
   attr :count, :integer, default: nil
 
-  attr :remember, :string,
-    default: nil,
-    doc: "starts folded, and this browser keeps that it was opened under this key"
-
   slot :inner_block, required: true
 
   @doc """
   A section whose heading folds it: its name keeps every heading's left edge,
   and the count stays in sight while it is folded. The browser keeps the fold:
-  LiveView leaves its open attribute alone. One that starts folded still shows
-  the open thread's row (`.o-fold-current` in app.css). The rail and /threads
-  draw Running with it.
+  LiveView leaves its open attribute alone. `MachineStrip.folded/1` keeps its own with the
+  hook here.
   """
   def fold_section(assigns) do
     ~H"""
     <details
       id={@id <> "-fold"}
-      open={is_nil(@remember)}
+      open
       phx-mounted={JS.ignore_attributes(["open"])}
-      phx-hook={@remember && "OnticWeb.Rail.Fold"}
-      data-remember={@remember}
-      data-starts={@remember && "folded"}
-      class={["group/section", @remember && "o-fold-current"]}
+      class="group/section"
     >
       <summary class="mt-3.5 mb-1 flex min-h-6 max-desk:min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 rounded-md pr-1 pl-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
         <span class="min-w-0 truncate text-meta leading-meta font-semibold text-graphite">
@@ -1499,12 +1444,13 @@ defmodule OnticWeb.Rail do
   attr :rename, :map, default: nil
   attr :size, :integer, default: 40
   attr :menu, :boolean, default: false
+  attr :unfolded, :any, default: nil
 
   @doc """
   What is not in the list now, on two folded lines
   (ontic.web.shell.req.put_away): Snoozed, whose rows say when they come back,
-  and Older & settled, which holds the settled threads, the quiet ones the
-  inbox let go, idle workers and workers stuck for too long. Each line counts
+  and Older & settled, which holds the settled threads and the quiet ones
+  the inbox let go. Each line counts
   its rows, leaves at zero, and draws no row while it is folded, not even the
   open thread's. Under All the older rows stand in the list, so the second line
   reads Settled. The rail and /threads draw it.
@@ -1567,6 +1513,7 @@ defmodule OnticWeb.Rail do
               rename={@rename}
               size={@size}
               menu={@menu}
+              unfolded={@unfolded}
             />
           <% end %>
           <.thread_block
@@ -1622,6 +1569,114 @@ defmodule OnticWeb.Rail do
   def here_tag(%{online: [here, _other | _]}), do: here.name
   def here_tag(_machines), do: nil
 
+  @doc """
+  Handles what the tree sends, on a socket that keeps `unfolded`, the keys of the
+  rows whose branch shows: a tap on one (`toggle_tree`) and the ones this browser
+  kept (`open_trees`), as the rail and /threads do.
+  """
+  @spec tree_event(String.t(), map(), Phoenix.LiveView.Socket.t()) ::
+          Phoenix.LiveView.Socket.t()
+  def tree_event("toggle_tree", %{"key" => key}, socket) when is_binary(key) do
+    update(socket, :unfolded, fn keys ->
+      if key in keys, do: MapSet.delete(keys, key), else: MapSet.put(keys, key)
+    end)
+  end
+
+  def tree_event("open_trees", %{"keys" => keys}, socket) when is_list(keys) do
+    kept = keys |> Enum.filter(&is_binary/1) |> Enum.take(200)
+    update(socket, :unfolded, &MapSet.union(&1, MapSet.new(kept)))
+  end
+
+  def tree_event(_event, _params, socket), do: socket
+
+  @doc "What `tree_folds/1` knows one mount by."
+  @spec tree_epoch() :: String.t()
+  def tree_epoch, do: Ecto.UUID.generate()
+
+  attr :id, :string, required: true
+  attr :unfolded, :any, required: true
+  attr :epoch, :string, required: true, doc: "made once per mount, `tree_epoch/0`"
+  attr :target, :any, default: nil
+
+  @doc """
+  Keeps in this browser which branches are unfolded, one key per row
+  (ontic.web.shell.req.rail_tree). The server draws no folded row, so the page
+  tells it when it mounts, and keeps each change from then on. A new `epoch` says that the
+  server mounted again, with every tree folded, so the page tells it once more.
+  """
+  def tree_folds(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      hidden
+      phx-hook=".Trees"
+      data-trees-target={@target}
+      data-unfolded={Jason.encode!(Enum.sort(@unfolded))}
+      data-epoch={@epoch}
+    >
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Trees">
+      const PREFIX = "ontic:tree:"
+      export default {
+        mounted() { this.tell() },
+        tell() {
+          const keys = []
+          try {
+            for (let i = 0; i < localStorage.length; i++) {
+              const name = localStorage.key(i)
+              if (name.startsWith(PREFIX)) keys.push(name.slice(PREFIX.length))
+            }
+          } catch (_) {}
+          this.epoch = this.el.dataset.epoch
+          this.kept = new Set(this.shown())
+          if (keys.length > 0) {
+            if (this.el.dataset.treesTarget) this.pushEventTo(this.el, "open_trees", {keys})
+            else this.pushEvent("open_trees", {keys})
+          }
+        },
+        shown() { return JSON.parse(this.el.dataset.unfolded) },
+        updated() {
+          if (this.el.dataset.epoch !== this.epoch) return this.tell()
+          const now = new Set(this.shown())
+          try {
+            for (const key of now) if (!this.kept.has(key)) localStorage.setItem(PREFIX + key, "1")
+            for (const key of this.kept) if (!now.has(key)) localStorage.removeItem(PREFIX + key)
+          } catch (_) {}
+          this.kept = now
+        },
+      }
+    </script>
+    """
+  end
+
+  attr :machines, :list, required: true, doc: "{name, how many need them} on the other machines"
+  attr :prefix, :string, required: true
+  attr :target, :any, default: nil
+
+  @doc """
+  What needs the owner on the machines a filter hides, one line each: a tap shows
+  that machine instead.
+  """
+  def needs_elsewhere(assigns) do
+    ~H"""
+    <.button
+      :for={{name, count} <- @machines}
+      id={MachineStrip.dom_id(@prefix <> "-needs", :pick, name)}
+      type="button"
+      intent={:tertiary}
+      size="xs"
+      class="mt-1"
+      phx-click="pick_machine"
+      phx-value-name={name}
+      phx-target={@target}
+    >
+      <span class="text-turn-ink">
+        {count} more {if(count == 1, do: "needs", else: "need")} you on {name}
+      </span>
+    </.button>
+    """
+  end
+
   attr :id, :string, required: true
   attr :machine, :string, required: true, doc: "the picked machine's name"
   attr :target, :any, default: nil
@@ -1649,7 +1704,9 @@ defmodule OnticWeb.Rail do
   @doc "Whether `list/2` drew nothing, the open thread of another machine aside."
   @spec list_empty?(map()) :: boolean()
   def list_empty?(list),
-    do: list.needs == nil and list.working == nil and list.days == [] and list.more == 0
+    do:
+      list.needs == nil and list.days == [] and list.more == 0 and
+        (list[:home][:under] || []) == []
 
   @doc """
   A fold of workers on one compact line (ontic.web.shell.req.thread_groups):
@@ -1738,6 +1795,8 @@ defmodule OnticWeb.Rail do
   attr :rename, :map, default: nil
   attr :here, :string, default: nil
 
+  attr :unfolded, :any, required: true
+
   # One section's entries, each a thread group or a thread's rows.
   defp section_rows(assigns) do
     ~H"""
@@ -1751,6 +1810,7 @@ defmodule OnticWeb.Rail do
         here={@here}
         size={32}
         menu
+        unfolded={@unfolded}
       />
     <% end %>
     """
@@ -1765,7 +1825,76 @@ defmodule OnticWeb.Rail do
   attr :size, :integer, default: 40
   attr :menu, :boolean, default: false
 
-  @doc "One of `list/2`'s entries: a thread group, or a thread's rows."
+  attr :unfolded, :any, default: nil
+
+  @doc "One of `list/2`'s entries: a thread group, the ones one failure stopped, or a thread's rows."
+  def entry(%{entry: {:failures, failures}} = assigns) do
+    id = "failures-" <> String.replace(failures.why, ~r/[^a-z]+/, "-")
+    key = "failures:" <> failures.why
+    push = if assigns.target, do: [target: assigns.target], else: []
+
+    assigns =
+      assign(assigns,
+        id: id,
+        why: failures.why,
+        rows: failures.rows,
+        open?: unfolded?(assigns.unfolded, key),
+        # Folded it still draws the row that is the open thread's or stands above it.
+        drawn:
+          if(unfolded?(assigns.unfolded, key),
+            do: failures.rows,
+            else: Enum.filter(failures.rows, &RailTree.holds?(&1, assigns.open))
+          ),
+        fold: JS.push("toggle_tree", [value: %{key: key}] ++ push),
+        dismiss:
+          JS.push(
+            "dismiss_all",
+            [value: %{rows: Enum.map(failures.rows, &RailTriage.ask/1)}] ++ push
+          )
+      )
+
+    ~H"""
+    <div id={@id} data-failures={length(@rows)}>
+      <div class="flex min-h-(--o-row) items-center gap-1.5 pr-0.5 pl-1 max-desk:min-h-(--o-hit)">
+        <.icon_button
+          id={@id <> "-toggle"}
+          icon={if(@open?, do: "hero-chevron-down-mini", else: "hero-chevron-right-mini")}
+          label={if(@open?, do: "Fold the stuck ones", else: "Show the stuck ones")}
+          size="xs"
+          aria-expanded={to_string(@open?)}
+          aria-controls={@id <> "-rows"}
+          phx-click={@fold}
+        />
+        <span class="min-w-0 flex-1 line-clamp-2 text-meta leading-meta font-semibold text-stuck-ink">
+          {length(@rows)} stuck, {@why}
+        </span>
+        <.button
+          id={@id <> "-dismiss"}
+          type="button"
+          intent={:tertiary}
+          size="xs"
+          phx-click={@dismiss}
+        >
+          Dismiss all
+        </.button>
+      </div>
+      <div :if={@drawn != []} id={@id <> "-rows"}>
+        <.thread_block
+          :for={row <- @drawn}
+          row={row}
+          link={@link}
+          open={@open}
+          target={@target}
+          here={@here}
+          size={@size}
+          menu={@menu}
+          unfolded={@unfolded}
+        />
+      </div>
+    </div>
+    """
+  end
+
   def entry(%{entry: {:group, group}} = assigns) do
     assigns = assign(assigns, :group, group)
 
@@ -1779,6 +1908,7 @@ defmodule OnticWeb.Rail do
       here={@here}
       size={@size}
       menu={@menu}
+      unfolded={@unfolded}
     />
     """
   end
@@ -1795,6 +1925,7 @@ defmodule OnticWeb.Rail do
       here={@here}
       size={@size}
       menu={@menu}
+      unfolded={@unfolded}
     />
     """
   end
@@ -1879,18 +2010,12 @@ defmodule OnticWeb.Rail do
   # `list/2` puts them in place when Keep threads in place is on.
   defp sections(assigns, open) do
     %{threads: threads, groups: groups, anchor: anchor, seen: seen} = assigns
-    anchor = if assigns.mode != "fixed" && anchor && anchor.slug == open, do: anchor
+    anchor = if anchor && anchor.slug == open, do: anchor
 
     rows =
       for {key, _label} <- groups, row <- Map.get(threads, key, []) do
         if anchor && row.slug == anchor.slug,
-          do:
-            {anchor.section,
-             Map.merge(row, %{
-               last_active_at: anchor.at,
-               unread?: anchor.unread?,
-               was_unread?: anchor.unread?
-             })},
+          do: {anchor.section, held(row, anchor)},
           else: {key, seen(row, seen)}
       end
 
@@ -1904,6 +2029,25 @@ defmodule OnticWeb.Rail do
     end
   end
 
+  defp held(row, anchor) do
+    Map.merge(row, %{
+      last_active_at: anchor.at,
+      unread?: anchor.unread?,
+      was_unread?: anchor.unread?
+    })
+  end
+
+  # Another machine's rows, the open one where it stood when the owner opened it.
+  defp held_peers(peers, %{anchor: %{slug: slug} = anchor}, slug) do
+    for row <- peers do
+      if row.slug == slug,
+        do: row |> held(anchor) |> Map.merge(%{section: anchor.section, unread?: false}),
+        else: row
+    end
+  end
+
+  defp held_peers(peers, _assigns, open), do: Enum.map(peers, &clear_open_unread(&1, open))
+
   # Clears unread state on the currently open thread immediately on arrival so
   # its row height settles at once rather than collapsing 10 px under the
   # pointer when moving to the next thread.
@@ -1911,21 +2055,7 @@ defmodule OnticWeb.Rail do
   def clear_open_unread(row, nil), do: row
 
   def clear_open_unread(row, open) do
-    row = if row.slug == open, do: Map.put(row, :unread?, false), else: row
-
-    case row[:threads] do
-      [_ | _] = nested ->
-        %{
-          row
-          | threads:
-              Enum.map(nested, fn t ->
-                if t.slug == open, do: Map.put(t, :unread?, false), else: t
-              end)
-        }
-
-      _ ->
-        row
-    end
+    if row.slug == open, do: Map.put(row, :unread?, false), else: row
   end
 
   @typedoc "One drawn section: the entries of this machine and of the others."
@@ -1938,38 +2068,42 @@ defmodule OnticWeb.Rail do
 
   @doc """
   The threads as the rail and /threads draw them (ontic.web.shell.req.inbox):
-  `needs` and `working`, each a section or nil, then `days` with how many
-  rows `more` holds back, then `aside`, what `put_away/1` folds. `sections`
-  are {key, rows} in `Shell.groups/0`'s order, after the domain focus, workers
-  among them.
+  `needs`, a section or nil, then `days` with how many rows `more` holds back,
+  then `aside`, what `put_away/1` folds. `sections` are {key, rows} in
+  `Shell.groups/0`'s order, after the domain focus, workers among them.
 
-  The inbox (`view`, the default) keeps what `OnticWeb.RailDays.by_recency/2`
-  keeps, with the quiet rows under one Recent heading, and puts the rest and
-  every idle worker in `aside`. `view: :all` keeps every row, the quiet ones
-  by day (`OnticWeb.RailDays.split/2`). A thread with a reply the owner has not
-  read stands in Needs you, after what is stuck or waits.
+  Every row of every machine goes into one tree (`OnticWeb.RailTree`,
+  ontic.web.shell.req.rail_tree), and the list holds the ones on top, each with
+  its `branch`: the rows `shown` under it, the idle ones behind `more` and the
+  ended ones in `finished`. What waits, is stuck or has a reply they have not
+  read stands in Needs you at any depth, and says `from` whom. The rest stands
+  under Recent, pinned first, then by when the owner last wrote there, so no
+  agent's turn moves a row.
 
-  With `mode: "fixed"` (ontic.web.shell.req.keep_in_place) `needs` and
-  `working` are nil and every row stands under its day in the order its thread
-  was made. `key` names the days' box: quiet, or threads while they are in
-  place.
+  The inbox (`view`, the default) puts the rows `OnticWeb.RailDays.by_recency/2`
+  calls older in `aside`. `view: :all` keeps every row, by day
+  (`OnticWeb.RailDays.split/2`), and the ended ones of each branch.
 
-  Under a picked machine `elsewhere` holds the open thread's row when it runs on
-  another one, so no section holds or counts it.
+  With `mode: "fixed"` (ontic.web.shell.req.keep_in_place) the rest stands in the
+  order each thread was made. `key` names the days' box: quiet, or threads while
+  they are in place.
+
+  Under a picked machine `needs.elsewhere` counts what needs them on the other
+  ones, and `elsewhere` holds the open thread's row when it runs on another one,
+  so no section holds or counts it.
 
   Options: `mode`, `view`, `machine` (keeps the rows of one machine), `index`
   (the thread groups), `members` (their rows on other machines), `peers` (other
-  machines' open threads, `peer_rows/4`, which
-  `OnticWeb.Live.Shell.with_peers/2` puts among the rows), `open`, `all?` and
-  `at`, as `OnticWeb.RailDays.split/2` takes them, and `peer_activity` (the
-  other machines' activity times held on this page).
+  machines' open threads, `peer_rows/4`), `known` (`known/2`), `focus`, `home`
+  (the chief of staff's row, whose branch comes back as `home`), `open` and
+  `all?`, as `OnticWeb.RailDays.split/2` takes them.
   """
   @spec list([{String.t(), [map()]}], keyword()) :: %{
           key: String.t(),
+          home: map() | nil,
           needs: section() | nil,
           days: [RailDays.day()],
           more: non_neg_integer(),
-          working: section() | nil,
           aside: [entry()],
           elsewhere: [entry()]
         }
@@ -1979,206 +2113,277 @@ defmodule OnticWeb.Rail do
     open = opts[:open]
     now = opts[:now] || DateTime.utc_now()
     key = if fixed?, do: "threads", else: "quiet"
-    place = if fixed?, do: fn _presence -> "threads" end, else: &group_section/1
+    peers = (opts[:peers] || []) ++ (opts[:members] || [])
 
-    {{sections, members, peers}, elsewhere} =
-      on_machine({sections, opts[:members] || [], opts[:peers] || []}, opts[:machine], open)
+    {chief, placed} =
+      [{"home", List.wrap(opts[:home])} | sections]
+      |> placed(peers, opts[:focus])
+      |> Enum.split_with(&(&1.section == "home"))
 
-    sections = sections |> Shell.with_peers(peers) |> list_threads(inbox?)
+    opts = Keyword.put(opts, :home, List.first(chief))
 
-    {index, members, lone} = without_lone(opts[:index], sections, members, open)
+    {rows, away} =
+      placed
+      |> Enum.split_with(&(opts[:machine] == nil or machine(&1) == opts[:machine]))
 
-    sections =
-      if fixed?,
-        do: [{"threads", sections |> Enum.flat_map(&elem(&1, 1)) |> Shell.in_place()}],
-        else: sections |> unread_first() |> quiet_groups(index.by_slug)
+    {home, trees} = tree(rows, opts)
+    {needs, rest} = trees |> Enum.map(&arrange(&1, now, open)) |> Enum.split_with(&needs?/1)
 
-    {^key, quiet} = List.keyfind(sections, key, 0)
+    needs =
+      needs
+      |> Enum.map(&Map.merge(&1, %{needs?: true, from: &1.above && &1.above.label}))
+      |> then(&Shell.order("needs-you", &1))
+      |> Enum.sort_by(&need/1)
+
+    rest = if fixed?, do: Shell.in_place(rest), else: rest
+    tops = [{"needs-you", needs}, {key, rest}]
+
+    index = groups_drawn(opts[:index], tops)
+    shown = grouped(tops, index)
+    {kept, aside} = put_aside(shown[key], inbox?, open, now)
 
     {_shown, older} =
       if inbox?,
-        do: {quiet, []},
-        else: Presence.fold(quiet, Enum.find_value(quiet, &(holds?(&1, open) && &1.slug)))
-
-    members = if fixed?, do: Enum.map(members, &say_working/1), else: members
-    lone = if fixed?, do: Enum.map(lone, &say_working/1), else: lone
-    {sections, index} = with_members(sections, index, members, place)
-    sections = with_lone(sections, lone, if(fixed?, do: place, else: &row_section/1))
-
-    {shown, aside} = sections |> grouped(index, open, place) |> put_aside(inbox?, open, now)
-
-    at = opts[:at] || (& &1[:last_active_at])
-
-    day_time =
-      if fixed?, do: peer_day_time(shown[key], opts[:peer_activity] || %{}, at, now), else: at
+        do: {rest, []},
+        else: Presence.fold(rest, Enum.find_value(rest, &(RailTree.holds?(&1, open) && &1.slug)))
 
     {days, more} =
-      RailDays.split(shown[key],
+      RailDays.split(kept,
         open: open,
         all?: opts[:all?],
         older: MapSet.new(older, & &1.slug),
-        at: day_time,
         now: now,
         recent?: inbox? and not fixed?
       )
 
-    rolled = &roll_up_entries(&1, opts[:view], open)
-    running = if inbox?, do: :running, else: :all
-
     %{
       key: key,
-      needs: "needs-you" |> section(shown, fixed?) |> rolled.(),
-      days: Enum.map(days, rolled),
+      home: home && arrange(home, now, open),
+      needs: needs_section(shown["needs-you"], away, open),
+      days: sorted_times(days),
       more: more,
-      working: "working" |> section(shown, fixed?) |> roll_up_entries(running, open),
-      aside: rolled.(%{entries: aside}).entries,
-      elsewhere: rolled.(%{entries: elsewhere}).entries
+      aside: aside,
+      elsewhere: for(row <- away, RailTree.holds?(row, open), do: {:row, row})
     }
   end
 
-  defp roll_up_entries(nil, _view, _open), do: nil
+  # A row on top says the time it is sorted by, so the times run down the list.
+  defp sorted_times(days) do
+    time = fn row -> Map.put(row, :shown_at, row[:owner_last_wrote_at] || row[:created_at]) end
 
-  defp roll_up_entries(%{entries: entries} = section, view, open) do
-    entries =
-      Enum.map(entries, fn
-        {:row, row} ->
-          {:row, roll_up(row, view, open)}
+    for day <- days do
+      entries =
+        Enum.map(day.entries, fn
+          {:row, row} -> {:row, time.(row)}
+          {:group, group} -> {:group, %{group | members: Enum.map(group.members, time)}}
+        end)
 
-        {:group, group} ->
-          {:group, %{group | members: Enum.map(group.members, &roll_up(&1, view, open))}}
-      end)
-
-    %{section | entries: entries}
+      %{day | entries: entries}
+    end
   end
 
   @doc """
-  A row whose live helpers count on it (`helper_count`) instead of drawing
-  under it, so the inbox never moves as they come and go
-  (ontic.web.shell.req.helper_rows). The open helper keeps its row. Running
-  starts folded, so there (`:running`) every helper counts and keeps its row for
-  whoever opens it. Under `:all` they only draw.
+  What works below each thread, by the slug of its row, for a page that lists threads and
+  draws no tree. `groups` are `Shell.threads/0`'s and `peers` `peer_rows/4`'s.
   """
-  @spec roll_up(map(), :inbox | :running | :all, String.t() | nil) :: map()
-  def roll_up(row, :all, _open), do: row
-
-  def roll_up(row, view, open) do
-    helpers = row[:helpers] || []
-    {shown, rolled} = Enum.split_with(helpers, &(&1.slug == open))
-    shown = if view == :running, do: helpers, else: shown
-
-    row =
-      if rolled == [],
-        do: row,
-        else: Map.merge(row, %{helpers: shown, helper_count: length(rolled)})
-
-    case row do
-      %{threads: threads} -> %{row | threads: Enum.map(threads, &roll_up(&1, view, open))}
-      _alone -> row
-    end
+  @spec active_below(%{String.t() => [map()]}, [map()], DomainFocus.focus()) ::
+          %{String.t() => RailTree.active()}
+  def active_below(groups, peers, focus) do
+    here = for {key, rows} <- groups, rows = Enum.filter(rows, & &1[:place]), do: {key, rows}
+    trees = here |> placed(peers, focus) |> RailTree.build()
+    for row <- RailTree.rows(trees), into: %{}, do: {row.slug, row.active}
   end
 
-  # Under a machine picked in the strip, only its rows. The open thread's row
-  # comes apart when it runs on another one, drawn as before. Its page says its state.
-  defp on_machine(lists, nil, _open), do: {lists, []}
+  # Every row with its key in the tree, the section its presence gives it and, under no
+  # focus, no domain: then rows of two domains may nest.
+  defp placed(sections, peers, focus) do
+    here = for {key, rows} <- sections, row <- rows, do: Map.put(row, :section, key)
+    there = Enum.map(peers, &Map.put_new(&1, :section, peer_section(&1)))
 
-  defp on_machine({sections, members, peers}, name, open) do
-    here? = name == instance_name()
-    {members, away} = Enum.split_with(members, &(&1.instance == name))
-    {peers, others} = Enum.split_with(peers, &(&1.instance == name))
+    leads =
+      for %{project_slug: slug, place: %{key: key, lead?: true}} when is_binary(slug) <- here,
+          do: {slug, key}
 
-    away =
-      if here?,
-        do: away ++ others,
-        else:
-          Enum.flat_map(sections, fn {_key, rows} -> Enum.flat_map(rows, &alone/1) end) ++
-            away ++ others
+    leads = Map.new(leads)
 
-    elsewhere = for row <- away, holds?(row, open), do: {:row, row}
-    sections = if here?, do: sections, else: for({key, _rows} <- sections, do: {key, []})
-    {{sections, members, peers}, elsewhere}
-  end
+    starters =
+      for row <- here, key <- row[:away_workers] || [], into: %{}, do: {key, row.place.key}
 
-  defp alone(row), do: [Map.delete(row, :threads) | row[:threads] || []]
+    rows_there = MapSet.new(there, &(&1[:place] || %{})[:key])
 
-  # A group with one row in the list draws as that row, in the section the
-  # row has on its own: a heading over one thread only takes a line.
-  defp without_lone(index, sections, members, open) do
-    drawn =
-      for({_key, rows} <- sections, row <- rows, slug <- drawn_slugs(row, open), do: slug)
-      |> Enum.flat_map(&List.wrap(index.by_slug[&1]))
-      |> Enum.concat(Enum.map(members, & &1.group_id))
-      |> Enum.frequencies()
+    for row <- here ++ there do
+      place = row[:place] || %{key: "slug:" <> row.slug}
 
-    lone? = &(Map.get(drawn, &1, 0) < 2)
-    {lone, members} = Enum.split_with(members, &lone?.(&1.group_id))
-    {%{index | by_slug: Map.reject(index.by_slug, fn {_, id} -> lone?.(id) end)}, members, lone}
-  end
+      # A worker started from here on another machine, which does not know by whom.
+      place =
+        if starter = starters[place.key],
+          do: Map.update(place, :up, [starter], &[starter | &1]),
+          else: place
 
-  defp drawn_slugs(row, open) do
-    [row.slug | for(t <- row[:threads] || [], t.presence != :off or t.slug == open, do: t.slug)]
-  end
+      # Its own machine may have no lead with a row, while this one has.
+      place =
+        if row[:instance] && row[:project_slug],
+          do: Map.update(place, :leads, [], &(&1 ++ List.wrap(leads[row.project_slug]))),
+          else: place
 
-  defp with_lone(sections, lone, place) do
-    for {key, rows} <- sections,
-        do: {key, rows ++ Enum.filter(lone, &(place.(&1.presence) == key))}
-  end
+      unseen = Enum.count(row[:away_workers] || [], &(&1 not in rows_there))
 
-  defp row_section(:working), do: "working"
-  defp row_section(presence), do: group_section(presence)
+      row =
+        row |> Map.merge(place) |> Map.merge(%{say_working?: true, unseen_workers: unseen})
 
-  # All keeps a PM's ended threads too. The inbox leaves them to All.
-  defp list_threads(sections, true), do: sections
-
-  defp list_threads(sections, false) do
-    for {key, rows} <- sections do
-      {key,
-       Enum.map(rows, fn
-         %{threads: threads} = row ->
-           %{row | threads: Enum.map(threads, &Map.put(&1, :listed?, true))}
-
-         row ->
-           row
-       end)}
-    end
-  end
-
-  # A reply the owner has not read needs them, after what is stuck or waits.
-  defp unread_first(sections) do
-    {unread, _read} =
-      sections
-      |> List.keyfind("quiet", 0, {"quiet", []})
-      |> elem(1)
-      |> Enum.split_with(&unread?/1)
-
-    slugs = MapSet.new(unread, & &1.slug)
-
-    for {key, rows} <- sections do
-      case key do
-        "needs-you" -> {key, rows ++ unread}
-        "quiet" -> {key, Enum.reject(rows, &(&1.slug in slugs))}
-        _working -> {key, rows}
+      # What agents write to each other is no reply to the owner.
+      row = if row[:theirs?] == false, do: Map.put(row, :unread?, false), else: row
+      # Another machine counts what works and what was done in every domain it may show, so
+      # under a focus neither number shows.
+      cond do
+        focus in [nil, :all] -> Map.put(row, :domain, nil)
+        row[:instance] -> Map.drop(row, [:done, :descendants])
+        true -> row
       end
     end
   end
 
-  # The open row's dot is gone, so its anchor says whether it had one.
-  defp unread?(row) do
-    row[:unread?] == true or row[:was_unread?] == true or
-      Enum.any?(row[:threads] || [], &(&1[:unread?] == true and &1.presence != :off))
+  # A question on a machine out of reach still waits.
+  defp peer_section(%{was: was}), do: group_section(was)
+  defp peer_section(row), do: group_section(row.presence)
+
+  defp machine(row), do: row[:instance] || instance_name()
+
+  defp tree(rows, opts) do
+    chief = opts[:home]
+
+    trees =
+      rows
+      |> Enum.sort_by(& &1.slug)
+      |> Enum.sort_by(&RailDays.written_at/1, {:desc, DateTime})
+      |> Enum.sort_by(&(&1[:pinned?] != true))
+      |> then(&(List.wrap(chief) ++ &1))
+      |> RailTree.build(
+        known: opts[:known] || %{},
+        lifted: &(needs?(&1) or &1[:pinned?] == true)
+      )
+
+    {home, trees} = Enum.split_with(trees, &(chief != nil and &1.key == chief.key))
+    {List.first(home), trees}
   end
 
-  defp put_aside(shown, false, _open, _now), do: {shown, []}
+  # A reply they have not read needs them, also while the thread works on, unless only agents
+  # write there.
+  defp needs?(row), do: row[:section] == "needs-you" or unread?(row)
 
-  defp put_aside(shown, true, open, now) do
-    {kept, aside} =
-      Enum.map_reduce(shown, [], fn {key, entries}, aside ->
-        split = RailDays.by_recency(entries, open: open, now: now)
-        {idle, inbox} = Enum.split_with(split.inbox, &idle_worker?(&1, open))
-        {{key, inbox}, aside ++ split.stale_stuck ++ split.older ++ idle}
+  defp unread?(row) do
+    (row[:unread?] == true or row[:was_unread?] == true) and row[:theirs?] != false
+  end
+
+  # What waits first, then what is stuck, then the replies.
+  defp need(%{presence: :waiting}), do: 0
+  defp need(%{was: :waiting}), do: 0
+  defp need(row), do: if(row.presence == :stuck or row[:was] == :stuck, do: 1, else: 2)
+
+  # What a branch draws once it is unfolded: what lives, then the idle ones, of which the
+  # ones past the fifth stay behind one line, then a line that counts the ended ones. A
+  # session ends by itself, so one the owner wrote in lately is not ended yet.
+  defp arrange(row, now, open) do
+    under = Enum.map(row.under, &arrange(&1, now, open))
+    {live, rest} = Enum.split_with(under, &live?(&1, open))
+    {ended, idle} = Enum.split_with(rest, &ended?(&1, now))
+    more = Enum.drop(idle, @max_idle_nested)
+    behind = MapSet.new(more ++ ended, & &1.key)
+
+    Map.merge(row, %{
+      under: under,
+      branch: %{
+        shown: Enum.reject(live ++ idle, &(&1.key in behind)),
+        more: more,
+        finished: ended
+      }
+    })
+  end
+
+  defp ended?(row, now) do
+    since = DateTime.add(now, -Presence.inbox_window_hours(), :hour)
+    wrote = row[:owner_last_wrote_at]
+
+    row.presence == :off and row[:instance] == nil and
+      (wrote == nil or DateTime.compare(wrote, since) == :lt)
+  end
+
+  defp live?(row, open) do
+    row.presence in [:working, :waiting, :stuck] or RailTree.holds?(row, open) or
+      row[:unread?] == true or (row[:guard_count] || 0) > 0 or RailTree.active_count(row) > 0 or
+      row.branch.shown != []
+  end
+
+  # Under a picked machine a question on another one still counts.
+  defp needs_section(entries, away, open) do
+    elsewhere =
+      for(row <- away, needs?(row), row.slug != open, do: machine(row))
+      |> Enum.frequencies()
+      |> Enum.sort()
+
+    if entries != [] or elsewhere != [] do
+      %{
+        key: "needs-you",
+        label: "Needs you",
+        count: length(entries),
+        entries: same_failures(entries),
+        elsewhere: elsewhere
+      }
+    end
+  end
+
+  # Three or more that stopped for one reason stand as one entry, where the first of them
+  # stood, with one button to dismiss them all.
+  defp same_failures(entries) do
+    why = fn
+      {:row, %{presence: :stuck, why: why}} when is_binary(why) -> why
+      _other -> nil
+    end
+
+    many =
+      entries |> Enum.group_by(why) |> Map.delete(nil) |> Map.filter(&(length(elem(&1, 1)) > 2))
+
+    {entries, _done} =
+      Enum.flat_map_reduce(entries, MapSet.new(), fn entry, done ->
+        reason = why.(entry)
+
+        cond do
+          not is_map_key(many, reason) ->
+            {[entry], done}
+
+          reason in done ->
+            {[], done}
+
+          true ->
+            {[{:failures, %{why: reason, rows: rows_of(many[reason])}}], MapSet.put(done, reason)}
+        end
       end)
 
-    {stuck, rest} = Enum.split_with(aside, &match?({:row, %{presence: :stuck}}, &1))
-    {Map.new(kept), newest_first(stuck) ++ newest_first(rest)}
+    entries
+  end
+
+  defp rows_of(entries), do: for({:row, row} <- entries, do: row)
+
+  # A group's members on other machines carry its id, and a group holds rows on top alone.
+  # A group with one row in the list draws as that row, in the section the row has on its
+  # own: a heading over one thread only takes a line.
+  defp groups_drawn(index, tops) do
+    rows = for {_key, rows} <- tops, row <- rows, do: row
+
+    by_slug =
+      Map.merge(index.by_slug, for(%{group_id: id} = row <- rows, into: %{}, do: {row.slug, id}))
+
+    many =
+      rows |> Enum.map(&by_slug[&1.slug]) |> Enum.frequencies() |> Map.filter(&(elem(&1, 1) > 1))
+
+    %{index | by_slug: Map.filter(by_slug, &is_map_key(many, elem(&1, 1)))}
+  end
+
+  defp put_aside(entries, false, _open, _now), do: {entries, []}
+
+  defp put_aside(entries, true, open, now) do
+    %{inbox: kept, older: older} = RailDays.by_recency(entries, open: open, now: now)
+    {kept, newest_first(older)}
   end
 
   defp newest_first(entries) do
@@ -2190,73 +2395,6 @@ defmodule OnticWeb.Rail do
       end,
       {:desc, DateTime}
     )
-  end
-
-  # A worker between turns has reported to whoever started it. One that ran when
-  # its machine went out of reach has not.
-  defp idle_worker?({:row, %{was: was}}, _open) when was in [:working, :waiting, :stuck],
-    do: false
-
-  defp idle_worker?({:row, %{ref: ref, presence: presence} = row}, open),
-    do:
-      is_binary(ref) and presence in [:idle, :off] and (row[:count] || 0) == 0 and
-        not holds?(row, open)
-
-  defp idle_worker?(_group, _open), do: false
-
-  defp peer_day_time(entries, held, at, now) do
-    times =
-      for {:group, %{id: id, members: members}} <- entries,
-          Enum.all?(members, & &1[:instance]),
-          time = Map.get_lazy(held, id, fn -> peer_activity_at(members, now) end),
-          row <- members,
-          into: %{},
-          do: {row.slug, time}
-
-    fn row -> held[row.slug] || at.(row) || times[row.slug] end
-  end
-
-  defp section(_key, _shown, true), do: nil
-
-  defp section(key, shown, false) do
-    entries = Map.get(shown, key, [])
-    {^key, label} = List.keyfind(Shell.groups(), key, 0)
-    if entries != [], do: %{key: key, label: label, count: length(entries), entries: entries}
-  end
-
-  # When a row was active, for its day: as they arrived while rows keep their
-  # place, else now.
-  @doc "Uses the activity time held at page arrival when threads keep their place."
-  def row_time("fixed", held), do: &Map.get(held, &1.slug, &1[:last_active_at])
-  def row_time("flow", _held), do: & &1[:last_active_at]
-
-  defp say_working(row), do: Map.put(row, :say_working?, true)
-
-  @doc """
-  Sections, {key, rows}, with each grouped row (`by_slug` holds its slug)
-  moved from Working into Quiet's attention order
-  (`OnticWeb.Live.Shell.order/2`), so a member starting a turn never takes
-  its group down into Working. With none to move the sections come back
-  as they were. The rail and /threads read it.
-  """
-  @spec quiet_groups([{String.t(), [map()]}], %{String.t() => String.t()}) ::
-          [{String.t(), [map()]}]
-  def quiet_groups(sections, by_slug) do
-    working = for {"working", rows} <- sections, row <- rows, do: row
-
-    case Enum.split_with(working, &Map.has_key?(by_slug, &1.slug)) do
-      {[], _kept} ->
-        sections
-
-      {moved, kept} ->
-        for {key, rows} <- sections do
-          case key do
-            "working" -> {key, kept}
-            "quiet" -> {key, Shell.order(key, rows ++ moved)}
-            _other -> {key, rows}
-          end
-        end
-    end
   end
 
   # A thread the owner opened since the rows were read is no longer unread.
@@ -2371,8 +2509,8 @@ defmodule OnticWeb.Rail do
 
   @doc """
   One thread's rows, the rail's and /threads' alike: its `<.thread_row>` with
-  its one-click actions (`OnticWeb.RailTriage`), its live helpers
-  (`helper_rows/1`) and its project threads (`project_thread_rows/1`). `link`
+  its one-click actions (`OnticWeb.RailTriage`) and what stands under it
+  (`branch/1`) once its key is in `unfolded`. `link`
   takes a path and gives the row's link; `open` is the open thread's slug, which
   lights its row. `here` names this machine on a row that runs or needs the
   owner; a row at rest stays one line and wears no name.
@@ -2384,6 +2522,40 @@ defmodule OnticWeb.Rail do
   attr :here, :string, default: nil
   attr :menu, :boolean, default: false, doc: "whether the list opens a row's menu"
   attr :size, :integer, default: 40, doc: "the row's mark size, 32 in the desk rail"
+  attr :unfolded, :any, default: nil, doc: "the keys of the rows whose branch shows"
+
+  def thread_block(%{row: %{project_row?: true}} = assigns) do
+    assigns = assign(assigns, :dom, "tree-" <> String.replace(assigns.row.slug, ":", "-"))
+
+    ~H"""
+    <div class="o-triage-row">
+      <.nav_row navigate={@row.path} id={@dom} size="compact" data-project-row>
+        <span
+          class={[
+            "grid shrink-0 place-items-center",
+            if(@size == 32, do: "w-(--o-av-32)", else: "w-(--o-av-40)")
+          ]}
+          aria-hidden="true"
+        >
+          <Glyphs.kind_glyph kind={:project} class="size-3.5" />
+        </span>
+        <span class="min-w-0 flex-1 truncate text-body-sm leading-meta" data-name>{@row.label}</span>
+        <ShellComponents.active_slot row={@row} />
+        <.harness_slot />
+      </.nav_row>
+      <.tree_buttons row={@row} dom={@dom} unfolded={@unfolded} target={@target} />
+    </div>
+    <.branch
+      row={@row}
+      dom={@dom}
+      link={@link}
+      open={@open}
+      target={@target}
+      menu={@menu}
+      unfolded={@unfolded}
+    />
+    """
+  end
 
   def thread_block(assigns) do
     row = assigns.row
@@ -2406,16 +2578,18 @@ defmodule OnticWeb.Rail do
         offline={@row[:offline] || false}
         size={@size}
       />
+      <.tree_buttons row={@row} dom={@dom} unfolded={@unfolded} target={@target} />
       <QuickAct.row_count row={@row} dom={@dom} />
       <RailTriage.actions row={@row} dom={@dom} target={@target} menu={@menu} />
     </div>
-    <.helper_rows helpers={@row[:helpers] || []} link={@link} open={@open} />
-    <.project_thread_rows
-      threads={@row[:threads] || []}
+    <.branch
+      row={@row}
+      dom={@dom}
       link={@link}
       open={@open}
       target={@target}
       menu={@menu}
+      unfolded={@unfolded}
     />
     """
   end
@@ -2425,35 +2599,25 @@ defmodule OnticWeb.Rail do
 
   @doc """
   Each section's rows with thread groups gathered (ontic.web.shell.req.thread_groups):
-  `sections` are {key, rows} in rail order (Needs you, Quiet, Working),
-  after the focus and the fold. A row in a group joins it, and the group
+  `sections` are {key, rows} in rail order (Needs you, then the rest). A row in a group joins it, and the group
   stands where its first row stood, in that row's section, as
   `{:group, %{id, name, collapsed, members}}` with its rows in the order
-  they stood; every other row stays `{:row, row}`. A grouped project
-  thread leaves its PM's row and joins its group in the section `place`
-  gives its presence (`group_section/1`: Needs you, else Quiet, so a group
-  never sits in Working); an off one shows under All or while it is open, as
-  under its PM.
+  they stood; every other row stays `{:row, row}`. A group holds the rows on
+  top alone: what stands under one of them in the tree stays there.
   """
   @spec grouped(
           [{String.t(), [map()]}],
-          ThreadGroups.index(),
-          String.t() | nil,
-          (Presence.t() -> String.t())
+          ThreadGroups.index()
         ) :: %{String.t() => [entry()]}
-  def grouped(sections, index, open, place \\ &group_section/1)
-
-  def grouped(sections, %{groups: []}, _open, _place),
+  def grouped(sections, %{groups: []}),
     do: Map.new(sections, fn {key, rows} -> {key, Enum.map(rows, &{:row, &1})} end)
 
-  def grouped(sections, %{groups: groups, by_slug: by_slug}, open, place) do
+  def grouped(sections, %{groups: groups, by_slug: by_slug}) do
     keys = Enum.map(sections, &elem(&1, 0))
 
     placed =
       sections
-      |> Enum.flat_map(fn {key, rows} ->
-        Enum.flat_map(rows, &lift(&1, key, by_slug, open, place))
-      end)
+      |> Enum.flat_map(fn {key, rows} -> Enum.map(rows, &{key, &1}) end)
       |> Enum.with_index(fn {key, row}, pos ->
         %{key: key, row: row, at: {Enum.find_index(keys, &(&1 == key)), pos}}
       end)
@@ -2476,28 +2640,8 @@ defmodule OnticWeb.Rail do
     end
   end
 
-  # A row with its grouped project threads lifted out, each to the
-  # section `place` gives its own presence.
-  defp lift(row, key, by_slug, open, place) do
-    {lifted, kept} =
-      Enum.split_with(row[:threads] || [], &Map.has_key?(by_slug, &1.slug))
-
-    row = if lifted == [], do: row, else: %{row | threads: kept}
-
-    [{key, row}] ++
-      for thread <- lifted,
-          thread.presence != :off or thread[:listed?] or thread.slug == open,
-          do: {place.(thread.presence), thread}
-  end
-
-  @doc """
-  The section a grouped row stands in: Needs you while it is stuck or
-  waits on the owner, else Quiet. A member starting a turn never moves its
-  group down into Working.
-  """
-  @spec group_section(Presence.t()) :: String.t()
-  def group_section(presence) when presence in [:stuck, :waiting], do: "needs-you"
-  def group_section(_presence), do: "quiet"
+  defp group_section(presence) when presence in [:stuck, :waiting], do: "needs-you"
+  defp group_section(_presence), do: "quiet"
 
   # A group stands where its most urgent row stood; its other rows go with it.
   defp entry(place, nil, _group), do: {:row, place.row}
@@ -2529,6 +2673,7 @@ defmodule OnticWeb.Rail do
   attr :here, :string, default: nil
   attr :menu, :boolean, default: false
   attr :size, :integer, default: 40, doc: "its rows' mark size, 32 in the desk rail"
+  attr :unfolded, :any, default: nil
 
   def group_tree(assigns) do
     %{group: group, open: open} = assigns
@@ -2662,6 +2807,7 @@ defmodule OnticWeb.Rail do
             here={@here}
             size={@size}
             menu={@menu}
+            unfolded={@unfolded}
           />
         </div>
         <div :if={@folded != []} class="o-group-member before:h-5!">
@@ -2680,6 +2826,7 @@ defmodule OnticWeb.Rail do
               here={@here}
               size={@size}
               menu={@menu}
+              unfolded={@unfolded}
             />
           </.worker_fold>
         </div>
@@ -2703,12 +2850,10 @@ defmodule OnticWeb.Rail do
   end
 
   defp waiting_rows(rows) do
-    for row <- Enum.flat_map(rows, &[&1 | &1[:threads] || []]), (row[:count] || 0) > 0, do: row
+    for row <- rows, (row[:count] || 0) > 0, do: row
   end
 
-  # A row's waiting count with its project threads'.
-  defp waiting(row),
-    do: (row[:count] || 0) + Enum.sum(Enum.map(row[:threads] || [], &(&1[:count] || 0)))
+  defp waiting(row), do: row[:count] || 0
 
   @doc """
   The rows of the thread groups' members on other machines
@@ -2727,19 +2872,21 @@ defmodule OnticWeb.Rail do
   def peer_members(remote, agents, peers) do
     by_key = Map.new(agents, &{{&1.instance, &1.peer_key}, &1})
     by_name = Map.new(peers, &{&1.name, &1})
+    places = peer_places(agents)
 
     for member <- remote,
         peer = by_name[member.peer],
-        row = member_row(member, by_key[{member.peer, member.peer_key}], peer),
+        row = member_row(member, by_key[{member.peer, member.peer_key}], peer, places),
         do: row
   end
 
-  defp member_row(member, nil, peer) do
+  defp member_row(member, nil, peer, _places) do
     if Remote.down?(peer) do
       {slug, label} = key_parts(member.peer_key)
 
       offline(%{
-        key: Remote.key(peer.name, slug),
+        # A chat's key holds no slug, so its own key tells it from the others.
+        key: Remote.key(peer.name, slug || member.peer_key),
         instance: peer.name,
         label: label,
         ref: nil,
@@ -2754,39 +2901,23 @@ defmodule OnticWeb.Rail do
     end
   end
 
-  defp member_row(member, agent, peer) do
-    row = %{
-      key: agent.key,
-      instance: agent.instance,
-      label: agent.label,
-      ref: agent.ref,
-      mark: agent.mark || :unknown,
-      harness: agent.harness,
-      domain: agent.domain,
-      path: agent.path,
-      heard_at: agent[:heard_at],
-      group_id: member.group_id
-    }
-
-    if Remote.down?(peer),
-      do: offline(row),
-      else:
-        Map.merge(row, %{
-          slug: "peer:" <> agent.key,
-          id: "peer-thread-" <> agent.key,
-          presence: agent.presence,
-          sub: Presence.word(agent.presence),
-          count: agent.waiting
-        })
+  defp member_row(member, agent, peer, places) do
+    row = agent |> peer_row(places) |> Map.merge(%{group_id: member.group_id, project: nil})
+    if Remote.down?(peer), do: offline(row), else: row
   end
 
+  # `was` keeps what it did when it was last heard: a question there still waits.
   defp offline(row) do
-    Map.merge(row, %{
+    row
+    |> Map.put(:was, row[:presence] || :off)
+    |> Map.merge(%{
       slug: "peer:" <> row.key,
       id: "peer-thread-" <> row.key,
       presence: :off,
-      sub: nil,
+      sub: Presence.word(:off),
       count: 0,
+      descendants: nil,
+      unread?: false,
       offline: true
     })
   end
@@ -2802,54 +2933,94 @@ defmodule OnticWeb.Rail do
     do: Remote.shown?(row, focus) or row.slug == open
 
   @doc """
-  Sections with the groups' members on other machines added, each to the
-  section `place` gives its presence (`group_section/1`), and the index
-  that groups them by slug.
-  """
-  @spec with_members(
-          [{String.t(), [map()]}],
-          ThreadGroups.index(),
-          [map()],
-          (Presence.t() -> String.t())
-        ) :: {[{String.t(), [map()]}], ThreadGroups.index()}
-  def with_members(sections, index, members, place \\ &group_section/1)
-  def with_members(sections, index, [], _place), do: {sections, index}
-
-  def with_members(sections, index, members, place) do
-    sections =
-      for {key, rows} <- sections,
-          do: {key, rows ++ Enum.filter(members, &(place.(&1.presence) == key))}
-
-    {sections,
-     %{index | by_slug: Map.merge(index.by_slug, Map.new(members, &{&1.slug, &1.group_id}))}}
-  end
-
-  @doc """
   The open threads of the owner's other machines that no thread group holds, as
   rows like this machine's (ontic.web.shell.req.federated_views):
   #peer-thread-<instance>--<slug>, with that machine's tag, opening the live
   thread there. What was archived, settled or snoozed there is not in the
   snapshot, and a worker that ended is no open thread. A machine out of reach
   keeps its rows, off and with when it was last heard: its last snapshot says
-  what ran then, not what runs now. Under a
+  what ran then, not what runs now. One that waited or was stuck then stays in
+  Needs you. Under a
   domain focus a thread of the other domain shows only while it needs the
   owner or is `open`.
   `list/2` puts them in place.
   """
   @spec peer_rows([map()], [map()], DomainFocus.focus(), String.t() | nil) :: [map()]
   def peer_rows(agents, members, focus, open \\ nil) do
-    grouped = MapSet.new(members, & &1.key)
+    grouped = MapSet.new(members, & &1.slug)
+    places = peer_places(agents)
 
     for agent <- agents,
         agent[:open] == true,
-        not MapSet.member?(grouped, agent.key),
+        not MapSet.member?(grouped, "peer:" <> agent.key),
         Remote.shown?(agent, focus) or open == "peer:" <> agent.key,
-        row = peer_row(agent),
-        do: if(agent[:down] == true, do: offline(Map.put(row, :was, row.presence)), else: row)
+        row = peer_row(agent, places),
+        do: if(agent[:down] == true, do: offline(row), else: row)
   end
 
-  defp peer_row(agent) do
+  @doc """
+  Where every conversation stands that has no row in the list, by its key in the
+  tree, so the way up goes through it (`OnticWeb.RailTree.build/2`): `threads` are
+  `Shell.threads/0`'s before the focus, `agents` the other machines'.
+  """
+  @spec known(%{String.t() => [map()]}, [map()]) :: %{String.t() => map()}
+  def known(threads, agents) do
+    here = for {_key, rows} <- threads, %{place: place} <- rows, into: %{}, do: {place.key, place}
+    for {_slug, place} <- peer_places(agents), into: here, do: {place.key, place}
+  end
+
+  # Where each agent of another machine stands (`Ontic.Fleet.Remote.agents/1`), by its key.
+  # An older Ontic says nothing of it, and there each stands on its own.
+  defp peer_places(agents) do
+    by_slug = Map.new(agents, &{{&1.instance, &1.slug}, peer_key(&1)})
+
+    leads =
+      for %{lead?: true, project_slug: slug} = agent when is_binary(slug) <- agents,
+          into: %{},
+          do: {{agent.instance, slug}, peer_key(agent)}
+
+    for agent <- agents, into: %{} do
+      agents? = agent[:started_by] == :agent
+      slug = agent[:project_slug]
+
+      {agent.key,
+       %{
+         key: peer_key(agent),
+         up:
+           Enum.filter(
+             [
+               from_here(away(agent[:opener])),
+               by_slug[{agent.instance, agent[:parent_slug]}]
+             ],
+             & &1
+           ),
+         moved_to: from_here(agent[:moved_to]),
+         lead?: leads[{agent.instance, slug}] == peer_key(agent),
+         by_agent?: agents?,
+         leads: List.wrap(leads[{agent.instance, slug}]),
+         home:
+           if(agents? and slug != nil,
+             do:
+               Shell.project_row(agent[:project], slug, Remote.project_path(agent.instance, slug))
+           )
+       }}
+    end
+  end
+
+  defp peer_key(%{peer_key: key, instance: name}) when is_binary(key), do: name <> ":" <> key
+  defp peer_key(agent), do: agent.instance <> ":slug:" <> agent.slug
+
+  # Its own machine names its opener by `parent_slug`. This is one on a third or this one.
+  defp away(opener),
+    do: if(is_binary(opener) and opener =~ ~r/\A[^:]+:(chat|thread|worker):/, do: opener)
+
+  # A key that names this machine is one of this machine's.
+  defp from_here(nil), do: nil
+  defp from_here(key), do: String.replace_prefix(key, instance_name() <> ":", "")
+
+  defp peer_row(agent, places \\ %{}) do
     label = agent[:label] || agent.name
+    presence = agent[:own_presence] || agent.presence
 
     %{
       key: agent.key,
@@ -2858,10 +3029,10 @@ defmodule OnticWeb.Rail do
       instance: agent.instance,
       label: label,
       ref: agent[:ref],
-      sub: Presence.word(agent.presence),
+      sub: Presence.word(presence),
       path: Remote.thread_path(agent.instance, agent.slug),
       mark: agent.mark || :unknown,
-      presence: agent.presence,
+      presence: presence,
       harness: agent.harness,
       count: agent[:waiting] || 0,
       domain: agent.domain,
@@ -2871,7 +3042,16 @@ defmodule OnticWeb.Rail do
       last_active_at: agent[:last_active_at],
       created_at: agent[:created_at],
       heard_at: agent[:heard_at],
-      stuck_session: agent[:session_id]
+      stuck_session: agent[:session_id],
+      unread?: agent[:unread_reply?] == true,
+      finished_at: if(agent[:unread_reply?] == true, do: agent[:last_active_at]),
+      owner_last_wrote_at: agent[:owner_last_wrote_at],
+      done:
+        if(agent[:completed_7d],
+          do: %{day: agent[:completed_24h] || 0, week: agent.completed_7d}
+        ),
+      descendants: agent[:active_descendants],
+      place: places[agent.key] || %{key: peer_key(agent)}
     }
   end
 
@@ -2885,6 +3065,7 @@ defmodule OnticWeb.Rail do
   attr :row, :map, required: true
   attr :link, :list, required: true
   attr :active, :boolean, default: false
+  attr :level, :integer, default: 1
 
   def helper_row(assigns) do
     count = assigns.row[:count] || 0
@@ -2899,7 +3080,7 @@ defmodule OnticWeb.Rail do
       data-thread-row
       data-helper-row
       data-presence={@row.presence}
-      class="pl-8 max-desk:min-h-(--o-hit)"
+      class={[indent(@level), "max-desk:min-h-(--o-hit)"]}
     >
       <.agent_mark mark={@row.mark} size={24} presence={@ring} />
       <span class="min-w-0 flex-1 truncate" data-name>{@row[:title] || @row.label}</span>
@@ -2910,86 +3091,264 @@ defmodule OnticWeb.Rail do
     """
   end
 
-  # Whether a row is the open thread's, or holds its helper or project thread.
-  defp holds?(row, open) do
-    row.slug == open or Enum.any?(row[:helpers] || [], &(&1.slug == open)) or
-      Enum.any?(row[:threads] || [], &(&1.slug == open))
+  # Whether a row is the open thread's, or holds it at any depth.
+  defp holds?(row, open), do: RailTree.holds?(row, open)
+
+  @doc """
+  The buttons of a row that others stand under (ontic.web.shell.req.rail_tree),
+  beside its link: a chevron before its mark and the green count of what works or
+  waits below it, at any depth. Both unfold its branch. The count says on hover and
+  to screen readers how many are threads, workers and helpers. With nothing to
+  unfold the count is no button.
+  """
+  attr :row, :map, required: true
+  attr :dom, :string, required: true, doc: "the id of the row's link"
+  attr :unfolded, :any, default: nil, doc: "the keys of the unfolded rows"
+  attr :target, :any, default: nil
+  attr :level, :integer, default: 0
+
+  def tree_buttons(assigns) do
+    %{row: row} = assigns
+    open? = unfolded?(assigns.unfolded, row[:key])
+    count = RailTree.active_count(row)
+
+    assigns =
+      assign(assigns,
+        open?: open?,
+        count: count,
+        branch?: branch?(row),
+        words: active_words(row),
+        push:
+          JS.push(
+            "toggle_tree",
+            [value: %{key: row[:key]}] ++
+              if(assigns.target, do: [target: assigns.target], else: [])
+          )
+      )
+
+    ~H"""
+    <div
+      :if={@branch?}
+      class="o-row-fold"
+      data-level={@level}
+      data-below={Jason.encode!(folded_slugs(@row, @unfolded))}
+    >
+      <.icon_button
+        id={"tree-fold-" <> @dom}
+        icon={if(@open?, do: "hero-chevron-down-micro", else: "hero-chevron-right-micro")}
+        label={if(@open?, do: "Fold ", else: "Unfold ") <> @row.label}
+        size="xs"
+        aria-expanded={to_string(@open?)}
+        aria-controls={"tree-rows-" <> @dom}
+        phx-click={@push}
+      />
+    </div>
+    <div :if={@count > 0} class="o-row-active" data-active={@count}>
+      <.button
+        :if={@branch?}
+        id={"tree-count-" <> @dom}
+        type="button"
+        intent={:tertiary}
+        size="xs"
+        title={@words}
+        aria-label={
+          if(@open?,
+            do: "Hide #{@count} running under #{@row.label}",
+            else: "Show #{@count} running under #{@row.label}"
+          ) <> ": " <> @words
+        }
+        aria-expanded={to_string(@open?)}
+        aria-controls={"tree-rows-" <> @dom}
+        phx-click={@push}
+        class={[
+          "relative h-5! min-h-0! rounded-full p-0!",
+          "max-desk:after:absolute max-desk:after:top-1/2 max-desk:after:left-1/2",
+          "max-desk:after:size-(--o-hit) max-desk:after:-translate-1/2"
+        ]}
+      >
+        <.active_pill count={@count} />
+      </.button>
+      <span :if={!@branch?} title={@words} role="img" aria-label={@words}>
+        <.active_pill count={@count} />
+      </span>
+    </div>
+    """
+  end
+
+  # The threads a row's closed folds keep out of sight, whose drafts it speaks for. A row
+  # that shows speaks for its own.
+  defp folded_slugs(row, unfolded) do
+    branch = row[:branch] || %{shown: [], more: [], finished: []}
+
+    if unfolded?(unfolded, row[:key]) do
+      for part <- [:more, :finished],
+          not unfolded?(unfolded, "#{part}:#{row.key}"),
+          below <- branch[part],
+          slug <- slugs_down(below),
+          do: slug
+    else
+      helper_slugs(row) ++ Enum.flat_map(row[:under] || [], &slugs_down/1)
+    end
+  end
+
+  defp slugs_down(row),
+    do: [row.slug | helper_slugs(row)] ++ Enum.flat_map(row[:under] || [], &slugs_down/1)
+
+  defp helper_slugs(row), do: Enum.map(row[:helpers] || [], & &1.slug)
+
+  attr :count, :integer, required: true
+
+  defp active_pill(assigns) do
+    ~H"""
+    <span class="flex h-5 w-9 items-center justify-center gap-1 rounded-full bg-live-wash text-caption leading-flat font-medium text-live-ink tabular-nums">
+      <i aria-hidden="true" class="size-1.5 shrink-0 rounded-round bg-live"></i>
+      {if(@count > 99, do: "99+", else: @count)}
+    </span>
+    """
+  end
+
+  defp active_words(row) do
+    active = Map.merge(%{threads: 0, workers: 0, helpers: 0}, row[:active] || %{})
+
+    for {n, one, many} <- [
+          {active.threads, "thread", "threads"},
+          {active.workers, "worker", "workers"},
+          {active.helpers, "helper", "helpers"}
+        ],
+        n > 0 do
+      "#{n} #{if n == 1, do: one, else: many}"
+    end
+    |> Enum.join(", ")
+  end
+
+  defp unfolded?(nil, _key), do: false
+  defp unfolded?(unfolded, key), do: key in unfolded
+
+  defp branch?(row) do
+    (row[:helpers] || []) != [] or
+      Enum.any?(row[:branch] || %{}, fn {_part, rows} -> rows != [] end)
   end
 
   @doc """
-  A PM's project threads under its row, each #thread-row-<thread id>: the
-  PM's mark at 24 px with the thread's presence ring, its title, its
-  harness's mark and its waiting count, or its token size while nothing
-  waits (ontic.web.shell.req.rail_tokens), then its own live helpers. An off
-  thread shows under All, and else only while it is open (`open`), so the
-  open thread's row always lights. `link` takes a path and gives the row's link.
+  What stands under a row (ontic.web.shell.req.rail_tree). Unfolded: its live
+  helpers, its rows with their own branches, then the idle ones past the fifth and,
+  under All, the ended ones, each behind a line that says how many. Folded it
+  draws nothing but the open thread's row, so that one always lights. The rows
+  indent by one step and then a second, however deep the tree goes.
   """
-  attr :threads, :list, required: true
+  attr :row, :map, required: true
+  attr :dom, :string, required: true
   attr :link, :any, required: true
   attr :open, :string, default: nil
   attr :target, :any, default: nil
   attr :menu, :boolean, default: false
+  attr :unfolded, :any, default: nil
+  attr :level, :integer, default: 1
 
-  def project_thread_rows(assigns) do
-    candidates =
-      Enum.filter(
-        assigns.threads,
-        &(&1.presence != :off or (&1[:guard_count] || 0) > 0 or &1.slug == assigns.open or
-            &1[:listed?] == true or &1[:instance] != nil)
+  def branch(assigns) do
+    %{row: row, open: open, unfolded: unfolded} = assigns
+    open? = unfolded?(unfolded, row[:key])
+    branch = row[:branch] || %{shown: [], more: [], finished: []}
+    helpers = row[:helpers] || []
+    lit = if not open? and open != nil and row[:slug] != open, do: RailTree.find(row, open)
+
+    assigns =
+      assign(assigns,
+        helpers:
+          cond do
+            open? -> helpers
+            lit == nil -> Enum.filter(helpers, &(&1.slug == open))
+            true -> []
+          end,
+        rows: if(open?, do: branch.shown, else: []),
+        lit: lit,
+        folds:
+          for(
+            {part, noun} <- [more: "more", finished: "finished"],
+            open?,
+            rows = branch[part],
+            rows != [],
+            do: %{key: "#{part}:#{row.key}", part: part, noun: noun, rows: rows}
+          )
       )
 
-    # Keep urgent/open/guarded nested threads plus at most @max_idle_nested idle
-    # threads of each machine, so a busy PM never inflates #rail-frame.
-    {_priority, idle} =
-      Enum.split_with(candidates, fn t ->
-        t.slug == assigns.open or t.presence in [:waiting, :stuck, :working] or
-          (t[:count] || 0) > 0 or (t[:guard_count] || 0) > 0
-      end)
-
-    over =
-      idle
-      |> Enum.group_by(& &1[:instance])
-      |> Enum.flat_map(fn {_machine, rows} -> Enum.drop(rows, @max_idle_nested) end)
-      |> MapSet.new(& &1.slug)
-
-    {folded, shown} = Enum.split_with(candidates, &MapSet.member?(over, &1.slug))
-
-    # All folds the rest, so nothing is missing there. In the inbox this machine's
-    # rest is left to All, and another machine's folds.
-    folded =
-      folded |> Enum.filter(&(&1[:listed?] || &1[:instance])) |> Enum.group_by(& &1[:instance])
-
-    assigns = assign(assigns, shown: shown, folded: folded)
-
     ~H"""
-    <%= for row <- @shown do %>
-      <.nested_row row={row} link={@link} open={@open} target={@target} menu={@menu} />
-    <% end %>
-    <%= for {machine, rows} <- @folded do %>
-      <.worker_fold
-        id={if machine, do: "peer-more-" <> hd(rows).key, else: "threads-more-" <> hd(rows).slug}
-        count={length(rows)}
-        noun={if machine, do: "more on " <> machine, else: "more"}
-        icon="hero-chat-bubble-left-right-micro"
-      >
+    <div
+      :if={@helpers != [] or @rows != [] or @lit != nil or @folds != []}
+      id={"tree-rows-" <> @dom}
+      data-tree-rows
+    >
+      <.helper_rows helpers={@helpers} link={@link} open={@open} level={@level} />
+      <.nested_row
+        :if={@lit}
+        row={@lit}
+        link={@link}
+        open={@open}
+        target={@target}
+        menu={@menu}
+        unfolded={@unfolded}
+        level={@level}
+      />
+      <%= for row <- @rows do %>
         <.nested_row
-          :for={row <- rows}
           row={row}
           link={@link}
           open={@open}
           target={@target}
           menu={@menu}
+          unfolded={@unfolded}
+          level={@level}
         />
-      </.worker_fold>
-    <% end %>
+      <% end %>
+      <%= for fold <- @folds do %>
+        <.button
+          id={"tree-#{fold.part}-#{@dom}"}
+          type="button"
+          intent={:tertiary}
+          size="xs"
+          class={["group/away justify-start gap-1.5", indent(@level)]}
+          aria-expanded={to_string(unfolded?(@unfolded, fold.key))}
+          phx-click={
+            JS.push(
+              "toggle_tree",
+              [value: %{key: fold.key}] ++ if(@target, do: [target: @target], else: [])
+            )
+          }
+        >
+          <.icon
+            name="hero-chevron-right-micro"
+            class="size-3.5 text-icon group-aria-expanded/away:rotate-90"
+          />
+          <span class="text-graphite">{length(fold.rows)} {fold.noun}</span>
+        </.button>
+        <%= if unfolded?(@unfolded, fold.key) do %>
+          <%= for row <- fold.rows do %>
+            <.nested_row
+              row={row}
+              link={@link}
+              open={@open}
+              target={@target}
+              menu={@menu}
+              unfolded={@unfolded}
+              level={@level}
+            />
+          <% end %>
+        <% end %>
+      <% end %>
+    </div>
     """
   end
+
+  defp indent(1), do: "pl-8!"
+  defp indent(_deeper), do: "pl-14!"
 
   attr :row, :map, required: true
   attr :link, :any, required: true
   attr :open, :string, default: nil
   attr :target, :any, default: nil
   attr :menu, :boolean, default: false
+  attr :unfolded, :any, default: nil
+  attr :level, :integer, default: 1
 
   defp nested_row(assigns) do
     assigns = assign(assigns, :dom, assigns.row[:id] || "thread-row-" <> assigns.row.slug)
@@ -3002,7 +3361,8 @@ defmodule OnticWeb.Rail do
         current={@open == @row.slug}
         data-thread-row
         data-presence={@row.presence}
-        class="pl-8 max-desk:min-h-(--o-hit)"
+        data-level={@level}
+        class={[indent(@level), "max-desk:min-h-(--o-hit)"]}
       >
         <.agent_mark mark={@row.mark} size={24} presence={ring(@row)} />
         <span class="flex min-w-0 flex-1 flex-col gap-0.5" data-row-main>
@@ -3021,9 +3381,10 @@ defmodule OnticWeb.Rail do
         <.badge :if={(@row[:count] || 0) > 0} id={@dom <> "-count"}>
           {@row.count}
         </.badge>
-        <ShellComponents.worker_mark row={@row} />
+        <ShellComponents.active_slot row={@row} />
         <.harness_slot harness={@row[:harness]} runs={ShellComponents.harness_tip(@row)} />
       </.nav_row>
+      <.tree_buttons row={@row} dom={@dom} unfolded={@unfolded} target={@target} level={@level} />
       <QuickAct.row_count row={@row} dom={@dom} />
       <RailTriage.actions
         row={@row}
@@ -3032,7 +3393,16 @@ defmodule OnticWeb.Rail do
         menu={@menu}
       />
     </div>
-    <.helper_rows helpers={@row[:helpers] || []} link={@link} open={@open} />
+    <.branch
+      row={@row}
+      dom={@dom}
+      link={@link}
+      open={@open}
+      target={@target}
+      menu={@menu}
+      unfolded={@unfolded}
+      level={@level + 1}
+    />
     """
   end
 
@@ -3049,6 +3419,7 @@ defmodule OnticWeb.Rail do
   attr :helpers, :list, required: true
   attr :link, :any, required: true
   attr :open, :string, default: nil
+  attr :level, :integer, default: 1
 
   def helper_rows(assigns) do
     ~H"""
@@ -3059,9 +3430,15 @@ defmodule OnticWeb.Rail do
             council={council}
             link={@link.(hd(council.members).path)}
             active={@open in Enum.map(council.members, & &1.slug)}
+            level={@level}
           />
         <% {:helper, helper} -> %>
-          <.helper_row row={helper} link={@link.(helper.path)} active={@open == helper.slug} />
+          <.helper_row
+            row={helper}
+            link={@link.(helper.path)}
+            active={@open == helper.slug}
+            level={@level}
+          />
       <% end %>
     <% end %>
     """
@@ -3109,6 +3486,7 @@ defmodule OnticWeb.Rail do
   attr :council, :map, required: true
   attr :link, :list, required: true
   attr :active, :boolean, default: false
+  attr :level, :integer, default: 1
 
   def council_row(assigns) do
     waiting = Enum.reduce(assigns.council.members, 0, &(&2 + (&1[:count] || 0)))
@@ -3129,7 +3507,7 @@ defmodule OnticWeb.Rail do
       data-council-row
       data-presence={@council.presence}
       title={"Council on " <> @council.topic}
-      class="pl-8 max-desk:min-h-(--o-hit)"
+      class={[indent(@level), "max-desk:min-h-(--o-hit)"]}
     >
       <.agent_mark mark={@council.mark} size={24} presence={@ring} />
       <span class="min-w-0 flex-1 truncate" data-name>Council on {@council.topic}</span>
@@ -3202,14 +3580,29 @@ defmodule OnticWeb.Rail do
     }
   end
 
-  defp home(assigns, open) do
+  defp home(assigns, branch) do
     if not Shell.home_away?(assigns.threads, assigns.waiting) do
       Nav.place(:home).label
       |> home_row(assigns.chief, assigns.waiting, Shell.chief_tokens(assigns.threads))
-      |> Map.put(:helpers, Map.get(assigns.threads, "home", []))
-      |> roll_up(assigns.view, open)
+      |> with_branch(Map.get(assigns.threads, "home", []), branch)
     end
   end
+
+  @doc "The chief of staff's row as `list/2` takes it, with its live helpers, or nil."
+  @spec home_place(%{String.t() => [map()]}) :: map() | nil
+  def home_place(threads) do
+    case threads do
+      %{"chief" => [%{place: _} = row]} -> Map.put(row, :helpers, Map.get(threads, "home", []))
+      _no_chief -> nil
+    end
+  end
+
+  @doc "Home's row with its helpers and what `list/2` found under it."
+  @spec with_branch(map(), [map()], map() | nil) :: map()
+  def with_branch(row, helpers, nil), do: Map.put(row, :helpers, helpers)
+
+  def with_branch(row, _helpers, branch),
+    do: Map.merge(row, Map.take(branch, [:key, :helpers, :active, :branch, :under, :done]))
 
   defp home_subtitle(nil), do: nil
   defp home_subtitle(0), do: "Nothing waiting on you"
@@ -3374,13 +3767,12 @@ defmodule OnticWeb.Rail do
     end
   end
 
-  # The row the rail draws for `slug`: in a group, under its PM, or in an
+  # The row the rail draws for `slug`: in a group, a tree, or an
   # opened Snoozed or Older & settled fold.
   defp find_row(assigns, slug) do
-    nested =
-      for {_key, rows} <- assigns.threads, row <- rows, r <- [row | row[:threads] || []], do: r
+    rows = for {_key, rows} <- assigns.threads, row <- rows, do: row
 
-    Enum.find(nested ++ (assigns.settled || []), &(&1.slug == slug))
+    Enum.find(rows ++ (assigns.settled || []), &(&1.slug == slug))
   end
 
   defp ctx_pick("page", %{"page" => page}, ctx, socket) when page in ~w(main project group) do

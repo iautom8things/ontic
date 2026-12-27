@@ -24,7 +24,6 @@ defmodule OnticWeb.MachineStrip do
   """
   use OnticWeb, :html
 
-  alias Ontic.Agents.Presence
   alias Ontic.Fleet.Remote
   alias Ontic.Ops.HostLoad
 
@@ -44,16 +43,14 @@ defmodule OnticWeb.MachineStrip do
   machine's, after the domain focus) and `agents` (`Ontic.Fleet.Remote.agents/1`,
   after the focus too), and the peers out of reach with when each was last heard. `peers` are
   `OnticWeb.Rail.peer_state/2`'s and `load` is `Ontic.Ops.HostLoad.current/0`'s.
-  A worker stuck for longer than the inbox keeps is not counted, as it is not
-  listed there.
+  Each row counts, however deep it stands in the tree.
   """
   @spec machines([map()], [map()], [map()], HostLoad.t() | nil) :: t()
   def machines(rows, agents, peers, load) do
     {online, away} =
       peers |> Enum.filter(&(&1[:enabled] != false)) |> Enum.split_with(&(not Remote.down?(&1)))
 
-    here = Enum.flat_map(rows, &[&1 | &1[:threads] || []])
-    local = machine(Ontic.Instances.name(), true, load, here)
+    local = machine(Ontic.Instances.name(), true, load, rows)
     by_name = Enum.group_by(agents, & &1.instance)
 
     %{
@@ -65,9 +62,7 @@ defmodule OnticWeb.MachineStrip do
   end
 
   defp machine(name, local?, load, rows) do
-    now = DateTime.utc_now()
-    rows = Enum.reject(rows, &(Presence.recency(&1, now: now) == :stale_stuck))
-    count = fn presence -> Enum.count(rows, &(&1.presence == presence)) end
+    count = fn presence -> Enum.count(rows, &((&1[:own_presence] || &1.presence) == presence)) end
 
     %{
       name: name,

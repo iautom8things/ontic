@@ -82,14 +82,14 @@ defmodule Ontic.Tools.ThreadOpenTest do
 
   @tag spec: "ontic.tools.thread_open"
   @tag spec: "ontic.thread_groups.auto_group"
-  test "a work PM opens a thread here: it starts on the brief and joins the PM's group", %{
+  test "a work PM opens a thread here: it starts on the brief and in no group", %{
     seeded: s,
     log: log
   } do
     ctx = ctx(s.pm, "work")
 
     brief = String.duplicate("Read the retry module. ", 1000) <> "Report."
-    assert {:ok, %{thread: thread, group: %{id: group_id}}} = open(ctx, args(%{"brief" => brief}))
+    assert {:ok, %{thread: thread, group: nil}} = open(ctx, args(%{"brief" => brief}))
     "thread:" <> id = thread.key
     assert %{title: "Check retries", project_id: project_id} = Threads.get(id)
     assert project_id == s.triage.id
@@ -105,8 +105,7 @@ defmodule Ontic.Tools.ThreadOpenTest do
              )
            end)
 
-    assert ThreadGroups.group_of({:thread, id}) == group_id
-    assert ThreadGroups.group_of({:agent, s.pm.id}) == group_id
+    assert ThreadGroups.index().groups == []
     assert Open.open_count(%{session_id: ctx.session.id, domain: :work}) == 1
   end
 
@@ -162,7 +161,7 @@ defmodule Ontic.Tools.ThreadOpenTest do
 
   @tag spec: "ontic.tools.thread_open"
   @tag spec: "ontic.tools.remote_conversations"
-  test "remote thread.open and conversations.read use caller domain keys, auto-group, and enforce cross-domain boundaries",
+  test "remote thread.open and conversations.read use caller domain keys, join a named group, and enforce cross-domain boundaries",
        %{seeded: s} do
     peers!(["work", "personal"])
     work = ctx(s.pm, "work")
@@ -179,7 +178,13 @@ defmodule Ontic.Tools.ThreadOpenTest do
       })
     end)
 
-    extra = %{"instance" => "annex", "project" => "support-triage", "harness" => "codex"}
+    extra = %{
+      "instance" => "annex",
+      "project" => "support-triage",
+      "harness" => "codex",
+      "group" => "Retries"
+    }
+
     assert {:ok, %{thread: thread, group: %{id: group_id}}} = open(work, args(extra))
     assert thread.key == "annex:thread:t-9"
     assert ThreadGroups.group_of({:peer, "annex", "thread:t-9"}) == group_id

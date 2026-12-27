@@ -10,7 +10,7 @@ defmodule OnticWeb.ProjectComponents do
 
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, page_bar: 1, thread_row: 1]
 
-  alias OnticWeb.Glyphs
+  alias OnticWeb.{DomainFocus, Glyphs, Rail, RailTree}
 
   # How many quiet threads show before Show N more.
   @quiet_shown 5
@@ -633,7 +633,7 @@ defmodule OnticWeb.ProjectComponents do
   this machine's archived ones under it. With no thread at all it draws nothing.
   """
   attr :lead, :map, default: nil
-  attr :rows, :list, required: true, doc: "from `thread_rows/4`"
+  attr :rows, :list, required: true, doc: "from `thread_rows/5`"
   attr :archived, :list, required: true
   attr :show_archived, :boolean, default: false
   attr :show_all, :boolean, default: false
@@ -661,7 +661,7 @@ defmodule OnticWeb.ProjectComponents do
         Threads
       </h2>
       <ul :if={@rows != []} id="project-threads-open" class="max-w-(--o-layout-column)">
-        <li :for={row <- @shown}>
+        <li :for={row <- @shown} class="o-triage-row">
           <.thread_row
             id={row.id}
             row={row}
@@ -669,6 +669,7 @@ defmodule OnticWeb.ProjectComponents do
             instance={if @machines?, do: row[:instance] || Ontic.Instances.name()}
             offline={row[:offline] == true}
           />
+          <Rail.tree_buttons row={Map.drop(row, [:helpers])} dom={row.id} />
         </li>
       </ul>
       <.button
@@ -714,14 +715,20 @@ defmodule OnticWeb.ProjectComponents do
 
   @doc """
   The rows of `project_threads/1`: this machine's `open` threads, each as the sidebar has it
-  in `groups` (`OnticWeb.Live.Shell.threads/0`), and the linked machines' `peers`.
+  in `groups` (`OnticWeb.Live.Shell.threads/0`), and the linked machines' `peers`, with what
+  works below each.
   """
-  @spec thread_rows([map()], %{String.t() => [map()]}, [map()], map() | nil) :: [map()]
-  def thread_rows(open, groups, peers, lead) do
+  @spec thread_rows(
+          [map()],
+          %{String.t() => [map()]},
+          [map()],
+          map() | nil,
+          DomainFocus.focus()
+        ) :: [map()]
+  def thread_rows(open, groups, peers, lead, focus \\ :all) do
     known =
       for {_group, rows} <- groups,
           %{presence: _} = row <- rows,
-          row <- [row | row[:threads] || []],
           into: %{},
           do: {row.slug, row}
 
@@ -735,7 +742,10 @@ defmodule OnticWeb.ProjectComponents do
     there =
       for row <- peers, do: Map.merge(row, %{id: "project-thread-" <> row.key, project: nil})
 
+    active = Rail.active_below(groups, peers, focus)
+
     (here ++ there)
+    |> Enum.map(&Map.put(&1, :active, active[&1.slug] || RailTree.none()))
     |> Enum.sort_by(&(&1[:last_active_at] || &1.created_at), {:desc, DateTime})
     |> Enum.sort_by(&rank/1)
   end
@@ -759,7 +769,7 @@ defmodule OnticWeb.ProjectComponents do
     cond do
       (row[:count] || 0) > 0 or row.presence == :waiting -> 0
       row.presence == :stuck -> 1
-      row.presence == :working -> 2
+      row.presence == :working or RailTree.active_count(row) > 0 -> 2
       true -> 3
     end
   end

@@ -60,6 +60,7 @@ defmodule Ontic.Agents.Presence do
           optional(:pr) => pos_integer(),
           optional(:checks) => :pending | :success | :failure,
           optional(:delegated_workers) => [map()],
+          optional(:own_presence) => t(),
           optional(:delegated_count) => non_neg_integer(),
           optional(:delegated_waiting_count) => non_neg_integer(),
           optional(:awaiting_workers?) => boolean(),
@@ -656,7 +657,7 @@ defmodule Ontic.Agents.Presence do
 
   @inbox_window_hours 48
 
-  @doc "How many hours a quiet thread, or a stuck worker, stays in the inbox."
+  @doc "How many hours a quiet thread stays in the inbox."
   @spec inbox_window_hours() :: pos_integer()
   def inbox_window_hours, do: @inbox_window_hours
 
@@ -665,19 +666,17 @@ defmodule Ontic.Agents.Presence do
   #{@inbox_window_hours} hours (ontic.web.shell.req.inbox_recency):
 
     * `:older` - a quiet row (Idle or Off) last active before the window,
-      and not pinned, open, unread, held or with live helpers or workers
-    * `:stale_stuck` - a stuck worker with no pending hold whose session
-      ended before the window
-    * `:inbox` - every other row: a pending hold, a running turn, a recent
-      stuck worker and the chief of staff always stay
+      and not pinned, open, unread, held or with something at work below it
+    * `:inbox` - every other row: a pending hold, a running turn, a stuck
+      one and the chief of staff always stay
 
-  It reads a row of `threads/1` or of `OnticWeb.Live.Shell.threads/0`. A
-  row with project threads under it is as recent as the most recent of them.
+  It reads a row of `threads/1` or of `OnticWeb.RailTree`. A row with others
+  `under` it is as recent as the most recent of them.
   `rail_pinned?` keeps nothing here: every project starts pinned to the rail,
   so it says where the project is listed and not that its PM is worth a look.
   Options: `:now`, `:hours` and `:open`, the open thread's slug.
   """
-  @spec recency(map(), keyword()) :: :inbox | :older | :stale_stuck
+  @spec recency(map(), keyword()) :: :inbox | :older
   def recency(row, opts \\ []) do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
     cutoff = DateTime.add(now, -Keyword.get(opts, :hours, @inbox_window_hours), :hour)
@@ -686,12 +685,9 @@ defmodule Ontic.Agents.Presence do
       holds?(row) ->
         :inbox
 
-      row.presence == :stuck and row[:ref] != nil ->
-        if before?(stuck_at(row), cutoff), do: :stale_stuck, else: :inbox
-
       row.presence in [:idle, :off] and not kept?(row, opts[:open]) and
         before?(row[:last_active_at], cutoff) and
-          Enum.all?(row[:threads] || [], &(recency(&1, opts) == :older)) ->
+          Enum.all?(row[:under] || [], &(recency(&1, opts) == :older)) ->
         :older
 
       true ->
@@ -701,14 +697,14 @@ defmodule Ontic.Agents.Presence do
 
   defp holds?(row), do: row.presence == :waiting or (row[:count] || row[:waiting] || 0) > 0
 
-  defp stuck_at(row) do
-    row[:ended_at] || (row[:session] && row.session.ended_at) || row[:last_active_at]
-  end
-
   defp kept?(row, open) do
     row.slug in ["chief-of-staff", open] or row[:pinned?] == true or row[:unread?] == true or
-      (row[:helpers] || []) != [] or (row[:delegated_count] || 0) > 0
+      (row[:helpers] || []) != [] or active?(row)
   end
+
+  # Something works or waits below it: `threads/1` counts its workers, the tree all.
+  defp active?(row),
+    do: (row[:delegated_count] || 0) > 0 or Enum.any?(row[:active] || %{}, &(elem(&1, 1) > 0))
 
   defp before?(%DateTime{} = at, cutoff), do: DateTime.compare(at, cutoff) == :lt
   defp before?(_unknown, _cutoff), do: false
@@ -747,7 +743,8 @@ defmodule Ontic.Agents.Presence do
   # A live helper or active delegated worker keeps its thread's row in view.
   defp foldable?(row) do
     row[:presence] == :off and row[:repo_project?] == true and row[:rail_pinned?] != true and
-      Enum.empty?(row[:helpers] || []) and Enum.empty?(row[:delegated_workers] || [])
+      Enum.empty?(row[:helpers] || []) and Enum.empty?(row[:delegated_workers] || []) and
+      not active?(row)
   end
 
   # Per lead agent: whether one of its projects is tracked from a repo,
@@ -1045,12 +1042,14 @@ defmodule Ontic.Agents.Presence do
   defp tokens(nil), do: nil
 
   # A thread waits on its helpers' answers as on a turn of its own.
-  defp with_helpers(%{presence: presence} = thread, helpers) when presence in [:idle, :off] do
-    thread = Map.put(thread, :helpers, helpers)
-    if Enum.any?(helpers, & &1.answering), do: %{thread | presence: :working}, else: thread
-  end
+  # `own_presence` keeps what it does itself, which its row's ring says.
+  defp with_helpers(%{presence: presence} = thread, helpers) do
+    thread = Map.merge(thread, %{helpers: helpers, own_presence: presence})
 
-  defp with_helpers(thread, helpers), do: Map.put(thread, :helpers, helpers)
+    if presence in [:idle, :off] and Enum.any?(helpers, & &1.answering),
+      do: %{thread | presence: :working},
+      else: thread
+  end
 
   # A thread with active `notify: true` delegated workers (local or remote)
   # reports active delegation metadata and stays `:working` instead of bare idle.

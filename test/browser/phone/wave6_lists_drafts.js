@@ -68,7 +68,7 @@ async page => {
         check(await find("#threads-list a[id^=thread-row-]:not([id^=thread-row-bw-])").count() === 3, "Expected three chats")
         for (const presence of ["waiting", "stuck"]) await visible("#threads-needs-you a[id^=thread-row-bw-][data-presence=" + presence + "]")
         check(await find(worker).count() === 6, "Missing workers")
-        check(await find("#threads-working a[id^=thread-row-bw-][data-presence=working]").count() === 4, "Missing running workers")
+        check(await find("#threads-list a[id^=thread-row-bw-][data-presence=working]").count() === 4, "Missing running workers")
         await mark(a)
         await shot("threads")
         await mark(peer)

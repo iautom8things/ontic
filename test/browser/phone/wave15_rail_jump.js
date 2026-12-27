@@ -1,11 +1,11 @@
 // Holding Cmd numbers the rail's visible rows, and each digit opens the row that wears it,
-// with Running folded over the open thread and with it open (ontic.web.shell.req.chords_and_shortcuts).
+// with every tree folded and with one unfolded (ontic.web.shell.req.chords_and_shortcuts).
 async page => {
   const check = (ok, why) => { if (!ok) throw Error(why) }
   await page.setViewportSize({width: 1440, height: 900})
   const open = async () => {
     await page.goto(new URL("/chat/bw-1a1", page.url()).href)
-    await page.waitForSelector(".phx-connected #rail-working-fold")
+    await page.waitForSelector(".phx-connected #rail-trees")
     await page.evaluate(() => document.activeElement?.blur())
   }
   const hold = async () => {
@@ -16,12 +16,15 @@ async page => {
     rows.forEach((row, i) => check(!row.hint || row.hint.endsWith(String(i + 1)), "Row " + (i + 1) + " reads " + row.hint))
     return rows
   }
-  for (const running of ["folded", "open"]) {
+  for (const tree of ["folded", "unfolded"]) {
     await open()
-    if (running === "open") await page.locator("#rail-working-fold > summary").click()
+    if (tree === "unfolded") {
+      const fold = page.locator("[id^=tree-fold-][aria-expanded=false]").first()
+      if (await fold.count()) await fold.click()
+    }
     const rows = await hold()
     const current = rows.findIndex(row => row.href === "/chat/bw-1a1")
-    check(current > 0 && rows[current].hint, "The open thread has no hint with Running " + running)
+    check(current > 0 && rows[current].hint, "The open thread has no hint with its tree " + tree)
     const next = rows[current + 1]
     await page.keyboard.press(String(current + 2))
     await page.keyboard.up("ControlOrMeta")

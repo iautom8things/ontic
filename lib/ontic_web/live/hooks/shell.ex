@@ -87,6 +87,7 @@ defmodule OnticWeb.Live.Shell do
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.{Peer, Remote}
   alias Ontic.Ops.HostLoad
+  alias Ontic.Threads.Tree
   alias OnticWeb.Plugs.RailModeCookie
 
   alias OnticWeb.{
@@ -1476,7 +1477,7 @@ defmodule OnticWeb.Live.Shell do
           Phoenix.LiveView.Socket.t()
   def put_threads(socket, rows) do
     OnticWeb.Rail.refresh(rows)
-    socket = socket |> put_live_workers(rows) |> put_thread_groups() |> hold_thread_activity(rows)
+    socket = socket |> put_live_workers(rows) |> put_thread_groups()
     if Map.has_key?(socket.assigns, :threads), do: assign(socket, :threads, rows), else: socket
   end
 
@@ -1490,11 +1491,6 @@ defmodule OnticWeb.Live.Shell do
         into: %{},
         do: {ref, domain}
   end
-
-  defp hold_thread_activity(%{assigns: %{thread_activity: held}} = socket, rows),
-    do: assign(socket, :thread_activity, OnticWeb.Rail.hold_activity(rows, held))
-
-  defp hold_thread_activity(socket, _rows), do: socket
 
   # A page that lists thread groups itself (/threads) reads them again with
   # its rows; the rail reads its own (ontic.web.threads.req.thread_groups).
@@ -1536,8 +1532,7 @@ defmodule OnticWeb.Live.Shell do
 
   @doc """
   The thread groups in the order they are read, as {key, heading}: Needs
-  you, Quiet, whose rows the lists draw as Recent or by day, and Running,
-  which the lists draw above Quiet.
+  you, Quiet and Running. The lists draw the last two as Recent or by day.
   """
   @spec groups() :: [{String.t(), String.t()}]
   def groups,
@@ -1675,8 +1670,9 @@ defmodule OnticWeb.Live.Shell do
   helpers are its live helpers, each a row of its own the rail draws under
   it: slug is the helper's session id, path its thread, mark the parent's,
   and council its seat when it sits on one, so the rail groups a council.
-  A project thread's row carries its `thread_id` and its PM's slug (`pm`);
-  a PM's row carries the project threads that sit under it (`threads`).
+  A project thread's row carries its `thread_id` and its PM's slug (`pm`).
+  `place` says where it stands in the tree `OnticWeb.Rail.list/2` draws, and
+  owner_last_wrote_at, done and theirs? come from `Ontic.Threads.Tree`.
   last_active_at, created_at, unread?, finished_at, repo_project? and
   rail_pinned? come from `Ontic.Agents.Presence.threads/1`, and a project
   or standalone thread's row carries pinned? (the owner pinned it); `Ontic.Agents.Presence.fold/2`
@@ -1698,12 +1694,14 @@ defmodule OnticWeb.Live.Shell do
           optional(:domain) => :work | :personal | nil,
           optional(:pm) => String.t() | nil,
           optional(:thread_id) => String.t() | nil,
-          optional(:threads) => [map()],
+          optional(:place) => map(),
+          optional(:owner_last_wrote_at) => DateTime.t() | nil,
+          optional(:done) => %{day: non_neg_integer(), week: non_neg_integer()},
+          optional(:theirs?) => boolean(),
           optional(:runs) => String.t(),
           optional(:run_free?) => true,
           optional(:why) => String.t(),
           optional(:ask) => %{kind: String.t(), text: String.t()},
-          optional(:helper_count) => pos_integer(),
           optional(:checks) => :pending | :success | :failure,
           optional(:pr) => pos_integer(),
           slug: String.t(),
@@ -1722,11 +1720,10 @@ defmodule OnticWeb.Live.Shell do
   The thread rows by group, from `Ontic.Agents.Presence.threads/1`: Needs
   you, Quiet and Working, each in `order/2`'s attention order. Rows are the chat agents other than the chief of staff, whose
   thread is Home, and the workers whose newest session is live or stuck or
-  that have a pending hold. A PM's open project threads sit under its row
-  (`threads`), and one that needs the owner sooner than its PM, or runs while
-  its PM is off, stands as its own row in its own group. The chief of staff's live helpers come under
+  that have a pending hold. The rows are flat, a child beside its parent, and
+  `OnticWeb.Rail.list/2` puts them into the tree. The chief of staff's live helpers come under
   "home", for the rows Home's row draws under it, and its session's token
-  size under "chief" (`chief_tokens/1`) once it reaches 100,000.
+  row under "chief", with its token size (`chief_tokens/1`) from 100,000.
   No worker_template or system agent and no extractor or eval session gets
   a row (ontic.web.threads.req.thread_lists). A worker's row draws its
   stored pick (the template tile for a row from before picks were stored)
@@ -1749,48 +1746,102 @@ defmodule OnticWeb.Live.Shell do
   end
 
   defp thread_groups(presence, focus) do
+    tree = Tree.read(presence)
     {blank, presence} = Enum.split_with(presence, &(&1[:blank?] == true))
     {chief, threads} = Enum.split_with(presence, &(&1.slug == "chief-of-staff"))
     lookup = if focus != :all, do: DomainFocus.lookup(focus: focus)
-    workers_by_project = live_workers_by_project(threads)
+    wall = DomainFocus.wall(focus)
 
     threads
-    |> Enum.map(&row(&1, lookup, workers_by_project))
-    |> nest()
+    |> Enum.map(&(&1 |> row(lookup) |> put_place(&1, tree[&1.key], wall)))
     |> Enum.group_by(&group(&1.presence))
     |> Map.new(fn {key, rows} -> {key, order(key, rows)} end)
-    |> home(chief)
+    |> home(chief, tree, wall)
     |> put_group("blank", Enum.map(blank, &%{slug: &1.slug}))
   end
 
-  defp live_workers_by_project(threads) do
-    threads
-    |> Enum.filter(
-      &(&1.ref != nil and &1.presence in [:working, :waiting] and is_binary(&1[:project]))
-    )
-    |> Enum.frequencies_by(& &1.project)
+  # Where it stands (`place`, what `OnticWeb.RailTree` reads), when the owner last wrote
+  # there, what was done below it, and whether its reply is for them: a thread that only
+  # agents write in talks to agents.
+  defp put_place(row, thread, info, wall) do
+    started = info.thread
+    agents? = started.started_by == :agent
+    key = Tree.key(thread.key)
+    counts = Tree.counts(info, &(wall == :all or &1 in [nil, wall]))
+
+    Map.merge(row, %{
+      place: %{
+        key: key,
+        up: Enum.filter([away(started.opener), info.moved, Tree.key(info.parent)], & &1),
+        moved_to: Tree.moved_to(started.away),
+        lead?: info.lead == thread.key,
+        by_agent?: agents?,
+        leads: List.wrap(Tree.key(info.lead)),
+        home: if(agents?, do: project_row(thread[:project], thread[:project_slug]))
+      },
+      owner_last_wrote_at: started.owner_last_wrote_at,
+      done: Map.take(counts, [:day, :week]),
+      theirs?: Tree.theirs?(info),
+      away_workers: away_workers(thread)
+    })
+  end
+
+  # The workers it waits for on other machines, by the key their row has there: that machine
+  # does not know who started them.
+  defp away_workers(thread) do
+    for %{remote_peer: peer, presence: presence} = worker when is_binary(peer) <-
+          thread[:delegated_workers] || [],
+        presence in [:working, :waiting],
+        do: "#{peer}:worker:#{worker.ticket_ref}"
+  end
+
+  # A conversation on another machine that opened it. The tree knows the ones here.
+  defp away(opener) do
+    if is_binary(opener) and not String.starts_with?(opener, ["chat:", "thread:", "worker:"]),
+      do: opener
+  end
+
+  @doc """
+  The row of a project that no conversation with a row leads, over the threads agents started
+  in it (ontic.web.shell.req.rail_tree). `path` is the project's page.
+  """
+  @spec project_row(String.t() | nil, String.t() | nil, String.t() | nil) :: map() | nil
+  def project_row(name, slug, path \\ nil)
+  def project_row(_name, nil, _path), do: nil
+
+  def project_row(name, slug, path) do
+    %{
+      key: "project:" <> slug,
+      slug: "project:" <> slug,
+      label: name || slug,
+      path: path || "/projects/" <> slug,
+      project_row?: true,
+      presence: :off,
+      ref: nil,
+      helpers: []
+    }
   end
 
   # The chief's thread is Home, so its helpers and its token size draw on
   # Home's row.
-  defp home(groups, [chief | _]) do
+  defp home(groups, [chief | _], tree, wall) do
+    row =
+      %{slug: chief.slug, label: chief.name, presence: chief[:own_presence] || chief.presence}
+      |> put_tokens(chief[:tokens])
+      |> put_place(chief, tree[chief.key], wall)
+
     groups
     |> put_group("home", helper_rows(chief))
-    |> put_group("chief", chief_size(chief))
+    |> put_group("chief", [row])
   end
 
   # No row for a chief that exists: they settled, snoozed or archived it. A
   # host without one keeps Home's row.
-  defp home(groups, []) do
+  defp home(groups, [], _tree, _wall) do
     if Ontic.Agents.get("chief-of-staff"),
       do: put_group(groups, "away", [%{slug: nil}]),
       else: groups
   end
-
-  defp chief_size(%{tokens: tokens} = chief) when is_integer(tokens),
-    do: [%{slug: chief.slug, tokens: tokens}]
-
-  defp chief_size(_chief), do: []
 
   defp put_group(groups, _key, []), do: groups
   defp put_group(groups, key, rows), do: Map.put(groups, key, rows)
@@ -1807,96 +1858,11 @@ defmodule OnticWeb.Live.Shell do
   def chief_tokens(%{"chief" => [%{tokens: tokens} | _]}), do: tokens
   def chief_tokens(_threads), do: nil
 
-  # Each project thread goes under its PM's row (`threads`), in the PM's
-  # group, unless it needs the owner sooner than its PM does, runs while its
-  # PM is off, is pinned, or ended with an unread reply: then it stands as a
-  # row of its own in its own group, so nothing live, pinned or unread hides
-  # under a quiet or folded PM.
-  defp nest(rows) do
-    pms = for row <- rows, is_nil(row[:pm]), row.ref == nil, into: %{}, do: {row.slug, row}
-
-    {own, nested} =
-      Enum.split_with(rows, fn row ->
-        case row[:pm] && pms[row.pm] do
-          nil -> true
-          pm -> stands_alone?(row, pm)
-        end
-      end)
-
-    under = Enum.group_by(nested, & &1.pm)
-
-    Enum.map(own, fn row ->
-      case under[row.slug] do
-        threads when is_list(threads) and is_nil(row.ref) -> Map.put(row, :threads, threads)
-        _none -> row
-      end
-    end)
-  end
-
-  @doc """
-  `sections` ({key, rows}) with the threads of the owner's other machines in
-  them (ontic.web.shell.req.federated_views). A thread or chat of a project
-  whose lead has a row here goes under that row, by the rule a project thread
-  here follows (`nest/1`), what is not off first, then newest active first. Every other one stands in the
-  section its presence gives it, in that section's order.
-  """
-  @spec with_peers([{String.t(), [row()]}], [map()]) :: [{String.t(), [row()]}]
-  def with_peers(sections, []), do: sections
-
-  def with_peers(sections, peers) do
-    leads =
-      for {_key, rows} <- sections,
-          %{project_slug: slug} = row when is_binary(slug) <- rows,
-          is_nil(row[:instance]),
-          into: %{},
-          do: {slug, row}
-
-    {under, own} =
-      Enum.split_with(peers, fn row ->
-        pm = is_nil(row.ref) && leads[row[:project_slug]]
-        # Under no focus this machine's rows carry no domain to compare.
-        pm && not stands_alone?(%{row | domain: pm.domain && row.domain}, pm)
-      end)
-
-    under =
-      under
-      |> Enum.sort_by(&active_at/1, {:desc, DateTime})
-      |> Enum.sort_by(&(&1.presence == :off))
-      |> Enum.group_by(&leads[&1.project_slug].slug)
-
-    own = Enum.group_by(own, &group(&1.presence))
-
-    for {key, rows} <- sections do
-      rows =
-        Enum.map(rows, fn row ->
-          case under[row.slug] do
-            nil -> row
-            # The row they stand under names the project.
-            threads -> Map.update(row, :threads, nested(threads), &(&1 ++ nested(threads)))
-          end
-        end)
-
-      {key, if(own[key], do: order(key, rows ++ own[key]), else: rows)}
-    end
-  end
-
-  defp nested(threads), do: Enum.map(threads, &%{&1 | project: nil})
-
-  defp stands_alone?(row, pm) when row.domain != pm.domain, do: true
-  defp stands_alone?(%{pinned?: true}, _pm), do: true
-  # Nested, an ended thread shows only under All, so its unread reply would wait unseen.
-  defp stands_alone?(%{unread?: true, presence: :off}, _pm), do: true
-  defp stands_alone?(%{presence: presence}, %{presence: :off}), do: presence != :off
-
-  defp stands_alone?(row, pm),
-    do: rank(group(row.presence)) < rank(group(pm.presence))
-
-  defp rank("needs-you"), do: 0
-  defp rank("working"), do: 1
-  defp rank("quiet"), do: 2
-
   # A thread that needs the owner carries no domain, so no focus hides it.
-  defp row(thread, lookup, workers_by_project) do
+  defp row(thread, lookup) do
+    # The ring says what the thread does itself. What works below it counts beside it.
+    thread = %{thread | presence: thread[:own_presence] || thread.presence}
+
     %{
       domain:
         if(lookup && group(thread.presence) != "needs-you",
@@ -1924,7 +1890,6 @@ defmodule OnticWeb.Live.Shell do
     |> put_project_slug(thread)
     |> put_tokens(thread[:tokens])
     |> put_guard(thread)
-    |> put_delegated(thread, workers_by_project)
     |> put_runs(thread[:session])
     |> put_live(thread)
   end
@@ -1943,29 +1908,6 @@ defmodule OnticWeb.Live.Shell do
     count = Map.get(thread, :guard_count) || 0
     if count > 0, do: Map.put(row, :guard_count, count), else: row
   end
-
-  defp put_delegated(row, %{ref: nil} = thread, workers_by_project) do
-    count =
-      cond do
-        # A PM whose own workers all went idle still shows its project's.
-        is_integer(thread[:delegated_count]) and thread.delegated_count > 0 ->
-          thread.delegated_count
-
-        is_nil(thread[:thread_id]) and is_binary(thread[:project]) ->
-          Map.get(workers_by_project, thread.project, 0)
-
-        true ->
-          0
-      end
-
-    waiting = thread[:delegated_waiting_count] || 0
-
-    row
-    |> then(&if(count > 0, do: Map.put(&1, :delegated_count, count), else: &1))
-    |> then(&if(waiting > 0, do: Map.put(&1, :delegated_waiting_count, waiting), else: &1))
-  end
-
-  defp put_delegated(row, _thread, _workers_by_project), do: row
 
   # What a live row says beyond its presence, each only when set, so a
   # quiet row grows by nothing: its session's Run free, why a
@@ -1995,10 +1937,10 @@ defmodule OnticWeb.Live.Shell do
 
   defp put_project(row, _thread), do: row
 
-  # Only a project lead's own chat carries its project's slug, which another
-  # machine's threads of that project find it by (`with_peers/2`).
+  # Only the lead of a project carries its slug, which another machine's threads of
+  # that project find it by.
   defp put_project_slug(row, thread) do
-    if is_binary(thread[:project_slug]) and is_nil(thread[:thread_id]),
+    if is_binary(thread[:project_slug]) and (is_nil(thread[:thread_id]) or thread[:lead?] == true),
       do: Map.put(row, :project_slug, thread.project_slug),
       else: row
   end

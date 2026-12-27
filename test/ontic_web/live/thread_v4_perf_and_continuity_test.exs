@@ -189,22 +189,13 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
     refute Map.has_key?(run.reply, :text)
   end
 
-  test "Rail.clear_open_unread clears unread state immediately on the currently open thread and nested rows" do
-    alpha = %{
-      slug: "alpha",
-      label: "Alpha",
-      unread?: true,
-      threads: [%{slug: "nested-open", unread?: true}, %{slug: "nested-other", unread?: true}]
-    }
-
+  test "Rail.clear_open_unread clears unread state immediately on the open thread alone" do
+    # Every row comes flat, so one that stands under another reads as any other.
+    alpha = %{slug: "alpha", label: "Alpha", unread?: true}
     beta = %{slug: "beta", label: "Beta", unread?: true}
 
     assert Rail.clear_open_unread(alpha, "alpha").unread? == false
     assert Rail.clear_open_unread(beta, "alpha").unread? == true
-
-    cleared_nested = Rail.clear_open_unread(alpha, "nested-open")
-    assert Enum.find(cleared_nested.threads, &(&1.slug == "nested-open")).unread? == false
-    assert Enum.find(cleared_nested.threads, &(&1.slug == "nested-other")).unread? == true
   end
 
   test "Inspector Context formats long file paths with title tooltip instead of jagged mid-word wraps" do

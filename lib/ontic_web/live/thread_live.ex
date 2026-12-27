@@ -7591,28 +7591,27 @@ defmodule OnticWeb.ThreadLive do
   defp bring_back(socket), do: socket
 
   # An archived project thread has no rail row, so while it is open the
-  # rail draws one under its PM's row: the thread lights and its PM reads
-  # as its parent.
+  # rail draws one under its PM's row, and the thread lights.
   defp rail_threads(rows, %Thread{record: %{archived_at: %DateTime{}} = record} = thread)
        when is_map(rows) do
-    pm = thread.agent.slug
-
     row = %{
       slug: record.id,
       label: Thread.title(thread),
+      ref: nil,
+      sub: Presence.word(:off),
       path: "/chat/" <> record.id,
       mark: Agents.Icon.mark_for(thread.agent),
       presence: :off,
       harness: record.harness,
       thread_id: record.id,
-      pm: pm
+      pm: thread.agent.slug,
+      count: 0,
+      helpers: [],
+      created_at: record.inserted_at,
+      place: %{key: "thread:" <> record.id, up: ["chat:" <> thread.agent.id]}
     }
 
-    rows
-    |> unlist(record.id)
-    |> Map.new(fn {key, group} ->
-      {key, Enum.map(group, &with_archived(&1, pm, row))}
-    end)
+    rows |> unlist(record.id) |> Map.update("quiet", [row], &(&1 ++ [row]))
   end
 
   defp rail_threads(rows, _thread), do: rows
@@ -7648,34 +7647,12 @@ defmodule OnticWeb.ThreadLive do
 
   defp listed?(rows, id) do
     Enum.any?(rows, fn {_key, group} ->
-      Enum.any?(group, fn row ->
-        row.slug == id or Enum.any?(row[:threads] || [], &(&1.slug == id))
-      end)
+      Enum.any?(group, &(&1.slug == id))
     end)
   end
 
-  defp unlist(rows, id) do
-    Map.new(rows, fn {key, group} ->
-      group =
-        for row <- group, row.slug != id do
-          if row[:threads],
-            do: Map.update!(row, :threads, &Enum.reject(&1, fn t -> t.slug == id end)),
-            else: row
-        end
-
-      {key, group}
-    end)
-  end
-
-  defp with_archived(%{slug: pm, ref: nil} = pm_row, pm, row) do
-    threads = pm_row[:threads] || []
-
-    if Enum.any?(threads, &(&1.slug == row.slug)),
-      do: pm_row,
-      else: Map.put(pm_row, :threads, threads ++ [row])
-  end
-
-  defp with_archived(other, _pm, _row), do: other
+  defp unlist(rows, id),
+    do: Map.new(rows, fn {key, group} -> {key, Enum.reject(group, &(&1.slug == id))} end)
 
   # Archiving or restoring moves which rail row lights for this thread.
   defp renav(%{assigns: %{slug: slug, waiting: waiting}} = socket),

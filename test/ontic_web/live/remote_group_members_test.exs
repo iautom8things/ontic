@@ -109,7 +109,7 @@ defmodule OnticWeb.RemoteGroupMembersTest do
 
     # The focus leaves one member, which draws as its own row with no heading.
     refute has_element?(work, "#thread-group-#{group.id}")
-    assert has_element?(work, "#rail-working #peer-thread-annex--triage-pm")
+    assert has_element?(work, "#rail-quiet #peer-thread-annex--triage-pm")
     refute has_element?(work, "#peer-thread-annex--t-2")
 
     DomainFocus.set(:personal)
@@ -124,7 +124,7 @@ defmodule OnticWeb.RemoteGroupMembersTest do
          "ontic.web.shell.req.keep_in_place",
          "ontic.web.shell.req.rail_days"
        ]
-  test "a peer group keeps its first day while its members start and finish work", %{
+  test "a peer group keeps its day while its members start and finish work", %{
     conn: conn,
     group: group
   } do
@@ -136,7 +136,6 @@ defmodule OnticWeb.RemoteGroupMembersTest do
       render_async(before_work)
       row = member(group, "triage-pm")
       earlier = list <> "-earlier " <> row
-      today = list <> "-today " <> row
       assert has_element?(before_work, earlier <> "[data-presence=idle]")
 
       publish_presence!("working")
@@ -147,10 +146,10 @@ defmodule OnticWeb.RemoteGroupMembersTest do
 
       {:ok, during_work, _html} = live(conn, path)
       render_async(during_work)
-      assert has_element?(during_work, today <> "[data-presence=working]")
+      assert has_element?(during_work, earlier <> "[data-presence=working]")
 
       publish_presence!("idle")
-      assert eventually(fn -> has_element?(during_work, today <> "[data-presence=idle]") end)
+      assert eventually(fn -> has_element?(during_work, earlier <> "[data-presence=idle]") end)
       assert eventually(fn -> has_element?(before_work, earlier <> "[data-presence=idle]") end)
 
       {:ok, after_work, _html} = live(conn, path)
@@ -180,17 +179,30 @@ defmodule OnticWeb.RemoteGroupMembersTest do
     assert eventually(fn ->
              has_element?(
                workers,
-               "#rail-quiet " <> member(group, "triage-pm") <> " [data-offline]"
+               "#rail-quiet " <> member(group, "triage-pm") <> "[data-presence=off]"
              )
            end)
 
     {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
-    assert has_element?(view, "#rail-quiet " <> member(group, "triage-pm") <> " [data-offline]")
+
+    assert has_element?(
+             view,
+             "#rail-quiet " <> member(group, "triage-pm") <> "[data-presence=off]"
+           )
+
     assert has_element?(view, member(group, "triage-pm") <> "[aria-current=page]")
     refute has_element?(view, "#rail [aria-current=page]:not(#peer-thread-annex--triage-pm)")
     assert has_element?(view, member(group, "cut"), "Project thread")
-    assert has_element?(view, member(group, "cut") <> " [data-offline]")
+    assert has_element?(view, member(group, "cut") <> " [data-instance=annex]")
     assert duplicate_ids(view) == []
+  end
+
+  @tag spec: "ontic.web.shell.req.remote_group_members"
+  test "chats no snapshot names each keep a row while their machine is away" do
+    peers = [%{name: "annex", status: :offline, enabled: true, allowed_domains: [:work]}]
+    members = for id <- ~w(a b), do: %{peer: "annex", peer_key: "chat:" <> id, group_id: "g"}
+    rows = OnticWeb.Rail.peer_members(members, [], peers)
+    assert rows |> Enum.uniq_by(&{&1.slug, &1.id}) |> length() == 2
   end
 
   defp eventually(fun), do: Ontic.RuntimeCase.eventually(fun, 2_000)

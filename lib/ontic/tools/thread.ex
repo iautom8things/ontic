@@ -6,8 +6,8 @@ defmodule Ontic.Tools.Thread do
   (`Ontic.Threads.Move`); they answer on a card in the thread. `thread.group` gathers related threads under
   one name in the owner's rail and thread list (`Ontic.ThreadGroups`).
   `thread.open` opens a project thread on this machine or another of
-  the owner's, on any harness, sends it a brief and puts it in the caller's
-  group (`Ontic.ThreadGroups.Open`, `Ontic.ThreadGroups.gather/4`). `thread.show_file` shows
+  the owner's, on any harness, sends it a brief and puts it in a group when
+  the call names one (`Ontic.ThreadGroups.Open`, `Ontic.ThreadGroups.gather/3`). `thread.show_file` shows
   the owner files, or a range of lines in each, in their thread where the call
   sits in the reply, so an agent never retypes text that is already on
   disk. Ontic reads each file itself when the call arrives and answers the
@@ -163,7 +163,7 @@ defmodule Ontic.Tools.Thread do
       ),
       tool(
         "thread.open",
-        "Open a new thread on a project's PM, on this machine or another of #{Ontic.Identity.display_name()}'s, and send it a brief, so it starts working at once. It runs free when your own thread here does, and otherwise starts as its PM does. Pick its harness, model and profile to run it on another harness than yours. The thread joins your thread group, or a new group named after you with your thread in it, so #{Ontic.Identity.display_name()} sees the threads you opened together in their rail. Name group to put it in another group, or to name the new one. You get back the thread's key and session id: read it with conversations.read (with instance for another machine) and gather it with thread.group. A project is required; for a one-off check with no project, use helpers.ask.",
+        "Open a new thread on a project's PM, on this machine or another of #{Ontic.Identity.display_name()}'s, and send it a brief, so it starts working at once. It runs free when your own thread here does, and otherwise starts as its PM does. Pick its harness, model and profile to run it on another harness than yours. The thread shows under yours in #{Ontic.Identity.display_name()}'s rail, so they see the threads you opened together. Name group only to put it in a group as well, or to make one of that name. You get back the thread's key and session id: read it with conversations.read (with instance for another machine) and gather it with thread.group. A project is required; for a one-off check with no project, use helpers.ask.",
         %{
           "title" =>
             str("The thread's title, as #{Ontic.Identity.display_name()} reads it in their rail."),
@@ -918,15 +918,13 @@ defmodule Ontic.Tools.Thread do
         name -> {{:peer, name, thread["key"]}, name <> ":" <> thread["key"]}
       end
 
+    # The tree shows it under its opener, so only a named group is made.
     group =
-      case ThreadGroups.gather(
-             ctx.session,
-             target,
-             Schema.optional(args, "group"),
-             ctx.agent.name
-           ) do
-        {:ok, group} -> group
-        {:error, _reason} -> nil
+      with name when is_binary(name) <- Schema.optional(args, "group"),
+           {:ok, group} <- ThreadGroups.gather(ctx.session, target, name) do
+        group
+      else
+        _none -> nil
       end
 
     where = if instance, do: " on #{instance}", else: ""

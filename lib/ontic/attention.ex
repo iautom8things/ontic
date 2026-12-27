@@ -1771,6 +1771,7 @@ defmodule Ontic.Attention do
     %{
       key: t.key,
       helpers: t[:helpers] || [],
+      own_presence: t[:own_presence] || t.presence,
       unread?: t[:unread?] == true,
       thread_id: t[:thread_id],
       open?:

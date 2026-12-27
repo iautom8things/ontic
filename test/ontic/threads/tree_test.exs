@@ -96,6 +96,22 @@ defmodule Ontic.Threads.TreeTest do
   end
 
   @tag spec: "ontic.runtime.session.req.thread_tree"
+  test "a row says its project's lead, and where a parent without a row went on", c do
+    lead = thread!(c.project, "Lead")
+    lead!(c.project, lead)
+    top = thread!(c.project, "Top")
+    leaf = child!(c.project, "Leaf", top)
+
+    assert %{lead: {:thread, id}, moved: nil} = tree([c.pm])[{:thread, leaf.id}]
+    assert id == lead.id
+
+    put!(top, away: %{"state" => "gone", "instance" => "annex", "slug" => "far"})
+    assert %{moved: nil} = tree([c.pm])[{:thread, leaf.id}]
+    {:ok, _} = Threads.settle(Threads.get(top.id))
+    assert %{moved: "annex:thread:far"} = tree([c.pm])[{:thread, leaf.id}]
+  end
+
+  @tag spec: "ontic.runtime.session.req.thread_tree"
   test "an agent's own chat leads and opens too, and a new lead takes the orphans over", c do
     orphan = child!(c.project, "Orphan", nil)
     session = ToolsHelpers.session!(c.pm)
@@ -180,6 +196,24 @@ defmodule Ontic.Threads.TreeTest do
     assert all(tree, {:thread, middle.id}) == %{active: 1, day: 1, week: 3}
     assert Tree.counts(tree[{:thread, top.id}], &(&1 == :work)) == %{active: 2, day: 1, week: 3}
     assert tree[{:worker, "t-run"}].parent == {:thread, middle.id}
+  end
+
+  @tag spec: "ontic.runtime.session.req.thread_starter"
+  test "a reply is for the owner where they started or wrote, or a routine did", c do
+    agents = child!(c.project, "Agents", nil)
+    wrote = put!(child!(c.project, "Wrote", nil), owner_last_wrote_at: ago(1))
+    routine = put!(thread!(c.project, "Routine"), started_by: :routine)
+    mine = thread!(c.project, "Mine")
+    pm = ToolsHelpers.session!(c.pm, %{status: :idle})
+    said = fn -> tree([c.pm]) |> Map.new(fn {key, info} -> {key, Tree.theirs?(info)} end) end
+
+    before = said.()
+    assert before[{:chat, c.pm.id}] == false
+    refute before[{:thread, agents.id}]
+    assert Enum.all?([wrote, routine, mine], &before[{:thread, &1.id}])
+
+    {:ok, _} = Inbox.put(pm.id, %{message_id: "m", text: "Hello", by: :owner})
+    assert said.()[{:chat, c.pm.id}]
   end
 
   @tag spec: "ontic.runtime.session.req.thread_starter"

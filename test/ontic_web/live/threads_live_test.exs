@@ -68,8 +68,8 @@ defmodule OnticWeb.ThreadsLiveTest do
            } = OnticWeb.Live.Shell.threads()
 
     assert has_element?(view, "#threads #thread-row-triage-pm[href='/chat/triage-pm']")
-    assert has_element?(view, "#threads-working summary", "Running")
-    assert has_element?(view, "#threads-working #thread-row-bw-9k1[href='/chat/bw-9k1']")
+    assert has_element?(view, "#threads-recent #thread-row-bw-9k1[href='/chat/bw-9k1']")
+    refute has_element?(view, "#threads", "Running")
     refute has_element?(view, "#thread-row-worker")
     refute has_element?(view, "#thread-row-backfill-extractor")
     refute has_element?(view, "#threads-empty")
@@ -130,11 +130,9 @@ defmodule OnticWeb.ThreadsLiveTest do
     now = DateTime.utc_now()
 
     for {agent, days} <- [{older, -3}, {recent, -1}] do
-      Ontic.ToolsHelpers.session!(agent, %{
-        status: :ended,
-        inserted_at: DateTime.add(now, days, :day),
-        turn: 0
-      })
+      at = DateTime.add(now, days, :day)
+      Ontic.ToolsHelpers.session!(agent, %{status: :ended, inserted_at: at, turn: 0})
+      made!(agent, at)
     end
 
     {:ok, view, _html} = live(conn, ~p"/threads")
@@ -165,6 +163,16 @@ defmodule OnticWeb.ThreadsLiveTest do
            end)
 
     assert has_element?(view, "#threads-yesterday #thread-row-#{recent.slug}")
+  end
+
+  defp made!(agent, at) do
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Made earlier", fn _change ->
+        {:ok,
+         Repo.update_all(from(a in Agents.Agent, where: a.id == ^agent.id),
+           set: [inserted_at: at]
+         )}
+      end)
   end
 
   defp quiet_ids(view) do

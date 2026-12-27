@@ -206,6 +206,12 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
     refute has_element?(view, "#thread-archived-line")
     assert eventually(fn -> current(view) == ["thread-row-" <> thread.id] end, 2_000)
 
+    # So does one that no row stands above.
+    {:ok, alone} = Threads.create_standalone(%{title: "On its own"}, by: :owner)
+    {:ok, _archived} = Threads.archive(alone)
+    lone = page(conn, "/chat/" <> alone.id)
+    assert eventually(fn -> current(lone) == ["thread-row-" <> alone.id] end, 2_000)
+
     # Opened fresh, an archived thread lights its own row too, and the
     # line above the composer brings it back.
     {:ok, _archived} = Threads.archive(Threads.get(thread.id))
@@ -216,7 +222,7 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.project_thread_rows"
-  test "an ended thread with an unread reply has a row in the inbox, and a read one under All",
+  test "an ended thread of the owner stands in Needs you while its reply is unread, then in Recent",
        %{conn: conn, s: s} do
     [unread, read] =
       for title <- ["Unread", "Read"] do
@@ -247,10 +253,7 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
 
     view = page(conn, "/projects")
     assert has_element?(view, "#rail-needs-you " <> unread, "Unread")
-    refute has_element?(view, "#rail " <> read)
-
-    view |> element("#rail-filter button", "All") |> render_click()
-    assert has_element?(view, "#rail " <> read, "Read")
+    assert has_element?(view, "#rail-recent " <> read, "Read")
   end
 
   @tag spec: "ontic.domains.req.owner_any_login"

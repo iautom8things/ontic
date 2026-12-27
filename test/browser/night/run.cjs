@@ -162,6 +162,19 @@ async function machineAndStateWhole(row) {
   }
 }
 
+// How wide and high a finger hits `el`, which is more than what shows.
+const reached = el => {
+    el.scrollIntoView({block: "center"})
+    const box = el.getBoundingClientRect()
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+    const reach = (dx, dy) => {
+      let n = 0
+      while (n < 60 && document.elementFromPoint(x + dx * (n + 1), y + dy * (n + 1))?.closest("a, button") === el) n++
+      return n
+    }
+    return [reach(1, 0) + reach(-1, 0) + 1, reach(0, 1) + reach(0, -1) + 1]
+  }
+
 const checks = [
   {name: "palette opens a thread by its exact name", async run({page, go, palette, key, composer}) {
     await go("/")
@@ -457,25 +470,88 @@ const checks = [
     must(await composer.inputValue() === "Half a thought", "The text changed")
     await until(() => composer.evaluate(el => el === document.activeElement), "The field did not get the focus back", 2000)
   }},
-  {name: "running threads wait under a folded, counted Running", async run({page, go, threads}) {
+  {name: "a thread an agent opened waits folded under its opener, counted", async run({page, go, threads}) {
     await go("/")
-    const row = threads.filter({hasText: "Load test"})
-    const count = page.locator("#rail-working-count")
+    const top = threads.filter({hasText: "Load test"})
+    const child = threads.filter({hasText: "Queue length under load"})
+    await top.waitFor()
+    const id = await top.getAttribute("id")
+    const count = page.locator("#tree-count-" + id)
     await count.waitFor()
-    must(Number(await count.innerText()) > 0, "Running counts " + await count.innerText())
-    must(await row.count() === 0, "The running thread shows without a tap")
-    await page.locator("#rail-working-fold > summary").click()
-    await until(() => row.count(), "The running thread is not under Running", 4000)
+    must(Number((await count.innerText()).trim()) > 0, "It counts " + await count.innerText())
+    must(await child.count() === 0, "The thread below shows without a click")
+    await count.click()
+    await child.waitFor({timeout: 4000})
+    // This browser keeps it unfolded.
+    const below = (await child.getAttribute("id")).slice("thread-row-".length)
+    await page.evaluate(slug => localStorage.setItem("ontic:draft:" + slug, JSON.stringify({text: "Half"})), below)
+    await go("/")
+    await child.waitFor({timeout: 4000})
+    await child.locator("[data-draft]").waitFor({timeout: 4000})
+    must(await top.locator("[data-draft]").count() === 0, "An unfolded row wears the draft of the one below")
+    await page.locator("#tree-fold-" + id).click()
+    await until(async () => await child.count() === 0, "It does not fold", 4000)
+    await top.locator("[data-draft]").waitFor({timeout: 4000})
+    await page.evaluate(slug => localStorage.removeItem("ontic:draft:" + slug), below)
+    must(new URL(page.url()).pathname === "/", "A click on the tree opened " + page.url())
+  }},
+  {name: "a lost connection keeps the trees unfolded", cuttable: true, async run({page, go, threads, line}) {
+    await go("/")
+    const top = threads.filter({hasText: "Load test"})
+    const child = threads.filter({hasText: "Queue length under load"})
+    await top.waitFor()
+    await page.locator("#tree-count-" + await top.getAttribute("id")).click()
+    await child.waitFor({timeout: 4000})
+    line.cut()
+    await page.getByText("No connection.").first().waitFor()
+    await line.plug()
+    await page.getByText("No connection.").first().waitFor({state: "hidden", timeout: 20000})
+    await wait(1500)
+    await child.waitFor({timeout: 4000})
+    await go("/")
+    await child.waitFor({timeout: 4000})
+  }},
+  {name: "phone unfolds a tree with a finger", size: "phone", async run({page, go, threads}) {
+    await go("/threads")
+    const top = threads.filter({hasText: "Load test"})
+    const child = threads.filter({hasText: "Queue length under load"})
+    await top.waitFor()
+    const id = await top.getAttribute("id")
+    for (const part of ["#tree-fold-", "#tree-count-", "#"]) {
+      const [wide, high] = await page.locator(part + id).evaluate(reached)
+      must(wide >= 44 && high >= 44, part + " takes a finger on " + wide + " by " + high)
+    }
+    await page.locator("#tree-count-" + id).tap()
+    await child.waitFor({timeout: 4000})
+    await page.screenshot({path: path.join(proof, "phone-tree.png")})
+    await page.locator("#tree-fold-" + id).tap()
+    await until(async () => await child.count() === 0, "It does not fold", 4000)
+    await top.tap()
+    await page.waitForURL(/\/chat\//)
+  }},
+  {name: "phone unfolds a stuck row beside its buttons", size: "phone", async run({page, go, threads}) {
+    await go("/threads")
+    const top = threads.filter({hasText: "Nightly price sync"})
+    await top.waitFor()
+    const id = await top.getAttribute("id")
+    for (const part of ["#tree-count-" + id, "#" + id + "-dismiss", "#" + id + "-retry"]) {
+      const [wide, high] = await page.locator(part).evaluate(reached)
+      must(wide >= 40 && high >= 44, part + " takes a finger on " + wide + " by " + high)
+    }
+    await page.locator("#tree-count-" + id).tap()
+    await threads.filter({hasText: "Fetch the rates"}).waitFor({timeout: 4000})
+    await page.screenshot({path: path.join(proof, "phone-stuck-tree.png")})
   }},
   {name: "a project thread with an unread reply is listed", async run({page, go, threads, open}) {
     await go("/")
     const row = threads.filter({hasText: "Refund report"})
     await until(() => row.count(), "It is not in the inbox", 4000)
-    // Read, it leaves the inbox and stays under All.
+    // Read, it moves to Recent.
     await open("Refund report off by one cent")
     await wait(1000)
     await go("/")
-    await until(async () => await row.count() === 0, "It stays in the inbox once read", 4000)
+    await until(() => page.locator("#rail-quiet").filter({has: row}).count(), "It is not in Recent once read", 4000)
+    must(await page.locator("#rail-needs-you").filter({has: row}).count() === 0, "It still needs the owner once read")
     await page.locator("#rail-filter").getByText("All", {exact: true}).click()
     await until(() => row.count(), "It is not under All", 4000)
   }},
@@ -501,7 +577,6 @@ const checks = [
     await page.locator("#rail-machines button", {hasText: "buildbox"}).first().click()
     await apart.getByText("Open on another machine").waitFor()
     must(await apart.locator("a[aria-current=page]", {hasText: "Load test"}).count() === 1, "The open thread is not under it")
-    must(await page.locator("#rail-working").count() === 0, "Running still shows with nothing in it")
     await page.screenshot({path: path.join(proof, "filter-apart.png")})
   }},
   {name: "a project shows every machine's threads and leads", async run({page, go}) {
@@ -573,7 +648,6 @@ const checks = [
   }},
   {name: "a row says its whole name, no run time and no last message", async run({page, go, threads}) {
     await go("/")
-    await page.locator("#rail-working-fold > summary").click()
     const row = threads.filter({hasText: "Load test"}).first()
     await row.waitFor()
     must(await row.locator("time").count() === 0, "A running row has a clock")

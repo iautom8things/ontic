@@ -356,9 +356,6 @@ defmodule OnticWeb.Peer.ReadController do
     counts = Tree.counts(info, &login_visible?(&1, key_focus))
     thread = info.thread
 
-    # A reply in a thread that only agents write in is not for the owner.
-    theirs? = thread.started_by != :agent or thread.owner_last_wrote_at != nil
-
     %{
       "started_by" => thread.started_by,
       "starter_name" =>
@@ -367,9 +364,9 @@ defmodule OnticWeb.Peer.ReadController do
         ),
       "parent_thread_slug" => if(parent?, do: parent_slug),
       "opener" => if(key_focus == :all, do: thread.opener),
-      "moved_to" => moved_to(thread.away),
+      "moved_to" => Tree.moved_to(thread.away),
       "owner_last_wrote_at" => thread.owner_last_wrote_at,
-      "unread_reply" => agent.unread? and theirs?,
+      "unread_reply" => agent.unread? and Tree.theirs?(info),
       "active_descendants" => counts.active,
       "completed_24h" => counts.day,
       "completed_7d" => counts.week
@@ -381,12 +378,6 @@ defmodule OnticWeb.Peer.ReadController do
   defp started_from?(thread, {:thread, id}), do: thread.parent_id == id
   defp started_from?(thread, {:chat, id}), do: thread.opener == "chat:" <> id
   defp started_from?(thread, {:worker, ref}), do: thread.opener == "worker:" <> ref
-
-  # Where the thread went on, so what stands under it can be found there.
-  defp moved_to(%{"state" => "gone", "instance" => machine, "slug" => id}),
-    do: "#{machine}:thread:#{id}"
-
-  defp moved_to(_here), do: nil
 
   defp parent_json(%{parent: nil}, _seen), do: {nil, nil}
 
@@ -426,6 +417,8 @@ defmodule OnticWeb.Peer.ReadController do
       "slug" => agent.slug,
       "name" => agent.name,
       "presence" => agent.presence,
+      # Only when it differs: working for what it waits on, and doing nothing itself.
+      "own_presence" => if(agent[:own_presence] != agent.presence, do: agent[:own_presence]),
       "harness" => agent.harness,
       "last_active_at" => agent.last_active_at,
       "session_id" => agent.session_id,

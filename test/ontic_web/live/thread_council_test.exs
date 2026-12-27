@@ -83,10 +83,10 @@ defmodule OnticWeb.ThreadCouncilTest do
     render_async(view, 5_000)
     row = "#thread-row-council-" <> cid
 
-    # The PM's row counts its members, and the council waits in the folded Running.
-    assert has_element?(view, "#rail-working-fold:not([open]) " <> row)
-    assert has_element?(view, "#thread-row-triage-pm [data-delegated][data-tip='2 helpers']", "2")
-    view |> element("#rail-filter-all") |> render_click()
+    # The PM's row counts its members, and unfolds to the council.
+    refute has_element?(view, row)
+    assert has_element?(view, "#tree-count-thread-row-triage-pm[title='2 helpers']", "2")
+    view |> element("#tree-fold-thread-row-triage-pm") |> render_click()
 
     assert has_element?(
              view,

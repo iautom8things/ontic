@@ -91,17 +91,6 @@ defmodule Ontic.Agents.PresenceThreadsTest do
 
     pm = fn -> Enum.find(rows(), &(&1.slug == s.pm.slug and is_nil(&1.thread_id))) end
 
-    rail_count = fn ->
-      for(
-        {_group, rows} <- OnticWeb.Live.Shell.threads(),
-        row <- rows,
-        row.slug == s.pm.slug,
-        do: row
-      )
-      |> hd()
-      |> Map.get(:delegated_count)
-    end
-
     assert %{delegated_count: 1, presence: :working, delegated_workers: [_, _]} = pm.()
     assert home.() == base + 2
     assert OnticWeb.ThreadGuard.delegated_worker_counts().by_agent[s.pm.id] == 1
@@ -109,10 +98,8 @@ defmodule Ontic.Agents.PresenceThreadsTest do
     Repo.update!(Ecto.Changeset.change(running, status: :idle))
 
     # Both finished their turns: still listed, counted nowhere, and the PM
-    # reads its own session again. Its rail row falls back to the project's
-    # active worker instead of hiding the count.
+    # reads its own session again.
     assert %{delegated_count: 0, presence: :idle, delegated_workers: [_, _]} = pm.()
-    assert rail_count.() == 1
     assert home.() == base + 1
     assert OnticWeb.ThreadGuard.delegated_worker_counts().by_agent[s.pm.id] == nil
 

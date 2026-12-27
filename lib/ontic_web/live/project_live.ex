@@ -4114,7 +4114,7 @@ defmodule OnticWeb.ProjectLive do
           lead={@lead}
           rows={
             @open_threads
-            |> thread_rows(@threads, @peer_threads, @lead)
+            |> thread_rows(@threads, @peer_threads, @lead, @domain_focus)
             |> Enum.reject(&(&1.path == lead_path(@lead_chat)))
           }
           archived={@archived_threads}

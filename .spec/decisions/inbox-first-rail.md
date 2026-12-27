@@ -17,8 +17,8 @@ The rail listed every thread by day and kept workers in a second pane under a dr
 
 ## Decision
 
-The rail and /threads draw one list. It opens on the Inbox: Needs you, Running and Recent, holding chats and workers from every machine. Older, idle, settled and snoozed rows wait behind counted folds, and All brings the whole list back by day. A strip above the list shows each machine's load and counts, and a tap on one filters the list. Keep threads in place stays as a choice, off by default. The Worker fleet pane, its split handle and its saved height are gone.
+The rail and /threads draw one list. It opens on the Inbox: Needs you and Recent, holding chats and workers from every machine as one tree. A thread stands under the one that opened it, and a green count on its row says how much works below it. There is no Running section, since a thread that starts or stops work would move between sections all day. Recent goes by when the owner last wrote, so agents at work move nothing. Older, idle, settled and snoozed rows wait behind counted folds, and All brings the whole list back by day. A strip above the list shows each machine's load and counts, and a tap on one filters the list. Keep threads in place stays as a choice, off by default. The Worker fleet pane, its split handle and its saved height are gone.
 
 ## Consequences
 
-A stuck worker shows beside a stuck chat, so nothing hides in a pane that is too short. A burst of workers lengthens Running, which folds. An owner who picked Keep threads in place keeps it, since their cookie says so. A saved pane height stays unread in the browser.
+A stuck worker shows beside a stuck chat, so nothing hides in a pane that is too short. What needs the owner is lifted out of its tree into Needs you and says which row it came from. A burst of workers only raises a count, since trees start folded. A thread an agent started never stands alone while the row that opened it shows. An owner who picked Keep threads in place keeps it, since their cookie says so. A saved pane height stays unread in the browser.

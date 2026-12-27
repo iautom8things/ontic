@@ -52,26 +52,26 @@ defmodule Ontic.ThreadGroupsRemoteTest do
   end
 
   @tag spec: "ontic.thread_groups.auto_group"
-  test "an opened thread joins its caller's group, or a new one led by the caller", %{
+  test "an opened thread joins the group its call names, or a new one led by the caller", %{
     s: s,
     thread: thread
   } do
     caller = ToolsHelpers.session!(s.pm)
 
-    assert {:ok, %{name: "Triage PM", id: id}} =
-             ThreadGroups.gather(caller, {:thread, thread.id}, nil, "Triage PM")
+    assert {:ok, %{name: "Retries", id: id}} =
+             ThreadGroups.gather(caller, {:thread, thread.id}, "Retries")
 
     assert ThreadGroups.group_of({:agent, s.pm.id}) == id
     assert ThreadGroups.group_of({:thread, thread.id}) == id
 
     remote = {:peer, "annex", "thread:0193-b"}
-    assert {:ok, %{id: ^id}} = ThreadGroups.gather(caller, remote, nil, "Triage PM")
+    assert {:ok, %{id: ^id}} = ThreadGroups.gather(caller, remote, "retries")
     assert ThreadGroups.group_of(remote) == id
 
     # A named group takes it, whoever leads it.
     {:ok, docs} = ThreadGroups.create("Docs")
     other = {:peer, "annex", "thread:0193-c"}
-    assert {:ok, %{id: docs_id}} = ThreadGroups.gather(caller, other, "docs", "Triage PM")
+    assert {:ok, %{id: docs_id}} = ThreadGroups.gather(caller, other, "docs")
     assert docs_id == docs.id
   end
 end

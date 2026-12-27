@@ -299,13 +299,18 @@ defmodule Ontic.Night.Seed do
     [thinks_and_calls("c-" <> id, "", id, name, input, stamp), result(id, output, stamp)]
   end
 
-  def live!(project, title, text) do
-    {:ok, thread} = Threads.create(project, %{title: title, harness: "codex"})
+  def live!(project, title, text, opts \\ []) do
+    {:ok, thread} = Threads.create(project, %{title: title, harness: "codex"}, opts)
     {:ok, id} = Runtime.start_session(Agents.get(thread.agent_id), thread_id: thread.id)
     Process.sleep(700)
     Runtime.send_message(id, Ecto.UUID.generate(), text)
     Process.sleep(1500)
     thread
+  end
+
+  def crash!(thread) do
+    ended = [status: :ended, end_reason: :crashed, ended_at: DateTime.utc_now()]
+    Repo.update_all(from(s in Session, where: s.thread_id == ^thread.id), set: ended)
   end
 
   def run(%{"hold" => title, "command" => command}) do
@@ -406,7 +411,21 @@ if name == "laptop" do
   Seed.past!(payments, "Retry of the evening import", 0, [retry], root)
 
   Seed.live!(payments, "Checkout on narrow screens", "The pay button falls off the screen.")
-  Seed.live!(payments, "Load test for the sale", "Run the load test until I say stop.")
+  load = Seed.live!(payments, "Load test for the sale", "Run the load test until I say stop.")
+  # One it opened itself, so its row is a tree.
+  from = Ontic.Threads.Starter.agent("Payments PM", "thread:" <> load.id)
+
+  # A stuck one with work below it, whose row holds the count beside its two buttons.
+  sync = Seed.past!(payments, "Nightly price sync", 0, [{"Sync the prices.", "Started."}], root)
+  from_sync = Ontic.Threads.Starter.agent("Payments PM", "thread:" <> sync.id)
+  Seed.live!(payments, "Fetch the rates", "Fetch until I say stop.", by: :owner, bind: from_sync)
+  Seed.crash!(sync)
+
+  Seed.live!(payments, "Queue length under load", "Watch the queue until I say stop.",
+    by: :owner,
+    bind: from
+  )
+
   {:ok, _} = Ontic.Runtime.start_session(Ontic.Agents.get(garden.lead_agent_id), kind: :chat)
 else
   Seed.live!(garden, "Garden lead", "Plan the beds for spring.")

@@ -4,13 +4,12 @@ defmodule OnticWeb.ThreadsLive do
   req.phone_nav): the machines and their load behind one line
   (`OnticWeb.MachineStrip.folded/1`), the
   chief of staff's thread and the list the rail draws
-  (`OnticWeb.Rail.list/2`, ontic.web.shell.req.inbox): Needs you, Running,
+  (`OnticWeb.Rail.list/2`, ontic.web.shell.req.inbox): Needs you,
   Recent, and the folded Snoozed and Older lines, workers among the chats. All
-  shows every thread by day, and Keep threads in place puts every row under its
-  day, which More's switch moves here too. Each row is \`#thread-row-<slug>\`, with each
-  thread's live helpers counted on it, or under All right under it
-  (\`OnticWeb.Rail.helper_rows/1\`, a council as one row), and each PM's project
-  threads under its row, the ended ones under All only (\`OnticWeb.Rail.project_thread_rows/1\`). With no thread
+  shows every thread by day, and Keep threads in place puts every row but those in Needs you under its
+  day, which More's switch moves here too. Each row is \`#thread-row-<slug>\`, with what
+  works under it counted beside it and drawn once its tree is unfolded
+  (`OnticWeb.Rail.branch/1`). With no thread
   besides the chief's it reads "No other threads yet." A desktop-width page
   has the rail, so the list moves on to / (the .Wide hook asks once it
   knows the width). The Shell hook puts new rows on \`@threads\` when a
@@ -74,8 +73,8 @@ defmodule OnticWeb.ThreadsLive do
         tuck_counts: %{settled_count: 0, snoozed_count: 0},
         folds: MapSet.new(),
         settled: nil,
-        thread_activity: %{},
-        peer_activity: %{},
+        unfolded: MapSet.new(),
+        tree_epoch: Rail.tree_epoch(),
         thread_groups: ThreadGroups.empty(),
         rename: nil,
         rail_mode: Shell.rail_mode(),
@@ -132,11 +131,9 @@ defmodule OnticWeb.ThreadsLive do
         thread_groups: groups,
         tuck_counts: tuck_counts,
         threads_loading?: false,
-        loading_history: nil,
-        thread_activity: Rail.hold_activity(threads, socket.assigns.thread_activity)
+        loading_history: nil
       )
       |> put_fleet(true)
-      |> put_peer_activity()
       |> sync_view_state()
 
     {:noreply, socket}
@@ -158,9 +155,7 @@ defmodule OnticWeb.ThreadsLive do
     do:
       {:noreply,
        socket
-       |> put_peer_activity()
        |> put_fleet(true)
-       |> put_peer_activity()
        |> sync_view_state()}
 
   def handle_info({:shell_rail_mode, _mode}, socket),
@@ -173,17 +168,13 @@ defmodule OnticWeb.ThreadsLive do
     socket =
       socket
       |> Rail.refresh_tucked()
-      |> assign(
-        :thread_activity,
-        Rail.hold_activity(socket.assigns.threads, socket.assigns.thread_activity)
-      )
       |> sync_view_state()
 
     {:noreply, socket}
   end
 
   def handle_info({:domain_focus_changed, _focus}, socket),
-    do: {:noreply, socket |> put_peer_activity() |> sync_view_state()}
+    do: {:noreply, sync_view_state(socket)}
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
@@ -192,6 +183,13 @@ defmodule OnticWeb.ThreadsLive do
     do: {:noreply, push_navigate(socket, to: ~p"/", replace: true)}
 
   def handle_event("triage", params, socket), do: {:noreply, RailTriage.handle(params, socket)}
+
+  # The days are a stream, so a fold draws them again.
+  def handle_event(event, params, socket) when event in ~w(toggle_tree open_trees),
+    do: {:noreply, event |> Rail.tree_event(params, socket) |> sync_view_state()}
+
+  def handle_event("dismiss_all", params, socket),
+    do: {:noreply, RailTriage.dismiss_all(params, socket)}
 
   def handle_event("toggle_fold", %{"fold" => fold}, socket),
     do: {:noreply, Rail.toggle_fold(socket, fold)}
@@ -252,9 +250,10 @@ defmodule OnticWeb.ThreadsLive do
         index: assigns.thread_groups,
         members: members,
         peers: peers,
-        all?: assigns.more?,
-        at: Rail.row_time(assigns.rail_mode, assigns.thread_activity),
-        peer_activity: assigns.peer_activity
+        known: Rail.known(assigns.threads, assigns.peer_agents),
+        focus: assigns.domain_focus,
+        home: Rail.home_place(assigns.threads),
+        all?: assigns.more?
       )
 
     {paged_days, remaining} = paginate_days(list.days, assigns[:threads_limit] || @page_size)
@@ -313,11 +312,12 @@ defmodule OnticWeb.ThreadsLive do
   defp empty_list,
     do: %{
       key: "quiet",
+      home: nil,
       needs: nil,
       days: [],
       more: 0,
-      working: nil,
-      aside: []
+      aside: [],
+      elsewhere: []
     }
 
   # The peers' agents and states, read from the fleet store; nothing goes
@@ -329,12 +329,6 @@ defmodule OnticWeb.ThreadsLive do
     socket
     |> assign(peer_agents: Remote.agents(peers), peers: states)
     |> update(:machine, &MachineStrip.keep(&1, states))
-  end
-
-  defp put_peer_activity(%{assigns: assigns} = socket) do
-    {members, _away} = peer_members(assigns)
-    activity = Rail.hold_peer_activity(members, assigns.peer_agents, assigns.peer_activity)
-    assign(socket, :peer_activity, activity)
   end
 
   defp peer_members(assigns) do
@@ -414,12 +408,15 @@ defmodule OnticWeb.ThreadsLive do
               row={@home}
               link={[navigate: ~p"/"]}
             />
+            <Rail.tree_buttons row={@home} dom="threads-home" unfolded={@unfolded} />
             <OnticWeb.QuickAct.row_count row={@home} dom="threads-home" />
           </div>
-          <OnticWeb.Rail.helper_rows
+          <Rail.branch
             :if={@home}
-            helpers={@home.helpers}
+            row={@home}
+            dom="threads-home"
             link={&[navigate: &1]}
+            unfolded={@unfolded}
           />
           <div
             :if={@loaded? and @threads_loading?}
@@ -442,21 +439,8 @@ defmodule OnticWeb.ThreadsLive do
             section={@list.needs}
             rename={@rename}
             here={Rail.here_tag(@machines)}
+            unfolded={@unfolded}
           />
-          <section
-            :if={not @threads_loading? and @list.working != nil}
-            id="threads-working"
-            aria-label={@list.working.label}
-          >
-            <Rail.fold_section
-              id="threads-working"
-              label={@list.working.label}
-              count={@list.working.count}
-              remember="ontic:running"
-            >
-              <.rows section={@list.working} rename={@rename} here={Rail.here_tag(@machines)} />
-            </Rail.fold_section>
-          </section>
           <div
             :if={not @threads_loading? and (@list.days != [] or @list.more > 0)}
             id={"threads-" <> @list.key}
@@ -469,6 +453,7 @@ defmodule OnticWeb.ThreadsLive do
                 section={day}
                 rename={@rename}
                 here={Rail.here_tag(@machines)}
+                unfolded={@unfolded}
               />
             </div>
             <.button
@@ -498,8 +483,10 @@ defmodule OnticWeb.ThreadsLive do
             view={@view}
             link={&[navigate: &1]}
             rename={@rename}
+            unfolded={@unfolded}
           />
         </div>
+        <Rail.tree_folds id="threads-trees" unfolded={@unfolded} epoch={@tree_epoch} />
       </div>
       <MachineStrip.sheets
         :if={not @threads_loading? and @loaded?}
@@ -526,6 +513,7 @@ defmodule OnticWeb.ThreadsLive do
   attr :section, :map, required: true
   attr :rename, :map, required: true
   attr :here, :string, default: nil
+  attr :unfolded, :any, required: true
 
   # A heading with its threads, then other machines' live agents.
   defp section(assigns) do
@@ -534,7 +522,8 @@ defmodule OnticWeb.ThreadsLive do
       <h2 class="mx-2.5 mb-1 text-meta leading-meta font-semibold text-graphite">
         {@section.label}
       </h2>
-      <.rows section={@section} rename={@rename} here={@here} />
+      <Rail.needs_elsewhere machines={@section[:elsewhere] || []} prefix="threads" />
+      <.rows section={@section} rename={@rename} here={@here} unfolded={@unfolded} />
     </section>
     """
   end
@@ -542,11 +531,18 @@ defmodule OnticWeb.ThreadsLive do
   attr :section, :map, required: true
   attr :rename, :map, required: true
   attr :here, :string, default: nil
+  attr :unfolded, :any, required: true
 
   defp rows(assigns) do
     ~H"""
     <div :for={entry <- @section.entries} class="contents">
-      <Rail.entry entry={entry} link={&[navigate: &1]} rename={@rename} here={@here} />
+      <Rail.entry
+        entry={entry}
+        link={&[navigate: &1]}
+        rename={@rename}
+        here={@here}
+        unfolded={@unfolded}
+      />
     </div>
     """
   end
@@ -555,8 +551,7 @@ defmodule OnticWeb.ThreadsLive do
     if not Shell.home_away?(assigns.threads, assigns.waiting) do
       OnticWeb.Nav.place(:home).label
       |> Rail.home_row(assigns.chief, if(assigns.loaded?, do: assigns.waiting))
-      |> Map.put(:helpers, Map.get(assigns.threads, "home", []))
-      |> Rail.roll_up(assigns.view, nil)
+      |> Rail.with_branch(Map.get(assigns.threads, "home", []), assigns.list.home)
     end
   end
 end
