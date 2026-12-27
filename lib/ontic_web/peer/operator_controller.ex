@@ -1341,8 +1341,8 @@ defmodule OnticWeb.Peer.OperatorController do
   facts with their review states, the If lines, the notices and the
   Approve label), or an mcpd card's rendering. A row Home settles carries
   where it opens (ontic.attention.remote_home_actions): a bw ticket's
-  `ref`, `board`, `link` and `project_slug`, a Slack conversation's `link`
-  and `kind`, a question's or a quota-ended turn's `chat_slug`, and a
+  `ref`, `board`, `link`, `project_slug` and `marker`, a Slack conversation's
+  `link`, `kind` and `marker`, a question's or a quota-ended turn's `chat_slug`, and a
   note's, conflict's, change's or handover's `project_slug` and `path`,
   with `restore` on a change Restore undoes and `skip` on a run to grade. Nil for a row whose object
   needs nothing more than its title. Plain JSON, so its digest
@@ -1388,12 +1388,17 @@ defmodule OnticWeb.Peer.OperatorController do
       "ref" => ticket.id,
       "board" => Path.basename(ticket.board),
       "link" => ticket.link,
-      "project_slug" => project && project.slug
+      "project_slug" => project && project.slug,
+      "marker" => ticket.marker
     })
   end
 
   def detail(%Row{kind: :slack, data: %{conversation: c}}),
-    do: %{"link" => Attention.slack_link(c), "kind" => to_string(c.kind)}
+    do: %{
+      "link" => Attention.slack_link(c),
+      "kind" => to_string(c.kind),
+      "marker" => c.marker
+    }
 
   def detail(%Row{kind: :question, data: %{hold: %Hold{} = hold} = data}) do
     base = %{"hold" => hold_json(hold)}

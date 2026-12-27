@@ -247,7 +247,8 @@ defmodule Ontic.Fleet.Remote do
   what its object draws from the peer's detail: the `hold`, a draft's
   `signoff` view or the `card`, with the `digest` a decision sends back,
   and for a row Home settles its `meta` (`ref`, `board`, `link`,
-  `project_slug`, `chat_slug`, `slack_kind`, `path`, `restore?`, `skip?`), empty
+  `project_slug`, `chat_slug`, `slack_kind`, `path`, `marker`,
+  `restore?`, `skip?`), empty
   from an older snapshot (ontic.attention.remote_home_actions). Only a
   row whose decision a peer takes keeps its one-tap action, and a row of
   a kind that needs its detail but came without it (`blind?`) takes none.
@@ -395,6 +396,7 @@ defmodule Ontic.Fleet.Remote do
       chat_slug: present(detail["chat_slug"]),
       slack_kind: atom(detail["kind"], [:dm, :mention]),
       path: present(detail["path"]),
+      marker: present(detail["marker"]),
       restore?: detail["restore"] == true,
       skip?: detail["skip"] == true
     }

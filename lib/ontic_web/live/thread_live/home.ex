@@ -65,7 +65,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.{Runtime, Stamp, Watches}
   alias Ontic.Fleet.{Peer, Remote, Store}
   alias Ontic.Agents.Presence
-  alias Ontic.Attention.{Row, Updates}
+  alias Ontic.Attention.{Row, Shared, Updates}
   alias Ontic.CommandRoutines.Routine
   alias Ontic.Mcpd.Poller
   alias Ontic.Ontology.{Conflict, Kind, LinkKind}
@@ -506,9 +506,11 @@ defmodule OnticWeb.ThreadLive.Home do
     # the row disappears.
     socket =
       with %{^id => ^ref} <- decisions(socket),
-           %Row{source: :peer} <- Attention.row(socket.assigns.attention, id) do
+           %Row{source: :peer} = row <- Attention.row(socket.assigns.attention, id) do
         case result do
           {:ok, reply} ->
+            # A third machine's copy must not take the place of the one they cleared.
+            if decision == "mark_handled" and match?({:ok, _}, reply), do: Shared.settle(row)
             decision_reply(socket, id, instance, decision, reply)
 
           {:exit, _} ->

@@ -171,6 +171,41 @@ defmodule OnticWeb.FleetViewsTest do
     assert has_element?(view, "#toast-info", "Restored on annex.")
   end
 
+  @tag spec: "ontic.attention.shared_once"
+  test "a conversation two peers see counts once, and clearing it brings no other copy up",
+       %{conn: conn} do
+    detail = %{"link" => "https://slack.com/a", "kind" => "dm", "marker" => "1765184400.000200"}
+
+    item = %{
+      "id" => "slack-D0ZURI",
+      "group" => "slack",
+      "kind" => "slack",
+      "title" => "DM: Ping",
+      "at" => "2025-12-08T09:00:00Z",
+      "detail" => detail,
+      "digest" => Ontic.Fleet.Remote.digest(detail)
+    }
+
+    snapshot =
+      FleetStub.snapshot()
+      |> Map.put("waiting", [item])
+      |> Map.put("capabilities", %{"home_actions" => true})
+
+    FleetStub.peer!("airbox", %{status: :offline, snapshot: snapshot})
+    FleetStub.online!("annex", snapshot, &Req.Test.json(&1, %{"outcome" => "decided"}))
+
+    assert [%{id: "peer-annex--slack-D0ZURI" = id}] =
+             for(r <- Ontic.Attention.state().rows, r.kind == :slack, do: r)
+
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("#waiting-row-#{id}-open") |> render_click()
+    view |> element("#object-#{id}-mark_handled") |> render_click()
+    render_async(view)
+
+    assert for(r <- Ontic.Attention.state().rows, r.kind == :slack, do: r) == []
+    refute has_element?(view, "#waiting-row-peer-airbox--slack-D0ZURI")
+  end
+
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.index_primary_actions"]
   test "a peer's handover row opens its object in place, with a way to open it there",
        %{conn: conn} do
