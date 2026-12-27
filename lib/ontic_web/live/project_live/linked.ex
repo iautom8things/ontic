@@ -1,0 +1,354 @@
+defmodule OnticWeb.ProjectLive.Linked do
+  @moduledoc """
+  The page of a project on a linked machine, /instances/:instance/projects/:slug
+  (ontic.web.project.req.linked_page), drawn by the parts a project here has.
+
+  A project that this machine has too opens its own page, which shows the leads and threads of
+  every machine, so no link needs to know which it is.
+
+  Overview has its threads and Work its workers. Its lead and threads come from what that
+  machine last sent, so they stand there at once and while it is out of reach. Its workers come from the same and from one read of the project
+  (`Ontic.Fleet.Remote.get_project/2`), which also has the ones that ended long ago. The read
+  runs again when that machine sends something new, at most once every few seconds.
+
+  Nothing stands here that cannot be done from here.
+  """
+  use OnticWeb, :html
+
+  import OnticWeb.ProjectComponents,
+    only: [domain_label: 1, project_threads: 1, thread_rows: 4]
+
+  import OnticWeb.ShellComponents, only: [page: 1, page_head: 1, peer_unreachable: 1]
+  import OnticWeb.WorkerComponents, only: [remote_worker_object: 1]
+
+  import Phoenix.LiveView,
+    only: [connected?: 1, push_navigate: 2, put_flash: 3, start_async: 3]
+
+  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Projects
+  alias Ontic.Projects.Repository
+  alias OnticWeb.ProjectLive.Tabs
+  alias OnticWeb.WorkerCards
+
+  @read_again_ms 3_000
+  @ended ~w(merged stopped ended)
+  @ended_shown 5
+
+  def mount(%{"instance" => instance, "slug" => slug}, socket) do
+    case here(instance, slug) do
+      %{slug: own} -> {:ok, push_navigate(socket, to: ~p"/projects/#{own}")}
+      nil -> open(instance, slug, socket)
+    end
+  end
+
+  defp open(instance, slug, socket) do
+    {:ok,
+     socket
+     |> assign(
+       instance: instance,
+       slug: slug,
+       read: :loading,
+       project: nil,
+       tab: "overview",
+       read_soon?: false,
+       starting?: false,
+       show_all_threads: false,
+       show_ended: false
+     )
+     |> put()
+     |> read()}
+  end
+
+  # The same project on this machine, by the rule `Remote.of_project/2` finds the linked ones.
+  defp here(instance, slug) do
+    entry = instance |> Store.get() |> entry(slug)
+
+    if entry do
+      open = Enum.filter(Projects.list(as: :owner), &is_nil(&1.archived_at))
+      repositories = Repository.all(open)
+      Enum.find(open, &same?(&1, repositories[&1.id], entry))
+    end
+  end
+
+  defp same?(_project, {:ok, key}, entry), do: entry["repo"] == key
+
+  defp same?(project, :none, entry),
+    do:
+      entry["no_repo"] == true and entry["slug"] == project.slug and
+        domain(entry) == project.domain
+
+  defp same?(_project, :unknown, _entry), do: false
+
+  def pick_tab(socket, tab),
+    do: assign(socket, tab: if(tab == "work", do: "work", else: "overview"))
+
+  # One read at a time, off the page's process.
+  defp read(%{assigns: %{instance: instance, slug: slug}} = socket) do
+    if connected?(socket),
+      do: start_async(socket, :linked_project, fn -> Remote.get_project(instance, slug) end),
+      else: socket
+  end
+
+  defp put(%{assigns: %{instance: instance, slug: slug, project: project}} = socket) do
+    peer = Store.get(instance)
+    entry = entry(peer, slug)
+    agents = Enum.filter(Remote.agents(), &(&1.instance == instance and &1.project_slug == slug))
+    domain = domain(project || entry || List.first(agents) || %{})
+
+    assign(socket,
+      name: (project || entry || %{})["name"] || slug,
+      domain: domain,
+      lead: lead(agents, entry, instance),
+      threads: threads(agents),
+      workers: workers(peer, slug, project),
+      start?: domain != nil and instance in Remote.thread_machines(domain)
+    )
+  end
+
+  # The project as the machine's list of leads has it. An older Ontic sends no such list.
+  defp entry(%{enabled: true, snapshot: %{"leads" => [_ | _] = projects}}, slug),
+    do: Enum.find(projects, &(is_map(&1) and &1["slug"] == slug))
+
+  defp entry(_peer, _slug), do: nil
+
+  # The list also names a lead whose thread is settled, which has no row.
+  defp lead(agents, entry, instance) do
+    case {Enum.find(agents, & &1.lead?), entry} do
+      {%{name: name, path: path}, _entry} ->
+        %{name: name, path: path}
+
+      {nil, %{"lead" => %{"slug" => slug, "name" => name}}} when is_binary(slug) ->
+        %{name: name, path: Remote.thread_path(instance, slug)}
+
+      _none ->
+        nil
+    end
+  end
+
+  defp threads(agents) do
+    agents
+    |> Enum.filter(&(&1.open and !&1.lead? and match?("thread:" <> _, &1.peer_key)))
+    |> OnticWeb.Rail.peer_rows([], :all)
+  end
+
+  # What the machine last sent wins over the read, which is older.
+  defp workers(%{enabled: true} = peer, slug, project) do
+    snapshot = peer.snapshot || %{}
+    read = %{peer | snapshot: Map.put(snapshot, "workers", (project || %{})["workers"])}
+
+    [peer, read]
+    |> Remote.workers()
+    |> Enum.filter(&(&1.project == slug))
+    |> Enum.uniq_by(& &1.ref)
+    |> Enum.sort_by(&(&1.at || ~U[1970-01-01 00:00:00Z]), {:desc, DateTime})
+    |> Enum.split_with(&(&1.state not in @ended))
+  end
+
+  defp workers(_none, _slug, _project), do: {[], []}
+
+  defp domain(%{domain: domain}), do: domain
+  defp domain(%{"domain" => "work"}), do: :work
+  defp domain(%{"domain" => "personal"}), do: :personal
+  defp domain(_unknown), do: nil
+
+  ## What the owner does
+
+  def handle_event("remote-retry", _params, socket),
+    do: {:noreply, socket |> assign(read: :loading) |> read()}
+
+  # One thread for one click. A click while it starts does nothing.
+  def handle_event(
+        "remote-new-thread",
+        _params,
+        %{assigns: %{start?: true, starting?: false} = assigns} = socket
+      ) do
+    %{instance: instance, slug: slug, domain: domain} = assigns
+
+    {:noreply,
+     socket
+     |> assign(starting?: true)
+     |> start_async(:linked_thread, fn ->
+       Remote.create_thread(instance, :all, %{project: slug, domain: domain})
+     end)}
+  end
+
+  def handle_event("show_all_threads", _params, socket),
+    do: {:noreply, update(socket, :show_all_threads, &(!&1))}
+
+  def handle_event("show_ended_workers", _params, socket),
+    do: {:noreply, update(socket, :show_ended, &(!&1))}
+
+  # The machine is the page's own, never the one a click names.
+  def handle_event("remote_" <> action, %{"ticket" => ref}, socket)
+      when action in ~w(stop retry start_now),
+      do: {:noreply, WorkerCards.operate(socket, socket.assigns.instance, action, ref)}
+
+  def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  def handle_async(:linked_project, {:ok, {:ok, %{} = project}}, socket),
+    do: {:noreply, socket |> assign(read: :ok, project: project) |> put()}
+
+  def handle_async(:linked_project, result, socket) do
+    reason = with {:ok, {:error, reason}} <- result, do: reason
+    {:noreply, socket |> assign(read: {:error, reason}) |> put()}
+  end
+
+  def handle_async(:linked_thread, {:ok, {:ok, path}}, socket),
+    do: {:noreply, push_navigate(socket, to: path)}
+
+  def handle_async(:linked_thread, result, socket) do
+    reason = with {:ok, {:error, reason}} <- result, do: reason
+
+    {:noreply,
+     socket
+     |> assign(starting?: false)
+     |> put_flash(:error, not_started(reason, socket.assigns.instance))}
+  end
+
+  def handle_async({:remote, _action, _instance, _ref} = asked, answer, socket),
+    do: WorkerCards.result(asked, answer, socket)
+
+  # The rows follow at once, the read a little later and only once for many changes.
+  def handle_info(:fleet_refreshed, socket) do
+    unless socket.assigns.read_soon?,
+      do: Process.send_after(self(), :read_linked_project, @read_again_ms)
+
+    {:noreply, socket |> assign(read_soon?: true) |> put()}
+  end
+
+  def handle_info(:read_linked_project, socket),
+    do: {:noreply, socket |> assign(read_soon?: false) |> read()}
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  @doc "Why no thread started on `instance`, in one sentence."
+  def not_started({:refused, text}, _instance), do: text
+
+  def not_started(:updating, instance),
+    do: "Update Ontic on #{instance} to start threads there."
+
+  def not_started(:timeout, instance), do: "#{instance} did not answer in time."
+  def not_started(_reason, instance), do: "#{instance} is offline. Check its connection."
+
+  ## The page
+
+  def page_body(assigns) do
+    {active, ended} = assigns.workers
+
+    assigns =
+      assign(assigns,
+        active: active,
+        ended: if(assigns.show_ended, do: ended, else: Enum.take(ended, @ended_shown)),
+        more: length(ended) - @ended_shown,
+        tabs: tabs(assigns),
+        nothing?: assigns.project == nil and assigns.threads == [] and assigns.workers == {[], []}
+      )
+
+    ~H"""
+    <.page width={:work}>
+      <.page_head crumbs={@crumbs} title={@name}>
+        <:description>
+          <span id="remote-project" class="flex flex-wrap items-center gap-2">
+            <.instance_tag id="remote-project-instance" name={@instance} />
+            <span :if={about = about(@project, @domain, @lead)}>{about}</span>
+          </span>
+        </:description>
+        <:actions>
+          <.button
+            :if={@start?}
+            id="remote-new-thread"
+            phx-click="remote-new-thread"
+            disabled={@starting?}
+          >
+            <.icon name="hero-plus-mini" class="size-4" /> New thread
+          </.button>
+          <.button
+            :if={@lead}
+            intent={:primary}
+            id="remote-open-lead"
+            navigate={@lead.path}
+            class="max-w-full whitespace-normal! wrap-anywhere max-desk:min-w-0 max-desk:flex-1"
+          >
+            <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" />
+            Chat with {@lead.name}
+          </.button>
+        </:actions>
+      </.page_head>
+      <p
+        :if={@read == :loading and @nothing?}
+        id="remote-project-loading"
+        class="text-body-sm text-graphite"
+      >
+        <.spinner size="sm" /> Asking {@instance} for this project.
+      </p>
+      <p :if={@read == {:error, :not_found}} id="remote-project-missing" class="text-body-sm text-ink">
+        {@instance} has no project {@slug} that this machine may see.
+      </p>
+      <.peer_unreachable
+        :if={match?({:error, reason} when reason != :not_found, @read)}
+        id="remote-project-offline"
+        instance={@instance}
+        what={@name}
+        retry="remote-retry"
+      />
+      <Tabs.strip :if={!@nothing?} tabs={@tabs} tab={@tab} />
+      <.project_threads
+        :if={@tab == "overview"}
+        rows={thread_rows([], %{}, @threads, nil)}
+        archived={[]}
+        show_all={@show_all_threads}
+      />
+      <.empty_state
+        :if={@tab == "overview" and @threads == [] and !@nothing?}
+        id="remote-project-no-threads"
+        icon="hero-chat-bubble-left-right"
+      >
+        No open threads in this project on {@instance}{if @lead, do: " beside its lead's"}.
+      </.empty_state>
+      <section
+        :if={@tab == "work" and !@nothing?}
+        id="remote-project-workers"
+        aria-labelledby="remote-project-workers-h"
+        class="grid min-w-0 grid-cols-1 gap-2"
+      >
+        <h2 id="remote-project-workers-h" class="px-2 text-meta font-semibold text-graphite">
+          Workers
+        </h2>
+        <.empty_state :if={@workers == {[], []}} id="remote-project-no-workers" icon="hero-cpu-chip">
+          No workers in this project on {@instance} yet.
+        </.empty_state>
+        <.remote_worker_object :for={worker <- @active ++ @ended} worker={worker} />
+        <.button
+          :if={@more > 0}
+          id="remote-project-workers-more"
+          type="button"
+          intent={:tertiary}
+          size="sm"
+          phx-click="show_ended_workers"
+          aria-expanded={to_string(@show_ended)}
+          aria-controls="remote-project-workers"
+          class="justify-self-start"
+        >
+          {if @show_ended, do: "Show fewer", else: "Show #{@more} more"}
+        </.button>
+      </section>
+    </.page>
+    """
+  end
+
+  defp tabs(%{instance: instance, slug: slug}) do
+    base = Remote.project_path(instance, slug)
+
+    [
+      {"overview", "Overview", "hero-squares-2x2-mini", base},
+      {"work", "Work", "hero-cpu-chip-mini", base <> "?tab=work"}
+    ]
+  end
+
+  # As a project here reads: "Work unit, led by Harbour PM."
+  defp about(%{"kind" => kind}, domain, lead)
+       when kind in ~w(unit initiative program) and domain != nil,
+       do: "#{domain_label(domain)} #{kind}#{if lead, do: ", led by #{lead.name}"}."
+
+  defp about(_unknown, _domain, _lead), do: nil
+end

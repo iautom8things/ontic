@@ -476,6 +476,7 @@ defmodule OnticWeb.FleetViewsTest do
         "workers" => [
           %{
             "ref" => "bw-ev4",
+            "project" => "support-triage",
             "title" => "Fix the tunnel",
             "state" => "running",
             "session_id" => "0193a0a0-0000-7000-8000-000000000001"
@@ -486,7 +487,10 @@ defmodule OnticWeb.FleetViewsTest do
 
     view |> element("#remote-project-offline-retry") |> render_click()
     _ = render_async(view)
-    assert has_element?(view, "#remote-project-workers #remote-worker-annex--bw-ev4")
+    refute has_element?(view, "#remote-project-offline")
+    view |> element("#tab-work") |> render_click()
+    assert_patch(view, "/instances/annex/projects/support-triage?tab=work")
+    assert has_element?(view, "#remote-project-workers #worker-annex--bw-ev4", "Fix the tunnel")
 
     assert has_element?(
              view,
@@ -567,5 +571,154 @@ defmodule OnticWeb.FleetViewsTest do
     send(view.pid, :fleet_refreshed)
     refute has_element?(view, "#remote-new-thread")
     assert has_element?(view, "#remote-project")
+  end
+
+  # annex's snapshot with the project "harbour", which this machine does not have.
+  defp harbour(fields \\ %{}) do
+    entry = %{
+      "slug" => "harbour",
+      "name" => "Harbour",
+      "domain" => "work",
+      "repo" => "northwind/harbour",
+      "lead" => %{"slug" => "harbour-pm", "name" => "Harbour PM"}
+    }
+
+    thread = fn id, title, fields ->
+      Map.merge(
+        %{
+          "key" => "thread:" <> id,
+          "slug" => id,
+          "name" => title,
+          "domain" => "work",
+          "open" => true,
+          "presence" => "idle",
+          "project_slug" => "harbour",
+          "project_name" => "Harbour",
+          "repo" => "northwind/harbour"
+        },
+        fields
+      )
+    end
+
+    worker = fn ref, state ->
+      %{
+        "ref" => ref,
+        "title" => "Job " <> ref,
+        "state" => state,
+        "project" => "harbour",
+        "domain" => "work",
+        "at" => "2026-12-20T10:00:00Z"
+      }
+    end
+
+    FleetStub.snapshot()
+    |> Map.merge(%{
+      "leads" => [Map.merge(entry, fields)],
+      "agents" => [
+        thread.("t-1", "Paint the quay", %{}),
+        thread.("t-2", "Another project", %{"project_slug" => "elsewhere"}),
+        thread.("harbour-pm", "Harbour PM", %{"key" => "chat:1", "lead" => true})
+      ],
+      "workers" => [worker.("bw-1", "merged")]
+    })
+    |> then(
+      &{&1, for(n <- 1..8, do: worker.("bw-#{n}", if(n == 8, do: "running", else: "ended")))}
+    )
+  end
+
+  @tag spec: "ontic.web.project.req.linked_page"
+  test "a linked project's page has its lead, threads and workers, and stays while it is away",
+       %{conn: conn} do
+    owner = self()
+    {snapshot, workers} = harbour()
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      case {conn.method, conn.request_path} do
+        {"GET", "/peer/v1/projects/harbour"} ->
+          Req.Test.json(conn, %{
+            "slug" => "harbour",
+            "name" => "Harbour",
+            "kind" => "unit",
+            "domain" => "work",
+            "workers" => workers
+          })
+
+        {"POST", path} ->
+          send(owner, {:asked, path})
+          Req.Test.json(conn, %{"ok" => true})
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/projects/harbour")
+    html = render_async(view)
+    refute html =~ "Read only"
+    assert has_element?(view, "#remote-project", "Work unit, led by Harbour PM.")
+
+    assert has_element?(
+             view,
+             "#remote-open-lead[href='/instances/annex/chat/harbour-pm']",
+             "Chat with Harbour PM"
+           )
+
+    assert has_element?(view, "#project-thread-annex--t-1", "Paint the quay")
+    refute has_element?(view, "#project-thread-annex--t-2")
+    refute has_element?(view, "#project-thread-annex--harbour-pm")
+
+    # The one that runs, then five that ended. What annex sent last wins over the read.
+    view |> element("#tab-work") |> render_click()
+    assert has_element?(view, "#worker-annex--bw-8[data-state=running]")
+    assert has_element?(view, "#remote-project-workers-more", "Show 2 more")
+    view |> element("#remote-project-workers-more") |> render_click()
+    assert has_element?(view, "#worker-annex--bw-1[data-state=merged]")
+
+    view |> element("#worker-annex--bw-8-stop") |> render_click()
+    assert_receive {:asked, "/peer/v1/operator/workers/" <> _}
+
+    Ontic.Fleet.Store.update("annex", &Map.put(&1, :status, :offline))
+    send(view.pid, :fleet_refreshed)
+    assert has_element?(view, "#worker-annex--bw-8-down", "annex is out of reach")
+    refute has_element?(view, "#remote-new-thread")
+    view |> element("#tab-overview") |> render_click()
+    assert has_element?(view, "#project-thread-annex--t-1")
+    assert has_element?(view, "#remote-open-lead")
+  end
+
+  @tag spec: "ontic.web.project.req.linked_page"
+  test "a project that this machine has too opens its own page here", %{conn: conn} do
+    peer! = fn fields ->
+      {snapshot, _workers} = harbour(fields)
+      FleetStub.peer!("annex", %{status: :offline, snapshot: snapshot})
+    end
+
+    # Another short name, the same repository.
+    {:ok, _} =
+      Ontic.Projects.create(:owner, %{
+        slug: "port",
+        name: "Port",
+        domain: :work,
+        repo_key: "northwind/harbour"
+      })
+
+    peer!.(%{})
+    to = {:error, {:live_redirect, %{to: "/projects/port", flash: %{}}}}
+    assert live(conn, "/instances/annex/projects/harbour") == to
+
+    # The same short name with no repository on either side, only in the same domain.
+    {:ok, _} = Ontic.Projects.create(:owner, %{slug: "harbour", name: "H", domain: :personal})
+    peer!.(%{"repo" => nil, "no_repo" => true})
+    assert {:ok, view, _html} = live(conn, "/instances/annex/projects/harbour")
+    assert has_element?(view, "#remote-project-offline")
+  end
+
+  @tag spec: "ontic.web.project.req.linked_page"
+  test "a project that the machine does not have says so", %{conn: conn} do
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"error" => "no project gone"})
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/projects/gone")
+    render_async(view)
+    assert has_element?(view, "#remote-project-missing", "annex has no project gone")
+    refute has_element?(view, "#remote-project-offline")
   end
 end

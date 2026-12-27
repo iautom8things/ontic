@@ -3,12 +3,8 @@ defmodule OnticWeb.ProjectLive do
   The project pages (ontic.web.project): the list at /projects, the form at
   /projects/new and /projects/:slug/edit, and the project at /projects/:slug.
 
-  A project on another of the owner's machines reads at
-  /instances/:instance/projects/:slug (ontic.web.shell.req.federated_views),
-  read only: the page asks that machine for it after it connects
-  (`Ontic.Fleet.Remote.get_project/2` in `start_async`) and shows its
-  workers, each opening its session's read-only page. A machine out of
-  reach shows a calm offline state with Retry. The list at /projects names
+  A project on another of the owner's machines stands at
+  /instances/:instance/projects/:slug (`OnticWeb.ProjectLive.Linked`). The list at /projects names
   the projects other machines' workers run in, under On other machines.
 
   A project page has Overview, Board, Truth, Timeline, Worktrees, Accounts
@@ -38,7 +34,7 @@ defmodule OnticWeb.ProjectLive do
   import OnticWeb.FactComponents
 
   import OnticWeb.ShellComponents,
-    only: [badge: 1, lamp: 1, page: 1, page_head: 1, peer_unreachable: 1]
+    only: [badge: 1, lamp: 1, page: 1, page_head: 1]
 
   alias Ontic.{
     Agents,
@@ -66,9 +62,9 @@ defmodule OnticWeb.ProjectLive do
   alias Ontic.Repos.Domain
 
   alias Ontic.Workers.Tickets
-  alias OnticWeb.{FactComponents, Glyphs, WorkerComponents}
+  alias OnticWeb.{FactComponents, Glyphs}
   alias OnticWeb.Components.FactAuthorSheet
-  alias OnticWeb.ProjectLive.{Facts, Form, SetUp, Truth}
+  alias OnticWeb.ProjectLive.{Facts, Form, Linked, SetUp, Tabs, Truth}
   alias OnticWeb.ProjectLive.Backfill, as: BackfillTab
   alias OnticWeb.ProjectLive.Handover, as: HandoverTab
   alias OnticWeb.ThreadLive.Thread, as: ThreadView
@@ -148,13 +144,7 @@ defmodule OnticWeb.ProjectLive do
 
   defp mount_action(:new, _params, socket), do: {:ok, form(socket, nil)}
 
-  defp mount_action(:remote, %{"instance" => instance, "slug" => slug}, socket) do
-    {:ok,
-     socket
-     |> assign(instance: instance, slug: slug)
-     |> put_remote(:loading)
-     |> read_remote()}
-  end
+  defp mount_action(:remote, params, socket), do: Linked.mount(params, socket)
 
   defp mount_action(action, %{"slug" => slug}, socket) do
     case Projects.get_by_slug(slug, as: :owner) do
@@ -385,31 +375,12 @@ defmodule OnticWeb.ProjectLive do
     end
   end
 
+  def handle_params(params, _uri, %{assigns: %{live_action: :remote}} = socket),
+    do: {:noreply, Linked.pick_tab(socket, params["tab"])}
+
   def handle_params(_params, _uri, socket), do: {:noreply, socket}
 
   ## Loading
-
-  # A peer's project, read off the page's process once it connects.
-  defp read_remote(%{assigns: %{instance: instance, slug: slug}} = socket) do
-    if connected?(socket),
-      do: start_async(socket, :remote_project, fn -> Remote.get_project(instance, slug) end),
-      else: socket
-  end
-
-  # What a click can do there comes from the fleet's own rows, which hold only the domains
-  # the two machines share.
-  defp put_remote(%{assigns: %{instance: instance, slug: slug}} = socket, remote) do
-    domain = with {:ok, project} <- remote, do: remote_domain(project["domain"])
-
-    assign(socket,
-      remote: remote,
-      remote_lead: match?({:ok, _}, remote) && remote_lead(instance, slug),
-      new_thread_domain:
-        if(domain in [:work, :personal] and instance in Remote.thread_machines(domain),
-          do: domain
-        )
-    )
-  end
 
   # One thread in the project `slug` of that machine. A click while it starts does nothing.
   defp start_there(socket, instance, slug, domain) do
@@ -424,13 +395,6 @@ defmodule OnticWeb.ProjectLive do
         Remote.create_thread(instance, :all, choice)
       end)
     end
-  end
-
-  defp remote_lead(instance, slug) do
-    Enum.find(
-      Remote.agents(),
-      &(&1.instance == instance and &1.lead? and &1.project_slug == slug and !&1.down)
-    )
   end
 
   defp load_index(socket) do
@@ -1721,20 +1685,10 @@ defmodule OnticWeb.ProjectLive do
   ## Events
 
   @impl Phoenix.LiveView
+  def handle_event(event, params, %{assigns: %{live_action: :remote}} = socket),
+    do: Linked.handle_event(event, params, socket)
+
   def handle_event("retry", _params, socket), do: {:noreply, load_index(socket)}
-
-  def handle_event("remote-retry", _params, %{assigns: %{live_action: :remote}} = socket),
-    do: {:noreply, socket |> put_remote(:loading) |> read_remote()}
-
-  def handle_event(
-        "remote-new-thread",
-        _params,
-        %{assigns: %{live_action: :remote, new_thread_domain: domain}} = socket
-      )
-      when domain != nil,
-      do: {:noreply, start_there(socket, socket.assigns.instance, socket.assigns.slug, domain)}
-
-  def handle_event("remote-new-thread", _params, socket), do: {:noreply, socket}
 
   def handle_event(
         "set-up-project",
@@ -2807,6 +2761,9 @@ defmodule OnticWeb.ProjectLive do
   defp saved_text(question), do: question.text
 
   @impl Phoenix.LiveView
+  def handle_async(key, result, %{assigns: %{live_action: :remote}} = socket),
+    do: Linked.handle_async(key, result, socket)
+
   def handle_async({:load_tab, token}, {:ok, {tab_key, payload}}, socket) do
     view = socket.private.project_view
 
@@ -2915,15 +2872,6 @@ defmodule OnticWeb.ProjectLive do
   def handle_async(key, _result, socket) when key in [:downloads, :bw_check],
     do: {:noreply, socket}
 
-  def handle_async(:remote_project, {:ok, {:ok, %{} = project}}, socket),
-    do: {:noreply, put_remote(socket, {:ok, project})}
-
-  def handle_async(:remote_project, {:ok, {:error, reason}}, socket),
-    do: {:noreply, put_remote(socket, {:error, reason})}
-
-  def handle_async(:remote_project, {:exit, reason}, socket),
-    do: {:noreply, put_remote(socket, {:error, reason})}
-
   def handle_async({kind, _instance} = key, result, socket)
       when kind in [:project_offer, :set_up_project],
       do: {:noreply, SetUp.answered(socket, key, result)}
@@ -2951,7 +2899,7 @@ defmodule OnticWeb.ProjectLive do
     {:noreply,
      socket
      |> update(:starting, &MapSet.delete(&1, instance))
-     |> put_flash(:error, not_started(reason, instance))}
+     |> put_flash(:error, Linked.not_started(reason, instance))}
   end
 
   def handle_async(:import, {:ok, {:ok, archive}}, socket) do
@@ -3014,6 +2962,9 @@ defmodule OnticWeb.ProjectLive do
   def handle_async({:fact_history, _ref, _token}, _result, socket), do: {:noreply, socket}
 
   @impl Phoenix.LiveView
+  def handle_info(message, %{assigns: %{live_action: :remote}} = socket),
+    do: Linked.handle_info(message, socket)
+
   def handle_info({:ledger_changed, notice}, %{assigns: %{live_action: :show}} = socket) do
     %{change_id: id, tables: tables} = notice
     own = socket.private.project_view.last_own_change_id
@@ -3129,9 +3080,6 @@ defmodule OnticWeb.ProjectLive do
 
   def handle_info({:set_up_ask, key}, %{assigns: %{live_action: :new}} = socket),
     do: {:noreply, SetUp.ask_draft(socket, key)}
-
-  def handle_info(:fleet_refreshed, %{assigns: %{live_action: :remote}} = socket),
-    do: {:noreply, put_remote(socket, socket.assigns.remote)}
 
   def handle_info({:pr_watch, target}, %{assigns: %{live_action: :show, tab: "work"}} = socket) do
     if project_pr_relevant?(socket.assigns, target),
@@ -3983,46 +3931,7 @@ defmodule OnticWeb.ProjectLive do
       current_path={@current_path}
       waiting={@waiting}
     >
-      <.page>
-        <.page_head crumbs={@crumbs} title={remote_name(@remote, @slug)}>
-          <:actions>
-            <span class="flex items-center max-desk:w-full">
-              <.instance_tag id="remote-project-instance" name={@instance} />
-            </span>
-            <.button
-              :if={@new_thread_domain}
-              id="remote-new-thread"
-              phx-click="remote-new-thread"
-              disabled={@instance in @starting}
-            >
-              <.icon name="hero-plus-mini" class="size-4" /> New thread
-            </.button>
-            <.button
-              :if={@remote_lead}
-              intent={:primary}
-              id="remote-open-lead"
-              navigate={@remote_lead.path}
-            >
-              <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" /> Open lead
-            </.button>
-          </:actions>
-        </.page_head>
-        <p :if={@remote == :loading} id="remote-project-loading" class="text-body-sm text-graphite">
-          <.spinner size="sm" /> Asking {@instance} for this project.
-        </p>
-        <.peer_unreachable
-          :if={match?({:error, _}, @remote)}
-          id="remote-project-offline"
-          instance={@instance}
-          what={@slug}
-          retry="remote-retry"
-        />
-        <.remote_project
-          :if={match?({:ok, _}, @remote)}
-          project={elem(@remote, 1)}
-          instance={@instance}
-        />
-      </.page>
+      <Linked.page_body {assigns} />
     </Layouts.app>
     """
   end
@@ -4567,47 +4476,7 @@ defmodule OnticWeb.ProjectLive do
       )
 
     ~H"""
-    <div
-      id="project-tabs"
-      role="tablist"
-      aria-label="Project views"
-      phx-hook=".ActiveTab"
-      class="o-edge-fade sticky top-0 layer-header -mx-4 mb-5 flex gap-1 overflow-x-auto border-b border-line bg-glass pl-2 backdrop-blur-lg sm:pl-4 desk:mx-0 desk:px-0"
-    >
-      <.link
-        :for={{key, label, icon, path} <- @tabs}
-        patch={path}
-        role="tab"
-        id={"tab-" <> key}
-        aria-selected={to_string(@tab == key)}
-        class={[
-          "-mb-px inline-flex min-h-(--o-hit) shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1.5 text-body-sm sm:px-3 font-semibold transition-colors duration-(--o-dur-fast)",
-          if(@tab == key,
-            do: "border-ink text-ink",
-            else: "border-transparent text-graphite hover:text-ink"
-          )
-        ]}
-      >
-        <.icon name={icon} class="size-4 max-sm:hidden" /> {label}
-      </.link>
-    </div>
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".ActiveTab">
-      // On the phone the strip scrolls, so bring the current tab out from
-      // under the edge fade.
-      export default {
-        mounted() { this.reveal() },
-        updated() { this.reveal() },
-        reveal() {
-          const tab = this.el.querySelector('[aria-selected="true"]')
-          if (!tab || this.el.scrollWidth <= this.el.clientWidth) return
-          const fade = parseFloat(getComputedStyle(this.el, "::after").width) || 0
-          const right = tab.offsetLeft + tab.offsetWidth + fade - this.el.clientWidth
-          const left = tab.offsetLeft
-          if (right > this.el.scrollLeft) this.el.scrollLeft = right
-          else if (left < this.el.scrollLeft) this.el.scrollLeft = left
-        }
-      }
-    </script>
+    <Tabs.strip tabs={@tabs} tab={@tab} />
     """
   end
 
@@ -5078,80 +4947,6 @@ defmodule OnticWeb.ProjectLive do
 
     if source, do: "#{base} #{source}", else: base
   end
-
-  defp remote_name({:ok, %{"name" => name}}, _slug) when is_binary(name), do: name
-  defp remote_name(_remote, slug), do: slug
-
-  # A peer's project as it answered: its domain and its workers, each
-  # opening its session's read-only page when the peer named one. A
-  # personal project seen from a work-only host says where it runs, and
-  # nothing more (ontic.domains.req.peer_domains).
-  attr :project, :map, required: true
-  attr :instance, :string, required: true
-
-  defp remote_project(assigns) do
-    assigns = assign(assigns, workers: List.wrap(assigns.project["workers"]))
-
-    ~H"""
-    <section id="remote-project" class="grid gap-3">
-      <p class="flex flex-wrap items-center gap-2 text-meta text-graphite">
-        <.domain_tag
-          :if={domain = remote_domain(@project["domain"])}
-          domain={domain}
-        />
-        <%= if remote_domain(@project["domain"]) == :personal and Ontic.Instances.work_default?() do %>
-          <span id="remote-project-note">Runs on {@instance}. Read only here.</span>
-        <% else %>
-          Read only. Change it on {@instance}.
-        <% end %>
-      </p>
-      <h2 class="text-meta font-semibold text-graphite">Workers</h2>
-      <p :if={@workers == []} id="remote-project-no-workers" class="text-body-sm text-graphite">
-        No workers in this project on {@instance} yet.
-      </p>
-      <ul :if={@workers != []} id="remote-project-workers" class="grid gap-1">
-        <li
-          :for={w <- @workers}
-          id={"remote-worker-" <> Remote.key(@instance, w["ref"] || "")}
-          class="flex min-h-(--o-row) items-center gap-2 rounded-md border border-line bg-raised px-3 py-2"
-        >
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-body-sm text-ink">
-              {w["title"]} <OnticWeb.ObjectComponents.ref_after ref={w["ref"]} />
-            </span>
-            <span :if={w["last_action"]} class="block truncate text-meta text-graphite">
-              {w["last_action"]}
-            </span>
-          </span>
-          <.lamp kind={WorkerComponents.remote_lamp(w["state"])} variant={:text}>
-            {WorkerComponents.remote_state_text(w["state"], nil, @instance)}
-          </.lamp>
-          <.button
-            :if={w["session_id"]}
-            id={"peer-session-row-" <> Remote.key(@instance, w["session_id"])}
-            navigate={Remote.session_path(@instance, w["session_id"])}
-            intent={:tertiary}
-            size="sm"
-          >
-            Open session
-          </.button>
-        </li>
-      </ul>
-    </section>
-    """
-  end
-
-  defp not_started({:refused, text}, _instance), do: text
-
-  defp not_started(:updating, instance),
-    do: "Update Ontic on #{instance} to start threads there."
-
-  defp not_started(:timeout, instance), do: "#{instance} did not answer in time."
-  defp not_started(_reason, instance), do: "#{instance} is offline. Check its connection."
-
-  defp remote_domain("work"), do: :work
-  defp remote_domain("personal"), do: :personal
-  defp remote_domain(_other), do: nil
 
   # The projects other machines' workers run in, read only.
   attr :projects, :list, required: true
