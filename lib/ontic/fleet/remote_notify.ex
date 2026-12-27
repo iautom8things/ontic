@@ -163,7 +163,13 @@ defmodule Ontic.Fleet.RemoteNotify do
             do: {ref, w}
 
       # The list can be filtered or shortened, so a missing worker proves nothing.
-      for watch <- watches, worker = by_ref[watch.ticket_ref], do: check_watch(watch, worker)
+      # It does prove that the machine is back, so its next outage is told again.
+      for watch <- watches do
+        case by_ref[watch.ticket_ref] do
+          nil -> if watch.last_state == @unreachable, do: keep_state(watch, "running")
+          worker -> check_watch(watch, worker)
+        end
+      end
     end
 
     :ok

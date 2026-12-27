@@ -760,13 +760,65 @@ defmodule Ontic.Messages.RemoteMessagesTest do
         )
       )
 
-      said = "#{ref} has no worker."
-      assert {:error, ^said} = Messages.receive_remote(remote(%{to: ref}))
+      # By its session id too, and then the answer does not name its ticket.
+      for to <- [ref, session.id] do
+        said = "#{to} has no worker."
+        assert {:error, ^said} = Messages.receive_remote(remote(%{to: to}))
+      end
+
       assert Repo.all(from r in Inbox.Row, where: r.session_id == ^session.id) == []
 
       # The personal key gets past the domain check. This worker has nothing to resume.
       assert {:error, why} = Messages.receive_remote(remote(%{to: ref, domain: :personal}))
       assert why =~ "#{ref}'s worker could not resume"
     end
+
+    live = ToolsHelpers.session!(s.pm, kind: :worker, ticket_ref: "live", domain: :work)
+
+    Ontic.WorkersHelpers.insert_worker!(%{
+      ticket_ref: "live",
+      session_id: live.id,
+      status: :started,
+      mode: :prompt,
+      repo: "home/repo",
+      domain: :personal
+    })
+
+    assert {:cross_domain, :personal, "a personal project"} =
+             Messages.receive_remote(remote(%{to: "live"}))
+
+    assert {:ok, _} = Messages.receive_remote(remote(%{to: "live", domain: :personal}))
+  end
+
+  @tag spec: "ontic.domains.req.remote_message_notice"
+  test "a message refused under both keys ends, and a late refusal of the first key does not end it",
+       %{seeded: s} do
+    sender = caller(s.pm)
+
+    serve(fn conn, request ->
+      other = if request.key == ["Bearer work-key"], do: "personal", else: "work"
+      conn |> Plug.Conn.put_status(409) |> Req.Test.json(%{"domain" => other})
+    end)
+
+    {:ok, _} = Messages.send(sender, "annex/shared", "Check", "messages.send")
+    assert Outbox.push("annex") == nil
+
+    assert [%Outbox{status: :failed, last_error: "annex refused it under both keys."}] =
+             outbox(sender.session.id)
+
+    late = caller(s.pm)
+    {:ok, %{message_id: id}} = Messages.send(late, "annex/shared", "Check", "messages.send")
+
+    receipt = %{
+      "message_id" => id,
+      "status" => "cross_domain",
+      "sender_domain" => "work",
+      "domain" => "personal"
+    }
+
+    # The first switches the row to personal. The same answer again comes too late.
+    :ok = Outbox.ack!("annex", [receipt])
+    :ok = Outbox.ack!("annex", [receipt])
+    assert [%Outbox{status: :queued, sender_domain: :personal}] = outbox(late.session.id)
   end
 end

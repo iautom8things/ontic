@@ -248,6 +248,10 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert hd(told.()) =~ "annex has not answered for hours"
     assert %{status: :active, last_state: "unreachable"} = Repo.reload!(watch)
 
+    # A shortened list proves too that it is back.
+    RemoteNotify.on_snapshot("annex", %{"workers" => []})
+    assert %{status: :active, last_state: "running"} = Repo.reload!(watch)
+
     # It comes back, and a second outage is told again.
     listed.("running")
     assert %{status: :active, last_state: "running"} = Repo.reload!(watch)

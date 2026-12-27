@@ -497,7 +497,7 @@ defmodule Ontic.Messages do
 
   defp receive_new(from, domain, to, text, message_id) do
     actor = {:remote_agent, from.instance, "agent", from.session_id, domain}
-    caller = %{actor: actor, scope: Bw.scope(actor)}
+    caller = %{actor: actor, scope: Bw.scope(actor), to: to}
 
     with {:ok, requested} <- resolve(to),
          {:ok, answer} <-
@@ -601,18 +601,13 @@ defmodule Ontic.Messages do
   end
 
   defp same_domain(domain, target) do
-    cond do
-      personal_project(target) != nil and domain == :work ->
-        {:cross_domain, :personal, @personal_project}
-
-      domain == :personal and (personal_project(target) != nil or personal_worker?(target)) ->
-        :ok
-
-      target_domain(target) == domain ->
-        :ok
-
-      true ->
-        {:cross_domain, target_domain(target), target_names(target, domain).sender}
+    if personal_project(target) != nil or personal_worker?(target) do
+      if domain == :personal, do: :ok, else: {:cross_domain, :personal, @personal_project}
+    else
+      case target_domain(target) do
+        ^domain -> :ok
+        other -> {:cross_domain, other, target_names(target, domain).sender}
+      end
     end
   end
 
@@ -1009,12 +1004,12 @@ defmodule Ontic.Messages do
         %{board: board} when is_binary(board) ->
           case Bw.allow_path(board, scope) do
             :ok -> {:ticket, Bw.show(caller.actor, board, ref, scope: scope, links: false)}
-            _other_domain -> crossing(caller, ref)
+            _other_domain -> crossing(caller)
           end
 
         %{board: nil} = worker ->
           if not worker_visible?(worker, scope),
-            do: crossing(caller, ref),
+            do: crossing(caller),
             else: :unknown
 
         _missing ->
@@ -1037,13 +1032,13 @@ defmodule Ontic.Messages do
 
   # Waking an ended worker starts it, so it is cautioned as any start is. A
   # caller on another machine came with a work key, and to that key a personal
-  # worker is missing, as in `workers.status`.
-  defp crossing(%{session: session}, _ref) do
+  # worker is missing, as in `workers.status`. The answer names only what it asked for.
+  defp crossing(%{session: session}) do
     with :ok <- Crossing.check(session, :personal, "That worker is personal"),
          do: :unknown
   end
 
-  defp crossing(_remote, ref), do: {:error, "#{ref} has no worker."}
+  defp crossing(%{to: to}), do: {:error, "#{to} has no worker."}
 
   defp delivery(:started), do: "started a turn"
   defp delivery(:queued), do: "queued"

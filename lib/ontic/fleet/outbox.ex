@@ -500,6 +500,9 @@ defmodule Ontic.Fleet.Outbox do
       {:ok, answer} ->
         Messages.remote_delivered(row, answer["session_id"], answer["target_name"])
 
+      {:cross_domain, domain, _name} when domain != row.sender_domain and not again? ->
+        failed!(row, "#{peer.name} refused it under both keys.", notify: true)
+
       {:cross_domain, domain, target_name} ->
         cross_domain(peer, row, domain, target_name, again?)
 
@@ -651,6 +654,7 @@ defmodule Ontic.Fleet.Outbox do
         %{
           "message_id" => id,
           "status" => "cross_domain",
+          "sender_domain" => message["sender_domain"],
           "domain" => to_string(other),
           "target_name" => target_name
         }
@@ -737,7 +741,7 @@ defmodule Ontic.Fleet.Outbox do
       %{"message_id" => id} = result when is_binary(id) ->
         case get(instance, id) do
           %__MODULE__{status: :queued, next_attempt_at: due} = row when not is_nil(due) ->
-            apply_receipt(row, result)
+            if not late?(row, result), do: apply_receipt(row, result)
 
           _gone ->
             :ok
@@ -747,6 +751,13 @@ defmodule Ontic.Fleet.Outbox do
         :ok
     end)
   end
+
+  # A refusal of the message as it was before a push sent it again under the other
+  # domain. An older release does not name the domain it refused.
+  defp late?(row, %{"status" => "cross_domain", "sender_domain" => domain}),
+    do: domain != to_string(row.sender_domain)
+
+  defp late?(_row, _result), do: false
 
   defp apply_receipt(row, %{"status" => "delivered"} = r),
     do: Messages.remote_delivered(row, r["session_id"], r["target_name"])
