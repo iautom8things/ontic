@@ -29,7 +29,7 @@ defmodule Ontic.Runtime.RestartTest do
     dir = Ontic.TestTmp.dir!("restart")
     work(dir, mark: true)
 
-    status = again(dir, [{"RESTART_RESUMABLE", "false"}])
+    status = again(dir, env: [{"RESTART_RESUMABLE", "false"}])
     assert %{"worked" => 5, "going" => 5, "stopped" => 0} = status
 
     threads = Enum.group_by(status["sessions"], & &1["thread"])
@@ -41,8 +41,34 @@ defmodule Ontic.Runtime.RestartTest do
     end
   end
 
+  @tag spec: "ontic.runtime.session.req.recovery"
+  @tag spec: "ontic.workers.req.oban_flows"
+  @tag spec: "ontic.helpers.answer_returns"
+  test "an agent killed with a helper, two workers, a timer and a flow open hears of each once" do
+    dir = Ontic.TestTmp.dir!("restart")
+    work(dir, stage: "orders")
+    status = again(dir, stage: "collect")
+
+    assert Enum.frequencies_by(status["messages"], & &1["via"]) == %{
+             "helpers.answer" => 1,
+             "workers.notify" => 2,
+             "watches" => 1,
+             "flows" => 1
+           }
+
+    assert status["flows"] == ["completed"]
+
+    # The queued worker started after the first one gave its place back.
+    assert [
+             %{"title" => "Dig", "status" => "started", "sessions" => 1},
+             %{"title" => "Plant", "status" => "started", "sessions" => 1}
+           ] = status["workers"]
+
+    assert status["notes"] == 0
+  end
+
   defp work(dir, opts) do
-    port = machine(dir, "work", [])
+    port = machine(dir, opts[:stage] || "work", [])
     read(port, "WORKING")
 
     if opts[:mark] do
@@ -55,8 +81,8 @@ defmodule Ontic.Runtime.RestartTest do
     assert_receive {^port, {:exit_status, _}}, 10_000
   end
 
-  defp again(dir, env \\ []) do
-    port = machine(dir, "again", env)
+  defp again(dir, opts \\ []) do
+    port = machine(dir, opts[:stage] || "again", opts[:env] || [])
     "STATUS " <> json = read(port, "STATUS ")
     Jason.decode!(json)
   end
