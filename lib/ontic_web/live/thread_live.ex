@@ -11451,6 +11451,9 @@ defmodule OnticWeb.ThreadLive do
               this.rejoining = entries
             }
             this.rejoinAnchor = this.visibleAnchor()
+            // The reconnect opens Home again, twice: while it rejoins and once its
+            // history is there. Neither is a visit, so they stay at the card they read.
+            this.returning = this.place === "/" && this.scroller.scrollTop > 1
           },
           reconnected() {
             this.resumeStream()
@@ -11501,6 +11504,7 @@ defmodule OnticWeb.ThreadLive do
               this.thread = nextThread
               this.place = nextPlace
               this.pages = 0
+              this.returning = false
               this.dropSeek()
               if (nextTop) {
                 this.mode = "free"
@@ -11588,6 +11592,7 @@ defmodule OnticWeb.ThreadLive do
             for (const [target, type, fun] of this.listeners) target.removeEventListener(type, fun)
           },
           open() {
+            const back = this.returning ? this.preUpdate?.anchor || this.rejoinAnchor : null
             cancelAnimationFrame(this.frame)
             clearTimeout(this.pillShowTimer)
             this.pillShowTimer = null
@@ -11607,18 +11612,19 @@ defmodule OnticWeb.ThreadLive do
             this.colWidth = this.col?.offsetWidth || 0
             this.height = this.readingHeight()
             this.dropSeek()
-            this.restoreOrLand()
+            if (this.el.dataset.rejoining !== "true") this.returning = false
+            this.restoreOrLand(back)
             this.setReady(!this.seeking)
             const mode = this.mode
             const top = this.el.dataset.top === "true"
             this.later(() => {
               if (this.mode === mode && this.el.dataset.loading !== "true") {
                 if (mode === "end") this.landEnd()
-                else if (top) this.landTop()
+                else if (top && !back) this.landTop()
               }
             })
           },
-          restoreOrLand() {
+          restoreOrLand(back = null) {
             this.restoring = true
             this.placed = false
             const s = this.scroller
@@ -11627,7 +11633,7 @@ defmodule OnticWeb.ThreadLive do
             const saved = !top && !centered ? this.loadScroll() : null
             if (top) {
               this.mode = "free"
-              this.landTop()
+              if (!this.restore(back)) this.landTop()
             } else if (centered) {
               this.mode = "free"
               this.last = s.scrollTop
