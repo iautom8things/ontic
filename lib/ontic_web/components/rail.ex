@@ -25,7 +25,7 @@ defmodule OnticWeb.Rail do
 
   The sections come in attention order (ontic.web.shell.req.attention_flow):
   Needs you, unread replies last, then Running in a native `<details>` that
-  starts open and whose fold the browser keeps, then Recent. Chats and workers share
+  starts folded and the browser keeps, then Recent. Chats and workers share
   them. The Inbox
   leaves out what `Ontic.Agents.Presence.recency/2` calls old
   (ontic.web.shell.req.inbox), and `put_away/1` keeps that and the settled
@@ -1168,6 +1168,7 @@ defmodule OnticWeb.Rail do
             />
           </section>
 
+          <%!-- What works stays out of the way: Running starts folded. --%>
           <section :if={@list.working} id="rail-working" aria-label={@list.working.label}>
             <.fold_section
               id="rail-working"
@@ -1409,25 +1410,26 @@ defmodule OnticWeb.Rail do
 
   attr :remember, :string,
     default: nil,
-    doc: "the key under which this browser keeps that the owner folded it"
+    doc: "starts folded, and this browser keeps that it was opened under this key"
 
   slot :inner_block, required: true
 
   @doc """
   A section whose heading folds it: its name keeps every heading's left edge,
   and the count stays in sight while it is folded. The browser keeps the fold:
-  LiveView leaves its open attribute alone. It starts open. One whose fold the
-  browser remembers still shows, folded, the open thread's row (`.o-fold-current` in app.css). The rail and /threads
+  LiveView leaves its open attribute alone. One that starts folded still shows
+  the open thread's row (`.o-fold-current` in app.css). The rail and /threads
   draw Running with it.
   """
   def fold_section(assigns) do
     ~H"""
     <details
       id={@id <> "-fold"}
-      open
+      open={is_nil(@remember)}
       phx-mounted={JS.ignore_attributes(["open"])}
       phx-hook={@remember && "OnticWeb.Rail.Fold"}
       data-remember={@remember}
+      data-starts={@remember && "folded"}
       class={["group/section", @remember && "o-fold-current"]}
     >
       <summary class="mt-3.5 mb-1 flex min-h-6 max-desk:min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 rounded-md pr-1 pl-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
@@ -1998,8 +2000,9 @@ defmodule OnticWeb.Rail do
   @doc """
   A row whose live helpers count on it (`helper_count`) instead of drawing
   under it, so the inbox never moves as they come and go
-  (ontic.web.shell.req.helper_rows). The open helper keeps its row. In
-  Running (`:running`) every helper counts and keeps its row. Under `:all` they only draw.
+  (ontic.web.shell.req.helper_rows). The open helper keeps its row. Running
+  starts folded, so there (`:running`) every helper counts and keeps its row for
+  whoever opens it. Under `:all` they only draw.
   """
   @spec roll_up(map(), :inbox | :running | :all, String.t() | nil) :: map()
   def roll_up(row, :all, _open), do: row
@@ -2552,7 +2555,7 @@ defmodule OnticWeb.Rail do
           :for={row <- @rows}
           class={[
             "o-group-member",
-            (is_nil(row[:instance]) and is_nil(row[:said]) and
+            (is_nil(row[:instance]) and is_nil(row[:finished_at]) and
                ShellComponents.compact_row?(row, @size)) &&
               "before:h-5!"
           ]}
@@ -2679,8 +2682,6 @@ defmodule OnticWeb.Rail do
           id: "peer-thread-" <> agent.key,
           presence: agent.presence,
           sub: Presence.word(agent.presence),
-          since: agent[:since],
-          said: agent[:said],
           count: agent.waiting
         })
   end
@@ -2776,8 +2777,6 @@ defmodule OnticWeb.Rail do
       last_active_at: agent[:last_active_at],
       created_at: agent[:created_at],
       heard_at: agent[:heard_at],
-      since: agent[:since],
-      said: agent[:said],
       stuck_session: agent[:session_id]
     }
   end
@@ -2914,21 +2913,14 @@ defmodule OnticWeb.Rail do
         <.agent_mark mark={@row.mark} size={24} presence={ring(@row)} />
         <span class="flex min-w-0 flex-1 flex-col gap-0.5" data-row-main>
           <span class="line-clamp-2" data-name>{@row.label}</span>
-          <ShellComponents.machine_line
-            :if={@row[:instance]}
-            id={@dom}
-            row={@row}
-            instance={@row.instance}
-          />
+          <ShellComponents.machine_line :if={@row[:instance]} row={@row} instance={@row.instance} />
           <ShellComponents.row_meta
             :if={!@row[:instance]}
-            id={@dom}
             row={Map.put_new_lazy(@row, :sub, fn -> Presence.word(@row.presence) end)}
             bare={@row.presence == :working}
             quiet?={@row.presence in [:idle, :off]}
             class="text-caption leading-caption"
           />
-          <ShellComponents.said_line row={@row} />
         </span>
         <.token_size :if={@row[:tokens] && (@row[:count] || 0) == 0} tokens={@row.tokens} />
         <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} />

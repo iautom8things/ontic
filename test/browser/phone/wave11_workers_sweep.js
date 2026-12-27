@@ -183,6 +183,7 @@ async page => {
       if (phone) await goto("/threads")
       const peer = 'a[id^="peer-thread-"][id$="--triage-pm"]'
       await find(peer).evaluate(row => localStorage.setItem("ontic:draft:peer:" + row.id.slice("peer-thread-".length), JSON.stringify({text: "Notes"})))
+      await tab.evaluate(() => localStorage.setItem("ontic:running", "open"))
       await tab.reload()
       await find(peer + " [data-draft]").waitFor()
       check(await find(peer + " [data-instance] .truncate").evaluate(el => el.scrollWidth <= el.clientWidth), "Machine clipped")

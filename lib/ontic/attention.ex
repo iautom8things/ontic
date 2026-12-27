@@ -1778,8 +1778,6 @@ defmodule Ontic.Attention do
       repository: t[:repository],
       pinned?: t[:pinned?] == true,
       created_at: t[:created_at],
-      since: if(t.presence == :working, do: t[:since]),
-      said: t[:said],
       lead?: t[:lead?] == true
     }
   end
