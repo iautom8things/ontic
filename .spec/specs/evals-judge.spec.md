@@ -1,6 +1,6 @@
 # Evals: the judge
 
-A model that reads two answers to the same question and says how they differ. A judge explains, and helps a person where the counts are equal. It is a model too, and can prefer an answer for its place or its style, so it never decides a verdict, a cut or the gate. This spec covers the judge alone. Nothing starts one yet.
+A model that reads two answers to the same question and says how they differ. A judge explains, and helps a person where the counts are equal. It is a model too, and can prefer an answer for its place or its style, so it never decides a verdict, a cut or the gate. This spec covers the judge alone. Nothing starts one by itself.
 
 A judge runs through `Ontic.House.Runner`, with no tools. A council member has tools and knows its parent, so it could look up which side is which. That leaves Claude and Codex as judges, the two programs whose tools Ontic can turn off.
 
@@ -14,6 +14,7 @@ surface:
   - lib/ontic/evals/judge/exam.ex
   - lib/ontic/evals/judge/opinion.ex
   - lib/ontic/evals/judge/prompt.ex
+  - lib/ontic/evals/judge/trials.ex
   - priv/evals/judge_pairs.md
 decisions:
   - ontic.decision.evals
@@ -34,6 +35,9 @@ decisions:
 - id: ontic.evals_judge.apart
   priority: must
   statement: "Several judges are never added up. `explain/2` keeps every judge's own opinion in the order asked, the silent ones too, and `split?/1` says whether two of them differ."
+- id: ontic.evals_judge.trials
+  priority: must
+  statement: "`Ontic.Evals.Judge.Trials.ask/3` compares two ended trials of one pair, one with each text. A judge reads the task's prompt and what each trial left: its reply and its changed files. Every opinion becomes one `eval_opinions` row that names both trials, with its reason screened for secrets, and `list/1` gives the last one of each judge on each pair. No check and no verdict comes from it. `judges/1` offers one login of each program that runs without tools and may read the text of the experiment's project. It refuses no other pick of the owner."
 ```
 
 ```spec-verification
@@ -43,4 +47,5 @@ decisions:
     - ontic.evals_judge.blind
     - ontic.evals_judge.explains_only
     - ontic.evals_judge.apart
+    - ontic.evals_judge.trials
 ```
