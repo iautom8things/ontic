@@ -29,6 +29,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
   alias Ontic.Agents
+  alias Ontic.Fleet.{Remote, Store}
   alias OnticWeb.Live.Shell
 
   # How much of the message Ask in side chat names.
@@ -236,15 +237,22 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   end
 
   @doc """
-  Send to another agent's state: the message, the threads it can go to
-  (`targets/1`), the filter, the picked target and the note.
+  Send to another agent's state: the message, the threads it can go to,
+  the filter, the picked target and the note. Of this machine's threads
+  (`targets/1`) and the linked machines' (`linked_targets/2`) the leads
+  come first, then the others, then the machines it cannot go to. A message of
+  a linked thread carries that thread's address, which leaves it out.
   """
   @spec forward(map(), map()) :: map()
   def forward(ctx, assigns) do
+    {off, linked} = Enum.split_with(linked_targets(ctx[:reference]), & &1[:off])
+    {leads, others} = Enum.split_with(targets(assigns.slug) ++ linked, & &1[:lead?])
+    {chief, others} = Enum.split_with(others, &(&1.slug == "chief-of-staff"))
+
     %{
       message: ctx,
       from: domain_of_thread(assigns.thread),
-      targets: targets(assigns.slug),
+      targets: chief ++ leads ++ others ++ off,
       q: "",
       picked: nil,
       note: ""
@@ -294,9 +302,72 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
       mark: row.mark,
       path: "/chat/" <> row.slug,
       thread_id: row[:thread_id],
-      pm: row[:pm]
+      pm: row[:pm],
+      # Only the lead of a project has its slug on the row.
+      lead?: is_binary(row[:project_slug])
     }
   end
+
+  @doc """
+  The linked machines' threads a message can go to, from their snapshots: each
+  lead and each open thread, workers left out, with its machine's name, and
+  without the thread `reference` opens. Its slug is the one its composer has
+  here (`peer:<key>`). A machine out of reach is one row that cannot be
+  picked, `off` with why, and its threads' names as `words`, so a search for
+  one of them says why it is not there. So is one on an Ontic too old to show
+  a quote on its composer here.
+  """
+  @spec linked_targets(String.t() | nil, [map()]) :: [map()]
+  def linked_targets(reference, peers \\ Store.list()) do
+    peers
+    |> Enum.filter(& &1.enabled)
+    |> Enum.flat_map(fn peer ->
+      threads = linked(peer)
+
+      case off(peer) do
+        nil ->
+          Enum.reject(threads, &opens?(reference, &1.path))
+
+        why ->
+          words = Enum.map_join(threads, " ", & &1.label)
+          slug = "machine:" <> peer.name
+          [%{slug: slug, label: peer.name, words: words, off: why, domain: nil}]
+      end
+    end)
+  end
+
+  defp off(peer) do
+    cond do
+      Remote.down?(peer) -> "Out of reach"
+      quotes?(peer) -> nil
+      true -> "Runs an older Ontic"
+    end
+  end
+
+  # No snapshot says that a thread takes files and quotes. Each Ontic that
+  # sends the thread tree does.
+  defp quotes?(%{snapshot: %{"capabilities" => %{"thread_tree" => true}}}), do: true
+  defp quotes?(_peer), do: false
+
+  defp linked(peer) do
+    for agent <- Remote.agents([peer]),
+        agent.lead? or agent.open,
+        agent.ref == nil and not match?("worker:" <> _, agent.peer_key),
+        agent.domain == nil or agent.domain in peer.allowed_domains do
+      %{
+        slug: "peer:" <> agent.key,
+        label: agent.label,
+        mark: agent.mark,
+        path: agent.path,
+        domain: agent.domain,
+        lead?: agent.lead?,
+        instance: peer.name
+      }
+    end
+  end
+
+  defp opens?(nil, _path), do: false
+  defp opens?(reference, path), do: hd(String.split(reference, "?")) == path
 
   defp target_domain(%{thread_id: id}, _lookup, domains) when is_binary(id), do: domains[id]
   defp target_domain(%{slug: slug}, lookup, _domains), do: lookup.slugs[slug]
@@ -328,13 +399,17 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   defp domain_of_thread(%{domain: domain}), do: domain
   defp domain_of_thread(_thread), do: nil
 
-  @doc "The targets whose name holds the filter's words, case aside."
+  @doc "The targets whose name and machine hold each of the filter's words, case aside."
   @spec shown([map()], String.t()) :: [map()]
   def shown(targets, ""), do: targets
 
   def shown(targets, q) do
-    q = String.downcase(String.trim(q))
-    Enum.filter(targets, &String.contains?(String.downcase(&1.label), q))
+    words = q |> String.downcase() |> String.split()
+
+    Enum.filter(targets, fn target ->
+      text = String.downcase("#{target.label} #{target[:instance]} #{target[:words]}")
+      Enum.all?(words, &String.contains?(text, &1))
+    end)
   end
 
   # The whole message for the annotator, with where to read it.
@@ -508,7 +583,9 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
 
   @doc """
   The threads something can go to, one lit: Send to another agent's and the
-  page annotator's. A pick sends `on_pick` with the thread's slug.
+  page annotator's. A pick sends `on_pick` with the thread's slug. A linked
+  machine's thread wears that machine's name, and a machine that takes
+  none now is a row that is off and says why.
   """
   def target_list(assigns) do
     ~H"""
@@ -516,7 +593,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
       id={@id}
       role="listbox"
       aria-label="Agents and threads"
-      class={["grid content-start gap-0.5 overflow-y-auto overscroll-contain", @class]}
+      class={["grid grid-cols-1 content-start gap-0.5 overflow-y-auto overscroll-contain", @class]}
     >
       <p :if={@targets == []} class="px-2 py-2 text-meta text-graphite">
         No agent or thread matches.
@@ -525,9 +602,10 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
       fill, so the agent's mark and the domain tag keep their floors. --%>
       <button
         :for={target <- @targets}
-        id={@row <> target.slug}
+        id={@row <> String.replace(target.slug, ":", "-")}
         type="button"
         role="option"
+        disabled={target[:off] != nil}
         aria-selected={to_string(@picked == target.slug)}
         phx-click={@on_pick}
         phx-target={@target}
@@ -535,12 +613,26 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         class={[
           "flex min-h-(--o-hit) w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-body-sm text-ink outline-none",
           "transition-colors duration-(--o-dur-fast) hover:bg-hover focus-visible:bg-hover desk:min-h-(--o-control)",
-          "aria-selected:font-semibold",
+          "aria-selected:font-semibold disabled:cursor-default disabled:text-graphite disabled:hover:bg-transparent",
           current_bar(:row)
         ]}
       >
-        <.agent_mark mark={target.mark} size={20} />
+        <.agent_mark :if={!target[:off]} mark={target.mark} size={20} />
+        <.icon
+          :if={target[:off]}
+          name="hero-server-stack-mini"
+          class="mx-0.5 size-4 shrink-0 text-icon"
+        />
         <span class="min-w-0 flex-1 truncate">{target.label}</span>
+        <.instance_tag
+          :if={target[:instance]}
+          name={target.instance}
+          variant={:pill}
+          class="max-w-2/5 shrink-0"
+        />
+        <.lamp :if={target[:off]} kind="quiet" variant={:text} class="shrink-0" data-offline>
+          {target.off}
+        </.lamp>
         <.domain_tag :if={target.domain} domain={target.domain} class="shrink-0" />
       </button>
     </div>
