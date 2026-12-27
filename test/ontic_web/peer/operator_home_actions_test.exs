@@ -145,6 +145,28 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
   end
 
   @tag spec: "ontic.attention.remote_home_actions"
+  test "Skip settles a run to grade, and a handover step takes none" do
+    project = project!()
+    attrs = %{project_id: project.id}
+    grade = item!(:grade_run, "Grade the acceptance run", %{}, attrs)
+    step = item!(:handover_step, "Write your questions", %{}, attrs)
+
+    offered = fn item ->
+      waiting = ReadController.build_snapshot()["waiting"]
+      Enum.find(waiting, &(&1["id"] == "item-" <> item.id))["detail"]["skip"]
+    end
+
+    assert offered.(grade)
+    refute offered.(step)
+
+    for {item, code, status} <- [{grade, 200, :settled}, {step, 422, :open}] do
+      id = "item-" <> item.id
+      assert json_response(send_decision("handover", id, body(id, "settle")), code)
+      assert Pending.get(item.id).status == status
+    end
+  end
+
+  @tag spec: "ontic.attention.remote_home_actions"
   test "Restore on a project change puts it back as the owner on that machine" do
     project = project!()
 

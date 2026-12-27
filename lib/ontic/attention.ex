@@ -990,7 +990,7 @@ defmodule Ontic.Attention do
           %{group: handover_group(item), kind: :handover}
 
         :grade_run ->
-          %{group: :grade, kind: :handover}
+          %{group: :grade, kind: :handover, action: :skip}
 
         :message_loop ->
           %{

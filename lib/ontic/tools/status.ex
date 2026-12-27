@@ -24,8 +24,8 @@ defmodule Ontic.Tools.Status do
 
   `status.waiting` also gives home's lead line its two tripwires: how many
   waiting things are older than 3 days, by kind, with the backlog flag above
-  20 (ontic.tools.waiting_counts_own_items), and the uncited turns per
-  harness, naming only the harnesses with one (ontic.tools.waiting_names_uncited_harnesses).
+  20 (ontic.tools.waiting_counts_own_items), and the uncited turns of the
+  last 7 days per harness, naming only the harnesses with one (ontic.tools.waiting_names_uncited_harnesses).
   Home calls it through `waiting/1` as the owner, who reads both domains.
   """
   @behaviour Ontic.Tools
@@ -55,13 +55,14 @@ defmodule Ontic.Tools.Status do
   @remote_params ~w(q status project agent limit)
   @old_after_days 3
   @backlog_over 20
+  @uncited_days 7
 
   @impl Ontic.Tools
   def tools do
     [
       tool(
         "status.waiting",
-        "What waits on #{Ontic.Identity.display_name()} in Ontic: open pending items and holds, oldest first, with counts by kind and each item's age in days. A hold and its own item count once. Also how many are older than 3 days, by kind, with backlog set above 20, and the uncited turns per harness.",
+        "What waits on #{Ontic.Identity.display_name()} in Ontic: open pending items and holds, oldest first, with counts by kind and each item's age in days. A hold and its own item count once. Also how many are older than 3 days, by kind, with backlog set above 20, and the uncited turns per harness of the last #{@uncited_days} days, as uncited_days says.",
         %{}
       ),
       tool(
@@ -407,6 +408,7 @@ defmodule Ontic.Tools.Status do
       old_by_kind: Enum.frequencies(old),
       backlog: length(old) > @backlog_over,
       uncited: uncited(ctx),
+      uncited_days: @uncited_days,
       items:
         items
         |> Enum.take(@list_cap)
@@ -446,12 +448,23 @@ defmodule Ontic.Tools.Status do
     }
   end
 
-  @doc "Turns marked uncited on eval or chat sessions, per harness, only harnesses with at least one."
+  @doc "How many days back `uncited/1` counts."
+  @spec uncited_days() :: pos_integer()
+  def uncited_days, do: @uncited_days
+
+  @doc """
+  Turns of the last #{@uncited_days} days marked uncited on eval or chat sessions, per
+  harness, only harnesses with at least one.
+  """
   def uncited(%Context{} = ctx) do
+    since = DateTime.add(ctx.now, -@uncited_days, :day)
+
     from(s in Session,
       join: t in Turn,
       on: t.session_id == s.id,
-      where: t.uncited and s.kind in [:eval, :chat] and t.inserted_at <= ^ctx.now,
+      where:
+        t.uncited and s.kind in [:eval, :chat] and t.inserted_at >= ^since and
+          t.inserted_at <= ^ctx.now,
       group_by: s.harness,
       select: {s.harness, count(t.id)}
     )

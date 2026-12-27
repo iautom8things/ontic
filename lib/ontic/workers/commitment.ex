@@ -427,6 +427,73 @@ defmodule Ontic.Workers.Commitment do
   def resolve_promise(_, _), do: {:error, "Commitment id is required."}
 
   @doc """
+  Puts away a failed ticket commitment or a blocked agent promise the owner
+  dismissed. The ticket stays as it is and no agent is told.
+  `undo_dismiss/1` brings it back.
+  """
+  @spec dismiss(String.t()) :: :ok | {:error, term()}
+  def dismiss(id) do
+    with {:ok, record} <- fetch(id) do
+      case record do
+        %Promise{status: :blocked} ->
+          put_status(record, :cancelled)
+
+        %Promise{} ->
+          {:error, :settled}
+
+        %__MODULE__{} ->
+          put_cancelled(record, &is_nil(&1.cancelled_at), DateTime.utc_now())
+      end
+    end
+  end
+
+  @doc "Brings back what `dismiss/1` put away, unless it changed since."
+  @spec undo_dismiss(String.t()) :: :ok | {:error, term()}
+  def undo_dismiss(id) do
+    with {:ok, record} <- fetch(id) do
+      case record do
+        %Promise{status: :cancelled} -> put_status(record, :blocked)
+        %Promise{} -> {:error, :changed_since}
+        %__MODULE__{} -> put_cancelled(record, &(&1.cancelled_at != nil), nil)
+      end
+    end
+  end
+
+  defp fetch(id) do
+    with {:ok, uuid} <- cast_uuid(id, :not_found) do
+      case Repo.get(__MODULE__, uuid) || Repo.get(Promise, uuid) do
+        nil -> {:error, :not_found}
+        record -> {:ok, record}
+      end
+    end
+  end
+
+  defp put_status(promise, status) do
+    with {:ok, _promise} <- resolve_promise(promise.id, status: status), do: :ok
+  end
+
+  # Only the newest instruction of a ticket counts, so an older one stays as it was.
+  defp put_cancelled(%{id: id} = row, fits?, at) do
+    Repo.transact(fn ->
+      lock_instruction(row.project_id, row.ticket)
+
+      case current(row.project_id, row.ticket) do
+        %__MODULE__{id: ^id} = now ->
+          if fits?.(now),
+            do: now |> Ecto.Changeset.change(cancelled_at: at) |> Repo.update(),
+            else: {:error, :changed_since}
+
+        _newer ->
+          {:error, :changed_since}
+      end
+    end)
+    |> case do
+      {:ok, _row} -> broadcast(row.project_id, nil)
+      error -> error
+    end
+  end
+
+  @doc """
   Retries a failed ticket commitment (`pm_commitments`) or reopens and wakes a
   blocked agent promise (`agent_promises`).
   """

@@ -3212,6 +3212,17 @@ defmodule OnticWeb.ObjectComponents do
         <.lamp kind="turn">Your call</.lamp>
       </:lamp>
       <:actions :if={@path} id={@id <> "-open"} navigate={@path}>Open the Handover tab</:actions>
+      <:actions
+        :if={@row.data.item.kind == :grade_run}
+        id={@id <> "-settle"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_settle"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Skip
+      </:actions>
     </.object_card>
     """
   end
@@ -3703,6 +3714,16 @@ defmodule OnticWeb.ObjectComponents do
         disabled={@down}
       >
         Retry
+      </:actions>
+      <:actions
+        id={@id <> "-dismiss"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_deny"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Dismiss
       </:actions>
       <:actions :if={@data[:path]} id={@id <> "-open"} intent={:tertiary} navigate={@data.path}>
         Open thread
@@ -4537,8 +4558,8 @@ defmodule OnticWeb.ObjectComponents do
   ticket's ref after its title and opens where it lives: Open ticket on
   its link, Open in Slack, or Open on <machine> at the thread or project
   there, else at the machine on /instances. Beside it sit Mark handled,
-  Got it (Keep the change on a change) or Restore when that machine
-  takes them. Every peer's object
+  Got it (Keep the change on a change, Skip on a run to grade) or Restore
+  when that machine takes them. Every peer's object
   offers at least one control, so none reads as a dead card.
   """
   attr :row, Row, required: true
@@ -4818,8 +4839,10 @@ defmodule OnticWeb.ObjectComponents do
 
   defp blind_note(%Row{data: %{instance: instance}}), do: "Decide this on #{instance}."
 
-  # Settling a change keeps it; settling anything else only says they read it.
+  # Settling a change keeps it and a run to grade skips it; settling anything
+  # else only says they read it.
   defp remote_label(:agent_changed, "settle", _label), do: "Keep the change"
+  defp remote_label(:handover, "settle", _label), do: "Skip"
   defp remote_label(_kind, _decision, label), do: label
 
   # Where a peer's row opens: a ticket on its link, a Slack conversation in
