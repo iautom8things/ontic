@@ -153,6 +153,58 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
   end
 
   @tag spec: "ontic.tools.remote_messages"
+  test "a fetch gets a row that waits for its next push, not a parked, expired or untakable one",
+       %{s: s} do
+    sender = ToolsHelpers.session!(s.pm) |> Ontic.Tools.Context.for_session()
+
+    queue = fn text, fields ->
+      {:ok, %{message_id: id}} =
+        Ontic.Messages.send(sender, "annex/env-pm", text, "messages.send")
+
+      Outbox |> Repo.get_by!(message_id: id) |> Ecto.Changeset.change(fields) |> Repo.update!()
+    end
+
+    pull = fn ->
+      %{"messages" => rows} =
+        call(:get, "/peer/v1/outbox/pending", "operator-key") |> json_response(200)
+
+      Enum.map(rows, & &1["message_id"])
+    end
+
+    ack = fn row, fields ->
+      receipt = Map.put(fields, "message_id", row.message_id)
+      call(:post, "/peer/v1/outbox/ack", "operator-key", %{"results" => [receipt]})
+    end
+
+    failed_push = queue.("After a failed push", %{})
+    :ok = Outbox.retry!(failed_push, "Could not reach annex.")
+    fresh = queue.("Fresh", %{})
+    queue.("Parked", %{next_attempt_at: nil})
+    queue.("Expired", %{expires_at: DateTime.add(DateTime.utc_now(), -1, :second)})
+
+    # Two fetches at the same time get the same rows, oldest first.
+    ids = [failed_push.message_id, fresh.message_id]
+    assert pull.() == ids
+    assert pull.() == ids
+
+    # The other machine could not take the first: it is not asked again at once.
+    ack.(failed_push, %{"status" => "retry", "error" => "It could not take the message."})
+    assert pull.() == [fresh.message_id]
+
+    Repo.update!(
+      Ecto.Changeset.change(Repo.reload!(failed_push), next_attempt_at: DateTime.utc_now())
+    )
+
+    assert pull.() == ids
+
+    # Both fetches answer: the second receipt changes nothing.
+    ack.(failed_push, %{"status" => "delivered", "target_name" => "Env PM"})
+    ack.(failed_push, %{"status" => "failed", "error" => "Too late"})
+    assert %{status: :delivered, body: nil, last_error: nil} = Repo.reload!(failed_push)
+    assert pull.() == [fresh.message_id]
+  end
+
+  @tag spec: "ontic.tools.remote_messages"
   test "deliver stamps the machine and domain from the key, never from the body", %{s: s} do
     pm = ToolsHelpers.session!(s.pm, status: :running)
 

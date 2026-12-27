@@ -31,9 +31,9 @@ defmodule Ontic.Fleet.Peer do
   at a time. It pushes what this machine queued for the peer when the
   peer comes online, when a message is queued here and when a retry is
   due; it pulls what the peer queued for this machine when the stream
-  opens and on each `outbox` event, so the peer needs no key for this
-  machine. From a peer whose agents may not write here
-  (`Ontic.Instances.may_write_here?/1`) it pulls nothing.
+  opens, on each `outbox` event and a minute after a pull that failed, so
+  the peer needs no key for this machine. From a peer whose agents may not
+  write here (`Ontic.Instances.may_write_here?/1`) it pulls nothing.
   """
   use GenServer
 
@@ -51,6 +51,7 @@ defmodule Ontic.Fleet.Peer do
   # Two heartbeats of 15 s that did not come, and 5 s for a slow line.
   @silent_ms to_timeout(second: 35)
   @seen_every_ms to_timeout(minute: 5)
+  @pull_again_ms to_timeout(minute: 1)
   @snapshot_max 256 * 1024
   @stderr_max 4_096
 
@@ -194,7 +195,8 @@ defmodule Ontic.Fleet.Peer do
       heard_at: nil,
       drain: nil,
       drain_more: [],
-      drain_timer: nil
+      drain_timer: nil,
+      pull_timer: nil
     }
 
     {:ok, state, {:continue, :connect}}
@@ -259,14 +261,19 @@ defmodule Ontic.Fleet.Peer do
   def handle_info({:DOWN, ref, :process, _pid, why}, %{fetch: %Task{ref: ref}} = state),
     do: fetched(%{state | fetch: nil}, {:error, :down, inspect(why)})
 
-  def handle_info({ref, next_at}, %{drain: %Task{ref: ref}} = state) do
+  def handle_info({ref, result}, %{drain: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
-    {:noreply, drained(%{state | drain: nil}, next_at)}
+    state = %{state | drain: nil}
+
+    case result do
+      :pull_failed -> {:noreply, state |> pull_again() |> drained(nil)}
+      next_at -> {:noreply, drained(state, next_at)}
+    end
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _why}, %{drain: %Task{ref: ref}} = state) do
     next_at = Outbox.next_retry_at(state.name)
-    {:noreply, drained(%{state | drain: nil}, next_at)}
+    {:noreply, %{state | drain: nil} |> pull_again() |> drained(next_at)}
   end
 
   # A new focus asks the peer for its domains again, so a switch to All or
@@ -276,6 +283,9 @@ defmodule Ontic.Fleet.Peer do
 
   def handle_info(:drain, %{drain_timer: nil} = state), do: {:noreply, state}
   def handle_info(:drain, state), do: {:noreply, push(%{state | drain_timer: nil})}
+
+  def handle_info(:pull_again, %{pull_timer: nil} = state), do: {:noreply, state}
+  def handle_info(:pull_again, state), do: {:noreply, drain(%{state | pull_timer: nil}, :pull)}
 
   def handle_info({:EXIT, pid, why}, %{listener: pid} = state) do
     state = %{state | listener: nil}
@@ -396,6 +406,7 @@ defmodule Ontic.Fleet.Peer do
   end
 
   defp drop_channel(state) do
+    state = cancel(state, :pull_timer)
     if state.listener, do: Process.unlink(state.listener) && Process.exit(state.listener, :kill)
     if state.fetch, do: Task.shutdown(state.fetch, :brutal_kill)
     if state.handle, do: state.transport.close(state.handle)
@@ -584,11 +595,21 @@ defmodule Ontic.Fleet.Peer do
 
   defp drain_outbox(name, :pull, req) do
     case Outbox.pull(name, req) do
-      :ok -> :ok
-      {:error, why} -> Logger.warning("Could not take messages from #{name}: #{why}")
-    end
+      :ok ->
+        nil
 
-    nil
+      {:error, why} ->
+        Logger.warning("Could not take messages from #{name}: #{why}")
+        :pull_failed
+    end
+  end
+
+  # Nothing tells this machine that a pull failed on the way, so it asks again
+  # by itself. A new channel pulls when its stream opens and needs no timer.
+  defp pull_again(state) do
+    state = cancel(state, :pull_timer)
+    wait = cfg(:pull_again_ms, @pull_again_ms)
+    %{state | pull_timer: Process.send_after(self(), :pull_again, wait)}
   end
 
   defp drained(state, next_at) do
