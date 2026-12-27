@@ -322,7 +322,7 @@ defmodule OnticWeb.ShellComponents do
             "min-w-0 line-clamp-2 text-body-sm leading-meta",
             if(@active, do: "font-medium", else: "font-regular")
           ]}>
-            {@row.label}
+            {row_name(@row)}
           </span>
           <span
             :if={@ref}
@@ -394,7 +394,7 @@ defmodule OnticWeb.ShellComponents do
             class="max-w-full min-w-0 line-clamp-2 text-body-sm leading-meta font-semibold"
             title={@hint}
           >
-            {@row.label}
+            {row_name(@row)}
           </span>
           <span :if={@ref && !@working?} class="shrink-0 font-mono text-caption text-graphite">
             {@ref}
@@ -561,6 +561,11 @@ defmodule OnticWeb.ShellComponents do
     do:
       row[:presence] in [:idle, :off] and row[:unread?] == true and
         match?(%DateTime{}, row[:finished_at])
+
+  @doc "A row's name, with the @handle of a swarm's member before it (ontic.web.shell.req.swarm_rows)."
+  @spec row_name(map()) :: String.t()
+  def row_name(%{handle: handle, label: label}) when is_binary(handle), do: "@#{handle} #{label}"
+  def row_name(row), do: row.label
 
   attr :at, :any, required: true, doc: "nil when Ontic never heard from it"
 

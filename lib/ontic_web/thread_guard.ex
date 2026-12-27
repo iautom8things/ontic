@@ -1356,6 +1356,24 @@ defmodule OnticWeb.ThreadGuard do
 
   def worker_view_by_ref(_), do: nil
 
+  @doc "The views of the workers in `refs`, live or not, each with its waiting requests."
+  @spec worker_views_by_refs([String.t()]) :: [map()]
+  def worker_views_by_refs([]), do: []
+
+  def worker_views_by_refs(refs) do
+    Repo.all(from w in Worker, where: w.ticket_ref in ^refs)
+    |> hydrate_worker_views()
+    |> attach_worker_holds()
+  end
+
+  @doc "How a worker's view reads as a presence, as its row in the sidebar does."
+  @spec view_presence(map()) :: Ontic.Agents.Presence.t()
+  def view_presence(%{state: :queued}), do: :idle
+  def view_presence(%{state: :starting}), do: :working
+
+  def view_presence(view),
+    do: Ontic.Agents.Presence.of_worker(view.session, view.worker, length(view.pending_holds))
+
   @doc "Batch the launch failures that still need a place in the transcript."
   def failed_starts([]), do: %{}
 

@@ -122,6 +122,8 @@ defmodule OnticWeb.ThreadLive do
   alias OnticWeb.ThreadLive.{Act, TurnEnd}
 
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
+  alias OnticWeb.ThreadLive.Swarm, as: ThreadSwarm
+  alias OnticWeb.SwarmComponents
   alias Phoenix.LiveView.AsyncResult
 
   @actor :owner
@@ -317,6 +319,7 @@ defmodule OnticWeb.ThreadLive do
     |> put_private(:worker_starts, %{})
     |> put_private(:pr_receipts, %{})
     |> put_private(:pr_owners, %{})
+    |> put_private(:swarm_entries, %{})
   end
 
   defp reset_entries(socket) do
@@ -328,7 +331,7 @@ defmodule OnticWeb.ThreadLive do
     |> put_private(:verifying_line, nil)
     |> put_private(:reply_texts, {%{}, []})
     |> put_private(:cite_entries, {%{}, []})
-    |> forget(councils: %{}, proposals: %{}, pending_switch: nil)
+    |> forget(councils: %{}, proposals: %{}, pending_switch: nil, swarms: %{})
     |> assign(
       pending_end_notices: [],
       state: Entries.new(),
@@ -1596,7 +1599,8 @@ defmodule OnticWeb.ThreadLive do
           "work" ->
             Repo.read_many([
               fn -> ThreadGuard.delegated_workers(thread) end,
-              fn -> ThreadGuard.thread_flows(thread, session_id: session_id) end
+              fn -> ThreadGuard.thread_flows(thread, session_id: session_id) end,
+              fn -> ThreadSwarm.of_thread(thread) end
             ])
 
           "ledger" ->
@@ -3493,6 +3497,54 @@ defmodule OnticWeb.ThreadLive do
 
   defp worker_start_card(socket, _stamped), do: socket
 
+  # A swarm.start call that just finished stands its swarm's card where it ran.
+  defp swarm_card(
+         %{assigns: %{session_id: sid, state: state}} = socket,
+         %{at: at, event: {:tool_updated, %{call_id: call_id, result: %{status: :completed}}}}
+       )
+       when is_binary(sid) do
+    with true <- asked?(state, call_id, "swarm.start"),
+         %{output: output} <- LiveSession.call_detail(sid, call_id),
+         %{} = entry <- Entries.swarm_entry(call_id, output, at),
+         false <- is_map_key(swarm_entries(socket), entry.swarm_id) do
+      put_entries(socket, [entry])
+    else
+      _other -> socket
+    end
+  end
+
+  defp swarm_card(socket, _stamped), do: socket
+
+  defp swarm_entries(socket), do: socket.private[:swarm_entries] || %{}
+
+  defp keep_swarm_entry(socket, entry),
+    do: put_private(socket, :swarm_entries, Map.put(swarm_entries(socket), entry.swarm_id, entry))
+
+  # A post, a member or a worker's state changed: the ones this page draws read again.
+  defp refresh_swarms(socket) do
+    for {id, before} <- ThreadSwarm.known(socket), reduce: socket do
+      socket ->
+        view = ThreadSwarm.view(id)
+        entry = swarm_entries(socket)[id]
+
+        cond do
+          view in [nil, before] ->
+            socket
+
+          entry == nil ->
+            ThreadSwarm.keep(socket, view)
+
+          true ->
+            entry = %{entry | swarm: view}
+
+            socket
+            |> ThreadSwarm.keep(view)
+            |> keep_swarm_entry(entry)
+            |> insert(entry, update_only: true)
+        end
+    end
+  end
+
   defp refresh_worker_starts(socket) do
     starts = socket.private[:worker_starts] || %{}
     failures = ThreadGuard.failed_starts(Enum.map(starts, fn {_, e} -> e.ticket_ref end))
@@ -4487,12 +4539,14 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  def handle_async({:inspector_tab, "work", token}, {:ok, {workers, flows}}, socket) do
+  def handle_async({:inspector_tab, "work", token}, {:ok, {workers, flows, swarm}}, socket) do
     if socket.assigns[:inspector_loading] == {"work", token} do
       active_flows = Enum.filter(flows, &(&1.status in [:queued, :running]))
 
       {:noreply,
-       assign(socket,
+       socket
+       |> ThreadSwarm.keep(swarm)
+       |> assign(
          inspector_loading: nil,
          delegated_workers: workers,
          thread_flows: flows,
@@ -6124,6 +6178,17 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_event("council_retry", _params, socket), do: {:noreply, socket}
+
+  def handle_event("swarm_more", %{"id" => id}, socket) do
+    case swarm_entries(socket) do
+      %{^id => entry} ->
+        entry = %{entry | all?: true}
+        {:noreply, socket |> keep_swarm_entry(entry) |> insert(entry, update_only: true)}
+
+      _none ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_event("back_ticket", _, %{assigns: %{ticket: %{history: history}}} = socket),
     do: {:noreply, previous_ticket(socket, history)}
@@ -8044,6 +8109,12 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_info({:thread_changed, _key}, socket), do: {:noreply, socket}
 
+  def handle_info({:swarm_changed, id}, socket) do
+    if is_map_key(ThreadSwarm.known(socket), id),
+      do: {:noreply, coalesce_thread_info(socket, :swarm, true)},
+      else: {:noreply, socket}
+  end
+
   def handle_info({:watches, target}, %{assigns: %{thread: thread}} = socket)
       when thread != nil do
     socket =
@@ -8295,11 +8366,14 @@ defmodule OnticWeb.ThreadLive do
         socket
       end
 
+    socket = if dirty[:swarm], do: refresh_swarms(socket), else: socket
+
     socket =
       case {dirty[:workers_chat], socket.assigns[:thread]} do
         {true, %Thread{kind: :chat} = thread} ->
           socket
           |> assign(delegated_workers: ThreadGuard.delegated_workers(thread))
+          |> refresh_swarms()
           |> refresh_worker_starts()
           |> refresh_worker_peek()
           |> maybe_refresh_context_tab()
@@ -8613,6 +8687,7 @@ defmodule OnticWeb.ThreadLive do
     |> council_card(stamped)
     |> proposal_card(stamped)
     |> worker_start_card(stamped)
+    |> swarm_card(stamped)
     |> streamed(stamped, changed)
     |> put_entries(changed)
     |> settle_work()
@@ -9608,6 +9683,11 @@ defmodule OnticWeb.ThreadLive do
         %{type: :proposal} = entry, socket ->
           put_proposal(socket, entry)
 
+        %{type: :swarm, swarm_id: id} = entry, socket ->
+          view = ThreadSwarm.view(id)
+          entry = Map.merge(entry, %{swarm: view, all?: false})
+          {entry, socket |> ThreadSwarm.keep(view) |> keep_swarm_entry(entry)}
+
         %{type: :worker_start} = entry, socket ->
           entry = Map.put(entry, :worker_view, failures[entry.ticket_ref])
           starts = Map.put(socket.private[:worker_starts] || %{}, entry.call_id, entry)
@@ -10502,6 +10582,7 @@ defmodule OnticWeb.ThreadLive do
       assigns
       |> Map.put_new(:progress, nil)
       |> Map.put_new(:councils, %{})
+      |> Map.put_new(:swarms, %{})
       |> assign_new(:watches, fn -> [] end)
       |> assign_new(:guard, fn -> nil end)
       |> assign_new(:delegated_workers, fn -> [] end)
@@ -10663,6 +10744,7 @@ defmodule OnticWeb.ThreadLive do
             selected_worker={@selected_worker}
             workers={@delegated_workers}
             helpers={@helpers}
+            swarms={Map.values(@swarms)}
             councils={
               for {cid, c} <- @councils,
                   do: %{
@@ -10984,6 +11066,8 @@ defmodule OnticWeb.ThreadLive do
                         entry={entry}
                         href={&council_path(@path, @call_query, entry.council_id, &1)}
                       />
+                    <% entry.type == :swarm -> %>
+                      <SwarmComponents.card :if={entry.swarm} swarm={entry.swarm} all?={entry.all?} />
                     <% entry.type == :proposal -> %>
                       <ObjectComponents.move_card entry={entry} />
                     <% entry.type == :worker_start -> %>

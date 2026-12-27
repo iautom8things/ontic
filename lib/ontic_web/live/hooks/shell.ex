@@ -1763,16 +1763,28 @@ defmodule OnticWeb.Live.Shell do
 
   defp thread_groups(presence, focus) do
     tree = Tree.read(presence)
+    handles = Ontic.Swarms.handles(for %{key: {:worker, ref}} <- presence, do: ref)
     {blank, presence} = Enum.split_with(presence, &(&1[:blank?] == true))
     lookup = if focus != :all, do: DomainFocus.lookup(focus: focus)
     wall = DomainFocus.wall(focus)
 
     presence
-    |> Enum.map(&(&1 |> row(lookup) |> put_place(&1, tree[&1.key], wall)))
+    |> Enum.map(fn thread ->
+      thread
+      |> row(lookup)
+      |> put_place(thread, tree[thread.key], wall)
+      |> put_handle(thread, handles)
+    end)
     |> Enum.group_by(&group(&1.presence))
     |> Map.new(fn {key, rows} -> {key, order(key, rows)} end)
     |> put_group("blank", Enum.map(blank, &%{slug: &1.slug}))
   end
+
+  # A swarm's member goes by its @handle (ontic.web.shell.req.swarm_rows).
+  defp put_handle(row, %{key: {:worker, ref}}, %{} = handles) when is_map_key(handles, ref),
+    do: Map.put(row, :handle, handles[ref])
+
+  defp put_handle(row, _thread, _handles), do: row
 
   # Where it stands (`place`, what `OnticWeb.RailTree` reads), when the owner last wrote
   # there, what was done below it, and whether its reply is for them: a thread that only
