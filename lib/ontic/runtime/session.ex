@@ -428,6 +428,9 @@ defmodule Ontic.Runtime.Session do
   def handle_call({:call_detail, call_id}, _from, s),
     do: reply(s, Core.call_detail(s.core, call_id))
 
+  def handle_call({:job_output, job_id}, _from, s),
+    do: reply(s, Core.job_output(s.core, job_id))
+
   def handle_call({:running_call, tool, match?}, _from, s),
     do: reply(s, Core.running_call(s.core, tool, match?))
 

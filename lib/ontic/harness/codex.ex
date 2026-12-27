@@ -304,6 +304,9 @@ defmodule Ontic.Harness.Codex do
       turn: nil,
       pending: %{},
       items: %{},
+      outputs: %{},
+      background: %{},
+      goal: nil,
       children: %{},
       child_items: %{},
       child_models: %{},
@@ -936,6 +939,48 @@ defmodule Ontic.Harness.Codex do
        ),
        do: {[], [], %{state | turn: %{turn | id: id}}}
 
+  # Codex goes on with its goal in turns that no prompt of Ontic's asked for
+  # (probe own_goal).
+  defp notification(
+         "turn/started",
+         %{"turn" => %{"id" => id}},
+         %{turn: nil, phase: :ready} = state
+       )
+       when is_binary(id) do
+    if id in state.completed_turns do
+      {[], [], state}
+    else
+      state = %{state | turn: %{id: id, seq: nil, cancel: nil}}
+      {goal, state} = goal_round(state)
+      {[{:turn_started, %{by: :agent}} | goal], [], state}
+    end
+  end
+
+  defp notification("thread/goal/updated", %{"goal" => %{} = goal}, state),
+    do: goal(goal, state)
+
+  defp notification("thread/goal/cleared", _params, state), do: goal(%{}, state)
+
+  defp notification(
+         "item/commandExecution/outputDelta",
+         %{"itemId" => id, "delta" => text},
+         state
+       )
+       when is_binary(id) and is_binary(text) do
+    cond do
+      Map.has_key?(state.background, id) ->
+        {[{:job_output, %{job_id: id, text: text}}], [], state}
+
+      Map.has_key?(state.items, id) ->
+        # Kept while the command may still outlive its turn.
+        tail = tail(Map.get(state.outputs, id, "") <> text)
+        {[], [], put_in(state.outputs[id], tail)}
+
+      true ->
+        {[], [], state}
+    end
+  end
+
   defp notification("item/reasoning/summaryTextDelta", %{"turnId" => id}, state)
        when state.turn == nil or state.turn.id != id,
        do: {[], [], state}
@@ -1272,7 +1317,23 @@ defmodule Ontic.Harness.Codex do
     {delta ++ stop, [], %{state | thinking: thinking}}
   end
 
+  # A command that outlived its turn ends: its call was told then.
+  defp item_completed(%{"id" => id} = item, state) when is_map_key(state.background, id) do
+    done =
+      present(%{
+        job_id: id,
+        status: item_status(item),
+        summary: exit_words(item["exitCode"]),
+        duration_ms: item["durationMs"],
+        output: item["aggregatedOutput"]
+      })
+
+    {[{:job_done, done}], [], %{state | background: Map.delete(state.background, id)}}
+  end
+
   defp item_completed(%{"id" => id, "type" => type} = item, state) do
+    state = %{state | outputs: Map.delete(state.outputs, id)}
+
     case tool(type, item) do
       nil ->
         {[], [], state}
@@ -1352,6 +1413,10 @@ defmodule Ontic.Harness.Codex do
       summary: clip(item["revisedPrompt"] || "")
     }
 
+  # Codex's own timer: it pauses inside the turn.
+  defp tool("sleep", item),
+    do: %{call_id: item["id"], name: "sleep", kind: :tool, summary: ""}
+
   defp tool("collabAgentToolCall", item),
     do: %{call_id: item["id"], name: item["tool"] || "agent", kind: :agent, summary: ""}
 
@@ -1363,6 +1428,7 @@ defmodule Ontic.Harness.Codex do
     do: %{"command" => command_text(item), "commandActions" => item["commandActions"]}
 
   defp raw_input("fileChange", item), do: %{"changes" => item["changes"]}
+  defp raw_input("sleep", item), do: %{"duration_ms" => item["durationMs"]}
   defp raw_input("webSearch", item), do: %{"query" => item["query"]}
   defp raw_input("imageView", item), do: %{"path" => item["path"]}
   defp raw_input("imageGeneration", item), do: %{"prompt" => item["revisedPrompt"]}
@@ -1505,6 +1571,8 @@ defmodule Ontic.Harness.Codex do
     done = for id <- open, do: {:message_done, %{message_id: id, role: :assistant}}
     {steers, state} = unread_steers(state)
     ending = ending(turn, state)
+    {left, background} = left_running(turn, state)
+    goal = goal_progress(state)
     completed_turns = remember_completed_turn(state.completed_turns, turn["id"])
 
     state = %{
@@ -1512,6 +1580,8 @@ defmodule Ontic.Harness.Codex do
       | turn: nil,
         pending: subagent_requests(state.pending),
         items: %{},
+        outputs: %{},
+        background: Map.merge(state.background, background),
         streamed: MapSet.new(),
         thinking: %{},
         error: nil,
@@ -1520,8 +1590,86 @@ defmodule Ontic.Harness.Codex do
     }
 
     {flushed_events, replies, state} = flush(state)
-    {done ++ steers ++ ending ++ flushed_events, replies, state}
+    {done ++ steers ++ left ++ goal ++ ending ++ flushed_events, replies, state}
   end
+
+  # A command still open when its turn ends well goes on in the background:
+  # Codex says so by saying nothing until it exits (probe own_background). A
+  # turn that was stopped takes its commands with it.
+  defp left_running(%{"status" => "completed"}, state) do
+    open = for {id, %{"type" => "commandExecution"} = item} <- state.items, do: {id, item}
+
+    events =
+      Enum.flat_map(open, fn {id, item} ->
+        job = %{
+          job_id: id,
+          kind: "command",
+          shows: :command,
+          command: command_text(item),
+          call_id: id
+        }
+
+        printed = Map.get(state.outputs, id, "")
+        output = if printed == "", do: [], else: [{:job_output, %{job_id: id, text: printed}}]
+        [{:job_started, job} | output]
+      end)
+
+    {events, Map.new(open, fn {id, _item} -> {id, true} end)}
+  end
+
+  defp left_running(_turn, _state), do: {[], %{}}
+
+  defp exit_words(code) when is_integer(code), do: "Exit code #{code}"
+  defp exit_words(_none), do: nil
+
+  @tail 64 * 1024
+  defp tail(text) when byte_size(text) > @tail,
+    do: binary_part(text, byte_size(text) - @tail, @tail)
+
+  defp tail(text), do: text
+
+  ## The goal
+
+  # Codex's loop: it starts a turn by itself until the goal is met. It tells
+  # the goal after every step, so its use goes on the row at each turn's end.
+  defp goal(%{"status" => "active", "objective" => objective} = goal, state) do
+    kept = %{tokens: goal["tokensUsed"], rounds: 0}
+
+    case state.goal do
+      nil ->
+        job = %{job_id: "goal", kind: "goal", shows: :loop, name: objective}
+        {[{:job_started, present(job)}], [], %{state | goal: kept}}
+
+      known ->
+        {[], [], %{state | goal: %{known | tokens: goal["tokensUsed"]}}}
+    end
+  end
+
+  defp goal(_goal, %{goal: nil} = state), do: {[], [], state}
+
+  # Paused, out of budget or cleared: it starts no more turns.
+  defp goal(goal, state) do
+    done =
+      present(%{
+        job_id: "goal",
+        status: if(goal["status"] == "complete", do: :completed, else: :stopped),
+        tokens: goal["tokensUsed"]
+      })
+
+    {[{:job_done, done}], [], %{state | goal: nil}}
+  end
+
+  defp goal_round(%{goal: nil} = state), do: {[], state}
+
+  defp goal_round(state) do
+    state = update_in(state.goal.rounds, &(&1 + 1))
+    {goal_progress(state), state}
+  end
+
+  defp goal_progress(%{goal: nil}), do: []
+
+  defp goal_progress(%{goal: goal}),
+    do: [{:job_updated, present(%{job_id: "goal", rounds: goal.rounds, tokens: goal.tokens})}]
 
   # What the turn ended without reading goes back to Ontic's queue.
   defp unread_steers(state) do
@@ -1999,6 +2147,11 @@ defmodule Ontic.Harness.Codex do
     {line, state} = request("turn/steer", params, {:steer, prompt.message_id, id}, state)
     {:write, line, %{state | steers: MapSet.put(state.steers, prompt.message_id)}}
   end
+
+  # A turn Codex started by itself takes the number Ontic gave it.
+  def command({:steer, prompt} = steer, %{turn: %{id: id, seq: nil, cancel: nil} = turn} = state)
+      when is_binary(id),
+      do: command(steer, %{state | turn: %{turn | seq: prompt.turn_seq}})
 
   def command({:steer, _}, _state), do: {:error, :no_turn}
 
