@@ -261,5 +261,15 @@ defmodule Ontic.LoginsTest do
 
     assert %{fetched_at: ~U[2026-12-26 10:00:00Z], windows: [%{state: :error}]} = back.usage
     refute Logins.from_json(%{"harness" => "nope", "profile" => "x"}, "home")
+
+    # An older release may send the organization a login gets for itself.
+    for {sent, shown} <- [
+          {"sam@example.test, sam@example.test's Organization", "sam@example.test"},
+          {"sam@example.test, Acme", "sam@example.test, Acme"},
+          {nil, nil}
+        ] do
+      json = %{"harness" => "claude", "profile" => "mine", "account" => sent}
+      assert %{account: ^shown} = Logins.from_json(json, "home")
+    end
   end
 end

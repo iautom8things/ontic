@@ -189,10 +189,50 @@ defmodule Ontic.HostCatalog.Accounts do
   def codex(%{"account" => nil, "requiresOpenaiAuth" => true}), do: {:ok, false, nil, nil}
   def codex(_other), do: :unknown
 
+  @doc """
+  An account's `name` as a linked machine sent it, without an organization
+  that only repeats its owner. One on an older release may still send it.
+  """
+  @spec clean(String.t() | nil) :: String.t() | nil
+  def clean(name) do
+    {email, organization} = parts(name)
+    name(email, organization)
+  end
+
+  @doc "The short form of an account's `name`: its organization, else its email."
+  @spec short(String.t() | nil) :: String.t() | nil
+  def short(name) do
+    {email, organization} = parts(name)
+    organization || email
+  end
+
+  # An organization's own name may hold a comma, so only an email splits off.
+  defp parts(nil), do: {nil, nil}
+
+  defp parts(name) do
+    [first | rest] = String.split(name, ", ", parts: 2)
+    if first =~ "@", do: {first, List.first(rest)}, else: {nil, name}
+  end
+
   defp name(email, organization) do
+    organization = if not own?(email, organization), do: organization
+
     case Enum.filter([email, organization], &text?/1) do
       [] -> nil
       known -> Enum.join(known, ", ")
+    end
+  end
+
+  # The organization a login gets for itself says nothing beside its email:
+  # "Personal", or one named after the email.
+  defp own?(email, organization) do
+    if text?(email) and text?(organization) do
+      organization = String.downcase(organization)
+
+      organization in ["personal", "personal workspace"] or
+        String.starts_with?(organization, String.downcase(email))
+    else
+      false
     end
   end
 

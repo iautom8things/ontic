@@ -1127,7 +1127,9 @@ decisions:
     is asked at every scan. The answer carries a key, a digest of the harness,
     the email and the organization's id, and none when the CLI does not report
     all of them, and says since when a profile has another account than before. The pickers, the Runs on grid and Settings name the account beside
-    the profile. A profile whose CLI says it has no login reads "Not signed
+    the profile, by its email and its organization. An organization that starts
+    with the email, or reads Personal or Personal workspace beside one, is left
+    out, also from what a linked machine sends; the key does not change. A profile whose CLI says it has no login reads "Not signed
     in" and cannot be picked. A CLI that fails, answers late or gets its login
     from the profile's own variables leaves the profile unknown and pickable,
     and no launch is refused over it. The account never shows in /healthz.

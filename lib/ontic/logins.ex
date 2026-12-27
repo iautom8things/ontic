@@ -388,7 +388,7 @@ defmodule Ontic.Logins do
         profile: profile,
         domain: atom(json["domain"], @domains),
         key: text(json["key"]),
-        account: text(json["account"]),
+        account: json["account"] |> text() |> Accounts.clean(),
         usage: usage(json),
         mark: mark(json["mark"])
       }
