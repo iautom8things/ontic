@@ -10,9 +10,9 @@ affects:
   - ontic.visibility
 ---
 
-# A swarm is workers who share a board, and only a mention wakes one of them
+# A swarm is workers who share a board, and a post wakes only whom it names, or its coordinator
 
-Nothing in this decision is built yet. The specs describe what runs today. Each step changes them when it lands.
+The specs describe what runs today. Each step of this decision changes them when it lands.
 
 ## Context
 
@@ -26,7 +26,9 @@ Workers can do such work, and they can write to each other. But they have no com
 
 **The board is in Ontic's database.** One transaction writes the post, a row for each mention and the job that wakes. A crash in between loses nothing. Posts are an exception to ontic.decision.pointers_not_copies. A post has at most 8,000 characters. It is checked for secrets on its author's machine before it is saved or sent. When the scanner is missing, the built-in check runs and the post still lands. What should outlive the swarm goes to the project's ticket board.
 
-**Only a mention wakes.** A post alone wakes nobody. A mention wakes that member and no other, under a fixed id made of the post and the handle. Handles are an argument of the tool and are never read from the text, so `@doc` in a code sample wakes nobody. An unknown handle is refused before the post is written. A post names at most 3 members. The coordinator may name all. A member that still waits for its place gets the mention with its first message. An idle member costs nothing.
+**A post wakes only whom it names, or else the coordinator.** A mention wakes that member and no other, under a fixed id made of the post and the handle. Handles are an argument of the tool and are never read from the text, so `@doc` in a code sample wakes nobody. An unknown handle is refused before the post is written. A post names at most 3 members. The coordinator may name all. A member that still waits for its place gets the mention with its first message. An idle member costs nothing.
+
+A post that names nobody wakes the thread that started the swarm. A post of that thread itself then wakes nobody. While such a wake waits, further posts join it and start no second one. It counts in the rounds like a mention.
 
 **Answers to answers stop after 6 rounds.** A mention has a depth: that of the deepest mention its author read in that turn, plus one. A turn that the owner starts has depth 0. From depth 6 on, posts land and wake nobody, and the coordinator is told once. The second time, the owner gets one line. Ontic counts depth and never volume, because a healthy swarm of 12 has many wakes.
 
@@ -54,7 +56,7 @@ Workers can do such work, and they can write to each other. But they have no com
 
 The database keeps text that agents wrote to each other. Today a message stands there only until it is delivered. A post stays. The length limit, the check for secrets and the one domain keep that small and in its place.
 
-A mention that comes too deep is not lost. It is on the board, and the coordinator decides whether to go on. A post that names nobody may be read late or never.
+A mention that comes too deep is not lost. It is on the board, and the coordinator decides whether to go on. A post that names nobody costs a turn of the coordinator, and a busy board can wake it often. Posts that come while it works join one wake.
 
 Two members can still change the same file. The board shows it early, and the member who merges settles it.
 
