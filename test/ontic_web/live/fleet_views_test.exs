@@ -459,4 +459,79 @@ defmodule OnticWeb.FleetViewsTest do
              "#peer-session-row-annex--0193a0a0-0000-7000-8000-000000000001[href='/instances/annex/sessions/0193a0a0-0000-7000-8000-000000000001']"
            )
   end
+
+  @tag spec: "ontic.web.shell.req.federated_views"
+  test "a peer's project page opens its lead and starts one thread there", %{conn: conn} do
+    owner = self()
+    id = Ecto.UUID.generate()
+
+    lead = %{
+      "slug" => "triage-lead",
+      "name" => "Triage lead",
+      "presence" => "idle",
+      "project_slug" => "support-triage",
+      "lead" => true
+    }
+
+    other = %{lead | "slug" => "billing-lead", "project_slug" => "billing"}
+    snapshot = Map.put(FleetStub.snapshot(), "agents", [other, lead])
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      case conn.method do
+        "GET" ->
+          Req.Test.json(conn, %{
+            "slug" => "support-triage",
+            "name" => "Support triage",
+            "domain" => "work",
+            "workers" => []
+          })
+
+        "POST" ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          send(owner, {:created, self(), Jason.decode!(body)})
+
+          receive do
+            :refuse ->
+              conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{error: "No room there."})
+
+            :create ->
+              Req.Test.json(conn, %{slug: id, path: "/wrong"})
+          end
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/projects/support-triage")
+    _ = render_async(view)
+    assert has_element?(view, "#remote-open-lead[href='/instances/annex/chat/triage-lead']")
+
+    view |> element("#remote-new-thread") |> render_click()
+    assert_receive {:created, peer, %{"project" => "support-triage", "domains" => "work"}}
+    assert has_element?(view, "#remote-new-thread[disabled]")
+    render_click(view, "remote-new-thread")
+    refute_receive {:created, _, _}, 50
+    send(peer, :refuse)
+    assert render_async(view) =~ "No room there."
+
+    view |> element("#remote-new-thread:not([disabled])") |> render_click()
+    assert_receive {:created, peer, _}
+    send(peer, :create)
+    assert_redirect(view, "/instances/annex/chat/#{id}")
+  end
+
+  @tag spec: "ontic.web.shell.req.federated_views"
+  test "a peer's project page follows its lead and its connection", %{conn: conn} do
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      Req.Test.json(conn, %{"slug" => "support-triage", "domain" => "work", "workers" => []})
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/projects/support-triage")
+    _ = render_async(view)
+    assert has_element?(view, "#remote-new-thread")
+    refute has_element?(view, "#remote-open-lead")
+
+    cached!(:offline)
+    send(view.pid, :fleet_refreshed)
+    refute has_element?(view, "#remote-new-thread")
+    assert has_element?(view, "#remote-project")
+  end
 end
