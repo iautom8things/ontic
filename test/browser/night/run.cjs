@@ -121,7 +121,8 @@ function hand(page, base) {
   const open = async (title, {bare = false} = {}) => {
     await go("/")
     await palette(title)
-    await rows.filter({hasText: title}).first().click()
+    // A decision an earlier check left may hold the thread's name.
+    await page.locator("[data-palette-row]:not([data-request]):visible", {hasText: title}).first().click()
     await page.waitForURL(/\/chat\//)
     await page.locator("#composer-input").waitFor()
     if (!bare) await page.locator("[data-entry]").first().waitFor()

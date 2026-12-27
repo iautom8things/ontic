@@ -644,11 +644,9 @@ defmodule OnticWeb.Components.Surfaces do
         for (const {target, detail} of settling ? [] : after.splice(0)) palette?.js().push(target, detail.event, {value: detail.value})
       }
       const settle = () => {
-        if (!settling && !moving && released.has(history.state?.onticSheet)) {
-          settling = true
-          history.back()
-        }
-        ask()
+        if (settling || moving || !released.has(history.state?.onticSheet)) return
+        settling = true
+        history.back()
       }
       const release = tokens => {
         for (const t of tokens.filter(Boolean)) {
@@ -656,11 +654,13 @@ defmodule OnticWeb.Components.Surfaces do
           if (entries.includes(t)) entries.splice(entries.indexOf(t), 1)
         }
         setTimeout(settle)
+        setTimeout(ask)
       }
       window.addEventListener("popstate", () => {
         if (settling) {
           settling = false
           settle()
+          ask()
           if (!settling) late.splice(0).filter(entry => entries.includes(entry)).forEach(push)
           return
         }
