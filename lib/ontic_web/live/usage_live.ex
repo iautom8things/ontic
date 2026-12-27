@@ -88,7 +88,8 @@ defmodule OnticWeb.UsageLive do
         %{
           label: "Copy session link",
           icon: "hero-link-mini",
-          copy: OnticWeb.Endpoint.url() <> path
+          copy: path,
+          copy_here: true
         }
       ])
     end

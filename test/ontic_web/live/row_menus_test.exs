@@ -253,7 +253,7 @@ defmodule OnticWeb.RowMenusTest do
 
       assert has_element?(
                view,
-               "#tickets-ctx-menu-copy-link[data-copy-menu$='/tickets/#{board.slug}/rm-1a']"
+               "#tickets-ctx-menu-copy-link[data-copy-here][data-copy-menu='/tickets/#{board.slug}/rm-1a']"
              )
 
       open(view, "ticket-card-" <> TicketComponents.ticket_key(board.slug, "rm-2a"))

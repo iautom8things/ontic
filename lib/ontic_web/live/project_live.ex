@@ -2105,7 +2105,8 @@ defmodule OnticWeb.ProjectLive do
           %{
             label: "Copy source link",
             icon: "hero-link-mini",
-            copy: OnticWeb.Endpoint.url() <> path
+            copy: path,
+            copy_here: true
           }
         ])
       end

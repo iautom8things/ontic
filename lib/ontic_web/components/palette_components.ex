@@ -883,7 +883,7 @@ defmodule OnticWeb.PaletteComponents do
               navigate: path,
               shortcut: "↵"
             },
-            %{label: "Copy link", icon: "hero-link-mini", copy: OnticWeb.Endpoint.url() <> path}
+            %{label: "Copy link", icon: "hero-link-mini", copy: path, copy_here: true}
           ])
 
         %{action: action, label: label} when action != "snap" ->

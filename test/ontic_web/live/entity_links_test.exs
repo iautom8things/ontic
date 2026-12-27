@@ -217,7 +217,7 @@ defmodule OnticWeb.EntityLinksTest do
 
     assert has_element?(
              view,
-             "#msg-ctx-entity-link[data-copy-menu='#{OnticWeb.Endpoint.url()}/chat/#{thread.id}']"
+             "#msg-ctx-entity-link[data-copy-here][data-copy-menu='/chat/#{thread.id}']"
            )
 
     open_menu(view, %{"kind" => "run", "id" => run, "entity" => "/projects/triage"})

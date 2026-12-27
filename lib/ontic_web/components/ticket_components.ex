@@ -1155,7 +1155,6 @@ defmodule OnticWeb.TicketComponents do
       y: point(params["y"]),
       ref: ref,
       path: path,
-      link: OnticWeb.Endpoint.url() <> path,
       start:
         if ticket["status"] != "closed" and live_worker(ref, board.path) == nil do
           "/workers?" <> URI.encode_query(start: "worker", ticket: ref, board: board.slug)
@@ -1203,7 +1202,8 @@ defmodule OnticWeb.TicketComponents do
       <:item
         id={@id <> "-copy-link"}
         icon="hero-link-mini"
-        copy={@ctx.link}
+        copy={@ctx.path}
+        copy_here
         on_pick={JS.push("shell_copied", value: %{what: "link"})}
       >
         Copy link
