@@ -241,7 +241,7 @@ defmodule Ontic.Agents.Presence do
   thread, the agent or the worker was made, an order no turn moves.
   `project` names the project the thread belongs to (a lead's own, a
   project thread's, a worker's), nil with none, read in the same queries, and
-  `project_slug` is its slug on a chat agent's or a thread's row. `leader` on
+  `project_slug` and `repo_key` its slug and repository on a chat agent's or a thread's row. `leader` on
   a lead's row is the machine that leads its project (`LeadRecord.leader/1`).
   `blank?` says a thread they opened has had no message yet: no title, no
   session, no pin and no worktree, so the lists leave it out
@@ -394,6 +394,7 @@ defmodule Ontic.Agents.Presence do
       created_at: agent.inserted_at,
       project: project,
       project_slug: project_slug,
+      repo_key: repo_key,
       leader: Ontic.Projects.LeadRecord.leader(repo_key),
       repo_project?: repo?,
       rail_pinned?: pinned?
@@ -407,11 +408,11 @@ defmodule Ontic.Agents.Presence do
   # A settled thread, or one snoozed until a time still ahead, leaves the
   # lists while nothing needs the owner there: a read-time rule on the threads
   # this read already holds, so it costs no query.
-  defp shown_row(agent, {%Thread{} = thread, project, slug}, in_threads, counts, now) do
+  defp shown_row(agent, {%Thread{} = thread, project, slug, repo_key}, in_threads, counts, now) do
     row =
       agent
       |> thread_row(thread, in_threads[thread.id], counts)
-      |> Map.merge(%{project: project, project_slug: slug})
+      |> Map.merge(%{project: project, project_slug: slug, repo_key: repo_key})
 
     cond do
       Ontic.Threads.tucked?(thread, unseen(row.presence, thread, row.session), now) -> nil
@@ -849,7 +850,7 @@ defmodule Ontic.Agents.Presence do
         where: t.agent_id in ^ids and is_nil(t.archived_at),
         order_by: [asc: t.inserted_at, asc_nulls_last: t.title],
         select:
-          {t, {p.name, p.slug}, coalesce(tm.cnt, 0),
+          {t, {p.name, p.slug, p.repo_key}, coalesce(tm.cnt, 0),
            coalesce(tw.cnt, 0) + coalesce(tpw.cnt, 0) + coalesce(tsc.cnt, 0)}
 
     case run_guarded(fn -> {Repo.all(projects), Repo.all(threads)} end) do
@@ -865,8 +866,9 @@ defmodule Ontic.Agents.Presence do
         lead_meta = Map.new(rows, fn {agent_id, meta, _g} -> {agent_id, meta} end)
 
         threads =
-          Enum.group_by(open, fn {t, _, _, _} -> t.agent_id end, fn {t, {name, slug}, _, _} ->
-            {t, name, slug}
+          Enum.group_by(open, fn {t, _, _, _} -> t.agent_id end, fn {t, project, _, _} ->
+            {name, slug, repo_key} = project
+            {t, name, slug, repo_key}
           end)
 
         {lead_meta, threads, asks, Map.merge(agent_guards, thread_guards)}

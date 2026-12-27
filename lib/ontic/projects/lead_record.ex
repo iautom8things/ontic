@@ -75,6 +75,10 @@ defmodule Ontic.Projects.LeadRecord do
     end
   end
 
+  @doc "Whether `key` names a repository every machine can share, not a folder of this one."
+  @spec shared?(String.t() | nil) :: boolean()
+  def shared?(key), do: is_binary(key) and key =~ @key
+
   @doc "The machine that leads project `id` since after `set_at`, when that is not this one, else nil."
   @spec paused_by(String.t() | nil, DateTime.t()) :: String.t() | nil
   def paused_by(nil, _set_at), do: nil
@@ -398,7 +402,7 @@ defmodule Ontic.Projects.LeadRecord do
   ## Small things
 
   defp url, do: Config.host().lead_records()
-  defp usable?(key), do: is_binary(key) and url() != nil and key =~ @key
+  defp usable?(key), do: shared?(key) and url() != nil
   defp me, do: Instances.local!().id
   defp mine?(record), do: record.id == me()
   defp dir, do: Path.join(Paths.state_dir(), "lead-records.git")

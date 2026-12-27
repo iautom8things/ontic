@@ -8,9 +8,12 @@ defmodule OnticWeb.ProjectComponents do
   """
   use OnticWeb, :html
 
-  import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, page_bar: 1]
+  import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, page_bar: 1, thread_row: 1]
 
   alias OnticWeb.Glyphs
+
+  # How many quiet threads show before Show N more.
+  @quiet_shown 5
 
   @doc "A date in the display zone, such as \"Dec 1\"."
   @spec day(DateTime.t() | nil) :: String.t()
@@ -386,6 +389,11 @@ defmodule OnticWeb.ProjectComponents do
   """
   attr :project, :map, required: true
   attr :lead, :map, default: nil
+
+  attr :lead_there, :map,
+    default: nil,
+    doc: "the lead on another machine, when that one leads: `%{machine:, name:, link:}`"
+
   attr :new_thread, :map, default: nil, doc: "the open New thread popover's pairs, or nil"
   attr :crumbs, :list, required: true
   attr :upload_ref, :string, required: true
@@ -538,9 +546,20 @@ defmodule OnticWeb.ProjectComponents do
             class="mt-1.5 max-w-(--o-measure) wrap-anywhere text-body-sm text-graphite"
           >
             {about(@project)}{cond do
-              @lead -> ", led by #{@lead.name}."
-              @project.repo_key -> ", no lead agent yet."
-              true -> " with no lead agent. Pick one in Edit."
+              @lead_there && @lead_there.name ->
+                ", led by #{@lead_there.name} on #{@lead_there.machine}."
+
+              @lead_there ->
+                ", led on #{@lead_there.machine}."
+
+              @lead ->
+                ", led by #{@lead.name}."
+
+              @project.repo_key ->
+                ", no lead agent yet."
+
+              true ->
+                " with no lead agent. Pick one in Edit."
             end}
             <span :if={@project.handover_from}>Takes over from {@project.handover_from}.</span>
           </p>
@@ -572,8 +591,19 @@ defmodule OnticWeb.ProjectComponents do
             </.button>
             <.new_thread_sheet :if={@new_thread} project={@project} lead={@lead} picker={@new_thread} />
           </div>
+          <%!-- One lead: while another machine leads, its chat takes this place. --%>
           <.button
-            :if={@lead}
+            :if={@lead_there && @lead_there.link}
+            intent={:primary}
+            id="chat-lead"
+            class="max-w-full whitespace-normal! wrap-anywhere max-desk:min-w-0 max-desk:flex-1"
+            {@lead_there.link}
+          >
+            <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" />
+            Chat with {@lead_there.name || "the lead"} on {@lead_there.machine}
+          </.button>
+          <.button
+            :if={@lead && !@lead_there}
             intent={:primary}
             id="chat-lead"
             navigate={"/chat/" <> @lead.slug}
@@ -583,7 +613,7 @@ defmodule OnticWeb.ProjectComponents do
             Chat with {@lead.name}
           </.button>
           <.form
-            :if={!@lead and @project.repo_key}
+            :if={!@lead and !@lead_there and @project.repo_key}
             for={%{}}
             id="start-pm-form"
             phx-submit="start-pm"
@@ -608,23 +638,35 @@ defmodule OnticWeb.ProjectComponents do
   end
 
   @doc """
-  The project's extra threads with its PM (ontic.web.project.req.threads),
-  beside its own chat, which #chat-lead opens and this list leaves out:
-  each open one as a row with the PM's mark, its title (the PM's name
-  while it has none) and its harness's mark, newest first. Show N archived
-  lists the archived ones under it. With no thread at all it draws nothing.
+  The project's threads on every linked machine (ontic.web.project.req.threads),
+  beside its lead's own chat, which #chat-lead opens and this list leaves out:
+  each open one as the row the sidebar draws, with its state, age and count of
+  what waits on the owner, and its machine once a linked one has threads here
+  too. What waits, is stuck or runs comes first, then the newest active, and
+  Show N more holds the quiet ones past the fifth. Show N archived lists
+  this machine's archived ones under it. With no thread at all it draws nothing.
   """
-  attr :lead, :map, required: true
-  attr :open, :list, required: true
+  attr :lead, :map, default: nil
+  attr :rows, :list, required: true, doc: "from `thread_rows/4`"
   attr :archived, :list, required: true
   attr :show_archived, :boolean, default: false
+  attr :show_all, :boolean, default: false
 
   def project_threads(assigns) do
-    assigns = assign(assigns, :mark, Ontic.Agents.Icon.mark_for(assigns.lead))
+    {busy, quiet} = Enum.split_with(assigns.rows, &busy?/1)
+    {first, more} = Enum.split(quiet, @quiet_shown)
+
+    assigns =
+      assign(assigns,
+        shown: if(assigns.show_all, do: assigns.rows, else: busy ++ first),
+        more: length(more),
+        machines?: Enum.any?(assigns.rows, & &1[:instance]),
+        mark: assigns.lead && Ontic.Agents.Icon.mark_for(assigns.lead)
+      )
 
     ~H"""
     <section
-      :if={@open != [] or @archived != []}
+      :if={@rows != [] or @archived != []}
       id="project-threads"
       aria-labelledby="project-threads-h"
       class="mt-4"
@@ -632,11 +674,29 @@ defmodule OnticWeb.ProjectComponents do
       <h2 id="project-threads-h" class="mb-1 px-2 text-meta font-semibold text-graphite">
         Threads
       </h2>
-      <ul :if={@open != []} id="project-threads-open" class="max-w-(--o-layout-column)">
-        <li :for={thread <- @open}>
-          <.thread_link thread={thread} lead={@lead} mark={@mark} />
+      <ul :if={@rows != []} id="project-threads-open" class="max-w-(--o-layout-column)">
+        <li :for={row <- @shown}>
+          <.thread_row
+            id={row.id}
+            row={row}
+            link={[navigate: row.path]}
+            instance={if @machines?, do: row[:instance] || Ontic.Instances.name()}
+            offline={row[:offline] == true}
+          />
         </li>
       </ul>
+      <.button
+        :if={@more > 0}
+        id="project-threads-more"
+        type="button"
+        intent={:tertiary}
+        size="sm"
+        phx-click="show_all_threads"
+        aria-expanded={to_string(@show_all)}
+        aria-controls="project-threads-open"
+      >
+        {if @show_all, do: "Show fewer", else: "Show #{@more} more"}
+      </.button>
       <.button
         :if={@archived != []}
         id="project-threads-archived"
@@ -659,17 +719,70 @@ defmodule OnticWeb.ProjectComponents do
         class="max-w-(--o-layout-column)"
       >
         <li :for={thread <- @archived}>
-          <.thread_link thread={thread} lead={@lead} mark={@mark} archived />
+          <.thread_link thread={thread} lead={@lead} mark={@mark} />
         </li>
       </ul>
     </section>
     """
   end
 
+  @doc """
+  The rows of `project_threads/1`: this machine's `open` threads, each as the sidebar has it
+  in `groups` (`OnticWeb.Live.Shell.threads/0`), and the linked machines' `peers`.
+  """
+  @spec thread_rows([map()], %{String.t() => [map()]}, [map()], map() | nil) :: [map()]
+  def thread_rows(open, groups, peers, lead) do
+    known =
+      for {_group, rows} <- groups,
+          %{presence: _} = row <- rows,
+          row <- [row | row[:threads] || []],
+          into: %{},
+          do: {row.slug, row}
+
+    here =
+      for thread <- open do
+        known[thread.id]
+        |> Kernel.||(put_away(thread, lead))
+        |> Map.merge(%{id: "project-thread-" <> thread.id, project: nil})
+      end
+
+    there =
+      for row <- peers, do: Map.merge(row, %{id: "project-thread-" <> row.key, project: nil})
+
+    (here ++ there)
+    |> Enum.sort_by(&(&1[:last_active_at] || &1.created_at), {:desc, DateTime})
+    |> Enum.sort_by(&rank/1)
+  end
+
+  # Settled, snoozed or never written in: the sidebar has no row for it.
+  defp put_away(thread, lead) do
+    %{
+      slug: thread.id,
+      label: Ontic.Threads.Thread.display_title(thread.title) || (lead && lead.name) || "Thread",
+      sub: if(thread.settled_at, do: "Settled"),
+      path: "/chat/" <> thread.id,
+      mark: Ontic.Agents.Icon.mark_for(lead),
+      presence: :off,
+      harness: thread.harness,
+      last_active_at: nil,
+      created_at: thread.inserted_at
+    }
+  end
+
+  defp rank(row) do
+    cond do
+      (row[:count] || 0) > 0 or row.presence == :waiting -> 0
+      row.presence == :stuck -> 1
+      row.presence == :working -> 2
+      true -> 3
+    end
+  end
+
+  defp busy?(row), do: rank(row) < 3 or row[:unread?] == true
+
   attr :thread, :map, required: true
   attr :lead, :map, required: true
   attr :mark, :any, required: true
-  attr :archived, :boolean, default: false
 
   defp thread_link(assigns) do
     ~H"""
@@ -678,12 +791,12 @@ defmodule OnticWeb.ProjectComponents do
       id={"project-thread-" <> @thread.id}
       class={[
         "flex min-h-(--o-hit) items-center gap-2.5 rounded-md px-2 py-1.5 text-body-sm hover:bg-hover",
-        if(@archived, do: "text-graphite", else: "text-ink")
+        "text-graphite"
       ]}
     >
       <.agent_mark mark={@mark} size={24} />
       <span class="min-w-0 flex-1 truncate font-semibold">
-        {Ontic.Threads.Thread.display_title(@thread.title) || @lead.name}
+        {Ontic.Threads.Thread.display_title(@thread.title) || (@lead && @lead.name) || "Thread"}
       </span>
       <.harness_mark harness={@thread.harness} />
     </.link>
@@ -695,23 +808,37 @@ defmodule OnticWeb.ProjectComponents do
   A host with no lead records draws nothing.
   """
   attr :place, :any, required: true, doc: "from LeadRecord.place/1"
+
+  attr :others, :list,
+    default: [],
+    doc: "the leads linked machines have for it, `Ontic.Fleet.Remote.of_project/2`"
+
   attr :error, :string, default: nil
   attr :moving, :boolean, default: false
 
   def lead_place(assigns) do
     ~H"""
     <section
-      :if={@place != :off}
+      :if={@place != :off or @others != []}
       id="lead-place"
       class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-body-sm text-ink-2"
     >
       <div class="min-w-0 max-w-(--o-measure) grow basis-56 text-pretty wrap-anywhere">
         <%= case @place do %>
+          <% :off -> %>
+            <p>
+              <b class="font-semibold text-ink">{machines(@others)} a lead for this project too.</b>
+              To choose the one that leads, set up lead records on each machine.
+            </p>
           <% :none -> %>
-            <p>No machine is set as this project's lead yet. Another machine may have one too.</p>
+            <p>
+              No machine is set as this project's lead yet. {if @others == [],
+                do: "Another machine may have one too.",
+                else: "#{machines(@others)} one too."}
+            </p>
           <% {:here, record} -> %>
             <p>
-              Led on this machine since {Ontic.Stamp.stamp(record.at)}.
+              Led on {record.machine}, this machine, since {Ontic.Stamp.stamp(record.at)}.
               <span :if={record.from not in [nil, record.machine] and record.handovers == %{}}>
                 The handover from {record.from} is missing so far.
               </span>
@@ -727,17 +854,15 @@ defmodule OnticWeb.ProjectComponents do
         </p>
       </div>
       <.button
-        :if={match?({:elsewhere, %{url: url}} when is_binary(url), @place)}
-        id="lead-chat-elsewhere"
+        :for={lead <- if(@place in [:off, :none], do: @others, else: [])}
+        id={"lead-chat-" <> lead.key}
         size="sm"
-        href={elem(@place, 1).url}
-        target="_blank"
-        rel="noopener"
+        navigate={lead.path}
       >
-        Open chat on {elem(@place, 1).machine}
+        Open chat on {lead.instance}
       </.button>
       <.button
-        :if={not match?({:here, _}, @place)}
+        :if={@place == :none or match?({:elsewhere, _}, @place)}
         id="move-lead"
         type="button"
         size="sm"
@@ -749,6 +874,11 @@ defmodule OnticWeb.ProjectComponents do
     </section>
     """
   end
+
+  defp machines([lead]), do: lead.instance <> " has"
+
+  defp machines(leads),
+    do: Enum.map_join(leads, " and ", & &1.instance) <> " have"
 
   @doc """
   The New thread popover: every signed-in harness and profile pair of this

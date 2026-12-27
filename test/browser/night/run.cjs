@@ -450,6 +450,13 @@ const checks = [
     await leads.first().scrollIntoViewIfNeeded()
     await page.screenshot({path: path.join(proof, "two-leads.png")})
   }},
+  {name: "a project shows its one lead and every machine's threads", async run({page, go}) {
+    await go("/projects/payments-api")
+    await page.locator("#project-threads", {hasText: "Load test for the sale"}).waitFor()
+    await page.locator("#project-threads", {hasText: "Restore test of the backup"}).waitFor()
+    await page.locator("#chat-lead", {hasText: "on buildbox"}).click()
+    await page.waitForURL(/\/instances\/buildbox\/chat\//)
+  }},
   {name: "a sidebar row keeps its name under the pointer", async run({page, go}) {
     await go("/")
     const names = page.locator("#rail .o-triage-row:visible")

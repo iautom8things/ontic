@@ -96,6 +96,8 @@ defmodule OnticWeb.ProjectLive do
         autonomy_error: nil,
         archive_toast: nil,
         lead_place: :off,
+        peer_leads: [],
+        peer_threads: [],
         lead_error: nil,
         lead_moving?: false
       )
@@ -159,7 +161,8 @@ defmodule OnticWeb.ProjectLive do
         {:ok, form(socket, project)}
 
       project ->
-        socket = assign(socket, lead_place: LeadRecord.place(project))
+        socket =
+          socket |> assign(lead_place: LeadRecord.place(project)) |> put_peers(project)
 
         if connected?(socket) do
           Phoenix.PubSub.subscribe(Ontic.PubSub, "project:#{project.id}")
@@ -193,6 +196,7 @@ defmodule OnticWeb.ProjectLive do
              pin_toast: nil,
              new_thread: nil,
              show_archived: false,
+             show_all_threads: false,
              open_threads: [],
              archived_threads: [],
              glyphs: glyphs,
@@ -236,6 +240,7 @@ defmodule OnticWeb.ProjectLive do
            |> assign(
              new_thread: nil,
              show_archived: false,
+             show_all_threads: false,
              open_threads: [],
              archived_threads: [],
              pr_detail_id: nil,
@@ -546,6 +551,35 @@ defmodule OnticWeb.ProjectLive do
   rescue
     _error -> :error
   end
+
+  # What the linked machines have of this project, read from their last snapshots.
+  defp put_peers(socket, project) do
+    peers = Remote.of_project(project.repo_key)
+
+    assign(socket,
+      peer_leads: peers.leads,
+      peer_threads: OnticWeb.Rail.peer_rows(peers.threads, [], :all)
+    )
+  end
+
+  # The lead on the machine that leads, when that is another one. Its chat opens here over
+  # the link, or without one at the address the owner's browser used for the move.
+  defp lead_there({:elsewhere, record}, leads) do
+    lead =
+      Enum.find(leads, &(&1.instance == record.machine)) ||
+        Enum.find(leads, &(&1.leader == :here))
+
+    link =
+      cond do
+        lead -> [navigate: lead.path]
+        record.url -> [href: record.url, target: "_blank", rel: "noopener"]
+        true -> nil
+      end
+
+    %{machine: record.machine, name: lead && lead.name, link: link}
+  end
+
+  defp lead_there(_place, _leads), do: nil
 
   defp lead(project), do: project.lead_agent_id && Agents.get(project.lead_agent_id)
 
@@ -2184,6 +2218,9 @@ defmodule OnticWeb.ProjectLive do
   def handle_event("show_archived_threads", _params, socket),
     do: {:noreply, update(socket, :show_archived, &(!&1))}
 
+  def handle_event("show_all_threads", _params, socket),
+    do: {:noreply, update(socket, :show_all_threads, &(!&1))}
+
   def handle_event("refresh", _params, socket) do
     {:noreply,
      socket |> reload_project() |> load_labels() |> load_show() |> put_flash(:info, "Reloaded.")}
@@ -3019,6 +3056,9 @@ defmodule OnticWeb.ProjectLive do
 
   def handle_info(:fleet_refreshed, %{assigns: %{live_action: :index}} = socket),
     do: {:noreply, assign(socket, peer_projects: Remote.projects())}
+
+  def handle_info(:fleet_refreshed, %{assigns: %{project: %Project{} = project}} = socket),
+    do: {:noreply, put_peers(socket, project)}
 
   def handle_info({:pr_watch, target}, %{assigns: %{live_action: :show, tab: "work"}} = socket) do
     if project_pr_relevant?(socket.assigns, target),
@@ -4059,6 +4099,7 @@ defmodule OnticWeb.ProjectLive do
         <.project_head
           project={@project}
           lead={@lead}
+          lead_there={lead_there(@lead_place, @peer_leads)}
           new_thread={@new_thread}
           crumbs={@crumbs}
           upload_ref={@uploads.transcript.ref}
@@ -4081,16 +4122,18 @@ defmodule OnticWeb.ProjectLive do
         <.lead_place
           :if={is_nil(@project.archived_at)}
           place={@lead_place}
+          others={@peer_leads}
           error={@lead_error}
           moving={@lead_moving?}
         />
         <.upload_list upload={@uploads.transcript} />
         <.project_threads
-          :if={@lead && @tab == "overview" && not @loading?}
+          :if={@tab == "overview" && not @loading?}
           lead={@lead}
-          open={@open_threads}
+          rows={thread_rows(@open_threads, @threads, @peer_threads, @lead)}
           archived={@archived_threads}
           show_archived={@show_archived}
+          show_all={@show_all_threads}
         />
         <.project_tabs base={"/projects/" <> @project.slug} tab={@tab} handover={@handover?} />
 

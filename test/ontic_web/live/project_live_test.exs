@@ -54,7 +54,7 @@ defmodule OnticWeb.ProjectLiveTest do
 
     view |> element("#move-lead") |> render_click()
     render_async(view, 5_000)
-    assert has_element?(view, "#lead-place", "Led on this machine since")
+    assert has_element?(view, "#lead-place", ", this machine, since")
     refute has_element?(view, "#move-lead")
 
     leader = fn ->
@@ -118,7 +118,35 @@ defmodule OnticWeb.ProjectLiveTest do
     assert leader.() == "cedar"
     assert_received {:thread_changed, :lead_records}
     assert has_element?(view, "#lead-place", "does not know about it")
-    assert has_element?(view, "#lead-chat-elsewhere[href='http://localhost:4858/chat/led-pm']")
+    assert has_element?(view, "#chat-lead[href='http://localhost:4858/chat/led-pm']", "on cedar")
+
+    # Linked, that machine's lead opens here, whatever the project is called there.
+    Ontic.FleetStub.use_stub!()
+    agent = &Map.merge(%{"presence" => "idle", "open" => true, "repo" => project.repo_key}, &1)
+
+    snapshot =
+      Map.merge(Ontic.FleetStub.snapshot(), %{
+        "waiting" => [%{"id" => "h1", "kind" => "ask", "group" => "allow", "thread" => "t1"}],
+        "agents" => [
+          agent.(%{"key" => "chat:1", "slug" => "tree-pm", "name" => "Tree PM", "leads" => true}),
+          agent.(%{"key" => "thread:t1", "slug" => "t1", "name" => "Water the tree"}),
+          agent.(%{"key" => "thread:t2", "slug" => "t2", "name" => "Not ours", "repo" => "o/x"})
+        ]
+      })
+
+    Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: snapshot})
+    send(view.pid, :fleet_refreshed)
+
+    assert has_element?(
+             view,
+             "#chat-lead[href='/instances/cedar/chat/tree-pm']",
+             "Tree PM on cedar"
+           )
+
+    assert has_element?(view, "#project-thread-cedar--t1", "Waiting on you")
+    assert has_element?(view, "#project-thread-cedar--t1", "cedar")
+    refute has_element?(view, "#project-threads", "Not ours")
+    refute has_element?(view, "#project-threads", "Tree PM")
     assert has_element?(view, "#move-lead", "Move lead here")
     assert has_element?(view, "#new-thread")
   end
