@@ -1,0 +1,209 @@
+defmodule OnticWeb.RailTree do
+  @moduledoc """
+  The rows of the rail and /threads as one tree (ontic.web.shell.req.rail_tree).
+
+  `Ontic.Threads.Tree` says what stands under what on one machine. This says it for the rows
+  one view draws: those of every machine, after the domain focus and the machine filter.
+
+  A row is never dropped. It stands under the nearest one above it that has a row here. What an
+  agent started and finds none stands under its project's lead, without a lead's row under one
+  row for the project, and without a project on its own. A lead is always on top. A row that
+  `lifted` names, since it needs the owner or is pinned, is on top too, and what is under it
+  goes with it. It still counts for the rows above it, and `above` names the nearest one.
+
+  A row has a `key`: `chat:<agent id>`, `thread:<thread id>` or `worker:<ticket ref>`, with
+  `<machine>:` before it for another machine's. These say where it stands, each optional:
+
+    * `up` - the keys it may stand under, the best first
+    * `moved_to` - the key it goes on under on another machine
+    * `lead?` - whether it leads its project
+    * `by_agent?` - whether an agent started it
+    * `leads` - the keys of its project's lead, the best first
+    * `home` - the project's own row, a map with a key, drawn when no lead has one
+    * `domain` - rows of two domains never nest; nil nests under any
+  """
+
+  @typedoc "A row as it is drawn: the ones under it, and what works at any depth below it."
+  @type tree :: %{
+          required(:key) => String.t(),
+          required(:above) => map() | nil,
+          required(:under) => [tree()],
+          required(:active) => active(),
+          optional(atom()) => term()
+        }
+
+  @type active :: %{
+          threads: non_neg_integer(),
+          workers: non_neg_integer(),
+          helpers: non_neg_integer()
+        }
+
+  @none %{threads: 0, workers: 0, helpers: 0}
+  @busy [:working, :waiting]
+
+  @doc """
+  The rows on top, each with the ones under it, in the order of `rows`.
+
+    * `lifted` - whether a row stands on top whatever is above it
+    * `known` - by key, the `up` and `moved_to` of conversations with no row here, so the
+      way up goes through them
+  """
+  @spec build([map()], keyword()) :: [tree()]
+  def build(rows, opts \\ []) do
+    lifted = Keyword.get(opts, :lifted, fn _row -> false end)
+    rows = Enum.uniq_by(rows, & &1.key)
+    here = Map.new(rows, &{&1.key, &1})
+    known = Map.merge(Keyword.get(opts, :known, %{}), here)
+
+    above = rows |> Map.new(&{&1.key, above(&1, here, known)}) |> without_loops(here)
+    homes = for {_key, %{key: key} = home} <- above, uniq: true, do: {key, home}
+    above = Map.new(above, fn {key, up} -> {key, key_of(up)} end)
+
+    all = Map.merge(Map.new(homes), here)
+    active = active(rows, above)
+
+    {top, under} = Enum.split_with(rows, &(above[&1.key] == nil or lifted.(&1)))
+    under = Enum.group_by(under, &above[&1.key])
+
+    # A project's row stands where the first one under it would.
+    drawn_homes = for {key, home} <- homes, is_map_key(under, key), do: home
+    order = rows |> Enum.with_index() |> Map.new(fn {row, i} -> {row.key, i} end)
+    first = fn key -> order[key] || order[hd(under[key]).key] end
+
+    draw = fn row, draw ->
+      Map.merge(row, %{
+        above: all[above[row.key]],
+        under: for(child <- Map.get(under, row.key, []), do: draw.(child, draw)),
+        active: Map.get(active, row.key, @none)
+      })
+    end
+
+    (top ++ drawn_homes)
+    |> Enum.sort_by(&first.(&1.key))
+    |> Enum.map(&draw.(&1, draw))
+  end
+
+  @doc "Every row of `trees`, each before the ones under it."
+  @spec rows([tree()]) :: [tree()]
+  def rows(trees), do: Enum.flat_map(trees, &[&1 | rows(&1.under)])
+
+  @doc "How many work or wait below a row, of any kind."
+  @spec active_count(tree()) :: non_neg_integer()
+  def active_count(%{active: active}), do: active.threads + active.workers + active.helpers
+
+  ## Upwards
+
+  # The key a row stands under, the project's own row, or nil.
+  defp above(%{lead?: true}, _here, _known), do: nil
+
+  defp above(row, here, known) do
+    {found, _seen} = first_row(row[:up] || [], row, here, known, MapSet.new([row.key]))
+    found || fallback(row, here)
+  end
+
+  defp fallback(%{by_agent?: true} = row, here) do
+    Enum.find(row[:leads] || [], row[:home], &(&1 != row.key and shown?(&1, row, here)))
+  end
+
+  defp fallback(_row, _here), do: nil
+
+  # Depth first, and no key twice, so a loop among hidden ones ends.
+  defp first_row(keys, row, here, known, seen) do
+    Enum.reduce_while(keys, {nil, seen}, fn key, {nil, seen} ->
+      case visit(key, row, here, known, seen) do
+        {nil, seen} -> {:cont, {nil, seen}}
+        found -> {:halt, found}
+      end
+    end)
+  end
+
+  defp visit(key, row, here, known, seen) do
+    if key in seen do
+      {nil, seen}
+    else
+      seen = MapSet.put(seen, key)
+      place = known[key] || %{}
+
+      # A thread that moved goes on over there, also while its old row still shows.
+      with {nil, seen} <- first_row(List.wrap(place[:moved_to]), row, here, known, seen) do
+        cond do
+          shown?(key, row, here) -> {key, seen}
+          place[:lead?] == true -> {nil, seen}
+          true -> first_row(place[:up] || [], row, here, known, seen)
+        end
+      end
+    end
+  end
+
+  defp shown?(key, row, here) do
+    case here do
+      %{^key => other} -> same_domain?(row[:domain], other[:domain])
+      _none -> false
+    end
+  end
+
+  defp same_domain?(a, b), do: is_nil(a) or is_nil(b) or a == b
+
+  # Rows can stand in a ring, as when one moves under its own child. The oldest of them goes
+  # to the lead, which is always on top, or stands on its own.
+  defp without_loops(above, here) do
+    {above, _done} =
+      Enum.reduce(Map.keys(above), {above, MapSet.new()}, fn key, {above, done} ->
+        case ring(key, above, done, []) do
+          {nil, done} ->
+            {above, done}
+
+          {ring, done} ->
+            row = ring |> Enum.map(&here[&1]) |> Enum.min_by(&age/1)
+            {Map.put(above, row.key, fallback(row, here)), done}
+        end
+      end)
+
+    above
+  end
+
+  defp ring(key, above, done, path) do
+    cond do
+      not is_binary(key) or key in done ->
+        {nil, MapSet.union(done, MapSet.new(path))}
+
+      key in path ->
+        {[key | Enum.take_while(path, &(&1 != key))], MapSet.union(done, MapSet.new(path))}
+
+      true ->
+        ring(above[key], above, done, [key | path])
+    end
+  end
+
+  defp age(row) do
+    at = row[:created_at]
+    {if(at, do: DateTime.to_unix(at, :microsecond), else: 0), row.key}
+  end
+
+  defp key_of(%{key: key}), do: key
+  defp key_of(key), do: key
+
+  ## What works below
+
+  defp active(rows, above) do
+    Enum.reduce(rows, %{}, fn row, sums ->
+      helpers = Enum.count(row[:helpers] || [], &(&1[:presence] in @busy))
+      kind = if row[:ref], do: :workers, else: :threads
+      busy = if row[:presence] in @busy, do: 1, else: 0
+
+      sums = add(sums, row.key, :helpers, helpers)
+
+      Enum.reduce(line(above[row.key], above), sums, fn key, sums ->
+        sums |> add(key, :helpers, helpers) |> add(key, kind, busy)
+      end)
+    end)
+  end
+
+  defp line(nil, _above), do: []
+  defp line(key, above), do: [key | line(above[key], above)]
+
+  defp add(sums, _key, _kind, 0), do: sums
+
+  defp add(sums, key, kind, n),
+    do: Map.update(sums, key, %{@none | kind => n}, &Map.update!(&1, kind, fn m -> m + n end))
+end
