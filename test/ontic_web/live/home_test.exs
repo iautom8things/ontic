@@ -882,12 +882,40 @@ defmodule OnticWeb.HomeTest do
   end
 
   @tag spec: "ontic.web.threads.req.deep_links"
-  test "a draft pinned on Home loses its buttons with the tap that denies it", %{conn: conn, s: s} do
+  test "a link to an item Home draws opens its row and shows it once", %{conn: conn, s: s} do
     hold = s.pm |> session!(%{turn: 2}) |> draft!([]) |> set!(card_state: :expired)
     mcpd!(fn -> [] end)
+    path = "/?item=" <> hold.ref
+    object = "object-hold-" <> hold.ref
+
+    {:ok, view, _html} = live(conn, path)
+    render_async(view)
+    assert has_element?(view, "#waiting-index ##{object} button[phx-click=att_deny]")
+    refute has_element?(view, "#pinned-item")
+    assert_push_event(view, "att_reveal", %{id: ^object})
+
+    # The test client cannot rejoin, so the night checks hold what a lost
+    # connection leaves alone. Opened anew, an answered item shows its receipt.
+    view |> element("##{object} button[phx-click=att_deny]") |> render_click()
+    {:ok, view, _html} = live(conn, path)
+    assert has_element?(view, "#pinned-item")
+    refute has_element?(view, "#pinned-item button[phx-click=att_deny]")
+  end
+
+  @tag spec: "ontic.web.threads.req.deep_links"
+  test "a draft past the rows Home draws is pinned and loses its buttons with the tap that denies it",
+       %{conn: conn, s: s} do
+    session = session!(s.pm, %{turn: 2})
+    holds = for _ <- 1..26, do: session |> draft!([]) |> set!(card_state: :expired)
+    mcpd!(fn -> [] end)
+
+    {:ok, home, _html} = live(conn, "/")
+    render_async(home)
+    hold = Enum.find(holds, &(not has_element?(home, "#waiting-row-hold-" <> &1.ref)))
 
     {:ok, view, _html} = live(conn, "/?item=" <> hold.ref)
     render_async(view)
+    refute has_element?(view, "#waiting-row-hold-" <> hold.ref)
     assert has_element?(view, "#pinned-item button[phx-click=att_deny]")
     view |> element("#pinned-item button[phx-click=att_deny]") |> render_click()
 
