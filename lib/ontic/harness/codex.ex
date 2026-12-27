@@ -315,6 +315,8 @@ defmodule Ontic.Harness.Codex do
       error: nil,
       total: nil,
       context: 0,
+      answers: nil,
+      rerouted: nil,
       servers: %{},
       skills: [],
       skills_ready?: false,
@@ -609,6 +611,7 @@ defmodule Ontic.Harness.Codex do
       | thread: thread["id"],
         store: thread["path"],
         model: result["model"] || state.model,
+        answers: result["model"],
         phase: :mcp
     }
 
@@ -1006,6 +1009,14 @@ defmodule Ontic.Harness.Codex do
 
   defp notification("item/completed", %{"item" => item}, state),
     do: item |> item_completed(state) |> spawned(item)
+
+  defp notification("thread/settings/updated", %{"threadSettings" => %{"model" => model}}, state)
+       when is_binary(model),
+       do: {[], [], %{state | answers: model}}
+
+  # Codex hands one turn to another model.
+  defp notification("model/rerouted", %{"turnId" => id, "toModel" => model}, state),
+    do: {[], [], %{state | rerouted: {id, model}}}
 
   defp notification("thread/tokenUsage/updated", %{"tokenUsage" => usage}, state),
     do: usage(usage, state)
@@ -1538,13 +1549,20 @@ defmodule Ontic.Harness.Codex do
          cache_read: tokens(total, "cachedInputTokens") - tokens(before, "cachedInputTokens"),
          output: tokens(total, "outputTokens") - tokens(before, "outputTokens"),
          context_used: context - state.context,
-         cost_usd: nil
+         cost_usd: nil,
+         model: answered_by(state) || state.model,
+         model_confirmed: answered_by(state) != nil,
+         binary_version: state.version
        }}
 
     {[event], [], %{state | total: total, context: context}}
   end
 
   defp usage(_usage, state), do: {[], [], state}
+
+  # The model Codex itself named for the running turn, or nil.
+  defp answered_by(%{turn: %{id: id}, rerouted: {id, model}}), do: model
+  defp answered_by(state), do: state.answers
 
   # Codex counts cached input inside inputTokens; Ontic's input key is the
   # uncached part, as Claude reports it, so input plus cache_read is the

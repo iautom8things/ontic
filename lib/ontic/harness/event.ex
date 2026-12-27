@@ -88,7 +88,14 @@ defmodule Ontic.Harness.Event do
                optional(:questions) => [map()]
              }}
           | {:approval_resolved, %{request_id: term(), decision: :allow | :deny, by: atom()}}
-          | {:usage, %{optional(atom()) => number() | nil}}
+          | {:usage,
+             %{
+               optional(:model) => String.t() | nil,
+               optional(:models) => [String.t()],
+               optional(:model_confirmed) => boolean(),
+               optional(:binary_version) => String.t() | nil,
+               optional(atom()) => number() | nil
+             }}
           | {:steer_result, %{message_id: String.t(), accepted: boolean()}}
           | {:next_step, %{open: boolean()}}
           | {:turn_done,
@@ -175,6 +182,26 @@ defmodule Ontic.Harness.Event do
           optional(:session_id) => String.t(),
           optional(:turn_seq) => pos_integer()
         }
+
+  @doc """
+  The model keys of a `usage` event, from `used`, a turn's usage by model
+  name as the program counted it, and `model`, the session's own. The main
+  one is the session's own if it answered, else the one with the most output
+  tokens. When the program counted none it is `model`, unconfirmed.
+  """
+  @spec answered_by(map() | nil, String.t() | nil) :: map()
+  def answered_by(used, model) when is_map(used) and map_size(used) > 0 do
+    main = if is_map_key(used, model), do: model, else: most_output(used)
+    others = used |> Map.delete(main) |> Map.keys() |> Enum.sort()
+    %{model: main, models: [main | others], model_confirmed: true}
+  end
+
+  def answered_by(_none, model), do: %{model: model, model_confirmed: false}
+
+  defp most_output(used) do
+    {model, _usage} = used |> Enum.sort() |> Enum.max_by(fn {_, u} -> u["outputTokens"] || 0 end)
+    model
+  end
 
   @doc "An event stamped with its seq and time."
   @spec stamp(t(), pos_integer(), DateTime.t()) :: stamped()

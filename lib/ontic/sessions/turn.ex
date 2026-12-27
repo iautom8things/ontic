@@ -5,6 +5,19 @@ defmodule Ontic.Sessions.Turn do
   ended, why it stopped and the usage the harness reported, and, from
   `Ontic.Turns`, the fact refs its answer cited and whether it was served
   refs and cited none (uncited). No text.
+
+  Beside its numbers, `usage` names what answered. A session's usage adds up
+  the numbers alone, and turns from before these keys have none of them:
+
+    * `model` is one name. When several answered it is the session's own
+      model, or the one with the most output tokens where the program does
+      not list that. When Codex moves a turn to another model it is the last.
+      It is picked once, as the turn runs, so every read gives the same.
+    * `models` lists every name, the main one too, and is there only when
+      more than one answered.
+    * `model_confirmed` is true when the program named the model itself, and
+      false when it is only the one Ontic asked for.
+    * `binary_version` is the program's version in that turn.
   """
   use Ontic, :schema
 

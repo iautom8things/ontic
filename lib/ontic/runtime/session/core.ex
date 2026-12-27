@@ -1838,14 +1838,37 @@ defmodule Ontic.Runtime.Session.Core do
   defp update_turn({s, effects}, key, value), do: {put_turn(s, key, value), effects}
 
   defp add_usage(acc, usage) do
-    Enum.reduce(usage, acc, fn
+    usage
+    |> Enum.reduce(acc, fn
       {key, value}, acc when is_number(value) ->
         Map.update(acc, to_string(key), value, &(&1 + value))
 
       _other, acc ->
         acc
     end)
+    |> answered_by(usage)
   end
+
+  # The turn's `model` keys (Ontic.Sessions.Turn). A name the program
+  # confirmed takes the place of one Ontic only asked for, never the reverse.
+  defp answered_by(%{"model_confirmed" => true} = acc, %{model_confirmed: false}), do: acc
+
+  defp answered_by(acc, %{model: model} = usage) when is_binary(model) do
+    confirmed? = usage[:model_confirmed] == true
+
+    before =
+      if acc["model_confirmed"] == confirmed?, do: acc["models"] || [acc["model"]], else: []
+
+    models = Enum.uniq(before ++ Map.get(usage, :models, [model]))
+    version = Map.get(usage, :binary_version)
+
+    acc
+    |> Map.merge(%{"model" => model, "model_confirmed" => confirmed?})
+    |> then(&if(length(models) > 1, do: Map.put(&1, "models", models), else: &1))
+    |> then(&if(version, do: Map.put(&1, "binary_version", version), else: &1))
+  end
+
+  defp answered_by(acc, _usage), do: acc
 
   ## The pace
 

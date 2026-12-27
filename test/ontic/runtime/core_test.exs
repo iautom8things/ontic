@@ -5,7 +5,7 @@ defmodule Ontic.Runtime.Session.CoreTest do
 
   @moduletag :runtime
 
-  alias Ontic.Harness.Command
+  alias Ontic.Harness.{Command, Event}
   alias Ontic.Runtime.Session.Core
 
   setup do: Ontic.TestEnv.mark_async()
@@ -327,6 +327,50 @@ defmodule Ontic.Runtime.Session.CoreTest do
     do: {:timer, name, Map.get(s.timers, name, 0), now}
 
   defp with_live_token(_s, input), do: input
+
+  describe "turn_model" do
+    @tag spec: "ontic.runtime.session.req.turn_model"
+    test "a confirmed name replaces the one asked for, and a turn that names none has no such key" do
+      now = ~U[2026-12-27 12:00:00Z]
+      asked = Map.merge(%{input: 3}, Event.answered_by(nil, "grok-4.5"))
+      used = %{"grok-b" => %{"outputTokens" => 9}, "grok-a" => %{"outputTokens" => 2}}
+      said = Event.answered_by(used, "grok-4.5")
+
+      usage = fn events ->
+        {s, _} = Core.handle(Core.new(id: "s1"), {:started, now})
+        prompt = %{id: "row-1", message_id: "m-1", by: :owner, text: "go"}
+        {s, _} = Core.handle(s, {:message, prompt, now})
+        events = Enum.map(events, &{:usage, &1}) ++ [{:turn_done, %{stop: :end_turn}}]
+
+        {effects, _s} =
+          Enum.flat_map_reduce(events, s, fn event, s ->
+            {s, effects} = Core.handle(s, {:event, event, now})
+            {effects, s}
+          end)
+
+        Enum.find_value(effects, fn
+          {:record, {:turn_ended, turn}} -> turn.usage
+          _other -> nil
+        end)
+      end
+
+      confirmed = %{
+        "input" => 3,
+        "model" => "grok-b",
+        "models" => ["grok-b", "grok-a"],
+        "model_confirmed" => true
+      }
+
+      assert usage.([asked, said]) == confirmed
+      assert usage.([said, asked]) == confirmed
+
+      assert usage.([asked]) ==
+               %{"input" => 3, "model" => "grok-4.5", "model_confirmed" => false}
+
+      assert usage.([%{input: 3}]) == %{"input" => 3}
+      assert usage.([Map.merge(%{input: 3}, Event.answered_by(nil, nil))]) == %{"input" => 3}
+    end
+  end
 
   describe "seq_strictly_increases" do
     @tag spec: "ontic.runtime.session.req.seq_strictly_increases"
