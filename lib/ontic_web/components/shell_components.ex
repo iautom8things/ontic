@@ -1410,7 +1410,7 @@ defmodule OnticWeb.ShellComponents do
       data-ticket-pattern={OnticWeb.Markdown.ticket_pattern()}
     >
       <%!-- A local thread's header holds three controls on the phone, so its
-           Search sits in More (#thread-more-search). --%>
+           Search sits in More (#thread-more-search). Home's header has one. --%>
       <.portal
         :if={match?({:thread, "peer:" <> _}, @nav_active)}
         id="thread-search-portal"

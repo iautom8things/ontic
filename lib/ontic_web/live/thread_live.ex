@@ -10453,6 +10453,7 @@ defmodule OnticWeb.ThreadLive do
           now={DateTime.utc_now()}
         />
         <.thread_more
+          home={@slug == "chief-of-staff"}
           thread={@thread}
           profiles={@visible_profiles}
           diff_available={@diff_available}
@@ -10545,6 +10546,7 @@ defmodule OnticWeb.ThreadLive do
             find_open={@find != nil}
             waiting={@waiting}
             fallback={@live_action == :home && %{name: OnticWeb.Nav.place(:home).label, mark: @chief}}
+            home={@slug == "chief-of-staff"}
           />
           <OnticWeb.WorkerComponents.thread_worker :if={@worker_card} identity={@worker_card.id}>
             <.clock id="thread-worker-clock" targets={WorkerCards.clock_targets(@worker_card)} />

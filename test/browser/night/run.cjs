@@ -309,8 +309,7 @@ const checks = [
     for (const [word, at] of [["crane", mine.hold], ["ferry", "#object-peer-buildbox"]]) {
       await go("/")
       await page.locator("[data-request*='" + word + "']").waitFor({state: "attached"})
-      await page.locator("#thread-more-toggle").tap()
-      await page.locator("#thread-more-search").tap()
+      await page.locator("#thread-header #page-search").tap()
       await page.locator("#palette-query").fill(word)
       await rows.filter({hasText: word}).first().tap()
       const inSight = async () => {
