@@ -2694,8 +2694,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       "place" in (thread[:takes] || []) and thread.record != nil and thread[:new] != true and
         not remote.offline
 
-  defp place_line(%{thread: %{record: %{away: %{} = away}}}, running),
-    do: PlaceMenu.line(%{away: away}, nil, nil, running)
+  defp place_line(%{thread: %{record: %{away: %{"state" => state} = away}}}, running)
+       when state != "back",
+       do: PlaceMenu.line(%{away: away}, nil, nil, running)
 
   defp place_line(%{thread: %{place: %{"kind" => kind, "words" => words}}} = remote, running) do
     case kind do

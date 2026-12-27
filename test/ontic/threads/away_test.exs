@@ -219,6 +219,37 @@ defmodule Ontic.Threads.AwayTest do
     assert {:cancel, "This move was taken back."} = perform_job(ThreadAway, args)
   end
 
+  @tag spec: "ontic.runtime.session.req.thread_away"
+  test "a move that no job carries any more is taken back, and still links if it arrives" do
+    thread = leave!(thread!())
+    move = thread.away["move"]
+    assert {:ok, %{"title" => _}} = Away.pack(thread, move)
+    moving = Threads.get(thread.id)
+    refute Away.stuck?(moving.away)
+    assert {:error, "It is on its way" <> _} = Away.stay(moving)
+
+    long_ago = DateTime.add(DateTime.utc_now(), -21, :minute)
+    away = Map.put(moving.away, "at", DateTime.to_iso8601(long_ago))
+    stuck = moving |> Ecto.Changeset.change(away: away) |> Repo.update!()
+
+    assert {:stuck, "The move to no project on annex stopped. The thread is still here."} =
+             OnticWeb.PlaceMenu.line(stuck, nil, nil, false)
+
+    assert {:ok, back} = Away.stay(stuck)
+    refute Away.moving?(back)
+    assert OnticWeb.PlaceMenu.line(back, nil, nil, false) == nil
+
+    # Its job comes back: it neither hands the thread over nor calls it failed.
+    assert {:error, "This move was taken back."} = Away.pack(back, move)
+    assert {:error, "This move was taken back."} = Away.failed(back, move, "x")
+    assert {:ok, again} = Away.leave(back, %{move: "m", instance: "attic", project: nil})
+    assert again.away["instance"] == "attic"
+
+    # Its thread was made before the job ended.
+    assert {:ok, gone} = Away.gone(back, move, move)
+    assert %{"state" => "gone", "slug" => ^move} = gone.away
+  end
+
   describe "the job" do
     setup do
       FleetStub.use_stub!()

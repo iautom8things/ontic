@@ -41,6 +41,7 @@ defmodule OnticWeb.Peer.MoveController do
     case kept(id) do
       {:ok, path} ->
         File.mkdir_p!(Path.dirname(path))
+        Away.sweep_arriving()
         File.rm(path)
 
         {:ok, conn} = File.open(path, [:write, :binary, :exclusive], &save(conn, &1))
@@ -62,8 +63,8 @@ defmodule OnticWeb.Peer.MoveController do
       Shell.moved(thread)
       json(conn, %{"slug" => thread.id})
     else
-      {:error, words} -> refuse(conn, 422, words)
-      :outside -> refuse(conn, 403, @outside)
+      {:error, words} -> conn |> forget(id) |> refuse(422, words)
+      :outside -> conn |> forget(id) |> refuse(403, @outside)
       _incomplete -> refuse(conn, 422, "The conversation did not arrive. Move the thread again.")
     end
   end
@@ -89,10 +90,14 @@ defmodule OnticWeb.Peer.MoveController do
   defp name(name) when is_binary(name) and name != "", do: String.slice(name, 0, 60)
   defp name(_none), do: nil
 
-  # Beside the state, so the last rename never crosses a disk.
   defp kept(id) do
-    with {:ok, id} <- Ontic.UUID.cast_text(id),
-         do: {:ok, Path.join([Ontic.Paths.state_dir(), "arriving", id])}
+    with {:ok, id} <- Ontic.UUID.cast_text(id), do: {:ok, Away.arriving(id)}
+  end
+
+  # A refused move ends, so nothing asks for its conversation again.
+  defp forget(conn, id) do
+    with {:ok, path} <- kept(id), do: File.rm(path)
+    conn
   end
 
   defp save(conn, device) do
