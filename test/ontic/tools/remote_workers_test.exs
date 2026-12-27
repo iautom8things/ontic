@@ -158,6 +158,48 @@ defmodule Ontic.Tools.RemoteWorkersTest do
   end
 
   @tag spec: "ontic.tools.remote_workers"
+  test "a worker missing from a filtered or shortened list is ended only when its machine says so",
+       %{seeded: s, log: log} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    session = Repo.get!(Ontic.Sessions.Session, id)
+    peers!(["work", "personal"])
+    {:ok, watch} = RemoteNotify.register("annex", "work-9", session, "running")
+
+    # The list holds only the owner's Work rows, or was cut to fit.
+    short = %{"workers" => [], "truncated" => %{"workers" => 3}}
+    lookup = fn "annex" -> %{status: :online, snapshot: short} end
+    sweep = fn -> RemoteNotify.reconcile_stale(DateTime.utc_now(), peer_lookup: lookup) end
+    said = fn -> for p <- FakeHarness.prompts(log), p["text"] =~ "work-9", do: p["text"] end
+
+    says = fn answer ->
+      serve(fn conn, request ->
+        assert request.path == "/peer/v1/agent/workers/status"
+        assert request.query == %{"ticket_ref" => "work-9"}
+        assert request.key == ["Bearer work-key"]
+        answer.(conn)
+      end)
+    end
+
+    RemoteNotify.on_snapshot("annex", short)
+    assert %{status: :active} = Repo.reload!(watch)
+
+    says.(&Req.Test.json(&1, %{"workers" => [%{"ticket" => "work-9", "state" => "running"}]}))
+    assert sweep.() == []
+    says.(&Plug.Conn.send_resp(&1, 500, ""))
+    assert sweep.() == []
+    assert %{status: :active} = Repo.reload!(watch)
+    assert said.() == []
+
+    says.(&Req.Test.json(&1, %{"workers" => [%{"ticket" => "work-9", "state" => "crashed"}]}))
+    assert sweep.() == [watch.id]
+    assert sweep.() == []
+    assert eventually(fn -> length(said.()) == 1 end)
+    assert [text] = said.()
+    assert text =~ "Remote worker work-9 on annex is now crashed."
+  end
+
+  @tag spec: "ontic.tools.remote_workers"
   @tag spec: "ontic.domains.req.scoped_reads"
   @tag spec: "ontic.domains.req.remote_agent_scope"
   test "a work session never reaches a personal-only peer, and sends nothing", %{seeded: s} do

@@ -14,6 +14,7 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   require Logger
 
+  alias Ontic.Fleet.AgentRpc
   alias Ontic.Holds.Notify
   alias Ontic.Repo
   alias Ontic.Sessions.Session
@@ -156,7 +157,8 @@ defmodule Ontic.Fleet.RemoteNotify do
             into: %{},
             do: {ref, w}
 
-      Enum.each(watches, &check_watch(&1, Map.get(by_ref, &1.ticket_ref)))
+      # The list can be filtered or shortened, so a missing worker proves nothing.
+      for watch <- watches, worker = by_ref[watch.ticket_ref], do: check_watch(watch, worker)
     end
 
     :ok
@@ -174,13 +176,13 @@ defmodule Ontic.Fleet.RemoteNotify do
     Repo.all(from w in __MODULE__, where: w.status == :active, order_by: [asc: w.inserted_at])
   end
 
-  @default_stale_seconds 900
   @default_offline_seconds 21_600
 
   @doc """
   Reconciles active remote worker watches that may have been stranded by missed
   SSE snapshots, workers rolling out of snapshot windows, or long-disconnected
-  peers (called by `Ontic.Jobs.ReliabilitySweep`).
+  peers (called by `Ontic.Jobs.ReliabilitySweep`). It asks an online machine
+  about each worker its list lacks.
 
   Pass `peer_lookup: (String.t() -> map() | nil)` (for example
   `&Ontic.Fleet.Store.get/1` from a non-tool caller) so this module never
@@ -197,7 +199,6 @@ defmodule Ontic.Fleet.RemoteNotify do
           []
 
         watches ->
-          stale_seconds = Keyword.get(opts, :stale_seconds, @default_stale_seconds)
           offline_seconds = Keyword.get(opts, :offline_seconds, @default_offline_seconds)
           peer_lookup = Keyword.get(opts, :peer_lookup, fn _ -> nil end)
 
@@ -208,7 +209,6 @@ defmodule Ontic.Fleet.RemoteNotify do
               peer,
               peer_watches,
               now,
-              stale_seconds,
               offline_seconds,
               peer_lookup
             )
@@ -221,42 +221,23 @@ defmodule Ontic.Fleet.RemoteNotify do
          peer,
          peer_watches,
          now,
-         stale_seconds,
          offline_seconds,
          peer_lookup
        ) do
     case peer_lookup.(peer) do
       %{status: :online, snapshot: %{} = snapshot} ->
         on_snapshot(peer, snapshot)
+        refs = for %{"ref" => ref} <- List.wrap(snapshot["workers"]), do: ref
+        {_listed, missing} = Enum.split_with(peer_watches, &(&1.ticket_ref in refs))
+        ask(peer, missing)
+        ids = Enum.map(peer_watches, & &1.id)
 
-        present_refs =
-          snapshot
-          |> Map.get("workers", [])
-          |> List.wrap()
-          |> Enum.map(& &1["ref"])
-          |> Enum.filter(&is_binary/1)
-          |> MapSet.new()
-
-        Enum.reduce(peer_watches, [], fn watch, acc ->
-          case Repo.get(__MODULE__, watch.id) do
-            %__MODULE__{status: :notified} ->
-              [watch.id | acc]
-
-            %__MODULE__{status: :active} = current ->
-              age = DateTime.diff(now, current.updated_at || current.inserted_at, :second)
-
-              if not MapSet.member?(present_refs, current.ticket_ref) and age >= stale_seconds do
-                notify_once(current, "ended", nil)
-                [current.id | acc]
-              else
-                acc
-              end
-
-            _ ->
-              acc
-          end
-        end)
-        |> Enum.reverse()
+        Repo.all(
+          from w in __MODULE__,
+            where: w.id in ^ids and w.status == :notified,
+            order_by: [asc: w.inserted_at],
+            select: w.id
+        )
 
       _offline_or_missing ->
         Enum.reduce(peer_watches, [], fn watch, acc ->
@@ -273,6 +254,53 @@ defmodule Ontic.Fleet.RemoteNotify do
     end
   end
 
+  # Asks the machine itself about each worker its list lacks. When it does not
+  # answer, nothing is known, and the next sweep asks again.
+  defp ask(_name, []), do: :ok
+
+  defp ask(name, watches) do
+    with {:ok, peer} <- AgentRpc.peer(name) do
+      Enum.reduce_while(watches, :ok, fn watch, :ok ->
+        domain =
+          if watch.domain in peer.allowed_domains,
+            do: watch.domain,
+            else: hd(peer.allowed_domains)
+
+        from = %{agent: agent_slug(watch.starter_agent_id), session_id: watch.starter_session_id}
+        params = %{"ticket_ref" => watch.ticket_ref}
+
+        case AgentRpc.request(peer, domain, :get, "/workers/status", params, from) do
+          {:ok, %{"workers" => [%{"state" => state} | _]}} ->
+            answered(watch, state)
+            {:cont, :ok}
+
+          {:ok, %{"workers" => []}} ->
+            notify_once(watch, "no longer listed there", nil)
+            {:cont, :ok}
+
+          _unknown ->
+            {:halt, :ok}
+        end
+      end)
+    end
+
+    :ok
+  end
+
+  defp agent_slug(id) do
+    agent = id && Ontic.Agents.by_ids([id])[id]
+    (agent && agent.slug) || "agent"
+  end
+
+  defp answered(_watch, "waiting" <> _), do: :ok
+  defp answered(_watch, state) when state in ~w(queued starting running), do: :ok
+
+  # Only words Ontic knows go into the notice, never the peer's own.
+  defp answered(watch, state) when state in ["crashed", "failed to start" | @terminal_states],
+    do: notify_once(watch, state, nil)
+
+  defp answered(watch, _state), do: notify_once(watch, "ended", nil)
+
   @doc "Cancels any active remote worker watch for `{peer, ticket_ref}`."
   @spec cancel(String.t(), String.t()) :: non_neg_integer()
   def cancel(peer, ticket_ref) when is_binary(peer) and is_binary(ticket_ref) do
@@ -287,14 +315,6 @@ defmodule Ontic.Fleet.RemoteNotify do
       )
 
     count
-  end
-
-  defp check_watch(%__MODULE__{} = watch, nil) do
-    # If we previously saw it live/queued and it disappeared from the peer's
-    # active workers snapshot, treat it as ended and notify once.
-    if watch.last_state in ~w(starting running queued waiting) do
-      notify_once(watch, "ended", nil)
-    end
   end
 
   defp check_watch(%__MODULE__{} = watch, %{} = worker) do
