@@ -49,6 +49,8 @@ defmodule OnticWeb.InstancesLive do
   alias Ontic.Flows.Run
   alias Ontic.Mcp.Servers
   alias Ontic.Mcpd.Poller
+  alias Ontic.Ops.Capacity
+  alias Ontic.Ops.Capacity.Weight
   alias OnticWeb.UpdateComponents
   alias Phoenix.LiveView.AsyncResult
 
@@ -90,6 +92,8 @@ defmodule OnticWeb.InstancesLive do
         local_workers: 0,
         local_flows: 0,
         peers: [],
+        capacity: %{},
+        weight: nil,
         outbox: [],
         remote_watches: [],
         domains: nil,
@@ -174,6 +178,8 @@ defmodule OnticWeb.InstancesLive do
       local_workers: local_workers,
       local_flows: local_flows,
       peers: peers(),
+      capacity: Capacity.current(),
+      weight: Weight.saved(),
       host: HostCatalog.snapshot(),
       mcpd: Poller.status()
     }
@@ -350,6 +356,15 @@ defmodule OnticWeb.InstancesLive do
      socket
      |> assign(problem: nil, peers: peers())
      |> put_flash(:info, "Trying #{name} again.")}
+  end
+
+  def handle_event("machine-weight", %{"weight" => name}, socket) do
+    weight = Weight.parse(name)
+
+    case Weight.save(weight) do
+      :ok -> {:noreply, assign(socket, weight: weight)}
+      {:error, text} -> {:noreply, put_flash(socket, :error, text)}
+    end
   end
 
   def handle_event("github-accounts", _params, socket),
@@ -714,7 +729,7 @@ defmodule OnticWeb.InstancesLive do
   end
 
   def handle_info({:fleet_changed, _name, _kind}, socket) do
-    socket = assign(socket, :peers, peers())
+    socket = assign(socket, peers: peers(), capacity: Capacity.current())
 
     {:noreply,
      if(socket.assigns.tab == "machines", do: reload_fleet_queues(socket), else: socket)}
@@ -904,6 +919,8 @@ defmodule OnticWeb.InstancesLive do
           host={@host}
           mcpd={@mcpd}
           peers={@peers}
+          capacity={@capacity}
+          weight={@weight}
           outbox={@outbox}
           remote_watches={@remote_watches}
           item={@item}

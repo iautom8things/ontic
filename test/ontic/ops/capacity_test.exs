@@ -23,7 +23,7 @@ defmodule Ontic.Ops.CapacityTest do
          fn ->
            Map.merge(
              %{linked?: true, now: 0, kinds: %{cores: 2}, ticks: [{0, 1}, {0, 1}]}
-             |> Map.merge(%{memory: %{}, disk: nil, known_speed: 2.0, speed: :busy}),
+             |> Map.merge(%{memory: %{}, disk: nil, known_speed: 2.0, speed: :busy, weight: nil}),
              values
            )
          end}
@@ -32,7 +32,7 @@ defmodule Ontic.Ops.CapacityTest do
     test = self()
 
     read =
-      for key <- ~w(linked? now kinds ticks memory disk known_speed speed)a, into: %{} do
+      for key <- ~w(linked? now kinds ticks memory disk known_speed speed weight)a, into: %{} do
         {key,
          fn ->
            send(test, {:read, key})
@@ -214,6 +214,19 @@ defmodule Ontic.Ops.CapacityTest do
     assert Capacity.effective(%{large | free_cores: 0.0}) == 0.0
   end
 
+  @tag spec: "ontic.platform.machine_weight"
+  test "a weight set by hand wins over the measured speed, and makes no core free" do
+    machine = %{Capacity.unknown() | cores: 4, free_cores: 2.0, speed: 9_999.0}
+    at = &Capacity.effective(%{machine | weight: &1})
+
+    assert at.(nil) == 19_998.0
+    assert at.(:light) < at.(:standard) and at.(:standard) < at.(:beefy)
+    assert at.(:beefy) < at.(nil)
+    assert Capacity.effective(%{machine | speed: nil, weight: :light}) == at.(:light)
+    assert Capacity.effective(%{machine | free_cores: nil, weight: :beefy}) == nil
+    assert Capacity.effective(%{machine | free_cores: 0.0, weight: :beefy}) == 0.0
+  end
+
   test "a linked machine's values survive JSON, and an older or odd one reads as unknown" do
     peer = &%{snapshot: %{"capacity" => &1}}
 
@@ -224,6 +237,7 @@ defmodule Ontic.Ops.CapacityTest do
       cpu_free: 0.5,
       free_cores: 4.8,
       speed: 200.0,
+      weight: :beefy,
       memory_total: 32,
       memory_free: 0,
       memory_stall: 0.0,
@@ -253,6 +267,7 @@ defmodule Ontic.Ops.CapacityTest do
       "cpu_free" => 1.5,
       "free_cores" => huge,
       "speed" => -1,
+      "weight" => "huge",
       "memory_free" => huge,
       "memory_stall" => "high",
       "memory_level" => "purple",

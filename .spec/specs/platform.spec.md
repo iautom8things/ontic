@@ -111,6 +111,7 @@ surface:
   - lib/ontic/ops/capacity/cpu_sup.ex
   - lib/ontic/ops/capacity/readings.ex
   - lib/ontic/ops/capacity/speed.ex
+  - lib/ontic/ops/capacity/weight.ex
   - lib/ontic/host_catalog.ex
   - lib/ontic/host_catalog/skills.ex
   - lib/ontic/host_catalog/mcp.ex
@@ -1131,8 +1132,22 @@ decisions:
     A snapshot carries the known values under capacity.
     Ontic.Fleet.Remote.capacity/1 checks each one; an older peer reads as
     unknown, and so does a value that makes no sense or a speed from another
-    version of the test. Nothing chooses a machine by these values yet, no page
-    shows them, and ontic.platform.host_load stays as it is.
+    version of the test. Nothing chooses a machine by these values yet, and
+    ontic.platform.host_load stays as it is.
+- id: ontic.platform.machine_weight
+  priority: must
+  stability: evolving
+  statement: >-
+    While a machine is linked, this machine's card on /instances has a Weight
+    row with Automatic, Light, Standard and Beefy, and under it what
+    Ontic.Ops.Capacity measured here: cores, fast and slow ones where they
+    differ, memory and the free disk, or Not measured yet. With no linked
+    machine the row is not there. A tap saves at once.
+    Ontic.Ops.Capacity.Weight keeps the word in machine_weight in the config
+    directory, and Automatic takes the file away. A weight takes the place of
+    the measured speed of a core in the effective capacity, here and on the
+    machines that read this one's snapshot. A machine with no free core still
+    has nothing to give, whatever its weight. Each machine sets its own.
 - id: ontic.platform.repo_catalog
   priority: must
   stability: evolving
@@ -1795,6 +1810,7 @@ decisions:
     - ontic.platform.file_server_watchdog
     - ontic.platform.host_load
     - ontic.platform.machine_capacity
+    - ontic.platform.machine_weight
     - ontic.platform.compatibility_fixtures
     - ontic.platform.versioned_settings
 ```

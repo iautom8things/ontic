@@ -10,7 +10,7 @@ defmodule Ontic.Ops.Capacity.Readings do
   alias Ontic.{Bw, Paths, Repo}
   alias Ontic.Fleet.Store
   alias Ontic.Ops.{Capacity, Cmd, Disk}
-  alias Ontic.Ops.Capacity.Speed
+  alias Ontic.Ops.Capacity.{Speed, Weight}
   alias Ontic.Workers.{Tickets, Worker}
 
   @timeout to_timeout(second: 1)
@@ -27,6 +27,7 @@ defmodule Ontic.Ops.Capacity.Readings do
       ticks: fn -> ticks(:os.type()) end,
       memory: fn -> memory(:os.type()) end,
       disk: &disk/0,
+      weight: &Weight.saved/0,
       known_speed: &Speed.known/0,
       speed: &Speed.test/0
     }
