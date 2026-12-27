@@ -24,7 +24,10 @@ defmodule Ontic.Jobs.WatchTick do
        inserts the next job, or ends the watch after its last run (whose
        text says it is the last). A timeout keeps the reservation while the
        original process can still accept the call. A failed delivery waits 60, 180, then
-       600 seconds and fails the watch on the fourth failure in a row.
+       600 seconds and fails the watch on the fourth failure in a row. A timer
+       goes on every 15 minutes until it is a day late, then the owner reads it
+       under Needs you.
+       While Ontic waits to restart for an update, every run waits 30 seconds.
 
   A run's message starts with "Watch" and carries the id
   `watch-<id>-<run>`, so it never reads as a harness command and a retry
@@ -51,6 +54,10 @@ defmodule Ontic.Jobs.WatchTick do
   @error_waits [60, 180, 600]
   @worker_wait 60
   @lead_wait 600
+  @drain_wait 30
+  # A timer tries every 15 minutes until it is a day late.
+  @timer_wait 900
+  @timer_give_up 86_400
 
   @impl Oban.Worker
   def perform(%Oban.Job{id: job_id, args: %{"watch_id" => id}}) do
@@ -117,7 +124,8 @@ defmodule Ontic.Jobs.WatchTick do
            now
          )}
 
-      not is_nil(watch.expires_at) and DateTime.compare(watch.expires_at, now) != :gt ->
+      watch.kind != :timer and not is_nil(watch.expires_at) and
+          DateTime.compare(watch.expires_at, now) != :gt ->
         {:expired,
          Watches.finish!(
            Governance.resolve_reservation(watch, job_id, drained),
@@ -144,6 +152,9 @@ defmodule Ontic.Jobs.WatchTick do
         cancel_stray_available(watch.id, job_id)
         schedule_or_log(watch, watch.next_run_at)
         :early
+
+      Ontic.Ops.Quiet.draining?() ->
+        put_off(watch, DateTime.add(now, @drain_wait, :second))
 
       slots_full?(watch) ->
         put_off(watch, DateTime.add(now, @worker_wait, :second))
@@ -183,7 +194,7 @@ defmodule Ontic.Jobs.WatchTick do
   defp deliver(watch, run, now) do
     last? = last?(watch, run, now)
 
-    message = text(watch, run, last?) <> expiry_note(watch, run, now, last?)
+    message = text(watch, run, last?) <> expiry_note(watch, run, now, last?) <> late(watch, now)
 
     prepare = fn id, pid -> Governance.prepare_delivery(watch, id, pid, now) end
 
@@ -226,6 +237,18 @@ defmodule Ontic.Jobs.WatchTick do
   end
 
   defp expiry_note(_, _, _, _), do: ""
+
+  # copy: agent
+  defp late(watch, now) do
+    minutes = if due = Watches.due_at(watch), do: DateTime.diff(now, due, :minute), else: 0
+
+    cond do
+      minutes < 1 -> ""
+      minutes < 120 -> " It is #{minutes} #{if minutes == 1, do: "minute", else: "minutes"} late."
+      minutes < 2880 -> " It is #{div(minutes, 60)} hours late."
+      true -> " It is #{div(minutes, 1440)} days late."
+    end
+  end
 
   defp next_at(watch, run, now) do
     wait =
@@ -332,15 +355,37 @@ defmodule Ontic.Jobs.WatchTick do
     end
   end
 
-  defp missed(%Watch{consecutive_errors: errors} = watch, now) when errors >= 3,
-    do: Watches.finish!(watch, :failed, :errors, now)
+  defp missed(%Watch{consecutive_errors: errors} = watch, now) when errors >= 3 do
+    due = Watches.due_at(watch)
 
-  defp missed(%Watch{consecutive_errors: errors} = watch, now) do
-    at = DateTime.add(now, Enum.at(@error_waits, errors), :second)
+    cond do
+      is_nil(due) ->
+        Watches.finish!(watch, :failed, :errors, now)
+
+      DateTime.diff(now, due) < @timer_give_up ->
+        try_again(watch, errors, @timer_wait, now)
+
+      # An agent may sleep until its timer, so a timer never fails in silence.
+      true ->
+        Ontic.Pending.undelivered(
+          "watch-#{watch.id}",
+          "The timer \"#{watch.label}\" could not reach the agent that set it.",
+          watch.created_by_session_id
+        )
+
+        Watches.finish!(watch, :failed, :errors, now)
+    end
+  end
+
+  defp missed(%Watch{consecutive_errors: errors} = watch, now),
+    do: try_again(watch, errors + 1, Enum.at(@error_waits, errors), now)
+
+  defp try_again(watch, errors, wait, now) do
+    at = DateTime.add(now, wait, :second)
 
     watch =
       watch
-      |> Ecto.Changeset.change(consecutive_errors: errors + 1, next_run_at: at)
+      |> Ecto.Changeset.change(consecutive_errors: errors, next_run_at: at)
       |> Repo.update!()
 
     schedule_or_log(watch, at)

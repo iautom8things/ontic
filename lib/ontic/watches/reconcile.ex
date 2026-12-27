@@ -4,7 +4,7 @@ defmodule Ontic.Watches.Reconcile do
   (ontic.runtime.session.req.watch_wake). Recovery calls `boot/1` last,
   once the sessions it brings back are up:
 
-    * it expires every active watch past `expires_at`;
+    * it expires every active watch past `expires_at`, but no timer, which runs late;
     * it makes each watch tick left executing by the stopped VM available
       again at once, with its attempt given back;
     * it inserts one catch-up tick, due now or at `next_run_at`, for each
@@ -86,7 +86,9 @@ defmodule Ontic.Watches.Reconcile do
   end
 
   defp expire(now) do
-    from(w in Watch, where: w.status == :active and w.expires_at <= ^now)
+    from(w in Watch,
+      where: w.status == :active and w.kind != :timer and w.expires_at <= ^now
+    )
     |> Governance.finish_all(
       status: :expired,
       end_reason: :expired,

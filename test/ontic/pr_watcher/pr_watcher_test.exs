@@ -416,6 +416,49 @@ defmodule Ontic.PrWatcherTest do
     assert %{checks_state: :failure, error: nil, events: 1} = Repo.reload!(watch)
   end
 
+  for {state, status, words} <- [
+        {"MERGED", :merged, "was merged"},
+        {"CLOSED", :closed, "closed without merging"}
+      ] do
+    @tag spec: "ontic.workers.pr_watch"
+    test "a thread that could not wake for a #{state} PR hears it on the next poll" do
+      %{log: log} = Ontic.FakeHarness.setup()
+
+      {:ok, thread} =
+        Ontic.Threads.create_standalone(%{harness: :claude, model: "opus", profile: "personal"},
+          by: :owner
+        )
+
+      now = DateTime.utc_now()
+
+      watch =
+        Repo.insert!(%Watch{
+          repo_slug: @slug,
+          pr_number: 3010,
+          domain: :personal,
+          target_kind: :thread,
+          target_ref: thread.id,
+          status: :active,
+          expires_at: DateTime.add(now, 3600)
+        })
+
+      launch = Ontic.Env.get(Ontic.Runtime.Launch, [])
+      broken = Keyword.put(launch, :shim_dir, Ontic.TestTmp.dir!("pr-no-harness"))
+      Ontic.ToolsHelpers.put_env(Ontic.Runtime.Launch, broken)
+      github!(pr("SUCCESS", state: unquote(state)))
+      assert %{checked: 1, woke: 0} = Poller.run(@account, now)
+      assert %{status: :active, error: "" <> _} = Repo.reload!(watch)
+
+      Ontic.ToolsHelpers.put_env(Ontic.Runtime.Launch, launch)
+      assert %{checked: 1, woke: 1} = Poller.run(@account, DateTime.add(now, 60))
+      assert %{status: unquote(status), error: nil} = Repo.reload!(watch)
+
+      assert Ontic.RuntimeCase.eventually(fn ->
+               Enum.count(Ontic.FakeHarness.prompts(log), &(&1["text"] =~ unquote(words))) == 1
+             end)
+    end
+  end
+
   @tag spec: "ontic.workers.pr_watch"
   test "merged and closed PRs wake non-worker PM/thread targets and repeat review/conflict transitions wake on new head" do
     seeded = Ontic.ToolsHelpers.seed!()
