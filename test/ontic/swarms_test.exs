@@ -1,0 +1,105 @@
+defmodule Ontic.SwarmsTest do
+  use Ontic.DataCase, async: true
+
+  @moduletag :workers
+
+  alias Ontic.{Repo, Swarms}
+  alias Ontic.Swarms.{Member, Mention, Post, Swarm}
+
+  defp swarm(attrs \\ %{}),
+    do: Repo.insert!(struct(%Swarm{goal: "Ship the importer", domain: :work}, attrs))
+
+  defp member(swarm, handle, type \\ :worker, target \\ nil, role \\ :author) do
+    Repo.insert!(%Member{
+      swarm_id: swarm.id,
+      handle: handle,
+      role: role,
+      target_type: type,
+      target_id: target || "ref-" <> Ecto.UUID.generate()
+    })
+  end
+
+  defp post(swarm, n, attrs) do
+    Repo.insert!(struct(%Post{swarm_id: swarm.id, n: n, by: :member, text: "Post #{n}"}, attrs))
+  end
+
+  describe "records" do
+    @tag spec: "ontic.swarms.records"
+    test "a handle and a worker stand once in a swarm" do
+      swarm = swarm()
+      api = member(swarm, "api")
+
+      assert_raise Ecto.ConstraintError, fn -> member(swarm, "api") end
+      assert_raise Ecto.ConstraintError, fn -> member(swarm, "ui", :worker, api.target_id) end
+      assert member(swarm(), "api", :worker, api.target_id)
+    end
+
+    @tag spec: "ontic.swarms.records"
+    test "deleting a swarm deletes what belongs to it" do
+      swarm = swarm()
+      api = member(swarm, "api")
+      post = post(swarm, 1, member_id: api.id)
+      Repo.insert!(%Mention{post_id: post.id, member_id: api.id, depth: 1})
+
+      Repo.delete!(swarm)
+
+      refute Repo.get(Member, api.id)
+      refute Repo.get(Post, post.id)
+      refute Repo.get_by(Mention, member_id: api.id)
+    end
+  end
+
+  describe "reads" do
+    @tag spec: "ontic.swarms.reads"
+    test "handles name workers by ref, the newest one, never the coordinator" do
+      ref = "ref-" <> Ecto.UUID.generate()
+      lead = "ref-" <> Ecto.UUID.generate()
+      first = swarm(status: :finished)
+      member(first, "old", :worker, ref)
+      second = swarm()
+      member(second, "coordinator", :worker, lead, :coordinator)
+      member(second, "api", :worker, ref)
+
+      assert Swarms.handles([ref, lead, "none"]) == %{ref => "api"}
+      assert Swarms.handles([]) == %{}
+    end
+
+    @tag spec: "ontic.swarms.reads"
+    test "a coordinator's running swarm comes before a newer one that ended" do
+      thread = Ecto.UUID.generate()
+      running = swarm()
+      member(running, "coordinator", :thread, thread, :coordinator)
+      ended = swarm(status: :finished)
+      member(ended, "coordinator", :thread, thread, :coordinator)
+
+      assert Swarms.of_coordinator({:thread, thread}).id == running.id
+      assert Swarms.of_coordinator({:agent, thread}) == nil
+
+      running |> Ecto.Changeset.change(status: :stopped) |> Repo.update!()
+      assert Swarms.of_coordinator({:thread, thread}).id == ended.id
+    end
+
+    @tag spec: "ontic.swarms.reads"
+    test "posts come oldest first, in pages, with whom they named" do
+      swarm = swarm()
+      lead = member(swarm, "coordinator", :thread, Ecto.UUID.generate(), :coordinator)
+      api = member(swarm, "api")
+
+      named = post(swarm, 1, member_id: lead.id)
+      Repo.insert!(%Mention{post_id: named.id, member_id: api.id, depth: 1})
+      unnamed = post(swarm, 2, member_id: api.id)
+      Repo.insert!(%Mention{post_id: unnamed.id, member_id: lead.id, depth: 2, named: false})
+      post(swarm, 3, by: :owner)
+
+      assert [
+               %{n: 1, from: "coordinator", to: ["api"], text: "Post 1"},
+               %{n: 2, from: "api", to: []},
+               %{n: 3, from: :owner, to: []}
+             ] = Swarms.posts(swarm.id)
+
+      assert [%{n: 2}] = Swarms.posts(swarm.id, before: 3, limit: 1)
+      assert [%{n: 2}, %{n: 3}] = Swarms.posts(swarm.id, after: 1)
+      assert [%{handle: "coordinator", ref: nil}, %{handle: "api"}] = Swarms.members(swarm.id)
+    end
+  end
+end
