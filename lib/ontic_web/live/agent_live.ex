@@ -67,7 +67,7 @@ defmodule OnticWeb.AgentLive do
   alias Ontic.Watches.Watch
   alias OnticWeb.{AgentComponents, DomainFocus}
   alias OnticWeb.Live.Shell
-  alias OnticWeb.AgentLive.{Diff, Grid}
+  alias OnticWeb.AgentLive.{Diff, Grid, Sent}
 
   @actor :owner
   @toast_ms 30_000
@@ -266,7 +266,7 @@ defmodule OnticWeb.AgentLive do
   # the grid rows, its icon and paginated versions newest first.
   defp fetch_agent_detail(agent, host) do
     {agents, version, project, in_use, {hist, more?, before_n}, total, pr_watch_count, routines,
-     watches} =
+     watches, sent} =
       Repo.read_many([
         &Agents.list/0,
         fn -> Agents.current_version(agent) end,
@@ -278,7 +278,8 @@ defmodule OnticWeb.AgentLive do
           if(agent.kind == :chat, do: OnticWeb.PrWatchView.count_for_agent(agent.id), else: 0)
         end,
         fn -> agent_routines(agent) end,
-        fn -> agent_watches(agent) end
+        fn -> agent_watches(agent) end,
+        fn -> Sent.load(agent.id) end
       ])
 
     rows = Grid.rows(project, in_use, host)
@@ -300,7 +301,8 @@ defmodule OnticWeb.AgentLive do
       open_diffs: %{},
       pr_watch_count: pr_watch_count,
       routines: routines,
-      watches: watches
+      watches: watches,
+      sent: sent
     }
   end
 
@@ -2057,6 +2059,8 @@ defmodule OnticWeb.AgentLive do
                   Placeholders filled when a new PM is made: {"{{project}}"}, {"{{owner}}"} and {"{{review_label}}"}.
                 </:note>
               </.card>
+
+              <Sent.sent_card :if={@sent} sent={@sent} />
 
               <.card id="tools" title="Tools">
                 <.card_refusal refusal={@refusal} card="tools" />

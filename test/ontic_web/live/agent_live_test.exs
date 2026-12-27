@@ -12,6 +12,7 @@ defmodule OnticWeb.AgentLiveTest do
   alias Ontic.{Agents, Domains, Ontology, Projects, Repo}
   alias Ontic.Agents.Version
   alias Ontic.Domains.ProfileDomain
+  alias Ontic.Evals.Layers
   alias Ontic.Ledger.Change
   alias OnticWeb.{AgentComponents, AgentLive, Glyphs}
   alias OnticWeb.AgentLive.Diff
@@ -59,6 +60,40 @@ defmodule OnticWeb.AgentLiveTest do
     assert [%{"name" => "local_driver_inspect"}] = Ontic.Mcp.Mounts.list(ctx)
     view |> element("#mount-local-driver_inspect") |> render_click()
     assert current(pm.slug).tools == version.tools
+  end
+
+  @tag spec: "ontic.agents.sent_layers"
+  test "an agent's page shows what its last session was sent and what changed", %{conn: conn} do
+    Ontic.TestEnv.put(:save_sent_layers, true)
+    pm = fresh_pm!()
+    {:ok, view, _} = live(conn, ~p"/agents/#{pm.slug}")
+    render_async(view)
+    refute has_element?(view, "#sent")
+
+    for {text, minutes} <- [{"First text.", 5}, {"Second text.", 1}] do
+      session =
+        Ontic.ToolsHelpers.session!(pm, %{
+          started_at: DateTime.add(DateTime.utc_now(), -minutes, :minute)
+        })
+
+      layers =
+        for {name, text} <- [agent: text, house_lines: "One line.", context: "Said in private."],
+            do: Layers.layer(name, text)
+
+      Layers.Sent.save(session.id, 1, layers)
+      tools = [%{"name" => "recall", "description" => "Ask the memory."}]
+      Layers.Sent.save(session.id, 1, Layers.Sent.tools(tools))
+    end
+
+    {:ok, view, _} = live(conn, ~p"/agents/#{pm.slug}")
+    render_async(view)
+    assert has_element?(view, "#sent-agent", "Second text.")
+    assert has_element?(view, "#sent-agent-diff [data-diff=removed]", "First text.")
+    assert has_element?(view, "#sent-tools", "recall: Ask the memory.")
+    refute has_element?(view, "#sent-tools-diff")
+    refute has_element?(view, "#sent-house_lines-diff")
+    assert has_element?(view, "#sent-context")
+    refute render(view) =~ "Said in private."
   end
 
   defp current(slug), do: Agents.current_version(Agents.get(slug))

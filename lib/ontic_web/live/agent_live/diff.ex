@@ -21,8 +21,12 @@ defmodule OnticWeb.AgentLive.Diff do
 
   @doc "The removed lines, then the added lines, from `before` (or nil) to `version`."
   @spec diff(Version.t() | nil, Version.t()) :: [line()]
-  def diff(before, version) do
-    ops = List.myers_difference(lines(before), lines(version))
+  def diff(before, version), do: lines_diff(lines(before), lines(version))
+
+  @doc "The same between two lists of lines."
+  @spec lines_diff([String.t()], [String.t()]) :: [line()]
+  def lines_diff(before, now) do
+    ops = List.myers_difference(before, now)
     removed = for {:del, lines} <- ops, line <- lines, do: {:removed, line}
     added = for {:ins, lines} <- ops, line <- lines, do: {:added, line}
     removed ++ added
@@ -194,7 +198,8 @@ defmodule OnticWeb.AgentLive.Diff do
 
   attr :line, :any, required: true
 
-  defp diff_line(%{line: {kind, text}} = assigns) do
+  @doc "One line of a diff, removed or added."
+  def diff_line(%{line: {kind, text}} = assigns) do
     assigns = assign(assigns, kind: kind, text: text)
 
     ~H"""
