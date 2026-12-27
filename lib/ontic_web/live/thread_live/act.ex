@@ -21,7 +21,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{PlaceAct, Thread}
+  alias OnticWeb.ThreadLive.{PlaceAct, RemoteTabs, Thread}
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
   # What an agent's own chat can do too, as its row on the left rail.
@@ -58,6 +58,10 @@ defmodule OnticWeb.ThreadLive.Act do
     if seen = time(seen), do: unread(agent, Thread.thread_id(thread), seen)
     {:ok, %{"outcome" => "unread"}}
   end
+
+  # A button of the Ledger or Context tab, on a row it lists (req.linked_tabs).
+  def run(%Thread{} = thread, "inspector", params, domains),
+    do: RemoteTabs.act(thread, params["do"], params["id"], domains)
 
   # Stop and send, on one waiting message or on the oldest.
   def run(thread, "send_now", params, _domains) do

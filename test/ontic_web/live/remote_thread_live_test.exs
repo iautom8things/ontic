@@ -437,8 +437,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     render_async(view)
     assert_push_event(view, "composer:sent", %{message_id: "m-3"})
     assert has_element?(view, "#decision-receipt", "Use passkeys")
-    view |> element("#decision-effects") |> render_click()
-    assert render(view) =~ "Its effects show in Triage on annex."
+    # The linked page of a project lists no decisions, so nothing offers to show one.
+    refute has_element?(view, "#decision-effects")
     view |> element("#decision-undo") |> render_click()
     assert_receive {:act, "undo_saved", %{"change" => "c-1"}}
     render_async(view)
@@ -546,8 +546,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     render_click(view, "info")
     render_async(view)
     assert has_element?(view, "#session-info-elsewhere", "active watches show on annex")
-    view |> element("#session-info-folder-open") |> render_click()
-    assert render(view) =~ "This folder is on annex, so an editor here cannot open it."
+    assert has_element?(view, "#session-info-folder-copy")
+    refute has_element?(view, "#session-info-folder-open")
 
     view |> element("#session-info-project-" <> s.triage.id) |> render_click()
     assert_receive {:act, "attach_project", %{"id" => id}} when id == s.triage.id
@@ -615,47 +615,46 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.linked_header"
-  test "the header opens annex's project, and what stays on annex says why", %{conn: conn} do
+  test "the header opens annex's project, or this machine's own, and draws nothing that annex cannot do",
+       %{conn: conn, s: s} do
     annex_thread!(fn _act -> {404, ""} end)
     path = "/instances/annex/chat/" <> @thread_id
     {view, stream} = open!(conn, path)
 
-    assert has_element?(
-             view,
-             "#thread-project[href='/instances/annex/projects/triage']",
-             "Triage"
-           )
-
-    emit(stream, "thread", %{
-      "slug" => @thread_id,
-      "name" => "Fix the tunnel",
-      "kind" => "chat",
-      "record" => %{"id" => @thread_id, "title" => "Fix the tunnel"},
-      "project" => %{"name" => "Triage", "slug" => "triage", "domain" => "work"}
-    })
-
-    for {id, words} <- [
-          {"thread-definition-phone", "This agent is set up on annex."},
-          {"thread-watch-pr", "Pull requests are watched on annex."},
-          {"thread-more-diff", "code is on annex. Open the thread there to see its diff."},
-          {"thread-more-preview", "to see its preview."},
-          {"artifacts-more", "What this thread made is on annex."}
-        ] do
-      view |> element("#" <> id) |> render_click()
-      assert render(view) =~ words
-      render_click(view, "lv:clear-flash")
+    project = fn slug, domain ->
+      emit(stream, "thread", %{
+        "slug" => @thread_id,
+        "name" => "Fix the tunnel",
+        "kind" => "chat",
+        "record" => %{"id" => @thread_id, "title" => "Fix the tunnel"},
+        "project" => %{"name" => "Triage", "slug" => slug, "domain" => domain}
+      })
     end
 
-    # An agent's own chat has the button by its name.
-    emit(stream, "thread", %{"slug" => "triage-pm", "name" => "Triage PM", "kind" => "chat"})
-    view |> element("#thread-title-line #thread-definition") |> render_click()
-    assert render(view) =~ "This agent is set up on annex."
+    here = to_string(s.triage.domain)
+    there = if here == "work", do: "personal", else: "work"
+    href = &has_element?(view, "#thread-project[href='#{&1}']", "Triage")
 
-    # The keys of a thread here.
+    project.("triage", here)
+    assert href.("/projects/triage")
+    project.("only-there", here)
+    assert href.("/instances/annex/projects/only-there")
+    # A project of the other domain is another one that only has the same name.
+    project.("triage", there)
+    assert href.("/instances/annex/projects/triage")
+
+    gone = ~w(thread-definition-phone thread-watch-pr thread-more-diff thread-more-preview
+              artifacts-more)
+
+    for id <- gone, do: refute(has_element?(view, "#" <> id))
+
+    # An agent's own chat has no button by its name either.
+    emit(stream, "thread", %{"slug" => "triage-pm", "name" => "Triage PM", "kind" => "chat"})
+    refute has_element?(view, "#thread-definition")
+
+    # The keys of a thread here: no Diff to open, and no words about one.
     render_hook(view, "toggle_diff", %{})
-    assert render(view) =~ "to see its diff."
-    render_hook(view, "inspect_tab", %{"tab" => "ledger"})
-    assert render(view) =~ "The Ledger of this thread is on annex."
+    refute has_element?(view, "#toast-info, #toast-error")
     render_hook(view, "toggle_inspector", %{})
     assert_patch(view, path <> "?evidence=latest")
   end
@@ -752,7 +751,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     render_async(view)
     assert render(view) =~ "This thread is gone."
     ExUnit.CaptureLog.capture_log(fn -> render_click(view, "no_such_tap") end)
-    assert render(view) =~ "Open this thread on annex to do it."
+    assert has_element?(view, "#toast-error", "That does not work on a thread of annex yet.")
   end
 
   @tag spec: ["ontic.web.threads.req.worker_card", "ontic.workers.federated_list"]
@@ -921,7 +920,10 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     view |> element("#inspector-toggle") |> render_click()
     render_async(view)
     assert has_element?(view, "#evidence-drawer #call-c-1", "Checked free space")
-    assert has_element?(view, "#evidence-drawer #inspector-tabs", "Ledger")
+    # A machine that answers neither Ledger nor Context has no tab for them.
+    assert has_element?(view, "#evidence-drawer #inspector-tabs", "Usage")
+    refute has_element?(view, "#evidence-drawer #inspector-tabs", "Ledger")
+    refute has_element?(view, "#evidence-drawer #inspector-tabs", "Context")
     assert has_element?(view, "#activity-elsewhere", "helpers and the turn's diff show on annex")
 
     view |> element("#call-c-1") |> render_click()

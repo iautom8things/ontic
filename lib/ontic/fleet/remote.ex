@@ -2152,6 +2152,11 @@ defmodule Ontic.Fleet.Remote do
         receive_timeout: @update_ms
       )
 
+  @doc "Reads the Inspector tab `name`, `ledger` or `context`, of a peer's thread."
+  @spec get_tab(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_tab(instance, slug, name) when name in ["ledger", "context"],
+    do: get(instance, thread_url(slug) <> "/" <> name, receive_timeout: @update_ms)
+
   @doc """
   Opens the live stream of a peer's thread, `GET
   /peer/v1/operator/threads/:slug/stream?limit=50`, on the peer's stream

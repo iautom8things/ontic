@@ -79,6 +79,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   import OnticWeb.ObjectComponents, only: [home_object: 1]
   import OnticWeb.ShellComponents, only: [lamp: 1]
+  import OnticWeb.Components.ThreadContextComponents, only: [inspector_context: 1]
+  import OnticWeb.Components.ThreadTrustComponents, only: [inspector_ledger: 1]
 
   alias Ontic.{Attention, Runtime, Stamp}
   alias Ontic.Agents.Presence
@@ -87,11 +89,32 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Fleet.Store
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
-  alias OnticWeb.{DomainFocus, FactComponents, Nav, PlaceMenu, QuickAct, ThreadComponents}
+
+  alias OnticWeb.{
+    DomainFocus,
+    FactComponents,
+    Nav,
+    PlaceMenu,
+    QuickAct,
+    ThreadComponents,
+    ThreadGuard
+  }
+
   alias OnticWeb.ThreadLive
   alias OnticWeb.Live.Shell
-  alias OnticWeb.Components.SideChatComponents
-  alias OnticWeb.ThreadLive.{Act, Entries, Kept, Quota, RemoteActivity, RemoteUsage, Thread}
+  alias OnticWeb.Components.{SideChatComponents, WatchPrSheet}
+
+  alias OnticWeb.ThreadLive.{
+    Act,
+    Entries,
+    Kept,
+    Quota,
+    RemoteActivity,
+    RemoteTabs,
+    RemoteUsage,
+    Thread
+  }
+
   alias OnticWeb.ThreadLive.TurnEnd
   alias OnticWeb.ThreadLive.ContextMenu
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
@@ -112,6 +135,23 @@ defmodule OnticWeb.ThreadLive.Remote do
     "archive_thread" => "archive",
     "unarchive_thread" => "unarchive"
   }
+
+  # The buttons of Ledger and Context, and what each runs there (RemoteTabs.act/4).
+  @tab_acts %{
+    "pm-accept" => "accept",
+    "pm-dismiss" => "dismiss",
+    "pm-undo" => "undo",
+    "retry_commitment" => "retry",
+    "resolve_commitment" => "done",
+    "keep_watch" => "keep",
+    "stop_watch" => "stop",
+    "run_routine_now" => "run",
+    "confirm_context_fact" => "confirm",
+    "retract_context_fact" => "retract"
+  }
+
+  # How long an open tab waits after news of its machine before it reads again.
+  @tab_ms 10_000
 
   # The waiting items that stand in a thread where their call ran.
   @inline ~w(ask tool_hold cross_domain field_change draft question decision_ask
@@ -270,7 +310,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       "permission" => permission,
       "cwd" => Thread.cwd(thread, session),
       # What this machine takes and answers, for one that asks (req.remote_activity).
-      "takes" => ["files", "activity", "work", "place"],
+      "takes" => ["files", "activity", "work", "place" | RemoteTabs.names()],
+      # Whom a pull request wakes that is watched for this thread, or nil for a helper.
+      "watch" => watch_json(ThreadGuard.watch_target(thread)),
       "next_step" => session != nil and Ontic.Harness.steers(session.harness) != nil,
       "switch" => switch_json(thread),
       "switching" => switching(thread, session),
@@ -289,6 +331,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       "chat" => Act.chat_json(thread)
     }
   end
+
+  defp watch_json({kind, ref}), do: "#{kind}:#{ref}"
+  defp watch_json(nil), do: nil
 
   # What the page's quick switches offer, for a thread whose harness can change.
   defp switch_json(%Thread{kind: :chat, version: %{}} = thread) do
@@ -546,6 +591,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       info: false,
       usage: false,
       activity: nil,
+      # Ledger or Context while it is open, and whether Watch PR is.
+      tab: nil,
+      watching: false,
       limits: nil,
       logins: [],
       profiles: [],
@@ -641,7 +689,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         socket |> put(find: %{find | pages: find.pages - 1}) |> earlier(@limit_max)
 
       _not_there ->
-        socket |> put(find: nil) |> put_flash(:info, "Could not find that message here.")
+        socket |> put(find: nil) |> put_flash(:error, "Could not find that message here.")
     end
   end
 
@@ -886,6 +934,26 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  def handle_info({:remote_tab, key}, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, tab: %{} = tab} ->
+        {:noreply, socket |> put(tab: %{tab | timer: nil}) |> read_tab()}
+
+      _closed ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_info(:watch_pr_closed, socket), do: {:noreply, put(socket, watching: false)}
+
+  def handle_info({:watch_pr_started, watch, _renewed?}, socket) do
+    {:noreply,
+     socket
+     |> put(watching: false)
+     |> read_tab()
+     |> put_flash(:info, "Watching #{watch.repo_slug} ##{watch.pr_number}.")}
+  end
+
   def handle_info({:remote_reconnect, key}, %{assigns: %{remote: %{key: key}}} = socket),
     do: {:noreply, socket |> put(retry: nil) |> connect()}
 
@@ -922,7 +990,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           socket
       end
 
-    {:noreply, socket |> refresh_worker() |> put_limits()}
+    {:noreply, socket |> refresh_worker() |> put_limits() |> read_tab_later()}
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
@@ -967,6 +1035,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_ended(ended)
     |> put_kept()
     |> look(entries)
+    |> read_tab()
   end
 
   defp on_event({"entries", %{"entries" => entries} = data}, socket) do
@@ -980,7 +1049,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     entries |> Enum.reduce(drew(socket, entries), &add(&2, &1)) |> follow_turn()
   end
 
-  defp on_event({"status", data}, socket), do: socket |> status(data) |> follow_turn()
+  defp on_event({"status", data}, socket),
+    do: socket |> status(data) |> follow_turn() |> read_tab_later()
 
   defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
 
@@ -1191,6 +1261,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       switch: choices(json["switch"]),
       switching: json["switching"],
       takes: List.wrap(json["takes"]),
+      watch: watch_target(json["watch"]),
       new: json["new"] == true,
       may_lead: json["may_lead"] == true,
       project: project(json["project"]),
@@ -1203,10 +1274,26 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp thread(_json, was), do: was
 
-  defp project(%{"name" => name, "domain" => domain} = json) when is_binary(name),
-    do: %{name: name, slug: json["slug"], domain: atom(domain, [:work, :personal])}
+  defp watch_target(target) when is_binary(target) do
+    case String.split(target, ":", parts: 2) do
+      [kind, "" <> _] when kind in ~w(agent thread worker) -> target
+      _other -> nil
+    end
+  end
+
+  defp watch_target(_none), do: nil
+
+  defp project(%{"name" => name, "domain" => domain} = json) when is_binary(name) do
+    domain = atom(domain, [:work, :personal])
+    slug = json["slug"]
+    %{name: name, slug: slug, domain: domain, here?: is_binary(slug) and here?(slug, domain)}
+  end
 
   defp project(_json), do: nil
+
+  # The same project on this machine, whose own page does more than the linked one.
+  defp here?(slug, domain),
+    do: match?(%{domain: ^domain}, Ontic.Projects.get_by_slug(slug, as: :owner))
 
   # nil from a machine whose Ontic cannot switch from here yet.
   defp choices(%{"label" => label, "models" => models, "others" => others} = json) do
@@ -1455,6 +1542,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           socket
           |> put(
             activity: %{asked: asked, state: :loading, run: nil, detail: nil, work: nil},
+            tab: nil,
             info: false,
             usage: false
           )
@@ -1609,6 +1697,45 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp work_changed(socket, _was), do: socket
 
+  ## Ledger and Context (ontic.web.threads.req.linked_tabs)
+
+  defp open_tab(%{assigns: %{remote: remote}} = socket, name, fields \\ %{}) do
+    fresh = %{name: name, state: :loading, data: nil, error: nil, pr_id: nil, timer: nil}
+    tab = if match?(%{name: ^name}, remote.tab), do: remote.tab, else: fresh
+
+    socket
+    |> put(tab: Map.merge(tab, fields), activity: nil, usage: false, info: false)
+    |> read_tab()
+    |> then(&if(remote.activity, do: push_patch(&1, to: home(remote)), else: &1))
+  end
+
+  defp home(remote), do: Fleet.thread_path(remote.instance, remote.slug)
+
+  defp read_tab(%{assigns: %{remote: %{tab: %{name: name}} = remote}} = socket) do
+    %{instance: instance, slug: slug, key: key} = remote
+
+    start_async(socket, {:remote, :tab, {key, name}}, fn ->
+      Fleet.get_tab(instance, slug, name)
+    end)
+  end
+
+  defp read_tab(socket), do: socket
+
+  # News of that machine may be of this thread: what waits, a watch, a commitment.
+  defp read_tab_later(%{assigns: %{remote: %{tab: %{timer: nil} = tab} = remote}} = socket) do
+    timer = Process.send_after(self(), {:remote_tab, remote.key}, @tab_ms)
+    put(socket, tab: %{tab | timer: timer})
+  end
+
+  defp read_tab_later(socket), do: socket
+
+  defp tab_data("ledger", json, instance), do: RemoteTabs.ledger(json, instance)
+  defp tab_data("context", json, _instance), do: RemoteTabs.context(json)
+
+  # A tab that machine does not answer is not drawn.
+  defp tabs(%{thread: thread}),
+    do: ["evidence", "usage" | Enum.filter(RemoteTabs.names(), &(&1 in (thread[:takes] || [])))]
+
   ## Taps
 
   @doc "Handles a tap on the remote thread's page."
@@ -1636,7 +1763,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("inspect_tab", %{"tab" => "usage"} = params, socket)
       when not is_map_key(params, "profile") do
-    socket = put(socket, usage: true, selected_profile: nil, activity: nil, info: false)
+    socket = put(socket, usage: true, selected_profile: nil, activity: nil, tab: nil, info: false)
 
     {:noreply,
      socket
@@ -1646,9 +1773,34 @@ defmodule OnticWeb.ThreadLive.Remote do
      )}
   end
 
-  # Ledger and Context are not read over the link (ontic.web.threads.req.linked_header).
   def handle_event("inspect_tab", %{"tab" => tab}, socket) when tab in ["ledger", "context"],
-    do: {:noreply, put_flash(socket, :info, elsewhere(tab, socket.assigns.remote.instance))}
+    do:
+      {:noreply, if(tab in tabs(socket.assigns.remote), do: open_tab(socket, tab), else: socket)}
+
+  def handle_event("open_pr_details", %{"id" => id}, socket),
+    do: {:noreply, open_tab(socket, "ledger", %{pr_id: id})}
+
+  def handle_event("close_pr_details", _params, socket),
+    do: {:noreply, open_tab(socket, "ledger", %{pr_id: nil})}
+
+  def handle_event("check_now_pr_watch", %{"id" => id}, socket),
+    do: {:noreply, pr_watch(socket, :check_now, id)}
+
+  def handle_event("stop_pr_watch", %{"id" => id}, socket),
+    do: {:noreply, pr_watch(socket, :stop, id)}
+
+  def handle_event(
+        "watch_pr",
+        _params,
+        %{assigns: %{remote: %{thread: %{watch: "" <> _}}}} = socket
+      ),
+      do: {:noreply, put(socket, watching: true)}
+
+  def handle_event(event, %{"id" => id}, socket) when is_map_key(@tab_acts, event),
+    do: {:noreply, act(socket, "inspector", %{"do" => @tab_acts[event], "id" => id})}
+
+  def handle_event("toggle_inspector", _params, %{assigns: %{remote: %{tab: %{}}}} = socket),
+    do: {:noreply, put(socket, tab: nil)}
 
   def handle_event("toggle_inspector", _params, socket) do
     %{remote: remote} = socket.assigns
@@ -1661,8 +1813,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, push_patch(socket, to: to)}
   end
 
-  def handle_event("toggle_diff", _params, socket),
-    do: {:noreply, put_flash(socket, :info, elsewhere("diff", socket.assigns.remote.instance))}
+  # Cmd+D has nothing to open while the page draws no Diff.
+  def handle_event("toggle_diff", _params, socket), do: {:noreply, socket}
 
   def handle_event("stop", _params, socket), do: {:noreply, action(socket, :stop, %{})}
 
@@ -1692,13 +1844,15 @@ defmodule OnticWeb.ThreadLive.Remote do
         selected_profile: key,
         usage_reveal: System.unique_integer(),
         info: false,
-        activity: nil
+        activity: nil,
+        tab: nil
       )
 
     {:noreply, assign(socket, :usage_now, DateTime.utc_now())}
   end
 
-  def handle_event("close_inspector", _, socket), do: {:noreply, put(socket, usage: false)}
+  def handle_event("close_inspector", _, socket),
+    do: {:noreply, put(socket, usage: false, tab: nil)}
 
   def handle_event("place_stay", _params, socket), do: {:noreply, act(socket, "place_stay")}
 
@@ -1709,7 +1863,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: {:noreply, put(socket, place: false)}
 
   def handle_event("info", _params, %{assigns: %{remote: remote}} = socket) do
-    socket = put(socket, info: not remote.info, usage: false)
+    socket = put(socket, info: not remote.info, usage: false, tab: nil)
 
     {:noreply,
      cond do
@@ -1753,10 +1907,6 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("refresh_models", _params, socket),
     do: {:noreply, act(socket, "refresh_models")}
 
-  # A button for what stays on that machine says so (ontic.web.threads.req.linked_info).
-  def handle_event("elsewhere", %{"what" => what}, socket),
-    do: {:noreply, put_flash(socket, :info, elsewhere(what, socket.assigns.remote.instance))}
-
   def handle_event("close_info", _params, socket), do: {:noreply, put(socket, info: false)}
 
   def handle_event("end_session", _params, socket),
@@ -1771,13 +1921,6 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("side:close", _params, socket),
     do: {:noreply, socket |> put(side: nil) |> act("side_close")}
-
-  # The page of a linked project lists no decisions.
-  def handle_event("decision-effects", _params, socket) do
-    %{thread: %{project: project}, instance: instance} = socket.assigns.remote
-    text = "Its effects show in #{project.name} on #{instance}. Open the project there."
-    {:noreply, put_flash(socket, :info, text)}
-  end
 
   def handle_event("undo-" <> saved, %{"change" => change}, socket)
       when saved in ["decision", "memory"],
@@ -1922,28 +2065,18 @@ defmodule OnticWeb.ThreadLive.Remote do
   # A tap this page has no answer for says so (ontic.web.threads.req.thread_acts).
   def handle_event(event, _params, socket) do
     Logger.warning("a linked thread's page has no answer for #{event}")
-    {:noreply, put_flash(socket, :info, not_here(socket.assigns.remote.instance))}
+    words = "That does not work on a thread of #{socket.assigns.remote.instance} yet."
+    {:noreply, put_flash(socket, :error, words)}
   end
 
-  defp elsewhere("folder", instance),
-    do: "This folder is on #{instance}, so an editor here cannot open it."
+  defp pr_watch(%{assigns: %{remote: %{offline: true} = remote}} = socket, _action, _id),
+    do: put_flash(socket, :error, offline_line(remote.instance))
 
-  defp elsewhere("agent", instance),
-    do: "This agent is set up on #{instance}. Open the thread there to edit it."
-
-  defp elsewhere("watch", instance),
-    do: "Pull requests are watched on #{instance}. Open the thread there to add one."
-
-  defp elsewhere("artifacts", instance),
-    do: "What this thread made is on #{instance}. Open the thread there to see it."
-
-  defp elsewhere(what, instance) when what in ["diff", "preview"],
-    do: "This thread's code is on #{instance}. Open the thread there to see its #{what}."
-
-  defp elsewhere(tab, instance) when tab in ["ledger", "context"],
-    do: "The #{String.capitalize(tab)} of this thread is on #{instance}. Open it there."
-
-  defp elsewhere(_what, instance), do: not_here(instance)
+  defp pr_watch(%{assigns: %{remote: %{instance: instance, key: key}}} = socket, action, id) do
+    start_async(socket, {:remote, :pr_watch, {key, action}}, fn ->
+      Fleet.operate_pr_watch(instance, action, %{"watch_id" => id})
+    end)
+  end
 
   defp put_groups(socket),
     do: put(socket, groups: ThreadLive.groups_for(group_target(socket)))
@@ -1962,9 +2095,6 @@ defmodule OnticWeb.ThreadLive.Remote do
              else: (_none -> nil)
     end
   end
-
-  defp not_here(instance),
-    do: "That does not work from here yet. Open this thread on #{instance} to do it."
 
   defp earlier(%{assigns: %{remote: remote}} = socket, limit) do
     %{instance: instance, slug: slug, cursor: cursor} = remote
@@ -2023,6 +2153,40 @@ defmodule OnticWeb.ThreadLive.Remote do
     case socket.assigns.remote do
       %{key: ^key, activity: %{asked: ^asked} = activity} ->
         {:noreply, put_turn(socket, activity, result)}
+
+      _left ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async({:remote, :tab, {key, name}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, instance: instance, tab: %{name: ^name} = tab} ->
+        # What was read stays when one more read of it fails.
+        tab =
+          case result do
+            {:ok, {:ok, %{} = json}} ->
+              %{tab | state: :ok, data: tab_data(name, json, instance), error: nil}
+
+            failed ->
+              %{tab | state: :error, error: refused(failed, instance)}
+          end
+
+        {:noreply, put(socket, tab: tab)}
+
+      _left ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async({:remote, :pr_watch, {key, action}}, result, socket) do
+    case {socket.assigns.remote, result} do
+      {%{key: ^key}, {:ok, {:ok, _done}}} ->
+        words = if action == :stop, do: "Stopped watching.", else: "Check queued."
+        {:noreply, socket |> read_tab() |> put_flash(:info, words)}
+
+      {%{key: ^key, instance: instance}, failed} ->
+        {:noreply, socket |> read_tab() |> put_flash(:error, refused(failed, instance))}
 
       _left ->
         {:noreply, socket}
@@ -2135,7 +2299,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_async({:remote, :cancel, _}, {:ok, {:ok, %{"outcome" => "gone"}}}, socket),
-    do: {:noreply, put_flash(socket, :info, "That message is no longer queued.")}
+    do: {:noreply, put_flash(socket, :error, "That message is no longer queued.")}
 
   def handle_async({:remote, :permission, _}, {:ok, {:ok, answer}}, socket) do
     remote = socket.assigns.remote
@@ -2263,6 +2427,18 @@ defmodule OnticWeb.ThreadLive.Remote do
      socket
      |> put(error: act_refused(result, instance), side: if(!side[:asked], do: side))
      |> push_event("composer:refused", %{message_id: tag})}
+  end
+
+  def handle_async({:remote, :act, {_key, "inspector", _}}, {:ok, {:ok, answer}}, socket) do
+    socket = read_tab(socket)
+    said = answer["said"]
+    {:noreply, if(is_binary(said), do: put_flash(socket, :info, said), else: socket)}
+  end
+
+  # The row may be gone there, so the tab reads again too.
+  def handle_async({:remote, :act, {_key, "inspector", _}}, result, socket) do
+    words = act_refused(result, socket.assigns.remote.instance)
+    {:noreply, socket |> read_tab() |> put_flash(:error, words)}
   end
 
   def handle_async({:remote, :act, {_key, "send_now", _}}, {:ok, {:ok, _sent}}, socket),
@@ -2441,7 +2617,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           role="dialog"
           aria-label="Inspector"
         >
-          <div class="flex shrink-0 items-center justify-between px-3">
+          <OnticWeb.Inspector.tabs :if={activity?(@remote)} tab="usage" only={tabs(@remote)} />
+          <div :if={!activity?(@remote)} class="flex shrink-0 items-center justify-between px-3">
             <h2 id="inspector-title" class="text-body font-semibold">
               Usage
             </h2>
@@ -2460,6 +2637,15 @@ defmodule OnticWeb.ThreadLive.Remote do
           />
         </.sheet>
         <.remote_activity :if={@remote.activity} remote={@remote} links={assigns[:links]} />
+        <.remote_tab :if={@remote.tab} remote={@remote} />
+        <.live_component
+          :if={@remote.watching}
+          module={WatchPrSheet}
+          id="remote-watch-pr"
+          show_trigger={false}
+          desk={:dialog}
+          linked={watched(@remote)}
+        />
         <.remote_info
           :if={@remote.info}
           profiles={@remote.profiles}
@@ -2498,7 +2684,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       <div
         id="thread"
         data-instance={@remote.instance}
-        data-inspector-open={@remote.usage or @remote.activity != nil}
+        data-inspector-open={@remote.usage or @remote.activity != nil or @remote.tab != nil}
         class="flex min-h-full flex-col"
       >
         <div id="thread-top" data-band="top" class="sticky top-0 layer-header">
@@ -2799,7 +2985,6 @@ defmodule OnticWeb.ThreadLive.Remote do
           class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold max-desk:basis-full"
         >
           <span id="thread-title" class="truncate">{@remote.thread.name}</span>
-          <.edit_elsewhere :if={@remote.thread.kind == :chat and @remote.thread.record == nil} />
           <.icon_button
             :if={@remote.thread.record}
             id="thread-rename"
@@ -2840,7 +3025,11 @@ defmodule OnticWeb.ThreadLive.Remote do
           <.link
             :if={@remote.thread.record && @remote.thread[:project] && @remote.thread.project.slug}
             id="thread-project"
-            navigate={Fleet.project_path(@remote.instance, @remote.thread.project.slug)}
+            navigate={
+              if @remote.thread.project.here?,
+                do: "/projects/" <> @remote.thread.project.slug,
+                else: Fleet.project_path(@remote.instance, @remote.thread.project.slug)
+            }
             class="flex min-w-0 items-center gap-1 text-graphite hover:text-ink hover:underline @max-md:hidden max-desk:hidden"
           >
             <OnticWeb.Glyphs.kind_glyph kind={:project} class="size-3.5 shrink-0" />
@@ -2983,7 +3172,9 @@ defmodule OnticWeb.ThreadLive.Remote do
             Open session
           </.link>
           <p id="session-info-elsewhere" class="text-graphite">
-            Its usage, MCP servers, skills and active watches show on {@remote.instance}.
+            {if "ledger" in tabs(@remote),
+              do: "Its usage, MCP servers and skills",
+              else: "Its usage, MCP servers, skills and active watches"} show on {@remote.instance}.
           </p>
         </dd>
         <dt :if={@remote.projects} class="text-graphite">Project</dt>
@@ -3134,7 +3325,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     <.evidence_drawer
       run={@remote.activity.run}
       links={@links}
-      remote={@remote}
+      remote={Map.put(@remote, :tabs, tabs(@remote))}
       thread={@remote.thread}
       detail={@remote.activity.detail}
       subagent={work_view(@remote)}
@@ -3161,6 +3352,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     >
       <OnticWeb.Inspector.tabs
         tab="evidence"
+        only={tabs(@remote)}
         close_id="evidence-close"
         close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
       />
@@ -3180,19 +3372,84 @@ defmodule OnticWeb.ThreadLive.Remote do
     """
   end
 
-  # Edit agent in its place on a thread here, which says where the agent is set up.
-  defp edit_elsewhere(assigns) do
+  attr :remote, :map, required: true
+
+  # Ledger or Context, drawn as on a thread of this machine from what that one sent.
+  defp remote_tab(assigns) do
     ~H"""
-    <.icon_button
-      id="thread-definition"
-      icon="hero-pencil-mini"
-      label="Edit agent"
-      size="xs"
-      class="shrink-0 max-desk:hidden"
-      phx-click="elsewhere"
-      phx-value-what="agent"
+    <.sheet
+      id="thread-inspector"
+      class="o-inspector"
+      keep="#inspector-toggle, #usage-rings, #toolbar-rings"
+      desk={:drawer}
+      pad={false}
+      detents={[:large]}
+      close="close_inspector"
+      role="dialog"
+      aria-label="Inspector"
+    >
+      <OnticWeb.Inspector.tabs tab={@remote.tab.name} only={tabs(@remote)} />
+      <p
+        :if={@remote.tab.state != :ok}
+        id="remote-tab-state"
+        role="status"
+        class="flex items-center gap-2 px-4 py-2 text-meta text-graphite"
+      >
+        <.spinner :if={@remote.tab.state == :loading} size="sm" />
+        {if(@remote.tab.state == :loading, do: "Loading", else: @remote.tab.error)}
+      </p>
+      <.tab_body :if={@remote.tab.data} remote={@remote} data={@remote.tab.data} />
+    </.sheet>
+    """
+  end
+
+  attr :remote, :map, required: true
+  attr :data, :any, required: true
+
+  defp tab_body(%{remote: %{tab: %{name: "ledger"}}, data: {ledger, guard}} = assigns) do
+    assigns = assign(assigns, ledger: ledger, guard: guard, now: DateTime.utc_now())
+
+    ~H"""
+    <.inspector_ledger
+      ledger={@ledger}
+      guard={@guard}
+      thread={@remote.thread}
+      pr_detail_id={@remote.tab.pr_id}
+      linked={@remote.instance}
+      now={@now}
     />
     """
+  end
+
+  defp tab_body(%{data: {snapshot, autonomy, guard}, remote: remote} = assigns) do
+    mode = remote.mode || remote.thread.permission
+
+    assigns =
+      assign(assigns,
+        snapshot: snapshot,
+        autonomy: autonomy,
+        guard: guard,
+        pill: remote.thread.kind in [:chat, :helper] && ThreadGuard.autonomy_pill(autonomy, mode),
+        now: DateTime.utc_now()
+      )
+
+    ~H"""
+    <.inspector_context
+      snapshot={@snapshot}
+      autonomy={@autonomy}
+      autonomy_pill={@pill}
+      guard={@guard}
+      thread={@remote.thread}
+      live={live?(@remote)}
+      linked={@remote.instance}
+      now={@now}
+    />
+    """
+  end
+
+  defp watched(%{instance: instance, thread: %{watch: "" <> _ = target} = thread}) do
+    kind = target |> String.split(":") |> hd() |> atom([:agent, :thread, :worker])
+    %{instance: instance, target: target, kind: kind, name: thread.name, mark: thread.mark}
   end
 
   defp work_view(%{activity: %{work: %{} = work}, thread: thread} = remote),

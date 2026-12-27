@@ -561,47 +561,16 @@ defmodule OnticWeb.ThreadComponents do
         >
           <.icon name="hero-pencil-mini" class="size-4" /> Rename thread
         </.button>
-        <.elsewhere_item
-          :if={@linked && @thread.kind == :chat && (@thread[:project] || !@thread.record)}
-          id="thread-definition-phone"
-          what="agent"
-          icon="hero-adjustments-horizontal-mini"
-          class={!@thread.record && "desk:hidden"}
-        >
-          Edit agent
-        </.elsewhere_item>
-        <.elsewhere_item
-          :if={@linked && @thread.kind in [:chat, :worker]}
+        <.button
+          :if={@linked && @thread[:watch]}
           id="thread-watch-pr"
-          what="watch"
-          icon="hero-code-bracket-square-mini"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2"
+          aria-haspopup="dialog"
+          phx-click={close_sheet("thread-more") |> JS.push("watch_pr")}
         >
-          Watch PR
-        </.elsewhere_item>
-        <.elsewhere_item
-          :if={@linked && @thread[:project]}
-          id="thread-more-diff"
-          what="diff"
-          icon="hero-code-bracket-square"
-        >
-          Diff
-        </.elsewhere_item>
-        <.elsewhere_item
-          :if={@linked && @thread[:project]}
-          id="thread-more-preview"
-          what="preview"
-          icon="hero-arrow-top-right-on-square-mini"
-        >
-          Open preview
-        </.elsewhere_item>
-        <.elsewhere_item
-          :if={@linked && @thread.kind == :chat}
-          id="artifacts-more"
-          what="artifacts"
-          icon="hero-window"
-        >
-          Artifacts
-        </.elsewhere_item>
+          <.icon name="hero-code-bracket-square-mini" class="size-4" /> Watch PR
+        </.button>
         <.button
           :if={
             !@linked &&
@@ -687,26 +656,6 @@ defmodule OnticWeb.ThreadComponents do
         </.button>
       </div>
     </.sheet>
-    """
-  end
-
-  attr :id, :string, required: true
-  attr :what, :string, required: true
-  attr :icon, :string, required: true
-  attr :class, :any, default: nil
-  slot :inner_block, required: true
-
-  # More's button on a linked thread for what stays on its machine: a tap says so.
-  defp elsewhere_item(assigns) do
-    ~H"""
-    <.button
-      id={@id}
-      intent={:tertiary}
-      class={["w-full justify-start! gap-2", @class]}
-      phx-click={close_sheet("thread-more") |> JS.push("elsewhere", value: %{what: @what})}
-    >
-      <.icon name={@icon} class="size-4" /> {render_slot(@inner_block)}
-    </.button>
     """
   end
 
@@ -2327,7 +2276,8 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc """
   Session info's Folder row: the whole path, which wraps after its slashes,
-  Copy, and an Open in editor picker. On a linked thread Open says why it cannot.
+  Copy, and an Open in editor picker. An editor here cannot open a linked thread's
+  folder, so that one has no picker.
   """
   attr :path, :string, required: true
   attr :open_in_editor, :boolean, default: true
@@ -2353,17 +2303,6 @@ defmodule OnticWeb.ThreadComponents do
         >
           <.icon name="hero-document-duplicate-micro" class="size-3.5" />
           <span data-copy-label>Copy</span>
-        </.button>
-        <.button
-          :if={!@open_in_editor}
-          id="session-info-folder-open"
-          intent={:tertiary}
-          size="xs"
-          type="button"
-          phx-click="elsewhere"
-          phx-value-what="folder"
-        >
-          <.icon name="hero-arrow-top-right-on-square-micro" class="size-3.5" /> Open
         </.button>
         <.menu
           :if={@open_in_editor && @editors != []}
@@ -5305,6 +5244,7 @@ defmodule OnticWeb.ThreadComponents do
     >
       <OnticWeb.Inspector.tabs
         tab="evidence"
+        only={@remote && @remote[:tabs]}
         close_id="evidence-close"
         close={JS.patch(@close)}
       />
@@ -8250,10 +8190,10 @@ defmodule OnticWeb.ThreadComponents do
       <p class="break-words text-ink">{@value}</p>
       <div class="flex flex-wrap gap-2">
         <.button
+          :if={@effects}
           id="decision-effects"
           intent={:tertiary}
           navigate={@effects}
-          phx-click={!@effects && "decision-effects"}
         >
           See effects
         </.button>

@@ -22,6 +22,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   alias Ontic.{Diagnose, Holds, Paths, Stamp}
   alias Ontic.Agents.{Icon, Presence}
+  alias Ontic.Fleet.Remote
   alias Ontic.Holds.Hold
   alias OnticWeb.{FlowView, PrWatchView, ThreadComponents, ThreadGuard, WorkerComponents}
   alias OnticWeb.Components.{FlowComponents, PrComponents, ScheduleComponents, WatchPrSheet}
@@ -1459,6 +1460,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   attr :thread, :map, default: nil
   attr :hold_workers, :map, default: %{}
   attr :pr_detail_id, :string, default: nil
+
+  attr :linked, :string,
+    default: nil,
+    doc: "the machine that runs the thread, when not this one: links go there"
+
   attr :now, :any, required: true
 
   def inspector_ledger(assigns) do
@@ -1478,6 +1484,9 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         now: assigns.now
       )
 
+    pr_groups =
+      if assigns.linked, do: Enum.map(pr_groups, &watched_by(&1, assigns.thread)), else: pr_groups
+
     pr_detail =
       if assigns.pr_detail_id do
         Enum.find(pr_groups, fn group ->
@@ -1486,18 +1495,20 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       end
 
     target_prs_href =
-      case ThreadGuard.watch_target(assigns.thread) do
+      case !assigns.linked && ThreadGuard.watch_target(assigns.thread) do
         {:thread, id} -> "/prs?target=thread:" <> id
         {:agent, id} -> "/prs?target=agent:" <> id
         {:worker, ref} -> "/prs?target=worker:" <> ref
+        false -> "/prs?" <> URI.encode_query(instance: assigns.linked)
         _ -> "/prs"
       end
 
     default_watch_target =
-      case ThreadGuard.watch_target(assigns.thread) do
+      case !assigns.linked && ThreadGuard.watch_target(assigns.thread) do
         {:thread, id} -> "thread:" <> id
         {:agent, id} -> "agent:" <> id
         {:worker, ref} -> "worker:" <> ref
+        false -> assigns.thread[:watch] || ""
         _ -> ""
       end
 
@@ -1548,7 +1559,18 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         <.empty_state :if={@empty?} id="inspector-ledger-empty" icon="hero-clipboard-document-check">
           Nothing open, committed or guarded for this thread.
           <:action :if={@default_watch_target != ""}>
+            <.button
+              :if={@linked && @default_watch_target != ""}
+              id="ledger-pr-watch-new"
+              size="sm"
+              intent={:secondary}
+              aria-haspopup="dialog"
+              phx-click="watch_pr"
+            >
+              Watch PR
+            </.button>
             <.live_component
+              :if={!@linked}
               module={WatchPrSheet}
               id="ledger-watch-pr-sheet"
               trigger_id="ledger-pr-watch-new"
@@ -1578,6 +1600,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
               hold={hold}
               worker={@hold_workers[hold.session_id]}
               who={who_name(@thread)}
+              linked={@linked}
             />
           </div>
           <div :for={prop <- @l.proposals} id={"ledger-proposal-" <> prop.id} class="min-w-0">
@@ -1620,8 +1643,18 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
               Pull requests
               <.badge :if={@pr_groups != []} tone={:quiet}>{length(@pr_groups)}</.badge>
             </h3>
+            <.button
+              :if={@linked && @default_watch_target != ""}
+              id="ledger-pr-watch-new"
+              size="xs"
+              intent={:tertiary}
+              aria-haspopup="dialog"
+              phx-click="watch_pr"
+            >
+              Watch PR
+            </.button>
             <.live_component
-              :if={@default_watch_target != ""}
+              :if={!@linked && @default_watch_target != ""}
               module={WatchPrSheet}
               id="ledger-watch-pr-sheet"
               trigger_id="ledger-pr-watch-new"
@@ -1672,7 +1705,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             <.badge tone={:quiet}>{length(@l.commitments)}</.badge>
           </h3>
           <div :for={c <- @l.commitments} id={"ledger-commitment-" <> c.id} class="min-w-0">
-            <.commitment_card commitment={c} />
+            <.commitment_card commitment={c} linked={@linked} />
           </div>
         </section>
 
@@ -1690,7 +1723,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             >
               <p class="font-semibold text-ink wrap-anywhere">{decision_title(item)}</p>
               <p :if={sub = decision_detail(item)} class="text-ink-2 wrap-anywhere">{sub}</p>
-              <div :if={@thread && @thread.project}>
+              <div :if={!@linked && @thread && @thread.project}>
                 <.button
                   size="xs"
                   intent={:tertiary}
@@ -1800,7 +1833,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
                 >
                   Run now
                 </.button>
-                <.button size="xs" intent={:tertiary} navigate="/schedules">
+                <.button :if={!@linked} size="xs" intent={:tertiary} navigate="/schedules">
                   Open schedules
                 </.button>
               </div>
@@ -1810,6 +1843,16 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <% end %>
     </div>
     """
+  end
+
+  # This machine does not know a linked thread, which alone watches its pull requests.
+  defp watched_by(group, thread) do
+    watchers =
+      for w <- group.watchers,
+          do: %{w | name: thread.name, mark: thread.mark, available?: true}
+
+    group = %{group | watchers: watchers, primary_watcher: hd(watchers)}
+    %{group | flow: PrWatchView.flow(group)}
   end
 
   attr :worker, :map, default: nil
@@ -1831,6 +1874,62 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   attr :hold, :map, required: true
   attr :worker, :map, default: nil
   attr :who, :string, default: "The agent", doc: "the thread's agent, by name"
+  attr :linked, :string, default: nil
+
+  # Home decides a linked machine's waiting items, with its own check of what was read.
+  defp ledger_hold_card(%{linked: "" <> _} = assigns) do
+    hold = assigns.hold
+    title = if hold.kind in [:decision_ask, :routine_proposal], do: hold_row_title(hold)
+    title = title || hold_title(hold)
+
+    assigns =
+      assign(assigns,
+        title: title,
+        ref: non_empty(hold.ref),
+        meta: hold_meta(hold, title),
+        question: non_empty(hold.payload["question"] || hold.payload["prompt"]),
+        detail: hold_detail(hold, title)
+      )
+
+    ~H"""
+    <.object_card
+      id={"ledger-hold-card-" <> @hold.id}
+      raised
+      class="w-full max-w-full min-w-0"
+      data-status={@hold.status}
+    >
+      <:title>
+        <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+          <span class="line-clamp-2 font-semibold wrap-anywhere">{@title}</span>
+          <.ref_after :if={@ref} ref={@ref} />
+        </div>
+      </:title>
+      <:lamp>
+        <.lamp kind="turn" variant={:text}>Your call</.lamp>
+      </:lamp>
+      <:body :if={@worker || @meta || @question || @detail}>
+        <.hold_worker_attribution worker={@worker} />
+        <p :if={@meta} class="text-meta text-graphite wrap-anywhere">{@meta}</p>
+        <p :if={@question} class="line-clamp-3 text-body-sm text-ink-2 wrap-anywhere">{@question}</p>
+        <p
+          :if={match?({:text, _}, @detail)}
+          class="line-clamp-3 text-body-sm text-ink-2 wrap-anywhere"
+        >
+          {elem(@detail, 1)}
+        </p>
+        <.hold_command_preview
+          :if={match?({:code, _}, @detail)}
+          command={elem(@detail, 1)}
+          clamp={3}
+          full_max_h="max-h-48"
+        />
+      </:body>
+      <:actions id={"ledger-hold-home-" <> @hold.id} intent={:tertiary} navigate="/">
+        Review on Home
+      </:actions>
+    </.object_card>
+    """
+  end
 
   defp ledger_hold_card(%{hold: %{kind: :decision_ask} = hold} = assigns) do
     payload = hold.payload || %{}
@@ -2263,6 +2362,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   defp non_empty(_), do: nil
 
   attr :commitment, :map, required: true
+  attr :linked, :string, default: nil
 
   def commitment_card(assigns) do
     c = assigns.commitment
@@ -2352,7 +2452,9 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         :if={@c[:ticket]}
         id={"commitment-worker-" <> @c.id}
         intent={:tertiary}
-        navigate={"/chat/" <> @c.ticket}
+        navigate={
+          if(@linked, do: Remote.thread_path(@linked, @c.ticket), else: "/chat/" <> @c.ticket)
+        }
       >
         Open worker
       </:actions>

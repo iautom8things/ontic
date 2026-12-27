@@ -1,0 +1,483 @@
+defmodule OnticWeb.ThreadLive.RemoteTabs do
+  @moduledoc """
+  Ledger and Context of a linked machine's thread (ontic.web.threads.req.linked_tabs),
+  both ends of them.
+
+  The machine that runs the thread reads them as its own page does and answers
+  with `json/3`, only the fields the tabs draw and only rows of the domains the
+  asking machine may see. `act/4` runs a tab's button there, on a row that tab
+  lists for that machine and on nothing else.
+
+  The machine the owner looks from turns the answer back into what
+  `ThreadTrustComponents.inspector_ledger/1` and
+  `ThreadContextComponents.inspector_context/1` draw, with `ledger/2` and `context/1`.
+  A row it cannot read, from a newer Ontic, is left out.
+  """
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Ontology, PrWatcher, Repo, Runtime, Schedules, Watches}
+  alias Ontic.Fleet.Remote, as: Fleet
+  alias Ontic.Holds.Hold
+  alias Ontic.Projects.Project
+  alias Ontic.Sessions.Session
+  alias Ontic.Workers.{Commitment, Proposal, Server}
+  alias OnticWeb.{DomainFocus, ThreadGuard, ThreadLive}
+  alias OnticWeb.Peer.ReadController
+  alias OnticWeb.ThreadLive.{Remote, Thread}
+
+  @names ~w(ledger context)
+
+  @proposal [:id, :ticket, :title, :outcome]
+  @hold [:id, :ref, :kind, :session_id, :target, :tool, :class, :status, :inserted_at]
+  @payload ~w(topic question options recommendation runs name cron cadence prompt sender target
+              owner_target sender_domain target_domain crosses_project text command cwd
+              description from to field table kind soft_limit input)
+  @commitment [
+    :id,
+    :kind,
+    :ticket,
+    :instruction,
+    :summary,
+    :next_action,
+    :status,
+    :failure,
+    :undoable?,
+    :dispatched_at,
+    :due_at,
+    :updated_at
+  ]
+  @watch [
+    :id,
+    :kind,
+    :status,
+    :held,
+    :label,
+    :stop_condition,
+    :next_run_at,
+    :interval_seconds,
+    :max_interval_seconds,
+    :backoff,
+    :runs_count,
+    :max_runs,
+    :quiet_streak,
+    :budget_until,
+    :budget_count
+  ]
+  @pr_watch [
+    :id,
+    :repo_slug,
+    :pr_number,
+    :domain,
+    :target_kind,
+    :target_ref,
+    :status,
+    :head_sha,
+    :checks_state,
+    :review_state,
+    :mergeable,
+    :wake_on,
+    :events,
+    :last_event_summary,
+    :details,
+    :last_checked_at,
+    :last_succeeded_at,
+    :state_changed_at,
+    :merge_reconcile_pending,
+    :next_check_at,
+    :expires_at,
+    :error,
+    :inserted_at,
+    :updated_at
+  ]
+  @schedule [:id, :name, :cron, :enabled, :next_run_at]
+  @run [:id, :schedule_id, :status, :error, :started_at]
+  @counts [
+    :active_watches,
+    :paused_watches,
+    :held_watches,
+    :pr_watches,
+    :errored_pr_watches,
+    :routines,
+    :failed_routines,
+    :total
+  ]
+  @fact [:id, :ref, :review, :agent_changed, :subject, :predicate, :object, :value_text]
+  @carried [:id, :ref, :summary, :status, :due_at, :next_action]
+  @carried_pr [:id, :repo_slug, :pr_number, :title, :checks_state, :review_state, :mergeable]
+  @carried_watch [:id, :label, :status, :cron, :next_run_at, :last_finding]
+  @worker [:ticket_ref, :title, :status, :harness, :pr_number]
+  @checkpoint [:summary, :open_loops, :watch_findings, :inserted_at]
+
+  # Every word of these lists that a component tells apart. Another one reads as nil.
+  @words ~w(ticket promise open blocked failed queued dispatched held pending_undo done cancelled
+            active paused errored pending success failure approved changes_requested
+            review_required mergeable conflicting unknown unreviewed confirmed corrected
+            starting running waiting idle quota crashed hung error login_expired
+            claude codex antigravity grok)a
+
+  @doc "The tabs a linked page may read."
+  @spec names() :: [String.t()]
+  def names, do: @names
+
+  ## The machine that runs the thread
+
+  @doc "What tab `name` of `thread` holds for a machine that may see `focus`."
+  @spec json(Thread.t(), String.t(), DomainFocus.focus()) :: map()
+  def json(%Thread{} = thread, "ledger", focus) do
+    {guard, _workers, ledger} = thread |> own_project(focus) |> ThreadGuard.load_all(focus)
+
+    %{
+      "guard" => guard && guard_json(guard, focus),
+      "ledger" => ledger && ledger_json(ledger, focus)
+    }
+  end
+
+  def json(%Thread{} = thread, "context", focus) do
+    thread = own_project(thread, focus)
+    session = Remote.session(thread, Runtime.lookup(thread.key))
+    {snapshot, autonomy} = ThreadLive.load_context_snapshot_data(thread, session)
+    counts = ThreadGuard.guard_counts(thread)
+
+    %{
+      "guard" => Map.take(counts, [:next_run_at | @counts]),
+      "autonomy" => autonomy,
+      "checkpoint" => checkpoint_json(snapshot.checkpoint, focus),
+      "facts" => facts_json(snapshot.facts.all, focus),
+      "facts_kept" => if(focus == :all, do: snapshot.facts.kept_count),
+      "commitments" => rows_json(snapshot.commitments, @carried, focus),
+      "pr_watches" => rows_json(snapshot.pr_watches, @carried_pr, focus),
+      "watches" => rows_json(snapshot.watches, @carried_watch, focus),
+      "workers" => rows_json(snapshot.workers, @worker, focus)
+    }
+  end
+
+  # A project of a domain the other machine may not see does not exist for it.
+  defp own_project(%{project: %{domain: domain}} = thread, focus) do
+    if DomainFocus.matches?(domain, focus), do: thread, else: %{thread | project: nil}
+  end
+
+  defp own_project(thread, _focus), do: thread
+
+  defp guard_json(guard, focus) do
+    guard
+    |> Map.take([:next_run_at | @counts])
+    |> Map.merge(%{
+      watches: rows_json(guard.watches, @watch, focus),
+      pr_watches_list: rows_json(guard.pr_watches_list, @pr_watch, focus),
+      routines_list:
+        for %{schedule: schedule, run: run} <- guard.routines_list,
+            seen?(schedule.domain, focus) do
+          %{schedule: Map.take(schedule, @schedule), run: run && Map.take(run, @run)}
+        end
+    })
+  end
+
+  defp ledger_json(ledger, focus) do
+    holds = seen_holds(ledger.holds, focus)
+    sessions = MapSet.new(holds, & &1.session_id)
+
+    %{
+      proposals: for(row <- ledger.proposals, do: Map.take(row, @proposal)),
+      holds:
+        for hold <- holds do
+          hold |> Map.take(@hold) |> Map.put(:payload, Map.take(hold.payload || %{}, @payload))
+        end,
+      hold_workers:
+        for {id, worker} <- ledger.hold_workers, id in sessions, into: %{} do
+          {id, %{ref: worker.ref, title: worker.title, mark: mark_json(worker.mark)}}
+        end,
+      commitments: rows_json(ledger.commitments, @commitment, focus),
+      decisions:
+        for %{subject: %{id: id, name: name}} = fact <- ledger.decisions do
+          %{subject: %{id: id, name: name}, value_text: fact.value_text}
+        end
+    }
+  end
+
+  defp mark_json(%{shape: shape, hue: hue}), do: %{shape: shape, hue: hue}
+  defp mark_json(_none), do: nil
+
+  # A held call has no domain of its own: it is its session's, else its project's. A
+  # message between two domains shows only to a machine that may see both.
+  defp seen_holds(holds, :all), do: holds
+
+  defp seen_holds(holds, focus) do
+    ids = for %{session_id: "" <> _ = id} <- holds, do: id
+    sessions = Repo.all(from s in Session, where: s.id in ^ids, select: {s.id, s.domain})
+    sessions = Map.new(sessions)
+    projects = project_domains(holds)
+
+    for hold <- holds,
+        payload = hold.payload || %{},
+        seen?(sessions[hold.session_id] || projects[hold.project_id], focus),
+        Enum.all?(["sender_domain", "target_domain"], fn side ->
+          payload[side] in [nil, to_string(focus)]
+        end),
+        do: hold
+  end
+
+  defp facts_json(facts, focus) do
+    seen =
+      if focus == :all, do: nil, else: facts |> Enum.map(& &1.ref) |> Thread.facts(nil, focus)
+
+    for row <- facts, seen == nil or is_map_key(seen, row.ref), do: Map.take(row, @fact)
+  end
+
+  defp checkpoint_json(%{domain: domain} = checkpoint, focus),
+    do: if(seen?(domain, focus), do: Map.take(checkpoint, @checkpoint))
+
+  defp checkpoint_json(_none, _focus), do: nil
+
+  defp rows_json(rows, fields, :all), do: Enum.map(rows, &Map.take(&1, fields))
+
+  # A row with no domain has its project's, or its own record's.
+  defp rows_json(rows, fields, focus) do
+    projects = project_domains(rows)
+
+    for row <- rows,
+        seen?(
+          Map.get(row, :domain) || record_domain(row) || projects[Map.get(row, :project_id)],
+          focus
+        ),
+        do: Map.take(row, fields)
+  end
+
+  defp record_domain(%{record: %{domain: domain}}), do: domain
+  defp record_domain(_row), do: nil
+
+  defp project_domains(rows) do
+    ids = for %{project_id: "" <> _ = id} <- rows, uniq: true, do: id
+    Map.new(Repo.all(from p in Project, where: p.id in ^ids, select: {p.id, p.domain}))
+  end
+
+  defp seen?(_domain, :all), do: true
+  defp seen?(domain, focus), do: domain == focus
+
+  @doc """
+  Runs button `act` of a tab on row `id`, which that tab lists for a machine that
+  may see `domains`. Answers what the owner reads, or nothing when the row itself shows it.
+  """
+  @spec act(Thread.t(), String.t() | nil, String.t() | nil, :all | [atom()]) ::
+          {:ok, map()} | {:error, String.t()}
+  def act(%Thread{} = thread, act, id, domains) do
+    focus = if domains == :all, do: :all, else: ReadController.key_focus(domains)
+
+    with {:ok, tab, list} <- place(act),
+         json = json(thread, tab, focus),
+         true <- id != nil and id in ids(json, list) do
+      case run(act, id, thread) do
+        {:ok, said} -> {:ok, %{"said" => said}}
+        {:error, words} when is_binary(words) -> {:error, words}
+        _failed -> {:error, "That did not work. Look again."}
+      end
+    else
+      :unknown -> {:error, "This machine does not know that action."}
+      false -> {:error, "That is no longer open."}
+    end
+  end
+
+  defp place(act) when act in ~w(accept dismiss), do: {:ok, "ledger", :proposals}
+  defp place(act) when act in ~w(undo retry done), do: {:ok, "ledger", :commitments}
+  defp place(act) when act in ~w(keep stop), do: {:ok, "ledger", :watches}
+  defp place("run"), do: {:ok, "ledger", :routines}
+  defp place(act) when act in ~w(confirm retract), do: {:ok, "context", :facts}
+  defp place(_act), do: :unknown
+
+  defp ids(%{"facts" => facts}, :facts), do: Enum.map(facts, & &1.id)
+  defp ids(%{"guard" => %{watches: watches}}, :watches), do: Enum.map(watches, & &1.id)
+
+  defp ids(%{"guard" => %{routines_list: routines}}, :routines),
+    do: Enum.map(routines, & &1.schedule.id)
+
+  defp ids(%{"ledger" => %{} = ledger}, list) when list in [:proposals, :commitments],
+    do: Enum.map(ledger[list], & &1.id)
+
+  defp ids(_json, _list), do: []
+
+  defp run(act, id, thread) when act in ~w(accept dismiss) do
+    choice = if act == "accept", do: :accept, else: :dismiss
+
+    with {:ok, project} <- led(thread),
+         {:ok, result} <- Proposal.decide(project, id, choice) do
+      if result != :dismissed, do: Server.reconcile(project.id)
+      {:ok, nil}
+    end
+  end
+
+  defp run("undo", id, thread) do
+    with {:ok, project} <- led(thread),
+         {:ok, row} <- Commitment.undo(project, id) do
+      Commitment.broadcast(row.project_id)
+      {:ok, Commitment.receipt(row)}
+    else
+      _changed -> {:error, "The instruction changed. Check the ticket before trying again."}
+    end
+  end
+
+  defp run("retry", id, _thread),
+    do: with({:ok, _row} <- ThreadGuard.retry_commitment(id), do: {:ok, "Retrying commitment."})
+
+  defp run("done", id, _thread),
+    do: with({:ok, _row} <- ThreadGuard.resolve_commitment(id, :done), do: {:ok, "Marked done."})
+
+  defp run("keep", id, _thread),
+    do: with({:ok, _watch} <- Ontic.Jobs.WatchReaper.keep(id), do: {:ok, nil})
+
+  defp run("stop", id, _thread),
+    do: with({:ok, _watch} <- Watches.cancel_by_owner(id), do: {:ok, nil})
+
+  defp run("run", id, _thread) do
+    with %{deleted_at: nil} = schedule <- Schedules.get(id),
+         {:ok, _job} <- Schedules.run_now(schedule),
+         do: {:ok, "Routine started."}
+  end
+
+  defp run("confirm", id, _thread),
+    do: with({:ok, _fact} <- Ontology.confirm(:owner, id), do: {:ok, "Fact confirmed."})
+
+  defp run("retract", id, _thread),
+    do: with({:ok, _fact} <- Ontology.retract(:owner, id), do: {:ok, "Fact retracted."})
+
+  # Only the thread of the project's lead takes instructions for its tickets.
+  defp led(%{project: %{lead_agent_id: lead} = project, agent: %{id: lead}}), do: {:ok, project}
+  defp led(_thread), do: {:error, "Only the project's lead takes that."}
+
+  ## The machine the owner looks from
+
+  @doc "The Ledger that `instance` sent, as `{ledger, guard}`, each nil when it is empty."
+  @spec ledger(map(), String.t()) :: {map() | nil, map() | nil}
+  def ledger(json, instance), do: {open(json["ledger"], instance), guard(json["guard"])}
+
+  defp open(%{} = json, instance) do
+    %{
+      proposals: rows(json["proposals"], @proposal),
+      holds: structs(json["holds"], Hold),
+      hold_workers:
+        for {id, %{"ref" => "" <> _ = ref} = worker} <- map(json["hold_workers"]), into: %{} do
+          {id,
+           %{
+             ref: ref,
+             title: text(worker["title"]) || ref,
+             mark: Fleet.mark_of(worker["mark"]) || :unknown,
+             path: Fleet.thread_path(instance, ref)
+           }}
+        end,
+      commitments: rows(json["commitments"], @commitment),
+      decisions:
+        for %{"subject" => %{"id" => "" <> _ = id, "name" => "" <> _ = name}} = fact <-
+              list(json["decisions"]) do
+          %{subject: %{id: id, name: name}, value_text: text(fact["value_text"])}
+        end
+    }
+  end
+
+  defp open(_none, _instance), do: nil
+
+  defp guard(%{} = json) do
+    json
+    |> counts()
+    |> Map.merge(%{
+      watches: structs(json["watches"], Watches.Watch),
+      pr_watches_list: structs(json["pr_watches_list"], PrWatcher.Watch),
+      routines_list:
+        for %{"schedule" => %{} = schedule} = entry <- list(json["routines_list"]),
+            [schedule] <- [structs([schedule], Schedules.Schedule)] do
+          %{schedule: schedule, run: [entry["run"]] |> structs(Schedules.Run) |> List.first()}
+        end
+    })
+  end
+
+  defp guard(_none), do: nil
+
+  defp counts(json) do
+    @counts
+    |> Map.new(&{&1, if(is_integer(json[to_string(&1)]), do: json[to_string(&1)], else: 0)})
+    |> Map.put(:next_run_at, time(json["next_run_at"]))
+  end
+
+  @doc "The Context a linked machine sent, as `{snapshot, autonomy, guard}`."
+  @spec context(map()) :: {map(), map(), map()}
+  def context(json) do
+    facts = rows(json["facts"], @fact)
+    kept = json["facts_kept"]
+
+    snapshot = %{
+      checkpoint: checkpoint(json["checkpoint"]),
+      facts: %{all: facts, kept_count: if(is_integer(kept), do: kept, else: length(facts))},
+      commitments: rows(json["commitments"], @carried),
+      pr_watches: rows(json["pr_watches"], @carried_pr),
+      watches: rows(json["watches"], @carried_watch),
+      workers: for(%{} = row <- list(json["workers"]), do: row(row, @worker))
+    }
+
+    {snapshot, map(json["autonomy"]), json["guard"] |> map() |> counts()}
+  end
+
+  defp checkpoint(%{} = json) do
+    lines = fn key -> Enum.filter(list(json[key]), &is_binary/1) end
+
+    case time(json["inserted_at"]) do
+      nil ->
+        nil
+
+      at ->
+        %{
+          summary: text(json["summary"]),
+          open_loops: lines.("open_loops"),
+          watch_findings: lines.("watch_findings"),
+          inserted_at: at
+        }
+    end
+  end
+
+  defp checkpoint(_none), do: nil
+
+  defp rows(json, fields),
+    do: for(%{"id" => "" <> _} = row <- list(json), do: row(row, fields))
+
+  @atoms [:kind, :status, :review, :checks_state, :review_state, :mergeable, :harness]
+  @times [:dispatched_at, :due_at, :updated_at, :next_run_at]
+
+  defp row(json, fields) do
+    for field <- fields, into: %{} do
+      value = json[to_string(field)]
+
+      {field,
+       cond do
+         field in @atoms -> Enum.find(@words, &(to_string(&1) == value))
+         field in @times -> time(value)
+         is_map(value) or is_list(value) -> nil
+         true -> value
+       end}
+    end
+  end
+
+  # The components read these as the records they are here.
+  defp structs(json, schema) do
+    Enum.flat_map(list(json), fn
+      %{"id" => "" <> _} = row ->
+        try do
+          [Ecto.embedded_load(schema, row, :json)]
+        rescue
+          _unreadable in [ArgumentError, Ecto.CastError] -> []
+        end
+
+      _none ->
+        []
+    end)
+  end
+
+  defp list(value), do: if(is_list(value), do: value, else: [])
+  defp map(value), do: if(is_map(value), do: value, else: %{})
+  defp text(value), do: if(is_binary(value), do: value)
+
+  defp time("" <> _ = value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, at, _offset} -> at
+      _error -> nil
+    end
+  end
+
+  defp time(_none), do: nil
+end
