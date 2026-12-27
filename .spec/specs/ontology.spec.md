@@ -495,7 +495,8 @@ decisions:
     Ontic.Ontology.remember/2 keeps one sentence in one change: a decision as the
     agreement of a decision node named by its first 100 characters, or by all of
     it when that name is taken, and a rule, a trap or a plain note as a note on
-    the project's node, or without a project on one shared note. A rule and a trap
+    the project's node, or without a project on one shared note of its own
+    domain, never the other domain's. A rule and a trap
     carry it as the role qualifier and the reason as the note. The owner's
     sentence is confirmed, and an equal one an agent wrote becomes confirmed. An
     agent's decision is advisory, with the role delegated. A sentence may replace

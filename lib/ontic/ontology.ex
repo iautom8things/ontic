@@ -412,7 +412,7 @@ defmodule Ontic.Ontology do
     case node_named(attrs.kind_key, attrs.name,
            domain: attrs[:domain],
            project_id: topic_project_id,
-           domain_only: attrs.kind_key == "artifact",
+           domain_only: attrs.kind_key == "artifact" or everywhere?(attrs),
            aliases: attrs.kind_key == "decision"
          ) do
       %Node{} = node -> node
@@ -675,8 +675,11 @@ defmodule Ontic.Ontology do
     end
   end
 
-  # Where a sentence without a project is kept.
+  # Where a sentence without a project is kept: one note in each domain, never the
+  # other domain's, since its readers would see the sentence.
   @everywhere "Everywhere"
+
+  defp everywhere?(attrs), do: attrs.kind_key == "note" and attrs.name == @everywhere
 
   defp sentence_qualifiers(actor, "decision", why),
     do: %{"role" => if(owner?(actor), do: "owner", else: "delegated"), "note" => why}
