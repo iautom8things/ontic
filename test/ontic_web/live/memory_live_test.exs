@@ -381,6 +381,32 @@ defmodule OnticWeb.MemoryLiveTest do
     assert reloaded == nil or reloaded.retired_at != nil
   end
 
+  @tag spec: "ontic.web.project.req.fact_authoring_and_autonomy"
+  test "one plain sentence is enough to add a fact or a decision, with Undo", %{conn: conn} do
+    project = create_project!(:work)
+    {:ok, view, _html} = live(conn, ~p"/memory")
+    render_async(view)
+
+    for {mode, text} <- [
+          {"fact", "The archive is read only #{unique("s")}."},
+          {"decision", "Invoices go out by post #{unique("s")}."}
+        ] do
+      view |> element("#memory-add-#{mode}") |> render_click()
+
+      view
+      |> form("#fact-author-form", %{"author" => %{"project_id" => project.id, "value" => text}})
+      |> render_submit()
+
+      refute has_element?(view, "#fact-author-sheet")
+      fact = Repo.get_by!(Fact, value_text: text)
+      assert fact.review == :confirmed
+      assert fact.project_id == project.id
+
+      view |> element("#memory-fact-toast-undo") |> render_click()
+      assert Repo.reload!(fact).retired_at
+    end
+  end
+
   @tag spec: ["ontic.web.shell.req.memory_place"]
   test "People tab lists people with linked accounts and filters facts when clicked", %{
     conn: conn

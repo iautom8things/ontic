@@ -39,6 +39,9 @@ defmodule Ontic.Commands do
 
   @description_max 160
   @btw "btw"
+  # What a person types in a thread's own field, which the page takes. From
+  # anyone else it is text.
+  @page ~w(decide remember)
   @hint_max 80
   # A slash name holds no slash, so a path is no command. A dollar name
   # starts with a letter or underscore, so a price is none, and may hold a
@@ -199,7 +202,8 @@ defmodule Ontic.Commands do
 
   @doc """
   The leading command of a prompt: `{sigil, name, rest}` for text that
-  starts with `/name` or `$name` (leading space aside), else nil.
+  starts with `/name` or `$name` (leading space aside), else nil. `/decide` and
+  `/remember` are the thread page's, so in a prompt they are text.
   """
   @spec parse(String.t() | nil) :: {String.t(), String.t(), String.t()} | nil
   def parse(text) when is_binary(text) do
@@ -207,6 +211,7 @@ defmodule Ontic.Commands do
 
     Enum.find_value([{"/", @slash}, {"$", @dollar}], fn {sigil, regex} ->
       case Regex.named_captures(regex, text) do
+        %{"name" => name} when sigil == "/" and name in @page -> nil
         %{"name" => name} = captures -> {sigil, name, captures["rest"] || ""}
         nil -> nil
       end
