@@ -29,6 +29,7 @@ defmodule Ontic.Schedules.TargetTest do
   } do
     assert {:ok, {:thread, id}} = Target.fetch(routine)
     assert %{title: "Nightly tests"} = thread = Threads.get(id)
+    assert {thread.started_by, thread.owner_last_wrote_at} == {:routine, nil}
     routine = Repo.reload!(routine)
     assert Target.fetch(routine) == {:ok, {:thread, id}}
 

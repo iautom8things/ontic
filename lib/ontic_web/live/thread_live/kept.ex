@@ -36,8 +36,8 @@ defmodule OnticWeb.ThreadLive.Kept do
   @type place :: String.t() | {instance :: String.t(), slug :: String.t()}
 
   @doc "Keeps the message for `place` and answers the bubble that shows it."
-  @spec keep(place(), String.t(), String.t(), [map()]) :: map()
-  def keep(place, message_id, text, attachments \\ []) do
+  @spec keep(place(), String.t(), String.t(), [map()], keyword()) :: map()
+  def keep(place, message_id, text, attachments \\ [], opts \\ []) do
     {instance, slug} = split(place)
     {images, files} = Enum.split_with(attachments, &Ontic.Attachments.image?/1)
 
@@ -47,7 +47,8 @@ defmodule OnticWeb.ThreadLive.Kept do
         "thread" => slug,
         "message_id" => message_id,
         "text" => text,
-        "attachments" => %{"images" => images, "files" => files}
+        "attachments" => %{"images" => images, "files" => files},
+        "starter" => opts[:starter]
       }
       |> new(schedule_in: @soon)
       |> Oban.insert!()
@@ -165,7 +166,9 @@ defmodule OnticWeb.ThreadLive.Kept do
          entry = %{entry(job) | kept: nil, queued: busy?(id)},
          _ = broadcast(thread.slug, {:said, entry}),
          reply when reply in [:ok, :duplicate] <-
-           Runtime.send_message(id, args["message_id"], args["text"], attachments(args)) do
+           Runtime.send_message(id, args["message_id"], args["text"], attachments(args),
+             starter: args["starter"]
+           ) do
       # A page that opened in between still read the message as kept.
       broadcast(thread.slug, {:sent, entry})
       :ok

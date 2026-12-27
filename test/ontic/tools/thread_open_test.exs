@@ -189,7 +189,8 @@ defmodule Ontic.Tools.ThreadOpenTest do
     assert {request.method, request.path, request.key} ==
              {"POST", "/peer/v1/agent/threads", ["Bearer work-key"]}
 
-    assert %{"idempotency_key" => idem} = request.body
+    assert %{"idempotency_key" => idem, "opener" => opener} = request.body
+    assert opener == "chat:" <> s.pm.id
     assert {:ok, _} = open(work, args(extra))
     assert_received {:peer_request, %{body: %{"idempotency_key" => ^idem}}}
 

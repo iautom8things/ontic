@@ -29,6 +29,7 @@ defmodule Ontic.ThreadGroups.Open do
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.Session
+  alias Ontic.Threads.Starter
 
   @via "thread.open"
 
@@ -41,7 +42,8 @@ defmodule Ontic.ThreadGroups.Open do
           required(:domain) => :work | :personal,
           optional(:name) => String.t(),
           optional(:session) => Session.t(),
-          optional(:instance) => String.t() | nil
+          optional(:instance) => String.t() | nil,
+          optional(:opener) => String.t() | nil
         }
 
   @doc "The `via` a thread.open brief carries."
@@ -245,7 +247,8 @@ defmodule Ontic.ThreadGroups.Open do
     case Threads.create(project, attrs,
            by: :agent,
            session: from[:session],
-           account: args["account"]
+           account: args["account"],
+           bind: starter(from)
          ) do
       {:ok, thread} ->
         {:ok, thread}
@@ -266,6 +269,11 @@ defmodule Ontic.ThreadGroups.Open do
         {:error, "Ontic could not open that thread. Try again."}
     end
   end
+
+  defp starter(%{instance: instance} = from) when is_binary(instance),
+    do: Starter.agent(from[:name], from[:opener], instance)
+
+  defp starter(from), do: Starter.session(from.session_id)
 
   # Run free passes from a thread here to the ones it opens, and is saved as
   # the new thread's own pick. Nil leaves the PM's default: for an Ask me

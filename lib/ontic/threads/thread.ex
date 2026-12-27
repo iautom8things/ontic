@@ -34,6 +34,13 @@ defmodule Ontic.Threads.Thread do
   `substantive_turns` counts the owner's messages that say something
   (`Ontic.House.substantive?/1`), and `described_turn` is that count when
   Ontic last described the thread. None of the four is cast.
+
+  `started_by` says who started the thread, `starter_name` the agent's name when one
+  did, as a work session may read it, and `parent_thread_id` the thread it did it from,
+  which can be archived or gone. `opener` stands for it where no thread here can: an agent's
+  own chat, a worker or a conversation on another machine (`Ontic.Threads.Starter`). `owner_last_wrote_at` is
+  when the owner last wrote in the thread, which starting it counts as, and nil when
+  they never did. None is cast.
   """
   use Ontic, :schema
 
@@ -74,6 +81,11 @@ defmodule Ontic.Threads.Thread do
     field :substantive_turns, :integer, default: 0
     # How far the lead of a project has read what its other threads did.
     field :siblings_read_at, :utc_datetime_usec
+    field :started_by, Ecto.Enum, values: [:owner, :agent, :routine], default: :owner
+    field :parent_thread_id, Ecto.UUID
+    field :opener, :string
+    field :starter_name, :string
+    field :owner_last_wrote_at, :utc_datetime_usec
     timestamps()
   end
 

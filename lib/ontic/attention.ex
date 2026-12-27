@@ -1769,6 +1769,9 @@ defmodule Ontic.Attention do
   # An off chat nobody wrote in is no open thread, and the chief's is Home.
   defp open_fields(t) do
     %{
+      key: t.key,
+      helpers: t[:helpers] || [],
+      unread?: t[:unread?] == true,
       thread_id: t[:thread_id],
       open?:
         t.slug != "chief-of-staff" and

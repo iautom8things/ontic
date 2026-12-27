@@ -42,7 +42,8 @@ defmodule OnticWeb.Peer.AgentThreadsTest do
       "title" => "Check retries",
       "brief" => "Read the retry module.",
       "project" => "triage",
-      "idempotency_key" => "idem-1"
+      "idempotency_key" => "idem-1",
+      "opener" => "thread:t-7"
     }
   end
 
@@ -66,6 +67,11 @@ defmodule OnticWeb.Peer.AgentThreadsTest do
 
     assert %Row{sender_instance: "annex", sender_session_id: @session, via: "thread.open"} =
              Repo.get_by!(Row, session_id: session_id)
+
+    assert %{started_by: :agent, starter_name: "coordinator", parent_thread_id: nil} =
+             thread = Repo.get!(Thread, id)
+
+    assert thread.opener == "annex:thread:t-7" and thread.owner_last_wrote_at == nil
 
     assert eventually(fn ->
              Enum.any?(

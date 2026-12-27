@@ -18,37 +18,40 @@ defmodule OnticWeb.ThreadLive.Delivery do
 
   @type outcome :: :ok | :duplicate | :kept
 
-  @doc "Sends `text` with `attachments` once, by its message id, or says in words why not."
-  @spec send(Thread.t(), String.t(), String.t(), [map()]) ::
+  @doc """
+  Sends `text` with `attachments` once, by its message id, or says in words why not.
+  `starter: name` says that an agent sends it and not the owner.
+  """
+  @spec send(Thread.t(), String.t(), String.t(), [map()], keyword()) ::
           {:ok, outcome(), session_id :: String.t() | nil} | {:error, String.t()}
-  def send(thread, mid, text, attachments \\ []) do
+  def send(thread, mid, text, attachments \\ [], opts \\ []) do
     cond do
       Kept.known?(mid) ->
         {:ok, :duplicate, Runtime.lookup(thread.key)}
 
       Kept.waiting?(thread.slug) ->
-        keep(thread, mid, text, attachments)
+        keep(thread, mid, text, attachments, opts)
 
       true ->
         case Thread.wake(thread) do
           {:ok, id} ->
-            deliver(thread, id, mid, text, attachments)
+            deliver(thread, id, mid, text, attachments, opts)
 
           {:error, reason} ->
             if Runtime.updating?(reason),
-              do: keep(thread, mid, text, attachments),
+              do: keep(thread, mid, text, attachments, opts),
               else: {:error, Thread.start_refusal(thread, reason, Ontic.Instances.name())}
         end
     end
   end
 
-  defp keep(thread, mid, text, attachments) do
-    Kept.keep(thread.slug, mid, text, attachments)
+  defp keep(thread, mid, text, attachments, opts) do
+    Kept.keep(thread.slug, mid, text, attachments, opts)
     name(thread.record, text)
     {:ok, :kept, nil}
   end
 
-  defp deliver(thread, id, mid, text, attachments) do
+  defp deliver(thread, id, mid, text, attachments, opts) do
     if Thread.taken?(id, mid) do
       {:ok, :duplicate, id}
     else
@@ -64,7 +67,7 @@ defmodule OnticWeb.ThreadLive.Delivery do
 
       broadcast(thread, {:said, entry})
 
-      case Runtime.send_message(id, mid, text, attachments) do
+      case Runtime.send_message(id, mid, text, attachments, opts) do
         reply when reply in [:ok, :duplicate] ->
           if reply == :ok, do: name(thread.record, text)
           {:ok, reply, id}

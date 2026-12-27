@@ -50,7 +50,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Projects.Project
   alias Ontic.Search.Transcripts
   alias Ontic.Sessions.{Session, Turn}
-  alias Ontic.Threads.Thread
+  alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Workers.Worker
   alias OnticWeb.DomainFocus
 
@@ -152,6 +152,7 @@ defmodule OnticWeb.Peer.ReadController do
         {harness, Enum.reject(names, &Ontic.Domains.disabled?(domains, {harness, &1}))}
       end)
 
+    agents = agents_json(attention.agents, lookup, by_ref, key_focus, now)
     pr_watches = pr_watches_json(now) |> Enum.filter(pr_keep)
     flows = flows_json() |> Enum.filter(pr_keep)
     outbox_summary = outbox_summary_json(pr_filter)
@@ -163,11 +164,7 @@ defmodule OnticWeb.Peer.ReadController do
       "host_load" => HostLoad.to_json(HostLoad.current()),
       "waiting" =>
         rows |> Enum.map(&row_json(&1, DomainFocus.domain_of(&1, lookup))) |> Enum.filter(keep),
-      "agents" =>
-        attention.agents
-        |> off_last()
-        |> Enum.map(&agent_json(&1, lookup, by_ref, key_focus))
-        |> Enum.filter(keep),
+      "agents" => Enum.filter(agents, keep),
       "workers" => workers |> Enum.filter(keep) |> newest_first(),
       "flows" => flows,
       "pr_watches" => pr_watches,
@@ -189,6 +186,7 @@ defmodule OnticWeb.Peer.ReadController do
         "backfill_tail" => true,
         "home_actions" => true,
         "thread_pictures" => true,
+        "thread_tree" => true,
         "pr_watches" => true,
         "flows" => true
       }
@@ -274,9 +272,11 @@ defmodule OnticWeb.Peer.ReadController do
   defp domain_atom(_none), do: nil
 
   # What runs or waits first, then the off threads by when each was last
-  # active, the newest 200, so a full snapshot cuts the oldest.
+  # active, the newest 200, so a full snapshot cuts the oldest. An off one with live work
+  # under it counts as live.
   defp off_last(agents) do
-    {off, live} = Enum.split_with(agents, &(&1.thread_id != nil and &1.presence == :off))
+    {off, live} =
+      Enum.split_with(agents, &(&1.thread_id != nil and &1.presence == :off and not &1.needed?))
 
     live ++
       (off
@@ -317,6 +317,86 @@ defmodule OnticWeb.Peer.ReadController do
   # asked for it, so the session alone does not find its thread.
   defp row_thread(%{data: %{hold: %{}, path: "/chat/" <> slug}}), do: slug
   defp row_thread(_row), do: nil
+
+  # Each row with what `Ontic.Threads.Tree` says of it. The counts come from every row
+  # and every archived child, so they hold when the list is cut.
+  defp agents_json(agents, lookup, by_ref, key_focus, now) do
+    tree = Tree.read(agents, now)
+
+    listed =
+      for agent <- agents |> parents_first(tree) |> off_last(),
+          do: {agent, agent_json(agent, lookup, by_ref, key_focus)}
+
+    seen = Map.new(listed, fn {agent, json} -> {agent.key, {json["slug"], json["domain"]}} end)
+
+    for {agent, json} <- listed,
+        do: Map.merge(json, tree_json(agent, tree[agent.key], seen, key_focus))
+  end
+
+  # An off row that something live stands under is cut no sooner than the live rows.
+  defp parents_first(agents, tree) do
+    above = fn key -> Stream.iterate(tree[key].parent, &(&1 && tree[&1].parent)) end
+
+    needed =
+      for agent <- agents,
+          agent.presence != :off,
+          key <- agent.key |> above.() |> Enum.take_while(& &1),
+          into: MapSet.new(),
+          do: key
+
+    Enum.map(agents, &Map.put(&1, :needed?, &1.key in needed))
+  end
+
+  # A machine learns of no thread in a domain its key does not serve: not its slug, not the
+  # name of who started the thread, and not a count. What is empty or 0 stays out, since the
+  # snapshot has a size cap and `thread_tree` says this machine knows them.
+  defp tree_json(agent, info, seen, key_focus) do
+    {parent_slug, parent_domain} = parent_json(info, seen)
+    parent? = parent_slug != nil and login_visible?(parent_domain, key_focus)
+    counts = Tree.counts(info, &login_visible?(&1, key_focus))
+    thread = info.thread
+
+    # A reply in a thread that only agents write in is not for the owner.
+    theirs? = thread.started_by != :agent or thread.owner_last_wrote_at != nil
+
+    %{
+      "started_by" => thread.started_by,
+      "starter_name" =>
+        if(key_focus == :all or (parent? and started_from?(thread, info.parent)),
+          do: thread.starter_name
+        ),
+      "parent_thread_slug" => if(parent?, do: parent_slug),
+      "opener" => if(key_focus == :all, do: thread.opener),
+      "moved_to" => moved_to(thread.away),
+      "owner_last_wrote_at" => thread.owner_last_wrote_at,
+      "unread_reply" => agent.unread? and theirs?,
+      "active_descendants" => counts.active,
+      "completed_24h" => counts.day,
+      "completed_7d" => counts.week
+    }
+    |> Map.reject(fn {_field, value} -> value in [nil, false, 0] end)
+  end
+
+  # Under the project's lead it can stand for want of its own, which may be one to hide.
+  defp started_from?(thread, {:thread, id}), do: thread.parent_id == id
+  defp started_from?(thread, {:chat, id}), do: thread.opener == "chat:" <> id
+  defp started_from?(thread, {:worker, ref}), do: thread.opener == "worker:" <> ref
+
+  # Where the thread went on, so what stands under it can be found there.
+  defp moved_to(%{"state" => "gone", "instance" => machine, "slug" => id}),
+    do: "#{machine}:thread:#{id}"
+
+  defp moved_to(_here), do: nil
+
+  defp parent_json(%{parent: nil}, _seen), do: {nil, nil}
+
+  defp parent_json(%{parent: key, parent_domain: domain}, seen) do
+    case {seen, key} do
+      {%{^key => shown}, _key} -> shown
+      {_seen, {kind, slug}} when kind in [:thread, :worker] -> {slug, domain}
+      _chat -> {nil, nil}
+    end
+  end
 
   # An agent's stable key and its domain: a worker's agent takes its
   # worker's, the others their lookup's.

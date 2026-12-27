@@ -28,7 +28,7 @@ defmodule Ontic.Threads.Away do
   alias Ontic.Projects.{Lead, Project}
   alias Ontic.Runtime.{Inbox, Profiles}
   alias Ontic.Sessions.Session
-  alias Ontic.Threads.{Place, Thread}
+  alias Ontic.Threads.{Place, Starter, Thread}
 
   @files ~w(claude codex)a
   @harnesses ~w(claude codex antigravity grok)
@@ -144,6 +144,10 @@ defmodule Ontic.Threads.Away do
       "permission" => to_string(thread.permission),
       "domain" => to_string(Threads.domain(thread)),
       "leads" => leads(thread) != nil,
+      "started_by" => to_string(thread.started_by),
+      "starter_name" => if(from_seen?(thread), do: thread.starter_name),
+      "opener" => if(from_seen?(thread), do: Starter.opened_from(thread)),
+      "owner_last_wrote_at" => thread.owner_last_wrote_at,
       "session" =>
         session &&
           %{
@@ -157,6 +161,12 @@ defmodule Ontic.Threads.Away do
             "summary" => if(file == :none, do: summary(session))
           }
     }
+  end
+
+  # What a thread of the other domain is called stays here, and that it is there at all.
+  defp from_seen?(%{parent_thread_id: id} = thread) do
+    parent = id && Threads.get(id)
+    parent == nil or Threads.domain(parent) == Threads.domain(thread)
   end
 
   @doc "The file `session`'s harness keeps its conversation in, or `:none`."
@@ -278,7 +288,7 @@ defmodule Ontic.Threads.Away do
 
   defp make(id, pack, project, file, from) do
     Repo.transact(fn ->
-      with {:ok, thread} <- create(id, pack, project),
+      with {:ok, thread} <- create(id, pack, project, from),
            folder = Place.own_path(project, thread),
            {:ok, carried} <- carry(thread, pack["session"], file, from) do
         File.mkdir_p!(folder)
@@ -292,7 +302,7 @@ defmodule Ontic.Threads.Away do
   end
 
   # The model may be one this machine does not offer. Then the thread takes the default here.
-  defp create(id, pack, project) do
+  defp create(id, pack, project, from) do
     base = %{title: pack["title"], description: pack["description"], harness: harness(pack)}
 
     picks =
@@ -301,10 +311,23 @@ defmodule Ontic.Threads.Away do
           into: %{},
           do: {key, value}
 
-    opts = [by: :owner, account: pack["account"], bind: %{id: id}]
+    opts = [by: :owner, account: pack["account"], bind: Map.put(starter(pack, from), :id, id)]
 
     with {:error, _reason} <- create_in(project, Map.merge(base, picks), opts),
          do: create_in(project, Map.merge(base, Map.take(picks, [:permission])), opts)
+  end
+
+  # The conversation it was started from stays on `from`. An older Ontic sends none of it,
+  # and then the thread is the owner's.
+  defp starter(pack, from) do
+    by =
+      case pack["started_by"] do
+        "agent" -> Starter.agent(pack["starter_name"], pack["opener"], from)
+        "routine" -> %{started_by: :routine}
+        _owner -> %{}
+      end
+
+    Map.put(by, :owner_last_wrote_at, time(pack["owner_last_wrote_at"]))
   end
 
   defp create_in(nil, attrs, opts), do: Threads.create_standalone(attrs, opts)

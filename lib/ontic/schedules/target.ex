@@ -13,6 +13,8 @@ defmodule Ontic.Schedules.Target do
   alias Ontic.Schedules.Schedule
   alias Ontic.Threads.Thread
 
+  @bind %{started_by: :routine}
+
   @doc "The target of a routine with an agent. It makes the routine's own thread when there is none."
   @spec fetch(Schedule.t() | Routine.t()) :: {:ok, Ontic.Watches.target()} | {:error, term()}
   def fetch(%{delivery: :main_chat, agent_id: agent_id}), do: {:ok, {:agent, agent_id}}
@@ -39,10 +41,10 @@ defmodule Ontic.Schedules.Target do
   defp create(%Agent{id: id, project_id: project_id} = agent, title) do
     case project_id && Repo.get(Project, project_id) do
       %Project{lead_agent_id: ^id} = project ->
-        Threads.create(project, %{title: title}, by: :owner)
+        Threads.create(project, %{title: title}, by: :owner, bind: @bind)
 
       _other ->
-        Threads.create_standalone(%{title: title, agent: agent}, by: :owner)
+        Threads.create_standalone(%{title: title, agent: agent}, by: :owner, bind: @bind)
     end
   end
 end

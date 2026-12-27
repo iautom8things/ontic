@@ -75,7 +75,8 @@ defmodule Ontic.Runtime.Inbox do
         attachment_data(message[:attachments])
         |> watch_metadata(from)
         |> peer_metadata(from)
-        |> personal_metadata(private_name),
+        |> personal_metadata(private_name)
+        |> starter_metadata(message[:starter]),
       inserted_at: now,
       updated_at: now
     }
@@ -88,6 +89,9 @@ defmodule Ontic.Runtime.Inbox do
       {1, [row]} ->
         if scheduled_wake?(row.via),
           do: Impact.bind_session(row.via, row.message_id, session_id)
+
+        if by == :owner and message[:starter] == nil,
+          do: Threads.Starter.owner_wrote(session_id, now)
 
         :ok = Ontic.Agents.stir_session(session_id)
         {:ok, row}
@@ -158,6 +162,10 @@ defmodule Ontic.Runtime.Inbox do
   # Older releases replay text and sender_name verbatim after a rollback.
   defp personal_metadata(data, nil), do: data
   defp personal_metadata(data, name), do: Map.put(data, "personal_sender_name", name)
+
+  # The program that sent it over the owner's route, so nothing takes it for their words.
+  defp starter_metadata(data, nil), do: data
+  defp starter_metadata(data, name), do: Map.put(data, "starter", safe_name(name))
 
   @doc """
   Commits a watch's delivery before the harness can receive the prompt, under

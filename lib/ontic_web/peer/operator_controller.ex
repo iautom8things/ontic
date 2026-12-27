@@ -420,7 +420,9 @@ defmodule OnticWeb.Peer.OperatorController do
     result =
       Repo.transact(fn ->
         with [_ | _] <- domains,
-             {:ok, thread} <- create_thread(params["project"], domains, text(params["account"])),
+             {:ok, bind} <- starter(params, domains),
+             opts = [by: :owner, account: text(params["account"]), bind: bind],
+             {:ok, thread} <- create_thread(params["project"], domains, opts),
              true <- Ontic.Threads.domain(thread) in domains do
           {:ok, thread}
         else
@@ -459,14 +461,43 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  defp create_thread(nil, _domains, account),
-    do: Ontic.Threads.create_standalone(%{}, by: :owner, account: account)
+  # The owner's own New page on another machine calls this route too, and names no starter.
+  # Such a thread is theirs, whatever else the call says. A parent counts only for a thread
+  # an agent starts, and only one this machine may see.
+  defp starter(params, domains) do
+    case params["starter"] do
+      nil ->
+        {:ok, %{}}
 
-  defp create_thread(slug, domains, account) when is_binary(slug) do
+      name when is_binary(name) ->
+        if String.trim(name) == "",
+          do: {:ok, %{}},
+          else: {:ok, Ontic.Threads.Starter.agent(name, parent(params, domains))}
+
+      _other ->
+        {:error, :invalid}
+    end
+  end
+
+  defp parent(%{"parent_thread_id" => id}, domains) when is_binary(id) do
+    with {:ok, id} <- Ontic.UUID.cast_text(id),
+         %Ontic.Threads.Thread{} = thread <- Ontic.Threads.get(id),
+         true <- Ontic.Threads.domain(thread) in domains do
+      "thread:" <> id
+    else
+      _none -> nil
+    end
+  end
+
+  defp parent(_params, _domains), do: nil
+
+  defp create_thread(nil, _domains, opts), do: Ontic.Threads.create_standalone(%{}, opts)
+
+  defp create_thread(slug, domains, opts) when is_binary(slug) do
     case Ontic.Projects.get_by_slug(slug, as: :owner) do
       %Project{} = project ->
         if project.domain in domains,
-          do: Ontic.Threads.create(project, %{}, by: :owner, account: account),
+          do: Ontic.Threads.create(project, %{}, opts),
           else: {:error, :domain}
 
       nil ->
@@ -505,6 +536,8 @@ defmodule OnticWeb.Peer.OperatorController do
         |> put_resp_header("cache-control", "no-cache")
         |> put_resp_content_type("text/event-stream")
         |> send_chunked(200)
+
+      visited(thread)
 
       case chunk(conn, sse("page", page)) do
         {:ok, conn} ->
@@ -584,6 +617,7 @@ defmodule OnticWeb.Peer.OperatorController do
           end
 
         s = %{s | state: state, status: status}
+        if status in [:idle, :ended], do: visited(s.thread)
 
         with {:ok, conn, s} <- maybe_entries(conn, s, changed),
              {:ok, conn} <- chunk(conn, sse("status", status_json(s, nil))) do
@@ -671,6 +705,13 @@ defmodule OnticWeb.Peer.OperatorController do
         follow(conn, s)
     end
   end
+
+  # The owner reads the thread on another machine's page. Only this one keeps their visits,
+  # so without this it would stay unread (ontic.web.threads.req.remote_thread).
+  defp visited(%Thread{kind: :chat, agent: %{} = agent} = thread),
+    do: Ontic.Sessions.visit(agent, DateTime.utc_now(), Thread.thread_id(thread))
+
+  defp visited(_worker), do: 0
 
   defp side_chat(thread) do
     with %{id: id} <- SideChatLive.beside(thread),
@@ -830,8 +871,13 @@ defmodule OnticWeb.Peer.OperatorController do
 
       case {said, text(params["message_id"])} do
         {text, mid} when is_binary(text) and is_binary(mid) ->
-          case Delivery.send(thread, mid, text, files ++ picture(thread, params["picture"])) do
+          # A program that names itself is an agent, so its words are not the owner's.
+          starter = text(params["starter"])
+          files = files ++ picture(thread, params["picture"])
+
+          case Delivery.send(thread, mid, text, files, starter: starter) do
             {:ok, outcome, id} ->
+              if starter == nil, do: visited(thread)
               json(conn, %{"session_id" => id, "outcome" => to_string(outcome)})
 
             {:error, words} ->
