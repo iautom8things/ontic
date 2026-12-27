@@ -560,7 +560,7 @@ defmodule Ontic.Messages do
         "The entry for #{instance} in this machine's peers.json #{why}, so the message was not sent. Ask #{owner} to correct the entry, then send it again."
 
       nil ->
-        "This machine's connection to #{instance} is switched off, so the message was not sent. Ask #{owner} to switch it on under Machines, then send it again."
+        "This machine's connection to #{instance} is switched off, so the message was not sent. Ask #{owner} to switch it on in Settings, Instances, then send it again."
     end
   end
 

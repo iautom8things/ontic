@@ -189,6 +189,7 @@ defmodule Ontic.Fleet.LineTest do
     entry!(%{"enabled" => false})
     assert {:error, why} = Messages.send(ctx, "annex/env-pm", "Hello", "messages.send")
     assert why =~ "connection to annex is switched off"
+    assert why =~ "Ask Owner to switch it on in Settings, Instances, then send it again."
     assert {:error, _} = AgentRpc.peer("annex")
 
     connects!()

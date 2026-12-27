@@ -111,8 +111,11 @@ defmodule Ontic.Tools.RemoteWorkersTest do
 
     File.rm!(Ontic.Fleet.AgentRpc.key_path("annex", :work))
 
-    assert {:error, "This machine has no work agent key for annex yet."} =
+    assert {:error, "This machine has no work agent key for annex yet. " <> how} =
              Tool.call("workers.status", %{"instance" => "annex"}, ctx)
+
+    assert how =~ "Ask Owner to open annex in Settings, Instances, press Change this link"
+    assert how =~ "save the same key on annex in its link to homebox."
   end
 
   @tag spec: "ontic.tools.remote_workers"
