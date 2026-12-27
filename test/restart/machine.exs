@@ -7,7 +7,12 @@
 # stdin marks their login Work and prints MARKED. "again" boots as after an update and prints
 # "STATUS {...}" once every agent goes on or stopped. "work" uses nothing newer than what it
 # tests, so it also runs from the checkout of an older build.
+#
+# The stages "orders" and "collect" are in orders.exs beside this file.
 import Ecto.Query
+
+Code.require_file("orders.exs", __DIR__)
+alias Ontic.RestartOrders
 
 [dir, stage, port, agent_port] = System.argv()
 login = {:claude, "personal"}
@@ -68,8 +73,10 @@ put.(Oban,
   prefix: false,
   repo: Ontic.Repo,
   plugins: [],
-  queues: [default: 5]
+  queues: if(RestartOrders.stage?(stage), do: RestartOrders.queues(), else: [default: 5])
 )
+
+if RestartOrders.stage?(stage), do: RestartOrders.config(dir)
 
 for {endpoint, port} <- [{OnticWeb.Endpoint, port}, {OnticWeb.AgentEndpoint, agent_port}],
     do: merge.(endpoint, http: [ip: {127, 0, 0, 1}, port: String.to_integer(port)], server: true)
@@ -96,6 +103,7 @@ fn ->
 
   Ontic.Repo.put_dynamic_repo(repo)
   Ontic.Release.upgrade_sqlite(Ontic.Repo, log: false)
+  RestartOrders.pass_time(stage)
   Supervisor.stop(repo)
 end
 |> Task.async()
@@ -113,6 +121,8 @@ until = fn until, fun, n ->
     true -> Process.sleep(100) && until.(until, fun, n - 1)
   end
 end
+
+if RestartOrders.stage?(stage), do: RestartOrders.run(stage, dir)
 
 if stage == "work" do
   Ontic.ToolsHelpers.seed!()
