@@ -6,13 +6,18 @@ defmodule Ontic.Runtime.OwnWorkTest do
 
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
-  alias Ontic.Harness.{Claude, Codex}
+  alias Ontic.Harness.{Antigravity, Claude, Codex}
   alias Ontic.Runtime.Launch
   alias Ontic.Runtime.Session.Core
   alias OnticWeb.OwnWorkComponents
   alias OnticWeb.ThreadLive.Entries
 
   @moduletag :runtime
+
+  defmodule AskNobody do
+    def evaluate(_request, _ctx), do: :allow
+  end
+
   @fixtures Path.expand("../../fixtures", __DIR__)
   @start ~U[2026-12-27 12:14:14Z]
 
@@ -83,6 +88,33 @@ defmodule Ontic.Runtime.OwnWorkTest do
     |> Enum.drop(at + 1)
     |> Enum.filter(&(&1["dir"] == "in" and is_map_key(&1["msg"], "method") and &1["dt"] <= until))
     |> Enum.reduce(acc, &line(Codex, &1, &2))
+  end
+
+  # agy's recording from its prompt on. The prompt's answer carries the
+  # harness's own request id.
+  defp replay_agy(name, until \\ 1_000) do
+    records = recording("antigravity", name)
+    at = Enum.find_index(records, &match?(%{"msg" => %{"method" => "session/prompt"}}, &1))
+    %{"msg" => %{"id" => recorded, "params" => %{"sessionId" => acp_id}}} = Enum.at(records, at)
+
+    state = %{
+      harness(Antigravity, :antigravity)
+      | phase: :ready,
+        acp_id: acp_id,
+        gate: AskNobody,
+        pending: %{}
+    }
+
+    {acc, id} = prompt(Antigravity, acc(state))
+
+    records
+    |> Enum.drop(at + 1)
+    |> Enum.filter(&(&1["dir"] == "in" and &1["dt"] <= until))
+    |> Enum.map(fn
+      %{"msg" => %{"id" => ^recorded, "result" => _}} = record -> put_in(record["msg"]["id"], id)
+      record -> record
+    end)
+    |> Enum.reduce(acc, &line(Antigravity, &1, &2))
   end
 
   defp prompt(module, acc) do
@@ -383,6 +415,103 @@ defmodule Ontic.Runtime.OwnWorkTest do
       assert Entries.live(asleep.page).text == "Waiting 20s"
       done = replay_codex("sleep")
       assert [%{calls: [%{verb: "Waited 20s", status: :completed}]}] = Map.values(done.runs)
+    end
+  end
+
+  describe "Antigravity" do
+    @tag spec: "ontic.harness.antigravity.req.own_work"
+    test "a command is a background one once the agent goes on beside it" do
+      assert Entries.live_jobs(replay_agy("background", 10).page) == []
+
+      running = replay_agy("background", 20)
+      assert running.core.turn
+
+      assert [%{kind: :command, status: :running, name: "Run ticking loop in background"} = job] =
+               Entries.live_jobs(running.page)
+
+      assert job.command =~ "echo tick"
+
+      done = replay_agy("background")
+      assert Entries.live_jobs(done.page) == []
+      job = find(done, job.work_id)
+      assert %{status: :completed, duration_ms: ms} = job
+      assert ms > 25_000
+      assert {printed, _cut?} = Core.job_output(done.core, job.work_id)
+      assert printed =~ "tick 6"
+    end
+
+    @tag spec: "ontic.harness.antigravity.req.own_work"
+    test "a server goes on after its turn, and never reads stopped" do
+      done = replay_agy("server")
+      assert done.core.turn == nil
+      assert [%{kind: :command, status: :running} = job] = Entries.live_jobs(done.page)
+      assert Core.idle_hold?(done.core)
+      [run] = Map.values(done.runs)
+      assert [%{status: :running}] = run.calls
+
+      # It ends when its call does, whenever that is.
+      update = %{
+        "sessionUpdate" => "tool_call_update",
+        "toolCallId" => job.call_id,
+        "status" => "completed"
+      }
+
+      msg = %{
+        "jsonrpc" => "2.0",
+        "method" => "session/update",
+        "params" => %{"sessionId" => done.harness.acp_id, "update" => update}
+      }
+
+      ended = line(Antigravity, %{"msg" => msg, "dt" => 60}, done)
+      assert Entries.live_jobs(ended.page) == []
+      [run] = Map.values(ended.runs)
+      assert [%{status: :completed}] = run.calls
+    end
+
+    @tag spec: "ontic.harness.antigravity.req.own_work"
+    test "a timer says when it rings, and is done once it rang" do
+      set = replay_agy("timer", 10)
+      assert [%{kind: :timer, name: "Say: the timer rang"} = timer] = Entries.live_jobs(set.page)
+      assert DateTime.diff(timer.next_at, timer.started_at) == 30
+      rang = replay_agy("timer")
+      assert Entries.live_jobs(rang.page) == []
+      assert %{status: :completed} = find(rang, timer.work_id)
+    end
+
+    @tag spec: "ontic.harness.antigravity.req.own_work"
+    test "a workflow lists the agents it was seen to run, and says what is not told" do
+      running = replay_agy("workflow", 20)
+
+      assert [%{kind: :workflow, status: :running, workflow: %{agents: [one, two]}} = work] =
+               Entries.live_work(running.page)
+
+      assert %{name: "Agent 1", last_action: "echo b", tool_uses: 1} = one
+      assert %{name: "Agent 2", last_action: "sleep 6; echo a"} = two
+      assert show(work) =~ "does not tell Ontic this workflow"
+
+      done = replay_agy("workflow")
+      assert Entries.live_work(done.page) == []
+      work = find(done, work.work_id)
+      assert work.status == :completed
+      assert Enum.map(work.workflow.agents, & &1.status) == [:completed, :completed]
+      assert show(work) =~ "does not tell Ontic this workflow"
+    end
+
+    @tag spec: "ontic.harness.antigravity.req.own_work"
+    test "a swarm's workers are agents of the thread" do
+      running = replay_agy("swarm", 50)
+      names = for work <- Entries.live_work(running.page), do: {work.name, work.agent_type}
+
+      assert Enum.sort(names) ==
+               for(name <- ~w(monitor verifier writer-a writer-b), do: {name, "Swarm worker"})
+
+      # One that has already ended opens while its turn still runs.
+      assert %{name: "writer-a", status: :failed} = find(running, "call_14910172612683666226")
+
+      done = replay_agy("swarm")
+      assert Entries.live_work(done.page) == []
+      [run] = Map.values(done.runs)
+      assert Enum.frequencies_by(run.subagents, & &1.status) == %{completed: 4, failed: 2}
     end
   end
 end

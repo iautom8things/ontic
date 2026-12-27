@@ -436,7 +436,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   end
 
   @doc """
-  The item `id` names, still running or settled in one of `runs`, or an
+  The item `id` names, of the open turn, still running or settled in one of `runs`, or an
   agent of a workflow, which then carries that workflow's id as
   `workflow_id`. nil when the page holds none.
   """
@@ -444,6 +444,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   def find_work(state, runs, id) do
     items =
       live_items(state) ++
+        state.turn_work ++
         Enum.flat_map(Map.values(runs), &(Map.get(&1, :subagents, []) ++ Map.get(&1, :jobs, [])))
 
     Enum.find(items, &(&1.work_id == id)) ||
@@ -483,10 +484,10 @@ defmodule OnticWeb.ThreadLive.Entries do
     |> Map.update(:calls, [], &settle_calls(&1, [item]))
   end
 
-  # A call that went on as a background command has that command's state.
+  # A call that goes on by itself has the state of what it started.
   defp settle_calls(calls, jobs) do
     states =
-      for %{kind: :command, call_id: id} = job when id != nil <- jobs, into: %{}, do: {id, job}
+      for %{call_id: id} = job when id != nil <- jobs, into: %{}, do: {id, job}
 
     Enum.map(calls, fn call ->
       case states[call[:call_id]] do
@@ -1358,7 +1359,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   # pinned, its Evidence and its reply, at the turn's end. A turn that
   # said nothing and called nothing but plumbing leaves none.
   defp ended(%{run: run, reply: reply} = turn, at, stop) do
-    # A call that goes on as a background command did not stop.
+    # A call that goes on by itself did not stop.
     left = for %{status: :running, call_id: id} <- Map.get(turn, :jobs, []), do: id
 
     calls =
@@ -1840,7 +1841,8 @@ defmodule OnticWeb.ThreadLive.Entries do
           info[:duration_ms] ||
             (item.started_at && DateTime.diff(at, item.started_at, :millisecond))
 
-        workflow = item.workflow |> Workflow.merge(info[:workflow]) |> Workflow.close()
+        workflow =
+          item.workflow |> Workflow.merge(info[:workflow]) |> Workflow.close(info[:status])
 
         item =
           item
