@@ -1558,8 +1558,20 @@ defmodule OnticWeb.ThreadComponents do
 
   def fast_switch(assigns) do
     runs = current_runs(assigns.thread)
-    assigns = assign(assigns, runs: runs, tiers: thread_tiers(assigns.thread, runs))
 
+    assigns =
+      assign(assigns, tier: runs.service_tier, tiers: thread_tiers(assigns.thread, runs))
+
+    ~H"""
+    <.tier_switch id={@id} tiers={@tiers} tier={@tier} />
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :tiers, :list, required: true
+  attr :tier, :string, default: nil
+
+  defp tier_switch(assigns) do
     ~H"""
     <%= case @tiers do %>
       <% [] -> %>
@@ -1572,10 +1584,10 @@ defmodule OnticWeb.ThreadComponents do
           type="button"
           intent={:secondary}
           size="xs"
-          pressed={@runs.service_tier == tier.id}
+          pressed={@tier == tier.id}
           phx-click={
             JS.push("pick_tier",
-              value: %{tier: if(@runs.service_tier == tier.id, do: "", else: tier.id)}
+              value: %{tier: if(@tier == tier.id, do: "", else: tier.id)}
             )
           }
           class="shrink-0 gap-1"
@@ -1586,17 +1598,17 @@ defmodule OnticWeb.ThreadComponents do
       <% tiers -> %>
         <.menu id={@id} label="Speed" up class="shrink-0">
           <:trigger
-            label={"Speed #{tier_name(tiers, @runs.service_tier)}. Change speed"}
+            label={"Speed #{tier_name(tiers, @tier)}. Change speed"}
             class={switch_trigger()}
             chevron="hero-chevron-down-micro"
           >
             <.icon name="hero-bolt-micro" class="size-3.5 shrink-0 text-icon" />
-            <span class="max-desk:hidden">{tier_name(tiers, @runs.service_tier)}</span>
+            <span class="max-desk:hidden">{tier_name(tiers, @tier)}</span>
           </:trigger>
           <:item
             :for={tier <- [%{id: nil, name: "Default"} | tiers]}
             value={tier.id || "default"}
-            checked={tier.id == @runs.service_tier}
+            checked={tier.id == @tier}
             on_pick={JS.push("pick_tier", value: %{tier: tier.id || ""})}
           >
             {tier.name}
@@ -1701,6 +1713,8 @@ defmodule OnticWeb.ThreadComponents do
       "label" => model_words(runs),
       "models" => models,
       "others" => profiles ++ others,
+      "tier" => runs.service_tier,
+      "tiers" => for(t <- thread_tiers(thread, runs), do: %{"id" => t.id, "name" => t.name}),
       "effort" => runs.effort && to_string(runs.effort),
       "efforts" => Models.efforts(runs.harness, runs.profile, runs.model),
       "default_effort" => Models.default_effort(runs.harness, runs.profile, runs.model)
@@ -1812,6 +1826,50 @@ defmodule OnticWeb.ThreadComponents do
         <.effort_glyph level={level || @switch.default_effort} class="size-3.5 text-icon" />
         {Models.effort_label(level, @switch.default_effort)}
       </:item>
+    </.menu>
+    <.tier_switch id="composer-fast" tiers={@switch.tiers} tier={@switch.tier} />
+    """
+  end
+
+  @doc """
+  Session info's login picker for a thread of a linked machine: `harness_picker/1` drawn
+  from the rows that machine sent (`switch_json/3`). A pick runs the thread there on that
+  login's model.
+  """
+  attr :runs, :map, required: true
+  attr :name, :string, required: true
+  attr :switch, :map, required: true
+
+  def remote_harness_picker(assigns) do
+    ~H"""
+    <.menu
+      :if={@switch.others != []}
+      id="harness-select-phone"
+      label={"Run #{@name} on"}
+      title
+      up
+      class="desk:mr-auto"
+    >
+      <:trigger
+        label={"Runs on #{Thread.pair_label(@runs.harness, @runs.profile)}. Switch harness"}
+        class="flex h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md border border-line-strong bg-raised pr-2 pl-3 text-meta shadow-xs transition-colors duration-(--o-dur-fast) hover:bg-hover aria-expanded:bg-hover max-desk:h-(--o-hit)"
+      >
+        <.pair harness={@runs.harness} profile={@runs.profile} domain={@runs[:domain] || :work} />
+      </:trigger>
+      <:item value="current" checked on_pick={%JS{}}>
+        <.pair harness={@runs.harness} profile={@runs.profile} domain={@runs[:domain] || :work} />
+      </:item>
+      <:item
+        :for={other <- @switch.others}
+        value={other.value}
+        checked={false}
+        on_pick={JS.push("pick_model", value: %{pick: other.value})}
+      >
+        <.harness_mark :if={other.harness} harness={other.harness} />
+        <span class="whitespace-nowrap">{other.label}</span>
+        <span :if={other.note} class="min-w-0 truncate text-graphite">{other.note}</span>
+      </:item>
+      <:note>Switching ends the live session.</:note>
     </.menu>
     """
   end
@@ -2060,7 +2118,7 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc """
   Session info's Folder row: the whole path, which wraps after its slashes,
-  Copy, and an Open in editor picker on local threads.
+  Copy, and an Open in editor picker. On a linked thread Open says why it cannot.
   """
   attr :path, :string, required: true
   attr :open_in_editor, :boolean, default: true
@@ -2086,6 +2144,17 @@ defmodule OnticWeb.ThreadComponents do
         >
           <.icon name="hero-document-duplicate-micro" class="size-3.5" />
           <span data-copy-label>Copy</span>
+        </.button>
+        <.button
+          :if={!@open_in_editor}
+          id="session-info-folder-open"
+          intent={:tertiary}
+          size="xs"
+          type="button"
+          phx-click="elsewhere"
+          phx-value-what="folder"
+        >
+          <.icon name="hero-arrow-top-right-on-square-micro" class="size-3.5" /> Open
         </.button>
         <.menu
           :if={@open_in_editor && @editors != []}

@@ -645,6 +645,45 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     Task.shutdown(stream, :brutal_kill)
   end
 
+  @tag spec: "ontic.web.threads.req.linked_info"
+  test "a linked machine gets a fresh session, moves a thread and picks its speed", %{s: s} do
+    grant!([:personal, :work])
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    fresh = "/peer/v1/operator/threads/env-pm/act/fresh"
+    assert call("operator-key", :post, fresh) |> json_response(200) == %{"outcome" => "fresh"}
+    await_status(id, :ended)
+    assert call("operator-key", :post, fresh) |> json_response(200) == %{"outcome" => "idle"}
+
+    {:ok, thread} = Ontic.Threads.create_standalone(%{title: "Fix the tunnel"})
+    url = "/peer/v1/operator/threads/#{thread.id}"
+    act = &(call("operator-key", :post, "#{url}/act/#{&1}", &2) |> json_response(&3))
+
+    assert %{"projects" => projects, "current" => nil} = act.("projects", %{}, 200)
+    assert %{"name" => name} = Enum.find(projects, &(&1["id"] == s.triage.id))
+    assert name == s.triage.name
+    assert %{"record" => _} = act.("attach_project", %{"id" => s.triage.id}, 200)
+    assert Repo.reload!(thread).project_id == s.triage.id
+    assert %{"error" => _} = act.("attach_project", %{"id" => Ecto.UUID.generate()}, 422)
+    assert %{"record" => _} = act.("attach_project", %{"id" => ""}, 200)
+    assert Repo.reload!(thread).project_id == nil
+
+    # A project of a domain that machine may not see is neither listed nor taken.
+    grant!([Ontic.Threads.domain(thread)])
+
+    hidden =
+      Enum.find(Ontic.Projects.list(as: :owner), &(&1.domain != Ontic.Threads.domain(thread)))
+
+    assert %{"projects" => projects} = act.("projects", %{}, 200)
+    refute Enum.any?(projects, &(&1["id"] == hidden.id))
+    assert %{"error" => _} = act.("attach_project", %{"id" => hidden.id}, 422)
+
+    # Only a tier the model offers.
+    assert call("operator-key", :post, url <> "/switch", %{"tier" => "warp"}).status == 422
+    assert call("operator-key", :post, url <> "/switch", %{"tier" => ""}).status == 200
+  end
+
   @tag spec: "ontic.web.threads.req.thread_acts"
   test "a turn that hit its limit reads on the linked page, with the logins it may see and Retry" do
     grant!([:personal, :work])

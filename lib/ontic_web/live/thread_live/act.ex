@@ -156,6 +156,56 @@ defmodule OnticWeb.ThreadLive.Act do
     {:ok, %{"outcome" => "closed"}}
   end
 
+  # Session info's Fresh session (keep memory).
+  def run(thread, "fresh", _params, _domains) do
+    session = OnticWeb.ThreadLive.Remote.session(thread, live(thread))
+
+    with %{status: status, id: id} when status != :ended <- session,
+         {:ok, _rotated} <- Runtime.rotate_session(id, trigger: :rotate) do
+      {:ok, %{"outcome" => "fresh"}}
+    else
+      _none -> {:ok, %{"outcome" => "idle"}}
+    end
+  end
+
+  # Reads again which models the thread's login offers.
+  def run(%Thread{kind: :chat, version: %{}} = thread, "refresh_models", _params, _domains) do
+    %{harness: harness, profile: profile} = OnticWeb.ThreadComponents.current_runs(thread)
+    Ontic.Harness.Models.Catalog.refresh(harness, profile)
+    {:ok, %{"on" => Thread.pair_label(harness, profile)}}
+  end
+
+  # The projects the thread can move to: those a linked machine may start a thread in.
+  def run(%Thread{record: %Record{} = record} = thread, "projects", _params, domains) do
+    projects =
+      for project <- Ontic.Projects.list(as: :owner),
+          offered?(thread, project.domain, domains),
+          do: %{"id" => project.id, "name" => project.name, "domain" => project.domain}
+
+    {:ok, %{"projects" => projects, "current" => record.project_id}}
+  end
+
+  def run(%Thread{record: %Record{} = record} = thread, "attach_project", %{"id" => id}, domains)
+      when is_binary(id) do
+    project = Enum.find(Ontic.Projects.list(as: :owner), &(&1.id == id))
+
+    if id == "" or (project && offered?(thread, project.domain, domains)) do
+      case Threads.attach_project(record, project && project.id) do
+        {:ok, moved} ->
+          Shell.moved(moved)
+          {:ok, moved}
+
+        {:error, {:refused, text}} ->
+          {:error, text}
+
+        {:error, _reason} ->
+          {:error, "Ontic could not move this thread. Try again."}
+      end
+    else
+      {:error, "That project does not take this thread from here."}
+    end
+  end
+
   def run(%Thread{record: %Record{id: id}}, name, params, _domains) do
     # The page may hold an older copy than the one another page saved.
     case Threads.get(id) do

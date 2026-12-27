@@ -115,6 +115,9 @@ decisions:
 - id: ontic.web.threads.req.linked_find
   priority: must
   statement: "A linked machine's thread has Find in this thread (req.thread_find) in the same places: More, Cmd+F and Ctrl+F, and Session info on the phone. The act find runs the same search on the thread's machine and answers only the ids of the entries that hold the words, newest first, and whether there are more; the page reads the messages themselves as it always did. A match the page has drawn is shown at once. For an older one it reads pages of 200 entries, at most 60, until the entry is there. While that machine is offline or runs an older Ontic, one line says so."
+- id: ontic.web.threads.req.linked_info
+  priority: must
+  statement: "Session info of a linked machine's thread has the controls of a thread of this machine, by the same names and in the same order: Open session (the session's page of that machine), the Project picker, the Group picker, the login picker, Refresh models, Fresh session (keep memory), Archive thread, and End and stop watches. Fresh session (act fresh), Refresh models (refresh_models) and the Project picker (projects, attach_project) run on the thread's machine; the picker lists and takes only projects of domains the calling machine may see. The Group picker keeps the thread in a group of this machine. The login picker offers what the quick switches got from that machine, and the composer has Fast where the thread's model offers it there. The session's usage, MCP servers, skills and active watches are not read over the link, and one line says they show on that machine. Open on the folder says that an editor here cannot open it. A machine on an older Ontic shows no Project picker and no Fast."
 - id: ontic.web.threads.req.remote_activity
   priority: must
   statement: "Activity on another machine's thread opens the drawer a thread of this machine has (ThreadComponents.evidence_drawer/1, read through OnticWeb.ThreadLive.RemoteActivity). #inspector-toggle in the header opens the running turn, else the newest one that used a tool, at ?evidence=latest, and each finished turn's evidence line opens its own at ?evidence=<run>. A call opens its detail inside the drawer at ?call=. GET /peer/v1/operator/threads/:slug/activity (run, optional) answers one turn: its calls' words, its subagents and its sources, never what a call was asked or answered. GET .../calls/:id answers one call with both, its output cut at 256 KB. A running turn reads again at most once a second. The drawer has the tabs Activity and Usage; A machine outside the thread's domain gets 403 on both. Ledger, Context, a subagent's transcript and a source file's excerpt stay on the machine that runs the thread. The page's thread names what that machine takes and answers (takes), and a machine on an older Ontic shows no button."
@@ -1544,6 +1547,7 @@ decisions:
     - ontic.web.threads.req.thread_acts
     - ontic.web.threads.req.linked_commands
     - ontic.web.threads.req.linked_find
+    - ontic.web.threads.req.linked_info
     - ontic.web.threads.req.remote_activity
     - ontic.web.threads.req.remote_files
     - ontic.web.threads.req.remote_thread_usage
