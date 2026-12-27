@@ -72,10 +72,30 @@ defmodule Ontic.Fleet.AgentRpc do
           session_id: String.t()
         }) :: {:ok, map()} | {:cross_domain, domain()} | {:error, String.t()}
   def request(peer, domain, method, path, params, from) do
-    with {:ok, response} <- call(peer, domain, method, path, params, from) do
-      answer(response, peer.name, domain)
-    end
+    with {:unsure, why} <- ask(peer, domain, method, path, params, from), do: {:error, why}
   end
+
+  @doc """
+  `request/6` for a call that must not run twice. It answers `{:unsure, why}`
+  when the request may have reached the peer and no answer came back.
+  """
+  @spec ask(map(), domain(), :get | :post, String.t(), map(), %{
+          agent: String.t(),
+          session_id: String.t()
+        }) ::
+          {:ok, map()}
+          | {:cross_domain, domain()}
+          | {:error, String.t()}
+          | {:unsure, String.t()}
+  def ask(peer, domain, method, path, params, from) do
+    with {:ok, response} <- call(peer, domain, method, path, params, from),
+         {:error, why} <- answer(response, peer.name, domain),
+         do: {if(unsure?(response), do: :unsure, else: :error), why}
+  end
+
+  # The peer may have done the work before it failed or the link dropped.
+  defp unsure?({:ok, %Req.Response{status: status}}), do: status >= 500 or status in 200..299
+  defp unsure?(response), do: not connect_refused?(response)
 
   @doc """
   Hands one message to an agent on `peer` (ontic.tools.remote_messages):
@@ -105,6 +125,8 @@ defmodule Ontic.Fleet.AgentRpc do
         other ->
           answer(other, peer.name, domain)
       end
+    else
+      {_error_or_unsure, why} -> {:error, why}
     end
   end
 
@@ -249,12 +271,12 @@ defmodule Ontic.Fleet.AgentRpc do
         result
 
       {:DOWN, ^mon, :process, ^runner, reason} ->
-        {:error, "Ontic could not reach #{peer.name}: #{inspect(reason)}"}
+        {:unsure, "Ontic could not reach #{peer.name}: #{inspect(reason)}"}
     after
       timeout ->
         Process.demonitor(mon, [:flush])
         Process.exit(runner, :kill)
-        {:error, "Ontic timed out reaching #{peer.name}."}
+        {:unsure, "Ontic timed out reaching #{peer.name}."}
     end
   end
 

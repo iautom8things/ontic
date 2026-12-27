@@ -14,9 +14,12 @@ defmodule OnticWeb.Peer.AgentController do
       `name`), as `workers.start` takes them. `account` is the key of the
       account the caller runs on (`Ontic.Logins.key/1`), whose login here
       the worker takes when the call names no `profile`. A work key reads no
-      personal board or repo (`Ontic.Bw.scope/1`).
+      personal board or repo (`Ontic.Bw.scope/1`). `start_id` is the caller's own id
+      for this start: the same one again answers its worker in any state and starts
+      nothing (ontic.workers.start_once), and `start` says whether that run is current.
     * `GET /peer/v1/agent/workers/status` - every worker, or `ticket_ref`'s;
-      a work key sees work workers only.
+      a work key sees work workers only. With `start_id` it answers what became of
+      that start: `start` is current, replaced or unknown.
     * `POST /peer/v1/agent/workers/stop` - a worker the key can see.
     * `POST /peer/v1/agent/workers/message` - a running worker in the
       key's own domain. A personal worker needs an approval ID. Without
@@ -62,6 +65,7 @@ defmodule OnticWeb.Peer.AgentController do
     caller = Workers.remote_caller(actor(conn))
 
     run = for key <- @run, do: {String.to_existing_atom(key), text(params[key])}
+    run = [{:start_id, start_id(params)} | run]
 
     case {params["mode"], text(params["ticket_ref"]), text(params["prompt"])} do
       {mode, ref, nil} when mode in [nil, "ticket"] and is_binary(ref) ->
@@ -76,6 +80,24 @@ defmodule OnticWeb.Peer.AgentController do
     end
   end
 
+  def status(conn, %{"start_id" => _} = params) do
+    id = start_id(params)
+    opts = [work_only: domain(conn) == :work]
+
+    case id && Workers.start_status(id, DateTime.utc_now(), opts) do
+      {start, worker, run} ->
+        json(conn, %{start_id: id, start: start, start_ids: run, workers: [busy(worker)]})
+
+      :hidden ->
+        conn
+        |> put_status(:conflict)
+        |> json(%{error: "That worker is in the personal domain.", domain: :personal})
+
+      nil ->
+        json(conn, %{start_id: id, start: "unknown", workers: []})
+    end
+  end
+
   def status(conn, params) do
     workers =
       Workers.status(text(params["ticket_ref"]), DateTime.utc_now(),
@@ -84,6 +106,13 @@ defmodule OnticWeb.Peer.AgentController do
       )
 
     json(conn, %{workers: Enum.map(workers, &busy/1)})
+  end
+
+  defp start_id(params) do
+    case Ontic.UUID.cast_text(params["start_id"]) do
+      {:ok, id} -> id
+      _none -> nil
+    end
   end
 
   # A caller reads idle as the end, so a worker that waits for what it started runs.

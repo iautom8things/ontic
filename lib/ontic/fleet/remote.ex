@@ -208,6 +208,15 @@ defmodule Ontic.Fleet.Remote do
   def pictures?(%{snapshot: %{"capabilities" => %{"thread_pictures" => true}}}), do: true
   def pictures?(_peer), do: false
 
+  @doc """
+  Whether the peer keeps the id of a start, so the same one twice runs once. Nil
+  while this machine has not heard from it.
+  """
+  @spec start_ids?(map() | nil) :: boolean() | nil
+  def start_ids?(%{snapshot: %{"capabilities" => %{"start_ids" => true}}}), do: true
+  def start_ids?(%{snapshot: %{}}), do: false
+  def start_ids?(_peer), do: nil
+
   defp home_actions?(%{snapshot: %{"capabilities" => %{"home_actions" => true}}}), do: true
   defp home_actions?(_peer), do: false
 
