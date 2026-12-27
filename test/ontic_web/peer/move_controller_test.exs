@@ -147,6 +147,18 @@ defmodule OnticWeb.Peer.MoveControllerTest do
     assert %{"error" => "There is no project gone here any more."} =
              move |> arrive(Map.put(body, "project", "gone")) |> json_response(422)
 
+    # A refused move leaves no conversation behind, and an old one goes with the next.
+    [refused, old] = for id <- [move, ThreadAway.id()], do: Ontic.Threads.Away.arriving(id)
+    keep(move, "words")
+    assert File.exists?(refused)
+    assert arrive(move, Map.merge(body, %{"project" => "gone", "file" => true})).status == 422
+    refute File.exists?(refused)
+    File.write!(old, "words")
+    File.touch!(old, System.os_time(:second) - 25 * 60 * 60)
+    keep(move, "words")
+    assert File.exists?(refused)
+    refute File.exists?(old)
+
     assert arrive("no-id", Map.put(body, "project", nil)).status == 422
     assert Threads.get(move) == nil
   end

@@ -33,6 +33,9 @@ defmodule Ontic.Threads.Away do
   @files ~w(claude codex)a
   @harnesses ~w(claude codex antigravity grok)
   @cancelled {:error, "This move was taken back."}
+  # Longer than one attempt of `Ontic.Jobs.ThreadAway` and the wait for the next.
+  @attempt_s 20 * 60
+  @arriving_s 24 * 60 * 60
 
   ## The machine the thread leaves
 
@@ -65,10 +68,30 @@ defmodule Ontic.Threads.Away do
   def moving?(%Thread{away: %{"state" => state}}), do: state in ~w(waiting moving)
   def moving?(_thread), do: false
 
-  @doc "Takes a move back that still waits, or puts away the line of one that failed."
+  @doc """
+  Whether a move is on its way and no attempt has touched it for longer than one can take:
+  its job ended without reaching this machine, or was stopped.
+  """
+  @spec stuck?(map()) :: boolean()
+  def stuck?(%{"state" => "moving"} = away) do
+    case time(away["at"]) do
+      nil -> true
+      at -> DateTime.diff(DateTime.utc_now(), at) > @attempt_s
+    end
+  end
+
+  def stuck?(_away), do: false
+
+  @doc """
+  Takes a move back that still waits or is stuck, or puts away the line of one that failed.
+  A stuck one keeps its id, so if it arrives after all, `gone/3` still links it.
+  """
   @spec stay(Thread.t()) :: {:ok, Thread.t()} | {:error, String.t()}
-  def stay(%Thread{away: %{"state" => "moving", "instance" => instance}}),
-    do: {:error, "It is on its way to #{instance} already."}
+  def stay(%Thread{away: %{"state" => "moving", "instance" => instance} = away} = thread) do
+    if stuck?(away),
+      do: put(thread, %{away | "state" => "back"}),
+      else: {:error, "It is on its way to #{instance} already."}
+  end
 
   def stay(%Thread{away: %{"state" => state}} = thread) when state in ~w(waiting failed),
     do: put(thread, nil)
@@ -86,7 +109,9 @@ defmodule Ontic.Threads.Away do
     if busy?(thread) do
       {:ok, %{"busy" => true}}
     else
-      {:ok, thread} = put(thread, %{thread.away | "state" => "moving"})
+      {:ok, thread} =
+        put(thread, Map.merge(thread.away, %{"state" => "moving", "at" => DateTime.utc_now()}))
+
       if id = live(thread), do: Runtime.switch_after_turn(id)
       {:ok, packed(thread, Place.last(thread))}
     end
@@ -167,8 +192,9 @@ defmodule Ontic.Threads.Away do
 
   @doc "Keeps `thread` where it is and says why it did not move."
   @spec failed(Thread.t(), String.t(), String.t()) :: {:ok, Thread.t()} | {:error, String.t()}
-  def failed(%Thread{away: %{"move" => move}} = thread, move, words),
-    do: put(thread, Map.merge(thread.away, %{"state" => "failed", "words" => words}))
+  def failed(%Thread{away: %{"move" => move, "state" => state}} = thread, move, words)
+      when state in ~w(waiting moving),
+      do: put(thread, Map.merge(thread.away, %{"state" => "failed", "words" => words}))
 
   def failed(_thread, _move, _words), do: @cancelled
 
@@ -205,6 +231,28 @@ defmodule Ontic.Threads.Away do
   def watches(%Thread{id: id}), do: length(Watches.list(target: {:thread, id}))
 
   ## The machine it goes on on
+
+  @doc """
+  Where the conversation of move `id` waits for its thread. Beside the state, so the last
+  rename never crosses a disk.
+  """
+  @spec arriving(String.t()) :: Path.t()
+  def arriving(id), do: Path.join(arriving_dir(), id)
+
+  defp arriving_dir, do: Path.join(Paths.state_dir(), "arriving")
+
+  @doc "Deletes the conversations of moves that ended before their thread was made."
+  @spec sweep_arriving() :: :ok
+  def sweep_arriving do
+    old = System.os_time(:second) - @arriving_s
+
+    for path <- Path.wildcard(arriving("*")),
+        {:ok, %{mtime: mtime}} <- [File.stat(path, time: :posix)],
+        mtime < old,
+        do: File.rm(path)
+
+    :ok
+  end
 
   @doc """
   Makes the thread of move `move` here from what `pack/2` answered on `from`, in `project` or

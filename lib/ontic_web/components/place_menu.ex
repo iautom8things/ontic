@@ -78,16 +78,16 @@ defmodule OnticWeb.PlaceMenu do
       >
         Open it there
       </.link>
-      <span :if={elem(@line, 0) in [:after_turn, :leaves, :failed_away]} class="flex gap-2">
+      <span :if={elem(@line, 0) in [:after_turn, :leaves, :stuck, :failed_away]} class="flex gap-2">
         <.button
-          :if={elem(@line, 0) in [:leaves, :failed_away]}
+          :if={elem(@line, 0) in [:leaves, :stuck, :failed_away]}
           id="place-stay"
           type="button"
           size="sm"
           intent={:tertiary}
           phx-click="place_stay"
         >
-          {if elem(@line, 0) == :leaves, do: "Stay here", else: "Dismiss"}
+          {if elem(@line, 0) == :failed_away, do: "Dismiss", else: "Stay here"}
         </.button>
         <.button
           :if={elem(@line, 0) == :after_turn or (elem(@line, 0) == :leaves and @running)}
@@ -111,8 +111,11 @@ defmodule OnticWeb.PlaceMenu do
   def line(%{away: %{"state" => "waiting"} = away}, _session, _project, running),
     do: {:leaves, "Moves to #{there(away)}#{if running, do: " after this turn"}."}
 
-  def line(%{away: %{"state" => "moving"} = away}, _session, _project, _running),
-    do: {:leaving, "Moving to #{there(away)}."}
+  def line(%{away: %{"state" => "moving"} = away}, _session, _project, _running) do
+    if Away.stuck?(away),
+      do: {:stuck, "The move to #{there(away)} stopped. The thread is still here."},
+      else: {:leaving, "Moving to #{there(away)}."}
+  end
 
   def line(%{away: %{"state" => "failed"} = away}, _session, _project, _running),
     do:
