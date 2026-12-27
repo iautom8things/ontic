@@ -1002,6 +1002,21 @@ defmodule OnticWeb.Live.Shell do
     {:halt, clear_flash(socket, :info)}
   end
 
+  # Undo of Mark replies read. What stands on another machine goes over the link.
+  defp handle_event("shell_replies_unread", %{"rows" => rows}, socket) do
+    page = self()
+
+    with {:ok, rows} when is_list(rows) <- Jason.decode(rows) do
+      {:ok, _task} =
+        Task.start(fn ->
+          for words <- OnticWeb.RailTriage.unmark_replies(rows),
+              do: send(page, {:shell_flash, :error, words})
+        end)
+    end
+
+    {:halt, clear_flash(socket, :info)}
+  end
+
   # A menu's Copy wrote the clipboard in the browser; this says so.
   defp handle_event("shell_copied", %{"what" => what}, socket) when is_map_key(@copied, what),
     do: {:halt, put_flash(socket, :info, Map.fetch!(@copied, what))}
@@ -1123,6 +1138,11 @@ defmodule OnticWeb.Live.Shell do
     value = Map.merge(values, %{act: act, instance: instance, slug: slug})
     %{text: text, undo: "shell_linked_undo", undo_value: value}
   end
+
+  @doc "The toast of Mark replies read. `rows` say which replies, and the visit each has now."
+  @spec replies_undo_flash(String.t(), [map()]) :: map()
+  def replies_undo_flash(text, rows),
+    do: %{text: text, undo: "shell_replies_unread", undo_value: %{rows: Jason.encode!(rows)}}
 
   defp undo_problem({:error, {:refused, words}}, _instance), do: words
 

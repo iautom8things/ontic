@@ -11,8 +11,9 @@ defmodule OnticWeb.ThreadLive.Act do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Agents, Domains, Ontology, Repo, Runtime, Threads}
-  alias Ontic.Agents.Agent
+  alias Ontic.{Agents, Domains, Ontology, Repo, Runtime, Sessions, Threads}
+  alias Ontic.Agents.{Agent, Presence}
+  alias Ontic.Context.Since
   alias Ontic.Ledger.Change
   alias Ontic.Runtime.Inbox
   alias Ontic.Threads.Thread, as: Record
@@ -39,6 +40,24 @@ defmodule OnticWeb.ThreadLive.Act do
   def run(thread, name, params, domains \\ :all)
 
   def run(nil, _name, _params, _domains), do: {:error, "This thread is gone."}
+
+  # Mark replies read, and its Undo (ontic.web.shell.req.mark_replies).
+  def run(%Thread{kind: :chat, agent: %Agent{} = agent} = thread, "read", %{"at" => at}, _domains) do
+    case time(at) do
+      %DateTime{} = at -> {:ok, %{"seen" => read(agent, Thread.thread_id(thread), at)}}
+      nil -> {:error, "Ontic could not read that time."}
+    end
+  end
+
+  def run(
+        %Thread{kind: :chat, agent: %Agent{} = agent} = thread,
+        "unread",
+        %{"seen" => seen},
+        _domains
+      ) do
+    if seen = time(seen), do: unread(agent, Thread.thread_id(thread), seen)
+    {:ok, %{"outcome" => "unread"}}
+  end
 
   # Stop and send, on one waiting message or on the oldest.
   def run(thread, "send_now", params, _domains) do
@@ -244,6 +263,45 @@ defmodule OnticWeb.ThreadLive.Act do
   def run(%Thread{record: nil}, name, _params, _domains) do
     if name in @record_acts, do: {:error, "This thread cannot do that."}, else: :unknown
   end
+
+  @doc """
+  Reads the reply of `agent`'s thread that ended at `at`: a later one stays unread, and a
+  later visit stays. Answers the visit that stands then, which `unread/3` takes, or nil
+  when there was nothing left to read.
+  """
+  @spec read(Agent.t(), String.t() | nil, DateTime.t()) :: DateTime.t() | nil
+  def read(%Agent{} = agent, thread_id, %DateTime{} = at) do
+    if Sessions.visit(agent, at, thread_id) == 1 do
+      changed(agent, thread_id)
+      Since.last_visit(agent, thread_id)
+    end
+  end
+
+  @doc "Takes `read/3` back, unless the owner looked at the thread since."
+  @spec unread(Agent.t(), String.t() | nil, DateTime.t()) :: :ok
+  def unread(%Agent{} = agent, thread_id, %DateTime{} = seen) do
+    with %DateTime{} = visit <- Since.last_visit(agent, thread_id),
+         :eq <- DateTime.compare(visit, seen) do
+      Sessions.mark_unread(agent, thread_id)
+      changed(agent, thread_id)
+    end
+
+    :ok
+  end
+
+  defp changed(agent, thread_id) do
+    key = if thread_id, do: {:thread, thread_id}, else: {:chat, agent.id}
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:thread_changed, key})
+  end
+
+  defp time(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, at, _offset} -> at
+      _other -> nil
+    end
+  end
+
+  defp time(_none), do: nil
 
   @doc "Saves `text` as a decision of the thread's project, with where it was said."
   @spec decide(Thread.t(), String.t(), map()) :: {:ok, map()} | {:error, String.t()}
