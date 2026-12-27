@@ -814,6 +814,29 @@ defmodule Ontic.Workers do
 
   def remote(_actor), do: nil
 
+  @doc """
+  Whether the machine `peer` may hear what became of the start `id` by having made
+  it: no worker here has it, or its agent started that worker's present run. Another
+  machine can have started the ticket again since.
+  """
+  @spec own_start?(String.t(), String.t()) :: boolean()
+  def own_start?(id, peer) do
+    with {:ok, id} <- Ontic.UUID.cast_text(id),
+         %Worker{} = worker <- started_by_id(id) do
+      own_run?(worker, peer)
+    else
+      _no_worker_has_it -> true
+    end
+  end
+
+  defp own_run?(%Worker{started_by_remote: %{"peer" => peer}}, peer), do: true
+  defp own_run?(_worker, _peer), do: false
+
+  @doc "Whether an agent on the machine `peer` started the worker of `ticket_ref`."
+  @spec started_from?(String.t() | nil, String.t()) :: boolean()
+  def started_from?(ticket_ref, peer),
+    do: is_binary(ticket_ref) and own_run?(get(ticket_ref), peer)
+
   defp starter_fields(caller, domain) do
     case starter_mark(caller, domain) do
       %{shape: _, hue: _} = pick -> Icon.to_fields(pick)

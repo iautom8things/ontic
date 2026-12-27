@@ -43,7 +43,7 @@ defmodule Ontic.Workers.Admission do
   def allowed({:remote_agent, peer, _agent, _session, _domain}, place) do
     cond do
       not Instances.may_start_here?(peer) ->
-        {:error, "#{Instances.name()} does not let #{peer} start work there."}
+        {:error, Instances.refusal(peer, :start)}
 
       place != nil and not Instances.spillover_here?(peer) ->
         {:error, "#{Instances.name()} takes no work from #{peer} by itself."}

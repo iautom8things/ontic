@@ -790,6 +790,99 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     assert {:ok, _} = Messages.receive_remote(remote(%{to: "live", domain: :personal}))
   end
 
+  describe "with writing allowed and starting not" do
+    setup %{seeded: s} do
+      peers!(["work"], %{"may_call_here" => false, "may_write_here" => true})
+
+      worker! = fn status, starter ->
+        ref = "adhoc-" <> Ecto.UUID.generate()
+        worktree = Ontic.TestTmp.board!(Path.join(Ontic.TestTmp.physical_dir!("woken"), ref))
+
+        session =
+          ToolsHelpers.session!(s.pm,
+            kind: :worker,
+            ticket_ref: ref,
+            project_id: s.pm.project_id,
+            status: status,
+            end_reason: if(status == :ended, do: :finished),
+            domain: :work,
+            worktree: worktree,
+            turn: 0,
+            harness_session_id: "previous",
+            pointer: %{"id" => "previous"}
+          )
+
+        Ontic.WorkersHelpers.insert_worker!(%{
+          ticket_ref: ref,
+          session_id: session.id,
+          project_id: s.pm.project_id,
+          status: :started,
+          mode: :prompt,
+          repo: worktree,
+          worktree: worktree,
+          started_by_remote: starter && %{"peer" => starter}
+        })
+
+        session
+      end
+
+      %{worker!: worker!}
+    end
+
+    @tag spec: "ontic.access.req.peer_agent_acts"
+    test "a worker that has ended is not set to work again", %{worker!: worker!} do
+      for starter <- [nil, "sparebox"] do
+        ended = worker!.(:ended, starter)
+
+        for to <- [ended.id, ended.ticket_ref] do
+          assert {:error, why} = Messages.receive_remote(remote(%{to: to}))
+
+          assert why ==
+                   "homebox does not let annex set a worker that has ended to work there again. The owner can allow it in homebox's link to annex."
+        end
+
+        assert [%{status: :ended}] =
+                 Repo.all(from x in Session, where: x.ticket_ref == ^ended.ticket_ref)
+      end
+    end
+
+    @tag spec: "ontic.access.req.peer_agent_acts"
+    test "a worker that machine started itself goes on", %{worker!: worker!, log: log} do
+      ended = worker!.(:ended, "annex")
+
+      assert {:ok, %{session_id: id, delivery: "resumed"}} =
+               Messages.receive_remote(remote(%{to: ended.ticket_ref}))
+
+      assert eventually(fn -> prompts(log, id) != [] end)
+    end
+
+    @tag spec: "ontic.access.req.peer_agent_acts"
+    test "a worker that runs takes the message", %{worker!: worker!} do
+      running = worker!.(:running, nil)
+
+      assert {:ok, %{session_id: id}} = Messages.receive_remote(remote(%{to: running.ticket_ref}))
+      assert id == running.id
+    end
+
+    @tag spec: "ontic.access.req.peer_agent_acts"
+    test "an agent's chat that has ended wakes, and no thread is made", %{seeded: s, log: log} do
+      threads = Repo.aggregate(Ontic.Threads.Thread, :count)
+
+      ToolsHelpers.session!(s.pm,
+        status: :ended,
+        end_reason: :idle,
+        domain: :work,
+        turn: 0,
+        harness_session_id: "previous",
+        pointer: %{"id" => "previous"}
+      )
+
+      assert {:ok, %{session_id: id}} = Messages.receive_remote(remote(%{to: s.pm.slug}))
+      assert eventually(fn -> prompts(log, id) != [] end)
+      assert Repo.aggregate(Ontic.Threads.Thread, :count) == threads
+    end
+  end
+
   @tag spec: "ontic.domains.req.remote_message_notice"
   test "a message refused under both keys ends, and a late refusal of the first key does not end it",
        %{seeded: s} do

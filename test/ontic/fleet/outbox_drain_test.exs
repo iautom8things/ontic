@@ -120,6 +120,31 @@ defmodule Ontic.Fleet.OutboxDrainTest do
            end)
   end
 
+  @tag spec: ["ontic.tools.remote_messages", "ontic.access.req.peer_agent_acts"]
+  test "with writing allowed alone a message is fetched and opens no thread", %{s: s} do
+    peers!(%{"may_call_here" => false, "may_write_here" => true})
+    threads = Repo.aggregate(Ontic.Threads.Thread, :count)
+    pm = ToolsHelpers.session!(s.pm, status: :running)
+
+    serve([
+      %{
+        "message_id" => "msg-" <> Ecto.UUID.generate(version: 7),
+        "to" => pm.id,
+        "text" => "Look at this.",
+        "via" => "messages.send",
+        "sender_session_id" => Ecto.UUID.generate(version: 7),
+        "sender_name" => "Env PM",
+        "sender_domain" => "work"
+      }
+    ])
+
+    start_peer!()
+    assert_receive {:ack, %{"results" => [receipt]}}, 5_000
+    assert %{"status" => "delivered"} = receipt
+    assert receipt["session_id"] == pm.id
+    assert Repo.aggregate(Ontic.Threads.Thread, :count) == threads
+  end
+
   @tag spec: "ontic.tools.remote_messages"
   test "from an annex that may not call here nothing is pulled, and messages to it still go",
        %{s: s} do

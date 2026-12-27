@@ -24,6 +24,9 @@ defmodule Ontic.Fleet.Links do
           name: String.t(),
           enabled: boolean(),
           may_call_here: boolean(),
+          may_write_here: boolean(),
+          may_ask_here: boolean(),
+          may_start_here: boolean(),
           ssh_target: String.t(),
           remote_port: String.t(),
           ssh_key_path: String.t(),
@@ -167,7 +170,10 @@ defmodule Ontic.Fleet.Links do
       "remote_port" => String.to_integer(link.remote_port),
       "allowed_domains" => link.domains,
       "enabled" => link.enabled,
-      "may_call_here" => link.may_call_here
+      "may_call_here" => link.may_call_here,
+      "may_write_here" => link.may_write_here,
+      "may_ask_here" => link.may_ask_here,
+      "may_start_here" => link.may_start_here
     })
   end
 
@@ -239,6 +245,7 @@ defmodule Ontic.Fleet.Links do
       "name" => "",
       "enabled" => "true",
       "may_call_here" => "true",
+      "agents" => ~w(write ask start),
       "ssh_target" => "",
       "remote_port" => "#{@port}",
       "ssh_key_path" => "",
@@ -255,6 +262,16 @@ defmodule Ontic.Fleet.Links do
           "name" => peer.name,
           "enabled" => to_string(peer.enabled),
           "may_call_here" => to_string(peer[:may_call_here] != false),
+          "agents" =>
+            for(
+              {act, flag} <- [
+                {"write", :may_write_here},
+                {"ask", :may_ask_here},
+                {"start", :may_start_here}
+              ],
+              peer[flag] != false,
+              do: act
+            ),
           "ssh_target" => peer.ssh_target || "",
           "remote_port" => to_string(peer.remote_port),
           "ssh_key_path" => peer.ssh_key_path || "",

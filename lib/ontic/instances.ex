@@ -147,6 +147,8 @@ defmodule Ontic.Instances do
           allowed_domains: [:work | :personal],
           enabled: boolean(),
           may_call_here: boolean(),
+          may_write_here: boolean(),
+          may_ask_here: boolean(),
           may_start_here: boolean(),
           spillover_here: boolean()
         }
@@ -160,8 +162,9 @@ defmodule Ontic.Instances do
   `ssh_target` (none needed when `enabled` is false), `remote_port` (default
   4849), `ssh_key_path`,
   `allowed_domains` (work, personal or both), `enabled` (default true),
-  `may_call_here` (default true, `may_call_here?/1`), `may_start_here` (as
-  `may_call_here` when missing, `may_start_here?/1`) and `spillover_here` (default false,
+  `may_call_here` (default true, `may_call_here?/1`), `may_write_here`,
+  `may_ask_here` and `may_start_here` (what that machine's agents may do here, each as
+  `may_call_here` when missing) and `spillover_here` (default false,
   `spillover_here?/1`). A missing file is no
   peers. An entry with a bad field, a name that repeats, or this machine's
   name is refused with the reason, and the rest still load. A file other
@@ -233,6 +236,10 @@ defmodule Ontic.Instances do
          {:ok, enabled} <- flag("enabled", Map.get(entry, "enabled", true)),
          {:ok, target} <- ssh_target(entry["ssh_target"], enabled),
          {:ok, may_call_here} <- flag("may_call_here", Map.get(entry, "may_call_here", true)),
+         {:ok, may_write_here} <-
+           flag("may_write_here", Map.get(entry, "may_write_here", may_call_here)),
+         {:ok, may_ask_here} <-
+           flag("may_ask_here", Map.get(entry, "may_ask_here", may_call_here)),
          {:ok, may_start_here} <-
            flag("may_start_here", Map.get(entry, "may_start_here", may_call_here)),
          {:ok, spillover_here} <- flag("spillover_here", Map.get(entry, "spillover_here", false)) do
@@ -245,6 +252,8 @@ defmodule Ontic.Instances do
          allowed_domains: domains,
          enabled: enabled,
          may_call_here: may_call_here,
+         may_write_here: may_write_here,
+         may_ask_here: may_ask_here,
          may_start_here: may_start_here,
          spillover_here: spillover_here
        }}
@@ -310,6 +319,41 @@ defmodule Ontic.Instances do
   """
   @spec may_call_here?(String.t()) :: boolean()
   def may_call_here?(name), do: allows?(name, :may_call_here, true)
+
+  @doc """
+  Whether agents on the machine `name` may write to agents here, also when this
+  machine fetches their messages. As `may_call_here?/1` when its entry does not say.
+  A message wakes or resumes a conversation that exists and opens no new thread.
+  """
+  @spec may_write_here?(String.t()) :: boolean()
+  def may_write_here?(name), do: allows?(name, :may_write_here, true)
+
+  @doc """
+  Whether agents on the machine `name` may read threads and sessions here. As
+  `may_call_here?/1` when its entry does not say.
+  """
+  @spec may_ask_here?(String.t()) :: boolean()
+  def may_ask_here?(name), do: allows?(name, :may_ask_here, true)
+
+  @doc "Whether agents on the machine `name` may do any of the three things here."
+  @spec agents_may_act_here?(String.t()) :: boolean()
+  def agents_may_act_here?(name),
+    do: may_write_here?(name) or may_ask_here?(name) or may_start_here?(name)
+
+  @doc "Why an agent on `name` may not `do` something here, and who can change that."
+  @spec refusal(String.t(), :write | :ask | :start | :stop | :wake) :: String.t()
+  def refusal(name, act) do
+    words =
+      case act do
+        :write -> "write to agents there"
+        :ask -> "read threads and sessions there"
+        :start -> "start work there"
+        :stop -> "stop a worker it did not start there"
+        :wake -> "set a worker that has ended to work there again"
+      end
+
+    "#{name()} does not let #{name} #{words}. The owner can allow it in #{name()}'s link to #{name}."
+  end
 
   @doc """
   Whether an agent on the machine `name` may start work here by naming this

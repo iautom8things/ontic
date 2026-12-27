@@ -867,6 +867,14 @@ defmodule OnticWeb.InstancesComponents do
             machine, and this machine takes no messages, facts or sessions from it.
           </p>
         </section>
+        <section
+          :if={!one_way?(@peer) and agents_may(@peer)}
+          id="peer-sheet-agents"
+          class="grid grid-cols-1 gap-1.5"
+        >
+          <h3 class="text-meta font-semibold text-graphite">Its agents here</h3>
+          <p class="text-body-sm text-ink-2">{agents_may(@peer)}</p>
+        </section>
         <section :if={@target} id="peer-sheet-target" class="grid grid-cols-1 gap-1.5">
           <h3 class="text-meta font-semibold text-graphite">SSH address</h3>
           <p class="text-body-sm text-ink-2">
@@ -890,7 +898,40 @@ defmodule OnticWeb.InstancesComponents do
   end
 
   # peers.json says this machine calls the peer and the peer never calls back.
-  defp one_way?(peer), do: peer[:may_call_here] == false
+  defp one_way?(peer),
+    do: peer[:may_call_here] == false and not Enum.any?(acts(peer), &elem(&1, 1))
+
+  defp acts(peer),
+    do: [
+      {"write to agents", peer[:may_write_here] != false},
+      {"read threads", peer[:may_ask_here] != false},
+      {"start work", peer[:may_start_here] != false}
+    ]
+
+  # What the peer's agents may do here, once it is not the same for all of the link.
+  defp agents_may(peer) do
+    {on, off} = Enum.split_with(acts(peer), &elem(&1, 1))
+    in? = peer[:may_call_here] != false
+
+    if in? and off == [] do
+      nil
+    else
+      [
+        on != [] && "They may #{listed(on, "and")}.",
+        off != [] && "They may not #{listed(off, "or")}.",
+        in? || "#{peer.name} can't show what runs on this machine."
+      ]
+      |> Enum.filter(&is_binary/1)
+      |> Enum.join(" ")
+    end
+  end
+
+  defp listed(acts, word) do
+    case Enum.map(acts, &elem(&1, 0)) do
+      [one] -> one
+      many -> Enum.join(Enum.drop(many, -1), ", ") <> " #{word} " <> List.last(many)
+    end
+  end
 
   @doc """
   Whether a switched-on peer has been out of reach for 24 hours or more by
