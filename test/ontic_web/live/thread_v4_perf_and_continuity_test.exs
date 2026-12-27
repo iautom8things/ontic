@@ -261,7 +261,9 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
 
     # restoreOrLand() never sets userScrolledUp = true programmatically.
     [restore_body] =
-      Regex.run(~r/restoreOrLand\(\) \{(.*?)\n          \},/s, scroll, capture: :all_but_first)
+      Regex.run(~r/restoreOrLand\([^)]*\) \{(.*?)\n          \},/s, scroll,
+        capture: :all_but_first
+      )
 
     refute restore_body =~ "userScrolledUp = true"
   end

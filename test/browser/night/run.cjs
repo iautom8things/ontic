@@ -777,6 +777,25 @@ const checks = [
     must(toast.y < 200, "The toast is " + toast.y + " px down")
     await until(async () => await one.count() === 0, "The answered card never leaves", 5000)
   }},
+  {name: "phone stays at the card on Home over a lost connection", size: "phone", cuttable: true, async run({ask, page, go, line}) {
+    for (const n of [1, 2, 3, 4]) await ask({hold: "Checkout on narrow screens", command: "git push --force origin far-" + n})
+    await go("/")
+    const card = page.locator("#waiting-index > li", {hasText: "origin far-4"})
+    await card.evaluate(el => {
+      const main = document.querySelector("#main")
+      main.dispatchEvent(new WheelEvent("wheel", {deltaY: -1}))
+      main.scrollTop += el.getBoundingClientRect().top - 300
+    })
+    await wait(500)
+    const before = await card.evaluate(el => el.getBoundingClientRect().top)
+    line.cut()
+    await page.getByText("No connection.").first().waitFor()
+    await line.plug()
+    await page.getByText("No connection.").first().waitFor({state: "hidden", timeout: 20000})
+    await wait(3000)
+    const after = await card.evaluate(el => el.getBoundingClientRect().top)
+    must(Math.abs(after - before) < 5, "The card moved " + Math.round(after - before) + " px")
+  }},
   {name: "phone approves nothing with no connection", size: "phone", cuttable: true, async run({ask, page, go, line}) {
     const {hold} = await ask({hold: "Checkout on narrow screens", command: "git push --force origin release"})
     await go("/")
