@@ -475,7 +475,9 @@ defmodule Ontic.Fleet.Remote do
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
   presence, harness, mark, session_id, last_active_at, created_at, waiting,
-  down, open, pinned, project, project_slug, repo_key, no_repo?, lead?, domain}`, where `peer_key` is
+  down, open, pinned, project, project_slug, repo_key, no_repo?, lead?, domain,
+  started_by, starter_name, parent_slug, opener, moved_to, owner_last_wrote_at, unread_reply?,
+  active_descendants, completed_24h, completed_7d}`, where `peer_key` is
   the stable key the machine gave it (`chat:<agent id>`, `thread:<thread id>`
   or `worker:<ticket ref>`), which a thread group holds it by. `open` says it belongs in the lists: a machine
   too old to say so sends no off thread, so there an agent that is not off is
@@ -529,7 +531,32 @@ defmodule Ontic.Fleet.Remote do
         domain: domain(peer, agent),
         path: thread_path(peer.name, slug)
       }
+      |> Map.merge(tree(agent, get_in(snapshot, ["capabilities", "thread_tree"]) == true))
     end
+  end
+
+  # What stands under what on that machine (`Ontic.Threads.Tree`). It leaves out what is
+  # empty or 0. An older Ontic knows none of it, and there each is nil.
+  defp tree(agent, tree?) do
+    count = fn field ->
+      case agent[field] do
+        n when is_integer(n) and n > 0 -> n
+        _none -> if tree?, do: 0
+      end
+    end
+
+    %{
+      started_by: atom(agent["started_by"], [:owner, :agent, :routine]),
+      starter_name: present(agent["starter_name"]),
+      parent_slug: present(agent["parent_thread_slug"]),
+      opener: present(agent["opener"]),
+      moved_to: present(agent["moved_to"]),
+      owner_last_wrote_at: time(agent["owner_last_wrote_at"]),
+      unread_reply?: if(tree?, do: agent["unread_reply"] == true),
+      active_descendants: count.("active_descendants"),
+      completed_24h: count.("completed_24h"),
+      completed_7d: count.("completed_7d")
+    }
   end
 
   @doc """

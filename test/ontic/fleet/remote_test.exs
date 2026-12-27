@@ -107,6 +107,39 @@ defmodule Ontic.Fleet.RemoteTest do
            ] = for(a <- Remote.agents(), do: {a.slug, a.presence, a.waiting, a.open})
   end
 
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "who started a thread and what is below it read as unknown from an older Ontic" do
+    agent = %{"slug" => "a", "presence" => "idle", "open" => true}
+
+    sent = %{
+      "started_by" => "agent",
+      "starter_name" => "Triage",
+      "parent_thread_slug" => "p",
+      "owner_last_wrote_at" => "2026-12-09T09:00:00.000000Z",
+      "unread_reply" => true,
+      "active_descendants" => 2
+    }
+
+    put_snapshot!("annex", %{snapshot: %{"agents" => [agent]}})
+
+    assert [%{open: true, started_by: nil, parent_slug: nil, unread_reply?: nil} = old] =
+             Remote.agents()
+
+    assert {old.active_descendants, old.completed_24h, old.completed_7d} == {nil, nil, nil}
+
+    caps = %{"thread_tree" => true}
+
+    put_snapshot!("annex", %{
+      snapshot: %{"agents" => [Map.merge(agent, sent)], "capabilities" => caps}
+    })
+
+    assert [%{started_by: :agent, starter_name: "Triage", parent_slug: "p"} = new] =
+             Remote.agents()
+
+    assert new.owner_last_wrote_at == ~U[2026-12-09 09:00:00.000000Z] and new.unread_reply?
+    assert {new.active_descendants, new.completed_24h, new.completed_7d} == {2, 0, 0}
+  end
+
   @tag spec: "ontic.web.shell.req.federated_views"
   test "a peer's agents, workers, projects and search hits read from its snapshot" do
     put_snapshot!("annex", %{allowed_domains: [:work]})

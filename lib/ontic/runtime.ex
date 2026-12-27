@@ -542,14 +542,19 @@ defmodule Ontic.Runtime do
   def send_message(session_id, message_id, text),
     do: send_message(session_id, message_id, text, [])
 
-  @spec send_message(String.t(), String.t(), String.t(), [map()]) ::
+  @doc """
+  `send_message/3` with files. `starter: name` says that a program sent it in the owner's
+  place, so the thread does not count it as their words.
+  """
+  @spec send_message(String.t(), String.t(), String.t(), [map()], keyword()) ::
           :ok | :duplicate | {:error, :not_live | :attachment_thread}
-  def send_message(session_id, message_id, text, attachments) do
+  def send_message(session_id, message_id, text, attachments, opts \\ []) do
     msg = %{
       message_id: message_id,
       by: :owner,
       text: text,
       attachments: attachments,
+      starter: opts[:starter],
       from: nil
     }
 

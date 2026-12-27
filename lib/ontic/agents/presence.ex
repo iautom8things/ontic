@@ -1173,6 +1173,7 @@ defmodule Ontic.Agents.Presence do
           runs: Ontic.Harness.Models.with_effort(helper.model, helper.effort),
           presence: of(helper),
           answering: Ontic.Helpers.answering?(helper.id),
+          domain: helper.domain,
           started_at: helper.started_at,
           council:
             helper.council_id &&

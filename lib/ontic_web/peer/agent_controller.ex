@@ -199,7 +199,7 @@ defmodule OnticWeb.Peer.AgentController do
     key = idem && {:thread_open, conn.assigns.peer_name, idem}
 
     case key && Ontic.Fleet.Store.idem_get(key) do
-      nil -> opened(conn, key, Open.open(caller(conn, id), params))
+      nil -> opened(conn, key, Open.open(caller(conn, id, params), params))
       answer -> json(conn, answer)
     end
   end
@@ -219,11 +219,12 @@ defmodule OnticWeb.Peer.AgentController do
 
   # The calling agent, as the key and its headers say. Its session must be
   # a session id, which the opened thread's inbox keeps as its sender.
-  defp caller(conn, id) do
+  defp caller(conn, id, params) do
     %{
       session_id: id,
       name: label(conn, "x-ontic-agent", "agent"),
       instance: conn.assigns.peer_name,
+      opener: text(params["opener"]),
       domain: domain(conn)
     }
   end

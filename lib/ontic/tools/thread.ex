@@ -874,7 +874,10 @@ defmodule Ontic.Tools.Thread do
     params =
       for name <- ~w(title brief project harness model profile),
           value = Schema.optional(args, name),
-          into: %{"idempotency_key" => idempotency_key(ctx, args)},
+          into: %{
+            "idempotency_key" => idempotency_key(ctx, args),
+            "opener" => Ontic.Threads.Starter.key(ctx.session.id)
+          },
           do: {name, value}
 
     params = Context.with_account(params, ctx, peer)

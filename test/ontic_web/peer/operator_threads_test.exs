@@ -9,7 +9,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   @moduletag :web_threads
 
   import Ecto.Query, only: [from: 2]
-  import Ontic.RuntimeCase, only: [await_event: 2, await_status: 2, env_pm!: 0]
+  import Ontic.RuntimeCase, only: [await_event: 2, await_status: 2, env_pm!: 0, eventually: 1]
 
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
   alias Ontic.Ledger.Change
@@ -311,7 +311,6 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     %{"entries" => entries} = await_sse("entries", "Import plan: Daily")
     refute Jason.encode!(entries) =~ "Garden plan"
     await_sse("status", "idle")
-    Task.shutdown(stream, :brutal_kill)
 
     page = %{"type" => "agent", "text" => "[[#{refs.work}]] [[#{refs.personal}]]", "done" => true}
 
@@ -324,6 +323,8 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert read.(:personal) == %{refs.personal => "Garden plan: Daily"}
     assert map_size(read.(:all)) == 2
     assert read.(:none) == %{}
+    # Last, since a read it is in the middle of would take the test's connection along.
+    Task.shutdown(stream, :brutal_kill)
   end
 
   @tag spec: "ontic.web.shell.req.annotation_send"
@@ -895,5 +896,150 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     grant!([if(s.triage.domain == :work, do: :personal, else: :work)])
     assert call("operator-key", :post, url, %{"project" => "triage"}).status == 403
     assert Repo.aggregate(Ontic.Threads.Thread, :count) == count
+  end
+
+  describe "who starts a thread over this route" do
+    setup %{s: s} do
+      grant!([:work, :personal])
+      {:ok, lead} = Ontic.Threads.create(s.triage, %{title: "Lead"}, by: :owner)
+      {:ok, _} = Ontic.Projects.update(:owner, s.triage, %{lead_thread_id: lead.id})
+      %{lead: lead}
+    end
+
+    defp create!(params) do
+      call("operator-key", :post, "/peer/v1/operator/threads", params)
+      |> json_response(200)
+      |> Map.fetch!("slug")
+      |> Ontic.Threads.get()
+    end
+
+    defp row(thread, key_focus) do
+      OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, key_focus)["agents"]
+      |> Enum.find(&(&1["slug"] == thread.id))
+    end
+
+    defp said!(thread) do
+      {:ok, thread} = Ontic.Threads.update(thread, %{title: "Said"}, by: :owner)
+      thread
+    end
+
+    # Their New page on another machine calls this route as a program does.
+    @tag spec: "ontic.runtime.session.req.thread_starter"
+    test "a call that names no starter is the owner's own thread, never under the lead", c do
+      for params <- [%{}, %{"starter" => " "}, %{"parent_thread_id" => c.lead.id}] do
+        thread = params |> Map.put("project", "triage") |> create!() |> said!()
+
+        assert {thread.started_by, thread.parent_thread_id, thread.starter_name} ==
+                 {:owner, nil, nil}
+
+        assert thread.owner_last_wrote_at != nil
+        json = row(thread, :all)
+        assert json["started_by"] == :owner
+        assert json["owner_last_wrote_at"] == thread.owner_last_wrote_at
+        refute Map.has_key?(json, "parent_thread_slug")
+      end
+    end
+
+    @tag spec: "ontic.runtime.session.req.thread_starter"
+    test "a call that names one starts an agent's thread, under its parent or the lead", c do
+      named = %{"project" => "triage", "starter" => "Nightly bot"}
+      orphan = named |> create!() |> said!()
+      assert {orphan.started_by, orphan.starter_name} == {:agent, "Nightly bot"}
+      assert orphan.parent_thread_id == nil and orphan.owner_last_wrote_at == nil
+      assert row(orphan, :all)["parent_thread_slug"] == c.lead.id
+
+      child = named |> Map.put("parent_thread_id", orphan.id) |> create!() |> said!()
+      assert child.parent_thread_id == orphan.id
+      assert row(child, :all)["parent_thread_slug"] == orphan.id
+
+      {:ok, garden} = Ontic.Projects.create(:owner, %{name: "Garden", domain: :personal})
+      {:ok, _} = Ontic.Projects.Lead.ensure(:owner, garden)
+      garden = Ontic.Projects.get(garden.id, as: :owner)
+      {:ok, hidden} = Ontic.Threads.create(garden, %{title: "Roses"}, by: :owner)
+      ask = Map.merge(named, %{"parent_thread_id" => hidden.id, "domains" => "work"})
+      assert create!(ask).parent_thread_id == nil
+
+      assert create!(%{named | "starter" => "x"} |> Map.put("parent_thread_id", "no")).parent_thread_id ==
+               nil
+
+      assert call("operator-key", :post, "/peer/v1/operator/threads", %{"starter" => 1}).status ==
+               422
+    end
+
+    @tag spec: "ontic.runtime.session.req.thread_tree"
+    test "a machine learns nothing of a thread in a domain it may not see", c do
+      {:ok, garden} = Ontic.Projects.create(:owner, %{name: "Garden", domain: :personal})
+      {:ok, _} = Ontic.Projects.Lead.ensure(:owner, garden)
+      garden = Ontic.Projects.get(garden.id, as: :owner)
+      from_work = Ontic.Threads.Starter.agent("Secret plan", "thread:" <> c.lead.id)
+      {:ok, rose} = Ontic.Threads.create(garden, %{title: "Roses"}, by: :owner, bind: from_work)
+      {:ok, done} = Ontic.Threads.create(garden, %{title: "Tulips"}, by: :owner, bind: from_work)
+      {:ok, _} = Ontic.Threads.settle(done)
+
+      assert %{"parent_thread_slug" => slug, "starter_name" => "Secret plan"} = row(rose, :all)
+      assert slug == c.lead.id
+      assert %{"completed_24h" => 1, "completed_7d" => 1} = row(c.lead, :all)
+
+      hidden = row(rose, :personal)
+      for key <- ~w(parent_thread_slug starter_name opener), do: refute(Map.has_key?(hidden, key))
+      refute Map.has_key?(row(c.lead, :work), "completed_24h")
+
+      # Without its parent's row it stands under a lead they may see. The name stays hidden.
+      {:ok, _} = Ontic.Threads.settle(c.lead)
+      shown = row(rose, :personal)
+      assert shown["parent_thread_slug"] == Ontic.Projects.Lead.lead(garden).slug
+      refute Map.has_key?(shown, "starter_name")
+    end
+
+    @tag spec: "ontic.access.req.peer_read_api"
+    test "a reply is unread for the owner only where they started the thread or wrote in it", c do
+      agents = Ontic.Threads.Starter.agent("Nightly bot", nil)
+      make = &Ontic.Threads.create(c.s.triage, %{title: "Said"}, by: :owner, bind: &1)
+      {:ok, mine} = make.(%{})
+      {:ok, theirs} = make.(agents)
+
+      [_, session] =
+        for t <- [mine, theirs], do: Ontic.ToolsHelpers.session!(c.s.pm, %{thread_id: t.id})
+
+      Repo.update_all(Ontic.Sessions.Turn, set: [ended_at: DateTime.utc_now()])
+      assert row(mine, :all)["unread_reply"]
+      refute row(theirs, :all)["unread_reply"]
+
+      {:ok, _} = Ontic.Runtime.Inbox.put(session.id, %{message_id: "o", by: :owner, text: "Hi"})
+      assert row(theirs, :all)["unread_reply"]
+    end
+
+    @tag spec: "ontic.web.threads.req.remote_thread_api"
+    test "the owner's visit and words from another machine count here, a program's do not", c do
+      %{agent: agent} = env_pm!()
+      url = "/peer/v1/operator/threads/env-pm/send"
+      id = start!(agent)
+      visit = fn -> Repo.get!(Ontic.Sessions.Session, id).last_visit_at end
+
+      say =
+        &call(
+          "operator-key",
+          :post,
+          url,
+          Map.merge(%{"text" => "!reply Yes", "message_id" => &1}, &2)
+        )
+
+      assert say.("one", %{"starter" => "Nightly bot"}).status == 200
+      await_status(id, :idle)
+      assert visit.() == nil
+
+      assert %{attachments: %{"starter" => "Nightly bot"}} =
+               Repo.get_by!(Ontic.Runtime.Inbox.Row, session_id: id, message_id: "one")
+
+      stream = open_stream("env-pm")
+      await_sse("page", "env-pm")
+      assert eventually(visit)
+      opened = visit.()
+      assert say.("two", %{}).status == 200
+      await_sse("status", "idle")
+      assert eventually(fn -> visit.() != opened end)
+      Task.shutdown(stream, :brutal_kill)
+      assert c.lead
+    end
   end
 end

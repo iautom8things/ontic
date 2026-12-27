@@ -219,6 +219,37 @@ defmodule Ontic.Threads.AwayTest do
     assert {:cancel, "This move was taken back."} = perform_job(ThreadAway, args)
   end
 
+  @tag spec: "ontic.runtime.session.req.thread_starter"
+  test "who started it goes along, with its parent as a conversation of the other machine" do
+    {:ok, parent} = Threads.create_standalone(%{harness: :claude, title: "Top"}, by: :owner)
+    bind = Ontic.Threads.Starter.agent("Triage", "thread:" <> parent.id)
+    attrs = %{harness: :claude, profile: "personal"}
+    {:ok, thread} = Threads.create_standalone(attrs, by: :owner, bind: bind)
+    wrote = ~U[2026-12-09 09:00:00.000000Z]
+    thread = thread |> Ecto.Changeset.change(owner_last_wrote_at: wrote) |> Repo.update!()
+    thread = leave!(thread)
+    {:ok, pack} = Away.pack(thread, thread.away["move"])
+    pack = pack |> Jason.encode!() |> Jason.decode!()
+
+    assert {:ok, there} = Away.arrive(ThreadAway.id(), pack, nil, nil, "studio")
+
+    assert {there.started_by, there.starter_name, there.parent_thread_id} ==
+             {:agent, "Triage", nil}
+
+    assert there.opener == "studio:thread:" <> parent.id
+    assert there.owner_last_wrote_at == wrote
+
+    # Back on the machine it came from, the parent is a thread of its own again.
+    back = Map.put(pack, "opener", Ontic.Instances.name() <> ":thread:" <> parent.id)
+    assert {:ok, back} = Away.arrive(ThreadAway.id(), back, nil, nil, "annex")
+    assert {back.parent_thread_id, back.opener} == {parent.id, nil}
+
+    # An older Ontic says nothing of it.
+    old = Map.drop(pack, ~w(started_by starter_name opener owner_last_wrote_at))
+    assert {:ok, old} = Away.arrive(ThreadAway.id(), old, nil, nil, "studio")
+    assert old.started_by == :owner and old.owner_last_wrote_at != nil
+  end
+
   @tag spec: "ontic.runtime.session.req.thread_away"
   test "a move that no job carries any more is taken back, and still links if it arrives" do
     thread = leave!(thread!())

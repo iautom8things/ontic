@@ -89,8 +89,19 @@ defmodule Ontic.Threads do
       permission: default_permission(harness, version.permission)
     }
 
-    base = struct(%Thread{project_id: project.id, agent_id: agent.id}, opts[:bind] || %{})
+    base = born(%Thread{project_id: project.id, agent_id: agent.id}, opts[:bind])
     save(base, project, picks(defaults, attrs, harness), opts)
+  end
+
+  # The owner's own thread stands in their list from the moment they start it.
+  defp born(thread, bind) do
+    case struct(thread, bind || %{}) do
+      %{started_by: :owner, owner_last_wrote_at: nil} = thread ->
+        %{thread | owner_last_wrote_at: DateTime.utc_now()}
+
+      thread ->
+        thread
+    end
   end
 
   @doc """
@@ -139,7 +150,7 @@ defmodule Ontic.Threads do
         attrs = titled(attrs, branch)
 
         Repo.transact(fn ->
-          with {:ok, thread} <- create(project, attrs, Keyword.put(opts, :bind, bind)),
+          with {:ok, thread} <- create(project, attrs, bound(opts, bind)),
                {:ok, %Oban.Job{conflict?: false}} <-
                  Oban.insert(Ontic.Jobs.WorktreeCreate.new(Map.put(job, :thread_id, thread.id))) do
             {:ok, thread}
@@ -166,8 +177,11 @@ defmodule Ontic.Threads do
 
   defp bind_ready(project, entry, attrs, opts) do
     bind = %{worktree: entry.path, worktree_branch: entry.branch, worktree_state: :ready}
-    create(project, titled(attrs, entry.branch || entry.name), Keyword.put(opts, :bind, bind))
+    create(project, titled(attrs, entry.branch || entry.name), bound(opts, bind))
   end
+
+  # Beside who started it, which the caller may have put there.
+  defp bound(opts, bind), do: Keyword.update(opts, :bind, bind, &Map.merge(&1, bind))
 
   defp titled(attrs, name) do
     attrs = Map.new(attrs)
@@ -258,7 +272,7 @@ defmodule Ontic.Threads do
           permission: default_permission(harness, version.permission)
         }
 
-        base = struct(%Thread{agent_id: agent.id}, opts[:bind] || %{})
+        base = born(%Thread{agent_id: agent.id}, opts[:bind])
         save(base, nil, picks(defaults, attrs, harness), opts)
 
       nil ->
