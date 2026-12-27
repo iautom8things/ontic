@@ -24,7 +24,8 @@ defmodule Ontic.Runtime.Reaper do
   It reads procfs directly and rechecks the start time before signaling.
 
   The idle check also matches descendants that left the harness group. It
-  skips the harness group and, for Codex only, its direct code mode host.
+  skips the harness group, the port processes of Erlang programs and, for Codex
+  only, its direct code mode host.
   It reports matches without killing or logging.
 
   It logs each pid and command name it kills, and never the command line or
@@ -208,7 +209,9 @@ defmodule Ontic.Runtime.Reaper do
     |> MapSet.difference(protected)
     |> Enum.filter(&(&1 > 1 and Map.has_key?(procs, &1)))
     |> Enum.reject(&in_group?(&1, group, procs))
-    |> Enum.reject(&code_mode_host?(procs[&1], group, scan[:harness]))
+    |> Enum.reject(
+      &(code_mode_host?(procs[&1], group, scan[:harness]) or erlang_port?(procs[&1], group))
+    )
     |> Enum.sort()
   end
 
@@ -234,6 +237,13 @@ defmodule Ontic.Runtime.Reaper do
     do: Path.basename(command) == "codex-code-mode-host"
 
   defp code_mode_host?(_proc, _group, _harness), do: false
+
+  # Every Erlang program keeps these beside it in groups of their own, a tool server
+  # of the harness included. They are no work, and what they started still counts.
+  defp erlang_port?(_proc, nil), do: false
+
+  defp erlang_port?(%{command: command}, _group),
+    do: Path.basename(command) in ["erl_child_setup", "inet_gethost"]
 
   defp escaped(nil, _procs), do: MapSet.new()
 
