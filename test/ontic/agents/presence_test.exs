@@ -422,6 +422,147 @@ defmodule Ontic.Agents.PresenceTest do
     end
   end
 
+  describe "whose reply makes a thread unread" do
+    setup do
+      ToolsHelpers.seed!()
+      [pm] = repo_pms!(1)
+      session = ToolsHelpers.session!(pm, %{status: :idle, turn: 0})
+      now = DateTime.utc_now()
+      Ontic.Sessions.visit(pm, DateTime.add(now, -100, :minute))
+      %{pm: pm, session: session, now: now}
+    end
+
+    @tag spec: "ontic.web.shell.req.unread_dot"
+    test "only the owner's own message or their routine's asks for a reply to them", c do
+      program = %{by: :owner, starter: "Nightly bot"}
+
+      for {message, unread?} <- [
+            {%{by: :owner}, true},
+            {%{by: :peer, from: routine()}, true},
+            {%{by: :system, from: %{via: "hold decision"}}, true},
+            {program, false},
+            {%{by: :peer, from: %{via: "pm.handoff"}}, false},
+            {%{by: :peer, from: %{via: "thread.send", session_id: Ecto.UUID.generate()}}, false},
+            {%{by: :system, from: %{via: "worker report"}}, false}
+          ] do
+        session = ToolsHelpers.session!(c.pm, %{status: :idle, turn: 0})
+        turn!(c, session, 1, -10, message)
+        assert %{unread?: ^unread?, finished_at: %DateTime{}} = row!(c.pm.slug)
+        Repo.delete_all(from t in Ontic.Sessions.Turn, where: t.session_id == ^session.id)
+        Repo.delete_all(from r in Ontic.Runtime.Inbox.Row, where: r.session_id == ^session.id)
+      end
+    end
+
+    @tag spec: "ontic.web.shell.req.unread_dot"
+    test "their unread reply stays unread after an agent's turn, also in a new session", c do
+      turn!(c, c.session, 1, -60, %{by: :owner})
+      turn!(c, c.session, 2, -40, agent())
+      assert row!(c.pm.slug).unread?
+
+      newer = ToolsHelpers.session!(c.pm, %{status: :idle, turn: 0})
+      turn!(c, newer, 1, -20, agent())
+      assert row!(c.pm.slug).unread?
+
+      # A visit after their reply reads it, though the agent's turn ended later.
+      Ontic.Sessions.visit(c.pm, DateTime.add(c.now, -50, :minute))
+      refute row!(c.pm.slug).unread?
+      Ontic.Sessions.mark_unread(c.pm)
+      assert row!(c.pm.slug).unread?
+    end
+
+    @tag spec: "ontic.web.shell.req.unread_dot"
+    test "their unread reply stays unread while the next turn they or their routine asked for runs",
+         c do
+      turn!(c, c.session, 1, -60, %{by: :owner})
+      running = turn!(c, c.session, 2, -10, %{by: :peer, from: routine()})
+      Repo.update!(Ecto.Changeset.change(running, ended_at: nil))
+      Repo.update!(Ecto.Changeset.change(c.session, status: :running))
+      assert %{presence: :working, unread?: true} = row!(c.pm.slug)
+    end
+
+    @tag spec: "ontic.web.shell.req.unread_dot"
+    test "a message or an answer of theirs during an agent's turn asks for a reply", c do
+      turn!(c, c.session, 1, -60, agent())
+      refute row!(c.pm.slug).unread?
+
+      said!(c, c.session, -58, %{by: :owner})
+      assert row!(c.pm.slug).unread?
+      Ontic.Sessions.visit(c.pm, DateTime.add(c.now, -50, :minute))
+      refute row!(c.pm.slug).unread?
+
+      turn!(c, c.session, 2, -40, agent())
+      refute row!(c.pm.slug).unread?
+
+      hold = %Hold{
+        n: 9001,
+        ref: "h-9001",
+        kind: :question,
+        status: :approved,
+        session_id: c.session.id,
+        updated_at: DateTime.add(c.now, -38, :minute)
+      }
+
+      {:ok, _} =
+        Ontic.Ledger.transact(:owner, "Answer", fn _change -> {:ok, Repo.insert!(hold)} end)
+
+      assert row!(c.pm.slug).unread?
+    end
+
+    @tag spec: "ontic.web.shell.req.unread_dot"
+    test "a turn nobody sent goes on with the one before it", c do
+      turn!(c, c.session, 1, -60, %{by: :owner})
+      Ontic.Sessions.visit(c.pm, DateTime.add(c.now, -50, :minute))
+      own = &turn_row!(c, c.session, &1, &2, by: :agent)
+
+      own.(2, -40)
+      assert row!(c.pm.slug).unread?
+
+      Ontic.Sessions.visit(c.pm, DateTime.add(c.now, -30, :minute))
+      turn!(c, c.session, 3, -20, agent())
+      own.(4, -10)
+      refute row!(c.pm.slug).unread?
+    end
+
+    @tag spec: "ontic.web.shell.req.attention_flow"
+    test "an agent's turn that waits or broke off still shows it", c do
+      turn!(c, c.session, 1, -60, agent())
+      Repo.update!(Ecto.Changeset.change(c.session, status: :waiting))
+      assert %{presence: :waiting, unread?: false} = row!(c.pm.slug)
+
+      ended = [status: :ended, end_reason: :crashed, ended_at: c.now]
+      Repo.get!(Session, c.session.id) |> Ecto.Changeset.change(ended) |> Repo.update!()
+      assert %{presence: :stuck, unread?: false} = row!(c.pm.slug)
+    end
+
+    defp routine, do: %{via: "schedules", name: "Morning", trigger: :schedule}
+    defp agent, do: %{by: :peer, from: %{via: "thread.send", session_id: Ecto.UUID.generate()}}
+
+    # A turn of five minutes begun `at` minutes from now by `message`.
+    defp turn!(c, session, seq, at, message) do
+      row = said!(c, session, at, message)
+      turn_row!(c, session, seq, at, by: row.by, via: row.via)
+    end
+
+    defp turn_row!(c, session, seq, at, attrs) do
+      started = DateTime.add(c.now, at, :minute)
+
+      %Ontic.Sessions.Turn{session_id: session.id, seq: seq, started_at: started}
+      |> struct!(attrs)
+      |> struct!(ended_at: DateTime.add(started, 5, :minute))
+      |> Repo.insert!()
+    end
+
+    defp said!(c, session, at, message) do
+      id = Ecto.UUID.generate()
+      message = Map.merge(%{message_id: id, text: "Hello"}, message)
+      {:ok, row} = Ontic.Runtime.Inbox.put(session.id, message)
+
+      row
+      |> Ecto.Changeset.change(delivered_at: DateTime.add(c.now, at, :minute))
+      |> Repo.update!()
+    end
+  end
+
   defp row!(slug), do: Enum.find(Presence.threads(Agents.list()), &(&1.slug == slug))
 
   defp end_turns!(session, at) do

@@ -371,15 +371,45 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     @tag spec: "ontic.web.shell.req.attention_flow"
-    test "a reply they have not read needs them while the thread works on, when it is for them" do
+    test "a thread that works never needs them, and its reply does once the turn ends" do
+      reply = [unread?: true, theirs?: true]
+
       rows = [
-        row("works", :working, unread?: true, theirs?: true),
+        row("works", :working, reply),
+        row("done", :idle, reply),
         row("agents", :idle, unread?: true, theirs?: false)
       ]
 
-      list = list(%{"quiet" => rows})
-      assert slugs(list.needs) == ["works"]
-      assert slugs(hd(list.days)) == ["agents"]
+      asks = [row("asks", :waiting, [count: 1] ++ reply), row("broke", :stuck, reply)]
+
+      peers =
+        peer_rows([
+          peer_agent("annex", "far-works", :working, unread_reply?: true),
+          peer_agent("annex", "far-done", :idle, unread_reply?: true),
+          # An agent started it and the owner never wrote there, or its Ontic is older.
+          peer_agent("annex", "far-agents", :idle, started_by: :agent, unread_reply?: false),
+          peer_agent("annex", "far-older", :idle, unread_reply?: nil)
+        ])
+
+      for opts <- [[], [view: :all], [mode: "fixed"]] do
+        list = list(%{"quiet" => rows, "needs-you" => asks}, [peers: peers] ++ opts)
+
+        assert Enum.sort(slugs(list.needs)) ==
+                 ~w(asks broke done peer:annex--far-done)
+      end
+
+      shown = %{"quiet" => rows} |> list() |> Map.fetch!(:days) |> hd()
+      assert Enum.sort(slugs(shown)) == ~w(agents works)
+      assert Enum.any?(shown.entries, &match?({:row, %{slug: "works", unread?: true}}, &1))
+    end
+
+    @tag spec: "ontic.web.shell.req.attention_flow"
+    test "a worker's reply under a parent stays there while it works" do
+      child =
+        &(child("child", "thread:lead", presence: &1, unread?: true) |> Map.put(:theirs?, true))
+
+      assert list(%{"quiet" => [lead("lead"), child.(:working)]}).needs == nil
+      assert slugs(list(%{"quiet" => [lead("lead"), child.(:idle)]}).needs) == ["child"]
     end
 
     @tag spec: ["ontic.web.shell.req.attention_flow", "ontic.web.shell.req.inbox_recency"]
@@ -424,8 +454,7 @@ defmodule OnticWeb.RailInboxTest do
 
       assert Enum.sort_by(list.needs.replies, & &1.slug) == [
                %{slug: "far", instance: "annex", at: at},
-               %{slug: "one", instance: nil, at: at},
-               %{slug: "works", instance: nil, at: at}
+               %{slug: "one", instance: nil, at: at}
              ]
 
       # Nothing is read on a machine whose rows the filter hides.

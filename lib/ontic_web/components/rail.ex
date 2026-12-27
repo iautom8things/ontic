@@ -368,13 +368,20 @@ defmodule OnticWeb.Rail do
 
     case anchor do
       %{slug: ^open} ->
-        socket
+        now = anchor(threads, open) || peer_anchor(agents, open)
+        if now && now.works?, do: assign(socket, anchor: at_work(anchor)), else: socket
 
       _other ->
         seen = if anchor, do: MapSet.put(seen, anchor.slug), else: seen
-        assign(socket, anchor: anchor(threads, open) || peer_anchor(agents, open), seen: seen)
+        now = anchor(threads, open) || peer_anchor(agents, open)
+        assign(socket, anchor: if(now && now.works?, do: at_work(now), else: now), seen: seen)
     end
   end
+
+  # The owner answered, so it needs them no more: its row leaves Needs you once, and the
+  # reply they then watch arrive does not bring it back.
+  defp at_work(%{section: "needs-you"} = anchor), do: at_work(%{anchor | section: "quiet"})
+  defp at_work(anchor), do: %{anchor | unread?: false}
 
   defp anchor(_threads, nil), do: nil
 
@@ -382,7 +389,7 @@ defmodule OnticWeb.Rail do
     Enum.find_value(Shell.groups(), fn {key, _label} ->
       case Enum.find(Map.get(threads, key, []), &(&1.slug == open)) do
         nil -> nil
-        row -> %{slug: open, section: key, at: row[:last_active_at], unread?: row[:unread?]}
+        row -> anchor(row, open, key)
       end
     end)
   end
@@ -390,11 +397,21 @@ defmodule OnticWeb.Rail do
   defp peer_anchor(agents, "peer:" <> key = open) do
     with %{} = agent <- Enum.find(agents, &(&1.key == key)) do
       row = peer_row(agent)
-      %{slug: open, section: peer_section(row), at: row.last_active_at, unread?: row.unread?}
+      anchor(row, open, peer_section(row))
     end
   end
 
   defp peer_anchor(_agents, _open), do: nil
+
+  defp anchor(row, open, section) do
+    %{
+      slug: open,
+      section: section,
+      at: row[:last_active_at],
+      unread?: row[:unread?],
+      works?: row.presence == :working
+    }
+  end
 
   @impl Phoenix.LiveComponent
   def handle_event("toggle_settings", _params, socket),
@@ -2273,12 +2290,12 @@ defmodule OnticWeb.Rail do
     )
   end
 
-  # A reply they have not read needs them, also while the thread works on, unless only agents
+  # A reply they have not read needs them once its thread is done working, unless only agents
   # write there or its thread ended and the inbox let it go. What stands below a row says
   # nothing of its own reply.
   defp needs?(row, now, open) do
     row[:section] == "needs-you" or
-      (unread?(row) and
+      (unread?(row) and :working not in [row.presence, row[:was]] and
          row |> Map.drop([:under, :active]) |> Presence.recency(now: now, open: open) == :inbox)
   end
 
