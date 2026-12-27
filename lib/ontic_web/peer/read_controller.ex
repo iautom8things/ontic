@@ -47,7 +47,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers}
   alias Ontic.Agents.{Agent, Icon, Presence}
-  alias Ontic.Fleet.{Line, Outbox, Peer, Remote}
+  alias Ontic.Fleet.{Line, Outbox, Peer, Remote, Store}
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad}
@@ -890,6 +890,7 @@ defmodule OnticWeb.Peer.ReadController do
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
         retry = schedule_outbox_retry(nil, Ontic.Fleet.Outbox.next_retry_at(peer))
         :ok = Line.open(peer, asks(params["asks"]))
+        stream_changed(peer)
 
         conn =
           stream(conn, %{
@@ -902,10 +903,21 @@ defmodule OnticWeb.Peer.ReadController do
           })
 
         Line.close(peer)
+        stream_changed(peer)
         conn
 
       {:error, _closed} ->
         conn
+    end
+  end
+
+  # The pages here say whether a machine that only connects to this one does so now. Nothing
+  # but its stream says when it was last heard, and a page draws only what has changed.
+  defp stream_changed(peer) do
+    with %{} = entry <- Store.get(peer),
+         true <- Instances.connects?(entry) do
+      Store.update(peer, &Map.put(&1, :last_seen_at, DateTime.utc_now()))
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, peer, :status})
     end
   end
 

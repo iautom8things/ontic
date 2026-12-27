@@ -285,6 +285,47 @@ defmodule OnticWeb.InstancesLiveTest do
       "follower" => %{"state" => "needs Owner at annex"}
     }
 
+    @tag spec: ["ontic.web.shell.req.instances_page", "ontic.platform.open_line"]
+    test "a machine that only connects to this one reads Connected or Not connected", %{
+      conn: conn,
+      name: name
+    } do
+      live_peer!(name, %{}, %{enabled: false, they_connect: true})
+      {:ok, view, _html} = live(conn, ~p"/instances?item=#{name}")
+      render_async(view)
+      assert has_element?(view, "#peer-instance-#{name}-lamp[data-lamp=quiet]", "Not connected")
+      assert has_element?(view, "#peer-instance-#{name}-activity", "Connects to this machine")
+      assert has_element?(view, "#peer-sheet-state", "Messages wait until then.")
+      refute has_element?(view, "#peer-instance-#{name}-problem")
+      assert has_element?(view, "#rail #instance-menu-peer-#{name}", "Not connected")
+
+      # It opens its event stream on the real endpoint, and the page follows.
+      key = "operator-key"
+      Ontic.FleetStub.write_key!(name, key)
+      test = self()
+
+      stream =
+        start_supervised!(
+          {Task,
+           fn ->
+             Process.put(:"$callers", [test])
+
+             build_conn(:get, "/peer/v1/events")
+             |> put_req_header("x-ontic-peer", name)
+             |> put_req_header("authorization", "Bearer " <> key)
+             |> Ontic.FleetStreamAdapter.wrap(test, 1)
+             |> OnticWeb.AgentEndpoint.call(OnticWeb.AgentEndpoint.init([]))
+           end}
+        )
+
+      eventually(fn ->
+        has_element?(view, "#peer-instance-#{name}-lamp[data-lamp=live]", "Connected")
+      end)
+
+      assert has_element?(view, "#peer-sheet-state", "fetches its messages")
+      assert Process.alive?(stream)
+    end
+
     @tag spec: "ontic.web.shell.req.instances_page"
     test "an online peer shows what it is doing and follows the fleet topic", %{
       conn: conn,
