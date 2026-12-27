@@ -109,21 +109,40 @@ defmodule OnticWeb.ProjectLive.SetUp do
   defp offer(say), do: %{@quiet | button?: true, say: say}
   defp updating(name), do: "Update Ontic on #{name} to set up projects there."
 
-  @doc "The leads the machines named in an answer, for those whose snapshot names none yet."
-  def leads(places, online, peer_leads) do
-    for {instance, %{lead: %{lead: lead}}} <- shown(places, online, peer_leads),
-        do: %{key: Remote.key(instance, lead.slug), instance: instance, path: lead.path}
+  @doc """
+  Every lead the linked machines have for the project: from their snapshots, then those a
+  machine named in its answer before its snapshot does. Of these the state is not known yet.
+  """
+  def leads(assigns) do
+    named =
+      for {instance, %{lead: %{lead: lead} = there}} <- shown(assigns) do
+        %{
+          key: Remote.key(instance, lead.slug),
+          instance: instance,
+          name: lead.name,
+          path: lead.path,
+          project_slug: there.slug,
+          mark: nil,
+          presence: nil,
+          harness: nil,
+          unread_reply?: false,
+          down: false,
+          heard_at: nil
+        }
+      end
+
+    assigns.peer_leads ++ named
   end
 
   @doc "The rows with a sentence, by machine."
-  def rows(places, online, peer_leads) do
-    for {instance, %{say: say} = place} when say != nil <- shown(places, online, peer_leads),
+  def rows(assigns) do
+    for {instance, %{say: say} = place} when say != nil <- shown(assigns),
         do: Map.put(place, :instance, instance)
   end
 
   # A note about the board stays when the snapshot names the new lead.
-  defp shown(places, online, peer_leads) do
-    led = Enum.map(peer_leads, & &1.instance)
+  defp shown(%{set_up_places: places, set_up_online: online, peer_leads: leads}) do
+    led = Enum.map(leads, & &1.instance)
 
     for name <- online, place = places[name] do
       if name in led, do: {name, %{place | lead: nil, button?: false}}, else: {name, place}

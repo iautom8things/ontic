@@ -99,6 +99,7 @@ defmodule OnticWeb.ProjectLive do
         peer_threads: [],
         set_up_places: %{},
         set_up_online: [],
+        starting: MapSet.new(),
         lead_chat: nil
       )
 
@@ -146,7 +147,7 @@ defmodule OnticWeb.ProjectLive do
   defp mount_action(:remote, %{"instance" => instance, "slug" => slug}, socket) do
     {:ok,
      socket
-     |> assign(instance: instance, slug: slug, starting?: false)
+     |> assign(instance: instance, slug: slug)
      |> put_remote(:loading)
      |> read_remote()}
   end
@@ -404,6 +405,21 @@ defmodule OnticWeb.ProjectLive do
           do: domain
         )
     )
+  end
+
+  # One thread in the project `slug` of that machine. A click while it starts does nothing.
+  defp start_there(socket, instance, slug, domain) do
+    if instance in socket.assigns.starting do
+      socket
+    else
+      choice = %{project: slug, domain: domain}
+
+      socket
+      |> update(:starting, &MapSet.put(&1, instance))
+      |> start_async({:new_thread_there, instance}, fn ->
+        Remote.create_thread(instance, :all, choice)
+      end)
+    end
   end
 
   defp remote_lead(instance, slug) do
@@ -1708,17 +1724,10 @@ defmodule OnticWeb.ProjectLive do
   def handle_event(
         "remote-new-thread",
         _params,
-        %{assigns: %{live_action: :remote, starting?: false, new_thread_domain: domain}} = socket
+        %{assigns: %{live_action: :remote, new_thread_domain: domain}} = socket
       )
-      when domain != nil do
-    %{instance: instance, slug: slug} = socket.assigns
-    choice = %{project: slug, domain: domain}
-
-    {:noreply,
-     socket
-     |> assign(starting?: true)
-     |> start_async(:remote_new_thread, fn -> Remote.create_thread(instance, :all, choice) end)}
-  end
+      when domain != nil,
+      do: {:noreply, start_there(socket, socket.assigns.instance, socket.assigns.slug, domain)}
 
   def handle_event("remote-new-thread", _params, socket), do: {:noreply, socket}
 
@@ -1728,6 +1737,21 @@ defmodule OnticWeb.ProjectLive do
         %{assigns: %{live_action: :show}} = socket
       ),
       do: {:noreply, SetUp.run(socket, instance)}
+
+  # The machine and the project's name there come from the page's own rows.
+  def handle_event(
+        "new-thread-there",
+        %{"instance" => instance},
+        %{assigns: %{live_action: :show}} = socket
+      ) do
+    case Enum.find(SetUp.leads(socket.assigns), &(&1.instance == instance and !&1.down)) do
+      %{project_slug: slug} when is_binary(slug) ->
+        {:noreply, start_there(socket, instance, slug, socket.assigns.project.domain)}
+
+      _no_lead_or_older ->
+        {:noreply, socket}
+    end
+  end
 
   ## The list's filters and repos
 
@@ -2890,16 +2914,16 @@ defmodule OnticWeb.ProjectLive do
       when kind in [:project_offer, :set_up_project],
       do: {:noreply, SetUp.answered(socket, key, result)}
 
-  def handle_async(:remote_new_thread, {:ok, {:ok, path}}, socket),
+  def handle_async({:new_thread_there, _instance}, {:ok, {:ok, path}}, socket),
     do: {:noreply, push_navigate(socket, to: path)}
 
-  def handle_async(:remote_new_thread, result, socket) do
+  def handle_async({:new_thread_there, instance}, result, socket) do
     reason = with {:ok, {:error, reason}} <- result, do: reason
 
     {:noreply,
      socket
-     |> assign(starting?: false)
-     |> put_flash(:error, not_started(reason, socket.assigns.instance))}
+     |> update(:starting, &MapSet.delete(&1, instance))
+     |> put_flash(:error, not_started(reason, instance))}
   end
 
   def handle_async(:import, {:ok, {:ok, archive}}, socket) do
@@ -3936,7 +3960,7 @@ defmodule OnticWeb.ProjectLive do
               :if={@new_thread_domain}
               id="remote-new-thread"
               phx-click="remote-new-thread"
-              disabled={@starting?}
+              disabled={@instance in @starting}
             >
               <.icon name="hero-plus-mini" class="size-4" /> New thread
             </.button>
@@ -4191,8 +4215,9 @@ defmodule OnticWeb.ProjectLive do
         </.project_head>
         <.lead_place
           :if={is_nil(@project.archived_at)}
-          others={@peer_leads ++ SetUp.leads(@set_up_places, @set_up_online, @peer_leads)}
-          places={SetUp.rows(@set_up_places, @set_up_online, @peer_leads)}
+          others={SetUp.leads(assigns)}
+          starting={@starting}
+          places={SetUp.rows(assigns)}
           pick?={@lead != nil and @lead_chat == nil}
         />
         <.upload_list upload={@uploads.transcript} />

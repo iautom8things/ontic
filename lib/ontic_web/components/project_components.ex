@@ -8,7 +8,8 @@ defmodule OnticWeb.ProjectComponents do
   """
   use OnticWeb, :html
 
-  import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, page_bar: 1, thread_row: 1]
+  import OnticWeb.ShellComponents,
+    only: [badge: 1, lamp: 1, last_heard: 1, page_bar: 1, thread_row: 1]
 
   alias OnticWeb.{DomainFocus, Glyphs, Rail, RailTree}
 
@@ -800,28 +801,30 @@ defmodule OnticWeb.ProjectComponents do
   end
 
   @doc """
-  The leads that linked machines have for the project, each with a button to its chat,
-  which thread to pick when none leads here yet, and a row for each linked machine that can
-  set the project up or says why not.
+  The leads that linked machines have for the project, each a row with its state, its chat and
+  New thread there, which thread to pick when none leads here yet, and a row for each linked
+  machine that can set the project up or says why not.
   """
   attr :others, :list,
     default: [],
-    doc: "the leads linked machines have for it, `Ontic.Fleet.Remote.of_project/2`"
+    doc: "the leads linked machines have for it, `OnticWeb.ProjectLive.SetUp.leads/1`"
+
+  attr :starting, :any, default: [], doc: "the machines that start a thread now"
 
   attr :pick?, :boolean,
     default: false,
     doc: "whether no conversation leads here yet: the plain chat agent has none of its own"
 
-  attr :places, :list, default: [], doc: "from `OnticWeb.ProjectLive.SetUp.rows/3`"
+  attr :places, :list, default: [], doc: "from `OnticWeb.ProjectLive.SetUp.rows/1`"
 
   def lead_place(assigns) do
     ~H"""
     <section
       :if={@others != [] or @pick?}
       id="lead-place"
-      class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-body-sm text-ink-2"
+      class="mb-4 grid gap-2 text-body-sm text-ink-2"
     >
-      <div class="min-w-0 max-w-(--o-measure) grow basis-56 text-pretty wrap-anywhere">
+      <div class="min-w-0 max-w-(--o-measure) text-pretty wrap-anywhere">
         <p :if={@others != []}>
           <b class="font-semibold text-ink">{machines(@others)} a lead for this project too.</b>
         </p>
@@ -829,14 +832,52 @@ defmodule OnticWeb.ProjectComponents do
           No thread leads it here yet. Open the one that should, then More, and pick Make this the project's lead.
         </p>
       </div>
-      <.button
-        :for={lead <- @others}
-        id={"lead-chat-" <> lead.key}
-        size="sm"
-        navigate={lead.path}
-      >
-        Open chat on {lead.instance}
-      </.button>
+      <ul :if={@others != []} class="grid gap-2">
+        <li
+          :for={lead <- @others}
+          id={"lead-row-" <> lead.key}
+          class="flex flex-wrap items-center gap-x-3 gap-y-2"
+        >
+          <div class="flex min-w-0 max-w-(--o-measure) grow basis-56 items-center gap-2.5">
+            <.agent_mark
+              :if={lead.mark}
+              mark={lead.mark}
+              size={24}
+              presence={if !lead.down, do: lead.presence}
+            />
+            <span class="min-w-0 truncate font-semibold text-ink">{lead.name}</span>
+            <.instance_tag name={lead.instance} variant={:pill} />
+            <.last_heard :if={lead.down} at={nil} />
+            <span :if={!lead.down and lead.presence} class="shrink-0 text-graphite">
+              {Ontic.Agents.Presence.word(lead.presence)}
+            </span>
+            <span
+              :if={lead.unread_reply?}
+              id={"lead-unread-" <> lead.key}
+              class="flex shrink-0 items-center"
+              data-unread
+            >
+              <span class="size-2 rounded-full bg-ink" aria-hidden="true"></span>
+              <span class="sr-only">New reply</span>
+            </span>
+            <.harness_mark :if={lead.harness} harness={lead.harness} />
+          </div>
+          <%!-- An older Ontic does not say what the project is called there. --%>
+          <.button
+            :if={lead.project_slug}
+            id={"lead-new-thread-" <> lead.key}
+            size="sm"
+            phx-click="new-thread-there"
+            phx-value-instance={lead.instance}
+            disabled={lead.down or lead.instance in @starting}
+          >
+            New thread on {lead.instance}
+          </.button>
+          <.button id={"lead-chat-" <> lead.key} size="sm" navigate={lead.path}>
+            Open chat on {lead.instance}
+          </.button>
+        </li>
+      </ul>
     </section>
     <ul
       :if={@places != []}

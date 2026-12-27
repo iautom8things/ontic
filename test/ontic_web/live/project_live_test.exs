@@ -63,6 +63,10 @@ defmodule OnticWeb.ProjectLiveTest do
 
     assert has_element?(view, "#lead-place", "cedar has a lead for this project too.")
     assert has_element?(view, "#lead-place a[href='/instances/cedar/chat/tree-pm']", "cedar")
+    assert has_element?(view, "#lead-row-cedar--tree-pm", "Tree PM")
+    assert has_element?(view, "#lead-row-cedar--tree-pm", "Idle")
+    # It does not say what the project is called there, so no thread starts there from here.
+    refute has_element?(view, "#lead-new-thread-cedar--tree-pm")
     assert has_element?(view, "#chat-lead", "Led #{u} PM")
     assert has_element?(view, "#project-thread-cedar--t1", "Waiting on you")
     assert has_element?(view, "#project-thread-cedar--t1", "cedar")
@@ -161,6 +165,94 @@ defmodule OnticWeb.ProjectLiveTest do
     end
   end
 
+  @tag spec: "ontic.web.project.req.lead_place"
+  test "a linked lead's row starts one thread in its project on that machine", %{conn: conn} do
+    project = place_project!()
+    id = Ecto.UUID.generate()
+
+    lead = %{
+      "slug" => "tree-pm",
+      "name" => "Tree PM",
+      "presence" => "working",
+      "open" => true,
+      "no_repo" => true,
+      "project_slug" => project.slug,
+      "domain" => "work",
+      "lead" => true
+    }
+
+    snapshot = Map.put(Ontic.FleetStub.snapshot(), "agents", [lead])
+    linked!("cedar", snapshot)
+    OnticWeb.DomainFocus.set(:personal)
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    assert has_element?(view, "#lead-row-cedar--tree-pm", "Working")
+
+    view |> element("#lead-new-thread-cedar--tree-pm", "New thread on cedar") |> render_click()
+    assert_receive {:asked, peer, "POST", %{"project" => slug, "domains" => "work"}}
+    assert slug == project.slug
+    assert has_element?(view, "#lead-new-thread-cedar--tree-pm[disabled]")
+    render_click(view, "new-thread-there", %{"instance" => "cedar"})
+    render_click(view, "new-thread-there", %{"instance" => "elsewhere"})
+    refute_receive {:asked, _, _, _}, 50
+    send(peer, :time_out)
+    assert render_async(view) =~ "cedar did not answer in time."
+
+    Ontic.FleetStub.peer!("cedar", %{status: :offline, snapshot: snapshot})
+    send(view.pid, :fleet_refreshed)
+    assert has_element?(view, "#lead-row-cedar--tree-pm", "Offline")
+    assert has_element?(view, "#lead-new-thread-cedar--tree-pm[disabled]")
+    render_click(view, "new-thread-there", %{"instance" => "cedar"})
+    refute_receive {:asked, _, _, _}, 50
+
+    Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: snapshot})
+    send(view.pid, :fleet_refreshed)
+    view |> element("#lead-new-thread-cedar--tree-pm") |> render_click()
+    assert_receive {:asked, peer, "POST", _}
+    send(peer, {:answer, %{slug: id, path: "/wrong"}})
+    assert_redirect(view, "/instances/cedar/chat/#{id}")
+  end
+
+  @tag spec: "ontic.web.project.req.lead_place"
+  test "a linked lead's row keeps its new reply and its program's mark",
+       %{conn: conn} do
+    project = place_project!()
+
+    thread = %{
+      "key" => "thread:t1",
+      "slug" => "t1",
+      "name" => "Water the tree",
+      "presence" => "idle",
+      "harness" => "codex",
+      "unread_reply" => true,
+      "open" => true,
+      "no_repo" => true,
+      "project_slug" => project.slug,
+      "domain" => "work",
+      "lead" => true
+    }
+
+    snapshot = fn thread ->
+      Map.merge(Ontic.FleetStub.snapshot(), %{
+        "agents" => [thread],
+        "capabilities" => %{"thread_tree" => true}
+      })
+    end
+
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: snapshot.(thread)})
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    render_async(view)
+    assert has_element?(view, "#lead-row-cedar--t1", "Water the tree")
+    assert has_element?(view, "#lead-row-cedar--t1 [data-unread]")
+    assert has_element?(view, "#lead-row-cedar--t1 [data-harness=codex]")
+
+    snapshot = snapshot.(%{thread | "lead" => false})
+    Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: snapshot})
+    send(view.pid, :fleet_refreshed)
+    refute has_element?(view, "#lead-row-cedar--t1")
+    assert has_element?(view, "#project-thread-cedar--t1", "Water the tree")
+  end
+
   ## Fixtures
 
   defp place_project! do
@@ -170,12 +262,12 @@ defmodule OnticWeb.ProjectLiveTest do
   end
 
   # A linked machine that asks the test for each answer about projects.
-  defp linked!(name) do
+  defp linked!(name, snapshot \\ Ontic.FleetStub.snapshot()) do
     test = self()
     Ontic.FleetStub.use_stub!()
 
-    Ontic.FleetStub.online!(name, Ontic.FleetStub.snapshot(), fn conn ->
-      "/peer/v1/operator/projects" = conn.request_path
+    Ontic.FleetStub.online!(name, snapshot, fn conn ->
+      true = conn.request_path in ~w(/peer/v1/operator/projects /peer/v1/operator/threads)
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       asked = if body == "", do: URI.decode_query(conn.query_string), else: Jason.decode!(body)
       send(test, {:asked, self(), conn.method, asked})
