@@ -177,6 +177,49 @@ defmodule Ontic.Release do
   end
 
   @doc """
+  Prints what an agent gets from memory the old way and the new way, for a project
+  (nil for a chat without one) and one question or a list of them
+  (`Ontic.Memory.Compare`):
+
+      bin/ontic eval 'Ontic.Release.compare_memory("my-app", ["Which database do we use?"])'
+
+  It opens the store by itself, may run beside Ontic, and the database refuses any
+  write it would make.
+  """
+  @spec compare_memory(String.t() | nil, String.t() | [String.t()]) :: :ok
+  def compare_memory(project, questions) do
+    Application.load(@app)
+    repo = Ontic.Repo
+    connect_as_owner_if_present(repo, [])
+
+    {:ok, _, _} =
+      Ecto.Migrator.with_repo(repo, fn _repo -> print_comparison(project, questions) end,
+        pool_size: 1
+      )
+
+    :ok
+  end
+
+  @doc false
+  def print_comparison(project, questions) do
+    {:ok, :ok} =
+      Ontic.Repo.transaction(fn ->
+        Ontic.Repo.Dialect.read_only(Ontic.Repo, fn ->
+          for question <- List.wrap(questions) do
+            case Ontic.Memory.Compare.print(project, question) do
+              :ok -> IO.puts("")
+              {:error, :unknown_project} -> raise "No project #{project} here."
+            end
+          end
+        end)
+
+        :ok
+      end)
+
+    :ok
+  end
+
+  @doc """
   Issues and prints a setup claim code against an already-started Repo (for
   Mix checkout runs and tests). Never logs the code.
   """
