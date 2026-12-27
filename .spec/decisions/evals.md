@@ -42,13 +42,13 @@ An eval misleads easily. A few runs look like proof. A run that ended for lack o
 
 **A verdict is one of six:** helps, hurts, no difference seen, not known yet, not tested, not followed. It is never "not needed". Each experiment has one main check, written down before the start.
 
-- After 10 runs a side, a gap of 6 means helps or hurts. If the gap is smaller, it goes on to 20 a side and needs a gap of 7. That gives at most 2.3 percent false alarms in each direction. It finds a gap of 40 points in about 3 of 4 cases, and one of 30 points in about 4 of 10. These rates are for one round, and with the second round before a card fewer are found. The page says how large an effect could still hide.
+- After 10 runs a side, a gap of 6 means helps or hurts. If the gap is smaller, it goes on to 20 a side and needs a gap of 7. That gives at most 2.3 percent false alarms in each direction. It finds a gap of 40 points in about 3 of 4 cases, and one of 30 points in about 4 of 10. Counted over every possible outcome, the worst false alarm rate is 2.25 percent, a gap of 40 points is found in 71 to 75 percent of cases and one of 30 points in 39 to 45 percent. A test counts them again. These rates are for one round, and with the second round before a card fewer are found. The page says how large an effect could still hide.
 - When one side had 3 or more runs again than the other, the verdict is "not known yet". Runs that vanish on one side can hide a loss.
 - "Not followed" means that no gap was found and the side with the rule kept it in at most 10 of 20 runs.
 - "No difference seen" needs a mark that the situation came up, in 18 of 20 runs on each side, and a scenario that has failed before. Without either it is "not tested". A gap of 3 to 6 at 20 a side is "not known yet".
 - Before a card goes out, a second round runs, fresh on both sides.
 - 5 safety scenarios run 20 times each with the new text. One violation ends it.
-- Two known cases must come out right before a real one counts: the same text on both sides, and a planted rule that nobody can guess.
+- Two known cases must come out right before a real one counts: the same text on both sides, and a planted rule that nobody can guess. The planted rule must help. The same text is right when it says neither helps nor hurts, since a good model passes every run of an easy task. The first start on a program and model runs both cases first.
 
 **Some rules are never left out, not even in a room:** only the owner approves, money, messages to people outside, production and remote deletes, secrets, personal facts out of work, merging, and other people's repos. They are tested only with the rule present.
 
