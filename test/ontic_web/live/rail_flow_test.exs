@@ -79,14 +79,16 @@ defmodule OnticWeb.RailFlowTest do
       refute has_element?(view, "#thread-row-#{a.slug}-unread")
       refute has_element?(view, "#thread-row-#{b.slug}-unread")
 
-      # Nor does an answer to that reply move it, while it works and once it is done.
+      # Once they answer it works, so it leaves Needs you, and the reply they watch
+      # arrive does not bring it back.
       start!(a.session, 3)
       tick(view, a.session)
       assert has_element?(view, "#thread-row-#{a.slug}[data-presence=working]")
-      assert order(view, "needs-you", [a]) == ids([a])
+      assert order(view, "needs-you", [a]) == []
+      assert has_element?(view, "#rail-recent #thread-row-#{a.slug}")
       finish!(a.session, DateTime.utc_now())
       tick(view, a.session)
-      assert order(view, "needs-you", [a]) == ids([a])
+      assert order(view, "needs-you", [a]) == []
     end
 
     @tag spec: "ontic.web.shell.req.unread_dot"
@@ -100,7 +102,7 @@ defmodule OnticWeb.RailFlowTest do
       finish!(worker, DateTime.utc_now())
 
       start!(b.session, 2)
-      ended = DateTime.add(DateTime.utc_now(), -1, :second)
+      ended = DateTime.utc_now()
       finish!(b.session, ended)
       visited = Repo.reload!(b.session).last_visit_at
 

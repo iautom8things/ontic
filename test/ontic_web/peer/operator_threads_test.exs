@@ -1009,6 +1009,44 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
       assert row(theirs, :all)["unread_reply"]
     end
 
+    @tag spec: ["ontic.access.req.peer_read_api", "ontic.web.shell.req.unread_dot"]
+    test "a program's send into the owner's thread leaves no unread reply, their own does" do
+      %{project: project} = env_pm!()
+      {:ok, mine} = Ontic.Threads.create(project, %{title: "Mine"}, by: :owner)
+
+      say = fn mid, extra ->
+        body = Map.merge(%{"text" => "!reply Yes", "message_id" => mid}, extra)
+        call("operator-key", :post, "/peer/v1/operator/threads/#{mine.id}/send", body)
+      end
+
+      ended = fn n ->
+        turns =
+          from t in Ontic.Sessions.Turn,
+            join: s in Ontic.Sessions.Session,
+            on: s.id == t.session_id and s.thread_id == ^mine.id,
+            where: not is_nil(t.ended_at)
+
+        Repo.aggregate(turns, :count) == n
+      end
+
+      assert say.("bot", %{"starter" => "Nightly bot"}).status == 200
+      assert eventually(fn -> ended.(1) end)
+      refute row(mine, :all)["unread_reply"]
+
+      assert say.("owner", %{}).status == 200
+      assert eventually(fn -> ended.(2) end)
+
+      # The fake agent can answer before the send stamps their visit.
+      asked = Repo.get_by!(Ontic.Runtime.Inbox.Row, message_id: "owner").inserted_at
+      Repo.update_all(Ontic.Sessions.Session, set: [last_visit_at: asked])
+      assert row(mine, :all)["unread_reply"]
+
+      # The next send of a program takes nothing away.
+      assert say.("bot-2", %{"starter" => "Nightly bot"}).status == 200
+      assert eventually(fn -> ended.(3) end)
+      assert row(mine, :all)["unread_reply"]
+    end
+
     @tag spec: "ontic.web.threads.req.remote_thread_api"
     test "the owner's visit and words from another machine count here, a program's do not", c do
       %{agent: agent} = env_pm!()

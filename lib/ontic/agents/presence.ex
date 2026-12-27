@@ -38,12 +38,14 @@ defmodule Ontic.Agents.Presence do
   import Ecto.Query,
     only: [dynamic: 2, from: 2, recursive_ctes: 2, subquery: 1, union_all: 2, with_cte: 3]
 
+  import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
   import Ontic.Repo.Dialect, only: [boolean: 1, query_error: 0]
 
   alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Holds.Hold
   alias Ontic.Projects.{Project, Repository}
   alias Ontic.Repo
+  alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
@@ -231,8 +233,9 @@ defmodule Ontic.Agents.Presence do
   own. One query on turns, grouped by session, reads it for every newest
   session at once. `finished_at` is when that session's last turn ended
   (nil with none), and `unread?` says a chat thread holds a reply the owner
-  has not seen: its last turn ended strictly after their last visit to that
-  thread (the newest `last_visit_at` on any of its sessions, nil when they
+  has not seen: the last turn that answered them ended strictly after their last visit to
+  that thread (a turn that read a message of theirs or of their routine, or in which they
+  answered a question, never one that only an agent asked for; the newest `last_visit_at` on any of its sessions, nil when they
   never visited), so a turn they watched end reads as seen. A worker is
   never unread: its thread stamps no visit. A chat thread the owner marked
   unread (`Ontic.Sessions.mark_unread/3`) reads unread until their next
@@ -283,12 +286,14 @@ defmodule Ontic.Agents.Presence do
 
     workers = held |> worker_sessions() |> Enum.sort_by(& &1.inserted_at, DateTime)
 
-    {{rows, local_delegated}, activity, remote_delegated} =
+    {{rows, local_delegated}, turns, remote_delegated} =
       Repo.read_many([
         fn -> worker_rows(workers, held) end,
         fn -> activity(Enum.map(newest ++ workers, & &1.id)) end,
         &remote_delegated_workers/0
       ])
+
+    activity = put_replies(turns, newest)
 
     delegated_map = Enum.group_by(local_delegated ++ remote_delegated, &elem(&1, 0), &elem(&1, 1))
 
@@ -493,18 +498,18 @@ defmodule Ontic.Agents.Presence do
     do: %{last_active_at: owner.inserted_at, finished_at: nil, unread?: false}
 
   defp active(%Session{} = session, _owner, activity) do
-    {last, finished} = Map.get(activity, session.id, {nil, nil})
+    {last, finished, reply} = Map.get(activity, session.id, {nil, nil, nil})
 
     %{
       last_active_at: last || session.inserted_at,
       finished_at: finished,
-      unread?: session.unread_mark_at != nil or unread?(finished, session.last_visit_at)
+      unread?: session.unread_mark_at != nil or after?(reply, session.last_visit_at)
     }
   end
 
-  defp unread?(nil, _visit), do: false
-  defp unread?(_finished, nil), do: true
-  defp unread?(finished, visit), do: DateTime.compare(finished, visit) == :gt
+  defp after?(nil, _visit), do: false
+  defp after?(_at, nil), do: true
+  defp after?(at, visit), do: DateTime.compare(at, visit) == :gt
 
   # Per session: its newest turn's end or, for a turn still running, its
   # start, and its newest turn's end. One statement for every session.
@@ -521,6 +526,123 @@ defmodule Ontic.Agents.Presence do
             type(max(t.ended_at), :utc_datetime_usec)}}
     )
     |> Map.new()
+  end
+
+  # Adds when the last reply to the owner ended, for a chat something happened in since
+  # their visit.
+  defp put_replies(turns, newest) do
+    moved =
+      for %{id: id, last_visit_at: visit} <- newest,
+          {last, _finished} <- [turns[id]],
+          after?(last, visit),
+          into: %{},
+          do: {id, visit}
+
+    replies = replies(moved)
+    Map.new(turns, fn {id, {last, finished}} -> {id, {last, finished, replies[id]}} end)
+  end
+
+  # A turn of its own accord goes on with the one before it, and so does one after a restart.
+  @goes_on ~w(recovery deploy)
+
+  # When the last turn that answered the owner ended, in any session of a thread. The visits
+  # and the answer are by the id of the thread's newest session. They were in a turn when they or their routine sent a message it
+  # read, or when they answered its question. What an agent sends asks for no reply to them,
+  # also over the owner's route, where the message names its `starter`.
+  defp replies(visits) when visits == %{}, do: %{}
+
+  defp replies(visits) do
+    sessions =
+      from s in Session,
+        join: n in Session,
+        on:
+          n.agent_id == s.agent_id and
+            (n.thread_id == s.thread_id or (is_nil(n.thread_id) and is_nil(s.thread_id))),
+        where: s.kind == :chat and n.id in ^Map.keys(visits),
+        select: {s.id, n.id, s.ended_at}
+
+    # One that ended before the visit holds nothing they have not seen.
+    newest =
+      for {id, newest, ended} <- Repo.all(sessions),
+          ended == nil or after?(ended, visits[newest]),
+          into: %{},
+          do: {id, newest}
+
+    newest
+    |> Map.keys()
+    |> replies_in()
+    |> Enum.group_by(fn {id, _at} -> newest[id] end, fn {_id, at} -> at end)
+    |> Map.new(fn {id, ats} -> {id, Enum.max(ats, DateTime)} end)
+  end
+
+  defp replies_in(ids) do
+    said =
+      from r in Row,
+        where: r.session_id in ^ids and not is_nil(r.delivered_at),
+        where: is_nil(r.attachments["skipped"]) and is_nil(r.attachments["starter"]),
+        where: by_owner?(r.by) or r.via in ["schedules", "hold decision"],
+        select: %{session_id: r.session_id, at: r.delivered_at}
+
+    # An answer between two turns comes as a message of its own.
+    answered =
+      from h in Hold,
+        join: t in Turn,
+        on:
+          t.session_id == h.session_id and t.started_at <= h.updated_at and
+            t.ended_at >= h.updated_at,
+        where: h.session_id in ^ids and h.status in [:approved, :denied],
+        where: h.kind in [:question, :decision_ask],
+        select: %{session_id: h.session_id, at: h.updated_at}
+
+    # A session from before the inbox kept its messages.
+    kept =
+      from r in Row,
+        where: r.session_id in ^ids and by_owner?(r.by),
+        where: not is_nil(r.delivered_at),
+        select: r.session_id
+
+    asked =
+      from t in Turn,
+        where: t.session_id in ^ids and by_owner?(t.by),
+        where: t.session_id not in subquery(kept),
+        select: %{session_id: t.session_id, at: t.started_at}
+
+    acts = said |> union_all(^answered) |> union_all(^asked)
+
+    ended =
+      from t in Turn,
+        where: t.session_id in ^ids,
+        group_by: t.session_id,
+        select: %{session_id: t.session_id, at: max(t.ended_at)}
+
+    # What a turn still running answers takes no older unread reply away.
+    last =
+      from a in subquery(acts),
+        join: e in subquery(ended),
+        on: e.session_id == a.session_id and a.at <= e.at,
+        group_by: a.session_id,
+        select: %{session_id: a.session_id, at: max(a.at)}
+
+    # Where the first message somebody else sent after that started a turn.
+    next =
+      from t in Turn,
+        join: l in subquery(last),
+        on: l.session_id == t.session_id,
+        where: t.started_at > l.at,
+        where: t.by != :agent and (is_nil(t.via) or t.via not in ^@goes_on),
+        group_by: t.session_id,
+        select: %{session_id: t.session_id, at: min(t.started_at)}
+
+    Repo.all(
+      from t in Turn,
+        join: l in subquery(last),
+        on: l.session_id == t.session_id,
+        left_join: n in subquery(next),
+        on: n.session_id == t.session_id,
+        where: t.ended_at >= l.at and (is_nil(n.at) or t.started_at < n.at),
+        group_by: t.session_id,
+        select: {t.session_id, type(max(t.ended_at), :utc_datetime_usec)}
+    )
   end
 
   @doc """
