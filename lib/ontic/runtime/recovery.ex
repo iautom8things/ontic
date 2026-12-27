@@ -70,7 +70,7 @@ defmodule Ontic.Runtime.Recovery do
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.ShipReceipt
   alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Records}
-  alias Ontic.Runtime.Recovery.Report
+  alias Ontic.Runtime.Recovery.{Background, Report}
   alias Ontic.Runtime.Session.Core
   alias Ontic.Sessions.Session
   alias Ontic.Tools.Tokens
@@ -383,6 +383,7 @@ defmodule Ontic.Runtime.Recovery do
         ShipReceipt.resolve(row, attempt, launcher, Keyword.put_new(ship_opts, :now, now))
 
       :none ->
+        unless mid?, do: tell_background(row)
         waiting? = Inbox.waiting(row.id) != []
 
         cond do
@@ -437,10 +438,29 @@ defmodule Ontic.Runtime.Recovery do
               %{}
             end
 
-          {:ok, line} = Inbox.system(row.id, @continue, "recovery", extra)
+          background = Background.cut(row.id)
+
+          text =
+            Enum.join(
+              [@continue | if(background != [], do: [Background.line(background)], else: [])],
+              " "
+            )
+
+          {:ok, line} = Inbox.system(row.id, text, "recovery", extra)
           line
       end
     end)
+  end
+
+  # Its turn had ended, so nothing else would wake the agent.
+  defp tell_background(row) do
+    names = Background.cut(row.id)
+
+    if names != [] and is_nil(existing_recovery_row(row.id)) do
+      {:ok, _} = Inbox.system(row.id, "Ontic restarted. " <> Background.line(names), "recovery")
+    end
+
+    Background.keep(row.id, [])
   end
 
   defp existing_recovery_row(session_id) do
@@ -535,10 +555,12 @@ defmodule Ontic.Runtime.Recovery do
   defp mode(%Session{mode: :ask}), do: [permission: :ask]
   defp mode(_session), do: []
 
-  @doc "Whether a restart cut this session's turn, or a message to it still waits."
+  @doc "Whether a restart cut this session's turn or background work, or a message to it still waits."
   @spec worked?(Session.t()) :: boolean()
   def worked?(row),
-    do: row.kind in [:chat, :worker] and (mid_turn?(row) or Inbox.waiting(row.id) != [])
+    do:
+      row.kind in [:chat, :worker] and
+        (mid_turn?(row) or Inbox.waiting(row.id) != [] or Background.cut(row.id) != [])
 
   defp mid_turn?(row), do: row.status in [:running, :waiting] or Records.open_turn(row.id) != nil
 

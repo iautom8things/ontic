@@ -650,6 +650,80 @@ defmodule Ontic.Runtime.RecoveryTest do
     assert Enum.any?(waiting, &(&1.message_id == "ship-" <> deploy_id and &1.via == "deploy"))
   end
 
+  # The app stops: each session gets the supervisor's shutdown, and the next
+  # boot recovers the rows that stayed live.
+  defp restart!(ids) do
+    for id <- ids do
+      pid = Runtime.whereis(id)
+      ref = Process.monitor(pid)
+      :ok = DynamicSupervisor.terminate_child(Ontic.Runtime.SessionSupervisor, pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+    end
+
+    Recovery.boot()
+  end
+
+  defp told(log, id),
+    do:
+      for(
+        p <- FakeHarness.prompts(log),
+        p["session"] == id,
+        p["text"] =~ "[Ontic: recovery]",
+        do: p["text"]
+      )
+
+  @tag spec: "ontic.runtime.session.req.recovery"
+  test "an agent hears once which background work a restart cut after its turn had ended", %{
+    seeded: s,
+    log: log
+  } do
+    state = Ontic.TestTmp.dir!("background")
+    put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, state))
+
+    busy = start!(s.pm)
+
+    done =
+      start!(s.worker, kind: :worker, ticket_ref: "REC-BG-1", worktree: Ontic.TestTmp.dir!("bg"))
+
+    :ok =
+      Runtime.send_system(busy, "!job_started j1 local_bash\n!job_started j2 local_bash", "test")
+
+    :ok = Runtime.send_system(done, "!job_started j3 local_bash\n!job_done j3", "test")
+    assert eventually(fn -> Enum.all?([busy, done], &(Runtime.info(&1).turn_seq == 1)) end)
+    assert eventually(fn -> Enum.all?([busy, done], &(Runtime.info(&1).status == :idle)) end)
+
+    restart!([busy, done])
+    assert eventually(fn -> length(told(log, busy)) == 1 end)
+    assert [text] = told(log, busy)
+    assert text =~ "still ran in the background"
+    assert text =~ "2 background commands"
+    assert told(log, done) == []
+
+    # The next restart has nothing to tell.
+    assert eventually(fn -> Runtime.info(busy).status == :idle end)
+    restart!([busy])
+    assert length(told(log, busy)) == 1
+  end
+
+  @tag spec: "ontic.runtime.session.req.recovery"
+  test "a cut turn's continue line also names the background work that was cut", %{
+    seeded: s,
+    log: log
+  } do
+    state = Ontic.TestTmp.dir!("background-turn")
+    put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, state))
+    id = start!(s.pm)
+    :ok = Runtime.send_system(id, "!job_started j1 local_bash\n!hang", "test")
+    assert eventually(fn -> Runtime.info(id).status == :running end)
+    assert eventually(fn -> map_size(:sys.get_state(Runtime.whereis(id)).core.jobs) == 1 end)
+
+    restart!([id])
+    assert eventually(fn -> length(told(log, id)) == 1 end)
+    assert [text] = told(log, id)
+    assert text =~ Recovery.continue_line()
+    assert text =~ "a background command"
+  end
+
   test "#7.2 idle or starting chat/worker with waiting inbox rows relaunches instead of idling out",
        %{seeded: s} do
     put_env(Ontic.Runtime.Session, idle_ms: 1_800_000)

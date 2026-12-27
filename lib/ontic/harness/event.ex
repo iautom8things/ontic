@@ -141,7 +141,12 @@ defmodule Ontic.Harness.Event do
                optional(:trigger) => :auto | :manual,
                optional(:pre_tokens) => non_neg_integer()
              }}
-          | {:job_started, %{job_id: String.t(), kind: String.t()}}
+          | {:job_started,
+             %{
+               required(:job_id) => String.t(),
+               required(:kind) => String.t(),
+               optional(:name) => String.t()
+             }}
           | {:job_done, %{job_id: String.t()}}
 
   @type stamped :: %{
