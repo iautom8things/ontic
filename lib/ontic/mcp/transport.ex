@@ -4,22 +4,72 @@ defmodule Ontic.Mcp.Transport do
   # What the server may answer. The first one is asked for.
   @versions ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
   @timeout to_timeout(second: 5)
+  @read_timeout to_timeout(second: 30)
+  @max_line 1_048_576
+  @max_error 1_000
 
   def call(_, _, arguments) when not is_non_struct_map(arguments),
     do: {:error, :invalid_arguments}
 
   def call(transport, name, arguments) do
-    run(transport, fn session ->
+    transport
+    |> run(fn session ->
       with {:ok, result, _} <-
              request(session, 2, "tools/call", %{name: name, arguments: arguments}),
            false <- Map.get(result, "isError", false),
            do: {:ok, result}
     end)
+    |> own_words()
   end
+
+  @doc """
+  One read for an agent. It has 30 seconds from the start of the server to its
+  answer, in a process of its own. `{:tool, text}` holds the server's own words
+  about what went wrong, at most 1,000 characters of them, and `:too_long` says
+  that a line of a stdio server was over 1 MiB.
+  """
+  @spec read(tuple(), String.t(), term()) ::
+          {:ok, map()} | {:error, {:tool, String.t()} | :too_long | :timeout | atom()}
+  def read(_, _, arguments) when not is_non_struct_map(arguments),
+    do: {:error, :invalid_arguments}
+
+  def read(transport, name, arguments) do
+    timeout = Keyword.get(Ontic.Env.get(__MODULE__, []), :read_timeout, @read_timeout)
+
+    within(timeout, fn ->
+      exchange(transport, timeout, fn session ->
+        case request(session, 2, "tools/call", %{name: name, arguments: arguments}) do
+          {:ok, %{"isError" => true} = result, _} -> {:error, {:tool, error_text(result)}}
+          {:ok, result, _} -> {:ok, result}
+          error -> error
+        end
+      end)
+    end)
+  end
+
+  defp error_text(%{"content" => content}) when is_list(content) do
+    for(%{"type" => "text", "text" => text} when is_binary(text) <- content, do: text)
+    |> Enum.join("\n")
+    |> cut()
+  end
+
+  defp error_text(_result), do: ""
+
+  defp cut(text) do
+    text = String.trim(text)
+
+    if String.length(text) > @max_error,
+      do: String.slice(text, 0, @max_error) <> "…",
+      else: text
+  end
+
+  # A server's words go to the agent that asked, never into a log or onto a page.
+  defp own_words({:error, {:tool, _text}}), do: {:error, :unknown}
+  defp own_words(result), do: result
 
   @doc "The tools the server at `transport` lists, as it describes them."
   @spec tools(tuple()) :: {:ok, [map()]} | {:error, atom()}
-  def tools(transport), do: run(transport, &pages(&1, 2, %{}, []))
+  def tools(transport), do: transport |> run(&pages(&1, 2, %{}, [])) |> own_words()
 
   defp pages(_session, id, _params, _tools) when id > 20, do: {:error, :too_many_tools}
 
@@ -40,10 +90,15 @@ defmodule Ontic.Mcp.Transport do
   end
 
   # A trickle of response bytes keeps Finch's inactivity timer alive.
-  defp run({:http, _} = transport, work) do
-    task = Task.async(fn -> exchange(transport, work) end)
+  defp run({:http, _} = transport, work),
+    do: within(@timeout, fn -> exchange(transport, @timeout, work) end)
 
-    case Task.yield(task, @timeout) do
+  defp run(transport, work), do: exchange(transport, @timeout, work)
+
+  defp within(timeout, work) do
+    task = Task.async(work)
+
+    case Task.yield(task, timeout) do
       {:ok, result} ->
         result
 
@@ -53,10 +108,9 @@ defmodule Ontic.Mcp.Transport do
     end
   end
 
-  defp run(transport, work), do: exchange(transport, work)
-
-  defp exchange(transport, work) do
-    with {:ok, conn} <- open(transport) do
+  # `timeout` is how long one answer may take.
+  defp exchange(transport, timeout, work) do
+    with {:ok, conn} <- open(transport, timeout) do
       try do
         init = %{
           protocolVersion: hd(@versions),
@@ -71,10 +125,12 @@ defmodule Ontic.Mcp.Transport do
              {:ok, result} <- work.(session) do
           {:ok, result}
         else
+          {:error, {:tool, _text}} = error -> error
+          {:error, :too_long} = error -> error
           _ -> {:error, :unknown}
         end
       after
-        if is_port(conn), do: close(conn)
+        with {port, _timeout} when is_port(port) <- conn, do: close(port)
       end
     end
   rescue
@@ -84,7 +140,9 @@ defmodule Ontic.Mcp.Transport do
   end
 
   # Over HTTP each request after the first names the version both sides speak.
-  defp agree({url, headers}, version), do: {url, [{"mcp-protocol-version", version} | headers]}
+  defp agree({url, headers, timeout}, version),
+    do: {url, [{"mcp-protocol-version", version} | headers], timeout}
+
   defp agree(port, _version), do: port
 
   def valid?({:stdio, "/" <> _ = executable, args}), do: valid_args?([executable | args])
@@ -108,11 +166,11 @@ defmodule Ontic.Mcp.Transport do
   defp valid_string?(value),
     do: is_binary(value) and String.valid?(value) and not String.contains?(value, <<0>>)
 
-  defp open(transport) do
-    if valid?(transport), do: connect(transport), else: {:error, :invalid_mount}
+  defp open(transport, timeout) do
+    if valid?(transport), do: connect(transport, timeout), else: {:error, :invalid_mount}
   end
 
-  defp connect({:stdio, executable, args}) do
+  defp connect({:stdio, executable, args}, timeout) do
     unset =
       for {name, _} <- System.get_env(),
           name not in ~w(PATH HOME LANG),
@@ -123,7 +181,7 @@ defmodule Ontic.Mcp.Transport do
       Port.open({:spawn_executable, "/bin/sh"}, [
         :binary,
         :exit_status,
-        {:line, 1_048_576},
+        {:line, @max_line},
         {:env, unset},
         {:args,
          [
@@ -134,11 +192,11 @@ defmodule Ontic.Mcp.Transport do
          ]}
       ])
 
-    {:ok, port}
+    {:ok, {port, timeout}}
   end
 
-  defp connect({:http, url}),
-    do: {:ok, {url, [{"accept", "application/json, text/event-stream"}]}}
+  defp connect({:http, url}, timeout),
+    do: {:ok, {url, [{"accept", "application/json, text/event-stream"}], timeout}}
 
   defp close(port) do
     ref = :erlang.monitor(:port, port)
@@ -168,28 +226,29 @@ defmodule Ontic.Mcp.Transport do
     send_message(conn, id, if(id, do: Map.put(msg, :id, id), else: msg))
   end
 
-  defp send_message(port, id, msg) when is_port(port) do
+  defp send_message({port, timeout} = conn, id, msg) do
     Port.command(port, [Jason.encode!(msg), "\n"])
 
     if id do
       receive do
-        {^port, {:data, {:eol, line}}} -> result(Jason.decode!(line), id, port)
+        {^port, {:data, {:eol, line}}} -> result(Jason.decode!(line), id, conn)
+        {^port, {:data, {:noeol, _part}}} -> {:error, :too_long}
         {^port, _} -> :error
       after
-        @timeout -> :error
+        timeout -> :error
       end
     else
       :ok
     end
   end
 
-  defp send_message({url, headers}, id, msg) do
+  defp send_message({url, headers, timeout}, id, msg) do
     case Req.post(url,
            headers: headers,
            json: msg,
            retry: false,
            redirect: false,
-           receive_timeout: @timeout,
+           receive_timeout: timeout,
            connect_options: [timeout: @timeout]
          ) do
       {:ok, %{status: 202}} when is_nil(id) ->
@@ -207,7 +266,7 @@ defmodule Ontic.Mcp.Transport do
             headers
           end
 
-        result(body, id, {url, headers})
+        result(body, id, {url, headers, timeout})
 
       _ ->
         :error
@@ -217,6 +276,9 @@ defmodule Ontic.Mcp.Transport do
   defp result(%{"jsonrpc" => "2.0", "id" => id, "result" => result} = reply, id, conn)
        when is_non_struct_map(reply) and is_non_struct_map(result),
        do: {:ok, result, conn}
+
+  defp result(%{"id" => id, "error" => %{"message" => text}}, id, _conn) when is_binary(text),
+    do: {:error, {:tool, cut(text)}}
 
   defp result(_, _, _), do: :error
 end

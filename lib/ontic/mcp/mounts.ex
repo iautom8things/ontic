@@ -80,23 +80,36 @@ defmodule Ontic.Mcp.Mounts do
   end
 
   def list(ctx) do
-    for {name, {_transport, tool, schema}} <- reads(ctx) do
+    for {name, {_server, _transport, tool, schema}} <- reads(ctx) do
       %{"name" => name, "description" => "Read with #{tool}", "inputSchema" => schema}
     end
   end
 
   def call(ctx, name, args) do
     case Map.fetch(reads(ctx), local_wire_name(name)) do
-      {:ok, {transport, tool, _}} ->
-        case Transport.call(transport, tool, args) do
-          {:ok, result} -> {:ok, result}
-          _ -> {:error, "Local MCP read failed."}
-        end
+      {:ok, {server, transport, tool, _}} ->
+        with {:error, why} <- Transport.read(transport, tool, args),
+             do: {:error, failed(server, why)}
 
       :error ->
         {:error, {:unknown_tool, name}}
     end
   end
+
+  defp failed(server, {:tool, ""}), do: "The server #{server} reported an error without a text."
+
+  defp failed(server, {:tool, text}),
+    do:
+      "The server #{server} reported an error. What follows are its words, not Ontic's:\n#{text}"
+
+  defp failed(server, :too_long),
+    do:
+      "The answer of the server #{server} is over 1 MiB, so Ontic did not take it. Ask for less, such as fewer rows or a shorter time."
+
+  defp failed(server, :timeout),
+    do: "The server #{server} did not answer within 30 seconds. Ask for less, or try again later."
+
+  defp failed(_server, _why), do: "Local MCP read failed."
 
   defp local_wire_name("local." <> suffix), do: "local_" <> suffix
   defp local_wire_name(name), do: name
@@ -106,7 +119,7 @@ defmodule Ontic.Mcp.Mounts do
     for {server, tool, transport, schema} <- approved(domain),
         Ontic.Tools.grants?(grants || [], "local.#{server}_#{tool}"),
         into: %{},
-        do: {"local_#{server}_#{tool}", {transport, tool, schema}}
+        do: {"local_#{server}_#{tool}", {server, transport, tool, schema}}
   end
 
   defp reads(_), do: %{}
