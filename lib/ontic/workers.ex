@@ -876,17 +876,21 @@ defmodule Ontic.Workers do
         end
 
       {:error, reason} ->
-        message = launch_error(reason, harness, profile, worker)
+        if match?({:refused, _}, reason) and Runtime.updating?(reason) do
+          defer_current(worker)
+        else
+          message = launch_error(reason, harness, profile, worker)
 
-        failed =
-          write!(@system, "#{worker.ticket_ref} did not start", worker, fn _ ->
-            %{status: :failed, error: message}
-          end)
+          failed =
+            write!(@system, "#{worker.ticket_ref} did not start", worker, fn _ ->
+              %{status: :failed, error: message}
+            end)
 
-        unless direct?,
-          do: notify_async(worker.ticket_ref, {:failed, message, failed_stamp(failed)})
+          unless direct?,
+            do: notify_async(worker.ticket_ref, {:failed, message, failed_stamp(failed)})
 
-        {:error, message}
+          {:error, message}
+        end
     end
   end
 
@@ -1139,11 +1143,12 @@ defmodule Ontic.Workers do
   @doc """
   Starts queued workers, oldest first, while fewer than the cap run
   (ontic.workers.cap_queues_extra). `Ontic.Workers.Server` calls it when a
-  worker session ends.
+  worker session ends, and the ReliabilitySweep every two minutes. While Ontic
+  waits to restart for an update, the queue waits too.
   """
   @spec promote() :: :ok
   def promote do
-    if not_quiet() == :ok, do: promote_next(), else: :ok
+    if not_quiet() == :ok and not Ontic.Ops.Quiet.draining?(), do: promote_next(), else: :ok
   end
 
   defp promote_next do
@@ -1194,7 +1199,7 @@ defmodule Ontic.Workers do
             notify_async(worker.ticket_ref, {:failed, message, failed_stamp(failed)})
         end
 
-        promote_next()
+        promote()
     end
   end
 
@@ -1248,6 +1253,17 @@ defmodule Ontic.Workers do
     |> Enum.find(&(Commitment.check(&1) != :defer))
   end
 
+  # Back in line, unless somebody stopped it meanwhile.
+  defp defer_current(worker) do
+    case Repo.reload(worker) do
+      %Worker{status: :starting} = current ->
+        defer(current)
+
+      _cancelled ->
+        {:error, "#{worker.ticket_ref} was stopped before its session started."}
+    end
+  end
+
   defp defer(worker) do
     write!(@system, "#{worker.ticket_ref} waits for admission", worker, fn _ ->
       %{status: :queued, queued_at: DateTime.utc_now()}
@@ -1281,13 +1297,7 @@ defmodule Ontic.Workers do
 
         case result do
           :defer ->
-            case Repo.reload(worker) do
-              %Worker{status: :starting} = current ->
-                defer(current)
-
-              _cancelled ->
-                {:error, "#{worker.ticket_ref} was stopped before its session started."}
-            end
+            defer_current(worker)
 
           {:ok, path, meta} ->
             if cancelled_start?() do

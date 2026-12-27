@@ -44,7 +44,7 @@ defmodule Ontic.Workers.Server do
   alias Ontic.{Repo, Runtime, Workers}
   alias Ontic.Agents.Presence
   alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Records}
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Tools.Tokens
   alias Ontic.Workers.{Track, Worker}
 
@@ -252,6 +252,7 @@ defmodule Ontic.Workers.Server do
   # followed, missed Recovery end notices are reconciled, and the queue fills
   # the free slots.
   defp boot(state) do
+    state = requeue_unbriefed(state)
     requeue_stranded(state)
     state = prune_ended_watched(state)
     state = rescan(state)
@@ -593,6 +594,54 @@ defmodule Ontic.Workers.Server do
           end
         )
     end
+  end
+
+  # Ontic stopped after the session opened and before its first message was
+  # stored. That session never worked, so it ends and the worker starts again
+  # with its brief, whose file goes only once the message is stored. A session
+  # that continues an earlier one had its brief there.
+  defp requeue_unbriefed(state) do
+    cutoff = DateTime.add(DateTime.utc_now(), -@reconcile_ended_window_seconds, :second)
+    turns = from t in Turn, where: t.session_id == parent_as(:session).id
+    inbox = from r in Inbox.Row, where: r.session_id == parent_as(:session).id
+
+    from(w in Worker,
+      join: s in Session,
+      as: :session,
+      on:
+        s.kind == :worker and
+          ((w.status == :started and s.id == w.session_id) or
+             (w.status == :starting and s.ticket_ref == w.ticket_ref and s.status != :ended)),
+      where: is_nil(w.stopped_at) and is_nil(w.pm_instruction_id),
+      where:
+        s.status != :ended or
+          (s.end_reason == :idle and s.ended_at >= ^cutoff),
+      where: not exists(turns) and not exists(inbox),
+      select: {w, s}
+    )
+    |> Repo.all()
+    |> Enum.reject(fn {w, s} ->
+      s.parent_session_id in w.session_ids or starter_alive?(w.ticket_ref, state) or
+        Runtime.whereis(s.id) != nil
+    end)
+    |> Enum.reduce(state, fn {w, s}, state ->
+      {:ok, _} =
+        Ontic.Ledger.transact(
+          {:system, :workers},
+          "#{w.ticket_ref} waits to start again with its brief",
+          fn _change ->
+            Repo.advisory_lock!("ontic_workers")
+            if s.status != :ended, do: Records.end_row!(s, :host_restarted, DateTime.utc_now())
+
+            {:ok,
+             w
+             |> Ecto.Changeset.change(status: :queued, queued_at: w.updated_at, session_id: nil)
+             |> Repo.update!()}
+          end
+        )
+
+      unfollow(state, s.id)
+    end)
   end
 
   defp starter_alive?(ref, state) do

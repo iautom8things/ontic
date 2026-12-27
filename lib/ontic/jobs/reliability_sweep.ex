@@ -73,6 +73,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     * expired or stranded `Fleet.Outbox` messages missing a `PeerOutboxDrain` job;
     * stale `Fleet.RemoteNotify` watches;
     * stuck or interrupted `Ontic.Flows` runs missing a `FlowAdvance` job or with finished sessions;
+    * queued workers that no freed place started, which report nothing here;
     * periodic `TruthSnapshot` peer sync for configured grants.
   """
   @spec run(DateTime.t()) :: %{
@@ -106,6 +107,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     peer_outbox = PeerOutboxDrain.reconcile(now)
     remote_watches = RemoteNotify.reconcile_stale(now, peer_lookup: &Store.get/1)
     flows = Flows.reconcile_stuck(now: now)
+    if Ontic.Runtime.Recovery.ready?(), do: Ontic.Workers.promote_async()
     truth_sync = sweep_truth_snapshots()
 
     report = %{
