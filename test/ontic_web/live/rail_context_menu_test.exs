@@ -200,7 +200,10 @@ defmodule OnticWeb.RailContextMenuTest do
     assert hd(Shell.threads()["quiet"]).slug == s.pm.slug
 
     threads = page(conn, "/threads")
-    assert has_element?(threads, "#threads-recent ##{row} [data-pinned]")
+
+    # The page loads its list after it connects.
+    pinned = "#threads-recent ##{row} [data-pinned]"
+    assert eventually(fn -> has_element?(threads, pinned) end, 5_000)
 
     open_menu(view, row)
     refute has_element?(view, "#rail-ctx-pin")
