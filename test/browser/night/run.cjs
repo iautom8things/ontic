@@ -241,7 +241,7 @@ const checks = [
   }},
   {name: "palette lists a waiting decision before an exact name", async run({page, ask, other, go, palette, rows}) {
     const {hold} = await ask({ask: "Checkout on narrow screens", question: "Store money as cents from May?"})
-    await other({ask: "Restore test of the backup", question: "Store money as cents there too?"})
+    const {hold: there} = await other({ask: "Restore test of the backup", question: "Store money as cents there too?"})
     await go("/")
     await page.locator("[data-request*='there too']").waitFor({state: "attached"})
     await palette("Store money as cents")
@@ -252,6 +252,9 @@ const checks = [
     await rows.filter({hasText: "from May"}).click()
     await page.waitForURL(url => url.search.includes(hold))
     must((await ask({holds: true})).holds[hold] === "pending", "The search answered the decision")
+    // Left open, they would stand before the thread of that name in every later search.
+    await ask({withdraw: "Checkout on narrow screens", hold})
+    await other({withdraw: "Restore test of the backup", hold: there})
   }},
   {name: "palette opens its first row with Enter, also one that waits", async run({page, ask, go, palette, rows, key}) {
     const long = "The deploy key of the pipeline changed from one host to another. ".repeat(12)
@@ -296,6 +299,9 @@ const checks = [
     await wait(500)
     const {holds} = await ask({holds: true})
     must(holds[hold] === "pending" && holds[late] === "pending", "Enter answered a decision")
+    await ask({withdraw: "Checkout on narrow screens", hold})
+    // Left open, it would keep the running thread among those that wait.
+    await ask({withdraw: "Load test for the sale", hold: late})
   }},
   {name: "phone search on Home goes to the card that waits", size: "phone", async run({page, ask, other, go, rows}) {
     const mine = await ask({ask: "Checkout on narrow screens", question: "Which harbour gets the crane?"})
