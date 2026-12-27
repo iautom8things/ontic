@@ -253,6 +253,45 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(view, "#project-thread-cedar--t1", "Water the tree")
   end
 
+  @tag spec: "ontic.web.project.req.set_up_from_form"
+  test "New project sets the project up on a ticked machine, and stays when that fails",
+       %{conn: conn} do
+    linked!("cedar")
+    {:ok, view, _} = live(conn, ~p"/projects/new")
+    refute has_element?(view, "#new-project-places")
+    slug = "plum-#{System.unique_integer([:positive])}"
+
+    fill = fn name, extra ->
+      view
+      |> form("#project-form", Map.merge(%{project: %{name: name, domain: "work"}}, extra))
+      |> render_change(%{"_target" => ["project", "name"]})
+    end
+
+    # Only the last of what was typed is asked about.
+    fill.("Pl", %{})
+    fill.(slug, %{})
+    assert_receive {:asked, peer, "GET", %{"slug" => ^slug}}, 2000
+    refute_receive {:asked, _, _, _}, 500
+    send(peer, {:answer, %{state: :can}})
+    render_async(view)
+    assert has_element?(view, "#new-project-place-cedar", "cedar does not have this project yet.")
+    assert has_element?(view, "#new-project-set-up-cedar:not([checked])")
+    fill.(slug, %{set_up: %{"cedar" => "true"}})
+    assert has_element?(view, "#new-project-set-up-cedar[checked]")
+
+    view
+    |> form("#project-form", %{project: %{name: slug}, set_up: %{"cedar" => "true"}})
+    |> render_submit()
+
+    assert_receive {:asked, peer, "POST", %{"slug" => ^slug}}
+    assert Projects.get_by_slug(slug, as: :owner)
+    assert has_element?(view, "#project-submit[disabled]", "Setting up on cedar")
+    send(peer, :time_out)
+    {path, flash} = assert_redirect(view)
+    assert path == "/projects/" <> slug
+    assert flash["error"] =~ "cedar did not answer in time."
+  end
+
   ## Fixtures
 
   defp place_project! do

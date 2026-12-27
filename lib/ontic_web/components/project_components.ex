@@ -907,6 +907,39 @@ defmodule OnticWeb.ProjectComponents do
     """
   end
 
+  @doc """
+  What each linked machine has of the project the form would make: a tick that sets it up
+  there too, or one line with its lead or the reason.
+  """
+  attr :places, :list, required: true, doc: "from `OnticWeb.ProjectLive.SetUp.rows/1`"
+  attr :leads, :list, required: true, doc: "from `OnticWeb.ProjectLive.SetUp.leads/1`"
+  attr :ticked, :list, required: true
+
+  def new_project_places(assigns) do
+    ~H"""
+    <ul
+      :if={@places != [] or @leads != []}
+      id="new-project-places"
+      class="mt-2 grid gap-2 text-body-sm text-graphite"
+    >
+      <li :for={lead <- @leads} id={"new-project-lead-" <> lead.instance}>
+        {machines([lead])} a lead for this project too.
+      </li>
+      <li :for={place <- @places} id={"new-project-place-" <> place.instance}>
+        <p class="text-pretty wrap-anywhere">{place.say}</p>
+        <.input
+          :if={place.button?}
+          type="checkbox"
+          id={"new-project-set-up-" <> place.instance}
+          name={"set_up[" <> place.instance <> "]"}
+          label={"Set up on " <> place.instance}
+          value={place.instance in @ticked}
+        />
+      </li>
+    </ul>
+    """
+  end
+
   defp machines([lead]), do: lead.instance <> " has"
 
   defp machines(leads),
