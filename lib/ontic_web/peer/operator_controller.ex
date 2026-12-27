@@ -527,6 +527,7 @@ defmodule OnticWeb.Peer.OperatorController do
             queued: queued,
             facts: facts,
             ended: page["ended"],
+            place: page["thread"]["place"],
             usage: read_usage(conn, thread)
           })
 
@@ -642,9 +643,8 @@ defmodule OnticWeb.Peer.OperatorController do
       {:thread, _topic, :switched} ->
         case Thread.load(s.thread.slug) do
           %Thread{} = thread ->
-            json = RemoteThread.thread_json(thread, RemoteThread.session(thread, id))
-            s = %{s | thread: thread, usage: read_usage(conn, thread)}
-            emit(conn, s, "thread", json)
+            s = %{s | usage: read_usage(conn, thread)}
+            emit_thread(conn, s, thread, RemoteThread.session(thread, id))
 
           nil ->
             follow(conn, s)
@@ -698,9 +698,12 @@ defmodule OnticWeb.Peer.OperatorController do
         if Act.json(record) == Act.json(was) do
           follow(conn, s)
         else
-          thread = %{thread | record: record}
-          json = RemoteThread.thread_json(thread, RemoteThread.session(thread, s.id))
-          emit(conn, %{s | thread: thread}, "thread", json)
+          thread =
+            if record.project_id == was.project_id,
+              do: %{thread | record: record},
+              else: Thread.load(thread.slug)
+
+          emit_thread(conn, s, thread, RemoteThread.session(thread, s.id))
         end
 
       nil ->
@@ -731,9 +734,26 @@ defmodule OnticWeb.Peer.OperatorController do
   # A turn that ended early leaves the object its own page draws, with Retry.
   defp emit_ended(conn, s) do
     case RemoteThread.ended_json(s.thread) do
-      nil -> follow(conn, s)
+      nil -> emit_moved(conn, s)
       ended -> emit(conn, %{s | ended: ended}, "ended", ended)
     end
+  end
+
+  # A move that waited for the turn is done with it (ontic.web.threads.req.place_button).
+  defp emit_moved(conn, s) do
+    with %Thread{} = thread <- Thread.load(s.thread.slug),
+         %Session{} = session <- Thread.session(s.id),
+         session = %{session | status: :ended},
+         true <- RemoteThread.thread_json(thread, session)["place"] != s.place do
+      emit_thread(conn, s, thread, session)
+    else
+      _same -> follow(conn, s)
+    end
+  end
+
+  defp emit_thread(conn, s, thread, session) do
+    json = RemoteThread.thread_json(thread, session)
+    emit(conn, %{s | thread: thread, place: json["place"]}, "thread", json)
   end
 
   defp settle_ended(conn, %{ended: %{} = ended} = s, %Session{} = session),

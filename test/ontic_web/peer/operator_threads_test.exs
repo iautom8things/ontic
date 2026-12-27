@@ -692,6 +692,50 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert call("operator-key", :post, url <> "/switch", %{"tier" => ""}).status == 200
   end
 
+  @tag spec: "ontic.web.threads.req.place_button"
+  test "the place menu of a linked page moves the thread here, inside the domains it may see" do
+    grant!([:personal, :work])
+    {:ok, thread} = Ontic.Threads.create_standalone(%{title: "Fix the tunnel"})
+    url = "/peer/v1/operator/threads/#{thread.id}"
+    act = &(call("operator-key", :post, "#{url}/act/#{&1}", &2) |> json_response(&3))
+    domain = Ontic.Threads.domain(thread)
+    other = if domain == :work, do: :personal, else: :work
+    {:ok, green} = Ontic.Projects.create(:owner, %{name: "Green", domain: domain})
+    {:ok, hidden} = Ontic.Projects.create(:owner, %{name: "Hidden", domain: other})
+
+    assert "place" in (call("operator-key", :get, url) |> json_response(200))["thread"]["takes"]
+
+    grant!([domain])
+    assert %{"projects" => projects, "project" => nil, "own" => true} = act.("place", %{}, 200)
+    assert Enum.any?(projects, &(&1["id"] == green.id))
+    refute Enum.any?(projects, &(&1["id"] == hidden.id))
+    assert %{"error" => _} = act.("place_go", %{"project" => hidden.id}, 422)
+
+    assert %{"repo" => false, "folders" => []} =
+             act.("place_folders", %{"project" => green.id}, 200)
+
+    own = Ontic.Threads.Place.path(thread)
+    File.mkdir_p!(own)
+    File.write!(Path.join(own, "draft.md"), "x")
+    folder = Ontic.TestTmp.dir!("linked-place")
+
+    assert %{"notes" => ["1 file stays behind in the thread's own folder."]} =
+             act.("place_left", %{"project" => green.id, "path" => folder}, 200)
+
+    assert %{"error" => "There is no folder at /nowhere/x" <> _} =
+             act.("place_go", %{"project" => green.id, "path" => "/nowhere/x"}, 422)
+
+    stream = open_stream(thread.id)
+    await_sse("page", thread.id)
+
+    assert %{"record" => %{"folder" => ^folder}} =
+             act.("place_go", %{"project" => green.id, "path" => folder}, 200)
+
+    assert %{"project" => %{"name" => "Green"}} = await_sse("thread", "Green")
+    assert Repo.reload!(thread).project_id == green.id
+    Task.shutdown(stream, :brutal_kill)
+  end
+
   @tag spec: "ontic.web.threads.req.thread_acts"
   test "a turn that hit its limit reads on the linked page, with the logins it may see and Retry" do
     grant!([:personal, :work])

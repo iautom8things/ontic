@@ -241,6 +241,71 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_redirect(view, path)
   end
 
+  @tag spec: "ontic.web.threads.req.place_button"
+  test "the place button opens its menu at itself, and the move runs on annex", %{conn: conn} do
+    place = %{
+      "projects" => [
+        %{"id" => "p-1", "name" => "Triage", "domain" => "work"},
+        %{"id" => "p-2", "name" => "Billing", "domain" => "work"}
+      ],
+      "project" => "p-1",
+      "path" => "/src/triage",
+      "name" => "triage",
+      "own" => false,
+      "comes" => "The whole conversation comes along."
+    }
+
+    folders = [%{"path" => "/src/billing", "name" => "billing", "branch" => "main"}]
+    note = "2 files with uncommitted changes stay behind in triage."
+
+    annex_thread!(fn
+      "place" -> {200, Jason.encode!(place)}
+      "place_folders" -> {200, Jason.encode!(%{"repo" => true, "folders" => folders})}
+      "place_left" -> {200, Jason.encode!(%{"notes" => [note]})}
+      "place_go" -> %{"project_id" => "p-2"}
+    end)
+
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+    # An older Ontic there cannot move it.
+    refute has_element?(view, "#composer-place-button")
+
+    json = %{
+      "slug" => @thread_id,
+      "kind" => "chat",
+      "name" => "Fix the tunnel",
+      "takes" => ["place"],
+      "record" => %{"id" => @thread_id, "title" => "Fix the tunnel"},
+      "project" => %{"name" => "Triage", "slug" => "triage", "domain" => "work"}
+    }
+
+    emit(stream, "thread", json)
+    assert has_element?(view, "#composer-place-button", "Triage on annex")
+
+    view |> element("#composer-place-button") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#place-project-p-1[aria-current=true]")
+    view |> element("#place-project-p-2") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#place-folder-0", "main")
+    view |> element("#place-folder-0") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#place-confirm", note)
+    refute_received {:act, "place_go", _}
+    view |> element("#place-move") |> render_click()
+    render_async(view)
+    assert_received {:act, "place_go", %{"project" => "p-2", "path" => "/src/billing"}}
+    refute has_element?(view, "#place-sheet")
+
+    # What waits for the turn there says so here, and only while it runs.
+    words = "Moves to Billing, folder billing after this turn."
+    waits = %{"kind" => "after_turn", "words" => words}
+    emit(stream, "thread", Map.put(json, "place", waits))
+    refute has_element?(view, "#composer-place-line")
+    emit(stream, "status", %{"status" => "running", "session_id" => "s-1"})
+    assert has_element?(view, "#composer-place-line", words)
+    assert has_element?(view, "#place-stop-now")
+  end
+
   @tag spec: "ontic.web.threads.req.thread_acts"
   test "Stop and send, the queue's keys and Retry go to annex, and End says it stops the watches",
        %{
