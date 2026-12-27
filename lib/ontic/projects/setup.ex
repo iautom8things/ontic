@@ -223,15 +223,31 @@ defmodule Ontic.Projects.Setup do
   # With no repository to carry a board, the listed one whose folder has the
   # project's short name is its board. With two of them the owner has to say which.
   defp board(project, %{repo: nil}, actor) do
-    named = &(&1.domain == project.domain and Path.basename(&1.path) == project.slug)
+    %{slug: slug, domain: domain} = project
+    here = Instances.name()
+    named = &(&1.domain == domain and Path.basename(&1.path) == slug)
 
     with [] <- BoardLinks.for_project(project),
-         [%{path: path}] <- Enum.filter(Boards.entries(), named),
-         :ok <- Boards.check_board(path),
+         {:named, [%{path: path}]} <- {:named, Enum.filter(Boards.entries(), named)},
+         {:read, :ok} <- {:read, Boards.check_board(path)},
          {:ok, _} <- BoardLinks.link(project, path, by: actor) do
-      "Its ticket board #{project.slug} on #{Instances.name()} is linked."
+      "Its ticket board #{slug} on #{here} is linked."
     else
-      _none_or_has_one -> nil
+      [%{name: name} | _] ->
+        "It has the ticket board #{name} on #{here} already."
+
+      # A board of the other domain counts as none, and is not named.
+      {:named, []} ->
+        "No ticket board was linked: #{here} lists none for #{domain} named #{slug}."
+
+      {:named, _several} ->
+        "No ticket board was linked: #{here} lists several named #{slug}."
+
+      {:read, _error} ->
+        "Its ticket board #{slug} on #{here} could not be read."
+
+      {:error, _reason} ->
+        "Its ticket board #{slug} on #{here} could not be linked."
     end
   end
 

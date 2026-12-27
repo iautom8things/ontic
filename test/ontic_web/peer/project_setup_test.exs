@@ -87,6 +87,18 @@ defmodule OnticWeb.Peer.ProjectSetupTest do
     git!(source, ~w(checkout -q main))
   end
 
+  # A board with no code beside it: a bare origin, the local ticket branch and an
+  # empty main.
+  defp bare_origin_board!(root, path) do
+    source = Ontic.TestTmp.board!(Path.join(root, "source"), beadwork: false)
+    board!(source)
+    origin = Path.join(root, "origin.git")
+    git!(root, ["init", "-q", "--bare", "-b", "main", origin])
+    git!(source, ["push", "-q", origin, "beadwork"])
+    git!(root, ["clone", "-q", origin, path])
+    git!(path, ["branch", "beadwork", "origin/beadwork"])
+  end
+
   defp git!(dir, args) do
     env =
       [{"GIT_DIR", nil}, {"GIT_WORK_TREE", nil}, {"GIT_INDEX_FILE", nil}] ++
@@ -144,7 +156,8 @@ defmodule OnticWeb.Peer.ProjectSetupTest do
   test "with no repository the short name decides, in one domain and without a folder", %{u: u} do
     body = wanted(%{"slug" => "ash-#{u}", "name" => "Ash #{u}", "domain" => "personal"})
     assert offer(body) == %{"state" => "can"}
-    assert %{"project" => %{"slug" => slug}, "note" => nil} = set_up(body)
+    assert %{"project" => %{"slug" => slug}, "note" => note} = set_up(body)
+    assert note =~ "lists none for personal named ash-#{u}."
     assert %{domain: :personal, workdir: nil, repo_key: nil} = Repo.get_by!(Project, slug: slug)
     assert %{"state" => "there"} = offer(body)
 
@@ -161,7 +174,8 @@ defmodule OnticWeb.Peer.ProjectSetupTest do
   test "with no repository the listed board of its name and domain is linked", %{u: u} do
     root = Ontic.TestTmp.physical_dir!("project-setup-boards")
     [oak, elm, ash] = for name <- ~w(oak elm ash), do: Path.join(root, "#{name}-#{u}")
-    for path <- [oak, elm, ash], do: Ontic.TestTmp.board!(path)
+    for path <- [elm, ash], do: Ontic.TestTmp.board!(path)
+    bare_origin_board!(root, oak)
     list = &put_env(Ontic.Bw, boards: &1)
     list.([{elm, :personal}])
 
@@ -170,23 +184,33 @@ defmodule OnticWeb.Peer.ProjectSetupTest do
 
     # None of its name, and one of the other domain.
     for name <- ["oak", "elm"] do
-      assert %{"note" => nil} = set_up(body.(name))
+      assert set_up(body.(name))["note"] =~ "lists none for work named #{name}-#{u}."
       assert linked.(name) == []
     end
+
+    # A work board that the owner also added as personal is a personal one.
+    list.([])
+    {:ok, _} = Ontic.Bw.add_board_path(:owner, elm)
+    list.([{elm, :work}])
+    assert set_up(body.("elm"))["note"] =~ "lists none for work named elm-#{u}."
 
     # Listed later, a second click links it and a third changes nothing.
     list.([{oak, :work}, {elm, :personal}])
     assert %{"note" => note} = set_up(body.("oak"))
-    assert note =~ "Its ticket board oak-#{u} on "
+    assert note =~ ~r/Its ticket board oak-#{u} on \S+ is linked\./
     assert [%{path: ^oak, explicit?: true}] = linked.("oak")
-    assert %{"note" => nil} = set_up(body.("oak"))
+    assert set_up(body.("oak"))["note"] =~ ~r/It has the ticket board oak-#{u} on \S+ already\./
     assert [_one] = linked.("oak")
 
     # Two folders with the name leave the choice to the owner.
     twin = Ontic.TestTmp.board!(Path.join([root, "twin", "ash-#{u}"]))
     list.([{ash, :work}, {twin, :work}])
-    assert %{"note" => nil} = set_up(body.("ash"))
+    assert set_up(body.("ash"))["note"] =~ "lists several named ash-#{u}."
     assert linked.("ash") == []
+
+    # Listed, and its folder is gone.
+    list.([{Path.join(root, "gone/ash-#{u}"), :work}])
+    assert set_up(body.("ash"))["note"] =~ ~r/ash-#{u} on \S+ could not be read\./
   end
 
   @tag spec: "ontic.agents.project_setup"
