@@ -160,9 +160,9 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
        %{s: s} do
     sender = ToolsHelpers.session!(s.pm) |> Ontic.Tools.Context.for_session()
 
-    queue = fn text, fields ->
+    queue = fn text, to, fields ->
       {:ok, %{message_id: id}} =
-        Ontic.Messages.send(sender, "annex/env-pm", text, "messages.send")
+        Ontic.Messages.send(sender, "annex/" <> to, text, "messages.send")
 
       Outbox |> Repo.get_by!(message_id: id) |> Ecto.Changeset.change(fields) |> Repo.update!()
     end
@@ -179,11 +179,12 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
       call(:post, "/peer/v1/outbox/ack", "operator-key", %{"results" => [receipt]})
     end
 
-    failed_push = queue.("After a failed push", %{})
+    failed_push = queue.("After a failed push", "env-pm", %{})
     :ok = Outbox.retry!(failed_push, "Could not reach annex.")
-    fresh = queue.("Fresh", %{})
-    queue.("Parked", %{next_attempt_at: nil})
-    queue.("Expired", %{expires_at: DateTime.add(DateTime.utc_now(), -1, :second)})
+    # Another recipient's: a later one to the same waits for the first.
+    fresh = queue.("Fresh", "triage-pm", %{})
+    queue.("Parked", "env-pm", %{next_attempt_at: nil})
+    queue.("Expired", "env-pm", %{expires_at: DateTime.add(DateTime.utc_now(), -1, :second)})
 
     # Two fetches at the same time get the same rows, oldest first.
     ids = [failed_push.message_id, fresh.message_id]

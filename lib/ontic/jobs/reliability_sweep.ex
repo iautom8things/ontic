@@ -75,6 +75,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     * stuck or interrupted `Ontic.Flows` runs missing a `FlowAdvance` job or with finished sessions;
     * queued workers that no freed place started, which report nothing here;
     * idle workers whose starter has not heard of their last turn, the same;
+    * threads whose move to another machine was lost on the way, the same;
     * periodic `TruthSnapshot` peer sync for configured grants.
   """
   @spec run(DateTime.t()) :: %{
@@ -110,6 +111,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     flows = Flows.reconcile_stuck(now: now)
     if Ontic.Runtime.Recovery.ready?(), do: Ontic.Workers.promote_async()
     Ontic.Workers.notify_waiting()
+    Ontic.Threads.Away.settle(now)
     truth_sync = sweep_truth_snapshots()
 
     report = %{

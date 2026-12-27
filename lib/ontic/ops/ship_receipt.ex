@@ -36,7 +36,7 @@ defmodule Ontic.Ops.ShipReceipt do
   alias Ontic.Ops.{Cmd, Disk, Health}
   alias Ontic.Runtime.{Asks, Inbox, Records}
   alias Ontic.Sessions.Session
-  alias Ontic.Threads.Thread
+  alias Ontic.Threads.{Onward, Thread}
   alias Ontic.Workers.Worker
 
   @table :ontic_ship_receipt_holds
@@ -1051,12 +1051,9 @@ defmodule Ontic.Ops.ShipReceipt do
         :undeliverable
 
       %Thread{} = thread ->
-        case Runtime.lookup({:thread, tid}) do
-          sid when is_binary(sid) ->
-            deliver_to_sid(sid, target, attempt, mid, opts)
-
-          nil ->
-            open_and_deliver_thread(thread, target, attempt, mid, opts)
+        case Onward.where(target) do
+          nil -> deliver_here(thread, target, attempt, mid, opts)
+          place -> Onward.pass_on(place, target, text(attempt, opts), %{via: "deploy"}, mid)
         end
     end
   end
@@ -1084,6 +1081,13 @@ defmodule Ontic.Ops.ShipReceipt do
 
       nil ->
         open_and_deliver_worker(ref, row, target, attempt, mid, opts)
+    end
+  end
+
+  defp deliver_here(thread, target, attempt, mid, opts) do
+    case Runtime.lookup({:thread, thread.id}) do
+      sid when is_binary(sid) -> deliver_to_sid(sid, target, attempt, mid, opts)
+      nil -> open_and_deliver_thread(thread, target, attempt, mid, opts)
     end
   end
 
@@ -1372,9 +1376,18 @@ defmodule Ontic.Ops.ShipReceipt do
     end
   end
 
+  defp receipt(attempt, opts),
+    do:
+      reconcile_serving_sha(
+        attempt,
+        Keyword.get_lazy(opts, :serving_sha, &serving_release_sha/0)
+      )
+
+  defp text(attempt, opts),
+    do: attempt |> receipt(opts) |> message(Keyword.put(opts, :detached, true))
+
   defp send_receipt(row, target, attempt, mid, opts) do
-    serving = Keyword.get_lazy(opts, :serving_sha, &serving_release_sha/0)
-    receipt = reconcile_serving_sha(attempt, serving)
+    receipt = receipt(attempt, opts)
     text = message(receipt, Keyword.put(opts, :detached, true))
 
     with :ok <- Runtime.send_system(row.id, text, "deploy", mid) do

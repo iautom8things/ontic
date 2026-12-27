@@ -273,6 +273,10 @@ defmodule Ontic.Jobs.ScheduleTick do
 
         :sent
 
+      # The run stays open while its thread is on the way to another machine.
+      {:error, :moving} ->
+        {:snooze, 60}
+
       {:error, reason} ->
         # The run stays open (finished_at nil), so the tick after the drain takes it up.
         if Quiet.draining?(),
