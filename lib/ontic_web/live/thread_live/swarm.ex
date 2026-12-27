@@ -13,7 +13,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
   alias Ontic.Agents.Icon
   alias Ontic.Workers.Worker
   alias Ontic.Worktrees.Diff
-  alias OnticWeb.ThreadGuard
+  alias OnticWeb.{DiffComponents, ThreadGuard}
 
   @type member :: %{
           handle: String.t(),
@@ -82,6 +82,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
 
   @tabs ~w(board members artifacts)
   @page 50
+  @found_in 500
 
   @typedoc "The opened board: `found` is nil until the worktrees were read, `say` what a post got back."
   @type board :: %{
@@ -90,6 +91,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
           posts: [map()],
           earlier?: boolean(),
           found: map() | nil,
+          opened: %{String.t() => :loading | String.t() | map()},
           say: String.t() | nil
         }
 
@@ -99,8 +101,12 @@ defmodule OnticWeb.ThreadLive.Swarm do
     tab = if tab in @tabs, do: tab, else: "board"
 
     case before do
-      %{id: ^id} -> %{before | tab: tab}
-      _other -> %{id: id, tab: tab, found: nil, say: nil} |> Map.merge(page(id, limit: @page))
+      %{id: ^id} ->
+        %{before | tab: tab}
+
+      _other ->
+        %{id: id, tab: tab, found: nil, opened: %{}, say: nil}
+        |> Map.merge(page(id, limit: @page))
     end
   end
 
@@ -135,19 +141,36 @@ defmodule OnticWeb.ThreadLive.Swarm do
     end
   end
 
+  @doc "The row of a changed file on the board, by where it stands, whose it is and its path."
+  @spec file_key(String.t(), String.t(), String.t()) :: String.t()
+  def file_key(at, by, path), do: "#{at}-#{by}-#{:erlang.phash2(path)}"
+
+  @doc "The lines of a changed file, or one sentence that says why they do not show."
+  @spec lines(String.t(), String.t(), String.t()) :: map() | String.t()
+  def lines(id, by, path) do
+    case Swarms.change_lines(id, by, path) do
+      {:ok, lines} -> Map.take(lines, [:lines, :cut])
+      {:error, why} when is_atom(why) -> DiffComponents.hold_words(why) <> "."
+      {:error, why} -> why
+    end
+  end
+
   @doc "What the members changed in their worktrees and the pictures they made. It reads files."
   @spec found(t()) :: %{changes: [map()], images: [{String.t(), [map()]}]}
   def found(view) do
+    shown =
+      for %{from: from, shows: [_ | _] = shows} <- Swarms.posts(view.id, limit: @found_in),
+          %{kind: :image} = image <- shows,
+          do: {from, image}
+
+    shown = shown |> Enum.uniq() |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
     images =
-      for %{ref: ref} = member when ref != nil <- view.members,
-          rows =
-            for(
-              %{content_type: "image", key: "n-" <> id} = row <-
-                Artifacts.list({:thread, {:worker, ref}}),
-              do: %{href: "/files/artifacts/" <> id, name: row.name}
-            ),
-          rows != [],
-          do: {member.handle, rows}
+      for %{ref: ref, handle: handle} when ref != nil <- view.members,
+          shown = Map.get(shown, handle, []),
+          made = made(ref, shown),
+          shown != [] or made != [],
+          do: {handle, %{shown: shown, made: made}}
 
     %{changes: Swarms.changes(view.id), images: images}
   end
@@ -166,6 +189,15 @@ defmodule OnticWeb.ThreadLive.Swarm do
     }
   end
 
+  # A picture that a post shows too stands there once, by the name of its stored file.
+  defp made(ref, shown) do
+    for %{content_type: "image", key: "n-" <> id} = row <-
+          Artifacts.list({:thread, {:worker, ref}}),
+        file = Path.basename(row[:path] || ""),
+        not Enum.any?(shown, &String.ends_with?(&1.id, "-" <> file)),
+        do: %{href: "/files/artifacts/" <> id, name: row.name}
+  end
+
   # A diff in the text shows as a changed file, with its lines.
   defp parts(post) do
     parts =
@@ -174,7 +206,9 @@ defmodule OnticWeb.ThreadLive.Swarm do
       |> Enum.map(&part/1)
       |> Enum.reject(&(is_binary(&1) and String.trim(&1) == ""))
 
-    Map.put(post, :parts, parts)
+    {images, changes} = Enum.split_with(post.shows, &(&1.kind == :image))
+    changes = for change <- changes, do: Map.merge(%{old: nil, hold: nil}, change)
+    Map.merge(post, %{parts: parts, images: images, changes: changes})
   end
 
   defp part("```" <> _ = fence) do
