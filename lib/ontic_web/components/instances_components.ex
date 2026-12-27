@@ -13,6 +13,7 @@ defmodule OnticWeb.InstancesComponents do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.{Diagnose, Domains, Stamp}
   alias Ontic.Fleet.{Line, Remote}
+  alias Ontic.Ops.Capacity.Weight
   alias Phoenix.LiveView.AsyncResult
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.ThreadComponents
@@ -46,6 +47,8 @@ defmodule OnticWeb.InstancesComponents do
   attr :peers, :list, default: []
   attr :outbox, :list, default: []
   attr :remote_watches, :list, default: []
+  attr :capacity, :map, default: %{}, doc: "Ontic.Ops.Capacity.current/0"
+  attr :weight, :atom, default: nil, doc: "how strong the owner says this machine is"
   attr :item, :string, default: nil
   attr :github, :list, default: [], doc: "the GitHub account of each domain here"
   attr :linking?, :boolean, default: false, doc: "the link sheet is open in the drawer's place"
@@ -170,6 +173,25 @@ defmodule OnticWeb.InstancesComponents do
             >
               Change
             </.button>
+          </div>
+        </.fact_row>
+        <.fact_row :if={@peers != []} id="instance-weight" label="Weight">
+          <div class="grid grid-cols-1 gap-1.5">
+            <.segmented
+              id="machine-weight"
+              label="Weight of this machine"
+              name="weight"
+              value={@weight || :automatic}
+              on_pick="machine-weight"
+              options={
+                for weight <- [:automatic | Weight.all()],
+                    do: %{value: weight, label: weight |> Atom.to_string() |> String.capitalize()}
+              }
+              class="justify-self-start max-desk:grid max-desk:w-full max-desk:grid-cols-2"
+            />
+            <p id="machine-weight-measured" class="text-meta text-graphite tabular-nums">
+              {measured_line(@capacity)}
+            </p>
           </div>
         </.fact_row>
         <.fact_row id="instance-activity" label="Activity">
@@ -326,6 +348,28 @@ defmodule OnticWeb.InstancesComponents do
     <.peer_sheet :if={@open && !@linking?} peer={@open} local_build={@local_build} now={@now} />
     """
   end
+
+  @doc ~s(What Ontic measured here: "Measured: 8 cores, 32 GB memory, 210 GB free disk".)
+  @spec measured_line(map()) :: String.t()
+  def measured_line(capacity) do
+    gb = &"#{round(&1 / &2)} GB"
+
+    parts =
+      [
+        capacity[:cores] && cores_words(capacity),
+        capacity[:memory_total] && gb.(capacity.memory_total, 2 ** 30) <> " memory",
+        capacity[:disk_free] && gb.(capacity.disk_free, 1_000_000_000) <> " free disk"
+      ]
+      |> Enum.filter(& &1)
+
+    if parts == [], do: "Not measured yet", else: "Measured: " <> Enum.join(parts, ", ")
+  end
+
+  defp cores_words(%{cores: cores, fast_cores: fast, slow_cores: slow})
+       when is_integer(fast) and is_integer(slow) and slow > 0,
+       do: "#{cores} cores (#{fast} fast, #{slow} slow)"
+
+  defp cores_words(%{cores: cores}), do: "#{cores} #{plural(cores, "core", "cores")}"
 
   attr :outbox, :list, required: true
   attr :remote_watches, :list, required: true

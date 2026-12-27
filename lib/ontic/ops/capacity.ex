@@ -18,7 +18,7 @@ defmodule Ontic.Ops.Capacity do
   """
   use GenServer
 
-  alias Ontic.Ops.Capacity.{Readings, Speed}
+  alias Ontic.Ops.Capacity.{Readings, Speed, Weight}
 
   @interval to_timeout(second: 15)
   @window_ms to_timeout(second: 60)
@@ -39,6 +39,7 @@ defmodule Ontic.Ops.Capacity do
     cpu_free: nil,
     free_cores: nil,
     speed: nil,
+    weight: nil,
     memory_total: nil,
     memory_free: nil,
     memory_stall: nil,
@@ -48,7 +49,8 @@ defmodule Ontic.Ops.Capacity do
 
   @typedoc """
   `cpu_free` is the free share of all cores over the last minute, 0 to 1. `speed`
-  is one fast core's, in the units of `Ontic.Ops.Capacity.Speed`. `memory_stall`
+  is one fast core's, in the units of `Ontic.Ops.Capacity.Speed`, and `weight`
+  what the owner set in its place. `memory_stall`
   is the percent of the last minute some task waited for memory (Linux), and
   `memory_level` the pressure macOS names. Sizes are bytes, and `disk_free` is
   that of the disk new worktrees land on.
@@ -60,6 +62,7 @@ defmodule Ontic.Ops.Capacity do
           cpu_free: float() | nil,
           free_cores: float() | nil,
           speed: float() | nil,
+          weight: Weight.t() | nil,
           memory_total: pos_integer() | nil,
           memory_free: non_neg_integer() | nil,
           memory_stall: float() | nil,
@@ -103,14 +106,14 @@ defmodule Ontic.Ops.Capacity do
   def tick(server \\ __MODULE__), do: GenServer.call(server, :tick)
 
   @doc """
-  The effective capacity: free cores times the speed of one. Nil when either is
-  unknown, so it ranks nobody.
+  The effective capacity: free cores times the speed of one, or the speed that the
+  owner's weight stands for. Nil when either is unknown, so it ranks nobody.
   """
   @spec effective(t()) :: float() | nil
-  def effective(%{free_cores: free, speed: speed}) when is_number(free) and is_number(speed),
-    do: free * speed
-
-  def effective(_unknown), do: nil
+  def effective(%{free_cores: free, speed: speed, weight: weight}) do
+    speed = Weight.speed(weight) || speed
+    if free && speed, do: free * speed
+  end
 
   ## Between machines
 
@@ -143,6 +146,7 @@ defmodule Ontic.Ops.Capacity do
       cpu_free: number(json["cpu_free"], 1),
       free_cores: cores && number(json["free_cores"], cores),
       speed: if(speed != 0.0, do: speed),
+      weight: Weight.parse(json["weight"]),
       memory_total: integer(json["memory_total"], 1, @max_bytes),
       memory_free: integer(json["memory_free"], 0, @max_bytes),
       memory_stall: number(json["memory_stall"], 100),
@@ -224,7 +228,11 @@ defmodule Ontic.Ops.Capacity do
         @unknown
         |> Map.merge(cpu(state))
         |> Map.merge(safely(state.read.memory) || %{})
-        |> Map.merge(%{disk_free: elem(state.disk, 1), speed: speed(state.speed)})
+        |> Map.merge(%{
+          disk_free: elem(state.disk, 1),
+          speed: speed(state.speed),
+          weight: safely(state.read.weight)
+        })
 
       state = frees(state, now, capacity.cpu_free)
       :ets.insert(state.table, [{:current, capacity}, {:cpu_before, before(state.frees, now)}])
