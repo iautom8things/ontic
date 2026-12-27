@@ -1139,6 +1139,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   attr :latest_evidence_path, :string, default: nil
   attr :has_artifacts, :boolean, default: false
   attr :selected_worker, :string, default: nil
+  attr :own_work, :list, default: [], doc: "what the program runs by itself now"
+  attr :own_work_href, :any, default: nil
 
   def inspector_work(assigns) do
     selected = Enum.find(assigns.workers, &(&1.worker.ticket_ref == assigns.selected_worker))
@@ -1149,7 +1151,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
     empty? =
       flow_views == [] and assigns.workers == [] and assigns.helpers == [] and
-        assigns.councils == [] and assigns.plan == [] and is_nil(assigns.latest_evidence_path)
+        assigns.councils == [] and assigns.plan == [] and assigns.own_work == [] and
+        is_nil(assigns.latest_evidence_path)
 
     assigns =
       assign(assigns,
@@ -1211,6 +1214,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             <.activity_worker_row :for={view <- @idle_workers} view={view} />
           </div>
         </section>
+        <OnticWeb.OwnWorkComponents.section
+          id="inspector-job"
+          items={@own_work}
+          href={@own_work_href}
+        />
         <.empty_state :if={@empty?} id="no-evidence" icon="hero-cpu-chip">
           No active flows, workers, helpers or turn evidence yet.
         </.empty_state>

@@ -69,31 +69,32 @@ defmodule OnticWeb.OwnWorkComponents do
 
   attr :items, :list, required: true
   attr :href, :any, default: nil
+  attr :id, :string, default: "evidence-job"
 
-  @doc "The turn's own background work, one row each."
+  @doc "The program's own background work, one row each."
   def section(assigns) do
     ~H"""
-    <section :if={@items != []} id="evidence-jobs" class="grid min-w-0 gap-1">
+    <section :if={@items != []} id={@id <> "s"} class="grid min-w-0 gap-1">
       <h3 class="text-caption font-semibold text-graphite">
         In the background · {length(@items)}
       </h3>
       <ol class="grid min-w-0 border-t border-line">
         <li
           :for={item <- @items}
-          id={"evidence-job-" <> item.work_id}
+          id={@id <> "-" <> item.work_id}
           data-status={item.status}
           class="min-w-0 border-b border-line"
         >
           <.link
             :if={@href}
-            id={"evidence-job-" <> item.work_id <> "-open"}
+            id={@id <> "-" <> item.work_id <> "-open"}
             patch={@href.(item.work_id)}
             class="o-row-link -mx-2 flex min-w-0 items-center gap-2 rounded-md px-2 py-2 transition-colors duration-(--o-dur-fast) hover:bg-hover"
           >
-            <.row item={item} />
+            <.row item={item} id={@id} />
             <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 text-icon" />
           </.link>
-          <div :if={!@href} class="flex min-w-0 py-2"><.row item={item} /></div>
+          <div :if={!@href} class="flex min-w-0 py-2"><.row item={item} id={@id} /></div>
         </li>
       </ol>
     </section>
@@ -101,6 +102,7 @@ defmodule OnticWeb.OwnWorkComponents do
   end
 
   attr :item, :map, required: true
+  attr :id, :string, required: true
 
   defp row(assigns) do
     {lamp, word} = state(assigns.item)
@@ -116,7 +118,7 @@ defmodule OnticWeb.OwnWorkComponents do
           <ShellComponents.lamp kind={@lamp} variant={:text}>{@word}</ShellComponents.lamp>
           <ThreadComponents.clock
             :if={@item.status == :running and @item.kind not in [:timer, :loop]}
-            id={"evidence-job-" <> @item.work_id <> "-clock"}
+            id={@id <> "-" <> @item.work_id <> "-clock"}
             since={@item.started_at}
             class="text-caption font-semibold text-live-ink"
           />

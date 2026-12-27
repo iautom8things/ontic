@@ -629,13 +629,19 @@ defmodule Ontic.Harness.Grok do
       name in ["run_terminal_command", "monitor"] ->
         command = text(input["command"]) || ""
         tool = if name == "monitor", do: "Monitor", else: "Bash"
+        # Its guide says background, its own store is_background.
+        background? = true in [input["background"], input["is_background"]]
+        input = %{"command" => command}
 
         %{
-          name: tool,
+          name: if(name == "monitor", do: name, else: tool),
           kind: :shell,
           summary: ACP.clip(command),
           server: nil,
-          gate: %{tool: tool, input: %{"command" => command}}
+          gate: %{
+            tool: tool,
+            input: if(background?, do: Map.put(input, "is_background", true), else: input)
+          }
         }
 
       name == "use_tool" ->
