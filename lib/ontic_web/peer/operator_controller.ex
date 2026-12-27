@@ -75,7 +75,9 @@ defmodule OnticWeb.Peer.OperatorController do
   and applies it to the live session, `.../switch` (`pick`,
   harness:profile:model, or `effort`) saves a model switch the way their pick
   here would, after a running turn, `.../lead` makes the thread its project's lead
-  (ontic.agents.lead_chat), and `.../end` ends the session. The
+  (ontic.agents.lead_chat), and `.../end` ends the session. `.../act/:act`
+  runs one of `OnticWeb.ThreadLive.Act`'s and answers the thread's record, or 404 with
+  no words for an act this machine does not know. The
   ledger names them `{:owner, "peer:<name>"}`.
   """
   use OnticWeb, :controller
@@ -103,7 +105,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
   alias OnticWeb.Peer.ReadController
-  alias OnticWeb.ThreadLive.{Delivery, Entries}
+  alias OnticWeb.ThreadLive.{Act, Delivery, Entries}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
@@ -657,7 +659,7 @@ defmodule OnticWeb.Peer.OperatorController do
       {:thread_changed, key} when key == s.thread.key ->
         case Runtime.lookup(key) do
           new when is_binary(new) and new != id -> follow_session(conn, s, new)
-          _same -> follow(conn, s)
+          _same -> follow_record(conn, s)
         end
 
       {:thread, _topic, :switched} ->
@@ -683,6 +685,26 @@ defmodule OnticWeb.Peer.OperatorController do
         follow(conn, s)
     end
   end
+
+  # A settle, a snooze that ends or a name saved elsewhere. This also comes with each
+  # change of the session's state, so it reads the record alone and says only what is new.
+  defp follow_record(conn, %{thread: %{record: %{id: id} = was} = thread} = s) do
+    case Ontic.Threads.get(id) do
+      %{} = record ->
+        if Act.json(record) == Act.json(was) do
+          follow(conn, s)
+        else
+          thread = %{thread | record: record}
+          json = RemoteThread.thread_json(thread, RemoteThread.session(thread, s.id))
+          emit(conn, %{s | thread: thread}, "thread", json)
+        end
+
+      nil ->
+        follow(conn, s)
+    end
+  end
+
+  defp follow_record(conn, s), do: follow(conn, s)
 
   # What the session did before the stream joined it comes from its ring, and
   # a message it took already no longer reads queued.
@@ -919,6 +941,17 @@ defmodule OnticWeb.Peer.OperatorController do
         id ->
           _ = Runtime.end_session(id)
           json(conn, %{"outcome" => "ended"})
+      end
+    end
+  end
+
+  @doc "Runs one of the thread's acts as its own page here does (ontic.web.threads.req.thread_acts)."
+  def thread_act(conn, %{"slug" => slug, "act" => act} = params) do
+    with %Thread{} = thread <- allowed_thread(conn, slug) do
+      case Act.run(thread.record, act, params) do
+        {:ok, record} -> json(conn, %{"record" => Act.json(record)})
+        {:error, words} -> reply(conn, 422, %{error: words})
+        :unknown -> reply(conn, 404, %{})
       end
     end
   end

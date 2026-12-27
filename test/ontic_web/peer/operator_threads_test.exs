@@ -511,6 +511,48 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert call("operator-key", :post, url <> "/switch", outside).status == 403
   end
 
+  @tag spec: "ontic.web.threads.req.thread_acts"
+  test "a linked machine renames, settles, snoozes and archives a thread, and its stream says so" do
+    grant!([:personal, :work])
+    {:ok, thread} = Ontic.Threads.create_standalone(%{title: "Fix the tunnel"})
+    url = "/peer/v1/operator/threads/#{thread.id}"
+    act = &call("operator-key", :post, "#{url}/act/#{&1}", &2)
+    record = &(act.(&1, &2) |> json_response(200) |> Map.fetch!("record"))
+
+    stream = open_stream(thread.id)
+    await_sse("page", "Fix the tunnel")
+
+    assert %{"title" => "Tunnel is back", "description" => nil} =
+             record.("rename", %{"title" => "Tunnel is back"})
+
+    await_sse("thread", "Tunnel is back")
+    assert %{"settled_at" => "" <> _} = record.("settle", %{})
+    assert %{"settled_at" => nil} = record.("unsettle", %{})
+
+    until = DateTime.add(DateTime.utc_now(), 2, :hour)
+    assert %{"snoozed_until" => at} = record.("snooze", %{"at" => DateTime.to_iso8601(until)})
+    assert {:ok, ^until, 0} = DateTime.from_iso8601(at)
+    assert %{"snoozed_until" => nil} = record.("wake", %{})
+
+    past = until |> DateTime.add(-1, :day) |> DateTime.to_iso8601()
+
+    assert %{"error" => "Pick a time still ahead" <> _} =
+             json_response(act.("snooze", %{"at" => past}), 422)
+
+    assert %{"archived_at" => "" <> _} = record.("archive", %{})
+    assert %{"archived_at" => nil} = record.("unarchive", %{})
+
+    # No words, as a route an older Ontic lacks, so the other page says so.
+    assert json_response(act.("fly", %{}), 404) == %{}
+
+    # An agent's own chat has no record to change.
+    assert call("operator-key", :post, "/peer/v1/operator/threads/triage-pm/act/settle").status ==
+             422
+
+    assert call("work-key", :post, url <> "/act/settle").status == 403
+    Task.shutdown(stream, :brutal_kill)
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread_api"
   test "the stream follows a message queued behind a switched turn to the next session" do
     %{agent: agent} = env_pm!()

@@ -32,6 +32,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   """
   use OnticWeb, :html
 
+  require Logger
+
   import Phoenix.LiveView,
     only: [
       connected?: 1,
@@ -53,7 +55,15 @@ defmodule OnticWeb.ThreadLive.Remote do
       permission_toggle: 1,
       evidence_drawer: 1,
       remote_switch: 1,
-      work_row: 1
+      work_row: 1,
+      thread_more: 1,
+      thread_sheets: 1,
+      tuck_menu: 1,
+      tuck_words: 1,
+      tuck_kind: 1,
+      turn_index: 1,
+      thread_rail: 1,
+      archived_line: 1
     ]
 
   import OnticWeb.ObjectComponents, only: [home_object: 1]
@@ -68,7 +78,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Search.Words
   alias OnticWeb.{DomainFocus, FactComponents, Nav, QuickAct, ThreadComponents}
   alias OnticWeb.ThreadLive
-  alias OnticWeb.ThreadLive.{Entries, Kept, RemoteActivity, RemoteUsage, Thread}
+  alias OnticWeb.Live.Shell
+  alias OnticWeb.ThreadLive.{Act, Entries, Kept, RemoteActivity, RemoteUsage, Thread}
 
   @limit 50
   @limit_max 200
@@ -76,6 +87,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   @find_pages 60
   @fact_marks [:unreviewed, :conflict, :gone, :replaced, :changed]
   @backoff [1_000, 2_000, 5_000, 15_000, 30_000]
+
+  # The page's taps that change the thread's record, and the act each runs there.
+  @acts %{
+    "rename_thread" => "rename",
+    "thread_settle" => "settle",
+    "thread_unsettle" => "unsettle",
+    "thread_wake" => "wake",
+    "archive_thread" => "archive",
+    "unarchive_thread" => "unarchive"
+  }
 
   # The waiting items that stand in a thread where their call ran.
   @inline ~w(ask tool_hold cross_domain field_change draft question decision_ask
@@ -225,7 +246,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       "project" =>
         thread.project &&
           %{"name" => thread.project.name, "domain" => to_string(thread.project.domain)},
-      "fits" => OnticWeb.NewThread.fits?(thread)
+      "fits" => OnticWeb.NewThread.fits?(thread),
+      "record" => Act.json(thread.record)
     }
   end
 
@@ -552,25 +574,75 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # The header's facts from the snapshot, until the stream's page names them.
   defp seed(nil, slug),
+    do:
+      %{
+        name: Nav.remote_name(nil, slug),
+        kind: :chat,
+        ref: nil,
+        mark: :unknown,
+        runs: %{},
+        permission: nil
+      }
+      |> page_fields(slug, nil)
+
+  defp seed(agent, slug),
+    do:
+      %{
+        name: agent.name,
+        kind: if(agent.ref, do: :worker, else: :chat),
+        ref: agent.ref,
+        mark: agent.mark || :unknown,
+        runs: %{harness: agent.harness},
+        permission: nil,
+        domain: agent.domain
+      }
+      |> page_fields(slug, nil)
+
+  # What the shared header, More and sheets read of a thread of this machine.
+  defp page_fields(thread, slug, record) do
+    Map.merge(thread, %{
+      slug: slug,
+      agent: nil,
+      version: thread.permission && %{permission: thread.permission},
+      record: record(record) || unread_record(thread, slug),
+      may_lead: thread[:may_lead] == true
+    })
+  end
+
+  defp record(%{"id" => id} = json) when is_binary(id),
     do: %{
-      name: Nav.remote_name(nil, slug),
-      kind: :chat,
-      ref: nil,
-      mark: :unknown,
-      runs: %{},
-      permission: nil
+      id: id,
+      title: json["title"],
+      title_source: json["title_source"],
+      description: json["description"],
+      settled_at: time(json["settled_at"]),
+      snoozed_until: time(json["snoozed_until"]),
+      archived_at: time(json["archived_at"])
     }
 
-  defp seed(agent, _slug),
-    do: %{
-      name: agent.name,
-      kind: if(agent.ref, do: :worker, else: :chat),
-      ref: agent.ref,
-      mark: agent.mark || :unknown,
-      runs: %{harness: agent.harness},
-      permission: nil,
-      domain: agent.domain
-    }
+  defp record(_none), do: nil
+
+  # A project's or standalone thread goes by its id. Before that machine names its
+  # record, and from one whose Ontic never does, the page still draws the thread's actions.
+  defp unread_record(%{kind: :chat} = thread, slug) do
+    case Ontic.UUID.cast_text(slug) do
+      {:ok, id} ->
+        %{
+          id: id,
+          title: thread.name,
+          title_source: nil,
+          description: nil,
+          settled_at: nil,
+          snoozed_until: nil,
+          archived_at: nil
+        }
+
+      :error ->
+        nil
+    end
+  end
+
+  defp unread_record(_thread, _slug), do: nil
 
   @doc "Leaves the remote thread: closes its stream. A page with none is unchanged."
   @spec close(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
@@ -898,6 +970,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       fits: json["fits"] != false,
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
     }
+    |> page_fields(json["slug"] || was.slug, json["record"])
   end
 
   defp thread(_json, was), do: was
@@ -1225,9 +1298,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("pick_effort", %{"effort" => level}, socket),
     do: {:noreply, action(socket, :switch, %{"effort" => level})}
 
-  def handle_event("show_earlier", _params, %{assigns: %{remote: %{cursor: cursor}}} = socket)
-      when is_binary(cursor),
-      do: {:noreply, earlier(socket, @limit)}
+  def handle_event("show_earlier", _params, %{assigns: %{remote: %{cursor: cursor}}} = socket) do
+    # A second tap may come after the last page.
+    {:noreply, if(is_binary(cursor), do: earlier(socket, @limit), else: socket)}
+  end
 
   def handle_event("inspect_tab", %{"tab" => "usage", "profile" => key}, socket) do
     socket =
@@ -1254,13 +1328,34 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("thread_lead", _params, socket), do: {:noreply, action(socket, :lead, %{})}
 
+  def handle_event("shell_suggest_name", _params, socket),
+    do:
+      {:noreply,
+       socket |> act("suggest_name") |> put_flash(:info, "Asking Ontic's model for a name.")}
+
+  # The time is by this machine's clock, which the owner reads.
+  def handle_event("thread_snooze", params, socket) do
+    case Ontic.Threads.snooze_until(params["pick"] || params["until"] || "") do
+      {:ok, until} ->
+        {:noreply, act(socket, "snooze", %{"at" => until})}
+
+      :error ->
+        {:noreply, put_flash(socket, :error, "Pick a day and time to snooze this thread.")}
+    end
+  end
+
+  def handle_event(event, params, socket) when is_map_key(@acts, event) do
+    body = Map.take(params, ["title", "description"])
+    {:noreply, socket |> put(info: false) |> act(@acts[event], body)}
+  end
+
   def handle_event("remote_" <> action, %{"instance" => name, "ticket" => ref}, socket)
       when action in ~w(stop retry start_now) do
     with %{instance: ^name, ref: ^ref, down: false} = worker <- socket.assigns.remote.worker,
          true <- Fleet.in_focus?(worker.domain, socket.assigns.domain_focus) do
       {:noreply, OnticWeb.WorkerCards.operate(socket, name, action, ref)}
     else
-      _ -> {:noreply, socket}
+      _ -> {:noreply, put_flash(socket, :error, "That worker changed on #{name}. Look again.")}
     end
   end
 
@@ -1269,7 +1364,14 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, socket |> cancel_retry() |> put(attempt: 0) |> stop_and_connect()}
   end
 
-  def handle_event(_event, _params, socket), do: {:noreply, socket}
+  # A tap this page has no answer for says so (ontic.web.threads.req.thread_acts).
+  def handle_event(event, _params, socket) do
+    Logger.warning("a linked thread's page has no answer for #{event}")
+    {:noreply, put_flash(socket, :info, not_here(socket.assigns.remote.instance))}
+  end
+
+  defp not_here(instance),
+    do: "That does not work from here yet. Open this thread on #{instance} to do it."
 
   defp earlier(%{assigns: %{remote: remote}} = socket, limit) do
     %{instance: instance, slug: slug, cursor: cursor} = remote
@@ -1300,6 +1402,22 @@ defmodule OnticWeb.ThreadLive.Remote do
       answer
     end)
   end
+
+  # Runs one of the thread's acts on its machine (OnticWeb.ThreadLive.Act).
+  defp act(socket, name, body \\ %{})
+
+  defp act(%{assigns: %{remote: %{offline: true} = remote}} = socket, _name, _body),
+    do: put_flash(socket, :error, offline_line(remote.instance))
+
+  defp act(
+         %{assigns: %{remote: %{instance: instance, slug: slug, key: key}}} = socket,
+         name,
+         body
+       ),
+       do:
+         start_async(socket, {:remote, :act, {key, name}}, fn ->
+           Fleet.thread_act(instance, slug, name, body)
+         end)
 
   @doc "Handles the answer of a call the remote thread's page made."
   @spec handle_async(term(), term(), Phoenix.LiveView.Socket.t()) ::
@@ -1414,6 +1532,20 @@ defmodule OnticWeb.ThreadLive.Remote do
      )}
   end
 
+  def handle_async({:remote, :act, {key, _name}}, _result, socket)
+      when socket.assigns.remote == nil or socket.assigns.remote.key != key,
+      do: {:noreply, socket}
+
+  def handle_async({:remote, :act, {_key, name}}, {:ok, {:ok, json}}, socket) do
+    %{thread: was, instance: instance, slug: slug} = socket.assigns.remote
+    named = json["title"] && Nav.remote_name(json["title"], slug)
+    thread = page_fields(%{was | name: named || was.name}, slug, json)
+    {:noreply, socket |> put(thread: thread) |> put_title() |> acted(name, was, {instance, slug})}
+  end
+
+  def handle_async({:remote, :act, _}, result, socket),
+    do: {:noreply, put_flash(socket, :error, act_refused(result, socket.assigns.remote.instance))}
+
   # The record there changed, so this machine's own lead is told now and not at the next sync.
   def handle_async({:remote, :lead, _}, {:ok, {:ok, _answer}}, socket) do
     remote = socket.assigns.remote
@@ -1431,6 +1563,35 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_async({:remote, _action, _}, result, socket),
     do: {:noreply, put_flash(socket, :error, refused(result, socket.assigns.remote.instance))}
+
+  # As on a thread of this machine: a settle or a snooze opens Home, and each of these
+  # comes with Undo.
+  defp acted(socket, name, _was, {instance, slug} = at) when name in ["settle", "snooze"] do
+    text = Shell.tucked_text(socket.assigns.remote.thread.record)
+    undo = if name == "settle", do: "unsettle", else: "wake"
+    to = Fleet.thread_path(instance, slug)
+
+    socket
+    |> put_flash(:info, Shell.linked_undo_flash(text, undo, at, %{to: to}))
+    |> push_patch(to: ~p"/")
+  end
+
+  defp acted(socket, "archive", _was, at),
+    do:
+      put_flash(socket, :info, Shell.linked_undo_flash("Archived this thread.", "unarchive", at))
+
+  defp acted(socket, "suggest_name", was, at) do
+    before = %{title: was.record.title || "", source: was.record.title_source || ""}
+    text = "Named it “#{socket.assigns.remote.thread.record.title}”."
+    put_flash(socket, :info, Shell.linked_undo_flash(text, "restore_name", at, before))
+  end
+
+  defp acted(socket, _name, _was, _at), do: socket
+
+  defp act_refused({:ok, {:error, :updating}}, instance),
+    do: "#{instance} runs an older Ontic that cannot do this from here yet. Update it first."
+
+  defp act_refused(result, instance), do: refused(result, instance)
 
   defp keep(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket, mid, text, refs) do
     socket
@@ -1562,6 +1723,17 @@ defmodule OnticWeb.ThreadLive.Remote do
           presence={@presence}
           permission?={@permission?}
         />
+        <.thread_more
+          thread={@remote.thread}
+          linked={Fleet.thread_path(@remote.instance, @remote.slug)}
+          profiles={@remote.profiles}
+          diff_available={false}
+          mode={@remote.mode}
+          info_open={@remote.info}
+          find_open={false}
+        />
+        <.thread_sheets thread={@remote.thread} />
+        <.turn_index />
       </:overlays>
       <div
         id="thread"
@@ -1579,6 +1751,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             <OnticWeb.WorkerComponents.remote_worker_object worker={@remote.worker} in_thread />
           </OnticWeb.WorkerComponents.thread_worker>
         </div>
+        <.thread_rail />
         <section
           :if={@remote.offline}
           id="remote-offline"
@@ -1685,6 +1858,10 @@ defmodule OnticWeb.ThreadLive.Remote do
                   now={nil}
                 />
               </div>
+              <.archived_line
+                :if={@remote.thread.record && @remote.thread.record.archived_at}
+                record={@remote.thread.record}
+              />
               <.work_row
                 :if={@running && @remote.loaded}
                 live={work_line(@remote)}
@@ -1772,11 +1949,11 @@ defmodule OnticWeb.ThreadLive.Remote do
       )
 
     ~H"""
-    <%!-- On the phone the side padding matches the local thread header's, so
-    Waiting on you and the machine name fit on one line. --%>
+    <%!-- On the phone the items stand close together, so the name and the machine
+    fit beside the four buttons. --%>
     <header
       id="thread-header"
-      class="flex min-h-(--o-row-lg) items-center gap-1.5 border-b border-line bg-glass px-2 py-2 backdrop-blur-lg desk:gap-3 desk:px-6 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
+      class="flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-1 py-2 backdrop-blur-lg desk:gap-3 desk:px-6 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
     >
       <.link
         navigate="/threads"
@@ -1791,16 +1968,28 @@ defmodule OnticWeb.ThreadLive.Remote do
         size={32}
         presence={@presence}
         label={@remote.thread.name}
+        class="max-desk:-ml-2.5"
       />
       <%!-- On the phone a helper's model joins the status line, so the
       header keeps two lines in its 52 px row. Only then does the status line
       give up half its width. --%>
-      <div class="@container min-w-0 flex-1 max-desk:flex max-desk:flex-wrap max-desk:items-center max-desk:gap-x-1.5">
+      <div class="@container min-w-0 flex-1 max-desk:flex max-desk:flex-wrap max-desk:items-center max-desk:gap-x-1.5 max-desk:pl-2">
         <h1
           id="thread-title-line"
           class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold max-desk:basis-full"
         >
           <span id="thread-title" class="truncate">{@remote.thread.name}</span>
+          <.icon_button
+            :if={@remote.thread.record}
+            id="thread-rename"
+            class="max-desk:hidden"
+            icon="hero-pencil-mini"
+            label="Rename thread"
+            size="xs"
+            aria-haspopup="dialog"
+            aria-controls="thread-rename-sheet"
+            phx-click={open_sheet("thread-rename-sheet")}
+          />
           <span
             :if={@remote.thread.ref && @remote.thread.ref != @remote.thread.name}
             id="thread-ref"
@@ -1827,6 +2016,21 @@ defmodule OnticWeb.ThreadLive.Remote do
           >
             {Presence.word(@presence)}
           </span>
+          <span
+            :if={@remote.thread.record && @remote.thread.record.archived_at}
+            id="thread-archived"
+            class="shrink-0"
+          >
+            Archived
+          </span>
+          <.lamp
+            :if={tuck = tuck_words(@remote.thread)}
+            id="thread-tucked"
+            kind={tuck_kind(@remote.thread)}
+            variant={:text}
+          >
+            {tuck}
+          </.lamp>
           <.instance_tag
             :if={!note?(@remote)}
             id="thread-instance"
@@ -1886,6 +2090,14 @@ defmodule OnticWeb.ThreadLive.Remote do
         phx-click="info"
         aria-controls="session-info"
         expanded={@remote.info}
+      />
+      <.icon_button
+        id="thread-more-toggle"
+        icon="hero-ellipsis-horizontal"
+        label="More"
+        expanded={false}
+        aria-controls="thread-more"
+        phx-click={open_sheet("thread-more")}
       />
     </header>
     """
@@ -1948,10 +2160,37 @@ defmodule OnticWeb.ThreadLive.Remote do
         help
         class="desk:hidden"
       />
+      <.tuck_menu
+        :if={@remote.thread.record && !@remote.thread.record.archived_at}
+        id="thread-snooze-phone"
+        record={@remote.thread.record}
+        phone
+        class="desk:hidden"
+      />
       <div
-        :if={live?(@remote) or @remote.thread[:may_lead]}
-        class="grid gap-2 desk:flex desk:justify-end"
+        :if={live?(@remote) or @remote.thread[:may_lead] or @remote.thread.record}
+        class="grid gap-2 desk:flex desk:flex-wrap desk:justify-end"
       >
+        <.button
+          :if={@remote.thread.record && !@remote.thread.record.archived_at}
+          id="archive-thread"
+          type="button"
+          size="sm"
+          intent={:secondary}
+          phx-click="archive_thread"
+        >
+          Archive thread
+        </.button>
+        <.button
+          :if={@remote.thread.record && @remote.thread.record.archived_at}
+          id="unarchive-thread"
+          type="button"
+          size="sm"
+          intent={:secondary}
+          phx-click="unarchive_thread"
+        >
+          Bring back thread
+        </.button>
         <.button
           :if={@remote.thread[:may_lead]}
           id="thread-lead"

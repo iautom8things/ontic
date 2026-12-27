@@ -434,7 +434,14 @@ defmodule OnticWeb.ThreadComponents do
     doc:
       "the usage rings' profiles: on the phone the header has no room for the ring, so More holds it"
 
+  attr :linked, :string,
+    default: nil,
+    doc:
+      "the page's path when the thread runs on another machine, whose header holds some of these"
+
   def thread_more(assigns) do
+    assigns = assign(assigns, :pre, if(assigns.linked, do: "more-", else: ""))
+
     ~H"""
     <.sheet
       :if={@thread}
@@ -468,6 +475,7 @@ defmodule OnticWeb.ThreadComponents do
         </.button>
         <OnticWeb.Inspector.smart_ring
           :if={@profiles != []}
+          pre={@pre}
           profiles={@profiles}
           runs={@thread.runs}
           label="Usage"
@@ -475,7 +483,7 @@ defmodule OnticWeb.ThreadComponents do
         />
         <.permission_toggle
           :if={@thread && @thread.version}
-          id="permission-switch"
+          id={@pre <> "permission-switch"}
           class="pl-10 pr-4"
           thread={@thread}
           mode={@mode}
@@ -494,7 +502,7 @@ defmodule OnticWeb.ThreadComponents do
           <.icon name="hero-queue-list-mini" class="size-4" /> Jump to a turn
         </.button>
         <.button
-          :if={@thread && @thread.version}
+          :if={@thread && @thread.version && !@linked}
           intent={:tertiary}
           class="w-full justify-start! gap-2"
           id="thread-find-toggle"
@@ -512,7 +520,7 @@ defmodule OnticWeb.ThreadComponents do
           id="thread-copy-link"
           intent={:tertiary}
           class="w-full justify-start! gap-2"
-          data-copy={"/chat/" <> @thread.slug}
+          data-copy={@linked || "/chat/" <> @thread.slug}
           data-copy-here
         >
           <.icon name="hero-link-mini" class="size-4" /> <span data-copy-label>Copy link</span>
@@ -535,7 +543,10 @@ defmodule OnticWeb.ThreadComponents do
           <.icon name="hero-pencil-mini" class="size-4" /> Rename thread
         </.button>
         <.button
-          :if={if @thread.record, do: @thread.agent.slug != "plain", else: @thread.kind == :chat}
+          :if={
+            !@linked &&
+              if(@thread.record, do: @thread.agent.slug != "plain", else: @thread.kind == :chat)
+          }
           id="thread-definition-phone"
           navigate={"/agents/#{@thread.agent.slug}"}
           intent={:tertiary}
@@ -544,7 +555,7 @@ defmodule OnticWeb.ThreadComponents do
           <.icon name="hero-adjustments-horizontal-mini" class="size-4" /> Edit agent
         </.button>
         <.button
-          :if={@thread && @thread.kind in [:chat, :worker]}
+          :if={@thread && !@linked && @thread.kind in [:chat, :worker]}
           id="thread-watch-pr"
           navigate={
             case OnticWeb.ThreadGuard.watch_target(@thread) do
@@ -594,7 +605,7 @@ defmodule OnticWeb.ThreadComponents do
         />
         <.button
           :if={may_lead?(@thread)}
-          id="thread-lead"
+          id={@pre <> "thread-lead"}
           intent={:tertiary}
           class="w-full justify-start! gap-2"
           phx-click={close_sheet("thread-more") |> JS.push("thread_lead")}
@@ -607,10 +618,10 @@ defmodule OnticWeb.ThreadComponents do
           row
         />
         <.button
-          :if={@thread && @thread.version}
+          :if={@thread && (@thread.version || @linked)}
           intent={:tertiary}
           class="w-full justify-start! gap-2"
-          id="thread-info"
+          id={@pre <> "thread-info"}
           data-control
           aria-label="Session info"
           phx-click={close_sheet("thread-more") |> JS.push("info")}
@@ -654,7 +665,7 @@ defmodule OnticWeb.ThreadComponents do
           name="title"
           label="Thread title"
           value={@thread.record.title}
-          placeholder={@thread.agent.name}
+          placeholder={(@thread.agent || @thread).name}
           autocomplete="off"
         />
         <.input
@@ -699,6 +710,9 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc "Whether the owner can make `thread` its project's lead (ontic.agents.lead_chat): an open project thread that is not yet."
   @spec may_lead?(map() | nil) :: boolean()
+  # Another machine says so itself.
+  def may_lead?(%{may_lead: may?}), do: may?
+
   def may_lead?(%{record: %{id: id, project_id: pid, archived_at: nil}, project: %{} = project})
       when is_binary(pid),
       do: project.lead_thread_id != id
@@ -715,7 +729,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :row, :boolean, default: false, doc: "a labeled trigger that reads as a row of More"
   attr :class, :any, default: nil
 
-  defp tuck_menu(assigns) do
+  def tuck_menu(assigns) do
     snoozed? = snoozed?(assigns.record)
     settled? = settled?(assigns.record)
 
@@ -851,8 +865,9 @@ defmodule OnticWeb.ThreadComponents do
   # Records built before the tuck columns, like test fixtures, carry no settled_at key.
   defp settled?(record), do: Map.get(record, :settled_at) != nil
 
-  # What the line under the title says about a settled or snoozed thread.
-  defp tuck_words(%{record: %{archived_at: nil} = record}) do
+  @doc "What the line under the title says about a settled or snoozed thread."
+  @spec tuck_words(map()) :: String.t() | nil
+  def tuck_words(%{record: %{archived_at: nil} = record}) do
     cond do
       snoozed?(record) -> "Snoozed until " <> Stamp.stamp(record.snoozed_until)
       settled?(record) -> "Settled"
@@ -860,10 +875,11 @@ defmodule OnticWeb.ThreadComponents do
     end
   end
 
-  defp tuck_words(_thread), do: nil
+  def tuck_words(_thread), do: nil
 
-  # A settled thread's lamp is done's check; a snoozed one's is quiet's ring.
-  defp tuck_kind(%{record: record}), do: if(snoozed?(record), do: "quiet", else: "done")
+  @doc "A settled thread's lamp is done's check; a snoozed one's is quiet's ring."
+  @spec tuck_kind(map()) :: String.t()
+  def tuck_kind(%{record: record}), do: if(snoozed?(record), do: "quiet", else: "done")
 
   # The trigger shows the state the thread is in, so the header reads it
   # without opening the menu.
