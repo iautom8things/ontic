@@ -215,6 +215,7 @@ defmodule Ontic.Runtime.Launch do
              code_mode?: harness == :claude and builtin_tools?(version) and code_mode?(),
              harness: if(artifacts?(version, kind), do: harness),
              exoterm?: Exoterm.mount() in mounts,
+             memory?: kind not in [:eval, :side_chat, :extractor],
              autonomy: autonomy
            ),
          resume_id: Map.get(session, :resume_id),

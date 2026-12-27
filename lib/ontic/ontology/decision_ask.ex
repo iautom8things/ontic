@@ -114,11 +114,23 @@ defmodule Ontic.Ontology.DecisionAsk do
           project: project,
           domain: domain,
           title: topic,
-          text: choice,
+          text: sentence(question, choice),
           qualifiers: qualifiers,
           sources: [source]
         })
     end
+  end
+
+  # "Build it" says nothing without its question, so the two are kept together
+  # (ontic.ontology.req.remember). A question that cannot be kept never stops the
+  # owner's answer.
+  defp sentence(question, choice) do
+    text = "#{clip(question, 800)} #{choice}"
+
+    if String.trim(question) != "" and byte_size(text) <= 4_096 and
+         Secrets.screen(text) == :clean,
+       do: text,
+       else: choice
   end
 
   defp resolve_project(hold, opts) do
