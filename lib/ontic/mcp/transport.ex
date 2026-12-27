@@ -1,7 +1,8 @@
 defmodule Ontic.Mcp.Transport do
   @moduledoc "One MCP session per call. A lost response never triggers a second request."
 
-  @version "2025-06-18"
+  # What the server may answer. The first one is asked for.
+  @versions ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
   @timeout to_timeout(second: 5)
 
   def call(_, _, arguments) when not is_non_struct_map(arguments),
@@ -58,13 +59,14 @@ defmodule Ontic.Mcp.Transport do
     with {:ok, conn} <- open(transport) do
       try do
         init = %{
-          protocolVersion: @version,
+          protocolVersion: hd(@versions),
           capabilities: %{},
           clientInfo: %{name: "ontic", version: "1"}
         }
 
-        with {:ok, %{"protocolVersion" => @version}, session} <-
+        with {:ok, %{"protocolVersion" => version}, session} when version in @versions <-
                request(conn, 1, "initialize", init),
+             session = agree(session, version),
              :ok <- request(session, nil, "notifications/initialized", %{}),
              {:ok, result} <- work.(session) do
           {:ok, result}
@@ -80,6 +82,10 @@ defmodule Ontic.Mcp.Transport do
   catch
     :exit, _ -> {:error, :unknown}
   end
+
+  # Over HTTP each request after the first names the version both sides speak.
+  defp agree({url, headers}, version), do: {url, [{"mcp-protocol-version", version} | headers]}
+  defp agree(port, _version), do: port
 
   def valid?({:stdio, "/" <> _ = executable, args}), do: valid_args?([executable | args])
 
@@ -196,7 +202,7 @@ defmodule Ontic.Mcp.Transport do
               for value <- Req.Response.get_header(response, "mcp-session-id"),
                   do: {"mcp-session-id", value}
 
-            [{"mcp-protocol-version", @version} | session ++ headers]
+            session ++ headers
           else
             headers
           end
