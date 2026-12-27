@@ -449,6 +449,11 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert cores > 0
   end
 
+  @tag spec: "ontic.platform.machine_capacity"
+  test "the snapshot of a machine that measured nothing says so" do
+    assert %{"capacity" => nil} = json_response(read("/peer/v1/snapshot"), 200)
+  end
+
   @tag spec: "ontic.platform.fleet_transport"
   test "the stream pool waits 45 s, three of the server's 15 s heartbeats" do
     Ontic.TestEnv.put(Ontic.Fleet, [])

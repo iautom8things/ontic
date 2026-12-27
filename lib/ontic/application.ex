@@ -125,6 +125,7 @@ defmodule Ontic.Application do
       Ontic.Ops.Disk,
       # This machine's CPU load, read every 10 s where background work runs.
       {Ontic.Ops.HostLoad, poll: background?},
+      {Ontic.Ops.Capacity, poll: background?},
       {Task.Supervisor, name: Ontic.Usage.Tasks},
       Ontic.Usage,
       Ontic.Archive.IndexCache,

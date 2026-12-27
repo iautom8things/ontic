@@ -1013,6 +1013,16 @@ defmodule Ontic.Fleet.Remote do
 
   def host_load(_peer), do: nil
 
+  @doc """
+  What a peer's snapshot says its machine can do and has free
+  (`Ontic.Ops.Capacity.from_json/1`). All of it is unknown for an older release.
+  """
+  @spec capacity(map() | nil) :: Ontic.Ops.Capacity.t()
+  def capacity(%{snapshot: %{"capacity" => capacity}}),
+    do: Ontic.Ops.Capacity.from_json(capacity)
+
+  def capacity(_peer), do: Ontic.Ops.Capacity.unknown()
+
   # JSON carries integers of any size, and one too big for a float raises.
   defp average(n) when is_number(n) and n >= 0 and n <= @max_load, do: n / 1
   defp average(_unknown), do: nil

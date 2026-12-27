@@ -46,7 +46,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Fleet.{Outbox, Peer, Remote}
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Mcpd.Poller
-  alias Ontic.Ops.HostLoad
+  alias Ontic.Ops.{Capacity, HostLoad}
   alias Ontic.Projects.Project
   alias Ontic.Search.Transcripts
   alias Ontic.Sessions.{Session, Turn}
@@ -162,6 +162,7 @@ defmodule OnticWeb.Peer.ReadController do
       "at" => now,
       "build" => build_json(),
       "host_load" => HostLoad.to_json(HostLoad.current()),
+      "capacity" => Capacity.to_json(Capacity.current()),
       "waiting" =>
         rows |> Enum.map(&row_json(&1, DomainFocus.domain_of(&1, lookup))) |> Enum.filter(keep),
       "agents" => Enum.filter(agents, keep),

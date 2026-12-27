@@ -107,6 +107,10 @@ surface:
   - lib/ontic/ops/disk.ex
   - lib/ontic/ops/file_server_watch.ex
   - lib/ontic/ops/host_load.ex
+  - lib/ontic/ops/capacity.ex
+  - lib/ontic/ops/capacity/cpu_sup.ex
+  - lib/ontic/ops/capacity/readings.ex
+  - lib/ontic/ops/capacity/speed.ex
   - lib/ontic/host_catalog.ex
   - lib/ontic/host_catalog/skills.ex
   - lib/ontic/host_catalog/mcp.ex
@@ -124,6 +128,7 @@ decisions:
   - ontic.decision.row_lock_order
   - ontic.decision.test_tiers
   - ontic.decision.fleet_transport
+  - ontic.decision.where_work_starts
   - ontic.decision.spec_gate
   - ontic.decision.raw_transcripts
   - ontic.decision.host_config_read_only
@@ -1051,6 +1056,34 @@ decisions:
     Ontic.Fleet.Remote.host_load/1 checks and bands again here; an older
     peer, or a 1 minute load or core count that is negative, not a number or
     past a sane bound, reads as nil, so no peer can break the rail.
+- id: ontic.platform.machine_capacity
+  priority: must
+  stability: evolving
+  statement: >-
+    Ontic.Ops.Capacity knows what this machine can do and has free, for
+    choosing where work starts (ontic.decision.where_work_starts). It reads only
+    while another machine is linked, by an entry in peers.json or a key, and
+    never in the test environment. One machine alone starts no command for it
+    and tests nothing. While linked it reads every 15 seconds the free share of
+    all cores over the last minute, the free cores in units of a fast one, and
+    the total, the available and the pressure of memory, and every minute the
+    free space of the disk new worktrees land on. Fast and slow cores count
+    apart where the system names them, and a slow one counts as what Linux says
+    it can do, or as half a fast one on macOS, which does not say. On macOS the
+    CPU counts come from Erlang's cpu_sup, which only
+    Ontic.Ops.Capacity.CpuSup starts and asks; os_mon is carried and never
+    started, so its own polling and alarms stay off. The speed of a core comes from one test
+    of about a second in a process of its own, which waits until half the CPU is
+    free and no agent runs a command. It is stored with a digest of the hardware
+    and tested again only when the hardware or the test changes. No processor is
+    known by name. Every reading has a time limit or reads a file the kernel
+    makes, and one that fails is unknown alone. Unknown is nil, never zero and
+    never full. current/0 answers from ETS, so no start, page or snapshot waits.
+    A snapshot carries the known values under capacity.
+    Ontic.Fleet.Remote.capacity/1 checks each one; an older peer reads as
+    unknown, and so does a value that makes no sense or a speed from another
+    version of the test. Nothing chooses a machine by these values yet, no page
+    shows them, and ontic.platform.host_load stays as it is.
 - id: ontic.platform.repo_catalog
   priority: must
   stability: evolving
@@ -1710,6 +1743,7 @@ decisions:
     - ontic.platform.refused_read_shown
     - ontic.platform.file_server_watchdog
     - ontic.platform.host_load
+    - ontic.platform.machine_capacity
     - ontic.platform.compatibility_fixtures
     - ontic.platform.versioned_settings
 ```
