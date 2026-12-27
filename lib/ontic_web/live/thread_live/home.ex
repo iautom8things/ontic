@@ -287,6 +287,7 @@ defmodule OnticWeb.ThreadLive.Home do
   defp apply_home_refresh(socket, :ops) do
     socket
     |> refresh_live_ops()
+    |> refresh_changes()
     |> sync_waiting_stream()
   end
 
@@ -712,6 +713,12 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp refresh_live_ops(socket), do: socket
+
+  # A session that ends changes no row, only whether an open card offers a restart.
+  defp refresh_changes(%{assigns: %{attention: state, home_details: details}} = socket) do
+    rows = Enum.filter(state.rows, &(&1.kind == :agent_changed and is_map_key(details, &1.id)))
+    assign(socket, home_details: Map.merge(details, detail_rows(:agent_changed, rows)))
+  end
 
   # Resolves each Waiting on you row to its project (`%{key, name}`) in two
   # batched queries (projects + sessions/agents) for By project grouping and
@@ -1177,6 +1184,13 @@ defmodule OnticWeb.ThreadLive.Home do
     links = fetch_by(keys.("link_kind_key"), LinkKind, :key, :key)
 
     Map.new(rows, &{&1.id, %{proposed: proposed(&1.data.item.refs, kinds, links)}})
+  end
+
+  defp detail_rows(:agent_changed, rows) do
+    agents = for %Row{data: %{item: %{refs: %{"agent_id" => id}}}} = row <- rows, do: {row.id, id}
+    outdated = agents |> Enum.map(&elem(&1, 1)) |> Enum.uniq() |> Runtime.outdated_agents()
+
+    Map.new(agents, fn {row_id, agent_id} -> {row_id, %{outdated?: agent_id in outdated}} end)
   end
 
   defp detail_rows(_kind, _rows), do: %{}
@@ -1809,10 +1823,18 @@ defmodule OnticWeb.ThreadLive.Home do
       1 -> put_flash(socket, :info, "Restart requested for one session.")
       n -> put_flash(socket, :info, "Restart requested for #{n} sessions.")
     end
+    |> refresh_changes()
   end
 
   defp act("att_change", %Row{data: %{item: _}} = row, %{"do" => what}, socket)
        when what in ~w(restore confirm override), do: change(socket, row, what)
+
+  defp act("att_settle", %Row{kind: :agent_changed, data: %{item: item}}, _params, socket) do
+    case Attention.settle(item.id) do
+      {:ok, kept} -> socket |> settled() |> toast("Kept the change.", kept.settled_change_id)
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
 
   defp act("att_settle", %Row{data: %{item: item}}, _params, socket) do
     case Attention.settle(item.id) do

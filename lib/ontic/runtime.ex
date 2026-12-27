@@ -1132,17 +1132,26 @@ defmodule Ontic.Runtime do
 
   @doc "Request a restart only for chats running an older saved version."
   def restart_outdated(agent_id) do
-    from(s in Session,
+    Repo.all(from s in outdated_chats([agent_id]), select: s.id)
+    |> Enum.count(&(restart_session(&1) == :ok))
+  end
+
+  @doc "Which of these agents `restart_outdated/1` would find a chat to restart for."
+  @spec outdated_agents([String.t()]) :: MapSet.t(String.t())
+  def outdated_agents([]), do: MapSet.new()
+
+  def outdated_agents(agent_ids) do
+    MapSet.new(Repo.all(from s in outdated_chats(agent_ids), select: s.agent_id, distinct: true))
+  end
+
+  defp outdated_chats(agent_ids) do
+    from s in Session,
       join: v in Version,
       on: v.id == s.agent_version_id and v.agent_id == s.agent_id,
       join: a in Agent,
       on: a.id == s.agent_id,
       where:
-        s.agent_id == ^agent_id and s.kind == :chat and s.status != :ended and v.n < a.version,
-      select: s.id
-    )
-    |> Repo.all()
-    |> Enum.count(&(restart_session(&1) == :ok))
+        s.agent_id in ^agent_ids and s.kind == :chat and s.status != :ended and v.n < a.version
   end
 
   @doc "A harness switch on the agent page ends the live session as harness_switched."
