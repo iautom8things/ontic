@@ -28,6 +28,9 @@ defmodule Ontic.Ontology do
       agent again. `retract/3` (Owner only) takes a value back, puts back
       what it replaced, and keeps it from coming back without a newer
       source.
+    * `put_away/3` (Owner only) takes many collected facts that no session
+      looked up out of what agents read, in one change, without saying that
+      they are wrong. Ontic does not collect them again.
     * Each fact that stops standing records why (`end_reason`), so the
       world-time timeline (`order!/4`) tells a superseded value from a
       conflict's loser.
@@ -108,6 +111,7 @@ defmodule Ontic.Ontology do
     MergeRejection,
     Node,
     Numbered,
+    PutAway,
     Qualifiers,
     Ref,
     Source
@@ -817,6 +821,7 @@ defmodule Ontic.Ontology do
               conflicts = if link_kind.cardinality == :one, do: standing, else: []
 
               with :ok <- check_import_targets(actor, opts, conflicts),
+                   :ok <- not_put_away(actor, opts, subject.id, link_kind.key),
                    :ok <- not_retracted(subject.id, link_kind.key, key, sources) do
                 assert_new(actor, attrs, link_kind, subject, object, sources, standing, opts)
               end
@@ -1316,7 +1321,8 @@ defmodule Ontic.Ontology do
           with :ok <- same_qualifiers(equal, new.qualifiers), do: {:ok, {equal, sources}}
 
         nil ->
-          with :ok <- not_retracted(old.subject_id, old.predicate, key, sources) do
+          with :ok <- not_put_away(actor, opts, old.subject_id, old.predicate),
+               :ok <- not_retracted(old.subject_id, old.predicate, key, sources) do
             fact =
               insert_fact!(
                 %{
@@ -1946,14 +1952,25 @@ defmodule Ontic.Ontology do
   later change built on (one of its rows written again since, a fact it
   inserted cited since, or a node or fact using what it approved)
   `{:error, :changed_since}`; both write nothing. A node merge answers
-  `{:error, :merge_change}`: `unmerge/2` reverses it.
+  `{:error, :merge_change}`: `unmerge/2` reverses it. Undo on `put_away/3`
+  brings its facts back (`Ontic.Ontology.PutAway.undo/2`).
   """
   @spec undo(actor(), String.t()) :: {:ok, Ledger.Change.t()} | {:error, term()}
   def undo(actor, change_id) do
     with :ok <- owner_only(actor),
          {:ok, id} <- Ecto.UUID.cast(change_id),
-         %Ledger.Change{} = undone <- Repo.get(Ledger.Change, id) || {:error, :not_found},
-         :ok <- if(node_merge?(undone), do: {:error, :merge_change}, else: :ok),
+         %Ledger.Change{} = undone <- Repo.get(Ledger.Change, id) || {:error, :not_found} do
+      if PutAway.change?(undone),
+        do: PutAway.undo(actor, undone),
+        else: undo_change(actor, undone)
+    else
+      :error -> {:error, :not_found}
+      error -> error
+    end
+  end
+
+  defp undo_change(actor, %Ledger.Change{id: id} = undone) do
+    with :ok <- if(node_merge?(undone), do: {:error, :merge_change}, else: :ok),
          rows = undo_rows(id, @restorable),
          :ok <- undoable(id, rows) do
       transact(
@@ -1986,9 +2003,6 @@ defmodule Ontic.Ontology do
         end,
         undoes_change_id: id
       )
-    else
-      :error -> {:error, :not_found}
-      error -> error
     end
   end
 
@@ -2426,6 +2440,36 @@ defmodule Ontic.Ontology do
   defp resolution_receipt(:a, a, _b), do: "Kept #{text_of(a)} (#{a.ref})."
   defp resolution_receipt(:b, _a, b), do: "Kept #{text_of(b)} (#{b.ref})."
 
+  ## Putting away
+
+  @doc """
+  The owner's way to put many facts of `project` (a project, its slug or its
+  id) away in one change (ontic.ontology.req.put_away), by the rules of
+  `Ontic.Ontology.PutAway`. `:subjects` lists the kinds of subject it takes.
+  Decisions, people, projects, repos, notes and domains stay whatever it lists
+  (`{:error, {:kinds_stay, kinds}}`).
+
+  It answers the count, the count by kind, up to twenty examples and why the
+  other facts of those kinds stay, and writes nothing. With `apply: true` it
+  puts them away and answers the `change_id` that `undo/2` takes.
+  """
+  @spec put_away(actor(), Project.t() | String.t(), keyword()) ::
+          {:ok, PutAway.survey()} | {:error, term()}
+  def put_away(actor, project, opts)
+
+  def put_away(actor, %Project{} = project, opts),
+    do: with(:ok <- owner_only(actor), do: PutAway.run(actor, project, opts))
+
+  def put_away(actor, key, opts) when is_binary(key) do
+    with :ok <- owner_only(actor),
+         %Project{} = project <- Ontic.Projects.get_by_id_or_slug(key, as: :owner) do
+      PutAway.run(actor, project, opts)
+    else
+      nil -> {:error, :unknown_project}
+      error -> error
+    end
+  end
+
   ## Retracting
 
   @doc """
@@ -2584,6 +2628,14 @@ defmodule Ontic.Ontology do
     if is_nil(retired_at) or Enum.any?(sources, &observed_after?(&1, retired_at)),
       do: :ok,
       else: {:error, :retracted}
+  end
+
+  # What was put away comes back when a person or an agent writes it, never
+  # because Ontic collected it again.
+  defp not_put_away(actor, opts, subject_id, predicate) do
+    if PutAway.bars?(actor, opts, subject_id, predicate),
+      do: {:error, :put_away},
+      else: :ok
   end
 
   defp observed_after?(spec, at) do
@@ -3383,7 +3435,8 @@ defmodule Ontic.Ontology do
         (? IS NULL AND ? <> 'replaced' AND EXISTS (SELECT 1 FROM fact_derivations d
           JOIN facts p ON p.id = d.premise_fact_id
           WHERE d.derived_fact_id = ? AND d.retired_at IS NULL AND d.settled_at IS NULL
-            AND (p.status = 'replaced' OR p.retired_at IS NOT NULL)))
+            AND (p.status = 'replaced'
+              OR (p.retired_at IS NOT NULL AND coalesce(p.end_reason, '') <> 'put_away'))))
         """,
         unquote(fact).retired_at,
         unquote(fact).status,
@@ -3413,9 +3466,10 @@ defmodule Ontic.Ontology do
   def needs_review_subquery do
     from d in Derivation,
       join: p in Fact,
+      as: :premise,
       on: p.id == d.premise_fact_id,
       where: is_nil(d.retired_at) and is_nil(d.settled_at),
-      where: p.status == :replaced or not is_nil(p.retired_at),
+      where: ^Derivation.fallen(),
       distinct: true,
       select: %{fact_id: d.derived_fact_id}
   end
@@ -3435,10 +3489,11 @@ defmodule Ontic.Ontology do
 
     from(d in Derivation,
       join: p in Fact,
+      as: :premise,
       on: p.id == d.premise_fact_id,
       where: d.derived_fact_id in ^ids,
       where: is_nil(d.retired_at) and is_nil(d.settled_at),
-      where: p.status == :replaced or not is_nil(p.retired_at),
+      where: ^Derivation.fallen(),
       distinct: true,
       select: d.derived_fact_id
     )

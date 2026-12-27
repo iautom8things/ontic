@@ -10,7 +10,7 @@ defmodule Ontic.Ontology.Derivation do
 
   use Ontic.Ledger.Schema, topics: ["fact_derivations:global"]
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [dynamic: 2, from: 2]
 
   alias Ontic.Ontology.Fact
 
@@ -28,15 +28,30 @@ defmodule Ontic.Ontology.Derivation do
   def active, do: from(d in __MODULE__, where: is_nil(d.retired_at))
 
   @doc """
+  Whether the premise, the query's `:premise` binding, no longer holds:
+  another value replaced it, or it was retired. One that was put away was never
+  found wrong, so what rests on it needs no review.
+  """
+  @spec fallen() :: Ecto.Query.dynamic_expr()
+  def fallen do
+    dynamic(
+      [premise: p],
+      p.status == :replaced or
+        (not is_nil(p.retired_at) and (is_nil(p.end_reason) or p.end_reason != :put_away))
+    )
+  end
+
+  @doc """
   The derivations of `fact_ids` that Confirm settles: not settled yet, and
-  naming a premise that no longer stands (replaced or retired).
+  naming a premise that no longer holds (`fallen/0`).
   """
   @spec unsettled_changed([String.t()]) :: Ecto.Query.t()
   def unsettled_changed(fact_ids) do
     from d in active(),
       join: p in Fact,
+      as: :premise,
       on: p.id == d.premise_fact_id,
       where: d.derived_fact_id in ^fact_ids and is_nil(d.settled_at),
-      where: p.status == :replaced or not is_nil(p.retired_at)
+      where: ^fallen()
   end
 end

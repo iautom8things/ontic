@@ -52,7 +52,7 @@ defmodule OnticWeb.FactComponents do
 
   @doc """
   A fact's review state as words. A fact no longer read says why: the owner
-  retracted it, a merge folded it into another, or they corrected it.
+  retracted it, put it away, a merge folded it into another, or they corrected it.
   """
   @spec review_label(Fact.t(), String.t() | nil) :: String.t()
   def review_label(%{retired_at: %DateTime{}} = fact, _changed_by),
@@ -237,11 +237,13 @@ defmodule OnticWeb.FactComponents do
   defp chip_text("retired", now, label) when now in [nil, ""], do: "Changed: #{label}"
   defp chip_text("retired", now, _label), do: "Changed to #{now}"
   defp chip_text("retracted", _now, label), do: "Retracted: #{label}"
+  defp chip_text("put_away", _now, label), do: "Put away: #{label}"
   defp chip_text(_state, _now, label), do: label
 
-  @doc "How a fact's chip reads: retracted, retired, replaced, unreviewed or solid."
+  @doc "How a fact's chip reads: retracted, put_away, retired, replaced, unreviewed or solid."
   @spec chip_state(Fact.t()) :: String.t()
   def chip_state(%Fact{end_reason: :retracted}), do: "retracted"
+  def chip_state(%Fact{end_reason: :put_away}), do: "put_away"
   def chip_state(%Fact{retired_at: %DateTime{}}), do: "retired"
   def chip_state(%Fact{status: :replaced}), do: "replaced"
   def chip_state(%Fact{review: :unreviewed}), do: "unreviewed"
@@ -771,6 +773,7 @@ defmodule OnticWeb.FactComponents do
   @spec ended_label(map()) :: String.t() | nil
   def ended_label(%{end_reason: :retracted}), do: "Retracted"
   def ended_label(%{end_reason: :merged}), do: "Merged"
+  def ended_label(%{end_reason: :put_away}), do: "Put away"
   def ended_label(%{retired_at: %DateTime{}}), do: "Corrected"
   def ended_label(_fact), do: nil
 

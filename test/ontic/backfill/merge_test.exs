@@ -374,6 +374,36 @@ defmodule Ontic.Backfill.MergeTest do
     assert [_retracted, %Fact{status: :current, retired_at: nil}] = facts("owner")
   end
 
+  @tag spec: "ontic.backfill.merge_skips_put_away"
+  test "a later read of the same source collects nothing that was put away", %{run: run} do
+    write = fn n, value ->
+      chunk = chunk!(run, :archive, n, [{uuid(n), ~U[2026-11-01 00:00:00Z]}])
+      c = candidate!(chunk, uuid(n), subject_kind: "ticket", predicate: "status", value: value)
+      status!(chunk, :done)
+      c
+    end
+
+    write.(1, "open")
+    merge!(run)
+
+    {:ok, %{total: 1, change_id: change_id}} =
+      Ontology.put_away(:owner, run.project_id, subjects: ["ticket"], apply: true)
+
+    again = write.(2, "open")
+    changed = write.(3, "done")
+    merge!(run)
+
+    for candidate <- [again, changed] do
+      assert %Candidate{status: :skipped, note: note} = Repo.reload!(candidate)
+      assert note =~ "put away"
+    end
+
+    assert [%Fact{end_reason: :put_away}] = facts("status")
+
+    {:ok, _} = Ontology.undo(:owner, change_id)
+    assert [%Fact{end_reason: nil, retired_at: nil}] = facts("status")
+  end
+
   @same_time [
     {[
        {"Alice", ~U[2026-11-01 00:00:00Z]},

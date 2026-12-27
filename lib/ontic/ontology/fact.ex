@@ -11,8 +11,9 @@ defmodule Ontic.Ontology.Fact do
   and a check character (`Ontic.Ontology.Ref`).
 
   `end_reason` says why a fact stopped standing: a later value superseded
-  it, it lost a conflict, the owner overrode, combined or retracted it, or a
-  merge folded it into another fact. `corrected_from_id` names the fact
+  it, it lost a conflict, the owner overrode, combined or retracted it, a
+  merge folded it into another fact, or the owner put it away with many others
+  (`Ontic.Ontology.PutAway`), which says nothing against its value. `corrected_from_id` names the fact
   the owner's correction replaced; `replaced_by_id` stays the timeline's link.
 
   `qualifiers` says how the statement holds (`Ontic.Ontology.Qualifiers`):
@@ -35,7 +36,15 @@ defmodule Ontic.Ontology.Fact do
 
   @type t :: %__MODULE__{}
 
-  @end_reasons [:superseded, :conflict_lost, :overridden, :combined, :retracted, :merged]
+  @end_reasons [
+    :superseded,
+    :conflict_lost,
+    :overridden,
+    :combined,
+    :retracted,
+    :merged,
+    :put_away
+  ]
 
   schema "facts" do
     field :ref, :string

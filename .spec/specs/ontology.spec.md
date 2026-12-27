@@ -41,6 +41,7 @@ surface:
   - lib/ontic/ontology/timeline.ex
   - lib/ontic/ontology/qualifiers.ex
   - lib/ontic/ontology/derivation.ex
+  - lib/ontic/ontology/put_away.ex
   - lib/ontic/ontology/impact_scan.ex
   - lib/ontic/ontology/truth_revision.ex
 decisions:
@@ -164,7 +165,7 @@ decisions:
     harness receives the prompt write. A switch across Claude, Codex and Antigravity
     preserves each unchanged claim digest even with no readable transcript.
     A resume sees corrections. A claim is called withdrawn only when it was retired
-    or replaced, or the session may no longer read it. One that only lost its place in the brief, to newer
+    or replaced, or the session may no longer read it, and never when it was put away. One that only lost its place in the brief, to newer
     claims or by its age, is not mentioned while it stays the same, and is sent again when it changes. Ontic records structured tool deliveries
     separately, including both hops of a neighbor lookup, and credits only
     delivered refs the answer cites. The thread
@@ -486,12 +487,37 @@ decisions:
     same object (by object_key) and answer {:error, :retracted}, unless a
     source they cite was observed after the retraction.
     Ontic.Ontology.retracted?/4 answers the same question.
+- id: ontic.ontology.req.put_away
+  priority: must
+  statement: >-
+    Ontic.Ontology.put_away/3 is the owner's. For one project and a list of
+    subject kinds it counts, by kind and with up to twenty examples, the
+    standing facts that a background reader or Ontic itself wrote, that no
+    person or agent wrote or cited a source on, that no tool gave to a session
+    other than a background reader's, that are unreviewed and wait for no
+    answer, and that no confirmed fact was derived from, directly or through
+    others. It says how many facts of those kinds stay and why, and writes
+    nothing. With apply: true it retires them with end_reason put_away in one
+    change, set by statement and not row by row, so ten thousand facts hold
+    SQLite's writer for well under a second. Facts about decisions, people,
+    projects, repos, notes and domains never go. Agents stop reading a fact
+    put away, and no turn calls it withdrawn. A fact derived from it does not
+    read needs_review for that. Undo brings all of them back in one change,
+    except one whose statement, or whose single value, stands again by then.
+- id: ontic.ontology.req.put_away_stays_away
+  priority: must
+  statement: >-
+    While a fact of a subject and predicate is put away, no write that nobody
+    asked for adds one there: assert/3 and replace/5 answer
+    {:error, :put_away} to a backfill run, to Ontic itself and to the artifact
+    links of a turn's end, however new the source is. A person, an agent's own
+    write and another publisher's signed claim may. Undo lifts it.
 - id: ontic.ontology.req.end_reason_recorded
   priority: must
   statement: >-
     Every fact that stops standing records why in end_reason: superseded by a
     later value, conflict_lost when a conflict kept another value or a
-    correction won, overridden, combined, retracted or merged. Undo puts the
+    correction won, overridden, combined, retracted, merged or put_away. Undo puts the
     old end_reason back. The world-time timeline (order!/4) reads only
     superseded facts as ended at a time; a replaced fact with no end_reason
     and no valid_to is a conflict loser written before end_reason existed,
@@ -839,7 +865,7 @@ decisions:
     derivations is unsettled and names a premise that no longer
     stands (replaced or retired by any write: replace, a lost conflict,
     retract, override, combine, correct, a node or fact merge, ordering or
-    Undo). Nothing stores the flag, so undoing the write that retired a
+    Undo, but not by put_away/3). Nothing stores the flag, so undoing the write that retired a
     premise clears it. confirm/2, the fact panel's Confirm, settles those
     derivations by setting settled_at, never by deleting a row, and always
     writes the fact's row, even one confirmed before, so Undo of the
@@ -1448,6 +1474,8 @@ decisions:
     - ontic.ontology.req.merge_facts
     - ontic.ontology.req.retract
     - ontic.ontology.req.retraction_memory
+    - ontic.ontology.req.put_away
+    - ontic.ontology.req.put_away_stays_away
     - ontic.ontology.req.end_reason_recorded
     - ontic.ontology.req.agent_reads_skip_retired
     - ontic.ontology.req.work_sessions_never_read_personal
