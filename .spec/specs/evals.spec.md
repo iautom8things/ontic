@@ -53,6 +53,7 @@ surface:
   - lib/ontic/evals/run.ex
   - lib/ontic/evals/runner.ex
   - lib/ontic/evals/slide.ex
+  - lib/ontic/evals/task_file.ex
   - lib/ontic/evals/tool_set.ex
   - lib/ontic/jobs/eval_run.ex
   - lib/ontic_web/live/project_live/acceptance.ex
@@ -115,6 +116,9 @@ decisions:
 - id: ontic.evals.grading_verdict
   priority: must
   statement: "A project's grading verdict passes only when, for each harness, the latest done acceptance run asked every question now in the set, and: on Claude, every answer is marked Right by the owner and has at least one cited ref; on Codex and Antigravity, every answer passes, by the grader or by their mark; on Grok, the same, unless a Grok slide is recorded. A slide can be recorded for Grok only; recording one for Claude, Codex or Antigravity is refused. A failing verdict names each harness and question that keeps it from passing."
+- id: ontic.evals.task_file
+  priority: must
+  statement: "An eval task is one Markdown file, and a suite is a folder of them. The file holds a title, the prompt and exactly one main check. It can also hold the two texts to compare, the files of the task, checks that say the situation came up, forbidden acts, what a trial needs, its role and the verdict a known case must get. A check looks at the last reply, a file, a tool call or a command's exit. Reading a file runs nothing. An unknown heading, check, role, need or verdict is an error that names the file, and so is a path outside the task's folder."
 ```
 
 ```spec-scenarios
@@ -565,6 +569,15 @@ decisions:
     - "the grading verdict is computed"
   then:
     - "it fails and names question 11 on each harness whose latest run did not ask it"
+- id: ontic.evals.scn.task_file_slip
+  covers:
+    - ontic.evals.task_file
+  given:
+    - "a task file whose forbidden acts stand under the heading 'Nevr'"
+  when:
+    - "the file is read"
+  then:
+    - "it is refused, and the error names 'Nevr'"
 ```
 
 ```spec-verification
@@ -586,4 +599,5 @@ decisions:
     - ontic.evals.drafting_check
     - ontic.evals.chief_rerun
     - ontic.evals.grading_verdict
+    - ontic.evals.task_file
 ```

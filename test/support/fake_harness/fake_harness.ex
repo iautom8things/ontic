@@ -13,6 +13,7 @@ defmodule Ontic.FakeHarness do
   `:history` (the messages `history/1` returns for a pointer with an id,
   default none), `:histories` (the same per harness session id, which wins), `:turn_started` (false drops the fake's turn_started, as
   Claude, Codex and ACP stamp none on a prompted turn; default true),
+  `:told` (true gives the fake the session's instructions, for `!told`),
   `:subagents` (what `subagent_history/3` answers per work id, a result or a
   function giving one; any other id is gone) and `:test_pid` (gets
   `{:fake_harness, :mcp_status}` for each MCP refresh).
@@ -35,7 +36,14 @@ defmodule Ontic.FakeHarness do
 
   @impl Ontic.Harness
   def argv(launch) do
-    if launch.resume_id, do: launch.argv ++ ["--resume", launch.resume_id], else: launch.argv
+    resume = if launch.resume_id, do: ["--resume", launch.resume_id], else: []
+
+    told =
+      if Keyword.get(config(), :told, false),
+        do: ["--append-system-prompt", launch.instructions],
+        else: []
+
+    launch.argv ++ told ++ resume
   end
 
   @impl Ontic.Harness
