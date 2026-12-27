@@ -159,8 +159,13 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     @tag spec: "ontic.web.shell.req.machine_strip"
-    test "a picked machine keeps its own rows and the open thread's" do
-      sections = %{"quiet" => [row("here", :off), row("open", :off)]}
+    test "a picked machine keeps its own rows, and the open thread of another one stands apart" do
+      nested = row("open", :working)
+
+      sections = %{
+        "quiet" => [row("here", :off)],
+        "working" => [row("pm", :working, threads: [nested, row("other", :working)])]
+      }
 
       peers =
         peer_rows([
@@ -169,12 +174,27 @@ defmodule OnticWeb.RailInboxTest do
         ])
 
       there = list(sections, peers: peers, machine: "annex", open: "open")
+      assert %{count: 1} = there.working
       assert slugs(there.working) == ~w(peer:annex--ev-1)
-      assert Enum.flat_map(there.days, &slugs/1) == ~w(open)
+      assert there.days == []
+      assert slugs(there.elsewhere) == ["open"]
 
-      here = list(sections, peers: peers, machine: Ontic.Instances.name())
-      assert here.working == nil
-      assert Enum.flat_map(here.days, &slugs/1) |> Enum.sort() == ~w(here open)
+      # Nothing runs on the picked machine, so Running is gone.
+      none = list(sections, machine: "annex", open: "pm")
+      assert none.working == nil
+      assert Rail.list_empty?(none)
+      assert [{:row, %{slug: "pm"} = pm}] = none.elsewhere
+      refute pm[:threads]
+
+      own = Ontic.Instances.name()
+      here = list(sections, peers: peers, machine: own, open: "peer:depot--ev-2")
+      assert slugs(here.working) == ~w(pm)
+      assert Enum.flat_map(here.days, &slugs/1) == ~w(here)
+      assert slugs(here.elsewhere) == ~w(peer:depot--ev-2)
+
+      # A thread of the picked machine keeps its place, and so does every one with no filter.
+      assert list(sections, peers: peers, machine: own, open: "open").elsewhere == []
+      assert list(sections, peers: peers, open: "peer:depot--ev-2").elsewhere == []
     end
 
     @tag spec: "ontic.web.shell.req.federated_views"
@@ -524,6 +544,34 @@ defmodule OnticWeb.RailInboxTest do
       (&MachineStrip.strip/1)
       |> render_component(id: "m", machines: MachineStrip.machines([], [], peers, load))
       |> LazyHTML.from_fragment()
+    end
+
+    @tag spec: ["ontic.web.shell.req.machine_strip", "ontic.web.shell.req.empty_states"]
+    test "a picked machine with no row says so, and Show all machines clears the filter", %{
+      conn: conn
+    } do
+      ToolsHelpers.seed!()
+      FleetStub.use_stub!()
+
+      FleetStub.online!(
+        "annex",
+        Map.merge(FleetStub.snapshot(), %{"agents" => [], "workers" => []})
+      )
+
+      for {path, prefix} <- [{"/projects", "rail"}, {"/threads", "threads"}] do
+        view = page(conn, path)
+        view |> element("##{prefix}-machines-pick-annex") |> render_click()
+        assert has_element?(view, "##{prefix}-machine-empty-text", "Nothing recent on annex.")
+        refute has_element?(view, "#thread-row-triage-pm")
+
+        view
+        |> element("##{prefix}-machine-empty button", "Show all machines")
+        |> render_click()
+
+        refute has_element?(view, "##{prefix}-machine-empty")
+        refute has_element?(view, "##{prefix}-machines [aria-pressed=true]")
+        assert has_element?(view, "#thread-row-triage-pm")
+      end
     end
 
     @tag spec: "ontic.web.shell.req.machine_strip"
