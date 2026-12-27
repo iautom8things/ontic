@@ -5211,7 +5211,7 @@ defmodule OnticWeb.ThreadComponents do
           >
             <%!-- What the link does not carry (ontic.web.threads.req.linked_header). --%>
             <p :if={@remote} id="activity-elsewhere" class="order-last text-caption text-graphite">
-              Subagent transcripts, councils, helpers and the turn's diff show on {@remote.instance}.
+              {if @subagent_href, do: "Councils", else: "Subagent transcripts, councils"}, helpers and the turn's diff show on {@remote.instance}.
             </p>
             <section :if={@run[:receipt]} id="citation-receipt" class="grid min-w-0 gap-1">
               <% receipt = @run.receipt %>

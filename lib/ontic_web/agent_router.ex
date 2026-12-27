@@ -107,6 +107,7 @@ defmodule OnticWeb.AgentRouter do
     get "/operator/threads/:slug/stream", OperatorController, :thread_stream, log: false
     get "/operator/threads/:slug/activity", OperatorController, :thread_activity, log: false
     get "/operator/threads/:slug/calls/:id", OperatorController, :thread_call, log: false
+    get "/operator/threads/:slug/work/:id", OperatorController, :thread_work, log: false
     post "/operator/threads/:slug/files", OperatorController, :thread_file, log: false
     get "/operator/files/:id", OperatorController, :file, log: false
     post "/operator/threads/:slug/send", OperatorController, :thread_send, log: false

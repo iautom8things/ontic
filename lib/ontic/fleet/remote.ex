@@ -1776,6 +1776,19 @@ defmodule Ontic.Fleet.Remote do
       )
 
   @doc """
+  Reads one piece of what a program runs by itself in a peer's thread: the end
+  of what a `"job"` printed, or the transcript of an `"agent"`.
+  """
+  @spec get_work(String.t(), String.t(), String.t(), String.t()) ::
+          {:ok, map()} | {:error, term()}
+  def get_work(instance, slug, id, kind),
+    do:
+      get(instance, thread_url(slug) <> "/work/" <> URI.encode(id, &URI.char_unreserved?/1),
+        params: [kind: kind],
+        receive_timeout: @update_ms
+      )
+
+  @doc """
   Opens the live stream of a peer's thread, `GET
   /peer/v1/operator/threads/:slug/stream?limit=50`, on the peer's stream
   channel (45 s between chunks). Its first event is the newest page of at

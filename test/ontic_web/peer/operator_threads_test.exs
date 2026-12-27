@@ -139,6 +139,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     path = "/peer/v1/operator/threads/triage-pm"
     assert call("operator-key", :get, path <> "/activity").status == 403
     assert call("operator-key", :get, path <> "/calls/c-1").status == 403
+    assert call("operator-key", :get, path <> "/work/b-1", %{"kind" => "job"}).status == 403
 
     grant!([:work, :personal])
     turn = (call("operator-key", :get, path <> "/activity") |> json_response(200))["turn"]
@@ -156,6 +157,9 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     asked = call("operator-key", :get, path <> "/calls/c-1") |> json_response(200)
     assert %{"input" => %{"command" => "df -h /copies"}, "output" => "300G free"} = asked
     assert call("operator-key", :get, path <> "/calls/c-9").status == 410
+
+    gone = call("operator-key", :get, path <> "/work/a-9", %{"kind" => "agent"})
+    assert json_response(gone, 200) == %{"state" => "gone"}
 
     none = call("operator-key", :get, path <> "/activity", %{"run" => "run-x"})
     assert json_response(none, 200) == %{"turn" => nil}
