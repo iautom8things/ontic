@@ -826,7 +826,7 @@ decisions:
     /instances, with no terminal but for one command. Link a machine, and
     Change this link in a machine's drawer, open a sheet
     (OnticWeb.InstancesLive.LinkSheet) with its name, the shared key, whether
-    it may connect here, what its agents may do here (write, read threads, start
+    it may connect here, what its agents may do here (write, read threads and memory, start
     workers and threads, each picked by itself, and all three turned with
     whether it may connect, so nothing stays allowed unseen), whether this
     machine connects to it, its SSH address,

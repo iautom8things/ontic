@@ -342,7 +342,7 @@ defmodule Ontic.Instances do
   def may_write_here?(name), do: allows?(name, :may_write_here, true)
 
   @doc """
-  Whether agents on the machine `name` may read threads and sessions here. As
+  Whether agents on the machine `name` may read threads, sessions and memory here. As
   `may_call_here?/1` when its entry does not say.
   """
   @spec may_ask_here?(String.t()) :: boolean()
@@ -359,7 +359,7 @@ defmodule Ontic.Instances do
     words =
       case act do
         :write -> "write to agents there"
-        :ask -> "read threads and sessions there"
+        :ask -> "read threads and memory there"
         :start -> "start work there"
         :stop -> "stop a worker it did not start there"
         :wake -> "set a worker that has ended to work there again"
