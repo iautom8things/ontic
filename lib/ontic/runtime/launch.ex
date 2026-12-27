@@ -93,6 +93,7 @@ defmodule Ontic.Runtime.Launch do
 
   alias Ontic.Agents.{HouseLines, WritingRule}
   alias Ontic.Artifacts.Exoterm
+  alias Ontic.Evals.Layers
   alias Ontic.Mcpd.Keys
   alias Ontic.Runtime.{Profiles, Executables, HookPlan, ChildEnv}
 
@@ -206,19 +207,7 @@ defmodule Ontic.Runtime.Launch do
          service_tier: Map.get(session, :service_tier),
          profile: version.profile,
          profile_home: profile.home,
-         instructions:
-           version
-           |> Map.get(:instructions)
-           |> Ontic.Agents.Seeds.launch_instructions(kind)
-           |> maybe_writing_rule(kind)
-           |> HouseLines.append(Ontic.Tools.held(version, kind),
-             code_mode?: harness == :claude and builtin_tools?(version) and code_mode?(),
-             harness: if(artifacts?(version, kind), do: harness),
-             exoterm?: Exoterm.mount() in mounts,
-             memory?: kind not in [:eval, :side_chat, :extractor],
-             runs_workers?: Ontic.Tools.grants?(Map.get(version, :tools) || [], "workers.start"),
-             autonomy: autonomy
-           ),
+         instructions: version |> layers(kind, project) |> Enum.map_join(& &1.text),
          resume_id: Map.get(session, :resume_id),
          mcp_config: mcp_config,
          mcpd: mcpd(session),
@@ -228,6 +217,35 @@ defmodule Ontic.Runtime.Launch do
          autonomy: autonomy
        }}
     end
+  end
+
+  @doc """
+  The instructions a session of `kind` on `version` launches with, as the
+  layers they are made of (`Ontic.Evals.Layers`). Joined, they are the text.
+  """
+  @spec layers(map(), atom(), Ontic.Projects.Project.t() | nil) :: [Layers.layer()]
+  def layers(version, kind, project) do
+    grants = Ontic.Tools.held(version, kind)
+    mounts = Ontic.Agents.Version.normalize_mounts(Map.get(version, :mcpd_mounts))
+
+    opts = [
+      code_mode?: version.harness == :claude and builtin_tools?(version) and code_mode?(),
+      harness: if(artifacts?(version, kind), do: version.harness),
+      exoterm?: Exoterm.mount() in mounts,
+      memory?: kind not in [:eval, :side_chat, :extractor],
+      runs_workers?: Ontic.Tools.grants?(Map.get(version, :tools) || [], "workers.start"),
+      autonomy: Ontic.Autonomy.effective(project, version)
+    ]
+
+    version
+    |> Map.get(:instructions)
+    |> Ontic.Agents.Seeds.launch_instructions(kind)
+    |> maybe_writing_rule(kind)
+    |> HouseLines.append(grants, opts)
+    |> Layers.split(
+      house_lines: grants |> HouseLines.text(opts) |> Ontic.Tools.wire_text(),
+      writing_rule: WritingRule.text()
+    )
   end
 
   @doc """

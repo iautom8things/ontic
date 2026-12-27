@@ -49,6 +49,7 @@ surface:
   - lib/ontic/evals/answer.ex
   - lib/ontic/evals/citations.ex
   - lib/ontic/evals/grader.ex
+  - lib/ontic/evals/layers.ex
   - lib/ontic/evals/rehearsal_question.ex
   - lib/ontic/evals/run.ex
   - lib/ontic/evals/runner.ex
@@ -74,6 +75,12 @@ decisions:
 - id: ontic.evals.run_refused_until_ready
   priority: must
   statement: "An acceptance run is refused, with no session started and no `eval_runs` row written, only while the project has no question at all, and that harness's row reads 'Save your questions first'. Everything else is advice in the row beside an open Run (`Ontic.Evals.ready/3` answers `{:advice, why}`): 'Best with all 10 questions saved' on fewer, 'Best after the backfill and your review' while the backfill is not done or its digest is not settled, and on Codex, Antigravity or Grok, while any question in the set has no accepted source, 'Mark a Claude answer Right for every question first. <harness> grades against the sources those answers cite'."
+- id: ontic.evals.layers_kept_apart
+  priority: must
+  statement: "The instructions a session launches with are kept as layers: the agent's text, the writing rule and the house lines, each with its exact text, digest and size. Joined in order they are the launch text byte for byte, on all four harnesses. `Ontic.Evals.Layers` only cuts the finished text, so it cannot change it. The agent's text comes in two parts when it held older house lines that were refreshed in the middle. What a program loads by itself is no layer."
+- id: ontic.evals.layers_compared
+  priority: must
+  statement: "`Ontic.Evals.Layers.side/2` gives the layers a session of a version would start with, before anything starts: the instructions, the Ontic tools a session of that kind is granted, and the context text it is given. The version need not be saved. `diff/2` says for each layer name whether it is the same, changed, added or removed, with both sizes. Tokens are an estimate of 4 bytes each. Neither writes anything nor starts a process."
 - id: ontic.evals.citations_served_only
   priority: must
   statement: "The grader receives every marker before receipt filtering, including unknown and unserved refs. Each answer writes one `eval_answers` row with its run, question, eval session and turn, and sorts the refs its `[[f-...]]` markers name into three lists: cited refs (refs served to that session in that turn, with those facts' source ids), unserved refs (refs of existing facts not served to that session in that turn) and unknown refs (refs that match no fact). Only cited refs count as citations. The row holds no answer text; the page reads it from harness storage by session and turn."
@@ -585,6 +592,8 @@ decisions:
   covers:
     - ontic.evals.run_in_eval_session
     - ontic.evals.run_refused_until_ready
+    - ontic.evals.layers_kept_apart
+    - ontic.evals.layers_compared
     - ontic.evals.citations_served_only
     - ontic.evals.grader_rule
     - ontic.evals.claude_graded_by_owner
