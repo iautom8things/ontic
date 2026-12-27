@@ -704,7 +704,7 @@ defmodule OnticWeb.PaletteComponents do
     row = %{label: entry.name, icon: icon, path: InstancesComponents.tab_path(tab, entry.name)}
 
     case entry do
-      %{enabled: false} -> Map.put(row, :tag, "Switched off")
+      %{enabled: false} -> Map.put(row, :tag, InstancesComponents.status_word(entry))
       %{status: :offline} -> Map.put(row, :tag, "Offline")
       _skill_or_mount -> row
     end

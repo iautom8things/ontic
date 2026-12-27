@@ -12,7 +12,7 @@ defmodule OnticWeb.InstancesComponents do
 
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.{Diagnose, Domains, Stamp}
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Line, Remote}
   alias Phoenix.LiveView.AsyncResult
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.ThreadComponents
@@ -556,7 +556,14 @@ defmodule OnticWeb.InstancesComponents do
 
   @doc "A peer's state in one word or two, as its lamp reads."
   @spec status_word(map()) :: String.t()
-  def status_word(%{enabled: false}), do: "Switched off"
+  def status_word(%{enabled: false} = peer) do
+    cond do
+      not Ontic.Instances.connects?(peer) -> "Switched off"
+      Line.open?(peer.name) -> "Connected"
+      true -> "Not connected"
+    end
+  end
+
   def status_word(%{status: :online}), do: "Online"
   def status_word(%{status: :auth_error}), do: "Auth error"
   def status_word(%{status: :degraded}), do: "Degraded"
@@ -573,7 +580,9 @@ defmodule OnticWeb.InstancesComponents do
     """
   end
 
-  defp lamp_kind(%{enabled: false}), do: "quiet"
+  defp lamp_kind(%{enabled: false} = peer),
+    do: if(status_word(peer) == "Connected", do: "live", else: "quiet")
+
   defp lamp_kind(%{status: :online}), do: "live"
   defp lamp_kind(%{status: status}) when status in [:auth_error, :degraded], do: "stuck"
   defp lamp_kind(_peer), do: "quiet"
@@ -605,7 +614,9 @@ defmodule OnticWeb.InstancesComponents do
 
   defp peer_activity(assigns) do
     ~H"""
-    <span id={@id} class="text-meta text-graphite">{seen_line(@peer)}</span>
+    <span id={@id} class="text-meta text-graphite">
+      {if Ontic.Instances.connects?(@peer), do: "Connects to this machine", else: seen_line(@peer)}
+    </span>
     """
   end
 
@@ -949,7 +960,13 @@ defmodule OnticWeb.InstancesComponents do
     end
   end
 
-  defp state_line(%{enabled: false}), do: "Ontic leaves it alone while it is switched off."
+  defp state_line(%{enabled: false} = peer) do
+    case status_word(peer) do
+      "Switched off" -> "Ontic leaves it alone while it is switched off."
+      "Connected" -> "It opened the connection to this machine and fetches its messages."
+      _not_now -> "It opens the connection to this machine itself. Messages wait until then."
+    end
+  end
 
   defp state_line(%{status: status} = peer) when status in [:auth_error, :degraded],
     do: problem_line(peer)
