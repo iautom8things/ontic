@@ -419,6 +419,14 @@ if config_env() == :prod do
        timezone: Ontic.Ops.LocalZone.name()}
     ]
 
+  # The boards of host.json whose domain this install serves. A path there starts
+  # at the home folder, unless it is absolute.
+  host_boards = fn boards ->
+    for {path, domain} <- boards,
+        domain in instance.domains,
+        do: {Path.expand(path, home), domain}
+  end
+
   if starter? do
     boards =
       System.get_env("ONTIC_BW_BOARDS", "")
@@ -429,7 +437,10 @@ if config_env() == :prod do
         _ -> raise "ONTIC_BW_BOARDS requires absolute paths"
       end)
 
-    config :ontic, Ontic.Bw, boards: if(:personal in instance.domains, do: boards, else: [])
+    boards = if :personal in instance.domains, do: boards, else: []
+
+    config :ontic, Ontic.Bw,
+      boards: Enum.uniq(boards ++ host_boards.(Ontic.Compat.HostDefaults.boards()))
   else
     # :auto probes look_cache through Ontic.Look.Cache.loaded?/0 and
     # secret_scan through secret-scan, now that A2 defines both, and reads
@@ -451,13 +462,7 @@ if config_env() == :prod do
     # The bw boards agents may use: Ontic's own and the two work boards linked
     # to Jira, each where this host serves its domain. The owner adds others
     # with one tap on home.
-    config :ontic, Ontic.Bw,
-      boards:
-        for(
-          {path, domain} <- Ontic.Instances.Config.host().boards(),
-          domain in instance.domains,
-          do: {Path.join(home, path), domain}
-        )
+    config :ontic, Ontic.Bw, boards: host_boards.(Ontic.Instances.Config.host().boards())
 
     # Diagnose reads Ontic's main checkout: it has the git history, and it is
     # Ontic's bw board. bin/ontic-ship compiles in a git archive extract under

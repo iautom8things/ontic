@@ -158,6 +158,38 @@ defmodule OnticWeb.Peer.ProjectSetupTest do
   end
 
   @tag spec: "ontic.agents.project_setup"
+  test "with no repository the listed board of its name and domain is linked", %{u: u} do
+    root = Ontic.TestTmp.physical_dir!("project-setup-boards")
+    [oak, elm, ash] = for name <- ~w(oak elm ash), do: Path.join(root, "#{name}-#{u}")
+    for path <- [oak, elm, ash], do: Ontic.TestTmp.board!(path)
+    list = &put_env(Ontic.Bw, boards: &1)
+    list.([{elm, :personal}])
+
+    body = &wanted(%{"slug" => "#{&1}-#{u}", "name" => "#{&1} #{u}"})
+    linked = &BoardLinks.for_project(Repo.get_by!(Project, slug: "#{&1}-#{u}"))
+
+    # None of its name, and one of the other domain.
+    for name <- ["oak", "elm"] do
+      assert %{"note" => nil} = set_up(body.(name))
+      assert linked.(name) == []
+    end
+
+    # Listed later, a second click links it and a third changes nothing.
+    list.([{oak, :work}, {elm, :personal}])
+    assert %{"note" => note} = set_up(body.("oak"))
+    assert note =~ "Its ticket board oak-#{u} on "
+    assert [%{path: ^oak, explicit?: true}] = linked.("oak")
+    assert %{"note" => nil} = set_up(body.("oak"))
+    assert [_one] = linked.("oak")
+
+    # Two folders with the name leave the choice to the owner.
+    twin = Ontic.TestTmp.board!(Path.join([root, "twin", "ash-#{u}"]))
+    list.([{ash, :work}, {twin, :work}])
+    assert %{"note" => nil} = set_up(body.("ash"))
+    assert linked.("ash") == []
+  end
+
+  @tag spec: "ontic.agents.project_setup"
   test "a link for one domain makes nothing of the other and learns nothing of it", %{u: u} do
     repo = "me/diary-#{u}"
     path = checkout!(repo, :personal)

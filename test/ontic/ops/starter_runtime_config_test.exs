@@ -126,6 +126,35 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
     assert named == Keyword.replace!(repos, :roots, ["/tmp/projects"])
   end
 
+  @tag spec: "ontic.platform.host_file"
+  test "a starter takes the ticket boards of its host.json, in the domains it serves" do
+    home = Ontic.TestTmp.dir!("starter-boards") |> write_starter_home!()
+    Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
+
+    File.write!(
+      Path.join(home, ".config/ontic/host.json"),
+      Jason.encode!(%{
+        boards: [%{path: "/data/boards/oak", domain: "work"}, %{path: "elm", domain: "personal"}]
+      })
+    )
+
+    boards = fn env -> Ontic.InstanceFixture.runtime(home, env)[:ontic][Ontic.Bw][:boards] end
+    elm = {Path.join(home, "elm"), :personal}
+    assert boards.(%{}) == [elm]
+
+    Ontic.InstanceFixture.write!(home, %{
+      "id" => @starter_id,
+      "domains" => ["work", "personal"],
+      "seed_set" => "starter",
+      "enabled_harnesses" => ["claude"]
+    })
+
+    assert boards.(%{}) == [{"/data/boards/oak", :work}, elm]
+
+    assert boards.(%{"ONTIC_BW_BOARDS" => "/src/one:#{home}/elm"}) ==
+             [{"/src/one", :personal}, elm, {"/data/boards/oak", :work}]
+  end
+
   @tag spec: "ontic.platform.instance_config"
   @tag spec: "ontic.ontology.req.starter_vocabulary_phase"
   test "starter runtime keeps private config empty, gates launcher setup on local DB, and preserves home config" do
