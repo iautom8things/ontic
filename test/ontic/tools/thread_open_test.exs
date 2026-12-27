@@ -91,6 +91,7 @@ defmodule Ontic.Tools.ThreadOpenTest do
     brief = String.duplicate("Read the retry module. ", 1000) <> "Report."
     assert {:ok, %{thread: thread, group: nil}} = open(ctx, args(%{"brief" => brief}))
     "thread:" <> id = thread.key
+    assert thread.to == id
     assert %{title: "Check retries", project_id: project_id} = Threads.get(id)
     assert project_id == s.triage.id
     assert thread.session
@@ -187,6 +188,7 @@ defmodule Ontic.Tools.ThreadOpenTest do
 
     assert {:ok, %{thread: thread, group: %{id: group_id}}} = open(work, args(extra))
     assert thread.key == "annex:thread:t-9"
+    assert thread.to == "annex/t-9"
     assert ThreadGroups.group_of({:peer, "annex", "thread:t-9"}) == group_id
 
     assert_received {:peer_request, request}
