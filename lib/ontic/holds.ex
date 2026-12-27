@@ -702,44 +702,6 @@ defmodule Ontic.Holds do
     spend_one(unspent, row.session_id)
   end
 
-  @doc "Claim one approval for an exact tool retry before sending any text."
-  def use_crossing(session_id, tool, digest, text) do
-    spend_one(crossing_query(session_id, tool, digest, text), session_id)
-  end
-
-  @doc "Claim an unspent cross-domain approval for the same session, tool, target and domain."
-  def use_crossing_target(session_id, tool, to, target_domain) do
-    domain_str = to_string(target_domain)
-
-    query =
-      from(h in Hold,
-        where: h.kind == :cross_domain and h.session_id == ^session_id and h.tool == ^tool,
-        where: h.status == :approved and is_nil(h.used_at),
-        where:
-          fragment("?->>'to'", h.payload) == ^to and
-            fragment("?->>'target_domain'", h.payload) == ^domain_str
-      )
-
-    spend_one(query, session_id)
-  end
-
-  def crossing_approved?(session_id, tool, digest, text) do
-    Repo.exists?(crossing_query(session_id, tool, digest, text))
-  end
-
-  defp crossing_query(session_id, tool, digest, text) do
-    from(h in Hold,
-      where: h.kind == :cross_domain and h.session_id == ^session_id and h.tool == ^tool,
-      where: h.status == :approved and is_nil(h.used_at) and h.digest == ^digest,
-      where: fragment("?->>'text'", h.payload) == ^text
-    )
-  end
-
-  def crossing_digest(to, domain, source, args) do
-    :crypto.hash(:sha256, :erlang.term_to_binary({to, domain, source, args}, [:deterministic]))
-    |> Base.encode16()
-  end
-
   defp spend_one(unspent, session_id) do
     if Repo.exists?(unspent) do
       first =
@@ -1556,6 +1518,7 @@ defmodule Ontic.Holds do
   # A tool retry spends its approval itself. Its address is not a chat recipient.
   defp after_decision(%Hold{kind: :cross_domain, digest: digest} = hold, :approved, _, _opts)
        when is_binary(digest) do
+    if session = Repo.get(Session, hold.session_id), do: Ontic.Domains.Crossing.agreed!(session)
     deliver(hold, "Approved #{hold.tool} (#{hold.ref}). Retry the same call.")
   end
 

@@ -381,12 +381,15 @@ defmodule Ontic.HelpersTest do
     %{agent: env_pm} = env_helpers!()
     personal = start!(env_pm)
 
-    assert {:error, "Agent environment is personal and Claude work is a work login." <> _} =
-             ask(personal, %{
-               "brief" => "Check it.",
-               "harness" => "claude",
-               "profile" => "work"
-             })
+    crossing = %{"brief" => "Check it.", "harness" => "claude", "profile" => "work"}
+
+    assert {:error, "Agent environment is personal and Claude work is a work login" <> caution} =
+             ask(personal, crossing)
+
+    assert caution =~ "Ask Owner in this chat."
+
+    # Its own word is not the owner's.
+    assert {:error, _} = ask(personal, Map.put(crossing, "owner_agreed", true))
 
     pm = start!(s.pm)
 

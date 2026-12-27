@@ -13,9 +13,10 @@ defmodule Ontic.Domains do
       project's domain when this machine has one, else an unmarked one, else
       the one that is there.
     * `agent_refusal/3` is the one rule left, and it is for agents. One that
-      starts something on its own may not send a personal project to a work
-      login the owner did not pick for it. A machine with no other login has
-      nothing to keep apart.
+      saves a definition may not send a personal project to a work login the
+      owner did not pick for it. One that starts something is cautioned instead
+      (`Ontic.Domains.Crossing`). A machine with no other login has nothing to
+      keep apart.
     * `reads/1` is the domain a session reads in. A work login reads work and
       the personal project it was started for.
     * `refusal/1` answers for a profile the owner turned off, which nothing
@@ -193,10 +194,15 @@ defmodule Ontic.Domains do
   end
 
   defp agent_rule(project, profile) do
-    what = if match?(%Project{}, project), do: project.name, else: "This"
-
-    "#{what} is personal and #{label_profile(profile)} is a work login. " <>
+    "#{work_login(project, profile)}. " <>
       "Only #{Ontic.Identity.display_name()} can pick a work login for it."
+  end
+
+  @doc "What crosses when `project` runs on `profile`: \"Garden is personal and Claude work is a work login\"."
+  @spec work_login(Project.t() | domain() | nil, profile()) :: String.t()
+  def work_login(project, profile) do
+    what = if match?(%Project{}, project), do: project.name, else: "This"
+    "#{what} is personal and #{label_profile(profile)} is a work login"
   end
 
   # What an agent of the project runs on, its lead included.

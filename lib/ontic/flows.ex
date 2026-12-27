@@ -896,7 +896,7 @@ defmodule Ontic.Flows do
 
         cond do
           profile == nil -> {:error, "This machine has no #{Models.name(harness)} login."}
-          reason = Domains.agent_refusal(target, {harness, profile}) -> {:error, reason}
+          reason = Domains.Crossing.login(parent, target, {harness, profile}) -> {:error, reason}
           true -> {:ok, profile}
         end
     end

@@ -55,7 +55,8 @@ defmodule Ontic.Tools.Flows do
               "Ordered list of 1 to 40 steps to run.",
               ["name", "prompt"]
             )
-        },
+        }
+        |> Map.merge(Ontic.Domains.Crossing.argument()),
         ["title", "mode", "steps"]
       ),
       tool(

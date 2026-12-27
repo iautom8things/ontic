@@ -363,6 +363,7 @@ defmodule Ontic.Tools do
 
       spec ->
         args = if is_map(args), do: args, else: %{}
+        if args["owner_agreed"] == true, do: Ontic.Domains.Crossing.agree(ctx.session)
 
         case Ledger.collect(fn -> run(spec.family, spec.name, args, ctx) end) do
           {{:ok, result}, changes} ->

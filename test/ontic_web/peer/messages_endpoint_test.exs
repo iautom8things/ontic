@@ -94,7 +94,7 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
   end
 
   @tag spec: "ontic.domains.req.remote_message_notice"
-  test "operator-only pulls wait for approval, honor denial and deliver under work", %{
+  test "operator-only pulls hand a personal session's message over under work", %{
     s: s
   } do
     {:ok, thread} =
@@ -123,26 +123,7 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
       )
     end
 
-    denied = send_message.("Do not forward")
-    assert [first] = holds.()
-    assert first.payload["message_id"] == denied
-    assert %Outbox{next_attempt_at: nil} = Repo.get_by!(Outbox, message_id: denied)
-    assert [] == Outbox.due("annex")
-    stale = %{"message_id" => denied, "status" => "retry", "error" => "busy"}
-    assert :ok = Outbox.ack!("annex", [stale])
-    assert %Outbox{next_attempt_at: nil} = Repo.get_by!(Outbox, message_id: denied)
-    assert [] == pull.()
-    assert [] == pull.()
-    assert [^first] = holds.()
-    assert first.payload["target_domain"] == "work"
-    assert {:ok, _} = Ontic.Holds.deny(:owner, first)
-    assert %Outbox{status: :failed, body: nil} = Repo.get_by!(Outbox, message_id: denied)
-    assert [] == pull.()
-
     approved = send_message.("Forward")
-    assert [] == pull.()
-    assert [_, second] = holds.()
-    assert {:ok, _} = Ontic.Holds.approve(:owner, second, scope: :session)
 
     assert [
              %{
@@ -168,7 +149,7 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
     assert [] == pull.()
     next = send_message.("Next")
     assert [%{"message_id" => ^next, "sender_domain" => "work"}] = pull.()
-    assert length(holds.()) == 2
+    assert holds.() == []
   end
 
   @tag spec: "ontic.tools.remote_messages"

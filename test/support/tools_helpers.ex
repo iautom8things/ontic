@@ -113,6 +113,33 @@ defmodule Ontic.ToolsHelpers do
   @doc "The call context of `session` at `now`."
   def ctx(session, now \\ DateTime.utc_now()), do: Context.for_session(Repo.reload!(session), now)
 
+  @doc """
+  A message from `session` that waits for the owner because it crosses domains, as
+  a build from before Ontic.Domains.Crossing left it. `to` is its address.
+  """
+  def held_message!(session, to, text, opts \\ []) do
+    from = Ontic.Messages.session_domain(session)
+    target = opts[:target]
+
+    info = %{
+      to: to,
+      message_id: opts[:message_id],
+      sender: opts[:sender] || Agents.get(session.agent_id).name,
+      sender_domain: from,
+      target: opts[:name] || to,
+      owner_target: opts[:owner_name] || opts[:name] || to,
+      target_domain: if(from == :work, do: :personal, else: :work),
+      digest: opts[:digest],
+      target_session_id: target && target.id,
+      target_agent_id: target && target.agent_id
+    }
+
+    {:ok, hold} =
+      Ontic.Holds.open_cross_domain(session, info, text, opts[:via] || "messages.send")
+
+    hold
+  end
+
   @doc "POSTs one JSON-RPC message to /mcp on the agent endpoint and returns the conn."
   def mcp(bearer, method, params \\ %{}, id \\ 1) do
     body = %{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}

@@ -48,6 +48,18 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     id
   end
 
+  # The sender's only message, parked behind an approval an older build opened.
+  defp held!(sender, ref, text) do
+    [row] = outbox(sender.id)
+
+    ToolsHelpers.held_message!(sender, "annex/" <> ref, text,
+      name: ref <> " on annex",
+      message_id: row.message_id
+    )
+
+    Repo.update!(Ecto.Changeset.change(row, next_attempt_at: nil))
+  end
+
   defp outbox(session_id),
     do: Repo.all(from o in Outbox, where: o.sender_session_id == ^session_id)
 
@@ -94,38 +106,35 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     assert {:ok, _} =
              Messages.send(Context.for_session(sender), "annex/env-pm", "Check", "messages.send")
 
-    [row] = outbox(sender.id)
-    assert :held = Messages.remote_cross_domain(row, :work, "Private", [:work, :personal])
+    row = held!(sender, "env-pm", "Check")
     Ontic.Runtime.Records.end_row!(sender, :finished, DateTime.utc_now())
     assert %{body: nil, status: :failed} = Repo.reload!(row)
     assert %{status: :withdrawn} = Repo.get_by!(Hold, session_id: sender.id)
   end
 
   @tag spec: "ontic.domains.req.remote_message_notice"
-  test "a personal refusal keeps the peer's private label off a work project's waiting list", %{
-    seeded: s
-  } do
+  test "a message the peer finds in the other domain goes again under it, and keeps the peer's private label out",
+       %{seeded: s} do
     sender = ToolsHelpers.session!(s.pm, profile: "personal", domain: :personal)
-    caller = Context.for_session(sender)
-    {:ok, _} = Messages.send(caller, "annex/env-pm", "Check", "messages.send")
-    [row] = outbox(sender.id)
 
-    serve(fn conn, _request ->
-      conn
-      |> Plug.Conn.put_status(409)
-      |> Req.Test.json(%{"domain" => "work", "target_name" => "Private notes"})
+    {:ok, _} =
+      Messages.send(Context.for_session(sender), "annex/env-pm", "Check", "messages.send")
+
+    serve(fn conn, request ->
+      if request.key == ["Bearer personal-key"],
+        do:
+          conn
+          |> Plug.Conn.put_status(409)
+          |> Req.Test.json(%{"domain" => "work", "target_name" => "Private notes"}),
+        else: Req.Test.json(conn, %{"session_id" => Ecto.UUID.generate(), "target_name" => "PM"})
     end)
 
     Outbox.push("annex")
     assert_received {:deliver, %{key: ["Bearer personal-key"]}}
-
-    hold = Repo.get_by!(Hold, session_id: sender.id)
-    assert hold.payload["owner_target"] == "Private notes on annex"
-    assert hold.payload["target"] == "env-pm on annex"
-    refute hold.target =~ "Private notes"
-    assert [%{summary: summary}] = Pending.open_for(:hold, "hold_id", hold.id)
-    refute summary =~ "Private notes"
-    assert Repo.reload!(row).target_name == "env-pm"
+    assert_received {:deliver, %{key: ["Bearer work-key"]}}
+    assert [%{status: :delivered} = row] = outbox(sender.id)
+    refute inspect(row) =~ "Private notes"
+    refute Repo.exists?(from h in Hold, where: h.session_id == ^sender.id)
   end
 
   @tag spec: "ontic.runtime.session.req.agent_message_delivery"
@@ -448,18 +457,7 @@ defmodule Ontic.Messages.RemoteMessagesTest do
       Ontic.Threads.create_standalone(%{agent: s.chief, title: "Home notes"}, by: :owner)
 
     message = remote(%{to: home.id})
-    assert {:cross_domain, :personal, "Chief of staff" = label} = Messages.receive_remote(message)
-
-    sender = caller(s.pm)
-    assert {:ok, _} = Messages.send(sender, "annex/" <> home.id, "First", "messages.send")
-    [row] = outbox(sender.session.id)
-    assert :held = Messages.remote_cross_domain(row, :personal, label, [:work, :personal])
-    [hold] = Repo.all(from h in Hold, where: h.session_id == ^sender.session.id)
-
-    assert Holds.cross_domain_question(hold) ==
-             "Triage PM wants to message Chief of staff on annex"
-
-    refute hold.payload["target"] =~ home.title
+    assert {:cross_domain, :personal, "Chief of staff"} = Messages.receive_remote(message)
 
     assert {:ok, %{target_name: "Home notes"}} =
              Messages.receive_remote(%{message | domain: :personal})
@@ -469,7 +467,7 @@ defmodule Ontic.Messages.RemoteMessagesTest do
   end
 
   @tag spec: "ontic.domains.req.remote_message_notice"
-  test "a recipient in the other domain is refused there, and the sender's notice sends it on once allowed",
+  test "a recipient in the other domain is refused under this key, and the message goes on under the other",
        %{seeded: s, log: log} do
     chief = start_chat(s.chief)
 
@@ -506,24 +504,6 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     Outbox.push("annex")
     assert_received {:deliver, %{key: ["Bearer work-key"]}}
 
-    assert [%Outbox{status: :queued, next_attempt_at: nil, body: "Dinner plans?"}] =
-             outbox(sender.session.id)
-
-    assert [%Hold{kind: :cross_domain, status: :pending, payload: payload} = hold] =
-             Repo.all(from h in Hold, where: h.session_id == ^sender.session.id)
-
-    assert payload["sender_domain"] == "work"
-    assert payload["to"] == "annex/chief-of-staff"
-
-    assert Holds.cross_domain_question(hold) ==
-             "Triage PM wants to message Chief of staff on annex"
-
-    assert [%{state: %{kind: :held, words: "Waiting on you"}}] = Messages.sent(sender.session.id)
-    assert {:ok, _} = Holds.approve(:owner, hold, scope: :session)
-    assert [%Outbox{status: :queued, sender_domain: :personal} = row] = outbox(sender.session.id)
-    refute is_nil(row.next_attempt_at)
-
-    Outbox.push("annex")
     assert_received {:deliver, %{key: ["Bearer personal-key"]}}
     assert [%Outbox{status: :delivered, body: nil}] = outbox(sender.session.id)
 
@@ -532,46 +512,21 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     assert_received {:deliver, %{key: ["Bearer work-key"]}}
     assert_received {:deliver, %{key: ["Bearer personal-key"]}}
     assert Enum.all?(outbox(sender.session.id), &(&1.status == :delivered))
-    assert length(Repo.all(from h in Hold, where: h.session_id == ^sender.session.id)) == 1
+    refute Repo.exists?(from h in Hold, where: h.session_id == ^sender.session.id)
   end
 
   @tag spec: "ontic.domains.req.remote_message_notice"
-  test "approval releases the original message with the screened text the owner reviewed", %{
+  test "denying a message an older build held fails the parked row and clears its body", %{
     seeded: s
   } do
-    peers!(["work"])
-    sender = caller(s.chief)
-    ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
-
-    assert {:ok, %{message_id: id}} =
-             Messages.send(sender, "annex/env-pm", "Check ghp_example", "messages.send")
-
-    Outbox.push("annex")
-    hold = Repo.get_by!(Hold, session_id: sender.session.id)
-    assert hold.payload["message_id"] == id
-    refute hold.payload["text"] =~ "ghp_"
-    assert {:ok, _} = Holds.approve(:owner, hold, scope: :once)
-    assert [%Outbox{message_id: ^id, sender_domain: :work} = released] = outbox(sender.session.id)
-    assert released.body == hold.payload["text"]
-    assert released.next_attempt_at
-  end
-
-  @tag spec: "ontic.domains.req.remote_message_notice"
-  test "denying the notice fails the parked row and clears its body", %{seeded: s} do
     sender = caller(s.pm)
     {:ok, _} = Messages.send(sender, "annex/chief-of-staff", "Dinner plans?", "messages.send")
 
-    serve(fn conn, _request ->
-      conn
-      |> Plug.Conn.put_status(409)
-      |> Req.Test.json(%{"domain" => "personal", "target_name" => "Chief of staff"})
-    end)
-
+    held!(sender.session, "chief-of-staff", "Dinner plans?")
+    serve(fn conn, _request -> Req.Test.json(conn, %{"session_id" => nil}) end)
     Outbox.push("annex")
-
-    assert [%Hold{kind: :cross_domain, status: :pending} = hold] =
-             Repo.all(from h in Hold, where: h.session_id == ^sender.session.id)
-
+    refute_received {:deliver, _}
+    hold = Repo.get_by!(Hold, session_id: sender.session.id)
     assert {:ok, _} = Holds.deny(:owner, hold)
     denied = Outbox.denied()
 
@@ -582,31 +537,20 @@ defmodule Ontic.Messages.RemoteMessagesTest do
              Messages.sent(sender.session.id)
 
     Outbox.push("annex")
-    refute_received {:deliver, %{key: ["Bearer personal-key"]}}
+    refute_received {:deliver, _}
   end
 
   @tag spec: "ontic.domains.req.remote_message_notice"
-  test "a personal session's message to a work-only peer parks before push and sends after approval",
+  test "a personal session's message to a work-only peer goes under the work key",
        %{seeded: s} do
     peers!(["work"])
     sender = caller(s.chief)
     serve(fn conn, _request -> Req.Test.json(conn, %{"session_id" => nil}) end)
 
-    {:ok, %{message_id: id}} = Messages.send(sender, "annex/env-pm", "Dinner?", "messages.send")
-
-    assert [%Outbox{message_id: ^id, status: :queued, next_attempt_at: nil}] =
-             outbox(sender.session.id)
-
-    Outbox.push("annex")
-    refute_received {:deliver, _}
-
-    assert [%Hold{payload: %{"target_domain" => "work", "message_id" => ^id}} = hold] =
-             Repo.all(from h in Hold, where: h.session_id == ^sender.session.id)
-
-    assert Holds.cross_domain_question(hold) == "Chief of staff wants to message env-pm on annex"
-    {:ok, _} = Holds.approve(:owner, hold, scope: :once)
+    {:ok, _} = Messages.send(sender, "annex/env-pm", "Dinner?", "messages.send")
     Outbox.push("annex")
     assert_received {:deliver, %{key: ["Bearer work-key"]}}
+    refute Repo.exists?(Hold)
   end
 
   @tag spec: "ontic.tools.remote_messages"
@@ -664,7 +608,7 @@ defmodule Ontic.Messages.RemoteMessagesTest do
   end
 
   @tag spec: "ontic.domains.req.remote_message_notice"
-  test "a work-only peer cannot reach a shared project without approval, and remote cross-domain honors session allowance",
+  test "a work key cannot reach a shared project, and a message goes again under the personal one",
        %{seeded: s} do
     %{agent: agent} = env_pm!()
     receiver = start!(agent, profile: "work")
@@ -689,17 +633,10 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     assert {:ok, _} = Messages.send(sender, "annex/shared", "Check", "messages.send")
     [row] = outbox(sender.session.id)
 
-    assert :held =
-             Messages.remote_cross_domain(row, :personal, "a personal project", [:work, :personal])
-
-    hold = Repo.get_by!(Hold, session_id: sender.session.id)
-
-    assert [%{offers: ["allow_once", "allow_session", "deny"]}] =
-             Pending.open_for(:hold, "hold_id", hold.id)
-
-    assert {:ok, _} = Holds.approve(:owner, hold, scope: :session)
-
     assert :again =
              Messages.remote_cross_domain(row, :personal, "a personal project", [:work, :personal])
+
+    assert %{sender_domain: :personal, status: :queued} = Repo.reload!(row)
+    assert :failed = Messages.remote_cross_domain(row, :personal, nil, [:work])
   end
 end

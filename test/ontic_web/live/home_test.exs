@@ -925,8 +925,11 @@ defmodule OnticWeb.HomeTest do
     chief = s.chief |> session!(%{}) |> Ontic.Tools.Context.for_session()
     question = "Chief of staff wants to message Triage PM"
 
-    assert {:ok, %{delivery: "waiting for Owner", hold: ref}} =
-             Ontic.Messages.send(chief, pm, "Pull the Support triage numbers.", "messages.send")
+    %{ref: ref} =
+      Ontic.ToolsHelpers.held_message!(chief.session, pm, "Pull the Support triage numbers.",
+        name: s.pm.name,
+        target: Repo.get!(Ontic.Sessions.Session, pm)
+      )
 
     view = home(conn)
     object = "#object-cross-" <> ref

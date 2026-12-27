@@ -10,6 +10,7 @@ defmodule Ontic.Tools.Helpers do
 
   import Ontic.Tools.Schema
 
+  alias Ontic.Domains.Crossing
   alias Ontic.Harness.Models
   alias Ontic.Helpers
 
@@ -50,7 +51,8 @@ defmodule Ontic.Tools.Helpers do
             str(
               "Default: yours when the harness is yours, else the harness's first profile that may run your project. Antigravity runs on personal."
             )
-        },
+        }
+        |> Map.merge(Crossing.argument()),
         ["brief", "harness"]
       ),
       tool(
@@ -78,7 +80,8 @@ defmodule Ontic.Tools.Helpers do
               "2 to #{Helpers.council_max()} members.",
               ["harness"]
             )
-        },
+        }
+        |> Map.merge(Crossing.argument()),
         ["topic", "brief", "members"]
       )
     ]

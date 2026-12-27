@@ -66,13 +66,26 @@ defmodule Ontic.MessagesTest do
     separate =
       ToolsHelpers.session!(s.pm, project_id: other.id, domain: :personal, profile: "personal")
 
-    assert {:ok, %{hold: _}} = send_to(sender, separate.id, "Separate work projects")
+    assert {:ok, %{to: _}} = send_to(sender, separate.id, "Separate work projects")
+    assert crossings(sender) == 1
 
-    for project <- [s.triage, other] do
+    for {project, n} <- [{s.triage, 2}, {other, 3}] do
       {:ok, _} = Threads.attach_project(Threads.get(thread.id), project)
-      assert {:ok, %{hold: ref}} = send_to(sender, target.id, "Check")
-      assert Ontic.Holds.get(ref).payload["target_domain"] == "personal"
+      assert {:ok, %{to: _}} = send_to(sender, target.id, "Check")
+      assert crossings(sender) == n
     end
+  end
+
+  # A message into the other domain leaves a line in the ledger.
+  defp crossings(caller) do
+    id = caller.session.id
+
+    Repo.aggregate(
+      from(c in Ontic.Ledger.Change,
+        where: c.session_id == ^id and like(c.reason, "Cross-domain%")
+      ),
+      :count
+    )
   end
 
   defp start_chat(agent) do
@@ -326,16 +339,11 @@ defmodule Ontic.MessagesTest do
       assert send_to(work, to, "Hello") == {:error, no_one(to)}
     end
 
-    # Its id still reaches it, behind the cross-domain notice.
-    assert {:ok, %{delivery: "waiting for Owner", hold: ref}} = send_to(work, hi.id, "Hello")
-    assert %{kind: :cross_domain} = Ontic.Holds.get(ref)
-
-    # A work project's thread on a personal profile is visible by title,
-    # and the send waits on the same notice.
-    assert {:ok, %{delivery: "waiting for Owner"}} = send_to(work, "Env notes", "Hello")
-
-    assert Repo.aggregate(from(h in Ontic.Holds.Hold, where: h.kind == :cross_domain), :count) ==
-             2
+    # Its id reaches it, and so does the title of a work project's thread on a
+    # personal profile.
+    assert {:ok, %{to: _}} = send_to(work, hi.id, "Hello")
+    assert {:ok, %{to: _}} = send_to(work, "Env notes", "Hello")
+    refute Repo.exists?(Ontic.Holds.Hold)
 
     assert {:error, "Several threads are titled TWIN: " <> rest} = send_to(work, "TWIN", "Hi")
     assert rest =~ one.id and rest =~ two.id

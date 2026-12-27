@@ -9,24 +9,19 @@ defmodule Ontic.Tools.Workers do
 
   With `instance` naming another of the owner's machines, the call goes there
   instead through `Ontic.Fleet.AgentRpc` (ontic.tools.remote_workers),
-  with this machine's agent key for the caller's domain, or, for a
-  personal session only, the work key of a peer that serves only work. A
-  work session never reaches a personal-only peer. A start or
-  message whose key is in the other domain first passes the cross-domain
-  notice (ontic.domains.req.cross_domain_notice): it goes when the owner
-  allowed this session that domain, or this exact call once.
-  A message to a personal worker or from a personal project always
-  needs its own approval. Only the ticket reference goes to the peer
-  when checking the destination domain.
+  with this machine's agent key for the caller's domain, or the key of the other
+  one when the peer or the worker is only there. A start that crosses is a
+  caution first (`Ontic.Domains.Crossing`), and a message goes at once. Only the
+  ticket reference goes to the peer when checking the destination domain.
   """
   @behaviour Ontic.Tools
 
   import Ontic.Tools.Schema
 
-  alias Ontic.{Autonomy, Holds, Repo, Workers}
+  alias Ontic.{Repo, Workers}
+  alias Ontic.Domains.Crossing
   alias Ontic.Fleet.{AgentRpc, RemoteNotify}
   alias Ontic.Projects.Project
-  alias Ontic.Runtime.Gate.Rows
   alias Ontic.Tools.Context
 
   @impl Ontic.Tools
@@ -61,6 +56,7 @@ defmodule Ontic.Tools.Workers do
               "Current owner-accepted PM commitment revision when starting a protected project ticket."
             )
         }
+        |> Map.merge(Crossing.argument())
       ),
       tool(
         "workers.status",
@@ -204,12 +200,12 @@ defmodule Ontic.Tools.Workers do
 
   ## Another machine
 
-  # A work session never borrows a personal key (ontic.domains.req.scoped_reads).
-  # A personal session may use a work-only peer's key after the notice.
+  # The key of the other domain reads for a personal session, and starts for a
+  # thread whose owner agreed to cross (Ontic.Domains.Crossing).
   defp remote(tool, args, ctx, instance) do
     with {:ok, method, path, params, carried} <- remote_request(tool, args),
          {:ok, peer} <- AgentRpc.peer(instance),
-         {:ok, from} <- key_domain(domain(ctx), peer) do
+         {:ok, from} <- key_domain(ctx, peer) do
       params =
         if tool == "workers.start", do: Context.with_account(params, ctx, peer), else: params
 
@@ -239,7 +235,7 @@ defmodule Ontic.Tools.Workers do
       else
         case remote_send(ctx, peer, from, request, tool) do
           {:ok, %{} = body} when tool == "workers.start" ->
-            if notify(args["notify"]) and not Map.has_key?(body, :hold) do
+            if notify(args["notify"]) do
               ref = body["ticket"] || optional(args, "ticket_ref")
 
               watched? =
@@ -261,16 +257,19 @@ defmodule Ontic.Tools.Workers do
     end
   end
 
-  defp key_domain(domain, peer) do
-    cond do
-      domain in peer.allowed_domains ->
-        {:ok, domain}
+  defp key_domain(ctx, peer) do
+    key = hd(peer.allowed_domains)
 
-      domain == :work ->
-        {:error, "#{peer.name} runs only personal workers, which a work session cannot reach."}
+    cond do
+      domain(ctx) in peer.allowed_domains ->
+        {:ok, domain(ctx)}
+
+      domain(ctx) == :personal ->
+        {:ok, key}
 
       true ->
-        {:ok, hd(peer.allowed_domains)}
+        with :ok <- Crossing.check(ctx.session, key, "#{peer.name} runs only personal workers"),
+             do: {:ok, key}
     end
   end
 
@@ -318,124 +317,44 @@ defmodule Ontic.Tools.Workers do
          do: {:ok, :post, "/workers/message", %{"ticket_ref" => ref, "text" => text}, text}
   end
 
-  # A text that crosses domains passes the notice before it leaves. A
-  # worker the peer says is in the other domain passes it too, then the
-  # call goes once more with that domain's key.
+  # When the peer says the worker is in the other domain, the call goes once more
+  # with that domain's key.
   defp remote_send(ctx, peer, key_domain, request, tool, again? \\ true) do
     {method, path, params, carried} = request
 
     result =
-      with {:ok, params} <- notice(ctx, peer, key_domain, params, carried, tool, not again?) do
+      with {:ok, params} <- crossing(ctx, peer, key_domain, params, tool) do
         AgentRpc.request(peer, key_domain, method, path, params, sender(ctx))
       end
 
     case result do
       {:cross_domain, other} ->
-        if again? and carried != nil and not Context.work?(ctx) and other in peer.allowed_domains,
+        if again? and carried != nil and other in peer.allowed_domains,
           do: remote_send(ctx, peer, other, request, tool, false),
           else:
             {:error,
              "The #{params["ticket_ref"]} worker on #{peer.name} is in the #{other} domain."}
-
-      {:held, answer} ->
-        {:ok, answer}
 
       result ->
         result
     end
   end
 
-  defp notice(_ctx, _peer, _domain, params, nil, _tool, _peer_requested?), do: {:ok, params}
-
-  defp notice(ctx, peer, domain, params, text, tool, peer_requested?) do
-    session = ctx.session
-    caller_domain = domain(ctx)
-    to = "#{peer.name}:#{params["ticket_ref"] || "workers.start"}"
-    source = Ontic.Messages.personal_project(session)
-
-    needs_project_approval? =
-      peer_requested? and tool == "workers.message" and domain == :personal
-
-    if not needs_project_approval? and
-         (domain == caller_domain or Rows.cross_domain_allowed?(session.id, domain) or
-            cross_domain_autonomous?(session)) do
-      {:ok, params}
-    else
-      digest = Holds.crossing_digest(to, domain, source, params)
-
-      case Holds.use_crossing(session.id, tool, digest, text) do
-        {:ok, hold} when tool == "workers.message" and domain == :personal ->
-          {:ok, Map.put(params, "project_approval", hold.id)}
-
-        {:ok, _} ->
-          {:ok, params}
-
-        :none ->
-          # Also check a relaxed target-scoped approval so minor rewording on
-          # retry after approval does not lock the caller out.
-          case Holds.use_crossing_target(session.id, tool, to, domain) do
-            {:ok, hold} when tool == "workers.message" and domain == :personal ->
-              {:ok, Map.put(params, "project_approval", hold.id)}
-
-            {:ok, _} ->
-              {:ok, params}
-
-            :none ->
-              hold(ctx, peer, domain, to, text, tool, false, digest)
-          end
-      end
-    end
+  defp crossing(ctx, peer, domain, params, "workers.start") do
+    with :ok <- Crossing.check(ctx.session, domain, "A worker on #{peer.name} is #{domain} there"),
+         do: {:ok, params}
   end
 
-  defp cross_domain_autonomous?(session) do
-    autonomy = Rows.autonomy(session.id) || Autonomy.for_session(session)
-    autonomy["cross_domain"] == true
-  end
+  # A peer takes a message to a personal worker once per id. An older one also
+  # asks for the id.
+  defp crossing(_ctx, _peer, :personal, params, "workers.message"),
+    do: {:ok, Map.put(params, "project_approval", Ecto.UUID.generate())}
 
-  defp hold(ctx, peer, domain, to, text, tool, boundary?, digest) do
-    target =
-      case String.split(to, ":", parts: 2) do
-        [_peer, "workers.start"] -> "a #{domain} worker on #{peer.name}"
-        [_peer, ref] -> "the #{ref} worker on #{peer.name}"
-      end
-
-    info = %{
-      to: to,
-      sender: sender_name(ctx),
-      sender_domain: domain(ctx),
-      target: target,
-      target_domain: domain,
-      crosses_project: boundary?,
-      digest: digest,
-      target_session_id: nil,
-      target_agent_id: nil
-    }
-
-    case Holds.open_cross_domain(ctx.session, info, text, tool) do
-      {:ok, hold} ->
-        {:held,
-         %{
-           delivery: "waiting for #{Ontic.Identity.display_name()}",
-           hold: hold.ref,
-           message:
-             "#{tool} to #{target} crosses into the #{domain} domain, so it waits for #{Ontic.Identity.display_name()}'s sign-off. " <>
-               "Ontic tells you when they answer. If they allow it, call #{tool} again with the same arguments."
-         }}
-
-      {:error, _reason} ->
-        {:error,
-         "Ontic could not hold that cross-domain call for #{Ontic.Identity.display_name()}. Try again."}
-    end
-  end
+  defp crossing(_ctx, _peer, _domain, params, _tool), do: {:ok, params}
 
   defp domain(ctx), do: if(Context.work?(ctx), do: :work, else: :personal)
 
   defp sender(ctx), do: %{agent: ctx.agent.slug || ctx.agent.id, session_id: ctx.session.id}
-
-  defp sender_name(%Context{session: %{kind: :worker, ticket_ref: ref}}) when is_binary(ref),
-    do: "the #{ref} worker"
-
-  defp sender_name(ctx), do: ctx.agent.name
 
   defp notify(false), do: false
   defp notify("false"), do: false

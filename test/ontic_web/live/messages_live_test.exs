@@ -39,10 +39,13 @@ defmodule OnticWeb.MessagesLiveTest do
 
     sender = ToolsHelpers.session!(s.pm) |> Context.for_session()
 
-    assert {:ok, %{hold: ref}} =
-             Ontic.Messages.send(sender, home.id, "Check queue", "messages.send")
+    hold =
+      %{ref: ref} =
+      ToolsHelpers.held_message!(sender.session, home.id, "Check queue",
+        name: s.chief.name,
+        owner_name: home.title
+      )
 
-    hold = Ontic.Holds.get(ref)
     assert hold.payload["target"] == "Chief of staff"
 
     for {card, label} <- [

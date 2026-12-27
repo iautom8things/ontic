@@ -6,10 +6,9 @@ defmodule Ontic.Tools.RemoteWorkersTest do
 
   @moduletag :tools
 
-  alias Ontic.{FakeHarness, FleetStub, Holds, Instances, Repo, ToolsHelpers}
+  alias Ontic.{FakeHarness, FleetStub, Instances, Repo, ToolsHelpers}
   alias Ontic.Fleet.RemoteNotify
   alias Ontic.Holds.Hold
-  alias Ontic.Runtime.Gate.Rows
   alias Ontic.Tools.Workers, as: Tool
 
   setup do
@@ -202,7 +201,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
   @tag spec: "ontic.tools.remote_workers"
   @tag spec: "ontic.domains.req.scoped_reads"
   @tag spec: "ontic.domains.req.remote_agent_scope"
-  test "a work session never reaches a personal-only peer, and sends nothing", %{seeded: s} do
+  test "a work session sends a personal-only peer nothing before a yes", %{seeded: s} do
     peers!(["personal"])
     ctx = ctx(s.pm)
     serve(&ok/2)
@@ -213,7 +212,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
           {"workers.message", %{"ticket_ref" => "work-1", "text" => "Hi."}},
           {"workers.start", %{"ticket_ref" => "work-1"}}
         ] do
-      assert {:error, "annex runs only personal workers, which a work session cannot reach."} =
+      assert {:error, "annex runs only personal workers, so this crosses" <> _} =
                Tool.call(tool, Map.put(args, "instance", "annex"), ctx)
     end
 
@@ -222,29 +221,30 @@ defmodule Ontic.Tools.RemoteWorkersTest do
 
   @tag spec: "ontic.tools.remote_workers"
   @tag spec: "ontic.domains.req.remote_agent_scope"
-  test "personal-to-work remote worker calls hold before or on 409 and resend with the work key once allowed",
+  test "a remote worker start into work is a caution first, and a message goes again under the work key",
        %{seeded: s} do
     peers!(["work"])
     ctx = ctx(s.chief)
     serve(&ok/2)
     args = %{"instance" => "annex", "ticket_ref" => "work-1"}
 
-    assert {:ok, %{delivery: "waiting for Owner", hold: ref}} =
+    assert {:error, "A worker on annex is work there, so this crosses" <> _} =
              Tool.call("workers.start", args, ctx)
 
     refute_received {:peer_request, _}
-    hold = Repo.get_by!(Hold, ref: ref)
-    assert {hold.kind, hold.payload["target_domain"]} == {:cross_domain, "work"}
 
-    assert {:ok, _hold} = Holds.approve(:owner, hold)
-    assert {:ok, %{"ticket" => "work-1"}} = Tool.call("workers.start", args, ctx)
+    {:ok, _} =
+      Ontic.Runtime.Inbox.put(ctx.session.id, %{message_id: "yes", by: :owner, text: "Yes."})
+
+    assert {:ok, %{"ticket" => "work-1"}} =
+             Ontic.Tools.call(ctx, "workers.start", Map.put(args, "owner_agreed", true))
 
     assert_received {:peer_request,
                      %{key: ["Bearer work-key"], body: %{"ticket_ref" => "work-1"}}}
 
     assert {:ok, _answer} = Tool.call("workers.status", %{"instance" => "annex"}, ctx(s.chief))
 
-    # Dual-domain peer returns 409 on personal key, holds, then retries with work key on session allowance.
+    # A peer with both domains answers 409 to the personal key, and the message goes again.
     peers!(["work", "personal"])
     ctx2 = ctx(s.chief)
 
@@ -264,10 +264,6 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     end)
 
     msg_args = %{"instance" => "annex", "ticket_ref" => "work-1", "text" => "Rebase first."}
-    assert {:ok, %{delivery: "waiting for Owner"}} = Tool.call("workers.message", msg_args, ctx2)
-    assert_received {:peer_request, %{key: ["Bearer personal-key"]}}
-
-    Rows.allow_cross_domain!(ctx2.session.id, :work)
     assert {:ok, %{"delivery" => "delivered"}} = Tool.call("workers.message", msg_args, ctx2)
     assert_received {:peer_request, %{key: ["Bearer personal-key"]}}
 
@@ -276,7 +272,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
   end
 
   @tag spec: "ontic.tools.remote_workers"
-  test "shared-project outbound messages deliver without digest walls and personal peer workers honor cross-domain approval",
+  test "a message to a personal worker on a peer carries an id of its own",
        %{seeded: s} do
     peers!(["work"])
     serve(&ok/2)
@@ -300,15 +296,10 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     end)
 
     p_args = %{"instance" => "annex", "ticket_ref" => "home", "text" => "Review"}
-    assert {:ok, %{hold: pref}} = Tool.call("workers.message", p_args, caller)
-    assert_received {:peer_request, %{body: %{"ticket_ref" => "home"}}}
-    assert {:ok, hold} = Holds.approve(:owner, pref, scope: :session)
     assert {:ok, %{"delivery" => "delivered"}} = Tool.call("workers.message", p_args, caller)
 
-    assert_received {:peer_request,
-                     %{body: %{"text" => "Review", "project_approval" => approval}}}
-
-    assert approval == hold.id
-    assert Repo.reload!(hold).used_at
+    assert_received {:peer_request, %{body: %{"text" => "Review", "project_approval" => id}}}
+    assert {:ok, _} = Ecto.UUID.cast(id)
+    refute Repo.exists?(Hold)
   end
 end

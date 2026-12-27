@@ -221,7 +221,8 @@ defmodule Ontic.Workers.PromptTest do
 
   @tag spec: "ontic.workers.prompt_workers"
   @tag spec: "ontic.domains.req.cross_domain_notice"
-  test "a shared personal brief to a Work repo proceeds under a session cross-domain allowance without per-message holds",
+  @tag spec: "ontic.domains.req.crossing_caution"
+  test "a shared personal brief to a Work repo is a caution, then goes for the whole thread",
        %{t: t} do
     cap!(0)
     %{project: own, agent: agent} = env_pm!()
@@ -230,11 +231,14 @@ defmodule Ontic.Workers.PromptTest do
     _repo = repo!(t, "api", :work)
 
     args = %{"repo" => "octocat/api", "prompt" => "Review tooling.", "profile" => "work"}
-    start = fn params -> Ontic.Tools.Workers.call("workers.start", params, ctx) end
-    assert {:ok, %{hold: hold}} = start.(args)
+    start = fn params -> Ontic.Tools.call(ctx, "workers.start", params) end
+    assert {:error, "api is work, so this crosses" <> _} = start.(args)
     refute Repo.exists?(Worker)
-    assert {:ok, _} = Ontic.Holds.approve(:owner, hold, scope: :session)
-    assert {:ok, %{status: "queued", ticket: ref}} = start.(args)
+
+    {:ok, _} =
+      Ontic.Runtime.Inbox.put(session.id, %{message_id: "yes", by: :owner, text: "Yes."})
+
+    assert {:ok, %{status: "queued", ticket: ref}} = start.(Map.put(args, "owner_agreed", true))
     assert File.read!(Paths.worker_brief(ref)) == args["prompt"]
 
     assert {:ok, %{status: "queued", ticket: ref2}} =
@@ -404,15 +408,16 @@ defmodule Ontic.Workers.PromptTest do
   @tag spec: "ontic.workers.prompt_workers"
   @tag spec: "ontic.domains.req.scoped_reads"
   @tag spec: "ontic.workers.scenario.work_never_reaches_personal_brief"
-  test "a work session cannot start, see or wake a worker on a personal repo", %{
-    seeded: s,
-    t: t,
-    bearer: bearer
-  } do
+  test "a work session starts or wakes no worker on a personal repo before a yes, and sees none",
+       %{
+         seeded: s,
+         t: t,
+         bearer: bearer
+       } do
     notes = repo!(t, "notes", :personal)
     repo!(t, "api", :work)
 
-    assert {:tool_error, "Ontic found no repo octocat/notes. Name one from your repo list."} =
+    assert {:tool_error, "octocat/notes is personal, so this crosses" <> _} =
              call!(bearer, "workers.start", %{
                "prompt" => "Tidy the notes.",
                "repo" => "octocat/notes"
@@ -436,7 +441,7 @@ defmodule Ontic.Workers.PromptTest do
 
     work_caller = s.pm |> Ontic.ToolsHelpers.session!() |> Context.for_session()
 
-    assert {:error, "A session on a work login reads work and its own project" <> _} =
+    assert {:error, "That worker is personal, so this crosses" <> _} =
              Messages.send(work_caller, personal, "Keep going.", "messages.send")
 
     assert Repo.aggregate(from(x in Session, where: x.ticket_ref == ^personal), :count) == 1

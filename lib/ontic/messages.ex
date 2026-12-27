@@ -2,16 +2,10 @@ defmodule Ontic.Messages do
   @moduledoc """
   Routes agent messages and replies through each recipient's session inbox.
 
-  A message from one domain to the other (the sender session's domain is
-  not the recipient's) waits as a `:cross_domain` hold before it wakes or
-  reaches anyone (ontic.domains.req.cross_domain_notice). The owner allows it
-  once, for the rest of the sender's session, or denies it; an allowed
-  message goes on through `deliver_approved/1` and the sender never retries.
-  Crossing a personal project boundary requires separate approval for each
-  message, including a work profile on that project. Within a shared personal
-  project, participants with access can message across domains. Otherwise,
-  same-domain messages, and cross-domain ones the sender's session already
-  has allowed, deliver at once with no notice.
+  A message between the owner's own agents goes at once, in either domain, and
+  one that crosses leaves a line in the ledger
+  (ontic.domains.req.cross_domain_notice). A message that an older build held
+  for the owner still goes on or stays, as they answer (`deliver_approved/1`).
 
   A recipient resolves as a session id, then a project thread's id
   (`Ontic.Threads`: its live session, else a start in that thread), then a
@@ -30,8 +24,8 @@ defmodule Ontic.Messages do
   always resolves here (ontic.tools.remote_messages). Such a message waits
   in `Ontic.Fleet.Outbox` until that machine takes it, and arrives there
   through `receive_remote/1` with the sender's machine and name. The
-  other machine says when its recipient sits in the other domain; the
-  sender's session then passes the same cross-domain notice here.
+  other machine says when its recipient sits in the other domain, and the
+  message goes again under that domain's key.
   """
 
   import Ecto.Query, only: [dynamic: 2, from: 2]
@@ -39,10 +33,8 @@ defmodule Ontic.Messages do
 
   alias Ontic.{
     Agents,
-    Autonomy,
     Bw,
     Domains,
-    Holds,
     Ledger,
     Pending,
     Repo,
@@ -54,11 +46,10 @@ defmodule Ontic.Messages do
   alias Ontic.Agents.Icon
   alias Ontic.Agents.Agent
   alias Ontic.Agents.Presence
-  alias Ontic.Domains.ProfileDomain
+  alias Ontic.Domains.{Crossing, ProfileDomain}
   alias Ontic.Fleet.Outbox
   alias Ontic.Holds.Hold
   alias Ontic.Projects.Project
-  alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
@@ -68,7 +59,7 @@ defmodule Ontic.Messages do
   @loop_threshold 25
   @ended_error {:error, "That session has ended and cannot take messages."}
 
-  @doc "Resolves a recipient and delivers one peer message, or holds a cross-domain one."
+  @doc "Resolves a recipient and delivers one peer message."
   def send(caller, to, text, via), do: route(caller, to, text, via, true)
 
   @doc """
@@ -172,7 +163,7 @@ defmodule Ontic.Messages do
               from = %{session_id: sender, via: via}
 
               authorize = fn target ->
-                notice?(notice?, caller.session, target, held_to(requested), text, via)
+                notice?(notice?, caller.session, target, via)
               end
 
               deliver(from, requested, text, new_message_id(), titles(caller), caller, authorize)
@@ -183,10 +174,8 @@ defmodule Ontic.Messages do
         )
 
       case result do
-        {:held, answer} ->
-          {:ok, answer}
-
         {:ok, answer} ->
+          crossed(caller.session, Repo.get(Session, answer.to.session), via)
           check_loop(caller, answer.to)
           {:ok, answer}
 
@@ -198,7 +187,7 @@ defmodule Ontic.Messages do
     end
   end
 
-  defp notice?(payload, _sender, target, _to, _text, _via) when is_map(payload) do
+  defp notice?(payload, _sender, target, _via) when is_map(payload) do
     cond do
       payload["target_project"] != personal_project(target) ->
         {:error, "The recipient changed projects. Send a new message."}
@@ -214,81 +203,18 @@ defmodule Ontic.Messages do
     end
   end
 
-  defp notice?(true, sender, target, to, text, via), do: notice(sender, target, to, text, via)
+  defp notice?(true, _sender, _target, _via), do: :ok
 
-  @doc """
-  Whether a message from session `sender` to `target` (a recipient session,
-  or `{:start, agent, thread_id}` for a chat with no live session: the
-  agent's canonical chat when `thread_id` is nil, else that project
-  thread's) may go now:
-  `:ok` within a project boundary when both are in one domain or the owner allowed the sender's session
-  to message that domain, else `{:held, answer}` after it opens a
-  `:cross_domain` hold. `to` is what `send/4` resolves again once they allow
-  it, and `via` the tool that sent it.
-  """
-  @spec notice(
-          Session.t(),
-          Session.t() | {:start, Agent.t(), String.t() | nil},
-          String.t(),
-          String.t(),
-          String.t()
-        ) :: :ok | {:held, map()} | {:error, term()}
-  def notice(%Session{} = sender, target, to, text, via) do
+  # The owner's own agents reach each other in either domain at once. A message
+  # that crosses leaves one line in the ledger.
+  defp crossed(%Session{} = sender, target, via) do
     from = session_domain(sender)
     into = target_domain(target)
-
-    source = personal_project(sender)
-    destination = personal_project(target)
-    auto_cross? = cross_domain_autonomous?(sender)
-
-    if from == into or Rows.cross_domain_allowed?(sender.id, into) or
-         shared_project?(source, sender, target) or auto_cross? do
-      if from != into and auto_cross?,
-        do: log_autonomous_cross_domain(sender, target, via, from, into)
-
-      :ok
-    else
-      names = target_names(target, :hold)
-
-      info = %{
-        to: to,
-        sender: sender_name(sender),
-        sender_domain: from,
-        target: names.sender,
-        target_project: destination,
-        crosses_project: false,
-        owner_target: names.owner,
-        target_domain: into,
-        target_session_id: live_target_id(target),
-        target_agent_id: target_agent(target)
-      }
-
-      case Holds.open_cross_domain(sender, info, text, via) do
-        {:ok, hold} ->
-          {:held,
-           %{
-             delivery: "waiting for #{Ontic.Identity.display_name()}",
-             hold: hold.ref,
-             message:
-               "Cross-domain message from #{info.sender} to #{info.target} is waiting for " <>
-                 "#{Ontic.Identity.display_name()}'s sign-off. It goes on by itself if they allow it, so do not send it again."
-           }}
-
-        {:error, _reason} ->
-          {:error,
-           "Ontic could not hold that cross-domain message for #{Ontic.Identity.display_name()}. Try again."}
-      end
-    end
+    if from != into, do: log_cross_domain(sender, target, via, from, into)
+    :ok
   end
 
-  defp cross_domain_autonomous?(%Session{} = session) do
-    autonomy = Rows.autonomy(session.id) || Autonomy.for_session(session)
-    autonomy["cross_domain"] == true
-  end
-
-  defp cross_domain_autonomous?(_other), do: false
-
-  defp log_autonomous_cross_domain(%Session{} = sender, target, via, from, into) do
+  defp log_cross_domain(%Session{} = sender, target, via, from, into) do
     :telemetry.execute(
       [:ontic, :autonomy, :cross_domain_allow],
       %{count: 1},
@@ -308,7 +234,7 @@ defmodule Ontic.Messages do
       _ =
         Ledger.transact(
           actor,
-          "Autonomous cross-domain #{via} (#{from} -> #{into}) to #{label}",
+          "Cross-domain #{via} (#{from} -> #{into}) to #{label}",
           fn _ -> {:ok, :ok} end,
           screen_reason: false
         )
@@ -318,25 +244,6 @@ defmodule Ontic.Messages do
       _ -> :ok
     end
   end
-
-  # A send to an already ended address requests a new session.
-  defp live_target_id(%Session{status: :ended}), do: nil
-  defp live_target_id(target), do: target_id(target)
-
-  defp shared_project?(nil, _, _), do: false
-
-  defp shared_project?(id, sender, target) do
-    Domains.shared_project_id(:work, id) == id and
-      member?(sender, id) and member?(target, id)
-  end
-
-  # A moved thread changes the message boundary, but cannot give a work
-  # profile access to a project the session did not launch in.
-  defp member?(%Session{} = session, id) do
-    Domains.reads(session) == :personal or session.project_id == id
-  end
-
-  defp member?({:start, _, _}, _), do: true
 
   @doc "The domain a session runs in: the one stored at launch, else the one it reads in."
   @spec session_domain(Session.t()) :: :work | :personal
@@ -398,14 +305,6 @@ defmodule Ontic.Messages do
 
   defp target_agent(%Session{agent_id: id}), do: id
   defp target_agent({:start, %Agent{id: id}, _thread_id}), do: id
-
-  # Keep the address for a fresh launch. When a session was live at the
-  # request, notice?/6 also checks its ID before waking or delivering.
-  defp held_to(%Session{kind: :worker, ticket_ref: ref}) when is_binary(ref), do: ref
-  defp held_to(%Session{kind: :chat, thread_id: id}) when is_binary(id), do: id
-  defp held_to(%Session{id: id}), do: id
-  defp held_to({:start, %Agent{id: id}, nil}), do: id
-  defp held_to({:start, _agent, thread_id}), do: thread_id
 
   defp sender_name(%Session{kind: :worker, ticket_ref: ref}) when is_binary(ref),
     do: "the #{ref} worker"
@@ -494,7 +393,6 @@ defmodule Ontic.Messages do
 
   defp send_remote(caller, instance, ref, text, via, domain \\ nil) do
     session = caller.session
-    auto_cross? = cross_domain_autonomous?(session)
     domain = domain || target_domain(session)
 
     if is_binary(text) and String.trim(text) != "" do
@@ -513,7 +411,7 @@ defmodule Ontic.Messages do
         body: text
       }
 
-      with {:ok, _row} <- enqueue_remote(attrs, auto_cross?) do
+      with {:ok, _row} <- enqueue_remote(attrs) do
         {:ok,
          %{
            message_id: message_id,
@@ -528,7 +426,7 @@ defmodule Ontic.Messages do
     end
   end
 
-  defp enqueue_remote(attrs, auto_cross?) do
+  defp enqueue_remote(attrs) do
     case Outbox.pull_policy(attrs.target_instance) do
       {:unavailable, []} ->
         {:error, "Ontic could not read a valid peers.json. Check the file and try again."}
@@ -538,66 +436,10 @@ defmodule Ontic.Messages do
 
       {mode, [domain]}
       when mode in [:configured, :operator_only] and domain != attrs.sender_domain ->
-        if auto_cross? or Rows.cross_domain_allowed?(attrs.sender_session_id, domain) do
-          Outbox.enqueue(%{attrs | sender_domain: domain})
-        else
-          enqueue_held(attrs, domain)
-        end
+        Outbox.enqueue(%{attrs | sender_domain: domain})
 
       _ ->
         Outbox.enqueue(attrs)
-    end
-  end
-
-  # Even an older release must never see an unapproved message as due.
-  defp enqueue_held(attrs, domain) do
-    {:ok, result} =
-      Repo.transaction(fn ->
-        # Lock before opening the nested ledger transaction. A rollback
-        # there would also abort this outbox transaction.
-        with %Session{} <- Runtime.Records.lock_live_session(attrs.sender_session_id),
-             {:ok, row} <- Outbox.enqueue(attrs, DateTime.utc_now(), parked: true) do
-          target = "#{row.target_ref} on #{row.target_instance}"
-
-          case hold_remote(row, domain, target, :enqueue, false) do
-            :held -> {:ok, row}
-            :failed -> {:error, "The session that sent it is gone."}
-            {:failed, why} -> {:failed, why}
-          end
-        else
-          nil -> {:error, "The session that sent it is gone."}
-          error -> error
-        end
-      end)
-
-    case result do
-      {:failed, why} ->
-        notify_failure(attrs.sender_session_id, why)
-        {:error, why}
-
-      other ->
-        other
-    end
-  end
-
-  defp notify_failure(id, why) do
-    case Runtime.send_system(id, why, "message delivery") do
-      :ok ->
-        :ok
-
-      {:error, _reason} ->
-        case Repo.get(Session, id) do
-          %Session{kind: kind, status: status} = row
-          when kind in [:chat, :worker] and status != :ended ->
-            Runtime.wake_for_system(row, why, "message delivery")
-
-          %Session{status: status} when status != :ended ->
-            _ = Inbox.system(id, why, "message delivery")
-            :ok
-
-          _ended_or_missing ->
-            :ok
-        end
     end
   end
 
@@ -611,7 +453,7 @@ defmodule Ontic.Messages do
 
   Answers the session it reached and its name, `{:cross_domain, domain,
   target_name}` when the recipient sits in the other domain (the sender's
-  machine passes the notice and sends it again), or why it was refused.
+  machine sends it again under that domain), or why it was refused.
   """
   @spec receive_remote(map()) ::
           {:ok, %{session_id: String.t(), target_name: String.t(), delivery: String.t()}}
@@ -838,91 +680,21 @@ defmodule Ontic.Messages do
   @doc """
   The other machine says an outbox row's recipient sits in `domain`, not
   the row's. When that machine takes no `domain` messages from here
-  (`allowed`), it fails. When the owner already allowed the sender's session
-  into `domain`, the row goes again under it now (`:again`). Otherwise
-  the sender's session opens the cross-domain notice and the row waits
-  parked until they answer (`deliver_approved/1`).
+  (`allowed`), it fails. Else the row goes again under `domain` now (`:again`).
   """
-  @spec remote_cross_domain(Outbox.t(), :work | :personal, String.t() | nil, [atom()], atom()) ::
-          :again | :held | :failed | :retry
-  def remote_cross_domain(row, domain, target_name, allowed, mode \\ :configured) do
-    target = "#{target_name || row.target_ref} on #{row.target_instance}"
-    sender = Repo.get(Session, row.sender_session_id)
+  @spec remote_cross_domain(Outbox.t(), :work | :personal, String.t() | nil, [atom()]) ::
+          :again | :failed
+  def remote_cross_domain(row, domain, target_name, allowed) do
+    if domain in allowed do
+      Outbox.switch!(row, domain)
+      :again
+    else
+      Outbox.failed!(
+        row,
+        "#{target_name || row.target_ref} on #{row.target_instance} is in the #{domain} domain, which this machine does not share with #{row.target_instance}."
+      )
 
-    cond do
-      domain not in allowed ->
-        Outbox.failed!(
-          row,
-          "#{target} is in the #{domain} domain, which this machine does not share with #{row.target_instance}."
-        )
-
-        :failed
-
-      cross_domain_autonomous?(sender) or
-          Rows.cross_domain_allowed?(row.sender_session_id, domain) ->
-        Outbox.switch!(row, domain)
-        :again
-
-      true ->
-        case hold_remote(row, domain, target, mode, false) do
-          {:failed, why} ->
-            notify_failure(row.sender_session_id, why)
-            :failed
-
-          result ->
-            result
-        end
-    end
-  end
-
-  # A peer can return a title without a separate agent label. Only the
-  # owner card gets that title. The original address stays safe for replies.
-  defp hold_remote(row, domain, target, mode, _boundary?) do
-    case Repo.get(Session, row.sender_session_id) do
-      %Session{} = sender ->
-        info = %{
-          to: row.target_instance <> "/" <> row.target_ref,
-          message_id: row.message_id,
-          sender: sender_name(sender),
-          sender_domain: target_domain(sender),
-          target: "#{row.target_ref} on #{row.target_instance}",
-          owner_target: target,
-          target_domain: domain,
-          crosses_project: false,
-          target_session_id: nil,
-          target_agent_id: nil
-        }
-
-        case Holds.open_cross_domain(sender, info, row.body, row.via) do
-          {:ok, hold} ->
-            Outbox.park!(
-              row,
-              hold.payload["text"],
-              "Waiting for #{Ontic.Identity.display_name()}: it crosses into the #{domain} domain."
-            )
-
-            :held
-
-          {:error, :not_live} ->
-            Outbox.failed!(row, "The session that sent it ended.")
-            :failed
-
-          {:error, _reason} when mode in [:enqueue, :operator_only] ->
-            why =
-              "Ontic could not request approval for message #{row.message_id} to #{row.target_instance}. It was not sent."
-
-            Outbox.failed!(row, why)
-
-            {:failed, why}
-
-          {:error, _reason} ->
-            Outbox.retry!(row, "Ontic could not hold it for #{Ontic.Identity.display_name()}.")
-            :retry
-        end
-
-      nil ->
-        Outbox.failed!(row, "The session that sent it is gone.")
-        :failed
+      :failed
     end
   end
 
@@ -1186,21 +958,22 @@ defmodule Ontic.Messages do
   # An ended worker resumes for a message only where the caller may reach
   # it: a ticket's board in its scope, and for a worker with no board (an
   # ad-hoc brief) its project's or repo's domain, so a work session never
-  # wakes a personal worker. It is asked before the cross-domain notice, so
-  # a message it refuses opens no hold.
+  # wakes a personal worker. Waking it
+  # is a start, so it is cautioned as one.
   defp reachable(%Session{kind: :worker, status: :ended, ticket_ref: ref}, caller) do
     scope = Context.read_scope(caller)
 
     ticket =
       case Workers.get(ref) do
         %{board: board} when is_binary(board) ->
-          with :ok <- Bw.allow_path(board, scope) do
-            {:ticket, Bw.show(caller.actor, board, ref, scope: scope, links: false)}
+          case Bw.allow_path(board, scope) do
+            :ok -> {:ticket, Bw.show(caller.actor, board, ref, scope: scope, links: false)}
+            _other_domain -> crossing(caller)
           end
 
         %{board: nil} = worker ->
           if not worker_visible?(worker, scope),
-            do: {:error, Ontic.Domains.rule()},
+            do: crossing(caller),
             else: :unknown
 
         _missing ->
@@ -1220,6 +993,12 @@ defmodule Ontic.Messages do
   end
 
   defp reachable(_target, _caller), do: :ok
+
+  # Waking an ended worker starts it, so it is cautioned as any start is.
+  defp crossing(caller) do
+    with :ok <- Crossing.check(caller.session, :personal, "That worker is personal"),
+         do: :unknown
+  end
 
   defp delivery(:started), do: "started a turn"
   defp delivery(:queued), do: "queued"

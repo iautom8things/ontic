@@ -10,7 +10,6 @@ defmodule Ontic.Messages.CrossDomainTest do
 
   alias Ontic.{Agents, FakeHarness, Holds, Messages, Pending, Repo, ToolsHelpers}
   alias Ontic.Holds.Hold
-  alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Tools.Context
@@ -41,8 +40,10 @@ defmodule Ontic.Messages.CrossDomainTest do
        %{seeded: s, log: log} do
     target = ToolsHelpers.session!(s.pm)
     sender = seed_caller(s.chief)
-    assert {:ok, %{hold: ref}} = Messages.send(sender, target.id, "Rotated delivery", @via)
-    snapshot = Holds.get(ref)
+
+    snapshot =
+      ToolsHelpers.held_message!(sender.session, target.id, "Rotated delivery", target: target)
+
     Ontic.Runtime.Records.end_row!(target, :finished, DateTime.utc_now())
     replacement = start_chat(s.pm)
 
@@ -55,7 +56,7 @@ defmodule Ontic.Messages.CrossDomainTest do
 
   @tag spec: "ontic.runtime.session.req.agent_message_delivery"
   @tag fake_opts: [extra_profiles: ["resume-remap"]]
-  test "a personal sender waits before an ended chat resumes on a remapped work profile", %{
+  test "a personal sender's message resumes an ended chat on its remapped work profile", %{
     seeded: s,
     log: log
   } do
@@ -76,17 +77,9 @@ defmodule Ontic.Messages.CrossDomainTest do
     assert {:ok, _} = Ontic.Domains.set_profile_domain(:owner, profile, :work)
     sender = seed_caller(s.chief)
 
-    assert {:ok, %{delivery: "waiting for Owner", hold: ref}} =
-             Messages.send(sender, old.id, "Resume after approval", @via)
-
-    assert FakeHarness.starts(log) == []
-    assert is_nil(Ontic.Sessions.live_id(s.pm))
-    assert Holds.get(ref).payload["target_domain"] == "work"
-    assert {:ok, _} = Holds.approve(:owner, ref, scope: :once)
-
-    assert eventually(fn ->
-             received?(log, Ontic.Sessions.live_id(s.pm), "Resume after approval")
-           end)
+    assert {:ok, %{delivery: "resumed"}} = Messages.send(sender, old.id, "Go on", @via)
+    assert eventually(fn -> received?(log, Ontic.Sessions.live_id(s.pm), "Go on") end)
+    assert holds_from(sender.session.id) == []
 
     assert [%{"resume" => "prior"}] = FakeHarness.starts(log)
     assert Repo.get!(Session, Ontic.Sessions.live_id(s.pm)).domain == :work
@@ -94,7 +87,7 @@ defmodule Ontic.Messages.CrossDomainTest do
   end
 
   @tag spec: "ontic.runtime.session.req.agent_message_sender"
-  test "approving a reply to a work session does not disclose the personal sender title", %{
+  test "a reply to a work session does not disclose the personal sender's title", %{
     seeded: s,
     log: log
   } do
@@ -105,11 +98,9 @@ defmodule Ontic.Messages.CrossDomainTest do
 
     chief = start!(s.chief, thread_id: home.id)
     await_event(chief, {:session_started, _})
-    assert {:ok, %{hold: first}} = Messages.send(caller(pm), chief, "!hang", @via)
-    assert {:ok, _} = Holds.approve(:owner, first, scope: :once)
+    assert {:ok, %{to: _}} = Messages.send(caller(pm), chief, "!hang", @via)
     await_event(chief, {:turn_started, _})
-    assert {:ok, %{hold: reply}} = Messages.reply(caller(chief), "Here it is")
-    assert {:ok, _} = Holds.approve(:owner, reply, scope: :once)
+    assert {:ok, %{to: _}} = Messages.reply(caller(chief), "Here it is")
     await_event(pm, {:turn_done, _})
     assert [%{"text" => text}] = prompts(log, pm)
     assert text =~ "[Ontic: Chief of staff, session "
@@ -117,44 +108,21 @@ defmodule Ontic.Messages.CrossDomainTest do
   end
 
   @tag spec: "ontic.runtime.session.req.agent_message_sender"
-  test "holds name the sending thread and both unopened and live target threads", %{
-    seeded: s,
-    log: log
-  } do
-    {:ok, work} = Ontic.Threads.create(s.triage, %{title: "Work notes"}, by: :owner)
-
+  test "the answer to a work session names no personal thread, unopened or live", %{seeded: s} do
     {:ok, home} =
       Ontic.Threads.create_standalone(%{agent: s.chief, title: "Home notes"}, by: :owner)
 
-    sid = start!(s.pm, thread_id: work.id)
-    await_event(sid, {:session_started, _})
-    sender = caller(sid)
+    sender = seed_caller(s.pm)
     assert Context.work?(sender)
     assert Ontic.Threads.domain(home) == :personal
 
-    assert {:ok, %{hold: ref, message: waiting}} =
-             Ontic.Tools.call(sender, "messages_send", %{"to" => home.id, "text" => "First"})
+    for text <- ["First", "Second"] do
+      assert {:ok, answer} =
+               Ontic.Tools.call(sender, "messages_send", %{"to" => home.id, "text" => text})
 
-    assert Holds.cross_domain_question(Holds.get(ref)) == "Work notes wants to message Home notes"
-    assert waiting =~ "Work notes to Chief of staff"
-    refute waiting =~ "Home notes"
-    assert {:ok, _} = Holds.deny(:owner, ref, nil)
-
-    assert eventually(fn ->
-             received?(
-               log,
-               sid,
-               "Owner denied your message to Chief of staff (hold #{ref}), so it was not delivered."
-             )
-           end)
-
-    id = start!(s.chief, thread_id: home.id)
-    await_event(id, {:session_started, _})
-    assert {:ok, %{hold: ref, message: waiting}} = Messages.send(sender, id, "Second", @via)
-    assert Holds.cross_domain_question(Holds.get(ref)) == "Work notes wants to message Home notes"
-    refute waiting =~ "Home notes"
-    assert {:ok, _} = Holds.approve(:owner, ref, scope: :session)
-    assert {:ok, %{to: %{agent: "Chief of staff"}}} = Messages.send(sender, id, "Third", @via)
+      assert answer.to.agent == "Chief of staff"
+      refute inspect(answer) =~ "Home notes"
+    end
   end
 
   @tag spec: "ontic.runtime.session.req.agent_message_sender"
@@ -174,8 +142,14 @@ defmodule Ontic.Messages.CrossDomainTest do
     sender =
       ToolsHelpers.session!(s.pm, thread_id: work.id, pointer: pointer, harness_session_id: hsid)
 
-    assert {:ok, %{hold: ref}} = Messages.send(caller(sender.id), home.id, "First", @via)
-    hold = Holds.get(ref)
+    hold =
+      ToolsHelpers.held_message!(sender, home.id, "First",
+        sender: "Work notes",
+        name: "Chief of staff",
+        owner_name: home.title
+      )
+
+    ref = hold.ref
     assert hold.payload["target"] == "Chief of staff"
     assert hold.payload["owner_target"] == home.title
     assert Holds.cross_domain_question(hold) =~ home.title
@@ -215,19 +189,17 @@ defmodule Ontic.Messages.CrossDomainTest do
   end
 
   @tag spec: "ontic.domains.req.cross_domain_notice"
-  test "a cross-domain message waits for the owner without waking target, and Deny notifies sender",
+  test "a message an older build held stays with the owner, and Deny notifies the sender",
        %{seeded: s, log: log} do
     ended = ToolsHelpers.session!(s.pm, status: :ended, end_reason: :idle, turn: 0)
     sender = start_chat(s.chief)
 
-    assert {:ok, %{delivery: "waiting for Owner", hold: ref, message: message}} =
-             Messages.send(caller(sender), ended.id, "Check the queue.", @via)
+    hold =
+      ToolsHelpers.held_message!(Repo.get!(Session, sender), ended.id, "Check the queue.",
+        name: "Triage PM"
+      )
 
-    assert message =~
-             "Cross-domain message from Chief of staff to Triage PM is waiting for Owner's sign-off."
-
-    assert %Hold{kind: :cross_domain, status: :pending, target: "Chief of staff to Triage PM"} =
-             hold = Holds.get(ref)
+    ref = hold.ref
 
     assert [%{summary: "Chief of staff wants to message Triage PM", offers: offers}] =
              Pending.open_for(:hold, "hold_id", hold.id)
@@ -253,77 +225,22 @@ defmodule Ontic.Messages.CrossDomainTest do
 
   @tag spec: "ontic.domains.req.cross_domain_notice"
   @tag spec: "ontic.runtime.session.req.cross_domain_allowance"
-  test "Allow once delivers now and the next message asks again; Allow for this session silences the rest",
+  test "a message into the other domain goes at once, both ways, and leaves a line in the ledger",
        %{seeded: s, log: log} do
-    receiver = start_chat(s.pm)
-    sender = seed_caller(s.chief)
-    send = &Messages.send(sender, receiver, &1, @via)
+    pm = start_chat(s.pm)
+    chief = start_chat(s.chief)
 
-    assert {:ok, %{hold: first}} = send.("One")
-    assert peer_rows(receiver) == 0
-    assert prompts(log, receiver) == []
+    for {from, to} <- [{chief, pm}, {pm, chief}] do
+      assert {:ok, %{message_id: "msg-" <> _, to: %{session: ^to}}} =
+               Messages.send(caller(from), to, "To #{to}", @via)
 
-    assert {:ok, %Hold{status: :approved, result: "Allowed once."}} =
-             Holds.approve(:owner, first, scope: :once)
+      assert eventually(fn -> received?(log, to, "To #{to}") end)
+      assert holds_from(from) == []
 
-    assert eventually(fn -> received?(log, receiver, "One") end)
-    assert peer_rows(receiver) == 1
-    refute Rows.cross_domain_allowed?(sender.session.id, :work)
-
-    assert {:ok, %{delivery: "waiting for Owner", hold: second}} = send.("Two")
-    assert second != first
-
-    assert {:ok, %Hold{status: :approved, result: "Allowed for this session."}} =
-             Holds.approve(:owner, second, scope: :session)
-
-    assert eventually(fn -> received?(log, receiver, "Two") end)
-    assert Rows.cross_domain_allowed?(sender.session.id, :work)
-
-    assert {:ok, %{message_id: "msg-" <> _, to: %{session: ^receiver}}} = send.("Three")
-    assert eventually(fn -> received?(log, receiver, "Three") end)
-    assert length(holds_from(sender.session.id)) == 2
-
-    refute Rows.cross_domain_allowed?(sender.session.id, :personal)
-    :ok = Rows.close(sender.session.id)
-    refute Rows.cross_domain_allowed?(sender.session.id, :work)
-  end
-
-  @tag spec: "ontic.domains.req.cross_domain_notice"
-  test "shared work-profile sessions exchange messages without per-message digest walls, while cross-domain honors autonomy.cross_domain",
-       %{seeded: s} do
-    %{agent: agent} = env_pm!()
-
-    receiver = start!(agent, profile: "work")
-    await_event(receiver, {:session_started, _})
-    work = seed_caller(s.pm)
-
-    assert {:ok, %{to: %{session: ^receiver}}} = Messages.send(work, receiver, "Work peer", @via)
-    assert peer_rows(receiver) == 1
-
-    # Actual cross-domain (personal -> work) holds without autonomy.cross_domain
-    personal = seed_caller(s.chief)
-    assert {:ok, %{hold: ref}} = Messages.send(personal, receiver, "Cross domain", @via)
-    assert {:ok, _} = Holds.approve(:owner, ref, scope: :session)
-    assert peer_rows(receiver) == 2
-
-    # Granting cross_domain autonomy delivers directly with no hold
-    {:ok, %{agent: fresh_chief}} =
-      Ontic.Agents.create(:owner, %{
-        name: "Cross Chief #{System.unique_integer([:positive])}",
-        slug: "cross-chief-#{System.unique_integer([:positive])}",
-        kind: :chat,
-        harness: :claude,
-        model: "claude-sonnet-4-6",
-        profile: "personal",
-        permission: :ask,
-        autonomy: %{"cross_domain" => true}
-      })
-
-    fresh_personal = seed_caller(fresh_chief)
-
-    assert {:ok, %{to: %{session: ^receiver}}} =
-             Messages.send(fresh_personal, receiver, "Autonomous cross", @via)
-
-    assert peer_rows(receiver) == 3
+      assert Repo.exists?(
+               from c in Ontic.Ledger.Change,
+                 where: c.session_id == ^from and like(c.reason, "Cross-domain messages.send%")
+             )
+    end
   end
 end

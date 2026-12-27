@@ -242,7 +242,11 @@ defmodule Ontic.ThreadGroups.Open do
       permission: permission(from)
     }
 
-    case Threads.create(project, attrs, by: :agent, account: args["account"]) do
+    case Threads.create(project, attrs,
+           by: :agent,
+           session: from[:session],
+           account: args["account"]
+         ) do
       {:ok, thread} ->
         {:ok, thread}
 

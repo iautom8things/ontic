@@ -193,23 +193,23 @@ defmodule Ontic.Tools.ThreadOpenTest do
     assert {:ok, _} = open(work, args(extra))
     assert_received {:peer_request, %{body: %{"idempotency_key" => ^idem}}}
 
-    # Work caller cannot open in a personal project on peer; personal caller holds on work project.
+    # A project of the other domain on the peer is a caution, either way.
     serve(conflict("personal"))
     assert {:error, refusal} = open(work, args(%{"instance" => "annex", "project" => "garden"}))
 
-    assert refusal ==
-             "garden on annex is a personal project, which a work thread cannot open threads in."
+    assert refusal =~ "garden on annex is a personal project, so this crosses"
 
     assert_received {:peer_request, %{key: ["Bearer work-key"]}}
 
     mine = ctx(s.pm, "personal")
     serve(conflict("work"))
 
-    assert {:ok, %{delivery: "waiting for Owner", hold: ref}} =
+    assert {:error, "support-triage on annex is a work project" <> _} =
              open(mine, args(%{"instance" => "annex", "project" => "support-triage"}))
 
     assert_received {:peer_request, %{key: ["Bearer personal-key"]}}
-    assert %Hold{kind: :cross_domain} = Repo.get_by!(Hold, ref: ref)
+    refute_received {:peer_request, _}
+    refute Repo.exists?(Hold)
 
     # Remote conversations.read enforces peer domain keys.
     peers!(["work"])
@@ -337,7 +337,8 @@ defmodule Ontic.Tools.ThreadOpenTest do
   end
 
   @tag spec: "ontic.tools.thread_open"
-  test "a thread on a work login opens threads in its own personal project and in no other" do
+  @tag spec: "ontic.domains.req.crossing_caution"
+  test "a thread on a work login opens threads in its own personal project, and in another after a yes" do
     caller = shared_caller()
     own = Repo.get!(Projects.Project, caller.session.project_id)
     assert own.domain == :personal
@@ -348,9 +349,35 @@ defmodule Ontic.Tools.ThreadOpenTest do
     {:ok, other} =
       Projects.create(:owner, %{name: "Other #{u}", slug: "other-#{u}", domain: :personal})
 
+    {:ok, _} = Projects.update(:owner, other, %{lead_agent_id: caller.agent.id})
     assert {:ok, %{thread: _}} = open(caller, args(%{"project" => own.slug}))
-    assert {:error, refusal} = open(caller, args(%{"project" => other.slug}))
-    assert refusal =~ "personal project"
+    crossing = args(%{"project" => other.slug})
+    agreed = Map.put(crossing, "owner_agreed", true)
+
+    say = fn by, n ->
+      Inbox.put(caller.session.id, %{
+        message_id: "say-#{n}",
+        by: by,
+        text: "Yes.",
+        from: %{session_id: caller.session.id, via: "messages.send"}
+      })
+    end
+
+    # Not before the caution, not on its own word, and not on another agent's.
+    {:ok, _} = say.(:owner, 1)
+    assert {:error, caution} = open(caller, agreed)
+    assert caution =~ "Other #{u} is a personal project" or caution =~ "is a personal project"
+    assert caution =~ "Nothing started. Ask Owner in this chat."
+    {:ok, _} = say.(:peer, 2)
+    assert {:error, _} = open(caller, agreed)
+
+    {:ok, _} = say.(:owner, 3)
+    assert {:error, _} = open(caller, crossing)
+    assert {:ok, %{thread: %{project: _}}} = open(caller, agreed)
+
+    # The yes counts for the thread, also in its next session.
+    next = Ontic.ToolsHelpers.session!(caller.agent, %{profile: "work", domain: :work})
+    assert {:ok, _} = open(Ontic.ToolsHelpers.ctx(next), crossing)
     assert Repo.aggregate(Hold, :count) == 0
   end
 
