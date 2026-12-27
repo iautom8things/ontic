@@ -103,6 +103,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :inspector_tab, :string, default: nil
   attr :guard, :map, default: nil
   attr :autonomy_pill, :map, default: nil
+  attr :home, :boolean, default: false, doc: "Home, whose phone header ends with Search"
 
   def thread_header(assigns) do
     assigns =
@@ -114,8 +115,9 @@ defmodule OnticWeb.ThreadComponents do
     ~H"""
     <%!-- On the phone one opaque 52 px row that never changes height: Back,
          the mark, the name over its presence word, then Activity, Ledger and
-         More. The guard line and the autonomy pill live in Inspector Context
-         there (docs/design/STYLE.md, Phone shell). --%>
+         More, and on Home Search at the end, as every page's bar has it. The
+         guard line and the autonomy pill live in Inspector Context there
+         (docs/design/STYLE.md, Phone shell). --%>
     <header
       id="thread-header"
       class="flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-2 py-2 backdrop-blur-lg desk:gap-2 desk:px-4 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
@@ -396,6 +398,7 @@ defmodule OnticWeb.ThreadComponents do
         aria-controls="thread-more"
         phx-click={open_sheet("thread-more")}
       />
+      <ShellComponents.search_button :if={@home} id="page-search" />
     </header>
     """
   end
@@ -440,6 +443,8 @@ defmodule OnticWeb.ThreadComponents do
     doc:
       "the page's path when the thread runs on another machine, whose header holds some of these"
 
+  attr :home, :boolean, default: false, doc: "Home, whose header has Search"
+
   def thread_more(assigns) do
     assigns = assign(assigns, :pre, if(assigns.linked, do: "more-", else: ""))
 
@@ -457,6 +462,7 @@ defmodule OnticWeb.ThreadComponents do
     >
       <div class="grid gap-1">
         <.button
+          :if={!@home}
           id="thread-more-search"
           intent={:tertiary}
           class="w-full justify-start! gap-2 desk:hidden"

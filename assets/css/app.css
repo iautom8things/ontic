@@ -3087,7 +3087,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 
 /* Search arrives through a portal, sometimes after the usage reading. */
 @media (width < 47.5625rem) {
-  #thread-header > :is(#usage-rings, #inspector-toggle, #ledger-attention, #thread-more-toggle) {
+  #thread-header > :is(#usage-rings, #inspector-toggle, #ledger-attention, #thread-more-toggle, #page-search) {
     order: 1;
   }
 
