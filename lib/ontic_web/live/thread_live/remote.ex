@@ -63,7 +63,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       tuck_kind: 1,
       turn_index: 1,
       thread_rail: 1,
-      archived_line: 1
+      archived_line: 1,
+      decision_receipt: 1,
+      memory_receipt: 1
     ]
 
   import OnticWeb.ObjectComponents, only: [home_object: 1]
@@ -79,7 +81,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.{DomainFocus, FactComponents, Nav, QuickAct, ThreadComponents}
   alias OnticWeb.ThreadLive
   alias OnticWeb.Live.Shell
+  alias OnticWeb.Components.SideChatComponents
   alias OnticWeb.ThreadLive.{Act, Entries, Kept, RemoteActivity, RemoteUsage, Thread, TurnEnd}
+  alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
 
   @limit 50
   @limit_max 200
@@ -255,7 +259,11 @@ defmodule OnticWeb.ThreadLive.Remote do
       "may_lead" => OnticWeb.ThreadComponents.may_lead?(thread),
       "project" =>
         thread.project &&
-          %{"name" => thread.project.name, "domain" => to_string(thread.project.domain)},
+          %{
+            "name" => thread.project.name,
+            "slug" => thread.project.slug,
+            "domain" => to_string(thread.project.domain)
+          },
       "fits" => OnticWeb.NewThread.fits?(thread),
       "record" => Act.json(thread.record)
     }
@@ -506,6 +514,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       turn_at: nil,
       # The object of a turn that ended early, with its Retry list.
       ended: nil,
+      # The drawer of a `/btw` side chat there, the last saved decision and sentence.
+      side: nil,
+      decision: nil,
+      memory: nil,
       error: nil
     }
 
@@ -804,6 +816,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{instance: instance, slug: slug} = socket.assigns.remote
     # Only that machine's own answer says whether a turn still waits for Retry.
     {ended, page} = Map.pop(page, "ended")
+    {side, page} = Map.pop(page, "side")
     page = Store.put_page(instance, slug, page)
     entries = page |> Map.get("entries", []) |> decode_entries(socket)
     {lined, first, last} = with_days(entries)
@@ -820,6 +833,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       attempt: 0,
       error: nil
     )
+    |> put(side: side && SideChatLive.from_json(side))
+    |> put_slash()
     |> put_title()
     |> put_limits()
     |> refresh_worker()
@@ -850,6 +865,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp on_event({"thread", data}, socket) do
     socket
     |> put(thread: thread(data, socket.assigns.remote.thread))
+    |> put_slash()
     |> put_title()
     |> put_limits()
     |> refresh_worker()
@@ -862,9 +878,18 @@ defmodule OnticWeb.ThreadLive.Remote do
     put_ended(socket, data)
   end
 
+  # Another page may have asked: only the one whose drawer is open follows.
+  defp on_event({"side", _view}, %{assigns: %{remote: %{side: nil}}} = socket), do: socket
+
+  defp on_event({"side", view}, socket), do: put(socket, side: SideChatLive.from_json(view))
+
   defp on_event({"usage", limits}, socket), do: socket |> put(limits: limits) |> put_limits()
 
   defp on_event(_event, socket), do: socket
+
+  # Ontic's own commands. That machine's agent has more, which it takes as typed.
+  defp put_slash(%{assigns: %{remote: %{thread: thread}}} = socket),
+    do: ThreadLive.push_slash(socket, ThreadLive.slash_options([], thread.project))
 
   defp put_ended(socket, %{"id" => "ended-" <> id} = json) do
     ended = %{
@@ -1040,8 +1065,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp thread(_json, was), do: was
 
-  defp project(%{"name" => name, "domain" => domain}) when is_binary(name),
-    do: %{name: name, domain: atom(domain, [:work, :personal])}
+  defp project(%{"name" => name, "domain" => domain} = json) when is_binary(name),
+    do: %{name: name, slug: json["slug"], domain: atom(domain, [:work, :personal])}
 
   defp project(_json), do: nil
 
@@ -1180,6 +1205,51 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   ## Sending
+
+  @doc """
+  Runs `/btw`, `/decide` or `/remember` on the thread's machine, as its own page does
+  (ontic.web.threads.req.linked_commands), or `:none` for a message to the agent. The field
+  clears once that machine took it.
+  """
+  @spec command(Phoenix.LiveView.Socket.t(), String.t(), String.t(), boolean()) ::
+          Phoenix.LiveView.Socket.t() | :none
+  def command(%{assigns: %{remote: remote}} = socket, typed, mid, files?) do
+    body = &%{"text" => &1, "message_id" => mid}
+
+    cond do
+      choice = ThreadLive.decision(typed) ->
+        save(socket, "decide", body.(choice), mid, files? && "a decision")
+
+      said = ThreadLive.sentence(typed) ->
+        save(socket, "remember", body.(said), mid, files? && "a sentence")
+
+      question = Ontic.Commands.side_chat(typed) ->
+        if remote.offline,
+          do: put(socket, error: offline_line(remote.instance)),
+          else: socket |> put(error: nil) |> ask_beside(question, mid)
+
+      true ->
+        :none
+    end
+  end
+
+  defp save(%{assigns: %{remote: %{offline: true} = remote}} = socket, _name, _body, _mid, _what),
+    do: put(socket, error: offline_line(remote.instance))
+
+  defp save(socket, _name, _body, _mid, "" <> what),
+    do: put(socket, error: "Remove attachments before saving #{what}.")
+
+  defp save(socket, name, body, mid, _no_files),
+    do: socket |> put(error: nil) |> act(name, body, mid)
+
+  # The drawer opens at once, so no word of the answer is lost before the act returns.
+  defp ask_beside(socket, question, mid) do
+    side = socket.assigns.remote.side || %{status: :starting, turns: [], error: nil, asked: true}
+
+    socket
+    |> put(side: side)
+    |> act("side_ask", %{"question" => question}, mid)
+  end
 
   @doc "Where this machine keeps what is attached to a message for that thread until it is sent."
   @spec file_scope(map()) :: {atom(), String.t()}
@@ -1393,6 +1463,25 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("thread_lead", _params, socket), do: {:noreply, action(socket, :lead, %{})}
 
+  def handle_event("side:ask", %{"question" => question}, socket) when is_binary(question) do
+    question = String.trim(question)
+    {:noreply, if(question == "", do: socket, else: ask_beside(socket, question, :drawer))}
+  end
+
+  def handle_event("side:close", _params, socket),
+    do: {:noreply, socket |> put(side: nil) |> act("side_close")}
+
+  # The page of a linked project lists no decisions.
+  def handle_event("decision-effects", _params, socket) do
+    %{thread: %{project: project}, instance: instance} = socket.assigns.remote
+    text = "Its effects show in #{project.name} on #{instance}. Open the project there."
+    {:noreply, put_flash(socket, :info, text)}
+  end
+
+  def handle_event("undo-" <> saved, %{"change" => change}, socket)
+      when saved in ["decision", "memory"],
+      do: {:noreply, act(socket, "undo_saved", %{"change" => change}, saved)}
+
   def handle_event("send_now", %{"message_id" => mid}, socket),
     do: {:noreply, act(socket, "send_now", %{"message_id" => mid})}
 
@@ -1489,20 +1578,19 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # Runs one of the thread's acts on its machine (OnticWeb.ThreadLive.Act).
-  defp act(socket, name, body \\ %{})
+  # `tag` comes back with the answer, such as the message id a command came under.
+  defp act(socket, name, body \\ %{}, tag \\ nil)
 
-  defp act(%{assigns: %{remote: %{offline: true} = remote}} = socket, _name, _body),
+  defp act(%{assigns: %{remote: %{offline: true} = remote}} = socket, _name, _body, _tag),
     do: put_flash(socket, :error, offline_line(remote.instance))
 
-  defp act(
-         %{assigns: %{remote: %{instance: instance, slug: slug, key: key}}} = socket,
-         name,
-         body
-       ),
-       do:
-         start_async(socket, {:remote, :act, {key, name}}, fn ->
-           Fleet.thread_act(instance, slug, name, body)
-         end)
+  defp act(socket, name, body, tag) do
+    %{instance: instance, slug: slug, key: key} = socket.assigns.remote
+
+    start_async(socket, {:remote, :act, {key, name, tag}}, fn ->
+      Fleet.thread_act(instance, slug, name, body)
+    end)
+  end
 
   @doc "Handles the answer of a call the remote thread's page made."
   @spec handle_async(term(), term(), Phoenix.LiveView.Socket.t()) ::
@@ -1617,31 +1705,72 @@ defmodule OnticWeb.ThreadLive.Remote do
      )}
   end
 
-  def handle_async({:remote, :act, {key, _name}}, _result, socket)
+  def handle_async({:remote, :act, {key, _name, _tag}}, _result, socket)
       when socket.assigns.remote == nil or socket.assigns.remote.key != key,
       do: {:noreply, socket}
 
-  def handle_async({:remote, :act, {key, "take_back"}}, {:ok, {:ok, answer}}, socket) do
+  def handle_async({:remote, :act, {key, "take_back", _}}, {:ok, {:ok, answer}}, socket) do
     %{"message_id" => mid, "text" => text} = answer
     restore = %{thread: "peer:" <> key, text: text}
     {:noreply, socket |> unsay(mid) |> push_event("composer:restore", restore)}
   end
 
-  def handle_async({:remote, :act, {_key, "retry_list"}}, {:ok, {:ok, answer}}, socket) do
+  def handle_async({:remote, :act, {_key, "retry_list", _}}, {:ok, {:ok, answer}}, socket) do
     retry = %{allowed: retry_rows(answer["allowed"]), refused: retry_rows(answer["refused"])}
     pick = Enum.find_value(retry.allowed, &"#{&1.harness}:#{&1.profile}")
     {:noreply, change_ended(socket, %{retry: retry, pick: pick})}
   end
 
-  def handle_async({:remote, :act, {_key, "retry"}}, {:ok, {:ok, answer}}, socket),
+  def handle_async({:remote, :act, {_key, "retry", _}}, {:ok, {:ok, answer}}, socket),
     do:
       {:noreply,
        put_flash(socket, :info, "Running the interrupted turn again on #{answer["on"]}.")}
 
-  def handle_async({:remote, :act, {_key, "send_now"}}, {:ok, {:ok, _sent}}, socket),
+  def handle_async({:remote, :act, {_key, "decide", mid}}, {:ok, {:ok, saved}}, socket),
+    do:
+      {:noreply,
+       socket |> put(decision: saved) |> push_event("composer:sent", %{message_id: mid})}
+
+  def handle_async({:remote, :act, {_key, "remember", mid}}, {:ok, {:ok, kept}}, socket),
+    do: {:noreply, socket |> put(memory: kept) |> push_event("composer:sent", %{message_id: mid})}
+
+  def handle_async({:remote, :act, {_key, "undo_saved", saved}}, {:ok, {:ok, _undone}}, socket),
+    do:
+      {:noreply,
+       if(saved == "memory", do: put(socket, memory: nil), else: put(socket, decision: nil))}
+
+  def handle_async({:remote, :act, {_key, "side_ask", tag}}, {:ok, {:ok, view}}, socket) do
+    # The stream may have said more already.
+    socket =
+      if socket.assigns.remote.side[:asked],
+        do: put(socket, side: SideChatLive.from_json(view)),
+        else: socket
+
+    {:noreply,
+     if(tag == :drawer,
+       do: push_event(socket, "side:asked", %{}),
+       else: push_event(socket, "composer:sent", %{message_id: tag})
+     )}
+  end
+
+  def handle_async({:remote, :act, {_key, "side_close", _}}, {:ok, {:ok, _closed}}, socket),
     do: {:noreply, socket}
 
-  def handle_async({:remote, :act, {_key, name}}, {:ok, {:ok, %{"record" => json}}}, socket) do
+  # A refused command says why above the field, where the words still stand.
+  def handle_async({:remote, :act, {_key, name, tag}}, result, socket)
+      when name in ["decide", "remember", "side_ask"] and is_binary(tag) do
+    %{instance: instance, side: side} = socket.assigns.remote
+
+    {:noreply,
+     socket
+     |> put(error: act_refused(result, instance), side: if(!side[:asked], do: side))
+     |> push_event("composer:refused", %{message_id: tag})}
+  end
+
+  def handle_async({:remote, :act, {_key, "send_now", _}}, {:ok, {:ok, _sent}}, socket),
+    do: {:noreply, socket}
+
+  def handle_async({:remote, :act, {_key, name, _}}, {:ok, {:ok, %{"record" => json}}}, socket) do
     %{thread: was, instance: instance, slug: slug} = socket.assigns.remote
     named = json["title"] && Nav.remote_name(json["title"], slug)
     thread = page_fields(%{was | name: named || was.name}, slug, json)
@@ -1840,6 +1969,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         />
         <.thread_sheets thread={@remote.thread} />
         <.turn_index />
+        <SideChatComponents.side_chat_drawer :if={@remote.side} view={@remote.side} />
       </:overlays>
       <div
         id="thread"
@@ -1949,6 +2079,17 @@ defmodule OnticWeb.ThreadLive.Remote do
                 </div>
               </div>
               <div id="thread-pending" phx-update="ignore"></div>
+              <.decision_receipt
+                :if={@remote.decision}
+                value={@remote.decision["value"]}
+                change={@remote.decision["change"]}
+              />
+              <.memory_receipt
+                :if={@remote.memory}
+                words={@remote.memory["words"]}
+                value={@remote.memory["value"]}
+                change={@remote.memory["change"]}
+              />
               <div :if={@holds != []} id="remote-holds" class="grid gap-3 pt-(--o-gap-block)">
                 <.home_object
                   :for={row <- @holds}
@@ -1994,6 +2135,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               harness={@remote.thread.runs[:harness]}
               quote_author={@remote.thread.name}
               quote_mark={@remote.thread.mark}
+              slash
             >
               <:question>
                 <QuickAct.question_line

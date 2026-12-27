@@ -9,14 +9,19 @@ defmodule OnticWeb.ThreadLive.Act do
   does not know answers `:unknown`, which a newer machine reads as an older Ontic.
   """
 
-  alias Ontic.{Domains, Runtime, Threads}
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Agents, Domains, Ontology, Repo, Runtime, Threads}
+  alias Ontic.Ledger.Change
   alias Ontic.Runtime.Inbox
   alias Ontic.Threads.Thread, as: Record
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Live.Shell
+  alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.Thread
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
+  @no_decision "Decision not saved. Use a new topic in a project or change it in Decisions."
   @not_queued "That message is no longer queued."
 
   @typedoc "The thread's record for an act that changes it, else what the act answers."
@@ -82,6 +87,56 @@ defmodule OnticWeb.ThreadLive.Act do
     end
   end
 
+  # `/decide` on a linked machine's page (ontic.web.threads.req.linked_commands).
+  def run(thread, "decide", %{"text" => text, "message_id" => mid}, domains)
+      when is_binary(text) and is_binary(mid) do
+    evidence = %{
+      "thread" => thread.slug,
+      "message" => mid,
+      "session" => live(thread),
+      "turn" => nil,
+      "via" => "command"
+    }
+
+    if thread.project && offered?(thread, thread.project.domain, domains) do
+      with {:ok, receipt} <- decide(thread, text, evidence),
+           do: {:ok, %{"value" => receipt.fact.value, "change" => receipt.change_id}}
+    else
+      {:error, @no_decision}
+    end
+  end
+
+  def run(thread, "remember", %{"text" => said, "message_id" => mid}, domains)
+      when is_binary(said) and is_binary(mid) do
+    domain = memory_domain(thread)
+
+    if offered?(thread, domain, domains),
+      do: remember(thread, said, %{"message" => mid, "session" => live(thread)}),
+      else: {:error, "Not saved. This project does not take changes from here."}
+  end
+
+  def run(thread, "undo_saved", %{"change" => change}, _domains) do
+    with true <- saved_here?(change, thread.project),
+         {:ok, _change} <- Ontology.undo(:owner, change) do
+      {:ok, %{"outcome" => "undone"}}
+    else
+      _other -> {:error, "Not undone. It changed since. Look in Memory."}
+    end
+  end
+
+  # `/btw`: the page's own stream then follows the side chat (OperatorController).
+  def run(thread, "side_ask", %{"question" => question}, _domains) when is_binary(question) do
+    with {:ok, view} <- SideChatLive.start(thread, question, self()) do
+      broadcast(thread, :side_chat)
+      {:ok, SideChatLive.json(view)}
+    end
+  end
+
+  def run(thread, "side_close", _params, _domains) do
+    if beside = SideChatLive.beside(thread), do: Ontic.Runtime.SideChat.close(beside.id)
+    {:ok, %{"outcome" => "closed"}}
+  end
+
   def run(%Thread{record: %Record{id: id}}, name, params, _domains) do
     # The page may hold an older copy than the one another page saved.
     case Threads.get(id) do
@@ -92,6 +147,83 @@ defmodule OnticWeb.ThreadLive.Act do
 
   def run(%Thread{record: nil}, name, _params, _domains) do
     if name in @record_acts, do: {:error, "This thread cannot do that."}, else: :unknown
+  end
+
+  @doc "Saves `text` as a decision of the thread's project, with where it was said."
+  @spec decide(Thread.t(), String.t(), map()) :: {:ok, map()} | {:error, String.t()}
+  def decide(%Thread{project: %{} = project}, text, evidence) do
+    title = text |> String.split(": ", parts: 2) |> hd() |> String.slice(0, 100)
+
+    with {:error, _reason} <- Ontology.capture_agreement(:owner, project, title, text, evidence),
+         do: {:error, @no_decision}
+  end
+
+  def decide(_thread, _text, _evidence), do: {:error, @no_decision}
+
+  @doc """
+  Keeps the person's own sentence, for the thread's project or for all of them
+  (ontic.web.threads.req.remember). Answers its receipt, with no change to undo when the
+  sentence was known already.
+  """
+  @spec remember(Thread.t() | nil, String.t(), map()) ::
+          {:ok, %{words: String.t(), value: String.t(), change: String.t() | nil}}
+          | {:error, String.t()}
+  def remember(thread, said, source) do
+    {type, text} = Ontic.Memory.parse(said)
+    locator = Map.reject(Map.put(source, "thread", thread && thread.slug), &is_nil(elem(&1, 1)))
+
+    attrs = %{
+      text: text,
+      type: type,
+      project: thread && thread.project,
+      domain: memory_domain(thread),
+      sources: [%{kind: :manual, title: "Said in chat", excerpt: text, locator: locator}]
+    }
+
+    case Ontic.Memory.remember(:owner, attrs) do
+      {:ok, %{fact: fact} = kept} ->
+        known = if kept.outcome == :merged, do: "Known already", else: "Remembered"
+        words = "#{known} as a #{Ontic.Memory.type(fact)}"
+        {:ok, %{words: words, value: fact.value, change: kept[:change_id]}}
+
+      {:error, text} when is_binary(text) ->
+        {:error, text}
+
+      {:error, :invalid_agreement} ->
+        {:error, "Not saved. The sentence looks like it holds a secret."}
+
+      {:error, _reason} ->
+        {:error, "Not saved. Try again."}
+    end
+  end
+
+  defp memory_domain(%{project: %{domain: domain}}), do: domain
+  defp memory_domain(%{record: %{} = record}), do: Threads.domain(record)
+
+  defp memory_domain(%{agent: agent}) do
+    version = Agents.current_version(agent)
+    Domains.domain_of({version.harness, version.profile})
+  end
+
+  defp memory_domain(_none), do: :personal
+
+  # Undo from a linked machine takes back what was saved for this thread's project, and in
+  # a thread without one only what is for no project. Nothing else that was ever changed.
+  defp saved_here?(change, project) do
+    rows = from r in "change_rows", where: r.table_name == "facts"
+
+    rows =
+      if project,
+        do: from(r in rows, where: r.project_id == type(^project.id, Ecto.UUID)),
+        else: from(r in rows, where: is_nil(r.project_id))
+
+    with {:ok, id} <- Ecto.UUID.cast(change),
+         %{actor_kind: :owner, reason: reason} <- Repo.get(Change, id),
+         true <- String.starts_with?(reason, ["Recorded a project decision", "Remembered: "]) do
+      Repo.exists?(from r in rows, where: r.change_id == type(^id, Ecto.UUID))
+    else
+      _none -> false
+    end
   end
 
   @doc "The newest session of `thread` when it ended early, as its page draws it, or nil."
