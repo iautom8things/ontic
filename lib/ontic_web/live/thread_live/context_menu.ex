@@ -186,10 +186,6 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   defp title(%OnticWeb.ThreadLive.Thread{} = thread), do: OnticWeb.ThreadLive.Thread.title(thread)
   defp title(thread), do: thread.name
 
-  @doc "An entity's Copy link: the page's full URL."
-  @spec entity_url(map()) :: String.t()
-  def entity_url(%{href: href}), do: OnticWeb.Endpoint.url() <> href
-
   # A reply on a thread with no live session names the thread's newest.
   defp newest_session(%{kind: :chat, agent: %Ontic.Agents.Agent{} = agent} = thread),
     do: Ontic.Sessions.newest_id(agent, OnticWeb.ThreadLive.Thread.thread_id(thread))
@@ -359,7 +355,8 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         :if={@entity}
         id="msg-ctx-entity-link"
         icon="hero-link-mini"
-        copy={entity_url(@entity)}
+        copy={@entity.href}
+        copy_here
         on_pick={JS.push("shell_copied", value: %{what: "link"})}
       >
         Copy link

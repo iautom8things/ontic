@@ -3169,7 +3169,7 @@ defmodule OnticWeb.Rail do
         label: label,
         items: [
           %{label: "Open " <> label, icon: "hero-arrow-right-mini", navigate: path},
-          %{label: "Copy link", icon: "hero-link-mini", copy: abs_url(path)}
+          %{label: "Copy link", icon: "hero-link-mini", copy: path, copy_here: true}
         ]
       }
     end
@@ -3188,7 +3188,7 @@ defmodule OnticWeb.Rail do
           project: project,
           label: project.name,
           handle: project.slug,
-          link: abs_url("/projects/" <> project.slug),
+          link: "/projects/" <> project.slug,
           tickets?: Ontic.Workers.Tickets.project_boards(project) != [],
           backfill: if(Ontic.Handover.handover?(project), do: "handover", else: "backfill")
         }
@@ -3202,7 +3202,7 @@ defmodule OnticWeb.Rail do
 
       peer ->
         path = Remote.thread_path(peer.instance, peer.slug)
-        %{kind: :peer, handle: peer.instance <> "/" <> peer.slug, link: abs_url(path)}
+        %{kind: :peer, handle: peer.instance <> "/" <> peer.slug, link: path}
     end
   end
 
@@ -3227,7 +3227,7 @@ defmodule OnticWeb.Rail do
           stuck?: row[:presence] == :stuck,
           label: row[:label] || slug,
           handle: slug,
-          link: abs_url("/chat/" <> slug),
+          link: "/chat/" <> slug,
           target: {:worker, slug},
           group: ThreadGroups.group_of({:worker, slug})
         })
@@ -3255,7 +3255,7 @@ defmodule OnticWeb.Rail do
       thread_id: record.id,
       label: Ontic.Threads.label(record, agent.name),
       handle: record.id,
-      link: abs_url("/chat/" <> record.id),
+      link: "/chat/" <> record.id,
       live: Ontic.Sessions.live_id(agent, record.id),
       target: target,
       group: ThreadGroups.group_of(target),
@@ -3275,7 +3275,7 @@ defmodule OnticWeb.Rail do
       thread_id: nil,
       label: agent.name,
       handle: agent.slug,
-      link: abs_url(if(chief?, do: "/", else: "/chat/" <> agent.slug)),
+      link: if(chief?, do: "/", else: "/chat/" <> agent.slug),
       live: Ontic.Sessions.live_id(agent),
       target: target,
       group: target && ThreadGroups.group_of(target),
@@ -3298,8 +3298,6 @@ defmodule OnticWeb.Rail do
 
     Enum.find(nested ++ (assigns.settled || []), &(&1.slug == slug))
   end
-
-  defp abs_url(path), do: OnticWeb.Endpoint.url() <> path
 
   defp ctx_pick("page", %{"page" => page}, ctx, socket) when page in ~w(main project group) do
     page = String.to_existing_atom(page)
@@ -3584,6 +3582,7 @@ defmodule OnticWeb.Rail do
         id="rail-ctx-copy-link"
         icon="hero-link-mini"
         copy={@ctx.link}
+        copy_here
         on_pick={JS.push("shell_copied", value: %{what: "link"})}
       >
         Copy link

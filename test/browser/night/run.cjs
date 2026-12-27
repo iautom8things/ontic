@@ -536,6 +536,25 @@ const checks = [
     await page.goto(text)
     await until(() => inView("Check batch 36."), "It does not open at the message")
   }},
+  // Through the cable's port, which the server does not know.
+  {name: "Copy link in the sidebar and in search gives the browser's address", cuttable: true, async run({page, go, threads, palette, rows}) {
+    await go("/")
+    const here = new URL(page.url()).origin
+    const title = "Fix duplicate invoice emails"
+    const copy = async row => {
+      await page.evaluate(() => navigator.clipboard.writeText(""))
+      await row.click({button: "right"})
+      await page.getByText("Copy link", {exact: true}).filter({visible: true}).first().click()
+      return until(() => page.evaluate(() => navigator.clipboard.readText()), "Nothing was copied")
+    }
+    const row = threads.filter({hasText: title}).first()
+    const link = here + await row.getAttribute("href")
+    const rail = await copy(row)
+    must(rail === link, "The sidebar gave " + rail + ", not " + link)
+    await palette(title)
+    const found = await copy(rows.filter({hasText: title}).first())
+    must(found === link, "Search gave " + found + ", not " + link)
+  }},
   {name: "annotate is ready in 5 s and offers this thread", async run({page, open, key}) {
     await open("Fix duplicate invoice emails")
     await key("ControlOrMeta+Shift+s")
