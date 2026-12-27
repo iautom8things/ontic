@@ -129,8 +129,16 @@ defmodule Ontic.HouseTest do
       session!(thread, [opener] ++ List.duplicate(filler, 9))
       mine = thread!(%{title: "Mine", title_source: :manual})
       blank = thread!()
+      woken = thread!()
+
+      session!(woken, [
+        "[Ontic: Watch · harbor, sent on watch. Not from the owner.]\n\nThe tide gauge went quiet.",
+        "Look at the tide gauge"
+      ])
 
       :ok = Threads.Names.run()
+
+      assert Repo.reload!(woken).title == "Look at the tide gauge"
 
       assert %{title: "Move the harbor lights.", title_source: :first_message} =
                Repo.reload!(thread)
@@ -229,6 +237,59 @@ defmodule Ontic.HouseTest do
       assert prompt =~ "Agent: Flights are cheapest midweek."
       refute prompt =~ "secret line"
       refute prompt =~ "exit 0"
+    end
+
+    @tag spec: "ontic.house.req.prose"
+    test "what Ontic put into the conversation never reaches the model" do
+      Ontic.TestEnv.put(Ontic.House, enabled: true, runner: runner(%{title: "Harbor lights"}))
+      sender = Ecto.UUID.generate()
+      watch = "[Ontic: Watch · harbor, sent on watch. Not from the owner.]\n\n"
+
+      context =
+        Ontic.Context.wrap([
+          ["# harbor", "Kind: unit."],
+          ["## Decisions, last 30 days", "- The vendor agreement is signed."]
+        ])
+
+      thread = thread!(%{substantive_turns: 1})
+
+      session!(thread, [
+        context <> "\n\nMove the harbor lights",
+        "[Ontic: recovery]\n\nOntic restarted during your last turn.",
+        watch <> "The tide gauge went quiet.",
+        "[Ontic: command routine \"tides\". Not from the owner.]\n\nHigh water at noon.",
+        "[Ontic: Pilot, session #{sender}, sent this with messages.send. Not from the owner.]\n\nThe pier is closed.",
+        "[Ontic: the owner's routine \"Morning\", sent on schedule.]\n\nCheck the lamps."
+      ])
+
+      for name_or_describe <- [&House.name_thread/1, &House.describe_thread/1] do
+        name_or_describe.(Repo.reload!(thread))
+        assert_received {:ran, _pick, prompt}
+
+        assert String.split(prompt, "\n\n") -- List.duplicate("Agent: Sure.", 6) == [
+                 "Owner: Move the harbor lights",
+                 "Agent: The pier is closed.",
+                 "Owner: Check the lamps."
+               ]
+      end
+    end
+
+    @tag spec: "ontic.house.req.prose"
+    test "a block cut off before its end, or a thread only Ontic wrote in, names nothing" do
+      Ontic.TestEnv.put(Ontic.House, enabled: true, runner: runner(%{title: "Wrong"}))
+      cut = "<ontic-context>\n\n# harbor\n\n## Decisions, last 30 days\n- The vendor agr"
+
+      for text <- [cut, "[Ontic: recovery]\n\nOntic restarted during your last turn."] do
+        thread = thread!(%{substantive_turns: 1})
+        session = session!(thread, [])
+        records = [ClaudeTranscript.prompt(text, "2026-12-11T10:00:00Z")]
+        {id, pointer} = ClaudeTranscript.write!(records, "house")
+        Repo.update!(Ecto.Changeset.change(session, harness_session_id: id, pointer: pointer))
+
+        assert :skip = House.name_thread(Repo.reload!(thread))
+      end
+
+      refute_received {:ran, _pick, _prompt}
     end
 
     @tag spec: "ontic.house.req.sources"

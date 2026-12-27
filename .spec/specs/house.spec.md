@@ -15,6 +15,8 @@ surface:
   - lib/ontic/house/run.ex
   - lib/ontic/house/runner.ex
   - lib/ontic/jobs/house.ex
+  - lib/ontic/threads/names.ex
+  - lib/ontic/threads/said.ex
   - lib/ontic_web/components/instances_components.ex
   - lib/ontic_web/live/instances_live.ex
 decisions:
@@ -44,6 +46,10 @@ decisions:
 - id: ontic.house.req.jobs
   priority: must
   statement: "the owner's message to a thread's chat session (`Ontic.Runtime.send_message/4`) that passes `substantive?/2` counts in the thread's substantive_turns and queues `Ontic.Jobs.House`: name_thread for the first 3 such messages while the title's source is nil or first_message, and describe_thread after 2, then every 8 after the last description, 90 seconds out. Messages to workers, helpers and side chats queue nothing. Starting a helper without a topic or a prompt worker without a title queues name_session with up to 4,000 characters of encrypted brief. House screens a plain three to six word title, replaces only the original fallback and announces the change to the rail. The job is unique per task and id while it waits, and a new message moves its time back. A new project queues describe_project, and a nightly sweep queues it for up to 10 projects with no description. The input is the thread's prose, tool calls and output left out, capped at 4,000 characters for naming and 6,000 for describing, or a project's name, README head and up to 20 standing facts in its domain. The answer is JSON `{title, description}`, flattened to one line, cut to length and screened with `Ontic.Secrets.screen/2`; a failed run is recorded in words and not retried."
+- id: ontic.house.req.prose
+  priority: must
+  stability: evolving
+  statement: "A thread's name and description come only from what people and agents wrote in it. `Ontic.Threads.Said.by/1` reads a prompt of a transcript: it drops the context blocks at the top, whole or cut off, with Grok's launch instructions before them. It gives nothing for a recovery note, a watch, a command routine or any other text Ontic stamped as its own, and nothing for a background wake or a summary the harness wrote. Another agent's message is the agent's, and the owner's routine is the owner's. `Ontic.House` and the naming at boot (`Ontic.Threads.Names`) both read prompts through it."
 - id: ontic.house.req.daily_cap
   priority: must
   statement: "Every run is recorded in house_runs before launch with its task, subject and pick. It records the outcome when the model returns. Scribe shares the daily budget, counts failed and successful calls and skips extraction at the cap. Once today's runs, counted from local midnight, reach the cap (the workspace limit house_daily_cap), `Ontic.Jobs.House` snoozes until the next local midnight without running. It also snoozes if another caller takes the last slot between the initial check and the reservation."
@@ -84,6 +90,7 @@ decisions:
     - ontic.house.req.substantive
     - ontic.house.req.first_name
     - ontic.house.req.jobs
+    - ontic.house.req.prose
     - ontic.house.req.daily_cap
     - ontic.house.req.suggest_name
     - ontic.house.req.descriptions_shown

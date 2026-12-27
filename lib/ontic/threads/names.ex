@@ -10,7 +10,7 @@ defmodule Ontic.Threads.Names do
   alias Ontic.Context.Checkpoint
   alias Ontic.{Repo, Threads}
   alias Ontic.Sessions.Session
-  alias Ontic.Threads.Thread
+  alias Ontic.Threads.{Said, Thread}
   alias Ontic.Tools.Conversations
 
   require Logger
@@ -33,8 +33,7 @@ defmodule Ontic.Threads.Names do
     :ok
   end
 
-  # The first message with words of its own, without the context and the headers
-  # Ontic put before it.
+  # The first message a person or an agent wrote, without what Ontic put before it.
   defp first_message(thread) do
     sessions =
       Repo.all(
@@ -48,7 +47,9 @@ defmodule Ontic.Threads.Names do
   end
 
   defp words(text) do
-    text = Checkpoint.sanitize_multiline(text)
-    if text != "" and not String.starts_with?(text, "["), do: text
+    with {_who, said} <- Said.by(text) do
+      said = Checkpoint.sanitize_multiline(said)
+      if said != "" and not String.starts_with?(said, "["), do: said
+    end
   end
 end
