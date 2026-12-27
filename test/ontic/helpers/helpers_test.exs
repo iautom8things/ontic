@@ -438,17 +438,78 @@ defmodule Ontic.HelpersTest do
     assert Helpers.cap() == 1
   end
 
-  @tag spec: "ontic.helpers.depth_one"
-  test "the helper template holds no helpers tool, so a helper cannot ask another", %{seeded: s} do
-    template = Agents.current_version(Agents.get("helper"))
-    refute Enum.any?(template.tools, &String.starts_with?(&1, "helpers."))
-    refute "helpers.ask" in Enum.map(Tools.granted(template), & &1.name)
-
+  @tag spec: "ontic.helpers.any_agent"
+  test "a helper asks another, and all of them show in the thread at the top", %{seeded: s} do
     pm = start!(s.pm)
-    {:ok, %{session_id: id}} = ask(pm, %{"brief" => "!hang", "harness" => "claude"})
 
-    assert {:error, {:unknown_tool, "helpers.ask"}} =
-             ask(id, %{"brief" => "x", "harness" => "claude"})
+    ids =
+      Enum.scan(1..4, pm, fn _depth, asker ->
+        {:ok, %{session_id: id}} = ask(asker, %{"brief" => "!hang", "harness" => "claude"})
+        assert Repo.get!(Session, id).parent_session_id == asker
+        id
+      end)
+
+    assert Enum.sort(Helpers.live_below(pm)) == Enum.sort(ids)
+    assert [%{id: first}] = Helpers.live(pm)
+    assert first == hd(ids)
+
+    shown = Ontic.Agents.Presence.helpers()[{:chat, s.pm.id}]
+    assert Enum.sort(Enum.map(shown, & &1.id)) == Enum.sort(ids)
+  end
+
+  @tag spec: "ontic.helpers.any_agent"
+  test "a grant taken away before these tools were for every agent stays away", %{seeded: s} do
+    names = fn ->
+      Enum.map(Tools.list(Agents.current_version(Agents.get(s.pm.slug))), & &1["name"])
+    end
+
+    before = Agents.current_version(s.pm)
+    kept = before.tools -- ["helpers.*"]
+
+    # As an older build wrote it, with nothing about what is off.
+    {:ok, _} =
+      Ontic.Ledger.transact(:owner, "An older save", fn change ->
+        attrs = %{Ontic.Agents.Version.definition(before) | tools: kept, tools_off: nil}
+
+        %Ontic.Agents.Version{agent_id: s.pm.id, n: before.n + 1, change_id: change.id}
+        |> Ontic.Agents.Version.changeset(attrs)
+        |> Repo.insert!()
+
+        {:ok, Repo.update!(Ecto.Changeset.change(s.pm, version: before.n + 1))}
+      end)
+
+    assert "workers_start" in names.()
+    refute "helpers_ask" in names.()
+    refute "flows_start" in names.()
+
+    # A later save about something else keeps it off, and Restore brings it back.
+    {:ok, %{agent: agent}} =
+      Agents.update(:owner, Agents.get(s.pm.slug), %{instructions: "Short."}, before.n + 1)
+
+    refute "helpers_ask" in names.()
+    {:ok, _} = Agents.restore_version(:owner, agent, before.n, agent.version)
+    assert "helpers_ask" in names.()
+  end
+
+  @tag spec: "ontic.helpers.any_agent"
+  test "every agent holds the tools that start agents, and a session that only reads holds none",
+       %{seeded: s} do
+    starts = MapSet.new(Tools.starts(), &Tools.wire_name/1)
+
+    for {agent, kind} <- [
+          {s.pm, :chat},
+          {s.worker, :worker},
+          {Agents.get("helper"), :helper},
+          {Agents.get("backfill-extractor"), :eval},
+          {Agents.get("backfill-extractor"), :extractor}
+        ] do
+      session = Ontic.ToolsHelpers.session!(agent, %{kind: kind})
+      names = MapSet.new(Tools.list(Ontic.ToolsHelpers.ctx(session)), & &1["name"])
+
+      if kind in [:chat, :worker, :helper],
+        do: assert(MapSet.subset?(starts, names)),
+        else: assert(MapSet.disjoint?(starts, names))
+    end
   end
 
   @tag spec: "ontic.helpers.gone_parent"

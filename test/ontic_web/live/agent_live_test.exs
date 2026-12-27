@@ -669,6 +669,41 @@ defmodule OnticWeb.AgentLiveTest do
       refute_push_event(view, "chip-added", %{field: "skills"})
     end
 
+    @tag spec: "ontic.helpers.any_agent"
+    test "a switch turned off takes the tools every agent has away from this one", %{conn: conn} do
+      holds? = fn name ->
+        agent = Ontic.Agents.get("helper")
+        session = Ontic.ToolsHelpers.session!(agent, %{kind: :helper})
+        ctx = Ontic.ToolsHelpers.ctx(session)
+        name in Enum.map(Ontic.Tools.list(ctx), & &1["name"])
+      end
+
+      {:ok, view, _html} = live(conn, ~p"/agents/helper")
+      render_async(view)
+
+      # No version ever named these, so nobody chose against them.
+      for {id, tool} <- [
+            {"workers", "workers_start"},
+            {"helpers", "helpers_ask"},
+            {"flows", "flows_start"},
+            {"messages", "messages_send"}
+          ] do
+        switch = "#tool-#{id}-all"
+        assert has_element?(view, switch <> "[aria-checked=true]")
+        assert holds?.(tool)
+
+        view |> element(switch) |> render_click()
+        assert has_element?(view, switch <> "[aria-checked=false]")
+        refute holds?.(tool)
+      end
+
+      view |> element("#tool-helpers-all") |> render_click()
+      assert has_element?(view, "#tool-helpers-all[aria-checked=true]")
+      assert holds?.("helpers_ask")
+      refute holds?.("workers_start")
+      refute holds?.("flows_start")
+    end
+
     @tag spec: [
            "ontic.web.shell.req.switch_states",
            "ontic.agents.helpers_granted",
@@ -787,7 +822,6 @@ defmodule OnticWeb.AgentLiveTest do
       promoted = [
         {"#tool-watches-all", "watches.*"},
         {"#tool-pr-all", "pr.*"},
-        {"#tool-messages-all", "messages.*"},
         {"#tool-decisions-all", "decisions.*"},
         {"#tool-commitments-all", "commitments.*"},
         {"#tool-routines-all", "routines.*"},

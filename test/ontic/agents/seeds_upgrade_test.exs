@@ -145,9 +145,7 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
       for slug <- slugs, into: %{} do
         agent = Agents.get(slug)
         version = Agents.current_version(agent)
-        names = Enum.map(Tools.list(version), & &1["name"])
-        assert "messages_send" in names == slug in with_messages
-        assert "messages_reply" in names == slug in with_messages
+        assert "messages.*" in version.tools == slug in with_messages
         {slug, version.n}
       end
 

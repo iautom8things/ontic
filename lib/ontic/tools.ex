@@ -8,7 +8,8 @@ defmodule Ontic.Tools do
   names, descriptions and input schemas on Claude, Codex, Antigravity and
   Grok. A grant names a tool (`ontology.search`) or a whole family
   (`ontology.*`), and `look.tokens`,
-  `remember` and `recall` are listed for every agent. A session that may write
+  `remember` and `recall` are listed for every agent, like the tools that start
+  and follow another agent (`starts/0`). A session that may write
   nothing has no `remember`.
 
   Agents see each tool by its wire name (`wire_name/1`): the dotted name
@@ -88,20 +89,52 @@ defmodule Ontic.Tools do
 
   @always ["look.tokens", "remember", "recall"]
 
+  # Every agent may start any other and follow what it started, unless its
+  # version has them in `tools_off`.
+  @starts ~w(helpers.ask helpers.council helpers.settle
+             workers.start workers.status workers.read workers.message workers.stop
+             flows.start flows.status flows.cancel
+             thread.open messages.send messages.reply)
+
+  # The sessions that are agents of their own. An extractor, an eval and a side
+  # chat only read.
+  @agents [:chat, :worker, :helper]
+
   # Sessions that may write nothing, or only candidates.
   @no_remember [:eval, :side_chat, :extractor]
 
   # A tool granted with another: media.generate_image shows its image the
-  # way thread.show_image does, so whatever may show images may make them;
-  # multi-stage flows orchestrate helper runs, so roles granted helpers.ask
-  # (PMs, project leads, chief of staff) automatically receive flows.*.
+  # way thread.show_image does, so whatever may show images may make them.
   @companions %{
     "media.generate_image" => "thread.show_image",
-    "flows.start" => "helpers.ask",
-    "flows.status" => "helpers.ask",
-    "flows.cancel" => "helpers.ask",
     "workers.read" => "workers.status"
   }
+
+  @doc "The tools that start another agent and follow it. Every agent has them until they are switched off."
+  @spec starts() :: [String.t()]
+  def starts, do: @starts
+
+  @doc "The `starts/0` tools that `grants` name themselves."
+  @spec starts([String.t()]) :: [String.t()]
+  def starts(grants), do: Enum.filter(@starts, &grants?(grants || [], &1))
+
+  @doc "The `starts/0` tools that the switch of `grant` on an agent's page turns on and off."
+  @spec starts_of(String.t()) :: [String.t()]
+  def starts_of("thread.*"), do: []
+  def starts_of(grant), do: starts([grant])
+
+  @doc """
+  What a session of `kind` on `version` holds: its grants, and for an agent the
+  tools that start others, less those switched off (`Ontic.Agents.tools_off/1`).
+  """
+  @spec held(map(), atom()) :: [String.t()]
+  def held(version, kind \\ :chat) do
+    grants = Map.get(version, :tools) || []
+
+    if kind in @agents,
+      do: Enum.uniq(grants ++ (@starts -- Ontic.Agents.tools_off(version))),
+      else: grants
+  end
 
   @doc """
   The family modules. `config :ontic, Ontic.Tools, extra_families: [...]`
@@ -189,11 +222,11 @@ defmodule Ontic.Tools do
 
   defp run(extra, name, args, ctx), do: extra.call(name, args, ctx)
 
-  @doc "The tools a version grants, in registry order."
+  @doc "The tools a version itself grants, in registry order."
   @spec granted(Version.t()) :: [spec()]
-  def granted(%Version{tools: grants}) do
-    Enum.filter(all(), &grants?(grants || [], &1.name))
-  end
+  def granted(%Version{tools: grants}), do: named(grants || [])
+
+  defp named(grants), do: Enum.filter(all(), &grants?(grants, &1.name))
 
   @doc """
   Whether `grants` cover tool `name`: by its name, its family's wildcard
@@ -228,10 +261,13 @@ defmodule Ontic.Tools do
     |> Kernel.++(Ontic.Mcp.Mounts.list(ctx))
   end
 
-  def list(%Version{} = version), do: version |> granted() |> wire()
+  def list(%Version{} = version), do: version |> held() |> named() |> wire()
 
   defp context_granted(%Context{} = ctx) do
-    ctx.version |> granted() |> Enum.reject(&barred?(&1.name, ctx.session.kind))
+    ctx.version
+    |> held(ctx.session.kind)
+    |> named()
+    |> Enum.reject(&barred?(&1.name, ctx.session.kind))
   end
 
   defp barred?("remember", kind), do: kind in @no_remember

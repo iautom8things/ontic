@@ -4,9 +4,8 @@ defmodule Ontic.Tools.Flows do
   Ontic's durable Postgres + Oban multi-stage orchestration engine (`Ontic.Flows`)
   over `/mcp`.
 
-  Rides with `helpers.ask` (so project leads, PMs, and the chief of staff hold
-  it automatically while helper templates cannot nest flows) and can also be
-  granted explicitly via `flows.*`.
+  Every agent has it, like the other tools that start agents
+  (`Ontic.Tools.starts/0`).
   """
   @behaviour Ontic.Tools
 
@@ -87,10 +86,6 @@ defmodule Ontic.Tools.Flows do
   end
 
   @impl Ontic.Tools
-  def call("flows.start", _args, %Context{session: %{kind: :helper}}) do
-    {:error, "A helper session cannot start a flow. Answer your brief directly."}
-  end
-
   def call("flows.start", args, %Context{} = ctx) do
     attrs = %{
       title: args["title"],

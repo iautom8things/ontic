@@ -677,7 +677,7 @@ defmodule Ontic.Attention do
         Repo.all(
           from s in Session,
             left_join: p in Session,
-            on: p.id == s.parent_session_id and s.kind == :helper,
+            on: p.id == coalesce(s.root_session_id, s.parent_session_id) and s.kind == :helper,
             left_join: a in Ontic.Agents.Agent,
             on: a.id == p.agent_id,
             where:
@@ -718,7 +718,7 @@ defmodule Ontic.Attention do
       Repo.all(
         from s in Session,
           left_join: p in Session,
-          on: p.id == s.parent_session_id,
+          on: p.id == coalesce(s.root_session_id, s.parent_session_id),
           left_join: a in Ontic.Agents.Agent,
           on: a.id == p.agent_id,
           where: s.id in ^ids and s.kind == :helper,
@@ -877,7 +877,7 @@ defmodule Ontic.Attention do
       Repo.all(
         from s in Session,
           left_join: p in Session,
-          on: p.id == s.parent_session_id and s.kind == :helper,
+          on: p.id == coalesce(s.root_session_id, s.parent_session_id) and s.kind == :helper,
           left_join: a in Ontic.Agents.Agent,
           on: a.id == coalesce(p.agent_id, s.agent_id),
           left_join: t in Threads.Thread,
@@ -1025,7 +1025,7 @@ defmodule Ontic.Attention do
           join: agent in Agents.Agent,
           on: agent.id == s.agent_id,
           left_join: parent in Session,
-          on: s.kind == :helper and parent.id == s.parent_session_id,
+          on: s.kind == :helper and parent.id == coalesce(s.root_session_id, s.parent_session_id),
           left_join: parent_agent in Agents.Agent,
           on: parent_agent.id == parent.agent_id,
           where: s.id in ^ids,

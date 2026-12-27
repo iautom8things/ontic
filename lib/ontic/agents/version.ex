@@ -14,7 +14,7 @@ defmodule Ontic.Agents.Version do
   alias Ontic.Harness.Models
 
   use Ontic.Ledger.Schema,
-    agent_writable: [:instructions, :tools, :skills, :mcpd_mounts, :model, :profile],
+    agent_writable: [:instructions, :tools, :tools_off, :skills, :mcpd_mounts, :model, :profile],
     system_only: [:harness, :permission, :effort, :autonomy, :blueprint_role, :default_instance],
     topics: ["agents"]
 
@@ -23,6 +23,7 @@ defmodule Ontic.Agents.Version do
   @definition [
     :instructions,
     :tools,
+    :tools_off,
     :skills,
     :mcpd_mounts,
     :builtin_tools,
@@ -41,6 +42,9 @@ defmodule Ontic.Agents.Version do
     field :n, :integer
     field :instructions, :string, default: ""
     field :tools, {:array, :string}, default: []
+    # The tools every agent has that were switched off for this one. Nil on a
+    # version from before there were any: Ontic.Agents.tools_off/1 reads its history.
+    field :tools_off, {:array, :string}
     field :skills, {:array, :string}, default: []
     field :mcpd_mounts, {:array, :string}, default: []
     field :builtin_tools, :boolean, default: true

@@ -211,11 +211,12 @@ defmodule Ontic.Runtime.Launch do
            |> Map.get(:instructions)
            |> Ontic.Agents.Seeds.launch_instructions(kind)
            |> maybe_writing_rule(kind)
-           |> HouseLines.append(Map.get(version, :tools),
+           |> HouseLines.append(Ontic.Tools.held(version, kind),
              code_mode?: harness == :claude and builtin_tools?(version) and code_mode?(),
              harness: if(artifacts?(version, kind), do: harness),
              exoterm?: Exoterm.mount() in mounts,
              memory?: kind not in [:eval, :side_chat, :extractor],
+             runs_workers?: Ontic.Tools.grants?(Map.get(version, :tools) || [], "workers.start"),
              autonomy: autonomy
            ),
          resume_id: Map.get(session, :resume_id),

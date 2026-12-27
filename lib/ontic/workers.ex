@@ -2089,7 +2089,7 @@ defmodule Ontic.Workers do
   end
 
   defp deliver_notice(worker, event) do
-    case Repo.get(Session, worker.started_by_session_id) do
+    case asker(worker.started_by_session_id) do
       nil ->
         {:error, :gone}
 
@@ -2115,6 +2115,18 @@ defmodule Ontic.Workers do
               Ontic.Watches.Deliver.to_target(logical, text, from, id)
           end
         end
+    end
+  end
+
+  # The session that started the worker. When that is a helper that ended, the
+  # agent that asked it hears the notice.
+  defp asker(id) do
+    case Repo.get(Session, id) do
+      %Session{kind: :helper, status: :ended, parent_session_id: above} when is_binary(above) ->
+        asker(above)
+
+      session ->
+        session
     end
   end
 

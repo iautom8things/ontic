@@ -47,6 +47,7 @@ defmodule Ontic.Agents do
   @labels %{
     instructions: "instructions",
     tools: "tools",
+    tools_off: "tools switched off",
     skills: "skills",
     mcpd_mounts: "mcpd mounts",
     builtin_tools: "built-in tools",
@@ -101,7 +102,7 @@ defmodule Ontic.Agents do
   end
 
   defp prepare_create(actor, attrs) do
-    attrs = normalize(attrs)
+    attrs = attrs |> normalize() |> Map.put_new(:tools_off, [])
 
     with :ok <- check_autonomy_actor(actor, attrs, nil) do
       agent_cs = Agent.changeset(%Agent{version: 1}, attrs)
@@ -224,10 +225,8 @@ defmodule Ontic.Agents do
         {:error, {:no_version, k}}
 
       old ->
-        definition =
-          if agent?(actor),
-            do: Map.delete(Version.definition(old), :autonomy),
-            else: Version.definition(old)
+        definition = %{Version.definition(old) | tools_off: tools_off(old)}
+        definition = if agent?(actor), do: Map.delete(definition, :autonomy), else: definition
 
         attrs = Map.merge(definition, normalize(opts[:agent_attrs] || %{}))
         save(actor, agent, attrs, expected_version, opts, k)
@@ -237,6 +236,8 @@ defmodule Ontic.Agents do
   defp save(actor, agent, attrs, expected_version, opts, restores) do
     agent = fetch!(agent)
     current = current_version(agent)
+    current = %{current | tools_off: tools_off(current)}
+    attrs = switch_off(attrs, current)
 
     with :ok <- check_autonomy_actor(actor, attrs, current) do
       agent_cs = Agent.changeset(agent, Map.take(attrs, [:name, :project_id]))
@@ -299,6 +300,41 @@ defmodule Ontic.Agents do
         end
       end
     end
+  end
+
+  # A tool every agent has stays off once its grant was taken away, and a grant
+  # that comes back turns it on.
+  defp switch_off(%{tools: tools} = attrs, current) when not is_map_key(attrs, :tools_off) do
+    now = Ontic.Tools.starts(tools)
+    off = Enum.uniq(current.tools_off ++ Ontic.Tools.starts(current.tools)) -- now
+    Map.put(attrs, :tools_off, off)
+  end
+
+  defp switch_off(attrs, _current), do: attrs
+
+  @doc """
+  The tools every agent has (`Ontic.Tools.starts/0`) that are switched off for
+  `version`. A version from before they were for every agent says nothing about
+  it, so its history does: a grant that an earlier version held and this one does
+  not was taken away, and one that no version held was never a choice.
+  """
+  @spec tools_off(map()) :: [String.t()]
+  def tools_off(%{tools_off: off}) when is_list(off), do: off
+
+  def tools_off(%Version{agent_id: id, n: n, tools: tools}) when is_binary(id) do
+    earlier =
+      Repo.all(from v in Version, where: v.agent_id == ^id and v.n < ^n, select: v.tools)
+
+    held = earlier |> Enum.flat_map(&held_before/1) |> Enum.uniq()
+    held -- held_before(tools)
+  end
+
+  def tools_off(_definition), do: []
+
+  # Flows came with helpers.ask then.
+  defp held_before(tools) do
+    starts = Ontic.Tools.starts(tools)
+    if "helpers.ask" in starts, do: starts ++ Ontic.Tools.starts(["flows.*"]), else: starts
   end
 
   defp check_autonomy_actor(actor, attrs, current) do

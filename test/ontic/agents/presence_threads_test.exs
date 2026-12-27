@@ -143,7 +143,17 @@ defmodule Ontic.Agents.PresenceThreadsTest do
 
     hold!(canonical, 1)
     hold!(in_a, 2, :ask)
-    hold!(helper, 3, :draft)
+
+    # The helper asked another agent, whose hold shows in the same thread.
+    below =
+      ToolsHelpers.session!(Agents.get("helper"), %{
+        kind: :helper,
+        parent_session_id: helper.id,
+        root_session_id: in_a.id,
+        status: :running
+      })
+
+    hold!(below, 3, :draft)
 
     ToolsHelpers.session!(s.worker, %{
       kind: :worker,
@@ -158,9 +168,13 @@ defmodule Ontic.Agents.PresenceThreadsTest do
     assert Presence.waiting({:chat, s.pm.id}) == 1
     assert Presence.waiting({:thread, a.id}) == 2
     assert Presence.waiting({:thread, b.id}) == 0
-    assert Presence.children() == %{{:thread, a.id} => 1, {:thread, b.id} => 1}
+    assert Presence.children() == %{{:thread, a.id} => 2, {:thread, b.id} => 1}
     helper_id = helper.id
-    assert [{{:thread, a_id}, [%{id: ^helper_id}]}] = Map.to_list(Presence.helpers())
+    below_id = below.id
+
+    assert [{{:thread, a_id}, [%{id: ^helper_id}, %{id: ^below_id}]}] =
+             Map.to_list(Presence.helpers())
+
     assert a_id == a.id
 
     all_rows = rows()
@@ -172,7 +186,12 @@ defmodule Ontic.Agents.PresenceThreadsTest do
     by_slug = Map.new(all_rows, &{&1.slug, &1})
     assert %{waiting: 1, helpers: [], children: 0} = by_slug["triage-pm"]
 
-    assert %{name: "Pricing review", waiting: 2, presence: :waiting, helpers: [%{id: ^helper_id}]} =
+    assert %{
+             name: "Pricing review",
+             waiting: 2,
+             presence: :waiting,
+             helpers: [%{id: ^helper_id}, _]
+           } =
              by_slug[a.id]
 
     assert %{waiting: 0, children: 1} = by_slug[b.id]

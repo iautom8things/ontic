@@ -201,15 +201,12 @@ defmodule OnticWeb.Agent.McpTest do
 
     b = agent |> session!() |> bearer!()
 
+    # What it was granted, and what every agent has.
     assert Enum.sort(tool_names(b)) ==
-             [
-               "look.tokens",
-               "ontology.get",
-               "ontology.search",
-               "recall",
-               "remember",
-               "status.waiting"
-             ]
+             Enum.sort(
+               ~w(look.tokens ontology.get ontology.search recall remember status.waiting) ++
+                 Ontic.Tools.starts()
+             )
 
     log = Ontic.TestTmp.dir!("ungranted-bw") |> Path.join("bw.log")
     put_env(Ontic.Bw.CLI, env: [{"PATH", fake_bin()}, {"FAKE_BW_LOG", log}])

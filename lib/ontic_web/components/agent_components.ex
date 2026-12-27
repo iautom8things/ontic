@@ -263,6 +263,11 @@ defmodule OnticWeb.AgentComponents do
     """
   end
 
+  @doc "Whether the switch of `grant` is on: it is granted, or every agent has it and nobody switched it off."
+  @spec tool_on?(String.t(), [String.t()], [String.t()]) :: boolean()
+  def tool_on?(grant, tools, off),
+    do: grant in tools or Ontic.Tools.starts_of(grant) -- off != []
+
   @doc """
   The tool switches: one per grant in the catalog, then one per other grant
   the definition holds, and the harness's built-in tools. Each switch sends
@@ -271,6 +276,7 @@ defmodule OnticWeb.AgentComponents do
   built-in switch stays on and disabled, and says why.
   """
   attr :tools, :list, required: true
+  attr :tools_off, :list, default: []
   attr :builtin_tools, :boolean, required: true
   attr :harness, :atom, default: :claude
 
@@ -305,7 +311,7 @@ defmodule OnticWeb.AgentComponents do
             </span>
             <.switch
               id={"tool-" <> tool_id(grant)}
-              on={grant in @tools}
+              on={tool_on?(grant, @tools, @tools_off)}
               label={label}
               phx-click="toggle_tool"
               phx-value-grant={grant}
