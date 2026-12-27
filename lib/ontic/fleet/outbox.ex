@@ -40,6 +40,8 @@ defmodule Ontic.Fleet.Outbox do
   @max_body 64 * 1024
   @batch 20
   @topic "peer_outbox"
+  # The receipt of a machine that fetched a message and could not take it.
+  @not_taken "It could not take the message."
 
   schema "peer_outbox" do
     field :status, Ecto.Enum, values: [:queued, :delivered, :expired, :failed], default: :queued
@@ -93,7 +95,7 @@ defmodule Ontic.Fleet.Outbox do
     parked? = Keyword.get(opts, :parked, false)
 
     if byte_size(attrs.body) > @max_body do
-      {:error, "That message is over 64 KiB. Send it in parts."}
+      {:error, "That message is over 64 KiB. Push your branch and send its name and commit."}
     else
       {:ok, result} =
         Repo.transaction(fn ->
@@ -667,7 +669,7 @@ defmodule Ontic.Fleet.Outbox do
   rescue
     error ->
       Logger.warning("Could not take a message from #{name}: #{Exception.message(error)}")
-      %{"message_id" => id, "status" => "retry", "error" => "It could not take the message."}
+      %{"message_id" => id, "status" => "retry", "error" => @not_taken}
   end
 
   defp receive_one(_name, _allowed, _message), do: nil
@@ -676,7 +678,10 @@ defmodule Ontic.Fleet.Outbox do
 
   @doc """
   The queued rows waiting for `instance`, as `GET /peer/v1/outbox/pending`
-  hands them to its peer process: at most 20, oldest first.
+  hands them to its peer process: at most 20, oldest first. The wait after a
+  failed push counts for the next push only, so such a row is handed out. A row
+  that `instance` fetched and could not take waits until its next attempt, or
+  its peer process would fetch it again without a pause.
   """
   @spec pending_for(String.t()) :: [map()]
   def pending_for(instance) do
@@ -684,12 +689,21 @@ defmodule Ontic.Fleet.Outbox do
     {mode, allowed} = pull_policy(instance)
     if mode == :operator_only, do: hold_excluded(instance, allowed)
 
-    from(o in due_query(instance, DateTime.utc_now()),
+    from(o in fetchable_query(instance, DateTime.utc_now()),
       where: o.sender_domain in ^allowed,
       limit: @batch
     )
     |> Repo.all()
     |> Enum.map(&wire/1)
+  end
+
+  defp fetchable_query(instance, now) do
+    from o in __MODULE__,
+      where:
+        o.target_instance == ^instance and o.status == :queued and
+          not is_nil(o.next_attempt_at) and o.expires_at > ^now,
+      where: o.next_attempt_at <= ^now or is_nil(o.last_error) or o.last_error != @not_taken,
+      order_by: [asc: o.inserted_at, asc: o.message_id]
   end
 
   # No push process will request approval for these rows. Serialize pulls
@@ -698,7 +712,9 @@ defmodule Ontic.Fleet.Outbox do
     :global.trans(
       {{__MODULE__, instance}, self()},
       fn ->
-        from(o in due_query(instance, DateTime.utc_now()), where: o.sender_domain != ^domain)
+        from(o in fetchable_query(instance, DateTime.utc_now()),
+          where: o.sender_domain != ^domain
+        )
         |> Repo.all()
         |> Enum.each(&Messages.remote_cross_domain(&1, domain, nil, allowed))
       end,
@@ -776,8 +792,7 @@ defmodule Ontic.Fleet.Outbox do
   defp apply_receipt(row, %{"status" => "failed", "error" => why}) when is_binary(why),
     do: failed!(row, String.slice(why, 0, 500), notify: refusal(row.target_instance))
 
-  defp apply_receipt(row, %{"error" => why}) when is_binary(why),
-    do: retry!(row, String.slice(why, 0, 500))
+  defp apply_receipt(row, %{"error" => why}) when is_binary(why), do: retry!(row, @not_taken)
 
   defp apply_receipt(_row, _result), do: :ok
 end

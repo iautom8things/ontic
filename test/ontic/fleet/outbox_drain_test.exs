@@ -32,10 +32,23 @@ defmodule Ontic.Fleet.OutboxDrainTest do
   end
 
   # annex: its stream says ready and stays open, its outbox hands over
-  # `pending` once, and every pull, receipt and delivery goes to the test.
-  defp serve(pending) do
-    test = self()
+  # `pending` once, or answers through it. Every pull, receipt and delivery
+  # goes to the test.
+  defp serve(pending) when is_list(pending) do
     {:ok, left} = Agent.start_link(fn -> pending end)
+
+    serve(fn
+      %{request_path: "/peer/v1/outbox/pending"} = conn ->
+        messages = Agent.get_and_update(left, fn messages -> {messages, []} end)
+        Req.Test.json(conn, %{"messages" => messages})
+
+      conn ->
+        Req.Test.json(conn, %{"ok" => true})
+    end)
+  end
+
+  defp serve(outbox) do
+    test = self()
 
     Req.Test.stub(Ontic.Req, fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -54,12 +67,11 @@ defmodule Ontic.Fleet.OutboxDrainTest do
 
         "/peer/v1/outbox/pending" ->
           send(test, :pulled)
-          messages = Agent.get_and_update(left, fn messages -> {messages, []} end)
-          Req.Test.json(conn, %{"messages" => messages})
+          outbox.(conn)
 
         "/peer/v1/outbox/ack" ->
           send(test, {:ack, Jason.decode!(body)})
-          Req.Test.json(conn, %{"ok" => true})
+          outbox.(conn)
 
         "/peer/v1/agent/messages/deliver" ->
           send(
@@ -118,6 +130,46 @@ defmodule Ontic.Fleet.OutboxDrainTest do
                Repo.all(from o in Outbox, where: o.sender_session_id == ^pm.id)
              )
            end)
+  end
+
+  @tag spec: "ontic.tools.remote_messages"
+  test "a fetch that fails on the way is asked again without an event, and lands once", %{s: s} do
+    FleetStub.use_stub!(pull_again_ms: 50)
+    peers!(%{})
+    FleetStub.write_key!("annex", "work-key", :agent_work)
+    FleetStub.peer!("annex")
+    pm = ToolsHelpers.session!(s.pm, status: :running)
+    {:ok, pulls} = Agent.start_link(fn -> 0 end)
+
+    message = %{
+      "message_id" => "msg-" <> Ecto.UUID.generate(version: 7),
+      "to" => pm.id,
+      "text" => "Is the poller green?",
+      "via" => "messages.send",
+      "sender_session_id" => Ecto.UUID.generate(version: 7),
+      "sender_name" => "Env PM",
+      "sender_domain" => "work"
+    }
+
+    # The first fetch fails on the way, and so does the receipt of the second.
+    serve(fn conn ->
+      pull = conn.request_path == "/peer/v1/outbox/pending"
+      if pull, do: Agent.update(pulls, &(&1 + 1))
+      n = Agent.get(pulls, & &1)
+
+      cond do
+        n == 1 or (n == 2 and not pull) -> Req.Test.transport_error(conn, :closed)
+        pull -> Req.Test.json(conn, %{"messages" => [message]})
+        true -> Req.Test.json(conn, %{"ok" => true})
+      end
+    end)
+
+    peer = start_peer!()
+
+    for _ <- 1..2, do: assert_receive({:ack, %{"results" => [%{"status" => "delivered"}]}}, 5_000)
+    assert eventually(fn -> :sys.get_state(peer).drain == nil end)
+    assert :sys.get_state(peer).pull_timer == nil
+    assert [%Inbox.Row{}] = Repo.all(from r in Inbox.Row, where: r.session_id == ^pm.id)
   end
 
   @tag spec: ["ontic.tools.remote_messages", "ontic.access.req.peer_agent_acts"]
