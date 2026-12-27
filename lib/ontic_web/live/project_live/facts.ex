@@ -144,9 +144,10 @@ defmodule OnticWeb.ProjectLive.Facts do
       join: st in "standing",
       on: st.id == d.derived_fact_id,
       join: p in Fact,
+      as: :premise,
       on: p.id == d.premise_fact_id,
       where: is_nil(d.retired_at) and is_nil(d.settled_at),
-      where: p.status == :replaced or not is_nil(p.retired_at),
+      where: ^Derivation.fallen(),
       distinct: true,
       select: %{fact_id: d.derived_fact_id}
   end
@@ -986,9 +987,11 @@ defmodule OnticWeb.ProjectLive.Facts do
   """
   @spec now_value(Fact.t()) :: Fact.t() | nil
   def now_value(%Fact{retired_at: nil}), do: nil
-  # A retracted value was never true, and a merged link went with its node:
-  # nothing took their place.
-  def now_value(%Fact{end_reason: reason}) when reason in [:retracted, :merged], do: nil
+  # A retracted value was never true, a merged link went with its node, and a
+  # fact put away only left what agents read: nothing took their place.
+  def now_value(%Fact{end_reason: reason}) when reason in [:retracted, :merged, :put_away],
+    do: nil
+
   def now_value(%Fact{} = fact), do: fact |> successor() |> standing_from(MapSet.new([fact.id]))
 
   defp standing_from(nil, _seen), do: nil

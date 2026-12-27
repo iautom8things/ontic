@@ -228,6 +228,36 @@ defmodule OnticWeb.MemoryLiveTest do
     assert has_element?(view, "#fact-session-context", "In session context")
   end
 
+  @tag spec: "ontic.web.shell.req.memory_place"
+  test "facts that were put away show only under their own review filter", %{conn: conn} do
+    project = create_project!(:work)
+    {node, kept} = assert_fact!(project, kind: "ticket", name: unique("Ticket"), value: "a trap")
+
+    {:ok, %{fact: away}} =
+      Ontology.assert({:backfill, Ecto.UUID.generate()}, %{
+        subject_id: node.id,
+        predicate: "note",
+        value: "moved to done",
+        project_id: project.id
+      })
+
+    {:ok, %{total: 1}} =
+      Ontology.put_away(:owner, project, subjects: ["ticket"], apply: true)
+
+    {:ok, view, _html} = live(conn, ~p"/memory?domain=work&project=#{project.id}")
+    render_async(view)
+    assert has_element?(view, "#fact-row-#{kept.ref}")
+    refute has_element?(view, "#fact-row-#{away.ref}")
+
+    view |> form("#memory-filters", %{"filters" => %{"review" => "put_away"}}) |> render_change()
+    render_async(view)
+    refute has_element?(view, "#fact-row-#{kept.ref}")
+    assert has_element?(view, "#fact-row-#{away.ref}")
+
+    view |> element("#fact-row-#{away.ref}") |> render_click()
+    assert has_element?(view, "#fact-panel", "Put away")
+  end
+
   @tag spec: [
          "ontic.web.shell.req.memory_place",
          "ontic.web.project.req.fact_authoring_and_autonomy"

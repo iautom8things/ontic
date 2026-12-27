@@ -104,6 +104,8 @@ defmodule Ontic.Backfill.Merge do
     do:
       "#{Ontic.Identity.display_name()} retracted this value, and no source after the retraction says it again"
 
+  @put_away_note "what this subject had under this predicate was put away, so Ontic does not collect it again"
+
   @doc """
   Merges the run's pending candidates. Returns `{:ok, stats}` with the ids
   of the facts it wrote to and counts of what happened.
@@ -550,6 +552,9 @@ defmodule Ontic.Backfill.Merge do
 
       {:error, {:screen_unfinished, _, _} = reason} ->
         stop_pass!(reason)
+
+      {:error, :put_away} ->
+        skip(actor, class.candidates, @put_away_note, stats)
 
       {:error, :retracted} ->
         skip(actor, class.candidates, retracted_note_text(), stats)

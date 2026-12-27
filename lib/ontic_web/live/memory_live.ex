@@ -36,7 +36,7 @@ defmodule OnticWeb.MemoryLive do
   alias OnticWeb.ProjectLive.Facts
 
   @tabs ~w(facts decisions people schema)
-  @reviews ~w(confirmed needs_review conflict)
+  @reviews ~w(confirmed needs_review conflict put_away)
   @page_size 50
   @toast_ms 30_000
   @ledger_coalesce_ms 150
@@ -1037,7 +1037,16 @@ defmodule OnticWeb.MemoryLive do
      }}
   end
 
-  defp standing_facts do
+  # Facts that were put away are read only when the filter asks for them.
+  defp listed_facts("put_away"),
+    do: where(facts_and_nodes(), [fact: f], f.end_reason == :put_away)
+
+  defp listed_facts(_review), do: standing_facts()
+
+  defp standing_facts,
+    do: where(facts_and_nodes(), [fact: f], is_nil(f.retired_at) and f.status != :replaced)
+
+  defp facts_and_nodes do
     from(f in Fact,
       as: :fact,
       join: s in Node,
@@ -1049,13 +1058,15 @@ defmodule OnticWeb.MemoryLive do
       left_join: p in Ontic.Projects.Project,
       as: :project,
       on: p.id == f.project_id,
-      where: is_nil(f.retired_at) and is_nil(s.retired_at) and f.status != :replaced
+      where: is_nil(s.retired_at)
     )
   end
 
   defp filtered_facts_query(ctx) do
     in_scope =
-      standing_facts() |> filter_domain(ctx.domain) |> filter_project(ctx.project_filter)
+      listed_facts(ctx.review_filter)
+      |> filter_domain(ctx.domain)
+      |> filter_project(ctx.project_filter)
 
     in_scope
     |> then(fn query ->
@@ -1947,7 +1958,8 @@ defmodule OnticWeb.MemoryLive do
                     {"All", ""},
                     {"Confirmed", "confirmed"},
                     {"Needs review", "needs_review"},
-                    {"Conflicts", "conflict"}
+                    {"Conflicts", "conflict"},
+                    {"Put away", "put_away"}
                   ]}
                 />
               </.filter_bar>

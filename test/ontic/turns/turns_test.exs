@@ -181,6 +181,49 @@ defmodule Ontic.Turns.TurnsTest do
       end
     end
 
+    @tag spec: "ontic.ontology.req.put_away_stays_away"
+    test "a link that was put away stays away when a turn makes the artifact again",
+         %{seeded: s, dir: dir} do
+      {:ok, project} =
+        Ontic.Projects.create(:owner, %{
+          name: "Away",
+          slug: "away-#{System.unique_integer([:positive])}",
+          domain: :work
+        })
+
+      path = Path.join(dir, "poller-timeline.html")
+
+      {:ok, node} =
+        Ontic.Ontology.create_node(:owner, %{
+          kind: :artifact,
+          name: "Poller timeline #{System.unique_integer([:positive])}",
+          project_id: s.triage.id,
+          props: %{"path" => path}
+        })
+
+      {:ok, %{fact: fact}} =
+        Ontic.Ontology.assert({:backfill, Ecto.UUID.generate()}, %{
+          subject_id: node.id,
+          predicate: "belongs_to",
+          object_id: s.triage.node_id,
+          project_id: project.id
+        })
+
+      {:ok, %{total: 1}} =
+        Ontic.Ontology.put_away(:owner, project, subjects: ["artifact"], apply: true)
+
+      id = start!(s.pm)
+      say!(id, "m-1", "!tool Write #{path}\n!tool_done\n!reply done")
+      await_event(id, {:turn_done, _})
+
+      node_id = node.id
+      assert %{artifacts: [%{id: ^node_id}]} = report!(id)
+      assert %Fact{end_reason: :put_away} = Repo.reload!(fact)
+
+      assert ~w(belongs_to made_by made_in) =
+               node.id |> links() |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+    end
+
     @tag spec: "ontic.ontology.req.artifacts_linked_at_turn_end"
     @tag spec: "ontic.ontology.scn.exoterm_publish_linked"
     test "an Exoterm publish, known only by the JSON it answers, becomes one artifact linked to the agent and project",

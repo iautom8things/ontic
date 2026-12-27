@@ -119,7 +119,7 @@ defmodule Ontic.Context.TruthSet do
         {lines, pins} = Context.claims(project, domain, now, prior)
         out = Map.keys(prior) -- Enum.map(pins, & &1.ref)
         {same, changed} = standing(out, project, domain, now, prior)
-        withdrawn = out -- Enum.map(same ++ changed, & &1.pin.ref)
+        withdrawn = not_put_away(out -- Enum.map(same ++ changed, & &1.pin.ref))
 
         delivery =
           delivery(scope, pins ++ Enum.map(same ++ changed, & &1.pin), prior)
@@ -165,7 +165,8 @@ defmodule Ontic.Context.TruthSet do
 
   # Claims sent before that the brief left out this time. A claim that only
   # lost its place to newer ones, or grew old, still stands: the same version
-  # needs no word, a changed one is sent again. Any other was withdrawn.
+  # needs no word, a changed one is sent again. Any other was withdrawn, unless
+  # it was put away, which says nothing against it.
   defp standing([], _project, _domain, _now, _prior), do: {[], []}
 
   defp standing(refs, project, domain, now, prior) do
@@ -178,6 +179,19 @@ defmodule Ontic.Context.TruthSet do
     |> Snapshot.line_rows()
     |> Enum.map(&%{pin: pin(&1.fact, &1.kind), text: Snapshot.format_fact_line(&1).text})
     |> Enum.split_with(&(prior[&1.pin.ref] == &1.pin.digest))
+  end
+
+  defp not_put_away([]), do: []
+
+  defp not_put_away(refs) do
+    import Ecto.Query
+
+    refs --
+      Repo.all(
+        from f in Ontic.Ontology.Fact,
+          where: f.ref in ^refs and f.end_reason == :put_away,
+          select: f.ref
+      )
   end
 
   defp delivery(scope, pins, prior) do

@@ -196,21 +196,27 @@ defmodule Ontic.Turns do
               if project && project.node_id, do: [{"belongs_to", project.node_id}], else: []
 
           for {predicate, object_id} <- links do
-            {:ok, _} =
-              Ontology.assert(actor, %{
-                subject_id: node.id,
-                predicate: predicate,
-                object_id: object_id,
-                project_id: session.project_id,
-                sources: [
-                  %{
-                    kind: :artifact,
-                    locator: locator(artifact),
-                    url: artifact[:url],
-                    title: node.name
-                  }
-                ]
-              })
+            attrs = %{
+              subject_id: node.id,
+              predicate: predicate,
+              object_id: object_id,
+              project_id: session.project_id,
+              sources: [
+                %{
+                  kind: :artifact,
+                  locator: locator(artifact),
+                  url: artifact[:url],
+                  title: node.name
+                }
+              ]
+            }
+
+            # Ontic writes these for the agent, so a link that was put away
+            # stays away.
+            case Ontology.assert(actor, attrs, by_itself: true) do
+              {:ok, _} -> :ok
+              {:error, :put_away} -> :ok
+            end
           end
 
           %{id: node.id, name: node.name, path: artifact[:path], url: artifact[:url]}

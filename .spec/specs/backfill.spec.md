@@ -105,6 +105,9 @@ decisions:
 - id: ontic.backfill.merge_skips_retracted
   priority: must
   statement: "The merge writes no fact holding a value the owner retracted on that subject and predicate (ontic.ontology.req.retraction_memory) unless a candidate's source was observed after the retraction: such candidates are skipped with a note that says they retracted the value."
+- id: ontic.backfill.merge_skips_put_away
+  priority: must
+  statement: "The merge writes no fact on a subject and predicate that has a fact put away (ontic.ontology.req.put_away_stays_away), whatever its value and however new its source: such candidates are skipped with a note that says so."
 - id: ontic.backfill.merge_folds_equal_values
   priority: must
   statement: "Candidates for one subject and predicate whose values are equal after normalizing at least case and runs of whitespace, and that sit in one episode of a single-valued slot (no other value starts strictly between them), fold into one fact that cites every source of every folded candidate. Values the extractor declared equivalent fold the same way, and the digest lists each equivalence the merge applied. Values that differ after both steps never fold."
@@ -872,6 +875,7 @@ decisions:
     - ontic.backfill.sources_read_live
     - ontic.backfill.sources_search_live
     - ontic.backfill.merge_skips_retracted
+    - ontic.backfill.merge_skips_put_away
     - ontic.backfill.kind_definitions_in_prompt
     - ontic.backfill.decision_records_extracted
     - ontic.backfill.merge_checks_link_kinds
