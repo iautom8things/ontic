@@ -203,6 +203,71 @@ defmodule Ontic.Turns.EvidenceTest do
   end
 
   @tag spec: "ontic.ontology.req.turn_truth"
+  test "receipts of several sessions stay apart, and no turn finds nothing", %{
+    seeded: s,
+    fact: fact
+  } do
+    [one, two] = for _ <- 1..2, do: ToolsHelpers.session!(s.pm)
+
+    for session <- [one, two] do
+      ctx = ToolsHelpers.ctx(session)
+      assert {:ok, _} = Tools.call(ctx, "ontology_get", %{"id" => fact.ref})
+      Turns.check(session, 1, [{:text_delta, %{text: "[[#{fact.ref}]]"}}])
+    end
+
+    assert Evidence.receipts([]) == %{}
+    assert Evidence.receipts([{one.id, 2}]) == %{}
+    assert [{one.id, 1}] == Map.keys(Evidence.receipts([{one.id, 1}, {two.id, 2}]))
+
+    both = Evidence.receipts([{one.id, 1}, {two.id, 1}])
+    assert %{read: 1, cited: 1} = both[{one.id, 1}]
+    assert %{read: 1, cited: 1} = both[{two.id, 1}]
+
+    writes = [{one.id, fact.ref}, {two.id, "f-7k2q9mx"}]
+    assert Evidence.visible_writes([], :all) == MapSet.new()
+    assert Evidence.visible_writes(writes, :all) == MapSet.new([{one.id, fact.ref}])
+  end
+
+  if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
+    @tag spec: "ontic.ontology.req.turn_truth"
+    test "receipts read their turns by index, not the whole table", %{seeded: s} do
+      ids = for _ <- 1..2, do: ToolsHelpers.session!(s.pm).id
+
+      for keys <- [for(seq <- 1..30, do: {hd(ids), seq}), for(id <- ids, do: {id, 1})] do
+        {plan, name} = plan(fn -> Evidence.receipts(keys) end)
+        reads = Enum.filter(plan, &(&1 =~ ~r/^(SCAN|SEARCH) #{name}\b/))
+
+        assert reads != [], "no read of turn_truth_refs in #{inspect(plan)}"
+
+        for read <- reads,
+            do: assert(read =~ ~r/^SEARCH .*\(session_id=\? AND turn_seq=\?/, inspect(plan))
+      end
+    end
+
+    # How SQLite reads the tables of the one query `fun` runs, and what that
+    # query calls turn_truth_refs.
+    defp plan(fun) do
+      test = self()
+      id = {__MODULE__, make_ref()}
+
+      :telemetry.attach(
+        id,
+        [:ontic, :repo, :query],
+        fn _, _, meta, _ -> if self() == test, do: send(test, {id, meta.query, meta.params}) end,
+        nil
+      )
+
+      fun.()
+      :telemetry.detach(id)
+      assert_received {^id, sql, params}
+      refute_received {^id, _, _}
+      assert [_, name] = Regex.run(~r/"turn_truth_refs" AS (\w+)/, sql)
+      %{rows: rows} = Repo.query!("EXPLAIN QUERY PLAN " <> sql, params)
+      {Enum.map(rows, &List.last/1), name}
+    end
+  end
+
+  @tag spec: "ontic.ontology.req.turn_truth"
   @tag spec: "ontic.tools.served_refs_recorded"
   test "a failed served-ref write rolls back tool evidence", %{seeded: s, fact: fact} do
     session = ToolsHelpers.session!(s.pm)
