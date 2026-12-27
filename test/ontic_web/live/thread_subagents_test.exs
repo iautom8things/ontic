@@ -248,7 +248,7 @@ defmodule OnticWeb.ThreadSubagentsTest do
     assert has_element?(view, "#evidence-job-b1", "Background command")
 
     view |> element("#evidence-job-b1-open") |> render_click()
-    assert has_element?(view, "#job-command", "make")
+    assert eventually(fn -> has_element?(view, "#job-command", "make") end, 5_000)
     assert eventually(fn -> has_element?(view, "#job-no-output") end, 5_000)
 
     say(view, "!replay #{done}", "m-done")
