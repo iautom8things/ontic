@@ -88,16 +88,21 @@ defmodule OnticWeb.ThreadLive.Act do
     end
   end
 
-  # `/decide` on a linked machine's page (ontic.web.threads.req.linked_commands).
-  def run(thread, "decide", %{"text" => text, "message_id" => mid}, domains)
+  # `/decide` on a linked machine's page (ontic.web.threads.req.linked_commands), and
+  # Make decision on a message there, whose `side` and time name its turn.
+  def run(thread, "decide", %{"text" => text, "message_id" => mid} = params, domains)
       when is_binary(text) and is_binary(mid) do
-    evidence = %{
-      "thread" => thread.slug,
-      "message" => mid,
-      "session" => live(thread),
-      "turn" => nil,
-      "via" => "command"
-    }
+    evidence =
+      Map.merge(
+        %{
+          "thread" => thread.slug,
+          "message" => mid,
+          "session" => live(thread),
+          "turn" => nil,
+          "via" => "command"
+        },
+        said_in(thread, params)
+      )
 
     if thread.project && offered?(thread, thread.project.domain, domains) do
       with {:ok, receipt} <- decide(thread, text, evidence),
@@ -332,6 +337,21 @@ defmodule OnticWeb.ThreadLive.Act do
 
   defp offered?(_thread, _domain, :all), do: true
   defp offered?(thread, domain, domains), do: domain in [Thread.domain(thread) | domains]
+
+  defp said_in(thread, %{"side" => side, "at" => at}) when side in ["you", "run"] do
+    session = OnticWeb.ThreadLive.Remote.session(thread, live(thread))
+    side = if side == "you", do: :prompt, else: :reply
+
+    with "" <> _ <- at,
+         {:ok, at, _offset} <- DateTime.from_iso8601(at),
+         %{session: id, turn: turn} <- Thread.turn_ref(session && session.id, at, side) do
+      %{"session" => id, "turn" => turn, "via" => "menu"}
+    else
+      _none -> %{"session" => session && session.id, "via" => "menu"}
+    end
+  end
+
+  defp said_in(_thread, _params), do: %{}
 
   defp live(%Thread{key: {:session, id}}), do: if(Runtime.live?({:session, id}), do: id)
   defp live(%Thread{key: key}), do: Runtime.lookup(key)

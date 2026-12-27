@@ -45,13 +45,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   """
   @spec open(map(), map()) :: map() | nil
   def open(assigns, %{"kind" => kind, "id" => id} = params) when is_binary(id) or is_nil(id) do
-    point = %{
-      x: int(params["x"]),
-      y: int(params["y"]),
-      up: params["up"] && int(params["up"]),
-      opener: if(is_binary(params["opener"]), do: params["opener"])
-    }
-
+    point = point(params)
     entity = entity(assigns, params["entity"])
 
     case message(assigns, kind, id, params["text"]) do
@@ -67,6 +61,41 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   end
 
   def open(_assigns, _params), do: nil
+
+  @doc """
+  The menu for a message of a linked machine's `thread`: its `text` and time as the page
+  drew them, and the `reference` that opens the thread on it.
+  """
+  @spec linked(map(), String.t() | nil, DateTime.t() | nil, map(), String.t()) :: map() | nil
+  def linked(params, text, at, thread, reference) do
+    text = String.trim(text || "")
+
+    author =
+      if params["kind"] == "you",
+        do: %{kind: :you, text: text, by: "owner", label: "You"},
+        else: %{
+          kind: :run,
+          text: OnticWeb.Markdown.copy_text(text),
+          by: "agent",
+          label: thread.name,
+          mark: thread.mark,
+          harness: thread.runs[:harness]
+        }
+
+    if text != "" do
+      author
+      |> Map.merge(point(params))
+      |> Map.merge(%{id: params["id"], at: at, session: nil, entity: nil, reference: reference})
+    end
+  end
+
+  defp point(params),
+    do: %{
+      x: int(params["x"]),
+      y: int(params["y"]),
+      up: params["up"] && int(params["up"]),
+      opener: if(is_binary(params["opener"]), do: params["opener"])
+    }
 
   # The entity the page drew with this href, from what it looked up; nil
   # for anything else the browser sends.
@@ -146,9 +175,12 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
 
   @doc """
   The message's reference, `/chat/<thread>?turn=<n>&session=<id>`, which
-  opens the thread on that turn; nil while the message has no turn yet.
+  opens the thread on that turn; nil while the message has no turn yet. A linked machine's
+  message carries its own.
   """
   @spec reference_path(map(), map()) :: String.t() | nil
+  def reference_path(%{reference: "" <> _ = reference}, _assigns), do: reference
+
   def reference_path(%{turn: turn, session: session}, %{slug: slug})
       when is_integer(turn) and is_binary(session) and is_binary(slug),
       do: "/chat/#{slug}?" <> URI.encode_query(turn: turn, session: session)
@@ -285,6 +317,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   defp domain_of_thread(%{agent: %{} = agent}),
     do: OnticWeb.DomainFocus.lookup().agents[agent.id]
 
+  defp domain_of_thread(%{domain: domain}), do: domain
   defp domain_of_thread(_thread), do: nil
 
   @doc "The targets whose name holds the filter's words, case aside."

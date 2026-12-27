@@ -365,7 +365,11 @@ defmodule OnticWeb.ThreadLive do
           |> Remote.close()
           |> Remote.open(instance, slug)
 
-    {:noreply, socket |> Remote.find(params["find"]) |> Remote.activity(params)}
+    {:noreply,
+     socket
+     |> Remote.find(params["find"])
+     |> Remote.find_message(params["message"])
+     |> Remote.activity(params)}
   end
 
   # The plain chat agent has no chat of its own: its link opens a New thread.
@@ -4880,6 +4884,10 @@ defmodule OnticWeb.ThreadLive do
   @composer_events ~w(validate_images remove_image cancel_image allow_files cancel_file
                       chip-add chip-remove chip-restore)
 
+  # So are a message's menu and Send to another agent, once the menu is open.
+  @message_events ~w(msg_ctx_close msg_forward_close msg_forward_change msg_forward_pick
+                     msg_forward_send)
+
   # Another machine's thread takes its own taps; Home's att_ taps reach
   # its waiting objects through Home's hook first.
   @impl Phoenix.LiveView
@@ -4901,8 +4909,13 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  def handle_event("msg_ctx_pick", %{"do" => pick}, socket)
+      when is_map_key(socket.assigns, :remote) and is_map(socket.assigns.remote) and
+             pick in ["forward", "diagnose"],
+      do: pick_message(pick, socket)
+
   def handle_event(event, params, %{assigns: %{remote: %{}}} = socket)
-      when event not in @composer_events,
+      when event not in @composer_events and event not in @message_events,
       do: Remote.handle_event(event, params, socket)
 
   def handle_event(event, %{"ticket" => ref} = params, socket)
@@ -6367,35 +6380,7 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("msg_ctx_close", _params, socket), do: {:noreply, assign(socket, msg_ctx: nil)}
 
-  def handle_event(
-        "msg_ctx_pick",
-        %{"do" => "forward"},
-        %{assigns: %{msg_ctx: %{} = ctx}} = socket
-      ),
-      do: {:noreply, assign(socket, forward_msg: ContextMenu.forward(ctx, socket.assigns))}
-
-  # Diagnose on a message sends nothing: the message rides as a quote on
-  # Diagnose's composer, wearing its author's mark and carrying its
-  # reference, and Diagnose opens with an empty field, so they ask their own
-  # question and send it (ontic.web.threads.req.message_diagnose).
-  def handle_event(
-        "msg_ctx_pick",
-        %{"do" => "diagnose"},
-        %{assigns: %{msg_ctx: %{session: sid} = ctx}} = socket
-      )
-      when is_binary(sid) do
-    slug = Diagnose.slug()
-    {:ok, chip} = Composer.Chip.new("quote", ContextMenu.diagnose_quote(ctx, socket.assigns))
-
-    chips = Composer.add(Map.get(chip_map(socket), slug, []), chip)
-
-    {:noreply,
-     socket
-     |> assign(msg_ctx: nil)
-     |> put_chips(chips, slug)
-     |> push_patch(to: Diagnose.path())}
-  end
-
+  def handle_event("msg_ctx_pick", %{"do" => pick}, socket), do: pick_message(pick, socket)
   def handle_event("msg_ctx_pick", _params, socket), do: {:noreply, socket}
 
   def handle_event("msg_forward_close", _params, socket),
@@ -7098,6 +7083,39 @@ defmodule OnticWeb.ThreadLive do
     |> assign_switching()
     |> refresh_proposals()
   end
+
+  ## A message's menu
+
+  # Send to another agent and Diagnose, from a thread here or on a linked machine.
+  defp pick_message("forward", %{assigns: %{msg_ctx: %{} = ctx}} = socket),
+    do: {:noreply, assign(socket, forward_msg: ContextMenu.forward(ctx, shown_thread(socket)))}
+
+  # Diagnose on a message sends nothing: the message rides as a quote on
+  # Diagnose's composer, wearing its author's mark and carrying its
+  # reference, and Diagnose opens with an empty field, so they ask their own
+  # question and send it (ontic.web.threads.req.message_diagnose).
+  defp pick_message("diagnose", %{assigns: %{msg_ctx: %{session: sid} = ctx}} = socket)
+       when is_binary(sid) or is_map_key(ctx, :reference) do
+    slug = Diagnose.slug()
+
+    {:ok, chip} =
+      Composer.Chip.new("quote", ContextMenu.diagnose_quote(ctx, shown_thread(socket)))
+
+    chips = Composer.add(Map.get(chip_map(socket), slug, []), chip)
+
+    {:noreply,
+     socket
+     |> assign(msg_ctx: nil)
+     |> put_chips(chips, slug)
+     |> push_patch(to: Diagnose.path())}
+  end
+
+  defp pick_message(_pick, socket), do: {:noreply, socket}
+
+  defp shown_thread(%{assigns: %{remote: %{thread: thread}}}),
+    do: %{slug: nil, thread: %{name: thread.name, domain: thread.runs[:domain]}}
+
+  defp shown_thread(%{assigns: assigns}), do: assigns
 
   ## Sending
 

@@ -601,6 +601,10 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert %{"words" => "Known already as a trap", "change" => nil} =
              act.("operator-key", "remember", said) |> json_response(200)
 
+    # Make decision on a message says it was the menu, even before any turn ran.
+    menu = %{"text" => "Port: 4858", "message_id" => "msg-1", "side" => "run", "at" => nil}
+    assert %{"value" => "Port: 4858"} = act.("operator-key", "decide", menu) |> json_response(200)
+
     # A change that saved nothing for this project stays.
     {:ok, _} = Ontic.Threads.update(thread, %{title: "Fix the login"}, by: :owner)
     %{id: rename} = Repo.one!(from c in Change, order_by: [desc: c.id], limit: 1)
