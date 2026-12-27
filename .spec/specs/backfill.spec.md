@@ -153,6 +153,9 @@ decisions:
 - id: ontic.backfill.candidate_text_stays_live
   priority: must
   statement: "A candidate's excerpt, value and declared equivalents live only in its `fact_candidates` row (ontic.decision.pointers_not_copies). When the merge marks a candidate merged or skipped, the change_rows row for that update records the old status and leaves those three columns out, as holds.payload is left out."
+- id: ontic.backfill.chunk_items_stay_live
+  priority: must
+  statement: "A chunk's list of items lives only in its `backfill_chunks` row. The change_rows row of an update records the chunk's other old values, its status among them, and leaves that column out, as holds.payload is left out."
 - id: ontic.backfill.digest_settles_only_itself
   priority: must
   statement: "Facts the backfill commits are unreviewed. A Thumbs up on the digest settles the digest item and leaves every fact it lists unreviewed."
@@ -858,6 +861,7 @@ decisions:
     - ontic.backfill.merge_upserts
     - ontic.backfill.merge_stays_in_domain
     - ontic.backfill.candidate_text_stays_live
+    - ontic.backfill.chunk_items_stay_live
     - ontic.backfill.chunk_status_idempotence
     - ontic.backfill.interrupted_chunk_runs_once
     - ontic.backfill.chunk_without_job_fails

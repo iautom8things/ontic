@@ -597,6 +597,27 @@ defmodule Ontic.Backfill.MergeTest do
     refute Jason.encode!(olds) =~ "5521"
   end
 
+  @tag spec: "ontic.backfill.chunk_items_stay_live"
+  test "a chunk's status changes keep its items out of history", %{run: run} do
+    items = [{uuid(1), ~U[2026-11-20 00:00:00Z]}]
+    chunk = chunk!(run, :archive, 0, items, status: :pending)
+    chunk |> status!(:running) |> status!(:done)
+
+    olds =
+      Repo.all(
+        from r in "change_rows",
+          where: r.table_name == "backfill_chunks" and r.op == "UPDATE" and r.row_id == ^chunk.id,
+          order_by: r.at,
+          select: type(r.old, :map)
+      )
+
+    assert Enum.map(olds, & &1["status"]) == ["pending", "running"]
+    assert Enum.all?(olds, &(&1["record_count"] == 1))
+    refute Enum.any?(olds, &is_map_key(&1, "items"))
+    assert [%{"id" => id}] = Repo.reload!(chunk).items
+    assert id == uuid(1)
+  end
+
   @tag spec: "ontic.ontology.req.replacements_follow_world_time"
   @tag spec: "ontic.ontology.scn.late_older_value_lands_replaced"
   @tag spec: "ontic.backfill.merge_world_time_order"

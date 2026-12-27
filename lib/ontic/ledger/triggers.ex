@@ -36,7 +36,7 @@ defmodule Ontic.Ledger.Triggers do
     "archive_files" => [],
     "archives" => [],
     "attention_acks" => [],
-    "backfill_chunks" => [],
+    "backfill_chunks" => [exclude: ~w(items)],
     "backfill_runs" => [],
     "bw_boards" => [],
     "conflicts" => [],
