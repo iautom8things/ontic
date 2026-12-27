@@ -1080,7 +1080,7 @@ defmodule Ontic.Context.Snapshot do
 
   defp build_asks(project, domain, now) do
     project_id = project && project.id
-    items = open_pending_items(project_id, domain, now)
+    items = project_id |> open_pending_items(domain, now) |> Ontic.Handover.asked_here()
     hold_ids = items |> Enum.map(& &1.refs["hold_id"]) |> Enum.filter(&is_binary/1) |> Enum.uniq()
 
     holds_by_id =

@@ -29,7 +29,7 @@ defmodule Ontic.Projects.Lead do
   alias Ontic.Bw.Boards
   alias Ontic.Fleet.Remote
   alias Ontic.Instances.Config
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{LeadPin, Project}
   alias Ontic.Repos.{Catalog, Domain}
   alias Ontic.Threads.Thread
   alias Ontic.Watches.Deliver
@@ -213,16 +213,22 @@ defmodule Ontic.Projects.Lead do
   The lead agent of `project`, made when it has none: `{:ok, agent}`, or
   `{:error, {:no_allowed_profile, domain}}` when this host has no login
   to run it, with nothing written.
+
+  While a linked machine leads the project, one without a lead here gets none: the answer is
+  `{:error, {:led_elsewhere, machine}}`. Only the tap that takes the lead (`take: true`) makes it.
   """
   @spec ensure(Ledger.actor(), Project.t() | String.t(), keyword()) ::
           {:ok, Agent.t()} | {:error, term()}
-  def ensure(actor, project, _opts \\ []) do
+  def ensure(actor, project, opts \\ []) do
     project = reload(project)
 
     result =
-      case lead(project) do
+      with nil <- lead(project),
+           nil <- if(!opts[:take], do: LeadPin.elsewhere(project)) do
+        create(actor, project)
+      else
         %Agent{} = agent -> {:ok, agent}
-        nil -> create(actor, project)
+        %{machine: machine} -> {:error, {:led_elsewhere, machine}}
       end
 
     with {:ok, _agent} <- result, do: register_board(actor, reload(project))

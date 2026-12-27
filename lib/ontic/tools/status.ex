@@ -113,7 +113,7 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.project",
-        "One project at a glance: its domain, lead, lead agent, agents, open items, standing facts, live sessions and last change. lead is the conversation that leads it, as messages.send takes it, or null when it has none. It can be another one than its lead agent's own chat. With linked machines, linked names those that have the project and told this one so: machine, project (its slug there), and the name and to of its lead there, or null when it has none.",
+        "One project at a glance: its domain, lead, lead agent, agents, open items, standing facts, live sessions and last change. lead is the conversation that leads it, as messages.send takes it, or null when it has none. It can be another one than its lead agent's own chat. With linked machines, linked names those that have the project and told this one so: machine, project (its slug there), and the name and to of its lead there, or null when it has none. led_by is there only while another machine leads the project: that machine, and the name and to of the conversation that leads it, null while not known here. Then lead only led it before.",
         %{"project" => str("The project's slug or id.")},
         ["project"]
       ),
@@ -296,7 +296,8 @@ defmodule Ontic.Tools.Status do
          live_sessions: live,
          last_change_at: last_change
        }
-       |> Map.merge(linked(project, ctx))}
+       |> Map.merge(linked(project, ctx))
+       |> Map.merge(led_by(project))}
     end
   end
 
@@ -323,6 +324,14 @@ defmodule Ontic.Tools.Status do
       |> Enum.map(&instance_row(&1, work?))
 
     {:ok, %{self: local_name, instances: [self_entry | peers]}}
+  end
+
+  # Nothing while this machine leads it, or no machine was made its lead.
+  defp led_by(project) do
+    case Projects.LeadPin.elsewhere(project) do
+      nil -> %{}
+      there -> %{led_by: there}
+    end
   end
 
   # Nothing with no linked machine this session may see.
