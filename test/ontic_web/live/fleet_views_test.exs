@@ -207,7 +207,7 @@ defmodule OnticWeb.FleetViewsTest do
   end
 
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.index_primary_actions"]
-  test "a peer's handover row opens its object in place, with a way to open it there",
+  test "a peer's handover row opens its object in place, and says where its step is done",
        %{conn: conn} do
     handover = %{
       "id" => "item-hv1",
@@ -231,13 +231,12 @@ defmodule OnticWeb.FleetViewsTest do
 
     row = "#waiting-row-peer-annex--item-hv1"
     object = "#object-peer-annex--item-hv1"
-    assert has_element?(view, "#{row}[data-open=true] #{object} #{object}-open[href]")
+    refute has_element?(view, "#{object}-open")
 
-    # One row with nothing under it: its fold toggle draws no chevron.
     assert has_element?(
              view,
-             "#{object}.group\\/card[data-rows='1'] #{object}-toggle " <>
-               ".hero-chevron-up-micro[class~='group-data-[rows=1]/card:hidden']"
+             "#{row}[data-open=true] #{object}-where",
+             "on this project's Handover tab on annex."
            )
 
     # Folded, its title opens it again in its row.
@@ -246,7 +245,7 @@ defmodule OnticWeb.FleetViewsTest do
     refute has_element?(view, object)
 
     view |> element("#{row}-open") |> render_click()
-    assert has_element?(view, "#{row}[data-open=true] #{object}-open[href]")
+    assert has_element?(view, "#{row}[data-open=true] #{object}-where")
   end
 
   @tag spec: ["ontic.attention.remote_approvals", "ontic.attention.cross_domain_object"]

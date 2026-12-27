@@ -9,7 +9,8 @@ defmodule Ontic.Handover do
   item (ontic.handover.step_items_on_home): the questions under the verb
   Write while fewer than 10 are saved, the archive under Import while none is
   imported. `open_items/2` opens the missing ones, and the change that
-  finishes a step settles its item. An item names the step and the project,
+  finishes a step settles its item. A step the owner skipped on Home stays put
+  away (`skipped/0`), and can still be done on the tab. An item names the step and the project,
   never a question's text, because agents read pending items
   (ontic.handover.questions_hidden_until_acceptance).
   """
@@ -22,10 +23,15 @@ defmodule Ontic.Handover do
 
   @count 10
   @steps [:questions, :archive]
+  @skipped "Skipped."
 
   @doc "How many questions make the set: #{@count}."
   @spec count() :: pos_integer()
   def count, do: @count
+
+  @doc "The receipt of a step the owner skipped on Home, which `open_items/2` never opens again."
+  @spec skipped() :: String.t()
+  def skipped, do: @skipped
 
   @doc "Whether the project has a Handover tab: its handover_from is set."
   @spec handover?(Project.t()) :: boolean()
@@ -108,8 +114,8 @@ defmodule Ontic.Handover do
   @doc """
   Opens the missing handover_step items of a project with a handover: Write
   while fewer than 10 questions are saved, Import while no archive is
-  imported. Writes nothing when each waiting step already has its item, or
-  for a project without a handover.
+  imported. Writes nothing when each waiting step already has its item or was
+  skipped, or for a project without a handover.
   """
   @spec open_items(Ledger.actor(), Project.t()) :: {:ok, [Item.t()]} | {:error, term()}
   def open_items(actor, %Project{} = project) do
@@ -118,7 +124,11 @@ defmodule Ontic.Handover do
       archive: Archive.for_project(project) == nil
     ]
 
-    missing = for {step, true} <- waiting, items(project, step) == [], do: step
+    missing =
+      for {step, true} <- waiting,
+          items(project, step) == [],
+          not skipped?(project, step),
+          do: step
 
     if handover?(project) and missing != [] do
       actor
@@ -159,13 +169,20 @@ defmodule Ontic.Handover do
         where: i.kind == :handover_step and i.status == :open and i.project_id == ^id,
         order_by: [asc: i.inserted_at]
 
-    query =
-      if step in @steps,
-        do: from(i in query, where: fragment("?->>'step' = ?", i.refs, ^to_string(step))),
-        else: query
-
-    Repo.all(query)
+    Repo.all(if step in @steps, do: of_step(query, step), else: query)
   end
+
+  defp skipped?(%Project{id: id}, step) do
+    query =
+      from i in Item,
+        where: i.kind == :handover_step and i.status == :settled and i.project_id == ^id,
+        where: i.receipt == @skipped
+
+    query |> of_step(step) |> Repo.exists?()
+  end
+
+  defp of_step(query, step),
+    do: from(i in query, where: fragment("?->>'step' = ?", i.refs, ^to_string(step)))
 
   @doc "Settles the step's open items inside the running ledger change."
   @spec settle!(Ledger.Change.t(), Project.t(), atom(), String.t()) :: [Item.t()]

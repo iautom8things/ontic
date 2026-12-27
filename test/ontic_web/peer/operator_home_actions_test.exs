@@ -8,7 +8,7 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Attention, FleetStub, Holds, Ledger, Pending, Repo}
+  alias Ontic.{Attention, FleetStub, Holds, Ledger, Ontology, Pending, Repo, Sources}
   alias Ontic.Fleet.Remote
   alias Ontic.Pending.Item
   alias Ontic.Projects.Project
@@ -65,6 +65,11 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
       Ontic.Projects.create(:owner, %{name: "Home #{u}", slug: "home-#{u}", domain: :personal})
 
     project
+  end
+
+  defp settled_by(item) do
+    change = Repo.get!(Ledger.Change, Pending.get(item.id).settled_change_id)
+    [{change.actor_kind, change.actor_id}]
   end
 
   defp actors(reason) do
@@ -145,25 +150,116 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
   end
 
   @tag spec: "ontic.attention.remote_home_actions"
-  test "Skip settles a run to grade, and a handover step takes none" do
+  test "Skip settles a run to grade and each handover step" do
     project = project!()
     attrs = %{project_id: project.id}
-    grade = item!(:grade_run, "Grade the acceptance run", %{}, attrs)
-    step = item!(:handover_step, "Write your questions", %{}, attrs)
 
-    offered = fn item ->
-      waiting = ReadController.build_snapshot()["waiting"]
-      Enum.find(waiting, &(&1["id"] == "item-" <> item.id))["detail"]["skip"]
-    end
+    steps =
+      for step <- ~w(questions archive sources),
+          do: item!(:handover_step, "Do the #{step}", %{"step" => step}, attrs)
 
-    assert offered.(grade)
-    refute offered.(step)
-
-    for {item, code, status} <- [{grade, 200, :settled}, {step, 422, :open}] do
+    for item <- [item!(:grade_run, "Grade the acceptance run", %{}, attrs) | steps] do
       id = "item-" <> item.id
-      assert json_response(send_decision("handover", id, body(id, "settle")), code)
-      assert Pending.get(item.id).status == status
+      waiting = ReadController.build_snapshot()["waiting"]
+      assert Enum.find(waiting, &(&1["id"] == id))["detail"]["skip"]
+
+      sent = body(id, "settle")
+      assert json_response(send_decision("handover", id, sent), 200)
+      assert json_response(send_decision("handover", id, sent), 200)
+
+      assert %{status: :settled, receipt: receipt} = Pending.get(item.id)
+      assert receipt == Ontic.Handover.skipped()
+      assert [{:owner, "peer:homebox"}] = settled_by(item)
     end
+  end
+
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "Approve on the sources step approves the list they saw, and no newer one" do
+    project = project!()
+    pm = Ontic.Agents.get("chief-of-staff") || hd(Repo.all(Ontic.Agents.Agent))
+    actor = {:agent, pm.id, Ontic.ToolsHelpers.session!(pm).id, 1}
+    sources = fn name -> [%{"kind" => "jira", "name" => name, "reason" => "Every ask"}] end
+    {:ok, first} = Sources.propose_list(actor, project, sources.("Open"))
+
+    id = "item-" <> first.item_id
+    detail = OperatorController.detail(Attention.row(Attention.state(fleet: false), id))
+    assert detail["sources"] == sources.("Open")
+    saw = body(id, "approve")
+
+    {:ok, second} = Sources.propose_list(actor, project, sources.("Closed"))
+
+    assert %{"error" => "It changed" <> _} =
+             json_response(send_decision("handover", id, saw), 409)
+
+    assert Sources.approved_list(project) == nil
+
+    id = "item-" <> second.item_id
+    sent = body(id, "approve")
+    assert json_response(send_decision("handover", id, sent), 200) == %{"outcome" => "decided"}
+    assert Sources.approved_list(project).id == second.id
+    assert settled_by(%{id: second.item_id}) == [{:owner, "peer:homebox"}]
+
+    again = %{sent | "idempotency_key" => "again"}
+    assert json_response(send_decision("handover", id, again), 200) == %{"outcome" => "already"}
+
+    step = item!(:handover_step, "Write", %{"step" => "questions"}, %{project_id: project.id})
+    id = "item-" <> step.id
+    assert json_response(send_decision("handover", id, body(id, "approve")), 422)
+  end
+
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "Keep and Combine settle a conflict as the owner on that machine" do
+    Ontic.ToolsHelpers.seed!()
+    project = project!()
+
+    conflict = fn name ->
+      {:ok, node} =
+        Ontology.create_node(:owner, %{kind: "decision", name: name, project_id: project.id})
+
+      for value <- ["Live since Monday", "Late by a week"] do
+        {:ok, _} =
+          Ontology.assert({:system, :fixture}, %{
+            subject_id: node.id,
+            predicate: "status",
+            value: value,
+            project_id: project.id
+          })
+      end
+
+      Enum.find(Attention.state(fleet: false).rows, &(&1.title == name <> " status"))
+    end
+
+    row = conflict.("Import")
+    assert %{"label" => "status", "sides" => [a, _b]} = OperatorController.detail(row)["conflict"]
+    assert a["value"] == "Live since Monday"
+
+    wrong = Map.put(body(row.id, "keep"), "choice", "c")
+    assert json_response(send_decision("conflict", row.id, wrong), 422)
+    keep = Map.put(body(row.id, "keep"), "choice", "a")
+    assert json_response(send_decision("conflict", row.id, keep), 200)
+    assert settled_by(row.data.item) == [{:owner, "peer:homebox"}]
+
+    row = conflict.("Export")
+    blank = Map.put(body(row.id, "combine"), "note", " ")
+    assert json_response(send_decision("conflict", row.id, blank), 422)
+    combine = Map.put(body(row.id, "combine"), "note", "Live since Monday, a week late")
+    assert json_response(send_decision("conflict", row.id, combine), 200)
+    assert settled_by(row.data.item) == [{:owner, "peer:homebox"}]
+  end
+
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "an agent's change carries what changed, as text" do
+    from = %{"name" => "Before", "description" => "One\nTwo", "lead_agent_id" => nil}
+    to = %{"name" => "After", "description" => "One\nThree", "lead_agent_id" => "x"}
+    refs = %{"project_id" => "p", "fields" => Map.keys(from), "from" => from, "to" => to}
+
+    assert %Item{kind: :agent_changed, refs: refs}
+           |> Pending.changes()
+           |> Enum.sort_by(& &1.label) ==
+             [
+               %{label: "Description", from: "Two", to: "Three"},
+               %{label: "Name", from: "Before", to: "After"}
+             ]
   end
 
   @tag spec: "ontic.attention.remote_home_actions"

@@ -368,6 +368,59 @@ defmodule Ontic.Pending do
     end
   end
 
+  @doc """
+  What an `agent_changed` item changed, one `%{label:, from:, to:}` a field,
+  as text. A long text gives only the lines that differ. A field that holds an
+  id is left out, and so is all of a changed fact, since the summary says both.
+  """
+  @spec changes(Item.t()) :: [%{label: String.t(), from: String.t(), to: String.t()}]
+  def changes(%Item{kind: :agent_changed, refs: %{"agent_id" => id, "fields" => fields} = refs}) do
+    was = Repo.get_by(Agents.Version, agent_id: id, n: refs["restore_to"])
+    now = Repo.get_by(Agents.Version, agent_id: id, n: refs["version"])
+
+    if was && now do
+      from = Map.merge(texts(was), refs["from"] || %{})
+      to = Map.put(texts(now), "name", (Agents.get(id) || %{name: nil}).name)
+      changed(fields, from, to)
+    else
+      []
+    end
+  end
+
+  def changes(%Item{
+        kind: :agent_changed,
+        refs: %{"fields" => fields, "from" => %{} = from, "to" => %{} = to}
+      }),
+      do: changed(fields, from, to)
+
+  def changes(_item), do: []
+
+  defp texts(version), do: Map.new(Map.from_struct(version), fn {k, v} -> {to_string(k), v} end)
+
+  defp changed(fields, from, to) do
+    for field <- fields, not String.ends_with?(field, "_id") do
+      {was, now} = differing(text(from[field]), text(to[field]))
+      %{label: field |> String.replace("_", " ") |> String.capitalize(), from: was, to: now}
+    end
+  end
+
+  defp differing(was, now) do
+    {old, new} = {String.split(was, "\n"), String.split(now, "\n")}
+
+    if length(old) > 1 or length(new) > 1,
+      do: {cut(Enum.join(old -- new, "\n")), cut(Enum.join(new -- old, "\n"))},
+      else: {cut(was), cut(now)}
+  end
+
+  defp cut(text), do: String.slice(text, 0, 600)
+
+  defp text(nil), do: ""
+  defp text(true), do: "on"
+  defp text(false), do: "off"
+  defp text(list) when is_list(list), do: Enum.map_join(list, ", ", &text/1)
+  defp text(map) when is_map(map), do: Jason.encode!(map)
+  defp text(value), do: to_string(value)
+
   defp owner_only(:owner), do: :ok
   defp owner_only({:owner, _id}), do: :ok
   defp owner_only(_actor), do: {:error, :owner_only}

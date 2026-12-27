@@ -34,7 +34,16 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.Fact
   alias OnticWeb.Components.CommandComponents
-  alias OnticWeb.{FactComponents, Glyphs, ProjectComponents, ThreadComponents, TicketComponents}
+
+  alias OnticWeb.{
+    FactComponents,
+    Glyphs,
+    HandoverComponents,
+    ProjectComponents,
+    ThreadComponents,
+    TicketComponents
+  }
+
   alias OnticWeb.UpdateComponents
 
   # An impact longer than three lines on the phone folds where the choices are pinned.
@@ -2641,10 +2650,10 @@ defmodule OnticWeb.ObjectComponents do
       >
         <span class="text-body-sm text-ink wrap-anywhere">{Attention.value(side.fact)}</span>
         <span id={@id <> "-from-" <> side.key} class="text-caption text-graphite">
-          {side.source}, {ProjectComponents.day(side.at)} · Added {Stamp.stamp(side.fact.inserted_at)} · {FactComponents.review_label(
-            side.fact,
-            nil
-          )}
+          {side.source}, {ProjectComponents.day(side.at)} · Added {Stamp.stamp(side.fact.inserted_at)} · {side[
+            :review
+          ] ||
+            FactComponents.review_label(side.fact, nil)}
         </span>
         <div :if={is_nil(@combine)} class="mt-auto flex justify-end pt-1.5">
           <.button
@@ -2794,6 +2803,7 @@ defmodule OnticWeb.ObjectComponents do
       down={@down}
       fold={@fold}
       project={@project}
+      combine={@detail[:combine]}
     />
     """
   end
@@ -3201,19 +3211,46 @@ defmodule OnticWeb.ObjectComponents do
   end
 
   def home_object(%{row: %Row{kind: :handover}} = assigns) do
-    assigns = assign(assigns, id: "object-" <> assigns.row.id, path: assigns.detail[:path])
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        path: assigns.detail[:path],
+        sources: assigns.detail[:sources]
+      )
 
     ~H"""
-    <.object_card id={@id} data-kind={@row.kind}>
+    <.object_card id={@id} raised={@sources != nil} data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
-      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:title>
+        <.object_title id={@id} row={without_sources(@row, @sources)} fold={@fold} />
+      </:title>
       <:lamp>
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.lamp kind="turn">Your call</.lamp>
       </:lamp>
-      <:actions :if={@path} id={@id <> "-open"} navigate={@path}>Open the Handover tab</:actions>
+      <:body>
+        <.proposed_sources :if={@sources} id={@id} sources={@sources} />
+      </:body>
       <:actions
-        :if={@row.data.item.kind == :grade_run}
+        :if={@path}
+        id={@id <> "-open"}
+        intent={if @sources, do: :tertiary, else: :secondary}
+        navigate={@path}
+      >
+        Open the Handover tab
+      </:actions>
+      <:actions
+        :if={@sources}
+        id={@id <> "-approve"}
+        type="button"
+        intent={:irreversible}
+        phx-click="att_approve"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Approve
+      </:actions>
+      <:actions
         id={@id <> "-settle"}
         type="button"
         intent={:tertiary}
@@ -4527,8 +4564,6 @@ defmodule OnticWeb.ObjectComponents do
 
   # The decisions a peer's object offers, in the order they draw: the
   # bordered ones first, the irreversible one last.
-  @remote_home_kinds ~w(bw slack question quota conflict agent_changed note handover update_approval update_failed)a
-
   @remote_buttons [
     {"deny", "Deny", :secondary},
     {"allow_session", "Allow for this session", :secondary},
@@ -4555,12 +4590,15 @@ defmodule OnticWeb.ObjectComponents do
   without it offers only Deny.
 
   A row Home settles (ontic.attention.remote_home_actions) shows a
-  ticket's ref after its title and opens where it lives: Open ticket on
-  its link, Open in Slack, or Open on <machine> at the thread or project
-  there, else at the machine on /instances. Beside it sit Mark handled,
-  Got it (Keep the change on a change, Skip on a run to grade) or Restore
-  when that machine takes them. Every peer's object
-  offers at least one control, so none reads as a dead card.
+  ticket's ref after its title and opens only a page that shows it: Open
+  ticket on its link, Open in Slack, or Open on <machine> at its thread
+  there, or for a card about the machine itself at the machine on
+  /instances. What it asks about stands on the card: the sources Approve
+  approves, a conflict's two sides with the choices this machine's own card
+  has, what an agent changed. Beside it sit Mark handled, Got it (Keep the
+  change on a change, Skip on a handover row) or Restore when that machine
+  takes them. An object with no decision says where to take it, so none
+  reads as a dead card.
   """
   attr :row, Row, required: true
   attr :name, :string, default: nil
@@ -4576,6 +4614,7 @@ defmodule OnticWeb.ObjectComponents do
     doc: "what its ids start with where the page may draw it too"
 
   attr :pinned, :boolean, default: false, doc: "a decision's choices stand outside the card"
+  attr :combine, :string, default: nil, doc: "a conflict's text while Combine is open"
 
   def remote_object(%{row: %Row{kind: :ask, data: %{hold: %Hold{}}}} = assigns) do
     assigns = remote_assigns(assigns)
@@ -4747,6 +4786,81 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  def remote_object(%{row: %Row{kind: :conflict, data: %{meta: %{conflict: _}}}} = assigns) do
+    assigns = remote_assigns(assigns)
+
+    assigns =
+      assign(assigns,
+        id: assigns.within <> "object-" <> assigns.row.id,
+        conflict: assigns.row.data.meta.conflict,
+        project_label: assigns.project || assigns.row.data.meta[:project_slug],
+        off?: assigns.off? or Remote.offered(assigns.row) == []
+      )
+
+    ~H"""
+    <.object_card wide_lamp id={@id} raised={not @off?} data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project_label} id={@id <> "-project"} name={@project_label} />
+        <.peer_place id={@id} instance={@instance} thread={@row.data[:thread]} />
+        <.lamp kind="turn" variant={:text}>Conflict</.lamp>
+      </:lamp>
+      <:body>
+        <.conflict_sides
+          id={@id}
+          conflict={@conflict}
+          combine={@combine}
+          values={[row: @row.id]}
+          down={@off?}
+        />
+        <.remote_note id={@id <> "-note"} note={@note} />
+      </:body>
+      <:actions
+        :if={@combine}
+        id={@id <> "-combine-cancel"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_combine_cancel"
+        phx-value-row={@row.id}
+      >
+        Cancel
+      </:actions>
+      <:actions
+        :if={@combine}
+        id={@id <> "-combine-save"}
+        type="submit"
+        form={@id <> "-combine-form"}
+        disabled={@off?}
+      >
+        Save {@conflict.label}
+      </:actions>
+      <:actions
+        :if={!@combine && @conflict.draft}
+        id={@id <> "-combine"}
+        type="button"
+        phx-click="att_combine"
+        phx-value-row={@row.id}
+        disabled={@off?}
+      >
+        <.icon name="hero-arrows-pointing-in-mini" class="size-4" /> Combine
+      </:actions>
+      <:actions
+        :if={!@combine}
+        id={@id <> "-keep-both"}
+        type="button"
+        intent={if @conflict.draft, do: :tertiary, else: :secondary}
+        phx-click="att_keep"
+        phx-value-row={@row.id}
+        phx-value-keep="both"
+        disabled={@off?}
+      >
+        Keep both
+      </:actions>
+    </.object_card>
+    """
+  end
+
   def remote_object(assigns) do
     %{row: row} = assigns
     decisions = Remote.offered(row)
@@ -4764,7 +4878,8 @@ defmodule OnticWeb.ObjectComponents do
         meta: meta,
         project_label: assigns.project || meta[:project_slug],
         thread: row.data[:thread],
-        note: assigns.note || if(row.data.blind?, do: blind_note(row)),
+        note: assigns.note || if(decisions == [], do: blind_note(row)),
+        where: handover_place(row, decisions),
         buttons: buttons,
         opens: remote_open(row, meta, buttons != [] and not assigns.off?)
       )
@@ -4772,7 +4887,14 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <.object_card wide_lamp id={@id} raised={@buttons != [] and not @off?} data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
-      <:title><.object_title id={@id} row={@row} fold={@fold} ref={@meta[:ref]} /></:title>
+      <:title>
+        <.object_title
+          id={@id}
+          row={without_sources(@row, @meta[:sources])}
+          fold={@fold}
+          ref={@meta[:ref]}
+        />
+      </:title>
       <:lamp>
         <.project_tag :if={@project_label} id={@id <> "-project"} name={@project_label} />
         <.peer_place id={@id} instance={@instance} thread={@thread} />
@@ -4786,6 +4908,16 @@ defmodule OnticWeb.ObjectComponents do
         >
           {@meta.path}
         </p>
+        <p
+          :if={(@row.kind == :bw and @meta[:board]) && !@meta[:link]}
+          id={@id <> "-board"}
+          class="text-meta wrap-anywhere text-graphite"
+        >
+          {@meta.board}
+        </p>
+        <.proposed_sources :if={@meta[:sources]} id={@id} sources={@meta.sources} />
+        <.change_lines :if={@meta[:changes]} id={@id <> "-changes"} changes={@meta.changes} />
+        <p :if={@where} id={@id <> "-where"} class="text-body-sm text-ink-2">{@where}</p>
         <UpdateComponents.changed_files
           :if={@row.kind == :update_approval and @row.data[:update]}
           id={@id <> "-files"}
@@ -4839,18 +4971,79 @@ defmodule OnticWeb.ObjectComponents do
 
   defp blind_note(%Row{data: %{instance: instance}}), do: "Decide this on #{instance}."
 
-  # Settling a change keeps it and a run to grade skips it; settling anything
+  # Settling a change keeps it and a handover row skips it; settling anything
   # else only says they read it.
   defp remote_label(:agent_changed, "settle", _label), do: "Keep the change"
   defp remote_label(:handover, "settle", _label), do: "Skip"
   defp remote_label(_kind, _decision, label), do: label
 
-  # Where a peer's row opens: a ticket on its link, a Slack conversation in
-  # Slack, a question or a quota-ended turn in its thread on that machine,
-  # an item in its project there, else the machine on /instances. A row
-  # whose decisions it can take now needs no link to its machine.
+  # What a handover step without Approve still needs, and where: a linked
+  # machine's Handover tab does not open here.
+  defp handover_place(%Row{kind: :handover, group: group, data: data}, decisions) do
+    if "approve" not in decisions,
+      do: "#{step_words(group)} on this project's Handover tab on #{data.instance}."
+  end
+
+  defp handover_place(_row, _decisions), do: nil
+
+  defp step_words(:write), do: "Write them"
+  defp step_words(:import), do: "Import it"
+  defp step_words(:grade), do: "Grade it"
+  defp step_words(_decide), do: "Approve them"
+
+  # The title of a card that lists the sources leaves the list out.
+  defp without_sources(row, nil), do: row
+
+  defp without_sources(row, sources) do
+    list = Enum.map_join(sources, "; ", &Ontic.Sources.List.line/1)
+    %{row | title: String.replace_suffix(row.title, ": " <> list <> ".", "")}
+  end
+
+  attr :id, :string, required: true
+  attr :sources, :list, required: true
+
+  defp proposed_sources(assigns) do
+    ~H"""
+    <HandoverComponents.source_lines within={@id <> "-"} sources={@sources} />
+    <p class="text-meta text-graphite">
+      The backfill starts once you approve this list and your questions are saved.
+    </p>
+    """
+  end
+
+  # What an agent changed, a field at a time.
+  attr :id, :string, required: true
+  attr :changes, :list, required: true
+
+  defp change_lines(assigns) do
+    ~H"""
+    <dl id={@id} class="grid gap-3">
+      <div :for={change <- @changes} class="grid gap-1">
+        <dt class="text-meta font-semibold text-graphite">{change.label}</dt>
+        <dd
+          :for={{word, text} <- [{"Was", or_nothing(change.from)}, {"Now", or_nothing(change.to)}]}
+          class="flex gap-2 text-body-sm text-ink"
+        >
+          <span class="shrink-0 text-graphite">{word}</span>
+          <span class="min-w-0 whitespace-pre-line wrap-anywhere" phx-no-format>{text}</span>
+        </dd>
+      </div>
+    </dl>
+    """
+  end
+
+  defp or_nothing(""), do: "Nothing"
+  defp or_nothing(text), do: text
+
+  # Where a peer's row opens: a page that shows it, or none. A ticket opens
+  # on its link, a Slack conversation in Slack, a question or a quota-ended
+  # turn in its thread, a change or a note in its agent's thread, and only a
+  # card about the machine itself on /instances. The project page of another
+  # machine is read only and shows none of these, so no row opens it. A row
+  # whose decisions it can take now needs no other link.
   defp remote_open(%Row{kind: kind, data: %{instance: instance}} = row, meta, acts?) do
     on = "Open on " <> instance
+    thread = row.data[:thread]
 
     cond do
       kind == :bw and meta[:link] ->
@@ -4859,17 +5052,17 @@ defmodule OnticWeb.ObjectComponents do
       kind == :slack and meta[:link] ->
         %{label: "Open in Slack", to: meta.link, external?: true}
 
-      not acts? and match?(%{}, row.data[:thread]) ->
-        %{label: on, to: row.data.thread.path, external?: false}
-
       kind in [:question, :quota] and meta[:chat_slug] ->
         %{label: on, to: Remote.thread_path(instance, meta.chat_slug), external?: false}
 
-      kind in [:bw, :conflict, :agent_changed, :note, :handover] and meta[:project_slug] ->
-        %{label: on, to: Remote.project_path(instance, meta.project_slug), external?: false}
+      kind in [:agent_changed, :note] ->
+        if thread[:name], do: %{label: "Open thread", to: thread.path, external?: false}
 
-      kind in @remote_home_kinds or not acts? ->
+      kind in [:update_approval, :update_failed] ->
         %{label: on, to: Remote.thread_path(instance), external?: false}
+
+      not acts? and is_map(thread) ->
+        %{label: on, to: thread.path, external?: false}
 
       true ->
         nil
@@ -4901,7 +5094,7 @@ defmodule OnticWeb.ObjectComponents do
             "You can act on this once #{data.instance} answers."
 
           mcpd_off? ->
-            "mcpd on #{data.instance} is not connected. Decide this on #{data.instance}."
+            "mcpd on #{data.instance} is not connected. This waits until it is back."
 
           true ->
             nil

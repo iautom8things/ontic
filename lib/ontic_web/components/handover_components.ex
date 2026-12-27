@@ -242,12 +242,19 @@ defmodule OnticWeb.HandoverComponents do
   attr :unlisted, :map, default: %{}, doc: "a failed job's chunk id by its board off the list"
   attr :no_board, :any, default: MapSet.new(), doc: "the failed jobs' paths that are no bw board"
 
+  attr :within, :string,
+    default: "",
+    doc: "what its ids start with where a page draws more than one"
+
   def source_lines(assigns) do
     ~H"""
-    <ul id="source-lines" class="flex flex-col divide-y divide-line rounded-lg border border-line">
+    <ul
+      id={@within <> "source-lines"}
+      class="flex flex-col divide-y divide-line rounded-lg border border-line"
+    >
       <li
         :for={{source, i} <- Enum.with_index(@sources)}
-        id={"source-line-#{i}"}
+        id={@within <> "source-line-#{i}"}
         class="flex items-start gap-3 px-3 py-2.5"
       >
         <.icon name={kind_icon(source["kind"])} class="mt-0.5 size-4 shrink-0 text-icon" />

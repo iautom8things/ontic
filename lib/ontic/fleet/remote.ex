@@ -36,6 +36,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Peer, Store}
   alias Ontic.Holds.Hold
+  alias Ontic.Ontology.Fact
   alias Ontic.Projects.{Project, Repository}
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Search.Words
@@ -93,8 +94,8 @@ defmodule Ontic.Fleet.Remote do
     slack: ~w(mark_handled),
     quota: ~w(mark_handled),
     note: ~w(settle),
-    handover: ~w(settle),
-    conflict: ~w(settle),
+    handover: ~w(approve settle),
+    conflict: ~w(settle keep combine),
     agent_changed: ~w(settle restore),
     update_approval: ~w(approve),
     update_failed: ~w(mark_handled)
@@ -167,8 +168,10 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The decisions a peer's row offers now: none of Mark handled, Settle and
   Restore from a peer whose snapshot does not say `home_actions`, Restore
-  only on a change it undoes, Settle on a handover row only where it skips
-  a run to grade, and only Deny on a row that came without
+  only on a change it undoes, Settle on a handover row only where its
+  machine takes Skip, Approve there only with the sources it approves, Keep
+  and Combine only on a conflict that came with its two sides, which takes no
+  Settle, and only Deny on a row that came without
   the detail its decisions need. A routine without its detail offers none,
   since a machine that sends none takes no answer to it.
   """
@@ -182,9 +185,17 @@ defmodule Ontic.Fleet.Remote do
           "allow_session" in (data.hold.payload["offers"] || []),
         decision not in @home_decisions or data.home_actions?,
         decision != "restore" or data.meta[:restore?] == true,
-        kind != :handover or data.meta[:skip?] == true,
+        kind != :handover or offers_step?(decision, data.meta),
+        kind != :conflict or offers_side?(decision, data.meta[:conflict]),
         do: decision
   end
+
+  defp offers_step?("approve", meta), do: is_list(meta[:sources])
+  defp offers_step?("settle", meta), do: meta[:skip?] == true
+
+  defp offers_side?("settle", conflict), do: conflict == nil
+  defp offers_side?("keep", conflict), do: conflict != nil
+  defp offers_side?("combine", conflict), do: is_binary(conflict[:draft])
 
   @doc "Whether `decision` is one only a peer that says `home_actions` takes."
   @spec home_decision?(String.t()) :: boolean()
@@ -257,7 +268,8 @@ defmodule Ontic.Fleet.Remote do
   `signoff` view or the `card`, with the `digest` a decision sends back,
   and for a row Home settles its `meta` (`ref`, `board`, `link`,
   `project_slug`, `chat_slug`, `slack_kind`, `path`, `marker`,
-  `restore?`, `skip?`), empty
+  `restore?`, `skip?`, the `sources` a handover step asks to approve, a
+  `conflict` with its sides, the `changes` of an agent), empty
   from an older snapshot (ontic.attention.remote_home_actions). Only a
   row whose decision a peer takes keeps its one-tap action, and a row of
   a kind that needs its detail but came without it (`blind?`) takes none.
@@ -407,12 +419,58 @@ defmodule Ontic.Fleet.Remote do
       path: present(detail["path"]),
       marker: present(detail["marker"]),
       restore?: detail["restore"] == true,
-      skip?: detail["skip"] == true
+      skip?: detail["skip"] == true,
+      sources: sources(detail["sources"]),
+      conflict: conflict(detail["conflict"]),
+      changes: changes(detail["changes"])
     }
     |> Map.reject(fn {_key, value} -> value in [nil, false] end)
   end
 
   defp meta(_kind, _detail), do: %{}
+
+  # The sources Approve approves, or nil when any is not as this build reads
+  # it: the owner approves only a list they see whole.
+  defp sources([_ | _] = sources) do
+    read =
+      for %{"kind" => kind, "name" => name, "reason" => reason} <- sources,
+          is_binary(kind) and is_binary(name) and is_binary(reason),
+          do: %{"kind" => kind, "name" => name, "reason" => reason}
+
+    if length(read) == length(sources), do: read
+  end
+
+  defp sources(_none), do: nil
+
+  # A conflict as `Ontic.Attention.conflict/1` gives it, or nil without both sides.
+  defp conflict(%{"label" => label, "sides" => [_, _] = sides} = conflict)
+       when is_binary(label) do
+    read =
+      for %{"key" => key, "value" => value, "source" => source} = side <- sides,
+          key in ~w(a b) and is_binary(value) and is_binary(source),
+          at = time(side["at"]),
+          added = time(side["added"]) do
+        %{
+          key: key,
+          fact: %Fact{id: key, value_text: value, inserted_at: added},
+          source: source,
+          at: at,
+          review: string(side["review"]) || ""
+        }
+      end
+
+    if length(read) == 2, do: %{label: label, sides: read, draft: string(conflict["draft"])}
+  end
+
+  defp conflict(_none), do: nil
+
+  defp changes([_ | _] = changes) do
+    for %{"label" => label, "from" => from, "to" => to} <- changes,
+        is_binary(label) and is_binary(from) and is_binary(to),
+        do: %{label: label, from: from, to: to}
+  end
+
+  defp changes(_none), do: nil
 
   # Only a web address opens in a new tab.
   defp url("https://" <> _rest = url), do: url

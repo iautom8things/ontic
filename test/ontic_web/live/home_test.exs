@@ -2044,17 +2044,15 @@ defmodule OnticWeb.HomeTest do
   end
 
   @tag spec: "ontic.evals.grade_run_item"
-  test "Skip puts a run to grade away with Undo, and a handover step has none", %{
+  test "Skip puts a run to grade away with Undo", %{
     conn: conn,
     s: s
   } do
     mcpd!(fn -> [] end)
     grade = item!(:grade_run, "Grade the acceptance run", %{}, project_id: s.triage.id)
-    step = item!(:handover_step, "Write your questions", %{}, project_id: s.triage.id)
     id = Row.dom_id(["item", grade.id])
     view = home(conn)
 
-    refute has_element?(view, "#waiting-row-#{Row.dom_id(["item", step.id])}-skip")
     view |> element("#waiting-row-#{id}-skip", "Skip") |> render_click()
     assert Pending.get(grade.id).status == :settled
     assert has_element?(view, "#att-toast-text", "Skipped.")

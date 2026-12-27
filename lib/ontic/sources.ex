@@ -239,6 +239,13 @@ defmodule Ontic.Sources do
     end
   end
 
+  @doc "The source lists that pending items ask about, by item id."
+  @spec lists_for_items([String.t()]) :: %{String.t() => List.t()}
+  def lists_for_items([]), do: %{}
+
+  def lists_for_items(ids),
+    do: Map.new(Repo.all(from l in List, where: l.item_id in ^ids), &{&1.item_id, &1})
+
   @doc "The project's approved source list, or nil."
   @spec approved_list(Project.t()) :: List.t() | nil
   def approved_list(%Project{id: id}) do
