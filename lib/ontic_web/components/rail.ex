@@ -912,6 +912,7 @@ defmodule OnticWeb.Rail do
       )
 
     picked = MachineStrip.picked(assigns.machine, machines)
+    ring_machine = machine_of(open, assigns.peers) || if(picked != instance_name(), do: picked)
 
     list =
       list(sections,
@@ -939,6 +940,8 @@ defmodule OnticWeb.Rail do
         home: home(assigns, open),
         machines: machines,
         picked: picked,
+        ring_machine: ring_machine,
+        theirs: rings_of(ring_machine, wall),
         here: here_tag(machines),
         open: open,
         wall: wall,
@@ -1057,6 +1060,10 @@ defmodule OnticWeb.Rail do
           id="toolbar-rings"
           current={@nav_active == :usage}
           placement={if thread?(@nav_active), do: :thread, else: :link}
+          cap?={Enum.any?(@peers, &(&1[:enabled] != false))}
+          machine={@ring_machine}
+          theirs={@theirs}
+          away={away(@ring_machine, @peers)}
         />
         <div class="flex shrink-0 flex-col items-center gap-1">
           <.icon_button
@@ -1269,7 +1276,7 @@ defmodule OnticWeb.Rail do
               >
                 <.project_slot />
                 <span class="min-w-0 flex-1 truncate">{project.slug}</span>
-                <.instance_tag name={project.instance} />
+                <.instance_tag name={project.instance} variant={:pill} />
               </.nav_row>
               <.nav_row
                 navigate={@projects.add.path}
@@ -2326,6 +2333,34 @@ defmodule OnticWeb.Rail do
 
   defp thread_row_link(active, path),
     do: [{:"data-thread-row", true} | thread_link(active, path)]
+
+  # The linked machine the open thread runs on, or nil.
+  defp machine_of("peer:" <> key, peers) do
+    peers
+    |> Enum.map(& &1.name)
+    |> Enum.filter(&String.starts_with?(key, &1 <> "--"))
+    |> Enum.max_by(&byte_size/1, fn -> nil end)
+  end
+
+  defp machine_of(_open, _peers), do: nil
+
+  # Since when a linked machine is out of reach, so old numbers say their age.
+  defp away(machine, peers) do
+    with %{} = peer <- Enum.find(peers, &(&1.name == machine)), true <- Remote.down?(peer) do
+      if at = peer[:heard_at], do: "last heard #{Ontic.Stamp.stamp(at)}", else: "offline"
+    else
+      _here_or_online -> nil
+    end
+  end
+
+  # A linked machine's rings, from what its last snapshot said.
+  defp rings_of(nil, _wall), do: []
+
+  defp rings_of(machine, wall),
+    do:
+      nil
+      |> OnticWeb.ThreadLive.RemoteUsage.profiles(nil, machine, wall)
+      |> OnticWeb.Inspector.ring_profiles()
 
   defp open_thread({:thread, slug}), do: slug
   defp open_thread(_active), do: nil

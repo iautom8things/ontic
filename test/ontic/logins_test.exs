@@ -163,7 +163,7 @@ defmodule Ontic.LoginsTest do
     })
 
     assert [%{machine: "annex", account: "work"} = shown] =
-             RemoteUsage.profiles(nil, runs, "annex")
+             RemoteUsage.profiles(nil, runs, "annex", :all)
 
     assert used(shown) == 31
 
@@ -173,9 +173,61 @@ defmodule Ontic.LoginsTest do
            ]
 
     sent = login("default", "work", 24, "2026-12-26T13:00:00Z")
-    assert [shown] = RemoteUsage.profiles(sent, runs, "annex")
+    assert [shown] = RemoteUsage.profiles(sent, runs, "annex", :all)
     assert used(shown) == 24
-    assert RemoteUsage.profiles(sent, %{runs | profile: "else"}, "annex") == []
+
+    # Another login than the thread's says nothing about it.
+    else_runs = %{runs | profile: "else"}
+    assert [shown] = logins = RemoteUsage.profiles(sent, else_runs, "annex", :all)
+    assert used(shown) == 31
+    assert RemoteUsage.own(logins, else_runs) == []
+  end
+
+  @tag spec: "ontic.web.shell.req.ring_machine"
+  test "a linked machine gives all its logins under the focus, the thread's own first" do
+    alias OnticWeb.ThreadLive.RemoteUsage
+    at = "2026-12-26T10:00:00Z"
+    quiet = "quiet" |> login("d", 1, at) |> Map.delete("windows")
+
+    annex!([
+      "one" |> login("a", 10, at) |> Map.put("domain", "work"),
+      "two" |> login("b", 20, at) |> Map.put("domain", "personal"),
+      "three" |> login("c", 30, at) |> Map.put("domain", "work"),
+      quiet
+    ])
+
+    names = &Enum.map(RemoteUsage.profiles(nil, &1, "annex", &2), fn p -> p.profile end)
+    runs = %{harness: :claude, profile: "two"}
+    assert names.(nil, :all) == ~w(one two three quiet)
+    assert names.(runs, :all) == ~w(two one three quiet)
+
+    # One with no numbers has no ring and stays in the panel.
+    all = RemoteUsage.profiles(nil, runs, "annex", :all)
+    assert %{error: "No limits reported", windows: []} = List.last(all)
+    assert length(OnticWeb.Inspector.ring_profiles(all)) == 3
+    # The open thread's login shows under any focus, and the others only under theirs.
+    assert names.(runs, :work) == ~w(two one three)
+    assert names.(nil, :personal) == ~w(two)
+
+    assert [%{profile: "two"}] =
+             nil |> RemoteUsage.profiles(runs, "annex", :all) |> RemoteUsage.own(runs)
+
+    assert RemoteUsage.profiles(nil, runs, "depot", :all) == []
+  end
+
+  @tag spec: "ontic.web.shell.req.ring_machine"
+  test "a linked machine's used-up window reads as idle once its reset has passed" do
+    window = &%{"window" => "5h", "state" => "blocked", "used" => 100, "ends_at" => &1}
+    at = &(DateTime.utc_now() |> DateTime.add(&1, :hour) |> DateTime.to_iso8601())
+
+    annex!([
+      "past" |> login("a", 1, at.(-9)) |> Map.put("windows", [window.(at.(-1))]),
+      "next" |> login("b", 1, at.(-9)) |> Map.put("windows", [window.(at.(1))])
+    ])
+
+    assert [%{usage: %{windows: [past]}}, %{usage: %{windows: [next]}}] = Logins.linked()
+    assert %{state: :inactive, ends_at: nil} = past
+    assert %{state: :blocked, used: 100} = next
   end
 
   @tag spec: @spec_id

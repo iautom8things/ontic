@@ -432,8 +432,20 @@ defmodule Ontic.Logins do
         fetched_at: nil,
         detail: text(window["detail"]) || ""
       }
+      |> after_reset()
     end
   end
+
+  # A machine out of reach sends no new numbers once a used-up window starts over.
+  defp after_reset(%{ends_at: %DateTime{} = ends_at} = window) do
+    used_up? = window.state == :blocked or (window.used || 0) >= 100
+
+    if used_up? and DateTime.before?(ends_at, DateTime.utc_now()),
+      do: %{window | state: :inactive, used: 0.0, elapsed: nil, ends_at: nil},
+      else: window
+  end
+
+  defp after_reset(window), do: window
 
   defp atom(value, allowed), do: Enum.find(allowed, &(Atom.to_string(&1) == value))
 

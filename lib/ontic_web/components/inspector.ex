@@ -245,7 +245,7 @@ defmodule OnticWeb.Inspector do
   defp name(p), do: harness_text(p.harness) <> " · " <> p.profile
 
   attr :profiles, :list, required: true
-  attr :placement, :atom, values: [:thread, :link, :more], default: :thread
+  attr :placement, :atom, values: [:thread, :link, :linked, :more], default: :thread
 
   attr :active, :any, default: nil
 
@@ -280,6 +280,11 @@ defmodule OnticWeb.Inspector do
     do: %{navigate: usage_path(key(p)), "phx-click": close_sheet("more-sheet")}
 
   defp ring_action(:link, p), do: %{navigate: usage_path(key(p))}
+
+  # A linked machine's login outside its threads. Usage and this machine's threads hold
+  # this machine's logins alone, so the ring opens that machine.
+  defp ring_action(:linked, p),
+    do: %{navigate: OnticWeb.InstancesComponents.tab_path("machines", p.machine)}
 
   defp usage_path(key), do: ~p"/usage?profile=#{key}"
 
@@ -378,7 +383,18 @@ defmodule OnticWeb.Inspector do
       end
 
     where = if p[:machine], do: ["on #{p.machine}"], else: []
+    where = where ++ elsewhere(p)
     Enum.join([name(p)] ++ List.wrap(p[:account]) ++ where ++ windows, ", ")
+  end
+
+  # The other machines the account is signed in on.
+  defp elsewhere(p) do
+    here = p[:machine] || Ontic.Instances.name()
+
+    case for(%{machine: name} <- p[:signed_in] || [], name != here, uniq: true, do: name) do
+      [] -> []
+      names -> ["also signed in on " <> Enum.join(names, " and ")]
+    end
   end
 
   defp slots(p) do
