@@ -4,8 +4,8 @@ defmodule Ontic.Jobs.WatchTickTest do
   # with no harness schedule held, collapses runs a sleeping Mac missed,
   # backs off failed deliveries, waits for Recovery and worker slots, and
   # ends with the owner's End session, a stopped worker or an archived thread.
-  # The floor denies the harness schedules watches replace
-  # (ontic.runtime.floor.schedulers_denied).
+  # A harness's own schedules run beside them
+  # (ontic.runtime.floor.own_schedules_run).
   use Ontic.RuntimeCase, async: true
 
   @moduletag :runtime
@@ -721,20 +721,15 @@ defmodule Ontic.Jobs.WatchTickTest do
     assert Repo.get!(Watch, in_thread.id).end_reason == :thread_archived
   end
 
-  @tag spec: "ontic.runtime.floor.schedulers_denied"
-  test "Ask me denies CronCreate, ScheduleWakeup and the Antigravity and Grok schedules, and Run free allows them" do
-    context = Gate.context(worktree: "/tmp", mode: :ask)
-    free = %{context | mode: :run_free}
-
-    for tool <- ~w(CronCreate ScheduleWakeup schedule scheduler_create) do
+  @tag spec: "ontic.runtime.floor.own_schedules_run"
+  test "a program's own timers and loops run in every mode, and the agent reads what outlives them" do
+    for mode <- [:ask, :run_free, :gate_answered],
+        tool <- ~w(CronCreate ScheduleWakeup schedule scheduler_create) do
+      context = Gate.context(worktree: "/tmp", mode: mode)
       call = Normalize.call(%{"tool" => tool, "input" => %{"cron" => "*/5 * * * *"}}, context)
-      assert {:deny, reason} = Gate.classify(call, context)
-      assert reason =~ "watches_create"
-      assert :allow = Gate.classify(call, free)
+      assert :allow = Gate.classify(call, context)
+      assert Gate.schedule_hint(tool) =~ "watches_create"
     end
-
-    assert :allow =
-             Gate.classify(Normalize.call(%{"tool" => "Read", "input" => %{}}, context), context)
   end
 
   @tag spec: "ontic.runtime.session.req.watch_wake"

@@ -1477,9 +1477,9 @@ defmodule Ontic.Harness.ClaudeTest do
       end
     end
 
-    @tag spec: "ontic.runtime.floor.schedulers_denied"
-    test "Run free lets Claude's own scheduler run with a hint, and Ask me denies it" do
-      for {mode, key} <- [run_free: "additionalContext", ask: "permissionDecisionReason"] do
+    @tag spec: "ontic.runtime.floor.own_schedules_run"
+    test "Claude's own scheduler runs in every mode, with a hint at what outlives it" do
+      for mode <- [:run_free, :ask] do
         {_, state} = launch(%{permission: mode}) |> Claude.handshake()
 
         Ontic.Runtime.Gate.Rows.open(state.session, %{
@@ -1508,8 +1508,8 @@ defmodule Ontic.Harness.ClaudeTest do
 
         {[], [reply], _state} = feed([Jason.encode!(call)], state)
         output = reply["response"]["response"]["hookSpecificOutput"]
-        assert output[key] =~ "watches_create"
-        assert Map.has_key?(output, "permissionDecision") == (mode == :ask)
+        assert output["additionalContext"] =~ "watches_create"
+        refute Map.has_key?(output, "permissionDecision")
       end
     end
 

@@ -3,8 +3,8 @@ defmodule Ontic.Tools.Watches do
   The watches family (ontic.tools.watches): `watches.create`,
   `watches.list` and `watches.cancel`, served over /mcp to a session
   whose version grants them. A watch wakes the calling session's own chat,
-  thread or worker later, through `Ontic.Watches`; the floor denies the
-  harness schedules it replaces (ontic.runtime.floor.schedulers_denied).
+  thread or worker later, through `Ontic.Watches`. Unlike a harness
+  schedule, it outlives the session (ontic.runtime.floor.own_schedules_run).
   """
   @behaviour Ontic.Tools
 

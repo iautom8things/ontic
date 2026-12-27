@@ -16,7 +16,6 @@ defmodule Ontic.Runtime.Gate.RunFreeTest do
   @w "/Users/example/dev/home/triage/.worktrees/bw-9k1"
   @manifest Path.expand("../../../fixtures/mcpd-policy/tools.json", __DIR__)
   @outbox "Use outbox.draft so your draft survives and lists its cited facts."
-  @use_watches "Ontic does not keep harness schedules. Call watches_create to be woken later, once or on an interval."
 
   defp worker(mode, opts \\ []) do
     Gate.context(
@@ -82,14 +81,6 @@ defmodule Ontic.Runtime.Gate.RunFreeTest do
                bash("rm -rf /Users/example/dev/home/other && claude -p 'review this'"),
                worker(mode)
              ) == :allow
-    end
-
-    # Ask me points a harness schedule to a watch. Run free lets it run.
-    for tool <- ~w(CronCreate ScheduleWakeup schedule scheduler_create) do
-      call = %{tool: tool, input: %{}}
-      assert classify(call, worker(:ask)) == {:deny, @use_watches}, tool
-      for mode <- [:run_free, :gate_answered], do: assert(classify(call, worker(mode)) == :allow)
-      assert Gate.schedule_hint(tool) =~ "watches_create"
     end
 
     refute Gate.schedule_hint("Bash")

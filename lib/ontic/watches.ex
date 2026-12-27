@@ -3,8 +3,8 @@ defmodule Ontic.Watches do
   Watches (ontic.tools.watches): a session asks Ontic to wake it later,
   once (`timer`) or on an interval (`interval`), instead of a harness
   schedule (CronCreate, ScheduleWakeup, Antigravity's schedule), which
-  keeps an idle harness process alive and dies with it. The ask-first floor
-  denies one (ontic.runtime.floor.schedulers_denied); Run free allows it.
+  keeps an idle harness process alive and dies with it. An agent may use
+  either (ontic.runtime.floor.own_schedules_run).
 
     * A watch targets only its own session's place: a chat agent's chat,
       a project thread or a worker (`target/1`). A helper, extractor or
