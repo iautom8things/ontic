@@ -2229,12 +2229,9 @@ defmodule OnticWeb.ThreadLive.Home do
     socket |> Shell.put_attention(Attention.state()) |> load()
   end
 
-  # A thread page shows a draft's sign-off in its stream and pinned under
-  # its header; ThreadLive redraws both from the hold as it reads now.
-  defp redraw(%{assigns: %{thread: %Thread{}}} = socket, ref),
-    do: ThreadLive.put_hold(socket, Holds.get(ref))
-
-  defp redraw(socket, _ref), do: socket
+  # A draft's sign-off shows in a thread's stream and, on Home too, pinned
+  # under the header; ThreadLive redraws both from the hold as it reads now.
+  defp redraw(socket, ref), do: ThreadLive.put_hold(socket, Holds.get(ref))
 
   # A card mcpd decided leaves the next poll; run that poll now.
   defp poll(socket) do

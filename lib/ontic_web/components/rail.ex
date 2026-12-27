@@ -37,7 +37,7 @@ defmodule OnticWeb.Rail do
 
   A live component, so it keeps what it read across the page's renders
   (ontic.web.shell.req.live_rail): it reads the thread rows
-  (`OnticWeb.Live.Shell.threads/0`), the chief's pick, the projects under
+  (`OnticWeb.Live.Shell.threads/0`), the projects under
   Projects and the Workers count once, when it mounts. The Shell hook
   sends it new rows, with `refresh`, when a thread changes, and it reads
   the Workers count again with them. A page that passes its own rows keeps

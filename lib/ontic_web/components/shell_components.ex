@@ -62,7 +62,7 @@ defmodule OnticWeb.ShellComponents do
 
   @doc """
   The desktop rail, `OnticWeb.Rail`: a live component, so it keeps the
-  thread rows, the chief's pick, the projects and the counts it read across
+  thread rows, the projects and the counts it read across
   the page's renders, and the Shell hook sends it new rows when a thread
   changes (ontic.web.shell.req.live_rail). With no `threads` given, it
   reads them when it mounts (`OnticWeb.Live.Shell.threads/0`).

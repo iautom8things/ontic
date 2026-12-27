@@ -881,6 +881,21 @@ defmodule OnticWeb.HomeTest do
     assert_receive {:decide, %{"hold" => ^ref, "decision" => "approve", "digest" => "sha256:two"}}
   end
 
+  @tag spec: "ontic.web.threads.req.deep_links"
+  test "a draft pinned on Home loses its buttons with the tap that denies it", %{conn: conn, s: s} do
+    hold = s.pm |> session!(%{turn: 2}) |> draft!([]) |> set!(card_state: :expired)
+    mcpd!(fn -> [] end)
+
+    {:ok, view, _html} = live(conn, "/?item=" <> hold.ref)
+    render_async(view)
+    assert has_element?(view, "#pinned-item button[phx-click=att_deny]")
+    view |> element("#pinned-item button[phx-click=att_deny]") |> render_click()
+
+    # Read at once, before any notice of the change can have arrived.
+    assert %{item: %{hold: %{status: :denied}}} = :sys.get_state(view.pid).socket.assigns
+    refute has_element?(view, "#pinned-item button[phx-click=att_deny]")
+  end
+
   @tag spec: "ontic.attention.hold_state_lines"
   @tag spec: "ontic.attention.scn.expired_card"
   @tag spec: "ontic.attention.scn.decided_in_slack"

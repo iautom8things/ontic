@@ -732,6 +732,31 @@ const checks = [
     await page.locator("#annotator-attach").click()
     await until(async () => (await page.locator("#composer-input").inputValue()).includes("cut off"), "The note is not in the message field")
   }},
+  {name: "a drawing brought back on Home reaches the chat it came from", async run({page, go, key, composer}) {
+    const snap = async () => {
+      await key("ControlOrMeta+Shift+s")
+      const canvas = page.locator("[data-annotate-canvas]")
+      await until(() => canvas.evaluate(el => el.width > 400 && el.getContext("2d").getImageData(el.width / 2, el.height / 2, 1, 1).data[3] > 0).catch(() => false), "No picture")
+      return canvas
+    }
+    await go("/chat/chief-of-staff")
+    const box = await (await snap()).boundingBox()
+    await page.mouse.move(box.x + 60, box.y + 60)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 160, box.y + 120, {steps: 5})
+    await page.mouse.up()
+    await page.locator("#annotator textarea").fill("This line says too much.")
+    await wait(600)
+    // Left open, as an update or a closed tab leaves it.
+    await go("/")
+    await snap()
+    await page.locator("#annotator-earlier-back").click()
+    await until(async () => (await page.locator("#annotator textarea").inputValue()).includes("too much"), "The drawing does not come back")
+    await page.locator("#annotator-attach").click()
+    await page.waitForURL(/\/chat\/chief-of-staff/)
+    await until(async () => (await composer.inputValue()).includes("too much"), "The comment is lost")
+    await page.locator("#composer-shelf img").first().waitFor()
+  }},
   {name: "a question an agent takes back leaves every page", async run({ask, other, page, go}) {
     for (const [there, title, question] of [
       [ask, "Checkout on narrow screens", "Hide the coupon field?"],

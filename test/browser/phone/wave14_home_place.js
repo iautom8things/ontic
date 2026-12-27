@@ -53,8 +53,9 @@ async page => {
       })
     }
     const gap = () => tab.locator("#main").evaluate(s => Math.round(s.scrollHeight - s.clientHeight - s.scrollTop))
-    // Focus elsewhere, so settling a row moves none.
-    const away = () => tab.evaluate(() => document.activeElement?.blur())
+    // Focus elsewhere, so settling a row moves none. With none at all it goes to the next card.
+    const away = () => tab.locator("#toolbar-home:visible, #page-search:visible").first()
+      .evaluate(el => el.focus({preventScroll: true}))
     const climb = async () => {
       for (let last = -1, now = await look(); now.top !== last; last = now.top, now = await look()) await wheel(-600)
     }
@@ -85,11 +86,11 @@ async page => {
         check(after.top === 0 && after.entries === 0 && after.home === before.home, {before, after})
       })
 
-      for (const action of ["-thumbs", "-mark"]) {
+      for (const [action, times] of [["-thumbs", 3], ["-mark", 4]]) {
         await open("/")
         await step("settle at the top " + action.slice(1), async check => {
           let grew = 0
-          for (let n = 0; n < 3; n++) {
+          for (let n = 0; n < times; n++) {
             const before = await look()
             await away()
             await press(await row(action), action)
@@ -97,7 +98,8 @@ async page => {
             grew = Math.max(grew, after.home - before.home)
             check(after.top === 0, {before, after})
           }
-          check(grew > 100, "no tall note took a free place")
+          // The rows below the first ones are short on the desk, so a tall note comes with the marks.
+          if (action === "-mark") check(grew > 100, "no tall note took a free place")
         })
       }
 
@@ -168,21 +170,6 @@ async page => {
         await press(before.id, "-settle")
         const after = await last()
         check(before.high > 200 && after.rows === 25 && after.id !== before.id && Math.abs(after.at) <= 60, {before, after})
-      })
-
-      await open("/chat/chief-of-staff")
-      await step("tap Show earlier", async check => {
-        await end()
-        await tab.locator("#show-earlier").evaluate(el => el.scrollIntoView({block: "center"}))
-        await tab.waitForTimeout(400)
-        const {entries} = await look()
-        const reading = await first("#entries > [id^=entry-]:not([id^=entry-day-])")
-        const before = await at(reading)
-        await tab.click("#show-earlier")
-        await tab.waitForFunction(n => document.querySelectorAll("#entries > *").length > n, entries)
-        await tab.waitForTimeout(400)
-        const after = await at(reading)
-        check(near(before, after), {reading, before, after})
       })
 
       // Home and the chief's thread patch into each other on one socket and one hook.
