@@ -1,3 +1,5 @@
+Code.require_file("../../ontic/attention/attention_helper.exs", __DIR__)
+
 defmodule OnticWeb.ThreadTicketChipsTest do
   # async: false -- mutates global Ontic.Bw.Store ETS cache
   use OnticWeb.ConnCase, async: false
@@ -303,6 +305,8 @@ defmodule OnticWeb.ThreadTicketChipsTest do
   test "/ shows All clear when settled, and an unknown ?item= deep link renders #item-missing calmly",
        %{conn: conn} do
     settle_seeded_steps()
+    Ontic.AttentionFakes.fresh_store!()
+    Ontic.AttentionFakes.mcpd!(fn -> [] end)
     {:ok, view, _html} = live(conn, ~p"/")
     render_async(view)
     assert has_element?(view, "#home-lamp", "All clear")

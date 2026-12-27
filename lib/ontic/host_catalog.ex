@@ -173,6 +173,72 @@ defmodule Ontic.HostCatalog do
     do: match?(%{signed_in?: false}, account(snapshot, harness, profile))
 
   @doc """
+  Why no agent can run on this machine and how to fix it, as the `lamp` and
+  the `line` Home shows (ontic.attention.no_agent). Nil while an enabled
+  harness has a login to run on, and before the first scan has answered.
+  """
+  @spec no_agent(snapshot()) :: %{lamp: String.t(), line: String.t()} | nil
+  def no_agent(snapshot \\ snapshot())
+  def no_agent(%{checked_at: nil}), do: nil
+
+  def no_agent(snapshot) do
+    rows = Enum.map(Ontic.Instances.enabled_harnesses(), &{&1, harness_row(snapshot, &1)})
+    installed = for {harness, %{installed: true}} <- rows, do: harness
+    signed_out = for {harness, %{account: "Sign in required"}} <- rows, do: harness
+
+    cond do
+      Enum.any?(rows, fn {_harness, row} -> row.ready end) ->
+        nil
+
+      signed_out != [] ->
+        no_agent_line("Sign in to #{names(signed_out)} in a terminal on this machine.")
+
+      installed != [] ->
+        no_agent_line(
+          "#{names(installed, "and")} cannot start yet. Settings shows why under Harnesses and MCP."
+        )
+
+      Ontic.Instances.starter?() ->
+        all = Enum.map(rows, &elem(&1, 0))
+        no_agent_line("Install #{names(all)} on this machine and sign in.")
+
+      true ->
+        no_agent_line("Add a profile under Profiles and models in Settings.")
+    end
+  end
+
+  defp no_agent_line(line), do: %{lamp: "No agent can run here yet", line: line}
+
+  defp harness_row(snapshot, harness) do
+    report = snapshot.readiness || Map.get(snapshot, :registry_readiness)
+
+    case get_in(report, [:harnesses, harness]) do
+      %{} = row ->
+        Map.merge(%{installed: row.ready, account: nil}, row)
+
+      nil ->
+        profiles = Map.get(snapshot.profiles, harness, [])
+        usable = Enum.reject(profiles, &signed_out?(snapshot, harness, &1))
+
+        %{
+          installed: profiles != [],
+          ready: usable != [],
+          account: if(profiles != [] and usable == [], do: "Sign in required")
+        }
+    end
+  end
+
+  defp names(harnesses, word \\ "or") do
+    case Enum.map(harnesses, &program/1) do
+      [name] -> name
+      names -> Enum.join(Enum.drop(names, -1), ", ") <> " #{word} " <> List.last(names)
+    end
+  end
+
+  defp program(:claude), do: "Claude Code"
+  defp program(harness), do: Ontic.Harness.label(harness)
+
+  @doc """
   At most `limit` bytes (4 KiB by default) from the start of the file at
   `path`, read raw, past the file server, through `io`.
   """

@@ -386,6 +386,49 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     refute next.id == thread.id
   end
 
+  @tag spec: "ontic.runtime.session.req.standalone_threads"
+  test "the owner's thread in a project with no lead opens with the plain agent" do
+    ready_starter!()
+    {:ok, shop} = Projects.create(:owner, %{slug: "shop", name: "Shop", domain: :personal})
+    login = Ontic.HostCatalog.snapshot()
+
+    Ontic.HostCatalog.put_for_test(%{readiness: %{harnesses: %{codex: %{ready: false}}}})
+    assert {:error, :no_agent} = Ontic.Threads.create(shop, %{}, by: :owner)
+    assert Agents.list() == []
+
+    Ontic.HostCatalog.put_for_test(login)
+    assert {:error, :no_pm} = Ontic.Threads.create(shop, %{}, by: :agent)
+    assert {:ok, thread} = Ontic.Threads.create(shop, %{}, by: :owner)
+    assert {thread.project_id, thread.agent_id} == {shop.id, Agents.get("plain").id}
+    assert Repo.reload!(shop).lead_agent_id == nil
+  end
+
+  @tag spec: "ontic.attention.no_agent"
+  test "the reason no agent can run names what to install or sign in to" do
+    configure_starter!()
+    codex = &%{codex: Map.merge(%{ready: false, modes: []}, &1)}
+    why = &Ontic.HostCatalog.no_agent(Map.merge(Ontic.HostCatalog.snapshot(), &1))
+
+    assert why.(%{checked_at: nil}) == nil
+    now = DateTime.utc_now()
+
+    assert why.(%{checked_at: now}).line ==
+             "Install Claude Code or Codex on this machine and sign in."
+
+    signed_out = codex.(%{installed: true, account: "Sign in required"})
+
+    assert why.(%{checked_at: now, readiness: %{harnesses: signed_out}}).line ==
+             "Sign in to Codex in a terminal on this machine."
+
+    broken = codex.(%{installed: true, account: "Unknown"})
+
+    assert why.(%{checked_at: now, readiness: %{harnesses: broken}}).line ==
+             "Codex cannot start yet. Settings shows why under Harnesses and MCP."
+
+    ready = codex.(%{installed: true, account: "Signed in", ready: true})
+    assert why.(%{checked_at: now, readiness: %{harnesses: ready}}) == nil
+  end
+
   @tag spec: "ontic.runtime.session.req.launch_executable"
   @tag spec: "ontic.runtime.session.req.standalone_threads"
   test "registry discovery without pins prefers a mapped personal account" do

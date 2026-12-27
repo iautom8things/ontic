@@ -188,8 +188,7 @@ defmodule OnticWeb.PaletteComponents do
         OnticWeb.Live.Shell.start_thread(socket)
 
       {:error, reason} ->
-        Logger.warning("Palette new thread failed: #{inspect(reason)}")
-        {:halt, put_flash(socket, :error, "Could not start a thread here. Try again.")}
+        {:halt, put_flash(socket, :error, OnticWeb.Live.Shell.thread_error(reason))}
     end
   end
 
