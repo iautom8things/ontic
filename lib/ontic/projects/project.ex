@@ -15,6 +15,9 @@ defmodule Ontic.Projects.Project do
 
   `lead_thread_id` is the thread that leads the project, once the owner made one its lead
   (`Ontic.Projects.Lead.chat/2`). Another lead agent clears it.
+
+  `lead_pin` says which machine leads the project, once the owner made one its lead on more than
+  one machine (`Ontic.Projects.LeadPin`, the only writer).
   """
   use Ontic, :schema
 
@@ -32,7 +35,8 @@ defmodule Ontic.Projects.Project do
       :autonomy,
       :archived_at,
       :folder,
-      :lead_thread_id
+      :lead_thread_id,
+      :lead_pin
     ],
     topics: [:project, "projects"]
 
@@ -49,6 +53,7 @@ defmodule Ontic.Projects.Project do
     field :home_instance_id, Ecto.UUID
     field :lead_agent_id, Ecto.UUID
     field :lead_thread_id, Ecto.UUID
+    field :lead_pin, :map
     field :node_id, Ecto.UUID
     field :workdir, :string
     field :repo_key, :string

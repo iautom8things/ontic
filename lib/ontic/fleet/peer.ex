@@ -45,7 +45,7 @@ defmodule Ontic.Fleet.Peer do
   require Logger
 
   alias Ontic.Fleet.{Line, Outbox, Remote, Store, Transport}
-  alias Ontic.Projects.Instance
+  alias Ontic.Projects.{Instance, LeadPin}
   alias Ontic.Repo
 
   @topic "fleet"
@@ -200,6 +200,8 @@ defmodule Ontic.Fleet.Peer do
       drain: nil,
       drain_more: [],
       answers: [],
+      pins: nil,
+      pins_sent: %{},
       drain_timer: nil,
       pull_timer: nil
     }
@@ -281,6 +283,16 @@ defmodule Ontic.Fleet.Peer do
   def handle_info({:DOWN, ref, :process, _pid, _why}, %{drain: %Task{ref: ref}} = state) do
     next_at = Outbox.next_retry_at(state.name)
     {:noreply, %{state | drain: nil} |> pull_again() |> drained(next_at)}
+  end
+
+  def handle_info({ref, sent}, %{pins: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, %{state | pins: nil, pins_sent: sent}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, why}, %{pins: %Task{ref: ref}} = state) do
+    Logger.warning("Could not agree with #{state.name} on who leads: #{inspect(why)}")
+    {:noreply, %{state | pins: nil}}
   end
 
   # A new focus asks the peer for its domains again, so a switch to All or
@@ -428,6 +440,7 @@ defmodule Ontic.Fleet.Peer do
     # Wait briefly for an in-flight outbox drain to finish its DB queries cleanly
     # instead of killing it mid-checkout (which also kills the test sandbox owner).
     if state.drain, do: Task.yield(state.drain, 5_000) || Task.shutdown(state.drain, :brutal_kill)
+    if state.pins, do: Task.yield(state.pins, 5_000) || Task.shutdown(state.pins, :brutal_kill)
 
     %{
       state
@@ -437,7 +450,8 @@ defmodule Ontic.Fleet.Peer do
         drain_more: [],
         handle: nil,
         again?: false,
-        answers: []
+        answers: [],
+        pins: nil
     }
   end
 
@@ -564,6 +578,7 @@ defmodule Ontic.Fleet.Peer do
     end)
 
     Ontic.Fleet.RemoteNotify.on_snapshot(state.name, snapshot)
+    state = agree(state, snapshot)
 
     state = state |> seen(now) |> announce(:snapshot) |> back_online(was_online?)
     if state.again?, do: {:noreply, fetch(state)}, else: {:noreply, state}
@@ -590,6 +605,19 @@ defmodule Ontic.Fleet.Peer do
     state = cancel(state, :timer)
     %{state | timer: Process.send_after(self(), :retry_fetch, delay), attempt: state.attempt + 1}
   end
+
+  # Which machine leads each project. It can call the other machine, which this process may
+  # not do itself, and the next snapshot starts it again.
+  defp agree(%{pins: nil} = state, snapshot) do
+    if LeadPin.sync?(snapshot) do
+      %{name: name, pins_sent: sent} = state
+      %{state | pins: Task.async(fn -> LeadPin.sync(name, sent) end)}
+    else
+      state
+    end
+  end
+
+  defp agree(state, _snapshot), do: state
 
   # instances.last_seen_at, written at most every 5 minutes.
   defp seen(state, now) do
