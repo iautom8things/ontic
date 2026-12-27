@@ -88,13 +88,12 @@ defmodule Ontic.Tools.Memory do
 
     with {:ok, question} <- required(args, "question"),
          {:ok, project} <- project(ctx, optional(args, "project")) do
-      case Memory.recall(question, as: Context.read_scope(ctx), project: project, limit: limit) do
-        [] ->
-          {:ok, %{sentences: [], note: "Nothing is remembered about that. Try other words."}}
+      {_fit, lines} =
+        answer =
+        Memory.recall(question, as: Context.read_scope(ctx), project: project, limit: limit)
 
-        lines ->
-          {:ok, %{sentences: Enum.map(lines, &Memory.text/1)}}
-      end
+      said = %{sentences: Enum.map(lines, &Memory.text/1)}
+      {:ok, if(note = Memory.note(answer), do: Map.put(said, :note, note), else: said)}
     end
   end
 

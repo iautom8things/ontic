@@ -4716,6 +4716,7 @@ defmodule Ontic.Ontology do
     |> filter_by(:status, status_atom(opts[:status]))
     |> filter_by(:subject_id, opts[:subject])
     |> filter_by(:project_id, opts[:project_id])
+    |> among(opts[:ids])
     |> filter_subject(:kind_key, opts[:kind])
     |> filter_subject(:domain, domain_atom(opts[:domain]))
   end
@@ -4752,6 +4753,9 @@ defmodule Ontic.Ontology do
         (is_nil(f.valid_from) or f.valid_from <= ^at) and (is_nil(f.valid_to) or f.valid_to > ^at)
     )
   end
+
+  defp among(query, nil), do: query
+  defp among(query, ids), do: where(query, [fact: f], f.id in ^ids)
 
   defp filter_by(query, _field, nil), do: query
   defp filter_by(query, field, value), do: where(query, [x], field(x, ^field) == ^value)

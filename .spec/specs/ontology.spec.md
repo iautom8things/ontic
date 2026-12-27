@@ -511,9 +511,16 @@ decisions:
     may see, best first: those of a project and those kept without one, or all of
     them. A word counts by how rare it is, more in the sentence than in a source
     or as a near spelling, and what the owner said or was kept on purpose comes
-    before the rest. Each line reads alone and names its kind, reason, author,
+    before the rest. A name counts more than any ordinary word, and the sentences
+    say what is one: a node goes by it, or most write it with a capital letter
+    inside a line. The name of the project that is read counts for nothing. The
+    first sentence for each rare word is always among those shown. The answer
+    fits when one sentence holds at least 0.4 of the question by weight, words
+    that nothing holds included and filler words left out, and each id in the
+    question is known. Else it says that nothing fits and gives the two nearest
+    at most. Each line reads alone and names its kind, reason, author,
     day, origin and ref. An answer from a card kept before answers held their
-    question is read with it. Facts that were put away, replaced or taken back
+    question is found by it and read with it. Facts that were put away, replaced or taken back
     are left out.
 - id: ontic.ontology.req.compare
   priority: must

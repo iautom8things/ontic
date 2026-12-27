@@ -12,6 +12,7 @@ defmodule Ontic.Memory do
   alias Ontic.{Agents, Ledger, Ontology, Repo}
   alias Ontic.Ontology.{Fact, FactSource, LinkKind, Resolver}
   alias Ontic.Projects.Project
+  alias Ontic.Search.Words
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
 
@@ -84,54 +85,121 @@ defmodule Ontic.Memory do
     did do does for from had has have how i if in into is it its me my not of on or our
     should so that the their them then there these they this to us use used was we were what when
     where which who why will with would you your
+    actually again also anybody anyone anything currently d does doesn don exactly explain
+    give go goes going got hey isn just know let ll look m may maybe mean might must need
+    now ok okay please re really right s say show somebody someone something still sure t tell
+    than thank thanks thing things think too ve want way well were won
   ))
 
+  # What a name weighs, over the 0.5 of the rarest ordinary word.
+  @name 0.7
+  # The part of a question a sentence holds, by weight, to fit it.
+  @fits 0.4
+  @nearest 2
+
   @doc """
-  The standing sentences that fit `question` best, best first, at most `:limit`
+  The standing sentences for `question`, best first, at most `:limit`
   (#{@recall_limit}). `:as` is the reader's scope. With `:project` it reads that project
   and what is kept everywhere, without one all the scope allows.
 
-  Each word of the question counts by how rare it is, and more when it stands in
-  the sentence itself than when only a near spelling or a source matches. What a
-  person said and what was kept on purpose comes before the rest.
+  `{:fits, lines}` when a sentence holds enough of the question, words that
+  nothing holds included, and an id in it is known. Else `{:near, lines}` with
+  the nearest #{@nearest} at most.
+
+  A word counts by how rare it is, and a name more than any other: a project's
+  sentences are full of the name of what it is about. A word counts for less when only
+  a near spelling or a source matches. What a person said and what was kept on
+  purpose comes before the rest.
   """
-  @spec recall(String.t(), keyword()) :: [line()]
+  @spec recall(String.t(), keyword()) :: {:fits | :near, [line()]}
   def recall(question, opts) do
     scope = Keyword.fetch!(opts, :as)
-    project = opts[:project]
+    asked = cards(scope)
 
-    scored =
-      for {word, facts, weight} <- hits(words(question), scope, project),
-          fact <- facts,
-          reduce: %{} do
-        acc ->
-          points = if says?(fact, word), do: weight, else: weight / 3
-          Map.update(acc, fact.id, {points, fact}, fn {sum, fact} -> {sum + points, fact} end)
+    words =
+      for word <- words(question, opts[:project]) do
+        {facts, count} = hits(word, asked, scope, opts[:project])
+
+        said =
+          for fact <- facts,
+              says?(said(fact, asked, opts[:project]), word),
+              into: MapSet.new(),
+              do: fact.id
+
+        weight = weight(word, facts, count, asked, opts[:project])
+        %{facts: facts, said: said, weight: weight, id?: id?(word)}
       end
 
     ranked =
-      scored
-      |> Map.values()
-      |> Enum.reject(fn {_, fact} -> Resolver.quiet?(fact) end)
-      |> Enum.map(fn {points, fact} -> {points * worth(fact), fact} end)
-      |> Enum.sort_by(fn {points, fact} -> {-points, -DateTime.to_unix(at(fact)), fact.ref} end)
+      for(%{facts: facts} = word <- words, fact <- facts, do: {fact, points(word, fact)})
+      |> Enum.reject(fn {fact, _} -> Resolver.quiet?(fact) end)
+      |> Enum.group_by(fn {fact, _} -> fact.id end)
+      |> Enum.map(fn {_, [{fact, _} | _] = found} ->
+        {Enum.sum_by(found, &elem(&1, 1)), fact}
+      end)
+      |> Enum.sort_by(fn {points, fact} ->
+        {-points * worth(fact), -DateTime.to_unix(at(fact), :microsecond), fact.ref}
+      end)
 
-    best = with [{points, _} | _] <- ranked, do: points, else: (_ -> 0)
+    enough = @fits * Enum.sum_by(words, & &1.weight)
+    known? = not Enum.any?(words, &(&1.id? and Enum.empty?(&1.said)))
 
-    ranked
-    |> Enum.take_while(fn {points, _} -> points >= best * 0.4 end)
-    |> Enum.take(opts[:limit] || @recall_limit)
-    |> Enum.map(&elem(&1, 1))
-    |> lines(scope)
+    if known? and Enum.any?(ranked, fn {points, _} -> points >= enough end),
+      do: {:fits, ranked |> best(words, opts[:limit] || @recall_limit) |> lines(scope)},
+      else:
+        {:near,
+         ranked
+         |> Enum.take(min(opts[:limit] || @recall_limit, @nearest))
+         |> Enum.map(&elem(&1, 1))
+         |> lines(scope)}
   end
 
-  defp words(question) do
+  @doc "What to say about an answer of `recall/2` that does not fit, or nil."
+  @spec note({:fits | :near, [line()]}) :: String.t() | nil
+  def note({:fits, _lines}), do: nil
+  def note({:near, []}), do: "Nothing is remembered about that. Try other words."
+
+  def note({:near, _lines}),
+    do: "Nothing that is remembered fits this question. The nearest share only some of its words."
+
+  # Those near the best one, and the first for each rare word, so that a fact with
+  # the one word that matters is not lost behind many with a name.
+  defp best([{top, first} | _] = ranked, words, limit) do
+    least = top * worth(first) * 0.4
+
+    firsts =
+      for %{weight: weight, said: said} <- words,
+          weight > 0.35,
+          {_, fact} <- [Enum.find(ranked, fn {_, fact} -> fact.id in said end)],
+          into: MapSet.new([first.id]),
+          do: fact.id
+
+    {must, rest} =
+      ranked
+      |> Enum.with_index()
+      |> Enum.filter(fn {{points, fact}, _} ->
+        fact.id in firsts or points * worth(fact) >= least
+      end)
+      |> Enum.split_with(fn {{_, fact}, _} -> fact.id in firsts end)
+
+    (must ++ rest)
+    |> Enum.take(limit)
+    |> Enum.sort_by(&elem(&1, 1))
+    |> Enum.map(fn {{_, fact}, _} -> fact end)
+  end
+
+  defp points(word, fact), do: if(fact.id in word.said, do: word.weight, else: word.weight / 3)
+
+  # The name of the project itself says nothing among its own sentences.
+  defp words(question, project) do
     found =
       for [word] <- Regex.scan(~r/[\p{L}\p{N}][\p{L}\p{N}_.-]*[\p{L}\p{N}]|\p{N}/u, question),
           uniq: true,
           do: String.downcase(word)
 
-    case Enum.reject(found, &MapSet.member?(@empty_words, &1)) do
+    own = own_name(project, found)
+
+    case Enum.reject(found, &(MapSet.member?(@empty_words, &1) or &1 in own)) do
       [] -> found
       words -> words
     end
@@ -139,28 +207,122 @@ defmodule Ontic.Memory do
     |> Enum.take(@words_max)
   end
 
-  defp hits(words, scope, project) do
-    for word <- words do
-      %{facts: facts, more: more} =
-        Ontology.search(word, [as: scope, limit: @hits] ++ filter(project))
+  # The words of the project's name or slug, when the question has all of one.
+  defp own_name(nil, _words), do: []
 
-      everywhere =
-        if project,
-          do:
-            Ontology.search(word, as: scope, limit: @hits).facts
-            |> Enum.filter(&(&1.project_id == nil)),
-          else: []
+  defp own_name(project, words) do
+    whole = for name <- name_words(project), Enum.all?(name, &(&1 in words)), do: name
+    List.flatten([project.slug | whole])
+  end
 
-      facts = Enum.uniq_by(facts ++ everywhere, & &1.id)
-      {word, facts, 1 / :math.log2(length(facts) + more.facts + 2)}
+  defp name_words(project) do
+    for name <- [project.slug, project.name],
+        do: name |> String.downcase() |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true)
+  end
+
+  defp hits(word, asked, scope, project) do
+    %{facts: facts, more: more} =
+      Ontology.search(word, [as: scope, limit: @hits] ++ filter(project))
+
+    everywhere =
+      if project,
+        do:
+          Ontology.search(word, as: scope, limit: @hits).facts
+          |> Enum.filter(&(&1.project_id == nil)),
+        else: []
+
+    facts =
+      Enum.uniq_by(facts ++ everywhere ++ answers(word, asked, scope, project), & &1.id)
+
+    {facts, length(facts) + more.facts}
+  end
+
+  # An answer given on a card before answers kept their question has it only in
+  # its source, where search does not look.
+  defp cards(scope) do
+    Repo.all(
+      from fs in FactSource,
+        join: s in subquery(Ontology.visible_sources(reader(scope))),
+        on: s.id == fs.source_id,
+        where: s.kind == :manual,
+        select: {fs.fact_id, s.locator}
+    )
+    |> Enum.filter(fn {_, locator} -> is_binary(locator["question"]) end)
+    |> Map.new(fn {id, locator} -> {id, locator["question"]} end)
+  end
+
+  defp answers(word, asked, scope, project) do
+    case for {id, question} <- asked, says?(question, word), do: id do
+      [] -> []
+      ids -> Ontology.search("", [as: scope, ids: ids, limit: @hits] ++ filter(project)).facts
     end
   end
 
   defp filter(nil), do: []
   defp filter(%Project{id: id}), do: [project_id: id]
 
-  defp says?(fact, word),
-    do: String.contains?(String.downcase("#{fact.subject.name} #{object(fact)}"), word)
+  # Within one project the name of its own node, before each of its notes, is left out.
+  defp said(%{subject: %{kind_key: "project"}} = fact, asked, %Project{}),
+    do: "#{object(fact)} #{aliases(object_node(fact))} #{asked[fact.id]}"
+
+  defp said(fact, asked, project) do
+    subject = "#{fact.subject.name} #{aliases(fact.subject)}. "
+    subject <> said(%{fact | subject: %{kind_key: "project"}}, asked, project || %Project{})
+  end
+
+  defp aliases(nil), do: ""
+  defp aliases(node), do: Enum.join(node.alias_keys || [], " ")
+
+  # As a word or the start of one, in the plural or not.
+  defp says?(text, word) do
+    one = if String.length(word) > 4, do: String.trim_trailing(word, "s"), else: word
+    Words.match(text, one) != nil
+  end
+
+  # Letters and a digit, as in a ticket's or a version's.
+  defp id?(word), do: word =~ ~r/\p{L}/u and word =~ ~r/\p{N}/u
+
+  defp weight(word, facts, count, asked, project) do
+    if word =~ ~r/.\p{N}|\p{N}./u or name?(word, facts, asked, project),
+      do: @name,
+      else: 1 / :math.log2(max(count, 1) + 3)
+  end
+
+  # The sentences say what is a name, however the question is typed: a person, a
+  # repo or another thing goes by that word, or most write it with a capital letter
+  # inside a line, after a word or a comma. A capital at the start of a line, a
+  # sentence or a decision's title proves nothing, and one in capitals only is a
+  # short form. The name of the project that is read, or of any when all are, is no
+  # name here, since most of its facts have it.
+  defp name?(word, facts, asked, project) do
+    nodes = for fact <- facts, node <- [fact.subject, object_node(fact)], node, do: node
+    named = for node <- nodes, String.downcase(node.name) == word, do: node.kind_key
+
+    own? = if project, do: word in List.flatten(name_words(project)), else: "project" in named
+
+    not own? and
+      (Enum.any?(named, &(&1 != "decision")) or mostly_capital?(word, facts, asked))
+  end
+
+  defp object_node(%Fact{object_node_id: nil}), do: nil
+  defp object_node(%Fact{object_node: node}), do: node
+
+  defp mostly_capital?(word, facts, asked) do
+    inside =
+      Regex.compile!("[\\p{L}\\p{N},;)][ \\t]+(#{Regex.escape(word)})(?![\\p{L}\\p{N}])", "iu")
+
+    {capital, small} =
+      for(
+        fact <- facts,
+        text <- [object(fact), asked[fact.id] || ""],
+        [_, found] <- Regex.scan(inside, text),
+        do: found
+      )
+      |> Enum.reject(&(&1 == String.upcase(&1)))
+      |> Enum.split_with(&(&1 =~ ~r/\A\p{Lu}/u))
+
+    length(capital) > length(small)
+  end
 
   defp worth(fact) do
     cond do

@@ -73,8 +73,10 @@ defmodule Ontic.Memory.Compare do
   end
 
   defp new_answer(question, scope, project) do
-    question
-    |> Memory.recall(as: scope, project: project)
-    |> Enum.map_join("\n", &Memory.text/1)
+    {_fit, lines} = answer = Memory.recall(question, as: scope, project: project)
+
+    [Memory.note(answer) | Enum.map(lines, &Memory.text/1)]
+    |> Enum.filter(& &1)
+    |> Enum.join("\n")
   end
 end
