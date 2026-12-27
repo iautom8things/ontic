@@ -101,6 +101,137 @@ defmodule OnticWeb.ProjectLiveTest do
     refute has_element?(view, "#project-thread-#{thread.id}")
   end
 
+  @tag spec: "ontic.web.project.req.lead_pick"
+  test "one click makes a linked machine the lead, and Take lead here brings it back",
+       %{conn: conn} do
+    project = place_project!()
+    linked!("cedar", leading(project, %{"lead_pin" => nil}))
+    Ontic.FleetStub.write_key!("cedar", "a-key-for-tests")
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    assert has_element?(view, "#lead-place", "cedar has a lead for this project too.")
+    assert has_element?(view, "#lead-pin", "Each machine keeps its own lead until you pick one.")
+    assert has_element?(view, "#take-lead:not([disabled])", "Take lead here")
+
+    view |> element("#make-lead-cedar--tree-pm", "Make cedar the lead") |> render_click()
+    assert_receive {:asked, peer, "POST", %{"take" => true, "slug" => slug}}
+    assert slug == project.slug
+    assert has_element?(view, "#make-lead-cedar--tree-pm[disabled]")
+    assert has_element?(view, "#take-lead[disabled]")
+    render_click(view, "make-lead", %{"instance" => "cedar"})
+    render_click(view, "make-lead", %{"instance" => "elsewhere"})
+    render_click(view, "take-lead", %{})
+    refute_receive {:asked, _, _, _}, 50
+    send(peer, :time_out)
+    assert render_async(view) =~ "cedar did not answer in time. It may have worked."
+
+    view |> element("#make-lead-cedar--tree-pm:not([disabled])") |> render_click()
+    assert_receive {:asked, peer, "POST", %{"take" => true}}
+    send(peer, {:answer, %{pin: pin(1, "cedar")}})
+    render_async(view)
+    assert has_element?(view, "#lead-pin", "cedar has led this project since")
+    assert has_element?(view, "#project-about", "led on cedar.")
+    refute has_element?(view, "#make-lead-cedar--tree-pm")
+
+    # Its number goes over the one of cedar, and cedar hears of it at once.
+    view |> element("#take-lead") |> render_click()
+    assert has_element?(view, "#lead-pin", "This machine has led this project since")
+    refute has_element?(view, "#take-lead")
+    assert has_element?(view, "#chat-lead")
+    assert_receive {:asked, peer, "POST", %{"pin" => %{"number" => 2, "machine" => here}} = told}
+    refute told["take"]
+    assert here == Ontic.Instances.name()
+    send(peer, {:answer, %{pin: pin(2, here)}})
+    render_async(view)
+    assert has_element?(view, "#make-lead-cedar--tree-pm:not([disabled])")
+  end
+
+  @tag spec: "ontic.web.project.req.lead_pick"
+  test "a project without a lead here opens the chat on the machine that leads, or takes the lead",
+       %{conn: conn} do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "There #{u}", domain: :work, repo_key: "owner/there-#{u}"})
+
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.write_key!("cedar", "a-key-for-tests")
+    {:ok, project} = Projects.LeadPin.learn(project, pin(1, "cedar"), "cedar")
+
+    # cedar holds the link open from its side, and this machine never opens it.
+    :ok = Ontic.Fleet.Line.open("cedar", [])
+    Ontic.FleetStub.peer!("cedar", %{status: :offline, last_seen_at: ~U[2025-02-03 10:00:00Z]})
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    render_async(view)
+    assert has_element?(view, "#project-about", "led on cedar.")
+    assert has_element?(view, "#lead-pin", "cedar has led this project since")
+    refute has_element?(view, "#lead-pin", "out of reach")
+    refute has_element?(view, "#start-pm-form")
+    refute has_element?(view, "#chat-lead-there")
+    assert render_click(view, "start-pm", %{}) =~ "cedar leads this project."
+    assert Projects.get(project.id, as: :owner).lead_agent_id == nil
+
+    :ok = Ontic.Fleet.Line.close("cedar")
+    send(view.pid, :fleet_refreshed)
+    assert has_element?(view, "#lead-pin", "It has been out of reach since Feb 3 2025")
+
+    fields = %{"lead_pin" => pin(1, "cedar"), "no_repo" => false, "repo" => project.repo_key}
+    snapshot = leading(project, fields)
+    Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: snapshot})
+    send(view.pid, :fleet_refreshed)
+    path = "/instances/cedar/chat/tree-pm"
+    assert has_element?(view, "#chat-lead-there[href='#{path}']", "Chat with Tree PM on cedar")
+    refute has_element?(view, "#lead-place", "too")
+    refute has_element?(view, "#lead-place a[href='#{path}']")
+
+    view |> element("#take-lead") |> render_click()
+    assert has_element?(view, "#chat-lead", "There #{u} PM")
+    refute has_element?(view, "#chat-lead-there")
+  end
+
+  @tag spec: "ontic.web.project.req.lead_pick"
+  test "the lead out of reach, a tie and an older Ontic each say so", %{conn: conn} do
+    project = place_project!()
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.write_key!("cedar", "a-key-for-tests")
+    snapshot = leading(project, %{"lead_pin" => pin(3, "cedar")})
+    {:ok, project} = Projects.LeadPin.learn(project, pin(3, "cedar"), "cedar")
+
+    Ontic.FleetStub.peer!("cedar", %{
+      status: :offline,
+      snapshot: snapshot,
+      last_seen_at: ~U[2025-02-03 10:00:00Z]
+    })
+
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    assert has_element?(view, "#lead-pin", "It has been out of reach since Feb 3 2025")
+    assert has_element?(view, "#take-lead:not([disabled])")
+    assert has_element?(view, "#project-about", "led on cedar.")
+
+    # Both were made the lead while apart.
+    {:ok, project} = Projects.LeadPin.take(project)
+    {:ok, project} = Projects.LeadPin.learn(project, pin(4, "cedar"), "cedar")
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    assert has_element?(view, "#lead-pin", "This machine and cedar were both made the lead")
+    refute has_element?(view, "#project-about", "led on cedar.")
+    assert has_element?(view, "#take-lead:not([disabled])")
+    assert has_element?(view, "#lead-chat-cedar--tree-pm")
+    refute has_element?(view, "#lead-new-thread-cedar--tree-pm")
+    refute has_element?(view, "#make-lead-cedar--tree-pm")
+    render_click(view, "make-lead", %{"instance" => "cedar"})
+    assert has_element?(view, "#take-lead:not([disabled])")
+
+    Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: snapshot})
+    send(view.pid, :fleet_refreshed)
+    assert has_element?(view, "#make-lead-cedar--tree-pm:not([disabled])")
+
+    other = place_project!()
+    Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: leading(other, %{})})
+    {:ok, view, _} = live(conn, ~p"/projects/#{other.slug}")
+    assert has_element?(view, "#lead-older-cedar--tree-pm", "cedar has an older Ontic.")
+    refute has_element?(view, "#lead-pin")
+    refute has_element?(view, "#make-lead-cedar--tree-pm")
+  end
+
   @tag spec: "ontic.web.project.req.set_up_there"
   test "one click sets the project up on a linked machine, and a second one is safe",
        %{conn: conn} do
@@ -200,7 +331,7 @@ defmodule OnticWeb.ProjectLiveTest do
     Ontic.FleetStub.peer!("cedar", %{status: :offline, snapshot: snapshot})
     send(view.pid, :fleet_refreshed)
     assert has_element?(view, "#lead-row-cedar--tree-pm", "Offline")
-    assert has_element?(view, "#lead-new-thread-cedar--tree-pm[disabled]")
+    refute has_element?(view, "#lead-new-thread-cedar--tree-pm")
     render_click(view, "new-thread-there", %{"instance" => "cedar"})
     refute_receive {:asked, _, _, _}, 50
 
@@ -300,13 +431,31 @@ defmodule OnticWeb.ProjectLiveTest do
     project
   end
 
+  # A snapshot of a machine whose lead of `project` is Tree PM.
+  defp leading(project, fields) do
+    entry = %{
+      "slug" => project.slug,
+      "name" => project.name,
+      "domain" => "work",
+      "no_repo" => true,
+      "lead" => %{"slug" => "tree-pm", "name" => "Tree PM"}
+    }
+
+    Map.put(Ontic.FleetStub.snapshot(), "leads", [Map.merge(entry, fields)])
+  end
+
+  defp pin(number, machine),
+    do: %{"number" => number, "machine" => machine, "at" => "2026-12-20T10:00:00Z"}
+
   # A linked machine that asks the test for each answer about projects.
   defp linked!(name, snapshot \\ Ontic.FleetStub.snapshot()) do
     test = self()
     Ontic.FleetStub.use_stub!()
 
     Ontic.FleetStub.online!(name, snapshot, fn conn ->
-      true = conn.request_path in ~w(/peer/v1/operator/projects /peer/v1/operator/threads)
+      true =
+        conn.request_path in ~w(/peer/v1/operator/projects /peer/v1/operator/threads /peer/v1/operator/projects/lead)
+
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       asked = if body == "", do: URI.decode_query(conn.query_string), else: Jason.decode!(body)
       send(test, {:asked, self(), conn.method, asked})
