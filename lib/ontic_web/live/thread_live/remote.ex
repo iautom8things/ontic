@@ -220,6 +220,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "switch" => switch_json(thread),
       "switching" => switching(thread, session),
       "new" => session == nil and match?(%Thread{record: %{title: nil}}, thread),
+      "may_lead" => OnticWeb.ThreadComponents.may_lead?(thread),
       "project" =>
         thread.project &&
           %{"name" => thread.project.name, "domain" => to_string(thread.project.domain)},
@@ -891,6 +892,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       switching: json["switching"],
       takes: List.wrap(json["takes"]),
       new: json["new"] == true,
+      may_lead: json["may_lead"] == true,
       project: project(json["project"]),
       fits: json["fits"] != false,
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
@@ -1249,6 +1251,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("end_session", _params, socket),
     do: {:noreply, socket |> put(info: false) |> action(:end, %{})}
 
+  def handle_event("thread_lead", _params, socket), do: {:noreply, action(socket, :lead, %{})}
+
   def handle_event("remote_" <> action, %{"instance" => name, "ticket" => ref}, socket)
       when action in ~w(stop retry start_now) do
     with %{instance: ^name, ref: ^ref, down: false} = worker <- socket.assigns.remote.worker,
@@ -1290,7 +1294,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     key = if action == :cancel, do: {socket.assigns.remote.key, body["message_id"]}
 
     start_async(socket, {:remote, action, key}, fn ->
-      Fleet.thread_action(instance, slug, action, body)
+      answer = Fleet.thread_action(instance, slug, action, body)
+      if action == :lead, do: Ontic.Projects.LeadRecord.sync()
+      answer
     end)
   end
 
@@ -1405,6 +1411,17 @@ defmodule OnticWeb.ThreadLive.Remote do
        thread: %{remote.thread | permission: permission || remote.thread.permission},
        mode: mode || remote.mode
      )}
+  end
+
+  # The record there changed, so this machine's own lead is told now and not at the next sync.
+  def handle_async({:remote, :lead, _}, {:ok, {:ok, _answer}}, socket) do
+    remote = socket.assigns.remote
+    text = "This thread leads #{remote.thread.project.name} on #{remote.instance} now."
+
+    {:noreply,
+     socket
+     |> put(info: false, thread: %{remote.thread | may_lead: false})
+     |> put_flash(:info, text)}
   end
 
   def handle_async({:remote, action, _}, {:ok, {:ok, _answer}}, socket)
@@ -1931,8 +1948,22 @@ defmodule OnticWeb.ThreadLive.Remote do
         help
         class="desk:hidden"
       />
-      <div :if={live?(@remote)} class="grid gap-2 desk:flex desk:justify-end">
+      <div
+        :if={live?(@remote) or @remote.thread[:may_lead]}
+        class="grid gap-2 desk:flex desk:justify-end"
+      >
         <.button
+          :if={@remote.thread[:may_lead]}
+          id="thread-lead"
+          type="button"
+          size="sm"
+          disabled={@remote.offline}
+          phx-click="thread_lead"
+        >
+          Make this the project's lead
+        </.button>
+        <.button
+          :if={live?(@remote)}
           id="end-session"
           type="button"
           size="sm"

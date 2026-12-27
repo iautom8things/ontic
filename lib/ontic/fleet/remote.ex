@@ -467,7 +467,7 @@ defmodule Ontic.Fleet.Remote do
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
   presence, harness, mark, session_id, last_active_at, created_at, since, said, waiting,
-  down, open, pinned, project, project_slug, repo_key, no_repo?, domain}`, where `peer_key` is
+  down, open, pinned, project, project_slug, repo_key, no_repo?, lead?, domain}`, where `peer_key` is
   the stable key the machine gave it (`chat:<agent id>`, `thread:<thread id>`
   or `worker:<ticket ref>`), which a thread group holds it by. `open` says it belongs in the lists: a machine
   too old to say so sends no off thread, so there an agent that is not off is
@@ -517,6 +517,7 @@ defmodule Ontic.Fleet.Remote do
         project_slug: present(agent["project_slug"]),
         repo_key: present(agent["repo"]),
         no_repo?: agent["no_repo"] == true,
+        lead?: lead?(agent),
         waiting: n,
         down: down?(peer),
         heard_at: heard_at(peer),
@@ -544,7 +545,7 @@ defmodule Ontic.Fleet.Remote do
     rows = Enum.filter(agents(peers), same?)
 
     %{
-      leads: Enum.filter(rows, &match?("chat:" <> _, &1.peer_key)),
+      leads: Enum.filter(rows, & &1.lead?),
       threads: Enum.filter(rows, &(&1.open and match?("thread:" <> _, &1.peer_key)))
     }
   end
@@ -590,6 +591,10 @@ defmodule Ontic.Fleet.Remote do
            |> answer(),
          do: :ok
   end
+
+  # An older Ontic does not say it, and there only an agent's own chat leads.
+  defp lead?(%{"lead" => lead}), do: lead == true
+  defp lead?(agent), do: match?("chat:" <> _, agent["key"])
 
   # The other machine's chief of staff is its Home, so it shows here only while
   # it works or needs them.
@@ -1549,6 +1554,7 @@ defmodule Ontic.Fleet.Remote do
     stop: "stop",
     permission: "permission",
     switch: "switch",
+    lead: "lead",
     end: "end"
   }
 
@@ -1680,19 +1686,25 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   Sends one of the owner's thread actions to the peer `instance`: `:send`
   (`text`, `message_id`), `:cancel` (`message_id`), `:stop`, `:permission` (`permission`, run_free
-  or ask), `:switch` (`pick`, harness:profile:model, or `effort`) or `:end`, as `POST /peer/v1/operator/threads/:slug/<action>`,
+  or ask), `:switch` (`pick`, harness:profile:model, or `effort`), `:lead` (Make this the project's lead) or `:end`, as `POST /peer/v1/operator/threads/:slug/<action>`,
   within 5 seconds, or 30 with a picture, and never retried.
   """
   @spec thread_action(
           String.t(),
           String.t(),
-          :send | :cancel | :stop | :permission | :switch | :end,
+          :send | :cancel | :stop | :permission | :switch | :lead | :end,
           map()
         ) ::
           {:ok, map()} | {:error, term()}
   def thread_action(instance, slug, action, body \\ %{}) do
     path = thread_url(slug) <> "/" <> Map.fetch!(@thread_actions, action)
-    timeout = if body["picture"], do: to_timeout(second: 30), else: @decide_ms
+
+    timeout =
+      cond do
+        action == :lead -> @lead_ms
+        body["picture"] -> to_timeout(second: 30)
+        true -> @decide_ms
+      end
 
     with {:ok, req} <- Peer.rpc(instance) do
       req

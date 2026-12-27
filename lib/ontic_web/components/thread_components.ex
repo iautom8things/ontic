@@ -592,6 +592,15 @@ defmodule OnticWeb.ThreadComponents do
           look={:button}
           class="w-full justify-start"
         />
+        <.button
+          :if={may_lead?(@thread)}
+          id="thread-lead"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2"
+          phx-click={close_sheet("thread-more") |> JS.push("thread_lead")}
+        >
+          <.icon name="hero-flag-mini" class="size-4" /> Make this the project's lead
+        </.button>
         <.tuck_menu
           :if={@thread && @thread.record && !@thread.record.archived_at}
           record={@thread.record}
@@ -687,6 +696,14 @@ defmodule OnticWeb.ThreadComponents do
     </.sheet>
     """
   end
+
+  @doc "Whether the owner can make `thread` its project's lead (ontic.agents.lead_chat): an open project thread that is not yet."
+  @spec may_lead?(map() | nil) :: boolean()
+  def may_lead?(%{record: %{id: id, project_id: pid, archived_at: nil}, project: %{} = project})
+      when is_binary(pid),
+      do: project.lead_thread_id != id
+
+  def may_lead?(_thread), do: false
 
   # Settle and Snooze (ontic.web.threads.req.settle_snooze), on a project or
   # standalone thread only: one menu, in the header on the desk and in

@@ -183,6 +183,36 @@ defmodule Ontic.Night.Seed do
     Projects.get_by_slug(slug, as: :owner)
   end
 
+  # A project as one is that was set up by hand: a folder and no repo_key. On buildbox its
+  # lead agent is the plain chat agent, and the owner leads it from the thread "Garden lead".
+  def garden!(machine, root) do
+    folder = Path.join(root, "garden")
+    File.mkdir_p!(folder)
+    {_, 0} = System.cmd("git", ["init", "-q", folder])
+    origin = "https://github.com/acme/garden"
+    {_, 0} = System.cmd("git", ["-C", folder, "remote", "add", "origin", origin])
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Garden", slug: "garden", domain: :work, workdir: folder})
+
+    if machine == "laptop",
+      do: {:ok, _} = Projects.Lead.ensure(:owner, project),
+      else: {:ok, _} = Projects.update(:owner, project, %{lead_agent_id: Agents.get("plain").id})
+
+    Projects.get_by_slug("garden", as: :owner)
+  end
+
+  # What Ontic queued for this machine's leads, and how many sessions there are.
+  def run_leads do
+    told =
+      for row <- Repo.all(from r in Runtime.Inbox.Row, order_by: r.inserted_at),
+          row.via == "lead.move",
+          session = Repo.get!(Session, row.session_id),
+          do: %{thread: session.thread_id, id: row.message_id}
+
+    %{told: told, sessions: Repo.aggregate(Session, :count)}
+  end
+
   # A thread whose session ended: `turns` as {question, answer}, begun `days` ago.
   def past!(project, title, days, turns, root, opts \\ []) do
     {:ok, thread} =
@@ -286,6 +316,8 @@ defmodule Ontic.Night.Seed do
   def run(%{"holds" => true}),
     do: %{holds: Map.new(Repo.all(from h in Holds.Hold, select: {h.ref, h.status}))}
 
+  def run(%{"leads" => true}), do: run_leads()
+
   # The project's lead chats here, and this machine takes the lead or reads who has it.
   def run(%{"lead" => slug, "take" => take}) do
     project = Projects.get_by_slug(slug, as: :owner)
@@ -326,6 +358,7 @@ talk = fn count ->
 end
 
 payments = Seed.project!("Payments API", "payments-api")
+garden = Seed.garden!(name, root)
 
 if name == "laptop" do
   key =
@@ -353,7 +386,10 @@ if name == "laptop" do
 
   Seed.live!(payments, "Checkout on narrow screens", "The pay button falls off the screen.")
   Seed.live!(payments, "Load test for the sale", "Run the load test until I say stop.")
+  {:ok, _} = Ontic.Runtime.start_session(Ontic.Agents.get(garden.lead_agent_id), kind: :chat)
 else
+  Seed.live!(garden, "Garden lead", "Plan the beds for spring.")
+
   {:ok, plan} =
     Ontic.Ontology.create_node(:owner, %{
       kind: :decision,

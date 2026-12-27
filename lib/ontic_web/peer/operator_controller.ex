@@ -74,7 +74,8 @@ defmodule OnticWeb.Peer.OperatorController do
   (`permission`, run_free or ask) saves Run free as their pick here would
   and applies it to the live session, `.../switch` (`pick`,
   harness:profile:model, or `effort`) saves a model switch the way their pick
-  here would, after a running turn, and `.../end` ends the session. The
+  here would, after a running turn, `.../lead` makes the thread its project's lead
+  (ontic.agents.lead_chat), and `.../end` ends the session. The
   ledger names them `{:owner, "peer:<name>"}`.
   """
   use OnticWeb, :controller
@@ -411,6 +412,11 @@ defmodule OnticWeb.Peer.OperatorController do
   defp lead_problem(:changed), do: "The lead moved since this page showed it."
   defp lead_problem(:offline), do: "It cannot reach the lead record."
   defp lead_problem(:off), do: "It has no lead records."
+
+  defp lead_problem(:no_lead_thread),
+    do:
+      "No thread leads it there yet. Open the thread there that should, and pick Make this the project's lead in Session info."
+
   defp lead_problem({:no_allowed_profile, _}), do: "No login there can run a lead for it."
   defp lead_problem(_reason), do: "The lead could not start there."
 
@@ -913,6 +919,25 @@ defmodule OnticWeb.Peer.OperatorController do
         id ->
           _ = Runtime.end_session(id)
           json(conn, %{"outcome" => "ended"})
+      end
+    end
+  end
+
+  # Make this the project's lead (ontic.agents.lead_chat), as the thread's own page here has it.
+  def thread_lead(conn, %{"slug" => slug}) do
+    with %Thread{} = thread <- load_thread(conn, slug) do
+      cond do
+        Thread.domain(thread) not in conn.assigns.peer_domains ->
+          reply(conn, 403, %{error: "This thread is outside the allowed domains."})
+
+        thread.record == nil or thread.record.project_id == nil ->
+          reply(conn, 422, %{error: "Only a project's thread can lead it."})
+
+        true ->
+          case LeadRecord.lead_with(thread.record, nil) do
+            :ok -> json(conn, %{"outcome" => "leads"})
+            {:error, reason} -> reply(conn, 409, %{error: lead_problem(reason)})
+          end
       end
     end
   end

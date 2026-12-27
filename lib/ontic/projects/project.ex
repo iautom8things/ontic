@@ -12,6 +12,9 @@ defmodule Ontic.Projects.Project do
 
   `folder` is the name of the project's folders on disk, once it is not the
   slug: a project whose slug changes keeps the folders it has (`folder/1`).
+
+  `lead_thread_id` is the thread that leads the project, once the owner made one its lead
+  (`Ontic.Projects.Lead.chat/2`). Another lead agent clears it.
   """
   use Ontic, :schema
 
@@ -28,7 +31,8 @@ defmodule Ontic.Projects.Project do
       :rail_pinned,
       :autonomy,
       :archived_at,
-      :folder
+      :folder,
+      :lead_thread_id
     ],
     topics: [:project, "projects"]
 
@@ -44,6 +48,7 @@ defmodule Ontic.Projects.Project do
     belongs_to :space, Ontic.Spaces.Space
     field :home_instance_id, Ecto.UUID
     field :lead_agent_id, Ecto.UUID
+    field :lead_thread_id, Ecto.UUID
     field :node_id, Ecto.UUID
     field :workdir, :string
     field :repo_key, :string
@@ -96,7 +101,8 @@ defmodule Ontic.Projects.Project do
   @doc false
   def changeset(project, attrs) do
     project
-    |> Ecto.Changeset.cast(attrs, @fields ++ [:lead_agent_id])
+    |> Ecto.Changeset.cast(attrs, @fields ++ [:lead_agent_id, :lead_thread_id])
+    |> new_lead()
     |> Ecto.Changeset.update_change(:workdir, &expand_workdir/1)
     |> Ecto.Changeset.update_change(:description, &trim/1)
     |> Ecto.Changeset.validate_required([:slug, :name, :domain])
@@ -119,6 +125,12 @@ defmodule Ontic.Projects.Project do
       do: Ecto.Changeset.put_change(changeset, :space_id, nil),
       else: changeset
   end
+
+  defp new_lead(%{changes: %{lead_agent_id: _agent}} = changeset)
+       when not is_map_key(changeset.changes, :lead_thread_id),
+       do: Ecto.Changeset.put_change(changeset, :lead_thread_id, nil)
+
+  defp new_lead(changeset), do: changeset
 
   defp trim(nil), do: nil
 

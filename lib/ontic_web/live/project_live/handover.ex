@@ -63,6 +63,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   alias Ontic.Ontology.{Fact, MergeRejection, Node}
   alias Ontic.Evals.Question
   alias Ontic.Pending.Item
+  alias Ontic.Projects.Lead
   alias OnticWeb.ProjectLive.Facts
 
   @toast_ms 30_000
@@ -772,13 +773,13 @@ defmodule OnticWeb.ProjectLive.Handover do
   # If that fails, nothing is queued and the owner reads why.
   defp tell_pm(%{lead_agent_id: nil}, _text), do: {:error, "this project has no lead agent."}
 
-  defp tell_pm(%{lead_agent_id: agent_id}, text) do
-    with {:error, :not_live} <- live_send({:chat, agent_id}, text),
-         {:ok, id} <- Runtime.start_session(agent_id, kind: :chat),
+  defp tell_pm(project, text) do
+    with %{} = chat <- Lead.chat(project),
+         {:ok, id} <- Lead.session(chat),
          :ok <- Runtime.send_system(id, text, "handover") do
       :ok
     else
-      :ok -> :ok
+      nil -> {:error, "no thread leads this project yet."}
       {:error, {:refused, why}} when is_binary(why) -> {:error, why}
       {:error, _reason} -> {:error, "its chat session did not start. Try again."}
     end
@@ -798,13 +799,6 @@ defmodule OnticWeb.ProjectLive.Handover do
   # it is, and any other term never reaches the screen.
   defp failed(_what, reason) when is_binary(reason), do: reason
   defp failed(what, _reason), do: what <> ". Try again."
-
-  defp live_send(key, text) do
-    case Runtime.lookup(key) do
-      nil -> {:error, :not_live}
-      id -> Runtime.send_system(id, text, "handover")
-    end
-  end
 
   ## Render
 

@@ -20,6 +20,13 @@ A project is its code repository, so the machines may use different names for it
 repository from the project's folder when nothing else names it. A project without a remote has no record.
 Linked machines match it by its short name.
 
+## The conversation that leads
+
+Each project has one conversation that leads it, usually the main chat of its project manager. When you
+lead a project from a thread, open that thread, then **More** (on a linked machine's thread **Session info**),
+and pick **Make this the project's lead**. It keeps its conversation, and its machine leads the project from
+then on. The project page, a move and a handover all go to that thread.
+
 ## What a move does
 
 - The machine whose push git takes first leads. The other one says so and changes nothing.

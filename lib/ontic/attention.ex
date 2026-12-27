@@ -1765,6 +1765,7 @@ defmodule Ontic.Attention do
       created_at: t[:created_at],
       since: if(t.presence == :working, do: t[:since]),
       said: t[:said],
+      lead?: t[:lead?] == true,
       leader: t[:leader]
     }
   end

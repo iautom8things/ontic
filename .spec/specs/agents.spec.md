@@ -104,6 +104,9 @@ decisions:
 - id: ontic.agents.project_repository
   priority: must
   statement: "`Ontic.Projects.Repository` says which repository a project is, for its match on linked machines, the snapshot and its lead record, with nothing for the owner to set. A tracked project has it as repo_key. A project with only a folder takes the remote that folder's checkout names (origin, else the first), read from the Git files at most every 30 seconds and never written to repo_key, which is unique. One open project per machine stands for a repository: the tracked one, else the oldest whose folder is a checkout of it, and any other matches nothing. When neither side has a shared repository, the same slug in the same domain matches, and the snapshot says no_repo for that. Such a project has no lead record."
+- id: ontic.agents.lead_chat
+  priority: must
+  statement: "One conversation leads a project (`Ontic.Projects.Lead.chat/2`): the thread the owner made its lead (projects.lead_thread_id) while it is open and in the project, else its lead agent's own chat. The plain chat agent has no chat of its own, so a project it leads has none until the owner picks a thread, and a move there then starts nothing and says which step is missing. Make this the project's lead stands in a project thread's More, and in Session info of a linked machine's thread, and acts on the first tap through `Ontic.Projects.LeadRecord.lead_with/2`: the thread leads with the conversation it holds, and with lead records its machine leads from then on. The conversation that led on that machine before is told to stop. When the record cannot change, nothing does. What a move, a handover and the project's tabs send to the lead goes to that conversation, no second one starts, the project page's Chat button opens it, its row carries the lead's mark, and the snapshot marks it as `lead`. Another lead agent clears the thread. Commitments from the PM workspace still go to the lead agent's own chat."
 - id: ontic.agents.lead_move_there
   priority: must
   statement: "The owner moves a project's lead to a linked machine from any machine's page of the project. `POST /peer/v1/operator/lead` takes the project's repository and the move the owner saw, behind the operator key only, and runs the same move that machine's own Move lead here runs (ontic.agents.lead_record), for a project whose domain the key serves. Any other repository reads as no project there. The asking machine then reads the record at once, so its own lead is told to stop with the move and not at the next sync, and a lost answer still shows what the record says. A snapshot's capability lead_moves says whether its machine keeps lead records. The request is never retried, and a machine that is offline or on an older build is asked nothing."
@@ -404,6 +407,7 @@ decisions:
     - ontic.agents.lead_record
     - ontic.agents.project_repository
     - ontic.agents.lead_move_there
+    - ontic.agents.lead_chat
     - ontic.agents.starter_activation
     - ontic.agents.blueprint_autonomy_loops
     - ontic.agents.archive_lifecycle

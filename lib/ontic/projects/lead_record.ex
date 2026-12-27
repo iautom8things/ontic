@@ -20,7 +20,7 @@ defmodule Ontic.Projects.LeadRecord do
   """
   require Logger
 
-  alias Ontic.{Instances, Paths, Repo, Secrets}
+  alias Ontic.{Instances, Paths, Projects, Repo, Secrets}
   alias Ontic.Agents.Presence
   alias Ontic.Bw.GitEnv
   alias Ontic.Instances.Config
@@ -113,14 +113,70 @@ defmodule Ontic.Projects.LeadRecord do
     project = Repository.resolve(project)
 
     if usable?(project.repo_key) do
-      with {:ok, lead} <- Lead.ensure(:owner, project),
-           :ok <- locked(fn -> take(project.repo_key, seen, chat(address, lead), 3) end) do
+      with {:ok, _agent} <- Lead.ensure(:owner, project),
+           %{} = chat <- Lead.chat(Repo.get!(Project, project.id)) || {:error, :no_lead_thread},
+           :ok <- locked(fn -> take(project.repo_key, seen, web_chat(address, chat), 3) end) do
         # A lead that could not be told is told by the next sync.
         locked(fn -> follow(project) end)
         :ok
       end
     else
       {:error, :off}
+    end
+  end
+
+  @doc """
+  Makes `thread`, with the conversation it holds, the lead of its project, on this machine
+  (ontic.agents.lead_chat). With lead records this machine leads the project from then on, too.
+  The conversation that led here before is told to stop. When the record cannot change, nothing
+  does.
+  """
+  @spec lead_with(Ontic.Threads.Thread.t(), String.t() | nil) ::
+          :ok | {:error, :changed | :offline | term()}
+  def lead_with(%{id: id, project_id: project_id}, address) when is_binary(project_id) do
+    project = Repo.get!(Project, project_id)
+    before = Lead.chat(project)
+
+    with {:ok, project} <- Projects.update(:owner, project, %{lead_thread_id: id}) do
+      case take_with(project, address) do
+        :ok ->
+          if before && before.target != {:thread, id}, do: step_aside(before, project)
+          Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:thread_changed, :lead})
+          :ok
+
+        error ->
+          back = before && match?({:thread, _}, before.target) && before.slug
+          {:ok, _} = Projects.update(:owner, project, %{lead_thread_id: back || nil})
+          error
+      end
+    end
+  end
+
+  # The owner points at the thread that leads, so whatever the record says now is replaced.
+  defp take_with(project, address) do
+    if usable?(Repository.resolve(project).repo_key) do
+      with :ok <- refresh() do
+        seen =
+          case place(project) do
+            {_where, record} -> record.move
+            _none -> nil
+          end
+
+        move(project, seen, address)
+      end
+    else
+      :ok
+    end
+  end
+
+  defp step_aside(chat, project) do
+    if Deliver.newest(chat.target) do
+      text =
+        "#{project.name} is led in the thread \"#{Lead.chat(project).name}\" from now on, not in " <>
+          "this conversation. Stop planning: start no work on your own, and let running workers " <>
+          "finish. Cancel your watches and routines for it."
+
+      tell(chat, Ecto.UUID.generate(), "aside", text)
     end
   end
 
@@ -291,7 +347,7 @@ defmodule Ontic.Projects.LeadRecord do
   defp follow(project) do
     record = records()[project.repo_key]
     told = read(told(project.repo_key))
-    lead = Lead.lead(project)
+    lead = Lead.chat(project)
 
     cond do
       record == nil or lead == nil -> :ok
@@ -317,7 +373,7 @@ defmodule Ontic.Projects.LeadRecord do
     # A lead that never had a chat has nothing to stop or hand over.
     stop? =
       (told == nil or mine?(told)) and
-        (told != nil or Deliver.newest({:agent, lead.id}) != nil)
+        (told != nil or Deliver.newest(lead.target) != nil)
 
     if not stop? or tell(lead, record, "stop", stopped(project, record)),
       do: mark(project, record)
@@ -368,7 +424,8 @@ defmodule Ontic.Projects.LeadRecord do
             "when #{record.from} is online, so do not wait for it.",
         else: "If another machine led it too, its handover comes to this chat later."
 
-    "You lead #{project.name} on #{record.machine} from now on, and no other machine does. " <>
+    "You lead #{project.name} on #{record.machine} from now on, in this conversation, and no " <>
+      "other machine does. " <>
       before <>
       " Start from the ticket board, and check what is in progress there before you start work."
   end
@@ -382,10 +439,12 @@ defmodule Ontic.Projects.LeadRecord do
       "here, do it, and say that the lead on #{record.machine} does not know about it."
   end
 
-  defp tell(lead, record, what, text) do
-    id = "lead-#{record.move}-#{what}"
+  defp tell(lead, %{move: move}, what, text), do: tell(lead, move, what, text)
 
-    case Deliver.to_target({:agent, lead.id}, text, %{via: "lead.move"}, id) do
+  defp tell(lead, move, what, text) do
+    id = "lead-#{move}-#{what}"
+
+    case Deliver.to_target(lead.target, text, %{via: "lead.move"}, id) do
       :ok ->
         true
 
@@ -414,8 +473,8 @@ defmodule Ontic.Projects.LeadRecord do
   defp shared(key), do: "refs/shared/" <> key
   defp told(key), do: "refs/told/" <> key
 
-  defp chat(nil, _lead), do: nil
-  defp chat(address, lead), do: address <> "/chat/" <> lead.slug
+  defp web_chat(nil, _chat), do: nil
+  defp web_chat(address, chat), do: address <> "/chat/" <> chat.slug
 
   defp web("http" <> _ = url), do: if(url =~ ~r{\Ahttps?://}, do: url)
   defp web(_url), do: nil

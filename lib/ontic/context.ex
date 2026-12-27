@@ -26,7 +26,7 @@ defmodule Ontic.Context do
   alias Ontic.Agents.Agent
   alias Ontic.Context.{Checkpoint, Handoff, Since, Snapshot}
   alias Ontic.Ontology.Node
-  alias Ontic.Projects.{LeadRecord, Project}
+  alias Ontic.Projects.{Lead, LeadRecord, Project}
   alias Ontic.Runtime.Records
   alias Ontic.Sessions.Session
 
@@ -244,7 +244,7 @@ defmodule Ontic.Context do
   end
 
   defp brief_header(%Project{} = project, domain, worktree, _grants) do
-    lead = project.lead_agent_id && Agents.get(project.lead_agent_id)
+    lead = Lead.chat(project)
 
     [
       "# #{project.name}",

@@ -352,6 +352,34 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
       assert {409, %{"error" => "It cannot reach" <> _}} = take(%{repo: ctx.repo, seen: move})
     end
 
+    @tag spec: "ontic.agents.lead_chat"
+    test "the owner makes a thread here the lead, and no other kind of thread can be", ctx do
+      lead = &send_decision("operator-key", "/peer/v1/operator/threads/#{&1}/lead", %{}).status
+      {:ok, _agent} = Projects.Lead.ensure(:owner, ctx.project)
+
+      {:ok, thread} =
+        Ontic.Threads.create(Projects.get(ctx.project.id, as: :owner), %{title: "Ash lead"})
+
+      {:ok, alone} = Ontic.Threads.create_standalone(%{title: "Alone"})
+      assert lead.(alone.id) == 422
+      assert lead.("triage-pm") == 422
+      serves!(["personal"])
+      assert lead.(thread.id) == 403
+      serves!(["work", "personal"])
+      assert LeadRecord.place(ctx.project) == :none
+
+      assert lead.(thread.id) == 200
+      assert {:here, _record} = LeadRecord.place(ctx.project)
+      project = Projects.get(ctx.project.id, as: :owner)
+      assert %{target: {:thread, id}} = Projects.Lead.chat(project)
+      assert id == thread.id
+
+      rows = ReadController.build_snapshot()["agents"]
+
+      assert [%{"slug" => ^id, "leads" => true}] =
+               for(r <- rows, r["lead"] && r["project_slug"] == project.slug, do: r)
+    end
+
     @tag spec: "ontic.agents.lead_move_there"
     test "a key that does not serve the project's domain learns nothing of it", ctx do
       serves!(["personal"])

@@ -4130,6 +4130,23 @@ defmodule OnticWeb.ThreadLive do
   def handle_async({:remote, _action, _key} = name, result, socket),
     do: Remote.handle_async(name, result, socket)
 
+  def handle_async({:thread_lead, slug}, {:ok, :ok}, %{assigns: %{slug: slug}} = socket) do
+    socket = reload_thread(socket)
+    name = socket.assigns.thread.project.name
+    {:noreply, put_flash(socket, :info, "This thread leads #{name} now.")}
+  end
+
+  def handle_async({:thread_lead, _slug}, {:ok, :ok}, socket), do: {:noreply, socket}
+
+  def handle_async({:thread_lead, _slug}, result, socket) do
+    why =
+      if result == {:ok, {:error, :offline}},
+        do: "Ontic cannot reach the lead record. Nothing changed.",
+        else: "The lead did not change. Try again."
+
+    {:noreply, put_flash(socket, :error, why)}
+  end
+
   def handle_async({:part_snap, id}, {:ok, {:ok, png}}, socket),
     do: {:noreply, push_event(socket, "part:snapped", %{part: id, png: Base.encode64(png)})}
 
@@ -5195,6 +5212,21 @@ defmodule OnticWeb.ThreadLive do
   # (ontic.web.threads.req.settle_inbox_zero).
   def handle_event("thread_settle", _params, socket),
     do: {:noreply, tuck_away(socket, &Threads.settle/1)}
+
+  # Make this the project's lead (ontic.agents.lead_chat), with the conversation it holds.
+  def handle_event("thread_lead", _params, %{assigns: %{thread: thread}} = socket) do
+    if OnticWeb.ThreadComponents.may_lead?(thread) do
+      uri = %{socket.host_uri | path: nil, query: nil} |> URI.to_string()
+      record = thread.record
+
+      {:noreply,
+       start_async(socket, {:thread_lead, socket.assigns.slug}, fn ->
+         Ontic.Projects.LeadRecord.lead_with(record, uri)
+       end)}
+    else
+      {:noreply, socket}
+    end
+  end
 
   def handle_event("thread_unsettle", _params, socket),
     do: {:noreply, tuck(socket, &Threads.unsettle/1)}

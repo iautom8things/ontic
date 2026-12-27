@@ -458,6 +458,55 @@ defmodule Ontic.Projects.Lead do
   def lead(%Project{lead_agent_id: id}) when is_binary(id), do: Agents.get(id)
   def lead(_project), do: nil
 
+  @typedoc "The one conversation that leads a project: its `/chat` slug, its name and where a message goes."
+  @type chat :: %{
+          slug: String.t(),
+          name: String.t(),
+          agent_id: String.t(),
+          target: {:agent | :thread, String.t()}
+        }
+
+  @doc """
+  The conversation that leads `project` (ontic.agents.lead_chat): the thread the owner made its
+  lead, while it is open and in the project, else its lead agent's own chat. The plain chat
+  agent has no chat of its own, so without such a thread it gives nil.
+  """
+  @spec chat(Project.t(), Agent.t() | nil) :: chat() | nil
+  def chat(project, lead \\ nil) do
+    lead = lead || lead(project)
+
+    case thread(project) do
+      %{id: id, agent_id: agent_id} = thread ->
+        name = Ontic.Threads.label(thread, (lead && lead.name) || project.name)
+        %{slug: id, name: name, agent_id: agent_id, target: {:thread, id}}
+
+      nil ->
+        if lead && lead.slug != Ontic.Threads.plain_slug(),
+          do: %{slug: lead.slug, name: lead.name, agent_id: lead.id, target: {:agent, lead.id}}
+    end
+  end
+
+  defp thread(%Project{id: project_id, lead_thread_id: id}) when is_binary(id) do
+    case Ontic.Threads.get(id) do
+      %{project_id: ^project_id, archived_at: nil} = thread -> thread
+      _gone -> nil
+    end
+  end
+
+  defp thread(_project), do: nil
+
+  @doc "The live session of the lead's conversation, or one started for it."
+  @spec session(chat()) :: {:ok, String.t()} | {:error, term()}
+  def session(%{target: {kind, id}, agent_id: agent_id}) do
+    {key, opts} =
+      if kind == :thread, do: {{:thread, id}, [thread_id: id]}, else: {{:chat, id}, [kind: :chat]}
+
+    case Ontic.Runtime.lookup(key) do
+      nil -> Ontic.Runtime.start_session(agent_id, opts)
+      session_id -> {:ok, session_id}
+    end
+  end
+
   defp reload(%Project{id: id}), do: Repo.get!(Project, id)
   defp reload(id) when is_binary(id), do: Repo.get!(Project, id)
 end
