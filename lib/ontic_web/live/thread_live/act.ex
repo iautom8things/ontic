@@ -17,6 +17,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias Ontic.Threads.Thread, as: Record
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Live.Shell
+  alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.Thread
 
@@ -122,6 +123,24 @@ defmodule OnticWeb.ThreadLive.Act do
     else
       _other -> {:error, "Not undone. It changed since. Look in Memory."}
     end
+  end
+
+  # Find in this thread: which entries hold the words, of messages this page may read anyway.
+  def run(thread, "find", %{"query" => query}, _domains) when is_binary(query) do
+    session = OnticWeb.ThreadLive.Remote.session(thread, live(thread))
+
+    found =
+      if session && String.length(String.trim(query)) > 1,
+        do:
+          ThreadLive.find_matches(
+            session,
+            Thread.resume_chain(session),
+            String.trim(query),
+            false
+          ),
+        else: %{matches: [], more?: false}
+
+    {:ok, %{"ids" => Enum.map(found.matches, & &1.entry_dom_id), "more" => found.more?}}
   end
 
   # `/btw`: the page's own stream then follows the side chat (OperatorController).

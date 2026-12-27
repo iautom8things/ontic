@@ -65,7 +65,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       thread_rail: 1,
       archived_line: 1,
       decision_receipt: 1,
-      memory_receipt: 1
+      memory_receipt: 1,
+      thread_find: 1,
+      find_keys: 1,
+      find_phone: 1
     ]
 
   import OnticWeb.ObjectComponents, only: [home_object: 1]
@@ -497,6 +500,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       fresh: false,
       earlier: false,
       find: nil,
+      # Find in this thread while it is open, and the entries this page drew.
+      search: nil,
+      ids: MapSet.new(),
       ref: nil,
       pid: nil,
       buffer: "",
@@ -557,8 +563,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp look(%{assigns: %{remote: %{find: nil}}} = socket, _entries), do: socket
 
   defp look(%{assigns: %{remote: %{find: find, cursor: cursor}}} = socket, entries) do
-    words = Words.new(find.query)
-    holds? = &(is_binary(&1[:text]) and Words.match(&1.text, words))
+    holds? =
+      case find do
+        %{id: id} ->
+          &("entry-" <> &1.id == id)
+
+        _words ->
+          words = Words.new(find.query)
+          &(is_binary(&1[:text]) and Words.match(&1.text, words))
+      end
 
     case {entries |> Enum.reverse() |> Enum.find(holds?), cursor} do
       {%{id: id}, _cursor} ->
@@ -573,6 +586,22 @@ defmodule OnticWeb.ThreadLive.Remote do
         socket |> put(find: nil) |> put_flash(:info, "Could not find that message here.")
     end
   end
+
+  # Lands on a match of Find: in place when this page drew it, else once the older pages
+  # that lead to it are here.
+  defp land(%{assigns: %{remote: %{search: search} = remote}} = socket, index) do
+    id = Enum.at(search.matches, index)
+    socket = put(socket, search: %{search | index: index}, find: nil)
+
+    if MapSet.member?(remote.ids, id) do
+      push_event(socket, "thread-find:reveal", %{id: id, query: search.query})
+    else
+      put(socket, find: %{id: id, query: search.query, pages: @find_pages}) |> look([])
+    end
+  end
+
+  defp drew(%{assigns: %{remote: %{ids: ids}}} = socket, entries),
+    do: put(socket, ids: Enum.reduce(entries, ids, &MapSet.put(&2, "entry-" <> &1.id)))
 
   # What the thread said when it was last read, until its stream answers.
   defp draw_kept(socket, nil), do: socket
@@ -589,6 +618,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_limits()
     |> refresh_worker()
     |> put(first_day: first, last_day: last)
+    |> drew(lined)
     |> stream(:entries, lined, reset: true)
   end
 
@@ -839,6 +869,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_limits()
     |> refresh_worker()
     |> status(page)
+    |> put(ids: MapSet.new())
+    |> drew(entries)
     |> stream(:entries, lined, reset: true)
     |> put_ended(ended)
     |> put_kept()
@@ -852,10 +884,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     if said != [],
       do: Store.add_entries(socket.assigns.remote.instance, socket.assigns.remote.slug, said)
 
-    entries
-    |> decode_entries(socket)
-    |> Enum.reduce(socket, &add(&2, &1))
-    |> follow_turn()
+    entries = decode_entries(entries, socket)
+    entries |> Enum.reduce(drew(socket, entries), &add(&2, &1)) |> follow_turn()
   end
 
   defp on_event({"status", data}, socket), do: socket |> status(data) |> follow_turn()
@@ -1540,6 +1570,45 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, socket |> cancel_retry() |> put(attempt: 0) |> stop_and_connect()}
   end
 
+  ## Find in this thread (ontic.web.threads.req.linked_find)
+
+  def handle_event("find_open", _params, socket) do
+    search = socket.assigns.remote.search || ThreadLive.new_find()
+    {:noreply, put(socket, search: search, info: false)}
+  end
+
+  def handle_event("find_close", _params, socket),
+    do: {:noreply, put(socket, search: nil, find: nil)}
+
+  def handle_event("find", %{"find" => %{"q" => query}}, socket)
+      when socket.assigns.remote.search != nil do
+    %{search: search, offline: offline?} = socket.assigns.remote
+    query = String.trim(query)
+    search? = String.length(query) > 1 and not offline?
+    ref = if search?, do: make_ref()
+    search = %{search | query: query, matches: [], index: nil, more?: false, searching: ref}
+    socket = put(socket, search: search, find: nil)
+
+    {:noreply,
+     if(search? or (offline? and query != ""),
+       do: act(socket, "find", %{"query" => query}, ref),
+       else: socket
+     )}
+  end
+
+  def handle_event("find_step", params, socket) do
+    case socket.assigns.remote.search do
+      %{matches: [_ | _] = matches, index: index} ->
+        step = if params["dir"] == "newer", do: -1, else: 1
+        {:noreply, land(socket, Integer.mod((index || 0) + step, length(matches)))}
+
+      _nothing ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("find", _params, socket), do: {:noreply, socket}
+
   # A tap this page has no answer for says so (ontic.web.threads.req.thread_acts).
   def handle_event(event, _params, socket) do
     Logger.warning("a linked thread's page has no answer for #{event}")
@@ -1658,7 +1727,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> Enum.reduce(meet_days(socket, last), &stream_insert(&2, :entries, &1, at: 0))
       |> put(first_day: first || socket.assigns.remote.first_day)
 
-    {:noreply, socket |> put(cursor: page["cursor"], earlier: false) |> look(entries)}
+    {:noreply,
+     socket |> drew(entries) |> put(cursor: page["cursor"], earlier: false) |> look(entries)}
   end
 
   def handle_async({:remote, :earlier, _cursor}, result, socket) do
@@ -1730,6 +1800,23 @@ defmodule OnticWeb.ThreadLive.Remote do
     do:
       {:noreply,
        socket |> put(decision: saved) |> push_event("composer:sent", %{message_id: mid})}
+
+  def handle_async({:remote, :act, {_key, "find", ref}}, result, socket) do
+    search = socket.assigns.remote.search
+
+    case result do
+      _older when search == nil or search.searching != ref ->
+        {:noreply, socket}
+
+      {:ok, {:ok, %{"ids" => ids, "more" => more?}}} ->
+        socket = put(socket, search: %{search | matches: ids, more?: more?, searching: nil})
+        {:noreply, if(ids == [], do: socket, else: land(socket, 0))}
+
+      _refused ->
+        text = act_refused(result, socket.assigns.remote.instance)
+        {:noreply, socket |> put(search: nil) |> put_flash(:error, text)}
+    end
+  end
 
   def handle_async({:remote, :act, {_key, "remember", mid}}, {:ok, {:ok, kept}}, socket),
     do: {:noreply, socket |> put(memory: kept) |> push_event("composer:sent", %{message_id: mid})}
@@ -1965,7 +2052,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           diff_available={false}
           mode={@remote.mode}
           info_open={@remote.info}
-          find_open={false}
+          find_open={@remote.search != nil}
         />
         <.thread_sheets thread={@remote.thread} />
         <.turn_index />
@@ -1986,6 +2073,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           <OnticWeb.WorkerComponents.thread_worker :if={@remote.worker} identity={@remote.worker.key}>
             <OnticWeb.WorkerComponents.remote_worker_object worker={@remote.worker} in_thread />
           </OnticWeb.WorkerComponents.thread_worker>
+          <.thread_find :if={@remote.search} find={@remote.search} />
         </div>
         <.thread_rail />
         <section
@@ -2173,6 +2261,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           </div>
         </div>
       </div>
+      <.find_keys open={@remote.search != nil} />
       <.reveal id="thread-find-reveal" on="thread-find:reveal" />
     </Layouts.app>
     """
@@ -2408,6 +2497,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         help
         class="desk:hidden"
       />
+      <.find_phone />
       <.tuck_menu
         :if={@remote.thread.record && !@remote.thread.record.archived_at}
         id="thread-snooze-phone"

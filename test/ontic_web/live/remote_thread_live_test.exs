@@ -107,6 +107,10 @@ defmodule OnticWeb.RemoteThreadLiveTest do
             "/peer/v1/operator/threads/triage-pm/cancel" ->
               Req.Test.json(conn, %{"outcome" => "cancelled", "text" => "Edit me"})
 
+            "/peer/v1/operator/threads/triage-pm/act/find" ->
+              ids = if body["query"] == "tunnel", do: ~w(entry-msg-a-0 entry-you-m-old), else: []
+              Req.Test.json(conn, %{"ids" => ids, "more" => false})
+
             "/peer/v1/operator/threads/triage-pm/permission" ->
               Req.Test.json(conn, %{"permission" => body["permission"], "mode" => "gate_answered"})
 
@@ -365,6 +369,50 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_receive {:act, "undo_saved", %{"change" => "c-2"}}
     render_async(view)
     refute has_element?(view, "#memory-receipt")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_find"
+  test "Find looks on annex, lands on the newest match and reads back to an older one", %{
+    conn: conn
+  } do
+    annex!()
+    {view, _stream} = open!(conn)
+    assert has_element?(view, "#thread-find-keys[data-open=false]")
+    view |> element("#thread-find-toggle") |> render_click()
+    assert has_element?(view, "#thread-top #thread-find-input")
+    look = &(view |> element("#thread-find-form") |> render_change(%{"find" => %{"q" => &1}}))
+
+    # One letter looks for nothing.
+    look.("t")
+    refute_received {:posted, _path, _body}
+
+    look.("tunnel")
+
+    assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/act/find",
+                    %{"query" => "tunnel"}}
+
+    render_async(view)
+    assert has_element?(view, "#thread-find-count", "1 of 2")
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-a-0", query: "tunnel"})
+    refute_received {:read, _query}
+
+    view |> element("#thread-find-older") |> render_click()
+    assert_receive {:read, _query}
+    render_async(view)
+    assert has_element?(view, "#thread-find-count", "2 of 2")
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-you-m-old"})
+    assert has_element?(view, "#entry-you-m-old")
+
+    look.("nothing like this")
+    render_async(view)
+    assert has_element?(view, "#thread-find-count", "No matches")
+    view |> element("#thread-find-close") |> render_click()
+    refute has_element?(view, "#thread-find")
+
+    render_click(view, "info")
+    view |> element("#thread-find-phone") |> render_click()
+    assert has_element?(view, "#thread-find")
+    refute has_element?(view, "#session-info")
   end
 
   defp retry_row(profile),

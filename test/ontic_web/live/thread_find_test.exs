@@ -202,6 +202,24 @@ defmodule OnticWeb.ThreadFindTest do
     refute has_element?(view, "#session-info")
   end
 
+  @tag spec: "ontic.web.threads.req.linked_find"
+  test "a linked machine's Find gets the ids of the entries and not their words",
+       %{agent: agent} do
+    {hsid, pointer} = transcript()
+    row!(agent, %{harness_session_id: hsid, pointer: pointer})
+    thread = OnticWeb.ThreadLive.Thread.load("env-pm")
+    find = &OnticWeb.ThreadLive.Act.run(thread, "find", %{"query" => &1}, [:personal])
+
+    assert {:ok, found} = find.("needle")
+
+    assert found == %{
+             "ids" => ["entry-msg-m-25", "entry-you-s-u-4", "entry-msg-m-3"],
+             "more" => false
+           }
+
+    assert {:ok, %{"ids" => []}} = find.("n")
+  end
+
   @tag spec: "ontic.runtime.session.req.handoff"
   test "Session info says a session started with a handoff and links the one before it",
        %{conn: conn, agent: agent} do

@@ -503,7 +503,7 @@ defmodule OnticWeb.ThreadComponents do
           <.icon name="hero-queue-list-mini" class="size-4" /> Jump to a turn
         </.button>
         <.button
-          :if={@thread && @thread.version && !@linked}
+          :if={@thread && @thread.version}
           intent={:tertiary}
           class="w-full justify-start! gap-2"
           id="thread-find-toggle"
@@ -2337,17 +2337,7 @@ defmodule OnticWeb.ThreadComponents do
           help
           class="desk:hidden"
         />
-        <%!-- The phone header has no room for Find, so it opens from here. --%>
-        <.button
-          id="thread-find-phone"
-          type="button"
-          size="sm"
-          phx-click="find_open"
-          aria-controls="thread-find"
-          class="desk:hidden"
-        >
-          Find in this thread
-        </.button>
+        <.find_phone />
         <.button
           :if={@thread.agent}
           id="artifacts-phone"
@@ -9987,6 +9977,22 @@ defmodule OnticWeb.ThreadComponents do
     do: "/instances/#{URI.encode(instance)}/sessions/#{URI.encode(id)}"
 
   ## Turn spine and turn index
+
+  @doc "Session info's button for Find, as the phone header has no room for it."
+  def find_phone(assigns) do
+    ~H"""
+    <.button
+      id="thread-find-phone"
+      type="button"
+      size="sm"
+      phx-click="find_open"
+      aria-controls="thread-find"
+      class="desk:hidden"
+    >
+      Find in this thread
+    </.button>
+    """
+  end
 
   @doc """
   Find in this thread (ontic.web.threads.req.thread_find): an opaque bar
