@@ -48,13 +48,19 @@ defmodule OnticWeb.OwnWorkComponents do
       [
         kind(item),
         item[:every],
-        item.status == :running && item[:next_at] && "Next " <> Stamp.at(item.next_at),
+        next(item) && "Next " <> Stamp.at(item.next_at),
         rounds(item[:rounds]),
         (not waits? and item.status != :running) && Activity.duration(item.duration_ms)
       ],
       &(&1 in [nil, false])
     )
   end
+
+  # A time that has passed is no next one.
+  defp next(%{status: :running, next_at: %DateTime{} = at}),
+    do: if(DateTime.after?(at, DateTime.utc_now()), do: at)
+
+  defp next(_item), do: nil
 
   defp rounds(n) when is_integer(n) and n > 0,
     do: "#{n} #{if n == 1, do: "round", else: "rounds"}"
@@ -128,16 +134,19 @@ defmodule OnticWeb.OwnWorkComponents do
   @doc "What a tap on the item shows."
   def body(%{item: %{kind: :workflow}} = assigns) do
     workflow = assigns.drawer[:workflow] || assigns.item.workflow
-    assigns = assign(assigns, phases: phases(workflow))
+    assigns = assign(assigns, phases: phases(workflow), untold?: workflow[:untold?] == true)
 
     ~H"""
     <p :if={@item.summary} id="workflow-summary" class="text-body-sm text-ink wrap-anywhere">
       {@item.summary}
     </p>
-    <p :if={@phases == []} id="workflow-empty" class="text-graphite">
+    <p :if={@phases == [] and not @untold?} id="workflow-empty" class="text-graphite">
       {if @item.status == :running,
         do: "No agent has started yet.",
         else: "The program kept nothing of this workflow's agents."}
+    </p>
+    <p :if={@untold?} id="workflow-untold" class="text-graphite">
+      The program does not tell Ontic this workflow's phases or its agents' answers.
     </p>
     <section
       :for={{phase, agents, i} <- @phases}
@@ -174,7 +183,7 @@ defmodule OnticWeb.OwnWorkComponents do
     </section>
     <dl :if={@waits?} id="job-times" class="grid min-w-0 gap-1 tabular-nums">
       <.fact :if={@item.every} label="Runs">{@item.every}</.fact>
-      <.fact :if={@item.status == :running and @item.next_at != nil} label="Next">
+      <.fact :if={next(@item)} label="Next">
         {Stamp.stamp(@item.next_at)}
       </.fact>
       <.fact :if={@item.last_at} label="Last ran">{Stamp.stamp(@item.last_at)}</.fact>

@@ -136,13 +136,21 @@ defmodule Ontic.Harness.ACP do
   @callback subagent_child(call_id :: String.t()) :: String.t() | nil
   @doc "The id of the call that launched subagent conversation `id`, from the harness's store, or nil."
   @callback subagent_launch(id :: String.t(), t()) :: String.t() | nil
+  @doc """
+  What a call sets going beside the turn, as `job_started` carries it:
+  `{:now, job}` for a timer or loop, `{:left, job}` for a command that is a
+  background one once the agent goes on while it runs, or nil. `daemon?` marks
+  one that outlives its turn.
+  """
+  @callback own_job(tool_call :: map(), tool()) :: {:now | :left, map()} | nil
   @optional_callbacks configure: 2,
                       opened: 1,
                       failure: 2,
                       subagent_call: 2,
                       subagent_update: 3,
                       subagent_child: 1,
-                      subagent_launch: 2
+                      subagent_launch: 2,
+                      own_job: 2
 
   # The bearer and the instructions never reach a log line through inspect.
   @derive {Inspect, only: [:harness, :session, :acp_id, :phase, :mode]}
@@ -181,6 +189,8 @@ defmodule Ontic.Harness.ACP do
     work: %{},
     children: %{},
     launched: [],
+    left: %{},
+    jobs: %{},
     tokens?: false,
     cancelling: false,
     configuring: 0,
@@ -497,14 +507,18 @@ defmodule Ontic.Harness.ACP do
     {closing, state} = close_message(state)
     usage = if state.tokens?, do: [], else: [{:usage, tokens(result["usage"])}]
     stop = if state.cancelling, do: :cancelled, else: stop(result["stopReason"])
+    {jobs, state} = end_jobs(state, stop)
 
-    {closing ++ usage ++ stop_work(state, stop) ++ [{:turn_done, %{stop: stop}}], [],
+    {closing ++ usage ++ stop_work(state, stop) ++ jobs ++ [{:turn_done, %{stop: stop}}], [],
      end_turn(state)}
   end
 
   defp on_response("session/prompt", _info, %{"error" => error}, state) do
     {closing, state} = close_message(state)
-    {closing ++ stop_work(state, :error) ++ prompt_failure(error, state), [], end_turn(state)}
+    {jobs, state} = end_jobs(state, :error)
+
+    {closing ++ stop_work(state, :error) ++ jobs ++ prompt_failure(error, state), [],
+     end_turn(state)}
   end
 
   defp on_response(_method, _info, _msg, state), do: {[], [], state}
@@ -602,6 +616,7 @@ defmodule Ontic.Harness.ACP do
         thinking: nil,
         answered: MapSet.new(),
         tools: %{},
+        left: %{},
         finished: MapSet.new(),
         work: work,
         children: Map.new(state.children, fn {id, child} -> {id, carried(child, live)} end),
@@ -805,8 +820,9 @@ defmodule Ontic.Harness.ACP do
   defp update("agent_message_chunk", %{"content" => %{"type" => "text", "text" => text}}, state)
        when is_binary(text) do
     {thinking, state} = thinking_off(state)
+    {left, state} = left_running(state, fn _job -> true end)
     {id, state} = message_id(state)
-    {thinking ++ [{:text_delta, %{message_id: id, text: text}}], [], state}
+    {thinking ++ left ++ [{:text_delta, %{message_id: id, text: text}}], [], state}
   end
 
   defp update("agent_thought_chunk", update, state) do
@@ -861,10 +877,18 @@ defmodule Ontic.Harness.ACP do
 
       state = %{state | tools: Map.put(state.tools, call_id, tool.name)}
       {work, state} = work_started(update, tool, state)
+      {job, state} = own_work(update, tool, state)
       {done, [], state} = finished(update, state)
 
-      {closing ++ foreign_events ++ [{:tool_started, started}] ++ work ++ done, [], state}
+      {closing ++ foreign_events ++ [{:tool_started, started}] ++ work ++ job ++ done, [], state}
     end
+  end
+
+  # A command or timer that outlived its turn ends.
+  defp parent_call("tool_call_update", call_id, update, state)
+       when is_map_key(state.jobs, call_id) and not is_map_key(state.tools, call_id) do
+    {[_told | done], lines, state} = finished_late(update, state)
+    {done, lines, state}
   end
 
   defp parent_call("tool_call_update", call_id, update, state)
@@ -874,6 +898,62 @@ defmodule Ontic.Harness.ACP do
   end
 
   defp parent_call(variant, _call_id, update, state), do: hook(variant, update, state)
+
+  defp finished_late(update, state) do
+    case finished(update, state) do
+      {[], lines, state} -> {[nil], lines, state}
+      done -> done
+    end
+  end
+
+  ## Commands, timers and loops of the program's own
+
+  # What a call sets going: a job at once, such as a timer, or one it only
+  # is when the agent goes on while the call is still open.
+  defp own_work(update, tool, state) do
+    job = function_exported?(state.agent, :own_job, 2) && state.agent.own_job(update, tool)
+
+    case job do
+      {:now, job} -> start_job(tool.call_id, job, state)
+      {:left, job} -> {[], put_in(state.left[tool.call_id], job)}
+      _none -> {[], state}
+    end
+  end
+
+  defp start_job(call_id, job, state) do
+    {daemon?, job} = Map.pop(job, :daemon?, false)
+    job = Map.merge(job, %{job_id: call_id, call_id: call_id})
+    state = %{state | jobs: Map.put(state.jobs, call_id, daemon?)}
+    {[{:job_started, job}], %{state | left: Map.delete(state.left, call_id)}}
+  end
+
+  # The agent goes on, or its turn ends, while these calls are open: they run
+  # in the background.
+  defp left_running(state, which?) do
+    Enum.flat_map_reduce(state.left, state, fn {call_id, job}, state ->
+      if which?.(job), do: start_job(call_id, job, state), else: {[], state}
+    end)
+  end
+
+  defp job_done(call_id, status, output, state) do
+    state = %{state | left: Map.delete(state.left, call_id)}
+
+    if Map.has_key?(state.jobs, call_id) do
+      done = %{job_id: call_id, status: status, output: output}
+      {[{:job_done, done}], %{state | jobs: Map.delete(state.jobs, call_id)}}
+    else
+      {[], state}
+    end
+  end
+
+  # A turn that ends well leaves what the program keeps running, such as a
+  # server. Any other end takes it along.
+  defp end_jobs(state, :end_turn), do: left_running(state, &(&1[:daemon?] == true))
+
+  defp end_jobs(state, _stopped) do
+    done = for {id, _daemon?} <- state.jobs, do: {:job_done, %{job_id: id, status: :stopped}}
+    {done, %{state | jobs: %{}}}
+  end
 
   defp hook(variant, update, state) do
     hook =
@@ -930,7 +1010,13 @@ defmodule Ontic.Harness.ACP do
       %{work_id: id} when is_binary(id) and id != "" ->
         {async?, work} = Map.pop(work, :async_launch?, false)
         work = Map.put_new(work, :background?, false)
-        tracked = %{work_id: id, background?: work.background?, async?: async? == true}
+
+        tracked = %{
+          work_id: id,
+          background?: work.background?,
+          async?: async? == true,
+          workflow?: Map.has_key?(work, :workflow)
+        }
 
         # A launch whose conversation is still unknown waits for its first
         # child call to claim it.
@@ -1063,7 +1149,15 @@ defmodule Ontic.Harness.ACP do
 
   # Lookups of a conversation's launch after its first, one per later call.
   @child_retries 3
-  @new_child %{work_id: nil, uses: 0, calls: MapSet.new(), last: nil, tries: 0}
+  @new_child %{
+    work_id: nil,
+    uses: 0,
+    calls: MapSet.new(),
+    last: nil,
+    said: nil,
+    n: nil,
+    tries: 0
+  }
 
   defp child_of(call_id, state) do
     if function_exported?(state.agent, :subagent_child, 1),
@@ -1087,7 +1181,8 @@ defmodule Ontic.Harness.ACP do
               child
               | uses: child.uses + 1,
                 calls: MapSet.put(child.calls, call_id),
-                last: state.agent.tool(update, state).name
+                last: state.agent.tool(update, state).name,
+                said: state.agent.tool(update, state).summary
             },
             else: child
 
@@ -1123,13 +1218,12 @@ defmodule Ontic.Harness.ACP do
     case child do
       %{work_id: id} when is_binary(id) ->
         if live?(id, state) do
+          child = numbered(child, state)
           state = %{state | children: Map.put(state.children, conversation, child)}
 
-          if (counted? or resolved?) and child.uses > 0,
-            do:
-              {[{:work_updated, %{work_id: id, tool_uses: child.uses, last_action: child.last}}],
-               state},
-            else: {[], state}
+          if child.n && (counted? or resolved?),
+            do: {[workflow_agent(conversation, child)], state},
+            else: settled(id, child, counted? or resolved?, state)
         else
           {[], %{state | children: Map.put(state.children, conversation, :closed)}}
         end
@@ -1137,6 +1231,41 @@ defmodule Ontic.Harness.ACP do
       pending_or_closed ->
         {[], %{state | children: Map.put(state.children, conversation, pending_or_closed)}}
     end
+  end
+
+  # The agents of a workflow count in the order their first calls came.
+  defp numbered(%{n: nil, work_id: id} = child, state) do
+    workflow? =
+      Enum.any?(state.work, fn {_key, w} -> w.work_id == id and w[:workflow?] == true end)
+
+    others =
+      Enum.count(state.children, fn {_id, c} -> match?(%{work_id: ^id, n: n} when n != nil, c) end)
+
+    if workflow?, do: %{child | n: others + 1}, else: child
+  end
+
+  defp numbered(child, _state), do: child
+
+  defp workflow_agent(conversation, child) do
+    agent =
+      %{
+        index: child.n,
+        id: conversation,
+        name: "Agent #{child.n}",
+        status: :running,
+        tool_uses: child.uses,
+        last_action: child.said
+      }
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
+
+    {:work_updated, %{work_id: child.work_id, workflow: %{phases: [], agents: [agent]}}}
+  end
+
+  defp settled(id, child, changed?, state) do
+    if changed? and child.uses > 0,
+      do:
+        {[{:work_updated, %{work_id: id, tool_uses: child.uses, last_action: child.last}}], state},
+      else: {[], state}
   end
 
   defp resolve(_conversation, %{work_id: id} = child, state) when is_binary(id),
@@ -1170,7 +1299,16 @@ defmodule Ontic.Harness.ACP do
       is_map_key(state.work, stored) -> {:ok, stored}
       stored != nil -> :orphan
       match?([_], state.launched) -> {:ok, hd(state.launched)}
+      state.launched == [] and workflow(state) != nil -> {:ok, workflow(state)}
       true -> :unknown
+    end
+  end
+
+  # The only workflow running, whose agents name no launch.
+  defp workflow(state) do
+    case for {key, %{workflow?: true}} <- state.work, do: key do
+      [key] -> key
+      _none_or_several -> nil
     end
   end
 
@@ -1240,7 +1378,8 @@ defmodule Ontic.Harness.ACP do
           do: {[], state},
           else: work_done(call_id, status, output, state)
 
-      {[event | work], [], %{state | finished: MapSet.put(state.finished, call_id)}}
+      {job, state} = job_done(call_id, status, output, state)
+      {[event | work ++ job], [], %{state | finished: MapSet.put(state.finished, call_id)}}
     end
   end
 

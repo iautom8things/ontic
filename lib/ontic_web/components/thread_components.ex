@@ -5606,6 +5606,9 @@ defmodule OnticWeb.ThreadComponents do
       data-state={@drawer.state}
       class="grid min-h-0 min-w-0 flex-1 content-start gap-3 overflow-y-auto overscroll-contain px-4 pt-3 pb-safe-sheet text-meta text-ink-2"
     >
+      <p :if={@meta[:agent_type] == "Swarm worker"} id="subagent-board" class="text-graphite">
+        This agent talks to the others on the program's own board. Ontic cannot see that board.
+      </p>
       <%= case @drawer.state do %>
         <% :loading -> %>
           <p id="subagent-loading" class="flex items-center gap-2 text-graphite" aria-busy="true">

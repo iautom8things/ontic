@@ -77,6 +77,7 @@ defmodule Ontic.Harness.Antigravity do
   alias Ontic.Harness.Subagent
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Runtime.Launch
+  alias Ontic.Schedules.Cadence
 
   @recording Path.expand("../../../test/fixtures/acp/agy_initialize_reply.json", __DIR__)
   @external_resource @recording
@@ -260,6 +261,33 @@ defmodule Ontic.Harness.Antigravity do
   (`async_launch?`).
   """
   @impl Ontic.Harness.ACP
+  def subagent_call(update, %{name: "run_workflow"} = tool) do
+    # agy tells the start and the end, and each agent's own calls. It keeps
+    # the phases and the answers to itself.
+    %{
+      work_id: tool.call_id,
+      call_id: tool.call_id,
+      name: text(input(update)["Description"]) || "Workflow",
+      workflow: %{phases: [], agents: [], untold?: true}
+    }
+  end
+
+  def subagent_call(update, %{name: "swarm"} = tool) do
+    case input(update) do
+      %{"action" => "add"} = add ->
+        %{
+          work_id: tool.call_id,
+          call_id: tool.call_id,
+          name: text(add["name"]) || "Swarm worker",
+          agent_type: "Swarm worker",
+          async_launch?: true
+        }
+
+      _other ->
+        nil
+    end
+  end
+
   def subagent_call(update, tool) do
     with %{} = work <- ACP.subagent(update, tool) do
       meta = if is_map(update["_meta"]), do: update["_meta"]["antigravity"]
@@ -271,6 +299,53 @@ defmodule Ontic.Harness.Antigravity do
       if tool.name == "invoke_subagent", do: Map.put(work, :async_launch?, true), else: work
     end
   end
+
+  defp input(%{"rawInput" => %{} = input}), do: input
+  defp input(%{"args" => %{} = input}), do: input
+  defp input(_update), do: %{}
+
+  @doc """
+  What a call leaves running (probes own_background, own_server and
+  own_timer): `run_command` goes on in the background once agy stops
+  waiting for it, a daemon also after the turn, and `schedule` is a timer or,
+  with a cron rule, a loop. Each call stays open until its work ends.
+  """
+  @impl Ontic.Harness.ACP
+  def own_job(update, %{name: "schedule"}) do
+    input = input(update)
+    cron = text(input["CronExpression"])
+
+    {:now,
+     %{
+       kind: "schedule",
+       shows: if(cron, do: :loop, else: :timer),
+       name: text(input["Prompt"]),
+       every: cron && Cadence.phrase(cron),
+       cron: cron,
+       in_seconds:
+         if(is_nil(cron) and is_number(input["DurationSeconds"]), do: input["DurationSeconds"]),
+       daemon?: input["IsDaemon"] == true
+     }
+     |> Map.reject(fn {_key, value} -> is_nil(value) end)}
+  end
+
+  def own_job(update, %{kind: :shell} = tool) do
+    input = input(update)
+
+    if is_map_key(input, "WaitMsBeforeAsync") do
+      job = %{
+        kind: "command",
+        shows: :command,
+        name: text(input["toolSummary"]),
+        command: tool.gate.input["command"],
+        daemon?: input["IsDaemon"] == true
+      }
+
+      {:left, Map.reject(job, fn {_key, value} -> is_nil(value) end)}
+    end
+  end
+
+  def own_job(_update, _tool), do: nil
 
   @child ~r/\A([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):./i
 

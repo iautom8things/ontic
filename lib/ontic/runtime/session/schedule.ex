@@ -14,6 +14,9 @@ defmodule Ontic.Runtime.Session.Schedule do
 
   @doc "A job as it starts, with its first time when its rule gives one and the program did not."
   @spec set(map(), DateTime.t()) :: map()
+  def set(%{in_seconds: seconds} = job, now),
+    do: job |> Map.delete(:in_seconds) |> Map.put(:next_at, DateTime.add(now, round(seconds)))
+
   def set(%{cron: cron} = job, now) when not is_map_key(job, :next_at),
     do: Map.put(job, :next_at, next(cron, now))
 

@@ -757,10 +757,10 @@ defmodule Ontic.Runtime.Session.Core do
     end
   end
 
-  # A call still running when its turn ends never reports again, unless it
-  # goes on as a background command.
+  # A call still running when its turn ends never reports again, unless what
+  # it started goes on by itself.
   defp stop_running(calls, jobs) do
-    left = for {_id, %{call_id: call}} <- jobs, into: MapSet.new(), do: call
+    left = for %{call_id: call} <- jobs, into: MapSet.new(), do: call
 
     Map.new(calls, fn
       {id, %{status: :running} = call} ->
@@ -1269,7 +1269,7 @@ defmodule Ontic.Runtime.Session.Core do
   defp end_turn({s, _} = acc, info, now) do
     turn = s.turn
     stop = recorded_stop(s, info)
-    calls = stop_running(s.calls, s.jobs)
+    calls = stop_running(s.calls, live_jobs(s))
     {orphaned_work, live_work} = split_orphaned_work(s.work, turn.seq, stop, calls)
     orphaned_ids = Map.keys(orphaned_work)
 
@@ -1497,7 +1497,11 @@ defmodule Ontic.Runtime.Session.Core do
 
     settled =
       item
-      |> Map.merge(%{summary: nil, duration_ms: nil, workflow: Workflow.close(item.workflow)})
+      |> Map.merge(%{
+        summary: nil,
+        duration_ms: nil,
+        workflow: Workflow.close(item.workflow, info[:status])
+      })
       |> Map.merge(done)
 
     Enum.take([Map.put(settled, :ended_at, now) | finished], @finished_work)

@@ -25,7 +25,11 @@ defmodule Ontic.Harness.Workflow do
           optional(:answer) => String.t(),
           optional(:started_at) => DateTime.t()
         }
-  @type t :: %{phases: [String.t()], agents: [agent()]}
+  @type t :: %{
+          required(:phases) => [String.t()],
+          required(:agents) => [agent()],
+          optional(:untold?) => boolean()
+        }
 
   @doc "The workflow in one of Claude's progress messages, or nil when it holds none."
   @spec report(map()) :: t() | nil
@@ -77,21 +81,28 @@ defmodule Ontic.Harness.Workflow do
       end)
 
     %{
-      phases: if(new.phases == [], do: old.phases, else: new.phases),
-      agents: agents |> Map.values() |> Enum.sort_by(& &1.index)
+      old
+      | phases: if(new.phases == [], do: old.phases, else: new.phases),
+        agents: agents |> Map.values() |> Enum.sort_by(& &1.index)
     }
   end
 
-  @doc "The workflow once it has ended: an agent still open stops with it."
-  @spec close(t() | nil) :: t() | nil
-  def close(nil), do: nil
+  @doc """
+  The workflow once it has ended with `status`: an agent still open stops
+  with it. A program that tells no agent's end (`untold?`) leaves them all
+  open, so they end the way the workflow did.
+  """
+  @spec close(t() | nil, atom()) :: t() | nil
+  def close(nil, _status), do: nil
 
-  def close(workflow) do
+  def close(workflow, status) do
+    left = if workflow[:untold?], do: status, else: :stopped
+
     agents =
       Enum.map(workflow.agents, fn agent ->
         if agent[:status] in [:completed, :failed],
           do: agent,
-          else: Map.put(agent, :status, :stopped)
+          else: Map.put(agent, :status, left)
       end)
 
     %{workflow | agents: agents}
