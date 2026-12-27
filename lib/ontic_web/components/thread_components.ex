@@ -7982,6 +7982,66 @@ defmodule OnticWeb.ThreadComponents do
   def first_line(thread, _project),
     do: "No sessions with #{thread.name} yet. Your first message starts one."
 
+  @doc "The line a saved decision leaves above the composer, with its effects and Undo."
+  attr :value, :string, required: true
+  attr :change, :string, required: true
+  attr :effects, :string, default: nil, doc: "the project's decisions, or nil on a linked thread"
+
+  def decision_receipt(assigns) do
+    ~H"""
+    <details id="decision-receipt" class="min-w-0 text-meta text-graphite">
+      <summary class="cursor-pointer truncate py-3">Decision saved · {@value}</summary>
+      <p class="break-words text-ink">{@value}</p>
+      <div class="flex flex-wrap gap-2">
+        <.button
+          id="decision-effects"
+          intent={:tertiary}
+          navigate={@effects}
+          phx-click={!@effects && "decision-effects"}
+        >
+          See effects
+        </.button>
+        <.button
+          id="decision-undo"
+          intent={:tertiary}
+          phx-click="undo-decision"
+          phx-value-change={@change}
+        >
+          Undo
+        </.button>
+      </div>
+    </details>
+    """
+  end
+
+  @doc "The line a kept sentence leaves above the composer, with Undo unless it was known."
+  attr :words, :string, required: true
+  attr :value, :string, required: true
+  attr :change, :string, default: nil
+
+  def memory_receipt(assigns) do
+    ~H"""
+    <div
+      id="memory-receipt"
+      role="status"
+      class="flex min-w-0 items-center gap-2 py-3 text-meta text-graphite"
+    >
+      <p class="min-w-0 flex-1 break-words">
+        {@words} · <span class="text-ink">{@value}</span>
+      </p>
+      <.button
+        :if={@change}
+        id="memory-undo"
+        intent={:tertiary}
+        phx-click="undo-memory"
+        phx-value-change={@change}
+      >
+        Undo
+      </.button>
+    </div>
+    """
+  end
+
   @doc """
   The line an archived project thread reads above the composer, #thread-archived-line:
   what the archive means for the next message, and Bring back thread.

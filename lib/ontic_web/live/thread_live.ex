@@ -1176,41 +1176,17 @@ defmodule OnticWeb.ThreadLive do
   # Ontic's own commands carry a tag: the harness's are the session's own.
   defp push_slash(socket) do
     catalog = socket.assigns.catalog || last_catalog(socket.assigns.thread)
-    harness = if catalog, do: catalog.commands, else: []
-    pinned? = Enum.any?(harness, & &1.pinned?)
+    thread = socket.assigns.thread
 
-    # The page takes /remember, so a skill of that name could not be reached.
-    harness = Enum.reject(harness, &(&1.name == "remember"))
+    push_slash(
+      socket,
+      slash_options((catalog && catalog.commands) || [], thread && thread.project)
+    )
+  end
 
-    options =
-      Enum.map(harness, &(&1 |> slash_option(nil, pinned?) |> anywhere(&1))) ++
-        Enum.map(Ontic.Commands.ontic_entries(), &slash_option(&1, "Ontic", pinned?))
-
-    remember = %{
-      name: "remember",
-      description: "Keep a rule in memory, or start with decision: or trap:",
-      hint: "sentence",
-      aliases: [],
-      pinned?: false
-    }
-
-    options = options ++ [slash_option(remember, "Ontic", pinned?)]
-
-    options =
-      if socket.assigns.thread && socket.assigns.thread.project do
-        entry = %{
-          name: "decide",
-          description: "Save a project decision",
-          hint: "decision",
-          aliases: [],
-          pinned?: false
-        }
-
-        options ++ [slash_option(entry, "Ontic", pinned?)]
-      else
-        options
-      end
-
+  @doc "Sends the composer its slash menu, only when `options` changed since the last one."
+  @spec push_slash(Phoenix.LiveView.Socket.t(), [map()]) :: Phoenix.LiveView.Socket.t()
+  def push_slash(socket, options) do
     hash =
       :md5 |> :crypto.hash(:erlang.term_to_binary(options)) |> Base.url_encode64(padding: false)
 
@@ -1221,6 +1197,39 @@ defmodule OnticWeb.ThreadLive do
       |> assign(slash_hash: hash)
       |> push_event("slash:catalog", %{hash: hash, options: options})
     end
+  end
+
+  @doc """
+  What the slash menu lists: the session's own `commands`, then Ontic's, with
+  `/decide` in a `project`'s thread. A linked thread passes no commands of its session.
+  """
+  @spec slash_options([map()], map() | nil) :: [map()]
+  def slash_options(commands, project) do
+    pinned? = Enum.any?(commands, & &1.pinned?)
+
+    # The page takes /remember, so a skill of that name could not be reached.
+    commands = Enum.reject(commands, &(&1.name == "remember"))
+
+    remember = %{
+      name: "remember",
+      description: "Keep a rule in memory, or start with decision: or trap:",
+      hint: "sentence",
+      aliases: [],
+      pinned?: false
+    }
+
+    decide = %{
+      name: "decide",
+      description: "Save a project decision",
+      hint: "decision",
+      aliases: [],
+      pinned?: false
+    }
+
+    own = Ontic.Commands.ontic_entries() ++ [remember | if(project, do: [decide], else: [])]
+
+    Enum.map(commands, &(&1 |> slash_option(nil, pinned?) |> anywhere(&1))) ++
+      Enum.map(own, &slash_option(&1, "Ontic", pinned?))
   end
 
   defp last_catalog(%{agent: %{id: id}}), do: Rows.last_commands(id)
@@ -4857,9 +4866,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_event(
         "send",
         %{"text" => typed, "message_id" => mid},
-        %{
-          assigns: %{remote: %{}} = assigns
-        } = socket
+        %{assigns: %{remote: %{}}} = socket
       )
       when is_binary(typed) and is_binary(mid) and mid != "" do
     chips = draft_chips(socket)
@@ -4870,10 +4877,7 @@ defmodule OnticWeb.ThreadLive do
       {:noreply,
        assign(socket, image_error: "Wait for your attachments to finish uploading, then send.")}
     else
-      socket = Remote.send_message(socket, Composer.compose(chips, typed), mid, refs)
-      slug = "peer:" <> assigns.remote.key
-      socket = if images == [], do: socket, else: remove_images(socket, slug, images)
-      {:noreply, if(chips == [], do: socket, else: put_chips(socket, []))}
+      send_linked(socket, typed, mid, chips, refs, images)
     end
   end
 
@@ -6342,7 +6346,7 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_event("undo-memory", %{"change" => change}, socket) do
-    with %{change_id: ^change} <- socket.assigns[:memory_receipt],
+    with %{change: ^change} <- socket.assigns[:memory_receipt],
          {:ok, _} <- Ontic.Ontology.undo(:owner, change) do
       {:noreply, assign(socket, memory_receipt: nil)}
     else
@@ -7086,6 +7090,21 @@ defmodule OnticWeb.ThreadLive do
 
   ## Sending
 
+  # Ontic's own commands never reach the agent, on a linked thread either.
+  defp send_linked(socket, typed, mid, chips, refs, images) do
+    slug = draft_slug(socket)
+
+    case Remote.command(socket, typed, mid, refs != [] or chips != []) do
+      :none ->
+        socket = Remote.send_message(socket, Composer.compose(chips, typed), mid, refs)
+        socket = if images == [], do: socket, else: remove_images(socket, slug, images)
+        {:noreply, if(chips == [], do: socket, else: put_chips(socket, []))}
+
+      socket ->
+        {:noreply, socket}
+    end
+  end
+
   defp draft_images(socket), do: Map.get(socket.assigns.image_drafts, draft_slug(socket), [])
 
   # The composer's name for the thread on the page, here or on another machine.
@@ -7197,9 +7216,7 @@ defmodule OnticWeb.ThreadLive do
     socket = if chips == [], do: socket, else: track_chips(socket, mid, chips)
 
     cond do
-      Regex.match?(~r{^/decide(?:\s|$)}, String.trim(typed)) ->
-        choice = typed |> String.trim() |> String.replace_prefix("/decide", "") |> String.trim()
-
+      choice = decision(typed) ->
         if chips == [] and images == [] do
           {:noreply, record_decision(socket, mid, choice, :command)}
         else
@@ -7207,9 +7224,7 @@ defmodule OnticWeb.ThreadLive do
            assign(socket, composer_error: "Remove attachments before saving a decision.")}
         end
 
-      Regex.match?(~r{^/remember(?:\s|$)}, String.trim(typed)) ->
-        said = typed |> String.trim() |> String.replace_prefix("/remember", "")
-
+      said = sentence(typed) ->
         if chips == [] and images == [] do
           {:noreply, remember(socket, mid, said)}
         else
@@ -7563,6 +7578,21 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  @doc "What `/decide` saves, possibly empty, or nil for any other text."
+  @spec decision(String.t()) :: String.t() | nil
+  def decision(typed), do: after_command(typed, "/decide")
+
+  @doc "What `/remember` keeps, possibly empty, or nil for any other text."
+  @spec sentence(String.t()) :: String.t() | nil
+  def sentence(typed), do: after_command(typed, "/remember")
+
+  defp after_command(typed, command) do
+    typed = String.trim(typed)
+
+    if Regex.match?(~r{^#{command}(?:\s|$)}, typed),
+      do: typed |> String.replace_prefix(command, "") |> String.trim()
+  end
+
   defp explicit_decision?(text) do
     Regex.match?(
       ~r/\A(?:we['’]re going with|we have decided on|we decided on|I['’]ve decided on) [\p{L}\d][\p{L}\d+#_-]*(?: [\p{L}\d+#_-]+){0,5}[.!]?\z/iu,
@@ -7577,57 +7607,18 @@ defmodule OnticWeb.ThreadLive do
   # The person's own sentence, for the thread's project or for all of them
   # (ontic.web.threads.req.remember). It never reaches the session.
   defp remember(socket, mid, said) do
-    %{thread: thread, slug: slug, session_id: session} = socket.assigns
-    {type, text} = Ontic.Memory.parse(said)
-    project = thread && thread.project
+    source = %{"message" => mid, "session" => socket.assigns.session_id}
 
-    source = %{
-      kind: :manual,
-      title: "Said in chat",
-      excerpt: text,
-      locator:
-        Map.reject(%{"thread" => slug, "message" => mid, "session" => session}, fn {_, v} ->
-          is_nil(v)
-        end)
-    }
-
-    case Ontic.Memory.remember(:owner, %{
-           text: text,
-           type: type,
-           project: project,
-           domain: memory_domain(thread),
-           sources: [source]
-         }) do
+    case Act.remember(socket.assigns.thread, said, source) do
       {:ok, kept} ->
         socket
-        |> assign(memory_receipt: Map.put(kept, :type, Ontic.Memory.type(kept.fact)))
-        |> assign(composer_error: nil)
+        |> assign(memory_receipt: kept, composer_error: nil)
         |> push_event("composer:sent", %{message_id: mid})
 
-      {:error, reason} ->
-        assign(socket, composer_error: not_remembered(reason))
+      {:error, why} ->
+        assign(socket, composer_error: why)
     end
   end
-
-  defp memory_domain(%{project: %{domain: domain}}), do: domain
-  defp memory_domain(%{record: %{} = record}), do: Threads.domain(record)
-
-  defp memory_domain(%{agent: agent}) do
-    version = Agents.current_version(agent)
-    Ontic.Domains.domain_of({version.harness, version.profile})
-  end
-
-  defp memory_domain(_none), do: :personal
-
-  defp memory_receipt_words(%{outcome: :merged, type: type}), do: "Known already as a #{type}"
-  defp memory_receipt_words(%{type: type}), do: "Remembered as a #{type}"
-
-  defp not_remembered(text) when is_binary(text), do: text
-
-  defp not_remembered(:invalid_agreement),
-    do: "Not saved. The sentence looks like it holds a secret."
-
-  defp not_remembered(_reason), do: "Not saved. Try again."
 
   defp record_decision(socket, mid, text, mode, ctx \\ %{}) do
     evidence = %{
@@ -7638,23 +7629,16 @@ defmodule OnticWeb.ThreadLive do
       "via" => to_string(mode)
     }
 
-    title = text |> String.split(": ", parts: 2) |> hd() |> String.slice(0, 100)
+    case Act.decide(socket.assigns.thread, text, evidence) do
+      {:ok, receipt} ->
+        socket = assign(socket, decision_receipt: receipt, composer_error: nil)
 
-    with %{project: %{} = project} <- socket.assigns.thread,
-         {:ok, receipt} <-
-           Ontic.Ontology.capture_agreement(:owner, project, title, text, evidence) do
-      socket = assign(socket, decision_receipt: receipt, composer_error: nil)
+        if mode == :command,
+          do: push_event(socket, "composer:sent", %{message_id: mid}),
+          else: socket
 
-      if mode == :command,
-        do: push_event(socket, "composer:sent", %{message_id: mid}),
-        else: socket
-    else
-      _ ->
-        put_flash(
-          socket,
-          :error,
-          "Decision not saved. Use a new topic in a project or change it in Decisions."
-        )
+      {:error, why} ->
+        put_flash(socket, :error, why)
     end
   end
 
@@ -10783,55 +10767,15 @@ defmodule OnticWeb.ThreadLive do
                 </.button>
               </div>
               <div id="thread-pending" phx-update="ignore"></div>
-              <details
+              <.decision_receipt
                 :if={@decision_receipt}
-                id="decision-receipt"
-                class="min-w-0 text-meta text-graphite"
-              >
-                <summary class="cursor-pointer truncate py-3">
-                  Decision saved · {@decision_receipt.fact.value}
-                </summary>
-                <p class="break-words text-ink">{@decision_receipt.fact.value}</p>
-                <div class="flex flex-wrap gap-2">
-                  <.button
-                    id="decision-effects"
-                    intent={:tertiary}
-                    navigate={
-                      ~p"/projects/#{@thread.project.slug}?#{[tab: "truth", fact: @decision_receipt.fact.ref]}"
-                    }
-                  >
-                    See effects
-                  </.button>
-                  <.button
-                    id="decision-undo"
-                    intent={:tertiary}
-                    phx-click="undo-decision"
-                    phx-value-change={@decision_receipt.change_id}
-                  >
-                    Undo
-                  </.button>
-                </div>
-              </details>
-              <div
-                :if={@memory_receipt}
-                id="memory-receipt"
-                role="status"
-                class="flex min-w-0 items-center gap-2 py-3 text-meta text-graphite"
-              >
-                <p class="min-w-0 flex-1 break-words">
-                  {memory_receipt_words(@memory_receipt)} ·
-                  <span class="text-ink">{@memory_receipt.fact.value}</span>
-                </p>
-                <.button
-                  :if={@memory_receipt.change_id}
-                  id="memory-undo"
-                  intent={:tertiary}
-                  phx-click="undo-memory"
-                  phx-value-change={@memory_receipt.change_id}
-                >
-                  Undo
-                </.button>
-              </div>
+                value={@decision_receipt.fact.value}
+                change={@decision_receipt.change_id}
+                effects={
+                  ~p"/projects/#{@thread.project.slug}?#{[tab: "truth", fact: @decision_receipt.fact.ref]}"
+                }
+              />
+              <.memory_receipt :if={@memory_receipt} {@memory_receipt} />
               <.reference_sheet />
               <ContextMenu.menu
                 :if={@msg_ctx}

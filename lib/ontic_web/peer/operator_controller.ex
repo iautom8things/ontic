@@ -104,6 +104,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.Peer.ReadController
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
+  alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.UpdateComponents
@@ -489,13 +490,14 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- load_thread(conn, slug) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Thread.topic(thread))
       Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
+      side = side_chat(thread)
       before = Runtime.lookup(thread.key)
       if before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(before))
 
       # The ring and the live events meet at the page's sequence number.
       {page, state, id} = RemoteThread.page(thread, limit: limit(params["limit"]))
       {entries, facts} = RemoteThread.with_facts(page["entries"], key_focus(conn))
-      page = %{page | "entries" => entries}
+      page = Map.merge(page, %{"entries" => entries, "side" => side})
       if id && id != before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
 
       conn =
@@ -642,6 +644,15 @@ defmodule OnticWeb.Peer.OperatorController do
             follow(conn, s)
         end
 
+      # Someone asked beside this thread, so this stream watches the answer too.
+      {:thread, _topic, :side_chat} ->
+        if side = side_chat(s.thread),
+          do: emit(conn, s, "side", side),
+          else: follow(conn, s)
+
+      {:side_chat, _id, view} ->
+        emit(conn, s, "side", SideChatLive.json(newest_view(view)))
+
       :thread_heartbeat ->
         beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
 
@@ -652,6 +663,24 @@ defmodule OnticWeb.Peer.OperatorController do
 
       _other ->
         follow(conn, s)
+    end
+  end
+
+  defp side_chat(thread) do
+    with %{id: id} <- SideChatLive.beside(thread),
+         %{} = view <- Ontic.Runtime.SideChat.watch(id, self()) do
+      SideChatLive.json(view)
+    else
+      _none -> nil
+    end
+  end
+
+  # Each word of an answer sends the whole view, so only the newest one goes out.
+  defp newest_view(view) do
+    receive do
+      {:side_chat, _id, newer} -> newest_view(newer)
+    after
+      0 -> view
     end
   end
 

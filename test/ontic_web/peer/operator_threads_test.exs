@@ -575,6 +575,76 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert_receive {:session, ^id, {:owner_delivered, "wait-2"}}, 5_000
   end
 
+  @tag spec: "ontic.web.threads.req.linked_commands"
+  test "a linked machine saves a decision and a sentence, and takes back only those", %{s: s} do
+    grant!([:personal, :work])
+    {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Fix login"}, by: :owner)
+    act = &call(&1, :post, "/peer/v1/operator/threads/#{thread.id}/act/#{&2}", &3)
+    choice = %{"text" => "Login: Use passkeys", "message_id" => "m-1"}
+
+    assert %{"value" => "Login: Use passkeys", "change" => change} =
+             act.("operator-key", "decide", choice) |> json_response(200)
+
+    assert %{actor_id: "owner", reason: "Recorded a project decision"} = Repo.get!(Change, change)
+
+    assert %{"error" => "Decision not saved." <> _} =
+             act.("operator-key", "decide", %{choice | "text" => ""}) |> json_response(422)
+
+    said = %{"text" => "trap: The test inbox drops large files.", "message_id" => "m-2"}
+
+    assert %{
+             "words" => "Remembered as a trap",
+             "value" => "The test inbox drops large files.",
+             "change" => kept
+           } = act.("operator-key", "remember", said) |> json_response(200)
+
+    assert %{"words" => "Known already as a trap", "change" => nil} =
+             act.("operator-key", "remember", said) |> json_response(200)
+
+    # A change that saved nothing for this project stays.
+    {:ok, _} = Ontic.Threads.update(thread, %{title: "Fix the login"}, by: :owner)
+    %{id: rename} = Repo.one!(from c in Change, order_by: [desc: c.id], limit: 1)
+    refute rename == change
+    assert act.("operator-key", "undo_saved", %{"change" => rename}).status == 422
+    assert act.("operator-key", "undo_saved", %{"change" => "nonsense"}).status == 422
+
+    for saved <- [kept, change],
+        do: assert(act.("operator-key", "undo_saved", %{"change" => saved}).status == 200)
+
+    assert act.("work-key", "decide", choice).status == 403
+
+    {:ok, alone} = Ontic.Threads.create_standalone(%{title: "Fix the tunnel"})
+
+    assert call(
+             "operator-key",
+             :post,
+             "/peer/v1/operator/threads/#{alone.id}/act/decide",
+             choice
+           ).status == 422
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_commands"
+  test "a side question from a linked machine answers on its stream and ends with Close", %{s: s} do
+    grant!([:personal, :work])
+    {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Fix login"}, by: :owner)
+    url = "/peer/v1/operator/threads/#{thread.id}"
+    stream = open_stream(thread.id)
+    assert %{"side" => nil} = await_sse("page", "Fix login")
+
+    assert %{"turns" => [%{"question" => "!reply Four tests."}]} =
+             call("operator-key", :post, url <> "/act/side_ask", %{
+               "question" => "!reply Four tests."
+             })
+             |> json_response(200)
+
+    assert %{"status" => "ready", "turns" => [%{"answer" => "Four tests."}]} =
+             await_sse("side", ~s("status":"ready"))
+
+    assert call("operator-key", :post, url <> "/act/side_close").status == 200
+    assert %{"turns" => []} = await_sse("side", "closed")
+    Task.shutdown(stream, :brutal_kill)
+  end
+
   @tag spec: "ontic.web.threads.req.thread_acts"
   test "a turn that hit its limit reads on the linked page, with the logins it may see and Retry" do
     grant!([:personal, :work])

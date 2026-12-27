@@ -142,7 +142,14 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   defp annex_thread!(answer) do
     test = self()
     record = %{"id" => @thread_id, "title" => "Fix the tunnel"}
-    fields = %{"slug" => @thread_id, "name" => "Fix the tunnel", "record" => record}
+
+    fields = %{
+      "slug" => @thread_id,
+      "name" => "Fix the tunnel",
+      "record" => record,
+      "project" => %{"name" => "Triage", "slug" => "triage", "domain" => "work"}
+    }
+
     page = page(%{"thread" => Map.merge(page()["thread"], fields)})
     base = "/peer/v1/operator/threads/" <> @thread_id
 
@@ -279,6 +286,85 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_receive {:act, "retry", %{"pair" => "claude:personal"}}
     render_async(view)
     assert render(view) =~ "Running the interrupted turn again on Claude, personal."
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_commands"
+  test "/btw, /decide and /remember run on annex, and a refusal keeps the words", %{conn: conn} do
+    test = self()
+    view_json = &%{thread_id: @thread_id, status: &1, error: nil, turns: &2}
+    turn = &%{id: "t-1", question: "How many tests?", answer: &1, status: &2}
+
+    annex_thread!(fn
+      "decide" ->
+        send(test, {:deciding, self()})
+
+        receive do
+          answer -> answer
+        end
+
+      "side_ask" ->
+        {200, Jason.encode!(view_json.("thinking", [turn.("", "thinking")]))}
+
+      "remember" ->
+        {200, ~s({"words":"Remembered as a trap","value":"Large files.","change":"c-2"})}
+
+      _undo_or_close ->
+        {200, "{}"}
+    end)
+
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+    assert has_element?(view, "#composer-slash")
+    say = &render_hook(view, "send", %{"text" => &1, "message_id" => &2})
+
+    # A side chat someone else asked for opens nothing here.
+    emit(stream, "side", view_json.("ready", [turn.("Four", "done")]))
+    refute has_element?(view, "#side-chat")
+
+    say.("/btw How many tests?", "m-1")
+    assert_receive {:act, "side_ask", %{"question" => "How many tests?"}}
+    render_async(view)
+    assert_push_event(view, "composer:sent", %{message_id: "m-1"})
+    assert has_element?(view, "#side-chat article", "How many tests?")
+    emit(stream, "side", view_json.("ready", [turn.("Four tests.", "done")]))
+    assert has_element?(view, "#side-chat [data-status=done]", "Four tests.")
+
+    view |> form("#side-chat-form", %{question: "And now?"}) |> render_submit()
+    assert_receive {:act, "side_ask", %{"question" => "And now?"}}
+    render_async(view)
+    assert_push_event(view, "side:asked", %{})
+    view |> element("#side-chat-close") |> render_click()
+    assert_receive {:act, "side_close", _}
+    refute has_element?(view, "#side-chat")
+
+    say.("/decide Login: Use passkeys", "m-2")
+    assert_receive {:act, "decide", %{"text" => "Login: Use passkeys", "message_id" => "m-2"}}
+    assert_receive {:deciding, stub}
+    send(stub, {422, ~s({"error":"Decision not saved. Use a new topic."})})
+    render_async(view)
+    assert_push_event(view, "composer:refused", %{message_id: "m-2"})
+    assert has_element?(view, "#composer-error", "Decision not saved.")
+
+    say.("/decide Login: Use passkeys", "m-3")
+    assert_receive {:deciding, stub}
+    send(stub, {200, ~s({"value":"Login: Use passkeys","change":"c-1"})})
+    render_async(view)
+    assert_push_event(view, "composer:sent", %{message_id: "m-3"})
+    assert has_element?(view, "#decision-receipt", "Use passkeys")
+    view |> element("#decision-effects") |> render_click()
+    assert render(view) =~ "Its effects show in Triage on annex."
+    view |> element("#decision-undo") |> render_click()
+    assert_receive {:act, "undo_saved", %{"change" => "c-1"}}
+    render_async(view)
+    refute has_element?(view, "#decision-receipt")
+
+    say.("/remember trap: The test inbox drops large files.", "m-4")
+    assert_receive {:act, "remember", %{"text" => "trap: The test inbox drops large files."}}
+    render_async(view)
+    assert has_element?(view, "#memory-receipt", "Remembered as a trap")
+    view |> element("#memory-undo") |> render_click()
+    assert_receive {:act, "undo_saved", %{"change" => "c-2"}}
+    render_async(view)
+    refute has_element?(view, "#memory-receipt")
   end
 
   defp retry_row(profile),
