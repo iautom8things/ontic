@@ -1884,7 +1884,75 @@ defmodule OnticWeb.HomeTest do
     assert Repo.reload!(old).status == :idle
     view |> element("#object-#{id}-restart") |> render_click()
     assert has_element?(view, "#object-#{id}-restore")
+    refute has_element?(view, "#object-#{id}-restart")
     for row <- [old, side], do: assert(Repo.reload!(row).end_reason == :restarted)
     for row <- [other, current, worker, helper], do: assert(Repo.reload!(row).status == :idle)
+  end
+
+  @tag spec: "ontic.attention.restart_sessions"
+  test "Restart its sessions leaves the open card when the last outdated chat ends", %{conn: conn} do
+    mcpd!(fn -> [] end)
+    %{agent: agent} = env_pm!()
+    old = session!(agent, %{status: :idle, turn: 0})
+    {:ok, _} = Ontic.Agents.update(:owner, agent, %{instructions: "New"}, agent.version)
+    item = item!(:agent_changed, "Instructions changed", %{"agent_id" => agent.id})
+    id = Row.dom_id(["item", item.id])
+    view = home(conn) |> open_row(id)
+
+    assert has_element?(
+             view,
+             "#object-#{id}-restart[data-intent=tertiary]",
+             "Restart its sessions"
+           )
+
+    Ontic.Runtime.Records.end_row!(old, :restarted, DateTime.utc_now())
+    send(view.pid, {:ledger_changed, %{tables: ["sessions"]}})
+    send(view.pid, :flush_home_refresh)
+    refute has_element?(view, "#object-#{id}-restart")
+    assert has_element?(view, "#object-#{id}-settle")
+  end
+
+  @tag spec: "ontic.attention.restart_sessions"
+  test "a change to an agent or a project can be kept, and Undo brings it back", %{conn: conn} do
+    mcpd!(fn -> [] end)
+    %{agent: agent, project: project} = env_pm!()
+
+    for refs <- [%{"agent_id" => agent.id}, %{"project_id" => project.id}] do
+      item = item!(:agent_changed, "Changed", refs)
+      id = Row.dom_id(["item", item.id])
+      object = "#object-" <> id
+      view = home(conn) |> open_row(id)
+
+      refute has_element?(view, object <> "-restart")
+      assert has_element?(view, object <> "-restore[data-intent=tertiary]", "Restore")
+
+      assert has_element?(
+               view,
+               object <> "-settle:not([data-intent=tertiary])",
+               "Keep the change"
+             )
+
+      view |> element(object <> "-settle") |> render_click()
+      assert Pending.get(item.id).status == :settled
+      assert has_element?(view, "#att-toast-text", "Kept the change.")
+
+      view |> element("#att-toast-undo") |> render_click()
+      assert Pending.get(item.id).status == :open
+      assert has_element?(view, "#waiting-row-" <> id)
+    end
+  end
+
+  @tag spec: "ontic.attention.restart_sessions"
+  test "a changed fact keeps its own two buttons", %{conn: conn} do
+    mcpd!(fn -> [] end)
+    item = item!(:agent_changed, "Changed a fact", %{"fact_id" => Ecto.UUID.generate()})
+    id = Row.dom_id(["item", item.id])
+    view = home(conn) |> open_row(id)
+
+    assert has_element?(view, "#object-#{id}-override[data-intent=tertiary]")
+    assert has_element?(view, "#object-#{id}-confirm:not([data-intent=tertiary])")
+
+    for gone <- ~w(settle restore restart),
+        do: refute(has_element?(view, "#object-#{id}-#{gone}"))
   end
 end

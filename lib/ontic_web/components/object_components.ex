@@ -3140,7 +3140,7 @@ defmodule OnticWeb.ObjectComponents do
         <.lamp kind="turn">Your call</.lamp>
       </:lamp>
       <:actions
-        :if={@item.refs["agent_id"]}
+        :if={@detail[:outdated?]}
         id={@id <> "-restart"}
         type="button"
         intent={:tertiary}
@@ -3155,12 +3155,23 @@ defmodule OnticWeb.ObjectComponents do
         :if={!@fact?}
         id={@id <> "-restore"}
         type="button"
+        intent={:tertiary}
         phx-click="att_change"
         phx-value-row={@row.id}
         phx-value-do="restore"
         disabled={@down}
       >
         <.icon name="hero-arrow-uturn-left-mini" class="size-4" /> Restore
+      </:actions>
+      <:actions
+        :if={!@fact?}
+        id={@id <> "-settle"}
+        type="button"
+        phx-click="att_settle"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Keep the change
       </:actions>
       <:actions
         :if={@fact?}

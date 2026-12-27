@@ -44,7 +44,7 @@ decisions:
 ```spec-requirements
 - id: ontic.agents.restart_outdated
   priority: must
-  statement: "An agent definition change card offers Restart its sessions. Only an explicit click restarts that agent’s live or idle chats and project threads on older versions. Keep current sessions, other agents, workers and helpers untouched."
+  statement: "An agent definition change card offers Restart its sessions while a chat of that agent runs an older version. Only an explicit click restarts that agent’s live or idle chats and project threads on older versions. Keep current sessions, other agents, workers and helpers untouched."
 - id: ontic.agents.watch_grants
   priority: must
   statement: "The chief of staff, the Triage PM and the Worker template are seeded with `watches.*`, and a deployed one that none of whose versions held it gains it once as a new version. Their house lines tell a session that grants `watches.create` to wait with a watch, never a shell loop, and one that grants `workers.start` to ask for a worker's end with `notify: true` rather than poll, before the provenance line."
