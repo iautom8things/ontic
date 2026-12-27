@@ -496,6 +496,53 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, "#session-info")
   end
 
+  @tag spec: "ontic.web.threads.req.linked_messages"
+  test "a message of annex has its menu and Copy reply, and a reference opens the thread on it",
+       %{conn: conn} do
+    annex_thread!(fn "decide" -> {200, ~s({"value":"It ships tonight.","change":"c-1"})} end)
+    path = "/instances/annex/chat/" <> @thread_id
+    {view, stream} = open!(conn, path)
+    refute has_element?(view, "[data-msg-more]")
+
+    reply = %{
+      "id" => "msg-a-1",
+      "type" => "agent",
+      "text" => "It ships **tonight**.",
+      "head" => true,
+      "done" => true,
+      "reply" => true,
+      "at" => "2026-12-09T09:00:05Z"
+    }
+
+    emit(stream, "entries", %{"entries" => [reply]})
+    assert has_element?(view, "#msg-a-1-copy[data-run='msg-a-1']")
+    view |> element("#msg-a-1-copy") |> render_hook("copy_reply", %{"id" => "msg-a-1"})
+    assert_reply(view, %{text: "It ships **tonight**."})
+
+    open = &render_hook(view, "msg_ctx_open", %{"kind" => &1, "id" => &2, "x" => 10, "y" => 20})
+    open.("run", "msg-a-1")
+    reference = path <> "?message=msg-a-1"
+    assert has_element?(view, "#msg-ctx-reference[data-copy-menu='#{reference}']")
+    for item <- ~w(quote comment copy side), do: assert(has_element?(view, "#msg-ctx-" <> item))
+
+    render_hook(view, "msg_ctx_pick", %{"do" => "decision"})
+    assert_receive {:act, "decide", %{"side" => "run", "message_id" => "msg-a-1"} = body}
+    assert body["at"] == "2026-12-09T09:00:05Z"
+    render_async(view)
+    assert has_element?(view, "#decision-receipt", "It ships tonight.")
+
+    # Send to another agent goes to a thread of this machine, with the quote.
+    open.("you", "you-m-0")
+    render_hook(view, "msg_ctx_pick", %{"do" => "forward"})
+    assert has_element?(view, "#forward-message-sheet", "Where is the tunnel fix?")
+    render_hook(view, "msg_forward_pick", %{"slug" => "triage-pm"})
+    render_hook(view, "msg_forward_send", %{"note" => ""})
+    assert_patch(view, "/chat/triage-pm")
+
+    {:ok, view, _html} = live(conn, path <> "?message=msg-a-0")
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-a-0"})
+  end
+
   defp retry_row(profile),
     do: %{
       harness: "claude",

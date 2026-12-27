@@ -89,6 +89,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.Live.Shell
   alias OnticWeb.Components.SideChatComponents
   alias OnticWeb.ThreadLive.{Act, Entries, Kept, RemoteActivity, RemoteUsage, Thread, TurnEnd}
+  alias OnticWeb.ThreadLive.ContextMenu
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
 
   @limit 50
@@ -331,7 +332,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> Map.merge(%{
         "text" => entry.text,
         "head" => Map.get(entry, :head?, false) == true,
-        "done" => Map.get(entry, :done, true) != false
+        "done" => Map.get(entry, :done, true) != false,
+        # The last message of a finished turn, which has Copy reply and More actions.
+        "reply" => entry[:reply_run] != nil
       })
     ]
 
@@ -503,9 +506,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       fresh: false,
       earlier: false,
       find: nil,
-      # Find in this thread while it is open, and the entries this page drew.
+      # Find in this thread while it is open, and what each entry this page drew says.
       search: nil,
-      ids: MapSet.new(),
+      said: %{},
       ref: nil,
       pid: nil,
       buffer: "",
@@ -536,6 +539,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket =
       socket
       |> assign(remote: remote, path: Fleet.thread_path(instance, slug))
+      |> assign(msg_ctx: nil, forward_msg: nil)
       |> put_limits()
       |> refresh_worker()
       |> stream(:entries, [], reset: true)
@@ -565,6 +569,25 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def find(socket, _none), do: socket
+
+  @doc "Lands on the message whose entry is `id`, where Copy reference points (`?message=`)."
+  @spec find_message(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
+  def find_message(%{assigns: %{remote: remote}} = socket, "" <> _ = id) do
+    cond do
+      # The stream's first page looks for it.
+      not remote.fresh -> put(socket, find: %{id: "entry-" <> id, query: "", pages: @find_pages})
+      is_map_key(remote.said, "entry-" <> id) -> reveal(socket, "entry-" <> id, "")
+      true -> look_back(socket, "entry-" <> id, "")
+    end
+  end
+
+  def find_message(socket, _none), do: socket
+
+  defp reveal(socket, id, query),
+    do: push_event(socket, "thread-find:reveal", %{id: id, query: query})
+
+  defp look_back(socket, id, query),
+    do: socket |> put(find: %{id: id, query: query, pages: @find_pages}) |> look([])
 
   defp look(%{assigns: %{remote: %{find: nil}}} = socket, _entries), do: socket
 
@@ -599,15 +622,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     id = Enum.at(search.matches, index)
     socket = put(socket, search: %{search | index: index}, find: nil)
 
-    if MapSet.member?(remote.ids, id) do
-      push_event(socket, "thread-find:reveal", %{id: id, query: search.query})
-    else
-      put(socket, find: %{id: id, query: search.query, pages: @find_pages}) |> look([])
-    end
+    if is_map_key(remote.said, id),
+      do: reveal(socket, id, search.query),
+      else: look_back(socket, id, search.query)
   end
 
-  defp drew(%{assigns: %{remote: %{ids: ids}}} = socket, entries),
-    do: put(socket, ids: Enum.reduce(entries, ids, &MapSet.put(&2, "entry-" <> &1.id)))
+  defp drew(%{assigns: %{remote: %{said: said}}} = socket, entries),
+    do: put(socket, said: Enum.into(entries, said, &{"entry-" <> &1.id, {&1[:text], &1[:at]}}))
 
   # What the thread said when it was last read, until its stream answers.
   defp draw_kept(socket, nil), do: socket
@@ -875,7 +896,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_limits()
     |> refresh_worker()
     |> status(page)
-    |> put(ids: MapSet.new())
+    |> put(said: %{})
     |> drew(entries)
     |> stream(:entries, lined, reset: true)
     |> put_ended(ended)
@@ -1187,6 +1208,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       text: json["text"] || "",
       at: time(json["at"]),
       head?: json["head"] == true,
+      reply_run: if(json["reply"], do: json["id"]),
       done: json["done"] != false,
       streaming: json["done"] == false
     }
@@ -1628,6 +1650,45 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, socket |> cancel_retry() |> put(attempt: 0) |> stop_and_connect()}
   end
 
+  ## A message's menu (ontic.web.threads.req.linked_messages)
+
+  def handle_event("copy_reply", %{"id" => id}, socket) do
+    case socket.assigns.remote.said["entry-" <> id] do
+      {text, _at} when is_binary(text) ->
+        {:reply, %{text: OnticWeb.Markdown.copy_text(text)}, socket}
+
+      _none ->
+        {:reply, %{}, socket}
+    end
+  end
+
+  def handle_event("msg_ctx_open", %{"kind" => kind, "id" => id} = params, socket)
+      when kind in ["you", "run"] and is_binary(id) do
+    %{remote: remote} = socket.assigns
+    {text, at} = Map.get(remote.said, "entry-" <> id, {params["text"], nil})
+
+    reference =
+      Fleet.thread_path(remote.instance, remote.slug) <> "?" <> URI.encode_query(message: id)
+
+    ctx = ContextMenu.linked(params, text, at, remote.thread, reference)
+    {:noreply, assign(socket, msg_ctx: ctx)}
+  end
+
+  def handle_event(
+        "msg_ctx_pick",
+        %{"do" => "decision"},
+        %{assigns: %{msg_ctx: %{} = ctx}} = socket
+      ) do
+    body = %{
+      "text" => ctx.text,
+      "message_id" => ctx.id,
+      "side" => to_string(ctx.kind),
+      "at" => ctx.at && DateTime.to_iso8601(ctx.at)
+    }
+
+    {:noreply, socket |> assign(msg_ctx: nil) |> act("decide", body)}
+  end
+
   ## Find in this thread (ontic.web.threads.req.linked_find)
 
   def handle_event("find_open", _params, socket) do
@@ -1880,7 +1941,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, :act, {_key, "decide", mid}}, {:ok, {:ok, saved}}, socket),
     do:
       {:noreply,
-       socket |> put(decision: saved) |> push_event("composer:sent", %{message_id: mid})}
+       socket
+       |> put(decision: saved)
+       |> then(&if(mid, do: push_event(&1, "composer:sent", %{message_id: mid}), else: &1))}
 
   def handle_async({:remote, :act, {_key, "find", ref}}, result, socket) do
     search = socket.assigns.remote.search
@@ -2253,7 +2316,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   <.spinner :if={@remote.earlier} size="sm" /> Show earlier
                 </.button>
               </div>
-              <%!-- The peer reader has only the actions on each message. --%>
+              <%!-- A message's menu is one listener on the page, as on a thread here. --%>
               <div
                 id="entries"
                 phx-update="stream"
@@ -2294,6 +2357,13 @@ defmodule OnticWeb.ThreadLive.Remote do
                 value={@remote.memory["value"]}
                 change={@remote.memory["change"]}
               />
+              <ContextMenu.menu
+                :if={@msg_ctx}
+                ctx={@msg_ctx}
+                thread={@remote.thread}
+                diagnose?={!Ontic.Instances.work_default?()}
+              />
+              <ContextMenu.forward_sheet :if={@forward_msg} forward={@forward_msg} />
               <div :if={@holds != []} id="remote-holds" class="grid gap-3 pt-(--o-gap-block)">
                 <.home_object
                   :for={row <- @holds}
