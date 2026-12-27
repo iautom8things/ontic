@@ -155,7 +155,7 @@ defmodule Ontic.PrWatcher.GitHub do
           headers: [{"user-agent", "ontic-pr-watcher"}],
           retry: false,
           receive_timeout: 15_000
-        ] ++ tls_options(req_opts),
+        ],
         req_opts
       )
 
@@ -195,70 +195,6 @@ defmodule Ontic.PrWatcher.GitHub do
     struct_name in ["Elixir.ExUnit.AssertionError", "Elixir.Req.Test.OwnershipError"] or
       (Keyword.has_key?(options, :plug) and
          match?(%RuntimeError{message: "cannot find mock" <> _}, e))
-  end
-
-  @doc """
-  The Req options for a request to GitHub: the system's certificates without those
-  that OTP cannot read. None when `req_options` name a connection of their own.
-  """
-  @spec tls_options(keyword()) :: keyword()
-  def tls_options(req_options) do
-    if Keyword.has_key?(req_options, :plug) or Keyword.has_key?(req_options, :connect_options) do
-      []
-    else
-      case safe_cacerts() do
-        [_ | _] = certs -> [connect_options: [transport_opts: [cacerts: certs]]]
-        _ -> []
-      end
-    end
-  end
-
-  # OTP 28's strict ASN.1 decoder can reject an individual system keychain CA
-  # cert inside Mint's partial_chain setup (`:public_key.pkix_decode_cert/2`).
-  # Filter out undecodable certs once per VM so TLS verification succeeds with
-  # the remaining system trust store.
-  @doc false
-  @spec safe_cacerts() :: [term()] | nil
-  def safe_cacerts do
-    case :persistent_term.get({__MODULE__, :cacerts}, :uncached) do
-      :uncached ->
-        certs = load_safe_cacerts()
-        :persistent_term.put({__MODULE__, :cacerts}, certs)
-        certs
-
-      certs ->
-        certs
-    end
-  end
-
-  defp load_safe_cacerts do
-    certs = Enum.filter(:public_key.cacerts_get(), &decodable_cert?/1)
-    if certs != [], do: certs, else: nil
-  rescue
-    _ -> nil
-  catch
-    _, _ -> nil
-  end
-
-  defp decodable_cert?(cert) do
-    der =
-      case cert do
-        bin when is_binary(bin) -> bin
-        {:cert, bin, _} when is_binary(bin) -> bin
-        _ -> nil
-      end
-
-    if is_binary(der) do
-      _ = :public_key.pkix_decode_cert(der, :plain)
-      _ = :public_key.pkix_decode_cert(der, :otp)
-      true
-    else
-      false
-    end
-  rescue
-    _ -> false
-  catch
-    _, _ -> false
   end
 
   # Only a NOT_FOUND or FORBIDDEN on one PR's alias speaks for that PR.

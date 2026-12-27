@@ -1,5 +1,7 @@
 defmodule Ontic.Scribe.Reader do
   @moduledoc "Reads bounded Git objects and GitHub records from the project's own repository."
+  require Logger
+
   alias Ontic.{PrWatcher, Secrets}
   alias Ontic.Bw.{Boards, Provision}
   alias Ontic.Repos.{Domain, GitMeta}
@@ -60,8 +62,7 @@ defmodule Ontic.Scribe.Reader do
            retry: false,
            receive_timeout: 3000
          ],
-         {:ok, %{status: 200, body: %{"body" => body} = record}} <-
-           Req.get(Keyword.merge(opts, Ontic.Env.get(:req_options, []))),
+         {:ok, %{status: 200, body: %{"body" => body} = record}} <- get(opts),
          revision when is_binary(revision) <- revision(kind, record),
          true <- Regex.match?(@revision, revision) do
       {:ok, repo, revision, body}
@@ -69,6 +70,21 @@ defmodule Ontic.Scribe.Reader do
   end
 
   defp fetch(_, _, _), do: :error
+
+  defp get(opts) do
+    case Req.get(Keyword.merge(opts, Ontic.Env.get(:req_options, []))) do
+      {:ok, %{status: 200}} = answer ->
+        answer
+
+      {:ok, %{status: status}} ->
+        Logger.warning("GitHub answered #{status} for #{opts[:url]}")
+        :error
+
+      {:error, error} ->
+        Logger.warning("GitHub did not answer for #{opts[:url]}: " <> Exception.message(error))
+        :error
+    end
+  end
 
   # GitMeta also uses local keys for file remotes. Only a checkout with no
   # remote can stand on its path alone.

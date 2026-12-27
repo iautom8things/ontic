@@ -1,5 +1,6 @@
 defmodule Ontic.Bw.Bridge.HTTP do
   @moduledoc false
+  require Logger
 
   def request(config, opts) do
     options = Keyword.merge(Ontic.Env.get(:req_options, []), opts)
@@ -44,7 +45,11 @@ defmodule Ontic.Bw.Bridge.HTTP do
       {:ok, %{status: status}} ->
         {:error, {:http, status}}
 
-      {:error, _} ->
+      {:error, error} ->
+        Logger.warning(
+          "#{URI.parse(opts[:url]).host} did not answer: " <> Exception.message(error)
+        )
+
         {:error, :offline}
     end
   end

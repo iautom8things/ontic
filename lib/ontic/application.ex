@@ -27,6 +27,7 @@ defmodule Ontic.Application do
   def start(_type, _args) do
     if path = Ontic.Env.get(:service_path), do: System.put_env("PATH", path)
     if problem = Ontic.Compat.HostFile.problem(), do: Logger.warning(problem)
+    use_readable_certificates()
     :persistent_term.put(@boot_id_key, Ontic.Mcpd.Keys.nonce())
     Ontic.Mcpd.Keys.init()
 
@@ -53,6 +54,20 @@ defmodule Ontic.Application do
     # for other strategies and supported options
     opts = [strategy: :one_for_one, name: Ontic.Supervisor]
     Supervisor.start_link(children(Application.get_env(:ontic, :start_background, true)), opts)
+  end
+
+  # macOS answers for its keychain through a command. A slow one must not keep Ontic
+  # from starting, so after five seconds the check goes on beside the boot.
+  defp use_readable_certificates do
+    {_pid, ref} = spawn_monitor(&Ontic.Certificates.use_readable/0)
+
+    receive do
+      {:DOWN, ^ref, _, _, _} -> :ok
+    after
+      to_timeout(second: 5) ->
+        Process.demonitor(ref, [:flush])
+        Logger.warning("The check of the system's certificates is slow and goes on")
+    end
   end
 
   @doc false

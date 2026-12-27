@@ -11,6 +11,8 @@ defmodule Ontic.Bw.Bridge.Poller do
   suspend the connection. Each poll reads the key again.
   """
   use GenServer
+  require Logger
+
   alias Ontic.Bw.Bridge
 
   def children do
@@ -38,8 +40,19 @@ defmodule Ontic.Bw.Bridge.Poller do
 
     delay =
       case result do
-        :ok -> to_timeout(minute: 5)
-        _ -> to_timeout(minute: 15)
+        :ok ->
+          to_timeout(minute: 5)
+
+        :disabled ->
+          to_timeout(minute: 15)
+
+        {:error, reason} ->
+          Logger.warning(
+            "Could not sync #{config.board} with its tracker: " <>
+              String.slice(if(is_binary(reason), do: reason, else: inspect(reason)), 0, 1000)
+          )
+
+          to_timeout(minute: 15)
       end
 
     Process.send_after(self(), :poll, delay)
@@ -52,8 +65,8 @@ defmodule Ontic.Bw.Bridge.Poller do
       token -> Bridge.poll(Map.put(config, :token, token))
     end
   rescue
-    _ -> :failed
+    error -> {:error, Exception.message(error)}
   catch
-    :exit, _ -> :failed
+    :exit, reason -> {:error, Exception.format_exit(reason)}
   end
 end
