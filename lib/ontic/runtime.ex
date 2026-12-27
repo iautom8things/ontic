@@ -1663,7 +1663,7 @@ defmodule Ontic.Runtime do
             {takeover_context(agent, project, version, plan.domain, now, bound, opts), nil}
 
           plan.resume_id != nil ->
-            {nil, nil}
+            {changed_context(agent, project, version, plan, bound, now, opts), nil}
 
           true ->
             Context.prepare(
@@ -1712,6 +1712,43 @@ defmodule Ontic.Runtime do
 
   defp moved_thread(_kind, _plan, _opts), do: nil
 
+  # Only Claude takes instructions on a resume. A conversation on another harness reads
+  # changed ones once, in its next turn, or nil when it knows them already.
+  defp changed_context(agent, project, version, plan, bound, now, opts) do
+    with [_ | _] = lines <- changed_instructions(version, plan),
+         do: headed_context(agent, project, version, plan.domain, now, bound, lines, opts)
+  end
+
+  defp changed_instructions(%{harness: :claude}, _plan), do: nil
+
+  defp changed_instructions(%{instructions: now} = version, plan) do
+    known = known_instructions(version.harness, plan.resume_id)
+
+    if is_binary(now) and is_binary(known) and known != now do
+      [
+        "## Your instructions changed",
+        "These replace the ones you had until now. Where the two differ, only these count.",
+        "",
+        Ontic.Tools.wire_text(now)
+      ]
+    end
+  end
+
+  # What the conversation was told last: the text of its newest session that ran a turn. One
+  # that ended before its first turn passed nothing on.
+  defp known_instructions(harness, resume_id) do
+    Repo.one(
+      from s in Session,
+        join: v in Version,
+        on: v.id == s.agent_version_id,
+        where: s.harness == ^harness and s.harness_session_id == ^resume_id,
+        where: s.id in subquery(from t in Ontic.Sessions.Turn, select: t.session_id),
+        order_by: [desc: s.inserted_at],
+        limit: 1,
+        select: v.instructions
+    )
+  end
+
   # The conversation is there already, so the block says only what the move changed. Codex and
   # Antigravity take instructions on a new session alone, so a new agent's come here.
   defp moved_context(agent, project, version, plan, thread, now, opts) do
@@ -1732,6 +1769,7 @@ defmodule Ontic.Runtime do
         old.agent_id != agent.id && "You are now #{agent.name}.",
         old.agent_id != agent.id && version.harness != :claude && version.instructions
       ]
+      |> Enum.concat((old.agent_id == agent.id && changed_instructions(version, plan)) || [])
       |> Enum.filter(&is_binary/1)
 
     headed_context(agent, project, version, plan.domain, now, thread, lines, opts)

@@ -4,10 +4,9 @@ defmodule Ontic.Agents.Seeds do
   `Ontic.Agents.create/2` when its slug is missing:
 
     * `chief-of-staff`: chat, no project, Claude on a personal profile, run
-      free, the status, projects and agents tool families plus
-      `look.set_tokens` and the read-only `ontology.search` and
-      `ontology.explain`. It is the only seeded agent holding
-      `look.set_tokens`.
+      free, on the charter in `Ontic.Agents.ChiefCharter`. It sends project
+      work to each project's lead, so the workers tools are off for it. It is
+      the only seeded agent holding `look.set_tokens` and `agents.*`.
     * the seeded project's manager, on a host whose defaults name a project
       to seed (`Ontic.Instances.Config.host/0`). A public build names none.
     * `worker`: the worker template, run free, /implement on its ticket,
@@ -57,7 +56,7 @@ defmodule Ontic.Agents.Seeds do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Agents, Domains, Ledger, Repo}
-  alias Ontic.Agents.{Agent, Icon}
+  alias Ontic.Agents.{Agent, ChiefCharter, Icon}
   alias Ontic.Harness.Models
   alias Ontic.Instances.Config
   alias Ontic.Projects.{Lead, Project}
@@ -117,14 +116,6 @@ defmodule Ontic.Agents.Seeds do
 
   def launch_instructions(text, _kind), do: text
 
-  defp chief_copy,
-    do: """
-    You are #{Ontic.Identity.display_name()}'s chief of staff. You see every project, work and personal,
-    and keep them ahead of what waits on them: status, projects and agents. You
-    change the look when they ask. Cite ontology facts with their [[f-...]]
-    markers.
-    """
-
   defp diagnose_copy,
     do: """
     You find out why something in Ontic failed. #{Ontic.Identity.display_name()} tapped Diagnose on a
@@ -168,13 +159,6 @@ defmodule Ontic.Agents.Seeds do
 
   # Starter agent instructions carry no employer strings, private profile names
   # or personal pronouns tied to one operator.
-  defp starter_chief_copy,
-    do: """
-    You are the chief of staff. You keep #{Ontic.Identity.reference()} ahead of what waits on them:
-    status, projects and agents. You change the look when they ask. Cite ontology
-    facts with their [[f-...]] markers.
-    """
-
   defp starter_plain_copy,
     do: """
     You are a plain chat and belong to no project. If #{Ontic.Identity.reference()} starts working on
@@ -288,7 +272,7 @@ defmodule Ontic.Agents.Seeds do
         name: "Chief of staff",
         kind: :chat,
         project_id: nil,
-        instructions: chief_copy(),
+        instructions: ChiefCharter.text(:home),
         tools: [
           "status.*",
           "projects.*",
@@ -306,6 +290,7 @@ defmodule Ontic.Agents.Seeds do
           "commitments.*",
           "routines.*"
         ],
+        tools_off: ChiefCharter.tools_off(),
         mcpd_mounts: ["slack"],
         harness: :claude,
         model: "opus",
@@ -548,7 +533,7 @@ defmodule Ontic.Agents.Seeds do
         name: "Chief of staff",
         kind: :chat,
         project_id: nil,
-        instructions: starter_chief_copy(),
+        instructions: ChiefCharter.text(:starter),
         tools: [
           "status.*",
           "projects.*",
@@ -566,6 +551,7 @@ defmodule Ontic.Agents.Seeds do
           "commitments.*",
           "routines.*"
         ],
+        tools_off: ChiefCharter.tools_off(),
         mcpd_mounts: [],
         skills: [],
         harness: harness,
@@ -719,8 +705,8 @@ defmodule Ontic.Agents.Seeds do
   `backfill-extractor` only when `extractor_capable?: true` and
   `extractor_supported?(harness)` hold), and pins chat icon picks.
 
-  Strictly idempotent: existing agents and owner edits are never modified, and
-  legacy Home/Work upgrade helpers never run on starter installs.
+  Strictly idempotent: existing agents and owner edits are never modified here, and
+  of the Home upgrades only the chief's charter runs on starter installs, at boot.
   """
   @spec activate_starter(Ledger.actor(), keyword()) ::
           {:ok, %{created: [String.t()], existing: [String.t()], extractor_activated?: boolean()}}
@@ -901,11 +887,14 @@ defmodule Ontic.Agents.Seeds do
   seeded instructions takes today's as a new version, so it lists its
   references under Evidence; one anyone has changed is left as it is. A
   Diagnose whose definition asks takes Run free as a new version, so every
-  Diagnose starts running free (ontic.web.shell.req.diagnose_run_free).
+  Diagnose starts running free (ontic.web.shell.req.diagnose_run_free). A chief
+  of staff whose every version still holds a seeded text takes today's charter
+  once (`Ontic.Agents.ChiefCharter`), on Home and on Starter.
 
   After Starter activation, boot adds only the missing Project manager
   template using the chief's runtime, and gives the plain agent `messages.*`
-  once, so a thread reaches the others of its project. It leaves every other agent alone.
+  once, so a thread reaches the others of its project. It leaves every other agent alone,
+  but for that charter.
   """
   @spec run!(String.t() | nil, Ontic.Instances.Config.seed_set()) :: :ok
   def run!(project_id, seed_set \\ Ontic.Instances.seed_set())
@@ -926,6 +915,7 @@ defmodule Ontic.Agents.Seeds do
     end
 
     add_later_grants!([{"plain", "messages.*"}])
+    charter_chief!(:starter)
   end
 
   def run!(project_id, seed_set) when seed_set in [:home, :work] do
@@ -939,6 +929,7 @@ defmodule Ontic.Agents.Seeds do
     upgrade_plain!()
     upgrade_project_leads!()
     add_later_grants!()
+    if seed_set == :home, do: charter_chief!(:home)
     add_project_lead_grants!()
     store_picks!()
     :ok
@@ -1125,6 +1116,46 @@ defmodule Ontic.Agents.Seeds do
     end
 
     :ok
+  end
+
+  # A chief nobody gave a text of its own takes today's charter once, and the
+  # tools that start and steer workers go off with it. The text of every version
+  # decides, never who wrote it: a pick of a model or a login is the owner's
+  # version too, and a Restore of an old text after this keeps that text.
+  defp charter_chief!(seed_set) do
+    if chief = seeded_chief([]) do
+      {:ok, _} =
+        Repo.transaction(fn ->
+          # Read again under a lock, so no save comes in between.
+          if chief = seeded_chief(lock: chief.id), do: charter!(chief, seed_set)
+        end)
+    end
+
+    :ok
+  end
+
+  defp charter!(chief, seed_set) do
+    off = Agents.tools_off(Agents.current_version(chief))
+
+    attrs = %{
+      instructions: ChiefCharter.text(seed_set),
+      tools_off: Enum.uniq(off ++ ChiefCharter.tools_off())
+    }
+
+    {:ok, _} = Agents.update(@actor, chief, attrs, chief.version)
+  end
+
+  # The chief, when every one of its versions still holds a seeded text.
+  defp seeded_chief(opts) do
+    chief =
+      if id = opts[:lock],
+        do: Repo.one(from a in Agent, where: a.id == ^id, lock: "FOR UPDATE"),
+        else: Agents.get("chief-of-staff")
+
+    with %Agent{kind: :chat, project_id: nil} <- chief,
+         true <- Enum.all?(Agents.versions(chief), &ChiefCharter.seeded?(&1.instructions)),
+         do: chief,
+         else: (_ -> nil)
   end
 
   defp work_profile,

@@ -224,7 +224,19 @@ defmodule Ontic.Tools.RemoteWorkersTest do
   test "a remote worker start into work is a caution first, and a message goes again under the work key",
        %{seeded: s} do
     peers!(["work"])
-    ctx = ctx(s.chief)
+    # The seeded chief starts no workers, so this is another agent on a personal login.
+    {:ok, %{agent: agent}} =
+      Ontic.Agents.create(:owner, %{
+        slug: "starter-#{System.unique_integer([:positive])}",
+        name: "Starts workers",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :run_free
+      })
+
+    ctx = ctx(agent)
     serve(&ok/2)
     args = %{"instance" => "annex", "ticket_ref" => "work-1"}
 

@@ -47,6 +47,12 @@ defmodule Ontic.Tools.Agents do
         ["slug", "name", "kind", "harness", "model", "profile", "permission"]
       ),
       tool(
+        "agents.get",
+        "Read an agent's whole current definition: its instructions, tools, skills and mcpd mounts, with harness, model, profile and permission. Read it before agents.update, which replaces each list and text you send. switched_off names the tools every agent has that are off for this one.",
+        %{"agent" => str("The agent's slug or id.")},
+        ["agent"]
+      ),
+      tool(
         "agents.update",
         "Change an agent's definition: a new version that applies at once, permission, profile, tools and mcpd mounts included. #{Ontic.Identity.display_name()} sees each change with Restore to the version before it. A work login you may not pick is refused.",
         Map.merge(@definition, %{
@@ -90,6 +96,20 @@ defmodule Ontic.Tools.Agents do
             {:error, Render.error(reason)}
         end
       end
+    end
+  end
+
+  def call("agents.get", args, ctx) do
+    with {:ok, key} <- required(args, "agent"),
+         {:ok, agent} <- agent(key, ctx) do
+      version = Agents.current_version(agent)
+
+      {:ok,
+       %{
+         agent: agent(agent),
+         definition: definition(version),
+         switched_off: Agents.tools_off(version)
+       }}
     end
   end
 

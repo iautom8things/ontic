@@ -112,7 +112,7 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.project",
-        "One project at a glance: its domain, lead agent, agents, open items, standing facts, live sessions and last change.",
+        "One project at a glance: its domain, lead, lead agent, agents, open items, standing facts, live sessions and last change. lead is the conversation that leads it, as messages.send takes it, or null when it has none. It can be another one than its lead agent's own chat.",
         %{"project" => str("The project's slug or id.")},
         ["project"]
       ),
@@ -287,6 +287,7 @@ defmodule Ontic.Tools.Status do
       {:ok,
        %{
          project: Render.project(project),
+         lead: with(%{slug: slug} <- Projects.Lead.chat(project, lead), do: slug),
          lead_agent: lead && lead.slug,
          agents: for(%{agent: a} <- Agents.of_project(project.id), do: a.slug),
          open_items: length(open_items),
