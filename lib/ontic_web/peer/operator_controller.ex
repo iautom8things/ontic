@@ -105,7 +105,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
   alias OnticWeb.Peer.ReadController
-  alias OnticWeb.ThreadLive.{Act, Delivery, Entries}
+  alias OnticWeb.ThreadLive.{Act, Delivery, Entries, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
@@ -556,6 +556,7 @@ defmodule OnticWeb.Peer.OperatorController do
             beat: beat,
             queued: queued,
             facts: facts,
+            ended: page["ended"],
             usage: read_usage(conn, thread)
           })
 
@@ -609,7 +610,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
         with {:ok, conn, s} <- maybe_entries(conn, s, changed),
              {:ok, conn} <- chunk(conn, sse("status", status_json(s, nil))) do
-          follow(conn, s)
+          if status == :ended, do: emit_ended(conn, s), else: follow(conn, s)
         end
 
       {:session, ^id, {:mode, mode}} when is_binary(id) ->
@@ -720,8 +721,22 @@ defmodule OnticWeb.Peer.OperatorController do
     sent = for {_mid, entry} <- sent, do: %{entry | "queued" => false}
 
     with {:ok, conn, s} <- maybe_entries(conn, s, sent ++ changed),
-         do: emit(conn, s, "status", status_json(s, nil))
+         {:ok, conn} <- chunk(conn, sse("status", status_json(s, nil))),
+         do: settle_ended(conn, s, Thread.session(new))
   end
+
+  # A turn that ended early leaves the object its own page draws, with Retry.
+  defp emit_ended(conn, s) do
+    case RemoteThread.ended_json(s.thread) do
+      nil -> follow(conn, s)
+      ended -> emit(conn, %{s | ended: ended}, "ended", ended)
+    end
+  end
+
+  defp settle_ended(conn, %{ended: %{} = ended} = s, %Session{} = session),
+    do: emit(conn, %{s | ended: nil}, "ended", TurnEnd.settled_json(ended, session))
+
+  defp settle_ended(conn, s, _session), do: follow(conn, s)
 
   defp emit(conn, s, event, data) do
     case chunk(conn, sse(event, data)) do
@@ -948,8 +963,9 @@ defmodule OnticWeb.Peer.OperatorController do
   @doc "Runs one of the thread's acts as its own page here does (ontic.web.threads.req.thread_acts)."
   def thread_act(conn, %{"slug" => slug, "act" => act} = params) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
-      case Act.run(thread.record, act, params) do
-        {:ok, record} -> json(conn, %{"record" => Act.json(record)})
+      case Act.run(thread, act, params, conn.assigns.peer_domains) do
+        {:ok, %Ontic.Threads.Thread{} = record} -> json(conn, %{"record" => Act.json(record)})
+        {:ok, answer} -> json(conn, answer)
         {:error, words} -> reply(conn, 422, %{error: words})
         :unknown -> reply(conn, 404, %{})
       end

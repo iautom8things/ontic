@@ -553,6 +553,73 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     Task.shutdown(stream, :brutal_kill)
   end
 
+  @tag spec: "ontic.web.threads.req.thread_acts"
+  test "a linked machine stops a turn for a waiting message, and takes one back" do
+    grant!([:personal, :work])
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "busy", "!approval Bash")
+    await_event(id, {:approval_requested, _})
+    for n <- 1..3, do: :ok = Runtime.send_message(id, "wait-#{n}", "Then #{n}")
+
+    url = "/peer/v1/operator/threads/env-pm/act/"
+
+    assert %{"message_id" => "wait-3", "text" => "Then 3"} =
+             call("operator-key", :post, url <> "take_back") |> json_response(200)
+
+    assert %{"outcome" => "sent"} =
+             call("operator-key", :post, url <> "send_now", %{"message_id" => "wait-2"})
+             |> json_response(200)
+
+    assert_receive {:session, ^id, {:owner_delivered, "wait-2"}}, 5_000
+  end
+
+  @tag spec: "ontic.web.threads.req.thread_acts"
+  test "a turn that hit its limit reads on the linked page, with the logins it may see and Retry" do
+    grant!([:personal, :work])
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    stream = open_stream("env-pm")
+    await_sse("page", "env-pm")
+    :ok = Runtime.send_message(id, "m-1", "Plan\n!quota 2026-12-25T14:00:00Z")
+
+    assert %{"reason" => "quota", "retryable" => true, "title" => title} =
+             await_sse("ended", "ended-" <> id)
+
+    assert title =~ "hit its quota"
+    url = "/peer/v1/operator/threads/env-pm"
+
+    assert %{"ended" => %{"retryable" => true}} =
+             call("operator-key", :get, url) |> json_response(200)
+
+    assert %{"allowed" => [_ | _] = allowed} =
+             call("operator-key", :post, url <> "/act/retry_list") |> json_response(200)
+
+    assert Enum.any?(allowed, &(&1["domain"] == "work"))
+    grant!([:personal])
+
+    assert %{"allowed" => narrowed} =
+             call("operator-key", :post, url <> "/act/retry_list") |> json_response(200)
+
+    assert Enum.all?(narrowed, &(&1["domain"] == "personal"))
+
+    outside = %{"pair" => "claude:work"}
+    assert call("operator-key", :post, url <> "/act/retry", outside).status == 422
+
+    [%{"harness" => harness, "profile" => profile} | _] = narrowed
+
+    assert %{"on" => _} =
+             call("operator-key", :post, url <> "/act/retry", %{"pair" => "#{harness}:#{profile}"})
+             |> json_response(200)
+
+    assert %{"retryable" => false, "next" => "Started again on" <> _} =
+             await_sse("ended", "Started again")
+
+    Task.shutdown(stream, :brutal_kill)
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread_api"
   test "the stream follows a message queued behind a switched turn to the next session" do
     %{agent: agent} = env_pm!()

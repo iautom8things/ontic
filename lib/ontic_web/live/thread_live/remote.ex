@@ -79,7 +79,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.{DomainFocus, FactComponents, Nav, QuickAct, ThreadComponents}
   alias OnticWeb.ThreadLive
   alias OnticWeb.Live.Shell
-  alias OnticWeb.ThreadLive.{Act, Entries, Kept, RemoteActivity, RemoteUsage, Thread}
+  alias OnticWeb.ThreadLive.{Act, Entries, Kept, RemoteActivity, RemoteUsage, Thread, TurnEnd}
 
   @limit 50
   @limit_max 200
@@ -136,10 +136,20 @@ defmodule OnticWeb.ThreadLive.Remote do
       "cursor" => cursor,
       "session_id" => id || (read.session && read.session.id),
       "status" => read.status && to_string(read.status),
-      "mode" => read.mode && to_string(read.mode)
+      "mode" => read.mode && to_string(read.mode),
+      "ended" => if(window == nil and id == nil, do: ended_json(thread))
     }
 
     {json, read.state, id}
+  end
+
+  @doc "The object of the turn that ended `thread` early, or nil while nothing did."
+  @spec ended_json(Thread.t()) :: map() | nil
+  def ended_json(thread) do
+    if session = Act.ended_early(thread) do
+      where = "on " <> Ontic.Instances.name()
+      thread |> TurnEnd.entry(session, nil, where) |> TurnEnd.json()
+    end
   end
 
   @doc "The turns in the history window `window` of `thread`, the running one last, and the window before it."
@@ -494,6 +504,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       selected_profile: nil,
       usage_reveal: 0,
       turn_at: nil,
+      # The object of a turn that ended early, with its Retry list.
+      ended: nil,
       error: nil
     }
 
@@ -790,6 +802,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event({"page", page}, socket) do
     %{instance: instance, slug: slug} = socket.assigns.remote
+    # Only that machine's own answer says whether a turn still waits for Retry.
+    {ended, page} = Map.pop(page, "ended")
     page = Store.put_page(instance, slug, page)
     entries = page |> Map.get("entries", []) |> decode_entries(socket)
     {lined, first, last} = with_days(entries)
@@ -811,6 +825,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> refresh_worker()
     |> status(page)
     |> stream(:entries, lined, reset: true)
+    |> put_ended(ended)
     |> put_kept()
     |> look(entries)
   end
@@ -840,9 +855,58 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> refresh_worker()
   end
 
+  # What came with it: the session just ended early, or a new one took its turn over.
+  defp on_event({"ended", data}, socket) do
+    stuck? = socket.assigns.remote.status == :ended
+    socket = if stuck?, do: put(socket, presence: :stuck), else: socket
+    put_ended(socket, data)
+  end
+
   defp on_event({"usage", limits}, socket), do: socket |> put(limits: limits) |> put_limits()
 
   defp on_event(_event, socket), do: socket
+
+  defp put_ended(socket, %{"id" => "ended-" <> id} = json) do
+    ended = %{
+      id: json["id"],
+      type: :ended,
+      session_id: id,
+      at: time(json["at"]),
+      reason: atom(json["reason"], Thread.turn_ends()),
+      title: json["title"],
+      detail: json["detail"],
+      next: json["next"],
+      retryable?: json["retryable"] == true,
+      retry: nil,
+      pick: nil
+    }
+
+    socket = socket |> put(ended: ended) |> stream_insert(:entries, ended)
+    if ended.retryable?, do: act(socket, "retry_list"), else: socket
+  end
+
+  defp put_ended(socket, _none), do: put(socket, ended: nil)
+
+  defp change_ended(%{assigns: %{remote: %{ended: %{} = ended}}} = socket, fields) do
+    ended = Map.merge(ended, fields)
+    socket |> put(ended: ended) |> stream_insert(:entries, ended)
+  end
+
+  defp change_ended(socket, _fields), do: socket
+
+  defp retry_rows(rows) do
+    for %{"profile" => profile} = row <- List.wrap(rows),
+        harness = atom(row["harness"], [:claude, :codex, :antigravity, :grok]) do
+      %{
+        harness: harness,
+        profile: profile,
+        label: row["label"],
+        domain: atom(row["domain"], [:work, :personal]),
+        headroom: row["headroom"],
+        reason: row["reason"]
+      }
+    end
+  end
 
   # The window says the name the thread has now, also once its first message names it.
   defp put_title(%{assigns: %{remote: %{thread: %{name: name}}}} = socket) do
@@ -942,6 +1006,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp presence(:starting, _was), do: :working
   defp presence(:waiting, _was), do: :waiting
   defp presence(:idle, _was), do: :idle
+  defp presence(:ended, :working), do: :off
   defp presence(_status, was), do: was
 
   defp thread(%{} = json, was) do
@@ -1328,6 +1393,28 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("thread_lead", _params, socket), do: {:noreply, action(socket, :lead, %{})}
 
+  def handle_event("send_now", %{"message_id" => mid}, socket),
+    do: {:noreply, act(socket, "send_now", %{"message_id" => mid})}
+
+  def handle_event("send_oldest_queued", _params, socket),
+    do: {:noreply, act(socket, "send_now")}
+
+  # A message that still waits on this machine comes back from here.
+  def handle_event("pull_latest_queued", _params, socket) do
+    %{instance: instance, slug: slug} = socket.assigns.remote
+
+    case List.last(Kept.entries({instance, slug})) do
+      %{message_id: mid} -> handle_event("cancel_queued", %{"message_id" => mid}, socket)
+      nil -> {:noreply, act(socket, "take_back")}
+    end
+  end
+
+  def handle_event("retry_pick", %{"pair" => pair}, socket),
+    do: {:noreply, change_ended(socket, %{pick: pair})}
+
+  def handle_event("retry", %{"pair" => pair}, socket),
+    do: {:noreply, act(socket, "retry", %{"pair" => pair})}
+
   def handle_event("shell_suggest_name", _params, socket),
     do:
       {:noreply,
@@ -1536,7 +1623,27 @@ defmodule OnticWeb.ThreadLive.Remote do
       when socket.assigns.remote == nil or socket.assigns.remote.key != key,
       do: {:noreply, socket}
 
-  def handle_async({:remote, :act, {_key, name}}, {:ok, {:ok, json}}, socket) do
+  def handle_async({:remote, :act, {key, "take_back"}}, {:ok, {:ok, answer}}, socket) do
+    %{"message_id" => mid, "text" => text} = answer
+    restore = %{thread: "peer:" <> key, text: text}
+    {:noreply, socket |> unsay(mid) |> push_event("composer:restore", restore)}
+  end
+
+  def handle_async({:remote, :act, {_key, "retry_list"}}, {:ok, {:ok, answer}}, socket) do
+    retry = %{allowed: retry_rows(answer["allowed"]), refused: retry_rows(answer["refused"])}
+    pick = Enum.find_value(retry.allowed, &"#{&1.harness}:#{&1.profile}")
+    {:noreply, change_ended(socket, %{retry: retry, pick: pick})}
+  end
+
+  def handle_async({:remote, :act, {_key, "retry"}}, {:ok, {:ok, answer}}, socket),
+    do:
+      {:noreply,
+       put_flash(socket, :info, "Running the interrupted turn again on #{answer["on"]}.")}
+
+  def handle_async({:remote, :act, {_key, "send_now"}}, {:ok, {:ok, _sent}}, socket),
+    do: {:noreply, socket}
+
+  def handle_async({:remote, :act, {_key, name}}, {:ok, {:ok, %{"record" => json}}}, socket) do
     %{thread: was, instance: instance, slug: slug} = socket.assigns.remote
     named = json["title"] && Nav.remote_name(json["title"], slug)
     thread = page_fields(%{was | name: named || was.name}, slug, json)
@@ -1666,7 +1773,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     assigns =
       assign(assigns,
         holds: holds,
-        presence: if(holds != [], do: :waiting, else: remote.presence),
+        # Not `presence`: the page holds that for a thread of this machine, and a value
+        # equal to it would count as unchanged and never draw.
+        linked_presence: if(holds != [], do: :waiting, else: remote.presence),
         running: remote.status in [:running, :waiting],
         permission?: remote.thread.permission != nil,
         files?: "files" in (remote.thread[:takes] || [])
@@ -1720,7 +1829,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           :if={@remote.info}
           profiles={@remote.profiles}
           remote={@remote}
-          presence={@presence}
+          presence={@linked_presence}
           permission?={@permission?}
         />
         <.thread_more
@@ -1744,7 +1853,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         <div id="thread-top" data-band="top" class="sticky top-0 layer-header">
           <.remote_header
             remote={@remote}
-            presence={@presence}
+            presence={@linked_presence}
             permission?={@permission?}
           />
           <OnticWeb.WorkerComponents.thread_worker :if={@remote.worker} identity={@remote.worker.key}>
@@ -2168,7 +2277,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         class="desk:hidden"
       />
       <div
-        :if={live?(@remote) or @remote.thread[:may_lead] or @remote.thread.record}
+        :if={@remote.thread[:may_lead] or @remote.thread.record}
         class="grid gap-2 desk:flex desk:flex-wrap desk:justify-end"
       >
         <.button
@@ -2201,15 +2310,24 @@ defmodule OnticWeb.ThreadLive.Remote do
         >
           Make this the project's lead
         </.button>
+      </div>
+      <div
+        :if={live?(@remote)}
+        id="session-info-danger"
+        class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3"
+      >
+        <span class="text-caption text-graphite">
+          Ends the session and stops its active watches.
+        </span>
         <.button
-          :if={live?(@remote)}
           id="end-session"
           type="button"
           size="sm"
+          intent={:tertiary}
           disabled={@remote.offline}
           phx-click="end_session"
         >
-          End session
+          End and stop watches
         </.button>
       </div>
     </.sheet>
