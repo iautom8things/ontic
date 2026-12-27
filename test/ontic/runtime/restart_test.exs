@@ -44,13 +44,15 @@ defmodule Ontic.Runtime.RestartTest do
   @tag spec: "ontic.runtime.session.req.recovery"
   @tag spec: "ontic.workers.req.oban_flows"
   @tag spec: "ontic.helpers.answer_returns"
-  test "an agent killed with a helper, two workers, a timer and a flow open hears of each once" do
+  @tag spec: "ontic.runtime.session.req.turns_at_once"
+  test "an agent killed with helpers, two workers, a timer and a flow open hears of each once" do
     dir = Ontic.TestTmp.dir!("restart")
     work(dir, stage: "orders")
     status = again(dir, stage: "collect")
 
     assert Enum.frequencies_by(status["messages"], & &1["via"]) == %{
-             "helpers.answer" => 1,
+             # One was in its turn, the other had not begun and waited in line.
+             "helpers.answer" => 2,
              "workers.notify" => 2,
              "watches" => 1,
              "flows" => 1

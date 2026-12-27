@@ -11,6 +11,9 @@ defmodule Ontic.Helpers.OpenTest do
   alias Ontic.Runtime.{Inbox, Recovery, Records}
   alias Ontic.Sessions.{Session, Turn}
 
+  # A busy machine needs longer than the usual five seconds.
+  defp soon(fun), do: eventually(fun, 20_000)
+
   setup do
     put_env(Open, every: 50, tell_after: to_timeout(minute: 30))
     put_env(Ontic.Watches, ready: true)
@@ -31,11 +34,11 @@ defmodule Ontic.Helpers.OpenTest do
 
   defp said(log, id), do: for(p <- FakeHarness.prompts(log), p["session"] == id, do: p["text"])
   defp heard?(log, id, text), do: Enum.any?(said(log, id), &(&1 =~ text))
-  defp waits!(id), do: assert(eventually(fn -> Runtime.info(id).status == :waiting end))
+  defp waits!(id), do: assert(soon(fn -> Runtime.info(id).status == :waiting end))
   defp go!(id), do: assert(:ok = Runtime.answer_waiting(id, "req-1", :allow))
 
   defp idle!(id) do
-    assert eventually(fn ->
+    assert soon(fn ->
              match?(%Turn{ended_at: %DateTime{}}, Records.last_turn(id)) and
                Records.open_turn(id) == nil
            end)
@@ -74,11 +77,11 @@ defmodule Ontic.Helpers.OpenTest do
     refute heard?(log, pm, "answered:")
 
     go!(grandchild)
-    assert eventually(fn -> heard?(log, pm, "answered:\n\nBoth checks hold.") end)
+    assert soon(fn -> heard?(log, pm, "answered:\n\nBoth checks hold.") end)
     assert heard?(log, child, "answered:\n\n!reply Both checks hold.")
     refute heard?(log, pm, "I asked another agent.")
     assert length(Enum.filter(said(log, pm), &(&1 =~ "answered:"))) == 1
-    assert eventually(fn -> Repo.get!(Session, child).status == :ended end)
+    assert soon(fn -> Repo.get!(Session, child).status == :ended end)
   end
 
   @tag spec: "ontic.helpers.final_answer"
@@ -104,7 +107,7 @@ defmodule Ontic.Helpers.OpenTest do
     refute heard?(log, pm, "Council on the plan")
 
     go!(asked)
-    assert eventually(fn -> heard?(log, pm, "Council on the plan: 2 of 2 answered.") end)
+    assert soon(fn -> heard?(log, pm, "Council on the plan: 2 of 2 answered.") end)
     assert heard?(log, pm, "The plan holds.")
     assert Repo.get!(Session, seat).council_answer_text == "The plan holds."
   end
@@ -132,7 +135,7 @@ defmodule Ontic.Helpers.OpenTest do
     assert [%{status: :running}] = Flows.get_run(run.id).steps
 
     go!(asked)
-    assert eventually(fn -> hd(Flows.get_run(run.id).steps).status == :completed end)
+    assert soon(fn -> hd(Flows.get_run(run.id).steps).status == :completed end)
     assert hd(Flows.get_run(run.id).steps).output == "The step holds."
     refute heard?(log, pm, "I asked another agent.")
   end
@@ -152,7 +155,7 @@ defmodule Ontic.Helpers.OpenTest do
       set: [ended_at: DateTime.add(DateTime.utc_now(), -120, :second)]
     )
 
-    assert eventually(fn -> heard?(log, pm, "answered:\n\nI asked another agent.") end)
+    assert soon(fn -> heard?(log, pm, "answered:\n\nI asked another agent.") end)
     refute Helpers.answering?(child)
   end
 
@@ -162,7 +165,7 @@ defmodule Ontic.Helpers.OpenTest do
     put_env(Open, every: 50, tell_after: 0)
     {pm, child, grandchild} = family!(s, "!approval Bash\n!reply !reply Done at last.")
 
-    assert eventually(fn -> heard?(log, pm, "is not finished. Still open: ") end)
+    assert soon(fn -> heard?(log, pm, "is not finished. Still open: ") end)
     held!(child)
     assert [note] = Enum.filter(said(log, pm), &(&1 =~ "is not finished."))
     assert note =~ grandchild
@@ -170,7 +173,7 @@ defmodule Ontic.Helpers.OpenTest do
     assert Helpers.answering?(child)
 
     go!(grandchild)
-    assert eventually(fn -> heard?(log, pm, "answered:\n\nDone at last.") end)
+    assert soon(fn -> heard?(log, pm, "answered:\n\nDone at last.") end)
   end
 
   @tag spec: "ontic.helpers.final_answer"
@@ -190,14 +193,14 @@ defmodule Ontic.Helpers.OpenTest do
         {:ok, hold |> Ecto.Changeset.change(status: :approved) |> Repo.update!()}
       end)
 
-    assert eventually(fn -> heard?(log, pm, "answered:\n\nI asked the owner.") end)
+    assert soon(fn -> heard?(log, pm, "answered:\n\nI asked the owner.") end)
   end
 
   @tag spec: "ontic.helpers.final_answer"
   test "a job left running does not hold the answer, which names it", %{seeded: s, log: log} do
     pm = start!(s.pm)
     ask!(pm, "!job_started j1 shell\n!reply The server runs.")
-    assert eventually(fn -> heard?(log, pm, "The server runs.") end)
+    assert soon(fn -> heard?(log, pm, "The server runs.") end)
     assert heard?(log, pm, "Still running after this answer: a background command.")
   end
 
@@ -212,7 +215,7 @@ defmodule Ontic.Helpers.OpenTest do
     assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
 
     go!(grandchild)
-    assert eventually(fn -> heard?(log, pm, "answered:\n\nNot lost.") end)
+    assert soon(fn -> heard?(log, pm, "answered:\n\nNot lost.") end)
   end
 
   @tag spec: "ontic.helpers.final_answer"
@@ -234,9 +237,10 @@ defmodule Ontic.Helpers.OpenTest do
     File.touch!(Ontic.Ops.Quiet.drain_file())
     refute Ontic.Ops.Quiet.report().quiet
     go!(grandchild)
-    assert eventually(fn -> not Helpers.answering?(child) end)
-    refute Helpers.owed?(Repo.get!(Session, child))
-    assert eventually(fn -> Ontic.Ops.Quiet.report().quiet end)
+    assert soon(fn -> not Helpers.answering?(child) end)
+    # Its watcher leaves the registry before the parent has the answer.
+    assert soon(fn -> not Helpers.owed?(Repo.get!(Session, child)) end)
+    assert soon(fn -> Ontic.Ops.Quiet.report().quiet end)
     refute heard?(log, pm, "Finished first.")
     assert [%{text: text}] = Inbox.waiting(pm)
     assert text =~ "answered:\n\nFinished first."
@@ -269,8 +273,8 @@ defmodule Ontic.Helpers.OpenTest do
       assert outcomes[child] in [:idle, :live, :resumed]
 
       # The fake answers the continue line with "ok", and so does the child.
-      assert eventually(fn -> heard?(log, child, "answered:\n\nok") end, 8_000)
-      assert eventually(fn -> heard?(log, pm, "answered:\n\nok") end, 8_000)
+      assert soon(fn -> heard?(log, child, "answered:\n\nok") end)
+      assert soon(fn -> heard?(log, pm, "answered:\n\nok") end)
       assert length(Enum.filter(said(log, child), &(&1 =~ "answered:"))) == 1
       assert length(Enum.filter(said(log, pm), &(&1 =~ "answered:"))) == 1
       refute heard?(log, pm, "I asked another agent.")

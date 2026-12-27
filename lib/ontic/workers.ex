@@ -3333,13 +3333,13 @@ defmodule Ontic.Workers do
     )
   end
 
-  # Busy worker sessions (:starting, :running, :waiting) plus workers holding a
-  # slot while provisioning (:starting). Finished :idle workers never hog the
-  # worker cap while remaining wakeable via workers.message.
+  # Busy worker sessions (:starting, :running) plus workers holding a slot while
+  # provisioning (:starting). An idle worker and one that waits for the owner
+  # take none, and stay wakeable via workers.message.
   @doc """
-  How many worker slots are actively taken: worker sessions in `:starting`,
-  `:running`, or `:waiting` plus workers still `:starting`. Finished `:idle`
-  workers do not count against `cap/0`. `Ontic.Jobs.WatchTick` reads it against
+  How many worker slots are actively taken: worker sessions in `:starting` or
+  `:running` plus workers still `:starting`. Workers that are `:idle` or wait
+  for the owner do not count against `cap/0`. `Ontic.Jobs.WatchTick` reads it against
   `cap/0` before a watch resumes an ended worker.
   """
   @spec active_count() :: non_neg_integer()
@@ -3347,7 +3347,7 @@ defmodule Ontic.Workers do
     busy_sessions =
       Repo.one(
         from s in Session,
-          where: s.kind == :worker and s.status in [:starting, :running, :waiting],
+          where: s.kind == :worker and s.status in [:starting, :running],
           select: count(s.id)
       )
 
