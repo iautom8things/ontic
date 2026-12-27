@@ -4870,46 +4870,9 @@ defmodule OnticWeb.ThreadComponents do
     if count > 0, do: label <> " · #{count} changed since", else: label
   end
 
-  @doc """
-  Summarizes file edits recorded in a finished run's tool calls:
-  `%{adds: n, dels: m, files: paths, count: k}` or `nil` when none.
-  """
-  @spec turn_diff_stats(map() | nil) ::
-          %{
-            adds: non_neg_integer(),
-            dels: non_neg_integer(),
-            files: [String.t()],
-            count: pos_integer()
-          }
-          | nil
-  def turn_diff_stats(%{calls: calls}) when is_list(calls) do
-    edits =
-      Enum.filter(calls, fn call ->
-        call[:family] == :edit and call[:status] == :completed
-      end)
-
-    if edits == [] do
-      nil
-    else
-      adds = Enum.sum(for c <- edits, is_integer(c[:adds]), do: c.adds)
-      dels = Enum.sum(for c <- edits, is_integer(c[:dels]), do: c.dels)
-
-      files =
-        edits
-        |> Enum.flat_map(&(&1[:paths] || [&1[:target] || &1[:file]]))
-        |> Enum.filter(&(is_binary(&1) and &1 != ""))
-        |> Enum.uniq()
-
-      count = length(files)
-
-      if count > 0 or adds > 0 or dels > 0 do
-        %{adds: adds, dels: dels, files: files, count: max(count, 1)}
-      else
-        nil
-      end
-    end
-  end
-
+  @doc "The files a finished run's calls edited, as `Ontic.Activity.edited/1` counts them."
+  @spec turn_diff_stats(map() | nil) :: map() | nil
+  def turn_diff_stats(%{calls: calls}) when is_list(calls), do: Activity.edited(calls)
   def turn_diff_stats(_run), do: nil
 
   @doc """
