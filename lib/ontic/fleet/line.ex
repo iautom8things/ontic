@@ -6,7 +6,9 @@ defmodule Ontic.Fleet.Line do
   (`GET /peer/v1/events`), and the other one sends the answer to
   `POST /peer/v1/answers/:id`.
 
-  It carries reads and nothing else: `kinds/0` names them all. The machine that answers
+  It carries reads and nothing else: `kinds/0` names them all. An agent's call becomes one
+  through `question/3`. The owner's /tickets asks for the tickets itself
+  (`Ontic.Fleet.Tickets`), and no agent's call does. The machine that answers
   checks the question as its own agent routes would, since none of its keys was shown: the
   link is on, agents of the asking machine may ask here, and the link serves the domain.
 
@@ -18,12 +20,13 @@ defmodule Ontic.Fleet.Line do
   """
   require Logger
 
-  alias Ontic.Instances
+  alias Ontic.{Bw, Instances}
   alias Ontic.Memory.Linked
   alias Ontic.Tools.{Conversations, Status}
 
   @registry Ontic.Runtime.Registry
-  @kinds ~w(threads session recall)
+  @tickets Bw.Linked.kinds()
+  @kinds ~w(threads session recall) ++ @tickets
   @max_question 16 * 1024
   @max_answer 512 * 1024
 
@@ -193,6 +196,9 @@ defmodule Ontic.Fleet.Line do
     do: Conversations.read_session(id, domain == :work)
 
   defp read("recall", peer, domain, params), do: {:ok, Linked.answer(peer, domain, params)}
+
+  defp read(kind, _peer, domain, params) when kind in @tickets,
+    do: Bw.Linked.answer(kind, domain, params)
 
   defp read(_kind, peer, _domain, _params),
     do: {:error, "#{Instances.name()} could not read the question of #{peer}."}

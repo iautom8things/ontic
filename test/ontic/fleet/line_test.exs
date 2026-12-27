@@ -10,7 +10,7 @@ defmodule Ontic.Fleet.LineTest do
   import Ontic.RuntimeCase, only: [eventually: 1]
 
   alias Ontic.{FleetStreamAdapter, FleetStub, Instances, Messages, Repo, ToolsHelpers}
-  alias Ontic.Fleet.{AgentRpc, Line, Outbox, Peer}
+  alias Ontic.Fleet.{AgentRpc, Line, Outbox, Peer, Tickets}
   alias Ontic.Tools.Context
 
   @asking %{name: "annex", ssh_target: nil, enabled: false, they_connect: true}
@@ -94,6 +94,31 @@ defmodule Ontic.Fleet.LineTest do
     assert {:error, missing} = ask(:get, "/sessions/" <> Ecto.UUID.generate())
     assert missing =~ "No session has the id"
     assert ask(:get, "/sessions/nope", %{}, open_only: true) == ask(:get, "/sessions/nope")
+  end
+
+  @tag spec: ["ontic.platform.open_line", "ontic.web.shell.req.linked_tickets"]
+  test "the owner reads the tickets of a machine that only connects here" do
+    ToolsHelpers.put_env(Ontic.Bw, impl: Ontic.CompatibilityBwStub)
+    path = Path.join(Ontic.TestTmp.dir!("line-board"), "triage")
+    board = %{path: path, slug: "triage", name: "triage", domain: :work}
+    rows = for n <- 1..60, do: %{"id" => "tk-#{n}", "title" => "Case #{n}", "status" => "open"}
+    Ontic.Bw.Store.put_for_test(board, rows)
+    connect!()
+
+    # This machine cannot open a connection there, so no route is called.
+    Ontic.Fleet.Store.update("annex", &Map.merge(&1, %{enabled: false, they_connect: true}))
+    assert [%{name: "annex", way: :line} = annex] = Tickets.machines()
+
+    assert {:ok, %{rows: rows, total: 60, boards: [%{slug: "annex--triage"}]}} =
+             Tickets.list(annex, :work, %{"limit" => 50})
+
+    assert length(rows) == 50
+    assert {:ok, %{ticket: %{"title" => "Case 7"}}} = Tickets.get(annex, "triage", "tk-7")
+    refute_received {:called, "GET", "/peer/v1/operator/tickets" <> _}
+
+    entry!(%{"may_ask_here" => false})
+    assert Tickets.list(annex, :work, %{}) == {:error, Instances.refusal("annex", :ask)}
+    assert Line.question(:get, "/tickets", %{}) == nil
   end
 
   @tag spec: "ontic.platform.open_line"

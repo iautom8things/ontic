@@ -1,0 +1,214 @@
+defmodule Ontic.Fleet.Tickets do
+  @moduledoc """
+  The boards of the linked machines, for the owner's /tickets here
+  (ontic.web.shell.req.linked_tickets).
+
+  A machine this one is connected to is asked with the operator key, on
+  `OnticWeb.Peer.TicketsController`'s routes. One that only connects to this machine is asked
+  over the event stream it holds open here (`Ontic.Fleet.Line`). `Ontic.Bw.Linked` answers
+  both over there, one domain at a time, and what a domain the link does not serve
+  holds is dropped here too.
+  """
+  alias Ontic.{Bw, Instances}
+  alias Ontic.Fleet.{Line, Peer, Store}
+
+  @paths %{
+    "tickets" => "/peer/v1/operator/tickets",
+    "ticket" => "/peer/v1/operator/tickets/one",
+    "ticket_history" => "/peer/v1/operator/tickets/history"
+  }
+  @wait_ms to_timeout(second: 5)
+
+  @typedoc "A linked machine, the domains its link serves and how it can be asked now."
+  @type machine :: %{name: String.t(), domains: [Bw.Linked.domain()], way: way()}
+  @type way :: :direct | :line | :offline | :outdated
+
+  @typedoc "A board there. Its `slug` names the machine too, so it can stand in an address here."
+  @type board :: %{
+          slug: String.t(),
+          name: String.t(),
+          domain: Bw.Linked.domain(),
+          machine: String.t(),
+          state: String.t()
+        }
+
+  @doc "Every machine the owner linked for at least one domain."
+  @spec machines() :: [machine()]
+  def machines do
+    for peer <- Store.list(),
+        peer.enabled or Instances.connects?(peer),
+        peer.allowed_domains != [],
+        do: %{name: peer.name, domains: peer.allowed_domains, way: way(peer)}
+  end
+
+  defp way(%{enabled: true, status: :online} = peer) do
+    if get_in(peer, [:snapshot, "capabilities", "tickets"]) == true, do: :direct, else: :outdated
+  end
+
+  defp way(peer), do: if(Line.open?(peer.name), do: :line, else: :offline)
+
+  @doc "How a board of `machine` is named in an address here."
+  @spec slug(String.t(), String.t()) :: String.t()
+  def slug(machine, board), do: machine <> "--" <> board
+
+  @doc "The linked machine and the board there that `slug` names, or nil."
+  @spec split(String.t() | nil) :: {String.t(), String.t()} | nil
+  def split(slug) when is_binary(slug) do
+    with [machine, board] when board != "" <- String.split(slug, "--", parts: 2),
+         %{} <- Store.get(machine),
+         do: {machine, board},
+         else: (_local -> nil)
+  end
+
+  def split(_none), do: nil
+
+  @doc """
+  A page of the tickets of `domain` on `machine`: `rows` as `Ontic.Bw.Listing` has them, all
+  `boards` there, `total`, `closed`, `types` and `labels`. `params` are those of
+  `Ontic.Bw.Linked.answer/3`. An error is one sentence.
+  """
+  @spec list(machine(), Bw.Linked.domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  def list(machine, domain, params) do
+    params = if params["board"], do: params, else: Map.put(params, "held", Bw.Linked.held(domain))
+
+    with {:ok, %{"boards" => boards, "rows" => rows, "total" => total, "closed" => closed} = page}
+         when is_list(boards) and is_list(rows) <- ask(machine, domain, "tickets", params) do
+      boards = for %{} = json <- boards, board = board(machine.name, domain, json), do: board
+      by_slug = Map.new(boards, &{&1.slug, &1})
+
+      rows =
+        for %{"id" => id, "board" => slug} = row when is_binary(id) <- rows,
+            board = by_slug[slug(machine.name, slug)] do
+          {blockers, ticket} = Map.pop(row, "blockers", [])
+          ticket = ticket |> Map.delete("board") |> Map.put_new("labels", [])
+          %{board: board, ticket: ticket, blockers: blockers}
+        end
+
+      {:ok,
+       %{
+         boards: boards,
+         rows: rows,
+         total: total,
+         closed: closed,
+         types: page["types"] || [],
+         labels: page["labels"] || []
+       }}
+    else
+      {:ok, _unreadable} -> {:error, unreadable(machine.name)}
+      {:error, why} -> {:error, why}
+    end
+  end
+
+  @doc """
+  One ticket there with its body: its `board`, `ticket`, open `blockers`, the `titles` of
+  the tickets it names and its GitHub `url`. Nil when no board the link serves holds it.
+  """
+  @spec get(machine(), String.t(), String.t()) :: {:ok, map() | nil} | {:error, String.t()}
+  def get(machine, board, id) do
+    first(machine, "ticket", board, id, fn
+      domain, %{"ticket" => %{} = ticket, "board" => %{} = json} = found ->
+        %{
+          board: board(machine.name, domain, json),
+          ticket: Map.put_new(ticket, "labels", []),
+          blockers: found["blockers"] || [],
+          titles: found["titles"] || %{},
+          url: found["url"]
+        }
+
+      _domain, _none ->
+        nil
+    end)
+  end
+
+  @doc "The last changes of a ticket there."
+  @spec history(machine(), String.t(), String.t()) :: {:ok, [map()] | nil} | {:error, String.t()}
+  def history(machine, board, id),
+    do: first(machine, "ticket_history", board, id, fn _domain, found -> found["history"] end)
+
+  # An address does not say the domain of its board, so each one the link serves is asked.
+  defp first(machine, kind, board, id, read) do
+    Enum.reduce_while(machine.domains, {:ok, nil}, fn domain, none ->
+      case ask(machine, domain, kind, %{"board" => board, "id" => id}) do
+        {:ok, found} -> if it = read.(domain, found), do: {:halt, {:ok, it}}, else: {:cont, none}
+        {:error, why} -> {:halt, {:error, why}}
+      end
+    end)
+  end
+
+  defp board(machine, domain, %{"slug" => slug, "name" => name} = json)
+       when is_binary(slug) and is_binary(name) do
+    if json["domain"] == Atom.to_string(domain) do
+      %{
+        slug: slug(machine, slug),
+        name: "#{name} on #{machine}",
+        domain: domain,
+        machine: machine,
+        state: json["state"]
+      }
+    end
+  end
+
+  defp board(_machine, _domain, _unreadable), do: nil
+
+  defp ask(%{name: name, way: :direct}, domain, kind, params) do
+    with {:ok, req} <- Peer.rpc(name) do
+      req
+      |> Req.get(
+        url: @paths[kind],
+        params: Map.put(params, "domain", domain),
+        redirect: false,
+        receive_timeout: @wait_ms
+      )
+      |> answer()
+    end
+    |> worded(name)
+  end
+
+  defp ask(%{name: name, way: :line}, domain, kind, params) do
+    case Line.ask(name, domain, {kind, params}, @wait_ms) do
+      {:ok, 200, body} -> {:ok, body}
+      {:ok, _status, %{"error" => why}} when is_binary(why) -> {:error, why}
+      {:ok, _status, _body} -> {:error, :unreadable}
+      {:error, why} -> {:error, why}
+    end
+    |> worded(name)
+  end
+
+  defp ask(%{name: name, way: way}, _domain, _kind, _params), do: {:error, words(name, way)}
+
+  defp answer({:ok, %Req.Response{status: status, body: body}}) do
+    case {status, decode(body)} do
+      {200, %{} = body} -> {:ok, body}
+      {_refused, %{"error" => why}} when is_binary(why) -> {:error, why}
+      {404, _no_route} -> {:error, :outdated}
+      _other -> {:error, :unreadable}
+    end
+  end
+
+  defp answer({:error, %{reason: :timeout}}), do: {:error, :late}
+  defp answer({:error, _dropped}), do: {:error, :offline}
+
+  defp decode(%{} = body), do: body
+
+  defp decode(body) do
+    case Jason.decode(body) do
+      {:ok, json} -> json
+      {:error, _why} -> nil
+    end
+  end
+
+  defp worded({:error, why}, name) when is_atom(why), do: {:error, words(name, why)}
+  defp worded(answer, _name), do: answer
+
+  @doc "Why the boards of the machine `name` are not shown."
+  @spec words(String.t(), atom()) :: String.t()
+  def words(name, :offline), do: "#{name} is offline, so its tickets do not show."
+
+  def words(name, :outdated),
+    do: "#{name} runs an older Ontic, which cannot show its tickets here. Update it there."
+
+  def words(name, :late), do: "#{name} did not answer in time, so its tickets do not show."
+  def words(name, _unreadable), do: unreadable(name)
+
+  defp unreadable(name), do: "#{name} answered in a way Ontic could not read."
+end
