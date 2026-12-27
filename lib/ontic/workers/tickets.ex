@@ -283,7 +283,11 @@ defmodule Ontic.Workers.Tickets do
           "Add the board on the home page, then start the worker again.",
       else:
         "#{ref} is on the board #{board}, which is not on the board list. " <>
-          "An Add this board item waits for #{Ontic.Identity.display_name()}; once they add it, start the worker again."
+          if(Bw.add_board_item(board),
+            do:
+              "An Add this board item waits for #{Ontic.Identity.display_name()}; once they add it, start the worker again.",
+            else: "#{Ontic.Identity.display_name()} skipped adding it."
+          )
   end
 
   defp unlisted(actor, ref, boards) do
@@ -293,7 +297,11 @@ defmodule Ontic.Workers.Tickets do
           "On the home page, add the right board, then start the worker again.",
       else:
         "#{ref} is on one of the boards #{Enum.join(boards, ", ")}, none of them on the board list. " <>
-          "An Add this board item for each waits for #{Ontic.Identity.display_name()}; once they add the right one, start the worker again."
+          if(Enum.any?(boards, &Bw.add_board_item/1),
+            do:
+              "An Add this board item waits for #{Ontic.Identity.display_name()}; once they add the right one, start the worker again.",
+            else: "#{Ontic.Identity.display_name()} skipped adding them."
+          )
   end
 
   defp owner?(:owner), do: true

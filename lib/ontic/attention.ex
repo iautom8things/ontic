@@ -1642,15 +1642,22 @@ defmodule Ontic.Attention do
     end
   end
 
+  # A routine whose newest run failed, unless they dismissed that run.
   defp failed_routine_pairs do
     newest = Repo.newest(Ontic.Schedules.Run, [:schedule_id], desc: :started_at)
 
     Repo.all(
       from s in Ontic.Schedules.Schedule,
         join: r in Ontic.Schedules.Run,
+        as: :run,
         on: r.schedule_id == s.id,
         where: r.id in subquery(newest),
         where: s.enabled and is_nil(s.deleted_at) and r.status == :failed,
+        where:
+          not exists(
+            from k in QuotaAck,
+              where: k.key == fragment("'routine/' || ?", type(parent_as(:run).id, :string))
+          ),
         order_by: [asc: s.inserted_at],
         select: {s, r}
     )
@@ -1948,6 +1955,9 @@ defmodule Ontic.Attention do
 
   def ack(%Row{kind: :update_failed, data: %{update: %{last: last}}}, opts),
     do: handled(Updates.key(last), "Dismissed a failed update on home", opts)
+
+  def ack(%Row{kind: :failed_routine, data: %{run: run}}, opts),
+    do: handled(QuotaAck.routine_key(run.id), "Dismissed a failed routine on home", opts)
 
   def ack(%Row{}, _opts), do: {:error, :not_settleable}
 
@@ -3013,9 +3023,9 @@ defmodule Ontic.Attention do
   def settle(item_id, opts \\ []), do: Pending.settle(actor(opts), item_id, "Read on home.")
 
   @doc """
-  Skip on a handover step or a run to grade: puts its item away and does
-  nothing else, so a source list it asks about is neither approved nor denied.
-  Its project's Handover tab still takes the step. Takes `actor:`, the owner
+  Skip on a proposal, a handover step or a run to grade: puts its item away and
+  does nothing else, so what it proposes, a source list too, is neither approved
+  nor denied. A project's Handover tab still takes its step. Takes `actor:`, the owner
   by default.
   """
   @spec skip(String.t(), keyword()) :: {:ok, Item.t()} | {:error, term()}

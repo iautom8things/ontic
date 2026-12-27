@@ -923,6 +923,13 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp failing_sheet(_source, _state), do: nil
 
+  @doc "What the object of a local row draws beside the row, read now."
+  @spec detail(Row.t()) :: map()
+  def detail(%Row{kind: :quota, data: %{session: session, agent: agent}}),
+    do: %{retry: retry_list(agent, session)}
+
+  def detail(%Row{id: id, kind: kind} = row), do: kind |> detail_rows([row]) |> Map.get(id, %{})
+
   defp retry_list(agent, session) do
     case Thread.load(agent.slug) do
       %Thread{} = thread -> Thread.retry(thread, session)
@@ -1910,7 +1917,8 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp act("att_settle", %Row{kind: :handover, data: %{item: item}}, _params, socket) do
+  defp act("att_settle", %Row{kind: kind, data: %{item: item}}, _params, socket)
+       when kind in [:handover, :proposal] do
     case Attention.skip(item.id) do
       {:ok, skipped} ->
         socket
@@ -2045,6 +2053,13 @@ defmodule OnticWeb.ThreadLive.Home do
   defp act("att_retry", %Row{kind: :failed_routine, data: %{schedule: s}}, _params, socket) do
     _ = Ontic.Schedules.run_now(s)
     socket |> settled() |> put_flash(:info, "Running #{s.name} now.")
+  end
+
+  defp act("att_deny", %Row{kind: :failed_routine} = row, _params, socket) do
+    case Attention.ack(row) do
+      {:ok, _ack} -> socket |> settled() |> put_flash(:info, "Dismissed.")
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
   end
 
   # The row holds no script, so a run starts from the routine as it reads now.
@@ -2352,7 +2367,8 @@ defmodule OnticWeb.ThreadLive.Home do
   # pick and runs the turn again there, as the thread page's Retry does
   # (Thread.retry_on/3), so a profile that is off or unknown is refused and
   # nothing starts (ontic.domains.req.retry_list).
-  defp retry(%Row{data: %{session: session, agent: agent}}, pair) do
+  @doc false
+  def retry(%Row{data: %{session: session, agent: agent}}, pair) do
     with {harness, profile} <- parse_pair(pair) || {:error, :unknown_pair},
          {:ok, _id} <- Thread.retry_on(agent, session.thread_id, {harness, profile}) do
       {:ok, Thread.pair_label(harness, profile)}

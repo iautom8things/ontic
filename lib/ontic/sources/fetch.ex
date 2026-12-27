@@ -479,8 +479,14 @@ defmodule Ontic.Sources.Fetch do
       {:ok, Enum.sort_by(items, &sort_at(&1.at))}
     else
       {:error, {:unlisted_board, board}} ->
-        {:error,
-         "#{board} is not on the board list. #{Ontic.Identity.display_name()} adds it with Add this board on home; then read it again."}
+        name = Ontic.Identity.display_name()
+
+        next =
+          if Bw.add_board_item(board),
+            do: "#{name} adds it with Add this board on home; then read it again.",
+            else: "#{name} skipped adding it."
+
+        {:error, "#{board} is not on the board list. #{next}"}
 
       {:error, why} when is_binary(why) ->
         {:error, why}

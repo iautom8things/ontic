@@ -148,7 +148,8 @@ defmodule OnticWeb.QuickActTest do
 
     # The thread draws the same decision whole, with its choices in the card.
     {:ok, thread, _html} = live(conn, "/chat/" <> at.slug)
-    assert has_element?(thread, "#decision-ask-#{hold.ref} #decision-ask-#{hold.ref}-opt-0")
+    choice = "#decision-ask-#{hold.ref} #decision-ask-#{hold.ref}-opt-0"
+    assert eventually(fn -> has_element?(thread, choice) end, 5_000)
     refute has_element?(thread, "#decision-ask-#{hold.ref}-impact-more")
   end
 

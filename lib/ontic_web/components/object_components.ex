@@ -2794,6 +2794,14 @@ defmodule OnticWeb.ObjectComponents do
   attr :decision, :any, default: nil
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its head"
 
+  attr :events_to, :any,
+    default: nil,
+    doc: "the component a proposal's, a failed routine's or a quota turn's taps go to"
+
+  attr :within, :string,
+    default: "",
+    doc: "what those three objects' ids start with where the page may draw them too"
+
   def home_object(%{row: %Row{source: :peer}} = assigns) do
     ~H"""
     <.remote_object
@@ -3050,7 +3058,7 @@ defmodule OnticWeb.ObjectComponents do
 
     assigns =
       assign(assigns,
-        id: "object-" <> assigns.row.id,
+        id: assigns.within <> "object-" <> assigns.row.id,
         item: item,
         requested_domain:
           Enum.find([:work, :personal], &(to_string(&1) == item.refs["requested_domain"])),
@@ -3086,6 +3094,7 @@ defmodule OnticWeb.ObjectComponents do
         type="button"
         intent={:reversible}
         phx-click="att_proposal"
+        phx-target={@events_to}
         phx-value-row={@row.id}
         phx-value-domain="work"
         disabled={@down}
@@ -3098,6 +3107,7 @@ defmodule OnticWeb.ObjectComponents do
         type="button"
         intent={:reversible}
         phx-click="att_proposal"
+        phx-target={@events_to}
         phx-value-row={@row.id}
         phx-value-domain="personal"
         disabled={@down}
@@ -3110,17 +3120,18 @@ defmodule OnticWeb.ObjectComponents do
         type="button"
         intent={:reversible}
         phx-click="att_proposal"
+        phx-target={@events_to}
         phx-value-row={@row.id}
         disabled={@down}
       >
         {proposal_button(@item.refs)}
       </:actions>
       <:actions
-        :if={@item.refs["scribe_proposal"]}
         id={@id <> "-skip"}
         type="button"
         intent={:tertiary}
         phx-click="att_settle"
+        phx-target={@events_to}
         phx-value-row={@row.id}
         disabled={@down}
       >
@@ -3310,7 +3321,7 @@ defmodule OnticWeb.ObjectComponents do
         Open thread
       </:actions>
       <:actions
-        :if={@item.refs["about"] == "undelivered" and is_binary(@item.refs["session_id"])}
+        :if={@item.refs["about"] in ["undelivered", "swarm"] and is_binary(@item.refs["session_id"])}
         id={@id <> "-open"}
         intent={:tertiary}
         navigate={~p"/sessions/#{@item.refs["session_id"]}"}
@@ -3485,7 +3496,7 @@ defmodule OnticWeb.ObjectComponents do
 
     assigns =
       assign(assigns,
-        id: "object-" <> assigns.row.id,
+        id: assigns.within <> "object-" <> assigns.row.id,
         session: session,
         retry: assigns.detail[:retry]
       )
@@ -3517,12 +3528,25 @@ defmodule OnticWeb.ObjectComponents do
         type="button"
         intent={if idx == 0, do: :secondary, else: :tertiary}
         phx-click="att_retry"
+        phx-target={@events_to}
         phx-value-row={@row.id}
         phx-value-pair={"#{p.harness}:#{p.profile}"}
         disabled={@down}
       >
         <.icon name="hero-arrow-path-mini" class="size-4" /> Retry on {p.label}
         <.badge :if={p.headroom} tone={:quiet}>{round(p.headroom)}% left</.badge>
+      </:actions>
+      <:actions
+        id={@id <> "-mark"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_ack"
+        phx-target={@events_to}
+        phx-value-row={@row.id}
+        phx-value-how="mark"
+        disabled={@down}
+      >
+        Mark handled
       </:actions>
     </.object_card>
     """
@@ -3822,7 +3846,14 @@ defmodule OnticWeb.ObjectComponents do
     data = assigns.row.data
     s = data[:schedule]
     run = data[:run]
-    assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, s: s, run: run)
+
+    assigns =
+      assign(assigns,
+        id: assigns.within <> "object-" <> assigns.row.id,
+        data: data,
+        s: s,
+        run: run
+      )
 
     ~H"""
     <.object_card id={@id} raised data-kind={@row.kind}>
@@ -3860,10 +3891,22 @@ defmodule OnticWeb.ObjectComponents do
         type="button"
         intent={:secondary}
         phx-click="att_retry"
+        phx-target={@events_to}
         phx-value-row={@row.id}
         disabled={@down}
       >
         Run now
+      </:actions>
+      <:actions
+        id={@id <> "-dismiss"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_deny"
+        phx-target={@events_to}
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Dismiss
       </:actions>
       <:actions id={@id <> "-schedules"} intent={:tertiary} navigate="/schedules">
         Open schedules

@@ -10,7 +10,9 @@ defmodule OnticWeb.QuickAct do
   page's layout holds, #shell-quick-act. It reads the pending holds those
   rows count (`Ontic.Agents.Presence.pending_holds/1`), or another
   machine's from its snapshot, and draws one at a time with the thread's own
-  objects (`OnticWeb.ObjectComponents`), oldest first. An answer brings the
+  objects (`OnticWeb.ObjectComponents`), oldest first. Home's count also brings
+  the proposals, failed routines and quota-ended turns that wait, as Home draws
+  them. An answer brings the
   next, and the last one closes the dialog. The Shell hook refreshes it when
   what waits changes (`refresh/0`). A decision's choices stand under the card
   it scrolls, so they are in sight however long it is.
@@ -21,9 +23,10 @@ defmodule OnticWeb.QuickAct do
   """
   use OnticWeb, :live_component
 
-  import OnticWeb.ObjectComponents, only: [object: 1, pinned_choices: 1, remote_object: 1]
+  import OnticWeb.ObjectComponents,
+    only: [home_object: 1, object: 1, pinned_choices: 1, remote_object: 1]
 
-  alias Ontic.{Agents, Attention, Holds, Threads, Workers}
+  alias Ontic.{Agents, Attention, Holds, Schedules, Threads, Workers}
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote
@@ -40,7 +43,20 @@ defmodule OnticWeb.QuickAct do
   @peer_kinds ~w(ask tool_hold cross_domain field_change draft question decision_ask
                  routine_proposal other)a
 
-  @closed %{rows: nil, items: [], more: 0, at: nil, names: %{}, note: "", sent: %{}, done: []}
+  # This machine's rows with no hold that Home's count offers too.
+  @home_kinds ~w(proposal failed_routine quota)a
+
+  @closed %{
+    rows: nil,
+    items: [],
+    more: 0,
+    at: nil,
+    names: %{},
+    note: "",
+    sent: %{},
+    done: [],
+    details: %{}
+  }
 
   @doc "Reads what waits again, on a page whose dialog is open."
   @spec refresh() :: :ok
@@ -239,14 +255,14 @@ defmodule OnticWeb.QuickAct do
     {items, more} = load(rows)
     at = (Enum.find(items, &(&1.id == params["at"])) || List.first(items))[:id]
     open = %{@closed | rows: rows, items: items, more: more, at: at}
-    {:noreply, socket |> assign(open) |> assign(:from, from)}
+    {:noreply, socket |> assign(open) |> assign(:from, from) |> read_detail()}
   end
 
   def handle_event("close", _params, socket), do: {:noreply, close(socket)}
 
   def handle_event("turn", %{"to" => id}, socket) do
     if Enum.any?(socket.assigns.items, &(&1.id == id)),
-      do: {:noreply, assign(socket, at: id, note: "")},
+      do: {:noreply, socket |> assign(at: id, note: "") |> read_detail()},
       else: {:noreply, socket}
   end
 
@@ -268,6 +284,9 @@ defmodule OnticWeb.QuickAct do
         {:noreply, said(socket, :info, "This changed before your tap. Nothing was sent.")}
     end
   end
+
+  defp offered?(event, params, %{home: %Row{id: id, kind: kind}}),
+    do: params["row"] == id and event in home_events(kind)
 
   defp offered?("note", _params, %{row: %Row{kind: kind}}), do: kind == :decision_ask
 
@@ -315,12 +334,56 @@ defmodule OnticWeb.QuickAct do
     Enum.any?(options, &(&1.label == params["choice"]))
   end
 
+  defp home_events(:proposal), do: ~w(att_proposal att_settle)
+  defp home_events(:failed_routine), do: ~w(att_retry att_deny)
+  defp home_events(:quota), do: ~w(att_retry att_ack)
+
   defp actions(:decision_ask), do: ~w(deny_hold)
   defp actions(:routine_proposal), do: ~w(approve_hold deny_hold)
   defp actions(:question), do: ~w(answer_question dismiss_question)
   defp actions(:ask), do: ~w(allow_once allow_session raise_limit deny)
   defp actions(:tool), do: ~w(approve deny)
   defp actions(_kind), do: []
+
+  # A Scribe proposal reads its source again first, so no approval holds the page.
+  defp act("att_proposal", params, %{home: %Row{id: id, data: %{item: item}}}, socket) do
+    domain = if params["domain"] == "work", do: :work, else: :personal
+
+    if socket.assigns.sent[id] == :sending do
+      socket
+    else
+      done = if item.refs["board"], do: "Board added.", else: "Approved."
+
+      socket
+      |> put_sent(id, :sending)
+      |> start_async({:proposal, id, done}, fn -> Attention.approve_proposal(item.id, domain) end)
+    end
+  end
+
+  defp act("att_settle", _params, %{home: %Row{data: %{item: item}}}, socket),
+    do: signed_off(socket, Attention.skip(item.id), "Skipped.")
+
+  defp act("att_deny", _params, %{home: row}, socket),
+    do: signed_off(socket, Attention.ack(row), "Dismissed.")
+
+  defp act("att_ack", _params, %{home: row}, socket),
+    do: signed_off(socket, Attention.ack(row), "Marked handled.")
+
+  defp act("att_retry", _params, %{home: %Row{kind: :failed_routine} = row} = item, socket) do
+    schedule = row.data.schedule
+
+    case Schedules.run_now(schedule) do
+      {:ok, _job} -> peer_done(socket, item.id, "Running #{schedule.name} now.")
+      {:error, reason} -> said(socket, :error, Home.message(reason))
+    end
+  end
+
+  defp act("att_retry", params, %{home: row}, socket) do
+    case Home.retry(row, params["pair"]) do
+      {:ok, label} -> signed_off(socket, {:ok, row}, "Running it again on #{label}.")
+      error -> signed_off(socket, error, nil)
+    end
+  end
 
   defp act("att_name", %{"row" => id} = params, _item, socket),
     do: update(socket, :names, &Map.put(&1, id, params["name"] || ""))
@@ -408,6 +471,21 @@ defmodule OnticWeb.QuickAct do
   defp shown_card(_entry), do: %{}
 
   @impl Phoenix.LiveComponent
+  def handle_async({:detail, id}, {:ok, detail}, socket),
+    do: {:noreply, update(socket, :details, &Map.put(&1, id, detail))}
+
+  def handle_async({:detail, id}, {:exit, _reason}, socket),
+    do: {:noreply, update(socket, :details, &Map.put(&1, id, %{retry: %{allowed: []}}))}
+
+  def handle_async({:proposal, id, done}, result, socket) do
+    socket = update(socket, :sent, &Map.delete(&1, id))
+
+    case result do
+      {:ok, approved} -> {:noreply, signed_off(socket, approved, done)}
+      {:exit, _reason} -> {:noreply, said(socket, :error, "That did not finish. Try again.")}
+    end
+  end
+
   def handle_async({:peer, id, name, decision}, result, socket) do
     socket = update(socket, :sent, &Map.delete(&1, id))
 
@@ -495,7 +573,8 @@ defmodule OnticWeb.QuickAct do
     end
   end
 
-  # The machine's next snapshot drops the row; until then it is done here.
+  # The machine's next snapshot, or the routine's run, drops the row; until then
+  # it is done here.
   defp peer_done(socket, id, text),
     do: socket |> update(:done, &[id | &1]) |> said(:info, text)
 
@@ -519,6 +598,21 @@ defmodule OnticWeb.QuickAct do
       next[:id] == at -> assign(socket, items: items, more: more)
       true -> assign(socket, items: items, more: more, at: next.id, note: "")
     end
+    |> read_detail()
+  end
+
+  # What the item in view draws beside its row, once, off the page's process: which
+  # profiles have headroom takes a while.
+  defp read_detail(%{assigns: %{items: items, at: at, details: details}} = socket) do
+    case Enum.find(items, &(&1.id == at)) do
+      %{home: row} when not is_map_key(details, at) ->
+        socket
+        |> assign(:details, Map.put(details, at, %{}))
+        |> start_async({:detail, at}, fn -> Home.detail(row) end)
+
+      _other ->
+        socket
+    end
   end
 
   ## What waits
@@ -534,10 +628,11 @@ defmodule OnticWeb.QuickAct do
 
     peer =
       for %Row{kind: kind, data: data} = row <- peer,
-          kind in @peer_kinds,
+          kind in @peer_kinds or (kind in @home_kinds and Remote.offered(row) != []),
           do: peer_item(row, data.thread[:path] || Remote.thread_path(data.instance))
 
-    items = hold_items(holds) ++ peer
+    home = for %Row{kind: kind} = row <- local, kind in @home_kinds, do: home_item(row)
+    items = hold_items(holds) ++ home ++ peer
     {items, max(state.count - length(items), 0)}
   end
 
@@ -658,6 +753,9 @@ defmodule OnticWeb.QuickAct do
     end
   end
 
+  defp home_item(%Row{id: id, who: who} = row),
+    do: %{id: id, home: row, name: who[:name] || "Ontic", mark: who[:pick], path: "/"}
+
   defp peer_item(%Row{} = row, path) do
     name = row.data.thread[:name] || row.who[:name] || row.data.instance
     row = put_in(row.data.thread, nil)
@@ -773,6 +871,15 @@ defmodule OnticWeb.QuickAct do
             entry={Map.merge(@item.entry, %{name: @names[draft_row(@item.entry)], pinned: @pinned?})}
             events_to={@myself}
           />
+          <.home_object
+            :if={@item[:home]}
+            row={@item.home}
+            within="act-"
+            detail={@details[@item.id] || %{}}
+            down={@sent[@item.id] == :sending}
+            now={nil}
+            events_to={@myself}
+          />
           <.remote_object
             :if={@item[:row]}
             row={@item.row}
@@ -840,7 +947,7 @@ defmodule OnticWeb.QuickAct do
           class="flex shrink-0 items-center justify-between gap-3 px-4 pt-3 pb-safe-sheet desk:pb-3"
         >
           <.more id={@id} item={@item} more={@more} home?={@home?} />
-          <.open_link id={@id} path={@path} home?={!@item and @home?} />
+          <.open_link id={@id} path={@path} home?={@home? and (!@item or @item[:home] != nil)} />
         </footer>
       </.sheet>
     </div>
@@ -877,6 +984,7 @@ defmodule OnticWeb.QuickAct do
   end
 
   defp decision?(%{entry: %{hold: %{kind: kind}}}), do: kind == :decision_ask
+  defp decision?(%{home: _row}), do: false
   defp decision?(%{row: row}), do: row.kind == :decision_ask and "decide" in Remote.offered(row)
   defp decision?(_none), do: false
 

@@ -521,6 +521,119 @@ defmodule OnticWeb.HomeTest do
              Ontic.Bw.list(caller.actor, path, %{scope: caller.scope})
   end
 
+  @tag spec: "ontic.attention.proposal_object"
+  @tag spec: "ontic.tools.bw_configured_boards"
+  test "Skip puts a proposed board away, and only another agent asks for it again",
+       %{conn: conn, s: s} do
+    path = Ontic.TestTmp.board!(board())
+    fake_bw!(%{path => []}, listed: [])
+    mcpd!(fn -> [] end)
+    caller = ctx(session!(s.pm, %{}))
+    list = &Ontic.Bw.list(&1.actor, path, %{scope: &1.scope})
+    asked = fn -> Attention.state().rows |> Enum.filter(&(&1.kind == :proposal)) |> length() end
+
+    assert {:error, {:unlisted_board, ^path}} = list.(caller)
+    view = home(conn)
+    object = "#object-" <> row(:proposal).id
+    view |> element(object <> "-skip") |> render_click()
+    refute has_element?(view, object)
+    assert has_element?(view, "#att-toast-text", "Skipped.")
+    refute Ontic.Bw.listed?(path)
+
+    # The same agent reads it again: refused as before, and no new card.
+    assert {:error, {:unlisted_board, ^path}} = list.(caller)
+    assert asked.() == 0
+
+    # Undo brings the one card back, and a later Skip still holds.
+    view |> element("#att-toast-undo") |> render_click()
+    assert asked.() == 1
+    view |> element(object <> "-skip") |> render_click()
+
+    %{agent: other} = env_pm!()
+    other = ctx(session!(other, %{}))
+    assert {:error, _} = Ontic.Bw.list(other.actor, path, %{scope: :all})
+    assert asked.() == 1
+  end
+
+  ## Failed routines
+
+  defp failed_run!(schedule, at) do
+    Repo.insert!(%Ontic.Schedules.Run{
+      schedule_id: schedule.id,
+      scheduled_for: at,
+      trigger: :scheduled,
+      status: :failed,
+      message_id: "run-#{System.unique_integer([:positive])}",
+      started_at: at,
+      finished_at: at,
+      error: "Profile rate limited"
+    })
+  end
+
+  defp failed_routine!(agent) do
+    {:ok, schedule} =
+      Ontic.Schedules.create(%{
+        "name" => "Morning sweep",
+        "prompt" => "Check the queue",
+        "agent_id" => agent.id,
+        "cron" => "0 9 * * *"
+      })
+
+    failed_run!(schedule, DateTime.utc_now())
+    schedule
+  end
+
+  @tag spec: "ontic.attention.failed_routine_dismiss"
+  test "Dismiss clears a failed routine until its next run fails", %{conn: conn, s: s} do
+    mcpd!(fn -> [] end)
+    schedule = failed_routine!(s.pm)
+    view = home(conn)
+    row = row(:failed_routine)
+    open_row(view, row.id)
+    view |> element("#object-#{row.id}-dismiss") |> render_click()
+
+    refute has_element?(view, "#waiting-row-" <> row.id)
+    assert has_element?(view, "#home-lamp", "All clear")
+    assert row(:failed_routine) == nil
+
+    failed_run!(schedule, DateTime.add(DateTime.utc_now(), 60))
+    assert row(:failed_routine)
+  end
+
+  @tag spec: "ontic.web.shell.req.quick_act"
+  test "the dialog behind Home's count clears a failed routine, a proposal and a quota turn",
+       %{conn: conn, s: s} do
+    mcpd!(fn -> [] end)
+    failed_routine!(s.pm)
+
+    {:ok, _} =
+      Ontology.propose_kind(ctx(session!(s.pm, %{})).actor, %{
+        key: "customer_org",
+        label: "Customer org",
+        family: :people
+      })
+
+    %{agent: env} = env_pm!()
+
+    session!(env, %{status: :ended, end_reason: :quota, ended_at: DateTime.utc_now()})
+
+    buttons = %{failed_routine: "dismiss", proposal: "skip", quota: "mark"}
+    ids = Map.new(buttons, fn {kind, button} -> {row(kind).id, button} end)
+    {:ok, view, _html} = live(conn, ~p"/settings")
+    view |> element("#act-nav-home") |> render_click()
+    assert has_element?(view, "#shell-quick-act-place", "1 of 3")
+
+    for _ <- 1..3 do
+      render_async(view)
+      {id, button} = Enum.find(ids, fn {id, _} -> has_element?(view, "#act-object-" <> id) end)
+      view |> element("#act-object-#{id}-#{button}") |> render_click()
+      refute has_element?(view, "#act-object-" <> id)
+    end
+
+    refute has_element?(view, "#shell-quick-act-sheet")
+    assert Attention.state().count == 0
+  end
+
   @tag spec: "ontic.attention.bw_collapsed_actions"
   @tag spec: "ontic.attention.scn.bw_collapsed"
   @tag spec: "ontic.attention.scn.mark_handled_bw"
@@ -1435,6 +1548,22 @@ defmodule OnticWeb.HomeTest do
   end
 
   ## Retry
+
+  @tag spec: "ontic.attention.quota_retry"
+  test "Mark handled clears a quota turn, with or without a profile to retry on", %{conn: conn} do
+    %{agent: env} = env_pm!()
+
+    ended =
+      session!(env, %{status: :ended, end_reason: :quota, ended_at: DateTime.utc_now()})
+
+    mcpd!(fn -> [] end)
+    view = home(conn)
+    id = "quota-" <> ended.id
+    open_row(view, id)
+    view |> element("#object-#{id}-mark") |> render_click()
+    refute has_element?(view, "#waiting-row-" <> id)
+    assert row(:quota) == nil
+  end
 
   @tag spec: "ontic.attention.quota_retry"
   @tag spec: "ontic.attention.scn.retry_with_handoff"
