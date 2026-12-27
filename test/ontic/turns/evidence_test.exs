@@ -97,6 +97,54 @@ defmodule Ontic.Turns.EvidenceTest do
   end
 
   @tag spec: "ontic.ontology.req.turn_truth"
+  test "a claim that only lost its place is not called withdrawn", %{seeded: s, fact: fact} do
+    session = %{project_id: s.triage.id, harness: :claude, profile: "work"}
+    prompt = %{text: "continue", context: nil}
+    {first, delivery} = Ontic.Context.TruthSet.prompt(session, prompt, nil)
+    assert first.context =~ fact.ref
+
+    for n <- 1..60 do
+      {:ok, node} =
+        Ontology.create_node(:owner, %{
+          kind: :decision,
+          name: "Newer #{n}",
+          project_id: s.triage.id
+        })
+
+      {:ok, _} =
+        Ontology.assert(:owner, %{
+          subject_id: node.id,
+          predicate: "status",
+          value: String.duplicate("newer ", 80),
+          valid_from: DateTime.add(DateTime.utc_now(), n),
+          project_id: s.triage.id
+        })
+    end
+
+    {full, delivery} = Ontic.Context.TruthSet.prompt(session, prompt, delivery.snapshot)
+    assert full.context =~ "left out to fit"
+    refute full.context =~ fact.ref
+    refute full.context =~ "Withdrawn"
+    assert fact.ref in Enum.map(delivery.retained, & &1.ref)
+
+    {quiet, delivery} = Ontic.Context.TruthSet.prompt(session, prompt, delivery.snapshot)
+    assert quiet.context == nil
+
+    # Still out of the brief, a change to it is sent.
+    {:ok, _} = Ontology.confirm(:owner, fact.id)
+    {changed, delivery} = Ontic.Context.TruthSet.prompt(session, prompt, delivery.snapshot)
+    assert changed.context =~ "## Changed since you read them\n- Backup cadence: status Weekly"
+    refute changed.context =~ "Withdrawn"
+
+    {:ok, _} = Ontology.retract(:owner, fact.id)
+    {gone, delivery} = Ontic.Context.TruthSet.prompt(session, prompt, delivery.snapshot)
+    assert gone.context =~ "Withdrawn. Stop using these claims: #{fact.ref}"
+
+    assert {%{context: nil}, _} =
+             Ontic.Context.TruthSet.prompt(session, prompt, delivery.snapshot)
+  end
+
+  @tag spec: "ontic.ontology.req.turn_truth"
   test "a work turn credits neither personal facts nor a real ref supplied only by the user", %{
     seeded: s,
     log: log,

@@ -163,7 +163,9 @@ decisions:
     credit separately from this turn's brief and tool reads. A pending handshake earns no credit until the
     harness receives the prompt write. A switch across Claude, Codex and Antigravity
     preserves each unchanged claim digest even with no readable transcript.
-    A resume sees corrections. Ontic records structured tool deliveries
+    A resume sees corrections. A claim is called withdrawn only when it was retired
+    or replaced, or the session may no longer read it. One that only lost its place in the brief, to newer
+    claims or by its age, is not mentioned while it stays the same, and is sent again when it changes. Ontic records structured tool deliveries
     separately, including both hops of a neighbor lookup, and credits only
     delivered refs the answer cites. The thread
     counts distinct refs per delivery channel, separating retained facts
