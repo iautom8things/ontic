@@ -68,9 +68,12 @@ defmodule Ontic.Turns.Evidence do
 
   def receipts(keys, focus, scope) do
     filter =
-      Enum.reduce(keys, dynamic(false), fn {id, seq}, acc ->
-        dynamic([delivery: e], ^acc or (e.session_id == ^id and e.turn_seq == ^seq))
+      keys
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.map(fn {id, seqs} ->
+        dynamic([delivery: e], e.session_id == ^id and e.turn_seq in ^seqs)
       end)
+      |> any_of()
 
     from([fact: f] in Visible.facts_query(),
       join: e in __MODULE__,
@@ -86,14 +89,26 @@ defmodule Ontic.Turns.Evidence do
     )
     |> scoped_facts(focus)
     |> authorized(scope)
-    |> Ontic.Ontology.with_needs_review()
     |> Repo.all()
-    |> Enum.map(fn row ->
-      {row.e, row.cited, %{row.fact | needs_review: row.needs_review}, row.visible}
-    end)
+    |> with_needs_review()
     |> Enum.group_by(fn {e, _, _, _} -> {e.session_id, e.turn_seq} end)
     |> Map.new(fn {key, rows} -> {key, summary(rows, scope)} end)
   end
+
+  # Many turns carry the same facts, so each fact is looked up once.
+  defp with_needs_review(rows) do
+    facts =
+      rows
+      |> Enum.uniq_by(& &1.fact.id)
+      |> Enum.map(& &1.fact)
+      |> Ontic.Ontology.attach_needs_review()
+      |> Map.new(&{&1.id, &1})
+
+    for row <- rows, do: {row.e, row.cited, facts[row.fact.id], row.visible}
+  end
+
+  # A leading `false` would make SQLite read the whole table instead of an index.
+  defp any_of(conditions), do: Enum.reduce(conditions, &dynamic(^&2 or ^&1))
 
   @doc "Visible write and premise keys for each originating session, by fact ref or ID."
   def visible_writes(writes, focus, scope \\ :all)
@@ -103,10 +118,11 @@ defmodule Ontic.Turns.Evidence do
     pairs =
       writes
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-      |> Enum.reduce(dynamic(false), fn {id, refs}, acc ->
+      |> Enum.map(fn {id, refs} ->
         ids = for ref <- refs, {:ok, uuid} <- [Ontic.UUID.cast_text(ref)], do: uuid
-        dynamic([fact: f, author: s], ^acc or (s.id == ^id and (f.ref in ^refs or f.id in ^ids)))
+        dynamic([fact: f, author: s], s.id == ^id and (f.ref in ^refs or f.id in ^ids))
       end)
+      |> any_of()
 
     from([fact: f] in Visible.facts_query(),
       join: s in Session,
