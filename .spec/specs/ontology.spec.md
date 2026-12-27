@@ -20,6 +20,7 @@ surface:
   - lib/ontic/jobs/scribe.ex
   - lib/ontic/ontology.ex
   - lib/ontic/memory.ex
+  - lib/ontic/memory/compare.ex
   - lib/ontic/ontology/node.ex
   - lib/ontic/ontology/fact_source.ex
   - lib/ontic/ontology/impact.ex
@@ -514,6 +515,13 @@ decisions:
     day, origin and ref. An answer from a card kept before answers held their
     question is read with it. Facts that were put away, replaced or taken back
     are left out.
+- id: ontic.ontology.req.compare
+  priority: must
+  statement: >-
+    Ontic.Memory.Compare.print/3 takes a project, or none, and a question and
+    prints the start list and the answer an agent gets the old way (by date, and
+    ontology.search) and the new way (in order, and recall), each with its tokens.
+    It reads only, and records nothing as looked up.
 - id: ontic.ontology.req.put_away
   priority: must
   statement: >-
@@ -1503,6 +1511,7 @@ decisions:
     - ontic.ontology.req.retraction_memory
     - ontic.ontology.req.remember
     - ontic.ontology.req.recall
+    - ontic.ontology.req.compare
     - ontic.ontology.req.put_away
     - ontic.ontology.req.put_away_stays_away
     - ontic.ontology.req.end_reason_recorded

@@ -270,10 +270,13 @@ defmodule Ontic.Context do
   @doc false
   def claims(project, domain, now), do: claims(project, domain, now, %{})
 
-  def claims(project, domain, now, prior) do
-    facts = Snapshot.build_facts(project, domain, now, prior)
+  def claims(project, domain, now, prior, opts \\ []) do
+    facts = Snapshot.build_facts(project, domain, now, prior, Snapshot.brief_tokens(), opts)
     {render_facts(facts, now, project), facts.pins}
   end
+
+  defp render_facts(%{start_list: lines} = facts, _now, _project),
+    do: Ontic.Memory.StartList.render(lines, facts.total_count - facts.kept_count)
 
   defp render_facts(facts, now, project) do
     ref_title = if project, do: "## Reference facts", else: "## Standing facts"

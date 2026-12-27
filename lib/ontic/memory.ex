@@ -206,6 +206,15 @@ defmodule Ontic.Memory do
       "(#{line.kind}, #{line.who}, #{DateTime.to_date(line.at)}#{from}) [[#{line.ref}]]"
   end
 
+  @doc "A line for the list an agent starts with: shorter, with `project` where it is not plain."
+  @spec brief(line(), String.t() | nil) :: String.t()
+  def brief(line, project \\ nil) do
+    why = if line.why, do: " Why: #{stop(line.why)}", else: ""
+    about = [project, line.kind != "fact" && line.kind, line.who, DateTime.to_date(line.at)]
+
+    "#{stop(line.sentence)}#{why} (#{about |> Enum.filter(& &1) |> Enum.join(", ")}) [[#{line.ref}]]"
+  end
+
   @doc "decision, rule or trap, else fact."
   @spec type(Fact.t()) :: String.t()
   def type(%Fact{predicate: "agreement"}), do: "decision"
