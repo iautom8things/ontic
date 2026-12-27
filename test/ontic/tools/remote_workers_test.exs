@@ -198,6 +198,96 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert text =~ "Remote worker work-9 on annex is now crashed."
   end
 
+  # A chat that follows work-9 on annex, and what it was told about it.
+  defp follow!(s, log) do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    peers!(["work", "personal"])
+    session = Repo.get!(Ontic.Sessions.Session, id)
+    {:ok, watch} = RemoteNotify.register("annex", "work-9", session, "running")
+    told = fn -> for p <- FakeHarness.prompts(log), p["text"] =~ "work-9", do: p["text"] end
+    {watch, told}
+  end
+
+  defp sweep(peer, now),
+    do: RemoteNotify.reconcile_stale(now, peer_lookup: fn "annex" -> peer end)
+
+  defp offline(now, ago),
+    do: %{
+      status: :offline,
+      failed_at: DateTime.add(now, -ago),
+      last_seen_at: DateTime.add(now, -ago)
+    }
+
+  @tag spec: "ontic.tools.remote_workers"
+  test "an outage counts from its start, is told once, and the finish still comes", %{
+    seeded: s,
+    log: log
+  } do
+    {watch, told} = follow!(s, log)
+    now = DateTime.utc_now()
+
+    listed =
+      &RemoteNotify.on_snapshot("annex", %{"workers" => [%{"ref" => "work-9", "state" => &1}]})
+
+    # It ran for 7 hours without a change.
+    Repo.update_all(Ecto.Query.from(w in RemoteNotify, where: w.id == ^watch.id),
+      set: [inserted_at: DateTime.add(now, -7, :hour), updated_at: DateTime.add(now, -7, :hour)]
+    )
+
+    assert sweep(offline(now, 60), now) == []
+    # Just started here: the machine was last seen long ago, and nothing has tried it yet.
+    fresh = %{status: :offline, failed_at: nil, last_seen_at: DateTime.add(now, -9, :hour)}
+    assert sweep(fresh, now) == []
+    assert told.() == []
+
+    first = offline(now, 6 * 3600)
+    assert sweep(first, now) == [watch.id]
+    assert sweep(first, now) == []
+    assert eventually(fn -> length(told.()) == 1 end)
+    assert hd(told.()) =~ "annex has not answered for hours"
+    assert %{status: :active, last_state: "unreachable"} = Repo.reload!(watch)
+
+    # A shortened list proves too that it is back.
+    RemoteNotify.on_snapshot("annex", %{"workers" => []})
+    assert %{status: :active, last_state: "running"} = Repo.reload!(watch)
+
+    # It comes back, and a second outage is told again.
+    listed.("running")
+    assert %{status: :active, last_state: "running"} = Repo.reload!(watch)
+    later = DateTime.add(now, 9, :hour)
+    assert sweep(offline(later, 7 * 3600), later) == [watch.id]
+    assert eventually(fn -> length(told.()) == 2 end)
+
+    listed.("idle")
+    listed.("idle")
+    assert eventually(fn -> length(told.()) == 3 end)
+    assert List.last(told.()) =~ "Remote worker work-9 on annex is now idle."
+    assert %{status: :notified} = Repo.reload!(watch)
+    assert length(told.()) == 3
+  end
+
+  @tag spec: "ontic.tools.remote_workers"
+  test "a removed link ends the watch and tells the starter, an unreadable list does not", %{
+    seeded: s,
+    log: log
+  } do
+    {watch, told} = follow!(s, log)
+    now = DateTime.utc_now()
+    assert sweep(nil, now) == []
+
+    File.write!(Instances.peers_path(), "[")
+    assert sweep(nil, now) == []
+    assert %{status: :active} = Repo.reload!(watch)
+
+    File.write!(Instances.peers_path(), "[]")
+    assert sweep(nil, now) == [watch.id]
+    assert sweep(nil, now) == []
+    assert eventually(fn -> length(told.()) == 1 end)
+    assert hd(told.()) =~ "The link to annex was removed"
+    assert %{status: :notified} = Repo.reload!(watch)
+  end
+
   @tag spec: "ontic.tools.remote_workers"
   @tag spec: "ontic.domains.req.scoped_reads"
   @tag spec: "ontic.domains.req.remote_agent_scope"

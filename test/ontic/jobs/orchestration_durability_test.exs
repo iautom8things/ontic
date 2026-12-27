@@ -208,6 +208,13 @@ defmodule Ontic.Jobs.OrchestrationDurabilityTest do
 
     assert_enqueued(worker: PeerOutboxDrain, args: %{"instance" => "annex"})
 
+    # This machine cannot push to annex. The row waits for annex to pull it, and
+    # the job does not start itself again.
+    Repo.delete_all(Oban.Job)
+    assert :ok = PeerOutboxDrain.perform(%Oban.Job{args: %{"instance" => "annex"}})
+    refute_enqueued(worker: PeerOutboxDrain)
+    assert %{status: :queued} = Repo.get!(Outbox, expiring.id)
+
     # Age past 24h TTL and run PeerOutboxDrain.
     Repo.update_all(from(o in Outbox, where: o.id == ^expiring.id),
       set: [expires_at: DateTime.add(now, -60, :second)]

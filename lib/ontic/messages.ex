@@ -210,11 +210,14 @@ defmodule Ontic.Messages do
   defp crossed(%Session{} = sender, target, via) do
     from = session_domain(sender)
     into = target_domain(target)
-    if from != into, do: log_cross_domain(sender, target, via, from, into)
+
+    if from != into,
+      do: log_cross_domain(sender, target_names(target, :owner).owner, via, from, into)
+
     :ok
   end
 
-  defp log_cross_domain(%Session{} = sender, target, via, from, into) do
+  defp log_cross_domain(%Session{} = sender, label, via, from, into) do
     :telemetry.execute(
       [:ontic, :autonomy, :cross_domain_allow],
       %{count: 1},
@@ -228,7 +231,6 @@ defmodule Ontic.Messages do
     )
 
     actor = {:agent, sender.agent_id, sender.id, 1}
-    label = target_names(target, :owner).owner
 
     try do
       _ =
@@ -481,7 +483,7 @@ defmodule Ontic.Messages do
         fn ->
           case received(instance, sid, message_id, domain) do
             nil ->
-              receive_new(from, domain, to, text, message_id, message[:project_approved] == true)
+              receive_new(from, domain, to, text, message_id)
 
             answer ->
               {:ok, answer}
@@ -493,9 +495,9 @@ defmodule Ontic.Messages do
     end
   end
 
-  defp receive_new(from, domain, to, text, message_id, approved?) do
+  defp receive_new(from, domain, to, text, message_id) do
     actor = {:remote_agent, from.instance, "agent", from.session_id, domain}
-    caller = %{actor: actor, scope: Bw.scope(actor)}
+    caller = %{actor: actor, scope: Bw.scope(actor), to: to}
 
     with {:ok, requested} <- resolve(to),
          {:ok, answer} <-
@@ -506,7 +508,7 @@ defmodule Ontic.Messages do
              message_id,
              domain,
              caller,
-             &same_domain(domain, &1, approved?)
+             &same_domain(domain, &1)
            ) do
       check_remote_loop(answer.to, from)
 
@@ -598,11 +600,9 @@ defmodule Ontic.Messages do
     {:start, Agents.get(agent_id), row.thread_id}
   end
 
-  defp same_domain(domain, target, approved?) do
-    if personal_project(target) do
-      if domain == :personal and approved?,
-        do: :ok,
-        else: {:cross_domain, :personal, @personal_project}
+  defp same_domain(domain, target) do
+    if personal_project(target) != nil or personal_worker?(target) do
+      if domain == :personal, do: :ok, else: {:cross_domain, :personal, @personal_project}
     else
       case target_domain(target) do
         ^domain -> :ok
@@ -610,6 +610,14 @@ defmodule Ontic.Messages do
       end
     end
   end
+
+  # Its repo or project is personal, whatever login it ran on.
+  defp personal_worker?(%Session{kind: :worker, ticket_ref: ref}) when is_binary(ref) do
+    worker = Workers.get(ref)
+    worker != nil and worker_domain(worker) == :personal
+  end
+
+  defp personal_worker?(_target), do: false
 
   # The row an earlier delivery of this message id wrote, a command's
   # included.
@@ -672,29 +680,57 @@ defmodule Ontic.Messages do
 
   defp remote_to(_to), do: {:error, "to is required."}
 
-  @doc "The other machine took an outbox row: it reached `session_id` there, named `target_name`."
+  @doc """
+  The other machine took an outbox row: it reached `session_id` there, named
+  `target_name`. A row that crossed domains leaves one line in the ledger, and
+  the name of what it reached stays out of a work session's row.
+  """
   @spec remote_delivered(Outbox.t(), String.t() | nil, String.t() | nil) :: :ok
-  def remote_delivered(row, session_id, target_name),
-    do: Outbox.delivered!(row, session_id, target_name)
+  def remote_delivered(row, session_id, target_name) do
+    sender = Repo.get(Session, row.sender_session_id)
+    from = sender && session_domain(sender)
+    into = row.sender_domain
+    name = if from == :work and into == :personal, do: nil, else: target_name
+
+    if Outbox.delivered!(row, session_id, name) and from not in [nil, into],
+      do: log_cross_domain(sender, remote_label(row), row.via, from, into)
+
+    :ok
+  end
+
+  defp remote_label(row), do: "#{row.target_ref} on #{row.target_instance}"
 
   @doc """
   The other machine says an outbox row's recipient sits in `domain`, not
   the row's. When that machine takes no `domain` messages from here
-  (`allowed`), it fails. Else the row goes again under `domain` now (`:again`).
+  (`allowed`), it fails. When the row already came under `domain`, sending it again
+  changes nothing: it fails once and wakes the sender. An older release answers so
+  for a personal project. Else the row goes again under `domain` now (`:again`).
   """
   @spec remote_cross_domain(Outbox.t(), :work | :personal, String.t() | nil, [atom()]) ::
           :again | :failed
   def remote_cross_domain(row, domain, target_name, allowed) do
-    if domain in allowed do
-      Outbox.switch!(row, domain)
-      :again
-    else
-      Outbox.failed!(
-        row,
-        "#{target_name || row.target_ref} on #{row.target_instance} is in the #{domain} domain, which this machine does not share with #{row.target_instance}."
-      )
+    cond do
+      domain not in allowed ->
+        Outbox.failed!(
+          row,
+          "#{target_name || row.target_ref} on #{row.target_instance} is in the #{domain} domain, which this machine does not share with #{row.target_instance}."
+        )
 
-      :failed
+        :failed
+
+      domain == row.sender_domain ->
+        Outbox.failed!(
+          row,
+          "#{row.target_instance} refused it as a #{domain} message too. An older Ontic there takes no message for a personal project. Update #{row.target_instance}, then send it again.",
+          notify: true
+        )
+
+        :failed
+
+      true ->
+        Outbox.switch!(row, domain)
+        :again
     end
   end
 
@@ -994,11 +1030,15 @@ defmodule Ontic.Messages do
 
   defp reachable(_target, _caller), do: :ok
 
-  # Waking an ended worker starts it, so it is cautioned as any start is.
-  defp crossing(caller) do
-    with :ok <- Crossing.check(caller.session, :personal, "That worker is personal"),
+  # Waking an ended worker starts it, so it is cautioned as any start is. A
+  # caller on another machine came with a work key, and to that key a personal
+  # worker is missing, as in `workers.status`. The answer names only what it asked for.
+  defp crossing(%{session: session}) do
+    with :ok <- Crossing.check(session, :personal, "That worker is personal"),
          do: :unknown
   end
+
+  defp crossing(%{to: to}), do: {:error, "#{to} has no worker."}
 
   defp delivery(:started), do: "started a turn"
   defp delivery(:queued), do: "queued"

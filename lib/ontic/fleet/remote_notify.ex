@@ -4,6 +4,10 @@ defmodule Ontic.Fleet.RemoteNotify do
   delivers one durable completion notice back to the local starter session when
   the remote worker goes idle, finishes, merges, stops, or fails.
 
+  A machine that stays silent for 6 hours is told once for that outage, and the
+  watch stays active, so the finish still comes when it is back. A link that is
+  removed ends the watch.
+
   Driven by `Ontic.Fleet.Peer` snapshots (`on_snapshot/2`), so it works even
   against peers that have not yet been upgraded to push worker completion
   callbacks back over the wire.
@@ -24,6 +28,7 @@ defmodule Ontic.Fleet.RemoteNotify do
   @hint_table :ontic_remote_notify_hint
   @ref ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z/
   @terminal_states ~w(idle failed ended_early ended merged stopped dequeued)
+  @unreachable "unreachable"
 
   @doc false
   @spec init() :: :ok
@@ -158,7 +163,13 @@ defmodule Ontic.Fleet.RemoteNotify do
             do: {ref, w}
 
       # The list can be filtered or shortened, so a missing worker proves nothing.
-      for watch <- watches, worker = by_ref[watch.ticket_ref], do: check_watch(watch, worker)
+      # It does prove that the machine is back, so its next outage is told again.
+      for watch <- watches do
+        case by_ref[watch.ticket_ref] do
+          nil -> if watch.last_state == @unreachable, do: keep_state(watch, "running")
+          worker -> check_watch(watch, worker)
+        end
+      end
     end
 
     :ok
@@ -182,7 +193,8 @@ defmodule Ontic.Fleet.RemoteNotify do
   Reconciles active remote worker watches that may have been stranded by missed
   SSE snapshots, workers rolling out of snapshot windows, or long-disconnected
   peers (called by `Ontic.Jobs.ReliabilitySweep`). It asks an online machine
-  about each worker its list lacks.
+  about each worker its list lacks. An outage counts from the moment the
+  machine went silent (`failed_at`), not from the worker's last change.
 
   Pass `peer_lookup: (String.t() -> map() | nil)` (for example
   `&Ontic.Fleet.Store.get/1` from a non-tool caller) so this module never
@@ -239,20 +251,64 @@ defmodule Ontic.Fleet.RemoteNotify do
             select: w.id
         )
 
-      _offline_or_missing ->
-        Enum.reduce(peer_watches, [], fn watch, acc ->
-          age = DateTime.diff(now, watch.updated_at || watch.inserted_at, :second)
+      nil ->
+        if unlinked?(peer) do
+          Enum.each(peer_watches, &notify_once(&1, "unlinked", nil))
+          Enum.map(peer_watches, & &1.id)
+        else
+          []
+        end
 
-          if age >= offline_seconds do
-            notify_once(watch, "unreachable", nil)
-            [watch.id | acc]
-          else
-            acc
-          end
-        end)
-        |> Enum.reverse()
+      offline ->
+        since = silent_since(offline)
+
+        if since != nil and DateTime.diff(now, since, :second) >= offline_seconds,
+          do: for(watch <- peer_watches, tell_unreachable(watch, since), do: watch.id),
+          else: []
     end
   end
+
+  # A peers.json that cannot be read, or a broken entry, is no removed link.
+  defp unlinked?(name) do
+    case Ontic.Instances.read_peers() do
+      {:ok, %{peers: peers, refused: refused}} ->
+        not Enum.any?(peers, &(&1.name == name)) and not List.keymember?(refused, name, 0)
+
+      {:error, _why} ->
+        false
+    end
+  end
+
+  # After a start here `last_seen_at` can be old while nothing has failed yet,
+  # so it counts only for a link that is turned off and never tried.
+  defp silent_since(%{failed_at: %DateTime{} = at}), do: at
+  defp silent_since(%{enabled: false} = peer), do: peer[:last_seen_at]
+  defp silent_since(_peer), do: nil
+
+  # The watch stays active and `last_state` keeps that this outage was told.
+  # The finish has its own message id, so the inbox does not drop it.
+  defp tell_unreachable(watch, since) do
+    now = DateTime.utc_now()
+
+    {count, _} =
+      Repo.update_all(
+        from(w in __MODULE__,
+          where: w.id == ^watch.id and w.status == :active,
+          where: is_nil(w.last_state) or w.last_state != @unreachable
+        ),
+        set: [last_state: @unreachable, updated_at: now]
+      )
+
+    if count == 1 do
+      id = message_id(watch) <> ":silent:#{DateTime.to_unix(since)}"
+      text = notice_text(watch, @unreachable, nil)
+      Notify.deliver_or_enqueue(watch.starter_session_id, text, "workers.notify", id)
+    end
+
+    count == 1
+  end
+
+  defp message_id(watch), do: "remote-worker:#{watch.peer}:#{watch.ticket_ref}:#{watch.id}"
 
   # Asks the machine itself about each worker its list lacks. When it does not
   # answer, nothing is known, and the next sweep asks again.
@@ -292,8 +348,10 @@ defmodule Ontic.Fleet.RemoteNotify do
     (agent && agent.slug) || "agent"
   end
 
-  defp answered(_watch, "waiting" <> _), do: :ok
-  defp answered(_watch, state) when state in ~w(queued starting running), do: :ok
+  defp answered(watch, "waiting" <> _), do: keep_state(watch, "waiting")
+
+  defp answered(watch, state) when state in ~w(queued starting running),
+    do: keep_state(watch, state)
 
   # Only words Ontic knows go into the notice, never the peer's own.
   defp answered(watch, state) when state in ["crashed", "failed to start" | @terminal_states],
@@ -324,15 +382,20 @@ defmodule Ontic.Fleet.RemoteNotify do
       state in @terminal_states ->
         notify_once(watch, state, worker)
 
-      state != watch.last_state ->
-        Repo.update_all(
-          from(w in __MODULE__, where: w.id == ^watch.id and w.status == :active),
-          set: [last_state: state, updated_at: DateTime.utc_now()]
-        )
-
       true ->
-        :ok
+        keep_state(watch, state)
     end
+  end
+
+  defp keep_state(%{last_state: state}, state), do: :ok
+
+  defp keep_state(watch, state) do
+    Repo.update_all(
+      from(w in __MODULE__, where: w.id == ^watch.id and w.status == :active),
+      set: [last_state: state, updated_at: DateTime.utc_now()]
+    )
+
+    :ok
   end
 
   defp normalize_state(_state, "merged"), do: "merged"
@@ -348,8 +411,8 @@ defmodule Ontic.Fleet.RemoteNotify do
          ) do
       {1, _} ->
         text = notice_text(watch, state, worker)
-        msg_id = "remote-worker:#{watch.peer}:#{watch.ticket_ref}:#{watch.id}"
-        Notify.deliver_or_enqueue(watch.starter_session_id, text, "workers.notify", msg_id)
+        id = message_id(watch)
+        Notify.deliver_or_enqueue(watch.starter_session_id, text, "workers.notify", id)
 
       _ ->
         :ok
@@ -358,6 +421,14 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   # The last action is the peer's own text and this notice wakes an agent, so
   # a peer that may not call here gets none of its words in.
+  defp notice_text(watch, "unlinked", _worker),
+    do:
+      "The link to #{watch.peer} was removed, so Ontic no longer follows the remote worker #{watch.ticket_ref} there."
+
+  defp notice_text(watch, @unreachable, _worker),
+    do:
+      "#{watch.peer} has not answered for hours, so Ontic cannot see the remote worker #{watch.ticket_ref} there. You hear how it ends once #{watch.peer} is back."
+
   defp notice_text(watch, state, worker) do
     detail =
       with %{"last_action" => action} when is_binary(action) and action != "" <- worker,
