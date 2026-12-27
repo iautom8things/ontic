@@ -118,6 +118,7 @@ config :ontic, Oban, testing: :manual
 # harness; its tests turn it on and stub the runner with Ontic.TestEnv.put/2
 # (ontic.house.req.jobs).
 config :ontic, Ontic.House, enabled: false, runner: Ontic.House.Forbidden
+config :ontic, Ontic.Evals.Judge, runner: Ontic.House.Forbidden
 
 # Sessions pass each text delta through as it comes; the pace's own tests
 # turn it on per session (ontic.runtime.session.req.paced_text).

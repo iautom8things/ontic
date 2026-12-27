@@ -7,7 +7,7 @@ defmodule Ontic.House.Runner do
   (`Ontic.Runtime.Profiles.fetch/2`) with an agent shell's variables unset
   (`Ontic.Runtime.Profiles.process_env/2`), an empty `state/house` folder
   as its working folder, and erlexec with `kill_group`, stopped after 60
-  seconds.
+  seconds or the pick's own `timeout`.
 
   Claude runs `--print` with its tools, MCP servers, setting files, hooks
   and session file all off, and `--system-prompt` in place of Claude
@@ -23,8 +23,18 @@ defmodule Ontic.House.Runner do
 
   @timeout to_timeout(second: 60)
 
-  @type pick :: %{harness: atom(), model: String.t(), profile: String.t()}
-  @type answer :: %{text: String.t(), usage: map()}
+  @type pick :: %{
+          required(:harness) => atom(),
+          required(:model) => String.t(),
+          required(:profile) => String.t(),
+          optional(:restricted) => boolean(),
+          optional(:timeout) => timeout()
+        }
+  @type answer :: %{
+          required(:text) => String.t(),
+          required(:usage) => map(),
+          optional(:model) => String.t() | nil
+        }
 
   @callback run(pick(), String.t(), String.t()) :: {:ok, answer()} | {:error, String.t()}
 
@@ -58,8 +68,9 @@ defmodule Ontic.House.Runner do
   end
 
   @doc """
-  Runs `pick` once on `prompt` under `system`: `{:ok, %{text:, usage:}}`
-  with the model's answer, or `{:error, text}` in words.
+  Runs `pick` once on `prompt` under `system`: `{:ok, %{text:, usage:, model:}}`
+  with the model's answer, or `{:error, text}` in words. `model` is the exact
+  model that answered, nil when the program does not say (Codex).
   """
   @spec run(pick(), String.t(), String.t()) :: {:ok, answer()} | {:error, String.t()}
   def run(%{harness: harness, profile: profile} = pick, system, prompt)
@@ -79,7 +90,8 @@ defmodule Ontic.House.Runner do
                  [exe | argv(pick, system, out)],
                  input,
                  cwd,
-                 env(harness, home)
+                 env(harness, home),
+                 Map.get(pick, :timeout, @timeout)
                ) do
           answer(harness, stdout, out)
         end
@@ -196,7 +208,7 @@ defmodule Ontic.House.Runner do
   defp answer(:claude, stdout, _out) do
     case Jason.decode(stdout) do
       {:ok, %{"is_error" => false, "result" => text} = result} when is_binary(text) ->
-        {:ok, %{text: text, usage: Map.get(result, "usage", %{})}}
+        {:ok, %{text: text, usage: Map.get(result, "usage", %{}), model: exact_model(result)}}
 
       {:ok, %{"result" => text}} when is_binary(text) ->
         {:error, "Claude answered with an error: #{String.slice(text, 0, 200)}"}
@@ -208,10 +220,18 @@ defmodule Ontic.House.Runner do
 
   defp answer(:codex, _stdout, out) do
     case File.read(out) do
-      {:ok, text} when text != "" -> {:ok, %{text: text, usage: %{}}}
+      {:ok, text} when text != "" -> {:ok, %{text: text, usage: %{}, model: nil}}
       _ -> {:error, "Codex wrote no answer"}
     end
   end
+
+  # Claude counts its tokens per exact model. The one that wrote most answered.
+  defp exact_model(%{"modelUsage" => used}) when is_map(used) and used != %{} do
+    {model, _usage} = Enum.max_by(used, fn {_model, usage} -> usage["outputTokens"] || 0 end)
+    model
+  end
+
+  defp exact_model(_result), do: nil
 
   # Claude's JSON names its error in `result`.
   defp said(out) do
