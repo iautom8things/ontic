@@ -390,6 +390,10 @@ defmodule OnticWeb.ProjectComponents do
   attr :project, :map, required: true
   attr :lead, :map, default: nil
 
+  attr :chat, :map,
+    default: nil,
+    doc: "the conversation that leads here, `Ontic.Projects.Lead.chat/2`"
+
   attr :lead_there, :map,
     default: nil,
     doc: "the lead on another machine, when that one leads: `%{machine:, name:, link:}`"
@@ -552,8 +556,11 @@ defmodule OnticWeb.ProjectComponents do
               @lead_there ->
                 ", led on #{@lead_there.machine}."
 
+              @chat ->
+                ", led by #{@chat.name}."
+
               @lead ->
-                ", led by #{@lead.name}."
+                "."
 
               @project.repo_key ->
                 ", no lead agent yet."
@@ -603,14 +610,14 @@ defmodule OnticWeb.ProjectComponents do
             Chat with {@lead_there.name || "the lead"} on {@lead_there.machine}
           </.button>
           <.button
-            :if={@lead && !@lead_there}
+            :if={@chat && !@lead_there}
             intent={:primary}
             id="chat-lead"
-            navigate={"/chat/" <> @lead.slug}
+            navigate={"/chat/" <> @chat.slug}
             class="max-w-full whitespace-normal! wrap-anywhere max-desk:min-w-0 max-desk:flex-1"
           >
             <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" />
-            Chat with {@lead.name}
+            Chat with {@chat.name}
           </.button>
           <.form
             :if={!@lead and !@lead_there and @project.repo_key}
@@ -818,6 +825,10 @@ defmodule OnticWeb.ProjectComponents do
   attr :error, :string, default: nil
   attr :moving, :string, default: nil, doc: "the machine a move is on its way to, or \"here\""
 
+  attr :pick?, :boolean,
+    default: false,
+    doc: "whether no conversation leads here yet: the plain chat agent has none of its own"
+
   def lead_place(assigns) do
     leader =
       case assigns.place do
@@ -843,14 +854,14 @@ defmodule OnticWeb.ProjectComponents do
 
     ~H"""
     <section
-      :if={@place != :off or @others != []}
+      :if={@place != :off or @others != [] or @pick?}
       id="lead-place"
       class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-body-sm text-ink-2"
     >
       <div class="min-w-0 max-w-(--o-measure) grow basis-56 text-pretty wrap-anywhere">
         <%= case @place do %>
           <% :off -> %>
-            <p>
+            <p :if={@others != []}>
               <b class="font-semibold text-ink">{machines(@others)} a lead for this project too.</b>
               {if @repo?,
                 do: "To choose the one that leads, set up lead records on each machine.",
@@ -875,6 +886,9 @@ defmodule OnticWeb.ProjectComponents do
               You can still start work here. The lead on {record.machine} does not know about it.
             </p>
         <% end %>
+        <p :if={@pick? && not match?({:elsewhere, _}, @place)} id="lead-pick">
+          No thread leads it here yet. Open the one that should, then More, and pick Make this the project's lead.
+        </p>
         <%!-- What a move does, and why a machine cannot take the lead now. --%>
         <p :if={@moves?} id="lead-move-does" class="mt-1 text-meta text-graphite">
           A move tells the new lead to start from the ticket board, and the old one to stop planning and write it a handover.

@@ -351,6 +351,7 @@ defmodule OnticWeb.Peer.ReadController do
       "created_at" => agent.created_at,
       "since" => agent.since,
       "said" => agent.said,
+      "lead" => agent[:lead?] == true,
       "leads" => agent[:leader] == :here,
       "led_on" => if(is_binary(agent[:leader]), do: agent.leader),
       "repo" =>

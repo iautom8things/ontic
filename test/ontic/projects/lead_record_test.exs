@@ -215,5 +215,87 @@ defmodule Ontic.Projects.LeadRecordTest do
     assert %{status: :active, runs_count: 0} = Repo.reload!(watch)
   end
 
+  # As a project is that was set up by hand: its lead agent is the plain chat agent, and the
+  # owner leads it from one thread.
+  defp led_by_hand(ctx) do
+    plain = Ontic.Agents.get("plain")
+    {:ok, _} = Projects.update(:owner, ctx.project, %{lead_agent_id: plain.id})
+    project = Projects.get(ctx.project.id, as: :owner)
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Elm lead"})
+    {:ok, other} = Ontic.Threads.create(project, %{title: "A job"})
+    fields = %{thread_id: thread.id, project_id: project.id}
+
+    %{
+      project: project,
+      thread: thread,
+      other: other,
+      session: ToolsHelpers.session!(plain, fields)
+    }
+  end
+
+  defp sessions, do: Repo.aggregate(Ontic.Sessions.Session, :count)
+
+  @tag spec: "ontic.agents.lead_chat"
+  test "the thread the owner leads from takes the lead with its conversation, and nothing starts",
+       ctx do
+    here = led_by_hand(ctx)
+    on("birch", ctx.root)
+    count = sessions()
+
+    # The plain agent has no chat of its own, so a move has nowhere to go yet.
+    assert Lead.chat(here.project) == nil
+    assert {:error, :no_lead_thread} = LeadRecord.move(here.project, nil, nil)
+    assert LeadRecord.place(here.project) == :none
+
+    assert :ok = LeadRecord.lead_with(here.thread, "http://localhost:4858")
+    assert {:here, record} = LeadRecord.place(here.project)
+    assert record.url == "http://localhost:4858/chat/#{here.thread.id}"
+    project = Projects.get(here.project.id, as: :owner)
+    assert %{name: "Elm lead", target: {:thread, id}} = Lead.chat(project)
+    assert id == here.thread.id
+    assert [told] = texts(here)
+    assert told =~ "You lead #{project.name} on birch from now on, in this conversation"
+
+    # Another machine takes it. The same conversation is told to stop and hands over.
+    on("cedar", ctx.root)
+    LeadRecord.refresh()
+    :ok = LeadRecord.move(project, record.move, nil)
+    on("birch", ctx.root)
+    LeadRecord.sync()
+    assert List.last(texts(here)) =~ "is led on cedar from now on. Stop planning"
+    assert sessions() == count
+
+    rows = Ontic.Agents.Presence.threads([Ontic.Agents.get("plain")])
+    assert %{lead?: true, leader: "cedar"} = Enum.find(rows, &(&1.slug == here.thread.id))
+    assert %{lead?: false} = Enum.find(rows, &(&1.slug == here.other.id))
+
+    # An archived thread leads nothing, and another lead agent starts over.
+    {:ok, _} = Ontic.Threads.archive(here.thread)
+    assert Lead.chat(project) == nil
+    {:ok, _} = Projects.update(:owner, project, %{lead_agent_id: ctx.lead.id})
+    assert Projects.get(project.id, as: :owner).lead_thread_id == nil
+  end
+
+  @tag spec: "ontic.agents.lead_chat"
+  test "a PM's own chat steps aside for a thread, and an unreachable record changes nothing",
+       ctx do
+    on("birch", ctx.root)
+    :ok = LeadRecord.move(ctx.project, nil, nil)
+    {:ok, thread} = Ontic.Threads.create(ctx.project, %{title: "Planning"})
+
+    ToolsHelpers.session!(ctx.lead, %{thread_id: thread.id, project_id: ctx.project.id})
+    File.rename!(ctx.hub, ctx.hub <> ".away")
+    assert {:error, :offline} = LeadRecord.lead_with(thread, nil)
+    assert Projects.get(ctx.project.id, as: :owner).lead_thread_id == nil
+    File.rename!(ctx.hub <> ".away", ctx.hub)
+
+    assert :ok = LeadRecord.lead_with(thread, nil)
+    assert List.last(texts(ctx)) =~ ~s(is led in the thread "Planning" from now on)
+
+    rows = Ontic.Agents.Presence.threads([ctx.lead])
+    assert [%{thread_id: id}] = Enum.filter(rows, & &1[:lead?])
+    assert id == thread.id
+  end
+
   defp texts(ctx), do: Enum.map(Inbox.waiting(ctx.session.id), & &1.text)
 end

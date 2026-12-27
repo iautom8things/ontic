@@ -100,6 +100,7 @@ defmodule OnticWeb.ProjectLive do
         peer_threads: [],
         lead_error: nil,
         lead_moving: nil,
+        lead_chat: nil,
         lead_targets: []
       )
 
@@ -179,7 +180,7 @@ defmodule OnticWeb.ProjectLive do
 
           {lead_agent, glyphs, labels} =
             Ontic.Repo.read_many([
-              fn -> lead(project) end,
+              fn -> leads(project) end,
               &Facts.glyphs/0,
               &Facts.labels/0
             ])
@@ -188,7 +189,8 @@ defmodule OnticWeb.ProjectLive do
            socket
            |> assign(
              project: project,
-             lead: lead_agent,
+             lead: lead_agent[:lead],
+             lead_chat: lead_agent[:lead_chat],
              loading?: true,
              stats: %{},
              board: nil,
@@ -233,10 +235,10 @@ defmodule OnticWeb.ProjectLive do
            socket
            |> assign(
              project: project,
-             lead: lead(project),
              loading?: true,
              stats: %{}
            )
+           |> assign(leads(project))
            |> assign(board: nil, board_summary: nil, misaligned?: false, pin_toast: nil)
            |> assign(
              new_thread: nil,
@@ -610,7 +612,27 @@ defmodule OnticWeb.ProjectLive do
 
   defp lead_there(_place, _leads), do: nil
 
-  defp lead(project), do: project.lead_agent_id && Agents.get(project.lead_agent_id)
+  # The project page says which thread to pick when none leads yet.
+  defp chat_path(project, lead) do
+    case Lead.chat(project, lead) do
+      nil -> ~p"/projects/#{project.slug}"
+      chat -> ~p"/chat/#{chat.slug}"
+    end
+  end
+
+  # Where Chat with the lead goes, which the list of threads leaves out.
+  defp lead_path(place, peer_leads, chat) do
+    case lead_there(place, peer_leads) do
+      %{link: link} -> link[:navigate]
+      nil -> chat && "/chat/" <> chat.slug
+    end
+  end
+
+  # The project's lead agent, and the one conversation that leads it.
+  defp leads(project) do
+    agent = project.lead_agent_id && Agents.get(project.lead_agent_id)
+    [lead: agent, lead_chat: Lead.chat(project, agent)]
+  end
 
   defp load_labels(socket) do
     if connected?(socket),
@@ -1873,7 +1895,7 @@ defmodule OnticWeb.ProjectLive do
   def handle_event("chat-repo", %{"key" => key}, socket) do
     with {:ok, project} <- Repos.ensure_project(:owner, key),
          {:ok, lead} <- Lead.ensure(:owner, project) do
-      {:noreply, push_navigate(socket, to: ~p"/chat/#{lead.slug}")}
+      {:noreply, push_navigate(socket, to: chat_path(project, lead))}
     else
       error -> {:noreply, put_flash(socket, :error, repo_message(error))}
     end
@@ -1883,8 +1905,11 @@ defmodule OnticWeb.ProjectLive do
 
   def handle_event("start-pm", _params, socket) do
     case Lead.ensure(:owner, socket.assigns.project) do
-      {:ok, lead} -> {:noreply, push_navigate(socket, to: ~p"/chat/#{lead.slug}")}
-      error -> {:noreply, put_flash(socket, :error, repo_message(error))}
+      {:ok, lead} ->
+        {:noreply, push_navigate(socket, to: chat_path(socket.assigns.project, lead))}
+
+      error ->
+        {:noreply, put_flash(socket, :error, repo_message(error))}
     end
   end
 
@@ -2899,18 +2924,20 @@ defmodule OnticWeb.ProjectLive do
         {:ok, :ok} -> nil
         {:ok, {:error, :changed}} -> "Another machine took the lead first. Nothing changed here."
         {:ok, {:error, :offline}} -> "Ontic cannot reach the lead record. Nothing changed."
+        {:ok, {:error, :no_lead_thread}} -> "Pick the thread that leads here first."
         {:ok, {to, result}} -> moved_there(to, result, LeadRecord.place(project))
         _failed -> "The lead did not move. Nothing changed."
       end
 
     {:noreply,
-     assign(socket,
+     socket
+     |> assign(
        project: project,
-       lead: lead(project),
        lead_place: LeadRecord.place(project),
        lead_moving: nil,
        lead_error: error
-     )}
+     )
+     |> assign(leads(project))}
   end
 
   def handle_async(:remote_project, {:ok, {:ok, %{} = project}}, socket),
@@ -3198,7 +3225,10 @@ defmodule OnticWeb.ProjectLive do
 
   defp reload_project(socket) do
     project = Projects.get(socket.assigns.project.id, as: :owner) || socket.assigns.project
-    assign(socket, project: project, lead: lead(project), handover?: Handover.handover?(project))
+
+    socket
+    |> assign(project: project, handover?: Handover.handover?(project))
+    |> assign(leads(project))
   end
 
   defp patch_after_write(socket, ref, mode \\ :keep_review) do
@@ -4134,6 +4164,7 @@ defmodule OnticWeb.ProjectLive do
         <.project_head
           project={@project}
           lead={@lead}
+          chat={@lead_chat}
           lead_there={lead_there(@lead_place, @peer_leads)}
           new_thread={@new_thread}
           crumbs={@crumbs}
@@ -4162,12 +4193,17 @@ defmodule OnticWeb.ProjectLive do
           targets={@lead_targets}
           error={@lead_error}
           moving={@lead_moving}
+          pick?={@lead != nil and @lead_chat == nil}
         />
         <.upload_list upload={@uploads.transcript} />
         <.project_threads
           :if={@tab == "overview" && not @loading?}
           lead={@lead}
-          rows={thread_rows(@open_threads, @threads, @peer_threads, @lead)}
+          rows={
+            @open_threads
+            |> thread_rows(@threads, @peer_threads, @lead)
+            |> Enum.reject(&(&1.path == lead_path(@lead_place, @peer_leads, @lead_chat)))
+          }
           archived={@archived_threads}
           show_archived={@show_archived}
           show_all={@show_all_threads}

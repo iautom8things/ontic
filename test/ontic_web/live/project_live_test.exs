@@ -151,6 +151,32 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(view, "#new-thread")
   end
 
+  @tag spec: ["ontic.agents.lead_chat", "ontic.web.project.req.lead_place"]
+  test "the page offers the thread that leads, or says which to pick", %{conn: conn} do
+    plain = Agents.get("plain")
+    {:ok, project} = Projects.create(:owner, %{name: "By hand", domain: :work})
+    {:ok, _} = Projects.update(:owner, project, %{lead_agent_id: plain.id})
+    project = Projects.get(project.id, as: :owner)
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Hand lead"})
+
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    render_async(view)
+    refute has_element?(view, "#chat-lead")
+    assert has_element?(view, "#lead-pick", "Make this the project's lead")
+    assert has_element?(view, "#project-thread-#{thread.id}")
+
+    {:ok, chat, _} = live(conn, ~p"/chat/#{thread.id}")
+    chat |> element("#thread-lead") |> render_click()
+    render_async(chat)
+    refute has_element?(chat, "#thread-lead")
+
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    render_async(view)
+    assert has_element?(view, "#chat-lead[href='/chat/#{thread.id}']", "Chat with Hand lead")
+    refute has_element?(view, "#lead-pick")
+    refute has_element?(view, "#project-thread-#{thread.id}")
+  end
+
   @tag spec: ["ontic.web.project.req.lead_place", "ontic.agents.lead_move_there"]
   test "Move lead to a linked machine asks it once, and one that cannot take it says why", %{
     conn: conn

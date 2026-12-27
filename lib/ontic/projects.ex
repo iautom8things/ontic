@@ -488,6 +488,7 @@ defmodule Ontic.Projects do
     domain: "domain",
     workdir: "workdir",
     lead_agent_id: "lead agent",
+    lead_thread_id: "lead thread",
     parent_id: "parent",
     spun_out_of_id: "origin",
     handover_from: "handover",
@@ -835,6 +836,7 @@ defmodule Ontic.Projects do
     :parent_id,
     :spun_out_of_id,
     :lead_agent_id,
+    :lead_thread_id,
     :autonomy
   ]
 

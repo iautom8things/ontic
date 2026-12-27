@@ -471,6 +471,53 @@ const checks = [
     await page.locator("#move-lead-buildbox").click()
     await place.getByText("Led on buildbox.").waitFor()
   }},
+  {name: "a linked thread the owner leads from becomes the project's lead", async run({ask, other, page, go, palette}) {
+    const before = await other({leads: true})
+    const old = (await ask({leads: true})).told.length
+    await go("/projects/garden")
+    const place = page.locator("#lead-place")
+    await page.locator("#move-lead-buildbox").click()
+    await place.getByText("No thread leads it there yet.").waitFor()
+    must((await other({leads: true})).sessions === before.sessions, "The refused move started a conversation")
+    await page.screenshot({path: path.join(proof, "lead-pick.png")})
+
+    await page.locator("#project-threads a", {hasText: "Garden lead"}).click()
+    await page.waitForURL(/\/instances\/buildbox\/chat\//)
+    const lead = page.url()
+    await page.locator("#thread-info").click()
+    await page.locator("#thread-lead").waitFor()
+    for (const width of [390, 760, 1440]) {
+      await page.setViewportSize({width, height: 900})
+      await wait(400)
+      await page.screenshot({path: path.join(proof, "lead-make-" + width + ".png")})
+    }
+    await page.locator("#thread-lead").click()
+    await page.getByText("This thread leads Garden on buildbox now.").waitFor()
+    await page.locator("#thread-lead").waitFor({state: "detached"})
+
+    await go("/projects/garden")
+    await place.getByText("Led on buildbox.").waitFor()
+    for (const width of [390, 760, 1440]) {
+      await page.setViewportSize({width, height: 900})
+      await wait(400)
+      await page.screenshot({path: path.join(proof, "lead-thread-" + width + ".png")})
+    }
+    must(await page.locator("#project-threads a", {hasText: "Garden lead"}).count() === 0, "The list offers the lead a second time")
+    await page.locator("#chat-lead", {hasText: "Garden lead on buildbox"}).click()
+    await page.waitForURL(lead)
+    await page.locator("#rail .o-triage-row", {hasText: "Garden lead"}).filter({hasText: "Leads this project"}).first().waitFor()
+    await go("/")
+    await palette("Garden lead")
+    await page.keyboard.press("Enter")
+    await page.waitForURL(lead)
+
+    const there = await other({leads: true})
+    must(there.sessions === before.sessions, "The move started " + (there.sessions - before.sessions) + " conversations")
+    const told = there.told.slice(before.told.length)
+    must(told.length === 1 && lead.endsWith(told[0].thread), "The lead was told in " + JSON.stringify(told))
+    const here = (await ask({leads: true})).told.slice(old).map(told => told.id)
+    must(here.length === 1 && here[0].endsWith("-stop"), "The old PM was told " + JSON.stringify(here))
+  }},
   {name: "a sidebar row keeps its name under the pointer", async run({page, go}) {
     await go("/")
     const names = page.locator("#rail .o-triage-row:visible")
