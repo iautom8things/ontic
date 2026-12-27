@@ -358,7 +358,9 @@ defmodule OnticWeb.PerfBackendTest do
     assert tabs.decisions == 1
     assert tabs.people == 2
 
-    # /memory counts by domain too, under a Work or Personal filter.
+    # /memory counts by domain too, "" for All.
+    assert Ontology.memory_tab_counts(domain: "", project_id: work_proj.id) == tabs
+    assert Ontology.people_counts(domain: "", project_id: work_proj.id).total == 2
     assert Ontology.memory_tab_counts(domain: :work, project_id: work_proj.id) == tabs
     assert Ontology.people_counts(domain: :work, project_id: work_proj.id).total == 2
 

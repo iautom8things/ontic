@@ -3876,7 +3876,7 @@ defmodule Ontic.Ontology do
     query
     |> then(fn q ->
       case domain_atom(opts[:domain]) do
-        nil ->
+        d when d in [nil, ""] ->
           q
 
         d ->
@@ -3897,7 +3897,7 @@ defmodule Ontic.Ontology do
     query
     |> then(fn q ->
       case domain_atom(opts[:domain]) do
-        nil -> q
+        d when d in [nil, ""] -> q
         d -> where(q, [node: n, project: p], coalesce(p.domain, n.domain) == type(^d, n.domain))
       end
     end)
