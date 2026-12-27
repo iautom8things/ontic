@@ -479,6 +479,16 @@ const checks = [
     await until(async () => await threads.filter({hasText: "Question"}).count() === 0, "Threads of the other machine show", 3000)
     must(await threads.filter({hasText: "Payments lead"}).count(), "Its idle thread is missing")
   }},
+  {name: "a machine filter sets the open thread of another machine apart", async run({page, open}) {
+    await open("Load test for the sale", {bare: true})
+    const apart = page.locator("#rail-elsewhere")
+    must(await apart.count() === 0, "It stands apart with no filter")
+    await page.locator("#rail-machines button", {hasText: "buildbox"}).first().click()
+    await apart.getByText("Open on another machine").waitFor()
+    must(await apart.locator("a[aria-current=page]", {hasText: "Load test"}).count() === 1, "The open thread is not under it")
+    must(await page.locator("#rail-working").count() === 0, "Running still shows with nothing in it")
+    await page.screenshot({path: path.join(proof, "filter-apart.png")})
+  }},
   {name: "a project shows every machine's threads and leads", async run({page, go}) {
     await go("/projects/payments-api")
     await page.locator("#project-threads", {hasText: "Load test for the sale"}).waitFor()

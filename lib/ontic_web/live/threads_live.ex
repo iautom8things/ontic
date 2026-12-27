@@ -206,6 +206,9 @@ defmodule OnticWeb.ThreadsLive do
      |> sync_view_state()}
   end
 
+  def handle_event("pick_machine", _none, socket),
+    do: {:noreply, socket |> assign(:machine, nil) |> sync_view_state()}
+
   def handle_event("toggle_more", _params, socket) do
     socket =
       socket
@@ -480,13 +483,11 @@ defmodule OnticWeb.ThreadsLive do
             </.button>
             <Rail.show_more id="threads-more" more={@list.more} all?={@more?} class="ml-1" />
           </div>
-          <p
+          <Rail.machine_empty
             :if={not @threads_loading? and @picked != nil and Rail.list_empty?(@list)}
             id="threads-machine-empty"
-            class="px-2.5 pt-3.5 text-meta text-graphite"
-          >
-            Nothing recent on {@picked}. Pick it again to see every machine.
-          </p>
+            machine={@picked}
+          />
           <Rail.put_away
             :if={not @threads_loading?}
             prefix="threads"

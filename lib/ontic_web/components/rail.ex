@@ -490,6 +490,9 @@ defmodule OnticWeb.Rail do
   def handle_event("pick_machine", %{"name" => name}, socket),
     do: {:noreply, update(socket, :machine, &if(&1 == name, do: nil, else: name))}
 
+  # `machine_empty/1`'s button names none.
+  def handle_event("pick_machine", _none, socket), do: {:noreply, assign(socket, :machine, nil)}
+
   def handle_event("triage", params, socket), do: {:noreply, RailTriage.handle(params, socket)}
 
   # A row's context menu (ontic.web.shell.req.context_menus): the rail's
@@ -1200,13 +1203,12 @@ defmodule OnticWeb.Rail do
             <.show_more id="rail-more" more={@list.more} all?={@more?} target={@myself} />
           </div>
 
-          <p
+          <.machine_empty
             :if={@picked && list_empty?(@list)}
             id="rail-machine-empty"
-            class="px-2.5 pt-3.5 text-meta text-graphite"
-          >
-            Nothing recent on {@picked}. Pick it again to see every machine.
-          </p>
+            machine={@picked}
+            target={@myself}
+          />
 
           <.put_away
             prefix="rail"
@@ -1222,6 +1224,22 @@ defmodule OnticWeb.Rail do
             size={32}
             menu
           />
+
+          <section
+            :if={@list.elsewhere != []}
+            id="rail-elsewhere"
+            aria-label="Open on another machine"
+            class="mt-3.5 border-t border-line"
+          >
+            <h2 class={group_heading_class()}>Open on another machine</h2>
+            <.section_rows
+              entries={@list.elsewhere}
+              nav_active={@nav_active}
+              target={@myself}
+              rename={@rename}
+              here={@here}
+            />
+          </section>
 
           <section id="rail-projects" aria-label={@projects.label}>
             <.fold_section id="rail-projects" label={@projects.label}>
@@ -1597,7 +1615,31 @@ defmodule OnticWeb.Rail do
   def here_tag(%{online: [here, _other | _]}), do: here.name
   def here_tag(_machines), do: nil
 
-  @doc "Whether `list/2` drew nothing."
+  attr :id, :string, required: true
+  attr :machine, :string, required: true, doc: "the picked machine's name"
+  attr :target, :any, default: nil
+
+  @doc "What the rail and /threads say when the picked machine has no row, with the way back to all."
+  def machine_empty(assigns) do
+    ~H"""
+    <.empty_state id={@id} icon="hero-server-stack">
+      Nothing recent on {@machine}.
+      <:action>
+        <.button
+          type="button"
+          id={@id <> "-all"}
+          size="sm"
+          phx-click="pick_machine"
+          phx-target={@target}
+        >
+          Show all machines
+        </.button>
+      </:action>
+    </.empty_state>
+    """
+  end
+
+  @doc "Whether `list/2` drew nothing, the open thread of another machine aside."
   @spec list_empty?(map()) :: boolean()
   def list_empty?(list),
     do: list.needs == nil and list.working == nil and list.days == [] and list.more == 0
@@ -1905,9 +1947,12 @@ defmodule OnticWeb.Rail do
   was made. `key` names the days' box: quiet, or threads while they are in
   place.
 
-  Options: `mode`, `view`, `machine` (keeps the rows of one machine and the
-  open thread's), `index` (the thread groups), `members` (their rows on other
-  machines), `peers` (other machines' open threads, `peer_rows/4`, which
+  Under a picked machine `elsewhere` holds the open thread's row when it runs on
+  another one, so no section holds or counts it.
+
+  Options: `mode`, `view`, `machine` (keeps the rows of one machine), `index`
+  (the thread groups), `members` (their rows on other machines), `peers` (other
+  machines' open threads, `peer_rows/4`, which
   `OnticWeb.Live.Shell.with_peers/2` puts among the rows), `open`, `all?` and
   `at`, as `OnticWeb.RailDays.split/2` takes them, and `peer_activity` (the
   other machines' activity times held on this page).
@@ -1918,7 +1963,8 @@ defmodule OnticWeb.Rail do
           days: [RailDays.day()],
           more: non_neg_integer(),
           working: section() | nil,
-          aside: [entry()]
+          aside: [entry()],
+          elsewhere: [entry()]
         }
   def list(sections, opts) do
     fixed? = opts[:mode] == "fixed"
@@ -1928,7 +1974,7 @@ defmodule OnticWeb.Rail do
     key = if fixed?, do: "threads", else: "quiet"
     place = if fixed?, do: fn _presence -> "threads" end, else: &group_section/1
 
-    {sections, members, peers} =
+    {{sections, members, peers}, elsewhere} =
       on_machine({sections, opts[:members] || [], opts[:peers] || []}, opts[:machine], open)
 
     sections = sections |> Shell.with_peers(peers) |> list_threads(inbox?)
@@ -1978,7 +2024,8 @@ defmodule OnticWeb.Rail do
       days: Enum.map(days, rolled),
       more: more,
       working: "working" |> section(shown, fixed?) |> roll_up_entries(running, open),
-      aside: rolled.(%{entries: aside}).entries
+      aside: rolled.(%{entries: aside}).entries,
+      elsewhere: rolled.(%{entries: elsewhere}).entries
     }
   end
 
@@ -2023,16 +2070,28 @@ defmodule OnticWeb.Rail do
     end
   end
 
-  # Under a machine picked in the strip, only its rows and the open thread's.
-  defp on_machine(lists, nil, _open), do: lists
+  # Under a machine picked in the strip, only its rows. The open thread's row
+  # comes apart when it runs on another one, drawn as before. Its page says its state.
+  defp on_machine(lists, nil, _open), do: {lists, []}
 
   defp on_machine({sections, members, peers}, name, open) do
     here? = name == instance_name()
-    on? = &(&1.instance == name or "peer:" <> &1.key == open)
+    {members, away} = Enum.split_with(members, &(&1.instance == name))
+    {peers, others} = Enum.split_with(peers, &(&1.instance == name))
 
-    {for({key, rows} <- sections, do: {key, Enum.filter(rows, &(here? or holds?(&1, open)))}),
-     Enum.filter(members, on?), Enum.filter(peers, on?)}
+    away =
+      if here?,
+        do: away ++ others,
+        else:
+          Enum.flat_map(sections, fn {_key, rows} -> Enum.flat_map(rows, &alone/1) end) ++
+            away ++ others
+
+    elsewhere = for row <- away, holds?(row, open), do: {:row, row}
+    sections = if here?, do: sections, else: for({key, _rows} <- sections, do: {key, []})
+    {{sections, members, peers}, elsewhere}
   end
+
+  defp alone(row), do: [Map.delete(row, :threads) | row[:threads] || []]
 
   # A group with one row in the list draws as that row, in the section the
   # row has on its own: a heading over one thread only takes a line.
