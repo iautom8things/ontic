@@ -287,6 +287,9 @@ defmodule Ontic.Runtime.OwnWorkTest do
     assert OwnWorkComponents.state(timer) == {"quiet", "Set"}
     assert show(timer) =~ "What it asks the agent"
 
+    # It only waits, so the thread is idle.
+    refute Core.own_work?(set.core)
+
     rang = replay("timer")
     assert Entries.live_jobs(rang.page) == []
     assert %{status: :completed} = find(rang, timer.work_id)
@@ -301,6 +304,7 @@ defmodule Ontic.Runtime.OwnWorkTest do
 
     assert DateTime.compare(item.next_at, item.last_at) == :gt
     assert OwnWorkComponents.state(item) == {"live", "On"}
+    assert Core.own_work?(loop.core)
     assert "2 rounds" in OwnWorkComponents.facts(item)
   end
 

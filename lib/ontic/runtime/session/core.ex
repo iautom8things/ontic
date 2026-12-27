@@ -1523,6 +1523,16 @@ defmodule Ontic.Runtime.Session.Core do
         do: job
   end
 
+  @doc """
+  Whether the program works by itself: a background agent, command, monitor or
+  loop goes on. A timer only waits.
+  """
+  @spec own_work?(t()) :: boolean()
+  def own_work?(%__MODULE__{status: :ended}), do: false
+
+  def own_work?(s),
+    do: live_subagents(s) != [] or Enum.any?(live_jobs(s), &(&1[:shows] != :timer))
+
   @doc "The jobs that finished in this session, newest first, at most #{@finished_work}."
   @spec finished_jobs(t()) :: [map()]
   def finished_jobs(%__MODULE__{finished_jobs: finished}), do: finished

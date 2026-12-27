@@ -6,6 +6,7 @@ defmodule Ontic.Runtime.SessionTest do
   @moduletag :runtime
 
   alias Ontic.{Ledger, Repo, Runtime}
+  alias Ontic.Agents.Presence
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Workers.Worker
 
@@ -126,5 +127,29 @@ defmodule Ontic.Runtime.SessionTest do
            end)
 
     :ok = Runtime.end_session(id)
+  end
+
+  @tag spec: "ontic.web.shell.req.presence_words"
+  test "a thread works while a command its turn left goes on, and is idle once it ends", %{
+    seeded: s
+  } do
+    {:ok, id} = Runtime.start_session(s.pm)
+    presence = fn -> Presence.of(Repo.get!(Ontic.Sessions.Session, id)) end
+    :ok = Runtime.send_system(id, "!job_started j1 local_bash", "test")
+    assert eventually(fn -> match?(%{status: :idle, turn_seq: 1}, Runtime.info(id)) end)
+    assert presence.() == :working
+    assert Ontic.Ops.Quiet.report().quiet
+
+    # The rows hear of the end, which moves no status.
+    :ok = Runtime.send_system(id, "!job_started j2 local_bash\n!job_done j1", "test")
+    assert eventually(fn -> match?(%{status: :idle, turn_seq: 2}, Runtime.info(id)) end)
+    assert presence.() == :working
+
+    :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
+    pid = Runtime.whereis(id)
+    os_pid = Runtime.info(id).os_pid
+    send(pid, {:stdout, os_pid, ~s({"event": "job_done", "job_id": "j2"}\n)})
+    assert_receive {:thread_changed, {:chat, _agent}}, 5_000
+    assert presence.() == :idle
   end
 end

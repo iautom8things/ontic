@@ -37,6 +37,17 @@ defmodule Ontic.Agents.PresenceTest do
     for {session, waiting, presence} <- cases,
         do: assert(Presence.of(session, waiting) == presence, inspect({session, waiting}))
 
+    # A program that goes on by itself after its turn works. A restart
+    # still counts only its turns.
+    idle = %{id: Ecto.UUID.generate(), status: :idle, kind: :chat}
+    assert Presence.of(idle) == :idle
+    {:ok, _} = Registry.register(Ontic.Runtime.Registry, Presence.own_work_key(idle.id), nil)
+
+    assert Presence.of(idle) == :working
+    assert Presence.of(idle, 1) == :waiting
+    assert Presence.of(%{idle | status: :ended} |> Map.put(:end_reason, :idle)) == :off
+    assert Presence.by_turn(idle) == :idle
+
     assert Enum.map(Presence.values(), &Presence.word/1) ==
              ["Working", "Waiting on you", "Stuck", "Idle", "Off"]
 

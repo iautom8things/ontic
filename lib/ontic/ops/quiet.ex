@@ -7,7 +7,7 @@ defmodule Ontic.Ops.Quiet do
   Busy means one of:
 
     * a chat or worker session whose process is live with a turn running,
-      presence Working (`Ontic.Agents.Presence.of/2`), a live chat still
+      Working by `Ontic.Agents.Presence.by_turn/1`, a live chat still
       `:starting` (when not draining), or a live chat/worker with undelivered
       `session_inbox` rows queued for dispatch (when not draining). A session
       waiting on the owner does not count: its hold outlives the restart.
@@ -115,7 +115,7 @@ defmodule Ontic.Ops.Quiet do
     busy_session_rows =
       Enum.filter(live, fn s ->
         s.kind in [:chat, :worker] and
-          (Presence.of(s) == :working or
+          (Presence.by_turn(s) == :working or
              (not draining and s.kind == :chat and s.status == :starting) or
              MapSet.member?(waiting_inbox, s.id))
       end)
@@ -124,7 +124,7 @@ defmodule Ontic.Ops.Quiet do
 
     busy_helpers =
       Enum.count(live, fn s ->
-        s.kind == :helper and (Presence.of(s) == :working or Helpers.owed?(s)) and
+        s.kind == :helper and (Presence.by_turn(s) == :working or Helpers.owed?(s)) and
           not Helpers.only_waits?(s)
       end)
 
