@@ -91,7 +91,6 @@ defmodule OnticWeb.Live.Shell do
   alias OnticWeb.Plugs.RailModeCookie
 
   alias OnticWeb.{
-    AgentComponents,
     BwQuickDrawer,
     DomainFocus,
     Nav,
@@ -165,7 +164,7 @@ defmodule OnticWeb.Live.Shell do
 
     socket = assign_new(socket, :domain_focus, &DomainFocus.get/0)
 
-    {socket, state, cached_waiting_by, chords, chief_pick} =
+    {socket, state, cached_waiting_by, chords} =
       if connected?(socket) do
         Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Updates.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
@@ -182,7 +181,7 @@ defmodule OnticWeb.Live.Shell do
 
         mount_connected(socket)
       else
-        {socket, %Attention{}, %{}, Nav.static_chords(), AgentComponents.chief_pick()}
+        {socket, %Attention{}, %{}, Nav.static_chords()}
       end
 
     socket =
@@ -193,7 +192,6 @@ defmodule OnticWeb.Live.Shell do
         &assign(&1,
           waiting: state.count,
           attention: state,
-          chief_pick: chief_pick,
           chords: chords
         )
       )
@@ -245,8 +243,7 @@ defmodule OnticWeb.Live.Shell do
       workers_count: workers_count
     })
 
-    {load_usage(socket, domains), snapshot.attention, snapshot.waiting_by, snapshot.chords,
-     snapshot.chief_pick}
+    {load_usage(socket, domains), snapshot.attention, snapshot.waiting_by, snapshot.chords}
   end
 
   defp mount_connected(socket) do
@@ -270,8 +267,7 @@ defmodule OnticWeb.Live.Shell do
       tuck_counts: tuck_counts,
       project_children: projects,
       toolbar_data: {workers_count, domains},
-      entities: entities,
-      chief_pick: chief
+      entities: entities
     } = snapshot
 
     groups = thread_groups(presence, socket.assigns.domain_focus)
@@ -292,7 +288,7 @@ defmodule OnticWeb.Live.Shell do
       })
 
       {socket |> assign(:threads, groups) |> load_usage(domains), state, cached_waiting_by,
-       chords, chief}
+       chords}
     else
       Process.put(@rail_preload, %{
         threads: groups,
@@ -308,7 +304,7 @@ defmodule OnticWeb.Live.Shell do
           do: assign(socket, :threads, groups),
           else: socket
 
-      {load_usage(socket, domains), state, cached_waiting_by, chords, chief}
+      {load_usage(socket, domains), state, cached_waiting_by, chords}
     end
   end
 
@@ -1367,7 +1363,7 @@ defmodule OnticWeb.Live.Shell do
         kind: "stuck",
         title: thread.name,
         body: Presence.word(:stuck),
-        path: if(thread.slug == "chief-of-staff", do: "/", else: "/chat/" <> thread.slug)
+        path: "/chat/" <> thread.slug
       }
     end
   end
@@ -1720,13 +1716,10 @@ defmodule OnticWeb.Live.Shell do
 
   @doc """
   The thread rows by group, from `Ontic.Agents.Presence.threads/1`: Needs
-  you, Quiet and Working, each in `order/2`'s attention order. Rows are the chat agents other than the chief of staff, whose
-  thread is Home, and the workers whose newest session is live or stuck or
+  you, Quiet and Working, each in `order/2`'s attention order. Rows are the chat agents
+  and the workers whose newest session is live or stuck or
   that have a pending hold. The rows are flat, a child beside its parent, and
-  `OnticWeb.Rail.list/2` puts them into the tree. The chief of staff's live helpers come under
-  "home", for the rows Home's row draws under it, and its session's token
-  row under "chief", with its token size (`chief_tokens/1`) from 100,000.
-  No worker_template or system agent and no extractor or eval session gets
+  `OnticWeb.Rail.list/2` puts them into the tree. No worker_template or system agent and no extractor or eval session gets
   a row (ontic.web.threads.req.thread_lists). A worker's row draws its
   stored pick (the template tile for a row from before picks were stored)
   and reads its ticket's title.
@@ -1750,15 +1743,13 @@ defmodule OnticWeb.Live.Shell do
   defp thread_groups(presence, focus) do
     tree = Tree.read(presence)
     {blank, presence} = Enum.split_with(presence, &(&1[:blank?] == true))
-    {chief, threads} = Enum.split_with(presence, &(&1.slug == "chief-of-staff"))
     lookup = if focus != :all, do: DomainFocus.lookup(focus: focus)
     wall = DomainFocus.wall(focus)
 
-    threads
+    presence
     |> Enum.map(&(&1 |> row(lookup) |> put_place(&1, tree[&1.key], wall)))
     |> Enum.group_by(&group(&1.presence))
     |> Map.new(fn {key, rows} -> {key, order(key, rows)} end)
-    |> home(chief, tree, wall)
     |> put_group("blank", Enum.map(blank, &%{slug: &1.slug}))
   end
 
@@ -1824,41 +1815,8 @@ defmodule OnticWeb.Live.Shell do
     }
   end
 
-  # The chief's thread is Home, so its helpers and its token size draw on
-  # Home's row.
-  defp home(groups, [chief | _], tree, wall) do
-    row =
-      %{slug: chief.slug, label: chief.name, presence: chief[:own_presence] || chief.presence}
-      |> put_tokens(chief[:tokens])
-      |> put_place(chief, tree[chief.key], wall)
-
-    groups
-    |> put_group("home", helper_rows(chief))
-    |> put_group("chief", [row])
-  end
-
-  # No row for a chief that exists: they settled, snoozed or archived it. A
-  # host without one keeps Home's row.
-  defp home(groups, [], _tree, _wall) do
-    if Ontic.Agents.get("chief-of-staff"),
-      do: put_group(groups, "away", [%{slug: nil}]),
-      else: groups
-  end
-
   defp put_group(groups, _key, []), do: groups
   defp put_group(groups, key, rows), do: Map.put(groups, key, rows)
-
-  @doc """
-  Whether Home's row leaves the lists: its chief of staff is settled, snoozed
-  or archived, and nothing waits on the owner (`waiting`).
-  """
-  @spec home_away?(%{String.t() => [row()]}, non_neg_integer() | nil) :: boolean()
-  def home_away?(threads, waiting), do: is_map_key(threads, "away") and waiting in [nil, 0]
-
-  @doc "The token size `threads/0` gives Home's row, or nil under 100,000."
-  @spec chief_tokens(%{String.t() => [row()]}) :: pos_integer() | nil
-  def chief_tokens(%{"chief" => [%{tokens: tokens} | _]}), do: tokens
-  def chief_tokens(_threads), do: nil
 
   # A thread that needs the owner carries no domain, so no focus hides it.
   defp row(thread, lookup) do
@@ -1967,8 +1925,7 @@ defmodule OnticWeb.Live.Shell do
         label: helper.label,
         path:
           if helper[:council] do
-            parent = if thread.slug == "chief-of-staff", do: "/", else: "/chat/" <> thread.slug
-            parent <> "?council=" <> helper.council.id
+            "/chat/" <> thread.slug <> "?council=" <> helper.council.id
           else
             Ontic.Helpers.thread_path(helper.id)
           end,

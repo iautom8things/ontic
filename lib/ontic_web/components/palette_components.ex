@@ -13,7 +13,6 @@ defmodule OnticWeb.PaletteComponents do
   alias Ontic.Workers.Worker
 
   alias OnticWeb.{
-    AgentComponents,
     DomainFocus,
     Glyphs,
     InstancesComponents,
@@ -929,10 +928,9 @@ defmodule OnticWeb.PaletteComponents do
 
   def handle_event("ctx_open", %{"row" => id} = params, socket) do
     assigns = socket.assigns
-    chief = assigns[:chief_pick] || AgentComponents.chief_pick()
 
     sections =
-      [{"Places", places(chief)}] ++
+      [{"Places", places()}] ++
         palette_groups(assigns) ++
         [{"Waiting", requests(assigns)}, {"Here", here(assigns)}, {"Actions", actions()}]
 
@@ -1035,8 +1033,7 @@ defmodule OnticWeb.PaletteComponents do
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    chief = assigns[:chief_pick] || AgentComponents.chief_pick()
-    places = places(chief)
+    places = places()
     results = assigns.results
 
     notes = for task <- [:transcripts, :linked], note = assigns[:notes][task], do: note
@@ -1564,14 +1561,13 @@ defmodule OnticWeb.PaletteComponents do
   defp palette_id(group, _row, index),
     do: "palette-" <> group_key(group) <> "-" <> Integer.to_string(index)
 
-  defp places(chief) do
+  defp places do
     Enum.map(Nav.places(), fn place ->
       %{
         label: place.label,
         path: place.path,
         icon: place.icon,
-        tag: place[:tag],
-        mark: place.key == :home && chief
+        tag: place[:tag]
       }
     end)
   end
@@ -1614,8 +1610,6 @@ defmodule OnticWeb.PaletteComponents do
 
   defp waiting(_none), do: []
 
-  defp thread("/"), do: thread("/chat/")
-
   defp thread("/chat/" <> _) do
     [
       %{
@@ -1657,7 +1651,7 @@ defmodule OnticWeb.PaletteComponents do
   # A thread, an agent and a project each keep what was made there
   # (OnticWeb.ArtifactsDrawer); no other page has the pane.
   defp artifacts(path) do
-    if is_binary(path) and path =~ ~r{^/$|^/(chat|agents|projects)/(?!new$)[^/]+$},
+    if is_binary(path) and path =~ ~r{^/(chat|agents|projects)/(?!new$)[^/]+$},
       do: [%{label: "Open Artifacts", icon: "hero-window-mini", action: "artifacts"}],
       else: []
   end

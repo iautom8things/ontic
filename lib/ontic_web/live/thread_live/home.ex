@@ -1,6 +1,6 @@
 defmodule OnticWeb.ThreadLive.Home do
   @moduledoc """
-  Home, the chief of staff's thread at / (ontic.attention): the morning
+  Home, the page at / (ontic.attention), which has no thread: the morning
   lead line, the Waiting on you index (`#waiting-index`), each row's object
   grouped by what it needs, and Your agents, all from the
   `@attention` state the Shell hook keeps (`Ontic.Attention`).
@@ -111,6 +111,7 @@ defmodule OnticWeb.ThreadLive.Home do
     |> stream(:home_waiting, [], reset: true)
     |> assign(
       home_on: false,
+      home_chief: nil,
       home_open: MapSet.new(),
       home_ctx: nil,
       home_names: %{},
@@ -156,7 +157,12 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp enter(socket) do
-    socket = assign(socket, home_on: true, home_visit: make_ref())
+    socket =
+      assign(socket,
+        home_on: true,
+        home_visit: make_ref(),
+        home_chief: Agents.get("chief-of-staff")
+      )
 
     if connected?(socket) do
       subscribe_live_ops()
@@ -2223,12 +2229,9 @@ defmodule OnticWeb.ThreadLive.Home do
     socket |> Shell.put_attention(Attention.state()) |> load()
   end
 
-  # A thread page shows a draft's sign-off in its stream and pinned under
-  # its header; ThreadLive redraws both from the hold as it reads now.
-  defp redraw(%{assigns: %{thread: %Thread{}}} = socket, ref),
-    do: ThreadLive.put_hold(socket, Holds.get(ref))
-
-  defp redraw(socket, _ref), do: socket
+  # A draft's sign-off shows in a thread's stream and, on Home too, pinned
+  # under the header; ThreadLive redraws both from the hold as it reads now.
+  defp redraw(socket, ref), do: ThreadLive.put_hold(socket, Holds.get(ref))
 
   # A card mcpd decided leaves the next poll; run that poll now.
   defp poll(socket) do
@@ -2389,17 +2392,12 @@ defmodule OnticWeb.ThreadLive.Home do
   attr :open, :any, required: true
   attr :names, :map, default: %{}
   attr :now, :any, required: true
-  attr :chief, :map, required: true
   attr :sheet, :atom, default: nil, doc: "the failing source whose sheet is open"
   attr :retrying, :any, default: MapSet.new(), doc: "the sources a Retry is reading now"
   attr :retries, :map, required: true
   attr :waiting_limit, :integer, required: true
   attr :agents_limit, :integer, required: true
   attr :waiting_stream, :any, default: nil
-
-  attr :waiting, :integer,
-    default: 0,
-    doc: "what waits on the owner, which the header and the chief's Your agents row both read"
 
   def home(%{lead: nil} = assigns) do
     ~H"""
@@ -2453,9 +2451,6 @@ defmodule OnticWeb.ThreadLive.Home do
       )
 
     ~H"""
-    <%!-- The feed starts at the thread's text edge, where the composer's
-         field starts too, and from the hang breakpoint the chief's mark
-         hangs in the margin as a thread's agent mark does. --%>
     <section id="home" class="grid min-w-0 grid-cols-1 gap-4 pb-4">
       <ThreadComponents.clock
         id="home-check-clocks"
@@ -2472,6 +2467,8 @@ defmodule OnticWeb.ThreadLive.Home do
         // a tap does, since the browser's own jump runs before Home has its height.
         export default {
           mounted() {
+            // No field stands here, so no words typed elsewhere follow them on to New.
+            sessionStorage.removeItem("ontic:last-composer")
             this.open = () => {
               const [, row] = location.hash.match(/^#object-(.+)$/) || []
               if (row) this.pushEvent("att_open", {row: decodeURIComponent(row)})
@@ -2483,7 +2480,6 @@ defmodule OnticWeb.ThreadLive.Home do
         }
       </script>
       <div :if={@focus} class="flex min-w-0 items-start gap-3">
-        <span class="hidden w-8 desk:block hang:hidden" aria-hidden="true"></span>
         <.focus_note
           id="home-focus"
           focus={@focus.focus}
@@ -2495,7 +2491,6 @@ defmodule OnticWeb.ThreadLive.Home do
       <%!-- Live Operations Strip sits above #home-lead so #home-lead + #waiting-on-you
            keeps its adjacent hero-over-index geometry and shares the lane's left text edge. --%>
       <div :if={@lead && @lead[:live_ops]} class="flex min-w-0 items-start gap-3">
-        <span class="hidden w-8 desk:block hang:hidden" aria-hidden="true"></span>
         <HomeOpsComponents.live_ops_strip
           ops={@lead.live_ops}
           now={@now}
@@ -2503,7 +2498,6 @@ defmodule OnticWeb.ThreadLive.Home do
         />
       </div>
       <div :if={@host_problem} class="flex min-w-0 items-start gap-3">
-        <span class="hidden w-8 desk:block hang:hidden" aria-hidden="true"></span>
         <.failure
           id="home-host-file"
           class="min-w-0 flex-1"
@@ -2523,7 +2517,6 @@ defmodule OnticWeb.ThreadLive.Home do
         id="home-empty"
         class="flex flex-col items-center gap-3 px-6 pt-10 pb-4 text-center"
       >
-        <.agent_mark mark={@chief} size={56} />
         <.lamp kind={@clear.kind} id="home-lamp">{@clear.lamp}</.lamp>
         <p id="home-line" class="text-lead font-medium text-ink-2">{@clear.line}</p>
         <.button
@@ -2550,9 +2543,6 @@ defmodule OnticWeb.ThreadLive.Home do
         }
         class="relative flex min-w-0 items-start gap-3"
       >
-        <span class="hidden pt-0.5 desk:block hang:absolute hang:top-0 hang:right-full hang:mr-3">
-          <.agent_mark mark={@chief} size={32} />
-        </span>
         <div class="grid min-w-0 flex-1 grid-cols-1 gap-3">
           <%!-- The one bold line in Ontic: the greeting and what waits on
                them, the count in turn ink, right above the one box. --%>
@@ -2686,9 +2676,8 @@ defmodule OnticWeb.ThreadLive.Home do
       </div>
 
       <div :if={@agents != []} class="flex min-w-0 items-start gap-3">
-        <span class="hidden w-8 desk:block hang:hidden" aria-hidden="true"></span>
         <div class="grid min-w-0 flex-1 grid-cols-1 gap-2">
-          <.your_agents agents={@agents} limit={@agents_limit} waiting={@waiting} />
+          <.your_agents agents={@agents} limit={@agents_limit} />
           <.home_guard_line
             :if={@rows != [] && @lead[:guard] && @lead.guard.total > 0}
             guard={@lead.guard}
@@ -3522,25 +3511,13 @@ defmodule OnticWeb.ThreadLive.Home do
 
   attr :agents, :list, required: true
   attr :limit, :integer, required: true
-  attr :waiting, :integer, default: 0
 
   # Your agents: each live row draws the mark with its presence ring and
   # harness badge, and the presence word the rail and the thread header
-  # read (ontic.web.shell.req.presence_words). The chief's row reads
-  # Presence.home/2 with what Home counts, as the header does, so the two
-  # agree. Older project managers fold away as in Quiet, and All agents
+  # read (ontic.web.shell.req.presence_words). Older project managers fold away as in Quiet, and All agents
   # opens the full list on /agents.
   defp your_agents(assigns) do
-    {agents, older} =
-      assigns.agents
-      |> Enum.map(fn
-        %{slug: "chief-of-staff"} = chief ->
-          %{chief | presence: Presence.home(chief.presence, assigns.waiting)}
-
-        agent ->
-          agent
-      end)
-      |> Presence.fold()
+    {agents, older} = Presence.fold(assigns.agents)
 
     assigns =
       assign(assigns,

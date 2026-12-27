@@ -25,7 +25,7 @@ defmodule OnticWeb.ShellCache do
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.{Peer, Remote}
   alias Ontic.Workers.{Commitment, Server}
-  alias OnticWeb.{AgentComponents, DomainFocus, Entities, Nav}
+  alias OnticWeb.{DomainFocus, Entities, Nav}
 
   @default_name __MODULE__
   @default_table :ontic_shell_cache
@@ -34,7 +34,6 @@ defmodule OnticWeb.ShellCache do
 
   @type snapshot :: %{
           agents: [map()],
-          chief_pick: term(),
           presence: [Presence.thread()] | nil,
           attention: Attention.t(),
           waiting_by: %{(DomainFocus.focus() | :everywhere) => non_neg_integer()},
@@ -329,7 +328,6 @@ defmodule OnticWeb.ShellCache do
          typed_attention?
        ) do
     agents = Agents.list()
-    chief_pick = AgentComponents.chief_pick(agents)
 
     reads = [
       fn -> if include_presence?, do: Presence.threads(agents), else: nil end,
@@ -353,7 +351,6 @@ defmodule OnticWeb.ShellCache do
 
     %{
       agents: agents,
-      chief_pick: chief_pick,
       presence: presence,
       attention: attention,
       waiting_by: waiting_by,

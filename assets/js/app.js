@@ -46,6 +46,17 @@ const pickTheme = choice => {
     })
   })
 }
+// A page with nowhere to put a dropped file keeps itself: the browser would open the
+// file in its place. A field that takes files prevents the default first.
+for (const type of ["dragover", "drop"]) {
+  window.addEventListener(type, event => {
+    if (event.defaultPrevented || !event.dataTransfer?.types.includes("Files")) return
+    if (event.target.closest?.("input[type=file]")) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = "none"
+  })
+}
+
 window.addEventListener("ontic:theme", event => pickTheme(event.detail.choice))
 
 const themeColor = document.querySelector('meta[name="theme-color"]')

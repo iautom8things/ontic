@@ -1,8 +1,8 @@
 defmodule OnticWeb.Rail do
   @moduledoc """
   The desktop toolbar holds the instance menu, Home, six places and
-  usage rings above Search and Settings. The chief stays pinned in the
-  thread list with its waiting count and owns aria-current on Home.
+  usage rings above Search and Settings. Home's row stays at the top of
+  the thread list with the count of what waits.
   The Inbox and All switch, the domain focus and the machines
   (`OnticWeb.MachineStrip`) stay above the list.
 
@@ -37,7 +37,7 @@ defmodule OnticWeb.Rail do
 
   A live component, so it keeps what it read across the page's renders
   (ontic.web.shell.req.live_rail): it reads the thread rows
-  (`OnticWeb.Live.Shell.threads/0`), the chief's pick, the projects under
+  (`OnticWeb.Live.Shell.threads/0`), the projects under
   Projects and the Workers count once, when it mounts. The Shell hook
   sends it new rows, with `refresh`, when a thread changes, and it reads
   the Workers count again with them. A page that passes its own rows keeps
@@ -115,7 +115,6 @@ defmodule OnticWeb.Rail do
   alias Ontic.ThreadGroups
 
   alias OnticWeb.{
-    AgentComponents,
     DomainFocus,
     Glyphs,
     InstancesComponents,
@@ -347,7 +346,6 @@ defmodule OnticWeb.Rail do
      |> assign_new(:anchor, fn -> nil end)
      |> assign_new(:seen, &MapSet.new/0)
      |> then(&if(Map.has_key?(&1.assigns, :peers), do: &1, else: put_fleet(&1)))
-     |> put_chief(assigns[:chief_pick])
      |> assign_new(:places, fn -> places(connected?(socket), preload) end)
      |> put_counts(false, preload)
      |> put_anchor()
@@ -638,7 +636,7 @@ defmodule OnticWeb.Rail do
       label: thread.name,
       ref: nil,
       sub: tuck_word(thread),
-      path: if(thread.slug == "chief-of-staff", do: "/", else: "/chat/" <> thread.slug),
+      path: "/chat/" <> thread.slug,
       mark: thread.mark,
       # They have seen how it ended, so it rests without a ring.
       presence: if(thread.presence == :stuck, do: :off, else: thread.presence),
@@ -755,9 +753,6 @@ defmodule OnticWeb.Rail do
       host_load: host_load
     })
   end
-
-  defp put_chief(socket, nil), do: assign_new(socket, :chief, &AgentComponents.chief_pick/0)
-  defp put_chief(socket, chief), do: assign(socket, :chief, chief)
 
   # The page's own rows when it passes them, else the rail's, read once.
   # `false` is /threads, which lists the rows itself (`rows?`); a map with none
@@ -876,7 +871,6 @@ defmodule OnticWeb.Rail do
         peers: held_peers(peers, assigns, open),
         known: if(assigns.rows?, do: known(assigns.threads, assigns.peer_agents), else: %{}),
         focus: assigns.focus,
-        home: home_place(assigns.threads),
         open: open,
         all?: assigns.more?
       )
@@ -890,7 +884,7 @@ defmodule OnticWeb.Rail do
     assigns =
       assign(assigns,
         list: list,
-        home: home(assigns, list.home),
+        home: home_row(assigns.waiting),
         machines: machines,
         picked: picked,
         ring_machine: ring_machine,
@@ -1012,7 +1006,7 @@ defmodule OnticWeb.Rail do
           module={OnticWeb.UsageStrip}
           id="toolbar-rings"
           current={@nav_active == :usage}
-          placement={if thread?(@nav_active), do: :thread, else: :link}
+          placement={if open_thread(@nav_active), do: :thread, else: :link}
           cap?={Enum.any?(@peers, &(&1[:enabled] != false))}
           machine={@ring_machine}
           theirs={@theirs}
@@ -1103,7 +1097,7 @@ defmodule OnticWeb.Rail do
           class="min-h-0 flex-1 overflow-auto px-2.5 pt-2 pb-6 mask-t-from-transparent mask-t-to-6 mask-t-to-shelf mask-b-from-transparent mask-b-to-2 mask-b-to-shelf"
           aria-label="Threads and places"
         >
-          <div :if={@home} class="o-triage-row">
+          <div class="o-triage-row">
             <.thread_row
               id="nav-home"
               pinned
@@ -1112,19 +1106,8 @@ defmodule OnticWeb.Rail do
               active={@nav_active == :home}
               size={32}
             />
-            <.tree_buttons row={@home} dom="nav-home" unfolded={@unfolded} target={@myself} />
             <QuickAct.row_count row={@home} dom="nav-home" />
           </div>
-          <.branch
-            :if={@home}
-            row={@home}
-            dom="nav-home"
-            link={&thread_row_link(@nav_active, &1)}
-            open={open_thread(@nav_active)}
-            target={@myself}
-            menu
-            unfolded={@unfolded}
-          />
 
           <section :if={@list.needs} id="rail-needs-you" aria-label={@list.needs.label}>
             <h2 class={group_heading_class()}>{@list.needs.label}</h2>
@@ -1302,10 +1285,10 @@ defmodule OnticWeb.Rail do
             this.pushEventTo(this.el, "prefetch_thread", {slug})
           },
           updated() {
-            for (const row of this.el.querySelectorAll("a[id^=thread-row-], a[id^=peer-thread-], #nav-home, #threads-home, a[data-project-row]")) {
+            for (const row of this.el.querySelectorAll("a[id^=thread-row-], a[id^=peer-thread-], a[data-project-row]")) {
               const project = row.hasAttribute("data-project-row")
               if (!project && !row.hasAttribute("data-thread-row")) row.setAttribute("data-thread-row", "")
-              let slug = "chief-of-staff"
+              let slug = null
               if (row.id.startsWith("thread-row-")) slug = row.id.slice("thread-row-".length)
               if (row.id.startsWith("peer-thread-")) slug = "peer:" + row.id.slice("peer-thread-".length)
               // A folded row speaks for the drafts below it, but not for the open thread's.
@@ -1704,9 +1687,7 @@ defmodule OnticWeb.Rail do
   @doc "Whether `list/2` drew nothing, the open thread of another machine aside."
   @spec list_empty?(map()) :: boolean()
   def list_empty?(list),
-    do:
-      list.needs == nil and list.days == [] and list.more == 0 and
-        (list[:home][:under] || []) == []
+    do: list.needs == nil and list.days == [] and list.more == 0
 
   @doc """
   A fold of workers on one compact line (ontic.web.shell.req.thread_groups):
@@ -2094,13 +2075,11 @@ defmodule OnticWeb.Rail do
 
   Options: `mode`, `view`, `machine` (keeps the rows of one machine), `index`
   (the thread groups), `members` (their rows on other machines), `peers` (other
-  machines' open threads, `peer_rows/4`), `known` (`known/2`), `focus`, `home`
-  (the chief of staff's row, whose branch comes back as `home`), `open` and
+  machines' open threads, `peer_rows/4`), `known` (`known/2`), `focus`, `open` and
   `all?`, as `OnticWeb.RailDays.split/2` takes them.
   """
   @spec list([{String.t(), [map()]}], keyword()) :: %{
           key: String.t(),
-          home: map() | nil,
           needs: section() | nil,
           days: [RailDays.day()],
           more: non_neg_integer(),
@@ -2115,19 +2094,13 @@ defmodule OnticWeb.Rail do
     key = if fixed?, do: "threads", else: "quiet"
     peers = (opts[:peers] || []) ++ (opts[:members] || [])
 
-    {chief, placed} =
-      [{"home", List.wrap(opts[:home])} | sections]
-      |> placed(peers, opts[:focus])
-      |> Enum.split_with(&(&1.section == "home"))
-
-    opts = Keyword.put(opts, :home, List.first(chief))
-
     {rows, away} =
-      placed
+      sections
+      |> placed(peers, opts[:focus])
       |> Enum.split_with(&(opts[:machine] == nil or machine(&1) == opts[:machine]))
 
-    {home, trees} = tree(rows, opts)
-    {needs, rest} = trees |> Enum.map(&arrange(&1, now, open)) |> Enum.split_with(&needs?/1)
+    {needs, rest} =
+      rows |> tree(opts) |> Enum.map(&arrange(&1, now, open)) |> Enum.split_with(&needs?/1)
 
     needs =
       needs
@@ -2158,7 +2131,6 @@ defmodule OnticWeb.Rail do
 
     %{
       key: key,
-      home: home && arrange(home, now, open),
       needs: needs_section(shown["needs-you"], away, open),
       days: sorted_times(days),
       more: more,
@@ -2250,21 +2222,14 @@ defmodule OnticWeb.Rail do
   defp machine(row), do: row[:instance] || instance_name()
 
   defp tree(rows, opts) do
-    chief = opts[:home]
-
-    trees =
-      rows
-      |> Enum.sort_by(& &1.slug)
-      |> Enum.sort_by(&RailDays.written_at/1, {:desc, DateTime})
-      |> Enum.sort_by(&(&1[:pinned?] != true))
-      |> then(&(List.wrap(chief) ++ &1))
-      |> RailTree.build(
-        known: opts[:known] || %{},
-        lifted: &(needs?(&1) or &1[:pinned?] == true)
-      )
-
-    {home, trees} = Enum.split_with(trees, &(chief != nil and &1.key == chief.key))
-    {List.first(home), trees}
+    rows
+    |> Enum.sort_by(& &1.slug)
+    |> Enum.sort_by(&RailDays.written_at/1, {:desc, DateTime})
+    |> Enum.sort_by(&(&1[:pinned?] != true))
+    |> RailTree.build(
+      known: opts[:known] || %{},
+      lifted: &(needs?(&1) or &1[:pinned?] == true)
+    )
   end
 
   # A reply they have not read needs them, also while the thread works on, unless only agents
@@ -3564,45 +3529,18 @@ defmodule OnticWeb.Rail do
   defp place_count(%{count: :look_version}, _counts, n) when is_integer(n), do: "v#{n}"
   defp place_count(%{key: key}, counts, _look_version), do: counts[key]
 
-  @doc """
-  The chief of staff’s row with its mark, state and waiting badge, and its
-  session's token size from 100,000 tokens (`tokens`).
-  """
-  @spec home_row(String.t(), term(), non_neg_integer() | nil, pos_integer() | nil) :: map()
-  def home_row(label, chief, waiting, tokens \\ nil) do
+  @doc "Home's row: the house icon and the count of everything that waits (`waiting`), nil while it loads."
+  @spec home_row(non_neg_integer() | nil) :: map()
+  def home_row(waiting) do
     %{
+      page: :home,
       slug: "home",
-      label: label,
+      label: Nav.place(:home).label,
+      icon: Nav.place(:home).icon,
       sub: home_subtitle(waiting),
-      mark: chief,
-      count: waiting,
-      tokens: tokens
+      count: waiting
     }
   end
-
-  defp home(assigns, branch) do
-    if not Shell.home_away?(assigns.threads, assigns.waiting) do
-      Nav.place(:home).label
-      |> home_row(assigns.chief, assigns.waiting, Shell.chief_tokens(assigns.threads))
-      |> with_branch(Map.get(assigns.threads, "home", []), branch)
-    end
-  end
-
-  @doc "The chief of staff's row as `list/2` takes it, with its live helpers, or nil."
-  @spec home_place(%{String.t() => [map()]}) :: map() | nil
-  def home_place(threads) do
-    case threads do
-      %{"chief" => [%{place: _} = row]} -> Map.put(row, :helpers, Map.get(threads, "home", []))
-      _no_chief -> nil
-    end
-  end
-
-  @doc "Home's row with its helpers and what `list/2` found under it."
-  @spec with_branch(map(), [map()], map() | nil) :: map()
-  def with_branch(row, helpers, nil), do: Map.put(row, :helpers, helpers)
-
-  def with_branch(row, _helpers, branch),
-    do: Map.merge(row, Map.take(branch, [:key, :helpers, :active, :branch, :under, :done]))
 
   defp home_subtitle(nil), do: nil
   defp home_subtitle(0), do: "Nothing waiting on you"
@@ -3632,7 +3570,6 @@ defmodule OnticWeb.Rail do
       "#nav-home, [id^=thread-row-]:not([data-helper-row]):not([id^=thread-row-council-]), " <>
         "[id^=peer-thread-], [id^=nav-projects-]"
 
-  defp row_key("nav-home"), do: {:local, "chief-of-staff"}
   defp row_key("nav-projects-" <> slug), do: {:project, slug}
   defp row_key("thread-row-council-" <> _id), do: nil
   defp row_key("thread-row-" <> slug), do: {:local, slug}
@@ -3640,7 +3577,8 @@ defmodule OnticWeb.Rail do
   defp row_key(dom), do: {:place, dom}
 
   defp describe(:place, dom, assigns) do
-    with %{label: label, path: path} <- Enum.find(assigns.places, &(&1.via == dom)) do
+    with %{label: label, path: path} <-
+           Enum.find([Nav.place(:home) | assigns.places], &(&1.via == dom)) do
       %{
         kind: :place,
         label: label,
@@ -3686,9 +3624,7 @@ defmodule OnticWeb.Rail do
   defp describe(:local, slug, assigns) do
     row = find_row(assigns, slug) || %{}
 
-    open? =
-      open_thread(assigns.nav_active) == slug or
-        (slug == "chief-of-staff" and assigns.nav_active == :home)
+    open? = open_thread(assigns.nav_active) == slug
 
     base = %{
       slug: slug,
@@ -3741,21 +3677,20 @@ defmodule OnticWeb.Rail do
   end
 
   defp chat_ctx(base, agent) do
-    chief? = agent.slug == "chief-of-staff"
-    target = if(!chief?, do: {:agent, agent.id})
+    target = {:agent, agent.id}
     project_id = Ontic.Threads.lead_project_id(agent.id)
 
     Map.merge(base, %{
-      kind: if(chief?, do: :chief, else: :chat),
+      kind: :chat,
       agent: agent,
       tuck: if(Ontic.Agents.tuckable?(agent), do: agent),
       thread_id: nil,
       label: agent.name,
       handle: agent.slug,
-      link: if(chief?, do: "/", else: "/chat/" <> agent.slug),
+      link: "/chat/" <> agent.slug,
       live: Ontic.Sessions.live_id(agent),
       target: target,
-      group: target && ThreadGroups.group_of(target),
+      group: ThreadGroups.group_of(target),
       new_here: if(project_id, do: %{project_id: project_id}, else: %{agent: agent.slug})
     })
   end
@@ -4021,7 +3956,7 @@ defmodule OnticWeb.Rail do
     ctx = assigns.ctx
     record = ctx[:record]
     tuck = ctx[:tuck]
-    local? = ctx.kind in [:thread, :chat, :chief, :worker]
+    local? = ctx.kind in [:thread, :chat, :worker]
 
     assigns =
       assign(assigns,
@@ -4033,7 +3968,7 @@ defmodule OnticWeb.Rail do
           tuck != nil and tuck.snoozed_until != nil and
             DateTime.compare(tuck.snoozed_until, DateTime.utc_now()) == :gt,
         groupable?: local? and ctx[:target] != nil,
-        chat?: ctx.kind in [:thread, :chat, :chief]
+        chat?: ctx.kind in [:thread, :chat]
       )
 
     ~H"""
@@ -4111,7 +4046,7 @@ defmodule OnticWeb.Rail do
         )}
       </:item>
       <:item
-        :if={@ctx.kind in [:chat, :chief]}
+        :if={@ctx.kind == :chat}
         id="rail-ctx-edit-agent"
         icon="hero-adjustments-horizontal-mini"
         navigate={"/agents/" <> @ctx.agent.slug}
@@ -4145,7 +4080,7 @@ defmodule OnticWeb.Rail do
         Mark read
       </:item>
       <:item
-        :if={@chat? && @ctx.kind != :chief && !@ctx.open? && !@ctx.unread? && @ctx.finished_at}
+        :if={@chat? && !@ctx.open? && !@ctx.unread? && @ctx.finished_at}
         id="rail-ctx-unread"
         separated={!@record}
         icon="hero-envelope-mini"

@@ -220,7 +220,7 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#rail-frame[phx-hook$='.Reorder']")
     assert has_element?(view, "#shortcuts section h3", "Go to")
     assert has_element?(view, "#shortcuts section h3", "Here")
-    assert has_element?(view, "#shortcuts dt", "Jump to the composer")
+    assert has_element?(view, "#shortcuts dt", "Jump to the message field, or search")
     assert has_element?(view, "#shortcuts dt", "Toggle diff")
     assert has_element?(view, "#shortcuts dt", "Toggle inspector")
     assert has_element?(view, "#shortcuts dt", "Jump to a thread in the rail")

@@ -12,8 +12,8 @@ defmodule Ontic.ThreadGroups do
   id>`, `thread:<thread id>` or `worker:<ticket ref>`). A thread sits in
   at most one group, so adding it to another moves it. A remote member is
   only a name: nothing here reads the fleet, and the rail draws it from the
-  machine's last snapshot (ontic.thread_groups.req.remote_members). The chief of staff stays pinned as Home and joins no
-  group, and a helper never gets a member row: it draws under its parent.
+  machine's last snapshot (ontic.thread_groups.req.remote_members). A helper
+  never gets a member row: it draws under its parent.
   Deleting an agent or a project thread drops its membership with it.
 
   Every list orders by `inserted_at` (ontic.platform.list_ordering). A
@@ -50,8 +50,6 @@ defmodule Ontic.ThreadGroups do
 
   # A remote member's key as an agent names it: <machine>:<snapshot key>.
   @remote ~r/\A([A-Za-z0-9][A-Za-z0-9._-]{0,63}):((?:chat|thread|worker):\S{1,200})\z/
-
-  @chief "chief-of-staff"
 
   @doc """
   Every group oldest first, and the group of each member by the slug its
@@ -252,14 +250,10 @@ defmodule Ontic.ThreadGroups do
   The thread a row's key names: a chat agent's slug, a project thread's
   id, a worker's ticket ref, or `<machine>:<key>` for a thread on another
   machine (`peer:thread:<id>`), taken as given since its machine holds
-  it. The chief of staff answers `{:error,
-  :chief}`, since Home joins no group, a helper's session id `{:error,
-  :helper}`, since it draws under its parent, and anything else `{:error,
-  :unknown}`.
+  it. A helper's session id answers `{:error, :helper}`, since it draws
+  under its parent, and anything else `{:error, :unknown}`.
   """
-  @spec resolve(String.t()) :: {:ok, target()} | {:error, :chief | :helper | :unknown}
-  def resolve(@chief), do: {:error, :chief}
-
+  @spec resolve(String.t()) :: {:ok, target()} | {:error, :helper | :unknown}
   def resolve(key) when is_binary(key) do
     id =
       case Ontic.UUID.cast_text(key) do
@@ -323,10 +317,9 @@ defmodule Ontic.ThreadGroups do
 
   @doc """
   Makes a group named `name` holding `targets`, each moved from any group
-  it sat in. The chief of staff is refused.
+  it sat in.
   """
-  @spec create(String.t(), [target()]) ::
-          {:ok, Group.t()} | {:error, Ecto.Changeset.t() | :chief}
+  @spec create(String.t(), [target()]) :: {:ok, Group.t()} | {:error, Ecto.Changeset.t()}
   def create(name, targets \\ []) do
     Repo.transaction(fn ->
       with {:ok, group} <- %Group{} |> Group.changeset(%{name: name}) |> Repo.insert(),
@@ -360,7 +353,7 @@ defmodule Ontic.ThreadGroups do
 
   @doc """
   Puts `target` in group `id`, moving it out of any group it sat in; it
-  goes last in its new group. The chief of staff is refused.
+  goes last in its new group.
   """
   @spec put_member(Ecto.UUID.t(), target()) :: {:ok, Member.t()} | {:error, term()}
   def put_member(id, target) do
@@ -375,33 +368,22 @@ defmodule Ontic.ThreadGroups do
   end
 
   defp insert_member(id, target) do
-    with :ok <- not_chief(target) do
-      now = DateTime.utc_now()
+    now = DateTime.utc_now()
+    member = Member.new(id, target)
 
-      member = Member.new(id, target)
-
-      member
-      |> Ecto.Changeset.change(inserted_at: now, updated_at: now)
-      |> Ecto.Changeset.foreign_key_constraint(:group_id)
-      |> Ecto.Changeset.foreign_key_constraint(:agent_id)
-      |> Ecto.Changeset.foreign_key_constraint(:thread_id)
-      |> Repo.check_reference(:group_id, Group, member.group_id)
-      |> Repo.check_reference(:agent_id, Agent, member.agent_id)
-      |> Repo.check_reference(:thread_id, Thread, member.thread_id)
-      |> Repo.insert(
-        on_conflict: {:replace, [:group_id, :inserted_at, :updated_at]},
-        conflict_target: conflict_target(target)
-      )
-    end
+    member
+    |> Ecto.Changeset.change(inserted_at: now, updated_at: now)
+    |> Ecto.Changeset.foreign_key_constraint(:group_id)
+    |> Ecto.Changeset.foreign_key_constraint(:agent_id)
+    |> Ecto.Changeset.foreign_key_constraint(:thread_id)
+    |> Repo.check_reference(:group_id, Group, member.group_id)
+    |> Repo.check_reference(:agent_id, Agent, member.agent_id)
+    |> Repo.check_reference(:thread_id, Thread, member.thread_id)
+    |> Repo.insert(
+      on_conflict: {:replace, [:group_id, :inserted_at, :updated_at]},
+      conflict_target: conflict_target(target)
+    )
   end
-
-  defp not_chief({:agent, id}) do
-    if Repo.exists?(from a in Agent, where: a.id == ^id and a.slug == @chief),
-      do: {:error, :chief},
-      else: :ok
-  end
-
-  defp not_chief(_target), do: :ok
 
   defp conflict_target({:agent, _}),
     do: {:unsafe_fragment, "(agent_id) WHERE agent_id IS NOT NULL"}
@@ -514,7 +496,6 @@ defmodule Ontic.ThreadGroups do
   named (ontic.thread_groups.req.auto_group). `caller` is the opening
   session; `name` is a group's id or name. The group takes it when it exists.
   Else a new group of that name holds the caller first and then `opened`.
-  The chief of staff joins no group, so a group it names holds `opened` alone.
   A call that names no group makes none: the rail shows the thread under its
   opener (`OnticWeb.RailTree`).
 
@@ -527,7 +508,6 @@ defmodule Ontic.ThreadGroups do
           {:ok, %{id: Ecto.UUID.t(), name: String.t()}} | {:error, term()}
   def gather(caller, opened, name) do
     lead = target_of(caller)
-    lead = if lead && not_chief(lead) == :ok, do: lead
 
     Repo.transaction(fn ->
       Repo.advisory_lock!("thread_groups:" <> lock_key(lead, caller))

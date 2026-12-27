@@ -61,7 +61,7 @@ defmodule OnticWeb.CoreComponents do
 
       <.button intent={:primary} type="submit">Sign in</.button>
       <.button intent={:recovery} size="xs" phx-click="restore">Restore v3</.button>
-      <.button navigate={~p"/"}>Ask the chief of staff</.button>
+      <.button navigate={~p"/"}>Back to Home</.button>
   """
   attr :intent, :atom,
     default: :secondary,

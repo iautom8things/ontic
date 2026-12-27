@@ -1,10 +1,10 @@
 defmodule OnticWeb.ThreadLive do
   @moduledoc """
-  A thread with an agent (ontic.web.threads). \`:home\` at / is the chief of
-  staff's thread and \`:show\` at /chat/:slug any other chat agent's or a
-  worker's. Both are this one LiveView, so moving between threads is a
-  patch: the page leaves the old thread's topics, drops its entries and
-  attaches to the new one (ontic.web.threads.req.one_socket).
+  A thread with an agent (ontic.web.threads). \`:show\` at /chat/:slug is a
+  chat agent's or a worker's thread, and \`:home\` at / is Home, which has no
+  thread (\`OnticWeb.ThreadLive.Home\`). Both are this one LiveView, so moving
+  between them is a patch: the page leaves the old thread's topics, drops its
+  entries and attaches to the new one (ontic.web.threads.req.one_socket).
 
   A page attaches to the agent's one live session, if there is one, and
   every page on the thread does the same (req.one_session_every_device). On
@@ -15,7 +15,7 @@ defmodule OnticWeb.ThreadLive do
   (req.never_interrupts).
 
   Opening a thread with no live session renders the since card and starts
-  nothing, the chief's thread at / included, until the owner types the first
+  nothing until the owner types the first
   character of a message, which calls \`Ontic.Runtime.start_session/2\` once
   with no prompt. A first message with no session live or starting starts
   one itself (req.since_card_before_session, req.first_message_starts_session).
@@ -181,6 +181,7 @@ defmodule OnticWeb.ThreadLive do
        progress: &image_progress/3
      )
      |> assign(
+       showing: nil,
        slug: nil,
        rejoining?: rejoining?,
        thread: nil,
@@ -188,7 +189,6 @@ defmodule OnticWeb.ThreadLive do
        presence: :off,
        own_work: [],
        own_work_count: 0,
-       chief: socket.assigns.chief_pick,
        threads: socket.assigns[:threads],
        msg_ctx: nil,
        forward_msg: nil,
@@ -384,11 +384,11 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_params(params, uri, socket) do
-    slug = if socket.assigns.live_action == :home, do: "chief-of-staff", else: params["slug"]
-    same? = identity(socket) == {nil, slug}
+    place = if socket.assigns.live_action == :home, do: :home, else: params["slug"]
+    same? = identity(socket) == {nil, place}
     socket = if socket.assigns[:remote], do: cancel_images(socket), else: socket
     socket = Remote.close(socket)
-    socket = if same?, do: socket, else: open(socket, slug)
+    socket = if same?, do: socket, else: open(socket, place)
 
     query =
       Map.drop(params, [
@@ -711,7 +711,8 @@ defmodule OnticWeb.ThreadLive do
 
   # The thread on the page as {instance, slug}: nil for this machine's.
   defp identity(%{assigns: %{remote: %{instance: instance, slug: slug}}}), do: {instance, slug}
-  defp identity(socket), do: {nil, socket.assigns.slug}
+  # `showing` is :home on Home, which has no slug, and nil until the socket opened a place.
+  defp identity(socket), do: {nil, socket.assigns.showing}
 
   # Leaves this machine's thread for another machine's: its topics, its
   # session and its entries.
@@ -721,28 +722,27 @@ defmodule OnticWeb.ThreadLive do
     socket
     |> leave()
     |> reset()
-    |> assign(slug: nil, thread: nil, diff_available: false, info_open: false, item: nil)
+    |> assign(
+      showing: nil,
+      slug: nil,
+      thread: nil,
+      diff_available: false,
+      info_open: false,
+      item: nil
+    )
     |> OnticWeb.Live.Preview.load()
     |> stream(:entries, [], reset: true)
   end
 
-  defp open(socket, slug) do
-    rejoining? = socket.assigns.rejoining? and socket.assigns.slug == nil
-
-    switching? =
-      connected?(socket) and is_binary(socket.assigns.slug) and socket.assigns.slug != slug and
-        socket.assigns.live_action != :home and not rejoining?
-
+  defp open(socket, place) do
+    slug = if place != :home, do: place
+    first? = socket.assigns.showing == nil
     socket = socket |> cancel_history_task() |> leave()
-    home? = socket.assigns.live_action == :home
-    thread = if connected?(socket) or not home?, do: Thread.load(slug)
+    thread = if slug, do: Thread.load(slug)
 
-    # Home with its chief of staff archived is the list of what waits alone.
-    {thread, archived_chief} =
-      case thread do
-        %Thread{agent: %{archived_at: %DateTime{}} = chief} when home? -> {nil, chief}
-        _open -> {thread, nil}
-      end
+    # Only loaded history ends a rejoin, and a page with no thread loads none.
+    rejoining? = socket.assigns.rejoining? and first? and thread != nil
+    switching? = connected?(socket) and not first? and slug != nil and not rejoining?
 
     socket =
       socket
@@ -759,9 +759,9 @@ defmodule OnticWeb.ThreadLive do
         trust_token: nil
       )
       |> assign(
+        showing: place,
         slug: slug,
         thread: thread,
-        archived_chief: archived_chief,
         context_autonomy:
           if(thread, do: Autonomy.effective(thread.project, thread.version), else: %{}),
         diff_available: OnticWeb.DiffDrawer.available?(thread),
@@ -809,8 +809,9 @@ defmodule OnticWeb.ThreadLive do
 
       socket |> load_continuity_stats() |> assign(seen_at: seen_at) |> SideChatLive.attach()
     else
-      mark_profile(socket, nil)
-      socket
+      # No field hears the slash menu here, so the next thread sends its own again.
+      socket = assign(socket, slash_hash: nil)
+      if connected?(socket), do: read_quota(socket, nil), else: socket
     end
   end
 
@@ -1044,14 +1045,10 @@ defmodule OnticWeb.ThreadLive do
     start_async(socket, :quota, fn -> Ontic.Logins.windows() |> Shell.usage_profiles() end)
   end
 
-  defp follow_worker(%Thread{kind: :worker}, fun) do
-    for topic <- ["workers", Ontic.Workers.Server.topic(), Ontic.PrWatcher.topic()],
-        do: fun.(Ontic.PubSub, topic)
-  end
-
-  # A chat follows its workers' live activity too, so a retried worker's
-  # Activity row moves on when its new session starts running.
-  defp follow_worker(%Thread{kind: :chat}, fun),
+  # A chat follows its workers' live activity as a worker's own thread does, so a retried
+  # worker's Activity row moves on when its new session starts running.
+  defp follow_worker(%Thread{kind: kind}, fun) when kind in [:worker, :chat],
+    # The page holds "workers" and the pull request topic itself, for Home and every thread.
     do: fun.(Ontic.PubSub, Ontic.Workers.Server.topic())
 
   defp follow_worker(_, _), do: :ok
@@ -1633,7 +1630,7 @@ defmodule OnticWeb.ThreadLive do
   # The groups and the thread's own, read as Session info opens. Home and a
   # helper join no group, so they show no picker.
   defp load_groups(%{assigns: %{thread: thread}} = socket),
-    do: assign(socket, group_picker: groups_for(thread && group_target(thread)))
+    do: assign(socket, group_picker: groups_for(thread && watch_target(thread)))
 
   @doc "What Session info's Group picker shows for `target`, or nil for a thread that joins none."
   @spec groups_for(Ontic.ThreadGroups.target() | nil) :: map() | nil
@@ -1663,14 +1660,12 @@ defmodule OnticWeb.ThreadLive do
     %{harness: runs[:harness], profile: runs[:profile], account: account, domain: domains[pair]}
   end
 
-  # New opened it a moment ago, so the composer takes along what they typed on Home.
+  # New opened it a moment ago, so the composer takes along what they typed in a new
+  # thread they left again.
   defp just_opened?(%Thread{record: %ThreadRecord{title: nil, inserted_at: at}}),
     do: DateTime.diff(DateTime.utc_now(), at) < 30
 
   defp just_opened?(_thread), do: false
-
-  defp group_target(%Thread{key: {:chat, _id}, agent: %{slug: "chief-of-staff"}}), do: nil
-  defp group_target(thread), do: watch_target(thread)
 
   # The target a thread's sessions set watches on: a chat agent's own chat
   # or a worker. A helper sets none.
@@ -5534,6 +5529,10 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("activity_back", _, socket),
     do: {:noreply, assign(socket, selected_worker: nil)}
 
+  # The keys reach every page of this socket, and Home has no thread to inspect.
+  def handle_event("toggle_inspector", _, %{assigns: %{thread: nil}} = socket),
+    do: {:noreply, socket}
+
   def handle_event("toggle_inspector", _, socket) do
     a = socket.assigns
 
@@ -5985,7 +5984,7 @@ defmodule OnticWeb.ThreadLive do
   # Session info's Group picker (ontic.web.threads.req.group_picker). A
   # change broadcasts, so the rail moves the row with no reload.
   def handle_event("put_group", %{"id" => id}, socket) do
-    with target when target != nil <- group_target(socket.assigns.thread),
+    with target when target != nil <- watch_target(socket.assigns.thread),
          do: Ontic.ThreadGroups.put_member(id, target)
 
     {:noreply, load_groups(socket)}
@@ -5996,7 +5995,7 @@ defmodule OnticWeb.ThreadLive do
     thread = socket.assigns.thread
 
     socket =
-      with target when target != nil <- group_target(thread),
+      with target when target != nil <- watch_target(thread),
            name = Ontic.ThreadGroups.Group.fit_name(Thread.title(thread)),
            {:error, _reason} <- Ontic.ThreadGroups.create(name, [target]) do
         put_flash(socket, :error, "Could not make the group. Try again.")
@@ -6008,7 +6007,7 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_event("leave_group", _params, socket) do
-    with target when target != nil <- group_target(socket.assigns.thread),
+    with target when target != nil <- watch_target(socket.assigns.thread),
          do: Ontic.ThreadGroups.remove_member(target)
 
     {:noreply, load_groups(socket)}
@@ -6042,7 +6041,7 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("archive_thread", _params, socket), do: {:noreply, socket}
 
-  def handle_event("restore_chief", _params, %{assigns: %{archived_chief: %{} = chief}} = socket) do
+  def handle_event("restore_chief", _params, %{assigns: %{home_chief: %{} = chief}} = socket) do
     case Ontic.Agents.unarchive(@actor, chief) do
       {:ok, _chief} ->
         {:noreply, push_navigate(socket, to: ~p"/")}
@@ -7137,10 +7136,6 @@ defmodule OnticWeb.ThreadLive do
   # the change on its topic and stays put.
   defp tuck_away(socket, name, params) do
     case Act.run(socket.assigns.thread, name, params) do
-      # Home is the chief of staff's own chat, so they are there already.
-      {:ok, chief} when socket.assigns.live_action == :home ->
-        socket |> put_flash(:info, tucked_flash(chief, nil)) |> reload_thread()
-
       {:ok, record} ->
         socket
         |> put_flash(:info, tucked_flash(record, ~p"/chat/#{socket.assigns.slug}"))
@@ -7655,6 +7650,9 @@ defmodule OnticWeb.ThreadLive do
     do: Map.new(rows, fn {key, group} -> {key, Enum.reject(group, &(&1.slug == id))} end)
 
   # Archiving or restoring moves which rail row lights for this thread.
+  # Undo after an archive can come from Home, which shows no thread.
+  defp renav(%{assigns: %{slug: nil}} = socket), do: socket
+
   defp renav(%{assigns: %{slug: slug, waiting: waiting}} = socket),
     do: assign(socket, Shell.nav(__MODULE__, :show, %{"slug" => slug}, waiting))
 
@@ -10348,12 +10346,6 @@ defmodule OnticWeb.ThreadLive do
     assign(socket, own_work: items, own_work_count: Enum.count(items, &(&1.kind != :timer)))
   end
 
-  # Home's header reads what the rail's Home row reads (Presence.home/2),
-  # as Home's Your agents does for the chief's row.
-  defp header_presence(presence, :home, waiting), do: Presence.home(presence, waiting)
-
-  defp header_presence(presence, _action, _waiting), do: presence
-
   defp presence(%{thread: nil}), do: :off
 
   defp presence(assigns) do
@@ -10512,16 +10504,15 @@ defmodule OnticWeb.ThreadLive do
 
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
-      nav_active={if(@slug == "chief-of-staff", do: :home, else: @nav_active)}
+      nav_active={@nav_active}
       current_path={@current_path}
       threads={rail_threads(@threads, @thread, @presence)}
       waiting={@waiting}
       thread={@thread}
-      dock={if(@thread || @live_action == :home, do: :composer, else: :tabbar)}
+      dock={if(@thread, do: :composer, else: :tabbar)}
     >
       <:toast>
         <%!-- The page's one toast slot carries Archive thread's toast too. --%>
@@ -10541,8 +10532,11 @@ defmodule OnticWeb.ThreadLive do
       <.reveal id="thread-find-reveal" on="thread-find:reveal" />
       <.reveal id="thread-turn-reveal" on="thread-turn:reveal" />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Seen">
+        import {dropSent, keepChips} from "@/js/stored_drafts.js"
         export default {
           mounted() {
+            this.handleEvent("draft:sent", dropSent)
+            this.handleEvent("composer:chips", keepChips)
             this.report = () => this.pushEvent("visibility", {hidden: document.hidden})
             this.report()
             document.addEventListener("visibilitychange", this.report)
@@ -10694,7 +10688,6 @@ defmodule OnticWeb.ThreadLive do
           now={DateTime.utc_now()}
         />
         <.thread_more
-          home={@slug == "chief-of-staff"}
           thread={@thread}
           profiles={@visible_profiles}
           diff_available={@diff_available}
@@ -10786,7 +10779,7 @@ defmodule OnticWeb.ThreadLive do
               @thread &&
                 ThreadGuard.autonomy_pill(@context_autonomy, effective_header_mode(@mode, @thread))
             }
-            presence={header_presence(@presence, @live_action, @waiting)}
+            presence={@presence}
             fresh={@session == nil and @session_id == nil and !@loading_history}
             instance={ShellComponents.instance_name()}
             cwd={Thread.cwd(@thread, @session)}
@@ -10796,8 +10789,8 @@ defmodule OnticWeb.ThreadLive do
             info_open={@info_open}
             find_open={@find != nil}
             waiting={@waiting}
-            fallback={@live_action == :home && %{name: OnticWeb.Nav.place(:home).label, mark: @chief}}
-            home={@slug == "chief-of-staff"}
+            home={@live_action == :home}
+            chief={@home_chief && !@home_chief.archived_at && @home_chief}
           />
           <OnticWeb.WorkerComponents.thread_worker :if={@worker_card} identity={@worker_card.id}>
             <.clock id="thread-worker-clock" targets={WorkerCards.clock_targets(@worker_card)} />
@@ -10846,7 +10839,7 @@ defmodule OnticWeb.ThreadLive do
               }
               data-rejoining={to_string(@rejoining?)}
               data-top={
-                ((@live_action == :home and @waiting > 0) or @item != nil) &&
+                (@live_action == :home or @item != nil) &&
                   "true"
               }
               class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-2 desk:px-6"
@@ -10861,24 +10854,22 @@ defmodule OnticWeb.ThreadLive do
                 open={@home_open}
                 names={@home_names}
                 now={@home_now}
-                chief={@chief}
                 sheet={@home_sheet}
                 approving={@home_approving}
                 retrying={@home_retrying}
                 retries={@home_retries}
                 waiting_limit={@home_waiting_limit}
                 agents_limit={@home_agents_limit}
-                waiting={@waiting}
               />
               <.empty_state
-                :if={@live_action == :home && assigns[:archived_chief]}
+                :if={@home_chief && @home_chief.archived_at}
                 id="home-archived"
                 icon="hero-archive-box"
               >
-                {@archived_chief.name} is archived. What waits on you still shows here.
+                {@home_chief.name} is archived.
                 <:action>
                   <.button id="restore-chief" type="button" phx-click="restore_chief">
-                    Restore {@archived_chief.name}
+                    Restore {@home_chief.name}
                   </.button>
                 </:action>
               </.empty_state>
@@ -10891,7 +10882,7 @@ defmodule OnticWeb.ThreadLive do
                 live={@session_id != nil}
               />
               <p
-                :if={@live_action != :home && @slug && !@thread}
+                :if={@slug && !@thread}
                 id="thread-unknown"
                 class="py-10 text-center text-body text-graphite"
               >
@@ -10944,7 +10935,6 @@ defmodule OnticWeb.ThreadLive do
                 :if={@since}
                 since={@since}
                 thread={@thread}
-                centered={@live_action != :home}
               />
               <.reply_block_styles />
               <%!-- Messages use the thread’s message menu. --%>
@@ -11463,8 +11453,8 @@ defmodule OnticWeb.ThreadLive do
               if (earlierBtn) {
                 this.readingEarlier = true
                 this.userScrolledUp = true
-                // A tap on it keeps the messages still, even with some of Home
-                // in view. Jump to a turn can press it from far above.
+                // A tap on it keeps the messages still. Jump to a turn can press it
+                // from far above.
                 this.earlierAnchor = earlierBtn.getBoundingClientRect().top < window.innerHeight
                   ? this.entryAnchor(this.edge())
                   : this.visibleAnchor()
@@ -11524,12 +11514,11 @@ defmodule OnticWeb.ThreadLive do
             const entries = this.el.querySelector("#entries")
             if (entries) entries.dataset.threadReady = ready ? "true" : "false"
           },
-          // Home and the chief's own thread share a slug, not a place.
           placeKey() {
             return this.el.querySelector("#home") ? "/" : this.el.dataset.thread
           },
-          // At the end of a thread a patch keeps the end in view. With items
-          // waiting on Home nothing follows, so its end is a place to hold.
+          // At the end of a thread a patch keeps the end in view. On Home
+          // nothing follows, so its end is a place to hold.
           follows() {
             return this.mode === "end" && this.el.dataset.top !== "true"
           },
@@ -11573,15 +11562,11 @@ defmodule OnticWeb.ThreadLive do
           edge() {
             return document.getElementById("thread-top")?.getBoundingClientRect().bottom || 0
           },
-          // The row they read first under the header, which a patch leaves in
-          // place. Home sits above the messages, so while any of it shows the
-          // row is Home's.
+          // The row they read first under the header, which a patch leaves in place.
           visibleAnchor() {
             const edge = this.edge()
             const home = document.getElementById("home")
-            return home && home.getBoundingClientRect().bottom > edge
-              ? this.homeAnchor(home, edge)
-              : this.entryAnchor(edge)
+            return home ? this.homeAnchor(home, edge) : this.entryAnchor(edge)
           },
           // At the top this is #home itself, so nothing inside it moves the page.
           homeAnchor(home, edge) {
@@ -11664,9 +11649,7 @@ defmodule OnticWeb.ThreadLive do
           },
           watchEarlier() {
             if (!this.earlierIO) return
-            // On Home older messages would land between them and Waiting on you
-            // as they scroll up to it, so there only a tap loads them.
-            const btn = document.getElementById("home") ? null : this.el.querySelector("#show-earlier")
+            const btn = this.el.querySelector("#show-earlier")
             if (btn === this.observedEarlier) return
             if (this.observedEarlier) {
               this.earlierIO.unobserve(this.observedEarlier)
@@ -11685,8 +11668,8 @@ defmodule OnticWeb.ThreadLive do
               this.rejoining = entries
             }
             this.rejoinAnchor = this.visibleAnchor()
-            // The reconnect opens Home again, twice: while it rejoins and once its
-            // history is there. Neither is a visit, so they stay at the card they read.
+            // The reconnect opens Home again. That is no visit, so they stay at the
+            // card they read.
             this.returning = this.place === "/" && this.scroller.scrollTop > 1
           },
           reconnected() {
@@ -11757,9 +11740,8 @@ defmodule OnticWeb.ThreadLive do
               }
               return
             }
-            // A followed ?item= lands a thread at its top. On Home the first item
-            // to wait arrives above whatever they read, so their place holds.
-            const landed = enteredTop && this.place !== "/"
+            // A followed ?item= lands a thread at its top.
+            const landed = enteredTop
             if (landed) {
               this.mode = "free"
               this.userScrolledUp = false

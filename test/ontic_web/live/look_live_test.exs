@@ -115,7 +115,7 @@ defmodule OnticWeb.LookLiveTest do
     assert {:ok, home, _html} =
              view |> element("#look-ask") |> render_click() |> follow_redirect(conn)
 
-    assert has_element?(home, "#home-lamp")
+    assert has_element?(home, "#thread-title", "Chief of staff")
   end
 
   @tag spec: "ontic.look.req.look_page"

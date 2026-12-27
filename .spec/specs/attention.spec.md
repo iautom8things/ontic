@@ -1,6 +1,6 @@
-# Chief of staff home: the morning check
+# Home: the morning check
 
-Home is the chief of staff's thread. `Ontic.Attention` gathers what waits on
+Home is the page at /, with no thread. `Ontic.Attention` gathers what waits on
 the owner from six sources: mcpd cards from the poller, pending items and holds
 from ledger broadcasts, bw tickets labeled `needs-owner` or `human` on the
 configured boards, Slack mentions and DMs through mcpd's `unreads` read tool,
@@ -17,7 +17,7 @@ minutes. A board that fails waits longer each time, up to an hour.
 `status.waiting` gives the lead line its backlog figure and the harnesses with
 uncited answers, and the page title carries the count.
 
-The spec's chief of staff answers "what's going on, does anything need me?".
+Home answers "what's going on, does anything need me?".
 Operator job steps 1, 2 and 9 put that on their phone: see what waits, clear each
 item, and retry a quota-ended turn on another allowed profile. Target 2, as Q2
 amended it, is one tap per item, except prod-target mcpd cards, which also take
@@ -102,7 +102,7 @@ decisions:
   statement: "A bw calendar date keeps its named day in every timezone. A bw history time is UTC printed without an offset. Ontic displays it on the host's local clock."
 - id: ontic.attention.home_ticks
   priority: must
-  statement: "Home uses Shell’s coalesced ledger updates for waiting items and loads its initial attention and live operations state asynchronously on mount while `Ontic.Attention.state/0,1` and `live_operations/1` use single-pass indexed queries. The waiting index and Your agents append up to 25 rows per tap. The button names the items or agents it will show and accounts for how many remain. Leaving Home drops its expanded card details and pagination state. Home keeps one tokenized minute tick. Navigation cancels it and stale ticks are ignored. One query checks for quota and login-ended sessions and newly uncited turns. Home reloads when those change. A pending item crossing the backlog age threshold refreshes the lead line. Your agents refreshes when the rail's coalesced thread read or the chief's session changes. One browser ticker aligned to second boundaries updates Home check ages, worker running and waiting labels, and the thread clock."
+  statement: "Home uses Shell’s coalesced ledger updates for waiting items and loads its initial attention and live operations state asynchronously on mount while `Ontic.Attention.state/0,1` and `live_operations/1` use single-pass indexed queries. The waiting index and Your agents append up to 25 rows per tap. The button names the items or agents it will show and accounts for how many remain. Leaving Home drops its expanded card details and pagination state. Home keeps one tokenized minute tick. Navigation cancels it and stale ticks are ignored. One query checks for quota and login-ended sessions and newly uncited turns. Home reloads when those change. A pending item crossing the backlog age threshold refreshes the lead line. Your agents refreshes when the rail's coalesced thread read changes. One browser ticker aligned to second boundaries updates Home check ages, worker running and waiting labels, and the thread clock."
 - id: ontic.attention.worker_card_updates
   priority: must
   statement: "The Workers page reads on worker activity or ledger notifications for tables the cards use and inserts only new or changed cards in the stream, keeping the need-first order. It keeps finished workers with unanswered reports ahead of the others and outside the cap. It initially shows the twenty latest other merged, stopped or ended workers, newest first, and offers Show 20 more to fetch the next batch after the last finished worker. It keeps every card with an action available. Time passing alone sends no worker card from the server."
@@ -192,7 +192,7 @@ decisions:
   statement: "A quota or expired-login item belongs to one thread: the PM's canonical chat or one project thread. A later session in the same thread settles it, and a session in a sibling thread or in the canonical chat leaves it waiting. Retry on a project thread's item starts the new session in that thread through `Runtime.start_session/2` with its thread id, on the thread's model when the tapped harness runs it."
 - id: ontic.attention.title_count
   priority: must
-  statement: "Home's document title reads \"(N) Chief of staff · Ontic\", as `ontic.web.shell.req.document_title` writes it, and `#nav-home` and the phone Threads tab carry N, where N is the number of rows in the Waiting on you index (`Ontic.Attention.state/1`). At zero the title reads \"Chief of staff · Ontic\" and the index lamp reads \"All clear\" when ontic.attention.no_agent allows it. A settle on one page updates N on every open page from the `attention` broadcast. On a host whose seed set made no chief of staff (ontic.platform.seed_sets), Home reads Home in place of Chief of staff, so the title reads \"(N) Home · Ontic\" and \"Home · Ontic\", and Waiting on you and Your agents render with no chief row."
+  statement: "Home's document title reads \"(N) Home · Ontic\", as `ontic.web.shell.req.document_title` writes it, and `#nav-home` and the phone Threads tab carry N, where N is the number of rows in the Waiting on you index (`Ontic.Attention.state/1`). At zero the title reads \"Home · Ontic\" and the index lamp reads \"All clear\" when ontic.attention.no_agent allows it. A settle on one page updates N on every open page from the `attention` broadcast. A host whose seed set made no chief of staff (ontic.platform.seed_sets) reads the same, with no chief row in Your agents."
 - id: ontic.attention.backlog_tripwire
   priority: must
   statement: "When `status.waiting` reports more than 20 pending items and holds older than 3 days as of `now`, the home lead line states that number and the age breakdown by kind. Nothing is filed: no bw ticket, no pending item. At 20 or fewer the lead line has no backlog sentence. mcpd cards, Slack mentions and bw tickets never enter the figure."
@@ -207,7 +207,7 @@ decisions:
   statement: "On a 390 x 844 viewport, a home seeded with ten items of mixed kinds (2 normal mcpd cards, 2 draft holds, 2 reports, the backfill digest, a conflict, a bw ticket and a Slack mention) reaches \"All clear\" with exactly one tap per item, on its index-row action or its object's primary button, in under 2 minutes from the first tap. The bw and Slack rows are still settled after the next refresh. A prod-target mcpd card adds only its typed short name to its one tap."
 - id: ontic.attention.domain_focus
   priority: must
-  statement: "Under a domain focus other than All (ontic.web.shell.req.domain_focus), Home shows and counts every Waiting on you row, hides the Your agents rows of the other domain that need nothing from the owner and shows a quiet line above, 'Showing work only. 2 personal agents hidden.', with Show all, which sets the focus back to All. A row's domain is its hold's or item's project, else its session's stored domain, else its agent's (the agent's project, else personal on a personal profile); a bw row takes its board's, a quota row its agent's or session's, a command routine's row its project's, else the routine's own; an mcpd card or a Slack mention has none and shows under every focus. The chief of staff's and Diagnose's rows always show, since Ontic's own agents with no project belong to no domain: a hold or item of theirs outside a project skips its session's stored domain, which is only its profile's. A cross-domain hold involves both domains, so it shows under every focus. The lead line, the title, the rail's Chief of staff badge, the phone dock and the Threads tab all count every row that waits, whatever the focus. Switching the focus redraws Home at once with no reload."
+  statement: "Under a domain focus other than All (ontic.web.shell.req.domain_focus), Home shows and counts every Waiting on you row, hides the Your agents rows of the other domain that need nothing from the owner and shows a quiet line above, 'Showing work only. 2 personal agents hidden.', with Show all, which sets the focus back to All. A row's domain is its hold's or item's project, else its session's stored domain, else its agent's (the agent's project, else personal on a personal profile); a bw row takes its board's, a quota row its agent's or session's, a command routine's row its project's, else the routine's own; an mcpd card or a Slack mention has none and shows under every focus. The chief of staff's and Diagnose's rows always show, since Ontic's own agents with no project belong to no domain: a hold or item of theirs outside a project skips its session's stored domain, which is only its profile's. A cross-domain hold involves both domains, so it shows under every focus. The lead line, the title, the rail's Home badge, the phone dock and the Threads tab all count every row that waits, whatever the focus. Switching the focus redraws Home at once with no reload."
 - id: ontic.attention.federated_home
   priority: must
   statement: "Ontic.Attention.state/1 adds the waiting items of the owner's other machines from their last snapshots in Ontic.Fleet.Store (Ontic.Fleet.Remote.rows/1), with no request over the network; a snapshot is built with fleet: false, so no row travels back to the machine it came from. A worker in a peer snapshot keeps its qualified handle for actions and its original ticket id and board key for duplicate checks. A peer's row is a Waiting on you row with source :peer, id peer-<instance>--<id>, the machine's <.instance_tag> on its index row and object, the agent it names wearing that agent's stored mark (the item's own pick, else the pick the same snapshot's agents list holds for that name, and a neutral tile only for what names no agent or no pick), and only the decisions that machine takes; a kind or group outside the known ones is skipped, except a hold of a kind this release does not know, which shows its title with no decision and opens on that machine. A row names the thread it came from there (thread, which the snapshot sends as a slug, else the thread of its session), shown beside the machine's tag and opening it here. A peer that is not online keeps the rows of its last snapshot, marked down: their buttons are off and their object says the machine is out of reach, while this machine's rows stay enabled. Home shows one calm '<peer> offline' toggle beside the source lamps per such peer, whose <.sheet desk={:popover}> says its items stay here and they can act on them once it answers, when it was last seen, and offers Retry and Diagnose. Your agents adds each peer's agents that are not off with the machine's tag and Open thread, which opens the live thread there. Under a Work or Personal focus a peer that serves the other domain only shows none of its rows, and the waiting count leaves them out. The ask, hold and cross-domain objects take down, as the sign-off object takes disabled."
@@ -460,14 +460,14 @@ decisions:
   covers:
     - ontic.attention.acks_through_ledger
   given:
-    - "bw-2x8 titled 'breaker thresholds' labeled needs-owner on the triage board, and a title reading '(11) Chief of staff · Ontic'"
+    - "bw-2x8 titled 'breaker thresholds' labeled needs-owner on the triage board, and a title reading '(11) Home · Ontic'"
   when:
     - "the owner taps Mark handled on bw-2x8"
   then:
     - "one changes row with actor_kind owner exists for the tap"
     - "one attention_acks row exists with kind bw, the key for triage and bw-2x8, and bw-2x8's marker"
     - "no attention_acks column holds 'breaker thresholds'"
-    - "the row leaves #waiting-index and the title reads '(10) Chief of staff · Ontic'"
+    - "the row leaves #waiting-index and the title reads '(10) Home · Ontic'"
 - id: ontic.attention.scn.hand_to_pm_slack
   covers:
     - ontic.attention.acks_through_ledger
@@ -538,11 +538,11 @@ decisions:
   covers:
     - ontic.attention.index_primary_actions
   given:
-    - "a waiting report from the Triage PM and a title reading '(4) Chief of staff · Ontic'"
+    - "a waiting report from the Triage PM and a title reading '(4) Home · Ontic'"
   when:
     - "the owner taps Thumbs up on the report's index row"
   then:
-    - "no confirm dialog opens, the report is settled and the title reads '(3) Chief of staff · Ontic'"
+    - "no confirm dialog opens, the report is settled and the title reads '(3) Home · Ontic'"
 - id: ontic.attention.scn.combine_on_home
   covers:
     - ontic.attention.conflict_object
@@ -727,7 +727,7 @@ decisions:
   when:
     - "the owner taps Mark handled on bw-2x8 on the first page"
   then:
-    - "both pages' titles read '(10) Chief of staff · Ontic' and #nav-home carries 10 on both"
+    - "both pages' titles read '(10) Home · Ontic' and #nav-home carries 10 on both"
 - id: ontic.attention.scn.all_clear
   covers:
     - ontic.attention.title_count
@@ -736,7 +736,7 @@ decisions:
   when:
     - "the owner taps Thumbs up on it"
   then:
-    - "the title reads 'Chief of staff · Ontic' and the Waiting on you lamp reads 'All clear'"
+    - "the title reads 'Home · Ontic' and the Waiting on you lamp reads 'All clear'"
 - id: ontic.attention.scn.twenty_one_old
   covers:
     - ontic.attention.backlog_tripwire

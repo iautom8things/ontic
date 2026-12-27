@@ -59,12 +59,12 @@ defmodule OnticWeb.StandaloneThreadsLiveTest do
 
     assert has_element?(
              threads,
-             "#rail nav.mask-t-from-transparent.mask-t-to-6.pb-6 #nav-home [data-mark-slot] [data-mark].size-\\(--o-av-32\\)"
+             "#rail nav.mask-t-from-transparent.mask-t-to-6.pb-6 #nav-home [data-mark-slot] .hero-home"
            )
 
     assert has_element?(
              threads,
-             "#threads-home [data-mark-slot] [data-mark].size-\\(--o-av-40\\)"
+             "#threads-home [data-mark-slot] .hero-home"
            )
 
     {:error, {:live_redirect, %{to: "/chat/" <> from_list}}} =

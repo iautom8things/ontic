@@ -942,7 +942,7 @@ defmodule OnticWeb.ThreadLiveTest do
   @tag spec: "ontic.web.threads.req.since_card_before_session"
   @tag spec: "ontic.web.threads.scenario.ten_threads_start_nothing"
   @tag spec: "ontic.web.threads.scenario.chief_waits_for_intent"
-  test "opening threads starts nothing until the first send, the chief's at / included", %{
+  test "opening threads starts nothing until the first send, Home and the chief's included", %{
     conn: conn,
     s: s,
     log: log
@@ -953,14 +953,15 @@ defmodule OnticWeb.ThreadLiveTest do
 
     view = page(conn, ~p"/")
 
-    for path <- Stream.cycle([~p"/chat/triage-pm", ~p"/chat/env-pm", ~p"/"]) |> Enum.take(9),
+    for path <-
+          Stream.cycle([~p"/chat/triage-pm", ~p"/", ~p"/chat/chief-of-staff"]) |> Enum.take(9),
         do: render_patch(view, path)
 
     render_async(view)
     assert starts(log) == []
     assert Repo.all(from x in Session, where: x.agent_id == ^s.chief.id) == []
 
-    # The first send on / starts the chief's session with that message.
+    # The first send in the chief's chat starts its session with that message.
     say(view, "Morning", "m-chief-first")
     render_async(view)
     wait(fn -> Enum.any?(prompts(log), &(&1["id"] == "m-chief-first")) end)
@@ -1667,12 +1668,10 @@ defmodule OnticWeb.ThreadLiveTest do
   } do
     started = start!(s.chief)
     await_event(started, {:session_started, _})
-    view = page(conn, ~p"/")
+    view = page(conn, ~p"/chat/chief-of-staff")
     wait(fn -> length(starts(log)) == 1 end)
     [%{"session" => id}] = starts(log)
     Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
-    # Home's header reads Waiting on you while the seeds wait on them, so
-    # the chief's own presence is the one to wait on.
     wait(fn -> :sys.get_state(view.pid).socket.assigns.presence == :idle end)
 
     view |> element("#thread-info") |> render_click()
@@ -1945,12 +1944,10 @@ defmodule OnticWeb.ThreadLiveTest do
   } do
     started = start!(s.chief)
     await_event(started, {:session_started, _})
-    view = page(conn, ~p"/")
+    view = page(conn, ~p"/chat/chief-of-staff")
     wait(fn -> length(starts(log)) == 1 end)
     [%{"session" => id}] = starts(log)
     Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
-    # Home's header reads Waiting on you while the seeds wait on them, so
-    # the chief's own presence is the one to wait on.
     wait(fn -> :sys.get_state(view.pid).socket.assigns.presence == :idle end)
 
     say(view, "Check bw-7q2\n!exit 137", "m-6")
@@ -1978,7 +1975,7 @@ defmodule OnticWeb.ThreadLiveTest do
 
     # While Retry is offered, a fresh / starts nothing, so a Retry keeps
     # the handoff.
-    again = page(conn, ~p"/")
+    again = page(conn, ~p"/chat/chief-of-staff")
     assert has_element?(again, object)
     assert has_element?(again, "#thread-state[data-presence=stuck]", "Stuck")
     assert length(starts(log)) == 1
@@ -3058,8 +3055,8 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#rail #thread-row-bw-9k1[href='/chat/bw-9k1']")
     refute has_element?(view, "#thread-row-worker")
     refute has_element?(view, "#thread-row-backfill-extractor")
-    refute has_element?(view, "#thread-row-chief-of-staff")
-    assert Enum.count(Nav.thread_children()) == 3
+    assert has_element?(view, "#rail #thread-row-chief-of-staff[href='/chat/chief-of-staff']")
+    assert Enum.count(Nav.thread_children()) == 4
     assert Nav.parent("/chat/:slug") == %{place: :home, via: "thread-row-triage-pm"}
   end
 
@@ -3544,7 +3541,7 @@ defmodule OnticWeb.ThreadLiveTest do
 
       own = seat!(s, parent, cid, 0, %{domain: :personal, project_id: nil})
       other = seat!(s, parent, cid, 1, %{domain: :work, project_id: nil})
-      view = page(conn, "/?council=#{cid}")
+      view = page(conn, "/chat/chief-of-staff?council=#{cid}")
       assert has_element?(view, "#pane-#{own.id}")
       refute has_element?(view, "#pane-#{other.id}")
     end

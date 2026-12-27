@@ -21,7 +21,7 @@
 #   CHECK_SESSION  reuse this named browser session across widths and schemes
 #   TICKET_DRAWER_ONLY=1  check just the thread and its ticket drawer
 #   INSPECTOR_ONLY=1  check the thread split and rings with a weekly or monthly reading
-#   COMPOSER_ONLY=1  check only the Home and thread composer pickers and dock
+#   COMPOSER_ONLY=1  check only the thread's composer pickers and dock
 #   SENDS=1   send probe messages to THREAD to check Return and reconnect
 #   POKE      a command that streams the next event; when set, an open
 #             evidence drawer must stay open after it
@@ -63,7 +63,7 @@
 #                never on it or on each other, and the pill covers no control
 #                and no waiting object's head or title, at the thread's end
 #                and with the last waiting object just above the dock, on
-#                the thread and on Home
+#                the thread
 #   pickers      the composer's desktop menus clear the header and card and
 #                keep the trigger's left edge. On the phone both sheets
 #                stop below the header, with the first choice tappable.
@@ -100,9 +100,8 @@
 #                (#page-head, or a project's #project-head) and the first
 #                block after it start on the content column's left edge.
 #                The side nav, when shown, starts on the frame's inner
-#                left edge; on Home the hero, the Waiting on you index and
-#                the composer field's text, and in the thread its prose,
-#                its first object and the field's text, start within 2 px
+#                left edge; in the thread its prose, its first object
+#                and the field's text, start within 2 px
 #                of one left edge
 set -u -o pipefail
 
@@ -269,7 +268,7 @@ async page => {
   if (!(await card.isVisible()) || await button.isVisible()) return false;
   const fixture = await page.evaluateHandle(() => {
     const body = document.getElementById("thread-body");
-    // Keep the check usable on a fresh thread and on Home with no entries.
+    // Keep the check usable on a fresh thread with no entries.
     const spacer = document.createElement("div");
     spacer.style.minHeight = "160vh";
     body.insertBefore(spacer, body.lastElementChild);
@@ -1142,15 +1141,6 @@ menus_clear_check() {
   fi
 }
 
-# Home's dock band and switch menus, as the thread's.
-home_check() {
-  local scheme="$1" line
-  line="$(pw eval "$overlap" | verdict)"
-  row "$scheme" "/ (dock band)" "${line:-FAIL no measurement | -}"
-  menus_clear_check "$scheme" /
-  edges_check "$scheme" /
-}
-
 # One left edge for the text, the objects and the composer's field.
 edges_check() {
   local scheme="$1" route="$2" line
@@ -1672,11 +1662,9 @@ for scheme in day night; do
     sessions=()
     continue
   elif [ "${COMPOSER_ONLY:-0}" = 1 ]; then
-    for route in / "/chat/$thread"; do
-      pw goto "$base$route" >/dev/null 2>&1
-      connected
-      menus_clear_check "$scheme" "$route"
-    done
+    pw goto "$base/chat/$thread" >/dev/null 2>&1
+    connected
+    menus_clear_check "$scheme" "/chat/$thread"
     (cd "$work" && playwright-cli -s="$session" close >/dev/null 2>&1) || true
     sessions=()
     continue
@@ -1703,9 +1691,6 @@ for scheme in day night; do
     check "$scheme" "$route"
     if [ -n "$ticket" ] && [ "$route" = "/tickets/${ticket/:/\/}" ]; then
       ticket_checks "$scheme" "$route"
-    fi
-    if [ "$route" = / ] && [ -z "$ticket" ]; then
-      home_check "$scheme"
     fi
     if [ "$route" = /workers ] && [ "$width" -eq 1440 ]; then
       boolean_row "$scheme" "$route (Settings keeps the rail in place)" run-code "$settings_focus_probe"

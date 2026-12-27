@@ -5,7 +5,7 @@ defmodule OnticWeb.ThreadLive.SideChat do
   `side:` events and the side chat's `{:side_chat, id, view}` messages;
   `Ontic.Runtime.SideChat` holds the conversation. A side chat sits beside
   a project or standalone thread, keyed by its id, or a chat agent's
-  canonical chat (Home's chief of staff, a PM's chat), keyed by the
+  canonical chat (the chief of staff's, a PM's), keyed by the
   agent's id. A worker and a helper take none. A linked thread's side chat runs on its
   machine: `OnticWeb.ThreadLive.Act` asks it there and the thread's stream carries its view.
 

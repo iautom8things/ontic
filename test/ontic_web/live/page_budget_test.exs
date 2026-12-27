@@ -34,7 +34,7 @@ defmodule OnticWeb.PageBudgetTest do
        ]
   test "home and project pages mount with bounded SQL and zero render SQL", %{conn: conn} do
     for {path, selector} <- [
-          {"/", "#main"},
+          {"/", "#home"},
           {"/projects", "#main"},
           {"/projects/triage", "#main"}
         ] do
@@ -58,6 +58,7 @@ defmodule OnticWeb.PageBudgetTest do
     routine = command_routine!()
 
     for {path, selector} <- [
+          {"/chat/chief-of-staff", "#entries"},
           {"/chat/triage-pm", "#entries"},
           {"/usage", "#main"},
           {"/schedules", "#main"},

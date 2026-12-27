@@ -15,8 +15,7 @@ defmodule OnticWeb.Nav do
   Each place is a map:
 
     * `key` - the atom `active/3` returns while the place is open
-    * `label`, `icon` (a hero icon name, or nil for Home, which draws the
-      chief of staff's agent icon) and `path`
+    * `label`, `icon` (a hero icon name) and `path`
     * `count` - nil, the name of the shell assign the rail shows beside
       the label, such as `:look_version`, or a 0-arity function that
       returns the text when the rail renders (Workers' "2 running")
@@ -81,8 +80,8 @@ defmodule OnticWeb.Nav do
   @places [
     %{
       key: :home,
-      label: "Chief of staff",
-      icon: nil,
+      label: "Home",
+      icon: "hero-home",
       path: "/",
       count: nil,
       children: &__MODULE__.thread_children/0,
@@ -421,7 +420,7 @@ defmodule OnticWeb.Nav do
 
   @doc "Every place, in rail order."
   @spec places() :: [place()]
-  def places, do: Enum.map(@places, &home_label/1)
+  def places, do: @places
 
   @doc """
   The five places the rail docks above Settings
@@ -510,14 +509,6 @@ defmodule OnticWeb.Nav do
   @doc "The place with `key`, or nil."
   @spec place(atom()) :: place() | nil
   def place(key), do: Enum.find(places(), &(&1.key == key))
-
-  # Home is the chief of staff's thread where the home seed set made one; a
-  # work host has no chief of staff, so its / reads Home.
-  defp home_label(%{key: :home} = place) do
-    if Ontic.Instances.seed_set() == :home, do: place, else: %{place | label: "Home"}
-  end
-
-  defp home_label(place), do: place
 
   @doc """
   The parent entries of live routes, each with the child path, the parent
@@ -662,7 +653,7 @@ defmodule OnticWeb.Nav do
   end
 
   @doc """
-  Home's children: the thread rows the rail lists under the chief of staff,
+  Home's children: the thread rows the rail lists under it,
   Needs you first, then Working and Quiet (`OnticWeb.Live.Shell.threads/0`),
   a project thread that is off left out. A failed
   read lists none, so the rail never takes a page down.

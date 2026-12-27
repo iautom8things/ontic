@@ -844,7 +844,7 @@ defmodule OnticWeb.ProjectLive.Handover do
     ~H"""
     <div class="mx-auto max-w-(--o-layout-object)">
       <p class="mb-3 max-w-prose text-body-sm text-ink-2">
-        Steps that need you also show on Chief of staff.
+        Steps that need you also show on Home.
       </p>
       <nav
         id="handover-steps"

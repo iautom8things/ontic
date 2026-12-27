@@ -134,7 +134,6 @@ defmodule OnticWeb.RailDaysTest do
           %{presence: :stuck},
           %{helpers: [%{slug: "h"}]},
           %{delegated_count: 2},
-          %{slug: "chief-of-staff"},
           %{active: %{threads: 0, workers: 1, helpers: 0}},
           %{under: [row("fresh", 0)]}
         ],

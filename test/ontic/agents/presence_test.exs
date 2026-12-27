@@ -371,7 +371,8 @@ defmodule Ontic.Agents.PresenceTest do
     sections = for {key, _} <- OnticWeb.Live.Shell.groups(), do: {key, groups[key] || []}
     all = OnticWeb.Rail.list(sections, view: :all, index: Ontic.ThreadGroups.empty())
     listed = for day <- all.days, {:row, row} <- day.entries, do: row.slug
-    assert all.more == length(older)
+    # The chief of staff's chat, never written in, waits there with them.
+    assert all.more == length(older) + 1
     assert Enum.all?(older, &(&1 not in listed))
     assert Enum.all?([pinned | recent], &(&1.slug in listed))
 

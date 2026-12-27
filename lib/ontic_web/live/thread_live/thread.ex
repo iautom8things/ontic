@@ -6,7 +6,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   early, and the items a deep link or an approval object loads. It reads
   only; `OnticWeb.ThreadLive` acts.
 
-  A chat agent's thread is `/chat/<slug>` (the chief of staff's is /),
+  A chat agent's thread is `/chat/<slug>`,
   keyed `{:chat, agent_id}`. A worker's thread is `/chat/<ticket ref>`,
   keyed `{:worker, ticket_ref}`. A helper's thread is `/chat/<session id>`,
   keyed `{:session, id}`, as the helper's session registers: it wears its
@@ -258,8 +258,6 @@ defmodule OnticWeb.ThreadLive.Thread do
     }
   end
 
-  defp parent_path(_parent, %Agent{slug: "chief-of-staff"}), do: "/"
-
   defp parent_path(%Session{thread_id: id}, _owner) when is_binary(id), do: "/chat/" <> id
 
   defp parent_path(%Session{kind: :worker, ticket_ref: ref}, _owner) when is_binary(ref),
@@ -318,9 +316,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   def harness(_thread), do: "its harness"
 
   @doc """
-  Whether the thread's harness is installed: its agent shim exists. The
-  chief's thread starts its session on mount only then, so a page with no
-  harness on the machine launches nothing.
+  Whether the thread's harness is installed: its agent shim exists.
   """
   @spec installed?(t()) :: boolean()
   def installed?(%__MODULE__{version: %{harness: harness}}) do

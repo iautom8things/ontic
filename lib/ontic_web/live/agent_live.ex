@@ -1514,7 +1514,6 @@ defmodule OnticWeb.AgentLive do
   def render(%{loaded?: false} = assigns) do
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -1549,7 +1548,6 @@ defmodule OnticWeb.AgentLive do
 
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -1693,7 +1691,6 @@ defmodule OnticWeb.AgentLive do
 
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -1901,7 +1898,6 @@ defmodule OnticWeb.AgentLive do
 
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -2241,7 +2237,7 @@ defmodule OnticWeb.AgentLive do
       chat?: agent.kind == :chat,
       protected?: Agents.protected?(agent),
       archived?: not is_nil(agent.archived_at),
-      open: if(agent.slug == "chief-of-staff", do: "/", else: "/chat/" <> agent.slug),
+      open: "/chat/" <> agent.slug,
       new_here: if(lead, do: %{project_id: lead.id}, else: %{agent: agent.slug})
     }
   end

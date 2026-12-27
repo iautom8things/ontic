@@ -261,7 +261,8 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   def targets(open) do
     groups = Shell.threads()
     rows = for key <- ["needs-you", "quiet", "working"], row <- Map.get(groups, key, []), do: row
-    rows = Enum.filter(rows, &is_nil(&1[:ref]))
+    # The chief leads the list, also while its chat is settled and has no row.
+    rows = Enum.filter(rows, &(&1[:ref] == nil and &1.slug != "chief-of-staff"))
     lookup = OnticWeb.DomainFocus.lookup()
     domains = thread_domains(for(r <- rows, r[:thread_id], do: r.thread_id))
 
@@ -271,7 +272,14 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
           []
 
         agent ->
-          [%{slug: agent.slug, label: agent.name, mark: Agents.Icon.mark_for(agent), path: "/"}]
+          [
+            %{
+              slug: agent.slug,
+              label: agent.name,
+              mark: Agents.Icon.mark_for(agent),
+              path: "/chat/" <> agent.slug
+            }
+          ]
       end
 
     (chief ++ Enum.map(rows, &target/1))

@@ -384,7 +384,7 @@ defmodule OnticWeb.HomeTest do
     {:ok, look, _html} = live(conn, ~p"/look")
 
     # LiveViewTest reads the disconnected title until the first pushed diff.
-    assert :sys.get_state(view.pid).socket.assigns.page_title == "(3) Chief of staff"
+    assert :sys.get_state(view.pid).socket.assigns.page_title == "(3) Home"
     assert :sys.get_state(look.pid).socket.assigns.page_title == "(3) Look and themes"
     assert has_element?(view, "#nav-home-count", "3")
     assert has_element?(look, "#tab-threads-count", "3")
@@ -412,7 +412,7 @@ defmodule OnticWeb.HomeTest do
 
     assert has_element?(view, "#home-lamp", "All clear")
     assert has_element?(view, "#home-line", "Nothing waits on you.")
-    assert title(view) == "Chief of staff"
+    assert title(view) == "Home"
     refute has_element?(view, "#nav-home-count")
     wait(fn -> title(look) == "Look and themes" end)
     refute has_element?(look, "#tab-threads-count")
@@ -634,7 +634,6 @@ defmodule OnticWeb.HomeTest do
         lead: state.home_lead,
         open: MapSet.new(),
         now: state.home_now,
-        chief: state.chief,
         retries: %{},
         waiting_limit: 25,
         agents_limit: 25
@@ -880,6 +879,21 @@ defmodule OnticWeb.HomeTest do
     # A tap on the one drawn now sends that one's digest.
     view |> element(approve) |> render_click()
     assert_receive {:decide, %{"hold" => ^ref, "decision" => "approve", "digest" => "sha256:two"}}
+  end
+
+  @tag spec: "ontic.web.threads.req.deep_links"
+  test "a draft pinned on Home loses its buttons with the tap that denies it", %{conn: conn, s: s} do
+    hold = s.pm |> session!(%{turn: 2}) |> draft!([]) |> set!(card_state: :expired)
+    mcpd!(fn -> [] end)
+
+    {:ok, view, _html} = live(conn, "/?item=" <> hold.ref)
+    render_async(view)
+    assert has_element?(view, "#pinned-item button[phx-click=att_deny]")
+    view |> element("#pinned-item button[phx-click=att_deny]") |> render_click()
+
+    # Read at once, before any notice of the change can have arrived.
+    assert %{item: %{hold: %{status: :denied}}} = :sys.get_state(view.pid).socket.assigns
+    refute has_element?(view, "#pinned-item button[phx-click=att_deny]")
   end
 
   @tag spec: "ontic.attention.hold_state_lines"

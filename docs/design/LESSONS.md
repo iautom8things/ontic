@@ -80,7 +80,7 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 
 ### 2026-12-07. An agent the PM started is nowhere to be seen
 - What went wrong: the owner asked the Triage PM for a Gemini Neon critique on prod and said "I don't see anything anywhere [of] the neon session ... I would have thought I could switch to it and see it, and the list somewhere would show an agent was launched." The ask's line linked to the helper only after a reload, the PM's thread read Idle while the helper worked, the rail and /sessions had no row for it, and its page was a static record.
-- Rule: anything an agent starts for the owner shows where they already look, live: a row under its parent in the rail and on /threads (the chief's under Home), a work row in the parent's thread that says what it waits on and opens it, a thread of its own that streams like any thread with a way back to the parent, and a row on /sessions that names whose it is (Threads and prose; Identity marks: a helper wears its parent's mark). Once there it is a session like any other: its thread and its page end with the composer, it has its own Run free switch, and it resumes in place (the owner, 19:38: "it should be possible to treat it like a first class session").
+- Rule: anything an agent starts for the owner shows where they already look, live: a row under its parent in the rail and on /threads , a work row in the parent's thread that says what it waits on and opens it, a thread of its own that streams like any thread with a way back to the parent, and a row on /sessions that names whose it is (Threads and prose; Identity marks: a helper wears its parent's mark). Once there it is a session like any other: its thread and its page end with the composer, it has its own Run free switch, and it resumes in place (the owner, 19:38: "it should be possible to treat it like a first class session").
 - Component: `OnticWeb.Rail.helper_row/1` on `Ontic.Agents.Presence.helpers/0`, drawn by the rail and /threads, ThreadLive's `helper_wait/1`, `OnticWeb.ThreadLive.Thread.load/1` for /chat/<helper id> with the shared composer and `permission_toggle/1`, and the session page's `#helper-of` line.
 - Check: test/ontic_web/live/thread_helpers_test.exs finds the helper's rail row under its parent and its leaving, the chief's helper under Home and on /threads, the parent's waiting row and its link before and after a reattach, the helper's live thread with its link back, their composer and its own switch, its ended thread with its record and no End session, and its /sessions row and page with its parent.
 
@@ -251,7 +251,7 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 
 - What went wrong: Home's header read the chief of staff "Waiting on you" while Your agents on the same page read "Chief of staff, Off".
 - Rule: a pending hold wins everywhere, and one screen gives an agent one presence word (State).
-- Component: `Ontic.Agents.Presence.home/2`, which Home's header and its Your agents row both read.
+- Component: `Ontic.Agents.Presence.word/1`, which every row and thread header read. Home has no agent and shows no word.
 - Check: test/ontic_web/live/home_test.exs finds the header and the chief's Your agents row on Waiting on you while a report waits.
 
 ### 2026-12-11. Every empty list looks different
@@ -567,7 +567,7 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 - What went wrong: on Chief of Staff, Thumbs up and Mark handled moved the page down by thousands of pixels, into Your agents or the chat, and scrolling up to Waiting on you snapped back to the messages. The scroll hook only ever held a message, and Home sits above the messages. It also measured in beforeUpdate, when the reset of the waiting stream had already emptied the list, so it took the whole list for growth. Scrolling up past Show earlier loaded a page of messages between the owner and Home.
 - Rule: a patch never moves what they read. Hold the row under the header, in whichever part of the page it is, and measure it before the patch (`ontic:patch`), never in beforeUpdate on a page with a stream that resets. Load more on scroll only where nothing sits above the list (Threads and prose).
 - Component: `OnticWeb.ThreadLive`'s `.ThreadScroll` hook (`visibleAnchor()`, `homeAnchor()`, `restore()`) and `onPatchStart` in assets/js/app.js.
-- Check: test/browser/phone/wave14_home_place.js clears short rows, a middle row, a tall note, the page's last row and a row from the end of the chat at 1440 and 390 px, goes to the chief's thread and back, and finds each place kept; test/ontic_web/live/thread_v4_perf_and_continuity_test.exs holds the hook to the measure before the patch and Home to a tap for older messages.
+- Check: test/browser/phone/wave14_home_place.js clears short rows, a middle row, a tall note, the page's last row at 1440 and 390 px, goes to the chief's thread and back, and finds each place kept; test/ontic_web/live/thread_v4_perf_and_continuity_test.exs holds the hook to the measure before the patch.
 
 ### 2026-12-25. The sidebar was a wall of old work, and the machines were invisible
 

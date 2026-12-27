@@ -188,9 +188,9 @@ defmodule OnticWeb.ThreadGroupsLiveTest do
     assert ThreadGroups.group_of({:agent, stuck.id}) == group.id
     assert ThreadGroups.group_of({:agent, working.id}) == group.id
 
-    # Home joins no group, so its Session info shows no picker.
-    {:ok, home, _html} = live(conn, ~p"/chat/chief-of-staff")
-    home |> element("#thread-info") |> render_click()
-    refute has_element?(home, "#session-info-group")
+    # The chief of staff's chat joins a group like any other.
+    {:ok, chief, _html} = live(conn, ~p"/chat/chief-of-staff")
+    chief |> element("#thread-info") |> render_click()
+    assert has_element?(chief, "#session-info-group")
   end
 end

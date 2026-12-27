@@ -1706,7 +1706,6 @@ defmodule Ontic.Attention do
 
   defp target_path(:agent, id, names) when is_binary(id) do
     case names[id] do
-      %{slug: "chief-of-staff"} -> "/"
       %{slug: slug} -> "/chat/" <> slug
       _ -> "/schedules"
     end
@@ -1718,7 +1717,7 @@ defmodule Ontic.Attention do
 
   # Every chat agent and every worker whose newest session is live or
   # stuck or that has a pending hold, from Ontic.Agents.Presence, so Your agents words each one as the
-  # rail does: the chief first, then the others, then the workers.
+  # rail does: the chat agents first, then the workers.
   @doc """
   Home's Your agents rows from the same presence read as the rail, each
   with the fields `Ontic.Agents.Presence.fold/2` reads, so Home folds
@@ -1732,41 +1731,37 @@ defmodule Ontic.Attention do
   def presence_rows(threads, opts \\ []) do
     open? = opts[:open_threads] == true
 
-    {chief, others} =
-      threads
-      |> Enum.reject(fn t ->
-        t[:thread_id] != nil and t.presence == :off and (not open? or t[:blank?] == true)
-      end)
-      |> Enum.map(fn t ->
-        %{
-          slug: t.slug,
-          agent_id: t[:agent] && t[:agent].id,
-          name: t.name,
-          ref: t.ref,
-          mark: t.mark,
-          presence: t.presence,
-          status: t.session && t.session.status,
-          session_id: t.session && t.session.id,
-          harness: t.harness,
-          path: if(t.slug == "chief-of-staff", do: "/", else: "/chat/" <> t.slug),
-          last_active_at: t.last_active_at,
-          repo_project?: t.repo_project?,
-          rail_pinned?: t.rail_pinned?,
-          delegated_workers: Map.get(t, :delegated_workers, []),
-          delegated_count: Map.get(t, :delegated_count, 0),
-          delegated_waiting_count: Map.get(t, :delegated_waiting_count, 0),
-          awaiting_workers?: Map.get(t, :awaiting_workers?, false),
-          helpers_count: length(Map.get(t, :helpers, []))
-        }
-        |> Map.merge(Map.take(t, [:standalone_profile]))
-        |> Map.merge(if(open?, do: open_fields(t), else: %{}))
-      end)
-      |> Enum.split_with(&(&1.slug == "chief-of-staff"))
-
-    chief ++ others
+    threads
+    |> Enum.reject(fn t ->
+      t[:thread_id] != nil and t.presence == :off and (not open? or t[:blank?] == true)
+    end)
+    |> Enum.map(fn t ->
+      %{
+        slug: t.slug,
+        agent_id: t[:agent] && t[:agent].id,
+        name: t.name,
+        ref: t.ref,
+        mark: t.mark,
+        presence: t.presence,
+        status: t.session && t.session.status,
+        session_id: t.session && t.session.id,
+        harness: t.harness,
+        path: "/chat/" <> t.slug,
+        last_active_at: t.last_active_at,
+        repo_project?: t.repo_project?,
+        rail_pinned?: t.rail_pinned?,
+        delegated_workers: Map.get(t, :delegated_workers, []),
+        delegated_count: Map.get(t, :delegated_count, 0),
+        delegated_waiting_count: Map.get(t, :delegated_waiting_count, 0),
+        awaiting_workers?: Map.get(t, :awaiting_workers?, false),
+        helpers_count: length(Map.get(t, :helpers, []))
+      }
+      |> Map.merge(Map.take(t, [:standalone_profile]))
+      |> Map.merge(if(open?, do: open_fields(t), else: %{}))
+    end)
   end
 
-  # An off chat nobody wrote in is no open thread, and the chief's is Home.
+  # An off chat nobody wrote in is no open thread.
   defp open_fields(t) do
     %{
       key: t.key,
@@ -1774,9 +1769,7 @@ defmodule Ontic.Attention do
       own_presence: t[:own_presence] || t.presence,
       unread?: t[:unread?] == true,
       thread_id: t[:thread_id],
-      open?:
-        t.slug != "chief-of-staff" and
-          (t.presence != :off or t[:thread_id] != nil or t[:finished_at] != nil),
+      open?: t.presence != :off or t[:thread_id] != nil or t[:finished_at] != nil,
       project: t[:project],
       project_slug: t[:project_slug],
       repository: t[:repository],

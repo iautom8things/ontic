@@ -235,7 +235,7 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
     {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
     refute has_element?(view, "#thread-body[data-top=\"true\"]")
 
-    # Patch to Home (seeded DB has pending items -> waiting > 0 -> data-top="true").
+    # Home always opens at its top, also with nothing waiting and a long list of agents.
     render_patch(view, ~p"/")
     assert has_element?(view, "#thread-body[data-top=\"true\"]")
 
@@ -261,7 +261,7 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
 
   # test/browser/phone/wave14_home_place.js drives this in a browser.
   @tag spec: "ontic.web.threads.req.home_place"
-  test "the scroll hook measures their place before a patch empties the waiting list, and only a tap loads older messages on Home",
+  test "the scroll hook measures their place before a patch empties the waiting list",
        %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, "#thread-body[phx-hook$=ThreadScroll] > #home")
@@ -279,11 +279,7 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
     assert before_update =~ "this.saveScroll(this.preUpdate)"
     refute before_update =~ ~r/visibleAnchor|measure|scrollTop/
 
-    # Home and the chief's thread share a slug, so the place tells them apart.
     assert scroll =~ "if (nextThread !== this.thread || nextPlace !== this.place) {"
-
-    assert scroll =~
-             ~s[const btn = document.getElementById("home") ? null : this.el.querySelector("#show-earlier")]
   end
 
   test "local thread switch on prefetch miss serves fast local window cleanly without blank Loading messages void",
