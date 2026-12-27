@@ -390,4 +390,89 @@ defmodule Ontic.Workers.QueueTest do
 
     assert Repo.get!(Session, id2).status == :idle
   end
+
+  # The update marker of a state folder of this test's own.
+  defp drain! do
+    state = Ontic.TestTmp.dir!("worker-drain")
+    put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, state))
+    File.touch!(Ontic.Ops.Quiet.drain_file())
+  end
+
+  @tag spec: "ontic.workers.cap_queues_extra"
+  test "a place that frees during an update leaves the queue waiting, and it goes on after", %{
+    t: t,
+    bearer: bearer
+  } do
+    cap!(1)
+    hang_ticket!(t, "bw-5t1")
+    workers_supervisor!()
+    id = keep_busy!(start_worker!(bearer, "bw-7q2")["session_id"])
+    assert start_worker!(bearer, "bw-5t1")["status"] == "queued"
+
+    drain!()
+    :ok = Runtime.end_session(id)
+    await_status(id, :ended)
+    await_worker_tasks()
+    assert %{status: :queued, error: nil} = worker!("bw-5t1")
+
+    # The update did not restart Ontic. The sweep finds the free place.
+    File.rm!(Ontic.Ops.Quiet.drain_file())
+    put_env(Ontic.Runtime.Recovery, ready: true)
+    Ontic.Jobs.ReliabilitySweep.run()
+    assert eventually(fn -> live?("bw-5t1") end)
+    await_worker_tasks()
+  end
+
+  @tag spec: "ontic.workers.cap_queues_extra"
+  test "a start that an update overtakes waits in the queue", %{bearer: bearer} do
+    drain!()
+    assert start_worker!(bearer, "bw-7q2")["status"] == "queued"
+    assert %{status: :queued, error: nil} = worker!("bw-7q2")
+  end
+
+  # What a stop of Ontic leaves behind when it falls after the session opened
+  # and before the first message reached its inbox.
+  defp cut_before_kickoff!(t, status) do
+    row = worker_session!("adhoc-cut", %{status: :idle, started_at: DateTime.utc_now()})
+    path = Ontic.Paths.worker_brief("adhoc-cut")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "!reply Read the whole brief.")
+
+    insert_worker!(%{
+      ticket_ref: "adhoc-cut",
+      title: "Cut brief",
+      mode: :prompt,
+      repo: t.boards["triage"],
+      domain: :work,
+      status: status,
+      session_id: if(status == :started, do: row.id),
+      session_ids: if(status == :started, do: [row.id], else: [])
+    })
+
+    row
+  end
+
+  for status <- [:started, :starting] do
+    @tag spec: "ontic.workers.scenario.queue_survives_restart"
+    test "a #{status} worker that Ontic stopped before its brief went out gets it after boot", %{
+      t: t,
+      log: log
+    } do
+      row = cut_before_kickoff!(t, unquote(status))
+      Ontic.Runtime.Recovery.run([Repo.reload!(row)], fn _ -> flunk("nothing to go on with") end)
+      workers_supervisor!()
+
+      assert eventually(fn ->
+               Enum.count(
+                 Ontic.FakeHarness.prompts(log),
+                 &(&1["text"] =~ "Read the whole brief.")
+               ) == 1
+             end)
+
+      assert %{status: :started, session_id: id} = worker!("adhoc-cut")
+      assert id != row.id
+      assert Repo.reload!(row).status == :ended
+      await_worker_tasks()
+    end
+  end
 end
