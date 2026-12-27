@@ -13,8 +13,8 @@ defmodule OnticWeb.LookLive do
   "In effect" with Undo again once vM is undone. v1, the starting look,
   reads Replaced by vM while a later version's value stands, and In effect
   once the look is back at it. Undo and Restore draw on the locked safe
-  tokens. "Ask the chief of staff" goes to /, where look changes are asked
-  for; day colors also have manual controls.
+  tokens. "Ask the chief of staff" goes to that agent's chat, where look changes are
+  asked for; day colors also have manual controls.
   """
   use OnticWeb, :live_view
 
@@ -55,7 +55,8 @@ defmodule OnticWeb.LookLive do
   def mount(_params, _session, socket) do
     socket =
       assign(socket,
-        chief: socket.assigns.chief_pick,
+        chief: OnticWeb.AgentComponents.chief_pick(),
+        chief?: match?(%{archived_at: nil}, Ontic.Agents.get("chief-of-staff")),
         loaded?: connected?(socket),
         value_query: ""
       )
@@ -187,7 +188,6 @@ defmodule OnticWeb.LookLive do
   def render(assigns) do
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -198,7 +198,7 @@ defmodule OnticWeb.LookLive do
       <.settings_page id="look-page" active={@nav_active}>
         <.page_head crumbs={@crumbs} show_current_crumb={false}>
           <:actions>
-            <.button id="look-ask" navigate={~p"/"}>
+            <.button :if={@chief?} id="look-ask" navigate={~p"/chat/chief-of-staff"}>
               <.icon name="hero-chat-bubble-left-mini" class="size-4" /> Ask the chief of staff
             </.button>
           </:actions>

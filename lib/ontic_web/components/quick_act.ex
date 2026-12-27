@@ -34,9 +34,8 @@ defmodule OnticWeb.QuickAct do
   alias OnticWeb.ThreadLive.{Home, Thread}
 
   @id "shell-quick-act"
-  @chief "chief-of-staff"
 
-  # What the chief's count offers from another machine: the kinds decided
+  # What Home's count offers from another machine: the kinds decided
   # with a tap. Home lists the rest.
   @peer_kinds ~w(ask tool_hold cross_domain field_change draft question decision_ask
                  routine_proposal other)a
@@ -206,7 +205,7 @@ defmodule OnticWeb.QuickAct do
 
   @doc "What names a row to the dialog, from the row the lists draw."
   @spec token(map()) :: String.t()
-  def token(%{slug: "home"}), do: "home"
+  def token(%{page: :home}), do: "home"
 
   def token(%{instance: name, slug: slug}) when is_binary(name),
     do: "peer:" <> String.replace_prefix(slug, "peer:", "")
@@ -620,8 +619,13 @@ defmodule OnticWeb.QuickAct do
 
   defp thread({:chat, id}) do
     agent = Agents.get(id)
-    path = if agent.slug == @chief, do: "/", else: "/chat/" <> agent.slug
-    %{name: agent.name, who: agent.name, mark: Icon.mark_for(agent), path: path}
+
+    %{
+      name: agent.name,
+      who: agent.name,
+      mark: Icon.mark_for(agent),
+      path: "/chat/" <> agent.slug
+    }
   end
 
   # A peer's items stand in the thread whose session raised them. Its project

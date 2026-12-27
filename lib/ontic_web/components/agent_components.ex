@@ -141,17 +141,12 @@ defmodule OnticWeb.AgentComponents do
   defdelegate icon_id(slug), to: Ontic.Agents.Icon
 
   @doc """
-  The chief of staff's icon, the one the rail's #nav-home, the home thread
-  and the Look specimen draw: its stored pick (ontic.web.shell.req.pick_stored),
+  The chief of staff's icon, the one the Look specimen draws: its stored pick (ontic.web.shell.req.pick_stored),
   or the pick it hashes to from "chief" when the row stores none or the
   seeds have not run yet.
   """
   @spec chief_pick() :: Glyphs.pick()
   def chief_pick, do: Ontic.Agents.Icon.chief_pick()
-
-  @doc "Derives the chief of staff's icon from an already-loaded list of agents."
-  @spec chief_pick([map()]) :: Glyphs.pick()
-  def chief_pick(agents) when is_list(agents), do: Ontic.Agents.Icon.chief_pick(agents)
 
   @doc ~s(How a pick reads: "dome, navy".)
   @spec pick_words(Glyphs.pick()) :: String.t()

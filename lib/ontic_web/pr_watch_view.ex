@@ -2688,15 +2688,10 @@ defmodule OnticWeb.PrWatchView do
           (agent.project_id && ctx.projects_by_id[agent.project_id]) ||
             ctx.projects_by_lead[agent.id]
 
-        path =
-          if agent.slug == "chief-of-staff",
-            do: "/",
-            else: "/chat/" <> agent.slug
-
         %{
           name: agent.name,
           mark: Icon.mark_for(agent),
-          path: path,
+          path: "/chat/" <> agent.slug,
           available?: true,
           project_slug: proj && proj.slug
         }

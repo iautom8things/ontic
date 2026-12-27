@@ -46,32 +46,43 @@ defmodule OnticWeb.LiveRailTest do
   end
 
   @tag spec: ["ontic.runtime.session.req.chat_settle_snooze", "ontic.agents.archive_lifecycle"]
-  test "a settled chief of staff leaves the lists, and an archived one leaves Home an empty state",
+  test "Home's row stays while the chief of staff is settled or archived, and Home offers Restore",
        %{conn: conn} do
     ToolsHelpers.seed!()
     chief = Agents.get("chief-of-staff")
-    refute Shell.home_away?(Shell.threads(), 0)
+
+    listed? = fn ->
+      for({_, rows} <- Shell.threads(), r <- rows, do: r.slug) |> Enum.member?(chief.slug)
+    end
+
+    assert listed?.()
 
     {:ok, chief} = Agents.settle(chief)
-    assert Shell.home_away?(Shell.threads(), 0)
-    refute Shell.home_away?(Shell.threads(), 1)
+    refute listed?.()
+    {:ok, home, _html} = live(conn, ~p"/")
+    assert has_element?(home, "#nav-home[aria-current=page]", "Home")
+    assert has_element?(home, "#home-ask-chief", "Ask #{chief.name}")
+    {:ok, look, _html} = live(conn, ~p"/look")
+    assert has_element?(look, "#look-ask[href='/chat/chief-of-staff']")
     {:ok, chief} = Agents.unsettle(chief)
 
     for slug <- ~w(chief-of-staff plain), do: {:ok, _} = Agents.archive(:owner, slug)
-    assert Shell.home_away?(Shell.threads(), 0)
+    refute listed?.()
     assert %{archived_at: nil} = Threads.default_agent()
+    {:ok, look, _html} = live(conn, ~p"/look")
+    refute has_element?(look, "#look-ask")
 
     {:ok, home, _html} = live(conn, ~p"/")
     assert has_element?(home, "#home-archived", "#{chief.name} is archived.")
-    refute has_element?(home, "#composer")
+    assert has_element?(home, "#nav-home", "Home")
+    refute has_element?(home, "#home-ask-chief")
 
     home |> element("#restore-chief") |> render_click()
     assert_redirect(home, ~p"/")
     assert %{archived_at: nil} = Agents.get("chief-of-staff")
-    refute Shell.home_away?(Shell.threads(), 0)
     {:ok, home, _html} = live(conn, ~p"/")
     refute has_element?(home, "#home-archived")
-    assert has_element?(home, "#composer")
+    assert has_element?(home, "#home-ask-chief")
   end
 
   @tag spec: "ontic.web.shell.req.waiting_count"
@@ -331,7 +342,7 @@ defmodule OnticWeb.LiveRailTest do
                "Running on #{OnticWeb.ShellComponents.instance_name()}"
              )
 
-      assert has_element?(view, "#rail #nav-home", "Chief of staff")
+      assert has_element?(view, "#rail #nav-home", "Home")
       refute has_element?(view, "#nav-home-count")
 
       for group <- ~w(needs-you working), do: refute(has_element?(view, "#rail-#{group}"))

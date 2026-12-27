@@ -3569,7 +3569,6 @@ defmodule OnticWeb.ProjectLive do
   def render(%{live_action: :index} = assigns) do
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -3848,7 +3847,6 @@ defmodule OnticWeb.ProjectLive do
   def render(%{live_action: :remote} = assigns) do
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -3885,7 +3883,6 @@ defmodule OnticWeb.ProjectLive do
   def render(%{live_action: action} = assigns) when action in [:new, :edit] do
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -4051,7 +4048,6 @@ defmodule OnticWeb.ProjectLive do
   def render(assigns) do
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}

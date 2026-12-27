@@ -55,15 +55,15 @@ defmodule Ontic.Tools.ThreadGroupToolTest do
   } do
     holds = Repo.aggregate(Hold, :count)
 
-    assert {:ok, %{group: %{id: id, name: "Retry work", threads: threads}, errors: [error]}} =
+    assert {:ok, %{group: %{id: id, name: "Retry work", threads: threads}}} =
              group(mine, %{
                "action" => "create",
                "name" => "Retry work",
                "threads" => ["me", thread.id, "chief-of-staff"]
              })
 
-    assert Enum.map(threads, & &1.key) == [s.pm.slug, thread.id]
-    assert error =~ "Home"
+    assert Enum.map(threads, & &1.key) == [s.pm.slug, thread.id, "chief-of-staff"]
+    assert {:ok, _} = group(mine, %{"action" => "remove", "threads" => ["chief-of-staff"]})
 
     assert {:ok, %{group: %{name: "Retries"}}} =
              group(mine, %{"action" => "rename", "group" => "retry work", "name" => "Retries"})

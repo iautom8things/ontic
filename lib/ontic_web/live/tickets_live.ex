@@ -925,7 +925,6 @@ defmodule OnticWeb.TicketsLive do
   def render(%{live_action: :index} = assigns) do
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -1102,7 +1101,6 @@ defmodule OnticWeb.TicketsLive do
   def render(%{live_action: :new} = assigns) do
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -1144,7 +1142,6 @@ defmodule OnticWeb.TicketsLive do
   def render(assigns) do
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}

@@ -591,12 +591,9 @@ defmodule Ontic.Fleet.Remote do
   defp lead?(%{"lead" => lead}), do: lead == true
   defp lead?(agent), do: match?("chat:" <> _, agent["key"])
 
-  # The other machine's chief of staff is its Home, so it shows here only while
-  # it works or needs them.
   defp open?(_agent, _slug, presence, _worker) when presence in [:working, :waiting, :stuck],
     do: true
 
-  defp open?(_agent, "chief-of-staff", _presence, _worker), do: false
   defp open?(_agent, _slug, :off, %{} = _ended_worker), do: false
   defp open?(%{"open" => open}, _slug, _presence, _worker), do: open == true
   defp open?(_older, _slug, presence, _worker), do: presence != :off

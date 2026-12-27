@@ -41,7 +41,6 @@ defmodule OnticWeb.Layouts do
   attr :nav_active, :any, default: nil, doc: "the Shell hook's @nav_active"
   attr :current_path, :string, default: "/", doc: "the Shell hook's @current_path"
   attr :waiting, :integer, default: 0
-  attr :chief_pick, :map, default: nil
   attr :chords, :list, default: nil
 
   attr :thread, :map,
@@ -71,7 +70,6 @@ defmodule OnticWeb.Layouts do
         look_version={@look.version}
         waiting={@waiting}
         threads={@threads}
-        chief_pick={@chief_pick}
       />
       <div class="flex min-h-0 min-w-0 flex-1 flex-col">
         <div id="top-stack" data-band="top" class="shrink-0 bg-canvas touch:pt-safe">
@@ -96,7 +94,6 @@ defmodule OnticWeb.Layouts do
       nav_active={@nav_active}
       current_path={@current_path}
       look_version={@look.version}
-      chief_pick={@chief_pick}
       chords={@chords}
     />
     <.live_component module={OnticWeb.NewThread} id="shell-new-thread" />
@@ -108,7 +105,6 @@ defmodule OnticWeb.Layouts do
     """
   end
 
-  defp thread?(:home), do: true
   defp thread?({:thread, _slug}), do: true
   defp thread?(_active), do: false
 

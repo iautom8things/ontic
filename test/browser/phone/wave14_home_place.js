@@ -1,4 +1,4 @@
-// Chief of Staff keeps the owner's place while they scroll up and clears Waiting on you.
+// Home keeps the owner's place while they clear Waiting on you, and a thread while they read up.
 async page => {
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
   const misses = []
@@ -8,7 +8,7 @@ async page => {
       storageState: await page.context().storageState()
     })
     tab.on("pageerror", error => misses.push(width + " page error: " + error.message.slice(0, 200)))
-    // A slow reply lets them reach the top of Home before older messages land.
+    // A slow reply lets them reach the top before older messages land.
     await tab.addInitScript(() => sessionStorage.setItem("phx:live-socket:latency-sim", "300"))
     const step = async (name, run) => {
       try {
@@ -26,7 +26,7 @@ async page => {
     // what the dock grows (the ask pill), so that counts as no move.
     const at = id => tab.evaluate(id => {
       const edge = document.querySelector("#thread-top").getBoundingClientRect().bottom
-      const dock = document.querySelector("#composer-dock").offsetHeight
+      const dock = document.querySelector("#composer-dock")?.offsetHeight || 0
       return Math.round(document.getElementById(id).getBoundingClientRect().top - edge + dock)
     }, id)
     const look = () => tab.evaluate(() => ({
@@ -54,7 +54,7 @@ async page => {
     }
     const gap = () => tab.locator("#main").evaluate(s => Math.round(s.scrollHeight - s.clientHeight - s.scrollTop))
     // Focus elsewhere, so settling a row moves none.
-    const away = () => tab.evaluate(() => document.querySelector("#composer-input").focus({preventScroll: true}))
+    const away = () => tab.evaluate(() => document.activeElement?.blur())
     const climb = async () => {
       for (let last = -1, now = await look(); now.top !== last; last = now.top, now = await look()) await wheel(-600)
     }
@@ -69,20 +69,20 @@ async page => {
       document.querySelector("#waiting-index > li [id$='" + action + "']").closest("li").id, action)
     const open = async path => {
       await tab.goto(new URL(path, page.url()).href)
-      await tab.waitForSelector(".phx-connected #entries[data-thread-ready=true] > *", {state: "attached"})
-      await tab.waitForSelector("#show-earlier", {state: "attached"})
+      const ready = path === "/" ? ["#waiting-index > li"] : ["#entries[data-thread-ready=true] > *", "#show-earlier"]
+      for (const one of ready) await tab.waitForSelector(".phx-connected " + one, {state: "attached"})
       await tab.waitForTimeout(1200)
       await tab.mouse.move(width / 2, 420)
     }
     try {
       await open("/")
-      await step("scroll up to Home", async check => {
+      await step("scroll down Home and up", async check => {
         const before = await look()
         await end()
         await climb()
         await tab.waitForTimeout(1500)
         const after = await look()
-        check(after.top === 0 && after.entries === before.entries, {before, after})
+        check(after.top === 0 && after.entries === 0 && after.home === before.home, {before, after})
       })
 
       for (const action of ["-thumbs", "-mark"]) {
@@ -102,55 +102,13 @@ async page => {
       }
 
       await open("/")
-      await step("settle while they read the chat", async check => {
-        await end()
-        await wheel(-500)
-        await tab.waitForTimeout(100)
-        const reading = await first("#entries > [id^=entry-]:not([id^=entry-day-])")
-        const before = await at(reading)
-        await away()
-        await press(await row("-mark"), "-mark")
-        const after = await at(reading)
-        check(near(before, after), {reading, before, after})
-      })
-
-      await open("/")
-      await step("settle at the end of the chat", async check => {
+      await step("settle at the end of the page", async check => {
         await end()
         await away()
         const before = await gap()
         await press(await row("-settle"), "-settle")
         const after = await gap()
         check(before <= 2 && after <= 2, {before, after})
-      })
-
-      await open("/")
-      await step("send from Home then settle", async check => {
-        await away()
-        await tab.locator("#main").evaluate(s =>
-          s.dispatchEvent(new CustomEvent("thread:send", {detail: {message_id: "probe"}})))
-        await frames()
-        const before = await gap()
-        await press(await row("-settle"), "-settle")
-        const after = await gap()
-        check(before <= 2 && after <= 2, {before, after})
-      })
-
-      // Nothing waited, so Home had no data-top until this patch.
-      await open("/")
-      await step("the first item arrives while they read the chat", async check => {
-        await end()
-        await away()
-        await tab.evaluate(() => {
-          const body = document.querySelector("#thread-body")
-          body.removeAttribute("data-top")
-          Object.values(window.liveSocket.main.viewHooks).find(hook => hook.el === body).top = false
-        })
-        const reading = await first("#entries > [id^=entry-]:not([id^=entry-day-])")
-        const before = await at(reading)
-        await press(await row("-settle"), "-settle")
-        const after = await at(reading)
-        check(near(before, after), {reading, before, after})
       })
 
       await open("/")
@@ -212,7 +170,7 @@ async page => {
         check(before.high > 200 && after.rows === 25 && after.id !== before.id && Math.abs(after.at) <= 60, {before, after})
       })
 
-      await open("/")
+      await open("/chat/chief-of-staff")
       await step("tap Show earlier", async check => {
         await end()
         await tab.locator("#show-earlier").evaluate(el => el.scrollIntoView({block: "center"}))
@@ -227,21 +185,6 @@ async page => {
         check(near(before, after), {reading, before, after})
       })
 
-      await open("/")
-      await step("tap Show earlier and leave for Home", async check => {
-        const {entries} = await look()
-        await tab.locator("#show-earlier").evaluate(el => el.scrollIntoView({block: "center"}))
-        await tab.click("#show-earlier")
-        await tab.locator("#main").evaluate(s => {
-          s.dispatchEvent(new WheelEvent("wheel", {deltaY: -9000}))
-          s.scrollTop = 0
-        })
-        await tab.waitForFunction(n => document.querySelectorAll("#entries > *").length > n, entries)
-        await tab.waitForTimeout(400)
-        const after = await look()
-        check(after.top === 0, {after})
-      })
-
       // Home and the chief's thread patch into each other on one socket and one hook.
       await open("/")
       await step("go to the chief's thread and back", async check => {
@@ -249,7 +192,7 @@ async page => {
           await tab.evaluate(path => window.liveSocket.js().patch(path), path)
           await tab.waitForFunction(path => location.pathname === path &&
             !!document.querySelector("#home") === (path === "/") &&
-            document.querySelector("#entries[data-thread-ready=true] > *"), path)
+            document.querySelector(path === "/" ? "#waiting-index > li" : "#entries[data-thread-ready=true] > *"), path)
           await tab.waitForTimeout(2500)
         }
         // A slow machine draws the ask pill long after the place is restored.

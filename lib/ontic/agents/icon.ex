@@ -193,13 +193,6 @@ defmodule Ontic.Agents.Icon do
     end
   end
 
-  @doc "Derives the chief of staff's mark from an already-loaded list of agents."
-  @spec chief_pick([map()]) :: pick()
-  def chief_pick(agents) when is_list(agents) do
-    chief = Enum.find(agents, &(&1.slug == "chief-of-staff"))
-    mark_for(chief || %{kind: :chat, slug: "chief-of-staff"})
-  end
-
   @doc "Clears the cached chief of staff mark when the `agents` table changes."
   @spec clear_chief_pick() :: :ok
   def clear_chief_pick do

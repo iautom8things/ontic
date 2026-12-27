@@ -28,6 +28,7 @@ defmodule OnticWeb.ThreadComponents do
     FactComponents,
     Glyphs,
     Markdown,
+    Nav,
     ObjectComponents,
     OwnWorkComponents,
     SessionComponents,
@@ -76,10 +77,6 @@ defmodule OnticWeb.ThreadComponents do
   attr :info_open, :boolean, default: false
   attr :find_open, :boolean, default: false, doc: "whether Find in this thread is open"
 
-  attr :fallback, :map,
-    default: nil,
-    doc: "the name and mark to show with no thread, as / does before seeds"
-
   attr :waiting, :integer,
     default: 0,
     doc: "what waits on them across threads, as the phone's back link counts it"
@@ -104,6 +101,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :guard, :map, default: nil
   attr :autonomy_pill, :map, default: nil
   attr :home, :boolean, default: false, doc: "Home, whose phone header ends with Search"
+  attr :chief, :map, default: nil, doc: "the chief of staff Home links to, nil without one"
 
   def thread_header(assigns) do
     assigns =
@@ -153,14 +151,18 @@ defmodule OnticWeb.ThreadComponents do
         harness={mark_harness(@thread)}
         label={@thread.name}
       />
-      <.agent_mark :if={!@thread && @fallback} mark={@fallback.mark} size={32} />
+      <.icon :if={@home} name={Nav.place(:home).icon} class="size-6 shrink-0 text-icon max-desk:mr-2" />
       <div class="@container min-w-0 flex-1">
         <h1
           id="thread-title-line"
           class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold"
         >
           <span id="thread-title" class="truncate">
-            {(@thread && Thread.title(@thread)) || (@fallback && @fallback.name) || "Thread"}
+            {cond do
+              @thread -> Thread.title(@thread)
+              @home -> Nav.place(:home).label
+              true -> "Thread"
+            end}
           </span>
           <.edit_agent
             :if={@thread && @thread.kind == :chat && !@thread.record}
@@ -398,6 +400,17 @@ defmodule OnticWeb.ThreadComponents do
         aria-controls="thread-more"
         phx-click={open_sheet("thread-more")}
       />
+      <.button
+        :if={@home && @chief}
+        id="home-ask-chief"
+        patch={"/chat/" <> @chief.slug}
+        intent={:secondary}
+        size="sm"
+        class="max-w-1/2 min-w-0"
+      >
+        <.icon name="hero-chat-bubble-left-mini" class="size-4 shrink-0" />
+        <span class="truncate">Ask {@chief.name}</span>
+      </.button>
       <ShellComponents.search_button :if={@home} id="page-search" />
     </header>
     """
@@ -443,8 +456,6 @@ defmodule OnticWeb.ThreadComponents do
     doc:
       "the page's path when the thread runs on another machine, whose header holds some of these"
 
-  attr :home, :boolean, default: false, doc: "Home, whose header has Search"
-
   def thread_more(assigns) do
     assigns = assign(assigns, :pre, if(assigns.linked, do: "more-", else: ""))
 
@@ -463,7 +474,6 @@ defmodule OnticWeb.ThreadComponents do
     >
       <div class="grid gap-1">
         <.button
-          :if={!@home}
           id="thread-more-search"
           intent={:tertiary}
           class="w-full justify-start! gap-2 desk:hidden"
@@ -8067,13 +8077,10 @@ defmodule OnticWeb.ThreadComponents do
   At phone width it folds to one line that opens to the full list. With
   nothing since and no earlier session the thread is empty, and it shows
   a calm centered state over the composer instead (`#thread-empty`): the
-  agent's mark, its name, where it runs and `first_line/2`. Home passes
-  `centered={false}`, since its index already fills the page, and keeps
-  the one line.
+  agent's mark, its name, where it runs and `first_line/2`.
   """
   attr :since, :map, required: true
   attr :thread, :map, required: true
-  attr :centered, :boolean, default: true
 
   def since_card(assigns) do
     items = since_items(assigns.since.list)
@@ -8085,7 +8092,7 @@ defmodule OnticWeb.ThreadComponents do
         from: assigns.since.list.from
       )
 
-    if empty_since?(assigns.since) and assigns.centered,
+    if empty_since?(assigns.since),
       do: empty_thread(assigns),
       else: since_box(assigns)
   end
@@ -9122,6 +9129,7 @@ defmodule OnticWeb.ThreadComponents do
         <.live_file_input :if={@file_upload} upload={@file_upload} />
       </form>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Composer">
+        import {dropSent, keepChips} from "@/js/stored_drafts.js"
         // The draft lives here, never on the server: localStorage keeps it
         // per thread with its message id, so a reload or a reconnect keeps
         // the text and a resend carries the same id. Typing starts nothing:
@@ -9321,11 +9329,7 @@ defmodule OnticWeb.ThreadComponents do
             // The chips live on the server; this copy only brings them back
             // after a reload or a reconnect (chip-restore), so they survive
             // as their text does.
-            this.handleEvent("composer:chips", ({thread, chips}) => {
-              const key = "ontic:chips:" + thread
-              if (chips.length) localStorage.setItem(key, JSON.stringify(chips))
-              else localStorage.removeItem(key)
-            })
+            this.handleEvent("composer:chips", keepChips)
             // A message menu's Ask in side chat (ontic:prefill on the field)
             // and Send to another agent's note (composer:prefill) put words
             // in the field for them to finish: the side chat's /btw leads
@@ -9348,16 +9352,7 @@ defmodule OnticWeb.ThreadComponents do
             // A message of a thread the page left went to its session after all.
             this.handleEvent("draft:sent", ({thread, message_id}) => {
               if (thread === this.thread) return this.accept(message_id)
-              const key = "ontic:draft:" + thread
-              try {
-                if (JSON.parse(localStorage.getItem(key) || "null")?.id === message_id) localStorage.removeItem(key)
-                const saved = JSON.parse(sessionStorage.getItem(key + ":restore") || "null")
-                if (Array.isArray(saved)) {
-                  const remaining = saved.filter(item => item.id !== message_id)
-                  if (remaining.length) sessionStorage.setItem(key + ":restore", JSON.stringify(remaining))
-                  else sessionStorage.removeItem(key + ":restore")
-                }
-              } catch (_e) {}
+              dropSent({thread, message_id})
             })
             this.take()
           },
@@ -9745,8 +9740,8 @@ defmodule OnticWeb.ThreadComponents do
             }
             if (at.scrollTop) this.input.scrollTop = at.scrollTop
           },
-          // Text typed on Home, or in a new thread they left again, belongs to
-          // the thread New opens next, and leaves the field it was typed in.
+          // Text typed in a new thread they left again belongs to the thread
+          // New opens next, and leaves the field it was typed in.
           bring() {
             const last = "ontic:last-composer", picked = "ontic:new-remote", now = Date.now()
             try {
@@ -9754,7 +9749,7 @@ defmodule OnticWeb.ThreadComponents do
               const fresh = this.el.dataset.new === "true" ||
                 (this.thread.startsWith("peer:") && now - Number(sessionStorage.getItem(picked)) < 30000)
               sessionStorage.removeItem(picked)
-              this.lends = fresh || !!document.getElementById("home")
+              this.lends = fresh
               sessionStorage.setItem(last, JSON.stringify({thread: this.thread, lends: this.lends, at: now}))
               if (!fresh || this.draft.text || !from?.lends || from.thread === this.thread || now - from.at > LEND) return
               const key = "ontic:draft:" + from.thread

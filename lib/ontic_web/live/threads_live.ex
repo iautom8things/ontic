@@ -3,14 +3,14 @@ defmodule OnticWeb.ThreadsLive do
   /threads, the phone's list of threads (ontic.web.threads.req.thread_lists,
   req.phone_nav): the machines and their load behind one line
   (`OnticWeb.MachineStrip.folded/1`), the
-  chief of staff's thread and the list the rail draws
+  Home row and the list the rail draws
   (`OnticWeb.Rail.list/2`, ontic.web.shell.req.inbox): Needs you,
   Recent, and the folded Snoozed and Older lines, workers among the chats. All
   shows every thread by day, and Keep threads in place puts every row but those in Needs you under its
   day, which More's switch moves here too. Each row is \`#thread-row-<slug>\`, with what
   works under it counted beside it and drawn once its tree is unfolded
   (`OnticWeb.Rail.branch/1`). With no thread
-  besides the chief's it reads "No other threads yet." A desktop-width page
+  it reads "No threads yet." A desktop-width page
   has the rail, so the list moves on to / (the .Wide hook asks once it
   knows the width). The Shell hook puts new rows on \`@threads\` when a
   thread changes, so a row moves with no reload
@@ -60,7 +60,6 @@ defmodule OnticWeb.ThreadsLive do
         loaded?: loaded?,
         threads_loading?: loaded?,
         loading_history: if(loaded?, do: true, else: nil),
-        chief: socket.assigns.chief_pick,
         more?: false,
         threads_limit: @page_size,
         threads_has_more?: false,
@@ -252,7 +251,6 @@ defmodule OnticWeb.ThreadsLive do
         peers: peers,
         known: Rail.known(assigns.threads, assigns.peer_agents),
         focus: assigns.domain_focus,
-        home: Rail.home_place(assigns.threads),
         all?: assigns.more?
       )
 
@@ -312,7 +310,6 @@ defmodule OnticWeb.ThreadsLive do
   defp empty_list,
     do: %{
       key: "quiet",
-      home: nil,
       needs: nil,
       days: [],
       more: 0,
@@ -337,12 +334,11 @@ defmodule OnticWeb.ThreadsLive do
     |> Enum.split_with(&Remote.shown?(&1, assigns.domain_focus))
   end
 
-  # The groups' rows under the focus, and how many it hides. Home's
-  # helpers and token size stay: the chief's thread is Home.
+  # The groups' rows under the focus, and how many it hides.
   defp focus(threads, focus) do
     Enum.map_reduce(threads, 0, fn
-      {key, rows}, hidden when key in ["home", "chief", "away", "blank"] ->
-        {{key, rows}, hidden}
+      {"blank", rows}, hidden ->
+        {{"blank", rows}, hidden}
 
       {key, rows}, hidden ->
         {shown, n} = DomainFocus.split(rows, focus, & &1[:domain])
@@ -353,11 +349,10 @@ defmodule OnticWeb.ThreadsLive do
 
   @impl Phoenix.LiveView
   def render(assigns) do
-    assigns = assign(assigns, :home, home(assigns))
+    assigns = assign(assigns, :home, Rail.home_row(if(assigns.loaded?, do: assigns.waiting)))
 
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}
@@ -402,22 +397,14 @@ defmodule OnticWeb.ThreadsLive do
           <MachineStrip.folded id="threads-machines" machines={@machines} picked={@picked} />
         </div>
         <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts">
-          <div :if={@home} class="o-triage-row">
+          <div class="o-triage-row">
             <.thread_row
               id="threads-home"
               row={@home}
               link={[navigate: ~p"/"]}
             />
-            <Rail.tree_buttons row={@home} dom="threads-home" unfolded={@unfolded} />
             <OnticWeb.QuickAct.row_count row={@home} dom="threads-home" />
           </div>
-          <Rail.branch
-            :if={@home}
-            row={@home}
-            dom="threads-home"
-            link={&[navigate: &1]}
-            unfolded={@unfolded}
-          />
           <div
             :if={@loaded? and @threads_loading?}
             id="threads-loading"
@@ -430,7 +417,7 @@ defmodule OnticWeb.ThreadsLive do
             id="threads-empty"
             class="px-2.5 pt-6 text-body text-graphite"
           >
-            No other threads yet.
+            No threads yet.
           </p>
           <%!-- No :key on nested thread groups/rows: LiveView 1.1 can drop
              template statics when live presence updates reorder groups. --%>
@@ -545,13 +532,5 @@ defmodule OnticWeb.ThreadsLive do
       />
     </div>
     """
-  end
-
-  defp home(assigns) do
-    if not Shell.home_away?(assigns.threads, assigns.waiting) do
-      OnticWeb.Nav.place(:home).label
-      |> Rail.home_row(assigns.chief, if(assigns.loaded?, do: assigns.waiting))
-      |> Rail.with_branch(Map.get(assigns.threads, "home", []), assigns.list.home)
-    end
   end
 end

@@ -87,8 +87,9 @@ defmodule OnticWeb.ThreadCraftPass2Test do
 
     home = page(conn, ~p"/")
     assert eventually(fn -> :sys.get_state(home.pid).socket.assigns.waiting > 0 end, 5_000)
-    assert has_element?(home, "#thread-state[data-presence=waiting]", "Waiting on you")
-    assert has_element?(home, "#thread-mark[data-presence=waiting] [data-ring=waiting]")
+    assert has_element?(home, "#nav-home [data-word]", "Waiting on you")
+    refute has_element?(home, "#thread-state")
+    refute has_element?(home, "#thread-mark")
 
     divider =
       render_component(&ThreadComponents.entry/1,

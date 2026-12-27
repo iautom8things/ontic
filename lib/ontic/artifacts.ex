@@ -301,7 +301,6 @@ defmodule Ontic.Artifacts do
   defp thread_path(id, %{kind: :helper}), do: "/chat/" <> id
   defp thread_path(_id, %{kind: :worker, ref: "" <> ref}), do: "/chat/" <> ref
   defp thread_path(_id, %{thread_id: "" <> id}), do: "/chat/" <> id
-  defp thread_path(_id, %{kind: :chat, slug: "chief-of-staff"}), do: "/"
   defp thread_path(_id, %{kind: :chat, slug: slug}), do: "/chat/" <> slug
   defp thread_path(id, _session), do: "/sessions/" <> id
 

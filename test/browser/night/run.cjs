@@ -162,6 +162,10 @@ async function machineAndStateWhole(row) {
   }
 }
 
+// Home has no message field that says the connection is gone, so this asks the page itself.
+const connected = (page, is) =>
+  page.waitForFunction(is => window.liveSocket.isConnected() === is, is, {timeout: 20000})
+
 // How wide and high a finger hits `el`, which is more than what shows.
 const reached = el => {
     el.scrollIntoView({block: "center"})
@@ -254,7 +258,7 @@ const checks = [
     const card = page.locator("section[id^='object-peer-buildbox--hold']").filter({hasText: "example.com/wipe"}).first()
     const whole = () => card.evaluate(card => {
       const {top, bottom} = card.getBoundingClientRect()
-      return top >= 60 && bottom <= document.querySelector("#composer-dock").getBoundingClientRect().top
+      return top >= 60 && bottom <= innerHeight
     })
     await until(whole, "The card is not in view", 3000)
     await wait(500)
@@ -503,9 +507,9 @@ const checks = [
     await page.locator("#tree-count-" + await top.getAttribute("id")).click()
     await child.waitFor({timeout: 4000})
     line.cut()
-    await page.getByText("No connection.").first().waitFor()
+    await connected(page, false)
     await line.plug()
-    await page.getByText("No connection.").first().waitFor({state: "hidden", timeout: 20000})
+    await connected(page, true)
     await wait(1500)
     await child.waitFor({timeout: 4000})
     await go("/")
@@ -745,17 +749,40 @@ const checks = [
       await page.screenshot({path: path.join(proof, "withdraw-" + title.split(" ")[0] + "-gone.png")})
     }
   }},
-  {name: "text typed on Home comes along to New", async run({page, go, composer}) {
+  {name: "Home and the chief of staff are two pages", async run({page, go, composer, key}) {
     await go("/")
-    await composer.click()
-    await composer.pressSequentially("Webhook times out")
+    await page.locator("#home").waitFor()
+    must(await composer.count() === 0, "Home has a message field")
+    await page.evaluate(() => { document.querySelector("#thread-body").probe = true })
+    await page.click("#home-ask-chief")
+    await page.waitForURL(/\/chat\/chief-of-staff$/)
+    await composer.fill("Half a thought")
+    await page.click("#nav-home")
+    await page.locator("#home").waitFor()
+    must(await page.locator("#nav-home [data-draft]").count() === 0, "Home's row says Draft")
+    await page.locator("#thread-row-chief-of-staff [data-draft]").waitFor()
+    // The browser would open a dropped file in the page's place.
+    const kept = await page.evaluate(() => {
+      const files = new DataTransfer()
+      files.items.add(new File(["x"], "notes.txt"))
+      return ["dragover", "drop"].every(type => !document.querySelector("#home").dispatchEvent(
+        new DragEvent(type, {dataTransfer: files, bubbles: true, cancelable: true})))
+    })
+    must(kept, "A dropped file would replace the page")
+    // The commands reach the field again, though they did not change since the last visit.
+    await page.click("#home-ask-chief")
+    await until(async () => await composer.inputValue() === "Half a thought", "The draft is gone")
+    must(await page.evaluate(() => document.querySelector("#thread-body").probe), "The page reloaded")
+    await composer.fill("")
+    await key("/")
+    await page.locator("#slash-menu-list [role=option]").first().waitFor()
+    await page.click("#nav-home")
+    await page.locator("#home").waitFor()
     await page.click("#rail-new-thread")
     await page.click("#new-thread-local")
-    await page.waitForURL(/\/chat\//)
-    await until(async () => await composer.inputValue() === "Webhook times out", "The text stayed behind")
-    await go("/")
-    await wait(500)
-    must(await composer.inputValue() === "", "Home still holds the text")
+    await page.waitForURL(/\/chat\/[0-9a-f-]{36}/)
+    await wait(300)
+    must(await composer.inputValue() === "", "The new thread took a text along")
   }},
   {name: "phone picks the project of a new thread before Send", size: "phone", async run({page, go, composer}) {
     await go("/threads")
@@ -952,9 +979,9 @@ const checks = [
     await wait(500)
     const before = await card.evaluate(el => el.getBoundingClientRect().top)
     line.cut()
-    await page.getByText("No connection.").first().waitFor()
+    await connected(page, false)
     await line.plug()
-    await page.getByText("No connection.").first().waitFor({state: "hidden", timeout: 20000})
+    await connected(page, true)
     await wait(3000)
     const after = await card.evaluate(el => el.getBoundingClientRect().top)
     must(Math.abs(after - before) < 5, "The card moved " + Math.round(after - before) + " px")
@@ -965,7 +992,7 @@ const checks = [
     const approve = page.getByRole("button", {name: "Approve"}).filter({visible: true}).first()
     await approve.scrollIntoViewIfNeeded()
     line.cut()
-    await page.getByText("No connection.").first().waitFor()
+    await connected(page, false)
     await approve.tap({force: true})
     await wait(1000)
     await line.plug()

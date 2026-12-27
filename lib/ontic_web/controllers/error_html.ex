@@ -1,7 +1,7 @@
 defmodule OnticWeb.ErrorHTML do
   @moduledoc """
   The pages a browser gets for a request that fails outside LiveView, such
-  as a mistyped URL: what happened and the way back to Chief of staff. They
+  as a mistyped URL: what happened and the way back to Home. They
   stand alone, with no look or database behind them, so the browser's own
   light and dark styles draw them.
 
@@ -44,7 +44,7 @@ defmodule OnticWeb.ErrorHTML do
         <main id="error-page">
           <h1>{@title}</h1>
           <p>{@next}</p>
-          <p><a id="error-back" href="/">Back to Chief of staff</a></p>
+          <p><a id="error-back" href="/">Back to Home</a></p>
         </main>
       </body>
     </html>

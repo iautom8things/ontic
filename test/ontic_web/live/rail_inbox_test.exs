@@ -408,13 +408,6 @@ defmodule OnticWeb.RailInboxTest do
       # The second has no row yet, and still counts.
       assert Enum.map(lead.under, & &1.slug) == ["peer:annex--ev-1"]
       assert lead.active == %{threads: 0, workers: 2, helpers: 0}
-
-      # The chief of staff's stand under Home.
-      home = %{slug: "chief", label: "Chief", presence: :idle, helpers: []}
-      home = Map.merge(home, %{place: %{key: "chat:chief"}, away_workers: keys})
-
-      assert %{under: [_], active: %{workers: 2}} =
-               list(%{}, peers: peer_rows([worker]), home: home).home
     end
 
     @tag spec: "ontic.web.project.req.threads"

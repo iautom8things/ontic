@@ -68,7 +68,7 @@ defmodule OnticWeb.ThreadSideChatTest do
   end
 
   @tag spec: ["ontic.web.threads.req.side_chat", "ontic.runtime.session.req.side_chat"]
-  test "/btw opens a side chat beside a PM's chat and Home's chief of staff, changing no agent",
+  test "/btw opens a side chat beside a PM's chat and the chief of staff's, changing no agent",
        %{conn: conn, s: s} do
     agents = agent_rows()
 
@@ -85,8 +85,8 @@ defmodule OnticWeb.ThreadSideChatTest do
 
     assert SideChat.whereis(s.pm.id)
 
-    # Home carries nothing for a side chat until one opens there.
-    home = page(conn, "/")
+    # A page carries nothing for a side chat until one opens there.
+    home = page(conn, "/chat/chief-of-staff")
     refute Map.has_key?(:sys.get_state(home.pid).socket.assigns, :side_chat)
     say(home, "/btw !reply Home too.", "m-btw-home")
     assert_push_event(home, "composer:sent", %{message_id: "m-btw-home"})

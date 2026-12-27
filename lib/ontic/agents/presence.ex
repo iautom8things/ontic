@@ -143,20 +143,6 @@ defmodule Ontic.Agents.Presence do
   @spec word(t()) :: String.t()
   def word(presence), do: Keyword.fetch!(@words, presence)
 
-  @doc """
-  The chief of staff's presence on Home, where Home counts what waits on
-  the owner: with anything waiting (`waiting` above 0) and the chief at rest
-  (idle or off), Waiting on you. A working or stuck chief keeps its word,
-  since that is news about its own session. Home's header and its Your
-  agents row both read this, so one screen never shows two words.
-  """
-  @spec home(atom(), non_neg_integer() | nil) :: atom()
-  def home(presence, waiting)
-      when presence in [:idle, :off] and is_integer(waiting) and waiting > 0,
-      do: :waiting
-
-  def home(presence, _waiting), do: presence
-
   @doc "The end reasons that leave a thread stuck, the ones a thread draws a turn-end object for."
   @spec stuck_ends() :: [atom()]
   def stuck_ends, do: @stuck_ends
@@ -667,8 +653,8 @@ defmodule Ontic.Agents.Presence do
 
     * `:older` - a quiet row (Idle or Off) last active before the window,
       and not pinned, open, unread, held or with something at work below it
-    * `:inbox` - every other row: a pending hold, a running turn, a stuck
-      one and the chief of staff always stay
+    * `:inbox` - every other row: a pending hold, a running turn and a
+      stuck one always stay
 
   It reads a row of `threads/1` or of `OnticWeb.RailTree`. A row with others
   `under` it is as recent as the most recent of them.
@@ -698,7 +684,7 @@ defmodule Ontic.Agents.Presence do
   defp holds?(row), do: row.presence == :waiting or (row[:count] || row[:waiting] || 0) > 0
 
   defp kept?(row, open) do
-    row.slug in ["chief-of-staff", open] or row[:pinned?] == true or row[:unread?] == true or
+    row.slug == open or row[:pinned?] == true or row[:unread?] == true or
       (row[:helpers] || []) != [] or active?(row)
   end
 

@@ -311,7 +311,7 @@ defmodule OnticWeb.ThreadTicketChipsTest do
     render_async(view)
     assert has_element?(view, "#home-lamp", "All clear")
     assert has_element?(view, "#home-line", "Nothing waits on you.")
-    assert has_element?(view, "#thread-header h1", "Chief of staff")
+    assert has_element?(view, "#thread-header h1", "Home")
     assert OnticWeb.ThreadLive.all_clear() == %{lamp: "All clear", line: "Nothing waits on you."}
 
     {:ok, missing, _html} = live(conn, ~p"/?item=h-999")

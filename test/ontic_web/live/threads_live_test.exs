@@ -18,16 +18,13 @@ defmodule OnticWeb.ThreadsLiveTest do
          "ontic.web.threads.req.phone_nav",
          "ontic.web.threads.req.discoverable"
        ]
-  test "/threads lights phone nav, shows empty state with only chief of staff, and wide redirects to /",
+  test "/threads lights phone nav, shows empty state with no chat agent, and wide redirects to /",
        %{conn: conn} do
     Ontic.Ontology.Seeds.run!()
 
     {:ok, _} =
-      Ontic.Ledger.transact({:system, :test}, "Only the chief chats", fn _change ->
-        {:ok,
-         Repo.update_all(from(a in Agents.Agent, where: a.slug != "chief-of-staff"),
-           set: [kind: :system]
-         )}
+      Ontic.Ledger.transact({:system, :test}, "No agent chats", fn _change ->
+        {:ok, Repo.update_all(Agents.Agent, set: [kind: :system])}
       end)
 
     {:ok, view, _html} = live(conn, ~p"/threads")
@@ -36,8 +33,8 @@ defmodule OnticWeb.ThreadsLiveTest do
     assert Nav.active(ThreadsLive, :index, %{}) == :threads
     assert %{path: "/threads", phone: :tab} = Nav.place(:threads)
     assert page_title(view) =~ "Threads"
-    assert has_element?(view, "#threads-empty", "No other threads yet.")
-    assert has_element?(view, "#threads-home[href='/']", "Chief of staff")
+    assert has_element?(view, "#threads-empty", "No threads yet.")
+    assert has_element?(view, "#threads-home[href='/']", "Home")
 
     assert {:error, {:live_redirect, %{to: "/"}}} =
              view |> element("#threads") |> render_hook("wide", %{})
@@ -63,7 +60,7 @@ defmodule OnticWeb.ThreadsLiveTest do
     render_async(view)
 
     assert %{
-             "quiet" => [%{slug: "diagnose"}, %{slug: "triage-pm"}],
+             "quiet" => [%{slug: "diagnose"}, %{slug: "triage-pm"}, %{slug: "chief-of-staff"}],
              "working" => [%{slug: "bw-9k1"}]
            } = OnticWeb.Live.Shell.threads()
 
@@ -111,7 +108,7 @@ defmodule OnticWeb.ThreadsLiveTest do
     for pm <- older, do: refute(has_element?(view, "#thread-row-#{pm.slug}"))
 
     more = "#threads-quiet #threads-more[data-intent=tertiary]"
-    assert has_element?(view, more <> "[aria-expanded=false]", "Show 5 more")
+    assert has_element?(view, more <> "[aria-expanded=false]", "Show 6 more")
 
     shown = quiet_ids(view)
     view |> element("#threads-more") |> render_click()

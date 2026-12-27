@@ -351,6 +351,5 @@ defmodule OnticWeb.SnapController do
   defp comment(text) when is_binary(text), do: text |> String.trim() |> String.slice(0, 8_192)
   defp comment(_text), do: ""
 
-  defp thread_path(%{slug: "chief-of-staff"}), do: ~p"/"
   defp thread_path(%{slug: slug}), do: ~p"/chat/#{slug}"
 end

@@ -148,7 +148,7 @@ defmodule Ontic.Tools.Thread do
       ),
       tool(
         "thread.group",
-        "Group related threads under one name in #{Ontic.Identity.display_name()}'s rail and thread list, so they see work that belongs together as one collapsible tree. A thread is named by its key: a chat agent's slug, a project thread's id or a worker's ticket ref, or me for your own thread. A thread on another of #{Ontic.Identity.display_name()}'s machines is <machine>:<key>, with the key threads.open gave you, such as laptop:thread:<id>. A thread sits in one group at a time, so adding it to another moves it. Workers you start join your group by themselves. The chief of staff stays on its own as Home, and helpers show under the thread that asked for them. Actions: create (name, optional threads), rename (group, name), add (group, threads), remove (threads), list, ungroup (group).",
+        "Group related threads under one name in #{Ontic.Identity.display_name()}'s rail and thread list, so they see work that belongs together as one collapsible tree. A thread is named by its key: a chat agent's slug, a project thread's id or a worker's ticket ref, or me for your own thread. A thread on another of #{Ontic.Identity.display_name()}'s machines is <machine>:<key>, with the key threads.open gave you, such as laptop:thread:<id>. A thread sits in one group at a time, so adding it to another moves it. Workers you start join your group by themselves. Helpers show under the thread that asked for them. Actions: create (name, optional threads), rename (group, name), add (group, threads), remove (threads), list, ungroup (group).",
         %{
           "action" =>
             enum(["create", "rename", "add", "remove", "list", "ungroup"], "What to do."),
@@ -1064,7 +1064,6 @@ defmodule Ontic.Tools.Thread do
   defp target(key, ctx) do
     case ThreadGroups.resolve(key) do
       {:ok, target} -> visible(target, key, ctx)
-      {:error, :chief} -> {:error, "#{key}: the chief of staff stays on its own as Home."}
       {:error, :helper} -> {:error, "#{key}: a helper shows under the thread that asked for it."}
       {:error, :unknown} -> unknown(key)
     end
@@ -1103,7 +1102,6 @@ defmodule Ontic.Tools.Thread do
     end
   end
 
-  defp group_error(:chief), do: "The chief of staff stays on its own as Home."
   defp group_error(:not_found), do: "That group is gone. thread.group list shows the groups."
 
   defp group_error(%Ecto.Changeset{}),

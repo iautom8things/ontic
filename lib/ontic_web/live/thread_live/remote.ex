@@ -2418,7 +2418,6 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     ~H"""
     <Layouts.app
-      chief_pick={@chief_pick}
       chords={@chords}
       flash={@flash}
       look={@look}

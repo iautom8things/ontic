@@ -79,7 +79,7 @@ defmodule Ontic.ThreadGroupsTest do
 
       assert ThreadGroups.remove_member({:thread, thread.id}) == first.id
       assert ThreadGroups.group_of({:thread, thread.id}) == nil
-      assert ThreadGroups.resolve("chief-of-staff") == {:error, :chief}
+      assert ThreadGroups.resolve("chief-of-staff") == {:ok, {:agent, s.chief.id}}
     end
   end
 

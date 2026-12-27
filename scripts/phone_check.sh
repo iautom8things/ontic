@@ -1142,13 +1142,11 @@ menus_clear_check() {
   fi
 }
 
-# Home's dock band and switch menus, as the thread's.
+# Home's dock band, which holds the tab bar and the toasts.
 home_check() {
   local scheme="$1" line
   line="$(pw eval "$overlap" | verdict)"
   row "$scheme" "/ (dock band)" "${line:-FAIL no measurement | -}"
-  menus_clear_check "$scheme" /
-  edges_check "$scheme" /
 }
 
 # One left edge for the text, the objects and the composer's field.
@@ -1672,11 +1670,9 @@ for scheme in day night; do
     sessions=()
     continue
   elif [ "${COMPOSER_ONLY:-0}" = 1 ]; then
-    for route in / "/chat/$thread"; do
-      pw goto "$base$route" >/dev/null 2>&1
-      connected
-      menus_clear_check "$scheme" "$route"
-    done
+    pw goto "$base/chat/$thread" >/dev/null 2>&1
+    connected
+    menus_clear_check "$scheme" "/chat/$thread"
     (cd "$work" && playwright-cli -s="$session" close >/dev/null 2>&1) || true
     sessions=()
     continue

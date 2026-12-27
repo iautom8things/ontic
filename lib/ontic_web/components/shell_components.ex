@@ -70,7 +70,6 @@ defmodule OnticWeb.ShellComponents do
   attr :nav_active, :any, required: true
   attr :look_version, :integer, default: nil
   attr :waiting, :integer, default: 0
-  attr :chief_pick, :map, default: nil
 
   attr :threads, :any,
     default: nil,
@@ -91,7 +90,6 @@ defmodule OnticWeb.ShellComponents do
         look_version={@look_version}
         waiting={@waiting}
         threads={@threads}
-        chief_pick={@chief_pick}
       />
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Reorder">
@@ -248,7 +246,7 @@ defmodule OnticWeb.ShellComponents do
   count) is drawn closer, `[data-compact]`: a 20 px mark
   in the same slot width, so the text edge holds, and its name in regular
   ink-2 (medium ink while current), quieter than the rows that need a
-  look. The pinned chief (`pinned`) keeps the full row whatever its state
+  look. Home (`pinned`), which wears an `icon` and no agent's mark, keeps the full row
   (ontic.web.shell.req.rail).
 
   A row whose session has used 100,000 tokens or more (`tokens`) draws its
@@ -267,7 +265,7 @@ defmodule OnticWeb.ShellComponents do
 
   attr :offline, :boolean, default: false, doc: "its machine is out of reach"
   attr :size, :integer, default: 40, values: [32, 40], doc: "the mark's size: 32 in the desk rail"
-  attr :pinned, :boolean, default: false, doc: "the chief pinned at the rail's top"
+  attr :pinned, :boolean, default: false, doc: "Home at the rail's top"
 
   def thread_row(assigns) do
     row = assigns.row
@@ -375,7 +373,9 @@ defmodule OnticWeb.ShellComponents do
         ]}
         data-mark-slot
       >
+        <.icon :if={@row[:icon]} name={@row.icon} class="size-6 text-icon" />
         <.agent_mark
+          :if={!@row[:icon]}
           mark={@row.mark}
           size={@size}
           presence={@ring}
@@ -1244,7 +1244,6 @@ defmodule OnticWeb.ShellComponents do
   defp tab_tone(:row, true), do: "text-ink"
   defp tab_tone(:row, false), do: "text-ink hover:bg-hover"
 
-  defp thread?(:home), do: true
   defp thread?({:thread, _slug}), do: true
   defp thread?(_active), do: false
 
@@ -1252,6 +1251,8 @@ defmodule OnticWeb.ShellComponents do
   defp tab_lit?(%{key: key}, {key, _child}), do: true
   defp tab_lit?(_tab, _active), do: false
 
+  # Home is no place in More, so nothing in the bar is lit there.
+  defp more_lit?(_tabs, :home), do: false
   defp more_lit?(tabs, active), do: not Enum.any?(tabs, &tab_lit?(&1, active))
 
   @doc """
@@ -1300,7 +1301,6 @@ defmodule OnticWeb.ShellComponents do
   attr :current_path, :string, required: true
   attr :look_version, :integer, default: nil
 
-  attr :chief_pick, :map, default: nil
   attr :chords, :list, default: nil
 
   def more_sheet(assigns) do
@@ -1411,7 +1411,6 @@ defmodule OnticWeb.ShellComponents do
     <.palette_layers
       current_path={@current_path}
       nav_active={@nav_active}
-      chief_pick={@chief_pick}
       chords={@chords}
     />
     """
@@ -1420,7 +1419,6 @@ defmodule OnticWeb.ShellComponents do
   attr :current_path, :string, required: true
   attr :nav_active, :any, required: true
 
-  attr :chief_pick, :map, default: nil
   attr :chords, :list, default: nil
 
   defp palette_layers(assigns) do
@@ -1471,7 +1469,6 @@ defmodule OnticWeb.ShellComponents do
           <.live_component
             module={PaletteComponents}
             id="palette-content"
-            chief_pick={@chief_pick}
             path={@current_path}
           />
         </.sheet>
@@ -2080,7 +2077,7 @@ defmodule OnticWeb.ShellComponents do
          {"⌘ ⌥ ↓ / ] w", "Next waiting thread"},
          {"⌘ ⇧ S", "Annotate page"},
          {"?", "Show shortcuts"},
-         {"/", "Jump to the composer"},
+         {"/", "Jump to the message field, or search"},
          {".", "Stop the turn"},
          {"j / k", "Move to the next or previous row"},
          {"a / d / s / o", "Approve, deny, settle or open the focused item"},

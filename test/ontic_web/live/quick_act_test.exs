@@ -397,7 +397,9 @@ defmodule OnticWeb.QuickActTest do
   end
 
   test "a row is named by what its thread is" do
-    assert QuickAct.token(%{slug: "home"}) == "home"
+    assert QuickAct.token(OnticWeb.Rail.home_row(3)) == "home"
+    # An agent may be called home. It is not the page.
+    assert QuickAct.token(%{slug: "home"}) == "chat:home"
     assert QuickAct.token(%{slug: "pm", ref: nil}) == "chat:pm"
     assert QuickAct.token(%{slug: "id", ref: nil, thread_id: "id"}) == "thread:id"
     assert QuickAct.token(%{slug: "bw-1", ref: "bw-1"}) == "worker:bw-1"

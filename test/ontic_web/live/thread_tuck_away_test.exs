@@ -151,13 +151,16 @@ defmodule OnticWeb.ThreadTuckAwayTest do
     assert Agents.get(pm.slug).snoozed_until
     assert has_element?(other_tab, "#toast-info", "Snoozed “#{pm.name}” until")
 
-    # Home is the chief of staff's chat: it stays open, as after a settle on its row.
-    home = page(conn, "/")
-    right_click(home)
-    home |> element("#page-ctx-settle") |> render_click()
+    # The chief of staff's chat goes to Home like the others, and Home still links to it.
+    chief = page(conn, "/chat/chief-of-staff")
+    right_click(chief)
+    chief |> element("#page-ctx-settle") |> render_click()
+    assert_patch(chief, "/")
     assert Agents.get("chief-of-staff").settled_at
-    assert has_element?(home, "#toast-info-undo")
-    assert has_element?(home, "#thread-snooze-unsettle", "Bring thread back")
+    assert has_element?(chief, "#toast-info-undo")
+    assert eventually(fn -> not has_element?(chief, "#thread-row-chief-of-staff") end, 2_000)
+    assert has_element?(chief, "#nav-home", "Home")
+    assert has_element?(chief, "#home-ask-chief[href='/chat/chief-of-staff']")
   end
 
   @tag spec: "ontic.web.threads.req.thread_section"

@@ -149,7 +149,7 @@ defmodule OnticWeb.SessionComponents do
 
   @doc """
   The thread a session belongs to: /chat/<thread id> for a project
-  thread's, / for the chief of staff, /chat/<slug> for another chat agent,
+  thread's, /chat/<slug> for a chat agent's own chat,
   /chat/<ticket> for a worker, /chat/<id> for a helper, nil for an
   extractor or eval session.
   """
@@ -157,7 +157,6 @@ defmodule OnticWeb.SessionComponents do
   def thread_path(%Session{kind: :chat, thread_id: id}, _agent) when is_binary(id),
     do: "/chat/" <> id
 
-  def thread_path(%Session{kind: :chat}, %{slug: "chief-of-staff"}), do: "/"
   def thread_path(%Session{kind: :chat}, %{slug: slug}), do: "/chat/" <> slug
 
   def thread_path(%Session{kind: :worker, ticket_ref: ref}, _agent) when is_binary(ref),

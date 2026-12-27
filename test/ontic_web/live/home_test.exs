@@ -384,7 +384,7 @@ defmodule OnticWeb.HomeTest do
     {:ok, look, _html} = live(conn, ~p"/look")
 
     # LiveViewTest reads the disconnected title until the first pushed diff.
-    assert :sys.get_state(view.pid).socket.assigns.page_title == "(3) Chief of staff"
+    assert :sys.get_state(view.pid).socket.assigns.page_title == "(3) Home"
     assert :sys.get_state(look.pid).socket.assigns.page_title == "(3) Look and themes"
     assert has_element?(view, "#nav-home-count", "3")
     assert has_element?(look, "#tab-threads-count", "3")
@@ -412,7 +412,7 @@ defmodule OnticWeb.HomeTest do
 
     assert has_element?(view, "#home-lamp", "All clear")
     assert has_element?(view, "#home-line", "Nothing waits on you.")
-    assert title(view) == "Chief of staff"
+    assert title(view) == "Home"
     refute has_element?(view, "#nav-home-count")
     wait(fn -> title(look) == "Look and themes" end)
     refute has_element?(look, "#tab-threads-count")
@@ -634,7 +634,6 @@ defmodule OnticWeb.HomeTest do
         lead: state.home_lead,
         open: MapSet.new(),
         now: state.home_now,
-        chief: state.chief,
         retries: %{},
         waiting_limit: 25,
         agents_limit: 25

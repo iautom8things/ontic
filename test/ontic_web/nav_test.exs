@@ -305,7 +305,7 @@ defmodule OnticWeb.NavTest do
            ]
 
     assert Shell.nav(ThreadLive, :home, :not_mounted_at_router, 3)[:page_title] ==
-             "(3) Chief of staff"
+             "(3) Home"
 
     assert Nav.crumbs(AgentLive, :new, %{}) == [
              %{label: "Agents", path: "/agents"},
