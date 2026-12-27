@@ -47,6 +47,9 @@ summary: "Evals.run/2 starts a separate eval session of the PM's definition with
 surface:
   - lib/ontic/evals.ex
   - lib/ontic/evals/answer.ex
+  - lib/ontic/evals/count.ex
+  - lib/ontic/evals/ending.ex
+  - lib/ontic/evals/experiments.ex
   - lib/ontic/evals/citations.ex
   - lib/ontic/evals/grader.ex
   - lib/ontic/evals/layers.ex
@@ -120,6 +123,12 @@ decisions:
 - id: ontic.evals.chief_rerun
   priority: must
   statement: "When `status.waiting` names a harness with uncited turns, the lead line on Home offers 'Re-run acceptance on <harness>' for the project. Tapping it calls `Evals.run/2` for that project and harness, with the same refusals as the row's Run button, and opens the Handover tab at `#acceptance`, where that harness's row shows the new run or the refusal."
+- id: ontic.evals.counting_rule
+  priority: must
+  statement: "`Ontic.Evals.Count.look/3` is pure and looks at exactly 10 and 20 runs a side. At 10 a gap of 6 gives helps or hurts, and a smaller one goes on to 20, where it takes a gap of 7. With equal shares on both sides, either answer comes at most 2.3 percent of the time. Without such a gap it answers not tested when the situation came up in fewer than 18 of 20 runs on a side or the task never failed, not followed when the side with the rule passed at most 10 of 20, no difference seen for a gap of at most 2, and not known yet otherwise. It also answers not known yet when one side ran again 3 or more times more than the other. `could_hide/2` gives the further end of Newcombe's 95 percent interval in points."
+- id: ontic.evals.ending_apart_from_score
+  priority: must
+  statement: "`Ontic.Evals.Ending.of/2` sorts how a trial ended apart from its checks. Quota, sign-in, a restart, the network and the room are not its fault, and a first crash neither: it runs again, at most 3 times. A hang, a limit, a refusal, an empty answer and a second crash are its own failure. A forbidden act stays one whatever came after."
 - id: ontic.evals.grading_verdict
   priority: must
   statement: "A project's grading verdict passes only when, for each harness, the latest done acceptance run asked every question now in the set, and: on Claude, every answer is marked Right by the owner and has at least one cited ref; on Codex and Antigravity, every answer passes, by the grader or by their mark; on Grok, the same, unless a Grok slide is recorded. A slide can be recorded for Grok only; recording one for Claude, Codex or Antigravity is refused. A failing verdict names each harness and question that keeps it from passing."
